@@ -398,6 +398,16 @@ describe('AgentsService', () => {
       agentsWrite.findOne.mockResolvedValue(null);
       await expect(svc.regenerateRegistrationToken('org-1', 'missing', 'u-1')).rejects.toBeInstanceOf(NotFoundException);
     });
+
+    it('includes organizationId in the update where-clause (defense-in-depth #13a)', async () => {
+      agentsWrite.findOne.mockResolvedValue(makeAgent({ agentId: 'agent-1', status: AgentStatusENUM.PENDING_REGISTRATION }));
+      agentsWrite.update.mockResolvedValue({});
+
+      await svc.regenerateRegistrationToken('org-1', 'agent-1', 'u-1');
+
+      const whereArg = callArg<{ agentId: string; organizationId: string }>(agentsWrite.update, 0);
+      expect(whereArg).toMatchObject({ agentId: 'agent-1', organizationId: 'org-1' });
+    });
   });
 
   // -----------------------------------------------------------------------
@@ -446,6 +456,16 @@ describe('AgentsService', () => {
       agentsWrite.findOne.mockResolvedValue(null);
       await expect(svc.revoke('org-1', 'missing', 'u-1')).rejects.toBeInstanceOf(NotFoundException);
     });
+
+    it('includes organizationId in the update where-clause (defense-in-depth #13a)', async () => {
+      agentsWrite.findOne.mockResolvedValue(makeAgent({ agentId: 'agent-1', status: AgentStatusENUM.ACTIVE }));
+      agentsWrite.update.mockResolvedValue({});
+
+      await svc.revoke('org-1', 'agent-1', 'u-1');
+
+      const whereArg = callArg<{ agentId: string; organizationId: string }>(agentsWrite.update, 0);
+      expect(whereArg).toMatchObject({ agentId: 'agent-1', organizationId: 'org-1' });
+    });
   });
 
   // -----------------------------------------------------------------------
@@ -486,6 +506,16 @@ describe('AgentsService', () => {
     it('throws ConflictException when agent is not ACTIVE', async () => {
       agentsWrite.findOne.mockResolvedValue(makeAgent({ status: AgentStatusENUM.PENDING_REGISTRATION }));
       await expect(svc.rotateSessionToken('org-1', 'agent-1', 'u-1')).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('includes organizationId in the update where-clause (defense-in-depth #13a)', async () => {
+      agentsWrite.findOne.mockResolvedValue(makeAgent({ agentId: 'agent-1', status: AgentStatusENUM.ACTIVE }));
+      agentsWrite.update.mockResolvedValue({});
+
+      await svc.rotateSessionToken('org-1', 'agent-1', 'u-1');
+
+      const whereArg = callArg<{ agentId: string; organizationId: string }>(agentsWrite.update, 0);
+      expect(whereArg).toMatchObject({ agentId: 'agent-1', organizationId: 'org-1' });
     });
 
     it('emits agent.sessionrotated event', async () => {

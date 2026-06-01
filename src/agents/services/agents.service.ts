@@ -122,7 +122,7 @@ export class AgentsService {
     const expiry = new Date(Date.now() + OTT_EXPIRY_MS);
 
     await this.agents.update(
-      { agentId },
+      { agentId, organizationId: orgId },
       {
         registrationTokenHash: hash,
         registrationTokenExpiresAt: expiry,
@@ -149,7 +149,7 @@ export class AgentsService {
     if (!agent) throw new NotFoundException(`Agent ${agentId} not found`);
 
     await this.agents.update(
-      { agentId },
+      { agentId, organizationId: orgId },
       {
         status: AgentStatusENUM.REVOKED,
         sessionTokenHash: null,
@@ -177,7 +177,7 @@ export class AgentsService {
 
     this.auth.invalidate(agentId);
     await this.agents.update(
-      { agentId },
+      { agentId, organizationId: orgId },
       {
         sessionTokenHash: hash,
         tokenLookupKey: deriveLookupKey(sessionToken),
