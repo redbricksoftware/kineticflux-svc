@@ -55,6 +55,7 @@ import { SfmcTokenService } from './services/sfmcToken.service.js';
 import { PaylocityTokenService } from './services/paylocityToken.service.js';
 import { CventTokenService } from './services/cventToken.service.js';
 import { CoupaTokenService } from './services/coupaToken.service.js';
+import { DomoTokenService } from './services/domoToken.service.js';
 import { PinterestOauthController } from './controllers/pinterestOauth.controller.js';
 import { PinterestOauthService } from './services/pinterestOauth.service.js';
 import { RingcentralOauthController } from './controllers/ringcentralOauth.controller.js';
@@ -119,6 +120,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     PaylocityTokenService,
     CventTokenService,
     CoupaTokenService,
+    DomoTokenService,
     PinterestOauthService,
     RingcentralOauthService,
     KFEventEmitterV2,
@@ -163,6 +165,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     PaylocityTokenService,
     CventTokenService,
     CoupaTokenService,
+    DomoTokenService,
   ],
 })
 export class ConnectorsModule {}

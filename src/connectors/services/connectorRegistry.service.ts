@@ -176,6 +176,7 @@ import { awsRedshiftCredentialSchema, awsRedshiftTestCredentials } from '@kineti
 import { cventCredentialSchema, cventTestCredentials } from '@kineticflux/runner/dist/connectors/cvent/index.js';
 import { coupaCredentialSchema, coupaTestCredentials } from '@kineticflux/runner/dist/connectors/coupa/index.js';
 import { azureCosmosCredentialSchema, azureCosmosTestCredentials } from '@kineticflux/runner/dist/connectors/azure-cosmos-db/index.js';
+import { domoCredentialSchema, domoTestCredentials } from '@kineticflux/runner/dist/connectors/domo/index.js';
 import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
 
 /**
@@ -389,6 +390,7 @@ export class ConnectorRegistryService {
     ['cvent', { schema: cventCredentialSchema, testAdapter: cventTestCredentials as unknown as TestAdapter }],
     ['coupa', { schema: coupaCredentialSchema, testAdapter: coupaTestCredentials as unknown as TestAdapter }],
     ['azure-cosmos-db', { schema: azureCosmosCredentialSchema, testAdapter: azureCosmosTestCredentials as unknown as TestAdapter }],
+    ['domo', { schema: domoCredentialSchema, testAdapter: domoTestCredentials as unknown as TestAdapter }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */

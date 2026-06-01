@@ -11,6 +11,7 @@ import { SfmcTokenService } from '../services/sfmcToken.service.js';
 import { PaylocityTokenService } from '../services/paylocityToken.service.js';
 import { CventTokenService } from '../services/cventToken.service.js';
 import { CoupaTokenService } from '../services/coupaToken.service.js';
+import { DomoTokenService } from '../services/domoToken.service.js';
 
 /**
  * True iff the schema field is one of the secret-typed primitives that
@@ -820,6 +821,25 @@ export interface ResolvedCventOAuth2Credentials {
 }
 
 /**
+ * Domo data-platform OAuth2 (client_credentials grant). Three-field envelope:
+ *   - clientId — non-secret → instance.metadata
+ *   - clientSecret — type=password → Vault (SecretRef)
+ *   - accessToken — minted JIT during resolution — NOT persisted
+ *
+ * Fixed token endpoint (same for all customers — NO per-tenant subdomain):
+ *   POST https://api.domo.com/oauth/token?grant_type=client_credentials&scope=data%20user
+ *   Authorization: Basic base64(clientId:clientSecret)
+ *
+ * NO SSRF guard needed — host is fixed to api.domo.com.
+ * Vault stores only `{ clientSecret }`. Instance metadata stores `{ clientId }`.
+ */
+export interface ResolvedDomoOAuth2Credentials {
+  readonly clientId: string;
+  readonly clientSecret: string;
+  readonly accessToken: string;
+}
+
+/**
  * Coupa spend-management platform OAuth2 (client_credentials grant). Four-field envelope:
  *   - instanceName — per-tenant subdomain (e.g. `acme`) — non-secret → instance.metadata
  *   - clientId — non-secret → instance.metadata
@@ -1094,7 +1114,11 @@ export type ResolvedConnectorCredentialsEnvelope =
   // Dedicated authType so the resolver reads parsed.consumerKey/consumerSecret rather than
   // the generic parsed.apiKey. TODO(S7): add SSRF guard on storeUrl at validate time.
   // Audit ref: 2026-05-29-runner-connectors-security.md [CRITICAL]
-  | { authType: ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY; creds: ResolvedWoocommerceCredentials };
+  | { authType: ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY; creds: ResolvedWoocommerceCredentials }
+  // Domo OAuth2 (client_credentials): two-field envelope — clientId lives on instance.metadata
+  // (non-secret); clientSecret lives in Vault. accessToken is minted JIT during resolution
+  // (NOT persisted in Vault). Fixed host api.domo.com — NO SSRF guard needed.
+  | { authType: ConnectorAuthTypeENUM.DOMO_OAUTH2; creds: ResolvedDomoOAuth2Credentials };
 
 /**
  * Expected JSON stored in Vault for an S3 connector instance's SecretRef.
@@ -1180,6 +1204,7 @@ const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   // Audit ref: 2026-05-29-runner-connectors-security.md [CRITICAL]
   ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING,
   ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY,
+  ConnectorAuthTypeENUM.DOMO_OAUTH2,
 ]);
 
 // Strip `readonly` so the SFTP materialiser can assign progressively
@@ -1224,6 +1249,7 @@ export class ConnectorInstanceInternalService {
     private readonly paylocityToken: PaylocityTokenService,
     private readonly cventToken: CventTokenService,
     private readonly coupaToken: CoupaTokenService,
+    private readonly domoToken: DomoTokenService,
     @InjectRepository(FlowRun, 'read')
     private readonly flowRunRead: Repository<FlowRun>,
   ) {}
@@ -1702,6 +1728,11 @@ export class ConnectorInstanceInternalService {
     if (authType === ConnectorAuthTypeENUM.AZURE_COSMOS_KEY) {
       const creds = this.materialiseAzureCosmos(connectorInstanceId, instance, parsed);
       return { authType: ConnectorAuthTypeENUM.AZURE_COSMOS_KEY, creds };
+    }
+
+    if (authType === ConnectorAuthTypeENUM.DOMO_OAUTH2) {
+      const creds = await this.materialiseDomoOAuth2(connectorInstanceId, instance, parsed);
+      return { authType: ConnectorAuthTypeENUM.DOMO_OAUTH2, creds };
     }
 
     // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
@@ -3193,6 +3224,42 @@ export class ConnectorInstanceInternalService {
     return {
       endpoint: merged.endpoint,
       key: merged.key,
+    };
+  }
+
+  /**
+   * Domo OAuth2 (client_credentials) materialiser.
+   *
+   * clientId is non-secret → instance.metadata.
+   * clientSecret is type=password → Vault payload (parsed).
+   * accessToken is minted JIT — never persisted in Vault.
+   *
+   * Fixed token endpoint: https://api.domo.com/oauth/token (NO per-tenant subdomain).
+   * NO SSRF guard needed.
+   */
+  private async materialiseDomoOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): Promise<ResolvedDomoOAuth2Credentials> {
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+
+    if (typeof merged.clientId !== 'string' || !merged.clientId) {
+      throw new BadRequestException(`Domo ConnectorInstance ${connectorInstanceId} is missing clientId on metadata`);
+    }
+    if (typeof merged.clientSecret !== 'string' || !merged.clientSecret) {
+      throw new BadRequestException(`Domo vault secret for ConnectorInstance ${connectorInstanceId} is missing clientSecret`);
+    }
+
+    // Mint a fresh access token JIT — tokens are short-lived.
+    // Never persisted in Vault; generated on every resolve call.
+    let accessToken: string;
+    try {
+      accessToken = await this.domoToken.mintToken(merged.clientId, merged.clientSecret);
+    } catch (err) {
+      this.throwClassifiedMintError('Domo', connectorInstanceId, err);
+    }
+
+    return {
+      clientId: merged.clientId,
+      clientSecret: merged.clientSecret,
+      accessToken,
     };
   }
 }

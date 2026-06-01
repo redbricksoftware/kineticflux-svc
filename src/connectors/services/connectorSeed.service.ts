@@ -2168,6 +2168,22 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     docsUrl: 'https://learn.microsoft.com/en-us/azure/cosmos-db/',
     deprecationNote: null,
   },
+  {
+    vendor: 'domo',
+    displayName: 'Domo',
+    // DATA category — Domo is a cloud business intelligence and data visualization
+    // platform for connecting, preparing, and visualizing data from hundreds of sources.
+    // Uses pure server-to-server client_credentials OAuth2 (fixed endpoint) — no browser flow.
+    // clientId lives on instance.metadata; clientSecret lives in Vault.
+    // accessToken is minted JIT during resolution. Fixed host api.domo.com — no SSRF guard needed.
+    category: ConnectorCategoryENUM.DATA,
+    icon: 'BarChart3',
+    authType: ConnectorAuthTypeENUM.DOMO_OAUTH2,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.DOMO_OAUTH2],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developer.domo.com/portal/8ba8b31a75e44-domo-apis',
+    deprecationNote: null,
+  },
 ];
 
 @Injectable()
