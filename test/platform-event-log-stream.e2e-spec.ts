@@ -79,6 +79,12 @@ describe('Platform event-log SSE (e2e)', () => {
     // Clean up in reverse FK order.
     await ds.getRepository(RoleMembership).delete({ roleMembershipId: platformMembership.roleMembershipId });
     await deleteBootstrappedUser(ds, platformUser);
+    // Force-close any lingering SSE sockets BEFORE app.close(). The test's
+    // client-side req.destroy() races the server-side socket teardown; when the
+    // server socket is still half-open, app.close() blocks until the 90s hook
+    // timeout (intermittent afterAll hang). closeAllConnections() makes teardown
+    // deterministic. Guarded for older http.Server without the method.
+    server.closeAllConnections?.();
     await app.close();
   });
 

@@ -55,6 +55,9 @@ describe('RunEvents endpoints (e2e)', () => {
   });
 
   afterAll(async () => {
+    // Force-close lingering SSE sockets so app.close() can't hang on a half-open
+    // /events stream connection (intermittent afterAll hook timeout otherwise).
+    if (app) (httpServer(app) as unknown as { closeAllConnections?: () => void }).closeAllConnections?.();
     await app?.close();
   });
 

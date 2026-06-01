@@ -68,6 +68,9 @@ describe('Agent Runtime (e2e)', () => {
     } catch {
       // best-effort
     }
+    // Force-close lingering SSE sockets (the /agent/stream test destroys the
+    // client side, but the server socket can race app.close() and hang the hook).
+    (httpServer(app) as unknown as { closeAllConnections?: () => void }).closeAllConnections?.();
     await app.close();
   });
 
