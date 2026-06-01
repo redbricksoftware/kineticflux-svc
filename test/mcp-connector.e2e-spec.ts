@@ -26,7 +26,7 @@ import { Connector, ConnectorAuthTypeENUM, ConnectorEnvironmentENUM, ConnectorIn
 import { AppModule } from '../src/app.module.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures.js';
-import { jsonBody, httpServer } from './helpers/http.js';
+import { jsonBody, httpServer, internalHmacHeaders } from './helpers/http.js';
 
 // ─── Response body shapes ────────────────────────────────────────────────────
 interface CredentialSchemaField {
@@ -221,7 +221,12 @@ describe('MCP Connector (e2e)', () => {
       });
       expect(instance).not.toBeNull();
 
-      const res = await request(httpServer(app)).get(`/internal/connector-instances/${instance!.connectorInstanceId}/resolved-credentials`).set('Authorization', `Bearer ${INTERNAL_TOKEN}`).expect(200);
+      const path = `/internal/connector-instances/${instance!.connectorInstanceId}/resolved-credentials`;
+      const res = await request(httpServer(app))
+        .get(path)
+        .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
+        .set(internalHmacHeaders(INTERNAL_TOKEN, 'GET', path))
+        .expect(200);
       const body = jsonBody<ResolvedCredsBody>(res);
 
       expect(body.vendor).toBe('mcp');
@@ -242,7 +247,12 @@ describe('MCP Connector (e2e)', () => {
       });
       expect(instance).not.toBeNull();
 
-      const res = await request(httpServer(app)).get(`/internal/connector-instances/${instance!.connectorInstanceId}/resolved-credentials`).set('Authorization', `Bearer ${INTERNAL_TOKEN}`).expect(200);
+      const path = `/internal/connector-instances/${instance!.connectorInstanceId}/resolved-credentials`;
+      const res = await request(httpServer(app))
+        .get(path)
+        .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
+        .set(internalHmacHeaders(INTERNAL_TOKEN, 'GET', path))
+        .expect(200);
       const body = jsonBody<ResolvedCredsBody>(res);
 
       expect(body.vendor).toBe('mcp');
@@ -266,7 +276,12 @@ describe('MCP Connector (e2e)', () => {
     });
 
     it('returns 404 for non-existent instance with valid token', async () => {
-      await request(httpServer(app)).get('/internal/connector-instances/ffffffff-ffff-4fff-8fff-ffffffffffff/resolved-credentials').set('Authorization', `Bearer ${INTERNAL_TOKEN}`).expect(404);
+      const path = '/internal/connector-instances/ffffffff-ffff-4fff-8fff-ffffffffffff/resolved-credentials';
+      await request(httpServer(app))
+        .get(path)
+        .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
+        .set(internalHmacHeaders(INTERNAL_TOKEN, 'GET', path))
+        .expect(404);
     });
   });
 });

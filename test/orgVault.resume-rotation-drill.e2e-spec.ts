@@ -31,7 +31,7 @@ import { VaultClient } from '../src/secretRefs/services/vault.client.js';
 import { KDerivedCacheService } from '../src/orgVault/services/kDerivedCache.service.js';
 import type { InitOrgVaultResult, RotateOrgVaultResult } from '../src/orgVault/services/orgVault.service.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
-import { httpServer, jsonBody } from './helpers/http.js';
+import { httpServer, jsonBody, internalHmacHeaders } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures.js';
 import { isVaultE2EEnabled } from './helpers/vaultTestcontainer.js';
 
@@ -240,7 +240,12 @@ describeVault('OrgVault resume-rotation drill (e2e)', () => {
   });
 
   it('step 5c: resolve-secrets post-resume-rotation → plaintext returned', async () => {
-    const res = await request(httpServer(app)).post(`/internal/runs/${flowRunId}/resolve-secrets`).set('Authorization', `Bearer ${internalToken}`).send({ secretRefIds });
+    const path = `/internal/runs/${flowRunId}/resolve-secrets`;
+    const res = await request(httpServer(app))
+      .post(path)
+      .set('Authorization', `Bearer ${internalToken}`)
+      .set(internalHmacHeaders(internalToken, 'POST', path))
+      .send({ secretRefIds });
 
     expect([200, 201]).toContain(res.status);
     const resolveBody = jsonBody<ResolveSecretsResult>(res);

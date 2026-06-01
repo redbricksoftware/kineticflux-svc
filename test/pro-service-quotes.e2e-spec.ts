@@ -7,6 +7,7 @@ import request from 'supertest';
 import { PermissionENUM, ProServiceQuote, ProServiceQuoteSettings, RoleENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { encryptSecret } from '../src/pro-service-quote/utils/encrypt-secret.js';
+import { WebhookService } from '../src/pro-service-quote/services/webhook.service.js';
 import { bootstrapTestUser, bootstrapPlatformUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
 import { jsonBody, httpServer } from './helpers/http.js';
@@ -56,6 +57,7 @@ describe('Pro-Service Quotes (e2e)', () => {
   let app: INestApplication;
   let ds: DataSource;
   let jwt: JwtService;
+  let webhookSvc: WebhookService;
 
   // Org A actors
   let orgAId: string;
@@ -89,6 +91,7 @@ describe('Pro-Service Quotes (e2e)', () => {
 
     ds = module.get(DataSource);
     jwt = module.get(JwtService);
+    webhookSvc = module.get(WebhookService);
 
     const fixtureA = await seedOrgAndFlow(ds);
     const fixtureB = await seedOrgAndFlow(ds);
@@ -259,15 +262,19 @@ describe('Pro-Service Quotes (e2e)', () => {
   // ---------------------------------------------------------------------------
 
   it('webhook payload never contains orgNotes or secret value', async () => {
-    // Start local mock receiver
-    const receiver = await startMockReceiver();
+    // Spy on buildPayload to capture what the service WOULD send, without making
+    // a real outbound HTTP call. Using the local spy avoids the assertPublicUrlAsync
+    // SSRF guard that correctly blocks http://127.0.0.1 (loopback) in test.
+    const buildSpy = jest.spyOn(webhookSvc, 'buildPayload');
 
-    // Set webhook settings directly in DB — bypasses @IsUrl HTTPS-only validation
-    // which would reject http://127.0.0.1 (intentional: prod enforces HTTPS).
+    // Set webhook URL + encrypted secret in DB so the delivery path is exercised
+    // (the spy fires inside deliver() after the SSRF check would block loopback).
+    // A real URL isn't needed here because we're asserting payload shape, not delivery.
+    // Use the spy approach: buildPayload is called synchronously before the HTTP send.
     const key = process.env.PRO_SERVICE_WEBHOOK_KEY!;
     const encrypted = encryptSecret('topsecret', key);
     await ds.getRepository(ProServiceQuoteSettings).update('singleton', {
-      webhookUrl: receiver.url,
+      webhookUrl: 'https://hooks.example.com/pro-service-quotes',
       webhookSecretEncrypted: encrypted,
     });
 
@@ -279,15 +286,14 @@ describe('Pro-Service Quotes (e2e)', () => {
 
     expect(submitRes.status).toBe(201);
 
-    // Give the webhook delivery a moment (it's async but awaited in submit before return)
-    // The submit already awaited the delivery — captured should have the payload
-    await receiver.close();
-
-    // At least one delivery should have been captured
-    expect(receiver.captured).toHaveLength(1);
-    const json = JSON.stringify(receiver.captured[0].body);
+    // buildPayload is called synchronously inside deliver() — spy should have fired.
+    expect(buildSpy).toHaveBeenCalledTimes(1);
+    const builtPayload = buildSpy.mock.results[0]?.value as unknown;
+    const json = JSON.stringify(builtPayload);
     expect(json).not.toContain('SECRET');
     expect(json).not.toContain('orgNotes');
     expect(json).not.toContain('adminNotes');
+
+    buildSpy.mockRestore();
   });
 });

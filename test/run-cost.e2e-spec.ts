@@ -18,7 +18,7 @@ import nock from 'nock';
 import { FlowRun, FlowRunVertexResult, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { IB_REDIS_CLIENT } from '../src/runEvents/services/runEvents.service.js';
-import { RUN_EVENTS_STREAM_KEY } from '../src/runEvents/services/runEventsConsumer.service.js';
+import { RUN_EVENTS_STREAM_KEY, parseEventSeqFromStreamId } from '../src/runEvents/services/runEventsConsumer.service.js';
 import { FlowRunVertexResultService } from '../src/flowRunVertexResults/services/flowRunVertexResult.service.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
 import { disableUpstreamNet, tokenSvcAdminNock } from './helpers/tokenSvcNock.js';
@@ -193,13 +193,16 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
     });
 
     it('appliedEventSeqs contains the eventSeq from the stream id', async () => {
-      const seq = streamId.split('-')[0];
+      // parseEventSeqFromStreamId encodes the stream id as ms * 1e5 + counter
+      // (e.g. "1780337210619-0" → "178033721061900000"). The raw ms timestamp
+      // stored in split('-')[0] will never match the stored bigint.
+      const seq = parseEventSeqFromStreamId(streamId);
       const row = await pollUntil(
         () => getVertexRow(),
         (r) => {
           if (!r) return false;
           const seqs = r.appliedEventSeqs ?? [];
-          return seqs.map((s) => String(s)).includes(String(seq));
+          return seqs.map((s) => String(s)).includes(seq);
         },
       );
       expect(row).not.toBeNull();
@@ -261,7 +264,9 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
       // same eventSeq.
       const svc = app.get(FlowRunVertexResultService);
 
-      const seq = firstStreamId.split('-')[0];
+      // parseEventSeqFromStreamId encodes ms * 1e5 + counter — must match exactly
+      // what the consumer stored for the dedup guard to recognize this as a replay.
+      const seq = parseEventSeqFromStreamId(firstStreamId);
       // Call upsertWithCost with the SAME eventSeq again (simulate second delivery)
       await svc.upsertWithCost({
         organizationId: orgId,
@@ -344,7 +349,8 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
       // Push first event
       const id1 = await redis.xadd(RUN_EVENTS_STREAM_KEY, '*', 'event', payload(new Date().toISOString()));
       if (!id1) throw new Error('xadd 1 returned null');
-      seq1 = id1.split('-')[0];
+      // parseEventSeqFromStreamId encodes ms * 1e5 + counter — must match what the consumer stores.
+      seq1 = parseEventSeqFromStreamId(id1);
 
       // Wait at least 2ms to guarantee different millisecond-based stream id
       // (parseEventSeqFromStreamId uses the ms portion as the dedup key).
@@ -353,7 +359,7 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
 
       const id2 = await redis.xadd(RUN_EVENTS_STREAM_KEY, '*', 'event', payload(new Date().toISOString()));
       if (!id2) throw new Error('xadd 2 returned null');
-      seq2 = id2.split('-')[0];
+      seq2 = parseEventSeqFromStreamId(id2);
 
       // Wait until both seqs land in appliedEventSeqs
       await pollUntil(

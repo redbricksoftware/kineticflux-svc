@@ -37,7 +37,7 @@ import { KDerivedCacheService } from '../src/orgVault/services/kDerivedCache.ser
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures.js';
 import { isVaultE2EEnabled } from './helpers/vaultTestcontainer.js';
-import { jsonBody, httpServer } from './helpers/http.js';
+import { jsonBody, httpServer, internalHmacHeaders } from './helpers/http.js';
 
 // ---------------------------------------------------------------------------
 // Suite
@@ -238,7 +238,12 @@ describeVault('OrgVault happy-path (e2e)', () => {
   // Step 7 — Resolve secrets via internal endpoint
   // ---------------------------------------------------------------------------
   it('step 7: POST /internal/runs/:runId/resolve-secrets → plaintext map', async () => {
-    const res = await request(httpServer(app)).post(`/internal/runs/${flowRunId}/resolve-secrets`).set('Authorization', `Bearer ${internalToken}`).send({ secretRefIds: createdSecretRefIds });
+    const path = `/internal/runs/${flowRunId}/resolve-secrets`;
+    const res = await request(httpServer(app))
+      .post(path)
+      .set('Authorization', `Bearer ${internalToken}`)
+      .set(internalHmacHeaders(internalToken, 'POST', path))
+      .send({ secretRefIds: createdSecretRefIds });
 
     expect([200, 201]).toContain(res.status);
     const body = jsonBody<{ secrets: Record<string, string> }>(res);
@@ -274,7 +279,12 @@ describeVault('OrgVault happy-path (e2e)', () => {
   // ---------------------------------------------------------------------------
   it('step 9: resolve-secrets post-rotation → still returns plaintext', async () => {
     // After rotation, all refs should have kekVersion=2; cache should hold new K_derived.
-    const res = await request(httpServer(app)).post(`/internal/runs/${flowRunId}/resolve-secrets`).set('Authorization', `Bearer ${internalToken}`).send({ secretRefIds: createdSecretRefIds });
+    const path = `/internal/runs/${flowRunId}/resolve-secrets`;
+    const res = await request(httpServer(app))
+      .post(path)
+      .set('Authorization', `Bearer ${internalToken}`)
+      .set(internalHmacHeaders(internalToken, 'POST', path))
+      .send({ secretRefIds: createdSecretRefIds });
 
     expect([200, 201]).toContain(res.status);
     const body = jsonBody<{ secrets: Record<string, string> }>(res);

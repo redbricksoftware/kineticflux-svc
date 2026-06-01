@@ -22,7 +22,7 @@ import { AppModule } from '../src/app.module.js';
 import { KDerivedCacheService } from '../src/orgVault/services/kDerivedCache.service.js';
 import type { InitOrgVaultResult, RecoverOrgVaultResult } from '../src/orgVault/services/orgVault.service.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
-import { httpServer, jsonBody } from './helpers/http.js';
+import { httpServer, jsonBody, internalHmacHeaders } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures.js';
 import { isVaultE2EEnabled } from './helpers/vaultTestcontainer.js';
 
@@ -173,9 +173,11 @@ describeVault('OrgVault recovery drill — SSS reconstruction (e2e)', () => {
   // Step 5 — Verify secrets are resolvable after recovery
   // ---------------------------------------------------------------------------
   it('step 5: resolve-secrets post-recovery → plaintext returned', async () => {
+    const path = `/internal/runs/${flowRunId}/resolve-secrets`;
     const res = await request(httpServer(app))
-      .post(`/internal/runs/${flowRunId}/resolve-secrets`)
+      .post(path)
       .set('Authorization', `Bearer ${internalToken}`)
+      .set(internalHmacHeaders(internalToken, 'POST', path))
       .send({ secretRefIds: [secretRefId] });
 
     expect([200, 201]).toContain(res.status);

@@ -1,10 +1,14 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export interface SpawnedWorker {
   proc: ChildProcess;
   stop(): Promise<void>;
 }
+
+// __dirname is not available in native ESM; derive it from import.meta.url.
+const __dirname = fileURLToPath(new URL('.', import.meta.url));
 
 const RUNNER_CLI = resolve(__dirname, '../../../runner/dist/cli.js');
 const RUNNER_DIST_DIR = resolve(__dirname, '../../../runner/dist');

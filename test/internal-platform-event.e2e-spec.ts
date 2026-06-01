@@ -30,9 +30,18 @@ import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { AppModule } from '../src/app.module.js';
 import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
-import { httpServer, jsonBody } from './helpers/http.js';
+import { httpServer, jsonBody, internalHmacHeaders } from './helpers/http.js';
 
 const INTERNAL_TOKEN = 'e2e-internal-platform-event-token';
+const INTERNAL_PATH = '/internal/platform-event';
+
+/** Shorthand: build the Authorization + HMAC headers for a signed internal POST. */
+function internalHeaders(): Record<string, string> {
+  return {
+    Authorization: `Bearer ${INTERNAL_TOKEN}`,
+    ...internalHmacHeaders(INTERNAL_TOKEN, 'POST', INTERNAL_PATH),
+  };
+}
 
 describe('POST /internal/platform-event (e2e)', () => {
   let app: INestApplication;
@@ -106,7 +115,7 @@ describe('POST /internal/platform-event (e2e)', () => {
     it('204 — minimal valid body (no organizationId)', async () => {
       await request(httpServer(app))
         .post('/internal/platform-event')
-        .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
+        .set(internalHeaders())
         .send({
           eventName: 'token.budget.exceeded',
           payload: { amountCents: 5000 },
@@ -119,7 +128,7 @@ describe('POST /internal/platform-event (e2e)', () => {
       // Use real UUID v4 values — class-validator @IsUUID() rejects all-zeros UUIDs.
       await request(httpServer(app))
         .post('/internal/platform-event')
-        .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
+        .set(internalHeaders())
         .send({
           eventName: 'eval.run.completed',
           organizationId: '3d3ef5c7-edd7-456e-b4aa-5dba5da04e47',
@@ -153,7 +162,7 @@ describe('POST /internal/platform-event (e2e)', () => {
     it('400 — event name with uppercase letters does not match regex', async () => {
       await request(httpServer(app))
         .post('/internal/platform-event')
-        .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
+        .set(internalHeaders())
         .send({
           eventName: 'Token.Budget.Exceeded',
           payload: {},
@@ -165,7 +174,7 @@ describe('POST /internal/platform-event (e2e)', () => {
     it('400 — event name with only one segment (no dot)', async () => {
       await request(httpServer(app))
         .post('/internal/platform-event')
-        .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
+        .set(internalHeaders())
         .send({
           eventName: 'nodot',
           payload: {},
@@ -177,7 +186,7 @@ describe('POST /internal/platform-event (e2e)', () => {
     it('400 — event name with four segments (too many dots)', async () => {
       await request(httpServer(app))
         .post('/internal/platform-event')
-        .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
+        .set(internalHeaders())
         .send({
           eventName: 'token.budget.limit.exceeded',
           payload: {},
@@ -189,7 +198,7 @@ describe('POST /internal/platform-event (e2e)', () => {
     it('204 — three-segment event name is accepted by the regex', async () => {
       await request(httpServer(app))
         .post('/internal/platform-event')
-        .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
+        .set(internalHeaders())
         .send({
           eventName: 'token.budget.exceeded',
           payload: {},
@@ -209,7 +218,7 @@ describe('POST /internal/platform-event (e2e)', () => {
 
       const res = await request(httpServer(app))
         .post('/internal/platform-event')
-        .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
+        .set(internalHeaders())
         .send({
           eventName: 'token.budget.exceeded',
           payload: {},
@@ -226,7 +235,7 @@ describe('POST /internal/platform-event (e2e)', () => {
 
       const res = await request(httpServer(app))
         .post('/internal/platform-event')
-        .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
+        .set(internalHeaders())
         .send({
           eventName: 'token.budget.exceeded',
           payload: {},
@@ -241,7 +250,7 @@ describe('POST /internal/platform-event (e2e)', () => {
     it('204 — occurredAt exactly at now (zero skew)', async () => {
       await request(httpServer(app))
         .post('/internal/platform-event')
-        .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
+        .set(internalHeaders())
         .send({
           eventName: 'token.budget.exceeded',
           payload: {},
@@ -259,7 +268,7 @@ describe('POST /internal/platform-event (e2e)', () => {
     it('400 — missing payload field', async () => {
       await request(httpServer(app))
         .post('/internal/platform-event')
-        .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
+        .set(internalHeaders())
         .send({
           eventName: 'token.budget.exceeded',
           occurredAt: new Date().toISOString(),
@@ -271,7 +280,7 @@ describe('POST /internal/platform-event (e2e)', () => {
     it('400 — missing eventName field', async () => {
       await request(httpServer(app))
         .post('/internal/platform-event')
-        .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
+        .set(internalHeaders())
         .send({
           payload: {},
           occurredAt: new Date().toISOString(),
@@ -283,7 +292,7 @@ describe('POST /internal/platform-event (e2e)', () => {
     it('400 — missing occurredAt field', async () => {
       await request(httpServer(app))
         .post('/internal/platform-event')
-        .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
+        .set(internalHeaders())
         .send({
           eventName: 'token.budget.exceeded',
           payload: {},
@@ -295,7 +304,7 @@ describe('POST /internal/platform-event (e2e)', () => {
     it('400 — payload is not an object (string instead)', async () => {
       await request(httpServer(app))
         .post('/internal/platform-event')
-        .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
+        .set(internalHeaders())
         .send({
           eventName: 'token.budget.exceeded',
           payload: 'not-an-object',
@@ -317,7 +326,7 @@ describe('POST /internal/platform-event (e2e)', () => {
       // Ingest via the internal endpoint.
       await request(httpServer(app))
         .post('/internal/platform-event')
-        .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
+        .set(internalHeaders())
         .send({
           eventName: 'token.budget.exceeded',
           payload: uniquePayload,

@@ -1,4 +1,5 @@
 import type { Server } from 'node:http';
+import { createHmac } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import type { Response } from 'supertest';
 
@@ -28,4 +29,24 @@ export function jsonBody<T>(res: Response): T {
  */
 export function httpServer(app: INestApplication): Server {
   return app.getHttpServer() as Server;
+}
+
+/**
+ * Returns the HMAC headers required by `InternalRunnerGuard` for the given
+ * request. The guard verifies HMAC-SHA256 over `${method}\n${path}\n${ts}`.
+ *
+ * @example
+ *   await request(httpServer(app))
+ *     .post('/internal/runs/runId/resolve-secrets')
+ *     .set('Authorization', `Bearer ${token}`)
+ *     .set(internalHmacHeaders(token, 'POST', '/internal/runs/runId/resolve-secrets'))
+ *     .send(body);
+ */
+export function internalHmacHeaders(secret: string, method: string, path: string): Record<string, string> {
+  const ts = Math.floor(Date.now() / 1000).toString();
+  const sig = createHmac('sha256', secret).update(`${method}\n${path}\n${ts}`).digest('hex');
+  return {
+    'x-internal-timestamp': ts,
+    'x-internal-signature': sig,
+  };
 }
