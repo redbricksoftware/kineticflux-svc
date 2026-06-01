@@ -19,13 +19,22 @@ env:
   npm_config_fetch_retry_maxtimeout: '120000'
   npm_config_fetch_timeout: '600000'
 
-# Scope note (2026-06-01): `check` job = lint + typecheck + build + unit test.
-# `npm test` is the unit tier (jest.config.cjs, `*.spec.ts`) — mock-based, no
-# Postgres/Redis/Vault, so it gates every push. The DB/infra-backed specs were
-# split into an integration tier (`*.int-spec.ts`, `npm run test:int`); a separate
-# Postgres-backed job for that tier is tracked as a follow-up (needs postgres:18 +
-# Redis services + a fresh `migration:run`, since the baseline's uuidv7() column
-# defaults and current connector enums require Postgres 18).
+# Scope note (2026-06-01):
+#  - `check` job = lint + typecheck + build + unit test. `npm test` is the unit
+#    tier (jest.config.cjs, `*.spec.ts`) — mock-based, no Postgres/Redis/Vault,
+#    so it gates every push.
+#  - `migrate-check` job = fresh `migration:run` on Postgres 18 + the enum-drift
+#    guard (scripts/check-enum-drift.mjs). This catches (a) migration-ordering
+#    breakage on a clean DB and (b) a shared-dto enum extended without its
+#    `ALTER TYPE … ADD VALUE` migration — the recurring class that left svc
+#    unbootable on a fresh deploy (ConnectorSeed). Postgres 18 because the
+#    baseline's uuidv7() column defaults require it.
+#  - DB/infra-backed jest specs were split into an integration tier
+#    (`*.int-spec.ts`, `npm run test:int`): 2 testcontainer-Postgres specs +
+#    2 AppModule-boot smokes. Running those in CI needs Postgres + Redis + a
+#    Vault testcontainer (the AppModule boots VaultPolicyProvisioner) — wired
+#    like the e2e tier's global-setup-vault. Tracked as a follow-up; all 4 pass
+#    locally via `npm run test:int` against a migrated DB.
 jobs:
   check:
     name: lint · typecheck · build · test
@@ -62,3 +71,53 @@ jobs:
         env:
           NODE_ENV: test
         run: npm test
+
+  migrate-check:
+    name: migrate · enum-drift (postgres 18)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: kineticflux_svc_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      NODE_ENV: test
+      DB_HOST: localhost
+      DB_PORT: '5432'
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      DB_NAME: kineticflux_svc_test
+      DB_READ_NAME: kineticflux_svc_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Authenticate git for private @kineticflux deps
+        run: |
+          for u in "https://github.com/" "git@github.com:" "ssh://git@github.com/"; do
+            git config --global --add url."https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/".insteadOf "$u"
+          done
+      - name: Install deps (retry — git-dep prepares are network-heavy, hit ECONNRESET)
+        run: |
+          for i in 1 2 3; do
+            npm ci && exit 0
+            echo "::warning::npm ci attempt $i failed; retrying in 20s"
+            sleep 20
+          done
+          echo "::error::npm ci failed after 3 attempts"; exit 1
+      - name: Run migrations on a fresh Postgres 18
+        run: npm run migration:run
+      - name: Enum-drift guard (shared-dto enums vs migrated Postgres)
+        run: npm run check:enum-drift
