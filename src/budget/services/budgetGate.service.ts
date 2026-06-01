@@ -31,17 +31,20 @@ export class BudgetGate {
 
   constructor(private readonly tokenSvc: TokenSvcClientService) {}
 
-  async assertCanProceed(orgId: string): Promise<void> {
-    let verdict: BudgetVerdictDTO;
+  async verdict(orgId: string): Promise<BudgetVerdictDTO | null> {
     try {
-      verdict = await this.race(this.tokenSvc.adminPost<BudgetVerdictDTO>(`/v1/admin/organizations/${orgId}/budget/check`, {}), BUDGET_CHECK_TIMEOUT_MS, 'budget/check');
+      return await this.race(this.tokenSvc.adminPost<BudgetVerdictDTO>(`/v1/admin/organizations/${orgId}/budget/check`, {}), BUDGET_CHECK_TIMEOUT_MS, 'budget/check');
     } catch (err) {
-      this.log.warn(`budget-check failed orgId=${orgId} err=${String(err)} — allowing run (fail-open)`);
-      return;
+      this.log.warn(`budget-check failed orgId=${orgId} err=${String(err)} — allowing (fail-open)`);
+      return null;
     }
+  }
 
-    if (!verdict.configured) return;
-    if (verdict.canProceed) return;
+  async assertCanProceed(orgId: string): Promise<void> {
+    const v = await this.verdict(orgId);
+    if (!v) return;
+    if (!v.configured) return;
+    if (v.canProceed) return;
 
     // Cap value isn't on the verdict — fetch config so the toast can render
     // "$X used of $Y cap". Fail-open on this secondary fetch.
@@ -49,11 +52,11 @@ export class BudgetGate {
 
     throw new BudgetExceededException({
       code: 'BUDGET_EXCEEDED',
-      blockedBy: verdict.blockedBy!,
-      remaining: verdict.remaining,
+      blockedBy: v.blockedBy!,
+      remaining: v.remaining,
       cap: cfg ? extractCaps(cfg) : { day: null, week: null, month: null, year: null },
-      currency: verdict.currency,
-      message: `${periodLabel(verdict.blockedBy!)} budget cap reached`,
+      currency: v.currency,
+      message: `${periodLabel(v.blockedBy!)} budget cap reached`,
     });
   }
 

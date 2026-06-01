@@ -110,4 +110,29 @@ describe('BudgetGate', () => {
     await expect(promise).resolves.toBeUndefined();
     jest.useRealTimers();
   });
+
+  describe('verdict()', () => {
+    it('returns the live verdict on success', async () => {
+      tokenSvc.adminPost.mockResolvedValueOnce({ configured: true, canProceed: true, warningTriggered: false, blockedBy: null, currency: 'USD', estimatedCostCents: '0', remaining: {} });
+      const v = await gate.verdict('org-1');
+      expect(v).toMatchObject({ configured: true, canProceed: true });
+    });
+    it('returns null (fail-open) when token-svc throws', async () => {
+      tokenSvc.adminPost.mockRejectedValueOnce(new Error('token-svc down'));
+      await expect(gate.verdict('org-1')).resolves.toBeNull();
+    });
+    it('returns null (fail-open) when token-svc times out', async () => {
+      jest.useFakeTimers();
+      tokenSvc.adminPost.mockImplementationOnce(
+        () =>
+          new Promise(() => {
+            /* never resolves */
+          }),
+      );
+      const promise = gate.verdict('org-1');
+      jest.advanceTimersByTime(2_100);
+      await expect(promise).resolves.toBeNull();
+      jest.useRealTimers();
+    });
+  });
 });
