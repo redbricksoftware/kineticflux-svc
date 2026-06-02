@@ -741,17 +741,17 @@ export interface ResolvedRingcentralOAuth2Credentials {
 }
 
 /**
- * PayPal client-credentials OAuth2 (authType=PAYPAL_OAUTH2). Four-field envelope:
+ * PayPal client-credentials OAuth2 (authType=PAYPAL_OAUTH2). Three-field envelope:
  * environment ('sandbox' | 'live') and clientId are non-secret (live on
- * instance.metadata); clientSecret lives in Vault. accessToken is minted JIT
- * during resolution — NOT persisted in Vault. Tokens are valid ~9 hours;
- * re-minted on every flow run via HTTP Basic against the PayPal token endpoint.
+ * instance.metadata). accessToken is minted JIT by svc during resolution — NOT
+ * persisted in Vault. The clientSecret NEVER leaves svc: it lives only in Vault
+ * and is read solely by the resolve-time mint here (and the testAdapter); it is
+ * NOT part of the resolved envelope handed to the runner.
  * API base: sandbox=https://api-m.sandbox.paypal.com  live=https://api-m.paypal.com
  */
 export interface ResolvedPaypalOAuth2Credentials {
   readonly environment: 'sandbox' | 'live';
   readonly clientId: string;
-  readonly clientSecret: string;
   readonly accessToken: string;
 }
 
@@ -3159,10 +3159,11 @@ export class ConnectorInstanceInternalService {
       this.throwClassifiedMintError('PayPal', connectorInstanceId, err);
     }
 
+    // clientSecret is intentionally NOT returned — it stays in svc (Vault).
+    // The runner receives only the short-lived JIT-minted accessToken.
     return {
       environment,
       clientId: merged.clientId,
-      clientSecret: merged.clientSecret,
       accessToken,
     };
   }
