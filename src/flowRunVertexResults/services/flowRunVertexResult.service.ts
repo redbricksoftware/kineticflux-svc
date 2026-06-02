@@ -23,6 +23,9 @@ export interface VertexResultUpsertInput {
   iterationIndex: number | null;
   iterationTotal: number | null;
   componentId: string;
+  // Nullable at this layer to tolerate callers without a version; the snapshot
+  // cache supplies a non-null number (defaulting to 1), and the SQL COALESCE
+  // preserves the existing row's value when an event arrives without it.
   componentVersion: number | null;
   vendor: string | null;
   status: VertexResultStatusENUM;
@@ -411,8 +414,8 @@ export class FlowRunVertexResultService {
       const seqAlreadyApplied = rowExists && existingRows[0].seqApplied === true;
 
       // Step 2: INSERT when no row exists, UPDATE when it does.
-      // The param array ($1-$28) is identical for both branches; the UPDATE
-      // branch appends $29 = the existing row's PK for its WHERE clause.
+      // The param array ($1-$29) is identical for both branches; the UPDATE
+      // branch appends $30 = the existing row's PK for its WHERE clause.
       // Partitioned tables cannot have a unique constraint on (flowRunId,
       // vertexId, iterationIndex) without the partition key createdAt, so
       // ON CONFLICT is not usable here — explicit SELECT→branch replaces it.
