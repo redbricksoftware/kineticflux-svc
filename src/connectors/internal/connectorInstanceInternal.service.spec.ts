@@ -17,6 +17,7 @@ import { AnaplanTokenService } from '../services/anaplanToken.service.js';
 import { OneloginTokenService } from '../services/oneloginToken.service.js';
 import { MicrosoftTokenService } from '../services/microsoftToken.service.js';
 import { GenericHttpTokenService } from '../services/genericHttpToken.service.js';
+import { GoogleTokenService } from '../services/googleToken.service.js';
 
 // Minimal stubs for the embedded relation (`connector`) and embedded value
 // (`standardFields`) fields. The service only reads `connector.vendor` /
@@ -163,6 +164,26 @@ function buildMicrosoftInstance(vendor: string, overrides: Partial<ConnectorInst
   } as ConnectorInstance;
 }
 
+function buildGoogleInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+  return {
+    connectorInstanceId: INSTANCE_ID,
+    organizationId: ORG_ID,
+    connectorId: '11111111-2222-3333-4444-555555555555',
+    name: 'My Google',
+    secretRefId: SECRET_REF_ID,
+    enabled: true,
+    lastUsedAt: null,
+    // grantedScopes is an ARRAY for Google (unlike Microsoft's space-joined
+    // string). clientId is present only for BYO instances (override metadata).
+    metadata: {
+      grantedScopes: ['https://www.googleapis.com/auth/gmail.readonly'],
+    },
+    connector: connectorStub('google', ConnectorAuthTypeENUM.GOOGLE_OAUTH2),
+    standardFields: EMPTY_STANDARD_FIELDS,
+    ...overrides,
+  } as ConnectorInstance;
+}
+
 function buildSecretRef(overrides: Partial<SecretRef> = {}): SecretRef {
   return {
     secretRefId: SECRET_REF_ID,
@@ -230,6 +251,10 @@ function build(
   const microsoftToken = { refresh: microsoftRefreshFn } as unknown as MicrosoftTokenService;
   const genericHttpMintFn = jest.fn().mockResolvedValue('minted-cc-token');
   const genericHttpToken = { mintClientCredentials: genericHttpMintFn } as unknown as GenericHttpTokenService;
+  // GoogleTokenService.refresh is exercised by the BYO GOOGLE_OAUTH2 arm.
+  // Default mock returns a fresh token; tests assert call args / no-call.
+  const googleRefreshFn = jest.fn().mockResolvedValue({ accessToken: 'fresh-google-token', expiresInSec: 3600 });
+  const googleToken = { refresh: googleRefreshFn } as unknown as GoogleTokenService;
   const flowRunRead = {} as unknown as Repository<FlowRun>;
 
   const svc = new ConnectorInstanceInternalService(
@@ -250,9 +275,10 @@ function build(
     oneloginToken,
     microsoftToken,
     genericHttpToken,
+    googleToken,
     flowRunRead,
   );
-  return { svc, instanceRead, secretRefRead, vault, instanceFindOne, secretRefFindOne, vaultReadFn, vaultWriteFn, microsoftRefreshFn, genericHttpMintFn };
+  return { svc, instanceRead, secretRefRead, vault, instanceFindOne, secretRefFindOne, vaultReadFn, vaultWriteFn, microsoftRefreshFn, genericHttpMintFn, googleRefreshFn };
 }
 
 describe('ConnectorInstanceInternalService', () => {
@@ -962,9 +988,7 @@ describe('ConnectorInstanceInternalService', () => {
       const { svc, microsoftRefreshFn } = build({ instance, vaultValue: MS_VAULT });
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
-      expect(microsoftRefreshFn).toHaveBeenCalledWith(
-        expect.objectContaining({ scope: 'https://contoso.crm.dynamics.com/.default' }),
-      );
+      expect(microsoftRefreshFn).toHaveBeenCalledWith(expect.objectContaining({ scope: 'https://contoso.crm.dynamics.com/.default' }));
       expect(result).toMatchObject({
         authType: ConnectorAuthTypeENUM.MICROSOFT_OAUTH2,
         creds: { dataverseUrl: 'https://contoso.crm.dynamics.com/api/data/v9.2', accessToken: 'fresh-ms-token' },
@@ -985,9 +1009,7 @@ describe('ConnectorInstanceInternalService', () => {
       const instance = buildMicrosoftInstance('power-bi');
       const { svc, microsoftRefreshFn } = build({ instance, vaultValue: MS_VAULT });
       await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
-      expect(microsoftRefreshFn).toHaveBeenCalledWith(
-        expect.objectContaining({ scope: 'https://analysis.windows.net/powerbi/api/.default' }),
-      );
+      expect(microsoftRefreshFn).toHaveBeenCalledWith(expect.objectContaining({ scope: 'https://analysis.windows.net/powerbi/api/.default' }));
     });
 
     it('still resolves (does not throw) when the persist-write fails — in-memory token is returned', async () => {
@@ -1003,6 +1025,118 @@ describe('ConnectorInstanceInternalService', () => {
       const vaultValue = JSON.stringify({ clientSecret: 'ms-secret', accessToken: 'a' });
       const { svc } = build({ instance, vaultValue });
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow(/refreshToken/);
+    });
+  });
+
+  describe('resolveCredentialsEnvelope (Google OAUTH2 — platform vs BYO)', () => {
+    const SCOPES = ['https://www.googleapis.com/auth/gmail.readonly'];
+
+    it('platform-OAuth (no clientSecret stored): forwards refreshToken unchanged, no refresh, no Vault write', async () => {
+      const instance = buildGoogleInstance(); // metadata has grantedScopes, NO clientId
+      const vaultValue = JSON.stringify({ refreshToken: 'rt-platform' });
+      const { svc, googleRefreshFn, vaultWriteFn } = build({ instance, vaultValue });
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(googleRefreshFn).not.toHaveBeenCalled();
+      expect(vaultWriteFn).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        authType: ConnectorAuthTypeENUM.GOOGLE_OAUTH2,
+        creds: { refreshToken: 'rt-platform', grantedScopes: SCOPES },
+      });
+      const creds = (result as { creds: Record<string, unknown> }).creds;
+      expect(creds.accessToken).toBeUndefined();
+      expect(creds.clientSecret).toBeUndefined();
+    });
+
+    it('BYO: refreshes in svc and returns ONLY accessToken + clientId (no clientSecret, no refreshToken)', async () => {
+      const instance = buildGoogleInstance({
+        metadata: { clientId: 'byo-client', grantedScopes: SCOPES },
+      });
+      const vaultValue = JSON.stringify({ refreshToken: 'rt-byo', clientSecret: 'g-secret' });
+      const { svc, googleRefreshFn, vaultWriteFn } = build({ instance, vaultValue });
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      // svc performed the refresh with the user's client_id/secret + refresh token.
+      expect(googleRefreshFn).toHaveBeenCalledWith({
+        clientId: 'byo-client',
+        clientSecret: 'g-secret',
+        refreshToken: 'rt-byo',
+      });
+      expect(result).toMatchObject({
+        authType: ConnectorAuthTypeENUM.GOOGLE_OAUTH2,
+        creds: { clientId: 'byo-client', accessToken: 'fresh-google-token', grantedScopes: SCOPES },
+      });
+      const creds = (result as { creds: Record<string, unknown> }).creds;
+      expect(creds.clientSecret).toBeUndefined();
+      expect(creds.refreshToken).toBeUndefined();
+
+      // Persisted: clientSecret + refreshToken preserved untouched (Google does
+      // not rotate the refresh token), accessToken + expiry written.
+      expect(vaultWriteFn).toHaveBeenCalledTimes(1);
+      const writtenPayload = JSON.parse((vaultWriteFn.mock.calls[0] as unknown[])[1] as string) as Record<string, unknown>;
+      expect(writtenPayload).toMatchObject({
+        clientSecret: 'g-secret',
+        refreshToken: 'rt-byo',
+        accessToken: 'fresh-google-token',
+      });
+      expect(typeof writtenPayload.accessTokenExpiresAt).toBe('number');
+    });
+
+    it('BYO expiry-aware: reuses a still-valid cached accessToken WITHOUT refreshing or writing', async () => {
+      const farFuture = Date.now() + 60 * 60 * 1000; // 1h out, past the 10-min margin
+      const instance = buildGoogleInstance({
+        metadata: { clientId: 'byo-client', grantedScopes: SCOPES },
+      });
+      const vaultValue = JSON.stringify({
+        refreshToken: 'rt-byo',
+        clientSecret: 'g-secret',
+        accessToken: 'cached-valid-google',
+        accessTokenExpiresAt: farFuture,
+      });
+      const { svc, googleRefreshFn, vaultWriteFn } = build({ instance, vaultValue });
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(googleRefreshFn).not.toHaveBeenCalled();
+      expect(vaultWriteFn).not.toHaveBeenCalled();
+      expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('cached-valid-google');
+    });
+
+    it('BYO: a stale cached accessToken (past the safety margin) triggers a fresh refresh', async () => {
+      const instance = buildGoogleInstance({
+        metadata: { clientId: 'byo-client', grantedScopes: SCOPES },
+      });
+      const vaultValue = JSON.stringify({
+        refreshToken: 'rt-byo',
+        clientSecret: 'g-secret',
+        accessToken: 'cached-stale-google',
+        accessTokenExpiresAt: Date.now() + 60 * 1000, // 1 min out — inside the 10-min margin
+      });
+      const { svc, googleRefreshFn } = build({ instance, vaultValue });
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+      expect(googleRefreshFn).toHaveBeenCalledTimes(1);
+      expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('fresh-google-token');
+    });
+
+    it('BYO with clientSecret but no clientId: fails fast (cannot refresh); error carries no secret', async () => {
+      // Corrupt/degenerate state — the create path always stores clientId. The
+      // guard avoids sending an empty client_id to Google (opaque invalid_client).
+      const instance = buildGoogleInstance({ metadata: { grantedScopes: SCOPES } }); // no clientId
+      const vaultValue = JSON.stringify({ refreshToken: 'rt-byo', clientSecret: 'g-secret' });
+      const { svc, googleRefreshFn } = build({ instance, vaultValue });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow(/missing clientId/);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.not.toThrow(/g-secret/);
+      expect(googleRefreshFn).not.toHaveBeenCalled();
+    });
+
+    it('BYO: still resolves (does not throw) when the persist-write fails — in-memory token is returned', async () => {
+      const instance = buildGoogleInstance({
+        metadata: { clientId: 'byo-client', grantedScopes: SCOPES },
+      });
+      const vaultValue = JSON.stringify({ refreshToken: 'rt-byo', clientSecret: 'g-secret' });
+      const { svc, vault } = build({ instance, vaultValue });
+      (vault.write as jest.Mock).mockRejectedValueOnce(new Error('vault_write_unavailable'));
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+      expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('fresh-google-token');
     });
   });
 
