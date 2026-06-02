@@ -12,6 +12,10 @@ const base = require('./jest.base.cjs');
 /** @type {import('jest').Config} */
 module.exports = {
   ...base,
+  // Backstop the real-DB target: defaults an unset DB_NAME to the test DB and
+  // throws on any non-*_test DB. Guards a direct `jest --config jest-integration.cjs`
+  // that bypasses `npm run test:int` (which injects DB_NAME=kineticflux_svc_test).
+  setupFiles: [...base.setupFiles, '<rootDir>/../test/helpers/assertTestDb.ts'],
   testRegex: '.*\\.int-spec\\.ts$',
   testTimeout: 120000, // testcontainers Postgres boot + AppModule boot are slow
   maxWorkers: 1, // shared configured DB + sequential container boots

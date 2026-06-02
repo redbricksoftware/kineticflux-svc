@@ -5,6 +5,14 @@
 // Schema is migrations-only in every environment (the App's TypeOrmModule
 // always runs `migrationsRun: true`, never `synchronize`). Tests assume the
 // dev/test DB is already at latest migration.
+//
+// Loaded first (ES imports hoist): assertTestDb defaults an unset DB_NAME to the
+// test DB and throws if pointed at a non-*_test database — a hard backstop for a
+// direct `jest --config test/jest-e2e.json` that bypasses the npm script's
+// DB_NAME injection. The prior `dotenv/config` setupFiles entry has already
+// populated process.env by the time this module evaluates.
+import './helpers/assertTestDb.js';
+
 process.env.JWT_ACCESS_SECRET ??= 'e2e-access-secret-with-enough-entropy-for-prod-check';
 process.env.JWT_REFRESH_SECRET ??= 'e2e-refresh-secret-with-enough-entropy-for-prod-check';
 process.env.REDIS_URL ??= 'redis://localhost:6379';
@@ -94,7 +102,7 @@ IMDS_INTERCEPTORS();
 // Wrap nock.cleanAll() to re-register IMDS suppressors after each clean.
 // Individual suites call nock.cleanAll() to reset their own interceptors,
 // but the IMDS suppressors must survive to prevent cross-suite crashes.
-const originalCleanAll = nock.cleanAll.bind(nock);
+const originalCleanAll = nock.cleanAll;
 (nock as typeof nock & { cleanAll: typeof nock.cleanAll }).cleanAll = function wrappedCleanAll() {
   originalCleanAll();
   IMDS_INTERCEPTORS();
