@@ -21,6 +21,8 @@ import {
   OrgBudgetConfigDTO,
   OrgRowDTO,
   OrgWebhooksDTO,
+  PublicLlmDTO,
+  PublicModelDTO,
   SetModelPriceDTO,
   SystemEnvDTO,
   UpdateOrgBudgetConfigDTO,
@@ -251,15 +253,40 @@ export class AdminTokenSvcController {
     return this.client.adminGet('/v1/admin/billing-exports', { cursor, status });
   }
 
+  // ─── CAT-2: Admin catalog list routes ───────────────────────────────
+  // NOTE: These proxy the *public* catalog shape (PublicLlmDTO/PublicModelDTO)
+  // because token-svc has no admin-shaped catalog list endpoint. As a result,
+  // retired/inactive entries that exist only in the admin catalog rows won't
+  // appear here — that would require a token-svc enhancement (out of scope).
+
+  @Get('catalog/llms')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'List catalog LLMs (admin)' })
+  @ApiOkResponse({ description: 'Envelope: { items: PublicLlmDTO[], nextCursor: null }.' })
+  async listCatalogLlms(): Promise<{ items: PublicLlmDTO[]; nextCursor: null }> {
+    const items = await this.client.adminGet<PublicLlmDTO[]>('/v1/catalog/llms');
+    return { items, nextCursor: null };
+  }
+
+  @Get('catalog/models')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'List catalog models (admin, filterable by llm slug)' })
+  @ApiQuery({ name: 'llm', required: false, type: String })
+  @ApiOkResponse({ description: 'Envelope: { items: PublicModelDTO[], nextCursor: null }.' })
+  async listCatalogModels(@Query('llm') llm?: string): Promise<{ items: PublicModelDTO[]; nextCursor: null }> {
+    const items = await this.client.adminGet<PublicModelDTO[]>('/v1/catalog/models', { llm });
+    return { items, nextCursor: null };
+  }
+
   // ─── T22: Catalog price history ─────────────────────────────────────
 
   @Get('catalog/models/:id/prices')
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
   @ApiOperation({ summary: 'Price history for a model (newest first)' })
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
-  @ApiOkResponse({ type: [ModelPriceRowDTO] })
-  async modelPriceHistory(@Param('id', ParseUUIDPipe) id: string): Promise<ModelPriceRowDTO[]> {
-    return this.client.adminGet<ModelPriceRowDTO[]>(`/v1/admin/catalog/models/${id}/prices`);
+  @ApiOkResponse({ description: 'Envelope: { items: ModelPriceRowDTO[], nextCursor: string | null }.' })
+  async modelPriceHistory(@Param('id', ParseUUIDPipe) id: string): Promise<{ items: ModelPriceRowDTO[]; nextCursor: string | null }> {
+    return this.client.adminGet<{ items: ModelPriceRowDTO[]; nextCursor: string | null }>(`/v1/admin/catalog/models/${id}/prices`);
   }
 
   // ─── CSV stream pass-through ─────────────────────────────────────────

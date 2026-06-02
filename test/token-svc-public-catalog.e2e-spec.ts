@@ -7,7 +7,7 @@ import request from 'supertest';
 import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { GlobalExceptionFilter } from '../src/exception.filter.js';
-import { PublicLlmDTO } from '../src/token-svc/dto/index.js';
+import type { PublicLlmDTO } from '../src/token-svc/dto/index.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer, jsonBody } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
@@ -45,12 +45,14 @@ describe('Token-svc proxy — public catalog (e2e)', () => {
 
   afterEach(() => nock.cleanAll());
 
-  it('GET /token-svc/catalog/llms returns upstream list', async () => {
+  it('GET /token-svc/catalog/llms returns upstream list wrapped in envelope', async () => {
     tokenSvcAdminNock()
       .get('/v1/catalog/llms')
       .reply(200, [{ slug: 'anthropic', displayName: 'Anthropic' }]);
     const res = await request(httpServer(app)).get('/token-svc/catalog/llms').set('Authorization', `Bearer ${memberA.accessToken}`).expect(200);
-    expect(jsonBody<PublicLlmDTO[]>(res)[0].slug).toBe('anthropic');
+    const body = jsonBody<{ items: PublicLlmDTO[]; nextCursor: null }>(res);
+    expect(body.items[0].slug).toBe('anthropic');
+    expect(body.nextCursor).toBeNull();
   });
 
   it('GET /token-svc/catalog/models forwards llm filter', async () => {
