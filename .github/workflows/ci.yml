@@ -63,11 +63,6 @@ jobs:
             sleep 20
           done
           echo "::error::npm ci failed after 3 attempts"; exit 1
-      # Lint is intentionally NOT gated yet: the shared @kineticflux/eslint-config
-      # keeps no-unsafe-* at error and the real-typing burndown is still pending
-      # (~7.7k violations), so `npm run lint` is red by design. It also must not be
-      # the first step or it skips typecheck/build/unit. Re-add a lint job once the
-      # burndown lands. (Same call as the runner workflow.)
       - run: npm run typecheck
       - run: npm run build
       - name: Unit tests
@@ -77,6 +72,11 @@ jobs:
         env:
           NODE_ENV: test
         run: npm test
+      # Lint runs LAST so a failure here never masks a typecheck/build/unit break.
+      # The no-unsafe-* real-typing burndown has landed (the prior "~7.7k
+      # violations, red by design" was a stale tsconfig projectService cascade,
+      # since fixed), so `npm run lint` is green and gates again.
+      - run: npm run lint
 
   migrate-check:
     name: migrate · enum-drift (postgres 18)
