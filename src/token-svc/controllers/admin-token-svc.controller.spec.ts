@@ -17,7 +17,7 @@ import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator.js'
 import { AdminTokenSvcController } from './admin-token-svc.controller.js';
 import { TokenSvcClientService } from '../services/token-svc-client.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import type { ModelPriceRowDTO } from '../dto/index.js';
+import type { ModelPriceRowDTO, PublicLlmDTO, PublicModelDTO, PublicModelPriceDTO } from '../dto/index.js';
 
 describe('AdminTokenSvcController — catalog routes', () => {
   let controller: AdminTokenSvcController;
@@ -53,18 +53,23 @@ describe('AdminTokenSvcController — catalog routes', () => {
   // ─── CAT-2: GET admin/token-svc/catalog/llms ───────────────────────────────
 
   describe('GET catalog/llms (CAT-2)', () => {
-    it('wraps token-svc bare array into { items, nextCursor: null }', async () => {
-      const llms = [{ slug: 'anthropic', displayName: 'Anthropic' }];
-      clientMock.adminGet.mockResolvedValueOnce(llms);
+    it('forwards the token-svc envelope unchanged (no double-wrap)', async () => {
+      const llm: PublicLlmDTO = { id: 'llm-uuid-1', slug: 'anthropic', displayName: 'Anthropic' };
+      const envelope = { items: [llm], nextCursor: null };
+      clientMock.adminGet.mockResolvedValueOnce(envelope);
 
       const result = await controller.listCatalogLlms();
 
-      expect(result).toEqual({ items: llms, nextCursor: null });
+      expect(result).toBe(envelope);
+      expect(result.items[0].id).toBe('llm-uuid-1');
+      expect(result.items[0].slug).toBe('anthropic');
+      expect(result.nextCursor).toBeNull();
       expect(clientMock.adminGet).toHaveBeenCalledWith('/v1/catalog/llms');
     });
 
-    it('returns { items: [], nextCursor: null } for an empty catalog', async () => {
-      clientMock.adminGet.mockResolvedValueOnce([]);
+    it('returns the empty-items envelope when token-svc returns { items: [], nextCursor: null }', async () => {
+      const envelope = { items: [] as PublicLlmDTO[], nextCursor: null };
+      clientMock.adminGet.mockResolvedValueOnce(envelope);
 
       const result = await controller.listCatalogLlms();
 
@@ -82,18 +87,46 @@ describe('AdminTokenSvcController — catalog routes', () => {
   // ─── CAT-2: GET admin/token-svc/catalog/models ────────────────────────────
 
   describe('GET catalog/models (CAT-2)', () => {
-    it('wraps token-svc bare array into { items, nextCursor: null }', async () => {
-      const models = [{ llm: 'anthropic', slug: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6', currentPrice: null }];
-      clientMock.adminGet.mockResolvedValueOnce(models);
+    it('forwards the token-svc envelope unchanged (no double-wrap)', async () => {
+      const price: PublicModelPriceDTO = {
+        id: 'price-uuid-1',
+        modelId: 'model-uuid-1',
+        inputMicroCentsPerToken: '300',
+        outputMicroCentsPerToken: '1500',
+        cacheWriteMicroCentsPerToken: '375',
+        cacheReadMicroCentsPerToken: '30',
+        currency: 'USD',
+        effectiveFrom: '2026-01-01T00:00:00.000Z',
+        effectiveTo: null,
+      };
+      const model: PublicModelDTO = {
+        id: 'model-uuid-1',
+        llmId: 'llm-uuid-1',
+        slug: 'claude-sonnet-4-6',
+        displayName: 'Claude Sonnet 4.6',
+        isActive: true,
+        retiredAt: null,
+        currentPrice: price,
+        llm: { id: 'llm-uuid-1', slug: 'anthropic', displayName: 'Anthropic' },
+      };
+      const envelope = { items: [model], nextCursor: null };
+      clientMock.adminGet.mockResolvedValueOnce(envelope);
 
       const result = await controller.listCatalogModels();
 
-      expect(result).toEqual({ items: models, nextCursor: null });
+      expect(result).toBe(envelope);
+      expect(result.items[0].id).toBe('model-uuid-1');
+      expect(result.items[0].llmId).toBe('llm-uuid-1');
+      expect(result.items[0].isActive).toBe(true);
+      expect(result.items[0].retiredAt).toBeNull();
+      expect(result.items[0].llm?.slug).toBe('anthropic');
+      expect(result.nextCursor).toBeNull();
       expect(clientMock.adminGet).toHaveBeenCalledWith('/v1/catalog/models', { llm: undefined });
     });
 
     it('passes llm filter query param through to token-svc', async () => {
-      clientMock.adminGet.mockResolvedValueOnce([]);
+      const envelope = { items: [] as PublicModelDTO[], nextCursor: null };
+      clientMock.adminGet.mockResolvedValueOnce(envelope);
 
       await controller.listCatalogModels('anthropic');
 

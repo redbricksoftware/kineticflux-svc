@@ -2,15 +2,15 @@
  * Unit tests for PublicCatalogController.
  *
  * Strategy: mock TokenSvcClientService; bypass guards; call controller methods
- * directly. The key invariant under test is that both list methods wrap the
- * bare array returned by token-svc into a { items, nextCursor: null } envelope
- * so that token-svc-ui's `.data.items.map(...)` does not crash (CAT-1).
+ * directly. The key invariant under test is that both list methods forward the
+ * { items, nextCursor } envelope returned by token-svc unchanged (pass-through),
+ * rather than double-wrapping it (CAT-1 fix).
  */
 import { Test, TestingModule } from '@nestjs/testing';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PublicCatalogController } from './public-catalog.controller.js';
 import { TokenSvcClientService } from '../services/token-svc-client.service.js';
-import type { PublicLlmDTO, PublicModelDTO } from '../dto/index.js';
+import type { PublicLlmDTO, PublicModelDTO, PublicModelPriceDTO } from '../dto/index.js';
 
 describe('PublicCatalogController', () => {
   let controller: PublicCatalogController;
@@ -33,22 +33,36 @@ describe('PublicCatalogController', () => {
   // ─── GET catalog/llms ──────────────────────────────────────────────────────
 
   describe('GET llms', () => {
-    it('wraps bare array from token-svc into { items, nextCursor: null }', async () => {
-      const llm: PublicLlmDTO = { slug: 'anthropic', displayName: 'Anthropic' };
-      clientMock.adminGet.mockResolvedValueOnce([llm]);
+    it('forwards the token-svc envelope unchanged (no double-wrap)', async () => {
+      const llm: PublicLlmDTO = { id: 'llm-uuid-1', slug: 'anthropic', displayName: 'Anthropic' };
+      const envelope = { items: [llm], nextCursor: null };
+      clientMock.adminGet.mockResolvedValueOnce(envelope);
 
       const result = await controller.llms();
 
-      expect(result).toEqual({ items: [llm], nextCursor: null });
+      expect(result).toBe(envelope);
+      expect(result.items[0].id).toBe('llm-uuid-1');
+      expect(result.items[0].slug).toBe('anthropic');
+      expect(result.nextCursor).toBeNull();
       expect(clientMock.adminGet).toHaveBeenCalledWith('/v1/catalog/llms');
     });
 
-    it('returns { items: [], nextCursor: null } when token-svc returns an empty array', async () => {
-      clientMock.adminGet.mockResolvedValueOnce([]);
+    it('returns the empty-items envelope when token-svc returns { items: [], nextCursor: null }', async () => {
+      const envelope = { items: [] as PublicLlmDTO[], nextCursor: null };
+      clientMock.adminGet.mockResolvedValueOnce(envelope);
 
       const result = await controller.llms();
 
       expect(result).toEqual({ items: [], nextCursor: null });
+    });
+
+    it('preserves a non-null nextCursor from the upstream envelope', async () => {
+      const envelope = { items: [] as PublicLlmDTO[], nextCursor: 'cursor-xyz' };
+      clientMock.adminGet.mockResolvedValueOnce(envelope);
+
+      const result = await controller.llms();
+
+      expect(result.nextCursor).toBe('cursor-xyz');
     });
 
     it('propagates upstream errors to the caller', async () => {
@@ -62,35 +76,71 @@ describe('PublicCatalogController', () => {
   // ─── GET catalog/models ─────────────────────────────────────────────────────
 
   describe('GET models', () => {
-    it('wraps bare array from token-svc into { items, nextCursor: null }', async () => {
+    it('forwards the token-svc envelope unchanged (no double-wrap)', async () => {
+      const price: PublicModelPriceDTO = {
+        id: 'price-uuid-1',
+        modelId: 'model-uuid-1',
+        inputMicroCentsPerToken: '300',
+        outputMicroCentsPerToken: '1500',
+        cacheWriteMicroCentsPerToken: '375',
+        cacheReadMicroCentsPerToken: '30',
+        currency: 'USD',
+        effectiveFrom: '2026-01-01T00:00:00.000Z',
+        effectiveTo: null,
+      };
       const model: PublicModelDTO = {
-        llm: 'anthropic',
+        id: 'model-uuid-1',
+        llmId: 'llm-uuid-1',
         slug: 'claude-sonnet-4-6',
         displayName: 'Claude Sonnet 4.6',
-        currentPrice: { inputMicroCentsPerToken: '300', outputMicroCentsPerToken: '1500', cacheWriteMicroCentsPerToken: '0', cacheReadMicroCentsPerToken: '0', currency: 'USD', effectiveFrom: '2026-01-01T00:00:00.000Z' },
+        isActive: true,
+        retiredAt: null,
+        currentPrice: price,
+        llm: { id: 'llm-uuid-1', slug: 'anthropic', displayName: 'Anthropic' },
       };
-      clientMock.adminGet.mockResolvedValueOnce([model]);
+      const envelope = { items: [model], nextCursor: null };
+      clientMock.adminGet.mockResolvedValueOnce(envelope);
 
       const result = await controller.models();
 
-      expect(result).toEqual({ items: [model], nextCursor: null });
+      expect(result).toBe(envelope);
+      expect(result.items[0].id).toBe('model-uuid-1');
+      expect(result.items[0].llmId).toBe('llm-uuid-1');
+      expect(result.items[0].isActive).toBe(true);
+      expect(result.items[0].retiredAt).toBeNull();
+      expect(result.items[0].llm?.slug).toBe('anthropic');
+      expect(result.nextCursor).toBeNull();
       expect(clientMock.adminGet).toHaveBeenCalledWith('/v1/catalog/models', { llm: undefined });
     });
 
     it('passes the llm query param through to token-svc', async () => {
-      clientMock.adminGet.mockResolvedValueOnce([]);
+      const envelope = { items: [] as PublicModelDTO[], nextCursor: null };
+      clientMock.adminGet.mockResolvedValueOnce(envelope);
 
       await controller.models('gpt-4o');
 
       expect(clientMock.adminGet).toHaveBeenCalledWith('/v1/catalog/models', { llm: 'gpt-4o' });
     });
 
-    it('returns { items: [], nextCursor: null } when token-svc returns an empty array', async () => {
-      clientMock.adminGet.mockResolvedValueOnce([]);
+    it('handles model with null currentPrice and null llm', async () => {
+      const model: PublicModelDTO = {
+        id: 'model-uuid-2',
+        llmId: 'llm-uuid-2',
+        slug: 'retired-model',
+        displayName: 'Retired Model',
+        isActive: false,
+        retiredAt: '2025-12-01T00:00:00.000Z',
+        currentPrice: null,
+        llm: null,
+      };
+      const envelope = { items: [model], nextCursor: null };
+      clientMock.adminGet.mockResolvedValueOnce(envelope);
 
       const result = await controller.models('unknown-slug');
 
-      expect(result).toEqual({ items: [], nextCursor: null });
+      expect(result.items[0].isActive).toBe(false);
+      expect(result.items[0].currentPrice).toBeNull();
+      expect(result.items[0].llm).toBeNull();
     });
 
     it('propagates upstream errors to the caller', async () => {

@@ -262,20 +262,18 @@ export class AdminTokenSvcController {
   @Get('catalog/llms')
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
   @ApiOperation({ summary: 'List catalog LLMs (admin)' })
-  @ApiOkResponse({ description: 'Envelope: { items: PublicLlmDTO[], nextCursor: null }.' })
-  async listCatalogLlms(): Promise<{ items: PublicLlmDTO[]; nextCursor: null }> {
-    const items = await this.client.adminGet<PublicLlmDTO[]>('/v1/catalog/llms');
-    return { items, nextCursor: null };
+  @ApiOkResponse({ description: 'Envelope: { items: PublicLlmDTO[], nextCursor }.' })
+  async listCatalogLlms(): Promise<{ items: PublicLlmDTO[]; nextCursor: string | null }> {
+    return this.client.adminGet<{ items: PublicLlmDTO[]; nextCursor: string | null }>('/v1/catalog/llms');
   }
 
   @Get('catalog/models')
   @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
   @ApiOperation({ summary: 'List catalog models (admin, filterable by llm slug)' })
   @ApiQuery({ name: 'llm', required: false, type: String })
-  @ApiOkResponse({ description: 'Envelope: { items: PublicModelDTO[], nextCursor: null }.' })
-  async listCatalogModels(@Query('llm') llm?: string): Promise<{ items: PublicModelDTO[]; nextCursor: null }> {
-    const items = await this.client.adminGet<PublicModelDTO[]>('/v1/catalog/models', { llm });
-    return { items, nextCursor: null };
+  @ApiOkResponse({ description: 'Envelope: { items: PublicModelDTO[], nextCursor }.' })
+  async listCatalogModels(@Query('llm') llm?: string): Promise<{ items: PublicModelDTO[]; nextCursor: string | null }> {
+    return this.client.adminGet<{ items: PublicModelDTO[]; nextCursor: string | null }>('/v1/catalog/models', { llm });
   }
 
   // ─── T22: Catalog price history ─────────────────────────────────────

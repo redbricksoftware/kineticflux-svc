@@ -48,16 +48,25 @@ describe('Token-svc proxy — public catalog (e2e)', () => {
   it('GET /token-svc/catalog/llms returns upstream list wrapped in envelope', async () => {
     tokenSvcAdminNock()
       .get('/v1/catalog/llms')
-      .reply(200, [{ slug: 'anthropic', displayName: 'Anthropic' }]);
+      .reply(200, { items: [{ id: 'llm-uuid-1', slug: 'anthropic', displayName: 'Anthropic' }], nextCursor: null });
     const res = await request(httpServer(app)).get('/token-svc/catalog/llms').set('Authorization', `Bearer ${memberA.accessToken}`).expect(200);
     const body = jsonBody<{ items: PublicLlmDTO[]; nextCursor: null }>(res);
     expect(body.items[0].slug).toBe('anthropic');
     expect(body.nextCursor).toBeNull();
   });
 
-  it('GET /token-svc/catalog/models forwards llm filter', async () => {
-    tokenSvcAdminNock().get('/v1/catalog/models').query({ llm: 'anthropic' }).reply(200, []);
-    await request(httpServer(app)).get('/token-svc/catalog/models?llm=anthropic').set('Authorization', `Bearer ${memberA.accessToken}`).expect(200);
+  it('GET /token-svc/catalog/models forwards llm filter and returns envelope', async () => {
+    tokenSvcAdminNock()
+      .get('/v1/catalog/models')
+      .query({ llm: 'anthropic' })
+      .reply(200, {
+        items: [{ id: 'model-uuid-1', llmId: 'llm-uuid-1', slug: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6', isActive: true, retiredAt: null, currentPrice: null, llm: null }],
+        nextCursor: null,
+      });
+    const res = await request(httpServer(app)).get('/token-svc/catalog/models?llm=anthropic').set('Authorization', `Bearer ${memberA.accessToken}`).expect(200);
+    const body = jsonBody<{ items: unknown[]; nextCursor: null }>(res);
+    expect(Array.isArray(body.items)).toBe(true);
+    expect(body.nextCursor).toBeNull();
   });
 
   it('GET /token-svc/catalog/llms returns 401 when no JWT', async () => {

@@ -21,18 +21,16 @@ export class PublicCatalogController {
 
   @Get('llms')
   @ApiOperation({ summary: 'List LLMs in the public catalog' })
-  @ApiOkResponse({ description: 'Envelope: { items: PublicLlmDTO[], nextCursor: null }.' })
-  async llms(): Promise<{ items: PublicLlmDTO[]; nextCursor: null }> {
-    const items = await this.client.adminGet<PublicLlmDTO[]>('/v1/catalog/llms');
-    return { items, nextCursor: null };
+  @ApiOkResponse({ description: 'Envelope: { items: PublicLlmDTO[], nextCursor }.' })
+  async llms(): Promise<{ items: PublicLlmDTO[]; nextCursor: string | null }> {
+    return this.client.adminGet<{ items: PublicLlmDTO[]; nextCursor: string | null }>('/v1/catalog/llms');
   }
 
   @Get('models')
   @ApiOperation({ summary: 'List models in the public catalog (filterable by llm slug)' })
   @ApiQuery({ name: 'llm', required: false, type: String })
-  @ApiOkResponse({ description: 'Envelope: { items: PublicModelDTO[], nextCursor: null }.' })
-  async models(@Query('llm') llm?: string): Promise<{ items: PublicModelDTO[]; nextCursor: null }> {
-    const items = await this.client.adminGet<PublicModelDTO[]>('/v1/catalog/models', { llm });
-    return { items, nextCursor: null };
+  @ApiOkResponse({ description: 'Envelope: { items: PublicModelDTO[], nextCursor }.' })
+  async models(@Query('llm') llm?: string): Promise<{ items: PublicModelDTO[]; nextCursor: string | null }> {
+    return this.client.adminGet<{ items: PublicModelDTO[]; nextCursor: string | null }>('/v1/catalog/models', { llm });
   }
 }
