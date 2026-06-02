@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch: # manual trigger for the heavy e2e tier
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -48,6 +49,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '25' # standardize dev/CI on node 25 (runner engines now >=24; matches local runtime)
+          cache: npm
       - name: Authenticate git for private @kineticflux deps
         run: |
           for u in "https://github.com/" "git@github.com:" "ssh://git@github.com/"; do
@@ -108,6 +110,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '25'
+          cache: npm
       - name: Authenticate git for private @kineticflux deps
         run: |
           for u in "https://github.com/" "git@github.com:" "ssh://git@github.com/"; do
@@ -138,7 +141,12 @@ jobs:
     # NOTE (int tier): the 4 *.int-spec.ts specs (npm run test:int) are not yet wired
     # here — their Vault story differs (no global-setup-vault). Tracked as follow-up;
     # the e2e tier already exercises the DB/Redis/Vault integration surface.
-    name: e2e (postgres + redis + vault-testcontainer)
+    name: e2e (manual — postgres + redis + vault-testcontainer)
+    # Heavy tier (~28 min) — runs ONLY on manual dispatch (workflow_dispatch), not per
+    # push (pre-prod cost call). Trigger from Actions → "Run workflow", or `gh workflow
+    # run CI -R redbricksoftware/kineticflux-svc`. The per-push gate (check +
+    # migrate-check) still catches type/build/unit/enum-drift breaks cheaply.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -182,6 +190,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '25'
+          cache: npm
       - name: Authenticate git for private @kineticflux deps
         run: |
           for u in "https://github.com/" "git@github.com:" "ssh://git@github.com/"; do
