@@ -29,6 +29,7 @@
     "test:e2e:webhook-deliverability": "NODE_OPTIONS=--experimental-vm-modules NODE_ENV=test DB_NAME=kineticflux_svc_test DB_READ_NAME=kineticflux_svc_test jest --config ./test/jest-e2e.json --testPathPatterns=platform-webhook-deliverability",
     "test:e2e:build-fixtures": "tsc --ignoreConfig --module nodenext --moduleResolution nodenext --ignoreDeprecations 6.0 --target ES2022 --esModuleInterop --skipLibCheck --outDir test/helpers test/helpers/echoComponent.ts test/helpers/adpStubComponent.ts test/helpers/vaultTestcontainer.ts",
     "pretest:e2e": "npm run test:e2e:build-fixtures",
+    "pretest:int": "npm run test:e2e:build-fixtures",
     "migration:generate": "typeorm-ts-node-esm migration:generate -d src/data-source.ts",
     "migration:run": "typeorm-ts-node-esm migration:run -d src/data-source.ts",
     "migration:revert": "typeorm-ts-node-esm migration:revert -d src/data-source.ts"
