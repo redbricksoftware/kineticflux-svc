@@ -16,6 +16,8 @@ import { SugarcrmTokenService } from '../services/sugarcrmToken.service.js';
 import { ZoominfoTokenService } from '../services/zoominfoToken.service.js';
 import { AnaplanTokenService } from '../services/anaplanToken.service.js';
 import { OneloginTokenService } from '../services/oneloginToken.service.js';
+import { MicrosoftTokenService } from '../services/microsoftToken.service.js';
+import { GenericHttpTokenService } from '../services/genericHttpToken.service.js';
 
 /**
  * True iff the schema field is one of the secret-typed primitives that
@@ -28,6 +30,15 @@ function isVaultField(field: { type: string } | undefined): boolean {
   if (!field) return false;
   return field.type === 'password' || field.type === 'file' || field.type === 'pem';
 }
+
+/**
+ * Reuse a previously-refreshed Microsoft access token only when it has at
+ * least this much validity left. Chosen comfortably larger than the runner's
+ * connector-resolver cache TTL (15 min) so a token reused at resolve-time
+ * cannot expire mid-run, while still avoiding a token round-trip + Vault write
+ * on every resolve (the Q1 "expiry-aware" decision).
+ */
+const MICROSOFT_TOKEN_EXPIRY_SAFETY_MS = 10 * 60 * 1000;
 
 /**
  * Pull a required string field out of the merged metadata + vault view. If
@@ -463,7 +474,12 @@ export interface ResolvedGitHubAppCredentials {
 /**
  * Microsoft 365 OAuth2 credentials (authType=MICROSOFT_OAUTH2).
  * tenantId and clientId are non-sensitive — live on instance.metadata.
- * clientSecret, accessToken, and refreshToken are the Vault-backed secrets.
+ * `accessToken` is the short-lived bearer token svc refreshes JIT at resolve.
+ * clientSecret and refreshToken STAY IN SVC (Vault) — they are never forwarded
+ * to the runner. svc performs the `refresh_token` grant in
+ * `materialiseMicrosoftOAuth2` (see `MicrosoftTokenService`); the runner used
+ * to refresh on a 401 with the forwarded secret, but that secret no longer
+ * crosses the boundary (matches the SugarCRM/PayPal svc-mints-only invariant).
  * grantedScopes is optional metadata (space-separated string).
  * dataverseUrl is optional metadata used only by the dynamics365 vendor
  * (per-org Web API base URL + OAuth scope source). m365 and power-bi
@@ -472,9 +488,7 @@ export interface ResolvedGitHubAppCredentials {
 export interface ResolvedMicrosoftOAuth2Credentials {
   readonly tenantId: string;
   readonly clientId: string;
-  readonly clientSecret: string;
   readonly accessToken: string;
-  readonly refreshToken: string;
   readonly grantedScopes?: string;
   readonly dataverseUrl?: string;
 }
@@ -998,11 +1012,18 @@ export interface ResolvedGenericHttpApiKeyCredentials {
   readonly headerName: string;
   readonly value: string;
 }
+/**
+ * generic_http (BYO) OAuth2 client-credentials envelope.
+ *
+ * svc mints the token JIT at resolve-time against the user-supplied tokenUrl
+ * (see `materialiseGenericHttpOAuth2` + `GenericHttpTokenService`) and forwards
+ * ONLY the short-lived `accessToken`. clientId / clientSecret / tokenUrl /
+ * scopes STAY IN SVC (Vault + metadata) — the runner used to mint the token
+ * itself with the forwarded secret, but none of that material crosses the
+ * boundary anymore.
+ */
 export interface ResolvedGenericHttpOAuth2ClientCredentialsCredentials {
-  readonly clientId: string;
-  readonly clientSecret: string;
-  readonly tokenUrl: string;
-  readonly scopes?: string;
+  readonly accessToken: string;
 }
 
 /**
@@ -1403,6 +1424,8 @@ export class ConnectorInstanceInternalService {
     private readonly zoominfoToken: ZoominfoTokenService,
     private readonly anaplanToken: AnaplanTokenService,
     private readonly oneloginToken: OneloginTokenService,
+    private readonly microsoftToken: MicrosoftTokenService,
+    private readonly genericHttpToken: GenericHttpTokenService,
     @InjectRepository(FlowRun, 'read')
     private readonly flowRunRead: Repository<FlowRun>,
   ) {}
@@ -1568,7 +1591,7 @@ export class ConnectorInstanceInternalService {
           return {
             vendor: 'generic_http',
             authType: ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS,
-            creds: this.materialiseGenericHttpOAuth2(connectorInstanceId, instance, parsed),
+            creds: await this.materialiseGenericHttpOAuth2(connectorInstanceId, instance, parsed),
           };
         default:
           throw new BadRequestException(`generic_http does not support authType='${authType}'`);
@@ -1739,7 +1762,7 @@ export class ConnectorInstanceInternalService {
     }
 
     if (authType === ConnectorAuthTypeENUM.MICROSOFT_OAUTH2) {
-      const creds = this.materialiseMicrosoftOAuth2(connectorInstanceId, instance, parsed);
+      const creds = await this.materialiseMicrosoftOAuth2(connectorInstanceId, instance, parsed, secretRef, vendor);
       return { authType: ConnectorAuthTypeENUM.MICROSOFT_OAUTH2, creds };
     }
 
@@ -2775,7 +2798,7 @@ export class ConnectorInstanceInternalService {
 
   // ─── M365 materialiser ───────────────────────────────────────────────────
 
-  private materialiseMicrosoftOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedMicrosoftOAuth2Credentials {
+  private async materialiseMicrosoftOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>, secretRef: SecretRef, vendor: string | undefined): Promise<ResolvedMicrosoftOAuth2Credentials> {
     // tenantId and clientId are type='text' → instance.metadata.
     // clientSecret, accessToken, refreshToken are type='password' → Vault payload (parsed).
     // grantedScopes is optional type='text' → instance.metadata.
@@ -2792,34 +2815,125 @@ export class ConnectorInstanceInternalService {
     if (typeof merged.clientSecret !== 'string' || !merged.clientSecret) {
       throw new BadRequestException(`M365 vault secret for ConnectorInstance ${connectorInstanceId} is missing clientSecret`);
     }
-    if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
-      throw new BadRequestException(`M365 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
-    }
     if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
       throw new BadRequestException(`M365 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
     }
 
-    const result: ResolvedMicrosoftOAuth2Credentials = {
-      tenantId: merged.tenantId,
-      clientId: merged.clientId,
-      clientSecret: merged.clientSecret,
-      accessToken: merged.accessToken,
-      refreshToken: merged.refreshToken,
-    };
-
-    let enriched: ResolvedMicrosoftOAuth2Credentials = result;
-
-    if (typeof merged.grantedScopes === 'string' && merged.grantedScopes) {
-      enriched = { ...enriched, grantedScopes: merged.grantedScopes };
-    }
-
+    const tenantId = merged.tenantId;
+    const clientId = merged.clientId;
+    const clientSecret = merged.clientSecret;
+    const refreshToken = merged.refreshToken;
+    const grantedScopes = typeof merged.grantedScopes === 'string' && merged.grantedScopes ? merged.grantedScopes : undefined;
     // dataverseUrl flows through for the dynamics365 vendor only (instance
     // metadata field). m365 and power-bi instances leave it unset.
-    if (typeof merged.dataverseUrl === 'string' && merged.dataverseUrl) {
-      enriched = { ...enriched, dataverseUrl: merged.dataverseUrl };
+    const dataverseUrl = typeof merged.dataverseUrl === 'string' && merged.dataverseUrl ? merged.dataverseUrl : undefined;
+
+    // Vendor-aware refresh scope — matches the per-vendor runner scopes:
+    //   m365 → Graph, dynamics365 → Dataverse, power-bi → Power BI.
+    const scope = this.microsoftRefreshScope(connectorInstanceId, vendor, dataverseUrl);
+
+    // Q1 (expiry-aware): if a previously-refreshed accessToken is stored AND is
+    // still comfortably valid, hand it back unchanged — no token round-trip, no
+    // Vault write. `accessTokenExpiresAt` is populated by this method's own
+    // persistence path below; a freshly-connected instance has none, so the
+    // first resolve always refreshes (the original OAuth-callback accessToken
+    // is short-lived and usually already expired).
+    const storedAccessToken = typeof merged.accessToken === 'string' && merged.accessToken ? merged.accessToken : undefined;
+    const storedExpiresAt = this.parseEpochMs(merged.accessTokenExpiresAt);
+    const now = Date.now();
+    if (storedAccessToken && storedExpiresAt !== undefined && now < storedExpiresAt - MICROSOFT_TOKEN_EXPIRY_SAFETY_MS) {
+      return this.buildMicrosoftEnvelope(tenantId, clientId, storedAccessToken, grantedScopes, dataverseUrl);
     }
 
-    return enriched;
+    // Refresh in svc — clientSecret + refreshToken never leave svc. (The runner
+    // previously refreshed on a 401 with the forwarded secret; that secret no
+    // longer crosses the boundary.)
+    const refreshed = await this.microsoftToken.refresh({ tenantId, clientId, clientSecret, refreshToken, scope });
+    const accessTokenExpiresAt = now + refreshed.expiresInSec * 1000;
+
+    // Q2 (persist rotated token): write the refreshed accessToken, the
+    // (possibly Azure-rotated) refreshToken, and the computed expiry back to
+    // Vault so subsequent resolves reuse the token instead of re-refreshing,
+    // and so the rolling refresh-token chain is never broken. Best-effort: a
+    // write failure must NOT fail the run — the in-memory token is valid and
+    // the next resolve simply refreshes again.
+    //
+    // Concurrency: two simultaneous runs for one instance may both refresh and
+    // write (last-write-wins). Azure AD's refresh-token reuse grace window
+    // keeps the losing run's refresh token valid, so a race cannot strand the
+    // instance; the expiry-aware gate above makes this rare in steady state.
+    const updatedSecret: Record<string, unknown> = {
+      ...parsed,
+      accessToken: refreshed.accessToken,
+      refreshToken: refreshed.refreshToken,
+      accessTokenExpiresAt,
+    };
+    try {
+      await this.vault.write(secretRef.vaultPath, JSON.stringify(updatedSecret), {
+        organizationId: instance.organizationId,
+        secretRefId: secretRef.secretRefId,
+        actorType: SecretAccessActorTypeENUM.SYSTEM,
+        actorId: 'runner-credential-resolver',
+        source: SecretAccessSourceENUM.RUNNER,
+      });
+    } catch (err) {
+      this.logger.warn(`Microsoft token refresh persisted-write failed for ConnectorInstance ${connectorInstanceId} (continuing with in-memory token): ${(err as Error).message}`);
+    }
+
+    return this.buildMicrosoftEnvelope(tenantId, clientId, refreshed.accessToken, grantedScopes, dataverseUrl);
+  }
+
+  /** Vendor-specific Azure AD refresh scope. */
+  private microsoftRefreshScope(connectorInstanceId: string, vendor: string | undefined, dataverseUrl: string | undefined): string {
+    if (vendor === 'dynamics365') {
+      if (!dataverseUrl) {
+        throw new BadRequestException(`dynamics365 ConnectorInstance ${connectorInstanceId} is missing dataverseUrl metadata`);
+      }
+      // dataverseUrl is customer-supplied and forms the OAuth scope resource;
+      // require a well-formed HTTPS URL so a malformed value can't produce a
+      // garbage scope (secrev SEV-M). The runner separately SSRF-guards it as
+      // the API base URL via assertPublicUrl.
+      let parsedDataverse: URL;
+      try {
+        parsedDataverse = new URL(dataverseUrl);
+      } catch {
+        throw new BadRequestException(`dynamics365 ConnectorInstance ${connectorInstanceId} has a malformed dataverseUrl`);
+      }
+      if (parsedDataverse.protocol !== 'https:') {
+        throw new BadRequestException(`dynamics365 ConnectorInstance ${connectorInstanceId} dataverseUrl must be an https URL`);
+      }
+      // Mirror the runner's normaliseDataverseUrl: strip trailing slash +
+      // trailing /api/data/vX so we derive the resource scope from one input.
+      const base = dataverseUrl
+        .trim()
+        .replace(/\/+$/, '')
+        .replace(/\/api\/data\/v[0-9.]+$/, '');
+      return `${base}/.default`;
+    }
+    if (vendor === 'power-bi') {
+      return 'https://analysis.windows.net/powerbi/api/.default';
+    }
+    return 'https://graph.microsoft.com/.default';
+  }
+
+  /** Build the secret-free resolved envelope handed to the runner. */
+  private buildMicrosoftEnvelope(tenantId: string, clientId: string, accessToken: string, grantedScopes: string | undefined, dataverseUrl: string | undefined): ResolvedMicrosoftOAuth2Credentials {
+    let env: ResolvedMicrosoftOAuth2Credentials = { tenantId, clientId, accessToken };
+    if (grantedScopes) env = { ...env, grantedScopes };
+    if (dataverseUrl) env = { ...env, dataverseUrl };
+    return env;
+  }
+
+  /** Coerce a stored `accessTokenExpiresAt` (epoch ms number, or ISO/number string) to epoch ms. */
+  private parseEpochMs(value: unknown): number | undefined {
+    if (typeof value === 'number' && Number.isFinite(value)) return value;
+    if (typeof value === 'string' && value) {
+      const asNum = Number(value);
+      if (Number.isFinite(asNum)) return asNum;
+      const asDate = Date.parse(value);
+      if (Number.isFinite(asDate)) return asDate;
+    }
+    return undefined;
   }
 
   // ─── Snowflake materialisers ─────────────────────────────────────────────
@@ -2938,7 +3052,7 @@ export class ConnectorInstanceInternalService {
     return { headerName: meta.headerName, value };
   }
 
-  private materialiseGenericHttpOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedGenericHttpOAuth2ClientCredentialsCredentials {
+  private async materialiseGenericHttpOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): Promise<ResolvedGenericHttpOAuth2ClientCredentialsCredentials> {
     const clientId = parsed.clientId;
     const clientSecret = parsed.clientSecret;
     if (typeof clientId !== 'string' || !clientId) {
@@ -2951,15 +3065,18 @@ export class ConnectorInstanceInternalService {
     if (typeof meta.tokenUrl !== 'string' || !meta.tokenUrl) {
       throw new BadRequestException(`generic_http OAUTH2_CLIENT_CREDENTIALS ConnectorInstance ${connectorInstanceId} metadata.tokenUrl is missing or not a string`);
     }
-    const result: ResolvedGenericHttpOAuth2ClientCredentialsCredentials = {
+    const scopes = typeof meta.scopes === 'string' && meta.scopes ? meta.scopes : undefined;
+
+    // svc mints the token JIT so the clientSecret never reaches the runner.
+    // The user-supplied tokenUrl is SSRF-guarded inside the service before any
+    // network egress. The resolved envelope carries only the short-lived token.
+    const accessToken = await this.genericHttpToken.mintClientCredentials({
       clientId,
       clientSecret,
       tokenUrl: meta.tokenUrl,
-    };
-    if (typeof meta.scopes === 'string' && meta.scopes) {
-      return { ...result, scopes: meta.scopes };
-    }
-    return result;
+      scopes,
+    });
+    return { accessToken };
   }
 
   private materialiseRedisConnection(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedRedisConnectionCredentials {

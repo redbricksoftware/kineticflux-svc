@@ -15,6 +15,8 @@ import { SugarcrmTokenService } from '../services/sugarcrmToken.service.js';
 import { ZoominfoTokenService } from '../services/zoominfoToken.service.js';
 import { AnaplanTokenService } from '../services/anaplanToken.service.js';
 import { OneloginTokenService } from '../services/oneloginToken.service.js';
+import { MicrosoftTokenService } from '../services/microsoftToken.service.js';
+import { GenericHttpTokenService } from '../services/genericHttpToken.service.js';
 
 // Minimal stubs for the embedded relation (`connector`) and embedded value
 // (`standardFields`) fields. The service only reads `connector.vendor` /
@@ -138,6 +140,29 @@ const ADP_VAULT_OK = JSON.stringify({
   privateKeyPem: '-----BEGIN PRIVATE KEY-----\nFAKE_KEY_BYTES\n-----END PRIVATE KEY-----\n',
 });
 
+// Microsoft family (m365 / dynamics365 / power-bi) — all MICROSOFT_OAUTH2.
+// tenantId/clientId/grantedScopes (and dynamics' dataverseUrl) are non-secret
+// metadata; clientSecret/accessToken/refreshToken live in the Vault payload.
+function buildMicrosoftInstance(vendor: string, overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+  return {
+    connectorInstanceId: INSTANCE_ID,
+    organizationId: ORG_ID,
+    connectorId: '11111111-2222-3333-4444-555555555555',
+    name: `My ${vendor}`,
+    secretRefId: SECRET_REF_ID,
+    enabled: true,
+    lastUsedAt: null,
+    metadata: {
+      tenantId: 'tenant-abc',
+      clientId: 'client-xyz',
+      grantedScopes: 'https://graph.microsoft.com/.default',
+    },
+    connector: connectorStub(vendor, ConnectorAuthTypeENUM.MICROSOFT_OAUTH2),
+    standardFields: EMPTY_STANDARD_FIELDS,
+    ...overrides,
+  } as ConnectorInstance;
+}
+
 function buildSecretRef(overrides: Partial<SecretRef> = {}): SecretRef {
   return {
     secretRefId: SECRET_REF_ID,
@@ -175,7 +200,8 @@ function build(
   const secretRefRead = { findOne: secretRefFindOne } as unknown as Repository<SecretRef>;
 
   const vaultReadFn = vaultError ? jest.fn().mockRejectedValue(vaultError) : jest.fn().mockResolvedValue(vaultValue);
-  const vault = { read: vaultReadFn } as unknown as VaultClient;
+  const vaultWriteFn = jest.fn().mockResolvedValue(undefined);
+  const vault = { read: vaultReadFn, write: vaultWriteFn } as unknown as VaultClient;
 
   // Real ConnectorRegistryService — it has no injected deps, the in-process
   // schema map is build-time-stable, and Fix 1 requires it for the
@@ -197,6 +223,13 @@ function build(
   const zoominfoToken = {} as unknown as ZoominfoTokenService;
   const anaplanToken = {} as unknown as AnaplanTokenService;
   const oneloginToken = {} as unknown as OneloginTokenService;
+  // MicrosoftTokenService.refresh + GenericHttpTokenService.mintClientCredentials
+  // are exercised by the MICROSOFT_OAUTH2 / generic_http OAUTH2_CLIENT_CREDENTIALS
+  // arms. Default mocks return a fresh token; tests assert call args / no-call.
+  const microsoftRefreshFn = jest.fn().mockResolvedValue({ accessToken: 'fresh-ms-token', refreshToken: 'rotated-rt', expiresInSec: 3600 });
+  const microsoftToken = { refresh: microsoftRefreshFn } as unknown as MicrosoftTokenService;
+  const genericHttpMintFn = jest.fn().mockResolvedValue('minted-cc-token');
+  const genericHttpToken = { mintClientCredentials: genericHttpMintFn } as unknown as GenericHttpTokenService;
   const flowRunRead = {} as unknown as Repository<FlowRun>;
 
   const svc = new ConnectorInstanceInternalService(
@@ -215,9 +248,11 @@ function build(
     zoominfoToken,
     anaplanToken,
     oneloginToken,
+    microsoftToken,
+    genericHttpToken,
     flowRunRead,
   );
-  return { svc, instanceRead, secretRefRead, vault, instanceFindOne, secretRefFindOne, vaultReadFn };
+  return { svc, instanceRead, secretRefRead, vault, instanceFindOne, secretRefFindOne, vaultReadFn, vaultWriteFn, microsoftRefreshFn, genericHttpMintFn };
 }
 
 describe('ConnectorInstanceInternalService', () => {
@@ -779,7 +814,7 @@ describe('ConnectorInstanceInternalService', () => {
       });
     });
 
-    it('returns a generic_http OAUTH2_CLIENT_CREDENTIALS envelope with creds + tokenUrl + scopes from metadata', async () => {
+    it('mints in svc and returns ONLY the accessToken — no clientSecret/tokenUrl on the envelope', async () => {
       const instance = buildHttpInstance(ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS, {
         metadata: {
           tokenUrl: 'https://auth.example.com/oauth/token',
@@ -787,48 +822,58 @@ describe('ConnectorInstanceInternalService', () => {
         },
       });
       const vaultValue = JSON.stringify({ clientId: 'app-id', clientSecret: 'app-secret' });
-      const { svc } = build({ instance, vaultValue });
+      const { svc, genericHttpMintFn } = build({ instance, vaultValue });
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
+      // svc mints with the Vault clientId/clientSecret + metadata tokenUrl/scopes.
+      expect(genericHttpMintFn).toHaveBeenCalledWith({
+        clientId: 'app-id',
+        clientSecret: 'app-secret',
+        tokenUrl: 'https://auth.example.com/oauth/token',
+        scopes: 'read:foo write:bar',
+      });
       expect(result).toMatchObject({
         vendor: 'generic_http',
         authType: ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS,
-        creds: {
-          clientId: 'app-id',
-          clientSecret: 'app-secret',
-          tokenUrl: 'https://auth.example.com/oauth/token',
-          scopes: 'read:foo write:bar',
-        },
+        creds: { accessToken: 'minted-cc-token' },
       });
+      // The long-lived secret must NOT cross the boundary.
+      const creds = (result as { creds: Record<string, unknown> }).creds;
+      expect(creds.clientSecret).toBeUndefined();
+      expect(creds.clientId).toBeUndefined();
+      expect(creds.tokenUrl).toBeUndefined();
+      expect(creds.scopes).toBeUndefined();
     });
 
-    it('OAUTH2_CLIENT_CREDENTIALS without scopes returns creds without scopes', async () => {
+    it('OAUTH2_CLIENT_CREDENTIALS without scopes mints with scopes undefined', async () => {
       const instance = buildHttpInstance(ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS, {
         metadata: { tokenUrl: 'https://auth.example.com/oauth/token' },
       });
       const vaultValue = JSON.stringify({ clientId: 'app-id', clientSecret: 'app-secret' });
-      const { svc } = build({ instance, vaultValue });
+      const { svc, genericHttpMintFn } = build({ instance, vaultValue });
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
+      expect(genericHttpMintFn).toHaveBeenCalledWith({
+        clientId: 'app-id',
+        clientSecret: 'app-secret',
+        tokenUrl: 'https://auth.example.com/oauth/token',
+        scopes: undefined,
+      });
       expect(result).toMatchObject({
         vendor: 'generic_http',
         authType: ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS,
-        creds: {
-          clientId: 'app-id',
-          clientSecret: 'app-secret',
-          tokenUrl: 'https://auth.example.com/oauth/token',
-        },
+        creds: { accessToken: 'minted-cc-token' },
       });
-      expect((result as { creds: { scopes?: string } }).creds.scopes).toBeUndefined();
     });
 
-    it('OAUTH2_CLIENT_CREDENTIALS throws when metadata.tokenUrl is missing', async () => {
+    it('OAUTH2_CLIENT_CREDENTIALS throws when metadata.tokenUrl is missing (before minting)', async () => {
       const instance = buildHttpInstance(ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS, {
         metadata: {},
       });
       const vaultValue = JSON.stringify({ clientId: 'app-id', clientSecret: 'app-secret' });
-      const { svc } = build({ instance, vaultValue });
+      const { svc, genericHttpMintFn } = build({ instance, vaultValue });
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow(/tokenUrl/);
+      expect(genericHttpMintFn).not.toHaveBeenCalled();
     });
 
     it('BEARER throws when Vault secret is missing token', async () => {
@@ -845,6 +890,119 @@ describe('ConnectorInstanceInternalService', () => {
       const { svc } = build({ instance, vaultValue });
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
       expect((result as { authType: ConnectorAuthTypeENUM }).authType).toBe(ConnectorAuthTypeENUM.BEARER);
+    });
+  });
+
+  describe('resolveCredentialsEnvelope (Microsoft OAUTH2 — svc-refreshes-only)', () => {
+    // Vault payload: the three secrets + (after a prior refresh) the cached
+    // accessTokenExpiresAt. clientSecret/refreshToken must NEVER reach the runner.
+    const MS_VAULT = JSON.stringify({
+      clientSecret: 'ms-secret',
+      accessToken: 'stale-access',
+      refreshToken: 'rt-original',
+    });
+
+    it('refreshes in svc and returns ONLY accessToken + non-secret ids (no clientSecret/refreshToken)', async () => {
+      const instance = buildMicrosoftInstance('m365');
+      const { svc, microsoftRefreshFn, vaultWriteFn } = build({ instance, vaultValue: MS_VAULT });
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      // svc performed the refresh with the Graph scope (m365 vendor).
+      expect(microsoftRefreshFn).toHaveBeenCalledWith({
+        tenantId: 'tenant-abc',
+        clientId: 'client-xyz',
+        clientSecret: 'ms-secret',
+        refreshToken: 'rt-original',
+        scope: 'https://graph.microsoft.com/.default',
+      });
+      expect(result).toMatchObject({
+        authType: ConnectorAuthTypeENUM.MICROSOFT_OAUTH2,
+        creds: { tenantId: 'tenant-abc', clientId: 'client-xyz', accessToken: 'fresh-ms-token' },
+      });
+      const creds = (result as { creds: Record<string, unknown> }).creds;
+      expect(creds.clientSecret).toBeUndefined();
+      expect(creds.refreshToken).toBeUndefined();
+
+      // Q2: the refreshed token + rotated refresh token + expiry were persisted.
+      expect(vaultWriteFn).toHaveBeenCalledTimes(1);
+      const writtenPayload = JSON.parse((vaultWriteFn.mock.calls[0] as unknown[])[1] as string) as Record<string, unknown>;
+      expect(writtenPayload).toMatchObject({
+        clientSecret: 'ms-secret',
+        accessToken: 'fresh-ms-token',
+        refreshToken: 'rotated-rt',
+      });
+      expect(typeof writtenPayload.accessTokenExpiresAt).toBe('number');
+    });
+
+    it('Q1 expiry-aware: reuses a still-valid cached accessToken WITHOUT refreshing or writing', async () => {
+      const farFuture = Date.now() + 60 * 60 * 1000; // 1h out, well past the 10-min safety margin
+      const instance = buildMicrosoftInstance('m365');
+      const vaultValue = JSON.stringify({
+        clientSecret: 'ms-secret',
+        accessToken: 'cached-valid-access',
+        refreshToken: 'rt-original',
+        accessTokenExpiresAt: farFuture,
+      });
+      const { svc, microsoftRefreshFn, vaultWriteFn } = build({ instance, vaultValue });
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(microsoftRefreshFn).not.toHaveBeenCalled();
+      expect(vaultWriteFn).not.toHaveBeenCalled();
+      expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('cached-valid-access');
+    });
+
+    it('dynamics365 refreshes with the Dataverse scope and forwards dataverseUrl (no secret)', async () => {
+      const instance = buildMicrosoftInstance('dynamics365', {
+        metadata: {
+          tenantId: 'tenant-abc',
+          clientId: 'client-xyz',
+          dataverseUrl: 'https://contoso.crm.dynamics.com/api/data/v9.2',
+        },
+      });
+      const { svc, microsoftRefreshFn } = build({ instance, vaultValue: MS_VAULT });
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(microsoftRefreshFn).toHaveBeenCalledWith(
+        expect.objectContaining({ scope: 'https://contoso.crm.dynamics.com/.default' }),
+      );
+      expect(result).toMatchObject({
+        authType: ConnectorAuthTypeENUM.MICROSOFT_OAUTH2,
+        creds: { dataverseUrl: 'https://contoso.crm.dynamics.com/api/data/v9.2', accessToken: 'fresh-ms-token' },
+      });
+      expect((result as { creds: Record<string, unknown> }).creds.clientSecret).toBeUndefined();
+    });
+
+    it('dynamics365 rejects a non-https dataverseUrl before refreshing (malformed-scope guard)', async () => {
+      const instance = buildMicrosoftInstance('dynamics365', {
+        metadata: { tenantId: 'tenant-abc', clientId: 'client-xyz', dataverseUrl: 'http://contoso.crm.dynamics.com' },
+      });
+      const { svc, microsoftRefreshFn } = build({ instance, vaultValue: MS_VAULT });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow(/https/i);
+      expect(microsoftRefreshFn).not.toHaveBeenCalled();
+    });
+
+    it('power-bi refreshes with the Power BI scope', async () => {
+      const instance = buildMicrosoftInstance('power-bi');
+      const { svc, microsoftRefreshFn } = build({ instance, vaultValue: MS_VAULT });
+      await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+      expect(microsoftRefreshFn).toHaveBeenCalledWith(
+        expect.objectContaining({ scope: 'https://analysis.windows.net/powerbi/api/.default' }),
+      );
+    });
+
+    it('still resolves (does not throw) when the persist-write fails — in-memory token is returned', async () => {
+      const instance = buildMicrosoftInstance('m365');
+      const { svc, vault } = build({ instance, vaultValue: MS_VAULT });
+      (vault.write as jest.Mock).mockRejectedValueOnce(new Error('vault_write_unavailable'));
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+      expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('fresh-ms-token');
+    });
+
+    it('throws when the Vault payload is missing refreshToken (cannot refresh)', async () => {
+      const instance = buildMicrosoftInstance('m365');
+      const vaultValue = JSON.stringify({ clientSecret: 'ms-secret', accessToken: 'a' });
+      const { svc } = build({ instance, vaultValue });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow(/refreshToken/);
     });
   });
 

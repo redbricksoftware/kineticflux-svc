@@ -60,6 +60,8 @@ import { SugarcrmTokenService } from './services/sugarcrmToken.service.js';
 import { ZoominfoTokenService } from './services/zoominfoToken.service.js';
 import { AnaplanTokenService } from './services/anaplanToken.service.js';
 import { OneloginTokenService } from './services/oneloginToken.service.js';
+import { MicrosoftTokenService } from './services/microsoftToken.service.js';
+import { GenericHttpTokenService } from './services/genericHttpToken.service.js';
 import { PinterestOauthController } from './controllers/pinterestOauth.controller.js';
 import { PinterestOauthService } from './services/pinterestOauth.service.js';
 import { RingcentralOauthController } from './controllers/ringcentralOauth.controller.js';
@@ -135,6 +137,8 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     RingcentralOauthService,
     AdrollOauthService,
     OneloginTokenService,
+    MicrosoftTokenService,
+    GenericHttpTokenService,
     KFEventEmitterV2,
     // SECURITY (audit 2026-05-21 svc-Vuln-4): SlackOauthService and
     // GoogleOauthService claim OAuth state nonces here to enforce single-use
@@ -183,6 +187,8 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     SugarcrmTokenService,
     ZoominfoTokenService,
     AnaplanTokenService,
+    MicrosoftTokenService,
+    GenericHttpTokenService,
   ],
 })
 export class ConnectorsModule {}
