@@ -12,10 +12,28 @@ const base = require('./jest.base.cjs');
 /** @type {import('jest').Config} */
 module.exports = {
   ...base,
-  // Backstop the real-DB target: defaults an unset DB_NAME to the test DB and
-  // throws on any non-*_test DB. Guards a direct `jest --config jest-integration.cjs`
-  // that bypasses `npm run test:int` (which injects DB_NAME=kineticflux_svc_test).
-  setupFiles: [...base.setupFiles, '<rootDir>/../test/helpers/assertTestDb.ts'],
+  // Mirror the e2e tier's env scaffolding (test/jest-e2e.json) so the two
+  // *.smoke.int-spec.ts AppModule-boot smokes get the same provisioning the full
+  // app needs at construction time:
+  //   - dotenv/config loads .env locally (no-op in CI, where the workflow env
+  //     supplies the DB connection);
+  //   - setup-env.ts applies the safe `??=` defaults (TOKEN_SVC / EVAL_SVC / JWT /
+  //     PRO_SERVICE_WEBHOOK_KEY / cloud-credential-probe suppressors / RUN_EVENTS
+  //     stream keys) and imports assertTestDb, which backstops the real-DB target
+  //     (defaults an unset DB_NAME to *_test and throws on a non-*_test DB —
+  //     guards a direct `jest --config` that bypasses the npm script).
+  // Non-overriding by construction (`??=` + dotenv's no-clobber), so the npm
+  // script's inline DB_NAME=kineticflux_svc_test still wins.
+  setupFiles: ['dotenv/config', ...base.setupFiles, '<rootDir>/../test/setup-env.ts'],
+  // The AppModule-boot smokes init the full app, whose VaultPolicyProvisioner
+  // writes an ACL policy on OnApplicationBootstrap and THROWS if Vault is
+  // unreachable (it is NOT gated by NODE_ENV — see vaultPolicyProvisioner.service).
+  // Bring up the same Vault testcontainer the e2e tier uses; global-setup-vault
+  // publishes VAULT_ADDR/VAULT_TOKEN onto process.env, which the forked workers
+  // inherit. (Set KF_E2E_VAULT=skip to bypass on a host without Docker.) Docker is
+  // already required for this tier — the two testcontainer-Postgres specs need it.
+  globalSetup: '<rootDir>/../test/global-setup-vault.ts',
+  globalTeardown: '<rootDir>/../test/global-teardown-vault.ts',
   testRegex: '.*\\.int-spec\\.ts$',
   testTimeout: 120000, // testcontainers Postgres boot + AppModule boot are slow
   maxWorkers: 1, // shared configured DB + sequential container boots

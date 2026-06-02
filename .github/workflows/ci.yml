@@ -4,7 +4,16 @@ on:
   push:
     branches: [main]
   pull_request:
-  workflow_dispatch: # manual trigger for the heavy e2e tier
+  workflow_dispatch: # manual trigger for the heavy e2e + int tiers
+    inputs:
+      tier:
+        description: 'Heavy tier(s) to run on this manual dispatch'
+        type: choice
+        default: all
+        options:
+          - all
+          - e2e
+          - int
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -30,12 +39,13 @@ env:
 #    `ALTER TYPE … ADD VALUE` migration — the recurring class that left svc
 #    unbootable on a fresh deploy (ConnectorSeed). Postgres 18 because the
 #    baseline's uuidv7() column defaults require it.
-#  - DB/infra-backed jest specs were split into an integration tier
-#    (`*.int-spec.ts`, `npm run test:int`): 2 testcontainer-Postgres specs +
-#    2 AppModule-boot smokes. Running those in CI needs Postgres + Redis + a
-#    Vault testcontainer (the AppModule boots VaultPolicyProvisioner) — wired
-#    like the e2e tier's global-setup-vault. Tracked as a follow-up; all 4 pass
-#    locally via `npm run test:int` against a migrated DB.
+#  - `int` job = the integration tier (`*.int-spec.ts`, `npm run test:int`):
+#    2 testcontainer-Postgres specs + 2 AppModule-boot smokes. Like e2e it is
+#    manual (workflow_dispatch) — select it with the `tier` input (all|e2e|int).
+#    jest-integration.cjs now mirrors the e2e tier's scaffolding: setup-env.ts
+#    for app env + the global-setup-vault Vault testcontainer (the AppModule
+#    boots VaultPolicyProvisioner, which throws without a reachable Vault), so
+#    the job needs only Postgres + Redis services + the migration step + Docker.
 jobs:
   check:
     name: typecheck · build · test
@@ -138,15 +148,13 @@ jobs:
     # test/setup-env.ts, which jest-e2e.json loads via setupFiles — so this job only
     # provides the DB connection + the two service containers. `npm run test:e2e`
     # self-pins NODE_ENV=test + the *_test DB.
-    # NOTE (int tier): the 4 *.int-spec.ts specs (npm run test:int) are not yet wired
-    # here — their Vault story differs (no global-setup-vault). Tracked as follow-up;
-    # the e2e tier already exercises the DB/Redis/Vault integration surface.
     name: e2e (manual — postgres + redis + vault-testcontainer)
     # Heavy tier (~28 min) — runs ONLY on manual dispatch (workflow_dispatch), not per
     # push (pre-prod cost call). Trigger from Actions → "Run workflow", or `gh workflow
     # run CI -R redbricksoftware/kineticflux-svc`. The per-push gate (check +
     # migrate-check) still catches type/build/unit/enum-drift breaks cheaply.
-    if: github.event_name == 'workflow_dispatch'
+    # Gated on the `tier` input so a dispatch can run e2e alone, int alone, or both.
+    if: github.event_name == 'workflow_dispatch' && (github.event.inputs.tier == 'all' || github.event.inputs.tier == 'e2e')
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -216,3 +224,77 @@ jobs:
         run: npm run migration:run
       - name: E2E tests (Postgres + Redis services; Vault via testcontainer)
         run: npm run test:e2e
+
+  int:
+    # Integration tier (4 *.int-spec.ts) — 2 testcontainer-Postgres specs + 2
+    # AppModule-boot smokes. Manual like e2e but much lighter; select it with the
+    # `tier` input. jest-integration.cjs self-pins NODE_ENV=test + the *_test DB,
+    # loads setup-env.ts for app env, and boots the Vault testcontainer via
+    # global-setup-vault (the AppModule smokes' VaultPolicyProvisioner throws
+    # without a reachable Vault). So this job provides Postgres + Redis services,
+    # migrates the DB, and relies on ubuntu-latest's Docker daemon for the Vault +
+    # Postgres testcontainers. No runner symlink — unlike e2e, no int spec spawns
+    # the worker.
+    name: int (manual — postgres + redis + vault-testcontainer)
+    if: github.event_name == 'workflow_dispatch' && (github.event.inputs.tier == 'all' || github.event.inputs.tier == 'int')
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: kineticflux_svc_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      NODE_ENV: test
+      DB_HOST: localhost
+      DB_PORT: '5432'
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      DB_NAME: kineticflux_svc_test
+      DB_READ_HOST: localhost
+      DB_READ_PORT: '5432'
+      DB_READ_USER: postgres
+      DB_READ_PASSWORD: postgres
+      DB_READ_NAME: kineticflux_svc_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '25'
+          cache: npm
+      - name: Authenticate git for private @kineticflux deps
+        run: |
+          for u in "https://github.com/" "git@github.com:" "ssh://git@github.com/"; do
+            git config --global --add url."https://x-access-token:${{ secrets.KINETICFLUX_DEPS_TOKEN }}@github.com/".insteadOf "$u"
+          done
+      - name: Install deps (retry — git-dep prepares are network-heavy, hit ECONNRESET)
+        run: |
+          for i in 1 2 3; do
+            npm ci && exit 0
+            echo "::warning::npm ci attempt $i failed; retrying in 20s"
+            sleep 20
+          done
+          echo "::error::npm ci failed after 3 attempts"; exit 1
+      - name: Migrate the test DB
+        run: npm run migration:run
+      - name: Integration tests (Postgres + Redis services; Vault via testcontainer)
+        run: npm run test:int
