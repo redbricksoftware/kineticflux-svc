@@ -18,14 +18,18 @@ module.exports = {
   // needs at construction:
   //   - dotenv/config loads .env locally (no-op in CI, where the workflow env
   //     supplies the DB connection);
-  //   - setup-env.ts applies the safe `??=` defaults (TOKEN_SVC / EVAL_SVC / JWT /
-  //     PRO_SERVICE_WEBHOOK_KEY / cloud-credential-probe suppressors / RUN_EVENTS
-  //     stream keys) and imports assertTestDb, which backstops the real-DB target.
-  // These run as setupFiles in the worker, where moduleNameMapper rewrites the
-  // `./helpers/foo.js` specifiers onto the `.ts` sources — so they need no build.
-  // Non-overriding (`??=` + dotenv's no-clobber), so the npm script's inline
-  // DB_NAME=kineticflux_svc_test still wins.
-  setupFiles: ['dotenv/config', ...base.setupFiles, '<rootDir>/../test/setup-env.ts'],
+  //   - setup-env-vars.ts applies the safe `??=` defaults (TOKEN_SVC / EVAL_SVC /
+  //     JWT / PRO_SERVICE_WEBHOOK_KEY / cloud-credential-probe suppressors /
+  //     RUN_EVENTS stream keys) and imports assertTestDb (backstops the real-DB
+  //     target). These run as setupFiles in the worker, where moduleNameMapper
+  //     rewrites the `./helpers/foo.js` specifiers onto the `.ts` sources.
+  // NB: this loads setup-env-VARS, NOT the e2e tier's setup-env — the latter also
+  // installs nock IMDS interceptors, and nock patching `http` corrupts
+  // testcontainers' dockerode image-pull stream (write EPIPE) for the two
+  // GenericContainer specs. The int tier never calls disableNetConnect, so it has
+  // no use for those suppressors. Non-overriding (`??=` + dotenv's no-clobber),
+  // so the npm script's inline DB_NAME=kineticflux_svc_test still wins.
+  setupFiles: ['dotenv/config', ...base.setupFiles, '<rootDir>/../test/setup-env-vars.ts'],
   // The AppModule-boot smokes init the full app, whose VaultPolicyProvisioner
   // writes an ACL policy on OnApplicationBootstrap and THROWS if Vault is
   // unreachable (NOT gated by NODE_ENV — see vaultPolicyProvisioner.service).
