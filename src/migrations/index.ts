@@ -5,6 +5,7 @@ import { FixAgentDefaultToUuidv7_1780235861000 } from './1780235861000-FixAgentD
 import { AddRefreshTokenSessionUserIdIndex1780235862000 } from './1780235862000-AddRefreshTokenSessionUserIdIndex.js';
 import { AddRecentConnectorAuthTypes1780235863000 } from './1780235863000-AddRecentConnectorAuthTypes.js';
 import { AddAdrollOneloginAuthTypes1780235864000 } from './1780235864000-AddAdrollOneloginAuthTypes.js';
+import { AddRunProvenanceColumns1780235865000 } from './1780235865000-AddRunProvenanceColumns.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -20,4 +21,5 @@ export const MIGRATIONS = [
   AddRefreshTokenSessionUserIdIndex1780235862000,
   AddRecentConnectorAuthTypes1780235863000,
   AddAdrollOneloginAuthTypes1780235864000,
+  AddRunProvenanceColumns1780235865000,
 ];
