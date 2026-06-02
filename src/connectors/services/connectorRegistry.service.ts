@@ -77,6 +77,7 @@ import { zuoraCredentialSchema, zuoraTestCredentials } from '@kineticflux/runner
 import { zohoDeskCredentialSchema, zohoDeskTestCredentials } from '@kineticflux/runner/dist/connectors/zoho-desk/index.js';
 import { chargebeeCredentialSchema, chargebeeTestCredentials } from '@kineticflux/runner/dist/connectors/chargebee/index.js';
 import { facebookCredentialSchema, facebookTestCredentials } from '@kineticflux/runner/dist/connectors/facebook/index.js';
+import { instagramCredentialSchema, instagramTestCredentials } from '@kineticflux/runner/dist/connectors/instagram/index.js';
 import { harvestCredentialSchema, harvestTestCredentials } from '@kineticflux/runner/dist/connectors/harvest/index.js';
 import { pagerdutyCredentialSchema, pagerdutyTestCredentials } from '@kineticflux/runner/dist/connectors/pagerduty/index.js';
 import { clickupCredentialSchema, clickupTestCredentials } from '@kineticflux/runner/dist/connectors/clickup/index.js';
@@ -297,6 +298,7 @@ export class ConnectorRegistryService {
     ['zoho-desk', { schema: zohoDeskCredentialSchema, testAdapter: zohoDeskTestCredentials as unknown as TestAdapter }],
     ['chargebee', { schema: chargebeeCredentialSchema, testAdapter: chargebeeTestCredentials as unknown as TestAdapter }],
     ['facebook', { schema: facebookCredentialSchema, testAdapter: facebookTestCredentials as unknown as TestAdapter }],
+    ['instagram', { schema: instagramCredentialSchema, testAdapter: instagramTestCredentials as unknown as TestAdapter }],
     ['harvest', { schema: harvestCredentialSchema, testAdapter: harvestTestCredentials as unknown as TestAdapter }],
     ['pagerduty', { schema: pagerdutyCredentialSchema, testAdapter: pagerdutyTestCredentials as unknown as TestAdapter }],
     ['clickup', { schema: clickupCredentialSchema, testAdapter: clickupTestCredentials as unknown as TestAdapter }],

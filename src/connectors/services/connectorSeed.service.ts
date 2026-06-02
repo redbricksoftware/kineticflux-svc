@@ -1024,6 +1024,17 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     deprecationNote: null,
   },
   {
+    vendor: 'instagram',
+    displayName: 'Instagram',
+    category: ConnectorCategoryENUM.OTHER,
+    icon: 'instagram-logo',
+    authType: ConnectorAuthTypeENUM.API_KEY,
+    allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    status: ConnectorStatusENUM.GA,
+    docsUrl: 'https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/',
+    deprecationNote: null,
+  },
+  {
     vendor: 'harvest',
     displayName: 'Harvest',
     category: ConnectorCategoryENUM.HRIS,
