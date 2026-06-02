@@ -720,7 +720,6 @@ export interface ResolvedZoomOAuth2Credentials {
 export interface ResolvedMarketoOAuth2Credentials {
   readonly munchkinId: string;
   readonly clientId: string;
-  readonly clientSecret: string;
   readonly accessToken: string;
 }
 
@@ -784,7 +783,6 @@ export interface ResolvedPinterestOAuth2Credentials {
 export interface ResolvedSfmcOAuth2Credentials {
   readonly subdomain: string;
   readonly clientId: string;
-  readonly clientSecret: string;
   readonly accessToken: string;
   readonly restInstanceUrl: string;
 }
@@ -803,7 +801,6 @@ export interface ResolvedSfmcOAuth2Credentials {
 export interface ResolvedPaylocityOAuth2Credentials {
   readonly companyId: string;
   readonly clientId: string;
-  readonly clientSecret: string;
   readonly accessToken: string;
 }
 
@@ -820,7 +817,6 @@ export interface ResolvedPaylocityOAuth2Credentials {
  */
 export interface ResolvedCventOAuth2Credentials {
   readonly clientId: string;
-  readonly clientSecret: string;
   readonly accessToken: string;
 }
 
@@ -860,7 +856,6 @@ export interface ResolvedSugarcrmOAuth2Credentials {
  */
 export interface ResolvedDomoOAuth2Credentials {
   readonly clientId: string;
-  readonly clientSecret: string;
   readonly accessToken: string;
 }
 
@@ -967,7 +962,6 @@ export interface ResolvedAdrollOAuth2Credentials {
 export interface ResolvedCoupaOAuth2Credentials {
   readonly instanceName: string;
   readonly clientId: string;
-  readonly clientSecret: string;
   readonly accessToken: string;
 }
 
@@ -986,7 +980,6 @@ export interface ResolvedCoupaOAuth2Credentials {
 export interface ResolvedOneloginOAuth2Credentials {
   readonly subdomain: string;
   readonly clientId: string;
-  readonly clientSecret: string;
   readonly accessToken: string;
 }
 
@@ -3117,10 +3110,10 @@ export class ConnectorInstanceInternalService {
       this.throwClassifiedMintError('Marketo', connectorInstanceId, err);
     }
 
+    // clientSecret stays in svc (Vault) — never forwarded to the runner.
     return {
       munchkinId: merged.munchkinId,
       clientId: merged.clientId,
-      clientSecret: merged.clientSecret,
       accessToken,
     };
   }
@@ -3279,7 +3272,6 @@ export class ConnectorInstanceInternalService {
     return {
       subdomain: merged.subdomain,
       clientId: merged.clientId,
-      clientSecret: merged.clientSecret,
       accessToken,
       restInstanceUrl,
     };
@@ -3320,10 +3312,10 @@ export class ConnectorInstanceInternalService {
       this.throwClassifiedMintError('Paylocity', connectorInstanceId, err);
     }
 
+    // clientSecret stays in svc (Vault) — never forwarded to the runner.
     return {
       companyId: merged.companyId,
       clientId: merged.clientId,
-      clientSecret: merged.clientSecret,
       accessToken,
     };
   }
@@ -3359,9 +3351,9 @@ export class ConnectorInstanceInternalService {
       this.throwClassifiedMintError('Cvent', connectorInstanceId, err);
     }
 
+    // clientSecret stays in svc (Vault) — never forwarded to the runner.
     return {
       clientId: merged.clientId,
-      clientSecret: merged.clientSecret,
       accessToken,
     };
   }
@@ -3393,10 +3385,10 @@ export class ConnectorInstanceInternalService {
       this.throwClassifiedMintError('Coupa', connectorInstanceId, err);
     }
 
+    // clientSecret stays in svc (Vault) — never forwarded to the runner.
     return {
       instanceName: merged.instanceName,
       clientId: merged.clientId,
-      clientSecret: merged.clientSecret,
       accessToken,
     };
   }
@@ -3449,9 +3441,9 @@ export class ConnectorInstanceInternalService {
       this.throwClassifiedMintError('Domo', connectorInstanceId, err);
     }
 
+    // clientSecret stays in svc (Vault) — never forwarded to the runner.
     return {
       clientId: merged.clientId,
-      clientSecret: merged.clientSecret,
       accessToken,
     };
   }
@@ -3688,7 +3680,6 @@ export class ConnectorInstanceInternalService {
     return {
       subdomain: merged.subdomain,
       clientId: merged.clientId,
-      clientSecret: merged.clientSecret,
       accessToken,
     };
   }
