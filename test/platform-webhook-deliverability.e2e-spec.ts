@@ -19,7 +19,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import request from 'supertest';
-import { PermissionENUM, Role, RoleENUM, RoleMembership, User, WebhookDelivery, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
+import { PermissionENUM, Role, RoleENUM, RoleMembership, User, WebhookDelivery, WebhookDeliveryResultENUM, WebhookDirectionENUM } from '@kineticflux/shared-dto';
 import type { WebhookDeliverabilitySnapshotDTO } from '@kineticflux/shared-dto/health/webhookDeliverability.dto';
 import { AppModule } from '../src/app.module.js';
 import { bootstrapPlatformUser, bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
@@ -76,7 +76,7 @@ describe('GET /platform/webhook-deliverability (e2e)', () => {
         status: 202,
         receivedAt: hAgo(1),
         userAgent: 'Stripe/1.0',
-        direction: 'inbound' as const,
+        direction: WebhookDirectionENUM.INBOUND,
       })),
       ...Array.from({ length: 2 }, () => ({
         organizationId: orgId,
@@ -85,7 +85,7 @@ describe('GET /platform/webhook-deliverability (e2e)', () => {
         status: 401,
         receivedAt: hAgo(2),
         userAgent: 'Stripe/1.0',
-        direction: 'inbound' as const,
+        direction: WebhookDirectionENUM.INBOUND,
       })),
       {
         organizationId: orgId,
@@ -94,7 +94,7 @@ describe('GET /platform/webhook-deliverability (e2e)', () => {
         status: 404,
         receivedAt: hAgo(3),
         userAgent: 'Slack-Webhook/1.0',
-        direction: 'inbound' as const,
+        direction: WebhookDirectionENUM.INBOUND,
       },
       // 25h ago — excluded by 24h window
       {
@@ -104,7 +104,7 @@ describe('GET /platform/webhook-deliverability (e2e)', () => {
         status: 202,
         receivedAt: hAgo(25),
         userAgent: 'Stripe/1.0',
-        direction: 'inbound' as const,
+        direction: WebhookDirectionENUM.INBOUND,
       },
     ];
 
@@ -115,7 +115,7 @@ describe('GET /platform/webhook-deliverability (e2e)', () => {
         result: WebhookDeliveryResultENUM.ERROR,
         status: 500,
         receivedAt: hAgo(2),
-        direction: 'outbound' as const,
+        direction: WebhookDirectionENUM.OUTBOUND,
         errorMessage: 'customer 500',
       })),
       // 8d ago — excluded by 7d window
@@ -125,7 +125,7 @@ describe('GET /platform/webhook-deliverability (e2e)', () => {
         result: WebhookDeliveryResultENUM.ERROR,
         status: 502,
         receivedAt: dAgo(8),
-        direction: 'outbound' as const,
+        direction: WebhookDirectionENUM.OUTBOUND,
         errorMessage: 'old',
       },
       // ACCEPTED outbound — excluded by `result != ACCEPTED`
@@ -135,7 +135,7 @@ describe('GET /platform/webhook-deliverability (e2e)', () => {
         result: WebhookDeliveryResultENUM.ACCEPTED,
         status: 202,
         receivedAt: hAgo(1),
-        direction: 'outbound' as const,
+        direction: WebhookDirectionENUM.OUTBOUND,
       },
     ];
 

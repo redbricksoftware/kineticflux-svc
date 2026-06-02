@@ -196,7 +196,7 @@ function makeActiveVault(overrides?: Partial<OrganizationVault>): OrganizationVa
     pendingCanaryCiphertext: undefined,
     pendingKekVersion: undefined,
     rotatedAt: undefined,
-    createdAt: new Date('2026-01-01'),
+    standardFields: {} as StandardFields,
     ...overrides,
   };
 }

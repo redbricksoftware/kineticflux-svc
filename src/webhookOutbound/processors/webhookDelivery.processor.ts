@@ -1,7 +1,7 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { WebhookDelivery, WebhookDeliveryResultENUM } from '@kineticflux/shared-dto';
+import { WebhookDelivery, WebhookDeliveryResultENUM, WebhookDirectionENUM } from '@kineticflux/shared-dto';
 import { assertPublicUrlAsync, signWebhookBody } from '@kineticflux/shared-dto/network';
 import { Repository } from 'typeorm';
 import { Job, UnrecoverableError } from 'bullmq';
@@ -129,7 +129,7 @@ export class WebhookDeliveryProcessor extends WorkerHost {
           bodyHash: null,
           sigHeader: headers['X-KF-Signature'] ?? null,
           errorMessage: resp.ok ? null : responseBody,
-          direction: 'outbound',
+          direction: WebhookDirectionENUM.OUTBOUND,
         }),
       );
 
@@ -168,7 +168,7 @@ export class WebhookDeliveryProcessor extends WorkerHost {
           bodyHash: null,
           sigHeader: null,
           errorMessage: message.slice(0, RESPONSE_BODY_CAP),
-          direction: 'outbound',
+          direction: WebhookDirectionENUM.OUTBOUND,
         }),
       )
       .catch((e) => this.log.error(`failed to record webhook delivery error: ${(e as Error).message}`));

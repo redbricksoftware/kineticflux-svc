@@ -6,6 +6,7 @@ import { AddRefreshTokenSessionUserIdIndex1780235862000 } from './1780235862000-
 import { AddRecentConnectorAuthTypes1780235863000 } from './1780235863000-AddRecentConnectorAuthTypes.js';
 import { AddAdrollOneloginAuthTypes1780235864000 } from './1780235864000-AddAdrollOneloginAuthTypes.js';
 import { AddRunProvenanceColumns1780235865000 } from './1780235865000-AddRunProvenanceColumns.js';
+import { Wave2DdlAlignment1780235866000 } from './1780235866000-Wave2DdlAlignment.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -22,4 +23,5 @@ export const MIGRATIONS = [
   AddRecentConnectorAuthTypes1780235863000,
   AddAdrollOneloginAuthTypes1780235864000,
   AddRunProvenanceColumns1780235865000,
+  Wave2DdlAlignment1780235866000,
 ];

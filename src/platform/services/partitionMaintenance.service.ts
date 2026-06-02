@@ -5,7 +5,7 @@ import { DataSource } from 'typeorm';
 const PARTITIONED_TABLES = [
   { table: 'flow_runs', partitionKey: 'enqueuedAt' },
   { table: 'flow_run_vertex_results', partitionKey: 'createdAt' },
-  { table: 'run_artifact', partitionKey: 'createdAt' },
+  { table: 'run_artifacts', partitionKey: 'createdAt' },
 ] as const;
 
 @Injectable()

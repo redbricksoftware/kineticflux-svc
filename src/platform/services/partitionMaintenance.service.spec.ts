@@ -38,7 +38,7 @@ describe('PartitionMaintenanceService', () => {
   it('creates partitions for all three tables', async () => {
     await svc.createUpcomingPartitions();
 
-    const tableNames = ['flow_runs', 'flow_run_vertex_results', 'run_artifact'];
+    const tableNames = ['flow_runs', 'flow_run_vertex_results', 'run_artifacts'];
     for (const table of tableNames) {
       const hasPartition = executedSql.some((sql) => sql.includes(table));
       expect(hasPartition).toBe(true);

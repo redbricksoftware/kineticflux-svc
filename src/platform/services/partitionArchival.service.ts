@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { DataSource } from 'typeorm';
 
-const PARENT_TABLES = ['flow_runs', 'flow_run_vertex_results', 'run_artifact'] as const;
+const PARENT_TABLES = ['flow_runs', 'flow_run_vertex_results', 'run_artifacts'] as const;
 
 @Injectable()
 export class PartitionArchivalService {

@@ -268,7 +268,7 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
       pendingCanaryCiphertext: undefined,
       pendingKekVersion: undefined,
       rotatedAt: undefined,
-      createdAt: new Date('2026-01-01T00:00:00Z'),
+      standardFields: {} as StandardFields,
       ...overrides,
     };
     orgVaultRead.findOne.mockResolvedValue(vault);
