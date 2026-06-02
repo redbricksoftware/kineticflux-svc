@@ -23,6 +23,7 @@ export interface VertexResultUpsertInput {
   iterationIndex: number | null;
   iterationTotal: number | null;
   componentId: string;
+  componentVersion: number | null;
   vendor: string | null;
   status: VertexResultStatusENUM;
   startedAt: Date | null;
@@ -38,13 +39,13 @@ export interface VertexResultUpsertInput {
 
 /**
  * Lookup hooks the consumer uses to enrich a wire event with derived fields
- * (componentId from the FlowRun snapshot). Pulled out as an interface so the
- * consumer can pass an LRU-cached implementation while tests can pass
- * synchronous fakes.
+ * (componentId + componentVersion from the FlowRun snapshot). Pulled out as
+ * an interface so the consumer can pass an LRU-cached implementation while
+ * tests can pass synchronous fakes.
  */
 export interface FlowRunSnapshotLookup {
-  /** Returns the componentId for a given (flowRunId, vertexId) or null if the run/vertex is unknown. */
-  getComponentId(flowRunId: string, vertexId: string): Promise<string | null>;
+  /** Returns the component info for a given (flowRunId, vertexId) or null if the run/vertex is unknown. */
+  getComponent(flowRunId: string, vertexId: string): Promise<{ componentId: string; componentVersion: number } | null>;
 }
 
 /**
@@ -53,7 +54,7 @@ export interface FlowRunSnapshotLookup {
  *
  * Status mapping per spec §3.4. Only statuses we observe today are returned.
  */
-export function mapEventToUpsert(event: RunEvent, componentId: string, organizationId: string, eventSeq: string): VertexResultUpsertInput | null {
+export function mapEventToUpsert(event: RunEvent, componentId: string, componentVersion: number | null, organizationId: string, eventSeq: string): VertexResultUpsertInput | null {
   // Only per-vertex events produce a row. Loop-iteration markers carry a
   // loopVertexId rather than a vertexId and are surfaced via the run viewer
   // directly — they don't have their own per-vertex result row.
@@ -72,6 +73,7 @@ export function mapEventToUpsert(event: RunEvent, componentId: string, organizat
     iterationIndex: (event as { iterationIndex?: number }).iterationIndex ?? null,
     iterationTotal: (event as { iterationTotal?: number }).iterationTotal ?? null,
     componentId,
+    componentVersion,
     vendor,
     eventSeq,
   };
@@ -203,14 +205,14 @@ export interface UsageResultInput {
  * is "many events for the same run", which keeps the run hot at the head).
  */
 export class FlowRunSnapshotCache implements FlowRunSnapshotLookup {
-  private readonly cache = new Map<string, { componentByVertex: Map<string, string>; organizationId: string }>();
+  private readonly cache = new Map<string, { componentByVertex: Map<string, { componentId: string; componentVersion: number }>; organizationId: string }>();
 
   constructor(
     private readonly runs: Repository<FlowRun>,
     private readonly capacity = 1000,
   ) {}
 
-  async getComponentId(flowRunId: string, vertexId: string): Promise<string | null> {
+  async getComponent(flowRunId: string, vertexId: string): Promise<{ componentId: string; componentVersion: number } | null> {
     const entry = await this.loadRun(flowRunId);
     if (!entry) return null;
     return entry.componentByVertex.get(vertexId) ?? null;
@@ -221,7 +223,7 @@ export class FlowRunSnapshotCache implements FlowRunSnapshotLookup {
     return entry?.organizationId ?? null;
   }
 
-  private async loadRun(flowRunId: string): Promise<{ componentByVertex: Map<string, string>; organizationId: string } | null> {
+  private async loadRun(flowRunId: string): Promise<{ componentByVertex: Map<string, { componentId: string; componentVersion: number }>; organizationId: string } | null> {
     const cached = this.cache.get(flowRunId);
     if (cached) return cached;
 
@@ -241,12 +243,13 @@ export class FlowRunSnapshotCache implements FlowRunSnapshotLookup {
       .getOne();
     if (!run) return null;
 
-    const componentByVertex = new Map<string, string>();
+    const componentByVertex = new Map<string, { componentId: string; componentVersion: number }>();
     if (run.flowSnapshot && Array.isArray(run.flowSnapshot.nodes)) {
       for (const node of run.flowSnapshot.nodes) {
-        const data = node.data as { componentId?: unknown } | undefined;
+        const data = node.data as { componentId?: unknown; componentVersion?: unknown } | undefined;
         if (data && typeof data.componentId === 'string') {
-          componentByVertex.set(node.id, data.componentId);
+          const componentVersion = typeof data.componentVersion === 'number' ? data.componentVersion : 1;
+          componentByVertex.set(node.id, { componentId: data.componentId, componentVersion });
         }
       }
     }
@@ -306,13 +309,15 @@ export class FlowRunVertexResultService {
         "componentId", "vendor",
         "status", "startedAt", "finishedAt", "durationMs",
         "inputSummary", "outputSummary", "error",
-        "skipReason", "reusedFromRunId", "eventSeq"
+        "skipReason", "reusedFromRunId", "eventSeq",
+        "componentVersion"
       ) VALUES (
         $1, $2, $3, $4, $5, $6,
         $7, $8,
         $9, $10, $11, $12,
         $13, $14, $15,
-        $16, $17, $18
+        $16, $17, $18,
+        $19
       )
       ON CONFLICT ("flowRunId", "vertexId", "iterationIndex") DO UPDATE SET
         "status"          = EXCLUDED."status",
@@ -329,6 +334,7 @@ export class FlowRunVertexResultService {
         "componentId"     = COALESCE(NULLIF(EXCLUDED."componentId", ''), "flow_run_vertex_results"."componentId"),
         "loopVertexId"    = COALESCE(EXCLUDED."loopVertexId", "flow_run_vertex_results"."loopVertexId"),
         "iterationTotal"  = COALESCE(EXCLUDED."iterationTotal", "flow_run_vertex_results"."iterationTotal"),
+        "componentVersion" = COALESCE(EXCLUDED."componentVersion", "flow_run_vertex_results"."componentVersion"),
         "updatedAt"       = NOW()
       WHERE "flow_run_vertex_results"."eventSeq" <= EXCLUDED."eventSeq"::bigint
       `,
@@ -351,6 +357,7 @@ export class FlowRunVertexResultService {
         input.skipReason,
         input.reusedFromRunId,
         input.eventSeq,
+        input.componentVersion,
       ],
     );
   }
@@ -441,6 +448,8 @@ export class FlowRunVertexResultService {
         // $28: text copy of eventSeq for appliedEventSeqs array ops
         // (kept separate from $18 to avoid Postgres bigint/text inference conflict)
         eventSeqText,
+        // $29: componentVersion from the frozen flow snapshot
+        input.componentVersion,
       ];
 
       if (!rowExists) {
@@ -455,7 +464,8 @@ export class FlowRunVertexResultService {
             "skipReason", "reusedFromRunId", "eventSeq",
             "inputTokens", "outputTokens", "cacheCreationTokens", "cacheReadTokens",
             "costMicros", "usageEventId", "modelSlug", "providerSlug", "usageOccurredAt",
-            "appliedEventSeqs"
+            "appliedEventSeqs",
+            "componentVersion"
           ) VALUES (
             gen_random_uuid(),
             $1, $2, $3, $4, $5, $6,
@@ -465,7 +475,8 @@ export class FlowRunVertexResultService {
             $16, $17, $18,
             $19, $20, $21, $22,
             $23, $24, $25, $26, $27,
-            CASE WHEN $23::bigint > 0 THEN ARRAY[$28::bigint]::bigint[] ELSE ARRAY[]::bigint[] END
+            CASE WHEN $23::bigint > 0 THEN ARRAY[$28::bigint]::bigint[] ELSE ARRAY[]::bigint[] END,
+            $29
           )
           `,
           upsertParams,
@@ -522,8 +533,9 @@ export class FlowRunVertexResultService {
               WHEN $23::bigint > 0 AND NOT ($28::bigint = ANY("appliedEventSeqs"))
               THEN array_append("appliedEventSeqs", $28::bigint)
               ELSE "appliedEventSeqs"
-            END
-          WHERE "flowRunVertexResultId" = $29
+            END,
+            "componentVersion" = COALESCE($29, "componentVersion")
+          WHERE "flowRunVertexResultId" = $30
             AND "organizationId" = $1::uuid
             AND "flowRunId" = $2::uuid
             AND "vertexId" = $3::text
@@ -599,8 +611,8 @@ export class FlowRunVertexResultService {
     if (event.type === 'run-started' || event.type === 'run-finished' || event.type === 'loop-iteration-started' || event.type === 'loop-iteration-finished') {
       return false;
     }
-    const componentId = await this.snapshotCache.getComponentId(event.runId, event.vertexId);
-    if (componentId == null) {
+    const component = await this.snapshotCache.getComponent(event.runId, event.vertexId);
+    if (component == null) {
       // Unknown run/vertex — defensive, log and skip rather than persist a row
       // with an empty componentId that violates the dashboard's groupBy.
       this.logger.warn(`No componentId for runId=${event.runId} vertexId=${event.vertexId}; skipping upsert`);
@@ -611,7 +623,7 @@ export class FlowRunVertexResultService {
       this.logger.warn(`No organizationId for runId=${event.runId}; skipping upsert`);
       return false;
     }
-    const input = mapEventToUpsert(event, componentId, orgId, eventSeq);
+    const input = mapEventToUpsert(event, component.componentId, component.componentVersion, orgId, eventSeq);
     if (!input) return false;
     await this.upsertWithCost({ ...input, usage });
     return true;

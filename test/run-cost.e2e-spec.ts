@@ -293,6 +293,7 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
         iterationIndex: null,
         iterationTotal: null,
         componentId: COMPONENT_ID,
+        componentVersion: null,
         vendor: null,
         status: VertexResultStatusENUM.BUILT,
         startedAt: null,

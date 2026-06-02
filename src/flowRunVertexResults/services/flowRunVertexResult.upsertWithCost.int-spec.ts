@@ -75,6 +75,7 @@ const CREATE_SCHEMA_SQL = `
     "iterationIndex"        integer,
     "iterationTotal"        integer,
     "appliedEventSeqs"      BIGINT[] NOT NULL DEFAULT '{}'::bigint[],
+    "componentVersion"      integer,
     "createdAt"             timestamptz NOT NULL DEFAULT NOW(),
     "updatedAt"             timestamptz NOT NULL DEFAULT NOW()
   );
@@ -90,6 +91,7 @@ interface VertexRow {
   costMicros: string;
   inputTokens: string;
   usageEventId: string | null;
+  componentVersion: number | null;
 }
 
 interface RunRow {
@@ -98,7 +100,7 @@ interface RunRow {
 
 async function readVertexRow(ds: DataSource, flowRunId: string, vertexId: string): Promise<VertexRow | null> {
   const rows: VertexRow[] = await ds.query(
-    `SELECT "appliedEventSeqs", "costMicros"::text, "inputTokens"::text, "usageEventId"
+    `SELECT "appliedEventSeqs", "costMicros"::text, "inputTokens"::text, "usageEventId", "componentVersion"
      FROM "flow_run_vertex_results" WHERE "flowRunId" = $1 AND "vertexId" = $2`,
     [flowRunId, vertexId],
   );
@@ -189,6 +191,7 @@ function baseInput(vertexId: string, eventSeq: string): VertexResultUpsertInput 
     iterationIndex: null,
     iterationTotal: null,
     componentId: 'anthropic.agent',
+    componentVersion: null,
     vendor: 'anthropic',
     status: VertexResultStatusENUM.BUILT,
     startedAt: now,
@@ -224,7 +227,7 @@ describe('FlowRunVertexResultService.upsertWithCost', () => {
   it('first write inserts row with appliedEventSeqs=[seq] and FlowRun cost delta = costMicros', async () => {
     const vertexId = 'v1';
     const usageEventId = uuidv4();
-    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(5000n, usageEventId) });
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), componentVersion: 7, usage: makeUsage(5000n, usageEventId) });
 
     const row = await readVertexRow(ds, flowRunId, vertexId);
     expect(row).not.toBeNull();
@@ -232,6 +235,7 @@ describe('FlowRunVertexResultService.upsertWithCost', () => {
     expect(BigInt(row!.costMicros)).toBe(5000n);
     expect(BigInt(row!.inputTokens)).toBe(100n);
     expect(row!.usageEventId).toBe(usageEventId);
+    expect(row!.componentVersion).toBe(7);
 
     const run = await readFlowRun(ds, flowRunId);
     expect(BigInt(run!.totalCostMicros)).toBe(5000n);

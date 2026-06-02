@@ -77,6 +77,7 @@ const CREATE_SCHEMA_SQL = `
     "iterationIndex"        integer,
     "iterationTotal"        integer,
     "appliedEventSeqs"      BIGINT[] NOT NULL DEFAULT '{}'::bigint[],
+    "componentVersion"      integer,
     "createdAt"             timestamptz NOT NULL DEFAULT NOW(),
     "updatedAt"             timestamptz NOT NULL DEFAULT NOW()
   );
@@ -175,6 +176,7 @@ function baseInput(vertexId: string, eventSeq: string): VertexResultUpsertInput 
     iterationIndex: null,
     iterationTotal: null,
     componentId: 'anthropic.agent',
+    componentVersion: null,
     vendor: 'anthropic',
     status: VertexResultStatusENUM.BUILT,
     startedAt: now,
