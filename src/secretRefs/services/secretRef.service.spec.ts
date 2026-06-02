@@ -18,7 +18,7 @@ import { DataSource, ObjectLiteral, Repository } from 'typeorm';
 import { FlowSecretBinding, OrganizationVault, OrgVaultStatusENUM, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
 import type { Organization } from '@kineticflux/shared-dto/auth/organization.entity';
 import type { StandardFields } from '@kineticflux/shared-dto/shared/models/standardField.entity';
-import type { CreateSecretRefDTO } from '@kineticflux/shared-dto/secrets/secretRef.entity';
+import type { CreateSecretRefDTO } from '@kineticflux/shared-dto/secrets/secretRef.dto';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.entity';
