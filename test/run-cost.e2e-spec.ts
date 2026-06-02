@@ -81,6 +81,9 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
 
   beforeAll(async () => {
     process.env['COST_TRACKING_ENABLED'] = 'true';
+    // This suite asserts the consumer path, so opt back into the metering
+    // subsystem that setup-env-vars defaults OFF (deleted in afterAll).
+    process.env['RUN_EVENTS_CONSUMER_ENABLED'] = 'true';
     disableUpstreamNet();
 
     // Pre-delete the e2e-isolated Redis stream BEFORE app boot so the consumer
@@ -130,6 +133,8 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
       /* best-effort */
     }
     await app?.close();
+    // Restore the e2e default (OFF) so subsequent suites' setup-env-vars re-applies it.
+    delete process.env['RUN_EVENTS_CONSUMER_ENABLED'];
   });
 
   afterEach(() => {

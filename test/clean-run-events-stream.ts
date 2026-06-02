@@ -53,6 +53,14 @@ beforeAll(async () => {
     // DEL removes the stream and its consumer groups; the next consumer's
     // ensureGroupExists() recreates them with MKSTREAM from a clean slate.
     await redis.del(STREAM_KEY, DLQ_STREAM_KEY);
+    // Also wipe the `usage-retry` BullMQ queue. run-cost-fallback's consumer
+    // enqueues delayed (60s) retry jobs on its simulated token-svc failures;
+    // those outlive its suite and, picked up by a later suite's always-on
+    // UsageRetryProcessor worker, POST to a nock-disabled token-svc → NetConnect.
+    // The consumer read loop + reconciler are gated off per-suite, but the
+    // processor worker is not, so clear its backlog here (default 'bull' prefix).
+    const bullKeys = await redis.keys('bull:usage-retry:*');
+    if (bullKeys.length > 0) await redis.del(...bullKeys);
   } catch {
     /* best-effort */
   } finally {

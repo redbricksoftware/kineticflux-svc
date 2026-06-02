@@ -6,6 +6,7 @@ import { Queue } from 'bullmq';
 import { FlowRunVertexResult } from '@kineticflux/shared-dto';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { UsageRetryJobData } from '../processors/usage-retry.processor.js';
+import { isRunEventsConsumerEnabled } from '../runEvents.constants.js';
 
 /**
  * Boot-time reconciler: finds FlowRunVertexResult rows with costMicros > 0
@@ -27,6 +28,13 @@ export class UsageRetryReconciler implements OnApplicationBootstrap {
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
+    if (!isRunEventsConsumerEnabled()) {
+      // Same gate as the consumer read loop: a metering-disabled replica (and
+      // route-level e2e suites) must not scan for orphans and enqueue retries,
+      // or a stray re-enqueued POST trips a nock-disabled token-svc.
+      this.logger.log('UsageRetryReconciler skipped (RUN_EVENTS_CONSUMER_ENABLED=false)');
+      return;
+    }
     try {
       await this.reconcile();
     } catch (err) {

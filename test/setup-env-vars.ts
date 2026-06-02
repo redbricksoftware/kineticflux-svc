@@ -39,6 +39,16 @@ process.env.PRO_SERVICE_WEBHOOK_KEY ??= 'a'.repeat(64);
 process.env.RUN_EVENTS_STREAM_KEY ??= 'kf:run-events:e2e-test';
 process.env.RUN_EVENTS_CONSUMER_GROUP ??= 'vertex-results-persistence:e2e-test';
 process.env.RUN_EVENTS_DLQ_STREAM_KEY ??= 'kf:run-events:dlq:e2e-test';
+// Run-events metering consumer subsystem OFF by default for every suite that
+// boots AppModule. Most e2e/int suites are route/HTTP tests that never assert
+// metering; with the read loop + reconciler live, a cross-suite-leaked usage
+// entry / DB orphan gets POSTed to a nock-disabled token-svc and surfaces as an
+// async NetConnect rejection that crashes whichever suite is running (flaked on
+// budget.e2e, then forecasting-ui.e2e). The two producer suites that DO assert
+// the consumer path (run-cost*, run-cost-fallback) flip this to 'true' in their
+// own beforeAll before app.init() and delete it in afterAll. See
+// runEvents.constants.isRunEventsConsumerEnabled.
+process.env.RUN_EVENTS_CONSUMER_ENABLED ??= 'false';
 // eval-svc proxy module (svc/src/eval-svc/) — tests mock outbound calls with nock.
 process.env.EVAL_SVC_BASE_URL ??= 'http://eval-svc.test';
 process.env.EVAL_INTERNAL_TOKEN ??= 'eval-internal-test-token-with-enough-entropy';
