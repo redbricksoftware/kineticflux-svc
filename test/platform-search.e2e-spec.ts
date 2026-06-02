@@ -110,7 +110,7 @@ describe('/platform/search (e2e)', () => {
 
       const body = jsonBody<PlatformSearchListDTO>(res);
       expect(body.interpretedAs).toBe('uuid-exact');
-      expect(body.results.some((r) => r.type === 'org' && r.id === acmeOrg.organizationId)).toBe(true);
+      expect(body.items.some((r) => r.type === 'org' && r.id === acmeOrg.organizationId)).toBe(true);
     });
 
     it('401 when no auth header is sent', () => request(httpServer(app)).get('/platform/search').query({ q: acmeOrg.organizationId }).expect(401));
@@ -131,7 +131,7 @@ describe('/platform/search (e2e)', () => {
 
       const body = jsonBody<PlatformSearchListDTO>(res);
       expect(body.interpretedAs).toBe('email');
-      expect(body.results.some((r) => r.type === 'user' && r.id === platformAdmin.user.userId)).toBe(true);
+      expect(body.items.some((r) => r.type === 'user' && r.id === platformAdmin.user.userId)).toBe(true);
     });
   });
 
@@ -149,7 +149,7 @@ describe('/platform/search (e2e)', () => {
       const body = jsonBody<PlatformSearchListDTO>(res);
       expect(body.interpretedAs).toBe('free-text');
 
-      const found = body.results.some((r) => r.type === 'org' && /zxqfrob/i.test(r.label ?? '') && r.id === acmeOrg.organizationId);
+      const found = body.items.some((r) => r.type === 'org' && /zxqfrob/i.test(r.label ?? '') && r.id === acmeOrg.organizationId);
 
       // If the trigram threshold is too strict (no results), surface as a
       // diagnostic failure so the threshold can be tuned (Open Q #3 in spec).

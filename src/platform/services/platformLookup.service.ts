@@ -13,7 +13,7 @@ export class PlatformLookupService {
 
   async lookupUsers(q: string, limit = DEFAULT_LIMIT): Promise<PlatformLookupUserListDTO> {
     const trimmed = q.trim();
-    if (trimmed.length < MIN_QUERY_LENGTH) return { items: [] };
+    if (trimmed.length < MIN_QUERY_LENGTH) return { items: [], nextCursor: null };
     const safeLimit = Math.min(Math.max(limit, 1), MAX_LIMIT);
     const pattern = `${trimmed.replace(/[%_]/g, '\\$&')}%`;
 
@@ -65,12 +65,13 @@ export class PlatformLookupService {
         primaryOrgName: r.primaryOrgName ?? null,
         orgMembershipCount: Number(r.orgMembershipCount ?? 0),
       })),
+      nextCursor: null,
     };
   }
 
   async lookupOrganizations(q: string, limit = DEFAULT_LIMIT): Promise<PlatformLookupOrgListDTO> {
     const trimmed = q.trim();
-    if (trimmed.length < MIN_QUERY_LENGTH) return { items: [] };
+    if (trimmed.length < MIN_QUERY_LENGTH) return { items: [], nextCursor: null };
     const safeLimit = Math.min(Math.max(limit, 1), MAX_LIMIT);
     const pattern = `%${trimmed.replace(/[%_]/g, '\\$&')}%`;
 
@@ -92,6 +93,7 @@ export class PlatformLookupService {
         name: r.name,
         externalOrgId: r.externalOrgId ?? null,
       })),
+      nextCursor: null,
     };
   }
 
@@ -115,6 +117,7 @@ export class PlatformLookupService {
         name: r.name,
         externalOrgId: r.externalOrgId ?? null,
       })),
+      nextCursor: null,
     };
   }
 }

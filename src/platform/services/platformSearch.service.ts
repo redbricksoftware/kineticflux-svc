@@ -48,23 +48,23 @@ export class PlatformSearchService {
     const trimmed = q.trim();
 
     if (UUID_RE.test(trimmed)) {
-      const results = await this.uuidExact(trimmed);
-      return { results, interpretedAs: 'uuid-exact' };
+      const items = await this.uuidExact(trimmed);
+      return { items, nextCursor: null, interpretedAs: 'uuid-exact' };
     }
 
     if (EMAIL_RE.test(trimmed)) {
-      const results = await this.emailExact(trimmed);
-      return { results, interpretedAs: 'email' };
+      const items = await this.emailExact(trimmed);
+      return { items, nextCursor: null, interpretedAs: 'email' };
     }
 
     if (EXT_ORG_RE.test(trimmed)) {
-      const results = await this.externalOrgIdExact(trimmed);
-      if (results.length > 0) return { results, interpretedAs: 'external-org-id' };
+      const items = await this.externalOrgIdExact(trimmed);
+      if (items.length > 0) return { items, nextCursor: null, interpretedAs: 'external-org-id' };
       // fall through to free-text if no hit
     }
 
-    const results = await this.freeText(trimmed, limit);
-    return { results, interpretedAs: 'free-text' };
+    const items = await this.freeText(trimmed, limit);
+    return { items, nextCursor: null, interpretedAs: 'free-text' };
   }
 
   private async uuidExact(uuid: string): Promise<PlatformSearchResultDTO[]> {

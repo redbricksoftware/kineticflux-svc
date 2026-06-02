@@ -12,7 +12,7 @@ describe('PlatformSearchController', () => {
   let audit: { auditPlatformAction: jest.Mock };
 
   beforeEach(async () => {
-    svc = { search: jest.fn().mockResolvedValue({ results: [], interpretedAs: 'free-text' }) };
+    svc = { search: jest.fn().mockResolvedValue({ items: [], nextCursor: null, interpretedAs: 'free-text' }) };
     audit = { auditPlatformAction: jest.fn().mockResolvedValue(undefined) };
     const mod = await Test.createTestingModule({
       controllers: [PlatformSearchController],

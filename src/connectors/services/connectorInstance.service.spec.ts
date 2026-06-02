@@ -802,24 +802,21 @@ describe('ConnectorInstanceService', () => {
     });
 
     describe('create — env + lastTest fields', () => {
-      it('persists environment + lastTestStatus + lastTestedAt when provided', async () => {
+      it('persists environment and sets lastTestStatus/lastTestedAt to null (server-managed)', async () => {
         const { svc, instanceWrite } = build([], [buildConnector()]);
         instanceWrite.findOne.mockResolvedValue(null);
-        const isoNow = '2026-05-17T20:00:00.000Z';
         const dto: CreateConnectorInstanceDTO = {
           connectorId: CONNECTOR_ID,
           name: 'ADP Sandbox',
           secretRefId: SECRET_REF_ID,
           environment: ConnectorEnvironmentENUM.SANDBOX,
-          lastTestStatus: CredentialTestStatusENUM.VERIFIED,
-          lastTestedAt: isoNow,
         };
         await svc.create(ORG_A, dto, ACTOR);
         const saved = callArg<ConnectorInstance>(instanceWrite.save);
         expect(saved.environment).toBe(ConnectorEnvironmentENUM.SANDBOX);
-        expect(saved.lastTestStatus).toBe(CredentialTestStatusENUM.VERIFIED);
-        expect(saved.lastTestedAt).toBeInstanceOf(Date);
-        expect((saved.lastTestedAt as Date).toISOString()).toBe(isoNow);
+        // lastTestStatus and lastTestedAt are server-managed — always null on create
+        expect(saved.lastTestStatus).toBeNull();
+        expect(saved.lastTestedAt).toBeNull();
       });
 
       it('defaults environment to PRODUCTION and lastTest fields to null when omitted', async () => {

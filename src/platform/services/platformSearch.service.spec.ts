@@ -42,6 +42,6 @@ describe('PlatformSearchService', () => {
     queryFn.mockResolvedValueOnce([{ type: 'org', id: 'o1', label: 'Acme Corp', score: 0.6, externalOrgId: null }]);
     const out = await svc.search('acme');
     expect(queryFn).toHaveBeenCalled();
-    expect(out.results).toHaveLength(1);
+    expect(out.items).toHaveLength(1);
   });
 });

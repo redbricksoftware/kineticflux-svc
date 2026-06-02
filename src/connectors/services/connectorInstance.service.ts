@@ -333,12 +333,12 @@ export class ConnectorInstanceService {
         metadata: resolvedMetadata,
         enabled: true,
         lastUsedAt: null,
-        // Task 13: env + last-test fields. environment defaults to PRODUCTION
-        // when omitted; lastTestStatus / lastTestedAt default to null. ISO
-        // string on the DTO is converted to a Date for the column.
+        // environment defaults to PRODUCTION when omitted. lastTestStatus and
+        // lastTestedAt are server-managed (not accepted on create DTOs) — a
+        // freshly-created instance is always untested, so both start null.
         environment: dto.environment ?? ConnectorEnvironmentENUM.PRODUCTION,
-        lastTestStatus: dto.lastTestStatus ?? null,
-        lastTestedAt: dto.lastTestedAt ? new Date(dto.lastTestedAt) : null,
+        lastTestStatus: null,
+        lastTestedAt: null,
       }),
     );
 

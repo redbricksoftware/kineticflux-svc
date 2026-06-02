@@ -41,7 +41,7 @@ export class PlatformSearchController {
         actorRole: 'PLATFORM_ADMIN',
         action: 'platform.search.executed',
         targetOrgId: null,
-        metadata: { q, interpretedAs: out.interpretedAs, resultCount: out.results.length },
+        metadata: { q, interpretedAs: out.interpretedAs, resultCount: out.items.length },
       });
     } catch (err) {
       this.logger.warn('platform.search audit write failed', err);
