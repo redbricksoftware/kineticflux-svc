@@ -63,6 +63,14 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
   }
 
   async onModuleInit(): Promise<void> {
+    if (!this.isConsumerEnabled()) {
+      // Replica serves HTTP only — a dedicated metering replica (flag left on)
+      // drains the stream. Also used by route-level e2e suites that boot
+      // AppModule but must NOT let a background read loop forward a
+      // cross-suite-leaked usage entry to token-svc (see budget.e2e).
+      this.logger.log('runEventsConsumer disabled (RUN_EVENTS_CONSUMER_ENABLED=false) — read loop + reaper not started');
+      return;
+    }
     await this.ensureGroupExists();
     this.running = true;
     this.readLoop = this.runReadLoop().catch((err) => {
@@ -264,6 +272,18 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
   private isCostTrackingEnabled(): boolean {
     const v = (process.env.COST_TRACKING_ENABLED ?? 'true').toLowerCase();
     return v === 'true' || v === '1';
+  }
+
+  /**
+   * Whether to start the XREADGROUP read loop + reaper. Default ON; explicit
+   * `false`/`0` opts out. Read at call time so tests can toggle without
+   * re-instantiating. Disabling lets a replica serve HTTP only (a dedicated
+   * metering replica keeps the flag on and drains the stream) and lets
+   * route-level e2e suites boot AppModule without a background consumer.
+   */
+  private isConsumerEnabled(): boolean {
+    const v = (process.env.RUN_EVENTS_CONSUMER_ENABLED ?? 'true').toLowerCase();
+    return v !== 'false' && v !== '0';
   }
 
   /**

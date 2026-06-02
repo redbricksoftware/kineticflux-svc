@@ -12,7 +12,7 @@ import { OrgBudgetConfigDTO } from '../src/token-svc/dto/index.js';
 import { bootstrapTestUser, bootstrapPlatformUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer, jsonBody } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
-import { disableUpstreamNet, tokenSvcAdminNock } from './helpers/tokenSvcNock.js';
+import { disableUpstreamNet, tokenSvcAdminNock, tokenSvcMeteringCatchAll } from './helpers/tokenSvcNock.js';
 
 /** 422 BUDGET_EXCEEDED error envelope (BudgetGate). */
 interface BudgetExceededError {
@@ -53,9 +53,20 @@ describe('Budget cap enforcement (e2e)', () => {
   let owner: BootstrappedUser; // OWNER role → has ORG_BUDGET_MANAGE + FLOW_EXECUTE
   let viewer: BootstrappedUser; // VIEWER role → no ORG_BUDGET_MANAGE
   let platformAdmin: BootstrappedUser; // platform-scoped PLATFORM_ADMIN
+  let priorConsumerFlag: string | undefined;
 
   beforeAll(async () => {
     disableUpstreamNet();
+    // This suite boots AppModule but never exercises metering. Two layers stop
+    // a cross-suite-leaked usage event/job/orphan from tripping disableUpstreamNet:
+    //  (b) turn the RunEventsConsumer read loop OFF so it can't drain a stray
+    //      stream entry and POST it to token-svc (see runEventsConsumer.service),
+    //  (a) a persistent catch-all on the metering endpoints to absorb the other
+    //      two background paths (UsageRetryReconciler boot scan + UsageRetryProcessor),
+    //      which the read-loop flag does not cover. Re-armed per-test in beforeEach.
+    priorConsumerFlag = process.env.RUN_EVENTS_CONSUMER_ENABLED;
+    process.env.RUN_EVENTS_CONSUMER_ENABLED = 'false';
+    tokenSvcMeteringCatchAll();
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = moduleRef.createNestApplication();
     app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
@@ -98,6 +109,8 @@ describe('Budget cap enforcement (e2e)', () => {
     await deleteBootstrappedUser(ds, viewer);
     await deleteBootstrappedUser(ds, platformAdmin);
     await app.close();
+    if (priorConsumerFlag === undefined) delete process.env.RUN_EVENTS_CONSUMER_ENABLED;
+    else process.env.RUN_EVENTS_CONSUMER_ENABLED = priorConsumerFlag;
   });
 
   beforeEach(() => {
@@ -106,6 +119,9 @@ describe('Budget cap enforcement (e2e)', () => {
     // a stale interceptor list.
     const resolver = app.get(OrgKeyResolverService);
     resolver.resetCache();
+    // Re-arm the persistent metering catch-all that afterEach's cleanAll wiped,
+    // so every test window stays covered against stray background usage POSTs.
+    tokenSvcMeteringCatchAll();
   });
   afterEach(() => nock.cleanAll());
 
