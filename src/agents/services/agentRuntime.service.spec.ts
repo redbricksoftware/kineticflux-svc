@@ -213,6 +213,19 @@ describe('AgentRuntimeService', () => {
 
       await expect(svc.claimStart('run-1', agentCtx)).rejects.toBeInstanceOf(ConflictException);
     });
+
+    it('persists runnerVersion and runnerInstanceId when supplied', async () => {
+      qbMock.execute.mockResolvedValue({ affected: 1 });
+
+      await svc.claimStart('run-1', agentCtx, { runnerVersion: '1.4.2', runnerInstanceId: 'brave-amber-otter' });
+
+      expect(qbMock.set).toHaveBeenCalledWith(
+        expect.objectContaining({
+          runnerVersion: '1.4.2',
+          runnerInstanceId: 'brave-amber-otter',
+        }),
+      );
+    });
   });
 
   // -------------------------------------------------------------------------

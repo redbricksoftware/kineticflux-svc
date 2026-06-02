@@ -132,7 +132,11 @@ export class AgentRuntimeService {
   // claimStart
   // ---------------------------------------------------------------------------
 
-  async claimStart(flowRunId: string, agentCtx: AgentContext): Promise<void> {
+  async claimStart(
+    flowRunId: string,
+    agentCtx: AgentContext,
+    claim?: { runnerVersion?: string; runnerInstanceId?: string },
+  ): Promise<void> {
     const result = await this.ds.manager
       .createQueryBuilder()
       .update(FlowRun)
@@ -141,6 +145,8 @@ export class AgentRuntimeService {
         startedAt: () => 'now()',
         workerId: `agent:${agentCtx.agentId}`,
         heartbeatAt: () => 'now()',
+        runnerVersion: claim?.runnerVersion ?? null,
+        runnerInstanceId: claim?.runnerInstanceId ?? null,
       })
       .where('"flowRunId" = :flowRunId AND status = :queued AND "executionTargetAgentId" = :agentId AND "organizationId" = :orgId', {
         flowRunId,

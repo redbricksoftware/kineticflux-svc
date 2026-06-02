@@ -1,7 +1,7 @@
 // svc/src/agents/controllers/agentRuntime.controller.ts
 import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
-import { RunTerminalDto } from '@kineticflux/shared-dto';
+import { AgentClaimStartDto, RunTerminalDto } from '@kineticflux/shared-dto';
 import { AgentBearerGuard } from '../guards/agentBearer.guard.js';
 import type { RequestWithAgent } from '../guards/agentBearer.guard.js';
 import { AgentRuntimeService } from '../services/agentRuntime.service.js';
@@ -25,8 +25,8 @@ export class AgentRuntimeController {
   @Post(':flowRunId/start')
   @HttpCode(204)
   @ApiOperation({ summary: 'Claim and start a run' })
-  start(@Param('flowRunId', ParseUUIDPipe) id: string, @Req() req: RequestWithAgent) {
-    return this.runtime.claimStart(id, req.agent);
+  start(@Param('flowRunId', ParseUUIDPipe) id: string, @Body() body: AgentClaimStartDto, @Req() req: RequestWithAgent) {
+    return this.runtime.claimStart(id, req.agent, body);
   }
 
   @Post(':flowRunId/heartbeat')
