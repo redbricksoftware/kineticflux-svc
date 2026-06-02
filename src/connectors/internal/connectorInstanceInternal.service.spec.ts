@@ -199,7 +199,24 @@ function build(
   const oneloginToken = {} as unknown as OneloginTokenService;
   const flowRunRead = {} as unknown as Repository<FlowRun>;
 
-  const svc = new ConnectorInstanceInternalService(instanceRead, secretRefRead, vault, registry, marketoToken, paypalToken, sfmcToken, paylocityToken, cventToken, coupaToken, domoToken, sugarcrmToken, zoominfoToken, anaplanToken, oneloginToken, flowRunRead);
+  const svc = new ConnectorInstanceInternalService(
+    instanceRead,
+    secretRefRead,
+    vault,
+    registry,
+    marketoToken,
+    paypalToken,
+    sfmcToken,
+    paylocityToken,
+    cventToken,
+    coupaToken,
+    domoToken,
+    sugarcrmToken,
+    zoominfoToken,
+    anaplanToken,
+    oneloginToken,
+    flowRunRead,
+  );
   return { svc, instanceRead, secretRefRead, vault, instanceFindOne, secretRefFindOne, vaultReadFn };
 }
 

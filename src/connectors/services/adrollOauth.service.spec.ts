@@ -13,12 +13,7 @@ const CONNECTOR_ID = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
 const ADVERTISABLE_EID = 'ADROLL_EID_12345678901234';
 const ADVERTISABLE_NAME = 'Test Advertisable';
 
-const ENV_KEYS = [
-  'ADROLL_CLIENT_ID',
-  'ADROLL_CLIENT_SECRET',
-  'ADROLL_OAUTH_STATE_SECRET',
-  'ADROLL_OAUTH_REDIRECT_URI',
-] as const;
+const ENV_KEYS = ['ADROLL_CLIENT_ID', 'ADROLL_CLIENT_SECRET', 'ADROLL_OAUTH_STATE_SECRET', 'ADROLL_OAUTH_REDIRECT_URI'] as const;
 
 const ENV_BACKUP: Record<string, string | undefined> = {};
 
@@ -27,9 +22,7 @@ function setEnv(overrides: Partial<Record<(typeof ENV_KEYS)[number], string>> = 
   process.env.ADROLL_CLIENT_ID = overrides.ADROLL_CLIENT_ID ?? 'adroll-client-id';
   process.env.ADROLL_CLIENT_SECRET = overrides.ADROLL_CLIENT_SECRET ?? 'adroll-client-secret';
   process.env.ADROLL_OAUTH_STATE_SECRET = overrides.ADROLL_OAUTH_STATE_SECRET ?? 'a'.repeat(64);
-  process.env.ADROLL_OAUTH_REDIRECT_URI =
-    overrides.ADROLL_OAUTH_REDIRECT_URI ??
-    'https://kineticflux.test/connectors/adroll/oauth/callback';
+  process.env.ADROLL_OAUTH_REDIRECT_URI = overrides.ADROLL_OAUTH_REDIRECT_URI ?? 'https://kineticflux.test/connectors/adroll/oauth/callback';
 }
 
 function restoreEnv() {
@@ -57,24 +50,22 @@ function build() {
     findOne: jest.fn().mockResolvedValue({ connectorId: CONNECTOR_ID, vendor: 'adroll' }),
   } as unknown as Repository<Connector>;
 
+  const instanceCreate = jest.fn().mockImplementation((d: Partial<ConnectorInstance>) => ({
+    ...d,
+    connectorInstanceId: 'new-instance-id',
+  }));
   const instanceWrite = {
-    create: jest.fn().mockImplementation((d: Partial<ConnectorInstance>) => ({
-      ...d,
-      connectorInstanceId: 'new-instance-id',
-    })),
-    save: jest.fn().mockImplementation((e: ConnectorInstance) =>
-      Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' }),
-    ),
+    create: instanceCreate,
+    save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' })),
   } as unknown as Repository<ConnectorInstance>;
 
   const secretRefRead = {} as Repository<SecretRef>;
 
-  const secretRefService = {
-    create: jest.fn().mockResolvedValue({
-      secretRefId: 'new-secret-id',
-      name: `AdRoll OAuth — ${ADVERTISABLE_NAME}`,
-    }),
-  } as unknown as SecretRefService;
+  const secretRefCreate = jest.fn().mockResolvedValue({
+    secretRefId: 'new-secret-id',
+    name: `AdRoll OAuth — ${ADVERTISABLE_NAME}`,
+  });
+  const secretRefService = { create: secretRefCreate } as unknown as SecretRefService;
 
   const events = {
     sendMessage: jest.fn().mockResolvedValue(undefined),
@@ -85,25 +76,23 @@ function build() {
     set: jest.fn().mockResolvedValue('OK'),
   };
 
-  const svc = new AdrollOauthService(
+  const svc = new AdrollOauthService(connectorRead, instanceWrite, secretRefRead, secretRefService, events, redis as unknown as Redis);
+  return {
+    svc,
     connectorRead,
     instanceWrite,
+    instanceCreate,
     secretRefRead,
     secretRefService,
+    secretRefCreate,
     events,
-    redis as unknown as Redis,
-  );
-  return { svc, connectorRead, instanceWrite, secretRefRead, secretRefService, events, redis };
+    redis,
+  };
 }
 
 // ─── Helpers to mint a valid state token ──────────────────────────────────────
 
-function mintState(payload: {
-  organizationId: string;
-  userId: string;
-  nonce?: string;
-  expiresAt?: number;
-}): string {
+function mintState(payload: { organizationId: string; userId: string; nonce?: string; expiresAt?: number }): string {
   const stateSecret = process.env.ADROLL_OAUTH_STATE_SECRET!;
   const body = Buffer.from(
     JSON.stringify({
@@ -177,9 +166,7 @@ describe('AdrollOauthService', () => {
     it('throws BadRequestException when state signature is wrong', async () => {
       const { svc } = build();
       const tamperedState = mintState({ organizationId: ORG, userId: USER }) + 'tampered';
-      await expect(svc.completeCallback('code', tamperedState)).rejects.toThrow(
-        BadRequestException,
-      );
+      await expect(svc.completeCallback('code', tamperedState)).rejects.toThrow(BadRequestException);
     });
 
     it('throws BadRequestException when state is expired', async () => {
@@ -292,7 +279,7 @@ describe('AdrollOauthService', () => {
     });
 
     it('creates ConnectorInstance with advertisableEid in metadata on success', async () => {
-      const { svc, instanceWrite, secretRefService } = build();
+      const { svc, instanceCreate, secretRefCreate } = build();
       const validState = mintState({ organizationId: ORG, userId: USER });
 
       stubFetch(
@@ -314,12 +301,8 @@ describe('AdrollOauthService', () => {
       const result = await svc.completeCallback('good-code', validState);
 
       expect(result.connectorInstanceId).toBeTruthy();
-      expect(secretRefService.create).toHaveBeenCalledWith(
-        ORG,
-        expect.objectContaining({ kind: 'GENERIC' }),
-        USER,
-      );
-      expect(instanceWrite.create).toHaveBeenCalledWith(
+      expect(secretRefCreate).toHaveBeenCalledWith(ORG, expect.objectContaining({ kind: 'GENERIC' }), USER);
+      expect(instanceCreate).toHaveBeenCalledWith(
         expect.objectContaining({
           organizationId: ORG,
           authType: 'ADROLL_OAUTH2',
@@ -327,7 +310,7 @@ describe('AdrollOauthService', () => {
             advertisableEid: ADVERTISABLE_EID,
             advertisableName: ADVERTISABLE_NAME,
             clientId: 'adroll-client-id',
-          }),
+          }) as Record<string, unknown>,
         }),
       );
     });

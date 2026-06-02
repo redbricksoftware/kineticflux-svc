@@ -2333,14 +2333,10 @@ export class ConnectorInstanceService {
           if (!/^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$|^[a-z0-9]{2}$/i.test(credsJson.subdomain)) {
             throw new BadRequestException({
               code: 'INVALID_ONELOGIN_SUBDOMAIN',
-              message:
-                'OneLogin subdomain must contain only letters, numbers, and hyphens (and cannot start or end with a hyphen).',
+              message: 'OneLogin subdomain must contain only letters, numbers, and hyphens (and cannot start or end with a hyphen).',
             });
           }
-          await this.enforceHostSsrfGuard(
-            `${credsJson.subdomain}.onelogin.com`,
-            'OneLogin',
-          );
+          await this.enforceHostSsrfGuard(`${credsJson.subdomain}.onelogin.com`, 'OneLogin');
         }
         break;
       default:

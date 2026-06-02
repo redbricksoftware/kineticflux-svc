@@ -3620,31 +3620,21 @@ export class ConnectorInstanceInternalService {
    * resolved credentials envelope because the runner reads ADROLL_CLIENT_ID from the
    * platform env var directly. The metadata copy is only a convenience for UX display.
    */
-  private materialiseAdrollOAuth2(
-    connectorInstanceId: string,
-    instance: ConnectorInstance,
-    parsed: Record<string, unknown>,
-  ): ResolvedAdrollOAuth2Credentials {
+  private materialiseAdrollOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedAdrollOAuth2Credentials {
     // metadata first, Vault overwrites on any collision (defense-in-depth).
     const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
 
     if (typeof merged.advertisableEid !== 'string' || !merged.advertisableEid) {
-      throw new BadRequestException(
-        `AdRoll OAuth2 ConnectorInstance ${connectorInstanceId} is missing advertisableEid on metadata`,
-      );
+      throw new BadRequestException(`AdRoll OAuth2 ConnectorInstance ${connectorInstanceId} is missing advertisableEid on metadata`);
     }
     if (typeof merged.accessToken !== 'string' || !merged.accessToken) {
-      throw new BadRequestException(
-        `AdRoll OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`,
-      );
+      throw new BadRequestException(`AdRoll OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
     }
     // Validate the refresh token is present (confirms a complete OAuth handshake
     // was persisted) but do NOT forward it to the runner — see the P2 note on
     // ResolvedAdrollOAuth2Credentials. It stays Vault-side for v2 refresh.
     if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
-      throw new BadRequestException(
-        `AdRoll OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`,
-      );
+      throw new BadRequestException(`AdRoll OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
     }
 
     return {
@@ -3667,30 +3657,20 @@ export class ConnectorInstanceInternalService {
    * before constructing any URL (defense-in-depth alongside the svc
    * enforceSchemaRegisteredUrlSsrfGuard case for 'onelogin').
    */
-  private async materialiseOneloginOAuth2(
-    connectorInstanceId: string,
-    instance: ConnectorInstance,
-    parsed: Record<string, unknown>,
-  ): Promise<ResolvedOneloginOAuth2Credentials> {
+  private async materialiseOneloginOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): Promise<ResolvedOneloginOAuth2Credentials> {
     // subdomain and clientId are non-secret → instance.metadata
     // clientSecret is type=password → Vault (parsed)
     // Merge defensively; Vault wins on collision.
     const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
 
     if (typeof merged.subdomain !== 'string' || !merged.subdomain) {
-      throw new BadRequestException(
-        `OneLogin ConnectorInstance ${connectorInstanceId} is missing subdomain on metadata`,
-      );
+      throw new BadRequestException(`OneLogin ConnectorInstance ${connectorInstanceId} is missing subdomain on metadata`);
     }
     if (typeof merged.clientId !== 'string' || !merged.clientId) {
-      throw new BadRequestException(
-        `OneLogin ConnectorInstance ${connectorInstanceId} is missing clientId on metadata`,
-      );
+      throw new BadRequestException(`OneLogin ConnectorInstance ${connectorInstanceId} is missing clientId on metadata`);
     }
     if (typeof merged.clientSecret !== 'string' || !merged.clientSecret) {
-      throw new BadRequestException(
-        `OneLogin vault secret for ConnectorInstance ${connectorInstanceId} is missing clientSecret`,
-      );
+      throw new BadRequestException(`OneLogin vault secret for ConnectorInstance ${connectorInstanceId} is missing clientSecret`);
     }
 
     // Mint a fresh access token JIT — tokens are valid for 10 hours but we mint
@@ -3699,11 +3679,7 @@ export class ConnectorInstanceInternalService {
     // before constructing any URL.
     let accessToken: string;
     try {
-      accessToken = await this.oneloginToken.mintToken(
-        merged.subdomain,
-        merged.clientId,
-        merged.clientSecret,
-      );
+      accessToken = await this.oneloginToken.mintToken(merged.subdomain, merged.clientId, merged.clientSecret);
     } catch (err) {
       this.throwClassifiedMintError('OneLogin', connectorInstanceId, err);
     }

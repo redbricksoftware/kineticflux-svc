@@ -1,26 +1,7 @@
-import {
-  Controller,
-  Get,
-  HttpCode,
-  HttpStatus,
-  Param,
-  ParseUUIDPipe,
-  Post,
-  Query,
-  Res,
-  UseGuards,
-} from '@nestjs/common';
+import { Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
-import {
-  ApiBearerAuth,
-  ApiOkResponse,
-  ApiOperation,
-  ApiParam,
-  ApiQuery,
-  ApiServiceUnavailableResponse,
-  ApiTags,
-} from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiServiceUnavailableResponse, ApiTags } from '@nestjs/swagger';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
@@ -50,8 +31,7 @@ export class AdrollOauthController {
   @RequirePermissions(PermissionENUM.CONNECTOR_MANAGE)
   @ApiOperation({
     summary: 'AdRoll OAuth deployment-config probe',
-    description:
-      'Returns { configured } so the web UI can hide the Connect-with-AdRoll button on deployments without ADROLL_CLIENT_ID/SECRET.',
+    description: 'Returns { configured } so the web UI can hide the Connect-with-AdRoll button on deployments without ADROLL_CLIENT_ID/SECRET.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiOkResponse({
@@ -77,8 +57,7 @@ export class AdrollOauthController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Start the AdRoll OAuth handshake',
-    description:
-      'Returns { authorizeUrl } pointing at services.adroll.com/auth/authorize, carrying an HMAC-signed state token bound to (orgId, userId, 10-min window).',
+    description: 'Returns { authorizeUrl } pointing at services.adroll.com/auth/authorize, carrying an HMAC-signed state token bound to (orgId, userId, 10-min window).',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiOkResponse({
@@ -90,10 +69,7 @@ export class AdrollOauthController {
   @ApiServiceUnavailableResponse({
     description: 'Deployment has not configured ADROLL_CLIENT_ID/SECRET.',
   })
-  start(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @CurrentUser() user: RequestUser,
-  ): { authorizeUrl: string } {
+  start(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser): { authorizeUrl: string } {
     return { authorizeUrl: this.adrollOauth.buildAuthorizeUrl(orgId, user.sub) };
   }
 
@@ -110,16 +86,11 @@ export class AdrollOauthController {
   @Public() // OAuth provider redirect target — no JWT; auth is the signed state param.
   @ApiOperation({
     summary: 'AdRoll OAuth redirect target — completes the handshake',
-    description:
-      'NOT directly called by clients. AdRoll redirects the user here after they approve. Verifies the state HMAC, exchanges the code, fetches the primary advertisable EID, creates the SecretRef + ConnectorInstance.',
+    description: 'NOT directly called by clients. AdRoll redirects the user here after they approve. Verifies the state HMAC, exchanges the code, fetches the primary advertisable EID, creates the SecretRef + ConnectorInstance.',
   })
   @ApiQuery({ name: 'code', type: String, required: true })
   @ApiQuery({ name: 'state', type: String, required: true })
-  async callback(
-    @Query('code') code: string | undefined,
-    @Query('state') state: string | undefined,
-    @Res() res: Response,
-  ): Promise<void> {
+  async callback(@Query('code') code: string | undefined, @Query('state') state: string | undefined, @Res() res: Response): Promise<void> {
     try {
       if (!code || !state) {
         res
@@ -148,9 +119,7 @@ export class AdrollOauthController {
  * `WEB_ORIGIN` in production and `http://localhost:5173` in dev — never `'*'`.
  * Includes a manual close link for browsers that block programmatic window.close().
  */
-function buildCloseHtml(
-  result: { ok: true; instanceId: string } | { ok: false; message: string },
-): string {
+function buildCloseHtml(result: { ok: true; instanceId: string } | { ok: false; message: string }): string {
   const targetOrigin = resolveOauthTargetOrigin();
   // JSON.stringify already escapes quotes and backslashes; strip </ to neutralize
   // </script> injection via message field.

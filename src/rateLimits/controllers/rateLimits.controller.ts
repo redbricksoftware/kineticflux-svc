@@ -15,9 +15,7 @@ export class RateLimitsController {
   @ApiOperation({
     summary: 'Get current rate-limit utilization for all catalog entries in this org',
     description:
-      'Returns the sliding-window call count and utilization percentage for every ' +
-      'ConnectorRateLimit catalog row applicable to this org (global defaults + ' +
-      'any org-specific overrides). Results are sorted by utilizationPct DESC NULLS LAST.',
+      'Returns the sliding-window call count and utilization percentage for every ' + 'ConnectorRateLimit catalog row applicable to this org (global defaults + ' + 'any org-specific overrides). Results are sorted by utilizationPct DESC NULLS LAST.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiOkResponse({ description: 'Array of CurrentRateLimitDTO sorted by utilizationPct DESC NULLS LAST.' })

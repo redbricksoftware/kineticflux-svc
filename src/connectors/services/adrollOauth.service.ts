@@ -91,12 +91,7 @@ export class AdrollOauthService {
    * The web modal calls this to decide whether to show the "Connect with AdRoll" button.
    */
   isConfigured(): boolean {
-    return Boolean(
-      this.envOr('ADROLL_CLIENT_ID') &&
-      this.envOr('ADROLL_CLIENT_SECRET') &&
-      this.envOr('ADROLL_OAUTH_STATE_SECRET') &&
-      this.envOr('ADROLL_OAUTH_REDIRECT_URI'),
-    );
+    return Boolean(this.envOr('ADROLL_CLIENT_ID') && this.envOr('ADROLL_CLIENT_SECRET') && this.envOr('ADROLL_OAUTH_STATE_SECRET') && this.envOr('ADROLL_OAUTH_REDIRECT_URI'));
   }
 
   /**
@@ -146,9 +141,7 @@ export class AdrollOauthService {
     }
 
     // Discover the primary advertisable EID via the NextRoll API.
-    const { advertisableEid, advertisableName } = await this.fetchPrimaryAdvertisable(
-      tokens.access_token,
-    );
+    const { advertisableEid, advertisableName } = await this.fetchPrimaryAdvertisable(tokens.access_token);
 
     const connector = await this.connectorRead.findOne({ where: { vendor: 'adroll' } });
     if (!connector) {
@@ -242,13 +235,7 @@ export class AdrollOauthService {
       throw new BadRequestException({ code: 'OAUTH_STATE_INVALID', message: 'state payload unparseable' });
     }
 
-    if (
-      !payload?.organizationId ||
-      !payload?.userId ||
-      typeof payload.expiresAt !== 'number' ||
-      typeof payload.nonce !== 'string' ||
-      !payload.nonce
-    ) {
+    if (!payload?.organizationId || !payload?.userId || typeof payload.expiresAt !== 'number' || typeof payload.nonce !== 'string' || !payload.nonce) {
       throw new BadRequestException({ code: 'OAUTH_STATE_INVALID', message: 'state payload incomplete' });
     }
     if (payload.expiresAt < Date.now()) {
@@ -257,13 +244,7 @@ export class AdrollOauthService {
 
     // Single-use state enforcement: claim the nonce in Redis (NX = only if not exists).
     const ttlSeconds = Math.ceil(STATE_TTL_MS / 1000);
-    const claim = await this.redis.set(
-      `kf:oauth:adroll:state:${payload.nonce}`,
-      '1',
-      'EX',
-      ttlSeconds,
-      'NX',
-    );
+    const claim = await this.redis.set(`kf:oauth:adroll:state:${payload.nonce}`, '1', 'EX', ttlSeconds, 'NX');
     if (claim === null) {
       throw new BadRequestException({ code: 'OAUTH_STATE_REPLAYED', message: 'state already consumed' });
     }
@@ -328,9 +309,7 @@ export class AdrollOauthService {
    *
    * Fails with ADROLL_OAUTH_NO_ADVERTISABLES if the account has no advertisables.
    */
-  private async fetchPrimaryAdvertisable(
-    accessToken: string,
-  ): Promise<{ advertisableEid: string; advertisableName: string | null }> {
+  private async fetchPrimaryAdvertisable(accessToken: string): Promise<{ advertisableEid: string; advertisableName: string | null }> {
     const clientId = this.envOr('ADROLL_CLIENT_ID')!;
     const url = `https://api.nextroll.com/api/v1/organization/get_advertisables?apikey=${encodeURIComponent(clientId)}`;
 
@@ -385,8 +364,7 @@ export class AdrollOauthService {
     if (!this.isConfigured()) {
       throw new ServiceUnavailableException({
         code: 'ADROLL_OAUTH_NOT_CONFIGURED',
-        message:
-          'This deployment has not configured AdRoll OAuth. Set ADROLL_CLIENT_ID, ADROLL_CLIENT_SECRET, ADROLL_OAUTH_STATE_SECRET, and ADROLL_OAUTH_REDIRECT_URI.',
+        message: 'This deployment has not configured AdRoll OAuth. Set ADROLL_CLIENT_ID, ADROLL_CLIENT_SECRET, ADROLL_OAUTH_STATE_SECRET, and ADROLL_OAUTH_REDIRECT_URI.',
       });
     }
   }

@@ -71,9 +71,7 @@ export class OneloginTokenService {
    */
   async mintToken(subdomain: string, clientId: string, clientSecret: string): Promise<string> {
     if (!ONELOGIN_SUBDOMAIN_RE.test(subdomain)) {
-      throw new Error(
-        `Invalid OneLogin subdomain "${subdomain.slice(0, 32)}" — must contain only letters, numbers, and hyphens (and cannot start or end with a hyphen).`,
-      );
+      throw new Error(`Invalid OneLogin subdomain "${subdomain.slice(0, 32)}" — must contain only letters, numbers, and hyphens (and cannot start or end with a hyphen).`);
     }
 
     const url = this.tokenUrl(subdomain);
@@ -108,43 +106,25 @@ export class OneloginTokenService {
     }
 
     if (!resp.ok) {
-      const errorDesc =
-        typeof body.error_description === 'string' ? body.error_description : undefined;
+      const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const error = typeof body.error === 'string' ? body.error : undefined;
       const name = typeof body.name === 'string' ? body.name : undefined;
 
       if (resp.status === 401 || resp.status === 403) {
-        throw new Error(
-          `OneLogin credentials are invalid — verify the Subdomain, Client ID, and Client Secret are correct.` +
-            (name ? ` (${name})` : '') +
-            (error ? ` (${error})` : '') +
-            (errorDesc ? `: ${errorDesc}` : ''),
-        );
+        throw new Error(`OneLogin credentials are invalid — verify the Subdomain, Client ID, and Client Secret are correct.` + (name ? ` (${name})` : '') + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
       }
 
       if (resp.status >= 500) {
-        throw new Error(
-          `Cannot reach OneLogin at subdomain "${subdomain}" — verify the subdomain and try again.` +
-            (error ? ` (${error})` : ''),
-        );
+        throw new Error(`Cannot reach OneLogin at subdomain "${subdomain}" — verify the subdomain and try again.` + (error ? ` (${error})` : ''));
       }
 
-      throw new Error(
-        `OneLogin token endpoint returned HTTP ${resp.status}` +
-          (error ? ` (${error})` : '') +
-          (errorDesc ? `: ${errorDesc}` : ''),
-      );
+      throw new Error(`OneLogin token endpoint returned HTTP ${resp.status}` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
     }
 
     if (typeof body.access_token !== 'string' || !body.access_token) {
-      const errorDesc =
-        typeof body.error_description === 'string' ? body.error_description : undefined;
+      const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const error = typeof body.error === 'string' ? body.error : undefined;
-      throw new Error(
-        `OneLogin token response missing access_token` +
-          (error ? ` (${error})` : '') +
-          (errorDesc ? `: ${errorDesc}` : ''),
-      );
+      throw new Error(`OneLogin token response missing access_token` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
     }
 
     return body.access_token;
@@ -165,11 +145,7 @@ export class OneloginTokenService {
    *
    * @returns `{ ok: true }` on success, `{ ok: false, reason }` on failure
    */
-  async testCredentials(
-    subdomain: string,
-    clientId: string,
-    clientSecret: string,
-  ): Promise<{ ok: true } | { ok: false; reason: string }> {
+  async testCredentials(subdomain: string, clientId: string, clientSecret: string): Promise<{ ok: true } | { ok: false; reason: string }> {
     try {
       await this.mintToken(subdomain, clientId, clientSecret);
       return { ok: true };
@@ -180,36 +156,21 @@ export class OneloginTokenService {
       if (safeMsg.toLowerCase().includes('invalid onelogin subdomain')) {
         return {
           ok: false,
-          reason:
-            'Subdomain must contain only letters, numbers, and hyphens (and cannot start or end with a hyphen). ' +
-            'Example: for acme.onelogin.com, enter "acme".',
+          reason: 'Subdomain must contain only letters, numbers, and hyphens (and cannot start or end with a hyphen). ' + 'Example: for acme.onelogin.com, enter "acme".',
         };
       }
 
-      if (
-        safeMsg.toLowerCase().includes('401') ||
-        safeMsg.toLowerCase().includes('403') ||
-        safeMsg.toLowerCase().includes('unauthorized') ||
-        safeMsg.toLowerCase().includes('invalid_client') ||
-        safeMsg.toLowerCase().includes('credentials are invalid')
-      ) {
+      if (safeMsg.toLowerCase().includes('401') || safeMsg.toLowerCase().includes('403') || safeMsg.toLowerCase().includes('unauthorized') || safeMsg.toLowerCase().includes('invalid_client') || safeMsg.toLowerCase().includes('credentials are invalid')) {
         return {
           ok: false,
-          reason:
-            'Authentication failed — verify the Subdomain, Client ID, and Client Secret are correct.',
+          reason: 'Authentication failed — verify the Subdomain, Client ID, and Client Secret are correct.',
         };
       }
 
-      if (
-        safeMsg.toLowerCase().includes('unable to reach') ||
-        safeMsg.toLowerCase().includes('cannot reach') ||
-        safeMsg.toLowerCase().includes('econnrefused') ||
-        safeMsg.toLowerCase().includes('enotfound')
-      ) {
+      if (safeMsg.toLowerCase().includes('unable to reach') || safeMsg.toLowerCase().includes('cannot reach') || safeMsg.toLowerCase().includes('econnrefused') || safeMsg.toLowerCase().includes('enotfound')) {
         return {
           ok: false,
-          reason:
-            'Cannot reach OneLogin at the configured subdomain — verify the subdomain.',
+          reason: 'Cannot reach OneLogin at the configured subdomain — verify the subdomain.',
         };
       }
 

@@ -8,10 +8,7 @@ import { RateLimitsController } from './controllers/rateLimits.controller.js';
 import { RateLimitsService } from './services/rateLimits.service.js';
 
 @Module({
-  imports: [
-    AuthModule,
-    TypeOrmModule.forFeature([ConnectorRateLimit], 'read'),
-  ],
+  imports: [AuthModule, TypeOrmModule.forFeature([ConnectorRateLimit], 'read')],
   controllers: [RateLimitsController],
   providers: [
     RateLimitsService,

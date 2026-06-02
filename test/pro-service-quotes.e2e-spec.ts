@@ -1,4 +1,3 @@
-import { createServer } from 'node:http';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
@@ -11,37 +10,6 @@ import { WebhookService } from '../src/pro-service-quote/services/webhook.servic
 import { bootstrapTestUser, bootstrapPlatformUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
 import { jsonBody, httpServer } from './helpers/http.js';
-
-interface MockReceiver {
-  url: string;
-  captured: Array<{ headers: Record<string, string>; body: unknown }>;
-  close: () => Promise<void>;
-}
-
-async function startMockReceiver(): Promise<MockReceiver> {
-  const captured: Array<{ headers: Record<string, string>; body: unknown }> = [];
-  const server = createServer((req, res) => {
-    let body = '';
-    req.on('data', (chunk) => (body += chunk));
-    req.on('end', () => {
-      try {
-        const parsed: unknown = JSON.parse(body);
-        captured.push({ headers: req.headers as Record<string, string>, body: parsed });
-      } catch {
-        captured.push({ headers: req.headers as Record<string, string>, body: null });
-      }
-      res.statusCode = 200;
-      res.end();
-    });
-  });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const addr = server.address() as { port: number };
-  return {
-    url: `http://127.0.0.1:${addr.port}/`,
-    captured,
-    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
-  };
-}
 
 /**
  * Pro-Service Quotes e2e — P1 + P2 coverage.
