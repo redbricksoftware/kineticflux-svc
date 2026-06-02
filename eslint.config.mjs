@@ -1,5 +1,6 @@
 // @ts-check
 import nest from '@kineticflux/eslint-config/nest';
+import { ipaddrRestrictedSyntaxSelectors } from '@kineticflux/eslint-config/restricted-syntax';
 
 export default [
   {
@@ -15,10 +16,15 @@ export default [
     },
   },
   {
-    // Package-LOCAL guard (not part of the shared preset).
+    // Package-LOCAL guard (not part of the shared preset). This block's
+    // `no-restricted-syntax` REPLACES (does not merge) the nest preset's
+    // ipaddr.js ESM guard globally, so re-include those selectors here —
+    // src/agents/ imports ipaddr.js (the G5 egress class). See the
+    // eslint-config "Consumer hazard" README note.
     rules: {
       'no-restricted-syntax': [
         'error',
+        ...ipaddrRestrictedSyntaxSelectors,
         {
           selector:
             "Decorator[expression.callee.name='PrimaryGeneratedColumn'][expression.arguments.0.value='uuid']",
