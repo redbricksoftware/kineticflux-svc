@@ -279,7 +279,7 @@ export class RunArtifactService {
       destinationRef: row.destinationRef,
       filename: row.filename,
       mimeType: row.mimeType,
-      sizeBytes: Number(row.sizeBytes),
+      sizeBytes: row.sizeBytes,
       checksum: row.checksum,
       createdAt: row.createdAt,
       expiresAt: row.expiresAt,
