@@ -132,11 +132,7 @@ export class AgentRuntimeService {
   // claimStart
   // ---------------------------------------------------------------------------
 
-  async claimStart(
-    flowRunId: string,
-    agentCtx: AgentContext,
-    claim?: { runnerVersion?: string; runnerInstanceId?: string },
-  ): Promise<void> {
+  async claimStart(flowRunId: string, agentCtx: AgentContext, claim?: { runnerVersion?: string; runnerInstanceId?: string }): Promise<void> {
     const result = await this.ds.manager
       .createQueryBuilder()
       .update(FlowRun)

@@ -17,7 +17,9 @@ export function verifyInternalHmac(secret: string, method: string, path: string,
     return HmacVerifyResult.EXPIRED;
   }
 
-  const expected = createHmac('sha256', secret).update(internalHmacCanonicalString(method, path, timestampSec)).digest('hex');
+  const expected = createHmac('sha256', secret)
+    .update(internalHmacCanonicalString(method, path, timestampSec))
+    .digest('hex');
 
   const sigBuf = Buffer.from(signature);
   const expBuf = Buffer.from(expected);
