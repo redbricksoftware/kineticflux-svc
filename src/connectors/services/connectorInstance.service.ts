@@ -17,7 +17,6 @@ import {
   CredentialTestResponseDTO,
   discriminatorFieldKeys,
   DiscordWebhookCredentialsDTO,
-  FlowVersion,
   GenericHttpApiKeyCredentialsDTO,
   GenericHttpBasicCredentialsDTO,
   GenericHttpBearerCredentialsDTO,
@@ -30,7 +29,6 @@ import {
   PreviewConnectorTestResultDTO,
   S3CredentialsDTO,
   SalesforceUserpassCredentialsDTO,
-  SecretRef,
   SendgridCredentialsDTO,
   SftpCredentialsDTO,
   SlackBotTokenCredentialsDTO,
@@ -83,7 +81,7 @@ import { WoocommerceApiKeyCredentialsDTO } from '@kineticflux/shared-dto/connect
 import { SugarcrmOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/sugarcrm-oauth2-credentials.dto';
 import { LdapBindCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/ldap-bind-credentials.dto';
 import { OneloginOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/onelogin-oauth2-credentials.dto';
-import { assertPublicUrlAsync, assertPublicUrlSync } from '@kineticflux/shared-dto/network';
+import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
 import { MarketoTokenService } from './marketoToken.service.js';
 import { PaypalTokenService } from './paypalToken.service.js';
 import { SfmcTokenService } from './sfmcToken.service.js';
@@ -92,7 +90,7 @@ import { CventTokenService } from './cventToken.service.js';
 import { CoupaTokenService } from './coupaToken.service.js';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, In, Repository } from 'typeorm';
 import { ConnectorStatusENUM } from '@kineticflux/shared-dto';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
@@ -101,6 +99,7 @@ import { StringUtil } from '../../utils/string.util.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { GoogleOauthService } from './googleOauth.service.js';
+import { isVaultField } from '../utils/vaultField.util.js';
 
 // authType → credential DTO that carries field-FORMAT decorators (@Matches / @IsPublicUrl).
 // The schema-registered validation path enforces presence/type via validateCredsViaSchema but
@@ -144,6 +143,11 @@ const CREDS_FORMAT_DTO_BY_AUTH_TYPE: Partial<Record<ConnectorAuthTypeENUM, new (
   // OneLogin: subdomain field uses @Matches regex (SSRF guard at DTO layer)
   [ConnectorAuthTypeENUM.ONELOGIN_OAUTH2]: OneloginOAuth2CredentialsDTO,
 };
+
+// Wall-clock bound for the best-effort provider-side OAuth token revocation on
+// instance delete. Revocation is fire-and-forget — a hung provider must NOT
+// block the delete (PATTERN-ABORT). 5s is generous for a single POST/DELETE.
+const OAUTH_REVOKE_TIMEOUT_MS = 5_000;
 
 /**
  * Extract the bare host from a `host:port` authority token (or a bracketed IPv6
@@ -193,10 +197,6 @@ export class ConnectorInstanceService {
     private readonly instanceWrite: Repository<ConnectorInstance>,
     @InjectRepository(Connector, 'read')
     private readonly connectorRead: Repository<Connector>,
-    @InjectRepository(SecretRef, 'read')
-    private readonly secretRefRead: Repository<SecretRef>,
-    @InjectRepository(FlowVersion, 'read')
-    private readonly flowVersionRead: Repository<FlowVersion>,
     @InjectRepository(ConnectorInstanceUsage, 'read')
     private readonly usageRead: Repository<ConnectorInstanceUsage>,
     private readonly events: KFEventEmitterV2,
@@ -391,6 +391,15 @@ export class ConnectorInstanceService {
     // for the EntityManager-aware path.
     let pendingRotation: { vaultJson: Record<string, unknown> } | null = null;
 
+    // No-op detection for a metadata-only fast-path PATCH. The canvas auth modal
+    // re-PATCHes the whole field set on a routine save; when every patched value
+    // already matches what's stored (and the request mutates nothing else), there
+    // is nothing to persist — skipping the write avoids a spurious row save AND a
+    // spurious `connector_instance.updated` event for consumers. Only the
+    // metadata-merge arms set this true; any other mutation leaves it false so the
+    // normal save+emit path runs.
+    let metadataPatchIsNoOp = false;
+
     // Partial credential patch. Task 4 splits this into two dispatch arms:
     //
     //   - Fast path (no secrets touched): the runner schema classifies every
@@ -435,16 +444,24 @@ export class ConnectorInstanceService {
       const patchTouchesSecretsOrDiscriminator = fieldByKey === null ? true : Object.keys(dto.credsJsonPatch).some((k) => isVaultField(fieldByKey.get(k)) || (discriminators?.has(k) ?? false));
 
       if (isNoneVaultlessMode) {
-        // generic_http NONE: no Vault envelope. Apply patch directly to metadata.
+        // generic_http NONE / OLLAMA_CONNECTION: no Vault envelope. Apply patch
+        // directly to metadata. Run the SSRF dispatcher here explicitly because
+        // validateMetadataPatch (where the dispatcher normally runs) is bypassed
+        // on this path. The ollama case guards baseUrl; generic_http NONE has no
+        // URL field, so its case is a no-op.
         this.logger.log('credsJsonPatch: vaultless NONE-mode metadata merge', {
           connectorInstanceId,
           organizationId,
           patchKeys: Object.keys(dto.credsJsonPatch),
         });
-        instance.metadata = {
-          ...(instance.metadata ?? {}),
-          ...dto.credsJsonPatch,
-        };
+        const mergedMetadata = { ...(instance.metadata ?? {}), ...dto.credsJsonPatch };
+        // SSRF guard must run on the merged state (not just the patch) so a
+        // repoint that restores a private URL from a previously-safe value is
+        // still caught. Runs before the metadataUnchanged check so validation
+        // always fires even if the value wasn't changed by this patch.
+        await this.enforceSchemaRegisteredUrlSsrfGuard(connector.vendor, mergedMetadata);
+        metadataPatchIsNoOp = metadataUnchanged(instance.metadata, mergedMetadata);
+        instance.metadata = mergedMetadata;
       } else if (schema && !patchTouchesSecretsOrDiscriminator) {
         // Fast path: every patch key is a non-secret schema field. Validate
         // the patch shape against the schema (no full-credsJson rebuild, no
@@ -456,10 +473,9 @@ export class ConnectorInstanceService {
           patchKeys: Object.keys(dto.credsJsonPatch),
         });
         await this.validateMetadataPatch(connector, effectiveAuthType, schema, dto.credsJsonPatch);
-        instance.metadata = {
-          ...(instance.metadata ?? {}),
-          ...dto.credsJsonPatch,
-        };
+        const mergedMetadata = { ...(instance.metadata ?? {}), ...dto.credsJsonPatch };
+        metadataPatchIsNoOp = metadataUnchanged(instance.metadata, mergedMetadata);
+        instance.metadata = mergedMetadata;
       } else {
         // Rotate path: at least one patch key is a vault field, a
         // discriminator referenced by `requiredWhen`, or the vendor has no
@@ -575,6 +591,20 @@ export class ConnectorInstanceService {
     }
     if (dto.lastTestedAt !== undefined) {
       instance.lastTestedAt = dto.lastTestedAt ? new Date(dto.lastTestedAt) : null;
+    }
+
+    // No-op short-circuit: a metadata-only fast-path PATCH whose merged metadata
+    // equals what's already stored AND which mutates nothing else. Skip the row
+    // save and the `connector_instance.updated` emit entirely — there is no state
+    // change to persist or notify on. Guarded conservatively: only fires when the
+    // request carried a credsJsonPatch that no-op'd and NO other field
+    // (rename / enabled / metadata override / env / lastTest* / secretRefId /
+    // credsJson rotation) touched the row.
+    const onlyCredsJsonPatchProvided =
+      dto.name === undefined && dto.secretRefId === undefined && dto.enabled === undefined && dto.metadata === undefined && dto.environment === undefined && dto.lastTestStatus === undefined && dto.lastTestedAt === undefined && dto.credsJson === undefined;
+    if (metadataPatchIsNoOp && pendingRotation === null && onlyCredsJsonPatchProvided) {
+      this.logger.log('credsJsonPatch: no-op metadata patch — skipping save + event', { connectorInstanceId, organizationId });
+      return instance;
     }
 
     // Persist. Two paths:
@@ -696,11 +726,13 @@ export class ConnectorInstanceService {
    * consistent with the flow graph.
    */
   async listUsage(organizationId: string, connectorInstanceIds?: string[]): Promise<ConnectorInstanceUsageDTO[]> {
-    // Resolve the set of instance IDs we're reporting on
-    const instances =
-      connectorInstanceIds !== undefined && connectorInstanceIds.length > 0
-        ? (await this.instanceRead.find({ where: { organizationId } })).filter((i) => connectorInstanceIds.includes(i.connectorInstanceId))
-        : await this.instanceRead.find({ where: { organizationId } });
+    // Resolve the set of instance IDs we're reporting on. The id filter is
+    // pushed into SQL via `In(...)` (org predicate preserved — PATTERN-ORGSCOPE)
+    // rather than loading every org instance and filtering in memory.
+    const hasIdFilter = connectorInstanceIds !== undefined && connectorInstanceIds.length > 0;
+    const instances = await this.instanceRead.find({
+      where: hasIdFilter ? { organizationId, connectorInstanceId: In(connectorInstanceIds) } : { organizationId },
+    });
 
     if (instances.length === 0) return [];
 
@@ -840,7 +872,14 @@ export class ConnectorInstanceService {
             this.logger.warn(`OAuth revocation skipped for Google ConnectorInstance ${instance.connectorInstanceId}: no token in vault`);
             return;
           }
-          const googleResp = await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(token)}`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+          const googleResp = await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(token)}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            // Best-effort revocation must not hang the delete on a slow/hung
+            // provider — bound it (PATTERN-ABORT). The outer catch swallows the
+            // resulting AbortError as just another "revocation failed" warning.
+            signal: AbortSignal.timeout(OAUTH_REVOKE_TIMEOUT_MS),
+          });
           if (!googleResp.ok) {
             this.logger.warn(`Google token revocation returned ${googleResp.status} for ConnectorInstance ${instance.connectorInstanceId}`);
           } else {
@@ -864,6 +903,7 @@ export class ConnectorInstanceService {
               Authorization: `Bearer ${botToken}`,
               'Content-Type': 'application/x-www-form-urlencoded',
             },
+            signal: AbortSignal.timeout(OAUTH_REVOKE_TIMEOUT_MS),
           });
           if (!slackResp.ok) {
             this.logger.warn(`Slack auth.revoke returned ${slackResp.status} for ConnectorInstance ${instance.connectorInstanceId}`);
@@ -890,6 +930,7 @@ export class ConnectorInstanceService {
           const airtableResp = await fetch('https://airtable.com/oauth2/v1/token/revoke', {
             method: 'DELETE',
             headers: { Authorization: `Bearer ${accessToken}` },
+            signal: AbortSignal.timeout(OAUTH_REVOKE_TIMEOUT_MS),
           });
           if (!airtableResp.ok) {
             this.logger.warn(`Airtable token revocation returned ${airtableResp.status} for ConnectorInstance ${instance.connectorInstanceId}`);
@@ -1170,18 +1211,14 @@ export class ConnectorInstanceService {
             errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
           });
         }
-        // SSRF guard: in prod, reject hosts that resolve string-wise to
-        // loopback / RFC-1918 / link-local / metadata ranges so a flow author
-        // with CONNECTOR_INSTANCE_CREATE can't direct the runner to probe
-        // internal services. Same dev-only relaxation as listOllamaModels:
-        // local SFTP targets (localhost, 127.0.0.1) are common in dev so
-        // the gate is only enforced when NODE_ENV=production. The check is
-        // hostname-only string match — a public DNS name resolving to a
-        // private IP still bypasses (DNS-rebinding hole tracked platform-wide).
-        //
-        // The blocklist + thrown shape is extracted to enforceSftpHostSsrfGuard
-        // so the fast-path credsJsonPatch validator can re-apply the same gate
-        // when an edit touches `host` alone (without the full credsJson rotate).
+        // SSRF guard: reject hosts that resolve to loopback / RFC-1918 /
+        // link-local / metadata ranges so a flow author with
+        // CONNECTOR_INSTANCE_CREATE can't direct the runner to probe internal
+        // services. enforceSftpHostSsrfGuard is DNS-resolving and runs in EVERY
+        // env (the prod-only string-match gate + its DNS-rebinding hole were
+        // removed — Task 1.1 / sec G6). The thrown shape is shared with the
+        // fast-path credsJsonPatch validator so an edit touching `host` alone
+        // (without the full credsJson rotate) re-applies the same gate.
         await this.enforceSftpHostSsrfGuard(instance.host);
         break;
       }
@@ -1823,7 +1860,10 @@ export class ConnectorInstanceService {
       case ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY: {
         // WooCommerce credential — storeUrl (metadata, text-typed) + consumerKey (Vault) + consumerSecret (Vault).
         // Validates the shape via WoocommerceApiKeyCredentialsDTO.
-        // TODO(S7): add SSRF guard on storeUrl.
+        // SSRF on storeUrl is enforced on the schema-registered path above
+        // (enforceSchemaRegisteredUrlSsrfGuard, case 'woocommerce') — woocommerce
+        // has a registered schema, so this non-schema fallthrough arm is a
+        // belt-and-braces shape check. (S7 resolved — Task 1.1.)
         // Audit ref: 2026-05-29-runner-connectors-security.md [CRITICAL]
         const instance = plainToInstance(WoocommerceApiKeyCredentialsDTO, credsJson);
         const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
@@ -1926,56 +1966,18 @@ export class ConnectorInstanceService {
       }
     }
 
-    // SFTP-only SSRF guard: a fast-path edit to `host` must re-run the same
-    // production blocklist that `create` enforces. The class-validator DTO's
-    // host @Matches only checks hostname format, not address class — the
-    // blocklist is separate. Runs AFTER the class-validator block so format
-    // errors surface first.
-    if (connector.vendor === 'sftp' && 'host' in patch) {
-      await this.enforceSftpHostSsrfGuard(patch.host);
-    }
-    // Redis Streams
-    if (connector.vendor === 'redis-streams' && patch.host !== undefined) {
-      await this.enforceHostSsrfGuard(patch.host, 'Redis');
-    }
-    // RabbitMQ
-    if (connector.vendor === 'rabbitmq' && patch.host !== undefined) {
-      await this.enforceHostSsrfGuard(patch.host, 'RabbitMQ');
-    }
-    // G7: schema-registered connectors with URL/host fields — fast-path patch guard
-    if (connector.vendor === 'elasticsearch' && patch.baseUrl !== undefined) {
-      await this.enforceUrlSsrfGuard(patch.baseUrl, 'baseUrl', 'Elasticsearch');
-    }
-    if (connector.vendor === 'connectwise' && patch.siteUrl !== undefined) {
-      await this.enforceUrlSsrfGuard(patch.siteUrl, 'siteUrl', 'ConnectWise');
-    }
-    if (connector.vendor === 'magento' && patch.domain !== undefined) {
-      await this.enforceHostSsrfGuard(patch.domain, 'Magento');
-    }
-    if (connector.vendor === 'woocommerce' && patch.storeUrl !== undefined) {
-      await this.enforceUrlSsrfGuard(patch.storeUrl, 'storeUrl', 'WooCommerce');
-    }
-    if (connector.vendor === 'splunk' && patch.baseUrl !== undefined) {
-      await this.enforceUrlSsrfGuard(patch.baseUrl, 'baseUrl', 'Splunk');
-    }
-    if (connector.vendor === 'gitlab' && patch.baseUrl !== undefined) {
-      await this.enforceUrlSsrfGuard(patch.baseUrl, 'baseUrl', 'GitLab');
-    }
-    if (connector.vendor === 'zuora' && patch.baseUrl !== undefined) {
-      await this.enforceUrlSsrfGuard(patch.baseUrl, 'baseUrl', 'Zuora');
-    }
-    if (connector.vendor === 'shopware' && patch.baseUrl !== undefined) {
-      await this.enforceUrlSsrfGuard(patch.baseUrl, 'baseUrl', 'Shopware');
-    }
-    if (connector.vendor === 'okta' && patch.domain !== undefined) {
-      await this.enforceHostSsrfGuard(patch.domain, 'Okta');
-    }
-    if (connector.vendor === 'databricks' && patch.host !== undefined) {
-      await this.enforceHostSsrfGuard(patch.host, 'Databricks');
-    }
-    if (connector.vendor === 'canvas' && patch.domain !== undefined) {
-      await this.enforceHostSsrfGuard(patch.domain, 'Canvas');
-    }
+    // SSRF guard on a fast-path metadata edit. A patch to a URL/host field
+    // (e.g. elasticsearch.baseUrl, woocommerce.storeUrl, sftp.host) must re-run
+    // the SAME DNS-resolving guard that `create` / the rotate path enforces —
+    // the class-validator DTO above only checks hostname FORMAT, not address
+    // class, so without this a fast-patch could repoint a saved connection at a
+    // private IP and slip past the create-time gate.
+    //
+    // Routes through the SINGLE central, schema-driven dispatcher rather than a
+    // per-vendor `if`-ladder (which silently drifted from the create-path switch
+    // every time a vendor was added). It no-ops on any vendor/field not present
+    // in the patch, so passing the partial patch is safe. (Task 1.1 PATTERN-SSRF)
+    await this.enforceSchemaRegisteredUrlSsrfGuard(connector.vendor, patch);
   }
 
   /**
@@ -2202,6 +2204,21 @@ export class ConnectorInstanceService {
   }
 
   /**
+   * Public entry point to the schema-driven SSRF guard, for callers OUTSIDE
+   * this service that forward user-supplied connector fields to a server-side
+   * fetch/socket (today: the vendor-level credential-test controller, which
+   * dispatches `fields` straight to the runner test adapter without persisting).
+   *
+   * Routes through the SAME single dispatcher the create / fast-patch / JIT
+   * paths use, so a credential-test can never reach the adapter with a private-
+   * IP / loopback / metadata host that the save path would have rejected
+   * (Task 1.1 PATTERN-SSRF). No-ops for vendors with no URL/host field.
+   */
+  async enforceCredentialFieldsSsrfGuard(vendor: string, fields: Record<string, unknown>): Promise<void> {
+    await this.enforceSchemaRegisteredUrlSsrfGuard(vendor, fields);
+  }
+
+  /**
    * Dispatch SSRF guards for the G7 union of schema-registered connectors that
    * carry user-supplied base URLs or hostnames. Called from `validateCredsShape`
    * after `validateCredsViaSchema` confirms field shape. Sec G7.
@@ -2390,6 +2407,58 @@ export class ConnectorInstanceService {
           await this.enforceHostSsrfGuard(`${credsJson.subdomain}.onelogin.com`, 'OneLogin');
         }
         break;
+      // workable: tenant supplies a subdomain → https://${subdomain}.workable.com.
+      // Validate the subdomain FORMAT first (reject #, /, :, dots that allow
+      // host-injection e.g. `169.254.169.254#` → host parses as 169.254.169.254).
+      // Then guard the fully-qualified constructed host. Mirrors the onelogin pattern.
+      case 'workable':
+        if (typeof credsJson.subdomain === 'string' && credsJson.subdomain) {
+          if (!/^[a-z0-9][a-z0-9-]*$/i.test(credsJson.subdomain)) {
+            throw new BadRequestException({
+              code: 'INVALID_WORKABLE_SUBDOMAIN',
+              message: 'Workable subdomain must contain only letters, numbers, and hyphens.',
+            });
+          }
+          await this.enforceHostSsrfGuard(`${credsJson.subdomain}.workable.com`, 'Workable');
+        }
+        break;
+      // sqs: queueUrl is a full tenant-supplied URL used by the AWS SDK to derive
+      // the request host and region. @IsPublicUrl is string-only (no DNS resolution);
+      // replace with DNS-resolving guard on every surface.
+      case 'sqs':
+        await this.enforceUrlSsrfGuard(credsJson.queueUrl, 'queueUrl', 'SQS');
+        break;
+      // ollama: baseUrl is the only credential — a self-hosted server URL.
+      // DNS-resolving guard replaces the prod-only NODE_ENV gate that was in
+      // ollamaTestWithSsrfGate.
+      case 'ollama':
+        await this.enforceUrlSsrfGuard(credsJson.baseUrl, 'baseUrl', 'Ollama');
+        break;
+      // zendesk: tenant supplies a subdomain → https://${subdomain}.zendesk.com.
+      // The runner validates format but NOT DNS — a DNS-rebinding attack via a
+      // real zendesk subdomain pointing at a private IP is still possible without
+      // this guard. Guard the fully-qualified constructed host.
+      case 'zendesk':
+        if (typeof credsJson.subdomain === 'string' && credsJson.subdomain) {
+          await this.enforceHostSsrfGuard(`${credsJson.subdomain}.zendesk.com`, 'Zendesk');
+        }
+        break;
+      // azure-blob: accountName constructs https://${accountName}.blob.core.windows.net.
+      // No runner-side DNS validation — guard the constructed host.
+      case 'azure-blob':
+        if (typeof credsJson.accountName === 'string' && credsJson.accountName) {
+          await this.enforceHostSsrfGuard(`${credsJson.accountName}.blob.core.windows.net`, 'Azure Blob');
+        }
+        break;
+      // generic_http (OAUTH2_CLIENT_CREDENTIALS): tokenUrl is tenant-supplied and
+      // is used as the token endpoint for every OAuth2 flow. The NONE auth-type
+      // fast path (isNoneVaultlessMode) has no URL field — only OAUTH2_CC does.
+      // Guard when the field is present.
+      case 'generic_http':
+        if (typeof credsJson.tokenUrl === 'string' && credsJson.tokenUrl) {
+          await this.enforceUrlSsrfGuard(credsJson.tokenUrl, 'tokenUrl', 'Generic HTTP');
+        }
+        break;
       default:
         break;
     }
@@ -2446,16 +2515,17 @@ export class ConnectorInstanceService {
   private async enforceUrlSsrfGuard(rawUrl: unknown, field: string, vendorLabel: string): Promise<void> {
     if (typeof rawUrl !== 'string' || !rawUrl) return;
 
-    // Same dev-only relaxation as listOllamaModels + the SFTP guard.
-    // assertPublicUrlAsync fails closed on ENOTFOUND (test DNS names like
-    // 'mcp.example.com' that don't resolve locally). In non-production we skip the
-    // DNS-resolving check but still run the sync literal-IP guard so tests that
-    // validate private-IP blocking still pass.
-    const isProduction = process.env.NODE_ENV === 'production';
-    const guard = isProduction ? assertPublicUrlAsync : (url: string, f: string) => Promise.resolve(assertPublicUrlSync(url, f));
-
+    // DNS-resolving guard in EVERY environment (no NODE_ENV gate) — matches
+    // enforceHostSsrfGuard / enforceSftpHostSsrfGuard. The previous prod-only
+    // gate fell back to the sync literal-IP check in dev/test, which could NOT
+    // catch a DNS-rebinding hostname that resolves to a private IP — so a
+    // URL-bearing vendor (elasticsearch, splunk, woocommerce, gitlab, zuora,
+    // shopware, connectwise, …) was under-guarded everywhere except prod. The
+    // single guard closes that divergence (Task 1.1 / sec G7). Tests mock
+    // assertPublicUrlAsync at the module boundary, so the every-env switch is
+    // transparent to them.
     try {
-      await guard(rawUrl, field);
+      await assertPublicUrlAsync(rawUrl, field);
     } catch {
       throw new BadRequestException({
         message: `Invalid ${vendorLabel} credentials`,
@@ -2619,17 +2689,6 @@ export class ConnectorInstanceService {
   }
 }
 
-/**
- * True iff the field is one of the secret-typed primitives that
- * `splitCredsByClassification` routes to Vault. Must stay in sync with
- * `shared-dto/src/connectors/credential-classification.util.ts` — when a new
- * secret-bearing field type is added there, mirror it here.
- */
-function isVaultField(field: { type: string } | undefined): boolean {
-  if (!field) return false;
-  return field.type === 'password' || field.type === 'file' || field.type === 'pem';
-}
-
 function pickString(o: Record<string, unknown>, key: string): string | undefined {
   const v = o[key];
   return typeof v === 'string' && v.length > 0 ? v : undefined;
@@ -2638,4 +2697,20 @@ function pickString(o: Record<string, unknown>, key: string): string | undefined
 function pickBoolean(o: Record<string, unknown>, key: string): boolean | undefined {
   const v = o[key];
   return typeof v === 'boolean' ? v : undefined;
+}
+
+/**
+ * True iff a metadata-merge produced no change. ConnectorInstance.metadata is a
+ * plain JSON object (jsonb column), so a key-by-key compare on a stable key
+ * ordering is sufficient and avoids pulling in a deep-equal dependency. Used by
+ * the fast-path PATCH no-op guard. Both sides are treated as {} when null.
+ */
+function metadataUnchanged(before: Record<string, unknown> | null | undefined, after: Record<string, unknown>): boolean {
+  const a = before ?? {};
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(after);
+  if (aKeys.length !== bKeys.length) return false;
+  // jsonb round-trips values as JSON, so a JSON compare per key is faithful and
+  // order-independent for the value (nested objects compare structurally).
+  return aKeys.every((k) => Object.prototype.hasOwnProperty.call(after, k) && JSON.stringify(a[k]) === JSON.stringify(after[k]));
 }

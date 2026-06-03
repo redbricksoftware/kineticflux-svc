@@ -2,7 +2,7 @@ import type { Repository } from 'typeorm';
 import { BadRequestException, Logger, NotFoundException } from '@nestjs/common';
 import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, FlowRun, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM, StandardFields } from '@kineticflux/shared-dto';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
-import { ConnectorInstanceInternalService } from './connectorInstanceInternal.service.js';
+import { ConnectorInstanceInternalService, SUPPORTED_AUTH_TYPES } from './connectorInstanceInternal.service.js';
 import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
 import { MarketoTokenService } from '../services/marketoToken.service.js';
 import { PaypalTokenService } from '../services/paypalToken.service.js';
@@ -1804,6 +1804,56 @@ describe('ConnectorInstanceInternalService', () => {
       expect(vaultWriteFn).not.toHaveBeenCalled();
       expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('old-xero-access');
       expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(INSTANCE_ID));
+    });
+  });
+
+  // ─── Task 1.1 / W12: resolve switch handles EVERY SUPPORTED_AUTH_TYPES member ──
+  // After collapsing the ~70-arm if-ladder to a switch, a newly-added authType
+  // that's listed in SUPPORTED_AUTH_TYPES but NOT wired into the switch would
+  // fall through to the `default` "not supported" throw — silently un-resolvable.
+  // This test pins that gap shut: every supported authType must reach a real
+  // dispatch arm (materialiser / early-return), never the default. We spy on the
+  // whole materialise* surface so the assertion is purely about DISPATCH, not the
+  // per-vendor vault shape (which is covered by the per-authType tests above).
+  describe('resolve switch exhaustiveness over SUPPORTED_AUTH_TYPES', () => {
+    // authType → vendor that carries it (most are vendor-agnostic; a few arms are
+    // vendor-coupled and must be addressed with the matching vendor).
+    const VENDOR_BY_AUTH: Record<string, string> = {
+      [ConnectorAuthTypeENUM.NONE]: 'generic_http',
+      [ConnectorAuthTypeENUM.BEARER]: 'generic_http',
+      [ConnectorAuthTypeENUM.BASIC]: 'generic_http',
+      [ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS]: 'generic_http',
+    };
+
+    function spyAllMaterialisers(svc: ConnectorInstanceInternalService): void {
+      const proto = Object.getPrototypeOf(svc) as Record<string, unknown>;
+      for (const name of Object.getOwnPropertyNames(proto)) {
+        if (name.startsWith('materialise') && typeof proto[name] === 'function') {
+          jest.spyOn(svc as unknown as Record<string, () => unknown>, name).mockReturnValue({ stub: true });
+        }
+      }
+    }
+
+    it.each([...SUPPORTED_AUTH_TYPES])('authType %s reaches a real dispatch arm (not the default throw)', async (authType) => {
+      const vendor = VENDOR_BY_AUTH[authType] ?? 'somevendor';
+      const instance = buildS3Instance({
+        // metadata is enough for the early-return arms (OLLAMA baseUrl, mcp serverUrl);
+        // materialisers are stubbed so their own field reads never run.
+        metadata: { baseUrl: 'https://x.public.example', serverUrl: 'https://x.public.example', region: 'us-east-1', bucket: 'b' },
+        connector: connectorStub(vendor, authType),
+        authType: authType as ConnectorAuthTypeENUM,
+      });
+      const { svc } = build({ instance, vaultValue: JSON.stringify({ token: 't', apiKey: 'k', accessToken: 'a' }) });
+      spyAllMaterialisers(svc);
+
+      // The ONLY acceptable failure is NOT the "not supported" default arm. Any
+      // other rejection (e.g. a vendor-coupled arm wanting a different vendor) is
+      // still proof the authType was DISPATCHED, not defaulted.
+      try {
+        await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+      } catch (err) {
+        expect((err as Error).message).not.toMatch(/Credential resolution is not supported for connector authType/i);
+      }
     });
   });
 });

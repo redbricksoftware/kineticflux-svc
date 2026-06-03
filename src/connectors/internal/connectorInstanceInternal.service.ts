@@ -4,6 +4,7 @@ import { Repository } from 'typeorm';
 import { ConnectorAuthTypeENUM, ConnectorInstance, CredentialSchemaDTO, FlowRun, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { isTransientMintError } from './mintErrorClassifier.js';
+import { isVaultField } from '../utils/vaultField.util.js';
 import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
 import { MarketoTokenService } from '../services/marketoToken.service.js';
 import { PaypalTokenService } from '../services/paypalToken.service.js';
@@ -25,15 +26,16 @@ import { ZoomTokenService } from '../services/zoomToken.service.js';
 import { XeroTokenService } from '../services/xeroToken.service.js';
 
 /**
- * True iff the schema field is one of the secret-typed primitives that
- * `splitCredsByClassification` routes to Vault. Mirrors the local copy in
- * `connectorInstance.service.ts`. The two helpers must stay in sync — when a
- * new secret-bearing field type is added to shared-dto's classifier, mirror
- * it here.
+ * Read a string field off a ConnectorInstance.metadata record without an unsafe
+ * `as string` cast. `metadata` is typed `Record<string, unknown> | null`, so the
+ * value is `unknown` — this narrows it to `string | undefined`, returning
+ * undefined for null metadata, a missing key, or a non-string value. Lets the
+ * caller throw its own actionable error instead of trusting an `as string` that
+ * would silently coerce e.g. a number to a bad URL.
  */
-function isVaultField(field: { type: string } | undefined): boolean {
-  if (!field) return false;
-  return field.type === 'password' || field.type === 'file' || field.type === 'pem';
+function readMetadataString(metadata: Record<string, unknown> | null, key: string): string | undefined {
+  const value = metadata?.[key];
+  return typeof value === 'string' ? value : undefined;
 }
 
 /**
@@ -194,7 +196,8 @@ export interface ResolvedMongoDbCredentials {
  * storeUrl comes from instance.metadata (text-typed, non-secret).
  * consumerKey and consumerSecret come from Vault (both password-typed).
  *
- * // TODO(S7): add SSRF guard on storeUrl at svc validate time.
+ * SSRF on storeUrl is enforced at svc validate time via
+ * enforceSchemaRegisteredUrlSsrfGuard (case 'woocommerce'), every env. (S7 resolved.)
  *
  * Audit ref: 2026-05-29-runner-connectors-security.md [CRITICAL]
  */
@@ -1276,7 +1279,8 @@ export type ResolvedConnectorCredentialsEnvelope =
   | { authType: ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING; creds: ResolvedMongoDbCredentials }
   // WooCommerce REST API auth: consumerKey + consumerSecret in Vault; storeUrl in metadata.
   // Dedicated authType so the resolver reads parsed.consumerKey/consumerSecret rather than
-  // the generic parsed.apiKey. TODO(S7): add SSRF guard on storeUrl at validate time.
+  // the generic parsed.apiKey. storeUrl SSRF is enforced at svc validate time
+  // (enforceSchemaRegisteredUrlSsrfGuard, case 'woocommerce'). (S7 resolved.)
   // Audit ref: 2026-05-29-runner-connectors-security.md [CRITICAL]
   | { authType: ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY; creds: ResolvedWoocommerceCredentials }
   // Domo OAuth2 (client_credentials): two-field envelope — clientId lives on instance.metadata
@@ -1321,7 +1325,7 @@ interface S3VaultSecret {
  * S3_ACCESS_KEY is added to the enum by Plan C — keeping this list
  * forward-compatible avoids a build-order coupling.
  */
-const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
+export const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   'S3_ACCESS_KEY',
   ConnectorAuthTypeENUM.SFTP,
   ConnectorAuthTypeENUM.BOT_TOKEN,
@@ -1543,7 +1547,7 @@ export class ConnectorInstanceInternalService {
 
     // MCP server NONE: serverUrl lives on metadata, no Vault needed.
     if (vendor === 'mcp' && authType === ConnectorAuthTypeENUM.NONE) {
-      const serverUrl = (instance.metadata as Record<string, unknown>)?.serverUrl as string;
+      const serverUrl = readMetadataString(instance.metadata, 'serverUrl');
       if (!serverUrl) {
         throw new BadRequestException(`MCP ConnectorInstance ${connectorInstanceId} missing serverUrl in metadata`);
       }
@@ -1626,7 +1630,7 @@ export class ConnectorInstanceInternalService {
     }
 
     if (vendor === 'mcp') {
-      const serverUrl = (instance.metadata as Record<string, unknown>)?.serverUrl as string;
+      const serverUrl = readMetadataString(instance.metadata, 'serverUrl');
       if (!serverUrl) {
         throw new BadRequestException(`MCP ConnectorInstance ${connectorInstanceId} missing serverUrl in metadata`);
       }
@@ -1640,338 +1644,222 @@ export class ConnectorInstanceInternalService {
       throw new BadRequestException(`MCP connector does not support authType='${authType}'`);
     }
 
-    if (authType === ConnectorAuthTypeENUM.S3_ACCESS_KEY) {
-      const creds = this.materialiseS3(connectorInstanceId, instance, parsed);
-      return { authType: 'S3_ACCESS_KEY', creds };
-    }
+    // Legacy authType dispatch. Converted from a ~70-arm `if`-ladder to a
+    // `switch` (Task 1.1 / W12) so the set of handled authTypes is grouped and a
+    // newly-added authType is an obvious, lint-visible gap rather than a silent
+    // fall-through to the `default` throw. The `default` cannot narrow to `never`
+    // because `ConnectorAuthTypeENUM` has members that are intentionally NOT
+    // resolvable here (they're gated out by `SUPPORTED_AUTH_TYPES` above), so it
+    // throws the same "unsupported" error the old unreachable tail did.
+    switch (authType) {
+      case ConnectorAuthTypeENUM.S3_ACCESS_KEY:
+        return { authType: 'S3_ACCESS_KEY', creds: this.materialiseS3(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.SFTP) {
-      const creds = this.materialiseSftp(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.SFTP, creds };
-    }
+      case ConnectorAuthTypeENUM.SFTP:
+        return { authType: ConnectorAuthTypeENUM.SFTP, creds: this.materialiseSftp(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.BOT_TOKEN) {
-      const creds = this.materialiseSlack(connectorInstanceId, parsed);
-      return { authType: ConnectorAuthTypeENUM.BOT_TOKEN, creds };
-    }
+      case ConnectorAuthTypeENUM.BOT_TOKEN:
+        return { authType: ConnectorAuthTypeENUM.BOT_TOKEN, creds: this.materialiseSlack(connectorInstanceId, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.MTLS_OAUTH2) {
-      const creds = this.materialiseAdp(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.MTLS_OAUTH2, creds };
-    }
+      case ConnectorAuthTypeENUM.MTLS_OAUTH2:
+        return { authType: ConnectorAuthTypeENUM.MTLS_OAUTH2, creds: this.materialiseAdp(connectorInstanceId, instance, parsed) };
 
-    if (vendor === 'jobvite' && authType === ConnectorAuthTypeENUM.API_KEY) {
-      // Jobvite stores both apiKey and apiSecret in Vault. Intercept before
-      // the generic API_KEY arm so apiSecret is not silently dropped.
-      const creds = this.materialiseJobvite(connectorInstanceId, parsed);
-      return { vendor: 'jobvite', authType: ConnectorAuthTypeENUM.API_KEY, creds };
-    }
+      case ConnectorAuthTypeENUM.API_KEY:
+        // Jobvite stores both apiKey and apiSecret in Vault. Intercept before
+        // the generic API_KEY arm so apiSecret is not silently dropped.
+        if (vendor === 'jobvite') {
+          return { vendor: 'jobvite', authType: ConnectorAuthTypeENUM.API_KEY, creds: this.materialiseJobvite(connectorInstanceId, parsed) };
+        }
+        // Generic vendor-arm dispatch — generic_http already returned above.
+        return { authType: ConnectorAuthTypeENUM.API_KEY, creds: this.materialiseApiKey(connectorInstanceId, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING) {
-      // MongoDB stores the full connection URI as a single password-typed field
-      // ('connectionString') in Vault, with an optional database override in metadata.
-      // Audit ref: 2026-05-29-runner-connectors-security.md [CRITICAL]
-      const creds = this.materialiseMongoDb(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING, creds };
-    }
+      case ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING:
+        // MongoDB stores the full connection URI as a single password-typed field
+        // ('connectionString') in Vault, with an optional database override in metadata.
+        // Audit ref: 2026-05-29-runner-connectors-security.md [CRITICAL]
+        return { authType: ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING, creds: this.materialiseMongoDb(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY) {
-      // WooCommerce stores consumerKey + consumerSecret in Vault; storeUrl in metadata.
-      // Audit ref: 2026-05-29-runner-connectors-security.md [CRITICAL]
-      const creds = this.materialiseWoocommerce(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY, creds };
-    }
+      case ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY:
+        // WooCommerce stores consumerKey + consumerSecret in Vault; storeUrl in metadata.
+        // Audit ref: 2026-05-29-runner-connectors-security.md [CRITICAL]
+        return { authType: ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY, creds: this.materialiseWoocommerce(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.API_KEY) {
-      // Generic vendor-arm dispatch — generic_http already returned above.
-      const creds = this.materialiseApiKey(connectorInstanceId, parsed);
-      return { authType: ConnectorAuthTypeENUM.API_KEY, creds };
-    }
+      case ConnectorAuthTypeENUM.AZURE_BLOB_KEY:
+        return { authType: ConnectorAuthTypeENUM.AZURE_BLOB_KEY, creds: this.materialiseAzureBlob(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.AZURE_BLOB_KEY) {
-      const creds = this.materialiseAzureBlob(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.AZURE_BLOB_KEY, creds };
-    }
+      case ConnectorAuthTypeENUM.SALESFORCE_USERPASS:
+        return { authType: ConnectorAuthTypeENUM.SALESFORCE_USERPASS, creds: this.materialiseSalesforce(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.SALESFORCE_USERPASS) {
-      const creds = this.materialiseSalesforce(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.SALESFORCE_USERPASS, creds };
-    }
+      case ConnectorAuthTypeENUM.GOOGLE_OAUTH2:
+        return { authType: ConnectorAuthTypeENUM.GOOGLE_OAUTH2, creds: await this.materialiseGoogleOAuth2(connectorInstanceId, instance, parsed, secretRef) };
 
-    if (authType === ConnectorAuthTypeENUM.GOOGLE_OAUTH2) {
-      const creds = await this.materialiseGoogleOAuth2(connectorInstanceId, instance, parsed, secretRef);
-      return { authType: ConnectorAuthTypeENUM.GOOGLE_OAUTH2, creds };
-    }
+      case ConnectorAuthTypeENUM.TWILIO:
+        return { authType: ConnectorAuthTypeENUM.TWILIO, creds: this.materialiseTwilio(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.TWILIO) {
-      const creds = this.materialiseTwilio(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.TWILIO, creds };
-    }
+      case ConnectorAuthTypeENUM.AWS_SNS:
+        return { authType: ConnectorAuthTypeENUM.AWS_SNS, creds: this.materialiseAwsSns(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.AWS_SNS) {
-      const creds = this.materialiseAwsSns(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.AWS_SNS, creds };
-    }
+      case ConnectorAuthTypeENUM.DISCORD_WEBHOOK:
+        return { authType: ConnectorAuthTypeENUM.DISCORD_WEBHOOK, creds: this.materialiseDiscordWebhook(connectorInstanceId, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.DISCORD_WEBHOOK) {
-      const creds = this.materialiseDiscordWebhook(connectorInstanceId, parsed);
-      return { authType: ConnectorAuthTypeENUM.DISCORD_WEBHOOK, creds };
-    }
+      case ConnectorAuthTypeENUM.SENDGRID_API_KEY:
+        return { authType: ConnectorAuthTypeENUM.SENDGRID_API_KEY, creds: this.materialiseSendgrid(connectorInstanceId, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.SENDGRID_API_KEY) {
-      const creds = this.materialiseSendgrid(connectorInstanceId, parsed);
-      return { authType: ConnectorAuthTypeENUM.SENDGRID_API_KEY, creds };
-    }
+      case ConnectorAuthTypeENUM.SMTP:
+        return { authType: ConnectorAuthTypeENUM.SMTP, creds: this.materialiseSmtp(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.SMTP) {
-      const creds = this.materialiseSmtp(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.SMTP, creds };
-    }
+      case ConnectorAuthTypeENUM.POSTGRES_USERPASS:
+        return { authType: ConnectorAuthTypeENUM.POSTGRES_USERPASS, creds: this.materialisePostgres(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.POSTGRES_USERPASS) {
-      const creds = this.materialisePostgres(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.POSTGRES_USERPASS, creds };
-    }
+      case ConnectorAuthTypeENUM.MYSQL_USERPASS:
+        return { authType: ConnectorAuthTypeENUM.MYSQL_USERPASS, creds: this.materialiseMysql(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.MYSQL_USERPASS) {
-      const creds = this.materialiseMysql(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.MYSQL_USERPASS, creds };
-    }
+      case ConnectorAuthTypeENUM.MSSQL_USERPASS:
+        return { authType: ConnectorAuthTypeENUM.MSSQL_USERPASS, creds: this.materialiseMssql(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.MSSQL_USERPASS) {
-      const creds = this.materialiseMssql(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.MSSQL_USERPASS, creds };
-    }
+      case ConnectorAuthTypeENUM.GOOGLE_SERVICE_ACCOUNT:
+        return { authType: ConnectorAuthTypeENUM.GOOGLE_SERVICE_ACCOUNT, creds: this.materialiseGoogleServiceAccount(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.GOOGLE_SERVICE_ACCOUNT) {
-      const creds = this.materialiseGoogleServiceAccount(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.GOOGLE_SERVICE_ACCOUNT, creds };
-    }
+      case ConnectorAuthTypeENUM.ZENDESK_API_TOKEN:
+        return { authType: ConnectorAuthTypeENUM.ZENDESK_API_TOKEN, creds: this.materialiseZendesk(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.ZENDESK_API_TOKEN) {
-      const creds = this.materialiseZendesk(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.ZENDESK_API_TOKEN, creds };
-    }
+      case ConnectorAuthTypeENUM.ZENDESK_OAUTH2:
+        return { authType: ConnectorAuthTypeENUM.ZENDESK_OAUTH2, creds: this.materialiseZendeskOAuth2(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.ZENDESK_OAUTH2) {
-      const creds = this.materialiseZendeskOAuth2(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.ZENDESK_OAUTH2, creds };
-    }
+      case ConnectorAuthTypeENUM.AIRTABLE_PAT:
+        return { authType: ConnectorAuthTypeENUM.AIRTABLE_PAT, creds: this.materialiseAirtablePat(connectorInstanceId, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.AIRTABLE_PAT) {
-      const creds = this.materialiseAirtablePat(connectorInstanceId, parsed);
-      return { authType: ConnectorAuthTypeENUM.AIRTABLE_PAT, creds };
-    }
+      case ConnectorAuthTypeENUM.AIRTABLE_OAUTH2:
+        return { authType: ConnectorAuthTypeENUM.AIRTABLE_OAUTH2, creds: this.materialiseAirtableOAuth2(connectorInstanceId, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.AIRTABLE_OAUTH2) {
-      const creds = this.materialiseAirtableOAuth2(connectorInstanceId, parsed);
-      return { authType: ConnectorAuthTypeENUM.AIRTABLE_OAUTH2, creds };
-    }
+      case ConnectorAuthTypeENUM.NOTION_INTERNAL:
+        return { authType: ConnectorAuthTypeENUM.NOTION_INTERNAL, creds: this.materialiseNotionInternal(connectorInstanceId, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.NOTION_INTERNAL) {
-      const creds = this.materialiseNotionInternal(connectorInstanceId, parsed);
-      return { authType: ConnectorAuthTypeENUM.NOTION_INTERNAL, creds };
-    }
+      case ConnectorAuthTypeENUM.NOTION_OAUTH2:
+        return { authType: ConnectorAuthTypeENUM.NOTION_OAUTH2, creds: this.materialiseNotionOAuth2(connectorInstanceId, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.NOTION_OAUTH2) {
-      const creds = this.materialiseNotionOAuth2(connectorInstanceId, parsed);
-      return { authType: ConnectorAuthTypeENUM.NOTION_OAUTH2, creds };
-    }
+      case ConnectorAuthTypeENUM.GITHUB_PAT:
+        return { authType: ConnectorAuthTypeENUM.GITHUB_PAT, creds: this.materialiseGitHubPat(connectorInstanceId, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.GITHUB_PAT) {
-      const creds = this.materialiseGitHubPat(connectorInstanceId, parsed);
-      return { authType: ConnectorAuthTypeENUM.GITHUB_PAT, creds };
-    }
+      case ConnectorAuthTypeENUM.GITHUB_APP:
+        return { authType: ConnectorAuthTypeENUM.GITHUB_APP, creds: this.materialiseGitHubApp(connectorInstanceId, parsed, instance) };
 
-    if (authType === ConnectorAuthTypeENUM.GITHUB_APP) {
-      const creds = this.materialiseGitHubApp(connectorInstanceId, parsed, instance);
-      return { authType: ConnectorAuthTypeENUM.GITHUB_APP, creds };
-    }
+      case ConnectorAuthTypeENUM.MICROSOFT_OAUTH2:
+        return { authType: ConnectorAuthTypeENUM.MICROSOFT_OAUTH2, creds: await this.materialiseMicrosoftOAuth2(connectorInstanceId, instance, parsed, secretRef, vendor) };
 
-    if (authType === ConnectorAuthTypeENUM.MICROSOFT_OAUTH2) {
-      const creds = await this.materialiseMicrosoftOAuth2(connectorInstanceId, instance, parsed, secretRef, vendor);
-      return { authType: ConnectorAuthTypeENUM.MICROSOFT_OAUTH2, creds };
-    }
+      case ConnectorAuthTypeENUM.SNOWFLAKE_KEYPAIR:
+        return { authType: ConnectorAuthTypeENUM.SNOWFLAKE_KEYPAIR, creds: this.materialiseSnowflakeKeypair(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.SNOWFLAKE_KEYPAIR) {
-      const creds = this.materialiseSnowflakeKeypair(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.SNOWFLAKE_KEYPAIR, creds };
-    }
+      case ConnectorAuthTypeENUM.SNOWFLAKE_PASSWORD:
+        return { authType: ConnectorAuthTypeENUM.SNOWFLAKE_PASSWORD, creds: this.materialiseSnowflakePassword(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.SNOWFLAKE_PASSWORD) {
-      const creds = this.materialiseSnowflakePassword(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.SNOWFLAKE_PASSWORD, creds };
-    }
+      case ConnectorAuthTypeENUM.DATABRICKS_PAT:
+        return { authType: ConnectorAuthTypeENUM.DATABRICKS_PAT, creds: this.materialiseDatabricks(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.DATABRICKS_PAT) {
-      const creds = this.materialiseDatabricks(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.DATABRICKS_PAT, creds };
-    }
+      case ConnectorAuthTypeENUM.AWS_ACCESS_KEY:
+        return { authType: ConnectorAuthTypeENUM.AWS_ACCESS_KEY, creds: this.materialiseAwsAccessKey(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.AWS_ACCESS_KEY) {
-      const creds = this.materialiseAwsAccessKey(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.AWS_ACCESS_KEY, creds };
-    }
+      case ConnectorAuthTypeENUM.KAFKA_SASL:
+        return { authType: ConnectorAuthTypeENUM.KAFKA_SASL, creds: this.materialiseKafkaSasl(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.KAFKA_SASL) {
-      const creds = this.materialiseKafkaSasl(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.KAFKA_SASL, creds };
-    }
+      case ConnectorAuthTypeENUM.INTERCOM_ACCESS_TOKEN:
+        return { authType: ConnectorAuthTypeENUM.INTERCOM_ACCESS_TOKEN, creds: this.materialiseIntercomAccessToken(connectorInstanceId, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.INTERCOM_ACCESS_TOKEN) {
-      const creds = this.materialiseIntercomAccessToken(connectorInstanceId, parsed);
-      return { authType: ConnectorAuthTypeENUM.INTERCOM_ACCESS_TOKEN, creds };
-    }
+      case ConnectorAuthTypeENUM.INTERCOM_OAUTH2:
+        return { authType: ConnectorAuthTypeENUM.INTERCOM_OAUTH2, creds: this.materialiseIntercomOAuth2(connectorInstanceId, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.INTERCOM_OAUTH2) {
-      const creds = this.materialiseIntercomOAuth2(connectorInstanceId, parsed);
-      return { authType: ConnectorAuthTypeENUM.INTERCOM_OAUTH2, creds };
-    }
+      case ConnectorAuthTypeENUM.SHOPIFY_ACCESS_TOKEN:
+        return { authType: ConnectorAuthTypeENUM.SHOPIFY_ACCESS_TOKEN, creds: this.materialiseShopifyAccessToken(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.SHOPIFY_ACCESS_TOKEN) {
-      const creds = this.materialiseShopifyAccessToken(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.SHOPIFY_ACCESS_TOKEN, creds };
-    }
+      case ConnectorAuthTypeENUM.SHOPIFY_OAUTH2:
+        return { authType: ConnectorAuthTypeENUM.SHOPIFY_OAUTH2, creds: this.materialiseShopifyOAuth2(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.SHOPIFY_OAUTH2) {
-      const creds = this.materialiseShopifyOAuth2(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.SHOPIFY_OAUTH2, creds };
-    }
+      case ConnectorAuthTypeENUM.JIRA_API_TOKEN:
+        return { authType: ConnectorAuthTypeENUM.JIRA_API_TOKEN, creds: this.materialiseJiraApiToken(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.JIRA_API_TOKEN) {
-      const creds = this.materialiseJiraApiToken(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.JIRA_API_TOKEN, creds };
-    }
+      case ConnectorAuthTypeENUM.JIRA_OAUTH2:
+        return { authType: ConnectorAuthTypeENUM.JIRA_OAUTH2, creds: await this.materialiseJiraOAuth2(connectorInstanceId, instance, parsed, secretRef) };
 
-    if (authType === ConnectorAuthTypeENUM.JIRA_OAUTH2) {
-      const creds = await this.materialiseJiraOAuth2(connectorInstanceId, instance, parsed, secretRef);
-      return { authType: ConnectorAuthTypeENUM.JIRA_OAUTH2, creds };
-    }
+      case ConnectorAuthTypeENUM.XERO_OAUTH2:
+        return { authType: ConnectorAuthTypeENUM.XERO_OAUTH2, creds: await this.materialiseXeroOAuth2(connectorInstanceId, instance, parsed, secretRef) };
 
-    if (authType === ConnectorAuthTypeENUM.XERO_OAUTH2) {
-      const creds = await this.materialiseXeroOAuth2(connectorInstanceId, instance, parsed, secretRef);
-      return { authType: ConnectorAuthTypeENUM.XERO_OAUTH2, creds };
-    }
+      case ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2:
+        return { authType: ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2, creds: await this.materialiseQuickbooksOAuth2(connectorInstanceId, instance, parsed, secretRef) };
 
-    if (authType === ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2) {
-      const creds = await this.materialiseQuickbooksOAuth2(connectorInstanceId, instance, parsed, secretRef);
-      return { authType: ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2, creds };
-    }
+      case ConnectorAuthTypeENUM.LINKEDIN_OAUTH2:
+        return { authType: ConnectorAuthTypeENUM.LINKEDIN_OAUTH2, creds: this.materialiseLinkedinOAuth2(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.LINKEDIN_OAUTH2) {
-      const creds = this.materialiseLinkedinOAuth2(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.LINKEDIN_OAUTH2, creds };
-    }
+      case ConnectorAuthTypeENUM.ZOOM_OAUTH2:
+        return { authType: ConnectorAuthTypeENUM.ZOOM_OAUTH2, creds: await this.materialiseZoomOAuth2(connectorInstanceId, instance, parsed, secretRef) };
 
-    if (authType === ConnectorAuthTypeENUM.ZOOM_OAUTH2) {
-      const creds = await this.materialiseZoomOAuth2(connectorInstanceId, instance, parsed, secretRef);
-      return { authType: ConnectorAuthTypeENUM.ZOOM_OAUTH2, creds };
-    }
+      case ConnectorAuthTypeENUM.LINEAR_API_KEY:
+        return { authType: ConnectorAuthTypeENUM.LINEAR_API_KEY, creds: this.materialiseLinearApiKey(connectorInstanceId, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.LINEAR_API_KEY) {
-      const creds = this.materialiseLinearApiKey(connectorInstanceId, parsed);
-      return { authType: ConnectorAuthTypeENUM.LINEAR_API_KEY, creds };
-    }
+      case ConnectorAuthTypeENUM.LINEAR_OAUTH2:
+        return { authType: ConnectorAuthTypeENUM.LINEAR_OAUTH2, creds: this.materialiseLinearOAuth2(connectorInstanceId, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.LINEAR_OAUTH2) {
-      const creds = this.materialiseLinearOAuth2(connectorInstanceId, parsed);
-      return { authType: ConnectorAuthTypeENUM.LINEAR_OAUTH2, creds };
-    }
+      case ConnectorAuthTypeENUM.REDIS_CONNECTION:
+        return { authType: ConnectorAuthTypeENUM.REDIS_CONNECTION, creds: this.materialiseRedisConnection(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.REDIS_CONNECTION) {
-      const creds = this.materialiseRedisConnection(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.REDIS_CONNECTION, creds };
-    }
+      case ConnectorAuthTypeENUM.RABBITMQ_USERPASS:
+        return { authType: ConnectorAuthTypeENUM.RABBITMQ_USERPASS, creds: this.materialiseRabbitMqUserpass(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.RABBITMQ_USERPASS) {
-      const creds = this.materialiseRabbitMqUserpass(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.RABBITMQ_USERPASS, creds };
-    }
+      case ConnectorAuthTypeENUM.MARKETO_OAUTH2:
+        return { authType: ConnectorAuthTypeENUM.MARKETO_OAUTH2, creds: await this.materialiseMarketoOAuth2(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.MARKETO_OAUTH2) {
-      const creds = await this.materialiseMarketoOAuth2(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.MARKETO_OAUTH2, creds };
-    }
+      case ConnectorAuthTypeENUM.PAYPAL_OAUTH2:
+        return { authType: ConnectorAuthTypeENUM.PAYPAL_OAUTH2, creds: await this.materialisePaypalOAuth2(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.PAYPAL_OAUTH2) {
-      const creds = await this.materialisePaypalOAuth2(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.PAYPAL_OAUTH2, creds };
-    }
+      case ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2:
+        return { authType: ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2, creds: this.materialiseRingcentralOAuth2(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2) {
-      const creds = this.materialiseRingcentralOAuth2(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2, creds };
-    }
+      case ConnectorAuthTypeENUM.PINTEREST_OAUTH2:
+        return { authType: ConnectorAuthTypeENUM.PINTEREST_OAUTH2, creds: this.materialisePinterestOAuth2(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.PINTEREST_OAUTH2) {
-      const creds = this.materialisePinterestOAuth2(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.PINTEREST_OAUTH2, creds };
-    }
+      case ConnectorAuthTypeENUM.SFMC_OAUTH2:
+        return { authType: ConnectorAuthTypeENUM.SFMC_OAUTH2, creds: await this.materialiseSfmcOAuth2(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.SFMC_OAUTH2) {
-      const creds = await this.materialiseSfmcOAuth2(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.SFMC_OAUTH2, creds };
-    }
+      case ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2:
+        return { authType: ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2, creds: await this.materialisePaylocityOAuth2(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2) {
-      const creds = await this.materialisePaylocityOAuth2(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2, creds };
-    }
+      case ConnectorAuthTypeENUM.CVENT_OAUTH2:
+        return { authType: ConnectorAuthTypeENUM.CVENT_OAUTH2, creds: await this.materialiseCventOAuth2(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.CVENT_OAUTH2) {
-      const creds = await this.materialiseCventOAuth2(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.CVENT_OAUTH2, creds };
-    }
+      case ConnectorAuthTypeENUM.COUPA_OAUTH2:
+        return { authType: ConnectorAuthTypeENUM.COUPA_OAUTH2, creds: await this.materialiseCoupaOAuth2(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.COUPA_OAUTH2) {
-      const creds = await this.materialiseCoupaOAuth2(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.COUPA_OAUTH2, creds };
-    }
+      case ConnectorAuthTypeENUM.AZURE_COSMOS_KEY:
+        return { authType: ConnectorAuthTypeENUM.AZURE_COSMOS_KEY, creds: this.materialiseAzureCosmos(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.AZURE_COSMOS_KEY) {
-      const creds = this.materialiseAzureCosmos(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.AZURE_COSMOS_KEY, creds };
-    }
+      case ConnectorAuthTypeENUM.DOMO_OAUTH2:
+        return { authType: ConnectorAuthTypeENUM.DOMO_OAUTH2, creds: await this.materialiseDomoOAuth2(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.DOMO_OAUTH2) {
-      const creds = await this.materialiseDomoOAuth2(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.DOMO_OAUTH2, creds };
-    }
+      case ConnectorAuthTypeENUM.SUGARCRM_OAUTH2:
+        return { authType: ConnectorAuthTypeENUM.SUGARCRM_OAUTH2, creds: await this.materialiseSugarcrmOAuth2(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.SUGARCRM_OAUTH2) {
-      const creds = await this.materialiseSugarcrmOAuth2(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.SUGARCRM_OAUTH2, creds };
-    }
+      case ConnectorAuthTypeENUM.ZOOMINFO_PKI:
+        return { authType: ConnectorAuthTypeENUM.ZOOMINFO_PKI, creds: await this.materialiseZoominfoPki(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.ZOOMINFO_PKI) {
-      const creds = await this.materialiseZoominfoPki(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.ZOOMINFO_PKI, creds };
-    }
+      case ConnectorAuthTypeENUM.ANAPLAN_BASIC:
+        return { authType: ConnectorAuthTypeENUM.ANAPLAN_BASIC, creds: await this.materialiseAnaplanBasic(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.ANAPLAN_BASIC) {
-      const creds = await this.materialiseAnaplanBasic(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.ANAPLAN_BASIC, creds };
-    }
+      case ConnectorAuthTypeENUM.LDAP_BIND:
+        // LDAP simple bind: url + bindDN from metadata; bindPassword from Vault.
+        // No JIT token mint — bindPassword reaches the runner directly.
+        return { authType: ConnectorAuthTypeENUM.LDAP_BIND, creds: this.materialiseLdapBind(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.LDAP_BIND) {
-      // LDAP simple bind: url + bindDN from metadata; bindPassword from Vault.
-      // No JIT token mint — bindPassword reaches the runner directly.
-      const creds = this.materialiseLdapBind(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.LDAP_BIND, creds };
-    }
+      case ConnectorAuthTypeENUM.ADROLL_OAUTH2:
+        return { authType: ConnectorAuthTypeENUM.ADROLL_OAUTH2, creds: this.materialiseAdrollOAuth2(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.ADROLL_OAUTH2) {
-      const creds = this.materialiseAdrollOAuth2(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.ADROLL_OAUTH2, creds };
-    }
+      case ConnectorAuthTypeENUM.ONELOGIN_OAUTH2:
+        return { authType: ConnectorAuthTypeENUM.ONELOGIN_OAUTH2, creds: await this.materialiseOneloginOAuth2(connectorInstanceId, instance, parsed) };
 
-    if (authType === ConnectorAuthTypeENUM.ONELOGIN_OAUTH2) {
-      const creds = await this.materialiseOneloginOAuth2(connectorInstanceId, instance, parsed);
-      return { authType: ConnectorAuthTypeENUM.ONELOGIN_OAUTH2, creds };
+      default:
+        // Unreachable in practice: SUPPORTED_AUTH_TYPES gate above keeps us in a
+        // handled case. A newly-added-but-unwired authType lands here instead of
+        // silently leaking — same error as the old unreachable tail.
+        throw new BadRequestException(`Credential resolution is not supported for connector authType='${authType}'`);
     }
-
-    // Unreachable: SUPPORTED_AUTH_TYPES gate keeps us inside the switch.
-    throw new BadRequestException(`Credential resolution is not supported for connector authType='${authType}'`);
   }
 
   private materialiseS3(connectorInstanceId: string, instance: ConnectorInstance, parsed: S3VaultSecret): ResolvedS3Credentials {
@@ -2536,7 +2424,8 @@ export class ConnectorInstanceInternalService {
    * password-typed fields (→ Vault JSON `{ consumerKey, consumerSecret }`),
    * and `storeUrl` as a text-typed field (→ instance.metadata).
    *
-   * // TODO(S7): add SSRF guard on storeUrl at svc validate time.
+   * storeUrl SSRF is enforced at svc validate time
+   * (enforceSchemaRegisteredUrlSsrfGuard, case 'woocommerce', every env). (S7 resolved.)
    *
    * Audit ref: 2026-05-29-runner-connectors-security.md [CRITICAL]
    */

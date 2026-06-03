@@ -6,6 +6,7 @@ import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
+import { ConnectorInstanceService } from '../services/connectorInstance.service.js';
 import { PerUserVendorThrottlerGuard } from '../guards/perUserVendor.throttler.guard.js';
 
 // Per-(user, vendor) throttle for the credential-test probe. Caps the
@@ -27,7 +28,10 @@ const CREDENTIAL_TEST_THROTTLE = { default: { ttl: 60_000, limit: 5 } } as const
 export class CredentialTestController {
   private readonly logger = new Logger(CredentialTestController.name);
 
-  constructor(private readonly registry: ConnectorRegistryService) {}
+  constructor(
+    private readonly registry: ConnectorRegistryService,
+    private readonly instanceService: ConnectorInstanceService,
+  ) {}
 
   @Post(':vendor/credential-test')
   @HttpCode(HttpStatus.OK)
@@ -40,14 +44,16 @@ export class CredentialTestController {
       'Forwards in-flight credential field values to the runner adapter for the named vendor and returns ' +
       '{status: VERIFIED|FAILED, durationMs, reason?}. The request body is shape-validated against the ' +
       "vendor's credential schema before the adapter is invoked (a malformed body 400s and never reaches " +
-      'the adapter). The body is never logged or persisted. Rate-limited to 5 req/min per (user, vendor) ' +
-      'pair to cap brute-force exposure against vendor token endpoints without coupling co-tenants behind ' +
-      'a shared egress IP.',
+      'the adapter). For vendors with a user-supplied URL/host field, the same DNS-resolving SSRF guard the ' +
+      'create/save path enforces runs first — a private/loopback/link-local/metadata target 400s and never ' +
+      'reaches the adapter (no blind-SSRF probe). The body is never logged or persisted. Rate-limited to 5 ' +
+      'req/min per (user, vendor) pair to cap brute-force exposure against vendor token endpoints without ' +
+      'coupling co-tenants behind a shared egress IP.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiParam({ name: 'vendor', type: String, description: 'Connector vendor slug (e.g. "adp").' })
   @ApiOkResponse({ type: CredentialTestResponseDTO })
-  @ApiBadRequestResponse({ description: 'Body fields fail schema-driven shape validation (unknown key, missing required field, or wrong primitive type).' })
+  @ApiBadRequestResponse({ description: 'Body fields fail schema-driven shape validation (unknown key, missing required field, or wrong primitive type), or a URL/host field resolves to a blocked (private/loopback/link-local/metadata) address.' })
   @ApiMethodNotAllowedResponse({ description: 'Vendor does not support credential testing.' })
   async test(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('vendor') vendor: string, @Body() body: CredentialTestRequestDTO): Promise<CredentialTestResponseDTO> {
     // Forensic breadcrumb — org + vendor only. The body is NEVER logged
@@ -56,6 +62,14 @@ export class CredentialTestController {
     // by AccessTokenGuard + PermissionsRESTGuard above; this line is for
     // correlating a rate-limit trip or a 400 to its org without parsing JWTs.
     this.logger.debug(`credential-test org=${orgId} vendor=${vendor}`);
+    // SSRF guard BEFORE dispatching to the adapter. The runner test adapter
+    // opens a socket / HTTP request to the URL/host fields in `body.fields`, so
+    // without this an attacker with CONNECTOR_MANAGE could use credential-test
+    // as a blind SSRF probe against internal hosts (the create/save path guards
+    // these same fields; the test path must too). Routes through the SAME single
+    // schema-driven dispatcher as the persistence paths — no per-vendor ladder —
+    // and no-ops for vendors with no URL/host field. (Task 1.1 PATTERN-SSRF)
+    await this.instanceService.enforceCredentialFieldsSsrfGuard(vendor, body.fields);
     // `validateAndRun` shape-validates FIRST so the adapter can assume a
     // well-formed payload — a malformed body 400s here without ever burning a
     // vendor token endpoint call. The shape gate throws BadRequestException
