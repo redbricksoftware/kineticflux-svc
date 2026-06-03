@@ -3641,4 +3641,178 @@ describe('schema-registered host/URL SSRF guards (svc validate gate)', () => {
     };
     await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
   });
+
+  // ─── P0.1 allow-path (paired with each reject above) ─────────────────────
+  // Each test resets assertPublicUrlAsync to resolve (public host) before
+  // calling svc.create(), verifying the guard PASSES THROUGH and the create
+  // succeeds — a future regression that always-throws would be caught here.
+
+  it('allows activecampaign with a public-resolving accountUrl', async () => {
+    assertPublicUrlAsync.mockReset();
+    assertPublicUrlAsync.mockResolvedValue(undefined);
+    assertPublicUrlSync.mockReset();
+    const connector = buildConnector({
+      connectorId: '4a4a4a4a-acmp-acmp-acmp-4a4a4a4a4a4a',
+      vendor: 'activecampaign',
+      authType: ConnectorAuthTypeENUM.API_KEY,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    });
+    const { svc, instanceWrite } = build([], [connector]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: connector.connectorId,
+      name: 'AC public',
+      credsJson: { accountUrl: 'https://myco.api-us1.com', apiKey: 'k' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    const res = await svc.create(ORG_A, dto, ACTOR);
+    expect(res).toBeDefined();
+  });
+
+  it('allows datadog with a public-resolving site', async () => {
+    assertPublicUrlAsync.mockReset();
+    assertPublicUrlAsync.mockResolvedValue(undefined);
+    const connector = buildConnector({
+      connectorId: '4b4b4b4b-dddd-dddd-dddd-4b4b4b4b4b4b',
+      vendor: 'datadog',
+      authType: ConnectorAuthTypeENUM.API_KEY,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    });
+    const { svc, instanceWrite } = build([], [connector]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: connector.connectorId,
+      name: 'DD public',
+      credsJson: { site: 'datadoghq.com', apiKey: 'k', appKey: 'ak' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    const res = await svc.create(ORG_A, dto, ACTOR);
+    expect(res).toBeDefined();
+  });
+
+  it('allows freshdesk with a public-resolving subdomain', async () => {
+    assertPublicUrlAsync.mockReset();
+    assertPublicUrlAsync.mockResolvedValue(undefined);
+    const connector = buildConnector({
+      connectorId: '4c4c4c4c-fhdk-fhdk-fhdk-4c4c4c4c4c4c',
+      vendor: 'freshdesk',
+      authType: ConnectorAuthTypeENUM.API_KEY,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    });
+    const { svc, instanceWrite } = build([], [connector]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: connector.connectorId,
+      name: 'FD public',
+      credsJson: { subdomain: 'mycompany', apiKey: 'k' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    const res = await svc.create(ORG_A, dto, ACTOR);
+    expect(res).toBeDefined();
+  });
+
+  it('allows freshservice with a public-resolving domain', async () => {
+    assertPublicUrlAsync.mockReset();
+    assertPublicUrlAsync.mockResolvedValue(undefined);
+    const connector = buildConnector({
+      connectorId: '4d4d4d4d-fsvc-fsvc-fsvc-4d4d4d4d4d4d',
+      vendor: 'freshservice',
+      authType: ConnectorAuthTypeENUM.API_KEY,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    });
+    const { svc, instanceWrite } = build([], [connector]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: connector.connectorId,
+      name: 'FS public',
+      credsJson: { domain: 'mycompany', apiKey: 'k' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    const res = await svc.create(ORG_A, dto, ACTOR);
+    expect(res).toBeDefined();
+  });
+
+  it('allows servicenow with a public-resolving instance', async () => {
+    assertPublicUrlAsync.mockReset();
+    assertPublicUrlAsync.mockResolvedValue(undefined);
+    const connector = buildConnector({
+      connectorId: '4e4e4e4e-snow-snow-snow-4e4e4e4e4e4e',
+      vendor: 'servicenow',
+      authType: ConnectorAuthTypeENUM.API_KEY,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    });
+    const { svc, instanceWrite } = build([], [connector]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: connector.connectorId,
+      name: 'SN public',
+      credsJson: { instance: 'dev12345', username: 'u', password: 'p' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    const res = await svc.create(ORG_A, dto, ACTOR);
+    expect(res).toBeDefined();
+  });
+
+  it('allows chargebee with a public-resolving site', async () => {
+    assertPublicUrlAsync.mockReset();
+    assertPublicUrlAsync.mockResolvedValue(undefined);
+    const connector = buildConnector({
+      connectorId: '4f4f4f4f-cbee-cbee-cbee-4f4f4f4f4f4f',
+      vendor: 'chargebee',
+      authType: ConnectorAuthTypeENUM.API_KEY,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    });
+    const { svc, instanceWrite } = build([], [connector]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: connector.connectorId,
+      name: 'CB public',
+      credsJson: { site: 'mycompany', apiKey: 'k' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    const res = await svc.create(ORG_A, dto, ACTOR);
+    expect(res).toBeDefined();
+  });
+
+  it('allows maxio with a public-resolving subdomain', async () => {
+    assertPublicUrlAsync.mockReset();
+    assertPublicUrlAsync.mockResolvedValue(undefined);
+    const connector = buildConnector({
+      connectorId: '5a5a5a5a-maxi-maxi-maxi-5a5a5a5a5a5a',
+      vendor: 'maxio',
+      authType: ConnectorAuthTypeENUM.API_KEY,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    });
+    const { svc, instanceWrite } = build([], [connector]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: connector.connectorId,
+      name: 'MX public',
+      credsJson: { subdomain: 'mycompany', apiKey: 'k' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    const res = await svc.create(ORG_A, dto, ACTOR);
+    expect(res).toBeDefined();
+  });
+
+  it('allows wufoo with a public-resolving subdomain', async () => {
+    assertPublicUrlAsync.mockReset();
+    assertPublicUrlAsync.mockResolvedValue(undefined);
+    const connector = buildConnector({
+      connectorId: '5b5b5b5b-wufo-wufo-wufo-5b5b5b5b5b5b',
+      vendor: 'wufoo',
+      authType: ConnectorAuthTypeENUM.API_KEY,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    });
+    const { svc, instanceWrite } = build([], [connector]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: connector.connectorId,
+      name: 'WF public',
+      credsJson: { subdomain: 'mycompany', apiKey: 'k' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    const res = await svc.create(ORG_A, dto, ACTOR);
+    expect(res).toBeDefined();
+  });
 });
