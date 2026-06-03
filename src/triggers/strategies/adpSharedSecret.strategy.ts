@@ -1,28 +1,49 @@
 import { Injectable } from '@nestjs/common';
 import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
+import { parseWebhookTimestamp } from '@kineticflux/shared-dto/network';
 import { constantTimeStringEqual, verifyHmacSignature } from '@kineticflux/runner';
 import { SignatureStrategy, VerifyArgs, VerifyResult } from './signatureStrategy.js';
 
 /**
- * Phase-1 stub for the ADP signature scheme. Phase 2 will iterate on this
- * (verify against ADP's actual production headers, support `Date` header
- * replay protection, etc.).
- *
- * Phase-1 behavior — accept ONE of two paths:
+ * ADP signature strategy. Accepts ONE of two paths:
  *   1. `Authorization: Bearer <token>` matches the SecretRef plaintext
  *      (constant-time compare). ADP's basic mode.
  *   2. `X-Adp-Signature: sha256=<hex>` HMAC-verifies against the body.
  *      Forward-compatible with langflow's outbound HMAC shape.
  *
- * No timestamp / replay check yet — ADP's public docs don't carry one and
- * Phase 1 keeps the surface tight. Phase 2 may opt in via the trigger
- * config's `timestampHeader` (already plumbed end-to-end).
+ * Replay protection: when a `timestampHeader` is configured on the trigger,
+ * the timestamp is parsed (ISO-8601 or unix-epoch-seconds) and validated
+ * against `replayWindowSeconds`. A stale or missing timestamp is rejected
+ * BEFORE the HMAC/Bearer check — this is intentional (cheaper than crypto and
+ * does not leak whether the signature would have verified).
+ *
+ * Mirrors the `HmacSha256Strategy` timestamp path exactly — both use
+ * `parseWebhookTimestamp` from @kineticflux/shared-dto/network.
  */
 @Injectable()
 export class AdpSharedSecretStrategy implements SignatureStrategy {
   readonly id = SignatureStrategyENUM.ADP_SHARED_SECRET;
 
   verify(args: VerifyArgs): VerifyResult {
+    const now = args.now ?? Date.now;
+
+    // ── Replay-window check (when timestampHeader is configured) ──────────
+    if (args.timestampHeader) {
+      const tsRaw = args.headers[args.timestampHeader.toLowerCase()];
+      if (!tsRaw) {
+        return { ok: false, reason: 'SIGNATURE_INVALID' };
+      }
+      const tsMs = parseWebhookTimestamp(tsRaw);
+      if (tsMs === null) {
+        return { ok: false, reason: 'SIGNATURE_INVALID' };
+      }
+      const driftSec = Math.abs((now() - tsMs) / 1000);
+      if (driftSec > args.replayWindowSeconds) {
+        return { ok: false, reason: 'REPLAY_WINDOW_EXPIRED' };
+      }
+    }
+
+    // ── Bearer-token path ─────────────────────────────────────────────────
     const auth = args.headers['authorization'] ?? '';
     if (auth.toLowerCase().startsWith('bearer ')) {
       const token = auth.slice('bearer '.length).trim();
@@ -32,6 +53,7 @@ export class AdpSharedSecretStrategy implements SignatureStrategy {
       return { ok: false, reason: 'SIGNATURE_INVALID' };
     }
 
+    // ── HMAC-SHA256 path ──────────────────────────────────────────────────
     const sig = args.headers[args.signatureHeader.toLowerCase()];
     if (!sig) return { ok: false, reason: 'SIGNATURE_INVALID' };
     const ok = verifyHmacSignature({

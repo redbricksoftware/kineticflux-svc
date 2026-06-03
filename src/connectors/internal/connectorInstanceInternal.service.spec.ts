@@ -18,6 +18,10 @@ import { OneloginTokenService } from '../services/oneloginToken.service.js';
 import { MicrosoftTokenService } from '../services/microsoftToken.service.js';
 import { GenericHttpTokenService } from '../services/genericHttpToken.service.js';
 import { GoogleTokenService } from '../services/googleToken.service.js';
+import { JiraTokenService } from '../services/jiraToken.service.js';
+import { QuickbooksTokenService } from '../services/quickbooksToken.service.js';
+import { ZoomTokenService } from '../services/zoomToken.service.js';
+import { XeroTokenService } from '../services/xeroToken.service.js';
 
 // Minimal stubs for the embedded relation (`connector`) and embedded value
 // (`standardFields`) fields. The service only reads `connector.vendor` /
@@ -255,6 +259,16 @@ function build(
   // Default mock returns a fresh token; tests assert call args / no-call.
   const googleRefreshFn = jest.fn().mockResolvedValue({ accessToken: 'fresh-google-token', expiresInSec: 3600 });
   const googleToken = { refresh: googleRefreshFn } as unknown as GoogleTokenService;
+  // JiraTokenService, QuickbooksTokenService, ZoomTokenService, XeroTokenService —
+  // exercised by their respective OAuth2 refresh writeback arms.
+  const jiraRefreshFn = jest.fn().mockResolvedValue({ accessToken: 'fresh-jira-token', refreshToken: 'rotated-jira-rt', expiresInSec: 3600 });
+  const jiraToken = { refresh: jiraRefreshFn } as unknown as JiraTokenService;
+  const quickbooksRefreshFn = jest.fn().mockResolvedValue({ accessToken: 'fresh-qbo-token', refreshToken: 'rotated-qbo-rt', expiresInSec: 3600 });
+  const quickbooksToken = { refresh: quickbooksRefreshFn } as unknown as QuickbooksTokenService;
+  const zoomRefreshFn = jest.fn().mockResolvedValue({ accessToken: 'fresh-zoom-token', refreshToken: 'rotated-zoom-rt', expiresInSec: 3600 });
+  const zoomToken = { refresh: zoomRefreshFn } as unknown as ZoomTokenService;
+  const xeroRefreshFn = jest.fn().mockResolvedValue({ accessToken: 'fresh-xero-token', refreshToken: 'rotated-xero-rt', expiresInSec: 1800 });
+  const xeroToken = { refresh: xeroRefreshFn } as unknown as XeroTokenService;
   const flowRunRead = {} as unknown as Repository<FlowRun>;
 
   const svc = new ConnectorInstanceInternalService(
@@ -276,9 +290,29 @@ function build(
     microsoftToken,
     genericHttpToken,
     googleToken,
+    jiraToken,
+    quickbooksToken,
+    zoomToken,
+    xeroToken,
     flowRunRead,
   );
-  return { svc, instanceRead, secretRefRead, vault, instanceFindOne, secretRefFindOne, vaultReadFn, vaultWriteFn, microsoftRefreshFn, genericHttpMintFn, googleRefreshFn };
+  return {
+    svc,
+    instanceRead,
+    secretRefRead,
+    vault,
+    instanceFindOne,
+    secretRefFindOne,
+    vaultReadFn,
+    vaultWriteFn,
+    microsoftRefreshFn,
+    genericHttpMintFn,
+    googleRefreshFn,
+    jiraRefreshFn,
+    quickbooksRefreshFn,
+    zoomRefreshFn,
+    xeroRefreshFn,
+  };
 }
 
 describe('ConnectorInstanceInternalService', () => {
@@ -1411,6 +1445,348 @@ describe('ConnectorInstanceInternalService', () => {
       // Should resolve without throwing (proving materialiseWoocommerce was called).
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
       expect(result.authType).toBe(ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY);
+    });
+  });
+
+  // ─── Jira OAuth2 refresh-token rotation writeback ─────────────────────────
+
+  describe('resolveCredentialsEnvelope (Jira OAUTH2 — refresh-token rotation writeback)', () => {
+    const CLOUD_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const JIRA_VAULT = JSON.stringify({ accessToken: 'old-jira-access', refreshToken: 'old-jira-rt' });
+
+    function buildJiraInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+      return {
+        connectorInstanceId: INSTANCE_ID,
+        organizationId: ORG_ID,
+        connectorId: 'jira-connector-id',
+        name: 'My Jira',
+        secretRefId: SECRET_REF_ID,
+        enabled: true,
+        lastUsedAt: null,
+        metadata: { cloudId: CLOUD_ID },
+        connector: connectorStub('jira', ConnectorAuthTypeENUM.JIRA_OAUTH2),
+        standardFields: EMPTY_STANDARD_FIELDS,
+        ...overrides,
+      } as ConnectorInstance;
+    }
+
+    let envBackup: Record<string, string | undefined> = {};
+
+    beforeEach(() => {
+      envBackup = {
+        JIRA_OAUTH_CLIENT_ID: process.env['JIRA_OAUTH_CLIENT_ID'],
+        JIRA_OAUTH_CLIENT_SECRET: process.env['JIRA_OAUTH_CLIENT_SECRET'],
+      };
+      process.env['JIRA_OAUTH_CLIENT_ID'] = 'jira-client-id';
+      process.env['JIRA_OAUTH_CLIENT_SECRET'] = 'jira-client-secret';
+    });
+
+    afterEach(() => {
+      for (const [k, v] of Object.entries(envBackup)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    });
+
+    it('refreshes and writes the rotated refreshToken back to Vault', async () => {
+      const instance = buildJiraInstance();
+      const { svc, jiraRefreshFn, vaultWriteFn } = build({ instance, vaultValue: JIRA_VAULT });
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(jiraRefreshFn).toHaveBeenCalledWith({
+        clientId: 'jira-client-id',
+        clientSecret: 'jira-client-secret',
+        refreshToken: 'old-jira-rt',
+      });
+      expect(result).toMatchObject({
+        authType: ConnectorAuthTypeENUM.JIRA_OAUTH2,
+        creds: { cloudId: CLOUD_ID, accessToken: 'fresh-jira-token', refreshToken: 'rotated-jira-rt' },
+      });
+
+      // Vault writeback: new accessToken + rotated refreshToken + expiry persisted.
+      expect(vaultWriteFn).toHaveBeenCalledTimes(1);
+      const writtenPayload = JSON.parse((vaultWriteFn.mock.calls[0] as unknown[])[1] as string) as Record<string, unknown>;
+      expect(writtenPayload).toMatchObject({ accessToken: 'fresh-jira-token', refreshToken: 'rotated-jira-rt' });
+      expect(typeof writtenPayload.accessTokenExpiresAt).toBe('number');
+    });
+
+    it('still resolves when the Vault persist-write fails (best-effort writeback)', async () => {
+      const instance = buildJiraInstance();
+      const { svc, vault } = build({ instance, vaultValue: JIRA_VAULT });
+      (vault.write as jest.Mock).mockRejectedValueOnce(new Error('vault_unavailable'));
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+      expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('fresh-jira-token');
+    });
+
+    it('falls back to stored tokens when env vars are not configured', async () => {
+      delete process.env['JIRA_OAUTH_CLIENT_ID'];
+      delete process.env['JIRA_OAUTH_CLIENT_SECRET'];
+      const instance = buildJiraInstance();
+      const { svc, jiraRefreshFn, vaultWriteFn } = build({ instance, vaultValue: JIRA_VAULT });
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(jiraRefreshFn).not.toHaveBeenCalled();
+      expect(vaultWriteFn).not.toHaveBeenCalled();
+      expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('old-jira-access');
+    });
+
+    it('throws BadRequestException when cloudId is missing from metadata', async () => {
+      const instance = buildJiraInstance({ metadata: {} });
+      const { svc } = build({ instance, vaultValue: JIRA_VAULT });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow(/cloudId/);
+    });
+
+    it('throws BadRequestException when refreshToken is missing from Vault', async () => {
+      const instance = buildJiraInstance();
+      const { svc } = build({ instance, vaultValue: JSON.stringify({ accessToken: 'only-access' }) });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow(/refreshToken/);
+    });
+  });
+
+  // ─── QuickBooks OAuth2 refresh-token rotation writeback ───────────────────
+
+  describe('resolveCredentialsEnvelope (QuickBooks OAUTH2 — refresh-token rotation writeback)', () => {
+    const REALM_ID = '123456789012';
+    const QBO_VAULT = JSON.stringify({ accessToken: 'old-qbo-access', refreshToken: 'old-qbo-rt' });
+
+    function buildQboInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+      return {
+        connectorInstanceId: INSTANCE_ID,
+        organizationId: ORG_ID,
+        connectorId: 'qbo-connector-id',
+        name: 'My QuickBooks',
+        secretRefId: SECRET_REF_ID,
+        enabled: true,
+        lastUsedAt: null,
+        metadata: { realmId: REALM_ID },
+        connector: connectorStub('quickbooks', ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2),
+        standardFields: EMPTY_STANDARD_FIELDS,
+        ...overrides,
+      } as ConnectorInstance;
+    }
+
+    let envBackup: Record<string, string | undefined> = {};
+
+    beforeEach(() => {
+      envBackup = {
+        QUICKBOOKS_OAUTH_CLIENT_ID: process.env['QUICKBOOKS_OAUTH_CLIENT_ID'],
+        QUICKBOOKS_OAUTH_CLIENT_SECRET: process.env['QUICKBOOKS_OAUTH_CLIENT_SECRET'],
+      };
+      process.env['QUICKBOOKS_OAUTH_CLIENT_ID'] = 'qbo-client-id';
+      process.env['QUICKBOOKS_OAUTH_CLIENT_SECRET'] = 'qbo-client-secret';
+    });
+
+    afterEach(() => {
+      for (const [k, v] of Object.entries(envBackup)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    });
+
+    it('refreshes and writes the rotated refreshToken back to Vault', async () => {
+      const instance = buildQboInstance();
+      const { svc, quickbooksRefreshFn, vaultWriteFn } = build({ instance, vaultValue: QBO_VAULT });
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(quickbooksRefreshFn).toHaveBeenCalledWith({
+        clientId: 'qbo-client-id',
+        clientSecret: 'qbo-client-secret',
+        refreshToken: 'old-qbo-rt',
+      });
+      expect(result).toMatchObject({
+        authType: ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2,
+        creds: { realmId: REALM_ID, accessToken: 'fresh-qbo-token', refreshToken: 'rotated-qbo-rt' },
+      });
+
+      expect(vaultWriteFn).toHaveBeenCalledTimes(1);
+      const writtenPayload = JSON.parse((vaultWriteFn.mock.calls[0] as unknown[])[1] as string) as Record<string, unknown>;
+      expect(writtenPayload).toMatchObject({ accessToken: 'fresh-qbo-token', refreshToken: 'rotated-qbo-rt' });
+      expect(typeof writtenPayload.accessTokenExpiresAt).toBe('number');
+    });
+
+    it('still resolves when Vault persist-write fails', async () => {
+      const instance = buildQboInstance();
+      const { svc, vault } = build({ instance, vaultValue: QBO_VAULT });
+      (vault.write as jest.Mock).mockRejectedValueOnce(new Error('vault_unavailable'));
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+      expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('fresh-qbo-token');
+    });
+
+    it('falls back to stored tokens when env vars are not configured', async () => {
+      delete process.env['QUICKBOOKS_OAUTH_CLIENT_ID'];
+      delete process.env['QUICKBOOKS_OAUTH_CLIENT_SECRET'];
+      const instance = buildQboInstance();
+      const { svc, quickbooksRefreshFn, vaultWriteFn } = build({ instance, vaultValue: QBO_VAULT });
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(quickbooksRefreshFn).not.toHaveBeenCalled();
+      expect(vaultWriteFn).not.toHaveBeenCalled();
+      expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('old-qbo-access');
+    });
+  });
+
+  // ─── Zoom OAuth2 refresh-token rotation writeback ─────────────────────────
+
+  describe('resolveCredentialsEnvelope (Zoom OAUTH2 — refresh-token rotation writeback)', () => {
+    const ZOOM_USER_ID = 'KDcmVqTmQAK9e3p4d6vl3A';
+    const ZOOM_ACCOUNT_ID = 'acc_abc123';
+    const ZOOM_VAULT = JSON.stringify({ accessToken: 'old-zoom-access', refreshToken: 'old-zoom-rt' });
+
+    function buildZoomInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+      return {
+        connectorInstanceId: INSTANCE_ID,
+        organizationId: ORG_ID,
+        connectorId: 'zoom-connector-id',
+        name: 'My Zoom',
+        secretRefId: SECRET_REF_ID,
+        enabled: true,
+        lastUsedAt: null,
+        metadata: { userId: ZOOM_USER_ID, accountId: ZOOM_ACCOUNT_ID },
+        connector: connectorStub('zoom', ConnectorAuthTypeENUM.ZOOM_OAUTH2),
+        standardFields: EMPTY_STANDARD_FIELDS,
+        ...overrides,
+      } as ConnectorInstance;
+    }
+
+    let envBackup: Record<string, string | undefined> = {};
+
+    beforeEach(() => {
+      envBackup = {
+        ZOOM_OAUTH_CLIENT_ID: process.env['ZOOM_OAUTH_CLIENT_ID'],
+        ZOOM_OAUTH_CLIENT_SECRET: process.env['ZOOM_OAUTH_CLIENT_SECRET'],
+      };
+      process.env['ZOOM_OAUTH_CLIENT_ID'] = 'zoom-client-id';
+      process.env['ZOOM_OAUTH_CLIENT_SECRET'] = 'zoom-client-secret';
+    });
+
+    afterEach(() => {
+      for (const [k, v] of Object.entries(envBackup)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    });
+
+    it('refreshes and writes the rotated refreshToken back to Vault', async () => {
+      const instance = buildZoomInstance();
+      const { svc, zoomRefreshFn, vaultWriteFn } = build({ instance, vaultValue: ZOOM_VAULT });
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(zoomRefreshFn).toHaveBeenCalledWith({
+        clientId: 'zoom-client-id',
+        clientSecret: 'zoom-client-secret',
+        refreshToken: 'old-zoom-rt',
+      });
+      expect(result).toMatchObject({
+        authType: ConnectorAuthTypeENUM.ZOOM_OAUTH2,
+        creds: { userId: ZOOM_USER_ID, accountId: ZOOM_ACCOUNT_ID, accessToken: 'fresh-zoom-token', refreshToken: 'rotated-zoom-rt' },
+      });
+
+      expect(vaultWriteFn).toHaveBeenCalledTimes(1);
+      const writtenPayload = JSON.parse((vaultWriteFn.mock.calls[0] as unknown[])[1] as string) as Record<string, unknown>;
+      expect(writtenPayload).toMatchObject({ accessToken: 'fresh-zoom-token', refreshToken: 'rotated-zoom-rt' });
+      expect(typeof writtenPayload.accessTokenExpiresAt).toBe('number');
+    });
+
+    it('still resolves when Vault persist-write fails', async () => {
+      const instance = buildZoomInstance();
+      const { svc, vault } = build({ instance, vaultValue: ZOOM_VAULT });
+      (vault.write as jest.Mock).mockRejectedValueOnce(new Error('vault_unavailable'));
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+      expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('fresh-zoom-token');
+    });
+
+    it('falls back to stored tokens when env vars are not configured', async () => {
+      delete process.env['ZOOM_OAUTH_CLIENT_ID'];
+      delete process.env['ZOOM_OAUTH_CLIENT_SECRET'];
+      const instance = buildZoomInstance();
+      const { svc, zoomRefreshFn, vaultWriteFn } = build({ instance, vaultValue: ZOOM_VAULT });
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(zoomRefreshFn).not.toHaveBeenCalled();
+      expect(vaultWriteFn).not.toHaveBeenCalled();
+      expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('old-zoom-access');
+    });
+  });
+
+  // ─── Xero OAuth2 refresh-token rotation writeback ─────────────────────────
+
+  describe('resolveCredentialsEnvelope (Xero OAUTH2 — refresh-token rotation writeback)', () => {
+    const XERO_TENANT_ID = 'ffffffff-eeee-dddd-cccc-bbbbbbbbbbbb';
+    const XERO_VAULT = JSON.stringify({ accessToken: 'old-xero-access', refreshToken: 'old-xero-rt' });
+
+    function buildXeroInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+      return {
+        connectorInstanceId: INSTANCE_ID,
+        organizationId: ORG_ID,
+        connectorId: 'xero-connector-id',
+        name: 'My Xero',
+        secretRefId: SECRET_REF_ID,
+        enabled: true,
+        lastUsedAt: null,
+        metadata: { tenantId: XERO_TENANT_ID },
+        connector: connectorStub('xero', ConnectorAuthTypeENUM.XERO_OAUTH2),
+        standardFields: EMPTY_STANDARD_FIELDS,
+        ...overrides,
+      } as ConnectorInstance;
+    }
+
+    let envBackup: Record<string, string | undefined> = {};
+
+    beforeEach(() => {
+      envBackup = {
+        XERO_OAUTH_CLIENT_ID: process.env['XERO_OAUTH_CLIENT_ID'],
+        XERO_OAUTH_CLIENT_SECRET: process.env['XERO_OAUTH_CLIENT_SECRET'],
+      };
+      process.env['XERO_OAUTH_CLIENT_ID'] = 'xero-client-id';
+      process.env['XERO_OAUTH_CLIENT_SECRET'] = 'xero-client-secret';
+    });
+
+    afterEach(() => {
+      for (const [k, v] of Object.entries(envBackup)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    });
+
+    it('refreshes and writes the rotated refreshToken back to Vault', async () => {
+      const instance = buildXeroInstance();
+      const { svc, xeroRefreshFn, vaultWriteFn } = build({ instance, vaultValue: XERO_VAULT });
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(xeroRefreshFn).toHaveBeenCalledWith({
+        clientId: 'xero-client-id',
+        clientSecret: 'xero-client-secret',
+        refreshToken: 'old-xero-rt',
+      });
+      expect(result).toMatchObject({
+        authType: ConnectorAuthTypeENUM.XERO_OAUTH2,
+        creds: { tenantId: XERO_TENANT_ID, accessToken: 'fresh-xero-token', refreshToken: 'rotated-xero-rt' },
+      });
+
+      expect(vaultWriteFn).toHaveBeenCalledTimes(1);
+      const writtenPayload = JSON.parse((vaultWriteFn.mock.calls[0] as unknown[])[1] as string) as Record<string, unknown>;
+      expect(writtenPayload).toMatchObject({ accessToken: 'fresh-xero-token', refreshToken: 'rotated-xero-rt' });
+      expect(typeof writtenPayload.accessTokenExpiresAt).toBe('number');
+    });
+
+    it('still resolves when Vault persist-write fails', async () => {
+      const instance = buildXeroInstance();
+      const { svc, vault } = build({ instance, vaultValue: XERO_VAULT });
+      (vault.write as jest.Mock).mockRejectedValueOnce(new Error('vault_unavailable'));
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+      expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('fresh-xero-token');
+    });
+
+    it('falls back to stored tokens when env vars are not configured', async () => {
+      delete process.env['XERO_OAUTH_CLIENT_ID'];
+      delete process.env['XERO_OAUTH_CLIENT_SECRET'];
+      const instance = buildXeroInstance();
+      const { svc, xeroRefreshFn, vaultWriteFn } = build({ instance, vaultValue: XERO_VAULT });
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(xeroRefreshFn).not.toHaveBeenCalled();
+      expect(vaultWriteFn).not.toHaveBeenCalled();
+      expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('old-xero-access');
     });
   });
 });

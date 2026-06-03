@@ -19,6 +19,10 @@ import { OneloginTokenService } from '../services/oneloginToken.service.js';
 import { MicrosoftTokenService } from '../services/microsoftToken.service.js';
 import { GenericHttpTokenService } from '../services/genericHttpToken.service.js';
 import { GoogleTokenService } from '../services/googleToken.service.js';
+import { JiraTokenService } from '../services/jiraToken.service.js';
+import { QuickbooksTokenService } from '../services/quickbooksToken.service.js';
+import { ZoomTokenService } from '../services/zoomToken.service.js';
+import { XeroTokenService } from '../services/xeroToken.service.js';
 
 /**
  * True iff the schema field is one of the secret-typed primitives that
@@ -1445,6 +1449,10 @@ export class ConnectorInstanceInternalService {
     private readonly microsoftToken: MicrosoftTokenService,
     private readonly genericHttpToken: GenericHttpTokenService,
     private readonly googleToken: GoogleTokenService,
+    private readonly jiraToken: JiraTokenService,
+    private readonly quickbooksToken: QuickbooksTokenService,
+    private readonly zoomToken: ZoomTokenService,
+    private readonly xeroToken: XeroTokenService,
     @InjectRepository(FlowRun, 'read')
     private readonly flowRunRead: Repository<FlowRun>,
   ) {}
@@ -1836,17 +1844,17 @@ export class ConnectorInstanceInternalService {
     }
 
     if (authType === ConnectorAuthTypeENUM.JIRA_OAUTH2) {
-      const creds = this.materialiseJiraOAuth2(connectorInstanceId, instance, parsed);
+      const creds = await this.materialiseJiraOAuth2(connectorInstanceId, instance, parsed, secretRef);
       return { authType: ConnectorAuthTypeENUM.JIRA_OAUTH2, creds };
     }
 
     if (authType === ConnectorAuthTypeENUM.XERO_OAUTH2) {
-      const creds = this.materialiseXeroOAuth2(connectorInstanceId, instance, parsed);
+      const creds = await this.materialiseXeroOAuth2(connectorInstanceId, instance, parsed, secretRef);
       return { authType: ConnectorAuthTypeENUM.XERO_OAUTH2, creds };
     }
 
     if (authType === ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2) {
-      const creds = this.materialiseQuickbooksOAuth2(connectorInstanceId, instance, parsed);
+      const creds = await this.materialiseQuickbooksOAuth2(connectorInstanceId, instance, parsed, secretRef);
       return { authType: ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2, creds };
     }
 
@@ -1856,7 +1864,7 @@ export class ConnectorInstanceInternalService {
     }
 
     if (authType === ConnectorAuthTypeENUM.ZOOM_OAUTH2) {
-      const creds = this.materialiseZoomOAuth2(connectorInstanceId, instance, parsed);
+      const creds = await this.materialiseZoomOAuth2(connectorInstanceId, instance, parsed, secretRef);
       return { authType: ConnectorAuthTypeENUM.ZOOM_OAUTH2, creds };
     }
 
@@ -2178,7 +2186,26 @@ export class ConnectorInstanceInternalService {
     };
   }
 
-  private materialiseJiraOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedJiraOAuth2Credentials {
+  /**
+   * Jira OAuth2 (JIRA_OAUTH2) materialiser.
+   *
+   * Refreshes the access token svc-side using the deployment-wide Jira OAuth
+   * client credentials (env: JIRA_OAUTH_CLIENT_ID / JIRA_OAUTH_CLIENT_SECRET).
+   * Atlassian rotates the refresh token on each refresh — the new refreshToken
+   * is written back to Vault so the rolling chain is never broken.
+   *
+   * Best-effort Vault write: a write failure is logged as WARN but does NOT fail
+   * the run — the in-memory token is valid and the next resolve simply refreshes
+   * again. Concurrency: two simultaneous runs may both refresh and write
+   * (last-write-wins). Atlassian's reuse grace window keeps the losing run's
+   * refresh token valid for a short period.
+   *
+   * Falls back to the stored token without refreshing when the deployment does
+   * not have JIRA_OAUTH_CLIENT_ID/JIRA_OAUTH_CLIENT_SECRET configured — this
+   * preserves backward compatibility for self-hosted deployments using a
+   * different OAuth app model.
+   */
+  private async materialiseJiraOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>, secretRef: SecretRef): Promise<ResolvedJiraOAuth2Credentials> {
     // cloudId is non-secret → lives on instance.metadata (written by the OAuth callback
     // after fetching accessible-resources). accessToken and refreshToken (type=password)
     // live in Vault. Merge defensively; Vault wins on any collision.
@@ -2192,10 +2219,55 @@ export class ConnectorInstanceInternalService {
     if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
       throw new BadRequestException(`Jira OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
     }
-    return { cloudId: merged.cloudId, accessToken: merged.accessToken, refreshToken: merged.refreshToken };
+
+    const clientId = process.env['JIRA_OAUTH_CLIENT_ID'];
+    const clientSecret = process.env['JIRA_OAUTH_CLIENT_SECRET'];
+
+    if (!clientId || !clientSecret) {
+      // Deployment is not configured for server-side Jira OAuth refresh — return
+      // the stored tokens as-is (backward-compatible for deployments that use a
+      // different OAuth app model or have not yet set the env vars).
+      return { cloudId: merged.cloudId, accessToken: merged.accessToken, refreshToken: merged.refreshToken };
+    }
+
+    const refreshed = await this.jiraToken.refresh({ clientId, clientSecret, refreshToken: merged.refreshToken });
+    const accessTokenExpiresAt = Date.now() + refreshed.expiresInSec * 1000;
+
+    // Persist the new accessToken and (possibly rotated) refreshToken back to
+    // Vault so the rolling chain is never broken. Best-effort — a write failure
+    // must NOT fail the run; the in-memory token is valid.
+    const updatedSecret: Record<string, unknown> = {
+      ...parsed,
+      accessToken: refreshed.accessToken,
+      refreshToken: refreshed.refreshToken,
+      accessTokenExpiresAt,
+    };
+    try {
+      await this.vault.write(secretRef.vaultPath, JSON.stringify(updatedSecret), {
+        organizationId: instance.organizationId,
+        secretRefId: secretRef.secretRefId,
+        actorType: SecretAccessActorTypeENUM.SYSTEM,
+        actorId: 'runner-credential-resolver',
+        source: SecretAccessSourceENUM.RUNNER,
+      });
+    } catch (err) {
+      this.logger.warn(`Jira token refresh persisted-write failed for ConnectorInstance ${connectorInstanceId} (continuing with in-memory token): ${(err as Error).message}`);
+    }
+
+    return { cloudId: merged.cloudId, accessToken: refreshed.accessToken, refreshToken: refreshed.refreshToken };
   }
 
-  private materialiseXeroOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedXeroOAuth2Credentials {
+  /**
+   * Xero OAuth2 (XERO_OAUTH2) materialiser.
+   *
+   * Refreshes the access token svc-side using the deployment-wide Xero OAuth
+   * client credentials (env: XERO_OAUTH_CLIENT_ID / XERO_OAUTH_CLIENT_SECRET).
+   * Xero rotates the refresh token on each refresh (60-day rolling, single-use)
+   * — the new refreshToken is written back to Vault so the rolling chain is
+   * never broken. Same best-effort write + concurrency semantics as
+   * materialiseMicrosoftOAuth2.
+   */
+  private async materialiseXeroOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>, secretRef: SecretRef): Promise<ResolvedXeroOAuth2Credentials> {
     // tenantId is non-secret → lives on instance.metadata (written by the OAuth callback
     // after calling GET /connections). accessToken and refreshToken (type=password)
     // live in Vault. Merge defensively; Vault wins on any collision.
@@ -2209,10 +2281,49 @@ export class ConnectorInstanceInternalService {
     if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
       throw new BadRequestException(`Xero OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
     }
-    return { tenantId: merged.tenantId, accessToken: merged.accessToken, refreshToken: merged.refreshToken };
+
+    const clientId = process.env['XERO_OAUTH_CLIENT_ID'];
+    const clientSecret = process.env['XERO_OAUTH_CLIENT_SECRET'];
+
+    if (!clientId || !clientSecret) {
+      return { tenantId: merged.tenantId, accessToken: merged.accessToken, refreshToken: merged.refreshToken };
+    }
+
+    const refreshed = await this.xeroToken.refresh({ clientId, clientSecret, refreshToken: merged.refreshToken });
+    const accessTokenExpiresAt = Date.now() + refreshed.expiresInSec * 1000;
+
+    const updatedSecret: Record<string, unknown> = {
+      ...parsed,
+      accessToken: refreshed.accessToken,
+      refreshToken: refreshed.refreshToken,
+      accessTokenExpiresAt,
+    };
+    try {
+      await this.vault.write(secretRef.vaultPath, JSON.stringify(updatedSecret), {
+        organizationId: instance.organizationId,
+        secretRefId: secretRef.secretRefId,
+        actorType: SecretAccessActorTypeENUM.SYSTEM,
+        actorId: 'runner-credential-resolver',
+        source: SecretAccessSourceENUM.RUNNER,
+      });
+    } catch (err) {
+      this.logger.warn(`Xero token refresh persisted-write failed for ConnectorInstance ${connectorInstanceId} (continuing with in-memory token): ${(err as Error).message}`);
+    }
+
+    return { tenantId: merged.tenantId, accessToken: refreshed.accessToken, refreshToken: refreshed.refreshToken };
   }
 
-  private materialiseQuickbooksOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedQuickbooksOAuth2Credentials {
+  /**
+   * QuickBooks Online OAuth2 (QUICKBOOKS_OAUTH2) materialiser.
+   *
+   * Refreshes the access token svc-side using the deployment-wide QuickBooks
+   * OAuth client credentials (env: QUICKBOOKS_OAUTH_CLIENT_ID /
+   * QUICKBOOKS_OAUTH_CLIENT_SECRET). Intuit rotates the refresh token on each
+   * refresh (~100-day rolling, single-use) — the new refreshToken is written
+   * back to Vault. Same best-effort write + concurrency semantics as
+   * materialiseMicrosoftOAuth2.
+   */
+  private async materialiseQuickbooksOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>, secretRef: SecretRef): Promise<ResolvedQuickbooksOAuth2Credentials> {
     // realmId is non-secret → lives on instance.metadata (written by the OAuth callback
     // from the Intuit query param). accessToken and refreshToken (type=password) live
     // in Vault. Merge defensively; Vault wins on any collision so a regression that
@@ -2227,7 +2338,36 @@ export class ConnectorInstanceInternalService {
     if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
       throw new BadRequestException(`QuickBooks Online OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
     }
-    return { realmId: merged.realmId, accessToken: merged.accessToken, refreshToken: merged.refreshToken };
+
+    const clientId = process.env['QUICKBOOKS_OAUTH_CLIENT_ID'];
+    const clientSecret = process.env['QUICKBOOKS_OAUTH_CLIENT_SECRET'];
+
+    if (!clientId || !clientSecret) {
+      return { realmId: merged.realmId, accessToken: merged.accessToken, refreshToken: merged.refreshToken };
+    }
+
+    const refreshed = await this.quickbooksToken.refresh({ clientId, clientSecret, refreshToken: merged.refreshToken });
+    const accessTokenExpiresAt = Date.now() + refreshed.expiresInSec * 1000;
+
+    const updatedSecret: Record<string, unknown> = {
+      ...parsed,
+      accessToken: refreshed.accessToken,
+      refreshToken: refreshed.refreshToken,
+      accessTokenExpiresAt,
+    };
+    try {
+      await this.vault.write(secretRef.vaultPath, JSON.stringify(updatedSecret), {
+        organizationId: instance.organizationId,
+        secretRefId: secretRef.secretRefId,
+        actorType: SecretAccessActorTypeENUM.SYSTEM,
+        actorId: 'runner-credential-resolver',
+        source: SecretAccessSourceENUM.RUNNER,
+      });
+    } catch (err) {
+      this.logger.warn(`QuickBooks token refresh persisted-write failed for ConnectorInstance ${connectorInstanceId} (continuing with in-memory token): ${(err as Error).message}`);
+    }
+
+    return { realmId: merged.realmId, accessToken: refreshed.accessToken, refreshToken: refreshed.refreshToken };
   }
 
   private materialiseLinkedinOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedLinkedinOAuth2Credentials {
@@ -2255,7 +2395,16 @@ export class ConnectorInstanceInternalService {
     return result;
   }
 
-  private materialiseZoomOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedZoomOAuth2Credentials {
+  /**
+   * Zoom OAuth2 (ZOOM_OAUTH2) materialiser.
+   *
+   * Refreshes the access token svc-side using the deployment-wide Zoom OAuth
+   * client credentials (env: ZOOM_OAUTH_CLIENT_ID / ZOOM_OAUTH_CLIENT_SECRET).
+   * Zoom rotates the refresh token on each refresh (90-day rolling, single-use)
+   * — the new refreshToken is written back to Vault. Same best-effort write +
+   * concurrency semantics as materialiseMicrosoftOAuth2.
+   */
+  private async materialiseZoomOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>, secretRef: SecretRef): Promise<ResolvedZoomOAuth2Credentials> {
     // userId and accountId are non-secret → live on instance.metadata (written by the OAuth
     // callback after calling GET /v2/users/me). accessToken and refreshToken (type=password)
     // live in Vault. Merge defensively; Vault wins on any collision so a regression that
@@ -2273,11 +2422,45 @@ export class ConnectorInstanceInternalService {
     if (typeof merged.refreshToken !== 'string' || !merged.refreshToken) {
       throw new BadRequestException(`Zoom OAuth2 vault secret for ConnectorInstance ${connectorInstanceId} is missing refreshToken`);
     }
+
+    const clientId = process.env['ZOOM_OAUTH_CLIENT_ID'];
+    const clientSecret = process.env['ZOOM_OAUTH_CLIENT_SECRET'];
+
+    if (!clientId || !clientSecret) {
+      return {
+        userId: merged.userId,
+        accountId: merged.accountId,
+        accessToken: merged.accessToken,
+        refreshToken: merged.refreshToken,
+      };
+    }
+
+    const refreshed = await this.zoomToken.refresh({ clientId, clientSecret, refreshToken: merged.refreshToken });
+    const accessTokenExpiresAt = Date.now() + refreshed.expiresInSec * 1000;
+
+    const updatedSecret: Record<string, unknown> = {
+      ...parsed,
+      accessToken: refreshed.accessToken,
+      refreshToken: refreshed.refreshToken,
+      accessTokenExpiresAt,
+    };
+    try {
+      await this.vault.write(secretRef.vaultPath, JSON.stringify(updatedSecret), {
+        organizationId: instance.organizationId,
+        secretRefId: secretRef.secretRefId,
+        actorType: SecretAccessActorTypeENUM.SYSTEM,
+        actorId: 'runner-credential-resolver',
+        source: SecretAccessSourceENUM.RUNNER,
+      });
+    } catch (err) {
+      this.logger.warn(`Zoom token refresh persisted-write failed for ConnectorInstance ${connectorInstanceId} (continuing with in-memory token): ${(err as Error).message}`);
+    }
+
     return {
       userId: merged.userId,
       accountId: merged.accountId,
-      accessToken: merged.accessToken,
-      refreshToken: merged.refreshToken,
+      accessToken: refreshed.accessToken,
+      refreshToken: refreshed.refreshToken,
     };
   }
 

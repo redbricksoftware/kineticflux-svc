@@ -6,6 +6,8 @@ describe('AdpSharedSecretStrategy', () => {
   const body = Buffer.from(JSON.stringify({ events: [] }), 'utf8');
   const strategy = new AdpSharedSecretStrategy();
 
+  // ─── Existing: no timestamp configured ──────────────────────────────────
+
   it('accepts a Bearer token matching the shared secret', () => {
     const result = strategy.verify({
       secret,
@@ -53,5 +55,103 @@ describe('AdpSharedSecretStrategy', () => {
       signatureHeader: 'X-Adp-Signature',
     });
     expect(result).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
+  });
+
+  // ─── Replay-window protection ────────────────────────────────────────────
+
+  describe('timestamp / replay-window protection', () => {
+    const TIMESTAMP_HEADER = 'X-Adp-Timestamp';
+
+    it('accepts a Bearer token when the timestamp is within the replay window (ISO-8601)', () => {
+      const ts = new Date().toISOString();
+      const result = strategy.verify({
+        secret,
+        rawBody: body,
+        headers: { authorization: `Bearer ${secret}`, [TIMESTAMP_HEADER.toLowerCase()]: ts },
+        timestampHeader: TIMESTAMP_HEADER,
+        replayWindowSeconds: 300,
+        signatureHeader: 'X-Adp-Signature',
+      });
+      expect(result.ok).toBe(true);
+    });
+
+    it('accepts a Bearer token when the timestamp is within the replay window (unix-epoch-seconds)', () => {
+      const tsSec = String(Math.floor(Date.now() / 1000));
+      const result = strategy.verify({
+        secret,
+        rawBody: body,
+        headers: { authorization: `Bearer ${secret}`, [TIMESTAMP_HEADER.toLowerCase()]: tsSec },
+        timestampHeader: TIMESTAMP_HEADER,
+        replayWindowSeconds: 300,
+        signatureHeader: 'X-Adp-Signature',
+      });
+      expect(result.ok).toBe(true);
+    });
+
+    it('rejects a stale timestamp (10 min ago) as REPLAY_WINDOW_EXPIRED', () => {
+      const staleTs = new Date(Date.now() - 600_000).toISOString(); // 10 min ago
+      const result = strategy.verify({
+        secret,
+        rawBody: body,
+        headers: { authorization: `Bearer ${secret}`, [TIMESTAMP_HEADER.toLowerCase()]: staleTs },
+        timestampHeader: TIMESTAMP_HEADER,
+        replayWindowSeconds: 300,
+        signatureHeader: 'X-Adp-Signature',
+      });
+      expect(result).toEqual({ ok: false, reason: 'REPLAY_WINDOW_EXPIRED' });
+    });
+
+    it('rejects an epoch-seconds timestamp that is outside the replay window', () => {
+      const staleSec = String(Math.floor((Date.now() - 600_000) / 1000)); // 10 min ago
+      const result = strategy.verify({
+        secret,
+        rawBody: body,
+        headers: { authorization: `Bearer ${secret}`, [TIMESTAMP_HEADER.toLowerCase()]: staleSec },
+        timestampHeader: TIMESTAMP_HEADER,
+        replayWindowSeconds: 300,
+        signatureHeader: 'X-Adp-Signature',
+      });
+      expect(result).toEqual({ ok: false, reason: 'REPLAY_WINDOW_EXPIRED' });
+    });
+
+    it('rejects a missing timestamp header when timestampHeader is configured', () => {
+      const result = strategy.verify({
+        secret,
+        rawBody: body,
+        headers: { authorization: `Bearer ${secret}` },
+        timestampHeader: TIMESTAMP_HEADER,
+        replayWindowSeconds: 300,
+        signatureHeader: 'X-Adp-Signature',
+      });
+      expect(result).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
+    });
+
+    it('rejects a malformed timestamp as SIGNATURE_INVALID', () => {
+      const result = strategy.verify({
+        secret,
+        rawBody: body,
+        headers: { authorization: `Bearer ${secret}`, [TIMESTAMP_HEADER.toLowerCase()]: 'not-a-date' },
+        timestampHeader: TIMESTAMP_HEADER,
+        replayWindowSeconds: 300,
+        signatureHeader: 'X-Adp-Signature',
+      });
+      expect(result).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
+    });
+
+    it('uses the injected `now` provider for window calculation', () => {
+      // Pin "now" to a known point so the stale-timestamp check is deterministic.
+      const pinned = 1_700_000_000_000; // arbitrary epoch ms
+      const freshTs = new Date(pinned - 60_000).toISOString(); // 1 min before pinned → in window
+      const result = strategy.verify({
+        secret,
+        rawBody: body,
+        headers: { authorization: `Bearer ${secret}`, [TIMESTAMP_HEADER.toLowerCase()]: freshTs },
+        timestampHeader: TIMESTAMP_HEADER,
+        replayWindowSeconds: 300,
+        signatureHeader: 'X-Adp-Signature',
+        now: () => pinned,
+      });
+      expect(result.ok).toBe(true);
+    });
   });
 });

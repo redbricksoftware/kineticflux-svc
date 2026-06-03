@@ -63,6 +63,10 @@ import { OneloginTokenService } from './services/oneloginToken.service.js';
 import { MicrosoftTokenService } from './services/microsoftToken.service.js';
 import { GenericHttpTokenService } from './services/genericHttpToken.service.js';
 import { GoogleTokenService } from './services/googleToken.service.js';
+import { JiraTokenService } from './services/jiraToken.service.js';
+import { QuickbooksTokenService } from './services/quickbooksToken.service.js';
+import { ZoomTokenService } from './services/zoomToken.service.js';
+import { XeroTokenService } from './services/xeroToken.service.js';
 import { PinterestOauthController } from './controllers/pinterestOauth.controller.js';
 import { PinterestOauthService } from './services/pinterestOauth.service.js';
 import { RingcentralOauthController } from './controllers/ringcentralOauth.controller.js';
@@ -141,6 +145,10 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     MicrosoftTokenService,
     GenericHttpTokenService,
     GoogleTokenService,
+    JiraTokenService,
+    QuickbooksTokenService,
+    ZoomTokenService,
+    XeroTokenService,
     KFEventEmitterV2,
     // SECURITY (audit 2026-05-21 svc-Vuln-4): SlackOauthService and
     // GoogleOauthService claim OAuth state nonces here to enforce single-use
@@ -192,6 +200,10 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     MicrosoftTokenService,
     GenericHttpTokenService,
     GoogleTokenService,
+    JiraTokenService,
+    QuickbooksTokenService,
+    ZoomTokenService,
+    XeroTokenService,
   ],
 })
 export class ConnectorsModule {}
