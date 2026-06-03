@@ -13,7 +13,7 @@ const MANUAL_TRIGGER_COMPONENT_ID = 'generic.manual_trigger';
  * These triggers are always signature-required — they do not have a
  * `requireSignature` toggle.
  */
-const CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS: ReadonlySet<string> = new Set(['slack_events_trigger']);
+const CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS: ReadonlySet<string> = new Set(['slack_events_trigger', 'adp_trigger']);
 
 /**
  * Derive the auth-related slice of WebhookTriggerConfig from the canvas
@@ -177,6 +177,22 @@ export class TriggerSyncService {
       const extraConfig: Record<string, unknown> = {};
 
       if (componentId === 'slack_events_trigger') {
+        // eventTypes: string[] — canvas filter. Defaults to [] (all events).
+        const eventTypes = Array.isArray(raw['eventTypes']) ? raw['eventTypes'] : [];
+        extraConfig['eventTypes'] = eventTypes;
+      }
+
+      if (componentId === 'adp_trigger') {
+        // ADP uses its own signature strategy (Bearer-token OR HMAC over the
+        // shared secret) and the ADP-specific signature header. Override the
+        // HMAC_SHA256 default that configFromToggle(true) would otherwise apply.
+        // timestampHeader is null in v1 (ADP's public docs don't carry a standard
+        // timestamp header; replay protection via the 5-min replayWindowSeconds
+        // applies if ADP ever starts sending one).
+        extraConfig['signatureStrategy'] = SignatureStrategyENUM.ADP_SHARED_SECRET;
+        extraConfig['signatureHeader'] = 'X-Adp-Signature';
+        extraConfig['timestampHeader'] = null;
+        extraConfig['vendor'] = 'adp';
         // eventTypes: string[] — canvas filter. Defaults to [] (all events).
         const eventTypes = Array.isArray(raw['eventTypes']) ? raw['eventTypes'] : [];
         extraConfig['eventTypes'] = eventTypes;
