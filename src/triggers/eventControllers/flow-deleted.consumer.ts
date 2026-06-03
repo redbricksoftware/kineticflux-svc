@@ -28,10 +28,10 @@ export interface FlowDeletedPayload {
  *
  *   1. Set `enabled = false` so the durable trigger state reflects the
  *      delete. Today this is belt-and-suspenders — `WebhookIngressService`
- *      already returns 410 via the `flow.deletedAt IS NULL` JOIN — but it
+ *      already returns 410 by detecting `flow.deletedDate` (N3) — but it
  *      keeps the durable row consistent with reality and makes the future
  *      restore-flow UX explicit (restore will re-enable rather than rely on
- *      the deletedAt unwind).
+ *      the deletedDate unwind).
  *
  *   2. Emit a structured audit log line that names the vendor + webhook URL
  *      path so an operator can manually revoke the matching subscription at

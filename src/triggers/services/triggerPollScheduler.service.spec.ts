@@ -177,7 +177,7 @@ describe('TriggerPollScheduler', () => {
       await scheduler.onApplicationBootstrap();
 
       // The query builder chain must include flow IS NULL join, kind=POLLING, and enabled=true.
-      expect(mockQb.innerJoin).toHaveBeenCalledWith(expect.anything(), 'flow', expect.stringContaining('deletedAt IS NULL'));
+      expect(mockQb.innerJoin).toHaveBeenCalledWith(expect.anything(), 'flow', expect.stringContaining('deletedDate IS NULL'));
       expect(mockQb.where).toHaveBeenCalledWith('trigger.kind = :kind', { kind: TriggerKindENUM.POLLING });
       expect(mockQb.andWhere).toHaveBeenCalledWith('trigger.enabled = true');
     });

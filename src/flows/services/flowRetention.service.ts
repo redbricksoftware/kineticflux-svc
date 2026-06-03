@@ -36,9 +36,11 @@ export class FlowRetentionService {
     const cutoffMs = Date.now() - retentionDays * 86_400_000;
     const cutoff = new Date(cutoffMs);
 
-    const expiredFlows = await this.flowRead.createQueryBuilder('f').select(['f.flowId', 'f.organizationId', 'f.deletedAt']).where('f.deletedAt IS NOT NULL').andWhere('f.deletedAt < :cutoff', { cutoff }).getMany();
+    // withDeleted() so the soft-deleted rows are visible (deletedDate is a
+    // @DeleteDateColumn — N3); the explicit IS NOT NULL narrows to deleted flows.
+    const expiredFlows = await this.flowRead.createQueryBuilder('f').withDeleted().select(['f.flowId', 'f.organizationId', 'f.standardFields.deletedDate']).where('f.deletedDate IS NOT NULL').andWhere('f.deletedDate < :cutoff', { cutoff }).getMany();
 
-    const eligible = expiredFlows.filter((f) => f.deletedAt !== null && f.deletedAt < cutoff);
+    const eligible = expiredFlows.filter((f) => f.standardFields?.deletedDate != null && f.standardFields.deletedDate < cutoff);
 
     let deleted = 0;
     for (const flow of eligible) {
@@ -48,14 +50,14 @@ export class FlowRetentionService {
           `flow.hardDeleted: ${JSON.stringify({
             flowId: flow.flowId,
             organizationId: flow.organizationId,
-            deletedAt: flow.deletedAt,
+            deletedAt: flow.standardFields?.deletedDate ?? null,
             retentionDays,
           })}`,
         );
         this.events.emit('flow.hardDeleted', {
           flowId: flow.flowId,
           organizationId: flow.organizationId,
-          deletedAt: flow.deletedAt,
+          deletedAt: flow.standardFields?.deletedDate ?? null,
           retentionDays,
         });
         deleted++;

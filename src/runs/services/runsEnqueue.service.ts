@@ -24,7 +24,7 @@ function graphHasCostIncurringComponent(data: unknown): boolean {
 
 import { Queue } from 'bullmq';
 import { randomUUID } from 'node:crypto';
-import { DataSource, EntityManager, IsNull, Repository } from 'typeorm';
+import { DataSource, EntityManager, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
@@ -150,7 +150,7 @@ export class RunsEnqueueService {
     if (!org) throw new NotFoundException(`Organization not found: ${input.organizationId}`);
 
     const flow = await this.flowReadRepo.findOne({
-      where: { flowId: input.flowId, organizationId: input.organizationId, deletedAt: IsNull() },
+      where: { flowId: input.flowId, organizationId: input.organizationId },
     });
     if (!flow) throw new NotFoundException(`Flow not found: ${input.flowId}`);
 
@@ -304,7 +304,7 @@ export class RunsEnqueueService {
     if (!org) throw new NotFoundException(`Organization not found: ${input.organizationId}`);
 
     const flow = await this.flowReadRepo.findOne({
-      where: { flowId: input.flowId, organizationId: input.organizationId, deletedAt: IsNull() },
+      where: { flowId: input.flowId, organizationId: input.organizationId },
     });
     if (!flow) throw new NotFoundException(`Flow not found: ${input.flowId}`);
 
@@ -403,7 +403,7 @@ export class RunsEnqueueService {
 
   async previewReuse(input: PreviewReuseInput): Promise<PreviewReuseResult> {
     const flow = await this.flowReadRepo.findOne({
-      where: { flowId: input.flowId, organizationId: input.organizationId, deletedAt: IsNull() },
+      where: { flowId: input.flowId, organizationId: input.organizationId },
     });
     if (!flow) throw new NotFoundException(`Flow not found: ${input.flowId}`);
 

@@ -12,18 +12,21 @@ const FLOW_C = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee';
 const EXPIRED_DATE = new Date(Date.now() - 200 * 86_400_000); // 200 days ago — always past 90d retention
 const WITHIN_DATE = new Date(Date.now() - 5 * 86_400_000); // 5 days ago — always within 90d retention
 
-function buildFlow(overrides: Partial<Flow>): Flow {
+// N3: soft-delete is StandardFields.deletedDate (embedded), so the fixture sets
+// standardFields.deletedDate rather than a bespoke deletedAt column.
+function buildFlow(overrides: { flowId?: string; organizationId?: string; deletedDate?: Date | null }): Flow {
   return {
-    flowId: FLOW_A,
-    organizationId: ORG,
+    flowId: overrides.flowId ?? FLOW_A,
+    organizationId: overrides.organizationId ?? ORG,
     name: 'Test Flow',
-    deletedAt: null,
-    ...overrides,
+    deletedByUserId: null,
+    standardFields: { deletedDate: overrides.deletedDate ?? null },
   } as unknown as Flow;
 }
 
 function buildSut(readRows: Flow[]) {
   const qb = {
+    withDeleted: jest.fn().mockReturnThis(),
     select: jest.fn().mockReturnThis(),
     where: jest.fn().mockReturnThis(),
     andWhere: jest.fn().mockReturnThis(),
@@ -53,7 +56,7 @@ describe('FlowRetentionService', () => {
   });
 
   it('hard-deletes flows past the retention window', async () => {
-    const expiredFlow = buildFlow({ flowId: FLOW_A, deletedAt: EXPIRED_DATE });
+    const expiredFlow = buildFlow({ flowId: FLOW_A, deletedDate: EXPIRED_DATE });
     const { svc, flowWrite, events } = buildSut([expiredFlow]);
 
     const result = await svc.hardDeleteExpired();
@@ -64,7 +67,7 @@ describe('FlowRetentionService', () => {
   });
 
   it('skips flows still within the retention window', async () => {
-    const recentFlow = buildFlow({ flowId: FLOW_B, deletedAt: WITHIN_DATE });
+    const recentFlow = buildFlow({ flowId: FLOW_B, deletedDate: WITHIN_DATE });
     const { svc, flowWrite, events } = buildSut([recentFlow]);
 
     const result = await svc.hardDeleteExpired();
@@ -75,7 +78,7 @@ describe('FlowRetentionService', () => {
   });
 
   it('skips non-deleted flows (deletedAt IS NULL)', async () => {
-    const activeFlow = buildFlow({ flowId: FLOW_C, deletedAt: null });
+    const activeFlow = buildFlow({ flowId: FLOW_C, deletedDate: null });
     const { svc, flowWrite, events } = buildSut([activeFlow]);
 
     const result = await svc.hardDeleteExpired();
@@ -88,7 +91,7 @@ describe('FlowRetentionService', () => {
   it('respects FLOW_SOFT_DELETE_RETENTION_DAYS env override', async () => {
     process.env['FLOW_SOFT_DELETE_RETENTION_DAYS'] = '30';
     // WITHIN_DATE is 5 days ago — always within 30d retention window
-    const recentDeletedFlow = buildFlow({ flowId: FLOW_B, deletedAt: WITHIN_DATE });
+    const recentDeletedFlow = buildFlow({ flowId: FLOW_B, deletedDate: WITHIN_DATE });
     const { svc, flowWrite } = buildSut([recentDeletedFlow]);
 
     const result = await svc.hardDeleteExpired();
@@ -98,8 +101,8 @@ describe('FlowRetentionService', () => {
   });
 
   it('continues processing remaining flows when one delete fails', async () => {
-    const expiredA = buildFlow({ flowId: FLOW_A, deletedAt: EXPIRED_DATE });
-    const expiredB = buildFlow({ flowId: FLOW_B, organizationId: ORG, deletedAt: EXPIRED_DATE });
+    const expiredA = buildFlow({ flowId: FLOW_A, deletedDate: EXPIRED_DATE });
+    const expiredB = buildFlow({ flowId: FLOW_B, organizationId: ORG, deletedDate: EXPIRED_DATE });
     const { svc, flowWrite, events } = buildSut([expiredA, expiredB]);
 
     (flowWrite.delete as jest.Mock).mockRejectedValueOnce(new Error('DB error')).mockResolvedValueOnce({ affected: 1 });

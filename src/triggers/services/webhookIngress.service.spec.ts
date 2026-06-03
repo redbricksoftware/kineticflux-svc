@@ -38,7 +38,7 @@ function makeSvc(
   const secretRefsRead = overrides.secretRefsRead ?? { findOne: jest.fn() };
   // Default happy-path flow row: not soft-deleted, has a published version.
   const flowsRead = overrides.flowsRead ?? {
-    findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', deletedAt: null, publishedVersionId: 'fv-1' }),
+    findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', standardFields: { deletedDate: null }, publishedVersionId: 'fv-1' }),
   };
   // Default happy-path published version contains the trigger's vertex.
   const flowVersionsRead = overrides.flowVersionsRead ?? {
@@ -127,7 +127,7 @@ describe('WebhookIngressService — soft-deleted flow (410)', () => {
     const trigger = makeHappyTrigger();
     const { svc } = makeSvc({
       triggersRead: { findOne: jest.fn().mockResolvedValue(trigger) },
-      flowsRead: { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', deletedAt: new Date('2026-05-18T00:00:00Z') }) },
+      flowsRead: { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', standardFields: { deletedDate: new Date('2026-05-18T00:00:00Z') } }) },
     });
     await expect(svc.ingress(baseArgs)).rejects.toBeInstanceOf(GoneException);
   });
@@ -138,7 +138,7 @@ describe('WebhookIngressService — soft-deleted flow (410)', () => {
     const events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
     const { svc } = makeSvc({
       triggersRead: { findOne: jest.fn().mockResolvedValue(trigger) },
-      flowsRead: { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', deletedAt: new Date('2026-05-18T00:00:00Z') }) },
+      flowsRead: { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', standardFields: { deletedDate: new Date('2026-05-18T00:00:00Z') } }) },
       delivery,
       events,
     });
@@ -152,7 +152,7 @@ describe('WebhookIngressService — soft-deleted flow (410)', () => {
     const events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
     const { svc } = makeSvc({
       triggersRead: { findOne: jest.fn().mockResolvedValue(trigger) },
-      flowsRead: { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', deletedAt: new Date('2026-05-18T00:00:00Z') }) },
+      flowsRead: { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', standardFields: { deletedDate: new Date('2026-05-18T00:00:00Z') } }) },
       delivery,
       events,
     });
@@ -169,7 +169,7 @@ describe('WebhookIngressService — soft-deleted flow (410)', () => {
     });
     const { svc } = makeSvc({
       triggersRead: { findOne: jest.fn().mockResolvedValue(trigger) },
-      flowsRead: { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', deletedAt: null, publishedVersionId: 'fv-1' }) },
+      flowsRead: { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', standardFields: { deletedDate: null }, publishedVersionId: 'fv-1' }) },
       enqueue: { enqueue: mockEnqueue },
       triggers: { update: jest.fn() },
     });
@@ -212,7 +212,7 @@ describe('WebhookIngressService — publish gate (bug #19)', () => {
     const trigger = makeHappyTrigger();
     const { svc } = makeSvc({
       triggersRead: { findOne: jest.fn().mockResolvedValue(trigger) },
-      flowsRead: { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', deletedAt: null, publishedVersionId: null }) },
+      flowsRead: { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', standardFields: { deletedDate: null }, publishedVersionId: null }) },
     });
     const err = await svc.ingress(baseArgs).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(UnauthorizedException);
@@ -224,7 +224,7 @@ describe('WebhookIngressService — publish gate (bug #19)', () => {
     const delivery = { record: jest.fn().mockResolvedValue(undefined) };
     const { svc } = makeSvc({
       triggersRead: { findOne: jest.fn().mockResolvedValue(trigger) },
-      flowsRead: { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', deletedAt: null, publishedVersionId: null }) },
+      flowsRead: { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', standardFields: { deletedDate: null }, publishedVersionId: null }) },
       delivery,
     });
     await svc.ingress(baseArgs).catch(() => {});
@@ -242,7 +242,7 @@ describe('WebhookIngressService — publish gate (bug #19)', () => {
     const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' });
     const { svc } = makeSvc({
       triggersRead: { findOne: jest.fn().mockResolvedValue(trigger) },
-      flowsRead: { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', deletedAt: null, publishedVersionId: null }) },
+      flowsRead: { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', standardFields: { deletedDate: null }, publishedVersionId: null }) },
       signatures: { verify: verifyMock },
       enqueue: { enqueue: enqueueMock },
     });
@@ -255,7 +255,7 @@ describe('WebhookIngressService — publish gate (bug #19)', () => {
     const trigger = makeHappyTrigger(); // vertexId: 'v-1'
     const { svc } = makeSvc({
       triggersRead: { findOne: jest.fn().mockResolvedValue(trigger) },
-      flowsRead: { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', deletedAt: null, publishedVersionId: 'fv-1' }) },
+      flowsRead: { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', standardFields: { deletedDate: null }, publishedVersionId: 'fv-1' }) },
       // Published version contains a different vertex — the trigger is a draft-only addition.
       flowVersionsRead: { findOne: jest.fn().mockResolvedValue({ flowVersionId: 'fv-1', data: { nodes: [{ id: 'v-other' }] } }) },
     });
@@ -268,7 +268,7 @@ describe('WebhookIngressService — publish gate (bug #19)', () => {
     const delivery = { record: jest.fn().mockResolvedValue(undefined) };
     const { svc } = makeSvc({
       triggersRead: { findOne: jest.fn().mockResolvedValue(trigger) },
-      flowsRead: { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', deletedAt: null, publishedVersionId: 'fv-1' }) },
+      flowsRead: { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', standardFields: { deletedDate: null }, publishedVersionId: 'fv-1' }) },
       flowVersionsRead: { findOne: jest.fn().mockResolvedValue({ flowVersionId: 'fv-1', data: { nodes: [] } }) },
       delivery,
     });
@@ -293,7 +293,7 @@ describe('WebhookIngressService — publish gate (bug #19)', () => {
     const trigger = makeHappyTrigger();
     const { svc } = makeSvc({
       triggersRead: { findOne: jest.fn().mockResolvedValue(trigger) },
-      flowsRead: { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', deletedAt: null, publishedVersionId: 'fv-1' }) },
+      flowsRead: { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', standardFields: { deletedDate: null }, publishedVersionId: 'fv-1' }) },
       // Dangling pointer: FK should prevent this, but verify the gate still
       // rejects rather than crashing if the row is missing.
       flowVersionsRead: { findOne: jest.fn().mockResolvedValue(null) },

@@ -7,13 +7,13 @@
  *
  * This file is a pre-wire placeholder that:
  *   1. Establishes the QueryBuilder shape the future picker will use.
- *   2. Ensures `flow.deletedAt IS NULL` is in the query from day one (per the
+ *   2. Ensures `flow.deletedDate IS NULL` is in the query from day one (per the
  *      flow soft-delete spec §5 — "the pick query joins flows and filters
- *      flow.deletedAt IS NULL").
+ *      flow.deletedDate IS NULL").
  *
  * When the scheduler is fully implemented, extend this service with the
  * nextFireAt lookup and the BullMQ enqueue logic. Do NOT remove the
- * `flow.deletedAt IS NULL` join condition.
+ * `flow.deletedDate IS NULL` join condition.
  */
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -36,7 +36,7 @@ export class SchedulePollerService {
    *
    * NOTE: When the full scheduler is built, this method should also filter by
    * `nextFireAt <= NOW()` and `kind = SCHEDULE` using a nextFireAt column on
-   * Trigger. The `flow.deletedAt IS NULL` join is pre-wired here so it cannot
+   * Trigger. The `flow.deletedDate IS NULL` join is pre-wired here so it cannot
    * be accidentally omitted during that future implementation.
    *
    * The query intentionally uses a leftJoin + andWhere so it compiles today
@@ -46,7 +46,7 @@ export class SchedulePollerService {
   async pickDueScheduleTriggers(): Promise<DueTriggerRow[]> {
     const rows = await this.triggersRead
       .createQueryBuilder('trigger')
-      .innerJoin(Flow, 'flow', 'flow.flowId = trigger.flowId AND flow.deletedAt IS NULL')
+      .innerJoin(Flow, 'flow', 'flow.flowId = trigger.flowId AND flow.deletedDate IS NULL')
       .where('trigger.kind = :kind', { kind: TriggerKindENUM.SCHEDULE })
       .andWhere('trigger.enabled = true')
       .select(['trigger.triggerId', 'trigger.flowId', 'trigger.organizationId'])

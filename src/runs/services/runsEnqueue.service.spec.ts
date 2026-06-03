@@ -382,7 +382,8 @@ describe('RunsEnqueueService', () => {
   });
 
   it('throws NotFoundException when enqueueing a manual run for a soft-deleted flow', async () => {
-    // Simulate the repo returning null because deletedAt IS NULL predicate excludes the deleted flow.
+    // N3: deletedDate is a @DeleteDateColumn, so findOne() auto-excludes the
+    // soft-deleted flow (returns null) and the service throws NotFound.
     flowReadRepo.findOne.mockResolvedValueOnce(null);
 
     await expect(service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.MANUAL_UI })).rejects.toThrow(NotFoundException);
@@ -390,12 +391,13 @@ describe('RunsEnqueueService', () => {
     expect(runsRepo.save).not.toHaveBeenCalled();
   });
 
-  it('passes deletedAt: IsNull() predicate in the flow lookup for enqueue', async () => {
+  it('relies on the deletedDate auto-filter (no explicit predicate) in the flow lookup for enqueue', async () => {
     await service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API });
 
     const opts = flowReadRepo.findOne.mock.calls[0][0];
     const where = opts.where as { deletedAt?: unknown };
-    expect(where.deletedAt).toBeDefined();
+    // No explicit deletedAt predicate — TypeORM's @DeleteDateColumn filter handles it (N3).
+    expect(where.deletedAt).toBeUndefined();
   });
 
   describe('enqueuePartial', () => {
@@ -439,7 +441,7 @@ describe('RunsEnqueueService', () => {
     });
 
     it('throws NotFoundException when enqueueing a partial run for a soft-deleted flow', async () => {
-      // Repo returns null because deletedAt IS NULL predicate excludes the deleted flow.
+      // N3: the deletedDate @DeleteDateColumn auto-filter excludes the deleted flow.
       flowReadRepo.findOne.mockResolvedValueOnce(null);
 
       await expect(service.enqueuePartial({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'vertex-A' })).rejects.toThrow(NotFoundException);
@@ -447,7 +449,7 @@ describe('RunsEnqueueService', () => {
       expect(runsRepo.save).not.toHaveBeenCalled();
     });
 
-    it('passes deletedAt: IsNull() predicate in the flow lookup for enqueuePartial', async () => {
+    it('relies on the deletedDate auto-filter (no explicit predicate) in the flow lookup for enqueuePartial', async () => {
       const graphData = makeGraphWithVertex('vertex-A');
       flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: graphData }));
 
@@ -455,7 +457,7 @@ describe('RunsEnqueueService', () => {
 
       const opts = flowReadRepo.findOne.mock.calls[0][0];
       const where = opts.where as { deletedAt?: unknown };
-      expect(where.deletedAt).toBeDefined();
+      expect(where.deletedAt).toBeUndefined();
     });
 
     it('writes flowVersionId (DRAFT_VERSION_ID) on enqueuePartial', async () => {

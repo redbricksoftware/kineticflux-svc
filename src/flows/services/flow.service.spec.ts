@@ -1,7 +1,7 @@
 import { jest as jestEsm } from '@jest/globals';
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { CreateFlowDTO, Flow, FlowSecretBinding, FlowVersion, type FlowGraph } from '@kineticflux/shared-dto';
-import { DataSource, EntityManager, In, IsNull, type Repository } from 'typeorm';
+import { DataSource, EntityManager, In, type Repository } from 'typeorm';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { TriggerSyncService } from '../../triggers/services/triggerSync.service.js';
 import type { FlowGraphValidator } from './flowGraph.validator.js';
@@ -710,7 +710,10 @@ describe('FlowService.listForOrg', () => {
     // returns it as undefined at runtime and componentIds is always [].
     const findCalls = flowReadRepo.find.mock.calls as Array<[{ where?: Record<string, unknown>; select?: Record<string, unknown> }]>;
     const findArg = findCalls[0][0];
-    expect(findArg.where).toMatchObject({ organizationId: ORG, deletedAt: IsNull() });
+    // N3: no explicit deletedAt predicate — the deletedDate @DeleteDateColumn
+    // auto-filter excludes soft-deleted flows from find().
+    expect(findArg.where).toMatchObject({ organizationId: ORG });
+    expect(findArg.where).not.toHaveProperty('deletedAt');
     expect(findArg.select).toMatchObject({ draftVersionId: true });
     expect(versionRead.findBy).toHaveBeenCalledWith({ flowVersionId: In([DRAFT_VERSION_ID]) });
     expect(rows).toHaveLength(2);
@@ -792,7 +795,7 @@ describe('FlowService.getOwningOrgId', () => {
 // ─── FlowService.deleteFlow ───────────────────────────────────────────────────
 
 describe('FlowService.deleteFlow', () => {
-  it('sets deletedAt and deletedByUserId then emits flow.deleted', async () => {
+  it('sets deletedDate and deletedByUserId then emits flow.deleted', async () => {
     const { dataSource } = makeDeleteDataSource(1);
     const events = { sendMessage: jest.fn().mockResolvedValue(undefined), emit: jest.fn().mockReturnValue(true) };
     const flowReadRepo = { findOne: jest.fn(), find: jest.fn(), findBy: jest.fn() };
@@ -902,40 +905,40 @@ describe('FlowService.deleteFlow', () => {
   });
 });
 
-// ─── Read filter: deletedAt IS NULL on every read path ───────────────────────
+// ─── Read filter: deletedDate @DeleteDateColumn auto-filter on every read path (N3) ───
 
-describe('read paths include deletedAt: IsNull() filter', () => {
-  it('findOne queries with deletedAt: IsNull()', async () => {
+describe('read paths rely on the deletedDate auto-filter (N3)', () => {
+  it('findOne relies on the deletedDate auto-filter (N3)', async () => {
     const flow = buildFlow();
     const { sut, flowReadRepo } = build(flow);
 
     await sut.findOne(ORG, FLOW_ID);
 
     const findOneArg = (flowReadRepo.findOne.mock.calls as Array<[{ where?: Record<string, unknown> }]>)[0][0];
-    expect(findOneArg.where).toMatchObject({ deletedAt: IsNull() });
+    expect(findOneArg.where).not.toHaveProperty('deletedAt');
   });
 
-  it('listForOrg queries with deletedAt: IsNull()', async () => {
+  it('listForOrg relies on the deletedDate auto-filter (N3)', async () => {
     const flow = buildFlow();
     const { sut, flowReadRepo } = build(flow);
 
     await sut.listForOrg(ORG);
 
     const findArg = (flowReadRepo.find.mock.calls as Array<[{ where?: Record<string, unknown> }]>)[0][0];
-    expect(findArg.where).toMatchObject({ deletedAt: IsNull() });
+    expect(findArg.where).not.toHaveProperty('deletedAt');
   });
 
-  it('getOwningOrgId queries with deletedAt: IsNull()', async () => {
+  it('getOwningOrgId relies on the deletedDate auto-filter (N3)', async () => {
     const flow = buildFlow();
     const { sut, flowReadRepo } = build(flow);
 
     await sut.getOwningOrgId(FLOW_ID);
 
     const findOneArg = (flowReadRepo.findOne.mock.calls as Array<[{ where?: Record<string, unknown> }]>)[0][0];
-    expect(findOneArg.where).toMatchObject({ deletedAt: IsNull() });
+    expect(findOneArg.where).not.toHaveProperty('deletedAt');
   });
 
-  it('update (em.findOne) queries with deletedAt: IsNull()', async () => {
+  it('update (em.findOne) relies on the deletedDate auto-filter (N3)', async () => {
     const flow = buildFlow();
     const { sut, em } = build(flow);
 
@@ -944,11 +947,11 @@ describe('read paths include deletedAt: IsNull() filter', () => {
     {
       const arg = em.findOne.mock.calls.find((c) => c[0] === Flow);
       expect(arg).toBeDefined();
-      expect(arg![1]?.where).toMatchObject({ deletedAt: IsNull() });
+      expect(arg![1]?.where).not.toHaveProperty('deletedAt');
     }
   });
 
-  it('disable (em.findOne) queries with deletedAt: IsNull()', async () => {
+  it('disable (em.findOne) relies on the deletedDate auto-filter (N3)', async () => {
     const activeFlow = buildFlow({ isActive: true });
     const { dataSource, em } = makeDataSource(activeFlow);
     em.findOne.mockResolvedValue(activeFlow);
@@ -974,11 +977,11 @@ describe('read paths include deletedAt: IsNull() filter', () => {
     {
       const arg = em.findOne.mock.calls.find((c) => c[0] === Flow);
       expect(arg).toBeDefined();
-      expect(arg![1]?.where).toMatchObject({ deletedAt: IsNull() });
+      expect(arg![1]?.where).not.toHaveProperty('deletedAt');
     }
   });
 
-  it('enable (em.findOne) queries with deletedAt: IsNull()', async () => {
+  it('enable (em.findOne) relies on the deletedDate auto-filter (N3)', async () => {
     const disabledFlow = buildFlow({ isActive: false });
     const { dataSource, em } = makeDataSource(disabledFlow);
     em.findOne.mockResolvedValue(disabledFlow);
@@ -1004,7 +1007,7 @@ describe('read paths include deletedAt: IsNull() filter', () => {
     {
       const arg = em.findOne.mock.calls.find((c) => c[0] === Flow);
       expect(arg).toBeDefined();
-      expect(arg![1]?.where).toMatchObject({ deletedAt: IsNull() });
+      expect(arg![1]?.where).not.toHaveProperty('deletedAt');
     }
   });
 });

@@ -31,18 +31,23 @@ export class PlatformFlowRestoreController {
   @ApiOperation({ summary: 'Restore a soft-deleted flow.' })
   @ApiOkResponse({ description: 'Flow restored successfully.' })
   async restore(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Req() req: PlatformRequest): Promise<Flow> {
-    // Query without IsNull() filter so we can find soft-deleted flows too.
-    const flow = await this.flowRead.createQueryBuilder('f').where('f.flowId = :flowId', { flowId }).andWhere('f.organizationId = :orgId', { orgId }).getOne();
+    // withDeleted() so we can find the soft-deleted flow to restore (deletedDate
+    // is a @DeleteDateColumn — N3; without this the find auto-excludes it).
+    const flow = await this.flowRead.createQueryBuilder('f').withDeleted().where('f.flowId = :flowId', { flowId }).andWhere('f.organizationId = :orgId', { orgId }).getOne();
 
     if (!flow) {
       throw new NotFoundException(`Flow ${flowId} not found in organization ${orgId}`);
     }
 
-    if (flow.deletedAt === null) {
+    if (flow.standardFields?.deletedDate == null) {
       throw new ConflictException(`Flow ${flowId} is not soft-deleted`);
     }
 
-    await this.flowWrite.update({ flowId, organizationId: orgId }, { deletedAt: null, deletedByUserId: null });
+    // restore() clears the @DeleteDateColumn (deletedDate); a follow-up update
+    // clears the deleter identity. (TypeORM's typed update can't set a
+    // @DeleteDateColumn back to null — restore() is the idiomatic path.)
+    await this.flowWrite.restore({ flowId, organizationId: orgId });
+    await this.flowWrite.update({ flowId, organizationId: orgId }, { deletedByUserId: null });
 
     const restored = await this.flowRead.createQueryBuilder('f').where('f.flowId = :flowId', { flowId }).andWhere('f.organizationId = :orgId', { orgId }).getOne();
 

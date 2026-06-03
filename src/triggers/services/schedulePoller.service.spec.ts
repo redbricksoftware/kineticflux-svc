@@ -9,7 +9,7 @@ import { SchedulePollerService } from './schedulePoller.service.js';
  * jobs) has not been built yet. These tests verify the shape of the
  * pickDueScheduleTriggers query builder call, specifically:
  *   - Only SCHEDULE-kind triggers are selected.
- *   - The query joins flows with `flow.deletedAt IS NULL` so soft-deleted
+ *   - The query joins flows with `flow.deletedDate IS NULL` so soft-deleted
  *     flows never fire (spec §5).
  *   - Only enabled triggers are selected.
  */
@@ -63,16 +63,16 @@ describe('SchedulePollerService', () => {
     service = new SchedulePollerService(triggersRead);
   });
 
-  it('joins flows with deletedAt IS NULL so soft-deleted flows are excluded', async () => {
+  it('joins flows with deletedDate IS NULL so soft-deleted flows are excluded', async () => {
     await service.pickDueScheduleTriggers();
 
-    expect(capturedJoinCondition).toContain('deletedAt IS NULL');
+    expect(capturedJoinCondition).toContain('deletedDate IS NULL');
   });
 
   it('inner-joins the Flow entity (not outer join) so orphan triggers are excluded', async () => {
     await service.pickDueScheduleTriggers();
 
-    expect(mockQb.innerJoin).toHaveBeenCalledWith(Flow, 'flow', expect.stringContaining('deletedAt IS NULL'));
+    expect(mockQb.innerJoin).toHaveBeenCalledWith(Flow, 'flow', expect.stringContaining('deletedDate IS NULL'));
   });
 
   it('filters by TriggerKindENUM.SCHEDULE', async () => {

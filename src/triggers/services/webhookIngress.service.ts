@@ -165,12 +165,16 @@ export class WebhookIngressService {
     }
 
     // Soft-deleted flow: 410 Gone. Per the org-filter guard anti-pattern, always
-    // include organizationId in the where clause on tenant-scoped tables.
+    // include organizationId in the where clause on tenant-scoped tables. N3:
+    // deletedDate is a @DeleteDateColumn, so find() auto-excludes deleted rows —
+    // withDeleted() is required here precisely BECAUSE we need to see the deleted
+    // flow to return 410 (rather than a generic not-found).
     const flowRow = await this.flowsRead.findOne({
       where: { flowId: trigger.flowId, organizationId: trigger.organizationId },
-      select: { flowId: true, deletedAt: true, publishedVersionId: true },
+      select: { flowId: true, standardFields: { deletedDate: true }, publishedVersionId: true },
+      withDeleted: true,
     });
-    if (flowRow?.deletedAt) {
+    if (flowRow?.standardFields?.deletedDate) {
       await this.recordReject({
         organizationId: trigger.organizationId,
         triggerId: trigger.triggerId,

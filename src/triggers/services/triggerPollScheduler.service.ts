@@ -157,7 +157,7 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
       const rows = await this.triggersRead
         .createQueryBuilder('trigger')
         .comment('@cross-org: poll scheduler reconciles all orgs')
-        .innerJoin(Flow, 'flow', 'flow.flowId = trigger.flowId AND flow.deletedAt IS NULL')
+        .innerJoin(Flow, 'flow', 'flow.flowId = trigger.flowId AND flow.deletedDate IS NULL')
         .where('trigger.kind = :kind', { kind: TriggerKindENUM.POLLING })
         .andWhere('trigger.enabled = true')
         .select(['trigger.triggerId', 'trigger.organizationId', 'trigger.config'])

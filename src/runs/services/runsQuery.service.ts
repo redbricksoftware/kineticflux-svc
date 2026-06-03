@@ -92,20 +92,24 @@ export class RunsQueryService {
 
   /**
    * Returns distinct flows that have at least one FlowRun for the org.
-   * Intentionally does NOT filter flow.deletedAt — the Logs UI needs to
-   * surface deleted flows so users can find their historical runs.
+   * Intentionally surfaces soft-deleted flows — the Logs UI needs them so users
+   * can find their historical runs. N3: deletedDate is a @DeleteDateColumn, so a
+   * Flow JOIN auto-appends `flow.deletedDate IS NULL`; `.withDeleted()` disables
+   * that so deleted flows still appear. The output alias stays `deletedAt` to
+   * keep the FlowFilterOptionDTO contract stable.
    */
   async listFlowFilterOptions(organizationId: string): Promise<FlowFilterOptionDTO[]> {
     const rows = await this.runsReadRepo
       .createQueryBuilder('run')
+      .withDeleted()
       .innerJoin(Flow, 'flow', 'flow.flowId = run.flowId')
       .select('flow.flowId', 'flowId')
       .addSelect('flow.name', 'name')
-      .addSelect('flow.deletedAt', 'deletedAt')
+      .addSelect('flow.standardFields.deletedDate', 'deletedAt')
       .where('run.organizationId = :orgId', { orgId: organizationId })
       .groupBy('flow.flowId')
       .addGroupBy('flow.name')
-      .addGroupBy('flow.deletedAt')
+      .addGroupBy('flow.standardFields.deletedDate')
       .orderBy('flow.name', 'ASC')
       .getRawMany<{ flowId: string; name: string; deletedAt: Date | null }>();
 

@@ -16,19 +16,20 @@ const DELETED_AT = new Date('2026-01-01T00:00:00.000Z');
 
 const fakeReq = { user: { sub: ACTOR }, platformRole: 'PLATFORM_ADMIN' } as unknown as PlatformRequest;
 
-function buildFlow(overrides: Partial<Flow> = {}): Flow {
+// N3: soft-delete is StandardFields.deletedDate (embedded).
+function buildFlow(overrides: { deletedDate?: Date | null; deletedByUserId?: string | null } = {}): Flow {
   return {
     flowId: FLOW_ID,
     organizationId: ORG,
     name: 'Test Flow',
-    deletedAt: DELETED_AT,
-    deletedByUserId: ACTOR,
-    ...overrides,
+    deletedByUserId: overrides.deletedByUserId ?? ACTOR,
+    standardFields: { deletedDate: overrides.deletedDate === undefined ? DELETED_AT : overrides.deletedDate },
   } as unknown as Flow;
 }
 
 function buildQb(result: Flow | null) {
   return {
+    withDeleted: jest.fn().mockReturnThis(),
     where: jest.fn().mockReturnThis(),
     andWhere: jest.fn().mockReturnThis(),
     getOne: jest.fn().mockResolvedValue(result),
@@ -39,7 +40,7 @@ describe('PlatformFlowRestoreController', () => {
   let ctrl: PlatformFlowRestoreController;
   let flowReadQb: ReturnType<typeof buildQb>;
   const flowReadRepo = { createQueryBuilder: jest.fn() };
-  const flowWriteRepo = { update: jest.fn() };
+  const flowWriteRepo = { update: jest.fn(), restore: jest.fn() };
   const events = { emit: jest.fn() };
 
   beforeEach(async () => {
@@ -65,20 +66,23 @@ describe('PlatformFlowRestoreController', () => {
   });
 
   it('restores a soft-deleted flow', async () => {
-    const deletedFlow = buildFlow({ deletedAt: DELETED_AT });
-    const restoredFlow = buildFlow({ deletedAt: null, deletedByUserId: null });
+    const deletedFlow = buildFlow({ deletedDate: DELETED_AT });
+    const restoredFlow = buildFlow({ deletedDate: null, deletedByUserId: null });
 
     flowReadQb = buildQb(deletedFlow);
     const flowReadQb2 = buildQb(restoredFlow);
     flowReadRepo.createQueryBuilder.mockReturnValueOnce(flowReadQb).mockReturnValueOnce(flowReadQb2);
 
+    flowWriteRepo.restore.mockResolvedValue({ affected: 1 });
     flowWriteRepo.update.mockResolvedValue({ affected: 1 });
 
     const result = await ctrl.restore(ORG, FLOW_ID, fakeReq);
 
-    expect(flowWriteRepo.update).toHaveBeenCalledWith({ flowId: FLOW_ID, organizationId: ORG }, expect.objectContaining({ deletedAt: null, deletedByUserId: null }));
+    // N3: restore() clears the @DeleteDateColumn; a follow-up update clears the deleter.
+    expect(flowWriteRepo.restore).toHaveBeenCalledWith({ flowId: FLOW_ID, organizationId: ORG });
+    expect(flowWriteRepo.update).toHaveBeenCalledWith({ flowId: FLOW_ID, organizationId: ORG }, expect.objectContaining({ deletedByUserId: null }));
     expect(events.emit).toHaveBeenCalledWith('flow.restored', expect.objectContaining({ flowId: FLOW_ID, organizationId: ORG, restoredByUserId: ACTOR }));
-    expect(result.deletedAt).toBeNull();
+    expect(result.standardFields?.deletedDate).toBeNull();
   });
 
   it('throws 404 when the flow does not exist', async () => {
@@ -91,7 +95,7 @@ describe('PlatformFlowRestoreController', () => {
   });
 
   it('throws 409 when the flow is not soft-deleted', async () => {
-    const activeFlow = buildFlow({ deletedAt: null, deletedByUserId: null });
+    const activeFlow = buildFlow({ deletedDate: null, deletedByUserId: null });
     flowReadQb = buildQb(activeFlow);
     flowReadRepo.createQueryBuilder.mockReturnValue(flowReadQb);
 

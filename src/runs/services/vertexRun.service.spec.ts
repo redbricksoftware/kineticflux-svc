@@ -124,17 +124,18 @@ describe('VertexRunService', () => {
     });
   });
 
-  it('rejects vertex run on a soft-deleted flow — query filters deletedAt IS NULL (M15)', async () => {
-    // A soft-deleted flow row is filtered out by the deletedAt: IsNull() predicate,
-    // so findOne returns null and the service throws NotFound — a vertex rerun must
-    // never execute against a deleted flow.
+  it('rejects vertex run on a soft-deleted flow — auto-filtered via deletedDate (M15/N3)', async () => {
+    // N3: deletedDate is a @DeleteDateColumn, so findOne() auto-appends
+    // WHERE deletedDate IS NULL — a soft-deleted flow is excluded (returns null)
+    // and the service throws NotFound. No explicit deletedAt predicate is needed.
     flowReadRepo.findOne.mockResolvedValueOnce(null);
 
     await expect(service.runVertex('org-1', 'flow-1', 'v1', { value: 'hi' })).rejects.toThrow(NotFoundException);
 
     const whereArg = (flowReadRepo.findOne.mock.calls[0][0] as { where: Record<string, unknown> }).where;
     expect(whereArg).toMatchObject({ flowId: 'flow-1', organizationId: 'org-1' });
-    expect(whereArg).toHaveProperty('deletedAt');
+    // The explicit predicate is gone — TypeORM's @DeleteDateColumn filter replaces it.
+    expect(whereArg).not.toHaveProperty('deletedAt');
   });
 
   it('returns NotFound when FlowVersion belongs to another org (audit svc-Vuln-2)', async () => {

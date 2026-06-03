@@ -51,10 +51,13 @@ export class PlatformDeletedFlowsController {
 
     const [rows, total] = await this.flowRead
       .createQueryBuilder('f')
-      .select(['f.flowId', 'f.name', 'f.deletedAt', 'f.deletedByUserId'])
+      // withDeleted(): this view exists to LIST soft-deleted flows (deletedDate
+      // is a @DeleteDateColumn — N3); the IS NOT NULL predicate narrows to them.
+      .withDeleted()
+      .select(['f.flowId', 'f.name', 'f.standardFields.deletedDate', 'f.deletedByUserId'])
       .where('f.organizationId = :orgId', { orgId })
-      .andWhere('f.deletedAt IS NOT NULL')
-      .orderBy('f.deletedAt', 'DESC')
+      .andWhere('f.deletedDate IS NOT NULL')
+      .orderBy('f.standardFields.deletedDate', 'DESC')
       .limit(limit)
       .offset(offset)
       .getManyAndCount();
@@ -62,7 +65,7 @@ export class PlatformDeletedFlowsController {
     const items: DeletedFlowRowDTO[] = rows.map((f) => ({
       flowId: f.flowId,
       name: f.name,
-      deletedAt: (f.deletedAt as Date).toISOString(),
+      deletedAt: (f.standardFields?.deletedDate as Date).toISOString(),
       deletedByUserId: f.deletedByUserId ?? null,
     }));
 

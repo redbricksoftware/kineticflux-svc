@@ -171,6 +171,7 @@ describe('RunsQueryService', () => {
   describe('listFlowFilterOptions', () => {
     function makeQb(rawRows: { flowId: string; name: string; deletedAt: Date | null }[]) {
       const qb = {
+        withDeleted: jest.fn().mockReturnThis(),
         innerJoin: jest.fn().mockReturnThis(),
         select: jest.fn().mockReturnThis(),
         addSelect: jest.fn().mockReturnThis(),
