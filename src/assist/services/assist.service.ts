@@ -27,7 +27,7 @@ import { FlowTemplateContextService } from './flow-template-context.service.js';
 import { AssistStreamService, SseSink } from './assist-stream.service.js';
 import { ASSIST_TOOLS } from '../tools/registry.js';
 import { AssistToolContext, AssistToolDefinition, AssistToolWorkingFlowData, isDeferredResult } from '../tools/types.js';
-import { redactSecretsDeep } from '../tools/mutation/secret-pattern-detector.js';
+import { redactSecretsDeep, SECRET_REDACTION_SENTINEL } from '../tools/mutation/secret-pattern-detector.js';
 import { buildSystemPrompt } from '../prompts/system-prompt.template.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
@@ -451,8 +451,15 @@ export class AssistService {
             await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, sink);
             return;
           }
-          blocks.push({ kind: 'tool-result', callId: tu.id, result });
-          this.stream.emitToolResult(sink, assistantMsg.id, tu.id, result);
+          // Defense-in-depth (P0.1): a tool handler can return data that
+          // contains secret-shaped values (e.g. a connector returning its
+          // resolved credentials). Redact before SSE emit and DB persist so
+          // secrets never reach the browser or the conversation DB.
+          // The unredacted `result` is still passed to toolResults below so
+          // Anthropic's next turn receives the real data.
+          const redactedResult = redactSecretsDeep(result);
+          blocks.push({ kind: 'tool-result', callId: tu.id, result: redactedResult });
+          this.stream.emitToolResult(sink, assistantMsg.id, tu.id, redactedResult);
           // Mutation tools changed `workingFlowData` — push the new graph to
           // the canvas via SSE so the user sees per-tool updates accumulate
           // live. Snapshot is JSON-cloned so subsequent in-place mutations on
@@ -839,7 +846,7 @@ export class AssistService {
   private redactSecretValues(values: AssistFormSubmissionValues): AssistFormSubmissionValues {
     const out: AssistFormSubmissionValues = {};
     for (const [k, v] of Object.entries(values)) {
-      if (typeof v === 'string' && v.length > 32) out[k] = '[REDACTED]';
+      if (typeof v === 'string' && v.length > 32) out[k] = SECRET_REDACTION_SENTINEL;
       else out[k] = v;
     }
     return out;

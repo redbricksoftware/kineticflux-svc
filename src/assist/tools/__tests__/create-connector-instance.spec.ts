@@ -41,11 +41,13 @@ describe('create_connector_instance', () => {
       connector: { vendor: 's3' },
     });
     const ctx = buildCtx(createMock, 'org-xyz', 'user-7');
+    // Correct usage: credentials are passed as { variableName } references, not raw secrets.
+    // Raw secret-shaped values (e.g. 'AKIA...') are rejected by the handler guard (P0.1).
     const result = (await createConnectorInstanceTool.handler(
       {
         connectorId: CONNECTOR_ID,
         name: 'Prod S3',
-        credsJson: { accessKeyId: 'AKIA...', secretAccessKey: 'secret...' },
+        credsJson: { accessKeyId: { variableName: 'KF_VAR_accessKeyId_abc' }, secretAccessKey: { variableName: 'KF_VAR_secretAccessKey_xyz' } },
       },
       ctx,
     )) as { connectorInstanceId: string; name: string; vendor: string };

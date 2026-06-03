@@ -761,6 +761,67 @@ describe('AssistService — sendUserMessage', () => {
       expect(toolCallBlock?.args?.credsJson?.apiKey).toBe('[REDACTED]');
       expect(JSON.stringify(assistantMsg?.blocks)).not.toContain(SECRET);
     });
+
+    it('redacts key-based bypass cases: sk-ant-api03 token, plain password, and numeric authToken (P0.1 Phase 2)', async () => {
+      // These three values bypass Phase 1's value-only detector:
+      // — sk-ant-api03-… matches no PATTERNS regex
+      // — password: 'hunter2' is too short and not regex-matched
+      // — authToken: 12345 is non-string; looksLikeSecret returns false for non-strings
+      const SK_ANT = 'sk-ant-api03-EXAMPLE0000000000000000000000000000000000000000000';
+      const PASSWORD = 'hunter2';
+      const AUTH_TOKEN = 12345;
+
+      anthropicMock.messages.stream.mockReturnValueOnce(
+        asyncIterable([
+          {
+            type: 'content_block_start',
+            index: 0,
+            content_block: {
+              type: 'tool_use',
+              id: 'tu-bypass',
+              name: AssistToolNameENUM.CREATE_CONNECTOR_INSTANCE,
+              input: {
+                connectorId: '11111111-1111-1111-1111-111111111111',
+                name: 'My Service',
+                credsJson: { apiKey: SK_ANT, password: PASSWORD, authToken: AUTH_TOKEN },
+              },
+            },
+          },
+          { type: 'content_block_stop', index: 0 },
+          { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 2 } },
+        ]),
+      );
+      // Handler throws on the key-based secret detection; second turn provides final text.
+      anthropicMock.messages.stream.mockReturnValueOnce(
+        asyncIterable([
+          { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Let me collect those securely.' } },
+          { type: 'message_stop', usage: { input_tokens: 3, output_tokens: 2 } },
+        ]),
+      );
+
+      const sink = fakeSink();
+      await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'connect service' }, sink);
+
+      // All three bypass values must be redacted in SSE events
+      const toolCallEvent = sink.events.find((e) => e.type === 'tool-call') as { args: { credsJson?: Record<string, unknown> } } | undefined;
+      expect(toolCallEvent).toBeTruthy();
+      const credsJson = toolCallEvent!.args.credsJson!;
+      expect(credsJson.apiKey).toBe('[REDACTED]');
+      expect(credsJson.password).toBe('[REDACTED]');
+      expect(credsJson.authToken).toBe('[REDACTED]');
+      expect(JSON.stringify(sink.events)).not.toContain(SK_ANT);
+      expect(JSON.stringify(sink.events)).not.toContain(PASSWORD);
+
+      // All three must be redacted in persisted blocks
+      const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+      const toolCallBlock = (assistantMsg?.blocks as Array<{ kind: string; args?: { credsJson?: Record<string, unknown> } }>).find((b) => b.kind === 'tool-call');
+      const persistedCredsJson = toolCallBlock?.args?.credsJson ?? {};
+      expect(persistedCredsJson.apiKey).toBe('[REDACTED]');
+      expect(persistedCredsJson.password).toBe('[REDACTED]');
+      expect(persistedCredsJson.authToken).toBe('[REDACTED]');
+      expect(JSON.stringify(assistantMsg?.blocks)).not.toContain(SK_ANT);
+      expect(JSON.stringify(assistantMsg?.blocks)).not.toContain(PASSWORD);
+    });
   });
 
   it('resumes on formSubmission, redacting secrets to { variableName } in echo', async () => {
@@ -1022,6 +1083,127 @@ describe('AssistService — outputSchema dispatch validation', () => {
 
     const errorEvent = sinkEvents.find((e) => e.type === 'error' && (e as unknown as { code: string }).code === 'tool_output_invalid');
     expect(errorEvent).toBeDefined();
+    expect(sinkEvents.at(-1)?.type).toBe('done');
+  });
+});
+
+// ─── AssistService — tool-result redaction (P0.1 Phase 2) ────────────────────
+//
+// A tool handler that returns secret-shaped data must have those values scrubbed
+// before they reach the browser SSE channel (emitToolResult) or the DB
+// (blocks.push tool-result). We inject a fake tool whose handler returns a
+// value containing a raw API key, then assert both surfaces are clean.
+
+describe('AssistService — tool-result redaction (P0.1 Phase 2)', () => {
+  const SECRET_IN_RESULT = 'sk_live_resultSecret12345678901234';
+  const fakeResultTools: RegistryTools = [
+    {
+      name: AssistToolNameENUM.LIST_CATEGORIES,
+      description: 'test',
+      inputSchema: z.object({}),
+      outputSchema: null as unknown as z.ZodTypeAny, // skip output validation
+      mcpReadOnly: false,
+      surface: 'flow' as const,
+      // handler intentionally returns a secret-shaped value in the result
+      handler: () => Promise.resolve({ categories: [{ apiKey: SECRET_IN_RESULT }] }),
+    },
+  ];
+
+  beforeAll(() => {
+    assistToolsOverride = fakeResultTools;
+  });
+
+  afterAll(() => {
+    assistToolsOverride = null;
+    jest.resetModules();
+  });
+
+  it('scrubs secret-shaped values from tool-result BEFORE SSE emit and DB persist', async () => {
+    jest.resetModules();
+    const { AssistService: LocalAssistService } = await import('./assist.service.js');
+    const repos = fakeRepoFactory();
+    const events: Array<{ name: string; payload: unknown }> = [];
+    const eventEmitter = {
+      emit: (n: string, p: unknown) => {
+        events.push({ name: n, payload: p });
+        return true;
+      },
+    };
+    const msg = repos.msg as unknown as {
+      update: (where: { id: string }, partial: Record<string, unknown>) => Promise<unknown>;
+    };
+    msg.update = (where, partial) => {
+      const row = repos.messages.find((m) => m.id === where.id);
+      if (row) Object.assign(row, partial);
+      return Promise.resolve({ affected: row ? 1 : 0 });
+    };
+    const localSvc = new LocalAssistService(
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      eventEmitter as unknown as KFEventEmitterV2,
+      new CostCalculatorService(makeCache()),
+      new CanvasSummaryService(),
+      fakeFlowTemplateContext(),
+      new AssistStreamService(),
+      fakeFlowsService(),
+      fakeTemplatesService(),
+      {} as unknown as SecretRefsServiceP,
+      { listManifests: () => [] },
+      {} as unknown as ComponentAIMetadataServiceP,
+      {} as unknown as ConnectorInstanceServiceP,
+      defaultOkResolver,
+      {} as unknown as ConnectorRegistryServiceP,
+      { verdict: jest.fn().mockResolvedValue(null) } as unknown as BudgetGate,
+    );
+
+    const anthropicMockResult = {
+      messages: {
+        stream: jest
+          .fn()
+          .mockReturnValueOnce(
+            asyncIterable([
+              {
+                type: 'content_block_start',
+                index: 0,
+                content_block: {
+                  type: 'tool_use',
+                  id: 'tu-result-1',
+                  name: AssistToolNameENUM.LIST_CATEGORIES,
+                  input: {},
+                },
+              },
+              { type: 'content_block_stop', index: 0 },
+              { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+            ]),
+          )
+          .mockReturnValueOnce(
+            asyncIterable([
+              { type: 'content_block_delta', delta: { type: 'text_delta', text: 'done' } },
+              { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 2 } },
+            ]),
+          ),
+      },
+    };
+    spyBuildClient(localSvc, anthropicMockResult);
+
+    const sinkEvents: Array<{ type: string; [k: string]: unknown }> = [];
+    const sink = {
+      events: sinkEvents,
+      emit: (e: { type: string; [k: string]: unknown }) => sinkEvents.push(e),
+      close: jest.fn(),
+    };
+
+    await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'list' }, sink);
+
+    // (1) SSE: no tool-result event should carry the raw secret
+    expect(JSON.stringify(sinkEvents)).not.toContain(SECRET_IN_RESULT);
+
+    // (2) DB: no persisted block should carry the raw secret
+    const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+    expect(JSON.stringify(assistantMsg?.blocks)).not.toContain(SECRET_IN_RESULT);
+
     expect(sinkEvents.at(-1)?.type).toBe('done');
   });
 });

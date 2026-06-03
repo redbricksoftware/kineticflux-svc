@@ -470,6 +470,31 @@ describe('mutation tools', () => {
       obj.self = obj;
       expect(deepScanForSecret(obj)).toBe(false);
     });
+
+    // KEY-BASED BYPASS CASES (P0.1 Phase 2)
+
+    it('detects Anthropic sk-ant-api03 token (key-blind miss in Phase 1)', () => {
+      // sk-ant-api03-… does not match any PATTERNS regex — only caught by SENSITIVE_KEY_REGEX
+      expect(deepScanForSecret({ apiKey: 'sk-ant-api03-EXAMPLE0000000000000000000000000000000000000000000' })).toBe(true);
+    });
+
+    it('detects OpenAI sk-proj token (key-blind miss in Phase 1)', () => {
+      expect(deepScanForSecret({ apiKey: 'sk-proj-abc123XYZ' })).toBe(true);
+    });
+
+    it('detects generic password value (key-blind miss in Phase 1)', () => {
+      expect(deepScanForSecret({ password: 'hunter2' })).toBe(true);
+    });
+
+    it('detects numeric token value under a sensitive key', () => {
+      // A numeric token (e.g. authToken: 12345) — value-only detection misses it because
+      // typeof value !== 'string'; key-based detection must catch it.
+      expect(deepScanForSecret({ authToken: 12345 })).toBe(true);
+    });
+
+    it('does NOT flag numeric leaf under a non-sensitive key', () => {
+      expect(deepScanForSecret({ retryCount: 3 })).toBe(false);
+    });
   });
 
   describe('redactSecretsDeep', () => {
@@ -484,6 +509,45 @@ describe('mutation tools', () => {
     it('redacts secret-shaped leaves inside arrays', () => {
       const out = redactSecretsDeep({ tokens: ['xoxb-1234567890abcdef', 'plain'] });
       expect(out).toEqual({ tokens: [SECRET_REDACTION_SENTINEL, 'plain'] });
+    });
+
+    // KEY-BASED BYPASS CASES (P0.1 Phase 2)
+
+    it('redacts sk-ant-api03 token under "apiKey" (key-based)', () => {
+      const out = redactSecretsDeep({ apiKey: 'sk-ant-api03-EXAMPLE0000000000000000000000000000000000000000000' });
+      expect(out).toEqual({ apiKey: SECRET_REDACTION_SENTINEL });
+    });
+
+    it('redacts plain password string under "password" (key-based)', () => {
+      const out = redactSecretsDeep({ password: 'hunter2' });
+      expect(out).toEqual({ password: SECRET_REDACTION_SENTINEL });
+    });
+
+    it('redacts numeric token value under "authToken" (key-based, non-string)', () => {
+      const out = redactSecretsDeep({ authToken: 12345 });
+      expect(out).toEqual({ authToken: SECRET_REDACTION_SENTINEL });
+    });
+
+    it('redacts all three bypass cases together in a single object', () => {
+      const out = redactSecretsDeep({
+        credsJson: {
+          apiKey: 'sk-ant-api03-EXAMPLE0000000000000000000000000000000000000000000',
+          password: 'hunter2',
+          authToken: 12345,
+        },
+      });
+      expect(out).toEqual({
+        credsJson: {
+          apiKey: SECRET_REDACTION_SENTINEL,
+          password: SECRET_REDACTION_SENTINEL,
+          authToken: SECRET_REDACTION_SENTINEL,
+        },
+      });
+    });
+
+    it('does NOT redact numeric leaf under a non-sensitive key', () => {
+      const out = redactSecretsDeep({ retryCount: 3 });
+      expect(out).toEqual({ retryCount: 3 });
     });
   });
 
