@@ -1,11 +1,13 @@
 // svc/src/agents/services/agentRuntime.service.spec.ts
 import { Test } from '@nestjs/testing';
-import { ConflictException, GoneException, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, GoneException, NotFoundException } from '@nestjs/common';
 import { getRepositoryToken, getDataSourceToken } from '@nestjs/typeorm';
 import { FlowRun, Flow, FlowVersion, RunStatusENUM, RunTerminalDto } from '@kineticflux/shared-dto';
-import { AgentRuntimeService } from './agentRuntime.service.js';
+import { AgentRuntimeService, AGENT_STREAM_REDIS_CLIENT } from './agentRuntime.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
+import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
+import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
 import type { AgentContext } from './agentAuth.service.js';
 import { AgentStatusENUM } from '@kineticflux/shared-dto';
 
@@ -77,6 +79,9 @@ describe('AgentRuntimeService', () => {
   // Plain jest.Mock so `expect(events.emit)` does not trip unbound-method.
   let events: { emit: jest.Mock };
   let gate: { verdict: jest.Mock };
+  let artifactService: { createBatch: jest.Mock };
+  let connectorCredentials: { resolveCredentialsEnvelopeForRun: jest.Mock };
+  let streamRedis: { xadd: jest.Mock };
 
   beforeEach(async () => {
     qbMock = {
@@ -95,6 +100,9 @@ describe('AgentRuntimeService', () => {
     };
     events = { emit: jest.fn() };
     gate = { verdict: jest.fn() };
+    artifactService = { createBatch: jest.fn() };
+    connectorCredentials = { resolveCredentialsEnvelopeForRun: jest.fn() };
+    streamRedis = { xadd: jest.fn().mockResolvedValue('1234-0') };
 
     const module = await Test.createTestingModule({
       providers: [
@@ -108,6 +116,9 @@ describe('AgentRuntimeService', () => {
         },
         { provide: KFEventEmitterV2, useValue: events },
         { provide: BudgetGate, useValue: gate },
+        { provide: RunArtifactService, useValue: artifactService },
+        { provide: ConnectorInstanceInternalService, useValue: connectorCredentials },
+        { provide: AGENT_STREAM_REDIS_CLIENT, useValue: streamRedis },
       ],
     }).compile();
 
@@ -425,6 +436,182 @@ describe('AgentRuntimeService', () => {
     it('throws NotFoundException when run not found or not bound to agent', async () => {
       flowRunsRead.findOne.mockResolvedValue(null);
       await expect(svc.budgetCheck('run-1', agentCtx)).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // batchCreateArtifacts
+  // -------------------------------------------------------------------------
+
+  describe('batchCreateArtifacts', () => {
+    const fakeArtifact = { runArtifactId: 'art-1', flowRunId: 'run-1', organizationId: 'org-1' };
+
+    it('delegates to artifactService.createBatch using orgId from the run (not the body)', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ organizationId: 'org-1' }));
+      artifactService.createBatch.mockResolvedValue([fakeArtifact]);
+
+      const records = [{ flowRunId: 'run-1', vertexId: 'v1' }] as Parameters<typeof svc.batchCreateArtifacts>[2];
+      const result = await svc.batchCreateArtifacts('run-1', agentCtx, records);
+
+      expect(artifactService.createBatch).toHaveBeenCalledWith('org-1', 'run-1', records);
+      expect(result).toEqual([fakeArtifact]);
+    });
+
+    it('throws NotFoundException when run not found or not this agent', async () => {
+      flowRunsRead.findOne.mockResolvedValue(null);
+      await expect(svc.batchCreateArtifacts('run-1', agentCtx, [])).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('throws ForbiddenException when batch exceeds limit', async () => {
+      const oversized = Array.from({ length: 51 }, (_, i) => ({ flowRunId: 'run-1', vertexId: `v${i}` })) as Parameters<typeof svc.batchCreateArtifacts>[2];
+      await expect(svc.batchCreateArtifacts('run-1', agentCtx, oversized)).rejects.toBeInstanceOf(ForbiddenException);
+      expect(artifactService.createBatch).not.toHaveBeenCalled();
+    });
+
+    it('does NOT use organizationId from records — only from the run row', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ organizationId: 'org-1' }));
+      artifactService.createBatch.mockResolvedValue([fakeArtifact]);
+
+      await svc.batchCreateArtifacts('run-1', agentCtx, [{ flowRunId: 'run-1', vertexId: 'v1' }] as Parameters<typeof svc.batchCreateArtifacts>[2]);
+
+      // Org is always taken from the run row, never from any request-supplied field
+      const [orgArg] = artifactService.createBatch.mock.calls[0] as [string, ...unknown[]];
+      expect(orgArg).toBe('org-1');
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // resolveCredentials
+  // -------------------------------------------------------------------------
+
+  /** Build a graph with nodes that reference the given connectorInstanceIds. */
+  const makeGraphWithConnectorIds = (...ids: string[]) => ({
+    nodes: ids.map((id, i) => ({
+      id: `node-${i}`,
+      type: 'component',
+      data: { componentId: `some.component`, connectorInstance: id },
+    })),
+    edges: [],
+  });
+
+  describe('resolveCredentials', () => {
+    const CONNECTOR_ID = '11111111-1111-1111-1111-111111111111';
+
+    beforeEach(() => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+      flowsRead.findOne.mockResolvedValue(makeFlow({ publishedVersionId: 'ver-1' }));
+      dsManager.findOne.mockResolvedValue({ data: makeGraphWithConnectorIds(CONNECTOR_ID) });
+      connectorCredentials.resolveCredentialsEnvelopeForRun.mockResolvedValue({
+        authType: 'S3_ACCESS_KEY',
+        creds: { accessKeyId: 'AK', secretAccessKey: 'SK', region: 'us-east-1', bucket: 'b' },
+      });
+    });
+
+    it('returns resolved credentials when connectorInstanceId is in the run graph', async () => {
+      const result = await svc.resolveCredentials('run-1', agentCtx, CONNECTOR_ID);
+      expect(result.authType).toBe('S3_ACCESS_KEY');
+      expect(connectorCredentials.resolveCredentialsEnvelopeForRun).toHaveBeenCalledWith(CONNECTOR_ID, 'run-1');
+    });
+
+    it('throws ForbiddenException when connectorInstanceId is NOT in the run graph', async () => {
+      const otherId = '22222222-2222-2222-2222-222222222222';
+      await expect(svc.resolveCredentials('run-1', agentCtx, otherId)).rejects.toBeInstanceOf(ForbiddenException);
+      expect(connectorCredentials.resolveCredentialsEnvelopeForRun).not.toHaveBeenCalled();
+    });
+
+    it('throws NotFoundException when run not found or not this agent', async () => {
+      flowRunsRead.findOne.mockResolvedValue(null);
+      await expect(svc.resolveCredentials('run-1', agentCtx, CONNECTOR_ID)).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('throws ForbiddenException when graph has no nodes (empty set)', async () => {
+      dsManager.findOne.mockResolvedValue({ data: { nodes: [], edges: [] } });
+      await expect(svc.resolveCredentials('run-1', agentCtx, CONNECTOR_ID)).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('throws ForbiddenException when no flow version exists (graph absent)', async () => {
+      flowsRead.findOne.mockResolvedValue(makeFlow({ publishedVersionId: null, draftVersionId: null }));
+      await expect(svc.resolveCredentials('run-1', agentCtx, CONNECTOR_ID)).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('does NOT resolve credentials for a connectorInstanceId from a different run', async () => {
+      // The connectorInstanceId is valid but not in THIS run's graph
+      const foreignId = 'ffffffff-ffff-ffff-ffff-ffffffffffff';
+      dsManager.findOne.mockResolvedValue({ data: makeGraphWithConnectorIds(CONNECTOR_ID) });
+
+      await expect(svc.resolveCredentials('run-1', agentCtx, foreignId)).rejects.toBeInstanceOf(ForbiddenException);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // batchLog
+  // -------------------------------------------------------------------------
+
+  describe('batchLog', () => {
+    it('XADDs a log event for each entry in the batch', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ organizationId: 'org-1' }));
+
+      const entries = [
+        { vertexId: 'v1', level: 'info' as const, message: 'hello' },
+        { vertexId: 'v2', level: 'warn' as const, message: 'warning' },
+      ];
+
+      await svc.batchLog('run-1', agentCtx, entries);
+
+      // Allow micro-task queue to drain (xadd is fire-and-forget void)
+      await new Promise((r) => setImmediate(r));
+
+      expect(streamRedis.xadd).toHaveBeenCalledTimes(2);
+      const firstCall = streamRedis.xadd.mock.calls[0] as string[];
+      expect(firstCall[0]).toContain('kf:run-events');
+      // The JSON payload should contain the log event shape
+      const eventJson = firstCall[firstCall.length - 1];
+      const parsed = JSON.parse(eventJson) as { type: string; runId: string; vertexId: string; level: string };
+      expect(parsed.type).toBe('log');
+      expect(parsed.runId).toBe('run-1');
+      expect(parsed.vertexId).toBe('v1');
+      expect(parsed.level).toBe('info');
+    });
+
+    it('throws NotFoundException when run not found or not this agent', async () => {
+      flowRunsRead.findOne.mockResolvedValue(null);
+      await expect(svc.batchLog('run-1', agentCtx, [{ vertexId: 'v1', level: 'info', message: 'x' }])).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('throws ForbiddenException when batch exceeds the 100-entry cap', async () => {
+      const oversized = Array.from({ length: 101 }, (_, i) => ({
+        vertexId: `v${i}`,
+        level: 'info' as const,
+        message: `msg ${i}`,
+      }));
+      await expect(svc.batchLog('run-1', agentCtx, oversized)).rejects.toBeInstanceOf(ForbiddenException);
+      expect(streamRedis.xadd).not.toHaveBeenCalled();
+    });
+
+    it('truncates message strings exceeding the 1024-byte cap', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+      const longMessage = 'x'.repeat(2000);
+
+      await svc.batchLog('run-1', agentCtx, [{ vertexId: 'v1', level: 'info', message: longMessage }]);
+      await new Promise((r) => setImmediate(r));
+
+      expect(streamRedis.xadd).toHaveBeenCalledTimes(1);
+      const call = streamRedis.xadd.mock.calls[0] as string[];
+      const payload = JSON.parse(call[call.length - 1]) as { message: string };
+      expect(payload.message.length).toBeLessThan(2000);
+      expect(payload.message).toContain('[truncated]');
+    });
+
+    it('truncates meta objects exceeding the 4096-byte cap', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+      const hugeMeta = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`k${i}`, 'x'.repeat(50)]));
+
+      await svc.batchLog('run-1', agentCtx, [{ vertexId: 'v1', level: 'info', message: 'ok', meta: hugeMeta }]);
+      await new Promise((r) => setImmediate(r));
+
+      const call = streamRedis.xadd.mock.calls[0] as string[];
+      const payload = JSON.parse(call[call.length - 1]) as { meta?: { _truncated?: boolean } };
+      expect(payload.meta?._truncated).toBe(true);
     });
   });
 });

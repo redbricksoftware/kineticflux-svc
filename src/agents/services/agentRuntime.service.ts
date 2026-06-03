@@ -1,13 +1,38 @@
 // svc/src/agents/services/agentRuntime.service.ts
-import { Injectable, NotFoundException, ConflictException, GoneException } from '@nestjs/common';
+import { ForbiddenException, Inject, Injectable, Logger, NotFoundException, ConflictException, GoneException } from '@nestjs/common';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
-import type { BudgetVerdictDTO } from '@kineticflux/shared-dto';
+import type { Redis } from 'ioredis';
+import type { BudgetVerdictDTO, RunEvent } from '@kineticflux/shared-dto';
 import { FlowRun, Flow, FlowVersion, RunStatusENUM, RunSnapshotDto, RunSnapshotFlowRunDto, RunSnapshotFlowDto, RunSnapshotActorContextDto, RunTerminalDto } from '@kineticflux/shared-dto';
+import type { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/dto/create-run-artifact.dto';
+import type { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import type { AgentContext } from './agentAuth.service.js';
 import { mapStatusToEventName } from '../../runs/runStatusEvent.util.js';
+import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
+import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
+import type { ResolvedConnectorCredentialsEnvelope } from '../../connectors/internal/connectorInstanceInternal.service.js';
+import { RUN_EVENTS_STREAM_KEY } from '../../runEvents/runEvents.constants.js';
+
+export const AGENT_STREAM_REDIS_CLIENT = 'AGENT_STREAM_REDIS_CLIENT';
+
+// Maximum number of artifact records the agent may submit in one batch (mirrors
+// the agent-side concurrency model; keeps the write bounded).
+const MAX_ARTIFACTS_BATCH = 50;
+
+// Maximum number of log events in one batch POST.
+const MAX_LOG_BATCH = 100;
+
+// Size caps on log message and details/meta fields (defence-in-depth against
+// an agent POSTing a 1-MB error string).
+const MAX_LOG_MESSAGE_BYTES = 1024;
+const MAX_LOG_META_BYTES = 4096;
+
+// MAXLEN cap for XADD — matches the worker's stream config; best-effort stream
+// (no exact trimming, so actual length may be slightly above this value).
+const STREAM_MAXLEN = 100_000;
 
 const AGENT_BUDGET_ALLOW: BudgetVerdictDTO = {
   configured: false,
@@ -27,6 +52,8 @@ const RETRY_JITTER_RATIO = parseFloat(process.env.WORKER_RETRY_JITTER_RATIO ?? '
 
 @Injectable()
 export class AgentRuntimeService {
+  private readonly logger = new Logger(AgentRuntimeService.name);
+
   constructor(
     @InjectRepository(FlowRun) private readonly flowRuns: Repository<FlowRun>,
     @InjectRepository(FlowRun, 'read') private readonly flowRunsRead: Repository<FlowRun>,
@@ -34,6 +61,9 @@ export class AgentRuntimeService {
     @InjectDataSource() private readonly ds: DataSource,
     private readonly events: KFEventEmitterV2,
     private readonly gate: BudgetGate,
+    private readonly artifactService: RunArtifactService,
+    private readonly connectorCredentials: ConnectorInstanceInternalService,
+    @Inject(AGENT_STREAM_REDIS_CLIENT) private readonly streamRedis: Redis,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -276,4 +306,274 @@ export class AgentRuntimeService {
     const orgId = await this.resolveRunOrg(flowRunId, agent);
     return (await this.gate.verdict(orgId)) ?? AGENT_BUDGET_ALLOW;
   }
+
+  // ---------------------------------------------------------------------------
+  // batchCreateArtifacts — POST :flowRunId/artifacts
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Agent-authed equivalent of POST /internal/runs/:id/artifacts.
+   *
+   * Security: run-ownership is verified (executionTargetAgentId = agentId +
+   * organizationId = agent.organizationId) via resolveRunOrg before any write.
+   * orgId is resolved from the FlowRun row — it is NEVER trusted from the body.
+   *
+   * Idempotent for the same reason as the internal route: RunArtifact rows have
+   * no unique constraint on (flowRunId, vertexId) by design so the runner can
+   * emit multiple artifacts per vertex. The service deduplication contract is
+   * documented in RunArtifactService.createBatch.
+   */
+  async batchCreateArtifacts(
+    flowRunId: string,
+    agent: AgentContext,
+    records: CreateRunArtifactDTO[],
+  ): Promise<RunArtifact[]> {
+    if (records.length > MAX_ARTIFACTS_BATCH) {
+      throw new ForbiddenException(`Batch size ${records.length} exceeds the maximum of ${MAX_ARTIFACTS_BATCH} artifacts per request`);
+    }
+    // Ownership check: resolves the real orgId from the DB; throws 404 if the
+    // run doesn't exist or isn't assigned to this agent's org + agentId.
+    const orgId = await this.resolveRunOrg(flowRunId, agent);
+    return this.artifactService.createBatch(orgId, flowRunId, records);
+  }
+
+  // ---------------------------------------------------------------------------
+  // resolveCredentials — POST :flowRunId/resolve-credentials
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Resolve connector-instance credentials for an agent run.
+   *
+   * CRITICAL SECURITY CONTROLS:
+   *  1. Run-ownership: verifies executionTargetAgentId + organizationId (resolveRunOrg).
+   *  2. Run-reference scoping: the connectorInstanceId MUST be referenced by a
+   *     CONNECTOR_INSTANCE input in the run's flow graph. A compromised agent that
+   *     knows another org's connectorInstanceId cannot exfiltrate its credentials —
+   *     it 403s rather than leaking.
+   *  3. Org-scoping: ConnectorInstanceInternalService.resolveCredentialsEnvelopeForRun
+   *     scopes the credential lookup by the run's org, so a cross-org id 404s.
+   *
+   * Audit: logs the credential access (connectorInstanceId + runId + agentId)
+   * without logging the credential VALUES.
+   */
+  async resolveCredentials(
+    flowRunId: string,
+    agent: AgentContext,
+    connectorInstanceId: string,
+  ): Promise<ResolvedConnectorCredentialsEnvelope> {
+    // Step 1: ownership check — throws 404 if not found / not this agent's run
+    await this.resolveRunOrg(flowRunId, agent);
+
+    // Step 2: run-reference gate — extract all connectorInstanceIds referenced
+    // by the flow graph and verify the requested one is among them.
+    await this.assertConnectorInstanceReferencedByRun(flowRunId, agent, connectorInstanceId);
+
+    // Step 3: resolve via the existing internal service (org-scoped via run id)
+    this.logger.log(
+      'agent credential access',
+      {
+        agentId: agent.agentId,
+        organizationId: agent.organizationId,
+        flowRunId,
+        connectorInstanceId,
+        // NOTE: credential VALUES are never logged here
+      },
+    );
+
+    return this.connectorCredentials.resolveCredentialsEnvelopeForRun(connectorInstanceId, flowRunId);
+  }
+
+  /**
+   * Extract every connectorInstanceId referenced by CONNECTOR_INSTANCE inputs in
+   * the run's flow snapshot, and assert that `connectorInstanceId` is in that set.
+   *
+   * The flow graph is loaded via the existing snapshot path. If the graph is
+   * absent (no published/draft version) the set is empty — any request 403s.
+   *
+   * This is the key run-reference scoping control described in the Wave 4.1b spec.
+   */
+  private async assertConnectorInstanceReferencedByRun(
+    flowRunId: string,
+    agent: AgentContext,
+    connectorInstanceId: string,
+  ): Promise<void> {
+    const referenced = await this.extractConnectorInstanceIdsForRun(flowRunId, agent);
+    if (!referenced.has(connectorInstanceId)) {
+      // Use 403 (not 404) to avoid confirming that the connector instance exists
+      // at all; an attacker probing for valid IDs gets nothing useful.
+      throw new ForbiddenException(
+        `ConnectorInstance ${connectorInstanceId} is not referenced by run ${flowRunId}`,
+      );
+    }
+  }
+
+  /**
+   * Scan all vertices in the run's flow graph and return the set of
+   * connectorInstanceIds found on CONNECTOR_INSTANCE-typed inputs.
+   *
+   * Graph data format: `FlowVersion.data` is a `{ nodes: FlowGraphNodeInput[], edges: ... }`.
+   * Each node has a `data` record whose keys are input names. For a
+   * CONNECTOR_INSTANCE input, the relevant key is the input's `name` field and
+   * its value (when set) is the UUID of the chosen ConnectorInstance.
+   *
+   * We scan conservatively: any UUID-shaped string value nested one level under
+   * a node's `data` is treated as a potential connectorInstanceId.  The type
+   * discriminator (`InputTypeENUM.CONNECTOR_INSTANCE` on the manifest's input
+   * definition) is NOT available here without loading every component manifest,
+   * so we use the practical shortcut: scan all string values that look like UUIDs
+   * in each node's config (= `node.data` minus `componentId`).
+   *
+   * IMPORTANT DISAMBIGUATION: this is deliberately permissive. Scanning ALL
+   * UUID-shaped string values in a node's config includes both CONNECTOR_INSTANCE
+   * inputs AND any other UUID-typed inputs (e.g. a "flowId" reference). The
+   * result is a SUPERSET of the actual connector-instance set. This is safe
+   * for our security gate: we're checking membership in the referenced set, and
+   * a false-positive only means a non-connector UUID "unlocks" a resolution
+   * attempt — which then fails at the ConnectorInstanceInternalService level
+   * (the ID won't match any ConnectorInstance row in the org). The important
+   * invariant is that false NEGATIVES are impossible: a real connector instance
+   * reference will always appear as a UUID in the config.
+   *
+   * If a stricter approach is needed later (e.g., manifest-type-based scanning),
+   * that can be added without a breaking API change.
+   */
+  private async extractConnectorInstanceIdsForRun(
+    flowRunId: string,
+    agent: AgentContext,
+  ): Promise<Set<string>> {
+    // Load the run → flow → version chain (same logic as getSnapshot)
+    const flowRun = await this.flowRunsRead.findOne({
+      where: {
+        flowRunId,
+        executionTargetAgentId: agent.agentId,
+        organizationId: agent.organizationId,
+      },
+      select: { flowRunId: true, flowId: true },
+    });
+    if (!flowRun) {
+      throw new NotFoundException(`FlowRun ${flowRunId} not found`);
+    }
+
+    const flow = await this.flowsRead.findOne({
+      where: { flowId: flowRun.flowId, organizationId: agent.organizationId },
+      select: { publishedVersionId: true, draftVersionId: true },
+    });
+    if (!flow) {
+      throw new NotFoundException(`Flow ${flowRun.flowId} not found`);
+    }
+
+    const versionId = flow.publishedVersionId ?? flow.draftVersionId;
+    if (!versionId) {
+      // No graph at all → empty set → any resolve-credentials call will 403
+      return new Set();
+    }
+
+    const version = await this.ds.manager.findOne(FlowVersion, {
+      where: { flowVersionId: versionId },
+      select: { data: true },
+      comment: '@cross-org: flow version data by FK ID — parent Flow already org-scoped above',
+    });
+
+    const graphData = version?.data as { nodes?: Array<{ data?: Record<string, unknown> }> } | null;
+    if (!graphData?.nodes) {
+      return new Set();
+    }
+
+    const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const ids = new Set<string>();
+
+    for (const node of graphData.nodes) {
+      const data = node?.data;
+      if (!data || typeof data !== 'object') continue;
+      for (const [key, value] of Object.entries(data)) {
+        // Skip the componentId field — that's the component type, not a connector reference
+        if (key === 'componentId') continue;
+        if (typeof value === 'string' && uuidPattern.test(value)) {
+          ids.add(value);
+        }
+      }
+    }
+
+    return ids;
+  }
+
+  // ---------------------------------------------------------------------------
+  // batchLog — POST :flowRunId/log
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Accept a batch of component log events from the on-prem agent and publish
+   * them to the run-events Redis stream so the SSE pipeline delivers them to the
+   * browser in real time.
+   *
+   * Security:
+   *  - Run-ownership verified via resolveRunOrg.
+   *  - Message and meta sizes are capped before XADD.
+   *  - Fire-and-forget XADD (best-effort observability); stream errors are logged
+   *    but not propagated to the caller.
+   *
+   * The event shape matches the existing `log` RunEvent type so the SSE pipeline
+   * and the browser's run-viewer treat agent logs identically to worker logs.
+   */
+  async batchLog(
+    flowRunId: string,
+    agent: AgentContext,
+    entries: AgentLogEntry[],
+  ): Promise<void> {
+    if (entries.length > MAX_LOG_BATCH) {
+      throw new ForbiddenException(`Batch size ${entries.length} exceeds the maximum of ${MAX_LOG_BATCH} log entries per request`);
+    }
+    // Ownership check — throws 404 if not found / not this agent's run
+    await this.resolveRunOrg(flowRunId, agent);
+
+    const now = Date.now();
+    for (const entry of entries) {
+      // Cap message + meta to prevent stream bloat
+      const message = truncateString(entry.message, MAX_LOG_MESSAGE_BYTES, '[truncated]');
+      const meta = entry.meta ? truncateMeta(entry.meta, MAX_LOG_META_BYTES) : undefined;
+
+      const event: RunEvent = {
+        type: 'log',
+        category: 'content',
+        runId: flowRunId,
+        vertexId: entry.vertexId,
+        level: entry.level,
+        message,
+        ...(meta ? { meta } : {}),
+        ts: now,
+      };
+
+      const payload = JSON.stringify(event);
+      void this.streamRedis
+        .xadd(RUN_EVENTS_STREAM_KEY, 'MAXLEN', '~', String(STREAM_MAXLEN), '*', 'event', payload)
+        .catch((err: Error) => {
+          this.logger.warn('agent log XADD failed', { flowRunId, error: err.message });
+        });
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+export interface AgentLogEntry {
+  vertexId: string;
+  level: 'debug' | 'info' | 'warn' | 'error';
+  message: string;
+  meta?: Record<string, unknown>;
+}
+
+function truncateString(s: string, maxBytes: number, suffix: string): string {
+  const encoder = new TextEncoder();
+  const bytes = encoder.encode(s);
+  if (bytes.length <= maxBytes) return s;
+  const cut = bytes.slice(0, maxBytes - encoder.encode(suffix).length);
+  return new TextDecoder().decode(cut) + suffix;
+}
+
+function truncateMeta(meta: Record<string, unknown>, maxBytes: number): Record<string, unknown> {
+  const raw = JSON.stringify(meta);
+  if (raw.length <= maxBytes) return meta;
+  return { _truncated: true, _originalBytes: raw.length };
 }
