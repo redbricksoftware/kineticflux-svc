@@ -2304,6 +2304,57 @@ export class ConnectorInstanceService {
         // loginUrl was only checked by @IsUrl (string-only, no DNS). DNS-resolving guard.
         await this.enforceUrlSsrfGuard(credsJson.loginUrl, 'loginUrl', 'Salesforce');
         break;
+      // P0.1 defense-in-depth: vendors added in Task 1.1 ─────────────────────
+      // activecampaign: tenant supplies a full account URL (e.g. https://myco.api-us1.com).
+      // Runner uses it as the base URL — validate it DNS-resolves to a public host.
+      case 'activecampaign':
+        await this.enforceUrlSsrfGuard(credsJson.accountUrl, 'accountUrl', 'ActiveCampaign');
+        break;
+      // datadog: tenant supplies a site hostname (e.g. datadoghq.com, datadoghq.eu).
+      // Runner builds https://api.${site} — validate the bare site host.
+      case 'datadog':
+        await this.enforceHostSsrfGuard(credsJson.site, 'Datadog');
+        break;
+      // freshdesk: tenant supplies a subdomain; runner builds https://${subdomain}.freshdesk.com.
+      // Validate the fully-qualified host so a DNS-rebinding attack on the constructed
+      // hostname is caught (same pattern as onelogin).
+      case 'freshdesk':
+        if (typeof credsJson.subdomain === 'string' && credsJson.subdomain) {
+          await this.enforceHostSsrfGuard(`${credsJson.subdomain}.freshdesk.com`, 'Freshdesk');
+        }
+        break;
+      // freshservice: tenant supplies a domain; runner builds https://${domain}.freshservice.com.
+      case 'freshservice':
+        if (typeof credsJson.domain === 'string' && credsJson.domain) {
+          await this.enforceHostSsrfGuard(`${credsJson.domain}.freshservice.com`, 'Freshservice');
+        }
+        break;
+      // servicenow: tenant supplies an instance name; runner builds https://${instance}.service-now.com.
+      case 'servicenow':
+        if (typeof credsJson.instance === 'string' && credsJson.instance) {
+          await this.enforceHostSsrfGuard(`${credsJson.instance}.service-now.com`, 'ServiceNow');
+        }
+        break;
+      // chargebee: tenant supplies a site name; runner builds https://${site}.chargebee.com.
+      case 'chargebee':
+        if (typeof credsJson.site === 'string' && credsJson.site) {
+          await this.enforceHostSsrfGuard(`${credsJson.site}.chargebee.com`, 'Chargebee');
+        }
+        break;
+      // maxio: tenant supplies a subdomain; runner builds https://${subdomain}.chargify.com.
+      case 'maxio':
+        if (typeof credsJson.subdomain === 'string' && credsJson.subdomain) {
+          await this.enforceHostSsrfGuard(`${credsJson.subdomain}.chargify.com`, 'Maxio');
+        }
+        break;
+      // wufoo: tenant supplies a subdomain; runner builds https://${subdomain}.wufoo.com.
+      case 'wufoo':
+        if (typeof credsJson.subdomain === 'string' && credsJson.subdomain) {
+          await this.enforceHostSsrfGuard(`${credsJson.subdomain}.wufoo.com`, 'Wufoo');
+        }
+        break;
+      // mailchimp: API key only; datacenter is extracted from the key suffix (e.g. -us21)
+      // by the runner — no tenant-supplied URL or host flows through svc. N/A.
       // Connection-string / broker-list connectors need the host parsed out first.
       case 'mongodb':
         await this.enforceMongoConnectionStringSsrfGuard(credsJson.connectionString);

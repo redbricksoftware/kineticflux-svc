@@ -3484,4 +3484,161 @@ describe('schema-registered host/URL SSRF guards (svc validate gate)', () => {
     };
     await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
   });
+
+  // ─── P0.1 defense-in-depth: vendors added in Task 1.1 ────────────────────
+
+  it('rejects an activecampaign accountUrl that resolves to a private address (URL case)', async () => {
+    assertPublicUrlAsync.mockRejectedValue(new Error('blocked'));
+    assertPublicUrlSync.mockImplementation(() => {
+      throw new Error('host not allowed');
+    });
+    const connector = buildConnector({
+      connectorId: '2a2a2a2a-acmp-acmp-acmp-2a2a2a2a2a2a',
+      vendor: 'activecampaign',
+      authType: ConnectorAuthTypeENUM.API_KEY,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    });
+    const { svc, instanceWrite } = build([], [connector]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: connector.connectorId,
+      name: 'AC',
+      credsJson: { accountUrl: 'https://10.0.0.1/', apiKey: 'k' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('rejects a datadog site that resolves to a private address (host case)', async () => {
+    assertPublicUrlAsync.mockRejectedValue(new Error('blocked'));
+    const connector = buildConnector({
+      connectorId: '2b2b2b2b-dddd-dddd-dddd-2b2b2b2b2b2b',
+      vendor: 'datadog',
+      authType: ConnectorAuthTypeENUM.API_KEY,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    });
+    const { svc, instanceWrite } = build([], [connector]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: connector.connectorId,
+      name: 'DD',
+      credsJson: { site: '169.254.169.254', apiKey: 'k', appKey: 'ak' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('rejects a freshdesk subdomain that constructs a privately-resolving host', async () => {
+    assertPublicUrlAsync.mockRejectedValue(new Error('blocked'));
+    const connector = buildConnector({
+      connectorId: '2c2c2c2c-fhdk-fhdk-fhdk-2c2c2c2c2c2c',
+      vendor: 'freshdesk',
+      authType: ConnectorAuthTypeENUM.API_KEY,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    });
+    const { svc, instanceWrite } = build([], [connector]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: connector.connectorId,
+      name: 'FD',
+      credsJson: { subdomain: 'internal', apiKey: 'k' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('rejects a freshservice domain that constructs a privately-resolving host', async () => {
+    assertPublicUrlAsync.mockRejectedValue(new Error('blocked'));
+    const connector = buildConnector({
+      connectorId: '2d2d2d2d-fsvc-fsvc-fsvc-2d2d2d2d2d2d',
+      vendor: 'freshservice',
+      authType: ConnectorAuthTypeENUM.API_KEY,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    });
+    const { svc, instanceWrite } = build([], [connector]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: connector.connectorId,
+      name: 'FS',
+      credsJson: { domain: 'internal', apiKey: 'k' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('rejects a servicenow instance that constructs a privately-resolving host', async () => {
+    assertPublicUrlAsync.mockRejectedValue(new Error('blocked'));
+    const connector = buildConnector({
+      connectorId: '2e2e2e2e-snow-snow-snow-2e2e2e2e2e2e',
+      vendor: 'servicenow',
+      authType: ConnectorAuthTypeENUM.API_KEY,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    });
+    const { svc, instanceWrite } = build([], [connector]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: connector.connectorId,
+      name: 'SN',
+      credsJson: { instance: 'internal', username: 'u', password: 'p' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('rejects a chargebee site that constructs a privately-resolving host', async () => {
+    assertPublicUrlAsync.mockRejectedValue(new Error('blocked'));
+    const connector = buildConnector({
+      connectorId: '2f2f2f2f-cbee-cbee-cbee-2f2f2f2f2f2f',
+      vendor: 'chargebee',
+      authType: ConnectorAuthTypeENUM.API_KEY,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    });
+    const { svc, instanceWrite } = build([], [connector]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: connector.connectorId,
+      name: 'CB',
+      credsJson: { site: 'internal', apiKey: 'k' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('rejects a maxio subdomain that constructs a privately-resolving host', async () => {
+    assertPublicUrlAsync.mockRejectedValue(new Error('blocked'));
+    const connector = buildConnector({
+      connectorId: '3a3a3a3a-maxi-maxi-maxi-3a3a3a3a3a3a',
+      vendor: 'maxio',
+      authType: ConnectorAuthTypeENUM.API_KEY,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    });
+    const { svc, instanceWrite } = build([], [connector]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: connector.connectorId,
+      name: 'MX',
+      credsJson: { subdomain: 'internal', apiKey: 'k' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('rejects a wufoo subdomain that constructs a privately-resolving host', async () => {
+    assertPublicUrlAsync.mockRejectedValue(new Error('blocked'));
+    const connector = buildConnector({
+      connectorId: '3b3b3b3b-wufo-wufo-wufo-3b3b3b3b3b3b',
+      vendor: 'wufoo',
+      authType: ConnectorAuthTypeENUM.API_KEY,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    });
+    const { svc, instanceWrite } = build([], [connector]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: connector.connectorId,
+      name: 'WF',
+      credsJson: { subdomain: 'internal', apiKey: 'k' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+  });
 });
