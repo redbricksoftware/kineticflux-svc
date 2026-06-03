@@ -330,7 +330,6 @@ describe('FlowRunVertexResultService', () => {
         status: VertexResultStatusENUM.BUILDING,
         startedAt: new Date(),
         finishedAt: null,
-        durationMs: null,
         inputSummary: null,
         outputSummary: null,
         error: null,
@@ -346,7 +345,9 @@ describe('FlowRunVertexResultService', () => {
       expect(sql).toContain('ON CONFLICT ("flowRunId", "vertexId", "iterationIndex")');
       expect(sql).toContain('WHERE "flow_run_vertex_results"."eventSeq" <= EXCLUDED."eventSeq"::bigint');
       expect(params[0]).toBe('org-1');
-      expect(params[17]).toBe('100');
+      // eventSeq is index 16 now that durationMs (a STORED generated column, P4)
+      // is no longer a param — it shifted down from index 17.
+      expect(params[16]).toBe('100');
     });
   });
 

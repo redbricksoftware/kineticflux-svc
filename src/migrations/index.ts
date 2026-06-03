@@ -9,6 +9,7 @@ import { AddRunProvenanceColumns1780235865000 } from './1780235865000-AddRunProv
 import { Wave2DdlAlignment1780235866000 } from './1780235866000-Wave2DdlAlignment.js';
 import { DbOptimizationWave1780235867000 } from './1780235867000-DbOptimizationWave.js';
 import { CaseInsensitiveEmailUnique1780235868000 } from './1780235868000-CaseInsensitiveEmailUnique.js';
+import { DurationMsGeneratedColumn1780235869000 } from './1780235869000-DurationMsGeneratedColumn.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -28,4 +29,5 @@ export const MIGRATIONS = [
   Wave2DdlAlignment1780235866000,
   DbOptimizationWave1780235867000,
   CaseInsensitiveEmailUnique1780235868000,
+  DurationMsGeneratedColumn1780235869000,
 ];

@@ -55,7 +55,7 @@ const CREATE_SCHEMA_SQL = `
     "status"                flow_run_vertex_result_status_enum NOT NULL DEFAULT 'BUILDING',
     "startedAt"             timestamptz,
     "finishedAt"            timestamptz,
-    "durationMs"            integer,
+    "durationMs"            integer GENERATED ALWAYS AS ((EXTRACT(EPOCH FROM ("finishedAt" - "startedAt")) * 1000)::int) STORED,
     "inputSummary"          jsonb,
     "outputSummary"         jsonb,
     "error"                 jsonb,
@@ -92,6 +92,7 @@ interface VertexRow {
   inputTokens: string;
   usageEventId: string | null;
   componentVersion: number | null;
+  durationMs: number | null;
 }
 
 interface RunRow {
@@ -100,7 +101,7 @@ interface RunRow {
 
 async function readVertexRow(ds: DataSource, flowRunId: string, vertexId: string): Promise<VertexRow | null> {
   const rows: VertexRow[] = await ds.query(
-    `SELECT "appliedEventSeqs", "costMicros"::text, "inputTokens"::text, "usageEventId", "componentVersion"
+    `SELECT "appliedEventSeqs", "costMicros"::text, "inputTokens"::text, "usageEventId", "componentVersion", "durationMs"
      FROM "flow_run_vertex_results" WHERE "flowRunId" = $1 AND "vertexId" = $2`,
     [flowRunId, vertexId],
   );
@@ -196,7 +197,6 @@ function baseInput(vertexId: string, eventSeq: string): VertexResultUpsertInput 
     status: VertexResultStatusENUM.BUILT,
     startedAt: now,
     finishedAt: now,
-    durationMs: 10,
     inputSummary: null,
     outputSummary: null,
     error: null,
@@ -239,6 +239,21 @@ describe('FlowRunVertexResultService.upsertWithCost', () => {
 
     const run = await readFlowRun(ds, flowRunId);
     expect(BigInt(run!.totalCostMicros)).toBe(5000n);
+  });
+
+  it('durationMs is a STORED generated column derived from finishedAt - startedAt (P4)', async () => {
+    // INSERT branch: both timestamps present -> computed on insert.
+    const v1 = 'v-dur-insert';
+    await svc.upsertWithCost({ ...baseInput(v1, '100'), finishedAt: new Date(now.getTime() + 250), usage: makeUsage(0n) });
+    expect((await readVertexRow(ds, flowRunId, v1))!.durationMs).toBe(250);
+
+    // UPDATE (COALESCE) branch — the real consumer pattern, two separate events:
+    // started-only -> null; finishedAt arrives later -> recomputed.
+    const v2 = 'v-dur-update';
+    await svc.upsertWithCost({ ...baseInput(v2, '100'), status: VertexResultStatusENUM.BUILDING, finishedAt: null, usage: makeUsage(0n) });
+    expect((await readVertexRow(ds, flowRunId, v2))!.durationMs).toBeNull();
+    await svc.upsertWithCost({ ...baseInput(v2, '200'), finishedAt: new Date(now.getTime() + 500), usage: makeUsage(0n) });
+    expect((await readVertexRow(ds, flowRunId, v2))!.durationMs).toBe(500);
   });
 
   it('same-seq replay does NOT increment tokens or cost', async () => {

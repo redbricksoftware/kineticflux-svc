@@ -31,7 +31,9 @@ export interface VertexResultUpsertInput {
   status: VertexResultStatusENUM;
   startedAt: Date | null;
   finishedAt: Date | null;
-  durationMs: number | null;
+  // durationMs is a STORED generated column (P4) — derived by Postgres from
+  // (finishedAt - startedAt). It is NOT part of the upsert input and is never
+  // written by the consumer.
   inputSummary: VertexIOSummary | null;
   outputSummary: VertexIOSummary | null;
   error: VertexErrorPayload | null;
@@ -68,7 +70,7 @@ export function mapEventToUpsert(event: RunEvent, componentId: string, component
   const ts = new Date(event.ts);
   const vendor = componentId.includes('.') ? componentId.split('.')[0] : null;
 
-  const base: Omit<VertexResultUpsertInput, 'status' | 'startedAt' | 'finishedAt' | 'durationMs' | 'inputSummary' | 'outputSummary' | 'error' | 'skipReason' | 'reusedFromRunId'> = {
+  const base: Omit<VertexResultUpsertInput, 'status' | 'startedAt' | 'finishedAt' | 'inputSummary' | 'outputSummary' | 'error' | 'skipReason' | 'reusedFromRunId'> = {
     organizationId,
     flowRunId: event.runId,
     vertexId: event.vertexId,
@@ -87,9 +89,7 @@ export function mapEventToUpsert(event: RunEvent, componentId: string, component
         ...base,
         status: VertexResultStatusENUM.BUILDING,
         startedAt: ts,
-        finishedAt: null,
-        durationMs: null,
-        inputSummary: null, // runner does not emit inputSummary yet (spec §10.2)
+        finishedAt: null,        inputSummary: null, // runner does not emit inputSummary yet (spec §10.2)
         outputSummary: null,
         error: null,
         skipReason: null,
@@ -100,9 +100,7 @@ export function mapEventToUpsert(event: RunEvent, componentId: string, component
         ...base,
         status: VertexResultStatusENUM.BUILT,
         startedAt: null,
-        finishedAt: ts,
-        durationMs: null,
-        inputSummary: null,
+        finishedAt: ts,        inputSummary: null,
         outputSummary: event.outputSummary ?? null,
         error: null,
         skipReason: null,
@@ -113,9 +111,7 @@ export function mapEventToUpsert(event: RunEvent, componentId: string, component
         ...base,
         status: VertexResultStatusENUM.FAILED,
         startedAt: null,
-        finishedAt: ts,
-        durationMs: null,
-        inputSummary: null,
+        finishedAt: ts,        inputSummary: null,
         outputSummary: null,
         error: {
           errorType: event.error.errorType,
@@ -132,9 +128,7 @@ export function mapEventToUpsert(event: RunEvent, componentId: string, component
         ...base,
         status: VertexResultStatusENUM.FAILED_HANDLED,
         startedAt: null,
-        finishedAt: ts,
-        durationMs: null,
-        inputSummary: null,
+        finishedAt: ts,        inputSummary: null,
         outputSummary: null,
         error: {
           errorType: event.error.errorType,
@@ -151,9 +145,7 @@ export function mapEventToUpsert(event: RunEvent, componentId: string, component
         ...base,
         status: VertexResultStatusENUM.CANCELLED,
         startedAt: null,
-        finishedAt: ts,
-        durationMs: null,
-        inputSummary: null,
+        finishedAt: ts,        inputSummary: null,
         outputSummary: null,
         error: null,
         skipReason: null,
@@ -170,9 +162,7 @@ export function mapEventToUpsert(event: RunEvent, componentId: string, component
         ...base,
         status: isReused ? VertexResultStatusENUM.CACHED : VertexResultStatusENUM.SKIPPED,
         startedAt: null,
-        finishedAt: ts,
-        durationMs: null,
-        inputSummary: null,
+        finishedAt: ts,        inputSummary: null,
         outputSummary: null,
         error: null,
         skipReason: persistedSkipReason,
@@ -310,23 +300,22 @@ export class FlowRunVertexResultService {
       INSERT INTO "flow_run_vertex_results" (
         "organizationId", "flowRunId", "vertexId", "loopVertexId", "iterationIndex", "iterationTotal",
         "componentId", "vendor",
-        "status", "startedAt", "finishedAt", "durationMs",
+        "status", "startedAt", "finishedAt",
         "inputSummary", "outputSummary", "error",
         "skipReason", "reusedFromRunId", "eventSeq",
         "componentVersion"
       ) VALUES (
         $1, $2, $3, $4, $5, $6,
         $7, $8,
-        $9, $10, $11, $12,
-        $13, $14, $15,
-        $16, $17, $18,
-        $19
+        $9, $10, $11,
+        $12, $13, $14,
+        $15, $16, $17,
+        $18
       )
       ON CONFLICT ("flowRunId", "vertexId", "iterationIndex") DO UPDATE SET
         "status"          = EXCLUDED."status",
         "startedAt"       = COALESCE("flow_run_vertex_results"."startedAt", EXCLUDED."startedAt"),
         "finishedAt"      = COALESCE(EXCLUDED."finishedAt", "flow_run_vertex_results"."finishedAt"),
-        "durationMs"      = COALESCE(EXCLUDED."durationMs", "flow_run_vertex_results"."durationMs"),
         "inputSummary"    = COALESCE(EXCLUDED."inputSummary", "flow_run_vertex_results"."inputSummary"),
         "outputSummary"   = COALESCE(EXCLUDED."outputSummary", "flow_run_vertex_results"."outputSummary"),
         "error"           = COALESCE(EXCLUDED."error", "flow_run_vertex_results"."error"),
@@ -353,7 +342,6 @@ export class FlowRunVertexResultService {
         input.status,
         input.startedAt,
         input.finishedAt,
-        input.durationMs,
         input.inputSummary ? JSON.stringify(input.inputSummary) : null,
         input.outputSummary ? JSON.stringify(input.outputSummary) : null,
         input.error ? JSON.stringify(input.error) : null,
@@ -414,11 +402,13 @@ export class FlowRunVertexResultService {
       const seqAlreadyApplied = rowExists && existingRows[0].seqApplied === true;
 
       // Step 2: INSERT when no row exists, UPDATE when it does.
-      // The param array ($1-$29) is identical for both branches; the UPDATE
-      // branch appends $30 = the existing row's PK for its WHERE clause.
+      // The param array ($1-$28) is identical for both branches; the UPDATE
+      // branch appends $29 = the existing row's PK for its WHERE clause.
       // Partitioned tables cannot have a unique constraint on (flowRunId,
       // vertexId, iterationIndex) without the partition key createdAt, so
       // ON CONFLICT is not usable here — explicit SELECT→branch replaces it.
+      // durationMs is a STORED generated column (P4): Postgres derives it from
+      // (finishedAt - startedAt), so it is NOT a param and is never written here.
       const upsertParams: unknown[] = [
         input.organizationId,
         input.flowRunId,
@@ -431,7 +421,6 @@ export class FlowRunVertexResultService {
         input.status,
         input.startedAt,
         input.finishedAt,
-        input.durationMs,
         input.inputSummary ? JSON.stringify(input.inputSummary) : null,
         input.outputSummary ? JSON.stringify(input.outputSummary) : null,
         input.error ? JSON.stringify(input.error) : null,
@@ -448,10 +437,10 @@ export class FlowRunVertexResultService {
         usage?.modelSlug ?? null,
         usage?.providerSlug ?? null,
         usage?.usageOccurredAt ?? null,
-        // $28: text copy of eventSeq for appliedEventSeqs array ops
-        // (kept separate from $18 to avoid Postgres bigint/text inference conflict)
+        // $27: text copy of eventSeq for appliedEventSeqs array ops
+        // (kept separate from $17 to avoid Postgres bigint/text inference conflict)
         eventSeqText,
-        // $29: componentVersion from the frozen flow snapshot
+        // $28: componentVersion from the frozen flow snapshot
         input.componentVersion,
       ];
 
@@ -462,7 +451,7 @@ export class FlowRunVertexResultService {
             "flowRunVertexResultId",
             "organizationId", "flowRunId", "vertexId", "loopVertexId", "iterationIndex", "iterationTotal",
             "componentId", "vendor",
-            "status", "startedAt", "finishedAt", "durationMs",
+            "status", "startedAt", "finishedAt",
             "inputSummary", "outputSummary", "error",
             "skipReason", "reusedFromRunId", "eventSeq",
             "inputTokens", "outputTokens", "cacheCreationTokens", "cacheReadTokens",
@@ -473,13 +462,13 @@ export class FlowRunVertexResultService {
             gen_random_uuid(),
             $1, $2, $3, $4, $5, $6,
             $7, $8,
-            $9, $10, $11, $12,
-            $13, $14, $15,
-            $16, $17, $18,
-            $19, $20, $21, $22,
-            $23, $24, $25, $26, $27,
-            CASE WHEN $23::bigint > 0 THEN ARRAY[$28::bigint]::bigint[] ELSE ARRAY[]::bigint[] END,
-            $29
+            $9, $10, $11,
+            $12, $13, $14,
+            $15, $16, $17,
+            $18, $19, $20, $21,
+            $22, $23, $24, $25, $26,
+            CASE WHEN $22::bigint > 0 THEN ARRAY[$27::bigint]::bigint[] ELSE ARRAY[]::bigint[] END,
+            $28
           )
           `,
           upsertParams,
@@ -491,59 +480,58 @@ export class FlowRunVertexResultService {
             "status"          = $9,
             "startedAt"       = COALESCE("startedAt", $10),
             "finishedAt"      = COALESCE($11, "finishedAt"),
-            "durationMs"      = COALESCE($12, "durationMs"),
-            "inputSummary"    = COALESCE($13, "inputSummary"),
-            "outputSummary"   = COALESCE($14, "outputSummary"),
-            "error"           = COALESCE($15, "error"),
-            "skipReason"      = COALESCE($16, "skipReason"),
-            "reusedFromRunId" = COALESCE($17, "reusedFromRunId"),
-            "eventSeq"        = GREATEST("eventSeq", $18::bigint),
+            "inputSummary"    = COALESCE($12, "inputSummary"),
+            "outputSummary"   = COALESCE($13, "outputSummary"),
+            "error"           = COALESCE($14, "error"),
+            "skipReason"      = COALESCE($15, "skipReason"),
+            "reusedFromRunId" = COALESCE($16, "reusedFromRunId"),
+            "eventSeq"        = GREATEST("eventSeq", $17::bigint),
             "vendor"          = COALESCE($8, "vendor"),
             "componentId"     = COALESCE(NULLIF($7, ''), "componentId"),
             "loopVertexId"    = COALESCE($4, "loopVertexId"),
             "iterationTotal"  = COALESCE($6, "iterationTotal"),
             "updatedAt"       = NOW(),
             "inputTokens"     = CASE
-              WHEN $23::bigint > 0 AND NOT ($28::bigint = ANY("appliedEventSeqs"))
-              THEN "inputTokens" + $19::bigint
+              WHEN $22::bigint > 0 AND NOT ($27::bigint = ANY("appliedEventSeqs"))
+              THEN "inputTokens" + $18::bigint
               ELSE "inputTokens"
             END,
             "outputTokens"    = CASE
-              WHEN $23::bigint > 0 AND NOT ($28::bigint = ANY("appliedEventSeqs"))
-              THEN "outputTokens" + $20::bigint
+              WHEN $22::bigint > 0 AND NOT ($27::bigint = ANY("appliedEventSeqs"))
+              THEN "outputTokens" + $19::bigint
               ELSE "outputTokens"
             END,
             "cacheCreationTokens" = CASE
-              WHEN $23::bigint > 0 AND NOT ($28::bigint = ANY("appliedEventSeqs"))
-              THEN "cacheCreationTokens" + $21::bigint
+              WHEN $22::bigint > 0 AND NOT ($27::bigint = ANY("appliedEventSeqs"))
+              THEN "cacheCreationTokens" + $20::bigint
               ELSE "cacheCreationTokens"
             END,
             "cacheReadTokens" = CASE
-              WHEN $23::bigint > 0 AND NOT ($28::bigint = ANY("appliedEventSeqs"))
-              THEN "cacheReadTokens" + $22::bigint
+              WHEN $22::bigint > 0 AND NOT ($27::bigint = ANY("appliedEventSeqs"))
+              THEN "cacheReadTokens" + $21::bigint
               ELSE "cacheReadTokens"
             END,
             "costMicros"      = CASE
-              WHEN $23::bigint > 0 AND NOT ($28::bigint = ANY("appliedEventSeqs"))
-              THEN "costMicros" + $23::bigint
+              WHEN $22::bigint > 0 AND NOT ($27::bigint = ANY("appliedEventSeqs"))
+              THEN "costMicros" + $22::bigint
               ELSE "costMicros"
             END,
-            "usageEventId"    = COALESCE($24, "usageEventId"),
-            "modelSlug"       = COALESCE($25, "modelSlug"),
-            "providerSlug"    = COALESCE($26, "providerSlug"),
-            "usageOccurredAt" = COALESCE("usageOccurredAt", $27),
+            "usageEventId"    = COALESCE($23, "usageEventId"),
+            "modelSlug"       = COALESCE($24, "modelSlug"),
+            "providerSlug"    = COALESCE($25, "providerSlug"),
+            "usageOccurredAt" = COALESCE("usageOccurredAt", $26),
             "appliedEventSeqs" = CASE
-              WHEN $23::bigint > 0 AND NOT ($28::bigint = ANY("appliedEventSeqs"))
-              THEN array_append("appliedEventSeqs", $28::bigint)
+              WHEN $22::bigint > 0 AND NOT ($27::bigint = ANY("appliedEventSeqs"))
+              THEN array_append("appliedEventSeqs", $27::bigint)
               ELSE "appliedEventSeqs"
             END,
-            "componentVersion" = COALESCE($29, "componentVersion")
-          WHERE "flowRunVertexResultId" = $30
+            "componentVersion" = COALESCE($28, "componentVersion")
+          WHERE "flowRunVertexResultId" = $29
             AND "organizationId" = $1::uuid
             AND "flowRunId" = $2::uuid
             AND "vertexId" = $3::text
             AND ("iterationIndex" = $5::integer OR ($5::integer IS NULL AND "iterationIndex" IS NULL))
-            AND ("eventSeq" <= $18::bigint OR $23::bigint > 0)
+            AND ("eventSeq" <= $17::bigint OR $22::bigint > 0)
           `,
           [...upsertParams, existingRows[0].flowRunVertexResultId],
         );

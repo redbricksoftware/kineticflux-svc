@@ -90,7 +90,9 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
     // starts fresh (no stale events / consumer groups from previous test suites).
     // Any previous suite's consumer that is still draining will get NOGROUP on
     // its next XREADGROUP call and stop consuming from this stream.
-    const preCleanRedis = new (await import('ioredis')).default(process.env.REDIS_URL ?? 'redis://localhost:6379');
+    // Pre-existing ESM-interop quirk: `(await import('ioredis')).default` is not
+    // seen as constructable by tsc; the named `Redis` export is the robust form.
+    const preCleanRedis = new (await import('ioredis')).Redis(process.env.REDIS_URL ?? 'redis://localhost:6379');
     await preCleanRedis.del(RUN_EVENTS_STREAM_KEY).catch(() => {});
     await preCleanRedis.quit().catch(() => {});
 
@@ -303,7 +305,6 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
         status: VertexResultStatusENUM.BUILT,
         startedAt: null,
         finishedAt: new Date(),
-        durationMs: null,
         inputSummary: null,
         outputSummary: null,
         error: null,
