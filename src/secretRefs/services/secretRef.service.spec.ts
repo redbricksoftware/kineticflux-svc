@@ -21,7 +21,7 @@ import type { StandardFields } from '@kineticflux/shared-dto/shared/models/stand
 import type { CreateSecretRefDTO } from '@kineticflux/shared-dto/secrets/secretRef.dto';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
-import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.entity';
+import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.enum';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { VaultClient } from './vault.client.js';
 import type { AccessContext } from './vault.client.js';

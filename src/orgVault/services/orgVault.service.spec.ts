@@ -20,7 +20,7 @@ import { NotFoundException } from '@nestjs/common';
 import type { DeepPartial } from 'typeorm';
 import type { FlowRun, OrganizationVault, OrgVaultRecoveryShare, SecretAccessLog } from '@kineticflux/shared-dto';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
-import { SecretAccessActionENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.entity';
+import { SecretAccessActionENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.enum';
 import { createTestHarness, OrgVaultTestHarness } from './orgVault.service.harness.spec.js';
 import { VAULT_VERIFY_MAX_FAILURES } from './vaultUnlockAttemptTracker.service.js';
 import { deriveKDerived } from '../utils/hkdf.util.js';
