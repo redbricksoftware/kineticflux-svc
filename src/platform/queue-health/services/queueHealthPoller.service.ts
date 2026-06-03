@@ -1,15 +1,15 @@
 // svc/src/platform/queue-health/services/queueHealthPoller.service.ts
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
-import type { Redis } from 'ioredis';
-import { HEALTH_REDIS_TOKEN } from '../../health/healthRedis.provider.js';
+import { RedisLeaderLockService } from '../../../shared/redisLeaderLock.js';
 import { KFEventEmitterV2 } from '../../../shared/events/kfEventEmitterV2.service.js';
 import type { PlatformWorkerTransitionPayload, QueueHealthEventDTO, QueueHealthSnapshotDTO } from '@kineticflux/shared-dto/health/queueHealth.dto';
 import { QueueHealthSnapshotService } from './queueHealthSnapshot.service.js';
 import { QueueHealthStateService } from './queueHealthState.service.js';
 import { QueueHealthSseBroadcasterService } from './queueHealthSseBroadcaster.service.js';
 
-const LOCK_KEY = 'kf:queue-health:poller-leader';
+// Lock name (namespaced to kf:leaderlock:<name> by the shared util).
+const LOCK_NAME = 'queue-health:poller-leader';
 const LOCK_TTL_MS = 12_000;
 
 @Injectable()
@@ -21,8 +21,7 @@ export class QueueHealthPollerService {
     private readonly state: QueueHealthStateService,
     private readonly sse: QueueHealthSseBroadcasterService,
     private readonly events: KFEventEmitterV2,
-    @Inject(HEALTH_REDIS_TOKEN) private readonly redis: Redis,
-    @Inject('QUEUE_HEALTH_POLLER_POD_ID') private readonly podId: string,
+    private readonly leaderLock: RedisLeaderLockService,
   ) {}
 
   @Cron('*/5 * * * * *', { name: 'platform-queue-health-poller' })
@@ -31,8 +30,10 @@ export class QueueHealthPollerService {
   }
 
   async runOnce(): Promise<void> {
-    const acquired = await this.redis.set(LOCK_KEY, this.podId, 'PX', LOCK_TTL_MS, 'NX');
-    if (acquired !== 'OK') return;
+    // Multi-pod safe: only the leader builds/broadcasts the snapshot this tick;
+    // the lock auto-expires after LOCK_TTL_MS so a crashed leader self-heals.
+    const acquired = await this.leaderLock.acquire(LOCK_NAME, LOCK_TTL_MS);
+    if (!acquired) return;
 
     let snapshot: QueueHealthSnapshotDTO;
     try {

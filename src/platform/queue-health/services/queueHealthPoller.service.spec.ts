@@ -4,15 +4,16 @@ import { QueueHealthStateService } from './queueHealthState.service.js';
 import { QueueHealthSseBroadcasterService } from './queueHealthSseBroadcaster.service.js';
 import type { QueueHealthSnapshotService } from './queueHealthSnapshot.service.js';
 import type { KFEventEmitterV2 } from '../../../shared/events/kfEventEmitterV2.service.js';
-import type { Redis } from 'ioredis';
+import type { RedisLeaderLockService } from '../../../shared/redisLeaderLock.js';
 import type { QueueHealthSnapshotDTO, WorkerRowDTO, QueueHealthEventDTO, PlatformWorkerTransitionPayload } from '@kineticflux/shared-dto/health/queueHealth.dto';
 
 const w = (id: string): WorkerRowDTO => ({ workerId: id, queue: 'runs-default', version: '0.42.1', startedAt: 'iso', state: 'idle', currentJob: null });
 const snap = (workers: WorkerRowDTO[]): QueueHealthSnapshotDTO => ({ queues: [], workers, wedgedCount: 0, recentFailures: [], generatedAt: '2026-05-23T00:00:00.000Z' });
 
-function makeRedis(acquireResults: Array<'OK' | null>): Redis {
+// Mock leader lock whose `acquire` returns the next queued boolean per tick.
+function makeLeaderLock(acquireResults: boolean[]): RedisLeaderLockService {
   const calls = [...acquireResults];
-  return { set: jest.fn().mockImplementation(() => Promise.resolve(calls.shift() ?? null)) } as unknown as Redis;
+  return { acquire: jest.fn().mockImplementation(() => Promise.resolve(calls.shift() ?? false)), release: jest.fn().mockResolvedValue(undefined) } as unknown as RedisLeaderLockService;
 }
 
 describe('QueueHealthPollerService', () => {
@@ -21,7 +22,7 @@ describe('QueueHealthPollerService', () => {
     const state = new QueueHealthStateService();
     const sse = new QueueHealthSseBroadcasterService();
     const events: jest.Mocked<Partial<KFEventEmitterV2>> = { emit: jest.fn().mockReturnValue(true) };
-    const poller = new QueueHealthPollerService(snapshotSvc as QueueHealthSnapshotService, state, sse, events as KFEventEmitterV2, makeRedis([null]), 'pod-x');
+    const poller = new QueueHealthPollerService(snapshotSvc as QueueHealthSnapshotService, state, sse, events as KFEventEmitterV2, makeLeaderLock([false]));
     await poller.runOnce();
     expect(snapshotSvc.build).not.toHaveBeenCalled();
   });
@@ -38,7 +39,7 @@ describe('QueueHealthPollerService', () => {
     const sseSpy = jest.fn<void, [QueueHealthEventDTO]>();
     sse.subject$.subscribe(sseSpy);
     const events: jest.Mocked<Partial<KFEventEmitterV2>> = { emit: jest.fn().mockReturnValue(true) };
-    const poller = new QueueHealthPollerService(snapshotSvc as QueueHealthSnapshotService, state, sse, events as KFEventEmitterV2, makeRedis(['OK', 'OK']), 'pod-x');
+    const poller = new QueueHealthPollerService(snapshotSvc as QueueHealthSnapshotService, state, sse, events as KFEventEmitterV2, makeLeaderLock([true, true]));
 
     await poller.runOnce();
     await poller.runOnce();
@@ -64,7 +65,7 @@ describe('QueueHealthPollerService', () => {
     const sseSpy = jest.fn<void, [QueueHealthEventDTO]>();
     sse.subject$.subscribe(sseSpy);
     const events: jest.Mocked<Partial<KFEventEmitterV2>> = { emit: jest.fn().mockReturnValue(true) };
-    const poller = new QueueHealthPollerService(snapshotSvc as QueueHealthSnapshotService, state, sse, events as KFEventEmitterV2, makeRedis(['OK', 'OK']), 'pod-x');
+    const poller = new QueueHealthPollerService(snapshotSvc as QueueHealthSnapshotService, state, sse, events as KFEventEmitterV2, makeLeaderLock([true, true]));
 
     await poller.runOnce();
     await poller.runOnce();

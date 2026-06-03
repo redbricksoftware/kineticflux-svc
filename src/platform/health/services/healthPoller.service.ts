@@ -1,14 +1,14 @@
 // svc/src/platform/health/services/healthPoller.service.ts
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
-import { Redis } from 'ioredis';
-import { HEALTH_REDIS_TOKEN } from '../healthRedis.provider.js';
+import { RedisLeaderLockService } from '../../../shared/redisLeaderLock.js';
 import { HealthProbeRegistry } from '../probes/healthProbeRegistry.js';
 import type { ProbeResult } from '../probes/healthProbe.interface.js';
 import { HealthStateService } from './healthState.service.js';
 import { HealthTransitionWriterService } from './healthTransitionWriter.service.js';
 
-const LOCK_KEY = 'kf:health:poller-leader';
+// Lock name (namespaced to kf:leaderlock:<name> by the shared util).
+const LOCK_NAME = 'health:poller-leader';
 const LOCK_TTL_MS = 12_000;
 const PROBE_TIMEOUT_MS = 5_000;
 
@@ -32,8 +32,7 @@ export class HealthPollerService {
     private readonly registry: HealthProbeRegistry,
     private readonly state: HealthStateService,
     private readonly writer: HealthTransitionWriterService,
-    @Inject(HEALTH_REDIS_TOKEN) private readonly redis: Redis,
-    @Inject('HEALTH_POLLER_POD_ID') private readonly podId: string,
+    private readonly leaderLock: RedisLeaderLockService,
   ) {}
 
   @Cron('*/10 * * * * *', { name: 'platform-health-poller' })
@@ -42,8 +41,10 @@ export class HealthPollerService {
   }
 
   async runOnce(): Promise<void> {
-    const acquired = await this.redis.set(LOCK_KEY, this.podId, 'PX', LOCK_TTL_MS, 'NX');
-    if (acquired !== 'OK') return;
+    // Multi-pod safe: only the leader runs the probes this tick; the lock
+    // auto-expires after LOCK_TTL_MS so a crashed leader doesn't wedge polling.
+    const acquired = await this.leaderLock.acquire(LOCK_NAME, LOCK_TTL_MS);
+    if (!acquired) return;
     const probes = this.registry.all();
     const results = await Promise.all(
       probes.map(async (probe) => {

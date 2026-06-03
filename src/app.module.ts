@@ -58,6 +58,8 @@ import { KafkaModule } from './connectors/kafka/kafka.module.js';
 import { PubSubModule } from './connectors/pubsub/pubsub.module.js';
 import { PlatformSettingsModule } from './platform-settings/platform-settings.module.js';
 import { RateLimitsModule } from './rateLimits/rateLimits.module.js';
+import { SharedModule } from './shared/shared.module.js';
+import { ThrottlerRedisStorage } from './shared/throttlerRedisStorage.js';
 
 // Re-export ENTITIES so existing code that imports from app.module.ts continues to work.
 export { ENTITIES } from './entities.js';
@@ -74,15 +76,26 @@ export { ENTITIES } from './entities.js';
       // and no emitter in this codebase does that.
       wildcard: true,
     }),
-    // SECURITY (audit C2): default rate-limit applied to ALL routes. The
+    SharedModule,
+    // SECURITY (audit C2 + W10): default rate-limit applied to ALL routes. The
     // global limit is generous (300 req / minute / IP). Auth routes carry
     // a tighter per-route override via @Throttle({ default: ... }).
     // skipIf: under NODE_ENV=test (Playwright live suite, Jest e2e) the
     // per-test login fixture would otherwise blow through the 10/min auth
     // budget on its own. Production paths never set NODE_ENV=test.
-    ThrottlerModule.forRoot({
-      throttlers: [{ ttl: 60_000, limit: 300 }],
-      skipIf: () => process.env.NODE_ENV === 'test',
+    //
+    // W10: storage is the Redis-backed ThrottlerRedisStorage (from SharedModule)
+    // so counters are CLUSTER-GLOBAL. With the default in-memory store the
+    // per-route auth limits were per-pod, so an attacker could rotate which pod
+    // served the request to multiply the budget by the replica count.
+    ThrottlerModule.forRootAsync({
+      imports: [SharedModule],
+      inject: [ThrottlerRedisStorage],
+      useFactory: (storage: ThrottlerRedisStorage) => ({
+        throttlers: [{ ttl: 60_000, limit: 300 }],
+        storage,
+        skipIf: () => process.env.NODE_ENV === 'test',
+      }),
     }),
     TypeOrmModule.forRoot({
       type: 'postgres',
@@ -115,11 +128,18 @@ export { ENTITIES } from './entities.js';
     TypeOrmModule.forRoot({
       name: 'read',
       type: 'postgres',
-      host: process.env.DB_READ_HOST ?? 'localhost',
-      port: Number(process.env.DB_READ_PORT ?? 5432),
-      username: process.env.DB_READ_USER ?? 'postgres',
-      password: process.env.DB_READ_PASSWORD ?? 'postgres',
-      database: process.env.DB_READ_NAME ?? 'kineticflux',
+      // Each DB_READ_* falls back to the corresponding writer var, then the
+      // dev default. This means a single-DB deployment (no DB_READ_* set) sends
+      // read-replica queries to the REAL writer host rather than 'localhost',
+      // so @InjectRepository(Entity,'read') works correctly without requiring
+      // a dedicated replica. A configured replica still wins when DB_READ_*
+      // is set. In production, a PARTIAL DB_READ_* config (some vars set, some
+      // not) is rejected by assertDbProductionConfig() at boot.
+      host: process.env.DB_READ_HOST ?? process.env.DB_HOST ?? 'localhost',
+      port: Number(process.env.DB_READ_PORT ?? process.env.DB_PORT ?? 5432),
+      username: process.env.DB_READ_USER ?? process.env.DB_USER ?? 'postgres',
+      password: process.env.DB_READ_PASSWORD ?? process.env.DB_PASSWORD ?? 'postgres',
+      database: process.env.DB_READ_NAME ?? process.env.DB_NAME ?? 'kineticflux',
       entities: ENTITIES,
       synchronize: false,
       logging: false,

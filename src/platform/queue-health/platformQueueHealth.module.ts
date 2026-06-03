@@ -1,5 +1,4 @@
 // svc/src/platform/queue-health/platformQueueHealth.module.ts
-import { hostname } from 'node:os';
 import { Module } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule, getRepositoryToken } from '@nestjs/typeorm';
@@ -64,7 +63,6 @@ function envInt(name: string, fallback: number): number {
     QueueHealthPollerService,
     QueueMetricsService,
     QueueMetricsExporterService,
-    { provide: 'QUEUE_HEALTH_POLLER_POD_ID', useValue: `${hostname()}-${process.pid}-${Date.now()}` },
   ],
 })
 export class PlatformQueueHealthModule {}

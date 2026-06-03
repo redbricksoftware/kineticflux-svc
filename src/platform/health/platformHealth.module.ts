@@ -1,5 +1,4 @@
 // svc/src/platform/health/platformHealth.module.ts
-import { hostname } from 'node:os';
 import { Module } from '@nestjs/common';
 import { Redis } from 'ioredis';
 import { ScheduleModule } from '@nestjs/schedule';
@@ -65,7 +64,6 @@ const ENTITIES = [PlatformHealthTransition, RoleMembership];
       inject: [SvcProbe, RunnerPoolProbe, TokenSvcProbe, EvalSvcProbe, VaultProbe, PostgresPrimaryProbe, PostgresReplicaProbe, RedisSvcProbe, RedisHealthProbe, TokenSvcDbProbe],
     },
     HealthPollerService,
-    { provide: 'HEALTH_POLLER_POD_ID', useValue: `${hostname()}-${process.pid}-${Date.now()}` },
   ],
 })
 export class PlatformHealthModule {}

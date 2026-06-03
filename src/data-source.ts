@@ -2,8 +2,13 @@ import { DataSource } from 'typeorm';
 import { config as loadEnv } from 'dotenv';
 import { ENTITIES } from './entities.js';
 import { MIGRATIONS } from './migrations/index.js';
+import { assertDbProductionConfig } from './db/dbStartupAssertions.js';
 
 loadEnv();
+
+// Fail closed: the migration CLI must not silently connect to localhost/postgres
+// in production either (svc-W13/X1). No-op outside NODE_ENV=production.
+assertDbProductionConfig();
 
 export const AppDataSource = new DataSource({
   type: 'postgres',

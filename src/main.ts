@@ -19,6 +19,7 @@ import { GLOBAL_JSON_BODY_LIMIT, WEBHOOK_INGRESS_PREFIXES, WEBHOOK_JSON_BODY_LIM
 import { installMissingOrgFilterGuard } from './assist/guards/missing-org-filter.guard.js';
 import { assertAuthProductionConfig } from './auth/services/authStartupAssertions.js';
 import { assertPostgresVersion } from './db/assertPostgresVersion.js';
+import { assertDbProductionConfig } from './db/dbStartupAssertions.js';
 import { assertMailProductionConfig } from './mail/mailStartupAssertions.js';
 import { assertVaultProductionConfig, logVaultAuthMethod } from './secretRefs/services/vaultStartupAssertions.js';
 
@@ -43,6 +44,7 @@ if (process.env.HEALTH_REDIS_URL && process.env.HEALTH_REDIS_URL !== process.env
 assertVaultProductionConfig();
 assertAuthProductionConfig();
 assertMailProductionConfig();
+assertDbProductionConfig();
 
 // Browser origins allowed to call this API. Comma-separated; in dev the
 // default lets the Vite dev server in, in prod CORS_ALLOWED_ORIGINS must be
@@ -63,6 +65,15 @@ function resolveCorsOrigins(): string[] {
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
     bufferLogs: true,
+    // X1: disable Nest's built-in body parser entirely. The ONLY body parsers
+    // are the app's own split-limit express.json() middlewares mounted below
+    // (a wide 2mb webhook-ingress parser + a 1mb global parser), both of which
+    // install the `captureRawBody` verify hook. Nest's default 100kb parser
+    // would otherwise run first and consume the stream WITHOUT the verify hook,
+    // leaving `req.rawBody` undefined for any payload it handled — silently
+    // breaking webhook HMAC verification. Making ours the only parsers removes
+    // that fragile coexistence.
+    bodyParser: false,
   });
   app.useLogger(new KFLogger({ service: 'svc' }));
   // SECURITY (audit I1): when svc runs behind a reverse proxy / load balancer
@@ -71,9 +82,14 @@ async function bootstrap() {
   // either lump all clients into one bucket or starve them. `trust proxy`
   // tells Express to honor X-Forwarded-For. Default 1 hop; override via
   // TRUST_PROXY env (e.g. `2` for nested LBs, `false` to disable).
+  // FAIL-CLOSED (audit X1): in production an unset TRUST_PROXY is a security
+  // misconfiguration — the ThrottlerGuard would key its rate-limit on the LB's
+  // IP for every request, so silently defaulting to 1 hop could be wrong for
+  // nested-LB topologies and mask the misconfig. Refuse to boot instead. In dev
+  // the value stays undefined and resolveTrustProxy() defaults to 1 hop.
   const trustProxyRaw = process.env.TRUST_PROXY;
   if (process.env.NODE_ENV === 'production' && trustProxyRaw === undefined) {
-    console.warn('[svc] WARNING: NODE_ENV=production but TRUST_PROXY is unset. Defaulting to 1 — set TRUST_PROXY explicitly to silence this warning.');
+    throw new Error('FATAL: NODE_ENV=production but TRUST_PROXY is unset. Set it explicitly (e.g. 1 for a single LB, 2 for nested LBs, or false to disable). Refusing to boot.');
   }
   const expressApp = app.getHttpAdapter().getInstance() as express.Application;
   expressApp.set('trust proxy', resolveTrustProxy(trustProxyRaw));
