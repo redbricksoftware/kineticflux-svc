@@ -1,0 +1,93 @@
+import { HttpStatus } from '@nestjs/common';
+import type { Response } from 'express';
+import { buildOauthCloseHtml, sanitizeOauthError } from './oauthTargetOrigin.js';
+
+/**
+ * Result of a vendor OAuth callback's service round-trip: the new connector
+ * instance id, plus any vendor-specific extras (Slack `workspaceName`, Shopify
+ * `shop`, Google `accountEmail`, …) to merge into the success postMessage.
+ */
+export type OauthCallbackResult = { connectorInstanceId: string } & Record<string, unknown>;
+
+/**
+ * Abstract base shared by every connector OAuth controller
+ * (`<vendor>Oauth.controller.ts`).
+ *
+ * Each connector exposes the same uniform trio of endpoints:
+ *   - `GET  …/oauth/status`   → `{ configured }` deployment-config probe
+ *   - `POST …/oauth/start`    → `{ authorizeUrl }`
+ *   - `GET  connectors/<vendor>/oauth/callback` → the close-page HTML
+ *
+ * The route decorators, `@RequirePermissions`, `@Throttle`, `@Public`, DTO
+ * types and start-signature must stay ON the concrete subclass (NestJS reads
+ * route/guard/throttle metadata from the concrete handler, and the start/
+ * callback signatures vary per vendor — body DTOs, query params, async PKCE).
+ * So this base does NOT declare decorated routes. Instead it centralizes the
+ * two pieces every controller had copy-pasted verbatim:
+ *
+ *   1. {@link statusResponse} — the `{ configured }` shape.
+ *   2. {@link renderOauthCallback} — the ENTIRE callback body: the
+ *      missing-`code`/`state` 400 guard, the success/failure branch, the
+ *      `sanitizeOauthError` translation, and the XSS-safe
+ *      {@link buildOauthCloseHtml} render. The subclass supplies only the
+ *      vendor `messageType`, a page `title`, and a `run` closure that performs
+ *      the service call and returns `{ connectorInstanceId, ...extras }`.
+ *
+ * This is the controller analogue of how the service base
+ * (`AuthCodeOauthBaseService`) factored out the duplicated state plumbing.
+ */
+export abstract class BaseOauthController {
+  /** Uniform deployment-config probe response shape. */
+  protected statusResponse(configured: boolean): { configured: boolean } {
+    return { configured };
+  }
+
+  /**
+   * Run a connector OAuth callback and write the close-page HTML to `res`,
+   * behaviorally identical to every controller's prior inline copy:
+   *
+   *  - missing `code` OR `state` → HTTP 400 + a `{ ok: false }` close page
+   *    ("Missing code or state.").
+   *  - success → HTTP 200 + a `{ ok: true, instanceId, ...extras }` close page.
+   *  - thrown error → HTTP 200 + a `{ ok: false, message }` close page, where
+   *    `message` is produced by {@link sanitizeOauthError} (only OUR
+   *    `HttpException` messages surface; everything else → "OAuth failed.").
+   *
+   * The `run` closure owns the vendor-specific service call. Returning the
+   * result here (rather than rendering inside it) keeps the try/catch + render
+   * in one audited place. `extraFields` lets a vendor that needs a non-default
+   * extra mapping (rare) override the spread.
+   *
+   * @param res          The Express response (controller used `@Res()`).
+   * @param messageType  postMessage `type` discriminator (e.g. `'slack-oauth'`).
+   * @param title        Human page title/copy (e.g. `'Slack'`).
+   * @param code         OAuth `code` query param (may be undefined).
+   * @param state        OAuth `state` query param (may be undefined).
+   * @param run          Performs the service call; receives the now-guaranteed
+   *                     non-empty `code`/`state` (the missing-param 400 is
+   *                     handled here, so the closure never sees `undefined`),
+   *                     and returns the instance id + any vendor extras to
+   *                     merge into the success payload.
+   */
+  protected async renderOauthCallback(res: Response, messageType: string, title: string, code: string | undefined, state: string | undefined, run: (code: string, state: string) => Promise<OauthCallbackResult>): Promise<void> {
+    if (!code || !state) {
+      res
+        .status(HttpStatus.BAD_REQUEST)
+        .type('text/html')
+        .send(buildOauthCloseHtml(messageType, { ok: false, message: 'Missing code or state.' }, undefined, title));
+      return;
+    }
+    try {
+      const { connectorInstanceId, ...extras } = await run(code, state);
+      res
+        .status(HttpStatus.OK)
+        .type('text/html')
+        .send(buildOauthCloseHtml(messageType, { ok: true, instanceId: connectorInstanceId }, extras, title));
+    } catch (err: unknown) {
+      res
+        .status(HttpStatus.OK)
+        .type('text/html')
+        .send(buildOauthCloseHtml(messageType, { ok: false, message: sanitizeOauthError(err) }, undefined, title));
+    }
+  }
+}

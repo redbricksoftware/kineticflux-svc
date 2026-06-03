@@ -103,7 +103,7 @@ describe('RingcentralOauthService — buildAuthorizeUrl', () => {
   });
 });
 
-describe('RingcentralOauthService — handleCallback — state verification', () => {
+describe('RingcentralOauthService — completeCallback — state verification', () => {
   beforeEach(() => setEnv());
   afterEach(() => restoreEnv());
 
@@ -123,20 +123,20 @@ describe('RingcentralOauthService — handleCallback — state verification', ()
 
   it('rejects missing state', async () => {
     const { svc } = build();
-    await expect(svc.handleCallback('code', '')).rejects.toThrow(BadRequestException);
+    await expect(svc.completeCallback('code', '')).rejects.toThrow(BadRequestException);
   });
 
   it('rejects tampered state (wrong HMAC)', async () => {
     const { svc } = build();
     const state = makeState(ORG, USER, 'production', 'WRONG_SECRET'.padEnd(64, 'x'));
-    await expect(svc.handleCallback('code', state)).rejects.toThrow(BadRequestException);
+    await expect(svc.completeCallback('code', state)).rejects.toThrow(BadRequestException);
   });
 
   it('rejects replayed state (Redis returns null on second claim)', async () => {
     const { svc, redis } = build();
     redis.set.mockResolvedValue(null); // Nonce already claimed
     const state = makeState(ORG, USER, 'production', 'a'.repeat(64));
-    await expect(svc.handleCallback('code', state)).rejects.toThrow(BadRequestException);
+    await expect(svc.completeCallback('code', state)).rejects.toThrow(BadRequestException);
   });
 
   it('rejects expired state', async () => {
@@ -153,11 +153,11 @@ describe('RingcentralOauthService — handleCallback — state verification', ()
     const state = `${body}.${sig}`;
 
     const { svc } = build();
-    await expect(svc.handleCallback('code', state)).rejects.toThrow(BadRequestException);
+    await expect(svc.completeCallback('code', state)).rejects.toThrow(BadRequestException);
   });
 });
 
-describe('RingcentralOauthService — handleCallback — token exchange failure', () => {
+describe('RingcentralOauthService — completeCallback — token exchange failure', () => {
   beforeEach(() => {
     setEnv();
     jest.spyOn(global, 'fetch').mockImplementation(() => Promise.resolve(new Response(JSON.stringify({ error: 'invalid_grant', error_description: 'Code expired or already used.' }), { status: 400 })));
@@ -176,11 +176,11 @@ describe('RingcentralOauthService — handleCallback — token exchange failure'
     const parsed = new URL(url);
     const state = parsed.searchParams.get('state')!;
 
-    await expect(svc.handleCallback('auth-code', state)).rejects.toThrow(BadRequestException);
+    await expect(svc.completeCallback('auth-code', state)).rejects.toThrow(BadRequestException);
   });
 });
 
-describe('RingcentralOauthService — handleCallback — identity discovery', () => {
+describe('RingcentralOauthService — completeCallback — identity discovery', () => {
   beforeEach(() => setEnv());
   afterEach(() => {
     restoreEnv();
@@ -207,7 +207,7 @@ describe('RingcentralOauthService — handleCallback — identity discovery', ()
     const parsed = new URL(urlStr);
     const state = parsed.searchParams.get('state')!;
 
-    const result = await svc.handleCallback('code', state);
+    const result = await svc.completeCallback('code', state);
     expect(result.connectorInstanceId).toBeTruthy();
     fetchMock.mockRestore();
   });

@@ -8,7 +8,7 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { PowerBiOauthService } from '../services/powerBiOauth.service.js';
-import { resolveOauthTargetOrigin } from './oauthTargetOrigin.js';
+import { BaseOauthController } from './baseOauth.controller.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 
 // 5 starts / minute / IP. Bounds abuse where a script repeatedly initiates OAuth flows.
@@ -16,8 +16,10 @@ const POWER_BI_OAUTH_START_THROTTLE = { default: { ttl: 60_000, limit: 5 } } as 
 
 @ApiTags('Connectors — Power BI OAuth')
 @Controller()
-export class PowerBiOauthController {
-  constructor(private readonly powerBiOauth: PowerBiOauthService) {}
+export class PowerBiOauthController extends BaseOauthController {
+  constructor(private readonly powerBiOauth: PowerBiOauthService) {
+    super();
+  }
 
   @Get('organizations/:orgId/connectors/power-bi/oauth/status')
   @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
@@ -27,7 +29,7 @@ export class PowerBiOauthController {
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiOkResponse({ schema: { properties: { configured: { type: 'boolean' } }, required: ['configured'] } })
   status(@Param('orgId', ParseUUIDPipe) _orgId: string): { configured: boolean } {
-    return { configured: this.powerBiOauth.isConfigured() };
+    return this.statusResponse(this.powerBiOauth.isConfigured());
   }
 
   @Post('organizations/:orgId/connectors/power-bi/oauth/start')
@@ -50,49 +52,6 @@ export class PowerBiOauthController {
   @ApiQuery({ name: 'code', type: String, required: true })
   @ApiQuery({ name: 'state', type: String, required: true })
   async callback(@Query('code') code: string | undefined, @Query('state') state: string | undefined, @Res() res: Response): Promise<void> {
-    try {
-      if (!code || !state) {
-        res
-          .status(HttpStatus.BAD_REQUEST)
-          .type('text/html')
-          .send(buildCloseHtml({ ok: false, message: 'Missing code or state.' }));
-        return;
-      }
-      const { connectorInstanceId } = await this.powerBiOauth.completeCallback(code, state);
-      res
-        .status(HttpStatus.OK)
-        .type('text/html')
-        .send(buildCloseHtml({ ok: true, instanceId: connectorInstanceId }));
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'OAuth failed.';
-      res
-        .status(HttpStatus.OK)
-        .type('text/html')
-        .send(buildCloseHtml({ ok: false, message }));
-    }
+    await this.renderOauthCallback(res, 'power-bi-oauth', 'Power BI', code, state, (code, state) => this.powerBiOauth.completeCallback(code, state));
   }
-}
-
-function buildCloseHtml(result: { ok: true; instanceId: string } | { ok: false; message: string }): string {
-  const targetOrigin = resolveOauthTargetOrigin();
-  const payload = JSON.stringify({ type: 'power-bi-oauth', ...result }).replace(/<\//g, '<\\/');
-  return `<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="utf-8"><title>Power BI connected</title></head>
-<body>
-  <p>Power BI connected. This window should close automatically. <a href="javascript:window.close()">Close manually</a> if it doesn't.</p>
-  <script>
-    (function () {
-      try {
-        if (window.opener) {
-          window.opener.postMessage(${payload}, ${JSON.stringify(targetOrigin)});
-        }
-      } catch (e) {
-        // postMessage can throw if the opener has navigated away. Swallow.
-      }
-      setTimeout(function () { window.close(); }, 100);
-    })();
-  </script>
-</body>
-</html>`;
 }

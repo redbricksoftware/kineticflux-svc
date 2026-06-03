@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import type { Response } from 'express';
 import { SlackOauthController } from './slackOauth.controller.js';
 import { SlackOauthService } from '../services/slackOauth.service.js';
@@ -98,7 +99,7 @@ describe('SlackOauthController', () => {
       expect(sent).toContain('"workspaceName":"Acme"');
     });
 
-    it('responds 200 + failure postMessage when service throws', async () => {
+    it('responds 200 + GENERIC failure message when service throws a non-HttpException (no internal-message leak)', async () => {
       const { ctrl, svc } = build();
       svc.completeCallback.mockRejectedValue(new Error('OAuth blew up'));
       const res = mockRes();
@@ -106,7 +107,20 @@ describe('SlackOauthController', () => {
       expect(res.status).toHaveBeenCalledWith(200);
       const sent = res.send.mock.calls[0][0];
       expect(sent).toContain('"ok":false');
-      expect(sent).toContain('OAuth blew up');
+      // sanitizeOauthError hides a raw Error message — only "OAuth failed." surfaces.
+      expect(sent).not.toContain('OAuth blew up');
+      expect(sent).toContain('OAuth failed.');
+    });
+
+    it('responds 200 + surfaces an HttpException message (our own curated error)', async () => {
+      const { ctrl, svc } = build();
+      svc.completeCallback.mockRejectedValue(new BadRequestException({ code: 'SLACK_OAUTH_EXCHANGE_FAILED', message: 'Slack rejected the OAuth code.' }));
+      const res = mockRes();
+      await ctrl.callback('c', 's', asRes(res));
+      expect(res.status).toHaveBeenCalledWith(200);
+      const sent = res.send.mock.calls[0][0];
+      expect(sent).toContain('"ok":false');
+      expect(sent).toContain('Slack rejected the OAuth code.');
     });
 
     it('uses WEB_ORIGIN as the postMessage target when set (not "*")', async () => {
@@ -129,17 +143,16 @@ describe('SlackOauthController', () => {
       expect(sent).not.toMatch(/postMessage\([^)]*, *"\*"\)/);
     });
 
-    it('escapes `</` sequences in the payload to neutralize </script> injection via workspaceName', async () => {
+    it('escapes < / > in the payload to neutralize </script> injection via workspaceName', async () => {
       const { ctrl, svc } = build();
       svc.completeCallback.mockResolvedValue({ connectorInstanceId: 'ci', workspaceName: '</script><img>' });
       const res = mockRes();
       await ctrl.callback('c', 's', asRes(res));
       const sent = res.send.mock.calls[0][0];
-      // The raw `</script>` substring should not appear in the rendered HTML
-      // — the replacer rewrites the `</` so the inline <script> can't be
-      // broken out of via injected data.
-      expect(sent).not.toMatch(/<\/script><img>/);
-      expect(sent).toContain('<\\/script>');
+      // buildOauthCloseHtml rewrites every < and > to \uXXXX so the injected
+      // data cannot break out of the inline <script> element.
+      expect(sent).not.toContain('</script><img>');
+      expect(sent).toContain('\\u003C/script\\u003E\\u003Cimg\\u003E');
     });
   });
 });

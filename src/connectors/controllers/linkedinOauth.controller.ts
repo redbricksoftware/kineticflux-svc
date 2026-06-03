@@ -8,7 +8,7 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { LinkedinOauthService } from '../services/linkedinOauth.service.js';
-import { resolveOauthTargetOrigin } from './oauthTargetOrigin.js';
+import { BaseOauthController } from './baseOauth.controller.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 
 // 5 starts / minute / IP. Bounds abuse where a script repeatedly initiates
@@ -18,8 +18,10 @@ const LINKEDIN_OAUTH_START_THROTTLE = { default: { ttl: 60_000, limit: 5 } } as 
 
 @ApiTags('Connectors — LinkedIn OAuth')
 @Controller()
-export class LinkedinOauthController {
-  constructor(private readonly linkedinOauth: LinkedinOauthService) {}
+export class LinkedinOauthController extends BaseOauthController {
+  constructor(private readonly linkedinOauth: LinkedinOauthService) {
+    super();
+  }
 
   /**
    * Returns whether the deployment has LinkedIn OAuth env configured. Polled by
@@ -38,7 +40,7 @@ export class LinkedinOauthController {
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiOkResponse({ schema: { properties: { configured: { type: 'boolean' } }, required: ['configured'] } })
   status(@Param('orgId', ParseUUIDPipe) _orgId: string): { configured: boolean } {
-    return { configured: this.linkedinOauth.isConfigured() };
+    return this.statusResponse(this.linkedinOauth.isConfigured());
   }
 
   /**
@@ -81,59 +83,6 @@ export class LinkedinOauthController {
   @ApiQuery({ name: 'code', type: String, required: true })
   @ApiQuery({ name: 'state', type: String, required: true })
   async callback(@Query('code') code: string | undefined, @Query('state') state: string | undefined, @Res() res: Response): Promise<void> {
-    try {
-      if (!code || !state) {
-        res
-          .status(HttpStatus.BAD_REQUEST)
-          .type('text/html')
-          .send(buildCloseHtml({ ok: false, message: 'Missing code or state.' }));
-        return;
-      }
-      const { connectorInstanceId } = await this.linkedinOauth.completeCallback(code, state);
-      res
-        .status(HttpStatus.OK)
-        .type('text/html')
-        .send(buildCloseHtml({ ok: true, instanceId: connectorInstanceId }));
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'OAuth failed.';
-      res
-        .status(HttpStatus.OK)
-        .type('text/html')
-        .send(buildCloseHtml({ ok: false, message }));
-    }
+    await this.renderOauthCallback(res, 'linkedin-oauth', 'LinkedIn', code, state, (code, state) => this.linkedinOauth.completeCallback(code, state));
   }
-}
-
-/**
- * Renders the "the popup is closing itself" page. postMessage target is
- * `WEB_ORIGIN` in production and `http://localhost:5173` in dev — never `'*'`,
- * since that would broadcast the OAuth result payload (including connectorInstanceId)
- * to any window in the browser. Includes a manual close link for the rare
- * browser that blocks programmatic window.close().
- */
-function buildCloseHtml(result: { ok: true; instanceId: string } | { ok: false; message: string }): string {
-  const targetOrigin = resolveOauthTargetOrigin();
-  // JSON.stringify already escapes quotes and backslashes; we also strip the </
-  // sequence to neutralize a </script> injection vector via message.
-  const payload = JSON.stringify({ type: 'linkedin-oauth', ...result }).replace(/<\//g, '<\\/');
-  return `<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="utf-8"><title>LinkedIn connected</title></head>
-<body>
-  <p>LinkedIn connected. This window should close automatically. <a href="javascript:window.close()">Close manually</a> if it doesn't.</p>
-  <script>
-    (function () {
-      try {
-        if (window.opener) {
-          window.opener.postMessage(${payload}, ${JSON.stringify(targetOrigin)});
-        }
-      } catch (e) {
-        // postMessage can throw if the opener has navigated away. Swallow —
-        // the manual-close link is the fallback.
-      }
-      setTimeout(function () { window.close(); }, 100);
-    })();
-  </script>
-</body>
-</html>`;
 }

@@ -8,7 +8,7 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { GoogleOauthService } from '../services/googleOauth.service.js';
-import { resolveOauthTargetOrigin } from './oauthTargetOrigin.js';
+import { buildOauthCloseHtml, sanitizeOauthError } from './oauthTargetOrigin.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 
 // Same throttle posture as Slack: 5 starts / minute / IP. /callback is
@@ -102,63 +102,26 @@ export class GoogleOauthController {
         res
           .status(HttpStatus.OK)
           .type('text/html')
-          .send(buildCloseHtml({ ok: false, message }));
+          .send(buildOauthCloseHtml('google-oauth', { ok: false, message }, undefined, 'Google'));
         return;
       }
       if (!code || !state) {
         res
           .status(HttpStatus.BAD_REQUEST)
           .type('text/html')
-          .send(buildCloseHtml({ ok: false, message: 'Missing code or state.' }));
+          .send(buildOauthCloseHtml('google-oauth', { ok: false, message: 'Missing code or state.' }, undefined, 'Google'));
         return;
       }
       const { connectorInstanceId, accountEmail } = await this.googleOauth.completeCallback(code, state);
       res
         .status(HttpStatus.OK)
         .type('text/html')
-        .send(buildCloseHtml({ ok: true, instanceId: connectorInstanceId, accountEmail }));
+        .send(buildOauthCloseHtml('google-oauth', { ok: true, instanceId: connectorInstanceId }, { accountEmail }, 'Google'));
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'OAuth failed.';
       res
         .status(HttpStatus.OK)
         .type('text/html')
-        .send(buildCloseHtml({ ok: false, message }));
+        .send(buildOauthCloseHtml('google-oauth', { ok: false, message: sanitizeOauthError(err) }, undefined, 'Google'));
     }
   }
-}
-
-/**
- * Renders the "the popup is closing itself" page. postMessage target is
- * `WEB_ORIGIN` in production (boot-asserted set + well-formed) and
- * `http://localhost:5173` in dev — never `'*'`, since that would broadcast
- * the OAuth result payload (including connectorInstanceId + accountEmail)
- * to any window in the browser. Includes a manual close link for the rare
- * browser that blocks programmatic window.close().
- */
-function buildCloseHtml(result: { ok: true; instanceId: string; accountEmail: string } | { ok: false; message: string }): string {
-  const targetOrigin = resolveOauthTargetOrigin();
-  // JSON.stringify already escapes quotes/backslashes; also strip the </
-  // sequence to neutralize a </script> injection vector via accountEmail or
-  // message.
-  const payload = JSON.stringify({ type: 'google-oauth', ...result }).replace(/<\//g, '<\\/');
-  return `<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="utf-8"><title>Google connected</title></head>
-<body>
-  <p>Google connected. This window should close automatically. <a href="javascript:window.close()">Close manually</a> if it doesn't.</p>
-  <script>
-    (function () {
-      try {
-        if (window.opener) {
-          window.opener.postMessage(${payload}, ${JSON.stringify(targetOrigin)});
-        }
-      } catch (e) {
-        // postMessage can throw if the opener has navigated away. Swallow —
-        // the manual-close link is the fallback.
-      }
-      setTimeout(function () { window.close(); }, 100);
-    })();
-  </script>
-</body>
-</html>`;
 }

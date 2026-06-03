@@ -1,4 +1,5 @@
 import { Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Res, UseGuards } from '@nestjs/common';
+import { buildOauthCloseHtml } from './oauthTargetOrigin.js';
 import type { Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiServiceUnavailableResponse, ApiTags } from '@nestjs/swagger';
@@ -8,7 +9,7 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { QuickbooksOauthService } from '../services/quickbooksOauth.service.js';
-import { resolveOauthTargetOrigin } from './oauthTargetOrigin.js';
+import { BaseOauthController } from './baseOauth.controller.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 
 // 5 starts / minute / IP. Bounds abuse where a script repeatedly initiates
@@ -18,8 +19,10 @@ const QB_OAUTH_START_THROTTLE = { default: { ttl: 60_000, limit: 5 } } as const;
 
 @ApiTags('Connectors — QuickBooks OAuth')
 @Controller()
-export class QuickbooksOauthController {
-  constructor(private readonly quickbooksOauth: QuickbooksOauthService) {}
+export class QuickbooksOauthController extends BaseOauthController {
+  constructor(private readonly quickbooksOauth: QuickbooksOauthService) {
+    super();
+  }
 
   /**
    * Returns whether the deployment has QuickBooks OAuth env configured. Polled by
@@ -38,7 +41,7 @@ export class QuickbooksOauthController {
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiOkResponse({ schema: { properties: { configured: { type: 'boolean' } }, required: ['configured'] } })
   status(@Param('orgId', ParseUUIDPipe) _orgId: string): { configured: boolean } {
-    return { configured: this.quickbooksOauth.isConfigured() };
+    return this.statusResponse(this.quickbooksOauth.isConfigured());
   }
 
   /**
@@ -85,63 +88,19 @@ export class QuickbooksOauthController {
   @ApiQuery({ name: 'state', type: String, required: true })
   @ApiQuery({ name: 'realmId', type: String, required: true, description: 'Intuit company ID returned by Intuit alongside code+state' })
   async callback(@Query('code') code: string | undefined, @Query('state') state: string | undefined, @Query('realmId') realmId: string | undefined, @Res() res: Response): Promise<void> {
-    try {
-      if (!code || !state) {
-        res
-          .status(HttpStatus.BAD_REQUEST)
-          .type('text/html')
-          .send(buildCloseHtml({ ok: false, message: 'Missing code or state.' }));
-        return;
-      }
-      if (!realmId) {
-        res
-          .status(HttpStatus.BAD_REQUEST)
-          .type('text/html')
-          .send(buildCloseHtml({ ok: false, message: 'Missing realmId.' }));
-        return;
-      }
-      const { connectorInstanceId } = await this.quickbooksOauth.completeCallback(code, state, realmId);
+    // Intuit-specific pre-flight: realmId is required (and is NOT covered by the
+    // shared code/state guard). Preserve the exact 400 + "Missing realmId."
+    // close-page behavior when it's absent but code/state are present.
+    if (code && state && !realmId) {
       res
-        .status(HttpStatus.OK)
+        .status(HttpStatus.BAD_REQUEST)
         .type('text/html')
-        .send(buildCloseHtml({ ok: true, instanceId: connectorInstanceId }));
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'OAuth failed.';
-      res
-        .status(HttpStatus.OK)
-        .type('text/html')
-        .send(buildCloseHtml({ ok: false, message }));
+        .send(buildOauthCloseHtml('quickbooks-oauth', { ok: false, message: 'Missing realmId.' }, undefined, 'QuickBooks'));
+      return;
     }
+    // The `?? ''` fallback is unreachable: the closure only runs when both
+    // code/state (base guard) AND realmId (pre-flight above) are present. It
+    // exists only to satisfy the type without a non-null assertion.
+    await this.renderOauthCallback(res, 'quickbooks-oauth', 'QuickBooks', code, state, (c, s) => this.quickbooksOauth.completeCallback(c, s, realmId ?? ''));
   }
-}
-
-/**
- * Renders the "the popup is closing itself" page. postMessage target is
- * `WEB_ORIGIN` in production and `http://localhost:5173` in dev — never `'*'`,
- * since that would broadcast the OAuth result payload (including connectorInstanceId)
- * to any window in the browser.
- */
-function buildCloseHtml(result: { ok: true; instanceId: string } | { ok: false; message: string }): string {
-  const targetOrigin = resolveOauthTargetOrigin();
-  const payload = JSON.stringify({ type: 'quickbooks-oauth', ...result }).replace(/<\//g, '<\\/');
-  return `<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="utf-8"><title>QuickBooks connected</title></head>
-<body>
-  <p>QuickBooks Online connected. This window should close automatically. <a href="javascript:window.close()">Close manually</a> if it doesn't.</p>
-  <script>
-    (function () {
-      try {
-        if (window.opener) {
-          window.opener.postMessage(${payload}, ${JSON.stringify(targetOrigin)});
-        }
-      } catch (e) {
-        // postMessage can throw if the opener has navigated away. Swallow —
-        // the manual-close link is the fallback.
-      }
-      setTimeout(function () { window.close(); }, 100);
-    })();
-  </script>
-</body>
-</html>`;
 }

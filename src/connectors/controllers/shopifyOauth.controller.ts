@@ -9,7 +9,7 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator.
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { ShopifyOauthService } from '../services/shopifyOauth.service.js';
 import { ShopifyOauthStartDTO } from './shopifyOauthController.start.dto.js';
-import { resolveOauthTargetOrigin } from './oauthTargetOrigin.js';
+import { BaseOauthController } from './baseOauth.controller.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 
 // 5 starts / minute / IP. Prevents abuse where a script repeatedly initiates
@@ -19,8 +19,10 @@ const SHOPIFY_OAUTH_START_THROTTLE = { default: { ttl: 60_000, limit: 5 } } as c
 
 @ApiTags('Connectors — Shopify OAuth')
 @Controller()
-export class ShopifyOauthController {
-  constructor(private readonly shopifyOauth: ShopifyOauthService) {}
+export class ShopifyOauthController extends BaseOauthController {
+  constructor(private readonly shopifyOauth: ShopifyOauthService) {
+    super();
+  }
 
   /**
    * Returns whether the deployment has Shopify OAuth env configured. Polled by
@@ -37,7 +39,7 @@ export class ShopifyOauthController {
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiOkResponse({ schema: { properties: { configured: { type: 'boolean' } }, required: ['configured'] } })
   status(@Param('orgId', ParseUUIDPipe) _orgId: string): { configured: boolean } {
-    return { configured: this.shopifyOauth.isConfigured() };
+    return this.statusResponse(this.shopifyOauth.isConfigured());
   }
 
   /**
@@ -87,58 +89,8 @@ export class ShopifyOauthController {
   @ApiQuery({ name: 'state', type: String, required: true })
   @ApiQuery({ name: 'hmac', type: String, required: true })
   async callback(@Query('code') code: string | undefined, @Query('state') state: string | undefined, @Req() req: Request, @Res() res: Response): Promise<void> {
-    try {
-      if (!code || !state) {
-        res
-          .status(HttpStatus.BAD_REQUEST)
-          .type('text/html')
-          .send(buildCloseHtml({ ok: false, message: 'Missing code or state.' }));
-        return;
-      }
-      // Pass the full query object so the service can perform Shopify's dual HMAC check.
-      const query = req.query as Record<string, string | undefined>;
-      const { connectorInstanceId, shop } = await this.shopifyOauth.completeCallback(code, state, query);
-      res
-        .status(HttpStatus.OK)
-        .type('text/html')
-        .send(buildCloseHtml({ ok: true, instanceId: connectorInstanceId, shop }));
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'OAuth failed.';
-      res
-        .status(HttpStatus.OK)
-        .type('text/html')
-        .send(buildCloseHtml({ ok: false, message }));
-    }
+    // Pass the full query object so the service can perform Shopify's dual HMAC check.
+    const query = req.query as Record<string, string | undefined>;
+    await this.renderOauthCallback(res, 'shopify-oauth', 'Shopify', code, state, (code, state) => this.shopifyOauth.completeCallback(code, state, query));
   }
-}
-
-/**
- * Renders the "popup is closing itself" page. postMessage target is
- * `WEB_ORIGIN` in production and `http://localhost:5173` in dev — never `'*'`
- * to avoid broadcasting the OAuth result (including connectorInstanceId + shop)
- * to any window in the browser.
- */
-function buildCloseHtml(result: { ok: true; instanceId: string; shop: string } | { ok: false; message: string }): string {
-  const targetOrigin = resolveOauthTargetOrigin();
-  const payload = JSON.stringify({ type: 'shopify-oauth', ...result }).replace(/<\//g, '<\\/');
-  return `<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="utf-8"><title>Shopify connected</title></head>
-<body>
-  <p>Shopify connected. This window should close automatically. <a href="javascript:window.close()">Close manually</a> if it doesn't.</p>
-  <script>
-    (function () {
-      try {
-        if (window.opener) {
-          window.opener.postMessage(${payload}, ${JSON.stringify(targetOrigin)});
-        }
-      } catch (e) {
-        // postMessage can throw if the opener has navigated away. Swallow —
-        // the manual-close link is the fallback.
-      }
-      setTimeout(function () { window.close(); }, 100);
-    })();
-  </script>
-</body>
-</html>`;
 }

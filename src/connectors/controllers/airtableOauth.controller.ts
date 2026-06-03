@@ -1,14 +1,14 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Res, UseGuards } from '@nestjs/common';
+import { Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
-import { ApiBearerAuth, ApiBody, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiServiceUnavailableResponse, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiServiceUnavailableResponse, ApiTags } from '@nestjs/swagger';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { AirtableOauthService } from '../services/airtableOauth.service.js';
-import { resolveOauthTargetOrigin } from './oauthTargetOrigin.js';
+import { BaseOauthController } from './baseOauth.controller.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 
 // 5 starts / minute / IP — same rate as Zendesk/Slack OAuth start endpoints.
@@ -16,8 +16,10 @@ const AIRTABLE_OAUTH_START_THROTTLE = { default: { ttl: 60_000, limit: 5 } } as 
 
 @ApiTags('Connectors — Airtable OAuth')
 @Controller()
-export class AirtableOauthController {
-  constructor(private readonly airtableOauth: AirtableOauthService) {}
+export class AirtableOauthController extends BaseOauthController {
+  constructor(private readonly airtableOauth: AirtableOauthService) {
+    super();
+  }
 
   /**
    * Returns whether the deployment has Airtable OAuth env configured. Polled
@@ -36,7 +38,7 @@ export class AirtableOauthController {
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiOkResponse({ schema: { properties: { configured: { type: 'boolean' } }, required: ['configured'] } })
   status(@Param('orgId', ParseUUIDPipe) _orgId: string): { configured: boolean } {
-    return { configured: this.airtableOauth.isConfigured() };
+    return this.statusResponse(this.airtableOauth.isConfigured());
   }
 
   /**
@@ -57,10 +59,9 @@ export class AirtableOauthController {
     description: 'Returns { authorizeUrl } pointing at airtable.com/oauth2/v1/authorize, carrying an HMAC-signed state token and PKCE challenge.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
-  @ApiBody({ schema: { type: 'object', properties: {} }, required: false })
   @ApiOkResponse({ schema: { properties: { authorizeUrl: { type: 'string', format: 'uri' } }, required: ['authorizeUrl'] } })
   @ApiServiceUnavailableResponse({ description: 'Deployment has not configured AIRTABLE_OAUTH_CLIENT_ID/SECRET.' })
-  async start(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() _body: unknown, @CurrentUser() user: RequestUser): Promise<{ authorizeUrl: string }> {
+  async start(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser): Promise<{ authorizeUrl: string }> {
     // buildAuthorizeUrl is async (it awaits the PKCE verifier Redis write — sec C2).
     return { authorizeUrl: await this.airtableOauth.buildAuthorizeUrl(orgId, user.sub) };
   }
@@ -83,53 +84,6 @@ export class AirtableOauthController {
   @ApiQuery({ name: 'code', type: String, required: true })
   @ApiQuery({ name: 'state', type: String, required: true })
   async callback(@Query('code') code: string | undefined, @Query('state') state: string | undefined, @Res() res: Response): Promise<void> {
-    try {
-      if (!code || !state) {
-        res
-          .status(HttpStatus.BAD_REQUEST)
-          .type('text/html')
-          .send(buildCloseHtml({ ok: false, message: 'Missing code or state.' }));
-        return;
-      }
-      const { connectorInstanceId } = await this.airtableOauth.completeCallback(code, state);
-      res
-        .status(HttpStatus.OK)
-        .type('text/html')
-        .send(buildCloseHtml({ ok: true, instanceId: connectorInstanceId }));
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'OAuth failed.';
-      res
-        .status(HttpStatus.OK)
-        .type('text/html')
-        .send(buildCloseHtml({ ok: false, message }));
-    }
+    await this.renderOauthCallback(res, 'airtable-oauth', 'Airtable', code, state, (code, state) => this.airtableOauth.completeCallback(code, state));
   }
-}
-
-/**
- * Renders the "the popup is closing itself" page. postMessage target is
- * `WEB_ORIGIN` in production and `http://localhost:5173` in dev — never `'*'`.
- */
-function buildCloseHtml(result: { ok: true; instanceId: string } | { ok: false; message: string }): string {
-  const targetOrigin = resolveOauthTargetOrigin();
-  const payload = JSON.stringify({ type: 'airtable-oauth', ...result }).replace(/<\//g, '<\\/');
-  return `<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="utf-8"><title>Airtable connected</title></head>
-<body>
-  <p>Airtable connected. This window should close automatically. <a href="javascript:window.close()">Close manually</a> if it doesn't.</p>
-  <script>
-    (function () {
-      try {
-        if (window.opener) {
-          window.opener.postMessage(${payload}, ${JSON.stringify(targetOrigin)});
-        }
-      } catch (e) {
-        // postMessage can throw if the opener has navigated away. Swallow.
-      }
-      setTimeout(function () { window.close(); }, 100);
-    })();
-  </script>
-</body>
-</html>`;
 }

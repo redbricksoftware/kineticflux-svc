@@ -9,7 +9,7 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator.
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { ZendeskOauthService } from '../services/zendeskOauth.service.js';
 import { ZendeskOauthStartDTO } from './zendeskOauthController.start.dto.js';
-import { resolveOauthTargetOrigin } from './oauthTargetOrigin.js';
+import { BaseOauthController } from './baseOauth.controller.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 
 // 5 starts / minute / IP. Bounds abuse where a script repeatedly initiates
@@ -19,8 +19,10 @@ const ZENDESK_OAUTH_START_THROTTLE = { default: { ttl: 60_000, limit: 5 } } as c
 
 @ApiTags('Connectors — Zendesk OAuth')
 @Controller()
-export class ZendeskOauthController {
-  constructor(private readonly zendeskOauth: ZendeskOauthService) {}
+export class ZendeskOauthController extends BaseOauthController {
+  constructor(private readonly zendeskOauth: ZendeskOauthService) {
+    super();
+  }
 
   /**
    * Returns whether the deployment has Zendesk OAuth env configured. Polled by
@@ -39,7 +41,7 @@ export class ZendeskOauthController {
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiOkResponse({ schema: { properties: { configured: { type: 'boolean' } }, required: ['configured'] } })
   status(@Param('orgId', ParseUUIDPipe) _orgId: string): { configured: boolean } {
-    return { configured: this.zendeskOauth.isConfigured() };
+    return this.statusResponse(this.zendeskOauth.isConfigured());
   }
 
   /**
@@ -83,62 +85,6 @@ export class ZendeskOauthController {
   @ApiQuery({ name: 'code', type: String, required: true })
   @ApiQuery({ name: 'state', type: String, required: true })
   async callback(@Query('code') code: string | undefined, @Query('state') state: string | undefined, @Res() res: Response): Promise<void> {
-    try {
-      if (!code || !state) {
-        res
-          .status(HttpStatus.BAD_REQUEST)
-          .type('text/html')
-          .send(buildCloseHtml({ ok: false, message: 'Missing code or state.' }));
-        return;
-      }
-      const { connectorInstanceId, subdomain } = await this.zendeskOauth.completeCallback(code, state);
-      res
-        .status(HttpStatus.OK)
-        .type('text/html')
-        .send(buildCloseHtml({ ok: true, instanceId: connectorInstanceId, subdomain }));
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'OAuth failed.';
-      res
-        .status(HttpStatus.OK)
-        .type('text/html')
-        .send(buildCloseHtml({ ok: false, message }));
-    }
+    await this.renderOauthCallback(res, 'zendesk-oauth', 'Zendesk', code, state, (code, state) => this.zendeskOauth.completeCallback(code, state));
   }
-}
-
-/**
- * Renders the "the popup is closing itself" page. postMessage target is
- * `WEB_ORIGIN` in production (boot-asserted set + well-formed) and
- * `http://localhost:5173` in dev — never `'*'`, since that would broadcast
- * the OAuth result payload (including connectorInstanceId + subdomain)
- * to any window in the browser. Includes a manual close link for the rare
- * browser that blocks programmatic window.close().
- */
-function buildCloseHtml(result: { ok: true; instanceId: string; subdomain: string } | { ok: false; message: string }): string {
-  const targetOrigin = resolveOauthTargetOrigin();
-  // JSON-stringify the payload; embedded in a string literal in the inline
-  // script. JSON.stringify already escapes quotes and backslashes; we also
-  // strip the </ sequence to neutralize a </script> injection vector via
-  // subdomain or message.
-  const payload = JSON.stringify({ type: 'zendesk-oauth', ...result }).replace(/<\//g, '<\\/');
-  return `<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="utf-8"><title>Zendesk connected</title></head>
-<body>
-  <p>Zendesk connected. This window should close automatically. <a href="javascript:window.close()">Close manually</a> if it doesn't.</p>
-  <script>
-    (function () {
-      try {
-        if (window.opener) {
-          window.opener.postMessage(${payload}, ${JSON.stringify(targetOrigin)});
-        }
-      } catch (e) {
-        // postMessage can throw if the opener has navigated away. Swallow —
-        // the manual-close link is the fallback.
-      }
-      setTimeout(function () { window.close(); }, 100);
-    })();
-  </script>
-</body>
-</html>`;
 }

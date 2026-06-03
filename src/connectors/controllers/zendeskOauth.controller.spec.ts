@@ -1,4 +1,4 @@
-import { ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { validate } from 'class-validator';
 import type { Response } from 'express';
 import { ZendeskOauthController } from './zendeskOauth.controller.js';
@@ -161,7 +161,7 @@ describe('ZendeskOauthController', () => {
       expect(sent).toContain('"subdomain":"acmedev"');
     });
 
-    it('responds 200 + failure postMessage when service throws', async () => {
+    it('responds 200 + GENERIC failure message when service throws a non-HttpException (no internal-message leak)', async () => {
       const { ctrl, svc } = build();
       svc.completeCallback.mockRejectedValue(new Error('OAuth blew up'));
       const res = mockRes();
@@ -170,7 +170,20 @@ describe('ZendeskOauthController', () => {
       const sent = res.send.mock.calls[0][0];
       expect(sent).toContain('"type":"zendesk-oauth"');
       expect(sent).toContain('"ok":false');
-      expect(sent).toContain('OAuth blew up');
+      // sanitizeOauthError hides a raw Error message — only "OAuth failed." surfaces.
+      expect(sent).not.toContain('OAuth blew up');
+      expect(sent).toContain('OAuth failed.');
+    });
+
+    it('responds 200 + surfaces an HttpException message (our own curated error)', async () => {
+      const { ctrl, svc } = build();
+      svc.completeCallback.mockRejectedValue(new BadRequestException({ code: 'ZENDESK_OAUTH_EXCHANGE_FAILED', message: 'Zendesk rejected the OAuth code.' }));
+      const res = mockRes();
+      await ctrl.callback('c', 's', asRes(res));
+      expect(res.status).toHaveBeenCalledWith(200);
+      const sent = res.send.mock.calls[0][0];
+      expect(sent).toContain('"ok":false');
+      expect(sent).toContain('Zendesk rejected the OAuth code.');
     });
 
     it('uses WEB_ORIGIN as the postMessage target when set (not "*")', async () => {
@@ -193,14 +206,14 @@ describe('ZendeskOauthController', () => {
       expect(sent).not.toMatch(/postMessage\([^)]*, *"\*"\)/);
     });
 
-    it('escapes `</` sequences in the payload to neutralize </script> injection via subdomain or message', async () => {
+    it('escapes < / > in the payload to neutralize </script> injection via subdomain or message', async () => {
       const { ctrl, svc } = build();
       svc.completeCallback.mockResolvedValue({ connectorInstanceId: 'ci', subdomain: '</script><img>' });
       const res = mockRes();
       await ctrl.callback('c', 's', asRes(res));
       const sent = res.send.mock.calls[0][0];
-      expect(sent).not.toMatch(/<\/script><img>/);
-      expect(sent).toContain('<\\/script>');
+      expect(sent).not.toContain('</script><img>');
+      expect(sent).toContain('\\u003C/script\\u003E\\u003Cimg\\u003E');
     });
   });
 });
