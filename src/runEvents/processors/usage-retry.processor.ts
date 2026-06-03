@@ -12,7 +12,11 @@ export interface UsageRetryJobData {
   orgId: string;
   flowRunId: string;
   vertexId: string;
-  eventSeq?: number;
+  // eventSeq is a Postgres bigint (the folded `ms * 1e5 + seq` stream id, ~1.7e17),
+  // carried as a string end-to-end. It exceeds Number.MAX_SAFE_INTEGER, so a
+  // Number() round-trip would lose precision and the backfill UPDATE's
+  // `:eventSeq::bigint = ANY("appliedEventSeqs")` would match zero rows (P0.3).
+  eventSeq?: string;
 }
 
 /**
@@ -45,8 +49,14 @@ export class UsageRetryProcessor extends WorkerHost {
       const resp = await this.tokenSvc.recordUsageAdmin(body as never);
       if (resp.id && eventSeq !== undefined) {
         // Pass orgId so the backfill UPDATE is org-scoped at the DB layer (the
-        // raw QueryBuilder bypasses the dev-only org-filter guard).
+        // raw QueryBuilder bypasses the dev-only org-filter guard). eventSeq is a
+        // bigint-as-string — threaded through verbatim, never via Number() (P0.3).
         await this.vertexResultSvc.setUsageEventId(orgId, flowRunId, vertexId, eventSeq, resp.id);
+      } else if (eventSeq === undefined) {
+        // The token-svc re-POST succeeded but we cannot backfill usageEventId onto
+        // the vertex-result row without the eventSeq. Surface the otherwise-silent
+        // skip so it's observable (fields only — no body/secret in the message).
+        this.logger.warn(`usage-retry LLM job missing eventSeq; skipping usageEventId backfill`, { flowRunId, vertexId, orgId });
       }
       this.logger.log(`usage-retry LLM success`, { flowRunId, vertexId, usageEventId: resp.id });
     } else if (type === 'connector') {

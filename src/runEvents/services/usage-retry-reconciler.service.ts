@@ -95,7 +95,10 @@ export class UsageRetryReconciler implements OnApplicationBootstrap {
           orgId: row.organizationId,
           flowRunId: row.flowRunId,
           vertexId: row.vertexId,
-          eventSeq: Number(row.eventSeq),
+          // eventSeq is a Postgres bigint; TypeORM hydrates it as a string. Pass
+          // it through verbatim — a Number() coercion would lose precision above
+          // 2^53 and break the downstream backfill UPDATE (P0.3).
+          eventSeq: String(row.eventSeq),
         };
         await this.usageRetryQueue.add('usage-retry', jobData, {
           delay: 5_000,

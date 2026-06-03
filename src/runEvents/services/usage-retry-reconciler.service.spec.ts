@@ -30,7 +30,8 @@ describe('UsageRetryReconciler', () => {
         vertexId: 'v1',
         organizationId: 'org-1',
         costMicros: '5000',
-        eventSeq: '1714972800123',
+        // bigint above 2^53 — a Number() coercion here would corrupt it (P0.3).
+        eventSeq: '170000000000000123',
         modelSlug: 'claude-3-5-sonnet',
         providerSlug: 'anthropic',
         inputTokens: '100',
@@ -47,7 +48,9 @@ describe('UsageRetryReconciler', () => {
 
     await reconciler.onApplicationBootstrap();
 
-    expect(queue.add).toHaveBeenCalledWith('usage-retry', expect.objectContaining({ type: 'llm', flowRunId: 'run-1', vertexId: 'v1' }), expect.objectContaining({ delay: 5_000, attempts: 3 }));
+    // eventSeq is enqueued as the EXACT string from the row — never Number()-coerced,
+    // which would lose precision and break the downstream backfill UPDATE (P0.3).
+    expect(queue.add).toHaveBeenCalledWith('usage-retry', expect.objectContaining({ type: 'llm', flowRunId: 'run-1', vertexId: 'v1', eventSeq: '170000000000000123' }), expect.objectContaining({ delay: 5_000, attempts: 3 }));
   });
 
   it('does nothing when no orphans exist', async () => {

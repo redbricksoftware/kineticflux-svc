@@ -316,7 +316,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       this.logger.warn(`token-svc usage record failed; will retry. err=${(err as Error).message}`);
       this.meteringEventsCounter.add(1, { status: 'failed', type: 'llm', org_id: orgId });
       this.meteringFailuresCounter.add(1, { reason: classifyMeteringError(err), type: 'llm', org_id: orgId });
-      await this.enqueueRetry('llm', usageBody, runId, vertexId, Number(eventSeq));
+      await this.enqueueRetry('llm', usageBody, runId, vertexId, eventSeq);
     }
 
     return {
@@ -332,7 +332,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
     };
   }
 
-  private async enqueueRetry(type: 'llm' | 'connector', body: Record<string, unknown>, flowRunId: string, vertexId: string, eventSeq?: number): Promise<void> {
+  private async enqueueRetry(type: 'llm' | 'connector', body: Record<string, unknown>, flowRunId: string, vertexId: string, eventSeq?: string): Promise<void> {
     try {
       await this.usageRetryQueue.add(
         'usage-retry',
@@ -437,7 +437,7 @@ export function parseEventSeqFromStreamId(id: string): string {
 function classifyMeteringError(err: unknown): string {
   const msg = String((err as Error)?.message ?? err);
   if (msg.includes('timeout') || msg.includes('ETIMEDOUT')) return 'token_svc_timeout';
-  if (msg.includes('5') && /\b5\d{2}\b/.test(msg)) return 'token_svc_5xx';
+  if (/\b5\d{2}\b/.test(msg)) return 'token_svc_5xx';
   if (msg.includes('pricing') || msg.includes('No pricing')) return 'pricing_cache_miss';
   return 'unknown';
 }

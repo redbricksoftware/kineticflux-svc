@@ -353,7 +353,7 @@ describe('FlowRunVertexResultService', () => {
 
   describe('setUsageEventId (M7)', () => {
     it('scopes the update to the single iteration row whose appliedEventSeqs contains the eventSeq', async () => {
-      await svc.setUsageEventId('org-1', 'r1', 'v1', 42, 'usage-evt-1');
+      await svc.setUsageEventId('org-1', 'r1', 'v1', '42', 'usage-evt-1');
 
       expect(writeRepo.createQueryBuilder).toHaveBeenCalledTimes(1);
       const qb = writeRepo.createQueryBuilder.mock.results[0].value as MockQb;
@@ -364,12 +364,12 @@ describe('FlowRunVertexResultService', () => {
       // a bare (flowRunId, vertexId) that would hit every loop iteration row.
       expect(clauses.some((c) => c.clause.includes('flowRunId') && c.params?.flowRunId === 'r1')).toBe(true);
       expect(clauses.some((c) => c.clause.includes('vertexId') && c.params?.vertexId === 'v1')).toBe(true);
-      expect(clauses.some((c) => c.clause.includes('appliedEventSeqs') && c.params?.eventSeq === 42)).toBe(true);
+      expect(clauses.some((c) => c.clause.includes('appliedEventSeqs') && c.params?.eventSeq === '42')).toBe(true);
       expect(qb.execute).toHaveBeenCalled();
     });
 
     it('scopes the UPDATE by organizationId so it cannot write across orgs (raw QueryBuilder bypasses the org-filter guard)', async () => {
-      await svc.setUsageEventId('org-1', 'r1', 'v1', 42, 'usage-evt-1');
+      await svc.setUsageEventId('org-1', 'r1', 'v1', '42', 'usage-evt-1');
 
       const qb = writeRepo.createQueryBuilder.mock.results[0].value as MockQb;
       const clauses = qb.calls.whereClauses;
@@ -377,6 +377,30 @@ describe('FlowRunVertexResultService', () => {
       // retry-queue job carrying a cross-org flowRunId must NOT write onto another
       // org's vertex-result row.
       expect(clauses.some((c) => c.clause.includes('organizationId') && c.params?.orgId === 'org-1')).toBe(true);
+    });
+
+    it('binds eventSeq as the EXACT string and casts ::bigint in SQL so values above 2^53 match (P0.3 billing-integrity)', async () => {
+      // `appliedEventSeqs` is a Postgres bigint[]. eventSeq is folded as
+      // `ms * 1e5 + seq` (~1.7e17) which exceeds Number.MAX_SAFE_INTEGER (2^53 ≈
+      // 9.0e15). If the value is ever coerced through Number(...), it rounds and
+      // `:eventSeq = ANY("appliedEventSeqs")` matches ZERO rows — the backfill
+      // UPDATE silently no-ops and the row's usageEventId is never set (a billing
+      // data-integrity bug). The value MUST travel as a string and be cast in SQL.
+      const bigSeq = '170000000000000123'; // > 2^53; round-trips lossily through Number()
+      expect(bigSeq).not.toBe(String(Number(bigSeq))); // sanity: Number() would corrupt it
+
+      await svc.setUsageEventId('org-1', 'r1', 'v1', bigSeq, 'usage-evt-big');
+
+      const qb = writeRepo.createQueryBuilder.mock.results[0].value as MockQb;
+      const seqClause = qb.calls.whereClauses.find((c) => c.clause.includes('appliedEventSeqs'));
+      expect(seqClause).toBeDefined();
+      // The bound param is the exact string (no precision loss), not a number.
+      expect(seqClause?.params?.eventSeq).toBe(bigSeq);
+      expect(typeof seqClause?.params?.eventSeq).toBe('string');
+      // The comparison casts the text param to bigint so it compares element-wise
+      // against the bigint[] column.
+      expect(seqClause?.clause).toContain('::bigint');
+      expect(seqClause?.clause).toContain('ANY("appliedEventSeqs")');
     });
   });
 

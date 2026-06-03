@@ -638,7 +638,7 @@ export class FlowRunVertexResultService {
    * caller (UsageRetryProcessor) has `orgId` on the job, so we thread it through
    * and make it the DB-layer guard.
    */
-  async setUsageEventId(orgId: string, flowRunId: string, vertexId: string, eventSeq: number, usageEventId: string): Promise<void> {
+  async setUsageEventId(orgId: string, flowRunId: string, vertexId: string, eventSeq: string, usageEventId: string): Promise<void> {
     await this.repo
       .createQueryBuilder()
       .update()
@@ -646,7 +646,11 @@ export class FlowRunVertexResultService {
       .where('"flowRunId" = :flowRunId', { flowRunId })
       .andWhere('"vertexId" = :vertexId', { vertexId })
       .andWhere('"organizationId" = :orgId', { orgId })
-      .andWhere(':eventSeq = ANY("appliedEventSeqs")', { eventSeq })
+      // eventSeq is a bigint carried as a text param; cast to ::bigint so it
+      // compares element-wise against the bigint[] column. Binding it as a JS
+      // number would round any value above 2^53 (eventSeq is ~1.7e17) and match
+      // ZERO rows — silently no-op'ing the backfill (P0.3 billing-integrity).
+      .andWhere(':eventSeq::bigint = ANY("appliedEventSeqs")', { eventSeq })
       .execute();
   }
 
