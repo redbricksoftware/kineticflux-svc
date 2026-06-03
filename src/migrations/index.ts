@@ -7,6 +7,7 @@ import { AddRecentConnectorAuthTypes1780235863000 } from './1780235863000-AddRec
 import { AddAdrollOneloginAuthTypes1780235864000 } from './1780235864000-AddAdrollOneloginAuthTypes.js';
 import { AddRunProvenanceColumns1780235865000 } from './1780235865000-AddRunProvenanceColumns.js';
 import { Wave2DdlAlignment1780235866000 } from './1780235866000-Wave2DdlAlignment.js';
+import { DbOptimizationWave1780235867000 } from './1780235867000-DbOptimizationWave.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -24,4 +25,5 @@ export const MIGRATIONS = [
   AddAdrollOneloginAuthTypes1780235864000,
   AddRunProvenanceColumns1780235865000,
   Wave2DdlAlignment1780235866000,
+  DbOptimizationWave1780235867000,
 ];

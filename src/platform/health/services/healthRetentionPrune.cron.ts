@@ -14,7 +14,8 @@ export class HealthRetentionPruneCron {
   @Cron(CronExpression.EVERY_DAY_AT_3AM, { name: 'platform-health-retention-prune' })
   async run(): Promise<void> {
     const cutoff = new Date(Date.now() - 48 * 60 * 60 * 1000);
-    const r = await this.repo.createQueryBuilder().delete().where('at_ts < :cutoff', { cutoff }).execute();
+    // N2: column renamed snake_case -> camelCase (at_ts -> atTs).
+    const r = await this.repo.createQueryBuilder().delete().where('"atTs" < :cutoff', { cutoff }).execute();
     this.log.log('health-transition retention prune', { deleted: r.affected ?? 0, cutoff: cutoff.toISOString() });
   }
 }
