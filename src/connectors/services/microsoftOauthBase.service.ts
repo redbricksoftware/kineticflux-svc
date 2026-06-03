@@ -54,6 +54,17 @@ const MICROSOFT_TOKEN_BASE = 'https://login.microsoftonline.com';
 const MICROSOFT_AUTHORIZE_BASE = 'https://login.microsoftonline.com';
 
 /**
+ * Allowlist for the `MICROSOFT_OAUTH_TENANT_ID` value before it is interpolated
+ * into the Azure AD authority URL (`login.microsoftonline.com/<tenantId>/...`).
+ * Mirrors the host-allowlist guards used for shopify (`shop`) / zendesk
+ * (`subdomain`) so a malformed/crafted tenant cannot smuggle path segments or
+ * SSRF the authority host. Accepts the well-known aliases plus a GUID or a
+ * DNS-style verified-domain tenant (e.g. `contoso.onmicrosoft.com`). No `/`,
+ * no `..`, no `%`, no whitespace.
+ */
+const MICROSOFT_TENANT_ID_RE = /^(?:common|organizations|consumers|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)*)$/i;
+
+/**
  * Abstract base for Microsoft Azure AD OAuth2 services. Houses the shared
  * plumbing (state mint/verify, HMAC, code-for-token exchange, ConnectorInstance
  * + SecretRef persistence). Subclasses provide the vendor-specific bits:
@@ -142,7 +153,7 @@ export abstract class MicrosoftOauthBaseService<S extends MicrosoftOauthStatePay
     this.requireConfigured();
 
     const stateToken = this.mintState(state);
-    const tenantId = this.envOr('MICROSOFT_OAUTH_TENANT_ID') ?? 'common';
+    const tenantId = this.resolveTenantId();
 
     const params = new URLSearchParams({
       client_id: this.envOr('MICROSOFT_OAUTH_CLIENT_ID')!,
@@ -162,7 +173,7 @@ export abstract class MicrosoftOauthBaseService<S extends MicrosoftOauthStatePay
     this.requireConfigured();
 
     const payload = await this.verifyState(state);
-    const tenantId = this.envOr('MICROSOFT_OAUTH_TENANT_ID') ?? 'common';
+    const tenantId = this.resolveTenantId();
     const scope = this.buildScope(payload);
     const tokens = await this.exchangeCode(code, tenantId, scope);
 
@@ -296,6 +307,24 @@ export abstract class MicrosoftOauthBaseService<S extends MicrosoftOauthStatePay
   }
 
   // ─── Env helpers ──────────────────────────────────────────────────────────
+
+  /**
+   * Resolve the Azure AD tenant segment, validating it against
+   * {@link MICROSOFT_TENANT_ID_RE} before it is interpolated into the authority
+   * URL. Defaults to `common` when unset. A misconfigured tenant value fails
+   * loudly (ServiceUnavailable — deployment config error) rather than silently
+   * producing a malformed authority host.
+   */
+  protected resolveTenantId(): string {
+    const tenantId = this.envOr('MICROSOFT_OAUTH_TENANT_ID') ?? 'common';
+    if (!MICROSOFT_TENANT_ID_RE.test(tenantId)) {
+      throw new ServiceUnavailableException({
+        code: this.resource.notConfiguredErrorCode,
+        message: `MICROSOFT_OAUTH_TENANT_ID is malformed. Must be 'common', 'organizations', 'consumers', a tenant GUID, or a verified domain (e.g. contoso.onmicrosoft.com).`,
+      });
+    }
+    return tenantId;
+  }
 
   protected envOr(name: string): string | undefined {
     const v = process.env[name];

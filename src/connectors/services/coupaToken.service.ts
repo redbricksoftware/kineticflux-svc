@@ -120,8 +120,11 @@ export class CoupaTokenService {
       return { ok: true };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      // Redact any accidentally-included secret from the message
-      const safeMsg = msg.replace(clientSecret, '[REDACTED]');
+      // Redact EVERY accidentally-included occurrence of the secret from the
+      // message (split/join replaces all, not just the first match; empty-guard
+      // avoids split('') exploding the string into characters). Matches the
+      // full-redaction pattern adopted by the six services in Task 1.2a.
+      const safeMsg = clientSecret ? msg.split(clientSecret).join('[REDACTED]') : msg;
 
       if (safeMsg.toLowerCase().includes('invalid coupa instance name')) {
         return {

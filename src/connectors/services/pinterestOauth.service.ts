@@ -1,6 +1,5 @@
-import { BadRequestException, Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Redis } from 'ioredis';
 import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
@@ -8,14 +7,7 @@ import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
-
-interface StatePayload {
-  organizationId: string;
-  userId: string;
-  connectorInstanceId?: string;
-  nonce: string;
-  expiresAt: number;
-}
+import { AuthCodeOauthBaseService } from './authCodeOauthBase.service.js';
 
 interface PinterestOAuthTokenResponse {
   access_token?: string;
@@ -39,8 +31,6 @@ interface PinterestUserAccountResponse {
   following_count?: number;
   [key: string]: unknown;
 }
-
-const STATE_TTL_MS = 10 * 60 * 1000; // 10 min
 
 /**
  * Pinterest OAuth2 service (confidential server-side flow, no PKCE).
@@ -76,8 +66,9 @@ const STATE_TTL_MS = 10 * 60 * 1000; // 10 min
  * support is a v2 concern.
  */
 @Injectable()
-export class PinterestOauthService {
-  private readonly logger = new Logger(PinterestOauthService.name);
+export class PinterestOauthService extends AuthCodeOauthBaseService {
+  protected readonly statePrefix = 'pinterest';
+  protected readonly stateSecretEnvVar = 'PINTEREST_OAUTH_STATE_SECRET';
 
   constructor(
     @InjectRepository(Connector, 'read')
@@ -89,7 +80,13 @@ export class PinterestOauthService {
     private readonly secretRefService: SecretRefService,
     private readonly events: KFEventEmitterV2,
     @Inject(IB_REDIS_CLIENT) private readonly redis: Redis,
-  ) {}
+  ) {
+    super();
+  }
+
+  protected claimStateNonce(key: string, ttlSeconds: number): Promise<string | null> {
+    return this.redis.set(key, '1', 'EX', ttlSeconds, 'NX');
+  }
 
   /**
    * Returns true when the deployment has the required Pinterest OAuth env vars set.
@@ -104,10 +101,10 @@ export class PinterestOauthService {
    * Default scopes: user_accounts:read,boards:read,boards:write,pins:read,pins:write
    * Note: Pinterest uses comma-delimited scopes, NOT space-delimited.
    */
-  buildAuthorizeUrl(organizationId: string, userId: string, connectorInstanceId?: string): string {
+  buildAuthorizeUrl(organizationId: string, userId: string): string {
     this.requireConfigured();
 
-    const state = this.mintState({ organizationId, userId, connectorInstanceId });
+    const state = this.mintState({ organizationId, userId });
     const params = new URLSearchParams({
       client_id: this.envOr('PINTEREST_OAUTH_CLIENT_ID')!,
       redirect_uri: this.envOr('PINTEREST_OAUTH_REDIRECT_URI')!,
@@ -203,67 +200,6 @@ export class PinterestOauthService {
     return { connectorInstanceId: saved.connectorInstanceId };
   }
 
-  // ─── State token helpers ──────────────────────────────────────────────────
-
-  private mintState(input: { organizationId: string; userId: string; connectorInstanceId?: string }): string {
-    const payload: StatePayload = {
-      organizationId: input.organizationId,
-      userId: input.userId,
-      connectorInstanceId: input.connectorInstanceId,
-      nonce: randomBytes(16).toString('hex'),
-      expiresAt: Date.now() + STATE_TTL_MS,
-    };
-    const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
-    const sig = this.hmac(body);
-    return `${body}.${sig}`;
-  }
-
-  private async verifyState(state: string | undefined): Promise<StatePayload> {
-    if (!state || typeof state !== 'string') {
-      throw new BadRequestException({ code: 'OAUTH_STATE_INVALID', message: 'state missing' });
-    }
-    const dot = state.indexOf('.');
-    if (dot <= 0 || dot === state.length - 1) {
-      throw new BadRequestException({ code: 'OAUTH_STATE_INVALID', message: 'state malformed' });
-    }
-    const body = state.slice(0, dot);
-    const sig = state.slice(dot + 1);
-    const expected = this.hmac(body);
-
-    const sigBuf = Buffer.from(sig);
-    const expectedBuf = Buffer.from(expected);
-    if (sigBuf.length !== expectedBuf.length || !timingSafeEqual(sigBuf, expectedBuf)) {
-      throw new BadRequestException({ code: 'OAUTH_STATE_INVALID', message: 'state signature mismatch' });
-    }
-
-    let payload: StatePayload;
-    try {
-      payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as StatePayload;
-    } catch {
-      throw new BadRequestException({ code: 'OAUTH_STATE_INVALID', message: 'state payload unparseable' });
-    }
-
-    if (!payload?.organizationId || !payload?.userId || typeof payload.expiresAt !== 'number' || typeof payload.nonce !== 'string' || !payload.nonce) {
-      throw new BadRequestException({ code: 'OAUTH_STATE_INVALID', message: 'state payload incomplete' });
-    }
-    if (payload.expiresAt < Date.now()) {
-      throw new BadRequestException({ code: 'OAUTH_STATE_EXPIRED' });
-    }
-
-    // Single-use state enforcement: claim the nonce in Redis (NX = only if not exists).
-    const ttlSeconds = Math.ceil(STATE_TTL_MS / 1000);
-    const claim = await this.redis.set(`kf:oauth:pinterest:state:${payload.nonce}`, '1', 'EX', ttlSeconds, 'NX');
-    if (claim === null) {
-      throw new BadRequestException({ code: 'OAUTH_STATE_REPLAYED', message: 'state already consumed' });
-    }
-
-    return payload;
-  }
-
-  private hmac(input: string): string {
-    return createHmac('sha256', this.envOr('PINTEREST_OAUTH_STATE_SECRET')!).update(input).digest('hex');
-  }
-
   // ─── Pinterest API helpers ────────────────────────────────────────────────
 
   /**
@@ -345,11 +281,6 @@ export class PinterestOauthService {
   }
 
   // ─── Env helpers ──────────────────────────────────────────────────────────
-
-  private envOr(name: string): string | undefined {
-    const v = process.env[name];
-    return v && v.length > 0 ? v : undefined;
-  }
 
   private requireConfigured(): void {
     if (!this.isConfigured()) {

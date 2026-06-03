@@ -1,6 +1,5 @@
-import { BadRequestException, Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Redis } from 'ioredis';
 import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
@@ -8,13 +7,7 @@ import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
-
-interface StatePayload {
-  organizationId: string;
-  userId: string;
-  nonce: string;
-  expiresAt: number;
-}
+import { AuthCodeOauthBaseService } from './authCodeOauthBase.service.js';
 
 interface SlackOAuthV2Response {
   ok: boolean;
@@ -28,7 +21,6 @@ interface SlackOAuthV2Response {
   authed_user?: { id: string; access_token?: string };
 }
 
-const STATE_TTL_MS = 10 * 60 * 1000; // 10 min
 const SLACK_OAUTH_AUTHORIZE_URL = 'https://slack.com/oauth/v2/authorize';
 const SLACK_OAUTH_ACCESS_URL = 'https://slack.com/api/oauth.v2.access';
 
@@ -38,8 +30,9 @@ const SLACK_OAUTH_ACCESS_URL = 'https://slack.com/api/oauth.v2.access';
 const REQUESTED_BOT_SCOPES = ['chat:write', 'chat:write.public'];
 
 @Injectable()
-export class SlackOauthService {
-  private readonly logger = new Logger(SlackOauthService.name);
+export class SlackOauthService extends AuthCodeOauthBaseService {
+  protected readonly statePrefix = 'slack';
+  protected readonly stateSecretEnvVar = 'SLACK_OAUTH_STATE_SECRET';
 
   constructor(
     @InjectRepository(Connector, 'read')
@@ -51,7 +44,13 @@ export class SlackOauthService {
     private readonly secretRefService: SecretRefService,
     private readonly events: KFEventEmitterV2,
     @Inject(IB_REDIS_CLIENT) private readonly redis: Redis,
-  ) {}
+  ) {
+    super();
+  }
+
+  protected claimStateNonce(key: string, ttlSeconds: number): Promise<string | null> {
+    return this.redis.set(key, '1', 'EX', ttlSeconds, 'NX');
+  }
 
   /**
    * Returns true when the deployment has the SLACK_CLIENT_ID/SECRET +
@@ -139,69 +138,6 @@ export class SlackOauthService {
     return { connectorInstanceId: saved.connectorInstanceId, workspaceName: exchange.team.name };
   }
 
-  // ─── State token helpers ──────────────────────────────────────────────────
-
-  private mintState(input: { organizationId: string; userId: string }): string {
-    const payload: StatePayload = {
-      organizationId: input.organizationId,
-      userId: input.userId,
-      nonce: randomBytes(16).toString('hex'),
-      expiresAt: Date.now() + STATE_TTL_MS,
-    };
-    const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
-    const sig = this.hmac(body);
-    return `${body}.${sig}`;
-  }
-
-  private async verifyState(state: string | undefined): Promise<StatePayload> {
-    if (!state || typeof state !== 'string') {
-      throw new BadRequestException({ code: 'OAUTH_STATE_INVALID', message: 'state missing' });
-    }
-    const dot = state.indexOf('.');
-    if (dot <= 0 || dot === state.length - 1) {
-      throw new BadRequestException({ code: 'OAUTH_STATE_INVALID', message: 'state malformed' });
-    }
-    const body = state.slice(0, dot);
-    const sig = state.slice(dot + 1);
-    const expected = this.hmac(body);
-
-    const sigBuf = Buffer.from(sig);
-    const expectedBuf = Buffer.from(expected);
-    if (sigBuf.length !== expectedBuf.length || !timingSafeEqual(sigBuf, expectedBuf)) {
-      throw new BadRequestException({ code: 'OAUTH_STATE_INVALID', message: 'state signature mismatch' });
-    }
-
-    let payload: StatePayload;
-    try {
-      payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as StatePayload;
-    } catch {
-      throw new BadRequestException({ code: 'OAUTH_STATE_INVALID', message: 'state payload unparseable' });
-    }
-    if (!payload?.organizationId || !payload?.userId || typeof payload.expiresAt !== 'number' || typeof payload.nonce !== 'string' || !payload.nonce) {
-      // nonce MUST be a non-empty string — it keys the single-use Redis claim
-      // below. Without this guard a missing/non-string nonce would build the
-      // key `kf:oauth:slack:state:undefined`, collapsing every such request onto
-      // one shared claim slot (mirror airtable/shopify which already guard).
-      throw new BadRequestException({ code: 'OAUTH_STATE_INVALID', message: 'state payload incomplete' });
-    }
-    if (payload.expiresAt < Date.now()) {
-      throw new BadRequestException({ code: 'OAUTH_STATE_EXPIRED' });
-    }
-
-    // SECURITY (audit 2026-05-21 svc-Vuln-4): single-use state enforcement.
-    // See googleOauth.service.ts verifyState for the rationale — same pattern.
-    const ttlSeconds = Math.ceil(STATE_TTL_MS / 1000);
-    const claim = await this.redis.set(`kf:oauth:slack:state:${payload.nonce}`, '1', 'EX', ttlSeconds, 'NX');
-    if (claim === null) {
-      throw new BadRequestException({ code: 'OAUTH_STATE_REPLAYED', message: 'state already consumed' });
-    }
-    return payload;
-  }
-
-  private hmac(input: string): string {
-    return createHmac('sha256', this.envOr('SLACK_OAUTH_STATE_SECRET')!).update(input).digest('hex');
-  }
-
   // ─── Slack API helpers ────────────────────────────────────────────────────
 
   private async exchangeCode(code: string): Promise<SlackOAuthV2Response> {
@@ -226,11 +162,6 @@ export class SlackOauthService {
   }
 
   // ─── Env helpers ──────────────────────────────────────────────────────────
-
-  private envOr(name: string): string | undefined {
-    const v = process.env[name];
-    return v && v.length > 0 ? v : undefined;
-  }
 
   private requireConfigured(): void {
     if (!this.isConfigured()) {
