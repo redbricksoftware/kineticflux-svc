@@ -22,9 +22,25 @@ interface MembershipRepoMock {
 }
 
 function userRepoStub(rows: User[]): Repository<User> {
+  // findActiveByEmail now uses a QueryBuilder with a LOWER(emailOrUserName) =
+  // LOWER(:email) predicate (H3 case-insensitive login). The QB stub captures
+  // the :email param and resolves getOne() with a case-insensitive match,
+  // mirroring the functional unique index UQ_users_emailOrUserName.
+  const makeEmailQb = () => {
+    let emailParam = '';
+    const qb = {
+      where: jest.fn((_sql: string, params?: { email?: string }) => {
+        emailParam = params?.email ?? '';
+        return qb;
+      }),
+      getOne: jest.fn(() => Promise.resolve(rows.find((r) => r.emailOrUserName.toLowerCase() === emailParam.toLowerCase()) ?? null)),
+    };
+    return qb;
+  };
   return {
     find: jest.fn(() => Promise.resolve(rows)),
     findOne: jest.fn((opts: { where: Partial<User> }) => Promise.resolve(rows.find((r) => Object.entries(opts.where).every(([k, v]) => r[k as keyof User] === v)) ?? null)),
+    createQueryBuilder: jest.fn(() => makeEmailQb()),
   } as unknown as Repository<User>;
 }
 
@@ -71,6 +87,14 @@ describe('UserService', () => {
     const userRepo = userRepoStub([{ ...u, isAccountActive: false }]);
     const sut = new UserService(userRepo, asMembershipRepo(membershipRepoStub([]).repo));
     expect(await sut.findActiveByEmail('a@b')).toBeNull();
+  });
+
+  it('findActiveByEmail is case-insensitive (H3)', async () => {
+    const mixedCase: User = { ...u, emailOrUserName: 'Jane@Acme.com' } as User;
+    const userRepo = userRepoStub([mixedCase]);
+    const sut = new UserService(userRepo, asMembershipRepo(membershipRepoStub([]).repo));
+    expect(await sut.findActiveByEmail('jane@acme.com')).toBe(mixedCase);
+    expect(await sut.findActiveByEmail('JANE@ACME.COM')).toBe(mixedCase);
   });
 
   describe('computeUserPermissions', () => {

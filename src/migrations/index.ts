@@ -8,6 +8,7 @@ import { AddAdrollOneloginAuthTypes1780235864000 } from './1780235864000-AddAdro
 import { AddRunProvenanceColumns1780235865000 } from './1780235865000-AddRunProvenanceColumns.js';
 import { Wave2DdlAlignment1780235866000 } from './1780235866000-Wave2DdlAlignment.js';
 import { DbOptimizationWave1780235867000 } from './1780235867000-DbOptimizationWave.js';
+import { CaseInsensitiveEmailUnique1780235868000 } from './1780235868000-CaseInsensitiveEmailUnique.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -26,4 +27,5 @@ export const MIGRATIONS = [
   AddRunProvenanceColumns1780235865000,
   Wave2DdlAlignment1780235866000,
   DbOptimizationWave1780235867000,
+  CaseInsensitiveEmailUnique1780235868000,
 ];

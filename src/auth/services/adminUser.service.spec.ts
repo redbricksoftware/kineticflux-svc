@@ -59,6 +59,7 @@ interface RecordingQb<T> {
   getParameters: jest.Mock;
   getManyAndCount: jest.Mock;
   getRawMany: jest.Mock;
+  getOne: jest.Mock;
 }
 
 function makeQb<T>(result: QbResult<T>): RecordingQb<T> {
@@ -82,6 +83,7 @@ function makeQb<T>(result: QbResult<T>): RecordingQb<T> {
     getParameters: jest.fn(),
     getManyAndCount: jest.fn(),
     getRawMany: jest.fn(),
+    getOne: jest.fn(),
   };
   const recordWhere = (sql: string, params?: Record<string, unknown>): RecordingQb<T> => {
     self.whereClauses.push({ sql, params });
@@ -104,6 +106,8 @@ function makeQb<T>(result: QbResult<T>): RecordingQb<T> {
   self.getParameters.mockImplementation(() => ({}));
   self.getManyAndCount.mockImplementation(() => Promise.resolve([self.result.rows, self.result.total] as const));
   self.getRawMany.mockImplementation(() => Promise.resolve(self.result.raw ?? []));
+  // create()'s case-insensitive dup-check uses .getOne(); first row models a hit.
+  self.getOne.mockImplementation(() => Promise.resolve(self.result.rows[0] ?? null));
   return self;
 }
 
@@ -263,8 +267,9 @@ describe('AdminUserService', () => {
   });
 
   it('create hashes password, sets userVerified=true, saves, returns user', async () => {
-    const { sut, userRepo, userReadRepo } = build();
-    userReadRepo.findOne = jest.fn(() => Promise.resolve(null)); // no email collision
+    // build() seeds no users, so the case-insensitive dup-check QB (getOne)
+    // resolves null — no email collision.
+    const { sut, userRepo } = build();
 
     const out = await sut.create({
       emailOrUserName: 'new@b',
@@ -280,12 +285,12 @@ describe('AdminUserService', () => {
     expect(out.emailOrUserName).toBe('new@b');
   });
 
-  it('create throws Conflict on duplicate email', async () => {
+  it('create throws Conflict on duplicate email, case-insensitively (H3)', async () => {
     const existing: User = {
       userId: 'u-existing',
-      emailOrUserName: 'new@b',
+      emailOrUserName: 'New@B',
     } as User;
-    const { sut } = build([existing]);
+    const { sut, userReadRepo } = build([existing]);
     await expect(
       sut.create({
         emailOrUserName: 'new@b',
@@ -293,6 +298,10 @@ describe('AdminUserService', () => {
         temporaryPassword: 'longenough',
       }),
     ).rejects.toBeInstanceOf(ConflictException);
+    // The dup-check matches case-insensitively via LOWER(emailOrUserName) =
+    // LOWER(:email), so it hits the functional unique index.
+    const qb = userReadRepo.qbCalls[0];
+    expect(qb.whereClauses[0]?.sql).toMatch(/LOWER\(u\.emailOrUserName\)\s*=\s*LOWER/i);
   });
 
   it('get throws NotFound when missing', async () => {
