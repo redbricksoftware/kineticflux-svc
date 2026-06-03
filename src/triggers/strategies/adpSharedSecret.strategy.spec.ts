@@ -153,5 +153,21 @@ describe('AdpSharedSecretStrategy', () => {
       });
       expect(result.ok).toBe(true);
     });
+
+    it('rejects a future timestamp beyond replayWindowSeconds + 60s as REPLAY_WINDOW_EXPIRED (Math.abs branch)', () => {
+      // Math.abs in the drift calculation means timestamps far in the FUTURE
+      // (e.g. clock-skew attacks or replays with a future-dated header) are
+      // also rejected. This covers the positive-drift branch of |now - ts| > window.
+      const futureTs = new Date(Date.now() + 360_000).toISOString(); // 6 min in future (> 5 min window)
+      const result = strategy.verify({
+        secret,
+        rawBody: body,
+        headers: { authorization: `Bearer ${secret}`, [TIMESTAMP_HEADER.toLowerCase()]: futureTs },
+        timestampHeader: TIMESTAMP_HEADER,
+        replayWindowSeconds: 300,
+        signatureHeader: 'X-Adp-Signature',
+      });
+      expect(result).toEqual({ ok: false, reason: 'REPLAY_WINDOW_EXPIRED' });
+    });
   });
 });

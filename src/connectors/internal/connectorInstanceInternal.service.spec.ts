@@ -1,5 +1,5 @@
 import type { Repository } from 'typeorm';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Logger, NotFoundException } from '@nestjs/common';
 import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, FlowRun, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM, StandardFields } from '@kineticflux/shared-dto';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { ConnectorInstanceInternalService } from './connectorInstanceInternal.service.js';
@@ -1471,8 +1471,10 @@ describe('ConnectorInstanceInternalService', () => {
     }
 
     let envBackup: Record<string, string | undefined> = {};
+    let warnSpy: jest.SpyInstance;
 
     beforeEach(() => {
+      warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
       envBackup = {
         JIRA_OAUTH_CLIENT_ID: process.env['JIRA_OAUTH_CLIENT_ID'],
         JIRA_OAUTH_CLIENT_SECRET: process.env['JIRA_OAUTH_CLIENT_SECRET'],
@@ -1482,6 +1484,7 @@ describe('ConnectorInstanceInternalService', () => {
     });
 
     afterEach(() => {
+      jest.restoreAllMocks();
       for (const [k, v] of Object.entries(envBackup)) {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
@@ -1518,7 +1521,7 @@ describe('ConnectorInstanceInternalService', () => {
       expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('fresh-jira-token');
     });
 
-    it('falls back to stored tokens when env vars are not configured', async () => {
+    it('falls back to stored tokens when env vars are not configured and emits a WARN', async () => {
       delete process.env['JIRA_OAUTH_CLIENT_ID'];
       delete process.env['JIRA_OAUTH_CLIENT_SECRET'];
       const instance = buildJiraInstance();
@@ -1528,6 +1531,8 @@ describe('ConnectorInstanceInternalService', () => {
       expect(jiraRefreshFn).not.toHaveBeenCalled();
       expect(vaultWriteFn).not.toHaveBeenCalled();
       expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('old-jira-access');
+      // A misconfigured deployment serving stale tokens must be visible in logs.
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(INSTANCE_ID));
     });
 
     it('throws BadRequestException when cloudId is missing from metadata', async () => {
@@ -1566,8 +1571,10 @@ describe('ConnectorInstanceInternalService', () => {
     }
 
     let envBackup: Record<string, string | undefined> = {};
+    let warnSpy: jest.SpyInstance;
 
     beforeEach(() => {
+      warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
       envBackup = {
         QUICKBOOKS_OAUTH_CLIENT_ID: process.env['QUICKBOOKS_OAUTH_CLIENT_ID'],
         QUICKBOOKS_OAUTH_CLIENT_SECRET: process.env['QUICKBOOKS_OAUTH_CLIENT_SECRET'],
@@ -1577,6 +1584,7 @@ describe('ConnectorInstanceInternalService', () => {
     });
 
     afterEach(() => {
+      jest.restoreAllMocks();
       for (const [k, v] of Object.entries(envBackup)) {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
@@ -1612,7 +1620,7 @@ describe('ConnectorInstanceInternalService', () => {
       expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('fresh-qbo-token');
     });
 
-    it('falls back to stored tokens when env vars are not configured', async () => {
+    it('falls back to stored tokens when env vars are not configured and emits a WARN', async () => {
       delete process.env['QUICKBOOKS_OAUTH_CLIENT_ID'];
       delete process.env['QUICKBOOKS_OAUTH_CLIENT_SECRET'];
       const instance = buildQboInstance();
@@ -1622,6 +1630,7 @@ describe('ConnectorInstanceInternalService', () => {
       expect(quickbooksRefreshFn).not.toHaveBeenCalled();
       expect(vaultWriteFn).not.toHaveBeenCalled();
       expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('old-qbo-access');
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(INSTANCE_ID));
     });
   });
 
@@ -1649,8 +1658,10 @@ describe('ConnectorInstanceInternalService', () => {
     }
 
     let envBackup: Record<string, string | undefined> = {};
+    let warnSpy: jest.SpyInstance;
 
     beforeEach(() => {
+      warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
       envBackup = {
         ZOOM_OAUTH_CLIENT_ID: process.env['ZOOM_OAUTH_CLIENT_ID'],
         ZOOM_OAUTH_CLIENT_SECRET: process.env['ZOOM_OAUTH_CLIENT_SECRET'],
@@ -1660,6 +1671,7 @@ describe('ConnectorInstanceInternalService', () => {
     });
 
     afterEach(() => {
+      jest.restoreAllMocks();
       for (const [k, v] of Object.entries(envBackup)) {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
@@ -1695,7 +1707,7 @@ describe('ConnectorInstanceInternalService', () => {
       expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('fresh-zoom-token');
     });
 
-    it('falls back to stored tokens when env vars are not configured', async () => {
+    it('falls back to stored tokens when env vars are not configured and emits a WARN', async () => {
       delete process.env['ZOOM_OAUTH_CLIENT_ID'];
       delete process.env['ZOOM_OAUTH_CLIENT_SECRET'];
       const instance = buildZoomInstance();
@@ -1705,6 +1717,7 @@ describe('ConnectorInstanceInternalService', () => {
       expect(zoomRefreshFn).not.toHaveBeenCalled();
       expect(vaultWriteFn).not.toHaveBeenCalled();
       expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('old-zoom-access');
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(INSTANCE_ID));
     });
   });
 
@@ -1731,8 +1744,10 @@ describe('ConnectorInstanceInternalService', () => {
     }
 
     let envBackup: Record<string, string | undefined> = {};
+    let warnSpy: jest.SpyInstance;
 
     beforeEach(() => {
+      warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
       envBackup = {
         XERO_OAUTH_CLIENT_ID: process.env['XERO_OAUTH_CLIENT_ID'],
         XERO_OAUTH_CLIENT_SECRET: process.env['XERO_OAUTH_CLIENT_SECRET'],
@@ -1742,6 +1757,7 @@ describe('ConnectorInstanceInternalService', () => {
     });
 
     afterEach(() => {
+      jest.restoreAllMocks();
       for (const [k, v] of Object.entries(envBackup)) {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
@@ -1777,7 +1793,7 @@ describe('ConnectorInstanceInternalService', () => {
       expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('fresh-xero-token');
     });
 
-    it('falls back to stored tokens when env vars are not configured', async () => {
+    it('falls back to stored tokens when env vars are not configured and emits a WARN', async () => {
       delete process.env['XERO_OAUTH_CLIENT_ID'];
       delete process.env['XERO_OAUTH_CLIENT_SECRET'];
       const instance = buildXeroInstance();
@@ -1787,6 +1803,7 @@ describe('ConnectorInstanceInternalService', () => {
       expect(xeroRefreshFn).not.toHaveBeenCalled();
       expect(vaultWriteFn).not.toHaveBeenCalled();
       expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('old-xero-access');
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(INSTANCE_ID));
     });
   });
 });

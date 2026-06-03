@@ -38,6 +38,14 @@ interface JiraTokenResponse {
  * The caller MUST persist the new refreshToken back to Vault after a successful
  * grant — failing to do so means the next refresh will fail with the stale token.
  *
+ * IMPORTANT — credential transport: Atlassian requires credentials in the
+ * **request body** as `client_id` / `client_secret` parameters, NOT in an
+ * HTTP Basic `Authorization` header. This is the documented Atlassian pattern
+ * (see `JiraOauthService.exchangeCode` in `jiraOauth.service.ts` for the
+ * initial-code-exchange precedent). Do NOT "normalize" this to HTTP Basic
+ * auth like the Intuit/Zoom/Xero siblings use — Atlassian rejects Basic auth
+ * on this endpoint.
+ *
  * SECURITY: clientSecret / refreshToken / accessToken are never logged. The
  * token endpoint host is fixed (`auth.atlassian.com`), so there is no SSRF
  * surface here.

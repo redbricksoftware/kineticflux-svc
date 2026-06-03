@@ -115,4 +115,20 @@ describe('HmacSha256Strategy', () => {
     });
     expect(result).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
   });
+
+  it('rejects a future timestamp beyond replayWindowSeconds + 60s as REPLAY_WINDOW_EXPIRED (Math.abs branch)', () => {
+    // Math.abs in the drift calculation means timestamps far in the FUTURE
+    // (e.g. clock-skew attacks or replays with a future-dated header) are
+    // also rejected. This covers the positive-drift branch of |now - ts| > window.
+    const futureTs = new Date(Date.now() + 360_000).toISOString(); // 6 min in future (> 5 min window)
+    const result = strategy.verify({
+      secret,
+      rawBody: body,
+      headers: { 'x-kf-signature': 'sha256=ignored', 'x-kf-timestamp': futureTs },
+      timestampHeader: 'X-Kf-Timestamp',
+      replayWindowSeconds: 300,
+      signatureHeader: 'X-Kf-Signature',
+    });
+    expect(result).toEqual({ ok: false, reason: 'REPLAY_WINDOW_EXPIRED' });
+  });
 });

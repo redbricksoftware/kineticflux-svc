@@ -2227,6 +2227,7 @@ export class ConnectorInstanceInternalService {
       // Deployment is not configured for server-side Jira OAuth refresh — return
       // the stored tokens as-is (backward-compatible for deployments that use a
       // different OAuth app model or have not yet set the env vars).
+      this.logger.warn(`Jira token refresh skipped for ConnectorInstance ${connectorInstanceId}: JIRA_OAUTH_CLIENT_ID/JIRA_OAUTH_CLIENT_SECRET not configured — serving stored token (may be stale)`);
       return { cloudId: merged.cloudId, accessToken: merged.accessToken, refreshToken: merged.refreshToken };
     }
 
@@ -2286,6 +2287,7 @@ export class ConnectorInstanceInternalService {
     const clientSecret = process.env['XERO_OAUTH_CLIENT_SECRET'];
 
     if (!clientId || !clientSecret) {
+      this.logger.warn(`Xero token refresh skipped for ConnectorInstance ${connectorInstanceId}: XERO_OAUTH_CLIENT_ID/XERO_OAUTH_CLIENT_SECRET not configured — serving stored token (may be stale)`);
       return { tenantId: merged.tenantId, accessToken: merged.accessToken, refreshToken: merged.refreshToken };
     }
 
@@ -2343,6 +2345,7 @@ export class ConnectorInstanceInternalService {
     const clientSecret = process.env['QUICKBOOKS_OAUTH_CLIENT_SECRET'];
 
     if (!clientId || !clientSecret) {
+      this.logger.warn(`QuickBooks token refresh skipped for ConnectorInstance ${connectorInstanceId}: QUICKBOOKS_OAUTH_CLIENT_ID/QUICKBOOKS_OAUTH_CLIENT_SECRET not configured — serving stored token (may be stale)`);
       return { realmId: merged.realmId, accessToken: merged.accessToken, refreshToken: merged.refreshToken };
     }
 
@@ -2427,6 +2430,7 @@ export class ConnectorInstanceInternalService {
     const clientSecret = process.env['ZOOM_OAUTH_CLIENT_SECRET'];
 
     if (!clientId || !clientSecret) {
+      this.logger.warn(`Zoom token refresh skipped for ConnectorInstance ${connectorInstanceId}: ZOOM_OAUTH_CLIENT_ID/ZOOM_OAUTH_CLIENT_SECRET not configured — serving stored token (may be stale)`);
       return {
         userId: merged.userId,
         accountId: merged.accountId,
