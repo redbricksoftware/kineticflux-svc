@@ -71,6 +71,8 @@ export type VaultClientMock = {
   kvReadVersion: jest.MockedFunction<VaultClient['kvReadVersion']>;
   kvRollback: jest.MockedFunction<VaultClient['kvRollback']>;
   kvDestroyVersions: jest.MockedFunction<VaultClient['kvDestroyVersions']>;
+  kvWriteCustomMetadata: jest.MockedFunction<VaultClient['kvWriteCustomMetadata']>;
+  kvReadCustomMetadata: jest.MockedFunction<VaultClient['kvReadCustomMetadata']>;
   identityCreateEntity: jest.MockedFunction<VaultClient['identityCreateEntity']>;
   tokenCreate: jest.MockedFunction<VaultClient['tokenCreate']>;
   // Legacy read/write/delete included for completeness.
@@ -90,6 +92,8 @@ function makeVaultClientMock(): VaultClientMock {
     kvReadVersion: jest.fn().mockResolvedValue({ value: 'plaintext', version: 1 }),
     kvRollback: jest.fn().mockResolvedValue(undefined),
     kvDestroyVersions: jest.fn().mockResolvedValue(undefined),
+    kvWriteCustomMetadata: jest.fn().mockResolvedValue(undefined),
+    kvReadCustomMetadata: jest.fn().mockResolvedValue({}),
     identityCreateEntity: jest.fn().mockResolvedValue({ entityId: 'vault-entity-id' }),
     tokenCreate: jest.fn().mockResolvedValue({ clientToken: 'test-child-token' }),
     read: jest.fn().mockResolvedValue('value'),

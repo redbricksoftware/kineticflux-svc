@@ -179,43 +179,37 @@ describe('VaultEventBusService', () => {
   });
 
   // -------------------------------------------------------------------------
-  // 5. Shares stripped from rotation.completed in buffer replay but present
-  //    in live delivery
+  // 5. Vault SSE is METADATA-ONLY — share material never traverses the stream,
+  //    on EITHER the live write OR the buffered replay, for ANY event type (V1).
+  //    Recovery shares are delivered exclusively in the HTTP response body.
   // -------------------------------------------------------------------------
 
-  describe('rotation.completed shares security', () => {
-    it('delivers shares to live subscriber on first publish', () => {
+  describe('vault SSE is metadata-only (shares never on the wire)', () => {
+    it('strips shares from the LIVE rotation.completed delivery (the V1 leak fix)', () => {
       const res = makeMockRes();
       svc.subscribe('org-A', res as unknown as Response);
 
       svc.publish('org-A', 'rotation.completed', {
         operationId: 'op-1',
         shares: ['share-A', 'share-B'],
+        threshold: 3,
+        totalShares: 5,
         kekVersion: 2,
       });
 
       expect(res.write).toHaveBeenCalledTimes(1);
       const written = res.write.mock.calls[0][0];
-      expect(written).toContain('share-A');
+      // Share material must NOT appear in the live wire frame.
+      expect(written).not.toContain('share-A');
+      expect(written).not.toContain('share-B');
+      expect(written).not.toContain('shares');
+      // Metadata still flows so the wizard can track the operation.
+      expect(written).toContain('kekVersion');
+      expect(written).toContain('totalShares');
+      expect(written).toContain('threshold');
     });
 
     it('strips shares from the buffered rotation.completed payload on replay', () => {
-      // First publish — live delivery (no subscriber yet)
-      svc.publish('org-A', 'rotation.completed', {
-        operationId: 'op-1',
-        shares: ['share-A', 'share-B'],
-        kekVersion: 2,
-      });
-
-      // Late subscriber replays via lastEventId for an event before this one
-      // Publish a dummy first so we can use it as the replay anchor
-      // Actually let's set up more cleanly: publish 2 events, replay after first
-
-      // org-vault-1 is the rotation.completed — subscribe with no lastEventId,
-      // then publish a second event to confirm replay path
-      // For the replay: subscribe after event 0 (not in buffer) — we need the
-      // subscriber to receive event 1 (rotation.completed) via replay.
-      // Publish a "before" event first:
       const svc2 = new VaultEventBusService();
       svc2.publish('org-A', 'rotation.progress', {}); // org-vault-1
       svc2.publish('org-A', 'rotation.completed', {
@@ -236,28 +230,32 @@ describe('VaultEventBusService', () => {
       expect(written).toContain('kekVersion');
     });
 
-    it('includes shares for non-rotation.completed events', () => {
+    it('strips shares from ALL event types, not just rotation.completed (live + replay)', () => {
+      // Live delivery for a non-rotation.completed event must also be share-free.
+      const liveRes = makeMockRes();
+      svc.subscribe('org-A', liveRes as unknown as Response);
       svc.publish('org-A', 'recovery.completed', {
         operationId: 'op-1',
         shares: ['share-X'],
+        totalShares: 4,
       });
+      const liveWritten = liveRes.write.mock.calls[0][0];
+      expect(liveWritten).not.toContain('share-X');
+      expect(liveWritten).not.toContain('shares');
+      expect(liveWritten).toContain('totalShares');
 
-      const res = makeMockRes();
-      svc.subscribe('org-A', res as unknown as Response, 'org-vault-0');
-      // No match for org-vault-0, so no replay. Let's subscribe fresh then publish
-
+      // Replay for the same event type must also be share-free.
       const svc2 = new VaultEventBusService();
       svc2.publish('org-A', 'rotation.progress', {}); // anchor at org-vault-1
-      svc2.publish('org-A', 'recovery.completed', {
-        shares: ['share-X'],
-      }); // org-vault-2 — NOT rotation.completed so shares NOT stripped
+      svc2.publish('org-A', 'recovery.completed', { shares: ['share-X'], totalShares: 4 }); // org-vault-2
 
       const lateRes = makeMockRes();
       svc2.subscribe('org-A', lateRes as unknown as Response, 'org-vault-1');
 
       expect(lateRes.write).toHaveBeenCalledTimes(1);
       const written = lateRes.write.mock.calls[0][0];
-      expect(written).toContain('share-X');
+      expect(written).not.toContain('share-X');
+      expect(written).not.toContain('shares');
     });
   });
 

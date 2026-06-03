@@ -560,4 +560,138 @@ describe('VaultClient', () => {
       );
     });
   });
+
+  // ---------------------------------------------------------------------------
+  // V1 — Vault path-segment encoding (traversal / injection hardening)
+  // ---------------------------------------------------------------------------
+
+  describe('path-segment encoding', () => {
+    it('percent-encodes special characters in each KV path segment while preserving /', async () => {
+      const recordAccess = makeRecordAccess();
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
+      fetchSpy.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ data: { data: { value: 'v' }, metadata: { version: 1 } } }),
+        text: () => Promise.resolve(''),
+      });
+
+      // A ref id carrying a '?' and a space must not be able to inject a query
+      // string or break the path — each SEGMENT is encoded, the '/' kept.
+      await client.kvReadVersion('orgs/org 1/ref?x=1');
+
+      const [url] = fetchSpy.mock.calls[0];
+      expect(url).toBe('http://v/v1/secret/data/orgs/org%201/ref%3Fx%3D1');
+      // The raw special chars must NOT appear unencoded in the path.
+      expect(url).not.toContain('ref?x=1');
+    });
+
+    it('encodes a Transit key name with a special character (single segment)', async () => {
+      const recordAccess = makeRecordAccess();
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
+      fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: () => Promise.resolve({}), text: () => Promise.resolve('') });
+
+      await client.transitRotateKey('org-kek-a b');
+
+      const [url] = fetchSpy.mock.calls[0];
+      expect(url).toBe('http://v/v1/transit/keys/org-kek-a%20b/rotate');
+    });
+
+    it('rejects an empty path segment (leading/trailing/double slash) before calling Vault', async () => {
+      const recordAccess = makeRecordAccess();
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
+
+      await expect(client.kvReadVersion('orgs//ref')).rejects.toMatchObject({ status: 500 });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('rejects a Transit key name containing a / before calling Vault', async () => {
+      const recordAccess = makeRecordAccess();
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
+
+      await expect(client.transitEncrypt('org/evil', Buffer.from('x'))).rejects.toMatchObject({ status: 500 });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // V1 — Vault JSON response-shape validation (malformed/tampered body → typed)
+  // ---------------------------------------------------------------------------
+
+  describe('response-shape validation', () => {
+    it('kvReadVersion throws a typed 500 when the value is missing from the body', async () => {
+      const recordAccess = makeRecordAccess();
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
+      // 200 OK but data.data.value absent — must not feed undefined into crypto.
+      fetchSpy.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ data: { data: {}, metadata: { version: 1 } } }),
+        text: () => Promise.resolve(''),
+      });
+
+      await expect(client.kvReadVersion('orgs/org-1/sr-1')).rejects.toMatchObject({ status: 500 });
+    });
+
+    it('kvReadVersion throws when metadata.version is the wrong type', async () => {
+      const recordAccess = makeRecordAccess();
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
+      fetchSpy.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ data: { data: { value: 'x' }, metadata: { version: 'not-a-number' } } }),
+        text: () => Promise.resolve(''),
+      });
+
+      await expect(client.kvReadVersion('orgs/org-1/sr-1')).rejects.toMatchObject({ status: 500 });
+    });
+
+    it('transitDecrypt throws a typed 500 when data.plaintext is missing (never decrypts garbage)', async () => {
+      const recordAccess = makeRecordAccess();
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
+      fetchSpy.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ data: {} }),
+        text: () => Promise.resolve(''),
+      });
+
+      await expect(client.transitDecrypt('org-kek-1', 'vault:v1:CT', { childToken: 'hvs.child' })).rejects.toMatchObject({ status: 500 });
+    });
+
+    it('transitEncrypt throws a typed 500 when the body is not an object', async () => {
+      const recordAccess = makeRecordAccess();
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
+      fetchSpy.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve('a tampered string body'),
+        text: () => Promise.resolve(''),
+      });
+
+      await expect(client.transitEncrypt('org-kek-1', Buffer.from('x'))).rejects.toMatchObject({ status: 500 });
+    });
+
+    it('tokenCreate throws a typed 500 when auth.client_token is missing', async () => {
+      const recordAccess = makeRecordAccess();
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
+      fetchSpy.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ auth: {} }),
+        text: () => Promise.resolve(''),
+      });
+
+      await expect(client.tokenCreate({ policies: ['p'], metadata: {}, ttlSeconds: 60 })).rejects.toMatchObject({ status: 500 });
+    });
+  });
 });

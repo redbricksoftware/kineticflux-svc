@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, InternalServerErrorException, Logger, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, LessThan, Not, Repository } from 'typeorm';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -25,6 +25,14 @@ import { generatePlatformOrgToken } from '../utils/tokenGenerator.util.js';
 import { assertOrgTokenEntropy } from '../utils/tokenEntropy.util.js';
 import { computeAdvisoryLockKey } from '../utils/advisoryLock.util.js';
 import { split, combine } from 'shamir-secret-sharing';
+
+/**
+ * Vault KV custom_metadata key under which the migration task records the
+ * pre-migration KV version of a SecretRef path. The MigrationSweeperService
+ * reads this to roll a stuck MIGRATING row back to the EXACT prior version
+ * rather than guessing `latest - 1`. Non-secret (an integer version string).
+ */
+export const PRE_MIGRATION_VERSION_META_KEY = 'kf_pre_migration_version';
 
 export interface InitOrgVaultResult {
   orgVaultId: string;
@@ -158,6 +166,8 @@ export interface MigrateAcceptedResult {
 
 @Injectable()
 export class OrgVaultService {
+  private readonly logger = new Logger(OrgVaultService.name);
+
   constructor(
     @InjectRepository(OrganizationVault)
     private readonly orgVaultWrite: Repository<OrganizationVault>,
@@ -211,6 +221,30 @@ export class OrgVaultService {
         message: 'Vault is STRANDED — its Transit key was removed (typically a dev re-init). Operator must run the vault-dev-reinit.md cascade before further operations.',
       });
     }
+  }
+
+  /**
+   * Assert that a load-bearing crypto field (canary ciphertext, wrapped DEK,
+   * per-ref kekVersion, transit key name) is present before it is fed into a
+   * derive/decrypt path. Replaces the non-null `!` assertions the V1 review
+   * flagged: a missing field here means the persisted vault/ref state violates an
+   * invariant (e.g. an ACTIVE vault with a null canary, or a PHASE2 ref with no
+   * wrappedDek) — that must fail LOUDLY with a typed 500 + structured `code`,
+   * never silently `undefined`-propagate into crypto where it would surface as an
+   * opaque decrypt error or a wrong result.
+   *
+   * Narrows `value` to NonNullable<T> on the happy path (so callers drop the `!`).
+   * The `code` identifies which invariant was violated; NO key material is
+   * included (PATTERN-NOLOG-SECRET) — `code` is a constant, not a value.
+   */
+  private assertCryptoField<T>(value: T, code: string): NonNullable<T> {
+    if (value === null || value === undefined) {
+      throw new InternalServerErrorException({
+        code,
+        message: 'A required vault crypto field is missing — the vault/ref row violates an integrity invariant.',
+      });
+    }
+    return value;
   }
 
   /**
@@ -395,7 +429,8 @@ export class OrgVaultService {
       // Step 3+4 — Derive K_derived_old and verify it against the canary, behind
       // the shared per-org brute-force lockout (P0.2). Throws 429 if locked out
       // BEFORE deriving; throws TOKEN_INVALID (422) on a canary mismatch.
-      const kOld = this.verifyTokenOrThrow(orgId, dto.currentToken, orgVault.canaryCiphertext!, orgVault.canaryExpected, () => {
+      const canaryCiphertext = this.assertCryptoField(orgVault.canaryCiphertext, 'VAULT_CANARY_MISSING');
+      const kOld = this.verifyTokenOrThrow(orgId, dto.currentToken, canaryCiphertext, orgVault.canaryExpected, () => {
         throw new UnprocessableEntityException('TOKEN_INVALID');
       });
 
@@ -515,7 +550,8 @@ export class OrgVaultService {
       // spam pending state and rotate Transit at will. Behind the shared per-org
       // brute-force lockout (P0.2): 429 if locked out (before any derivation),
       // TOKEN_INVALID (422) on a canary mismatch.
-      const kOld = this.verifyTokenOrThrow(orgId, dto.currentToken, orgVault.canaryCiphertext!, orgVault.canaryExpected, () => {
+      const canaryCiphertext = this.assertCryptoField(orgVault.canaryCiphertext, 'VAULT_CANARY_MISSING');
+      const kOld = this.verifyTokenOrThrow(orgId, dto.currentToken, canaryCiphertext, orgVault.canaryExpected, () => {
         throw new UnprocessableEntityException('TOKEN_INVALID');
       });
 
@@ -651,7 +687,8 @@ export class OrgVaultService {
       // Verify currentToken against the live canary, behind the shared per-org
       // brute-force lockout (P0.2): 429 if locked out (before deriving),
       // TOKEN_INVALID (422) on a canary mismatch.
-      const kOld = this.verifyTokenOrThrow(orgId, dto.currentToken, orgVault.canaryCiphertext!, orgVault.canaryExpected, () => {
+      const canaryCiphertext = this.assertCryptoField(orgVault.canaryCiphertext, 'VAULT_CANARY_MISSING');
+      const kOld = this.verifyTokenOrThrow(orgId, dto.currentToken, canaryCiphertext, orgVault.canaryExpected, () => {
         throw new UnprocessableEntityException('TOKEN_INVALID');
       });
 
@@ -685,7 +722,13 @@ export class OrgVaultService {
       // Transfer lock ownership to the async task — do NOT release in
       // this finally block on the happy path.
       releaseLockOnError = false;
-      this.runRotationTask(orgId, orgVault, kOld, kNew, pendingKekVersion, userId, operationId, lockKey).catch(() => {});
+      // Fire-and-forget: the task owns its own error handling + lock release, but
+      // log any error that still escapes (e.g. from its finally) so a background
+      // rotation failure is observable rather than silently swallowed. Identifiers
+      // + error only — never key material (PATTERN-NOLOG-SECRET).
+      this.runRotationTask(orgId, orgVault, kOld, kNew, pendingKekVersion, userId, operationId, lockKey).catch((err: unknown) => {
+        this.logger.error('runRotationTask escaped error', { orgId, operationId, err });
+      });
 
       return { operationId };
     } finally {
@@ -751,7 +794,8 @@ export class OrgVaultService {
               ttlSeconds: 60,
             });
             // Transit-decrypt wrappedDek → innerBlob.
-            const innerBlobRaw = await this.vaultClient.transitDecrypt(orgVault.transitKeyName, ref.wrappedDek!, { childToken: childTokenResult.clientToken });
+            const wrappedDek = this.assertCryptoField(ref.wrappedDek, 'SECRETREF_WRAPPED_DEK_MISSING');
+            const innerBlobRaw = await this.vaultClient.transitDecrypt(orgVault.transitKeyName, wrappedDek, { childToken: childTokenResult.clientToken });
             const innerBlobOldB64 = innerBlobRaw.toString('utf8');
             const innerBlobOld = unpackAesGcm(innerBlobOldB64);
             // AES-GCM-decrypt DEK with K_derived_old.
@@ -775,10 +819,17 @@ export class OrgVaultService {
       // Finalize: promote pending → current, bump kekVersion, set rotatedAt.
       await this.finalizeRotation(orgId, orgVault, pendingKekVersion);
 
-      // Bug #36 fix: atomically replace recovery_shares metadata so future
-      // Recover calls match the shares the user just saved. Done in a
-      // single transaction so no observer ever sees "0 shares" mid-swap.
-      // Include share metadata in the completed event if shares existed.
+      // Bug #36 fix: atomically replace recovery_shares METADATA so future
+      // Recover calls match the share set the user already saved at /rotate/preview.
+      // Done in a single transaction so no observer ever sees "0 shares" mid-swap.
+      //
+      // V1: we DO NOT re-split K_derived_new here. The metadata rows store only
+      // totalShares / threshold / holderHint (never share bytes), and the shares
+      // the user holds are the ones returned in the /rotate/preview HTTP response
+      // — any valid m-of-n share set reconstructs the same K_derived_new, so the
+      // preview shares stay valid after commit. Generating a fresh share set just
+      // to emit it over SSE was both dead work and a key-material exposure (SSE is
+      // metadata-only). Only share-count METADATA goes on the completed event.
       const oldShareRows = await this.recoveryShareWrite.find({
         where: { organizationId: orgId },
         order: { shareIndex: 'ASC' },
@@ -787,10 +838,6 @@ export class OrgVaultService {
       if (oldShareRows.length > 0) {
         const { totalShares, threshold } = oldShareRows[0];
         const holderHints = oldShareRows.map((r) => r.holderHint ?? undefined);
-
-        // Shamir-split K_derived_new for the new share set.
-        const rawShares: Uint8Array[] = await split(new Uint8Array(kNew.buffer, kNew.byteOffset, kNew.byteLength), totalShares, threshold);
-        const shares = rawShares.map((s) => Buffer.from(s).toString('base64'));
 
         await this.dataSource.transaction(async (m) => {
           await m.delete(this.recoveryShareWrite.target, { organizationId: orgId });
@@ -805,7 +852,8 @@ export class OrgVaultService {
           }
         });
 
-        sharesPayload = { shares, threshold, totalShares };
+        // Metadata only — NO share material on the SSE event (PATTERN-NOLOG-SECRET).
+        sharesPayload = { threshold, totalShares };
       }
 
       // Audit log.
@@ -831,12 +879,34 @@ export class OrgVaultService {
         ...sharesPayload,
       });
     } catch (err) {
+      const reason = err instanceof Error ? err.message : 'unknown';
+
+      // Persist a KEK_ROTATE failure audit row so a background rewrap failure is
+      // observable in the audit trail, not just on the (ephemeral) SSE stream.
+      // errorReason carries the failure cause only — NEVER any key material
+      // (PATTERN-NOLOG-SECRET). Best-effort: a logging failure must not mask the
+      // original error nor abort the finally-block lock release.
+      try {
+        await this.secretAccessLogWrite.save({
+          organizationId: orgId,
+          secretRefId: undefined,
+          actorType: SecretAccessActorTypeENUM.USER,
+          actorId: userId,
+          action: SecretAccessActionENUM.KEK_ROTATE,
+          source: SecretAccessSourceENUM.SVC,
+          succeeded: false,
+          errorReason: `commit-failed: ${reason}`,
+        });
+      } catch (auditErr) {
+        this.logger.error('runRotationTask: failed to write KEK_ROTATE failure audit row', { orgId, operationId, err: auditErr });
+      }
+
       // Publish rotation.failed.
       this.vaultEventBus.publish(orgId, 'rotation.failed', {
         operationId,
         rewrapped,
         total,
-        error: err instanceof Error ? err.message : 'unknown',
+        error: reason,
       });
     } finally {
       // Always release the advisory lock — the async task owns it now.
@@ -878,7 +948,8 @@ export class OrgVaultService {
       // Step 3 — Verify currentToken canary (K_derived_old), behind the shared
       // per-org brute-force lockout (P0.2): 429 if locked out (before deriving),
       // bare 422 on a canary mismatch (preserves the historical no-message form).
-      const kOld = this.verifyTokenOrThrow(orgId, dto.currentToken, orgVault.canaryCiphertext!, orgVault.canaryExpected, () => {
+      const canaryCiphertext = this.assertCryptoField(orgVault.canaryCiphertext, 'VAULT_CANARY_MISSING');
+      const kOld = this.verifyTokenOrThrow(orgId, dto.currentToken, canaryCiphertext, orgVault.canaryExpected, () => {
         throw new UnprocessableEntityException();
       });
 
@@ -1423,8 +1494,13 @@ export class OrgVaultService {
     const kDerivedSnapshot = Buffer.from(kDerived);
 
     // Step 4 — Generate operationId and spawn async task (fire-and-forget).
+    // Log any error that escapes the task's own internal handling so a
+    // background migration failure is observable. Identifiers + error only —
+    // never key material (PATTERN-NOLOG-SECRET).
     const operationId = crypto.randomUUID();
-    this.runMigrationTask(orgId, orgVault, kDerivedSnapshot, userId, operationId).catch(() => {});
+    this.runMigrationTask(orgId, orgVault, kDerivedSnapshot, userId, operationId).catch((err: unknown) => {
+      this.logger.error('runMigrationTask escaped error', { orgId, operationId, err });
+    });
 
     // Step 5 — Return 202 Accepted immediately.
     return { operationId };
@@ -1464,13 +1540,17 @@ export class OrgVaultService {
             if (!claim.affected) return;
 
             let prevVersion: number | null = null;
+            // Per-ref DEK lives only for this ref's wrap; zero it in a finally so
+            // it is overwritten even when a downstream Vault/DB call throws (parity
+            // with resolveSecretsForRun). Declared here so the finally can see it.
+            let dek: Buffer | undefined;
             try {
               // Step 3b — Read plaintext from Vault KV (latest version).
               const { value: plaintext, version } = await this.vaultClient.kvReadVersion(ref.vaultPath);
               prevVersion = version;
 
               // Step 3c — Generate a fresh DEK and encrypt the plaintext under it.
-              const dek = crypto.randomBytes(32);
+              dek = crypto.randomBytes(32);
               const valueCt = aesGcmEncrypt(Buffer.from(plaintext, 'utf8'), dek);
               const valueCtPacked = packAesGcm(valueCt);
 
@@ -1478,6 +1558,16 @@ export class OrgVaultService {
               const innerBlob = aesGcmEncrypt(dek, kDerived);
               const innerBlobPacked = packAesGcm(innerBlob);
               const wrappedDek = await this.vaultClient.transitEncrypt(orgVault.transitKeyName, Buffer.from(innerBlobPacked, 'utf8'));
+
+              // Step 3d.1 — Durably record the pre-migration KV version in Vault
+              // custom_metadata BEFORE overwriting the path. If the process crashes
+              // between the next write and the DB PHASE2 commit, the row is left in
+              // MIGRATING and the sweeper reads this back to roll the path to the
+              // EXACT prior version instead of guessing `latest - 1`. The value is a
+              // plain integer (non-secret).
+              if (prevVersion != null) {
+                await this.vaultClient.kvWriteCustomMetadata(ref.vaultPath, { [PRE_MIGRATION_VERSION_META_KEY]: String(prevVersion) });
+              }
 
               // Step 3e — Write ciphertext to Vault KV (creates a new version).
               await this.vaultClient.kvWriteVersion(ref.vaultPath, valueCtPacked);
@@ -1494,8 +1584,10 @@ export class OrgVaultService {
 
               // Step 3g — Best-effort destroy of the prior plaintext version (sweeper retries on failure).
               if (prevVersion != null) {
-                this.vaultClient.kvDestroyVersions(ref.vaultPath, [prevVersion]).catch(() => {
-                  /* sweeper handles */
+                this.vaultClient.kvDestroyVersions(ref.vaultPath, [prevVersion]).catch((destroyErr: unknown) => {
+                  // Sweeper handles the retry; log so the dangling-version condition is observable.
+                  // Identifiers + error only — never key material (PATTERN-NOLOG-SECRET).
+                  this.logger.warn('runMigrationTask: best-effort destroy of prior plaintext version failed (sweeper will retry)', { orgId, secretRefId: ref.secretRefId, prevVersion, err: destroyErr });
                 });
               }
 
@@ -1514,8 +1606,10 @@ export class OrgVaultService {
             } catch (err) {
               // Step 3i — Rollback: restore plaintext at prevVersion, reset ref to PHASE1.
               if (prevVersion != null) {
-                await this.vaultClient.kvRollback(ref.vaultPath, prevVersion).catch(() => {
-                  /* sweeper handles if this also fails */
+                await this.vaultClient.kvRollback(ref.vaultPath, prevVersion).catch((rollbackErr: unknown) => {
+                  // Sweeper handles the retry if this also fails; log so it's observable.
+                  // Identifiers + error only — never key material (PATTERN-NOLOG-SECRET).
+                  this.logger.warn('runMigrationTask: best-effort KV rollback failed (sweeper will retry)', { orgId, secretRefId: ref.secretRefId, prevVersion, err: rollbackErr });
                 });
               }
               await this.secretRefWrite.update(
@@ -1540,6 +1634,10 @@ export class OrgVaultService {
               });
 
               failedCount++;
+            } finally {
+              // Zero the per-ref DEK on both success and failure paths. The DEK is
+              // a fresh per-ref random key, never returned/referenced after this.
+              dek?.fill(0);
             }
           }),
         );
@@ -1564,6 +1662,11 @@ export class OrgVaultService {
         total,
         error: err instanceof Error ? err.message : 'unknown',
       });
+    } finally {
+      // Zero the K_derived snapshot once the migration task is fully done. This is
+      // a dedicated copy taken in migrate() (Buffer.from(cache)), NOT the cache
+      // buffer itself, so overwriting it here is safe and does not lock the vault.
+      kDerived.fill(0);
     }
   }
 
@@ -1658,7 +1761,8 @@ export class OrgVaultService {
       }
 
       // Step 4c: Phase 2 chain decrypt.
-      const kDerived = this.kDerivedCache.getForKekVersion(orgId, ref.kekVersion!);
+      const refKekVersion = this.assertCryptoField(ref.kekVersion, 'SECRETREF_KEK_VERSION_MISSING');
+      const kDerived = this.kDerivedCache.getForKekVersion(orgId, refKekVersion);
       if (!kDerived) {
         await this.appendAuditLog({
           organizationId: orgId,
@@ -1673,6 +1777,13 @@ export class OrgVaultService {
         throw new ServiceUnavailableException('VAULT_LOCKED');
       }
 
+      // Guard the load-bearing crypto fields before the decrypt chain (replaces
+      // the `orgVault!` / `ref.wrappedDek!` non-null assertions): a PHASE2 ref
+      // with no wrappedDek, or a missing org-vault row, is an integrity-invariant
+      // violation that must fail loudly + typed, not undefined-propagate.
+      const transitKeyName = this.assertCryptoField(orgVault, 'VAULT_ROW_MISSING').transitKeyName;
+      const wrappedDek = this.assertCryptoField(ref.wrappedDek, 'SECRETREF_WRAPPED_DEK_MISSING');
+
       let innerBlobBuf: Buffer;
       try {
         const childToken = await this.vaultClient.tokenCreate({
@@ -1680,59 +1791,69 @@ export class OrgVaultService {
           metadata: { org_id: orgId },
           ttlSeconds: 60,
         });
-        innerBlobBuf = await this.vaultClient.transitDecrypt(orgVault!.transitKeyName, ref.wrappedDek!, { childToken: childToken.clientToken });
+        innerBlobBuf = await this.vaultClient.transitDecrypt(transitKeyName, wrappedDek, { childToken: childToken.clientToken });
       } catch {
         throw new ServiceUnavailableException('VAULT_UNREACHABLE');
       }
 
+      // Zeroize the DEK + intermediate plaintext buffers in a finally so they are
+      // overwritten even when the KV read / decrypt throws partway through —
+      // parity with the existing happy-path `.fill(0)`. NOTE: `plaintext` is
+      // copied into `secrets` as a UTF-8 STRING (a separate allocation), so the
+      // Buffer is no longer referenced and is safe to zero; the kDerived cache
+      // buffer is shared/cached and is deliberately NOT zeroed here.
       const innerBlob = unpackAesGcm(innerBlobBuf.toString('utf8'));
       const dek = aesGcmDecrypt(innerBlob, kDerived);
-
-      let valueCtRaw: string;
+      let plaintext: Buffer | undefined;
       try {
-        const r = await this.vaultClient.kvReadVersion(ref.vaultPath);
-        valueCtRaw = r.value;
-      } catch (err) {
-        if (err instanceof NotFoundException) {
-          await this.appendAuditLog({
-            organizationId: orgId,
-            actorType: SecretAccessActorTypeENUM.WORKER,
-            actorId: runId,
-            action: SecretAccessActionENUM.DEK_UNWRAP,
-            source: SecretAccessSourceENUM.SVC,
-            secretRefId: ref.secretRefId,
-            succeeded: false,
-            errorReason: 'vault-path-missing',
-          });
-          // SECURITY (audit 2026-05-21 svc-Vuln-5): see PHASE1 branch above —
-          // vaultPath stays out of the response body and lives only in the
-          // audit log.
-          throw new UnprocessableEntityException({
-            code: 'SECRET_VALUE_MISSING',
-            message: `SecretRef ${ref.secretRefId} has no backing value in Vault`,
-            secretRefId: ref.secretRefId,
-          });
+        let valueCtRaw: string;
+        try {
+          const r = await this.vaultClient.kvReadVersion(ref.vaultPath);
+          valueCtRaw = r.value;
+        } catch (err) {
+          if (err instanceof NotFoundException) {
+            await this.appendAuditLog({
+              organizationId: orgId,
+              actorType: SecretAccessActorTypeENUM.WORKER,
+              actorId: runId,
+              action: SecretAccessActionENUM.DEK_UNWRAP,
+              source: SecretAccessSourceENUM.SVC,
+              secretRefId: ref.secretRefId,
+              succeeded: false,
+              errorReason: 'vault-path-missing',
+            });
+            // SECURITY (audit 2026-05-21 svc-Vuln-5): see PHASE1 branch above —
+            // vaultPath stays out of the response body and lives only in the
+            // audit log.
+            throw new UnprocessableEntityException({
+              code: 'SECRET_VALUE_MISSING',
+              message: `SecretRef ${ref.secretRefId} has no backing value in Vault`,
+              secretRefId: ref.secretRefId,
+            });
+          }
+          throw new ServiceUnavailableException('VAULT_UNREACHABLE');
         }
-        throw new ServiceUnavailableException('VAULT_UNREACHABLE');
+
+        const valueCt = unpackAesGcm(valueCtRaw);
+        plaintext = aesGcmDecrypt(valueCt, dek);
+        secrets[ref.secretRefId] = plaintext.toString('utf8');
+
+        await this.appendAuditLog({
+          organizationId: orgId,
+          actorType: SecretAccessActorTypeENUM.WORKER,
+          actorId: runId,
+          action: SecretAccessActionENUM.DEK_UNWRAP,
+          source: SecretAccessSourceENUM.SVC,
+          secretRefId: ref.secretRefId,
+          succeeded: true,
+        });
+      } finally {
+        // Best-effort zero of sensitive intermediates (runs on success AND error
+        // once dek exists). The kDerived cache buffer is NOT zeroed.
+        dek.fill(0);
+        innerBlobBuf.fill(0);
+        plaintext?.fill(0);
       }
-
-      const valueCt = unpackAesGcm(valueCtRaw);
-      const plaintext = aesGcmDecrypt(valueCt, dek);
-      secrets[ref.secretRefId] = plaintext.toString('utf8');
-
-      await this.appendAuditLog({
-        organizationId: orgId,
-        actorType: SecretAccessActorTypeENUM.WORKER,
-        actorId: runId,
-        action: SecretAccessActionENUM.DEK_UNWRAP,
-        source: SecretAccessSourceENUM.SVC,
-        secretRefId: ref.secretRefId,
-        succeeded: true,
-      });
-
-      // Best-effort zero of intermediates (the kDerived cache buffer is NOT zeroed).
-      dek.fill(0);
-      innerBlobBuf.fill(0);
     }
 
     return { secrets };
@@ -1770,7 +1891,8 @@ export class OrgVaultService {
             ttlSeconds: 60,
           });
           // Transit-decrypt wrappedDek → innerBlob (base64 string from Vault).
-          const innerBlobRaw = await this.vaultClient.transitDecrypt(orgVault.transitKeyName, ref.wrappedDek!, { childToken: childTokenResult.clientToken });
+          const wrappedDek = this.assertCryptoField(ref.wrappedDek, 'SECRETREF_WRAPPED_DEK_MISSING');
+          const innerBlobRaw = await this.vaultClient.transitDecrypt(orgVault.transitKeyName, wrappedDek, { childToken: childTokenResult.clientToken });
           const innerBlobOldB64 = innerBlobRaw.toString('utf8');
           const innerBlobOld = unpackAesGcm(innerBlobOldB64);
           // AES-GCM-decrypt DEK with K_derived_old.
@@ -1799,11 +1921,12 @@ export class OrgVaultService {
       minDecryptionVersion: newKekVersion,
     });
     const rotatedAt = new Date();
+    const pendingCanaryCiphertext = this.assertCryptoField(orgVault.pendingCanaryCiphertext, 'VAULT_PENDING_CANARY_MISSING');
     await this.orgVaultWrite.update(
       { organizationId: orgId },
       {
         kekVersion: newKekVersion,
-        canaryCiphertext: orgVault.pendingCanaryCiphertext!,
+        canaryCiphertext: pendingCanaryCiphertext,
         pendingCanaryCiphertext: () => 'NULL',
         pendingKekVersion: () => 'NULL',
         rotatedAt,

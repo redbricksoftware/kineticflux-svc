@@ -31,6 +31,72 @@ export class VaultClient {
 
   constructor(private readonly deps: VaultClientDeps) {}
 
+  /**
+   * Percent-encode each SEGMENT of a slash-delimited Vault path while preserving
+   * the `/` separators (which are meaningful KV-v2 hierarchy delimiters). Without
+   * this, an org/ref id containing a `/`, `..`, `?`, `#`, or other URL-special
+   * character could traverse or inject the Vault path namespace (e.g. escape the
+   * `orgs/<orgId>/` prefix, or smuggle a `?list=true` query). Stored DB paths are
+   * built from UUIDs today, but encoding here is defense-in-depth so the client is
+   * safe regardless of what a caller passes. Empty segments are rejected — a
+   * leading/trailing/double slash is never a legitimate KV path.
+   */
+  private encodePath(path: string): string {
+    const segments = path.split('/');
+    return segments
+      .map((seg) => {
+        if (seg.length === 0) {
+          throw new InternalServerErrorException(`Invalid Vault path "${path}" — empty segment`);
+        }
+        return encodeURIComponent(seg);
+      })
+      .join('/');
+  }
+
+  /**
+   * Percent-encode a single-segment Vault name (Transit key name, etc.). A key
+   * name must never contain a `/`; reject it rather than silently splitting into
+   * sub-paths.
+   */
+  private encodeSegment(name: string): string {
+    if (name.includes('/')) {
+      throw new InternalServerErrorException(`Invalid Vault key name "${name}" — must not contain '/'`);
+    }
+    return encodeURIComponent(name);
+  }
+
+  /**
+   * Validate the SHAPE of a parsed Vault JSON response before any field is fed
+   * into crypto. Vault's responses are nested (`{ data: { data: { value } } }`
+   * for KV reads, `{ data: { ciphertext } }` for Transit encrypt, etc.); a
+   * malformed or tampered body would otherwise either crash with an opaque
+   * `cannot read property of undefined` or — worse — feed `undefined` into a
+   * decrypt. `assertShape` walks the expected accessor and throws a typed
+   * InternalServerErrorException naming the operation if any hop is missing or the
+   * leaf is the wrong type. NO field VALUE is included in the error (it may be
+   * ciphertext / a token) — only the operation name + which key was malformed.
+   */
+  private assertObject(value: unknown, op: string, where: string): Record<string, unknown> {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+      throw new InternalServerErrorException(`Vault ${op} returned a malformed response (expected an object at ${where})`);
+    }
+    return value as Record<string, unknown>;
+  }
+
+  private assertString(value: unknown, op: string, where: string): string {
+    if (typeof value !== 'string') {
+      throw new InternalServerErrorException(`Vault ${op} returned a malformed response (expected a string at ${where})`);
+    }
+    return value;
+  }
+
+  private assertNumber(value: unknown, op: string, where: string): number {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      throw new InternalServerErrorException(`Vault ${op} returned a malformed response (expected a number at ${where})`);
+    }
+    return value;
+  }
+
   // ---------------------------------------------------------------------------
   // KV v2 high-level methods
   //
@@ -45,20 +111,23 @@ export class VaultClient {
   // ---------------------------------------------------------------------------
 
   async read(path: string, ctx: AccessContext): Promise<string> {
+    const encodedPath = this.encodePath(path);
     return this.execute<string>(path, ctx, SecretAccessActionENUM.READ, async (token) => {
-      const res = await fetch(`${this.deps.baseUrl}/v1/secret/data/${path}`, {
+      const res = await fetch(`${this.deps.baseUrl}/v1/secret/data/${encodedPath}`, {
         headers: { 'X-Vault-Token': token },
       });
       if (res.status === 401 || res.status === 403) return { kind: 'auth-error', status: res.status };
       if (!res.ok) return { kind: 'error', status: res.status };
-      const body = (await res.json()) as { data: { data: { value: string } } };
-      return { kind: 'ok', value: body.data.data.value };
+      const body: unknown = await res.json();
+      const data = this.assertObject(this.assertObject(this.assertObject(body, 'read', 'root').data, 'read', 'data').data, 'read', 'data.data');
+      return { kind: 'ok', value: this.assertString(data.value, 'read', 'data.data.value') };
     });
   }
 
   async write(path: string, value: string, ctx: AccessContext): Promise<void> {
+    const encodedPath = this.encodePath(path);
     await this.execute<void>(path, ctx, SecretAccessActionENUM.WRITE, async (token) => {
-      const res = await fetch(`${this.deps.baseUrl}/v1/secret/data/${path}`, {
+      const res = await fetch(`${this.deps.baseUrl}/v1/secret/data/${encodedPath}`, {
         method: 'POST',
         headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
         body: JSON.stringify({ data: { value } }),
@@ -70,8 +139,9 @@ export class VaultClient {
   }
 
   async delete(path: string, ctx: AccessContext): Promise<void> {
+    const encodedPath = this.encodePath(path);
     await this.execute<void>(path, ctx, SecretAccessActionENUM.DELETE, async (token) => {
-      const res = await fetch(`${this.deps.baseUrl}/v1/secret/data/${path}`, {
+      const res = await fetch(`${this.deps.baseUrl}/v1/secret/data/${encodedPath}`, {
         method: 'DELETE',
         headers: { 'X-Vault-Token': token },
       });
@@ -87,7 +157,7 @@ export class VaultClient {
 
   async transitCreateKey(name: string): Promise<void> {
     const token = await this.deps.tokenProvider.getToken();
-    const res = await fetch(`${this.deps.baseUrl}/v1/transit/keys/${name}`, {
+    const res = await fetch(`${this.deps.baseUrl}/v1/transit/keys/${this.encodeSegment(name)}`, {
       method: 'POST',
       headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
       body: JSON.stringify({ type: 'aes256-gcm96', exportable: false, allow_plaintext_backup: false }),
@@ -97,14 +167,14 @@ export class VaultClient {
 
   async transitEncrypt(keyName: string, plaintext: Buffer, opts?: { childToken?: string }): Promise<string> {
     const token = opts?.childToken ?? (await this.deps.tokenProvider.getToken());
-    const res = await fetch(`${this.deps.baseUrl}/v1/transit/encrypt/${keyName}`, {
+    const res = await fetch(`${this.deps.baseUrl}/v1/transit/encrypt/${this.encodeSegment(keyName)}`, {
       method: 'POST',
       headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
       body: JSON.stringify({ plaintext: plaintext.toString('base64') }),
     });
     if (!res.ok) throw new InternalServerErrorException(`Vault transitEncrypt failed (${res.status})`);
-    const body = (await res.json()) as { data: { ciphertext: string } };
-    return body.data.ciphertext;
+    const data = this.assertObject(this.assertObject(await res.json(), 'transitEncrypt', 'root').data, 'transitEncrypt', 'data');
+    return this.assertString(data.ciphertext, 'transitEncrypt', 'data.ciphertext');
   }
 
   /**
@@ -115,19 +185,19 @@ export class VaultClient {
    * is never consulted for this call.
    */
   async transitDecrypt(keyName: string, ciphertext: string, opts: { childToken: string }): Promise<Buffer> {
-    const res = await fetch(`${this.deps.baseUrl}/v1/transit/decrypt/${keyName}`, {
+    const res = await fetch(`${this.deps.baseUrl}/v1/transit/decrypt/${this.encodeSegment(keyName)}`, {
       method: 'POST',
       headers: { 'X-Vault-Token': opts.childToken, 'Content-Type': 'application/json' },
       body: JSON.stringify({ ciphertext }),
     });
     if (!res.ok) throw new InternalServerErrorException(`Vault transitDecrypt failed (${res.status})`);
-    const body = (await res.json()) as { data: { plaintext: string } };
-    return Buffer.from(body.data.plaintext, 'base64');
+    const data = this.assertObject(this.assertObject(await res.json(), 'transitDecrypt', 'root').data, 'transitDecrypt', 'data');
+    return Buffer.from(this.assertString(data.plaintext, 'transitDecrypt', 'data.plaintext'), 'base64');
   }
 
   async transitRotateKey(keyName: string): Promise<void> {
     const token = await this.deps.tokenProvider.getToken();
-    const res = await fetch(`${this.deps.baseUrl}/v1/transit/keys/${keyName}/rotate`, {
+    const res = await fetch(`${this.deps.baseUrl}/v1/transit/keys/${this.encodeSegment(keyName)}/rotate`, {
       method: 'POST',
       headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
     });
@@ -136,7 +206,7 @@ export class VaultClient {
 
   async transitConfigKey(keyName: string, opts: { minDecryptionVersion?: number }): Promise<void> {
     const token = await this.deps.tokenProvider.getToken();
-    const res = await fetch(`${this.deps.baseUrl}/v1/transit/keys/${keyName}/config`, {
+    const res = await fetch(`${this.deps.baseUrl}/v1/transit/keys/${this.encodeSegment(keyName)}/config`, {
       method: 'POST',
       headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
       body: JSON.stringify({ min_decryption_version: opts.minDecryptionVersion }),
@@ -165,8 +235,13 @@ export class VaultClient {
     });
     if (res.status === 404) return [];
     if (!res.ok) throw new InternalServerErrorException(`Vault transitListKeys failed (${res.status})`);
-    const body = (await res.json()) as { data: { keys: string[] } };
-    return body.data.keys ?? [];
+    const data = this.assertObject(this.assertObject(await res.json(), 'transitListKeys', 'root').data, 'transitListKeys', 'data');
+    const keys = data.keys;
+    if (keys === undefined || keys === null) return [];
+    if (!Array.isArray(keys) || keys.some((k) => typeof k !== 'string')) {
+      throw new InternalServerErrorException('Vault transitListKeys returned a malformed response (expected a string[] at data.keys)');
+    }
+    return keys as string[];
   }
 
   // ---------------------------------------------------------------------------
@@ -175,19 +250,20 @@ export class VaultClient {
 
   async kvWriteVersion(path: string, value: string): Promise<{ version: number }> {
     const token = await this.deps.tokenProvider.getToken();
-    const res = await fetch(`${this.deps.baseUrl}/v1/secret/data/${path}`, {
+    const res = await fetch(`${this.deps.baseUrl}/v1/secret/data/${this.encodePath(path)}`, {
       method: 'POST',
       headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
       body: JSON.stringify({ data: { value } }),
     });
     if (!res.ok) throw new InternalServerErrorException(`Vault kvWriteVersion failed (${res.status})`);
-    const body = (await res.json()) as { data: { version: number } };
-    return { version: body.data.version };
+    const data = this.assertObject(this.assertObject(await res.json(), 'kvWriteVersion', 'root').data, 'kvWriteVersion', 'data');
+    return { version: this.assertNumber(data.version, 'kvWriteVersion', 'data.version') };
   }
 
   async kvReadVersion(path: string, version?: number): Promise<{ value: string; version: number }> {
     const token = await this.deps.tokenProvider.getToken();
-    const url = version !== undefined ? `${this.deps.baseUrl}/v1/secret/data/${path}?version=${version}` : `${this.deps.baseUrl}/v1/secret/data/${path}`;
+    const encodedPath = this.encodePath(path);
+    const url = version !== undefined ? `${this.deps.baseUrl}/v1/secret/data/${encodedPath}?version=${version}` : `${this.deps.baseUrl}/v1/secret/data/${encodedPath}`;
     const res = await fetch(url, {
       method: 'GET',
       headers: { 'X-Vault-Token': token },
@@ -197,8 +273,14 @@ export class VaultClient {
     // a clearer SECRET_VALUE_MISSING error instead of a generic 500.
     if (res.status === 404) throw new NotFoundException(`Vault has no data at path "${path}"`);
     if (!res.ok) throw new InternalServerErrorException(`Vault kvReadVersion failed (${res.status})`);
-    const body = (await res.json()) as { data: { data: { value: string }; metadata: { version: number } } };
-    return { value: body.data.data.value, version: body.data.metadata.version };
+    const body = this.assertObject(await res.json(), 'kvReadVersion', 'root');
+    const outer = this.assertObject(body.data, 'kvReadVersion', 'data');
+    const inner = this.assertObject(outer.data, 'kvReadVersion', 'data.data');
+    const metadata = this.assertObject(outer.metadata, 'kvReadVersion', 'data.metadata');
+    return {
+      value: this.assertString(inner.value, 'kvReadVersion', 'data.data.value'),
+      version: this.assertNumber(metadata.version, 'kvReadVersion', 'data.metadata.version'),
+    };
   }
 
   /**
@@ -215,12 +297,54 @@ export class VaultClient {
 
   async kvDestroyVersions(path: string, versions: number[]): Promise<void> {
     const token = await this.deps.tokenProvider.getToken();
-    const res = await fetch(`${this.deps.baseUrl}/v1/secret/destroy/${path}`, {
+    const res = await fetch(`${this.deps.baseUrl}/v1/secret/destroy/${this.encodePath(path)}`, {
       method: 'POST',
       headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
       body: JSON.stringify({ versions }),
     });
     if (!res.ok) throw new InternalServerErrorException(`Vault kvDestroyVersions failed (${res.status})`);
+  }
+
+  /**
+   * Persist arbitrary string→string `custom_metadata` on a KV-v2 path (Vault's
+   * `POST /v1/secret/metadata/<path>` endpoint, a merge-update on the metadata
+   * object). Used by the migration task to durably record the pre-migration KV
+   * version BEFORE it overwrites the path with ciphertext, so a crash that loses
+   * the in-memory `prevVersion` doesn't strand the sweeper guessing `latest-1`.
+   * custom_metadata is NOT secret material — it stores only an integer version.
+   */
+  async kvWriteCustomMetadata(path: string, customMetadata: Record<string, string>): Promise<void> {
+    const token = await this.deps.tokenProvider.getToken();
+    const res = await fetch(`${this.deps.baseUrl}/v1/secret/metadata/${this.encodePath(path)}`, {
+      method: 'POST',
+      headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ custom_metadata: customMetadata }),
+    });
+    if (!res.ok) throw new InternalServerErrorException(`Vault kvWriteCustomMetadata failed (${res.status})`);
+  }
+
+  /**
+   * Read the `custom_metadata` map off a KV-v2 path (`GET /v1/secret/metadata/<path>`).
+   * Returns `{}` on 404 (no metadata yet) and validates the response shape before
+   * use. The map is non-secret routing data only.
+   */
+  async kvReadCustomMetadata(path: string): Promise<Record<string, string>> {
+    const token = await this.deps.tokenProvider.getToken();
+    const res = await fetch(`${this.deps.baseUrl}/v1/secret/metadata/${this.encodePath(path)}`, {
+      method: 'GET',
+      headers: { 'X-Vault-Token': token },
+    });
+    if (res.status === 404) return {};
+    if (!res.ok) throw new InternalServerErrorException(`Vault kvReadCustomMetadata failed (${res.status})`);
+    const data = this.assertObject(this.assertObject(await res.json(), 'kvReadCustomMetadata', 'root').data, 'kvReadCustomMetadata', 'data');
+    const custom = data.custom_metadata;
+    if (custom === undefined || custom === null) return {};
+    const obj = this.assertObject(custom, 'kvReadCustomMetadata', 'data.custom_metadata');
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(obj)) {
+      if (typeof v === 'string') out[k] = v;
+    }
+    return out;
   }
 
   // ---------------------------------------------------------------------------
@@ -261,8 +385,8 @@ export class VaultClient {
       body: JSON.stringify({ name, metadata }),
     });
     if (!res.ok) throw new InternalServerErrorException(`Vault identityCreateEntity failed (${res.status})`);
-    const body = (await res.json()) as { data: { id: string } };
-    return { entityId: body.data.id };
+    const data = this.assertObject(this.assertObject(await res.json(), 'identityCreateEntity', 'root').data, 'identityCreateEntity', 'data');
+    return { entityId: this.assertString(data.id, 'identityCreateEntity', 'data.id') };
   }
 
   /**
@@ -286,8 +410,8 @@ export class VaultClient {
       body: JSON.stringify({ policies: opts.policies, meta: opts.metadata, ttl: `${opts.ttlSeconds}s` }),
     });
     if (!res.ok) throw new InternalServerErrorException(`Vault tokenCreate failed (${res.status})`);
-    const body = (await res.json()) as { auth: { client_token: string } };
-    return { clientToken: body.auth.client_token };
+    const auth = this.assertObject(this.assertObject(await res.json(), 'tokenCreate', 'root').auth, 'tokenCreate', 'auth');
+    return { clientToken: this.assertString(auth.client_token, 'tokenCreate', 'auth.client_token') };
   }
 
   private async execute<T>(path: string, ctx: AccessContext, action: SecretAccessActionENUM, op: (token: string) => Promise<{ kind: 'ok'; value: T } | { kind: 'error'; status: number } | { kind: 'auth-error'; status: number }>): Promise<T> {

@@ -74,6 +74,7 @@ interface MockVaultClient {
   kvReadVersion: jest.Mock;
   kvRollback: jest.Mock;
   kvDestroyVersions: jest.Mock;
+  kvReadCustomMetadata: jest.Mock;
 }
 
 function makeVaultClientMock(): MockVaultClient {
@@ -81,6 +82,9 @@ function makeVaultClientMock(): MockVaultClient {
     kvReadVersion: jest.fn(),
     kvRollback: jest.fn(),
     kvDestroyVersions: jest.fn(),
+    // Default: no recorded pre-migration version → sweeper falls back to the
+    // legacy `latest - 1` path that the existing cases assert.
+    kvReadCustomMetadata: jest.fn().mockResolvedValue({}),
   };
 }
 
@@ -173,9 +177,11 @@ describe('MigrationSweeperService', () => {
     expect(vaultClient.kvReadVersion).toHaveBeenCalledWith(ref.vaultPath);
     expect(vaultClient.kvRollback).toHaveBeenCalledWith(ref.vaultPath, 2); // prevVersion = 3 - 1
 
-    // DB row set to PHASE1 with cleared wrappedDek and kekVersion
+    // DB row set to PHASE1 with cleared wrappedDek and kekVersion. The recovery
+    // UPDATE is org-scoped (PATTERN-ORGSCOPE) so it can never touch another
+    // org's row — the predicate carries organizationId, not just the PK.
     expect(secretRefWrite.update).toHaveBeenCalledWith(
-      { secretRefId: ref.secretRefId },
+      { secretRefId: ref.secretRefId, organizationId: ref.organizationId },
       {
         migrationState: SecretRefMigrationStateENUM.PHASE1,
         wrappedDek: undefined,
@@ -198,6 +204,33 @@ describe('MigrationSweeperService', () => {
   });
 
   // -------------------------------------------------------------------------
+  // Case 2a (V1): prefers the durably-recorded pre-migration version from Vault
+  // custom_metadata over the `latest - 1` guess, so a drifted version count
+  // can't restore the wrong ciphertext.
+  // -------------------------------------------------------------------------
+
+  it('rolls back to the pre-migration version recorded in custom_metadata, not latest-1', async () => {
+    const ref = makeRef();
+    const qb = makeQueryBuilderMock([ref]);
+    secretRefRead.createQueryBuilder.mockReturnValue(qb);
+    kDerivedCache.getForKekVersion.mockReturnValue(Buffer.from('k-derived-key'));
+
+    // The migration recorded that the pre-migration version was 4, even though
+    // the current latest is 7 (so `latest - 1` would wrongly target 6).
+    vaultClient.kvReadCustomMetadata.mockResolvedValue({ kf_pre_migration_version: '4' });
+    vaultClient.kvReadVersion.mockResolvedValue({ value: 'current-ciphertext', version: 7 });
+    vaultClient.kvRollback.mockResolvedValue(undefined);
+    secretRefWrite.update.mockResolvedValue({ affected: 1 });
+    secretAccessLogWrite.save.mockResolvedValue({});
+
+    await sweeper.sweep();
+
+    // Rolls back to the RECORDED version 4 — not 6 (latest-1).
+    expect(vaultClient.kvRollback).toHaveBeenCalledWith(ref.vaultPath, 4);
+    expect(vaultClient.kvRollback).not.toHaveBeenCalledWith(ref.vaultPath, 6);
+  });
+
+  // -------------------------------------------------------------------------
   // Case 2b: version is already at 1 — no Vault rollback performed, still sets PHASE1
   // -------------------------------------------------------------------------
 
@@ -216,9 +249,9 @@ describe('MigrationSweeperService', () => {
     // kvRollback must NOT be called when prevVersion would be 0
     expect(vaultClient.kvRollback).not.toHaveBeenCalled();
 
-    // But the DB row is still reset to PHASE1
+    // But the DB row is still reset to PHASE1 (org-scoped predicate).
     expect(secretRefWrite.update).toHaveBeenCalledWith(
-      { secretRefId: ref.secretRefId },
+      { secretRefId: ref.secretRefId, organizationId: ref.organizationId },
       expect.objectContaining({
         migrationState: SecretRefMigrationStateENUM.PHASE1,
         wrappedDek: undefined,
@@ -340,9 +373,9 @@ describe('MigrationSweeperService', () => {
 
     await sweeper.sweep();
 
-    // Second ref still processed despite first failing
+    // Second ref still processed despite first failing (org-scoped predicate).
     expect(secretRefWrite.update).toHaveBeenCalledTimes(1);
-    expect(secretRefWrite.update).toHaveBeenCalledWith({ secretRefId: 'sr-2' }, expect.objectContaining({ migrationState: SecretRefMigrationStateENUM.PHASE1 }));
+    expect(secretRefWrite.update).toHaveBeenCalledWith({ secretRefId: 'sr-2', organizationId: ref2.organizationId }, expect.objectContaining({ migrationState: SecretRefMigrationStateENUM.PHASE1 }));
 
     // Two audit log entries — one failed, one succeeded
     expect(secretAccessLogWrite.save).toHaveBeenCalledTimes(2);

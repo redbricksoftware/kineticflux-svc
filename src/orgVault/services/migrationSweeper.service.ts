@@ -7,6 +7,7 @@ import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceEN
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { KDerivedCacheService } from './kDerivedCache.service.js';
+import { PRE_MIGRATION_VERSION_META_KEY } from './orgVault.service.js';
 
 /**
  * MigrationSweeperService
@@ -74,11 +75,25 @@ export class MigrationSweeperService {
       }
 
       try {
-        // Discover the latest Vault KV version for this path. The migration
-        // wrote a new version; prevVersion = latest - 1 is the pre-migration
-        // ciphertext that we want to restore as the current version.
-        const latest = await this.vaultClient.kvReadVersion(ref.vaultPath);
-        const prevVersion = latest.version - 1;
+        // Prefer the pre-migration version the migration task durably recorded in
+        // Vault custom_metadata BEFORE it overwrote the path. That is the EXACT
+        // version to restore; falling back to `latest - 1` (the historical guess)
+        // only for legacy rows stuck before this metadata was written. The guess
+        // is wrong whenever the version count drifted (e.g. a concurrent write).
+        const customMetadata = await this.vaultClient.kvReadCustomMetadata(ref.vaultPath);
+        const recordedRaw = customMetadata[PRE_MIGRATION_VERSION_META_KEY];
+        const recorded = recordedRaw !== undefined ? Number.parseInt(recordedRaw, 10) : NaN;
+
+        let prevVersion: number;
+        if (Number.isInteger(recorded) && recorded >= 1) {
+          prevVersion = recorded;
+        } else {
+          // Discover the latest Vault KV version for this path. The migration
+          // wrote a new version; prevVersion = latest - 1 is the pre-migration
+          // ciphertext that we want to restore as the current version.
+          const latest = await this.vaultClient.kvReadVersion(ref.vaultPath);
+          prevVersion = latest.version - 1;
+        }
 
         if (prevVersion >= 1) {
           await this.vaultClient.kvRollback(ref.vaultPath, prevVersion);
@@ -87,8 +102,12 @@ export class MigrationSweeperService {
         // there is nothing meaningful to roll back to; skip the Vault write but
         // still reset the DB row so the next migrate attempt starts clean.
 
+        // Org-scope the recovery UPDATE (PATTERN-ORGSCOPE): even though
+        // secretRefId is a unique PK, a tenant-scoped mutation must carry the
+        // organizationId predicate so it can never touch another org's row, and
+        // the missing-org-filter guard rejects PK-only writes on tenant tables.
         await this.secretRefWrite.update(
-          { secretRefId: ref.secretRefId },
+          { secretRefId: ref.secretRefId, organizationId: ref.organizationId },
           {
             migrationState: SecretRefMigrationStateENUM.PHASE1,
             wrappedDek: undefined,

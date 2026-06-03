@@ -988,6 +988,102 @@ describe('OrgVaultService', () => {
       expect(h.dataSource.transaction).not.toHaveBeenCalled();
     });
 
+    // (d) rotateCommit — closes the V1-FU1 follow-up deferred from P0.2. commit
+    // routes its currentToken canary check through the SAME verifyTokenOrThrow, so
+    // once the org is locked out a CORRECT-token commit must be refused with the
+    // 429 BEFORE any rewrap task is spawned (the lockout short-circuits ahead of
+    // the kNew derivation and the async runRotationTask). We drive the lockout via
+    // rotateCommit's own wrong-currentToken failures (422 TOKEN_INVALID) to prove
+    // commit both COUNTS toward and is GATED by the shared counter.
+    it('rotateCommit: after MAX_FAILURES wrong-currentToken commits, a CORRECT-token commit is refused (429) with NO rewrap spawned', async () => {
+      const { canaryCiphertext, canaryExpected } = buildRealVault(ORG_ID, CORRECT_TOKEN);
+      const pending = buildRealVault(ORG_ID, VALID_NEW_TOKEN);
+      // A vault mid-rotation: pendingKekVersion set, pendingCanary derived from the
+      // (correct) new token so commit would otherwise proceed past the new-token gate.
+      h.seedActiveOrg(ORG_ID, {
+        canaryCiphertext,
+        canaryExpected,
+        kekVersion: 1,
+        pendingKekVersion: 2,
+        pendingCanaryCiphertext: pending.canaryCiphertext,
+        transitKeyName: `org-kek-${ORG_ID}`,
+      });
+
+      // Burn MAX_FAILURES wrong-currentToken commits → 422 TOKEN_INVALID each.
+      for (let i = 0; i < VAULT_VERIFY_MAX_FAILURES; i++) {
+        await expect(h.service.rotateCommit(ORG_ID, { currentToken: WRONG_TOKEN, newToken: VALID_NEW_TOKEN }, USER_ID)).rejects.toMatchObject({ status: 422 });
+      }
+      expect(h.unlockAttemptTracker.isLockedOut(ORG_ID)).toBe(true);
+
+      // CORRECT currentToken now refused with the lockout 429; Transit + finalize
+      // never run because the rewrap task is never spawned.
+      h.vaultClient.transitConfigKey.mockClear();
+      await expect(h.service.rotateCommit(ORG_ID, { currentToken: CORRECT_TOKEN, newToken: VALID_NEW_TOKEN }, USER_ID)).rejects.toMatchObject({ status: 429 });
+      // Flush microtasks: assert no async rewrap task ran.
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(h.vaultClient.transitConfigKey).not.toHaveBeenCalled();
+    });
+
+    // (e) resumeRotation — closes the V1-FU1 follow-up deferred from P0.2.
+    // resume verifies the currentToken canary through the SAME verifyTokenOrThrow,
+    // so a locked-out org cannot resume even with the correct token, and the rewrap
+    // (transitRotateKey/rewrap) is never entered.
+    it('resumeRotation: after MAX_FAILURES wrong-currentToken resumes, a CORRECT-token resume is refused (429) with rewrap NOT entered', async () => {
+      const { canaryCiphertext, canaryExpected } = buildRealVault(ORG_ID, CORRECT_TOKEN);
+      const pending = buildRealVault(ORG_ID, VALID_NEW_TOKEN);
+      h.seedActiveOrg(ORG_ID, {
+        canaryCiphertext,
+        canaryExpected,
+        kekVersion: 1,
+        pendingKekVersion: 2,
+        pendingCanaryCiphertext: pending.canaryCiphertext,
+        transitKeyName: `org-kek-${ORG_ID}`,
+      });
+
+      // resume throws a BARE 422 on a canary mismatch (historical no-message form).
+      for (let i = 0; i < VAULT_VERIFY_MAX_FAILURES; i++) {
+        await expect(h.service.resumeRotation(ORG_ID, { currentToken: WRONG_TOKEN, newToken: VALID_NEW_TOKEN }, USER_ID)).rejects.toMatchObject({ status: 422 });
+      }
+      expect(h.unlockAttemptTracker.isLockedOut(ORG_ID)).toBe(true);
+
+      h.vaultClient.transitConfigKey.mockClear();
+      await expect(h.service.resumeRotation(ORG_ID, { currentToken: CORRECT_TOKEN, newToken: VALID_NEW_TOKEN }, USER_ID)).rejects.toMatchObject({ status: 429 });
+      expect(h.vaultClient.transitConfigKey).not.toHaveBeenCalled();
+    });
+
+    // (f) recover is INTENTIONALLY NOT lockout-gated — and MUST NOT be.
+    //
+    // recover() reconstructs K_derived from Shamir M-of-N shares (combine), NOT
+    // from a guessable T_org token. The shares are high-entropy secrets handed to
+    // the org once and never stored server-side; there is no online dictionary an
+    // attacker can grind, so recover is not a brute-force oracle. Gating it on the
+    // per-org consecutive-failure counter would instead create a DENIAL-OF-SERVICE:
+    // an attacker who spams verify-token failures could lock the org out of its own
+    // last-resort recovery path. This test documents + guards that decision:
+    // recover does NOT consult the lockout and is NOT refused even when the org is
+    // currently locked out from token-oracle failures. DO NOT add a lockout here.
+    it('recover: is NOT lockout-gated — succeeds even while the org is locked out (Shamir shares are not a guessable oracle)', async () => {
+      const { canaryCiphertext, canaryExpected, kDerived } = buildRealVault(ORG_ID, CORRECT_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1, transitKeyName: `org-kek-${ORG_ID}` });
+
+      // Force the org into a hard lockout via verify-token failures.
+      for (let i = 0; i < VAULT_VERIFY_MAX_FAILURES; i++) {
+        await h.service.verifyToken(ORG_ID, { orgToken: WRONG_TOKEN }, USER_ID);
+      }
+      expect(h.unlockAttemptTracker.isLockedOut(ORG_ID)).toBe(true);
+
+      // Produce a real 2-of-3 share set for the SAME K_derived the canary expects.
+      const raw: Uint8Array[] = await shamirSplit(new Uint8Array(kDerived.buffer, kDerived.byteOffset, kDerived.byteLength), 3, 2);
+      const shareStrings = raw.map((s) => Buffer.from(s).toString('base64'));
+      h.repos.recoveryShareWrite.find.mockResolvedValue([]);
+
+      // recover must NOT throw the lockout 429 — it proceeds to rotate to a new token.
+      const result = await h.service.recover(ORG_ID, { shares: shareStrings.slice(0, 2), newToken: VALID_NEW_TOKEN }, USER_ID);
+      expect(result.kekVersion).toBe(2);
+      // And it never consulted the lockout as a gate (Transit WAS rotated).
+      expect(h.vaultClient.transitRotateKey).toHaveBeenCalled();
+    });
+
     // (c) The lockout counter is SHARED across oracles: failures on one oracle
     // (rotatePreview) count toward the SAME per-org lockout that verify-token
     // consults. After MAX_FAILURES failed previews, verify-token itself is locked.
@@ -1480,6 +1576,19 @@ describe('OrgVaultService', () => {
       expect(failedCall).toBeDefined();
       if (!failedCall) throw new Error('failedCall not found');
       expect(failedCall[2]).toMatchObject({ operationId: result.operationId, error: 'vault unreachable' });
+
+      // V1: a background rewrap failure must ALSO persist a KEK_ROTATE failure
+      // audit row (succeeded:false + the reason, NO key material) so the failure
+      // is observable in the durable audit trail, not just the ephemeral SSE.
+      const auditCalls = h.repos.secretAccessLogWrite.save.mock.calls as Array<[Record<string, unknown>]>;
+      const failureAudit = auditCalls.find(([row]) => row.action === SecretAccessActionENUM.KEK_ROTATE && row.succeeded === false);
+      expect(failureAudit).toBeDefined();
+      if (!failureAudit) throw new Error('KEK_ROTATE failure audit row not found');
+      expect(String(failureAudit[0].errorReason)).toContain('commit-failed');
+      expect(String(failureAudit[0].errorReason)).toContain('vault unreachable');
+      // PATTERN-NOLOG-SECRET: the reason must not leak token / share / key bytes.
+      expect(String(failureAudit[0].errorReason)).not.toContain(SUPPLIED_NEW_TOKEN);
+      expect(String(failureAudit[0].errorReason)).not.toContain(CURRENT_TOKEN);
     });
 
     it('preview emits KEK_ROTATE / succeeded=true / errorReason=preview', async () => {
@@ -2016,6 +2125,12 @@ describe('OrgVaultService', () => {
       // The written value must NOT be the plaintext — it should be a packed AES-GCM blob
       expect(writtenValue).not.toBe('super-secret-plaintext');
       expect(typeof writtenValue).toBe('string');
+
+      // V1: the pre-migration KV version is durably recorded in Vault
+      // custom_metadata BEFORE the overwrite, so a crash mid-migration leaves the
+      // sweeper the EXACT prior version to restore (not a `latest - 1` guess).
+      // kvReadVersion returned version 1, so the recorded value is '1'.
+      expect(h.vaultClient.kvWriteCustomMetadata).toHaveBeenCalledWith(ref.vaultPath, { kf_pre_migration_version: '1' });
 
       // Second secretRefWrite.update call sets PHASE2 + wrappedDek + kekVersion
       const updateCalls = (h.repos.secretRefWrite.update as jest.Mock).mock.calls as Array<[Record<string, unknown>, Record<string, unknown>]>;
@@ -2720,6 +2835,54 @@ describe('OrgVaultService', () => {
       } as unknown as FlowRun;
       h.repos.flowRunRead.findOne.mockResolvedValue(flowRun);
       await expect(h.service.resolveSecretsForRun('run-active', [], {})).resolves.toEqual({ secrets: {} });
+    });
+
+    // -----------------------------------------------------------------------
+    // V1 — key-material zeroization: the transit-decrypt buffer (innerBlobBuf)
+    // is overwritten after use on BOTH the success and error paths (try/finally).
+    // -----------------------------------------------------------------------
+    it('zeroizes the transit-decrypt buffer after a successful PHASE2 resolve', async () => {
+      h.seedActiveOrg(ORG_ID);
+      h.seedFlowRun({ flowRunId: RUN_ID, organizationId: ORG_ID });
+      h.kDerivedCache.setCurrent(ORG_ID, { kDerived: K_DERIVED, kekVersion: KEK_VERSION, populatedAt: new Date(), populatedBy: 'initialize' });
+
+      const dek = Buffer.alloc(32, 0xaa);
+      const innerBlob = buildInnerBlob(dek, K_DERIVED);
+      const valueCt = buildValueCt('top-secret', dek);
+      const ref = h.seedSecretRef(ORG_ID, { secretRefId: 'ref-z', migrationState: SecretRefMigrationStateENUM.PHASE2, wrappedDek: 'vault:v1:W', kekVersion: KEK_VERSION, vaultPath: `${ORG_ID}/ref-z` });
+
+      // Hold a reference to the EXACT buffer transitDecrypt hands back so we can
+      // assert it was zeroed in place after resolve completes.
+      const innerBlobBuf = Buffer.from(innerBlob, 'utf8');
+      h.vaultClient.transitDecrypt.mockResolvedValueOnce(innerBlobBuf);
+      h.vaultClient.kvReadVersion.mockResolvedValueOnce({ value: valueCt, version: 2 });
+
+      const result = await h.service.resolveSecretsForRun(RUN_ID, [ref.secretRefId], {});
+      expect(result.secrets['ref-z']).toBe('top-secret');
+
+      // The transit-decrypt buffer must be all-zero after use.
+      expect(innerBlobBuf.every((b) => b === 0)).toBe(true);
+    });
+
+    it('zeroizes the transit-decrypt buffer even when the value KV read fails mid-chain (try/finally)', async () => {
+      h.seedActiveOrg(ORG_ID);
+      h.seedFlowRun({ flowRunId: RUN_ID, organizationId: ORG_ID });
+      h.kDerivedCache.setCurrent(ORG_ID, { kDerived: K_DERIVED, kekVersion: KEK_VERSION, populatedAt: new Date(), populatedBy: 'initialize' });
+
+      const dek = Buffer.alloc(32, 0xbb);
+      const innerBlob = buildInnerBlob(dek, K_DERIVED);
+      const ref = h.seedSecretRef(ORG_ID, { secretRefId: 'ref-zerr', migrationState: SecretRefMigrationStateENUM.PHASE2, wrappedDek: 'vault:v1:W', kekVersion: KEK_VERSION, vaultPath: `${ORG_ID}/ref-zerr` });
+
+      const innerBlobBuf = Buffer.from(innerBlob, 'utf8');
+      h.vaultClient.transitDecrypt.mockResolvedValueOnce(innerBlobBuf);
+      // The value read throws AFTER dek + innerBlobBuf exist — the finally must
+      // still zero them.
+      h.vaultClient.kvReadVersion.mockRejectedValueOnce(new Error('vault down'));
+
+      await expect(h.service.resolveSecretsForRun(RUN_ID, [ref.secretRefId], {})).rejects.toBeDefined();
+
+      // Zeroized despite the mid-chain throw.
+      expect(innerBlobBuf.every((b) => b === 0)).toBe(true);
     });
   });
 });

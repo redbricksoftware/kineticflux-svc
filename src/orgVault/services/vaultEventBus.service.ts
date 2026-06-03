@@ -73,11 +73,18 @@ export class VaultEventBusService {
    * Publish an event for the given org.
    *
    * Assigns the next monotonic ID (`org-vault-N`), writes it to all live
-   * subscribers, then appends a safe copy to the buffer.
+   * subscribers, then appends a copy to the buffer.
    *
-   * SECURITY: `rotation.completed` events are stored in the buffer with the
-   * `shares` field stripped so that replays do not expose key-shares to
-   * late-joining clients. The live write includes shares.
+   * SECURITY (V1): the SSE stream is METADATA-ONLY — recovery SHARE material
+   * MUST NEVER traverse it, on EITHER the live write OR the buffered replay.
+   * Previously only the buffer stripped `shares` while live subscribers received
+   * the full payload; that live path leaked share material to any client holding
+   * the SSE connection. Recovery shares are returned exclusively in the HTTP
+   * response body of the rotate-preview / recovery-shares / recover endpoints
+   * (delivered once, saved by the user). Here we strip `shares` from the SINGLE
+   * event object BEFORE it is either written live or buffered, so neither channel
+   * can carry it. Metadata (operationId, threshold, totalShares, counts) still
+   * flows so the wizard can track progress.
    */
   publish(orgId: string, type: string, data: Record<string, unknown>): VaultEvent {
     const slot = this.getOrCreate(orgId);
@@ -89,21 +96,21 @@ export class VaultEventBusService {
       orgId,
       operationId: typeof data['operationId'] === 'string' ? data['operationId'] : undefined,
       timestamp: new Date().toISOString(),
-      data,
+      // Strip share material up front — it must never reach SSE (live or replay).
+      data: this.stripShareData(data),
     };
 
     const wire = this.toWireFormat(event);
 
-    // Live delivery — full payload including shares
+    // Live delivery — metadata only (shares already stripped above).
     for (const res of slot.subscribers) {
       if (!res.writableEnded) {
         res.write(wire);
       }
     }
 
-    // Buffer storage — strip shares from rotation.completed for safety
-    const buffered = type === 'rotation.completed' ? this.stripShares(event) : event;
-    slot.buffer.push(buffered);
+    // Buffer storage — same metadata-only event used for replay.
+    slot.buffer.push(event);
 
     return event;
   }
@@ -179,12 +186,15 @@ export class VaultEventBusService {
     return `id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify({ ...event.data, timestamp: event.timestamp })}\n\n`;
   }
 
-  private stripShares(event: VaultEvent): VaultEvent {
-    const { shares: _shares, ...rest } = event.data;
-    void _shares; // intentionally discarded
-    return {
-      ...event,
-      data: rest,
-    };
+  /**
+   * Return a copy of the event data with the `shares` field removed. Share
+   * material is delivered ONLY in HTTP response bodies, never over SSE, so it is
+   * stripped before an event is either written live or buffered for replay.
+   */
+  private stripShareData(data: Record<string, unknown>): Record<string, unknown> {
+    if (!('shares' in data)) return data;
+    const { shares: _shares, ...rest } = data;
+    void _shares; // intentionally discarded — never goes on the wire
+    return rest;
   }
 }
