@@ -1,4 +1,4 @@
-import { Controller, Get, Param, ParseUUIDPipe, Query, UseGuards } from '@nestjs/common';
+import { Controller, DefaultValuePipe, Get, Param, ParseBoolPipe, ParseUUIDPipe, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { Connector } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
@@ -32,13 +32,15 @@ export class ConnectorCatalogController {
     name: 'includeDeprecated',
     required: false,
     type: Boolean,
-    description: 'When true (or "1"), include connectors with status = DEPRECATED.',
+    description: 'When true, include connectors with status = DEPRECATED. Parsed by ParseBoolPipe (accepts "true"/"false"); defaults to false when omitted.',
     example: false,
   })
   @ApiOkResponse({ type: [Connector], description: 'Catalog connectors visible to the caller.' })
-  async list(@Query('includeDeprecated') includeDeprecated?: string) {
-    const withDeprecated = includeDeprecated === 'true' || includeDeprecated === '1';
-    return this.catalogService.list(withDeprecated);
+  // W16: ParseBoolPipe + DefaultValuePipe(false) replaces the hand-rolled
+  // `=== 'true' || === '1'` string check, giving a typed `boolean` param and a
+  // 400 on a malformed value instead of silently coercing to false.
+  async list(@Query('includeDeprecated', new DefaultValuePipe(false), ParseBoolPipe) includeDeprecated: boolean) {
+    return this.catalogService.list(includeDeprecated);
   }
 
   @Get(':connectorId')

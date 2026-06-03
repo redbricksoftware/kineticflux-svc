@@ -1,13 +1,16 @@
-import { Controller, GoneException, Headers, HttpCode, HttpStatus, InternalServerErrorException, Logger, Param, ParseUUIDPipe, Post, Req, UnauthorizedException } from '@nestjs/common';
+import { Controller, GoneException, Headers, HttpCode, HttpStatus, Inject, InternalServerErrorException, Logger, Param, ParseUUIDPipe, Post, Req, UnauthorizedException } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import { ApiHeader, ApiNoContentResponse, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Trigger, RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
+import type { Redis } from 'ioredis';
 import { Repository } from 'typeorm';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
+import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { verifyGitHubWebhook } from './github-webhook-verifier.js';
+import { GITHUB_DELIVERY_DEDUP_KEY_PREFIX, GITHUB_DELIVERY_DEDUP_TTL_SECONDS } from './github-webhook.constants.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 
 interface GitHubTriggerConfig {
@@ -77,7 +80,10 @@ function buildEventType(githubEvent: string, payload: unknown): string {
  *
  * Note: GitHub does NOT include a timestamp in its signature scheme, unlike
  * Zendesk. Replay protection relies on the unique payload content
- * (delivery ID, event-specific payload) rather than a time window.
+ * (delivery ID, event-specific payload) rather than a time window. The
+ * `X-GitHub-Delivery` UUID is additionally deduped via a short-TTL Redis key
+ * (claimed post-signature) so a GitHub redelivery does not enqueue a duplicate
+ * run.
  *
  * On valid signature + matching eventType: enqueues a FlowRun via
  * RunsEnqueueService and returns 204.
@@ -97,6 +103,7 @@ export class GitHubWebhookTriggerController {
     @InjectRepository(Trigger, 'read') private readonly triggersRead: Repository<Trigger>,
     private readonly secrets: SecretRefService,
     private readonly runs: RunsEnqueueService,
+    @Inject(IB_REDIS_CLIENT) private readonly redis: Redis,
   ) {}
 
   @ApiOperation({
@@ -113,11 +120,18 @@ export class GitHubWebhookTriggerController {
   })
   @ApiHeader({ name: 'X-Hub-Signature-256', required: true, description: 'HMAC-SHA256 signature as sha256=<hex>.' })
   @ApiHeader({ name: 'X-GitHub-Event', required: true, description: 'GitHub event type (push, pull_request, issues, etc.).' })
-  @ApiNoContentResponse({ description: 'Signature valid. Run enqueued (or event-type skipped).' })
+  @ApiHeader({ name: 'X-GitHub-Delivery', required: false, description: 'Per-delivery UUID. Used to dedup retries so a redelivered event does not enqueue a duplicate run.' })
+  @ApiNoContentResponse({ description: 'Signature valid. Run enqueued (or event-type skipped / duplicate delivery ignored).' })
   @ApiResponse({ status: 401, description: 'Signature invalid or unknown trigger.' })
   @Post(':triggerId')
   @HttpCode(HttpStatus.NO_CONTENT)
-  async ingress(@Param('triggerId', ParseUUIDPipe) triggerId: string, @Req() req: RawBodyRequest<Request>, @Headers('x-hub-signature-256') signature: string, @Headers('x-github-event') githubEvent: string): Promise<void> {
+  async ingress(
+    @Param('triggerId', ParseUUIDPipe) triggerId: string,
+    @Req() req: RawBodyRequest<Request>,
+    @Headers('x-hub-signature-256') signature: string,
+    @Headers('x-github-event') githubEvent: string,
+    @Headers('x-github-delivery') deliveryId?: string,
+  ): Promise<void> {
     // Fail fast on missing auth header — before any DB I/O.
     if (!signature) {
       throw new UnauthorizedException({ error: 'unauthorized' });
@@ -171,6 +185,24 @@ export class GitHubWebhookTriggerController {
     // Legitimate GitHub deliveries (proven by valid HMAC) receive 410 Gone.
     if (!trigger.enabled) {
       throw new GoneException({ error: 'trigger_disabled' });
+    }
+
+    // W10 — replay/redelivery dedup. GitHub re-sends the SAME X-GitHub-Delivery
+    // UUID when it retries a delivery; without this guard a retry after a
+    // successful-but-lost response would enqueue a duplicate run. We claim the
+    // delivery id atomically (SET NX EX) AFTER signature verification, so an
+    // unauthenticated caller cannot poison the dedup cache with forged ids.
+    // A failed NX (key already present) means we've already accepted this exact
+    // delivery — return 2xx (204) with no re-enqueue; GitHub expects a 2xx to
+    // stop retrying. If the header is absent (should not happen for real GitHub
+    // traffic), we skip dedup rather than block the delivery.
+    if (deliveryId) {
+      const dedupKey = `${GITHUB_DELIVERY_DEDUP_KEY_PREFIX}${triggerId}:${deliveryId}`;
+      const claimed = await this.redis.set(dedupKey, '1', 'EX', GITHUB_DELIVERY_DEDUP_TTL_SECONDS, 'NX');
+      if (claimed !== 'OK') {
+        this.logger.debug(`GitHub trigger ${triggerId}: duplicate delivery ${deliveryId} ignored (already processed).`);
+        return;
+      }
     }
 
     // Parse payload (safe to do post-signature).

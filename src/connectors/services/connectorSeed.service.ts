@@ -1,7 +1,7 @@
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Connector } from '@kineticflux/shared-dto';
-import { Repository } from 'typeorm';
+import { QueryFailedError, Repository } from 'typeorm';
 import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorStatusENUM } from '@kineticflux/shared-dto';
 
 type SeedConnector = Omit<Connector, 'connectorId' | 'standardFields'>;
@@ -2325,16 +2325,70 @@ export class ConnectorSeedService implements OnApplicationBootstrap {
   }
 
   async seedCatalog(): Promise<void> {
-    for (const data of KNOWN_CONNECTORS) {
-      const existing = await this.connectorWrite.findOne({ where: { vendor: data.vendor } });
-      if (existing) {
-        this.logger.debug(`Connector "${data.vendor}" already exists — skipping seed.`);
-        continue;
-      }
-      await this.connectorWrite.save(this.connectorWrite.create(data));
-      this.logger.log(`ConnectorSeedService: seeded connector "${data.vendor}" (${data.displayName}).`);
+    // W9 / PATTERN-IDEMPOTENT: a single bulk `upsert` keyed on the unique
+    // `vendor` column replaces the former per-row `findOne`-then-`save` loop.
+    // This fixes three latent problems at once:
+    //   (a) N+1 — one round-trip instead of one SELECT + (first boot) N INSERTs;
+    //   (b) the concurrent-boot race — two svc replicas booting at the same time
+    //       could both pass the `findOne` "not found" check and then collide on
+    //       the `UQ_connectors_vendor` unique constraint, crashing one boot.
+    //       `ON CONFLICT (vendor) DO UPDATE` is atomic, so concurrent boots are
+    //       harmless;
+    //   (c) drift — the old skip-if-exists path NEVER updated a connector whose
+    //       catalog metadata (displayName, category, icon, status, docsUrl, …)
+    //       had changed in KNOWN_CONNECTORS; the upsert now reconciles drifted
+    //       rows on every boot.
+    //
+    // `skipUpdateIfNoValuesChanged` makes the common steady-state boot (nothing
+    // changed) a true no-op: Postgres emits `... DO UPDATE SET ... WHERE
+    // <col> IS DISTINCT FROM EXCLUDED.<col>`, so an unchanged row triggers no
+    // write. The `@UpdateDateColumn` (`updatedDate`) on the embedded
+    // StandardFields does NOT defeat this — TypeORM appends it as
+    // `updatedDate = DEFAULT` OUTSIDE the IS-DISTINCT-FROM skip predicate, so it
+    // only bumps when some other column actually changed.
+    try {
+      await this.connectorWrite.upsert(KNOWN_CONNECTORS, {
+        conflictPaths: ['vendor'],
+        skipUpdateIfNoValuesChanged: true,
+      });
+    } catch (err) {
+      throw this.rethrowEnumGap(err);
     }
-    this.logger.log(`ConnectorSeedService: catalog seed complete. ${KNOWN_CONNECTORS.length} vendors checked.`);
+    this.logger.log(`ConnectorSeedService: catalog seed complete. ${KNOWN_CONNECTORS.length} vendors upserted.`);
+  }
+
+  /**
+   * Turn an opaque Postgres invalid-enum-value boot crash into an actionable
+   * error. When a `vendor`/`authType`/`category`/`status` enum value present in
+   * KNOWN_CONNECTORS has not yet been added to the backing Postgres enum type
+   * (the classic "added a TS enum value but forgot the `ALTER TYPE … ADD VALUE`
+   * migration" trap — see AddAdrollOneloginAuthTypes), the upsert fails with
+   * SQLSTATE 22P02 and a message like
+   *   `invalid input value for enum connectors_authtype_enum: "ADROLL_OAUTH2"`.
+   * Left unhandled this surfaces as an inscrutable boot failure. We re-throw a
+   * message that names the offending enum type + value and tells the operator
+   * exactly what to do.
+   *
+   * Returns the error to throw (caller does `throw this.rethrowEnumGap(err)`),
+   * so non-enum errors propagate unchanged with their original stack.
+   */
+  private rethrowEnumGap(err: unknown): unknown {
+    if (err instanceof QueryFailedError) {
+      // pg surfaces SQLSTATE on driverError.code; 22P02 = invalid_text_representation,
+      // which Postgres uses for invalid enum input.
+      const driverError = err.driverError as { code?: string } | undefined;
+      const match = /invalid input value for enum (\S+): "([^"]*)"/.exec(err.message);
+      if (driverError?.code === '22P02' || match) {
+        const enumType = match?.[1] ?? 'an unknown connector enum';
+        const value = match?.[2] ?? 'an unknown value';
+        return new Error(
+          `ConnectorSeedService: cannot seed catalog — Postgres enum "${enumType}" is missing the value "${value}". ` +
+            `A connector in KNOWN_CONNECTORS uses an enum value that has not been added to the database enum type. ` +
+            `Add an \`ALTER TYPE ${enumType} ADD VALUE IF NOT EXISTS '${value}'\` migration (see AddAdrollOneloginAuthTypes for the pattern), then re-run migrations.`,
+        );
+      }
+    }
+    return err;
   }
 
   /** Exposed for testing idempotency: returns the list of expected vendors. */

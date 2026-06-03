@@ -196,7 +196,39 @@ import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
  * boundary, so the inbound payload is heterogeneous. Adapters narrow per-field
  * internally after `validateFieldsShape` has confirmed the primitive kind.
  */
-type TestAdapter = (fields: Record<string, unknown>) => Promise<{ ok: true } | { ok: false; reason: string }>;
+/**
+ * Uniform result shape every test adapter returns. Identical to each runner
+ * connector's exported `TestResult` (`{ ok: true } | { ok: false; reason }`).
+ */
+type TestAdapterResult = { ok: true } | { ok: false; reason: string };
+
+/**
+ * The registry's uniform test-adapter contract: takes the validated form fields
+ * (heterogeneous, hence `Record<string, unknown>`) and returns a `TestResult`.
+ */
+type TestAdapter = (fields: Record<string, unknown>) => Promise<TestAdapterResult>;
+
+/**
+ * Adapt a vendor-specific test function — whose parameter is a NARROW per-vendor
+ * field type (e.g. `stripeTestCredentials(fields: { apiKey: string })`) — to the
+ * registry's uniform `TestAdapter` contract.
+ *
+ * The runner connectors type their `*TestCredentials(fields)` parameter
+ * precisely, so a bare assignment to `TestAdapter` is rejected (the narrow
+ * `{ apiKey: string }` is neither a subtype nor a supertype of
+ * `Record<string, unknown>`). This single generic wrapper replaces what used to
+ * be ~150 per-vendor double-cast (unknown-then-TestAdapter) registrations: the
+ * parameter widening is justified ONCE here, with a single localized `as F`
+ * narrowing, and is sound
+ * at runtime because `validateFieldsShape` always runs and validates the payload
+ * against the vendor schema BEFORE any adapter is invoked (see `validateAndRun`).
+ *
+ * Adapters that already accept `Record<string, unknown>` (e.g. github, mcp, the
+ * SSRF-gate wrappers) are assigned directly without `adapt()`.
+ */
+function adapt<F extends object>(fn: (fields: F) => Promise<TestAdapterResult>): TestAdapter {
+  return (fields: Record<string, unknown>) => fn(fields as F);
+}
 
 export interface ConnectorRegistration {
   schema: CredentialSchemaDTO;
@@ -222,189 +254,189 @@ export interface ConnectorRegistration {
 @Injectable()
 export class ConnectorRegistryService {
   private readonly registry: ReadonlyMap<string, ConnectorRegistration> = new Map([
-    ['adp', { schema: adpCredentialSchema, testAdapter: adpTestCredentials as unknown as TestAdapter }],
-    ['s3', { schema: s3CredentialSchema, testAdapter: s3TestCredentials as unknown as TestAdapter }],
+    ['adp', { schema: adpCredentialSchema, testAdapter: adapt(adpTestCredentials) }],
+    ['s3', { schema: s3CredentialSchema, testAdapter: adapt(s3TestCredentials) }],
     ['sftp', { schema: sftpCredentialSchema, testAdapter: sftpTestWithSsrfGate }],
-    ['stripe', { schema: stripeCredentialSchema, testAdapter: stripeTestCredentials as unknown as TestAdapter }],
-    ['hubspot', { schema: hubspotCredentialSchema, testAdapter: hubspotTestCredentials as unknown as TestAdapter }],
-    ['pipedrive', { schema: pipedriveCredentialSchema, testAdapter: pipedriveTestCredentials as unknown as TestAdapter }],
-    ['calendly', { schema: calendlyCredentialSchema, testAdapter: calendlyTestCredentials as unknown as TestAdapter }],
-    ['azure-blob', { schema: azureBlobCredentialSchema, testAdapter: azureBlobTestCredentials as unknown as TestAdapter }],
-    ['salesforce', { schema: salesforceCredentialSchema, testAdapter: salesforceTestCredentials as unknown as TestAdapter }],
-    ['anthropic', { schema: anthropicCredentialSchema, testAdapter: anthropicTestCredentials as unknown as TestAdapter }],
-    ['openai', { schema: openaiCredentialSchema, testAdapter: openaiTestCredentials as unknown as TestAdapter }],
+    ['stripe', { schema: stripeCredentialSchema, testAdapter: adapt(stripeTestCredentials) }],
+    ['hubspot', { schema: hubspotCredentialSchema, testAdapter: adapt(hubspotTestCredentials) }],
+    ['pipedrive', { schema: pipedriveCredentialSchema, testAdapter: adapt(pipedriveTestCredentials) }],
+    ['calendly', { schema: calendlyCredentialSchema, testAdapter: adapt(calendlyTestCredentials) }],
+    ['azure-blob', { schema: azureBlobCredentialSchema, testAdapter: adapt(azureBlobTestCredentials) }],
+    ['salesforce', { schema: salesforceCredentialSchema, testAdapter: adapt(salesforceTestCredentials) }],
+    ['anthropic', { schema: anthropicCredentialSchema, testAdapter: adapt(anthropicTestCredentials) }],
+    ['openai', { schema: openaiCredentialSchema, testAdapter: adapt(openaiTestCredentials) }],
     ['ollama', { schema: ollamaCredentialSchema, testAdapter: ollamaTestWithSsrfGate }],
-    ['cohere', { schema: cohereCredentialSchema, testAdapter: cohereTestCredentials as unknown as TestAdapter }],
-    ['deepgram', { schema: deepgramCredentialSchema, testAdapter: deepgramTestCredentials as unknown as TestAdapter }],
-    ['elevenlabs', { schema: elevenlabsCredentialSchema, testAdapter: elevenlabsTestCredentials as unknown as TestAdapter }],
-    ['twilio', { schema: twilioCredentialSchema, testAdapter: twilioTestCredentials as unknown as TestAdapter }],
-    ['aws-sns', { schema: awsSnsCredentialSchema, testAdapter: awsSnsTestCredentials as unknown as TestAdapter }],
+    ['cohere', { schema: cohereCredentialSchema, testAdapter: adapt(cohereTestCredentials) }],
+    ['deepgram', { schema: deepgramCredentialSchema, testAdapter: adapt(deepgramTestCredentials) }],
+    ['elevenlabs', { schema: elevenlabsCredentialSchema, testAdapter: adapt(elevenlabsTestCredentials) }],
+    ['twilio', { schema: twilioCredentialSchema, testAdapter: adapt(twilioTestCredentials) }],
+    ['aws-sns', { schema: awsSnsCredentialSchema, testAdapter: adapt(awsSnsTestCredentials) }],
     ['discord', { schema: discordCredentialSchema }],
-    ['sendgrid', { schema: sendgridCredentialSchema, testAdapter: sendgridTestCredentials as unknown as TestAdapter }],
-    ['smtp', { schema: smtpCredentialSchema, testAdapter: smtpTestCredentials as unknown as TestAdapter }],
-    ['postgres', { schema: postgresCredentialSchema, testAdapter: postgresTestCredentials as unknown as TestAdapter }],
-    ['mysql', { schema: mysqlCredentialSchema, testAdapter: mysqlTestCredentials as unknown as TestAdapter }],
-    ['mssql', { schema: mssqlCredentialSchema, testAdapter: mssqlTestCredentials as unknown as TestAdapter }],
-    ['google', { schema: googleCredentialSchema, testAdapter: googleTestCredentials as unknown as TestAdapter }],
-    ['slack', { schema: slackCredentialSchema, testAdapter: slackTestCredentials as unknown as TestAdapter }],
+    ['sendgrid', { schema: sendgridCredentialSchema, testAdapter: adapt(sendgridTestCredentials) }],
+    ['smtp', { schema: smtpCredentialSchema, testAdapter: adapt(smtpTestCredentials) }],
+    ['postgres', { schema: postgresCredentialSchema, testAdapter: adapt(postgresTestCredentials) }],
+    ['mysql', { schema: mysqlCredentialSchema, testAdapter: adapt(mysqlTestCredentials) }],
+    ['mssql', { schema: mssqlCredentialSchema, testAdapter: adapt(mssqlTestCredentials) }],
+    ['google', { schema: googleCredentialSchema, testAdapter: adapt(googleTestCredentials) }],
+    ['slack', { schema: slackCredentialSchema, testAdapter: adapt(slackTestCredentials) }],
     ['generic_http', { schema: genericHttpCredentialSchema }],
-    ['zendesk', { schema: zendeskCredentialSchema, testAdapter: zendeskTestCredentials as unknown as TestAdapter }],
-    ['gcs', { schema: gcsCredentialSchema, testAdapter: gcsTestCredentials as unknown as TestAdapter }],
-    ['bigquery', { schema: bigqueryCredentialSchema, testAdapter: bigqueryTestCredentials as unknown as TestAdapter }],
+    ['zendesk', { schema: zendeskCredentialSchema, testAdapter: adapt(zendeskTestCredentials) }],
+    ['gcs', { schema: gcsCredentialSchema, testAdapter: adapt(gcsTestCredentials) }],
+    ['bigquery', { schema: bigqueryCredentialSchema, testAdapter: adapt(bigqueryTestCredentials) }],
     ['github', { schema: githubCredentialSchema, testAdapter: githubTestCredentials }],
-    ['m365', { schema: m365CredentialSchema, testAdapter: m365TestCredentials as unknown as TestAdapter }],
-    ['snowflake', { schema: snowflakeCredentialSchema, testAdapter: snowflakeTestCredentials as unknown as TestAdapter }],
+    ['m365', { schema: m365CredentialSchema, testAdapter: adapt(m365TestCredentials) }],
+    ['snowflake', { schema: snowflakeCredentialSchema, testAdapter: adapt(snowflakeTestCredentials) }],
     ['databricks', { schema: databricksCredentialSchema, testAdapter: databricksTestWithSsrfGate }],
-    ['sqs', { schema: sqsCredentialSchema, testAdapter: sqsTestCredentials as unknown as TestAdapter }],
-    ['kafka', { schema: kafkaCredentialSchema, testAdapter: kafkaTestCredentials as unknown as TestAdapter }],
-    ['pubsub', { schema: pubsubCredentialSchema, testAdapter: pubsubTestCredentials as unknown as TestAdapter }],
-    ['airtable', { schema: airtableCredentialSchema, testAdapter: airtableTestCredentials as unknown as TestAdapter }],
-    ['notion', { schema: notionCredentialSchema, testAdapter: notionTestCredentials as unknown as TestAdapter }],
+    ['sqs', { schema: sqsCredentialSchema, testAdapter: adapt(sqsTestCredentials) }],
+    ['kafka', { schema: kafkaCredentialSchema, testAdapter: adapt(kafkaTestCredentials) }],
+    ['pubsub', { schema: pubsubCredentialSchema, testAdapter: adapt(pubsubTestCredentials) }],
+    ['airtable', { schema: airtableCredentialSchema, testAdapter: adapt(airtableTestCredentials) }],
+    ['notion', { schema: notionCredentialSchema, testAdapter: adapt(notionTestCredentials) }],
     ['mcp', { schema: mcpCredentialSchema, testAdapter: mcpTestCredentials }],
-    ['intercom', { schema: intercomCredentialSchema, testAdapter: intercomTestCredentials as unknown as TestAdapter }],
-    ['shopify', { schema: shopifyCredentialSchema, testAdapter: shopifyTestCredentials as unknown as TestAdapter }],
-    ['jira', { schema: jiraCredentialSchema, testAdapter: jiraTestCredentials as unknown as TestAdapter }],
-    ['linear', { schema: linearCredentialSchema, testAdapter: linearTestCredentials as unknown as TestAdapter }],
+    ['intercom', { schema: intercomCredentialSchema, testAdapter: adapt(intercomTestCredentials) }],
+    ['shopify', { schema: shopifyCredentialSchema, testAdapter: adapt(shopifyTestCredentials) }],
+    ['jira', { schema: jiraCredentialSchema, testAdapter: adapt(jiraTestCredentials) }],
+    ['linear', { schema: linearCredentialSchema, testAdapter: adapt(linearTestCredentials) }],
     ['redis-streams', { schema: redisStreamsCredentialSchema, testAdapter: redisStreamsTestWithSsrfGate }],
     ['rabbitmq', { schema: rabbitmqCredentialSchema, testAdapter: rabbitmqTestWithSsrfGate }],
-    ['mistral', { schema: mistralCredentialSchema, testAdapter: mistralTestCredentials as unknown as TestAdapter }],
-    ['gemini', { schema: geminiCredentialSchema, testAdapter: geminiTestCredentials as unknown as TestAdapter }],
-    ['azure-openai', { schema: azureOpenaiCredentialSchema, testAdapter: azureOpenaiTestCredentials as unknown as TestAdapter }],
-    ['aws-bedrock', { schema: awsBedrockCredentialSchema, testAdapter: awsBedrockTestCredentials as unknown as TestAdapter }],
-    ['vertex-ai', { schema: vertexAiCredentialSchema, testAdapter: vertexAiTestCredentials as unknown as TestAdapter }],
-    ['pinecone', { schema: pineconeCredentialSchema, testAdapter: pineconeTestCredentials as unknown as TestAdapter }],
-    ['mailchimp', { schema: mailchimpCredentialSchema, testAdapter: mailchimpTestCredentials as unknown as TestAdapter }],
-    ['klaviyo', { schema: klaviyoCredentialSchema, testAdapter: klaviyoTestCredentials as unknown as TestAdapter }],
-    ['mailgun', { schema: mailgunCredentialSchema, testAdapter: mailgunTestCredentials as unknown as TestAdapter }],
-    ['freshdesk', { schema: freshdeskCredentialSchema, testAdapter: freshdeskTestCredentials as unknown as TestAdapter }],
-    ['bamboohr', { schema: bamboohrCredentialSchema, testAdapter: bamboohrTestCredentials as unknown as TestAdapter }],
-    ['activecampaign', { schema: activecampaignCredentialSchema, testAdapter: activecampaignTestCredentials as unknown as TestAdapter }],
-    ['datadog', { schema: datadogCredentialSchema, testAdapter: datadogTestCredentials as unknown as TestAdapter }],
+    ['mistral', { schema: mistralCredentialSchema, testAdapter: adapt(mistralTestCredentials) }],
+    ['gemini', { schema: geminiCredentialSchema, testAdapter: adapt(geminiTestCredentials) }],
+    ['azure-openai', { schema: azureOpenaiCredentialSchema, testAdapter: adapt(azureOpenaiTestCredentials) }],
+    ['aws-bedrock', { schema: awsBedrockCredentialSchema, testAdapter: adapt(awsBedrockTestCredentials) }],
+    ['vertex-ai', { schema: vertexAiCredentialSchema, testAdapter: adapt(vertexAiTestCredentials) }],
+    ['pinecone', { schema: pineconeCredentialSchema, testAdapter: adapt(pineconeTestCredentials) }],
+    ['mailchimp', { schema: mailchimpCredentialSchema, testAdapter: adapt(mailchimpTestCredentials) }],
+    ['klaviyo', { schema: klaviyoCredentialSchema, testAdapter: adapt(klaviyoTestCredentials) }],
+    ['mailgun', { schema: mailgunCredentialSchema, testAdapter: adapt(mailgunTestCredentials) }],
+    ['freshdesk', { schema: freshdeskCredentialSchema, testAdapter: adapt(freshdeskTestCredentials) }],
+    ['bamboohr', { schema: bamboohrCredentialSchema, testAdapter: adapt(bamboohrTestCredentials) }],
+    ['activecampaign', { schema: activecampaignCredentialSchema, testAdapter: adapt(activecampaignTestCredentials) }],
+    ['datadog', { schema: datadogCredentialSchema, testAdapter: adapt(datadogTestCredentials) }],
     ['okta', { schema: oktaCredentialSchema, testAdapter: oktaTestWithSsrfGate }],
-    ['mongodb', { schema: mongodbCredentialSchema, testAdapter: mongodbTestCredentials as unknown as TestAdapter }],
-    ['dropbox', { schema: dropboxCredentialSchema, testAdapter: dropboxTestCredentials as unknown as TestAdapter }],
-    ['asana', { schema: asanaCredentialSchema, testAdapter: asanaTestCredentials as unknown as TestAdapter }],
-    ['confluence', { schema: confluenceCredentialSchema, testAdapter: confluenceTestCredentials as unknown as TestAdapter }],
-    ['aws-lambda', { schema: awsLambdaCredentialSchema, testAdapter: awsLambdaTestCredentials as unknown as TestAdapter }],
-    ['surveymonkey', { schema: surveymonkeyCredentialSchema, testAdapter: surveymonkeyTestCredentials as unknown as TestAdapter }],
-    ['box', { schema: boxCredentialSchema, testAdapter: boxTestCredentials as unknown as TestAdapter }],
-    ['servicenow', { schema: servicenowCredentialSchema, testAdapter: servicenowTestCredentials as unknown as TestAdapter }],
-    ['trello', { schema: trelloCredentialSchema, testAdapter: trelloTestCredentials as unknown as TestAdapter }],
-    ['docusign', { schema: docusignCredentialSchema, testAdapter: docusignTestCredentials as unknown as TestAdapter }],
-    ['smartsheet', { schema: smartsheetCredentialSchema, testAdapter: smartsheetTestCredentials as unknown as TestAdapter }],
-    ['iterable', { schema: iterableCredentialSchema, testAdapter: iterableTestCredentials as unknown as TestAdapter }],
-    ['salesloft', { schema: salesloftCredentialSchema, testAdapter: salesloftTestCredentials as unknown as TestAdapter }],
+    ['mongodb', { schema: mongodbCredentialSchema, testAdapter: adapt(mongodbTestCredentials) }],
+    ['dropbox', { schema: dropboxCredentialSchema, testAdapter: adapt(dropboxTestCredentials) }],
+    ['asana', { schema: asanaCredentialSchema, testAdapter: adapt(asanaTestCredentials) }],
+    ['confluence', { schema: confluenceCredentialSchema, testAdapter: adapt(confluenceTestCredentials) }],
+    ['aws-lambda', { schema: awsLambdaCredentialSchema, testAdapter: adapt(awsLambdaTestCredentials) }],
+    ['surveymonkey', { schema: surveymonkeyCredentialSchema, testAdapter: adapt(surveymonkeyTestCredentials) }],
+    ['box', { schema: boxCredentialSchema, testAdapter: adapt(boxTestCredentials) }],
+    ['servicenow', { schema: servicenowCredentialSchema, testAdapter: adapt(servicenowTestCredentials) }],
+    ['trello', { schema: trelloCredentialSchema, testAdapter: adapt(trelloTestCredentials) }],
+    ['docusign', { schema: docusignCredentialSchema, testAdapter: adapt(docusignTestCredentials) }],
+    ['smartsheet', { schema: smartsheetCredentialSchema, testAdapter: adapt(smartsheetTestCredentials) }],
+    ['iterable', { schema: iterableCredentialSchema, testAdapter: adapt(iterableTestCredentials) }],
+    ['salesloft', { schema: salesloftCredentialSchema, testAdapter: adapt(salesloftTestCredentials) }],
     ['zuora', { schema: zuoraCredentialSchema, testAdapter: zuoraTestWithSsrfGate }],
-    ['zoho-desk', { schema: zohoDeskCredentialSchema, testAdapter: zohoDeskTestCredentials as unknown as TestAdapter }],
-    ['chargebee', { schema: chargebeeCredentialSchema, testAdapter: chargebeeTestCredentials as unknown as TestAdapter }],
-    ['facebook', { schema: facebookCredentialSchema, testAdapter: facebookTestCredentials as unknown as TestAdapter }],
-    ['instagram', { schema: instagramCredentialSchema, testAdapter: instagramTestCredentials as unknown as TestAdapter }],
-    ['harvest', { schema: harvestCredentialSchema, testAdapter: harvestTestCredentials as unknown as TestAdapter }],
-    ['pagerduty', { schema: pagerdutyCredentialSchema, testAdapter: pagerdutyTestCredentials as unknown as TestAdapter }],
-    ['clickup', { schema: clickupCredentialSchema, testAdapter: clickupTestCredentials as unknown as TestAdapter }],
-    ['eventbrite', { schema: eventbriteCredentialSchema, testAdapter: eventbriteTestCredentials as unknown as TestAdapter }],
-    ['wrike', { schema: wrikeCredentialSchema, testAdapter: wrikeTestCredentials as unknown as TestAdapter }],
-    ['typeform', { schema: typeformCredentialSchema, testAdapter: typeformTestCredentials as unknown as TestAdapter }],
-    ['mixpanel', { schema: mixpanelCredentialSchema, testAdapter: mixpanelTestCredentials as unknown as TestAdapter }],
-    ['clearbit', { schema: clearbitCredentialSchema, testAdapter: clearbitTestCredentials as unknown as TestAdapter }],
-    ['drift', { schema: driftCredentialSchema, testAdapter: driftTestCredentials as unknown as TestAdapter }],
-    ['bigcommerce', { schema: bigcommerceCredentialSchema, testAdapter: bigcommerceTestCredentials as unknown as TestAdapter }],
-    ['amplitude', { schema: amplitudeCredentialSchema, testAdapter: amplitudeTestCredentials as unknown as TestAdapter }],
-    ['segment', { schema: segmentCredentialSchema, testAdapter: segmentTestCredentials as unknown as TestAdapter }],
-    ['freshservice', { schema: freshserviceCredentialSchema, testAdapter: freshserviceTestCredentials as unknown as TestAdapter }],
-    ['auth0', { schema: auth0CredentialSchema, testAdapter: auth0TestCredentials as unknown as TestAdapter }],
-    ['newrelic', { schema: newrelicCredentialSchema, testAdapter: newrelicTestCredentials as unknown as TestAdapter }],
-    ['greenhouse', { schema: greenhouseCredentialSchema, testAdapter: greenhouseTestCredentials as unknown as TestAdapter }],
-    ['bitbucket', { schema: bitbucketCredentialSchema, testAdapter: bitbucketTestCredentials as unknown as TestAdapter }],
+    ['zoho-desk', { schema: zohoDeskCredentialSchema, testAdapter: adapt(zohoDeskTestCredentials) }],
+    ['chargebee', { schema: chargebeeCredentialSchema, testAdapter: adapt(chargebeeTestCredentials) }],
+    ['facebook', { schema: facebookCredentialSchema, testAdapter: adapt(facebookTestCredentials) }],
+    ['instagram', { schema: instagramCredentialSchema, testAdapter: adapt(instagramTestCredentials) }],
+    ['harvest', { schema: harvestCredentialSchema, testAdapter: adapt(harvestTestCredentials) }],
+    ['pagerduty', { schema: pagerdutyCredentialSchema, testAdapter: adapt(pagerdutyTestCredentials) }],
+    ['clickup', { schema: clickupCredentialSchema, testAdapter: adapt(clickupTestCredentials) }],
+    ['eventbrite', { schema: eventbriteCredentialSchema, testAdapter: adapt(eventbriteTestCredentials) }],
+    ['wrike', { schema: wrikeCredentialSchema, testAdapter: adapt(wrikeTestCredentials) }],
+    ['typeform', { schema: typeformCredentialSchema, testAdapter: adapt(typeformTestCredentials) }],
+    ['mixpanel', { schema: mixpanelCredentialSchema, testAdapter: adapt(mixpanelTestCredentials) }],
+    ['clearbit', { schema: clearbitCredentialSchema, testAdapter: adapt(clearbitTestCredentials) }],
+    ['drift', { schema: driftCredentialSchema, testAdapter: adapt(driftTestCredentials) }],
+    ['bigcommerce', { schema: bigcommerceCredentialSchema, testAdapter: adapt(bigcommerceTestCredentials) }],
+    ['amplitude', { schema: amplitudeCredentialSchema, testAdapter: adapt(amplitudeTestCredentials) }],
+    ['segment', { schema: segmentCredentialSchema, testAdapter: adapt(segmentTestCredentials) }],
+    ['freshservice', { schema: freshserviceCredentialSchema, testAdapter: adapt(freshserviceTestCredentials) }],
+    ['auth0', { schema: auth0CredentialSchema, testAdapter: adapt(auth0TestCredentials) }],
+    ['newrelic', { schema: newrelicCredentialSchema, testAdapter: adapt(newrelicTestCredentials) }],
+    ['greenhouse', { schema: greenhouseCredentialSchema, testAdapter: adapt(greenhouseTestCredentials) }],
+    ['bitbucket', { schema: bitbucketCredentialSchema, testAdapter: adapt(bitbucketTestCredentials) }],
     ['gitlab', { schema: gitlabCredentialSchema, testAdapter: gitlabTestWithSsrfGate }],
-    ['zoho-crm', { schema: zohoCrmCredentialSchema, testAdapter: zohoCrmTestCredentials as unknown as TestAdapter }],
+    ['zoho-crm', { schema: zohoCrmCredentialSchema, testAdapter: adapt(zohoCrmTestCredentials) }],
     ['woocommerce', { schema: woocommerceCredentialSchema, testAdapter: woocommerceTestWithSsrfGate }],
-    ['outreach', { schema: outreachCredentialSchema, testAdapter: outreachTestCredentials as unknown as TestAdapter }],
-    ['pandadoc', { schema: pandadocCredentialSchema, testAdapter: pandadocTestCredentials as unknown as TestAdapter }],
-    ['recurly', { schema: recurlyCredentialSchema, testAdapter: recurlyTestCredentials as unknown as TestAdapter }],
-    ['campaign-monitor', { schema: campaignMonitorCredentialSchema, testAdapter: campaignMonitorTestCredentials as unknown as TestAdapter }],
-    ['helpscout', { schema: helpscoutCredentialSchema, testAdapter: helpscoutTestCredentials as unknown as TestAdapter }],
-    ['toggl', { schema: togglCredentialSchema, testAdapter: togglTestCredentials as unknown as TestAdapter }],
-    ['pendo', { schema: pendoCredentialSchema, testAdapter: pendoTestCredentials as unknown as TestAdapter }],
-    ['algolia', { schema: algoliaCredentialSchema, testAdapter: algoliaTestCredentials as unknown as TestAdapter }],
-    ['launchdarkly', { schema: launchdarklyCredentialSchema, testAdapter: launchdarklyTestCredentials as unknown as TestAdapter }],
-    ['hunter', { schema: hunterCredentialSchema, testAdapter: hunterTestCredentials as unknown as TestAdapter }],
-    ['copper', { schema: copperCredentialSchema, testAdapter: copperTestCredentials as unknown as TestAdapter }],
-    ['constantcontact', { schema: constantcontactCredentialSchema, testAdapter: constantcontactTestCredentials as unknown as TestAdapter }],
-    ['formstack', { schema: formstackCredentialSchema, testAdapter: formstackTestCredentials as unknown as TestAdapter }],
-    ['jumpcloud', { schema: jumpcloudCredentialSchema, testAdapter: jumpcloudTestCredentials as unknown as TestAdapter }],
-    ['lever', { schema: leverCredentialSchema, testAdapter: leverTestCredentials as unknown as TestAdapter }],
-    ['workable', { schema: workableCredentialSchema, testAdapter: workableTestCredentials as unknown as TestAdapter }],
-    ['smartrecruiters', { schema: smartrecruitersCredentialSchema, testAdapter: smartrecruitersTestCredentials as unknown as TestAdapter }],
-    ['chartmogul', { schema: chartmogulCredentialSchema, testAdapter: chartmogulTestCredentials as unknown as TestAdapter }],
-    ['coda', { schema: codaCredentialSchema, testAdapter: codaTestCredentials as unknown as TestAdapter }],
-    ['telegram', { schema: telegramCredentialSchema, testAdapter: telegramTestCredentials as unknown as TestAdapter }],
-    ['aircall', { schema: aircallCredentialSchema, testAdapter: aircallTestCredentials as unknown as TestAdapter }],
-    ['serpapi', { schema: serpapiCredentialSchema, testAdapter: serpapiTestCredentials as unknown as TestAdapter }],
-    ['quickbase', { schema: quickbaseCredentialSchema, testAdapter: quickbaseTestCredentials as unknown as TestAdapter }],
-    ['unbounce', { schema: unbounceCredentialSchema, testAdapter: unbounceTestCredentials as unknown as TestAdapter }],
-    ['orderful', { schema: orderfulCredentialSchema, testAdapter: orderfulTestCredentials as unknown as TestAdapter }],
-    ['jobvite', { schema: jobviteCredentialSchema, testAdapter: jobviteTestCredentials as unknown as TestAdapter }],
-    ['qualtrics', { schema: qualtricsCredentialSchema, testAdapter: qualtricsTestCredentials as unknown as TestAdapter }],
-    ['wufoo', { schema: wufooCredentialSchema, testAdapter: wufooTestCredentials as unknown as TestAdapter }],
-    ['zerobounce', { schema: zerobounceCredentialSchema, testAdapter: zerobounceTestCredentials as unknown as TestAdapter }],
-    ['shipstation', { schema: shipstationCredentialSchema, testAdapter: shipstationTestCredentials as unknown as TestAdapter }],
-    ['maxio', { schema: maxioCredentialSchema, testAdapter: maxioTestCredentials as unknown as TestAdapter }],
-    ['docparser', { schema: docparserCredentialSchema, testAdapter: docparserTestCredentials as unknown as TestAdapter }],
+    ['outreach', { schema: outreachCredentialSchema, testAdapter: adapt(outreachTestCredentials) }],
+    ['pandadoc', { schema: pandadocCredentialSchema, testAdapter: adapt(pandadocTestCredentials) }],
+    ['recurly', { schema: recurlyCredentialSchema, testAdapter: adapt(recurlyTestCredentials) }],
+    ['campaign-monitor', { schema: campaignMonitorCredentialSchema, testAdapter: adapt(campaignMonitorTestCredentials) }],
+    ['helpscout', { schema: helpscoutCredentialSchema, testAdapter: adapt(helpscoutTestCredentials) }],
+    ['toggl', { schema: togglCredentialSchema, testAdapter: adapt(togglTestCredentials) }],
+    ['pendo', { schema: pendoCredentialSchema, testAdapter: adapt(pendoTestCredentials) }],
+    ['algolia', { schema: algoliaCredentialSchema, testAdapter: adapt(algoliaTestCredentials) }],
+    ['launchdarkly', { schema: launchdarklyCredentialSchema, testAdapter: adapt(launchdarklyTestCredentials) }],
+    ['hunter', { schema: hunterCredentialSchema, testAdapter: adapt(hunterTestCredentials) }],
+    ['copper', { schema: copperCredentialSchema, testAdapter: adapt(copperTestCredentials) }],
+    ['constantcontact', { schema: constantcontactCredentialSchema, testAdapter: adapt(constantcontactTestCredentials) }],
+    ['formstack', { schema: formstackCredentialSchema, testAdapter: adapt(formstackTestCredentials) }],
+    ['jumpcloud', { schema: jumpcloudCredentialSchema, testAdapter: adapt(jumpcloudTestCredentials) }],
+    ['lever', { schema: leverCredentialSchema, testAdapter: adapt(leverTestCredentials) }],
+    ['workable', { schema: workableCredentialSchema, testAdapter: adapt(workableTestCredentials) }],
+    ['smartrecruiters', { schema: smartrecruitersCredentialSchema, testAdapter: adapt(smartrecruitersTestCredentials) }],
+    ['chartmogul', { schema: chartmogulCredentialSchema, testAdapter: adapt(chartmogulTestCredentials) }],
+    ['coda', { schema: codaCredentialSchema, testAdapter: adapt(codaTestCredentials) }],
+    ['telegram', { schema: telegramCredentialSchema, testAdapter: adapt(telegramTestCredentials) }],
+    ['aircall', { schema: aircallCredentialSchema, testAdapter: adapt(aircallTestCredentials) }],
+    ['serpapi', { schema: serpapiCredentialSchema, testAdapter: adapt(serpapiTestCredentials) }],
+    ['quickbase', { schema: quickbaseCredentialSchema, testAdapter: adapt(quickbaseTestCredentials) }],
+    ['unbounce', { schema: unbounceCredentialSchema, testAdapter: adapt(unbounceTestCredentials) }],
+    ['orderful', { schema: orderfulCredentialSchema, testAdapter: adapt(orderfulTestCredentials) }],
+    ['jobvite', { schema: jobviteCredentialSchema, testAdapter: adapt(jobviteTestCredentials) }],
+    ['qualtrics', { schema: qualtricsCredentialSchema, testAdapter: adapt(qualtricsTestCredentials) }],
+    ['wufoo', { schema: wufooCredentialSchema, testAdapter: adapt(wufooTestCredentials) }],
+    ['zerobounce', { schema: zerobounceCredentialSchema, testAdapter: adapt(zerobounceTestCredentials) }],
+    ['shipstation', { schema: shipstationCredentialSchema, testAdapter: adapt(shipstationTestCredentials) }],
+    ['maxio', { schema: maxioCredentialSchema, testAdapter: adapt(maxioTestCredentials) }],
+    ['docparser', { schema: docparserCredentialSchema, testAdapter: adapt(docparserTestCredentials) }],
     ['canvas', { schema: canvasCredentialSchema, testAdapter: canvasTestWithSsrfGate }],
     ['magento', { schema: magentoCredentialSchema, testAdapter: magentoTestWithSsrfGate }],
-    ['ironclad', { schema: ironcladCredentialSchema, testAdapter: ironcladTestCredentials as unknown as TestAdapter }],
-    ['treasuredata', { schema: treasuredataCredentialSchema, testAdapter: treasuredataTestCredentials as unknown as TestAdapter }],
-    ['zoho-books', { schema: zohoBooksCredentialSchema, testAdapter: zohoBooksTestCredentials as unknown as TestAdapter }],
+    ['ironclad', { schema: ironcladCredentialSchema, testAdapter: adapt(ironcladTestCredentials) }],
+    ['treasuredata', { schema: treasuredataCredentialSchema, testAdapter: adapt(treasuredataTestCredentials) }],
+    ['zoho-books', { schema: zohoBooksCredentialSchema, testAdapter: adapt(zohoBooksTestCredentials) }],
     ['connectwise', { schema: connectwiseCredentialSchema, testAdapter: connectwiseTestWithSsrfGate }],
     ['elasticsearch', { schema: elasticsearchCredentialSchema, testAdapter: elasticsearchTestWithSsrfGate }],
     ['splunk', { schema: splunkCredentialSchema, testAdapter: splunkTestWithSsrfGate }],
     ['shopware', { schema: shopwareCredentialSchema, testAdapter: shopwareTestWithSsrfGate }],
-    ['monday', { schema: mondayCredentialSchema, testAdapter: mondayTestCredentials as unknown as TestAdapter }],
-    ['youtube', { schema: youtubeCredentialSchema, testAdapter: youtubeTestCredentials as unknown as TestAdapter }],
-    ['webflow', { schema: webflowCredentialSchema, testAdapter: webflowTestCredentials as unknown as TestAdapter }],
-    ['contentful', { schema: contentfulCredentialSchema, testAdapter: contentfulTestCredentials as unknown as TestAdapter }],
-    ['todoist', { schema: todoistCredentialSchema, testAdapter: todoistTestCredentials as unknown as TestAdapter }],
-    ['sentry', { schema: sentryCredentialSchema, testAdapter: sentryTestCredentials as unknown as TestAdapter }],
-    ['front', { schema: frontCredentialSchema, testAdapter: frontTestCredentials as unknown as TestAdapter }],
-    ['digitalocean', { schema: digitaloceanCredentialSchema, testAdapter: digitaloceanTestCredentials as unknown as TestAdapter }],
-    ['cloudflare', { schema: cloudflareCredentialSchema, testAdapter: cloudflareTestCredentials as unknown as TestAdapter }],
-    ['postmark', { schema: postmarkCredentialSchema, testAdapter: postmarkTestCredentials as unknown as TestAdapter }],
-    ['vercel', { schema: vercelCredentialSchema, testAdapter: vercelTestCredentials as unknown as TestAdapter }],
-    ['circleci', { schema: circleciCredentialSchema, testAdapter: circleciTestCredentials as unknown as TestAdapter }],
-    ['render', { schema: renderCredentialSchema, testAdapter: renderTestCredentials as unknown as TestAdapter }],
-    ['bitly', { schema: bitlyCredentialSchema, testAdapter: bitlyTestCredentials as unknown as TestAdapter }],
-    ['tableau', { schema: tableauCredentialSchema, testAdapter: tableauTestCredentials as unknown as TestAdapter }],
-    ['braintree', { schema: braintreeCredentialSchema, testAdapter: braintreeTestCredentials as unknown as TestAdapter }],
-    ['ortto', { schema: orttoCredentialSchema, testAdapter: orttoTestCredentials as unknown as TestAdapter }],
-    ['qualaroo', { schema: qualarooCredentialSchema, testAdapter: qualarooTestCredentials as unknown as TestAdapter }],
-    ['yotpo', { schema: yotpoCredentialSchema, testAdapter: yotpoTestCredentials as unknown as TestAdapter }],
-    ['aws-dynamodb', { schema: awsDynamodbCredentialSchema, testAdapter: awsDynamodbTestCredentials as unknown as TestAdapter }],
-    ['aws-kinesis', { schema: awsKinesisCredentialSchema, testAdapter: awsKinesisTestCredentials as unknown as TestAdapter }],
-    ['aws-comprehend', { schema: awsComprehendCredentialSchema, testAdapter: awsComprehendTestCredentials as unknown as TestAdapter }],
-    ['power-bi', { schema: powerBiCredentialSchema, testAdapter: powerBiTestCredentials as unknown as TestAdapter }],
-    ['dynamics365', { schema: dynamics365CredentialSchema, testAdapter: dynamics365TestCredentials as unknown as TestAdapter }],
-    ['xero', { schema: xeroCredentialSchema, testAdapter: xeroTestCredentials as unknown as TestAdapter }],
-    ['quickbooks', { schema: quickbooksCredentialSchema, testAdapter: quickbooksTestCredentials as unknown as TestAdapter }],
-    ['linkedin', { schema: linkedinCredentialSchema, testAdapter: linkedinTestCredentials as unknown as TestAdapter }],
-    ['zoom', { schema: zoomCredentialSchema, testAdapter: zoomTestCredentials as unknown as TestAdapter }],
-    ['marketo', { schema: marketoCredentialSchema, testAdapter: marketoTestCredentials as unknown as TestAdapter }],
-    ['paypal', { schema: paypalCredentialSchema, testAdapter: paypalTestCredentials as unknown as TestAdapter }],
-    ['ringcentral', { schema: ringcentralCredentialSchema, testAdapter: ringcentralTestCredentials as unknown as TestAdapter }],
-    ['pinterest', { schema: pinterestCredentialSchema, testAdapter: pinterestTestCredentials as unknown as TestAdapter }],
-    ['sfmc', { schema: sfmcCredentialSchema, testAdapter: sfmcTestCredentials as unknown as TestAdapter }],
-    ['paylocity', { schema: paylocityCredentialSchema, testAdapter: paylocityTestCredentials as unknown as TestAdapter }],
-    ['aws-redshift', { schema: awsRedshiftCredentialSchema, testAdapter: awsRedshiftTestCredentials as unknown as TestAdapter }],
-    ['cvent', { schema: cventCredentialSchema, testAdapter: cventTestCredentials as unknown as TestAdapter }],
-    ['coupa', { schema: coupaCredentialSchema, testAdapter: coupaTestCredentials as unknown as TestAdapter }],
-    ['azure-cosmos-db', { schema: azureCosmosCredentialSchema, testAdapter: azureCosmosTestCredentials as unknown as TestAdapter }],
-    ['domo', { schema: domoCredentialSchema, testAdapter: domoTestCredentials as unknown as TestAdapter }],
+    ['monday', { schema: mondayCredentialSchema, testAdapter: adapt(mondayTestCredentials) }],
+    ['youtube', { schema: youtubeCredentialSchema, testAdapter: adapt(youtubeTestCredentials) }],
+    ['webflow', { schema: webflowCredentialSchema, testAdapter: adapt(webflowTestCredentials) }],
+    ['contentful', { schema: contentfulCredentialSchema, testAdapter: adapt(contentfulTestCredentials) }],
+    ['todoist', { schema: todoistCredentialSchema, testAdapter: adapt(todoistTestCredentials) }],
+    ['sentry', { schema: sentryCredentialSchema, testAdapter: adapt(sentryTestCredentials) }],
+    ['front', { schema: frontCredentialSchema, testAdapter: adapt(frontTestCredentials) }],
+    ['digitalocean', { schema: digitaloceanCredentialSchema, testAdapter: adapt(digitaloceanTestCredentials) }],
+    ['cloudflare', { schema: cloudflareCredentialSchema, testAdapter: adapt(cloudflareTestCredentials) }],
+    ['postmark', { schema: postmarkCredentialSchema, testAdapter: adapt(postmarkTestCredentials) }],
+    ['vercel', { schema: vercelCredentialSchema, testAdapter: adapt(vercelTestCredentials) }],
+    ['circleci', { schema: circleciCredentialSchema, testAdapter: adapt(circleciTestCredentials) }],
+    ['render', { schema: renderCredentialSchema, testAdapter: adapt(renderTestCredentials) }],
+    ['bitly', { schema: bitlyCredentialSchema, testAdapter: adapt(bitlyTestCredentials) }],
+    ['tableau', { schema: tableauCredentialSchema, testAdapter: adapt(tableauTestCredentials) }],
+    ['braintree', { schema: braintreeCredentialSchema, testAdapter: adapt(braintreeTestCredentials) }],
+    ['ortto', { schema: orttoCredentialSchema, testAdapter: adapt(orttoTestCredentials) }],
+    ['qualaroo', { schema: qualarooCredentialSchema, testAdapter: adapt(qualarooTestCredentials) }],
+    ['yotpo', { schema: yotpoCredentialSchema, testAdapter: adapt(yotpoTestCredentials) }],
+    ['aws-dynamodb', { schema: awsDynamodbCredentialSchema, testAdapter: adapt(awsDynamodbTestCredentials) }],
+    ['aws-kinesis', { schema: awsKinesisCredentialSchema, testAdapter: adapt(awsKinesisTestCredentials) }],
+    ['aws-comprehend', { schema: awsComprehendCredentialSchema, testAdapter: adapt(awsComprehendTestCredentials) }],
+    ['power-bi', { schema: powerBiCredentialSchema, testAdapter: adapt(powerBiTestCredentials) }],
+    ['dynamics365', { schema: dynamics365CredentialSchema, testAdapter: adapt(dynamics365TestCredentials) }],
+    ['xero', { schema: xeroCredentialSchema, testAdapter: adapt(xeroTestCredentials) }],
+    ['quickbooks', { schema: quickbooksCredentialSchema, testAdapter: adapt(quickbooksTestCredentials) }],
+    ['linkedin', { schema: linkedinCredentialSchema, testAdapter: adapt(linkedinTestCredentials) }],
+    ['zoom', { schema: zoomCredentialSchema, testAdapter: adapt(zoomTestCredentials) }],
+    ['marketo', { schema: marketoCredentialSchema, testAdapter: adapt(marketoTestCredentials) }],
+    ['paypal', { schema: paypalCredentialSchema, testAdapter: adapt(paypalTestCredentials) }],
+    ['ringcentral', { schema: ringcentralCredentialSchema, testAdapter: adapt(ringcentralTestCredentials) }],
+    ['pinterest', { schema: pinterestCredentialSchema, testAdapter: adapt(pinterestTestCredentials) }],
+    ['sfmc', { schema: sfmcCredentialSchema, testAdapter: adapt(sfmcTestCredentials) }],
+    ['paylocity', { schema: paylocityCredentialSchema, testAdapter: adapt(paylocityTestCredentials) }],
+    ['aws-redshift', { schema: awsRedshiftCredentialSchema, testAdapter: adapt(awsRedshiftTestCredentials) }],
+    ['cvent', { schema: cventCredentialSchema, testAdapter: adapt(cventTestCredentials) }],
+    ['coupa', { schema: coupaCredentialSchema, testAdapter: adapt(coupaTestCredentials) }],
+    ['azure-cosmos-db', { schema: azureCosmosCredentialSchema, testAdapter: adapt(azureCosmosTestCredentials) }],
+    ['domo', { schema: domoCredentialSchema, testAdapter: adapt(domoTestCredentials) }],
     ['sugarcrm', { schema: sugarcrmCredentialSchema, testAdapter: sugarcrmTestWithSsrfGate }],
-    ['zoominfo', { schema: zoominfoCredentialSchema, testAdapter: zoominfoTestCredentials as unknown as TestAdapter }],
-    ['anaplan', { schema: anaplanCredentialSchema, testAdapter: anaplanTestCredentials as unknown as TestAdapter }],
+    ['zoominfo', { schema: zoominfoCredentialSchema, testAdapter: adapt(zoominfoTestCredentials) }],
+    ['anaplan', { schema: anaplanCredentialSchema, testAdapter: adapt(anaplanTestCredentials) }],
     ['ldap', { schema: ldapCredentialSchema, testAdapter: ldapTestCredentials }],
-    ['adroll', { schema: adrollCredentialSchema, testAdapter: adrollTestCredentials as unknown as TestAdapter }],
-    ['onelogin', { schema: oneloginCredentialSchema, testAdapter: oneloginTestCredentials as unknown as TestAdapter }],
+    ['adroll', { schema: adrollCredentialSchema, testAdapter: adapt(adrollTestCredentials) }],
+    ['onelogin', { schema: oneloginCredentialSchema, testAdapter: adapt(oneloginTestCredentials) }],
   ]);
 
   /** Iterator over `[vendor, registration]` pairs. */
@@ -602,9 +634,17 @@ function matchesRequiredWhen(siblingValue: unknown, equals: string | string[]): 
 
 /**
  * Shared helper: wrap `assertPublicUrlAsync` for URL-bearing fields in test
- * adapters. Returns `{ ok: false, reason }` on SSRF violation so the adapter
- * result shape stays consistent with the rest of the registry. Throws on
- * invalid URL format (caller catches and shapes as needed).
+ * adapters. Returns `null` when the URL passes the SSRF gate, or
+ * `{ ok: false, reason }` when it does not — so the adapter result shape stays
+ * consistent with the rest of the registry.
+ *
+ * C3 doc/behaviour fix: this helper NEVER throws. The `try/catch` is
+ * deliberately broad — it catches BOTH an SSRF-gate violation AND an
+ * invalid-URL-format parse error from `assertPublicUrlAsync`, mapping either to
+ * the same fail-closed `{ ok: false, reason }`. (The prior JSDoc claimed it
+ * "throws on invalid URL format"; it does not, and callers rely on the
+ * never-throw contract — e.g. `<vendor>TestWithSsrfGate` returns `block`
+ * directly without a try/catch.)
  *
  * Uses DNS-resolving `assertPublicUrlAsync` from `@kineticflux/shared-dto/network`
  * — every environment, no NODE_ENV gate (replaces the legacy prod-only
@@ -639,7 +679,7 @@ async function ollamaTestWithSsrfGate(fields: Record<string, unknown>): Promise<
     const block = await assertUrlField(baseUrl, 'baseUrl');
     if (block) return block;
   }
-  return ollamaTestCredentials(fields as { baseUrl: string });
+  return adapt(ollamaTestCredentials)(fields);
 }
 
 /**
@@ -652,7 +692,7 @@ async function redisStreamsTestWithSsrfGate(fields: Record<string, unknown>): Pr
     const block = await assertHostField(host, 'host');
     if (block) return block;
   }
-  return redisStreamsTestCredentials(fields as unknown as Parameters<typeof redisStreamsTestCredentials>[0]);
+  return adapt(redisStreamsTestCredentials)(fields);
 }
 
 /**
@@ -665,7 +705,7 @@ async function rabbitmqTestWithSsrfGate(fields: Record<string, unknown>): Promis
     const block = await assertHostField(host, 'host');
     if (block) return block;
   }
-  return rabbitmqTestCredentials(fields as unknown as Parameters<typeof rabbitmqTestCredentials>[0]);
+  return adapt(rabbitmqTestCredentials)(fields);
 }
 
 // ─── G7: SSRF gates for self-hosted / URL-bearing connectors ─────────────────
@@ -679,7 +719,7 @@ async function sftpTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ 
     const block = await assertHostField(host, 'host');
     if (block) return block;
   }
-  return sftpTestCredentials(fields as unknown as Parameters<typeof sftpTestCredentials>[0]);
+  return adapt(sftpTestCredentials)(fields);
 }
 
 async function databricksTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
@@ -688,7 +728,7 @@ async function databricksTestWithSsrfGate(fields: Record<string, unknown>): Prom
     const block = await assertHostField(host, 'host');
     if (block) return block;
   }
-  return databricksTestCredentials(fields as unknown as Parameters<typeof databricksTestCredentials>[0]);
+  return adapt(databricksTestCredentials)(fields);
 }
 
 async function oktaTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
@@ -697,7 +737,7 @@ async function oktaTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ 
     const block = await assertHostField(domain, 'domain');
     if (block) return block;
   }
-  return oktaTestCredentials(fields as unknown as Parameters<typeof oktaTestCredentials>[0]);
+  return adapt(oktaTestCredentials)(fields);
 }
 
 async function zuoraTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
@@ -706,7 +746,7 @@ async function zuoraTestWithSsrfGate(fields: Record<string, unknown>): Promise<{
     const block = await assertUrlField(baseUrl, 'baseUrl');
     if (block) return block;
   }
-  return zuoraTestCredentials(fields as unknown as Parameters<typeof zuoraTestCredentials>[0]);
+  return adapt(zuoraTestCredentials)(fields);
 }
 
 async function gitlabTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
@@ -716,7 +756,7 @@ async function gitlabTestWithSsrfGate(fields: Record<string, unknown>): Promise<
     const block = await assertUrlField(baseUrl, 'baseUrl');
     if (block) return block;
   }
-  return gitlabTestCredentials(fields as unknown as Parameters<typeof gitlabTestCredentials>[0]);
+  return adapt(gitlabTestCredentials)(fields);
 }
 
 async function woocommerceTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
@@ -725,7 +765,7 @@ async function woocommerceTestWithSsrfGate(fields: Record<string, unknown>): Pro
     const block = await assertUrlField(storeUrl, 'storeUrl');
     if (block) return block;
   }
-  return woocommerceTestCredentials(fields as unknown as Parameters<typeof woocommerceTestCredentials>[0]);
+  return adapt(woocommerceTestCredentials)(fields);
 }
 
 async function canvasTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
@@ -734,7 +774,7 @@ async function canvasTestWithSsrfGate(fields: Record<string, unknown>): Promise<
     const block = await assertHostField(domain, 'domain');
     if (block) return block;
   }
-  return canvasTestCredentials(fields as unknown as Parameters<typeof canvasTestCredentials>[0]);
+  return adapt(canvasTestCredentials)(fields);
 }
 
 async function magentoTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
@@ -743,7 +783,7 @@ async function magentoTestWithSsrfGate(fields: Record<string, unknown>): Promise
     const block = await assertHostField(domain, 'domain');
     if (block) return block;
   }
-  return magentoTestCredentials(fields as unknown as Parameters<typeof magentoTestCredentials>[0]);
+  return adapt(magentoTestCredentials)(fields);
 }
 
 async function connectwiseTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
@@ -752,7 +792,7 @@ async function connectwiseTestWithSsrfGate(fields: Record<string, unknown>): Pro
     const block = await assertUrlField(siteUrl, 'siteUrl');
     if (block) return block;
   }
-  return connectwiseTestCredentials(fields as unknown as Parameters<typeof connectwiseTestCredentials>[0]);
+  return adapt(connectwiseTestCredentials)(fields);
 }
 
 async function elasticsearchTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
@@ -761,7 +801,7 @@ async function elasticsearchTestWithSsrfGate(fields: Record<string, unknown>): P
     const block = await assertUrlField(baseUrl, 'baseUrl');
     if (block) return block;
   }
-  return elasticsearchTestCredentials(fields as unknown as Parameters<typeof elasticsearchTestCredentials>[0]);
+  return adapt(elasticsearchTestCredentials)(fields);
 }
 
 async function splunkTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
@@ -770,7 +810,7 @@ async function splunkTestWithSsrfGate(fields: Record<string, unknown>): Promise<
     const block = await assertUrlField(baseUrl, 'baseUrl');
     if (block) return block;
   }
-  return splunkTestCredentials(fields as unknown as Parameters<typeof splunkTestCredentials>[0]);
+  return adapt(splunkTestCredentials)(fields);
 }
 
 async function shopwareTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
@@ -779,7 +819,7 @@ async function shopwareTestWithSsrfGate(fields: Record<string, unknown>): Promis
     const block = await assertUrlField(baseUrl, 'baseUrl');
     if (block) return block;
   }
-  return shopwareTestCredentials(fields as unknown as Parameters<typeof shopwareTestCredentials>[0]);
+  return adapt(shopwareTestCredentials)(fields);
 }
 
 async function sugarcrmTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {
@@ -788,5 +828,5 @@ async function sugarcrmTestWithSsrfGate(fields: Record<string, unknown>): Promis
     const block = await assertUrlField(instanceUrl, 'instanceUrl');
     if (block) return block;
   }
-  return sugarcrmTestCredentials(fields as unknown as Parameters<typeof sugarcrmTestCredentials>[0]);
+  return adapt(sugarcrmTestCredentials)(fields);
 }

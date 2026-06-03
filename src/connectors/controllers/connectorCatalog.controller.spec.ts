@@ -39,21 +39,26 @@ function build() {
 
 describe('ConnectorCatalogController', () => {
   describe('list', () => {
-    it('calls service.list with includeDeprecated=false by default', async () => {
+    // W16: includeDeprecated is now parsed by DefaultValuePipe(false)+ParseBoolPipe
+    // at the framework layer, so the handler receives an already-resolved
+    // boolean. These unit tests call the method directly (pipes do not run), so
+    // they pass the boolean the pipe would have produced. The pipe's parsing /
+    // defaulting behaviour is exercised by the e2e suite.
+    it('forwards includeDeprecated=false to the service', async () => {
       const { ctrl, catalogService } = build();
-      await ctrl.list();
+      await ctrl.list(false);
       expect(catalogService.list).toHaveBeenCalledWith(false);
     });
 
-    it('passes includeDeprecated=true when query param is "true"', async () => {
+    it('forwards includeDeprecated=true to the service', async () => {
       const { ctrl, catalogService } = build();
-      await ctrl.list('true');
+      await ctrl.list(true);
       expect(catalogService.list).toHaveBeenCalledWith(true);
     });
 
     it('returns the connector array from the service', async () => {
       const { ctrl } = build();
-      const result = await ctrl.list();
+      const result = await ctrl.list(false);
       expect(result).toHaveLength(1);
       expect(result[0].vendor).toBe('adp');
     });

@@ -119,9 +119,18 @@ function normalizeSlackPayload(raw: unknown): {
  * url_verification: Slack sends this to confirm the endpoint URL. The
  * controller handles the challenge AFTER signature verification passes.
  * Returns 200 + { challenge } JSON for url_verification events.
- * Returns 204 for normal events (after enqueueing a flow run, if the event
- * type matches the trigger config).
  *
+ * Response-contract note (C3): this controller answers 200 (not 204) for ALL
+ * outcomes, intentionally diverging from the GitHub webhook controller's 204.
+ * The reason is the url_verification handshake MUST return a JSON body
+ * (`{ challenge }`), and 204 forbids a response body — so a single uniform
+ * status across this controller's responses can only be 200. Slack treats any
+ * 2xx as a successful delivery, so a 200 for normal (empty-body) events is
+ * correct. `@HttpCode` is therefore intentionally omitted (NestJS defaults to
+ * 200 for POST handlers that return a value/undefined).
+ *
+ * On normal events: 200 (after enqueueing a flow run, if the event type
+ * matches the trigger config).
  * On signature mismatch or stale timestamp: 401.
  * On unknown triggerId: 401 (uniform — no enumeration).
  * On valid signature but no matching signingSecretRef: 500 (config error).
@@ -149,13 +158,12 @@ export class SlackEventsTriggerController {
       '',
       'For `url_verification` events (Slack endpoint URL confirmation), returns 200 + `{ challenge }` after signature check.',
       '',
-      "For all other events, if the event type is in the trigger's eventTypes config (or config is empty = all), enqueues a flow run and returns 204.",
+      "For all other events, if the event type is in the trigger's eventTypes config (or config is empty = all), enqueues a flow run and returns 200 (Slack treats any 2xx as a successful delivery).",
     ].join('\n'),
   })
   @ApiHeader({ name: 'X-Slack-Signature', required: true, description: 'v0=<hex-encoded-HMAC-SHA256>.' })
   @ApiHeader({ name: 'X-Slack-Request-Timestamp', required: true, description: 'Unix epoch seconds (integer string).' })
-  @ApiResponse({ status: 200, description: 'url_verification challenge echoed.' })
-  @ApiResponse({ status: 204, description: 'Signature valid. Run enqueued (or event-type skipped).' })
+  @ApiResponse({ status: 200, description: 'Signature valid. url_verification challenge echoed, or run enqueued (or event-type skipped).' })
   @ApiResponse({ status: 401, description: 'Signature invalid, stale timestamp, or unknown trigger.' })
   @Post(':triggerId')
   async ingress(@Param('triggerId', ParseUUIDPipe) triggerId: string, @Req() req: RawBodyRequest<Request>, @Headers('x-slack-signature') signature: string, @Headers('x-slack-request-timestamp') timestamp: string): Promise<unknown> {
@@ -238,7 +246,7 @@ export class SlackEventsTriggerController {
     const configuredEventTypes: string[] = Array.isArray(cfg.eventTypes) ? cfg.eventTypes : [];
     if (configuredEventTypes.length > 0 && !configuredEventTypes.includes(payloadEventType)) {
       // Valid delivery but this trigger is not subscribed to this event type.
-      // Return 204 so Slack does not retry.
+      // Return 200 (empty body) so Slack does not retry.
       return undefined;
     }
 
@@ -258,7 +266,8 @@ export class SlackEventsTriggerController {
     // Return undefined — NestJS sends 200 with empty body by default.
     // The @HttpCode decorator is intentionally omitted here so url_verification
     // (above) can return 200 + JSON. For normal events, respond 200 (Slack
-    // considers any 2xx as successful delivery).
+    // considers any 2xx as successful delivery). See the class-level
+    // response-contract note for why this controller uses 200, not 204.
     return undefined;
   }
 }

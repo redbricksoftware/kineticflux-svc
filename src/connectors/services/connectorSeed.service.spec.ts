@@ -1,64 +1,47 @@
 import { Connector } from '@kineticflux/shared-dto';
-import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorStatusENUM } from '@kineticflux/shared-dto';
-import type { StandardFields } from '@kineticflux/shared-dto/shared/models/standardField.entity';
-import type { Repository } from 'typeorm';
+import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
+import { QueryFailedError } from 'typeorm';
+import type { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity.js';
+import type { InsertResult, Repository, UpsertOptions } from 'typeorm';
 import { ConnectorSeedService } from './connectorSeed.service.js';
 
-function buildConnectorRow(vendor: string): Connector {
-  return {
-    connectorId: `${vendor}-id`,
-    vendor,
-    displayName: vendor,
-    category: ConnectorCategoryENUM.OTHER,
-    icon: null,
-    authType: ConnectorAuthTypeENUM.NONE,
-    allowedAuthTypes: [ConnectorAuthTypeENUM.NONE],
-    status: ConnectorStatusENUM.GA,
-    docsUrl: null,
-    deprecationNote: null,
-    // Relation field never read in these unit tests — minimal boundary stub.
-    standardFields: {} as unknown as StandardFields,
-  };
-}
+type UpsertArgs = [QueryDeepPartialEntity<Connector> | QueryDeepPartialEntity<Connector>[], string[] | UpsertOptions<Connector>];
+type UpsertMock = jest.Mock<Promise<InsertResult>, UpsertArgs>;
 
 interface ConnectorRepoMock {
-  findOne: jest.Mock<Promise<Connector | null>, [{ where: { vendor: string } }]>;
-  create: jest.Mock<Connector, [Partial<Connector>]>;
-  save: jest.Mock<Promise<Connector>, [Connector]>;
+  upsert: UpsertMock;
 }
 
-function build(existingVendors: string[] = []) {
-  const saved: string[] = [];
-  const createdRows: Connector[] = [];
+const EMPTY_INSERT_RESULT = { identifiers: [], generatedMaps: [], raw: [] } as unknown as InsertResult;
 
-  const connectorWrite: ConnectorRepoMock = {
-    findOne: jest.fn(({ where }: { where: { vendor: string } }) => {
-      const found = existingVendors.includes(where.vendor);
-      return Promise.resolve(found ? buildConnectorRow(where.vendor) : null);
-    }),
-    create: jest.fn((data: Partial<Connector>) => {
-      const row = { ...buildConnectorRow(data.vendor ?? ''), ...data };
-      createdRows.push(row);
-      return row;
-    }),
-    save: jest.fn((row: Connector) => {
-      saved.push(row.vendor);
-      return Promise.resolve(row);
-    }),
-  };
+function build(upsertImpl?: UpsertMock) {
+  const upsert: UpsertMock = upsertImpl ?? (jest.fn() as UpsertMock).mockResolvedValue(EMPTY_INSERT_RESULT);
 
+  const connectorWrite: ConnectorRepoMock = { upsert };
   const svc = new ConnectorSeedService(connectorWrite as unknown as Repository<Connector>);
-  return { svc, connectorWrite, saved, createdRows };
+  return { svc, connectorWrite, upsert };
+}
+
+/** Extract the rows + options the service passed to repo.upsert. */
+function lastUpsertCall(upsert: ConnectorRepoMock['upsert']): { rows: Array<QueryDeepPartialEntity<Connector>>; options: UpsertOptions<Connector> } {
+  const [rowsArg, optionsArg] = upsert.mock.calls[upsert.mock.calls.length - 1];
+  const rows = Array.isArray(rowsArg) ? rowsArg : [rowsArg];
+  return { rows, options: optionsArg as UpsertOptions<Connector> };
 }
 
 describe('ConnectorSeedService', () => {
   describe('seedCatalog', () => {
-    it('seeds all known vendors on first run', async () => {
-      const { svc, saved } = build([]);
+    it('upserts ALL known vendors in a single bulk call (no N+1)', async () => {
+      const { svc, upsert } = build();
       await svc.seedCatalog();
-      // Phase 4 added sendgrid + smtp (standalone-component credential migration);
-      // Phase 5 added postgres + mysql + mssql. Zendesk rework (Phase 8) added `zendesk`.
-      expect(saved).toEqual(
+
+      // Exactly one round-trip — the whole catalog is one upsert, not a loop.
+      expect(upsert).toHaveBeenCalledTimes(1);
+
+      const { rows } = lastUpsertCall(upsert);
+      expect(rows).toHaveLength(ConnectorSeedService.knownVendors.length);
+      const vendors = rows.map((r) => (r as { vendor: string }).vendor);
+      expect(vendors).toEqual(
         expect.arrayContaining([
           'adp',
           'system',
@@ -90,148 +73,98 @@ describe('ConnectorSeedService', () => {
           'generic_http',
         ]),
       );
-      expect(saved).toHaveLength(ConnectorSeedService.knownVendors.length);
     });
 
-    it('is idempotent: calling twice creates each vendor only once', async () => {
-      const { svc, connectorWrite, saved } = build([]);
+    it('conflicts on vendor and skips the write when no values changed (idempotent no-op)', async () => {
+      const { svc, upsert } = build();
       await svc.seedCatalog();
-      const firstRunSaved = [...saved];
 
-      // Second call: now all vendors "exist"
-      connectorWrite.findOne.mockImplementation(({ where }: { where: { vendor: string } }) => {
-        return Promise.resolve(firstRunSaved.includes(where.vendor) ? buildConnectorRow(where.vendor) : null);
-      });
+      const { options } = lastUpsertCall(upsert);
+      expect(options.conflictPaths).toEqual(['vendor']);
+      // skipUpdateIfNoValuesChanged is what makes a second, unchanged boot a true
+      // no-op at the DB layer (ON CONFLICT ... WHERE col IS DISTINCT FROM EXCLUDED).
+      expect(options.skipUpdateIfNoValuesChanged).toBe(true);
+    });
+
+    it('is idempotent: a second boot issues the SAME upsert (no extra per-vendor writes)', async () => {
+      const { svc, upsert } = build();
+      await svc.seedCatalog();
+      const firstCallCount = upsert.mock.calls.length;
+      const { rows: firstRows } = lastUpsertCall(upsert);
 
       await svc.seedCatalog();
-      // No additional saves
-      expect(saved).toHaveLength(firstRunSaved.length);
+
+      // The second boot does not fan out into per-vendor writes — it is still a
+      // single bulk upsert, identical in shape to the first. With
+      // skipUpdateIfNoValuesChanged the DB performs zero row writes when nothing
+      // changed.
+      expect(upsert.mock.calls.length).toBe(firstCallCount + 1);
+      const { rows: secondRows } = lastUpsertCall(upsert);
+      expect(secondRows).toHaveLength(firstRows.length);
     });
 
-    it('skips vendors that already exist', async () => {
-      const { svc, saved } = build(['adp', 'system']);
+    it('seeds slack with BOT_TOKEN authType', async () => {
+      const { svc, upsert } = build();
       await svc.seedCatalog();
-      // Phase 7 added `google`; standalone-component credential migration added `openai` + `ollama` (Phase 1), `cohere` + `deepgram` + `elevenlabs` (Phase 2), `twilio` + `aws-sns` + `discord` (Phase 3), `sendgrid` + `smtp` (Phase 4), and `postgres` + `mysql` + `mssql` (Phase 5). Zendesk rework added `zendesk` (Phase 8).
-      expect(saved).toEqual(
-        expect.arrayContaining([
-          'anthropic',
-          'openai',
-          'ollama',
-          'cohere',
-          'deepgram',
-          'elevenlabs',
-          'twilio',
-          'aws-sns',
-          'discord',
-          'sendgrid',
-          'smtp',
-          'postgres',
-          'mysql',
-          'mssql',
-          'sftp',
-          's3',
-          'google',
-          'slack',
-          'stripe',
-          'hubspot',
-          'pipedrive',
-          'calendly',
-          'azure-blob',
-          'salesforce',
-          'zendesk',
-          'generic_http',
-        ]),
-      );
-      expect(saved).toHaveLength(ConnectorSeedService.knownVendors.length - 2);
-    });
-
-    it('seeds adp, system, anthropic, sftp, s3, and slack vendors', async () => {
-      const { svc } = build([]);
-      await svc.seedCatalog();
-      expect(ConnectorSeedService.knownVendors).toEqual(expect.arrayContaining(['adp', 'system', 'anthropic', 'sftp', 's3', 'slack']));
-    });
-
-    it('includes sftp in the catalog seed', () => {
-      expect(ConnectorSeedService.knownVendors).toContain('sftp');
-    });
-
-    it('includes s3 in the catalog seed', () => {
-      expect(ConnectorSeedService.knownVendors).toContain('s3');
-    });
-
-    it('includes slack in the catalog seed', () => {
-      expect(ConnectorSeedService.knownVendors).toContain('slack');
-    });
-
-    it('slack catalog row carries BOT_TOKEN authType', async () => {
-      const { svc, createdRows } = build([]);
-      await svc.seedCatalog();
-      const slackRow = createdRows.find((r) => r.vendor === 'slack');
+      const { rows } = lastUpsertCall(upsert);
+      const slackRow = rows.find((r) => (r as { vendor: string }).vendor === 'slack') as { authType: ConnectorAuthTypeENUM } | undefined;
       expect(slackRow).toBeDefined();
       expect(slackRow?.authType).toBe(ConnectorAuthTypeENUM.BOT_TOKEN);
     });
 
-    it('includes stripe in the catalog seed', () => {
-      expect(ConnectorSeedService.knownVendors).toContain('stripe');
-    });
-
-    it('stripe catalog row carries API_KEY authType', async () => {
-      const { svc, createdRows } = build([]);
+    it('seeds stripe with API_KEY authType', async () => {
+      const { svc, upsert } = build();
       await svc.seedCatalog();
-      const stripeRow = createdRows.find((r) => r.vendor === 'stripe');
+      const { rows } = lastUpsertCall(upsert);
+      const stripeRow = rows.find((r) => (r as { vendor: string }).vendor === 'stripe') as { authType: ConnectorAuthTypeENUM } | undefined;
       expect(stripeRow).toBeDefined();
       expect(stripeRow?.authType).toBe(ConnectorAuthTypeENUM.API_KEY);
     });
 
-    it('includes hubspot in the catalog seed with API_KEY authType', async () => {
-      const { svc, createdRows } = build([]);
+    it.each([
+      ['hubspot', ConnectorAuthTypeENUM.API_KEY],
+      ['pipedrive', ConnectorAuthTypeENUM.API_KEY],
+      ['calendly', ConnectorAuthTypeENUM.API_KEY],
+      ['azure-blob', ConnectorAuthTypeENUM.AZURE_BLOB_KEY],
+      ['salesforce', ConnectorAuthTypeENUM.SALESFORCE_USERPASS],
+    ])('seeds %s with the expected authType', async (vendor, authType) => {
+      const { svc, upsert } = build();
       await svc.seedCatalog();
-      expect(ConnectorSeedService.knownVendors).toContain('hubspot');
-      const hubspotRow = createdRows.find((r) => r.vendor === 'hubspot');
-      expect(hubspotRow).toBeDefined();
-      expect(hubspotRow?.authType).toBe(ConnectorAuthTypeENUM.API_KEY);
-    });
-
-    it('includes pipedrive in the catalog seed with API_KEY authType', async () => {
-      const { svc, createdRows } = build([]);
-      await svc.seedCatalog();
-      expect(ConnectorSeedService.knownVendors).toContain('pipedrive');
-      const pipedriveRow = createdRows.find((r) => r.vendor === 'pipedrive');
-      expect(pipedriveRow).toBeDefined();
-      expect(pipedriveRow?.authType).toBe(ConnectorAuthTypeENUM.API_KEY);
-    });
-
-    it('includes calendly in the catalog seed with API_KEY authType', async () => {
-      const { svc, createdRows } = build([]);
-      await svc.seedCatalog();
-      expect(ConnectorSeedService.knownVendors).toContain('calendly');
-      const calendlyRow = createdRows.find((r) => r.vendor === 'calendly');
-      expect(calendlyRow).toBeDefined();
-      expect(calendlyRow?.authType).toBe(ConnectorAuthTypeENUM.API_KEY);
-    });
-
-    it('includes azure-blob in the catalog seed with AZURE_BLOB_KEY authType', async () => {
-      const { svc, createdRows } = build([]);
-      await svc.seedCatalog();
-      expect(ConnectorSeedService.knownVendors).toContain('azure-blob');
-      const row = createdRows.find((r) => r.vendor === 'azure-blob');
+      const { rows } = lastUpsertCall(upsert);
+      const row = rows.find((r) => (r as { vendor: string }).vendor === vendor) as { authType: ConnectorAuthTypeENUM } | undefined;
       expect(row).toBeDefined();
-      expect(row?.authType).toBe(ConnectorAuthTypeENUM.AZURE_BLOB_KEY);
+      expect(row?.authType).toBe(authType);
     });
 
-    it('includes salesforce in the catalog seed with SALESFORCE_USERPASS authType', async () => {
-      const { svc, createdRows } = build([]);
-      await svc.seedCatalog();
-      expect(ConnectorSeedService.knownVendors).toContain('salesforce');
-      const row = createdRows.find((r) => r.vendor === 'salesforce');
-      expect(row).toBeDefined();
-      expect(row?.authType).toBe(ConnectorAuthTypeENUM.SALESFORCE_USERPASS);
+    it.each(['sftp', 's3', 'slack', 'stripe'])('includes %s in the known-vendor list', (vendor) => {
+      expect(ConnectorSeedService.knownVendors).toContain(vendor);
+    });
+
+    it('rethrows a Postgres invalid-enum-value error as an actionable ALTER TYPE message', async () => {
+      const enumMessage = 'invalid input value for enum connectors_authtype_enum: "ADROLL_OAUTH2"';
+      const driverError = Object.assign(new Error(enumMessage), { code: '22P02' });
+      const qfe = new QueryFailedError('INSERT ... ON CONFLICT', [], driverError);
+
+      const { svc } = build((jest.fn() as UpsertMock).mockRejectedValue(qfe));
+
+      await expect(svc.seedCatalog()).rejects.toThrow(/connectors_authtype_enum/);
+      await expect(svc.seedCatalog()).rejects.toThrow(/ADROLL_OAUTH2/);
+      await expect(svc.seedCatalog()).rejects.toThrow(/ALTER TYPE .* ADD VALUE/);
+    });
+
+    it('propagates a non-enum QueryFailedError unchanged', async () => {
+      const driverError = Object.assign(new Error('deadlock detected'), { code: '40P01' });
+      const qfe = new QueryFailedError('INSERT ...', [], driverError);
+
+      const { svc } = build((jest.fn() as UpsertMock).mockRejectedValue(qfe));
+
+      await expect(svc.seedCatalog()).rejects.toThrow(/deadlock detected/);
     });
   });
 
   describe('onApplicationBootstrap', () => {
     it('delegates to seedCatalog', async () => {
-      const { svc } = build([]);
+      const { svc } = build();
       const spy = jest.spyOn(svc, 'seedCatalog').mockResolvedValue(undefined);
       await svc.onApplicationBootstrap();
       expect(spy).toHaveBeenCalledTimes(1);

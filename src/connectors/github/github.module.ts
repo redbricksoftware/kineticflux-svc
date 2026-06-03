@@ -1,8 +1,10 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { Redis } from 'ioredis';
 import { Trigger } from '@kineticflux/shared-dto';
 import { SecretRefsModule } from '../../secretRefs/secretRefs.module.js';
 import { RunsModule } from '../../runs/runs.module.js';
+import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { GitHubWebhookTriggerController } from './github-webhook-trigger.controller.js';
 
 /**
@@ -10,9 +12,22 @@ import { GitHubWebhookTriggerController } from './github-webhook-trigger.control
  *
  * Auth (ConnectorInstance) is handled by the generic connectors module —
  * this module owns ONLY the webhook ingress controller.
+ *
+ * Provides its own IB_REDIS_CLIENT (same per-module Redis-factory pattern as
+ * ConnectorsModule / TriggersModule) for the W10 delivery-dedup claim.
  */
 @Module({
   imports: [TypeOrmModule.forFeature([Trigger]), TypeOrmModule.forFeature([Trigger], 'read'), SecretRefsModule, RunsModule],
   controllers: [GitHubWebhookTriggerController],
+  providers: [
+    {
+      provide: IB_REDIS_CLIENT,
+      useFactory: () =>
+        new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379', {
+          maxRetriesPerRequest: null,
+          enableReadyCheck: false,
+        }),
+    },
+  ],
 })
 export class GitHubModule {}
