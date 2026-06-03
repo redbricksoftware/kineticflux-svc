@@ -89,7 +89,7 @@ describe('propagateSizes', () => {
       'webhook.trigger': {
         ...fakeManifests['core.filter'],
         componentId: 'webhook.trigger',
-        costContract: { kind: 'apiCall', pricePerCallUsd: 0, outputSize: { kind: 'unknown' } },
+        costContract: { kind: 'apiCall', pricePerCallMicros: '0', outputSize: { kind: 'unknown' } },
       },
     };
     const sizes = propagateSizes(flowData, manifests, {});
@@ -107,7 +107,7 @@ describe('propagateSizes', () => {
       'webhook.trigger': {
         ...fakeManifests['core.filter'],
         componentId: 'webhook.trigger',
-        costContract: { kind: 'apiCall', pricePerCallUsd: 0, outputSize: { kind: 'unknown' } },
+        costContract: { kind: 'apiCall', pricePerCallMicros: '0', outputSize: { kind: 'unknown' } },
       },
     };
     const sizes = propagateSizes(flowData, manifests, { trigger: 4200 });

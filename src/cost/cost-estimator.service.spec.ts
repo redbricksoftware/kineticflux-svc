@@ -143,7 +143,7 @@ describe('CostEstimatorService', () => {
       viewport: { x: 0, y: 0, zoom: 1 },
     };
     const svc2 = new CostEstimatorService(makeCache(), {
-      'webhook.trigger': manifest('webhook.trigger', { kind: 'apiCall', pricePerCallUsd: 0, outputSize: { kind: 'unknown' } }),
+      'webhook.trigger': manifest('webhook.trigger', { kind: 'apiCall', pricePerCallMicros: '0', outputSize: { kind: 'unknown' } }),
     });
     expect(svc2.computeMissingSampleVertexIds(flowData, {})).toEqual(['trigger']);
   });
@@ -237,7 +237,7 @@ describe('CostEstimatorService — Loop body multiplication', () => {
   // Manifests for loop tests
   const apiCallManifest = manifest('core.apiCall', {
     kind: 'apiCall',
-    pricePerCallUsd: 0.001,
+    pricePerCallMicros: '1000', // $0.001
     outputSize: { kind: 'fixed', chars: 100 },
   });
 
@@ -375,7 +375,7 @@ describe('CostEstimatorService — Loop body multiplication', () => {
     // apiCall at $1 per call × 200,000 iterations (clamped to 100K) = $100K exactly → warning.
     const expensiveApiCallManifest = manifest('core.expensiveApiCall', {
       kind: 'apiCall',
-      pricePerCallUsd: 1.0,
+      pricePerCallMicros: '1000000', // $1.00
       outputSize: { kind: 'fixed', chars: 100 },
     });
     const svcOverflow = new CostEstimatorService(makeCache(), {

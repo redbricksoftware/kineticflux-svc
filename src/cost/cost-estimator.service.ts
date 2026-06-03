@@ -298,7 +298,7 @@ export class CostEstimatorService {
           cost = estimatePassthroughCost();
           break;
         case 'apiCall':
-          cost = estimateApiCallCost({ pricePerCallUsd: contract.pricePerCallUsd });
+          cost = estimateApiCallCost({ pricePerCallMicros: contract.pricePerCallMicros });
           break;
         case 'llmCall': {
           const upstream = findUpstreamLlm(node.id, flowData, this.manifestById);
