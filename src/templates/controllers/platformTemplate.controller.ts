@@ -85,7 +85,7 @@ export class PlatformTemplateController {
 
   @ApiOperation({
     summary: 'Archive a template',
-    description: 'Sets `archivedAt = now`; archived templates are hidden from default catalog queries. Requires TEMPLATE_EDIT.',
+    description: 'Sets `status = ARCHIVED`; archived templates are hidden from default catalog queries. Requires TEMPLATE_EDIT.',
   })
   @ApiParam({ name: 'templateId', type: String, format: 'uuid', description: 'Template id.' })
   @ApiOkResponse({ type: TemplateDetailDTO, description: 'Template archived.' })
@@ -99,7 +99,7 @@ export class PlatformTemplateController {
 
   @ApiOperation({
     summary: 'Unarchive a template',
-    description: 'Clears `archivedAt`. Requires TEMPLATE_EDIT.',
+    description: 'Sets `status = ACTIVE` (un-archives). Requires TEMPLATE_EDIT.',
   })
   @ApiParam({ name: 'templateId', type: String, format: 'uuid', description: 'Template id.' })
   @ApiOkResponse({ type: TemplateDetailDTO, description: 'Template unarchived.' })

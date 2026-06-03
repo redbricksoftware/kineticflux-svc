@@ -4,7 +4,7 @@ import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import request from 'supertest';
-import { Category, Flow, FlowVersion, Permission, PermissionENUM, Role, RoleENUM, RoleMembership, RolePermission, Template, TemplateScopeENUM, User } from '@kineticflux/shared-dto';
+import { Category, Flow, FlowVersion, Permission, PermissionENUM, Role, RoleENUM, RoleMembership, RolePermission, Template, TemplateScopeENUM, TemplateStatusENUM, User } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { TEMPLATE_CREATED, TEMPLATE_UPDATED, TEMPLATE_ARCHIVED, TEMPLATE_UNARCHIVED, TEMPLATE_DELETED } from '../src/templates/events/template.events.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
@@ -28,7 +28,7 @@ interface TemplateBody {
   updatedAt: string;
   updatedBy: string;
   lockVersion: number;
-  archivedAt: string | null;
+  status: TemplateStatusENUM;
   categories: { categoryId: string }[];
   nodes: TemplateGraphNode[];
   referencingFlowIds: string[];
@@ -427,7 +427,7 @@ describe('Templates (e2e)', () => {
 
       const archiveRes = await request(httpServer(app)).post(`/templates/${templateId}/archive`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(201);
 
-      expect(jsonBody<TemplateBody>(archiveRes).archivedAt).not.toBeNull();
+      expect(jsonBody<TemplateBody>(archiveRes).status).toBe(TemplateStatusENUM.ARCHIVED);
       expect(archiveEmitted).toHaveLength(1);
       expect(archiveEmitted[0]).toMatchObject({
         templateId,
@@ -446,7 +446,7 @@ describe('Templates (e2e)', () => {
 
       const unarchiveRes = await request(httpServer(app)).post(`/templates/${templateId}/unarchive`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).expect(201);
 
-      expect(jsonBody<TemplateBody>(unarchiveRes).archivedAt).toBeNull();
+      expect(jsonBody<TemplateBody>(unarchiveRes).status).toBe(TemplateStatusENUM.ACTIVE);
       expect(unarchiveEmitted).toHaveLength(1);
 
       // Should appear in listing again

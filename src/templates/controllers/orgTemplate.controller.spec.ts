@@ -1,7 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { Reflector } from '@nestjs/core';
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
-import { PermissionENUM, Template, TemplateScopeENUM } from '@kineticflux/shared-dto';
+import { PermissionENUM, Template, TemplateScopeENUM, TemplateStatusENUM } from '@kineticflux/shared-dto';
 import type { Request as ExpressRequest } from 'express';
 import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator.js';
 import { TemplateService, type TemplateCaller } from '../services/template.service.js';
@@ -27,8 +27,7 @@ function makeTemplate(overrides: Partial<Template> = {}): Template {
     nodes: [],
     edges: [],
     categories: [],
-    archivedAt: null,
-    deletedAt: null,
+    status: TemplateStatusENUM.ACTIVE,
     createdBy: ACTOR_ID,
     updatedBy: ACTOR_ID,
     createdAt: new Date('2026-01-01'),

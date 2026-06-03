@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Category, CreateTemplateDTO, Flow, FlowEdge, FlowNode, FlowVersion, PatchTemplateDTO, PermissionENUM, RoleENUM, Template, TemplateScopeENUM, UpdateTemplateDTO } from '@kineticflux/shared-dto';
+import { Category, CreateTemplateDTO, Flow, FlowEdge, FlowNode, FlowVersion, PatchTemplateDTO, PermissionENUM, RoleENUM, Template, TemplateScopeENUM, TemplateStatusENUM, UpdateTemplateDTO } from '@kineticflux/shared-dto';
 import { DataSource, OptimisticLockVersionMismatchError, QueryFailedError, Repository, In } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TEMPLATE_ARCHIVED, TEMPLATE_CREATED, TEMPLATE_DELETED, TEMPLATE_PLATFORM_INGESTED_FROM_ORG, TEMPLATE_UNARCHIVED, TEMPLATE_UPDATED } from '../events/template.events.js';
@@ -59,12 +59,14 @@ export class TemplateService {
     const qb = this.templateRead.createQueryBuilder('t');
     qb.leftJoinAndSelect('t.categories', 'category');
 
-    // Base: not soft-deleted
-    qb.andWhere('t.deletedAt IS NULL');
+    // Base: not soft-deleted. deletedDate is a @DeleteDateColumn, but TypeORM
+    // only auto-filters it on find()/findOne() and entity JOINs — NOT on a
+    // QueryBuilder's main entity — so the predicate is explicit here.
+    qb.andWhere('t.deletedDate IS NULL');
 
     // Archive filter
     if (args.includeArchived !== true) {
-      qb.andWhere('t.archivedAt IS NULL');
+      qb.andWhere('t.status = :activeStatus', { activeStatus: TemplateStatusENUM.ACTIVE });
     }
 
     // Scope filter (explicit)
@@ -112,8 +114,8 @@ export class TemplateService {
   async listForOrg(orgId: string): Promise<Array<{ id: string; name: string; aiSummary: string | null; aiUsageNotes: string | null }>> {
     const rows = await this.templateRead
       .createQueryBuilder('t')
-      .where('t.deletedAt IS NULL')
-      .andWhere('t.archivedAt IS NULL')
+      .where('t.deletedDate IS NULL')
+      .andWhere('t.status = :activeStatus', { activeStatus: TemplateStatusENUM.ACTIVE })
       .andWhere('(t.scope = :platform OR (t.scope = :org AND t.organizationId = :orgId))', {
         platform: TemplateScopeENUM.PLATFORM,
         org: TemplateScopeENUM.ORG,
@@ -136,8 +138,11 @@ export class TemplateService {
    * "no template context."
    */
   async getById(orgId: string, templateId: string): Promise<{ id: string; name: string; aiSummary: string | null; aiUsageNotes: string | null } | null> {
+    // findOne auto-appends `WHERE deletedDate IS NULL` (@DeleteDateColumn), so a
+    // soft-deleted template never returns here — `!t` covers it. Archived is an
+    // explicit status check (archived templates exist but aren't AI context).
     const t = await this.templateRead.findOne({ where: { templateId } });
-    if (!t || t.deletedAt != null || t.archivedAt != null) return null;
+    if (!t || t.status === TemplateStatusENUM.ARCHIVED) return null;
     if (t.scope === TemplateScopeENUM.ORG && t.organizationId !== orgId) return null;
     return {
       id: t.templateId,
@@ -154,8 +159,10 @@ export class TemplateService {
    * resolved graph.
    */
   async applyTo(orgId: string, templateId: string): Promise<{ vertices: unknown[]; edges: unknown[] }> {
+    // Soft-deleted templates are auto-filtered by findOne (@DeleteDateColumn);
+    // archived templates are excluded explicitly via status.
     const t = await this.templateRead.findOne({ where: { templateId } });
-    if (!t || t.deletedAt != null || t.archivedAt != null) {
+    if (!t || t.status === TemplateStatusENUM.ARCHIVED) {
       throw new NotFoundException(`Template ${templateId} not found`);
     }
     if (t.scope === TemplateScopeENUM.ORG && t.organizationId !== orgId) {
@@ -170,12 +177,14 @@ export class TemplateService {
   // ─── get ─────────────────────────────────────────────────────────────────────
 
   async get(templateId: string, caller: TemplateCaller): Promise<Template> {
+    // findOne auto-filters soft-deleted rows (deletedDate IS NULL). Archived
+    // templates ARE returned here — the admin detail view shows them.
     const template = await this.templateRead.findOne({
       where: { templateId },
       relations: { categories: true },
     });
 
-    if (!template || template.deletedAt != null) {
+    if (!template) {
       throw new NotFoundException(`Template ${templateId} not found`);
     }
 
@@ -433,7 +442,7 @@ export class TemplateService {
 
   async archive(templateId: string, caller: TemplateCaller): Promise<Template> {
     const template = await this._loadAndCheckEditable(templateId, caller);
-    template.archivedAt = new Date();
+    template.status = TemplateStatusENUM.ARCHIVED;
     await this.templateWrite.save(template);
 
     await this.events.sendMessage(TEMPLATE_ARCHIVED, {
@@ -451,7 +460,7 @@ export class TemplateService {
 
   async unarchive(templateId: string, caller: TemplateCaller): Promise<Template> {
     const template = await this._loadAndCheckEditable(templateId, caller);
-    template.archivedAt = null;
+    template.status = TemplateStatusENUM.ACTIVE;
     await this.templateWrite.save(template);
 
     await this.events.sendMessage(TEMPLATE_UNARCHIVED, {
@@ -509,8 +518,9 @@ export class TemplateService {
   }
 
   /**
-   * Load the template from the WRITE repo (with deletedAt IS NULL guard),
-   * authorize, and return. Used by every mutation method.
+   * Load the template from the WRITE repo, authorize, and return. Used by every
+   * mutation method. findOne auto-filters soft-deleted rows (deletedDate IS NULL,
+   * @DeleteDateColumn), so a soft-deleted template 404s via `!template`.
    */
   private async _loadAndCheckEditable(templateId: string, caller: TemplateCaller): Promise<Template> {
     const template = await this.templateWrite.findOne({
@@ -518,7 +528,7 @@ export class TemplateService {
       relations: { categories: true },
     });
 
-    if (!template || template.deletedAt != null) {
+    if (!template) {
       throw new NotFoundException(`Template ${templateId} not found`);
     }
 

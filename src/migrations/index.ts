@@ -11,6 +11,7 @@ import { DbOptimizationWave1780235867000 } from './1780235867000-DbOptimizationW
 import { CaseInsensitiveEmailUnique1780235868000 } from './1780235868000-CaseInsensitiveEmailUnique.js';
 import { DurationMsGeneratedColumn1780235869000 } from './1780235869000-DurationMsGeneratedColumn.js';
 import { FlowSoftDeleteToDeletedDate1780235870000 } from './1780235870000-FlowSoftDeleteToDeletedDate.js';
+import { TemplateLifecycle1780235871000 } from './1780235871000-TemplateLifecycle.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -32,4 +33,5 @@ export const MIGRATIONS = [
   CaseInsensitiveEmailUnique1780235868000,
   DurationMsGeneratedColumn1780235869000,
   FlowSoftDeleteToDeletedDate1780235870000,
+  TemplateLifecycle1780235871000,
 ];

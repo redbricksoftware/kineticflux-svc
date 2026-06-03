@@ -3,7 +3,7 @@ import { ConflictException, ForbiddenException, NotFoundException, Unprocessable
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource, OptimisticLockVersionMismatchError, QueryFailedError, Relation, Repository } from 'typeorm';
 import { plainToInstance } from 'class-transformer';
-import { Category, CreateTemplateDTO, Flow, FlowGraph, FlowVersion, GraphPayloadDTO, Organization, PatchTemplateDTO, PermissionENUM, RoleENUM, StandardFields, Template, TemplateScopeENUM, UpdateTemplateDTO, User } from '@kineticflux/shared-dto';
+import { Category, CreateTemplateDTO, Flow, FlowGraph, FlowVersion, GraphPayloadDTO, Organization, PatchTemplateDTO, PermissionENUM, RoleENUM, StandardFields, Template, TemplateScopeENUM, TemplateStatusENUM, UpdateTemplateDTO, User } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TEMPLATE_ARCHIVED, TEMPLATE_CREATED, TEMPLATE_DELETED, TEMPLATE_PLATFORM_INGESTED_FROM_ORG, TEMPLATE_UNARCHIVED, TEMPLATE_UPDATED } from '../events/template.events.js';
 import { TemplateService, type TemplateCaller } from './template.service.js';
@@ -30,8 +30,7 @@ function makeTemplate(overrides: Partial<Template> = {}): Template {
     edges: [],
     createdBy: USER_ID,
     updatedBy: null,
-    archivedAt: null,
-    deletedAt: null,
+    status: TemplateStatusENUM.ACTIVE,
     categories: [],
     organization: null,
     createdAt: new Date('2026-01-01'),
@@ -294,24 +293,24 @@ describe('TemplateService', () => {
       expect(hasScopeFilter).toBe(false);
     });
 
-    it('archive filter: archivedAt IS NULL clause when includeArchived not set', async () => {
+    it('archive filter: status = ACTIVE clause when includeArchived not set', async () => {
       const qb = makeQb([]);
       templateRead.createQueryBuilder.mockReturnValue(qb);
 
       await service.list({}, makeCaller());
 
       const sqls = qb.andWhere.mock.calls.map(([s]: [string]) => s);
-      expect(sqls).toContain('t.archivedAt IS NULL');
+      expect(sqls).toContain('t.status = :activeStatus');
     });
 
-    it('archive filter: archivedAt clause omitted when includeArchived=true + createdByMe=true', async () => {
+    it('archive filter: status clause omitted when includeArchived=true + createdByMe=true', async () => {
       const qb = makeQb([]);
       templateRead.createQueryBuilder.mockReturnValue(qb);
 
       await service.list({ includeArchived: true, createdByMe: true }, makeCaller());
 
       const sqls = qb.andWhere.mock.calls.map(([s]: [string]) => s);
-      expect(sqls).not.toContain('t.archivedAt IS NULL');
+      expect(sqls).not.toContain('t.status = :activeStatus');
     });
 
     it('includeArchived=true without PLATFORM_ADMIN and without createdByMe → ForbiddenException', async () => {
@@ -382,8 +381,10 @@ describe('TemplateService', () => {
     });
 
     it('throws NotFoundException for soft-deleted template', async () => {
-      const tpl = makeTemplate({ deletedAt: new Date() });
-      templateRead.findOne.mockResolvedValue(tpl);
+      // deletedDate is a @DeleteDateColumn — findOne auto-appends
+      // `WHERE deletedDate IS NULL`, so a soft-deleted row never returns
+      // (the repo yields null, which the service maps to 404).
+      templateRead.findOne.mockResolvedValue(null);
       await expect(service.get(TPL_ID, makeCaller())).rejects.toBeInstanceOf(NotFoundException);
     });
   });
@@ -753,19 +754,19 @@ describe('TemplateService', () => {
   // ─── archive / unarchive ──────────────────────────────────────────────────
 
   describe('archive()', () => {
-    it('sets archivedAt and emits template.archived', async () => {
-      templateWrite.findOne.mockResolvedValue(makeTemplate({ archivedAt: null }));
+    it('sets status to ARCHIVED and emits template.archived', async () => {
+      templateWrite.findOne.mockResolvedValue(makeTemplate({ status: TemplateStatusENUM.ACTIVE }));
       templateWrite.save.mockImplementation((entity) => Promise.resolve(entity as Template));
-      templateRead.findOne.mockResolvedValue(makeTemplate({ archivedAt: new Date() }));
+      templateRead.findOne.mockResolvedValue(makeTemplate({ status: TemplateStatusENUM.ARCHIVED }));
 
       await service.archive(TPL_ID, makePlatformAdminCaller());
 
-      expect(templateWrite.save).toHaveBeenCalled();
+      expect(templateWrite.save).toHaveBeenCalledWith(expect.objectContaining({ status: TemplateStatusENUM.ARCHIVED }));
       expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_ARCHIVED, expect.objectContaining({ actorUserId: USER_ID }));
     });
 
     it('always emits even if already archived (idempotent)', async () => {
-      const alreadyArchived = makeTemplate({ archivedAt: new Date('2026-01-01') });
+      const alreadyArchived = makeTemplate({ status: TemplateStatusENUM.ARCHIVED });
       templateWrite.findOne.mockResolvedValue(alreadyArchived);
       templateWrite.save.mockImplementation((entity) => Promise.resolve(entity as Template));
       templateRead.findOne.mockResolvedValue(alreadyArchived);
@@ -777,18 +778,19 @@ describe('TemplateService', () => {
   });
 
   describe('unarchive()', () => {
-    it('clears archivedAt and emits template.unarchived', async () => {
-      templateWrite.findOne.mockResolvedValue(makeTemplate({ archivedAt: new Date() }));
+    it('sets status to ACTIVE and emits template.unarchived', async () => {
+      templateWrite.findOne.mockResolvedValue(makeTemplate({ status: TemplateStatusENUM.ARCHIVED }));
       templateWrite.save.mockImplementation((entity) => Promise.resolve(entity as Template));
-      templateRead.findOne.mockResolvedValue(makeTemplate({ archivedAt: null }));
+      templateRead.findOne.mockResolvedValue(makeTemplate({ status: TemplateStatusENUM.ACTIVE }));
 
       await service.unarchive(TPL_ID, makePlatformAdminCaller());
 
+      expect(templateWrite.save).toHaveBeenCalledWith(expect.objectContaining({ status: TemplateStatusENUM.ACTIVE }));
       expect(events.sendMessage).toHaveBeenCalledWith(TEMPLATE_UNARCHIVED, expect.objectContaining({ actorUserId: USER_ID }));
     });
 
     it('always emits even if not archived', async () => {
-      templateWrite.findOne.mockResolvedValue(makeTemplate({ archivedAt: null }));
+      templateWrite.findOne.mockResolvedValue(makeTemplate({ status: TemplateStatusENUM.ACTIVE }));
       templateWrite.save.mockImplementation((entity) => Promise.resolve(entity as Template));
       templateRead.findOne.mockResolvedValue(makeTemplate());
 

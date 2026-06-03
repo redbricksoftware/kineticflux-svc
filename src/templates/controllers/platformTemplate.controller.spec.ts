@@ -1,7 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { Reflector } from '@nestjs/core';
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
-import { PermissionENUM, Template, TemplateScopeENUM } from '@kineticflux/shared-dto';
+import { PermissionENUM, Template, TemplateScopeENUM, TemplateStatusENUM } from '@kineticflux/shared-dto';
 import type { Request as ExpressRequest } from 'express';
 import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator.js';
 import { TemplateService } from '../services/template.service.js';
@@ -27,8 +27,7 @@ function makeTemplate(overrides: Partial<Template> = {}): Template {
     nodes: [],
     edges: [],
     categories: [],
-    archivedAt: null,
-    deletedAt: null,
+    status: TemplateStatusENUM.ACTIVE,
     createdBy: ACTOR_ID,
     updatedBy: ACTOR_ID,
     createdAt: new Date('2026-01-01'),
@@ -193,7 +192,7 @@ describe('PlatformTemplateController (write routes)', () => {
 
   describe('archive()', () => {
     it('delegates to service.archive with templateId and caller', async () => {
-      const saved = makeTemplate({ archivedAt: new Date() });
+      const saved = makeTemplate({ status: TemplateStatusENUM.ARCHIVED });
       service.archive.mockResolvedValue(saved);
 
       const result = await controller.archive(TEMPLATE_ID, PLATFORM_ADMIN_REQ);
@@ -207,7 +206,7 @@ describe('PlatformTemplateController (write routes)', () => {
 
   describe('unarchive()', () => {
     it('delegates to service.unarchive with templateId and caller', async () => {
-      const saved = makeTemplate({ archivedAt: null });
+      const saved = makeTemplate({ status: TemplateStatusENUM.ACTIVE });
       service.unarchive.mockResolvedValue(saved);
 
       const result = await controller.unarchive(TEMPLATE_ID, PLATFORM_ADMIN_REQ);
