@@ -122,7 +122,10 @@ function computeHashesFor(flowData: ReturnType<typeof makeChain>): Record<string
 describe('RunsEnqueueService', () => {
   let service: RunsEnqueueService;
   let runsRepo: jest.Mocked<Pick<Repository<FlowRun>, 'create' | 'save'>>;
-  let runsReadRepo: jest.Mocked<Pick<Repository<FlowRun>, 'find'>>;
+  let runsReadRepo: jest.Mocked<Pick<Repository<FlowRun>, 'createQueryBuilder'>>;
+  // previewReuse now builds a QueryBuilder (to addSelect the select:false
+  // vertexConfigHashes + result columns — H5). Drive its result via getMany.
+  let recentRunsGetMany: jest.Mock<Promise<FlowRun[]>, []>;
   let orgReadRepo: jest.Mocked<Pick<Repository<Organization>, 'findOne'>>;
   let flowReadRepo: jest.Mocked<Pick<Repository<Flow>, 'findOne'>>;
   let flowVersionReadRepo: jest.Mocked<Pick<Repository<FlowVersion>, 'findOne'>>;
@@ -170,9 +173,18 @@ describe('RunsEnqueueService', () => {
       create: jest.fn((x) => x as FlowRun),
       save: jest.fn((x) => Promise.resolve({ ...x, flowRunId: 'fr-1' }) as Promise<FlowRun>),
     } as unknown as jest.Mocked<Pick<Repository<FlowRun>, 'create' | 'save'>>;
-    runsReadRepo = {
-      find: jest.fn(() => Promise.resolve([] as FlowRun[])),
+    recentRunsGetMany = jest.fn<Promise<FlowRun[]>, []>().mockResolvedValue([]);
+    const recentRunsQb = {
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      addSelect: jest.fn().mockReturnThis(),
+      orderBy: jest.fn().mockReturnThis(),
+      take: jest.fn().mockReturnThis(),
+      getMany: recentRunsGetMany,
     };
+    runsReadRepo = {
+      createQueryBuilder: jest.fn().mockReturnValue(recentRunsQb),
+    } as unknown as jest.Mocked<Pick<Repository<FlowRun>, 'createQueryBuilder'>>;
     orgReadRepo = {
       findOne: jest.fn(() =>
         Promise.resolve({
@@ -462,7 +474,7 @@ describe('RunsEnqueueService', () => {
     it('returns reusable=[] when there are no prior successful runs', async () => {
       const graphData = makeChain('A', 'B', 'C');
       flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: graphData }));
-      runsReadRepo.find.mockResolvedValueOnce([]);
+      recentRunsGetMany.mockResolvedValueOnce([]);
 
       const result = await service.previewReuse({
         organizationId: 'org-1',
@@ -480,7 +492,7 @@ describe('RunsEnqueueService', () => {
       const hashes = computeHashesFor(graphData);
       flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: graphData }));
       const now = new Date();
-      runsReadRepo.find.mockResolvedValueOnce([
+      recentRunsGetMany.mockResolvedValueOnce([
         {
           flowRunId: 'fr-prior-1',
           status: RunStatusENUM.SUCCEEDED,
@@ -505,7 +517,7 @@ describe('RunsEnqueueService', () => {
       const graphData = makeChain('A', 'B', 'C');
       const hashes = computeHashesFor(graphData);
       flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: graphData }));
-      runsReadRepo.find.mockResolvedValueOnce([
+      recentRunsGetMany.mockResolvedValueOnce([
         {
           flowRunId: 'fr-prior-2',
           status: RunStatusENUM.SUCCEEDED,
@@ -741,7 +753,7 @@ describe('RunsEnqueueService', () => {
 
       flowVersionReadRepo.findOne.mockResolvedValue(buildVersion({ data: graphData }));
 
-      runsReadRepo.find.mockResolvedValueOnce([
+      recentRunsGetMany.mockResolvedValueOnce([
         {
           flowRunId: priorRunId,
           status: RunStatusENUM.SUCCEEDED,
@@ -766,7 +778,7 @@ describe('RunsEnqueueService', () => {
     it('leaves seedOutputs null when reuseStrategy is RERUN_ALL', async () => {
       const graphData = makeChain('A', 'B', 'C');
       flowVersionReadRepo.findOne.mockResolvedValue(buildVersion({ data: graphData }));
-      runsReadRepo.find.mockResolvedValueOnce([]);
+      recentRunsGetMany.mockResolvedValueOnce([]);
 
       await service.enqueuePartial({
         organizationId: 'org-1',

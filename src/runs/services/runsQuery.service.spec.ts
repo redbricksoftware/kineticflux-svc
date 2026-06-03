@@ -25,36 +25,59 @@ describe('RunsQueryService', () => {
     service = moduleRef.get(RunsQueryService);
   });
 
-  it('get() org-scopes the lookup', async () => {
-    runsReadRepo.findOne.mockResolvedValueOnce({ flowRunId: 'fr-1' } as unknown as FlowRun);
+  // get() builds a QueryBuilder (not findOne) so it can addSelect the heavy
+  // `select: false` jsonb columns back onto the detail-endpoint projection (H5).
+  type GetQbMock = {
+    where: jest.Mock;
+    andWhere: jest.Mock;
+    leftJoinAndSelect: jest.Mock;
+    addSelect: jest.Mock;
+    getOne: jest.Mock<Promise<FlowRun | null>, []>;
+  };
+  function makeGetQb(row: FlowRun | null): GetQbMock {
+    return {
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      leftJoinAndSelect: jest.fn().mockReturnThis(),
+      addSelect: jest.fn().mockReturnThis(),
+      getOne: jest.fn<Promise<FlowRun | null>, []>().mockResolvedValue(row),
+    };
+  }
+
+  it('get() org-scopes the lookup and re-selects the heavy jsonb columns', async () => {
+    const qb = makeGetQb({ flowRunId: 'fr-1' } as unknown as FlowRun);
+    runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
+
     const out = await service.get('org-1', 'fr-1');
-    expect(runsReadRepo.findOne).toHaveBeenCalledWith({
-      where: { flowRunId: 'fr-1', organizationId: 'org-1' },
-      relations: { flowVersion: true },
-    });
+
+    expect(qb.where).toHaveBeenCalledWith('run.flowRunId = :flowRunId', { flowRunId: 'fr-1' });
+    expect(qb.andWhere).toHaveBeenCalledWith('run.organizationId = :organizationId', { organizationId: 'org-1' });
+    // Detail endpoint must re-include the select:false heavy columns so the
+    // response contract is unchanged from before H5.
+    const added = qb.addSelect.mock.calls.flatMap((c) => c[0] as string[]);
+    for (const col of ['run.flowSnapshot', 'run.result', 'run.seedOutputs', 'run.vertexConfigHashes']) {
+      expect(added).toContain(col);
+    }
     expect(out.flowRunId).toBe('fr-1');
   });
 
   it('get() throws NotFound when the row is in a different org', async () => {
-    runsReadRepo.findOne.mockResolvedValueOnce(null);
+    const qb = makeGetQb(null);
+    runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
     await expect(service.get('org-x', 'fr-1')).rejects.toThrow(NotFoundException);
   });
 
   it('get() populates flowVersionNumber from the joined flowVersion relation', async () => {
-    runsReadRepo.findOne.mockResolvedValueOnce({
-      flowRunId: 'fr-1',
-      flowVersion: { versionNumber: 3 },
-    } as unknown as FlowRun);
+    const qb = makeGetQb({ flowRunId: 'fr-1', flowVersion: { versionNumber: 3 } } as unknown as FlowRun);
+    runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
 
     const out = (await service.get('org-1', 'fr-1')) as FlowRun & { flowVersionNumber?: number };
     expect(out.flowVersionNumber).toBe(3);
   });
 
   it('get() leaves flowVersionNumber undefined when flowVersion relation is null', async () => {
-    runsReadRepo.findOne.mockResolvedValueOnce({
-      flowRunId: 'fr-1',
-      flowVersion: null,
-    } as unknown as FlowRun);
+    const qb = makeGetQb({ flowRunId: 'fr-1', flowVersion: null } as unknown as FlowRun);
+    runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
 
     const out = (await service.get('org-1', 'fr-1')) as FlowRun & { flowVersionNumber?: number };
     expect(out.flowVersionNumber).toBeUndefined();

@@ -8,9 +8,22 @@ function makeService(runRepo: object, resultRepo: object): FlowSampleSizesServic
   return new FlowSampleSizesService(runRepo as unknown as Repository<FlowRun>, resultRepo as unknown as Repository<FlowRunVertexResult>);
 }
 
+// compute() builds a QueryBuilder so it can addSelect the select:false `result`
+// column (H5). This stubs that QB to resolve `getOne()` with the given row.
+function runRepoReturning(row: Partial<FlowRun> | null): { createQueryBuilder: jest.Mock } {
+  const qb = {
+    where: jest.fn().mockReturnThis(),
+    andWhere: jest.fn().mockReturnThis(),
+    addSelect: jest.fn().mockReturnThis(),
+    orderBy: jest.fn().mockReturnThis(),
+    getOne: jest.fn().mockResolvedValue(row),
+  };
+  return { createQueryBuilder: jest.fn().mockReturnValue(qb) };
+}
+
 describe('FlowSampleSizesService.compute — basic sample sizes', () => {
   it('returns empty record when no successful run exists', async () => {
-    const runRepo = { findOne: jest.fn().mockResolvedValue(null) };
+    const runRepo = runRepoReturning(null);
     const resultRepo = { find: jest.fn() };
     const svc = makeService(runRepo, resultRepo);
     const r = await svc.compute('org1', 'flow1');
@@ -18,7 +31,7 @@ describe('FlowSampleSizesService.compute — basic sample sizes', () => {
   });
 
   it('returns sizes from vertex outputSummary.size', async () => {
-    const runRepo = { findOne: jest.fn().mockResolvedValue({ flowRunId: 'r1', result: null, status: RunStatusENUM.SUCCEEDED }) };
+    const runRepo = runRepoReturning({ flowRunId: 'r1', result: null, status: RunStatusENUM.SUCCEEDED } as unknown as FlowRun);
     const resultRepo = {
       find: jest.fn().mockResolvedValue([
         { vertexId: 'v1', outputSummary: { keys: ['data'], size: 1234 } },
@@ -49,13 +62,11 @@ describe('FlowSampleSizesService.compute — sampleArrayLengthsByLoopVertexId', 
 
   it('emits array length keyed by Loop vertex id when upstream output is a simple array', async () => {
     const upstreamOutput = [{ id: 1 }, { id: 2 }, { id: 3 }];
-    const runRepo = {
-      findOne: jest.fn().mockResolvedValue({
-        flowRunId: 'r1',
-        result: { outputs: { upstream: upstreamOutput } },
-        status: RunStatusENUM.SUCCEEDED,
-      }),
-    };
+    const runRepo = runRepoReturning({
+      flowRunId: 'r1',
+      result: { outputs: { upstream: upstreamOutput } },
+      status: RunStatusENUM.SUCCEEDED,
+    } as unknown as FlowRun);
     const resultRepo = { find: jest.fn().mockResolvedValue([]) };
     const svc = makeService(runRepo, resultRepo);
     const r = await svc.compute('org1', 'flow1', loopFlow());
@@ -64,13 +75,11 @@ describe('FlowSampleSizesService.compute — sampleArrayLengthsByLoopVertexId', 
 
   it('walks dot path into upstream output when itemsPath is non-empty', async () => {
     const upstreamOutput = { rows: ['a', 'b', 'c', 'd'] };
-    const runRepo = {
-      findOne: jest.fn().mockResolvedValue({
-        flowRunId: 'r1',
-        result: { outputs: { upstream: upstreamOutput } },
-        status: RunStatusENUM.SUCCEEDED,
-      }),
-    };
+    const runRepo = runRepoReturning({
+      flowRunId: 'r1',
+      result: { outputs: { upstream: upstreamOutput } },
+      status: RunStatusENUM.SUCCEEDED,
+    } as unknown as FlowRun);
     const resultRepo = { find: jest.fn().mockResolvedValue([]) };
     const svc = makeService(runRepo, resultRepo);
     const r = await svc.compute('org1', 'flow1', loopFlow({ itemsPath: 'rows' }));
@@ -79,13 +88,11 @@ describe('FlowSampleSizesService.compute — sampleArrayLengthsByLoopVertexId', 
 
   it('does not emit an entry when the resolved value is not an array', async () => {
     const upstreamOutput = { notAnArray: 42 };
-    const runRepo = {
-      findOne: jest.fn().mockResolvedValue({
-        flowRunId: 'r1',
-        result: { outputs: { upstream: upstreamOutput } },
-        status: RunStatusENUM.SUCCEEDED,
-      }),
-    };
+    const runRepo = runRepoReturning({
+      flowRunId: 'r1',
+      result: { outputs: { upstream: upstreamOutput } },
+      status: RunStatusENUM.SUCCEEDED,
+    } as unknown as FlowRun);
     const resultRepo = { find: jest.fn().mockResolvedValue([]) };
     const svc = makeService(runRepo, resultRepo);
     const r = await svc.compute('org1', 'flow1', loopFlow({ itemsPath: 'notAnArray' }));
@@ -93,13 +100,11 @@ describe('FlowSampleSizesService.compute — sampleArrayLengthsByLoopVertexId', 
   });
 
   it('does not emit an entry when there is no prior-run output for the upstream vertex', async () => {
-    const runRepo = {
-      findOne: jest.fn().mockResolvedValue({
-        flowRunId: 'r1',
-        result: { outputs: {} }, // upstream not present
-        status: RunStatusENUM.SUCCEEDED,
-      }),
-    };
+    const runRepo = runRepoReturning({
+      flowRunId: 'r1',
+      result: { outputs: {} }, // upstream not present
+      status: RunStatusENUM.SUCCEEDED,
+    } as unknown as FlowRun);
     const resultRepo = { find: jest.fn().mockResolvedValue([]) };
     const svc = makeService(runRepo, resultRepo);
     const r = await svc.compute('org1', 'flow1', loopFlow());
@@ -108,13 +113,11 @@ describe('FlowSampleSizesService.compute — sampleArrayLengthsByLoopVertexId', 
 
   it('does not emit an entry when there is no inbound items edge for the Loop', async () => {
     const upstreamOutput = [1, 2, 3];
-    const runRepo = {
-      findOne: jest.fn().mockResolvedValue({
-        flowRunId: 'r1',
-        result: { outputs: { upstream: upstreamOutput } },
-        status: RunStatusENUM.SUCCEEDED,
-      }),
-    };
+    const runRepo = runRepoReturning({
+      flowRunId: 'r1',
+      result: { outputs: { upstream: upstreamOutput } },
+      status: RunStatusENUM.SUCCEEDED,
+    } as unknown as FlowRun);
     const resultRepo = { find: jest.fn().mockResolvedValue([]) };
     const svc = makeService(runRepo, resultRepo);
     const r = await svc.compute('org1', 'flow1', loopFlow({ itemsEdge: false }));

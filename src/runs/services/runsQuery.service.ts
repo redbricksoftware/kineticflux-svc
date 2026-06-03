@@ -13,12 +13,18 @@ export class RunsQueryService {
   ) {}
 
   async get(organizationId: string, flowRunId: string): Promise<FlowRun> {
-    const row = await this.runsReadRepo.findOne({
-      where: { flowRunId, organizationId },
-      relations: {
-        flowVersion: true,
-      },
-    });
+    // Detail endpoint: return the full row INCLUDING the heavy `select: false`
+    // jsonb (flowSnapshot/result/seedOutputs/vertexConfigHashes) so the response
+    // contract is unchanged from before H5. This is a single-row fetch, so the
+    // TOAST read is fine here — the bulk `list()` path (LIST_COLUMNS) is what H5
+    // protects. addSelect augments the default projection (all select:true cols).
+    const row = await this.runsReadRepo
+      .createQueryBuilder('run')
+      .where('run.flowRunId = :flowRunId', { flowRunId })
+      .andWhere('run.organizationId = :organizationId', { organizationId })
+      .leftJoinAndSelect('run.flowVersion', 'flowVersion')
+      .addSelect(['run.flowSnapshot', 'run.result', 'run.seedOutputs', 'run.vertexConfigHashes'])
+      .getOne();
     if (!row) throw new NotFoundException(`FlowRun not found: ${flowRunId}`);
 
     if (row.flowVersion) {

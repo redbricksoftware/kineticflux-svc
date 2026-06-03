@@ -57,14 +57,16 @@ export class WebhookRunsService {
     // Triple-match where clause: every component of the tuple must match.
     // organizationId is present both for defense-in-depth and to satisfy the
     // dev-only MissingOrgFilterGuard on `flow_runs` (TENANT_SCOPED_TABLES).
-    const run = await this.flowRuns.findOne({
-      where: {
-        flowRunId: args.flowRunId,
-        organizationId: args.organizationId,
-        flowId: args.flowId,
-        triggerId: args.triggerId,
-      },
-    });
+    // `result` is select:false (H5); projectRun reads run.result, so addSelect
+    // it. The triple-match predicate (org + flow + trigger) is unchanged.
+    const run = await this.flowRuns
+      .createQueryBuilder('run')
+      .where('run.flowRunId = :flowRunId', { flowRunId: args.flowRunId })
+      .andWhere('run.organizationId = :organizationId', { organizationId: args.organizationId })
+      .andWhere('run.flowId = :flowId', { flowId: args.flowId })
+      .andWhere('run.triggerId = :triggerId', { triggerId: args.triggerId })
+      .addSelect('run.result')
+      .getOne();
     if (!run) throw new NotFoundException({ error: 'not_found' });
     return projectRun(run, { flowId: args.flowId, triggerId: args.triggerId });
   }

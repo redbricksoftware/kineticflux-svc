@@ -111,4 +111,54 @@ describe('runs data model — smoke', () => {
     await flowRepo.delete(flow.flowId);
     await orgRepo.delete(org.organizationId);
   });
+
+  it('H5: heavy jsonb columns are select:false — omitted by default, loaded via addSelect', async () => {
+    const org = await orgRepo.save(orgRepo.create({ name: 'smoke-org-3', slug: `smoke3-${Date.now()}` }));
+    const flow = await flowRepo.save(flowRepo.create({ organizationId: org.organizationId, name: 'smoke-flow-h5' }));
+    const flowSnapshot = { nodes: [{ id: 'n1' }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
+
+    const saved = await runRepo.save(
+      runRepo.create({
+        organizationId: org.organizationId,
+        flowId: flow.flowId,
+        status: RunStatusENUM.SUCCEEDED,
+        triggeredBy: RunTriggerENUM.API,
+        priorityTier: RunPriorityTierENUM.DEFAULT,
+        attempt: 1,
+        maxRetries: 3,
+        autoRetry: true,
+        inputs: { hello: 'world' },
+        flowSnapshot,
+        result: { outputs: { n1: { ok: true } } },
+        vertexConfigHashes: { n1: 'hash-1' },
+        seedOutputs: { n1: { seeded: 1 } },
+        error: { type: 'BoomError', message: 'kaboom' },
+      }),
+    );
+
+    // A default findOne() must NOT drag the four heavy jsonb columns off TOAST…
+    const lean = await runRepo.findOneOrFail({ where: { flowRunId: saved.flowRunId } });
+    expect(lean.flowSnapshot).toBeUndefined();
+    expect(lean.result).toBeUndefined();
+    expect(lean.vertexConfigHashes).toBeUndefined();
+    expect(lean.seedOutputs).toBeUndefined();
+    // …but the small, list-visible columns stay selected.
+    expect(lean.inputs).toEqual({ hello: 'world' });
+    expect(lean.error).toEqual({ type: 'BoomError', message: 'kaboom' });
+
+    // An explicit addSelect re-includes them (the run-detail / executor pattern).
+    const full = await runRepo
+      .createQueryBuilder('run')
+      .where('run.flowRunId = :id', { id: saved.flowRunId })
+      .addSelect(['run.flowSnapshot', 'run.result', 'run.seedOutputs', 'run.vertexConfigHashes'])
+      .getOneOrFail();
+    expect(full.flowSnapshot).toEqual(flowSnapshot);
+    expect(full.result).toEqual({ outputs: { n1: { ok: true } } });
+    expect(full.vertexConfigHashes).toEqual({ n1: 'hash-1' });
+    expect(full.seedOutputs).toEqual({ n1: { seeded: 1 } });
+
+    await runRepo.delete(saved.flowRunId);
+    await flowRepo.delete(flow.flowId);
+    await orgRepo.delete(org.organizationId);
+  });
 });

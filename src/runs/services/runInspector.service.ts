@@ -22,9 +22,13 @@ export class RunInspectorService {
   ) {}
 
   async getVertexOutput(organizationId: string, flowRunId: string, vertexId: string): Promise<RunVertexOutputDTO> {
-    const row = await this.runsRead.findOne({
-      where: { flowRunId, organizationId },
-    });
+    // `result` is select:false (H5); addSelect it back for this output read.
+    const row = await this.runsRead
+      .createQueryBuilder('run')
+      .where('run.flowRunId = :flowRunId', { flowRunId })
+      .andWhere('run.organizationId = :organizationId', { organizationId })
+      .addSelect('run.result')
+      .getOne();
     if (!row) throw new NotFoundException(`FlowRun not found: ${flowRunId}`);
     const outputs = (row.result as RunResult | null)?.outputs;
     const output = outputs && Object.prototype.hasOwnProperty.call(outputs, vertexId) ? outputs[vertexId] : null;
@@ -37,9 +41,14 @@ export class RunInspectorService {
    * for the merge contract. Bug #6.
    */
   async getVertexInput(organizationId: string, flowRunId: string, vertexId: string): Promise<RunVertexInputDTO> {
-    const row = await this.runsRead.findOne({
-      where: { flowRunId, organizationId },
-    });
+    // flowSnapshot + result are select:false (H5); both are needed to
+    // reassemble the vertex input (static node.data + wired upstream outputs).
+    const row = await this.runsRead
+      .createQueryBuilder('run')
+      .where('run.flowRunId = :flowRunId', { flowRunId })
+      .andWhere('run.organizationId = :organizationId', { organizationId })
+      .addSelect(['run.flowSnapshot', 'run.result'])
+      .getOne();
     if (!row) throw new NotFoundException(`FlowRun not found: ${flowRunId}`);
 
     const snapshot = row.flowSnapshot as { nodes?: FlowNode[]; edges?: FlowEdge[] } | null;
@@ -107,6 +116,9 @@ export class RunInspectorService {
       .where('run.organizationId = :organizationId', { organizationId })
       .andWhere('run.flowId = :flowId', { flowId })
       .andWhere("run.result -> 'outputs' -> :vertexId IS NOT NULL", { vertexId })
+      // `result` is select:false (H5); the WHERE predicate above works on the
+      // raw column regardless, but we read row.result below so addSelect it.
+      .addSelect('run.result')
       .orderBy('run.enqueuedAt', 'DESC')
       .limit(1)
       .getOne();

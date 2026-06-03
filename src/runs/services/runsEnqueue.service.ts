@@ -463,16 +463,18 @@ export class RunsEnqueueService {
       currentHashes[id] = computeVertexConfigHash({ componentId, manifestVersion, data }, incoming);
     }
 
-    // 3. Query recent successful FlowRuns for this flow
-    const recentRuns = await this.runsReadRepo.find({
-      where: {
-        flowId: input.flowId,
-        organizationId: input.organizationId,
-        status: RunStatusENUM.SUCCEEDED,
-      },
-      order: { enqueuedAt: 'DESC' },
-      take: RECENT_RUN_LIMIT,
-    });
+    // 3. Query recent successful FlowRuns for this flow. vertexConfigHashes +
+    //    result are select:false (H5); the per-vertex walk-back below reads
+    //    both off each row, so addSelect them back.
+    const recentRuns = await this.runsReadRepo
+      .createQueryBuilder('run')
+      .where('run.flowId = :flowId', { flowId: input.flowId })
+      .andWhere('run.organizationId = :orgId', { orgId: input.organizationId })
+      .andWhere('run.status = :status', { status: RunStatusENUM.SUCCEEDED })
+      .addSelect(['run.vertexConfigHashes', 'run.result'])
+      .orderBy('run.enqueuedAt', 'DESC')
+      .take(RECENT_RUN_LIMIT)
+      .getMany();
 
     // 4. Per-vertex walk-back: find the most recent run with a matching hash + output
     const candidateByVertex = new Map<string, { run: FlowRun; output: unknown }>();

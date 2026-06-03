@@ -19,10 +19,17 @@ export class FlowSampleSizesService {
   ) {}
 
   async compute(orgId: string, flowId: string, flowData?: FlowGraph): Promise<CostEstimateSampleSizesDTO> {
-    const lastRun = await this.runRepo.findOne({
-      where: { flowId, organizationId: orgId, status: RunStatusENUM.SUCCEEDED },
-      order: { standardFields: { createdDate: 'DESC' } },
-    });
+    // `result` is select:false (H5); we read lastRun.result below, so addSelect
+    // it. Embedded-column ordering via the standardFields path (same pattern as
+    // adminUser.service).
+    const lastRun = await this.runRepo
+      .createQueryBuilder('run')
+      .where('run.flowId = :flowId', { flowId })
+      .andWhere('run.organizationId = :orgId', { orgId })
+      .andWhere('run.status = :status', { status: RunStatusENUM.SUCCEEDED })
+      .addSelect('run.result')
+      .orderBy('run.standardFields.createdDate', 'DESC')
+      .getOne();
 
     if (!lastRun) {
       return {

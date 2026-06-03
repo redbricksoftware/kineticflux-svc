@@ -11,15 +11,19 @@ describe('RunInspectorService', () => {
   let qb: {
     where: jest.Mock;
     andWhere: jest.Mock;
+    addSelect: jest.Mock;
     orderBy: jest.Mock;
     limit: jest.Mock;
     getOne: jest.Mock;
   };
 
   beforeEach(async () => {
+    // getVertexOutput / getVertexInput / getLatestVertexOutput all build a
+    // QueryBuilder so they can addSelect the `select: false` heavy jsonb (H5).
     qb = {
       where: jest.fn().mockReturnThis(),
       andWhere: jest.fn().mockReturnThis(),
+      addSelect: jest.fn().mockReturnThis(),
       orderBy: jest.fn().mockReturnThis(),
       limit: jest.fn().mockReturnThis(),
       getOne: jest.fn(),
@@ -35,21 +39,21 @@ describe('RunInspectorService', () => {
   });
 
   describe('getVertexOutput', () => {
-    it('returns the vertex output when present', async () => {
-      runsReadRepo.findOne.mockResolvedValueOnce({
+    it('returns the vertex output when present and addSelects result (H5)', async () => {
+      qb.getOne.mockResolvedValueOnce({
         flowRunId: 'fr-1',
         organizationId: 'org-1',
         result: { outputs: { 'v-1': { hello: 'world' } } },
       } as unknown as FlowRun);
       const out = await service.getVertexOutput('org-1', 'fr-1', 'v-1');
-      expect(runsReadRepo.findOne).toHaveBeenCalledWith({
-        where: { flowRunId: 'fr-1', organizationId: 'org-1' },
-      });
+      expect(qb.where).toHaveBeenCalledWith('run.flowRunId = :flowRunId', { flowRunId: 'fr-1' });
+      expect(qb.andWhere).toHaveBeenCalledWith('run.organizationId = :organizationId', { organizationId: 'org-1' });
+      expect(qb.addSelect).toHaveBeenCalledWith('run.result');
       expect(out).toEqual({ output: { hello: 'world' } });
     });
 
     it('returns { output: null } when result is null (in-flight)', async () => {
-      runsReadRepo.findOne.mockResolvedValueOnce({
+      qb.getOne.mockResolvedValueOnce({
         flowRunId: 'fr-1',
         organizationId: 'org-1',
         result: null,
@@ -59,7 +63,7 @@ describe('RunInspectorService', () => {
     });
 
     it('returns { output: null } when the vertexId is missing from outputs', async () => {
-      runsReadRepo.findOne.mockResolvedValueOnce({
+      qb.getOne.mockResolvedValueOnce({
         flowRunId: 'fr-1',
         organizationId: 'org-1',
         result: { outputs: { 'other-vertex': {} } },
@@ -69,7 +73,7 @@ describe('RunInspectorService', () => {
     });
 
     it('throws NotFoundException for org-mismatch / missing row', async () => {
-      runsReadRepo.findOne.mockResolvedValueOnce(null);
+      qb.getOne.mockResolvedValueOnce(null);
       await expect(service.getVertexOutput('org-x', 'fr-1', 'v-1')).rejects.toThrow(NotFoundException);
     });
   });
@@ -83,14 +87,15 @@ describe('RunInspectorService', () => {
       edges: [{ id: 'e1', source: 'webhook-v', sourceHandle: 'body', target: 'log-v', targetHandle: 'message' }],
     };
 
-    it('returns static node.data + wired upstream outputs merged by edge', async () => {
-      runsReadRepo.findOne.mockResolvedValueOnce({
+    it('returns static node.data + wired upstream outputs merged by edge, addSelecting flowSnapshot+result (H5)', async () => {
+      qb.getOne.mockResolvedValueOnce({
         flowRunId: 'fr-1',
         organizationId: 'org-1',
         flowSnapshot: baseSnapshot,
         result: { outputs: { 'webhook-v': { body: { customerId: 42 }, headers: { 'x-foo': '1' } } } },
       } as unknown as FlowRun);
       const out = await service.getVertexInput('org-1', 'fr-1', 'log-v');
+      expect(qb.addSelect).toHaveBeenCalledWith(['run.flowSnapshot', 'run.result']);
       expect(out.input).toEqual({
         level: 'info',
         message: { customerId: 42 },
@@ -98,7 +103,7 @@ describe('RunInspectorService', () => {
     });
 
     it('strips reserved meta keys (componentId, __handles) from static node.data', async () => {
-      runsReadRepo.findOne.mockResolvedValueOnce({
+      qb.getOne.mockResolvedValueOnce({
         flowRunId: 'fr-1',
         organizationId: 'org-1',
         flowSnapshot: {
@@ -112,7 +117,7 @@ describe('RunInspectorService', () => {
     });
 
     it('wired edge value overrides a static value of the same input name', async () => {
-      runsReadRepo.findOne.mockResolvedValueOnce({
+      qb.getOne.mockResolvedValueOnce({
         flowRunId: 'fr-1',
         organizationId: 'org-1',
         flowSnapshot: {
@@ -129,7 +134,7 @@ describe('RunInspectorService', () => {
     });
 
     it('skips edges where upstream output is not present (upstream did not run)', async () => {
-      runsReadRepo.findOne.mockResolvedValueOnce({
+      qb.getOne.mockResolvedValueOnce({
         flowRunId: 'fr-1',
         organizationId: 'org-1',
         flowSnapshot: baseSnapshot,
@@ -140,7 +145,7 @@ describe('RunInspectorService', () => {
     });
 
     it('returns { input: null } when vertex is not in the snapshot', async () => {
-      runsReadRepo.findOne.mockResolvedValueOnce({
+      qb.getOne.mockResolvedValueOnce({
         flowRunId: 'fr-1',
         organizationId: 'org-1',
         flowSnapshot: baseSnapshot,
@@ -151,7 +156,7 @@ describe('RunInspectorService', () => {
     });
 
     it('throws NotFoundException for org-mismatch / missing row', async () => {
-      runsReadRepo.findOne.mockResolvedValueOnce(null);
+      qb.getOne.mockResolvedValueOnce(null);
       await expect(service.getVertexInput('org-x', 'fr-1', 'v-1')).rejects.toThrow(NotFoundException);
     });
   });
@@ -200,6 +205,7 @@ describe('RunInspectorService', () => {
       expect(qb.where).toHaveBeenCalledWith('run.organizationId = :organizationId', { organizationId: 'org-1' });
       expect(qb.andWhere).toHaveBeenCalledWith('run.flowId = :flowId', { flowId: 'flow-1' });
       expect(qb.andWhere).toHaveBeenCalledWith("run.result -> 'outputs' -> :vertexId IS NOT NULL", { vertexId: 'v-1' });
+      expect(qb.addSelect).toHaveBeenCalledWith('run.result');
       expect(qb.orderBy).toHaveBeenCalledWith('run.enqueuedAt', 'DESC');
       expect(qb.limit).toHaveBeenCalledWith(1);
       expect(out).toEqual({

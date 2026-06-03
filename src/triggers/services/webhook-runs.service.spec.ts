@@ -81,18 +81,33 @@ describe('projectRun', () => {
 });
 
 describe('WebhookRunsService.getRunStatus', () => {
-  it('queries with the four-tuple where clause', async () => {
-    const findOne = jest.fn().mockResolvedValue(makeRun());
-    const svc = new WebhookRunsService({ findOne } as unknown as Repository<FlowRun>);
+  // getRunStatus builds a QueryBuilder so it can addSelect the `select: false`
+  // `result` column that projectRun echoes back (H5).
+  function makeQb(row: FlowRun | null) {
+    return {
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      addSelect: jest.fn().mockReturnThis(),
+      getOne: jest.fn().mockResolvedValue(row),
+    };
+  }
+
+  it('queries with the four-tuple where clause and addSelects result (H5)', async () => {
+    const qb = makeQb(makeRun());
+    const createQueryBuilder = jest.fn().mockReturnValue(qb);
+    const svc = new WebhookRunsService({ createQueryBuilder } as unknown as Repository<FlowRun>);
     await svc.getRunStatus({ flowRunId: RUN_ID, organizationId: ORG_ID, flowId: FLOW_ID, triggerId: TRIGGER_ID });
-    expect(findOne).toHaveBeenCalledWith({
-      where: { flowRunId: RUN_ID, organizationId: ORG_ID, flowId: FLOW_ID, triggerId: TRIGGER_ID },
-    });
+    expect(qb.where).toHaveBeenCalledWith('run.flowRunId = :flowRunId', { flowRunId: RUN_ID });
+    expect(qb.andWhere).toHaveBeenCalledWith('run.organizationId = :organizationId', { organizationId: ORG_ID });
+    expect(qb.andWhere).toHaveBeenCalledWith('run.flowId = :flowId', { flowId: FLOW_ID });
+    expect(qb.andWhere).toHaveBeenCalledWith('run.triggerId = :triggerId', { triggerId: TRIGGER_ID });
+    expect(qb.addSelect).toHaveBeenCalledWith('run.result');
   });
 
   it('throws 404 when no row matches the tuple', async () => {
-    const findOne = jest.fn().mockResolvedValue(null);
-    const svc = new WebhookRunsService({ findOne } as unknown as Repository<FlowRun>);
+    const qb = makeQb(null);
+    const createQueryBuilder = jest.fn().mockReturnValue(qb);
+    const svc = new WebhookRunsService({ createQueryBuilder } as unknown as Repository<FlowRun>);
     await expect(svc.getRunStatus({ flowRunId: RUN_ID, organizationId: ORG_ID, flowId: FLOW_ID, triggerId: TRIGGER_ID })).rejects.toBeInstanceOf(NotFoundException);
   });
 });
