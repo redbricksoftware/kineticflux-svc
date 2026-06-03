@@ -27,6 +27,12 @@ class BatchArtifactsBody {
   @ArrayMaxSize(50)
   @ValidateNested({ each: true })
   @Type(() => CreateRunArtifactDTO)
+  // NOTE: CreateRunArtifactDTO includes a `flowRunId` field (shared with the
+  // internal route for structural parity / DTO reuse). For the agent path that
+  // field is accepted but IGNORED — the URL `:flowRunId` path param is always
+  // authoritative. AgentRuntimeService.batchCreateArtifacts passes the path param
+  // to RunArtifactService.createBatch; dto.flowRunId is never read. See also
+  // RunArtifactService.createBatch for the matching server-side note.
   records: CreateRunArtifactDTO[];
 }
 

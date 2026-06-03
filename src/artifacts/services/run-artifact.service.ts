@@ -46,8 +46,16 @@ export class RunArtifactService {
   ) {}
 
   /**
-   * Batch-insert artifact rows from the runner's POST /internal/runs/:id/artifacts.
+   * Batch-insert artifact rows from the runner's POST /internal/runs/:id/artifacts
+   * or from the agent's POST /agent/runs/:id/artifacts.
    * Computes expiresAt from Destination.expirySeconds if present.
+   *
+   * NOTE on dto.flowRunId: CreateRunArtifactDTO carries a `flowRunId` field for
+   * structural validation parity with the shared DTO. This method ignores it —
+   * the authoritative `flowRunId` is always the `flowRunId` parameter supplied by
+   * the caller (derived from the URL path param, ownership-verified before this
+   * call). Never read `records[i].flowRunId` here; doing so would allow a caller
+   * to forge artifact rows attributed to a different run.
    */
   async createBatch(orgId: string, flowRunId: string, records: CreateRunArtifactDTO[]): Promise<RunArtifact[]> {
     const now = new Date();

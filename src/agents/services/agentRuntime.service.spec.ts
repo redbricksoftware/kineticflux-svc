@@ -513,6 +513,28 @@ describe('AgentRuntimeService', () => {
       expect(connectorCredentials.resolveCredentialsEnvelopeForRun).toHaveBeenCalledWith(CONNECTOR_ID, 'run-1');
     });
 
+    it('loads the FlowRun row only ONCE (MED-1: no duplicate read-replica query)', async () => {
+      await svc.resolveCredentials('run-1', agentCtx, CONNECTOR_ID);
+      // flowRunsRead.findOne is called once (ownership + flowId), NOT a second
+      // time inside extractConnectorInstanceIdsForFlow (which receives flowId directly).
+      expect(flowRunsRead.findOne).toHaveBeenCalledTimes(1);
+    });
+
+    it('emits credential-access audit log at WARN level (not INFO)', async () => {
+      const warnSpy = jest.spyOn(svc['logger'], 'warn');
+      await svc.resolveCredentials('run-1', agentCtx, CONNECTOR_ID);
+      expect(warnSpy).toHaveBeenCalledWith(
+        'agent credential access',
+        expect.objectContaining({
+          agentId: agentCtx.agentId,
+          organizationId: agentCtx.organizationId,
+          flowRunId: 'run-1',
+          connectorInstanceId: CONNECTOR_ID,
+        }),
+      );
+      warnSpy.mockRestore();
+    });
+
     it('throws ForbiddenException when connectorInstanceId is NOT in the run graph', async () => {
       const otherId = '22222222-2222-2222-2222-222222222222';
       await expect(svc.resolveCredentials('run-1', agentCtx, otherId)).rejects.toBeInstanceOf(ForbiddenException);
@@ -534,11 +556,9 @@ describe('AgentRuntimeService', () => {
       await expect(svc.resolveCredentials('run-1', agentCtx, CONNECTOR_ID)).rejects.toBeInstanceOf(ForbiddenException);
     });
 
-    it('does NOT resolve credentials for a connectorInstanceId from a different run', async () => {
-      // The connectorInstanceId is valid but not in THIS run's graph
+    it('does NOT resolve credentials for a connectorInstanceId not in the graph', async () => {
       const foreignId = 'ffffffff-ffff-ffff-ffff-ffffffffffff';
       dsManager.findOne.mockResolvedValue({ data: makeGraphWithConnectorIds(CONNECTOR_ID) });
-
       await expect(svc.resolveCredentials('run-1', agentCtx, foreignId)).rejects.toBeInstanceOf(ForbiddenException);
     });
   });
@@ -610,8 +630,48 @@ describe('AgentRuntimeService', () => {
       await new Promise((r) => setImmediate(r));
 
       const call = streamRedis.xadd.mock.calls[0] as string[];
-      const payload = JSON.parse(call[call.length - 1]) as { meta?: { _truncated?: boolean } };
+      const payload = JSON.parse(call[call.length - 1]) as { meta?: { _truncated?: boolean; _reason?: string } };
       expect(payload.meta?._truncated).toBe(true);
+    });
+
+    it('replaces meta with sentinel when key count exceeds 50 (LOW-2 shallow guard)', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+      // 51 top-level keys — exceeds MAX_META_KEYS
+      const wideMeta = Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`k${i}`, i]));
+
+      await svc.batchLog('run-1', agentCtx, [{ vertexId: 'v1', level: 'info', message: 'wide', meta: wideMeta }]);
+      await new Promise((r) => setImmediate(r));
+
+      const call = streamRedis.xadd.mock.calls[0] as string[];
+      const payload = JSON.parse(call[call.length - 1]) as { meta?: { _truncated?: boolean; _reason?: string } };
+      expect(payload.meta?._truncated).toBe(true);
+      expect(payload.meta?._reason).toBe('too_many_keys');
+    });
+
+    it('replaces meta with sentinel when nesting exceeds depth 5 (LOW-2 shallow guard)', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+      // 6 levels deep — exceeds MAX_META_DEPTH (5)
+      const deepMeta = { a: { b: { c: { d: { e: { f: 'deep' } } } } } };
+
+      await svc.batchLog('run-1', agentCtx, [{ vertexId: 'v1', level: 'info', message: 'deep', meta: deepMeta }]);
+      await new Promise((r) => setImmediate(r));
+
+      const call = streamRedis.xadd.mock.calls[0] as string[];
+      const payload = JSON.parse(call[call.length - 1]) as { meta?: { _truncated?: boolean; _reason?: string } };
+      expect(payload.meta?._truncated).toBe(true);
+      expect(payload.meta?._reason).toBe('too_deep');
+    });
+
+    it('passes shallow well-formed meta through unchanged', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+      const goodMeta = { rowCount: 42, durationMs: 120, status: 'ok' };
+
+      await svc.batchLog('run-1', agentCtx, [{ vertexId: 'v1', level: 'info', message: 'ok', meta: goodMeta }]);
+      await new Promise((r) => setImmediate(r));
+
+      const call = streamRedis.xadd.mock.calls[0] as string[];
+      const payload = JSON.parse(call[call.length - 1]) as { meta?: { rowCount?: number } };
+      expect(payload.meta?.rowCount).toBe(42);
     });
   });
 });

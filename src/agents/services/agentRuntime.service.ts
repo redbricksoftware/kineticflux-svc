@@ -30,6 +30,11 @@ const MAX_LOG_BATCH = 100;
 const MAX_LOG_MESSAGE_BYTES = 1024;
 const MAX_LOG_META_BYTES = 4096;
 
+// Shallow-structure caps on meta (LOW-2 DoS guard): reject deeply-nested objects
+// and wide key sets before the 4KB serialization cap can be reached.
+const MAX_META_DEPTH = 5;
+const MAX_META_KEYS = 50;
+
 // MAXLEN cap for XADD — matches the worker's stream config; best-effort stream
 // (no exact trimming, so actual length may be slightly above this value).
 const STREAM_MAXLEN = 100_000;
@@ -345,7 +350,8 @@ export class AgentRuntimeService {
    * Resolve connector-instance credentials for an agent run.
    *
    * CRITICAL SECURITY CONTROLS:
-   *  1. Run-ownership: verifies executionTargetAgentId + organizationId (resolveRunOrg).
+   *  1. Run-ownership: verifies executionTargetAgentId + organizationId in a single
+   *     read-replica query that also fetches flowId (avoiding a second round-trip).
    *  2. Run-reference scoping: the connectorInstanceId MUST be referenced by a
    *     CONNECTOR_INSTANCE input in the run's flow graph. A compromised agent that
    *     knows another org's connectorInstanceId cannot exfiltrate its credentials —
@@ -353,81 +359,86 @@ export class AgentRuntimeService {
    *  3. Org-scoping: ConnectorInstanceInternalService.resolveCredentialsEnvelopeForRun
    *     scopes the credential lookup by the run's org, so a cross-org id 404s.
    *
-   * Audit: logs the credential access (connectorInstanceId + runId + agentId)
-   * without logging the credential VALUES.
+   * Audit: WARN-level log of the credential access (connectorInstanceId + runId +
+   * agentId). WARN so the security trail survives aggregator INFO filters.
+   * Credential VALUES are never logged.
    */
   async resolveCredentials(
     flowRunId: string,
     agent: AgentContext,
     connectorInstanceId: string,
   ): Promise<ResolvedConnectorCredentialsEnvelope> {
-    // Step 1: ownership check — throws 404 if not found / not this agent's run
-    await this.resolveRunOrg(flowRunId, agent);
-
-    // Step 2: run-reference gate — extract all connectorInstanceIds referenced
-    // by the flow graph and verify the requested one is among them.
-    await this.assertConnectorInstanceReferencedByRun(flowRunId, agent, connectorInstanceId);
-
-    // Step 3: resolve via the existing internal service (org-scoped via run id)
-    this.logger.log(
-      'agent credential access',
-      {
-        agentId: agent.agentId,
-        organizationId: agent.organizationId,
+    // Single read: ownership check + flowId fetch in one query. Eliminates the
+    // second FlowRun read that would otherwise happen inside
+    // extractConnectorInstanceIdsForRun (MED-1 fix).
+    const flowRun = await this.flowRunsRead.findOne({
+      where: {
         flowRunId,
-        connectorInstanceId,
-        // NOTE: credential VALUES are never logged here
+        executionTargetAgentId: agent.agentId,
+        organizationId: agent.organizationId,
       },
-    );
+      select: { flowRunId: true, flowId: true, organizationId: true },
+    });
+    if (!flowRun) {
+      throw new NotFoundException(`FlowRun ${flowRunId} not found`);
+    }
+
+    // Run-reference gate: connectorInstanceId must appear in the flow graph.
+    await this.assertConnectorInstanceReferencedByRun(flowRun.flowId, agent.organizationId, connectorInstanceId);
+
+    // WARN-level so the credential-access trail survives aggregator INFO filters.
+    // Values are never logged — keys only.
+    this.logger.warn('agent credential access', {
+      agentId: agent.agentId,
+      organizationId: agent.organizationId,
+      flowRunId,
+      connectorInstanceId,
+    });
 
     return this.connectorCredentials.resolveCredentialsEnvelopeForRun(connectorInstanceId, flowRunId);
   }
 
   /**
-   * Extract every connectorInstanceId referenced by CONNECTOR_INSTANCE inputs in
-   * the run's flow snapshot, and assert that `connectorInstanceId` is in that set.
+   * Verify that `connectorInstanceId` appears in the flow graph referenced by
+   * the run, and throw 403 if it does not.
    *
-   * The flow graph is loaded via the existing snapshot path. If the graph is
-   * absent (no published/draft version) the set is empty — any request 403s.
+   * Accepts the already-fetched `flowId` and `organizationId` so the caller
+   * doesn't pay an extra FlowRun read (the run row is loaded once in
+   * `resolveCredentials` and the fields are threaded here).
    *
    * This is the key run-reference scoping control described in the Wave 4.1b spec.
    */
   private async assertConnectorInstanceReferencedByRun(
-    flowRunId: string,
-    agent: AgentContext,
+    flowId: string,
+    organizationId: string,
     connectorInstanceId: string,
   ): Promise<void> {
-    const referenced = await this.extractConnectorInstanceIdsForRun(flowRunId, agent);
+    const referenced = await this.extractConnectorInstanceIdsForFlow(flowId, organizationId);
     if (!referenced.has(connectorInstanceId)) {
       // Use 403 (not 404) to avoid confirming that the connector instance exists
       // at all; an attacker probing for valid IDs gets nothing useful.
       throw new ForbiddenException(
-        `ConnectorInstance ${connectorInstanceId} is not referenced by run ${flowRunId}`,
+        `ConnectorInstance ${connectorInstanceId} is not referenced by the run's flow graph`,
       );
     }
   }
 
   /**
-   * Scan all vertices in the run's flow graph and return the set of
-   * connectorInstanceIds found on CONNECTOR_INSTANCE-typed inputs.
-   *
-   * Graph data format: `FlowVersion.data` is a `{ nodes: FlowGraphNodeInput[], edges: ... }`.
-   * Each node has a `data` record whose keys are input names. For a
-   * CONNECTOR_INSTANCE input, the relevant key is the input's `name` field and
-   * its value (when set) is the UUID of the chosen ConnectorInstance.
+   * Scan all vertices in the flow's published (or draft) graph and return the set
+   * of UUID-shaped string values found in each vertex's config (= `node.data`
+   * minus `componentId`).
    *
    * We scan conservatively: any UUID-shaped string value nested one level under
-   * a node's `data` is treated as a potential connectorInstanceId.  The type
+   * a node's `data` is treated as a potential connectorInstanceId. The type
    * discriminator (`InputTypeENUM.CONNECTOR_INSTANCE` on the manifest's input
    * definition) is NOT available here without loading every component manifest,
    * so we use the practical shortcut: scan all string values that look like UUIDs
-   * in each node's config (= `node.data` minus `componentId`).
+   * in each node's config.
    *
    * IMPORTANT DISAMBIGUATION: this is deliberately permissive. Scanning ALL
-   * UUID-shaped string values in a node's config includes both CONNECTOR_INSTANCE
-   * inputs AND any other UUID-typed inputs (e.g. a "flowId" reference). The
-   * result is a SUPERSET of the actual connector-instance set. This is safe
-   * for our security gate: we're checking membership in the referenced set, and
+   * UUID-shaped string values includes both CONNECTOR_INSTANCE inputs AND any
+   * other UUID-typed inputs (e.g. a "flowId" reference). The result is a SUPERSET
+   * of the actual connector-instance set. This is safe for our security gate:
    * a false-positive only means a non-connector UUID "unlocks" a resolution
    * attempt — which then fails at the ConnectorInstanceInternalService level
    * (the ID won't match any ConnectorInstance row in the org). The important
@@ -437,29 +448,16 @@ export class AgentRuntimeService {
    * If a stricter approach is needed later (e.g., manifest-type-based scanning),
    * that can be added without a breaking API change.
    */
-  private async extractConnectorInstanceIdsForRun(
-    flowRunId: string,
-    agent: AgentContext,
+  private async extractConnectorInstanceIdsForFlow(
+    flowId: string,
+    organizationId: string,
   ): Promise<Set<string>> {
-    // Load the run → flow → version chain (same logic as getSnapshot)
-    const flowRun = await this.flowRunsRead.findOne({
-      where: {
-        flowRunId,
-        executionTargetAgentId: agent.agentId,
-        organizationId: agent.organizationId,
-      },
-      select: { flowRunId: true, flowId: true },
-    });
-    if (!flowRun) {
-      throw new NotFoundException(`FlowRun ${flowRunId} not found`);
-    }
-
     const flow = await this.flowsRead.findOne({
-      where: { flowId: flowRun.flowId, organizationId: agent.organizationId },
+      where: { flowId, organizationId },
       select: { publishedVersionId: true, draftVersionId: true },
     });
     if (!flow) {
-      throw new NotFoundException(`Flow ${flowRun.flowId} not found`);
+      throw new NotFoundException(`Flow ${flowId} not found`);
     }
 
     const versionId = flow.publishedVersionId ?? flow.draftVersionId;
@@ -530,7 +528,8 @@ export class AgentRuntimeService {
     for (const entry of entries) {
       // Cap message + meta to prevent stream bloat
       const message = truncateString(entry.message, MAX_LOG_MESSAGE_BYTES, '[truncated]');
-      const meta = entry.meta ? truncateMeta(entry.meta, MAX_LOG_META_BYTES) : undefined;
+      // normalizeMeta enforces depth/key-count bounds before the byte-size cap
+      const meta = entry.meta ? normalizeMeta(entry.meta, MAX_META_DEPTH, MAX_META_KEYS, MAX_LOG_META_BYTES) : undefined;
 
       const event: RunEvent = {
         type: 'log',
@@ -572,8 +571,56 @@ function truncateString(s: string, maxBytes: number, suffix: string): string {
   return new TextDecoder().decode(cut) + suffix;
 }
 
-function truncateMeta(meta: Record<string, unknown>, maxBytes: number): Record<string, unknown> {
+/**
+ * Normalise a log `meta` object with layered guards (LOW-2 DoS defence):
+ *  1. Depth cap: reject objects deeper than `maxDepth` levels.
+ *  2. Key-count cap: reject objects with more than `maxKeys` top-level keys.
+ *  3. Byte-size cap: reject objects whose JSON serialisation exceeds `maxBytes`.
+ *
+ * All three violations replace the meta with a sentinel `{ _truncated: true, ... }`
+ * so the drop is always visible in the stream (no silent data loss).
+ *
+ * Depth is measured via a bounded recursive walk — early-exits on the first
+ * violation so it can't be used to scan unbounded input.
+ */
+function normalizeMeta(
+  meta: Record<string, unknown>,
+  maxDepth: number,
+  maxKeys: number,
+  maxBytes: number,
+): Record<string, unknown> {
+  const topKeys = Object.keys(meta).length;
+  if (topKeys > maxKeys) {
+    return { _truncated: true, _reason: 'too_many_keys', _keyCount: topKeys };
+  }
+
+  const depth = objectDepth(meta, maxDepth + 1);
+  if (depth > maxDepth) {
+    return { _truncated: true, _reason: 'too_deep', _depth: depth };
+  }
+
   const raw = JSON.stringify(meta);
-  if (raw.length <= maxBytes) return meta;
-  return { _truncated: true, _originalBytes: raw.length };
+  if (raw.length > maxBytes) {
+    return { _truncated: true, _reason: 'too_large', _originalBytes: raw.length };
+  }
+
+  return meta;
+}
+
+/**
+ * Compute the nesting depth of a plain object up to a `limit`.
+ * Stops recursion as soon as the limit is exceeded — avoids unbounded
+ * traversal of a maliciously crafted object graph.
+ */
+function objectDepth(value: unknown, limit: number): number {
+  if (limit <= 0) return limit; // early-exit sentinel
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return 0;
+  const obj = value as Record<string, unknown>;
+  let max = 0;
+  for (const v of Object.values(obj)) {
+    const d = objectDepth(v, limit - 1);
+    if (d + 1 > max) max = d + 1;
+    if (max >= limit) return max; // hit the cap — stop scanning
+  }
+  return max;
 }
