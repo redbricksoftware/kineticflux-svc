@@ -325,6 +325,9 @@ describeVault('OrgVault happy-path (e2e)', () => {
     expect(statusRes.body).toHaveProperty('status');
     expect(statusRes.body).toHaveProperty('kekVersion');
     expect(statusRes.body).not.toHaveProperty('canaryExpected');
+    // Recovery-share config — step 1 initialised with { totalShares: 5, threshold: 3 }
+    expect(statusRes.body).toHaveProperty('recoveryThreshold', 3);
+    expect(statusRes.body).toHaveProperty('recoveryTotalShares', 5);
 
     // list response items should not expose vault internals
     expect(listRes.status).toBe(200);

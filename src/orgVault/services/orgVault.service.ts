@@ -120,6 +120,10 @@ export interface OrgVaultStatusResult {
   migrationPending: boolean; // backward-compat boolean
   migrationPendingCount: number;
   pendingKekVersion: number | null;
+  /** Threshold (m) from the org's recovery-share config. null when no recovery shares are configured. */
+  recoveryThreshold: number | null;
+  /** Total shares (n) from the org's recovery-share config. null when no recovery shares are configured. */
+  recoveryTotalShares: number | null;
 }
 
 export interface RecoverOrgVaultResult {
@@ -992,6 +996,8 @@ export class OrgVaultService {
         migrationPending: false,
         migrationPendingCount: 0,
         pendingKekVersion: null,
+        recoveryThreshold: null,
+        recoveryTotalShares: null,
       };
     }
     const cacheBuf = this.kDerivedCache.getForKekVersion(orgId, orgVault.kekVersion);
@@ -999,6 +1005,7 @@ export class OrgVaultService {
     const migrationPendingCount = await this.secretRefRead.count({
       where: { organizationId: orgId, migrationState: Not(SecretRefMigrationStateENUM.PHASE2) },
     });
+    const recoveryRow = await this.recoveryShareRead.findOne({ where: { organizationId: orgId } });
     return {
       status: orgVault.status,
       kekVersion: orgVault.kekVersion,
@@ -1006,6 +1013,8 @@ export class OrgVaultService {
       migrationPending: migrationPendingCount > 0,
       migrationPendingCount,
       pendingKekVersion: orgVault.pendingKekVersion ?? null,
+      recoveryThreshold: recoveryRow?.threshold ?? null,
+      recoveryTotalShares: recoveryRow?.totalShares ?? null,
     };
   }
 

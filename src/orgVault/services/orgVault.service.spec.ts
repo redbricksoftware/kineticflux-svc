@@ -1450,6 +1450,8 @@ describe('OrgVaultService', () => {
     beforeEach(() => {
       // Default: no migration-pending refs.
       h.repos.secretRefRead.count.mockResolvedValue(0);
+      // Default: no recovery shares configured.
+      h.repos.recoveryShareRead.findOne.mockResolvedValue(null);
     });
 
     // -----------------------------------------------------------------------
@@ -1521,6 +1523,8 @@ describe('OrgVaultService', () => {
       expect(result.kekVersion).toBeNull();
       expect(result.cacheState).toBe('locked');
       expect(result.migrationPending).toBe(false);
+      expect(result.recoveryThreshold).toBeNull();
+      expect(result.recoveryTotalShares).toBeNull();
     });
 
     // -----------------------------------------------------------------------
@@ -1572,6 +1576,51 @@ describe('OrgVaultService', () => {
       expect(result.migrationPendingCount).toBe(7);
       expect(result.migrationPending).toBe(true);
       expect(result.pendingKekVersion).toBe(3);
+    });
+
+    // -----------------------------------------------------------------------
+    // 11. ACTIVE org WITH recovery shares: surfaces threshold + totalShares
+    // -----------------------------------------------------------------------
+    it('ACTIVE org with recovery row: recoveryThreshold and recoveryTotalShares reflect the row values', async () => {
+      h.seedActiveOrg(ORG_ID, { kekVersion: 1 });
+      const shareRow: Partial<OrgVaultRecoveryShare> = {
+        shareId: 'share-0',
+        organizationId: ORG_ID,
+        shareIndex: 0,
+        threshold: 2,
+        totalShares: 4,
+      };
+      h.repos.recoveryShareRead.findOne.mockResolvedValue(shareRow as OrgVaultRecoveryShare);
+
+      const result = await h.service.getStatus(ORG_ID);
+
+      expect(result.recoveryThreshold).toBe(2);
+      expect(result.recoveryTotalShares).toBe(4);
+    });
+
+    // -----------------------------------------------------------------------
+    // 12. ACTIVE org WITHOUT recovery shares: both fields are null
+    // -----------------------------------------------------------------------
+    it('ACTIVE org with no recovery row: recoveryThreshold and recoveryTotalShares are null', async () => {
+      h.seedActiveOrg(ORG_ID, { kekVersion: 1 });
+      h.repos.recoveryShareRead.findOne.mockResolvedValue(null);
+
+      const result = await h.service.getStatus(ORG_ID);
+
+      expect(result.recoveryThreshold).toBeNull();
+      expect(result.recoveryTotalShares).toBeNull();
+    });
+
+    // -----------------------------------------------------------------------
+    // 13. recoveryShareRead uses the read replica (not the write repo)
+    // -----------------------------------------------------------------------
+    it('reads recovery shares via the read replica (recoveryShareRead.findOne, not recoveryShareWrite)', async () => {
+      h.seedActiveOrg(ORG_ID, { kekVersion: 1 });
+
+      await h.service.getStatus(ORG_ID);
+
+      expect(h.repos.recoveryShareRead.findOne).toHaveBeenCalledWith({ where: { organizationId: ORG_ID } });
+      expect(h.repos.recoveryShareWrite.findOne).not.toHaveBeenCalled();
     });
   });
 
