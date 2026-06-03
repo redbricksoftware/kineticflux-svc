@@ -2,7 +2,9 @@ import { addNodeTool } from '../mutation/add-node.tool.js';
 import { addEdgeTool } from '../mutation/add-edge.tool.js';
 import { setFieldValueTool } from '../mutation/set-field-value.tool.js';
 import { applyTemplateTool } from '../mutation/apply-template.tool.js';
-import { looksLikeSecret } from '../mutation/secret-pattern-detector.js';
+import { createConnectorInstanceTool } from '../mutation/create-connector-instance.tool.js';
+import { updateConnectorInstanceTool } from '../mutation/update-connector-instance.tool.js';
+import { deepScanForSecret, looksLikeSecret, redactSecretsDeep, SECRET_REDACTION_SENTINEL } from '../mutation/secret-pattern-detector.js';
 import { AssistToolContext } from '../types.js';
 import { InputTypeENUM } from '@kineticflux/shared-dto';
 
@@ -447,6 +449,68 @@ describe('mutation tools', () => {
       const ctx = buildCtx();
       pushNode(ctx, 'pre', 'http.request');
       await expect(applyTemplateTool.handler({ templateId: 't-1' }, ctx)).rejects.toThrow(/empty/i);
+    });
+  });
+
+  describe('deepScanForSecret', () => {
+    it('detects a secret-shaped leaf nested inside an object', () => {
+      expect(deepScanForSecret({ creds: { apiKey: 'sk_live_4eC39HqLyjWDarjtT1zdp7dc' } })).toBe(true);
+    });
+
+    it('detects a secret-shaped leaf inside an array', () => {
+      expect(deepScanForSecret({ tokens: ['ok', 'xoxb-1234567890abcdef'] })).toBe(true);
+    });
+
+    it('returns false when no leaf looks like a secret', () => {
+      expect(deepScanForSecret({ name: 'My Slack', label: 'hello world', n: 42, flag: true })).toBe(false);
+    });
+
+    it('is cycle-safe', () => {
+      const obj: Record<string, unknown> = { name: 'safe' };
+      obj.self = obj;
+      expect(deepScanForSecret(obj)).toBe(false);
+    });
+  });
+
+  describe('redactSecretsDeep', () => {
+    it('replaces only secret-shaped leaves with the sentinel and leaves the input unmutated', () => {
+      const input = { name: 'My Stripe', creds: { apiKey: 'sk_live_4eC39HqLyjWDarjtT1zdp7dc', region: 'us-east-1' } };
+      const out = redactSecretsDeep(input);
+      expect(out).toEqual({ name: 'My Stripe', creds: { apiKey: SECRET_REDACTION_SENTINEL, region: 'us-east-1' } });
+      // Original object is not mutated.
+      expect(input.creds.apiKey).toBe('sk_live_4eC39HqLyjWDarjtT1zdp7dc');
+    });
+
+    it('redacts secret-shaped leaves inside arrays', () => {
+      const out = redactSecretsDeep({ tokens: ['xoxb-1234567890abcdef', 'plain'] });
+      expect(out).toEqual({ tokens: [SECRET_REDACTION_SENTINEL, 'plain'] });
+    });
+  });
+
+  describe('create_connector_instance — credential leak guard', () => {
+    it('throws a tool_error when credsJson contains a secret-shaped string', async () => {
+      const ctx = buildCtx();
+      await expect(createConnectorInstanceTool.handler({ connectorId: '11111111-1111-1111-1111-111111111111', name: 'My Stripe', credsJson: { apiKey: 'sk_live_4eC39HqLyjWDarjtT1zdp7dc' } }, ctx)).rejects.toThrow(/request_user_input/i);
+    });
+
+    it('does NOT throw for non-secret credsJson values', async () => {
+      const ctx = buildCtx({
+        services: {
+          ...buildCtx().services,
+          connectorInstances: {
+            create: jest.fn().mockResolvedValue({ connectorInstanceId: 'ci-1', name: 'My Ollama', connector: { vendor: 'ollama' } }),
+          },
+        },
+      });
+      const r = (await createConnectorInstanceTool.handler({ connectorId: '11111111-1111-1111-1111-111111111111', name: 'My Ollama', credsJson: { baseUrl: 'https://ollama.example.com' } }, ctx)) as { connectorInstanceId: string };
+      expect(r.connectorInstanceId).toBe('ci-1');
+    });
+  });
+
+  describe('update_connector_instance — credential leak guard', () => {
+    it('throws a tool_error when credsJson contains a secret-shaped string', async () => {
+      const ctx = buildCtx();
+      await expect(updateConnectorInstanceTool.handler({ connectorInstanceId: '22222222-2222-2222-2222-222222222222', credsJson: { token: 'xoxb-1234567890abcdef' } }, ctx)).rejects.toThrow(/request_user_input/i);
     });
   });
 });

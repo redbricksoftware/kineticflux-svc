@@ -137,7 +137,13 @@ export class AssistConfigService {
       if (!cfg) return { status: 'NOT_CONFIGURED', reason: 'platform_key_not_set' };
 
       if (cfg.provider === AssistProviderENUM.OLLAMA) {
-        return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey: 'ollama', baseUrl: cfg.baseUrl ?? 'http://localhost:11434' };
+        const baseUrl = cfg.baseUrl ?? 'http://localhost:11434';
+        // SSRF guard (P0.4): the resolved Ollama baseUrl is admin-supplied and
+        // flows straight into the LLM SDK's baseURL. Validate it with the
+        // DNS-resolving public-URL check (every env, no NODE_ENV gate) before
+        // it leaves this resolver.
+        await assertPublicUrlAsync(baseUrl, 'baseUrl');
+        return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey: 'ollama', baseUrl };
       }
 
       if (!cfg.apiKeyVaultPath) return { status: 'NOT_CONFIGURED', reason: 'platform_key_not_set' };
@@ -155,7 +161,10 @@ export class AssistConfigService {
     if (!cfg) return { status: 'NOT_CONFIGURED', reason: 'org_key_not_set' };
 
     if (cfg.provider === AssistProviderENUM.OLLAMA) {
-      return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey: 'ollama', baseUrl: cfg.baseUrl ?? 'http://localhost:11434' };
+      const baseUrl = cfg.baseUrl ?? 'http://localhost:11434';
+      // SSRF guard (P0.4): see the PLATFORM_KEY branch above.
+      await assertPublicUrlAsync(baseUrl, 'baseUrl');
+      return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey: 'ollama', baseUrl };
     }
 
     if (!cfg.apiKeySecretRefId) return { status: 'NOT_CONFIGURED', reason: 'org_key_not_set' };

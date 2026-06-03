@@ -27,9 +27,11 @@ import { FlowTemplateContextService } from './flow-template-context.service.js';
 import { AssistStreamService, SseSink } from './assist-stream.service.js';
 import { ASSIST_TOOLS } from '../tools/registry.js';
 import { AssistToolContext, AssistToolDefinition, AssistToolWorkingFlowData, isDeferredResult } from '../tools/types.js';
+import { redactSecretsDeep } from '../tools/mutation/secret-pattern-detector.js';
 import { buildSystemPrompt } from '../prompts/system-prompt.template.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
+import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
 
 const MAX_DISPATCH_LOOPS = 12; // safety cap on tool-call back-and-forth per turn
 
@@ -264,7 +266,7 @@ export class AssistService {
     this.logger.log(`sendUserMessage: resolving assist config for org=${orgId}`);
     const resolved = await this.resolveOrThrow(orgId);
     this.logger.log(`sendUserMessage: resolved provider=${resolved.provider} model=${resolved.modelId} apiKeyPresent=${Boolean(resolved.apiKey)}`);
-    const anthropic = this.buildClient(resolved.apiKey, resolved.baseUrl ?? undefined);
+    const anthropic = await this.buildClient(resolved.apiKey, resolved.baseUrl ?? undefined);
 
     // Persist a placeholder ASSISTANT message we'll fill as the dispatch loop runs.
     const assistantMsg = await this.persistMessage(conv.id, orgId, AssistMessageRoleENUM.ASSISTANT, []);
@@ -334,7 +336,11 @@ export class AssistService {
               slot.emitted = true;
               const input = slot.partialJson.length > 0 ? this.safeParseToolInput(slot.partialJson, slot.name) : slot.seedInput;
               toolUsesThisLoop.push({ id: slot.id, name: slot.name, input });
-              this.stream.emitToolCall(sink, assistantMsg.id, slot.id, slot.name as AssistToolNameENUM, input);
+              // Defense-in-depth (P0.1): a misbehaving model can put a raw
+              // secret-shaped string in a tool argument (e.g. credsJson.apiKey).
+              // Scrub those leaves before the value reaches the browser SSE
+              // channel — the REAL `input` stays in toolUsesThisLoop for dispatch.
+              this.stream.emitToolCall(sink, assistantMsg.id, slot.id, slot.name as AssistToolNameENUM, redactSecretsDeep(input));
             }
           } else if (ev.type === 'message_stop') {
             const usage = ev.usage as
@@ -359,7 +365,8 @@ export class AssistService {
           if (slot.emitted) continue;
           const input = slot.partialJson.length > 0 ? this.safeParseToolInput(slot.partialJson, slot.name) : slot.seedInput;
           toolUsesThisLoop.push({ id: slot.id, name: slot.name, input });
-          this.stream.emitToolCall(sink, assistantMsg.id, slot.id, slot.name as AssistToolNameENUM, input);
+          // See note above — redact secret-shaped leaves before the SSE emit.
+          this.stream.emitToolCall(sink, assistantMsg.id, slot.id, slot.name as AssistToolNameENUM, redactSecretsDeep(input));
           slot.emitted = true;
         }
       } catch (e) {
@@ -375,7 +382,10 @@ export class AssistService {
           kind: 'tool-call',
           callId: tu.id,
           toolName: tu.name as AssistToolNameENUM,
-          args: tu.input,
+          // Persist a redacted copy of the args (P0.1) so a raw secret-shaped
+          // value can never land in the conversation DB. Dispatch below still
+          // uses the real `tu.input`.
+          args: redactSecretsDeep(tu.input),
         });
       }
 
@@ -842,7 +852,15 @@ export class AssistService {
     this.testClient = client as Anthropic;
   }
 
-  private buildClient(apiKey: string, baseUrl?: string): Anthropic {
+  private async buildClient(apiKey: string, baseUrl?: string): Promise<Anthropic> {
+    // SSRF guard (P0.4): an admin-supplied baseUrl (Ollama / custom endpoint)
+    // is passed straight into the SDK's baseURL, so it must be validated with
+    // the DNS-resolving public-URL check (every environment, no NODE_ENV gate)
+    // BEFORE the client is constructed. Skipped when no baseUrl is set —
+    // provider defaults (api.anthropic.com) are not user-supplied.
+    if (baseUrl) {
+      await assertPublicUrlAsync(baseUrl, 'baseUrl');
+    }
     return this.testClient ?? new Anthropic({ apiKey, ...(baseUrl ? { baseURL: baseUrl } : {}) });
   }
 

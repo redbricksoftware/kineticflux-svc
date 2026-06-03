@@ -24,12 +24,12 @@ interface AnthropicLike {
 // the SUT; a standalone view (NOT an intersection — intersecting a public method
 // onto a private one yields an error type) exposes them to the test.
 interface SvcWithSpies {
-  buildClient: (apiKey: string, baseUrl?: string) => Anthropic;
+  buildClient: (apiKey: string, baseUrl?: string) => Promise<Anthropic>;
   resolveOrThrow: (orgId: string) => Promise<unknown>;
   setAssistConfigForTest: (cfg: AssistConfigService) => void;
 }
 function spyBuildClient(svc: AssistServiceType, client: AnthropicLike): void {
-  jest.spyOn(svc as unknown as SvcWithSpies, 'buildClient').mockReturnValue(client as unknown as Anthropic);
+  jest.spyOn(svc as unknown as SvcWithSpies, 'buildClient').mockResolvedValue(client as unknown as Anthropic);
 }
 
 // ─── ESM mock setup ───────────────────────────────────────────────────────────
@@ -59,6 +59,15 @@ type RegistryTools = {
 }[];
 
 let assistToolsOverride: RegistryTools | null = null;
+
+// ── ESM mock: assertPublicUrlAsync from shared-dto/network ───────────────────
+// buildClient awaits this guard before constructing the Anthropic client so an
+// admin-supplied baseUrl can't point the SDK at an internal host (SSRF, P0.4).
+// Default: resolves (public host). Tests override per-case to reject.
+const assertPublicUrlAsyncMock = jestEsm.fn<(url: string, field: string) => Promise<void>>().mockResolvedValue(undefined);
+jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
+  assertPublicUrlAsync: assertPublicUrlAsyncMock,
+}));
 
 // Import the real registry BEFORE registering the mock so jest hasn't yet
 // installed the interceptor and we get the genuine module.  We capture
@@ -709,6 +718,51 @@ describe('AssistService — sendUserMessage', () => {
     });
   });
 
+  describe('tool-call arg redaction (P0.1)', () => {
+    it('redacts a secret-shaped value in a create_connector_instance tool input BEFORE emit and persist', async () => {
+      const SECRET = 'sk_live_4eC39HqLyjWDarjtT1zdp7dc';
+      anthropicMock.messages.stream.mockReturnValueOnce(
+        asyncIterable([
+          {
+            type: 'content_block_start',
+            index: 0,
+            content_block: {
+              type: 'tool_use',
+              id: 'tu-leak',
+              name: AssistToolNameENUM.CREATE_CONNECTOR_INSTANCE,
+              input: { connectorId: '11111111-1111-1111-1111-111111111111', name: 'My Stripe', credsJson: { apiKey: SECRET } },
+            },
+          },
+          { type: 'content_block_stop', index: 0 },
+          { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 2 } },
+        ]),
+      );
+      // The create_connector_instance handler rejects the raw secret (a
+      // tool_error that keeps the turn alive), so the dispatch loop calls
+      // Anthropic again — provide a final-text turn so sendUserMessage resolves.
+      anthropicMock.messages.stream.mockReturnValueOnce(
+        asyncIterable([
+          { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Let me collect that securely.' } },
+          { type: 'message_stop', usage: { input_tokens: 3, output_tokens: 2 } },
+        ]),
+      );
+      const sink = fakeSink();
+      await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'connect stripe' }, sink);
+
+      // (1) The secret must NOT appear in any SSE event streamed to the browser.
+      const toolCallEvent = sink.events.find((e) => e.type === 'tool-call') as { args: { credsJson?: Record<string, unknown> } } | undefined;
+      expect(toolCallEvent).toBeTruthy();
+      expect(toolCallEvent!.args.credsJson?.apiKey).toBe('[REDACTED]');
+      expect(JSON.stringify(sink.events)).not.toContain(SECRET);
+
+      // (2) The secret must NOT appear in the persisted assistant message blocks.
+      const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+      const toolCallBlock = (assistantMsg?.blocks as Array<{ kind: string; args?: { credsJson?: Record<string, unknown> } }>).find((b) => b.kind === 'tool-call');
+      expect(toolCallBlock?.args?.credsJson?.apiKey).toBe('[REDACTED]');
+      expect(JSON.stringify(assistantMsg?.blocks)).not.toContain(SECRET);
+    });
+  });
+
   it('resumes on formSubmission, redacting secrets to { variableName } in echo', async () => {
     // First turn — issue form-prompt
     anthropicMock.messages.stream.mockReturnValueOnce(
@@ -1170,10 +1224,33 @@ describe('AssistService — sendUserMessage budget gate', () => {
 });
 
 describe('AssistService.buildClient', () => {
-  it('uses custom baseURL when provided', () => {
+  beforeEach(() => {
+    assertPublicUrlAsyncMock.mockReset();
+    assertPublicUrlAsyncMock.mockResolvedValue(undefined);
+  });
+
+  it('uses custom baseURL when provided', async () => {
     const svc = newStubSvc();
-    const client = svc.buildClient('ollama', 'http://localhost:11434');
-    expect((client as unknown as { baseURL: string }).baseURL).toContain('localhost:11434');
+    const client = await svc.buildClient('ollama', 'http://ollama.example.com:11434');
+    expect((client as unknown as { baseURL: string }).baseURL).toContain('ollama.example.com:11434');
+  });
+
+  it('validates the baseUrl via assertPublicUrlAsync before constructing the client', async () => {
+    const svc = newStubSvc();
+    await svc.buildClient('ollama', 'http://ollama.example.com:11434');
+    expect(assertPublicUrlAsyncMock).toHaveBeenCalledWith('http://ollama.example.com:11434', 'baseUrl');
+  });
+
+  it('rejects a private-IP baseUrl (SSRF, P0.4) before constructing the client', async () => {
+    assertPublicUrlAsyncMock.mockRejectedValueOnce(new Error('baseUrl: host not allowed'));
+    const svc = newStubSvc();
+    await expect(svc.buildClient('ollama', 'http://169.254.169.254')).rejects.toThrow(/host not allowed/i);
+  });
+
+  it('does NOT call assertPublicUrlAsync when no baseUrl is supplied (default provider host)', async () => {
+    const svc = newStubSvc();
+    await svc.buildClient('sk-ant-test');
+    expect(assertPublicUrlAsyncMock).not.toHaveBeenCalled();
   });
 });
 

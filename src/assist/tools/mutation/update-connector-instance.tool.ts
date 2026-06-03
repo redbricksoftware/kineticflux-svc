@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { AssistToolNameENUM, ConnectorEnvironmentENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types.js';
+import { deepScanForSecret } from './secret-pattern-detector.js';
 
 const Input = z
   .object({
@@ -59,12 +60,17 @@ function extractConflictCode(err: unknown): string | undefined {
 export const updateConnectorInstanceTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
   name: AssistToolNameENUM.UPDATE_CONNECTOR_INSTANCE,
   description:
-    'Update an existing connector instance (rename, change environment, rotate credentials, or stamp lastTestStatus/lastTestedAt). Omitting credsJson leaves the existing credentials in Vault untouched; passing credsJson rotates them (the old SecretRef is soft-deleted and a new one is written). Pair credsJson rotations with a fresh test_credentials call and forward the result as lastTestStatus+lastTestedAt.',
+    'Update an existing connector instance (rename, change environment, rotate credentials, or stamp lastTestStatus/lastTestedAt). Omitting credsJson leaves the existing credentials in Vault untouched; passing credsJson rotates them (the old SecretRef is soft-deleted and a new one is written). Pair credsJson rotations with a fresh test_credentials call and forward the result as lastTestStatus+lastTestedAt. NEVER pass a raw secret (API key, token, password) inside credsJson — credentials MUST be collected from the user via request_user_input (kind: secret) and referenced by the { variableName } it returns; raw secret-shaped strings in credsJson are rejected.',
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: false,
   surface: 'flow',
   handler: async (args, ctx) => {
+    // Defense-in-depth (P0.1): reject any raw secret-shaped string in credsJson
+    // — credentials must be collected via request_user_input, not inlined here.
+    if (args.credsJson && deepScanForSecret(args.credsJson)) {
+      throw new Error('credsJson contains a raw secret-shaped value. Collect credentials via request_user_input (kind: secret) and pass the { variableName } reference instead of the raw secret.');
+    }
     const svc = ctx.services.connectorInstances as ConnectorInstancesServiceLike;
     // Build a DTO containing only defined keys so undefined-vs-omitted semantics
     // pass through cleanly to ConnectorInstanceService.update.
