@@ -552,4 +552,93 @@ describe('AdminUserService', () => {
 
     expect(events.emit as jest.Mock).toHaveBeenCalledWith('user.platformRole.revoked', expect.objectContaining({ userId: 'u1', roleMembershipId: 'rm1', roleId: 'r-platform' }));
   });
+
+  // ── Response projections must never leak sensitive User columns ──────────────
+  // Regression-lock for the web-remediation svc follow-up (GET /admin/users/:id
+  // hashedPassword false-positive). adminUser.service hand-builds allowlist DTOs;
+  // these tests fail the instant a projection starts spreading the raw entity.
+  describe('response projections exclude sensitive User columns', () => {
+    // Every @Exclude()'d / internal column on the User entity. Asserting the FULL
+    // set (not just hashedPassword) catches a `return { ...row }` regression on
+    // any of them.
+    const SENSITIVE_USER_KEYS = [
+      'hashedPassword',
+      'verificationCode',
+      'verificationCodeExpiry',
+      'passwordResetCodeHash',
+      'passwordResetCodeExpiresAt',
+      'googleUserId',
+      'appleUserId',
+      'facebookUserId',
+      'tokenVersion',
+      'userVerified',
+      'notificationPreferences',
+      'standardFields',
+      'roleMemberships',
+    ] as const;
+
+    const SUMMARY_KEYS = ['userId', 'emailOrUserName', 'name', 'isAccountActive', 'preferredLanguage', 'preferredTheme', 'createdAt', 'platformRole'];
+    const DETAIL_KEYS = [...SUMMARY_KEYS, 'memberships'];
+    const USER_SUMMARY_KEYS = ['userId', 'emailOrUserName', 'name', 'preferredLanguage', 'preferredTheme', 'isAccountActive'];
+
+    // A row with EVERY sensitive column populated, so any leak is visible.
+    function secretUser(): User {
+      return {
+        userId: 'u1',
+        emailOrUserName: 'a@b',
+        name: 'A',
+        isAccountActive: true,
+        hashedPassword: 'TOP-SECRET-HASH',
+        verificationCode: 'verify-code-123',
+        verificationCodeExpiry: new Date('2026-03-01T00:00:00Z'),
+        passwordResetCodeHash: 'RESET-SECRET',
+        passwordResetCodeExpiresAt: new Date('2026-03-02T00:00:00Z'),
+        googleUserId: 'g-123',
+        appleUserId: 'ap-123',
+        facebookUserId: 'fb-123',
+        tokenVersion: 7,
+        userVerified: true,
+        notificationPreferences: { email: true },
+        standardFields: { createdDate: new Date('2026-01-02T03:04:05Z') } as unknown as StandardFields,
+      } as unknown as User;
+    }
+
+    function expectNoSensitiveKeys(obj: Record<string, unknown>): void {
+      for (const k of SENSITIVE_USER_KEYS) {
+        expect(obj).not.toHaveProperty(k);
+      }
+    }
+
+    it('get() returns only the AdminUserDetail allowlist', async () => {
+      const { sut } = build([secretUser()], [], [], [{ rows: [], total: 0, raw: [] }]);
+      const out = await sut.get('u1');
+      expectNoSensitiveKeys(out as unknown as Record<string, unknown>);
+      expect(Object.keys(out).sort()).toEqual([...DETAIL_KEYS].sort());
+    });
+
+    it('list() items return only the AdminUserSummary allowlist', async () => {
+      const u = secretUser();
+      const { sut } = build([u], [], [{ rows: [u], total: 1 }], [{ rows: [], total: 0, raw: [] }]);
+      const out = await sut.list({});
+      expect(out.items).toHaveLength(1);
+      const item = out.items[0] as unknown as Record<string, unknown>;
+      expectNoSensitiveKeys(item);
+      expect(Object.keys(item).sort()).toEqual([...SUMMARY_KEYS].sort());
+    });
+
+    it('create() returns only the UserSummary allowlist (no hashedPassword)', async () => {
+      const { sut, userReadRepo } = build();
+      userReadRepo.findOne = jest.fn(() => Promise.resolve(null)); // no email collision
+      const out = await sut.create({ emailOrUserName: 'new@b', name: 'New', temporaryPassword: 'correct-horse-battery-staple-92' });
+      expectNoSensitiveKeys(out as unknown as Record<string, unknown>);
+      expect(Object.keys(out).sort()).toEqual([...USER_SUMMARY_KEYS].sort());
+    });
+
+    it('update() returns only the UserSummary allowlist (no hashedPassword)', async () => {
+      const { sut } = build([secretUser()]);
+      const out = await sut.update('u1', { name: 'A2' });
+      expectNoSensitiveKeys(out as unknown as Record<string, unknown>);
+      expect(Object.keys(out).sort()).toEqual([...USER_SUMMARY_KEYS].sort());
+    });
+  });
 });
