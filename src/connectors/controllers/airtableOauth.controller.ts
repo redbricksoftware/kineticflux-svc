@@ -60,8 +60,9 @@ export class AirtableOauthController {
   @ApiBody({ schema: { type: 'object', properties: {} }, required: false })
   @ApiOkResponse({ schema: { properties: { authorizeUrl: { type: 'string', format: 'uri' } }, required: ['authorizeUrl'] } })
   @ApiServiceUnavailableResponse({ description: 'Deployment has not configured AIRTABLE_OAUTH_CLIENT_ID/SECRET.' })
-  start(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() _body: unknown, @CurrentUser() user: RequestUser): { authorizeUrl: string } {
-    return { authorizeUrl: this.airtableOauth.buildAuthorizeUrl(orgId, user.sub) };
+  async start(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() _body: unknown, @CurrentUser() user: RequestUser): Promise<{ authorizeUrl: string }> {
+    // buildAuthorizeUrl is async (it awaits the PKCE verifier Redis write — sec C2).
+    return { authorizeUrl: await this.airtableOauth.buildAuthorizeUrl(orgId, user.sub) };
   }
 
   /**

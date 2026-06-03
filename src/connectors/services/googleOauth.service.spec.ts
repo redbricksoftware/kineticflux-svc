@@ -1,5 +1,6 @@
 import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
+import { createHmac } from 'node:crypto';
 import { Repository } from 'typeorm';
 import type { Redis } from 'ioredis';
 import { GoogleOauthService } from './googleOauth.service.js';
@@ -9,6 +10,17 @@ import { SecretRefService } from '../../secretRefs/services/secretRef.service.js
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const USER = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 const CONNECTOR_ID = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+
+/**
+ * Mint an HMAC-signed state token directly (mirrors the service's private
+ * mintState) so a test can omit/forge the `nonce` field. Signs over the
+ * base64url body with the active GOOGLE_OAUTH_STATE_SECRET.
+ */
+function signState(payloadObj: Record<string, unknown>): string {
+  const body = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
+  const sig = createHmac('sha256', process.env.GOOGLE_OAUTH_STATE_SECRET!).update(body).digest('hex');
+  return `${body}.${sig}`;
+}
 
 // Resolves the request URL from any fetch() input form without stringifying a
 // Request object (which would yield '[object Request]' — no-base-to-string).
@@ -169,6 +181,20 @@ describe('GoogleOauthService', () => {
       const goodState = url.searchParams.get('state')!;
       process.env.GOOGLE_OAUTH_STATE_SECRET = 'b'.repeat(64);
       await expect(svc.completeCallback('code', goodState)).rejects.toMatchObject({ response: { code: 'OAUTH_STATE_INVALID' } });
+    });
+
+    it('rejects a validly-signed state whose nonce is missing (typeof guard, sec C2)', async () => {
+      const { svc } = build();
+      // Correctly HMAC-signed body but with NO nonce field — without the typeof
+      // guard this would build the Redis key `...:state:undefined`.
+      const state = signState({ organizationId: ORG, userId: USER, expiresAt: Date.now() + 9 * 60 * 1000 });
+      await expect(svc.completeCallback('code', state)).rejects.toMatchObject({ response: { code: 'OAUTH_STATE_INVALID' } });
+    });
+
+    it('rejects a validly-signed state whose nonce is a non-string (typeof guard, sec C2)', async () => {
+      const { svc } = build();
+      const state = signState({ organizationId: ORG, userId: USER, nonce: 12345, expiresAt: Date.now() + 9 * 60 * 1000 });
+      await expect(svc.completeCallback('code', state)).rejects.toMatchObject({ response: { code: 'OAUTH_STATE_INVALID' } });
     });
 
     it('rejects when state has expired', async () => {

@@ -62,7 +62,7 @@ export class MicrosoftTokenService {
 
     const url = `${TOKEN_ENDPOINT_BASE}/${encodeURIComponent(tenantId)}/oauth2/v2.0/token`;
 
-    this.logger.log(`Refreshing Microsoft token for tenantId=${tenantId} scope=${scope}`);
+    this.logger.debug(`Refreshing Microsoft token for tenantId=${tenantId} scope=${scope}`);
 
     let resp: Response;
     try {

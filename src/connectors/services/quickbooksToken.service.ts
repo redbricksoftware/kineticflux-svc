@@ -60,7 +60,7 @@ export class QuickbooksTokenService {
       refresh_token: refreshToken,
     });
 
-    this.logger.log(`Refreshing QuickBooks token for clientId=${clientId}`);
+    this.logger.debug(`Refreshing QuickBooks token for clientId=${clientId}`);
 
     let resp: Response;
     try {
@@ -86,10 +86,7 @@ export class QuickbooksTokenService {
     }
 
     if (!resp.ok) {
-      const rawDesc =
-        body != null && typeof body === 'object' && 'error_description' in (body as Record<string, unknown>)
-          ? String((body as Record<string, unknown>).error_description)
-          : `HTTP ${resp.status}`;
+      const rawDesc = body != null && typeof body === 'object' && 'error_description' in (body as Record<string, unknown>) ? String((body as Record<string, unknown>).error_description) : `HTTP ${resp.status}`;
       // Redact submitted secrets in case a misconfigured/hostile IdP echoes them.
       let errorDesc = rawDesc;
       if (clientSecret) errorDesc = errorDesc.split(clientSecret).join('[redacted]');

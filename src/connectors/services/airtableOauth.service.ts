@@ -93,8 +93,17 @@ export class AirtableOauthService {
    * PKCE method: S256 (SHA-256 hash of verifier, base64url-encoded).
    * The code_verifier must be 43–128 chars; randomBytes(32).toString('base64url')
    * is 43 chars (256 bits, well within Airtable's allowed range).
+   *
+   * SECURITY (sec C2): the verifier is keyed by the SAME random `nonce` that is
+   * baked into — and HMAC-signed inside — the `state` token. The Redis SET is
+   * AWAITED so the verifier is durably persisted before the authorize URL is
+   * handed back; a fire-and-forget write risked the callback racing ahead of
+   * persistence (PKCE_EXPIRED) or an unhandled rejection on a Redis hiccup.
+   * Because the key derives from the signed-state nonce, only a callback whose
+   * state passes HMAC verification can resolve to a verifier — a forged or
+   * tampered state cannot be paired with any stored verifier.
    */
-  buildAuthorizeUrl(organizationId: string, userId: string): string {
+  async buildAuthorizeUrl(organizationId: string, userId: string): Promise<string> {
     this.requireConfigured();
 
     const nonce = randomBytes(16).toString('hex');
@@ -105,10 +114,13 @@ export class AirtableOauthService {
     const codeVerifier = randomBytes(32).toString('base64url');
     const codeChallenge = createHash('sha256').update(codeVerifier).digest('base64url');
 
-    // Store the code_verifier in Redis with the same TTL as the state token.
-    // Retrieval in completeCallback uses the nonce embedded in the state payload.
+    // Store the code_verifier in Redis keyed by the signed-state nonce, with the
+    // same TTL as the state token. AWAITED so it is persisted before we return
+    // (and so a Redis failure surfaces rather than becoming an unhandled
+    // rejection). Retrieval in completeCallback uses the nonce embedded in the
+    // VERIFIED state payload — binding the verifier to the signed state.
     const ttlSeconds = Math.ceil(STATE_TTL_MS / 1000);
-    void this.redis.set(`kf:oauth:airtable:pkce:${nonce}`, codeVerifier, 'EX', ttlSeconds);
+    await this.redis.set(`kf:oauth:airtable:pkce:${nonce}`, codeVerifier, 'EX', ttlSeconds);
 
     const params = new URLSearchParams({
       client_id: this.envOr('AIRTABLE_OAUTH_CLIENT_ID')!,
@@ -131,12 +143,20 @@ export class AirtableOauthService {
     this.requireConfigured();
 
     const payload = await this.verifyState(state);
-    const codeVerifier = await this.redis.get(`kf:oauth:airtable:pkce:${payload.nonce}`);
+
+    // PKCE binding: the verifier is keyed by the nonce that was HMAC-signed into
+    // `state` and just re-verified above. A forged/mismatched state therefore
+    // cannot resolve to any stored verifier — the lookup misses and we reject.
+    const pkceKey = `kf:oauth:airtable:pkce:${payload.nonce}`;
+    const codeVerifier = await this.redis.get(pkceKey);
     if (!codeVerifier) {
       throw new BadRequestException({ code: 'AIRTABLE_OAUTH_PKCE_EXPIRED', message: 'PKCE code_verifier has expired or was already used.' });
     }
-    // Delete the verifier immediately after retrieval — single-use.
-    void this.redis.del(`kf:oauth:airtable:pkce:${payload.nonce}`);
+    // Delete the verifier immediately after retrieval — single-use. AWAITED so
+    // the delete is durable before the exchange proceeds (a fire-and-forget del
+    // left a window where the verifier could be replayed, and swallowed Redis
+    // failures as unhandled rejections).
+    await this.redis.del(pkceKey);
 
     const tokens = await this.exchangeCode(code, codeVerifier);
 

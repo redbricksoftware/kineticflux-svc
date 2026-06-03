@@ -64,7 +64,7 @@ export class JiraTokenService {
       refresh_token: refreshToken,
     });
 
-    this.logger.log(`Refreshing Jira token for clientId=${clientId}`);
+    this.logger.debug(`Refreshing Jira token for clientId=${clientId}`);
 
     let resp: Response;
     try {
@@ -89,10 +89,7 @@ export class JiraTokenService {
     }
 
     if (!resp.ok) {
-      const rawDesc =
-        body != null && typeof body === 'object' && 'error_description' in (body as Record<string, unknown>)
-          ? String((body as Record<string, unknown>).error_description)
-          : `HTTP ${resp.status}`;
+      const rawDesc = body != null && typeof body === 'object' && 'error_description' in (body as Record<string, unknown>) ? String((body as Record<string, unknown>).error_description) : `HTTP ${resp.status}`;
       // Redact submitted secrets in case a misconfigured/hostile IdP echoes them.
       let errorDesc = rawDesc;
       if (clientSecret) errorDesc = errorDesc.split(clientSecret).join('[redacted]');

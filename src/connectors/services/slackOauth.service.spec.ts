@@ -1,5 +1,6 @@
 import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { Connector, ConnectorInstance, SecretRef, ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
+import { createHmac } from 'node:crypto';
 import { Repository } from 'typeorm';
 import type { Redis } from 'ioredis';
 import { SlackOauthService } from './slackOauth.service.js';
@@ -9,6 +10,16 @@ import { SecretRefService } from '../../secretRefs/services/secretRef.service.js
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const USER = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 const CONNECTOR_ID = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+
+/**
+ * Mint an HMAC-signed state token directly (mirrors the service's private
+ * mintState) so a test can omit/forge the `nonce` field.
+ */
+function signState(payloadObj: Record<string, unknown>): string {
+  const body = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
+  const sig = createHmac('sha256', process.env.SLACK_OAUTH_STATE_SECRET!).update(body).digest('hex');
+  return `${body}.${sig}`;
+}
 
 const ENV_BACKUP: Record<string, string | undefined> = {};
 const ENV_KEYS = ['SLACK_CLIENT_ID', 'SLACK_CLIENT_SECRET', 'SLACK_OAUTH_STATE_SECRET', 'SLACK_OAUTH_REDIRECT_URI', 'WEB_ORIGIN'] as const;
@@ -139,6 +150,18 @@ describe('SlackOauthService', () => {
       // Rotate the secret — old state should now fail verification.
       process.env.SLACK_OAUTH_STATE_SECRET = 'b'.repeat(64);
       await expect(svc.completeCallback('code', goodState)).rejects.toMatchObject({ response: { code: 'OAUTH_STATE_INVALID' } });
+    });
+
+    it('rejects a validly-signed state whose nonce is missing (typeof guard, sec C2)', async () => {
+      const { svc } = build();
+      const state = signState({ organizationId: ORG, userId: USER, expiresAt: Date.now() + 9 * 60 * 1000 });
+      await expect(svc.completeCallback('code', state)).rejects.toMatchObject({ response: { code: 'OAUTH_STATE_INVALID' } });
+    });
+
+    it('rejects a validly-signed state whose nonce is a non-string (typeof guard, sec C2)', async () => {
+      const { svc } = build();
+      const state = signState({ organizationId: ORG, userId: USER, nonce: 12345, expiresAt: Date.now() + 9 * 60 * 1000 });
+      await expect(svc.completeCallback('code', state)).rejects.toMatchObject({ response: { code: 'OAUTH_STATE_INVALID' } });
     });
 
     it('rejects when state has expired', async () => {

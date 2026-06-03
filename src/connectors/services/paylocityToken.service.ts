@@ -35,7 +35,7 @@ export class PaylocityTokenService {
    * @throws Error on auth failure, network error, or unexpected response shape
    */
   async mintToken(clientId: string, clientSecret: string): Promise<string> {
-    this.logger.log('Minting Paylocity access token');
+    this.logger.debug('Minting Paylocity access token');
 
     let resp: Response;
     try {
@@ -95,8 +95,9 @@ export class PaylocityTokenService {
       return { ok: true };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      // Redact any accidentally-included secret from the message
-      const safeMsg = msg.replace(clientSecret, '[REDACTED]');
+      // Redact EVERY occurrence of an accidentally-included secret (split/join,
+      // not replace which only hits the first).
+      const safeMsg = clientSecret ? msg.split(clientSecret).join('[REDACTED]') : msg;
 
       if (safeMsg.toLowerCase().includes('401') || safeMsg.toLowerCase().includes('unauthorized') || safeMsg.toLowerCase().includes('invalid_client') || safeMsg.toLowerCase().includes('credentials are invalid')) {
         return {

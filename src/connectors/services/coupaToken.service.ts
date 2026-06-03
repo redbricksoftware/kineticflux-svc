@@ -57,7 +57,7 @@ export class CoupaTokenService {
     }
 
     const url = this.tokenUrl(instanceName);
-    this.logger.log(`Minting Coupa token for instance=${instanceName}`);
+    this.logger.debug(`Minting Coupa token for instance=${instanceName}`);
 
     let resp: Response;
     try {

@@ -1,5 +1,23 @@
-import { SugarcrmTokenService } from './sugarcrmToken.service.js';
+import { jest as jestEsm } from '@jest/globals';
 import { BadRequestException } from '@nestjs/common';
+import type { SugarcrmTokenService as SugarcrmTokenServiceType } from './sugarcrmToken.service.js';
+
+// ── ESM mock setup ────────────────────────────────────────────────────────────
+// Mock assertPublicUrlAsync from shared-dto/network so we can assert the SSRF
+// guard fires BEFORE any network egress (sec C2 — SugarCRM instanceUrl is fully
+// user-supplied). Default resolves (public host); individual tests override.
+const assertPublicUrlAsync = jest.fn<Promise<void>, [url: string, field: string]>().mockResolvedValue(undefined);
+jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
+  assertPublicUrlAsync,
+  assertPublicUrlSync: jest.fn(),
+  isBlockedIp: jest.fn().mockReturnValue(false),
+  normalizeNumericHost: jest.fn((h: string) => h),
+  signWebhookBody: jest.fn().mockReturnValue('sha256=mock'),
+  verifyWebhookSignature: jest.fn().mockReturnValue(true),
+  parseWebhookTimestamp: jest.fn().mockReturnValue(Date.now()),
+}));
+
+const { SugarcrmTokenService } = await import('./sugarcrmToken.service.js');
 
 /**
  * Build a minimal fetch Response stub carrying only the fields the service reads
@@ -23,12 +41,14 @@ const MOCK_CLIENT_SECRET = '';
 const MOCK_ACCESS_TOKEN = 'mock_sugar_access_token_abc123';
 
 describe('SugarcrmTokenService', () => {
-  let service: SugarcrmTokenService;
+  let service: InstanceType<typeof SugarcrmTokenServiceType>;
   let fetchSpy: jest.SpyInstance;
 
   beforeEach(() => {
     service = new SugarcrmTokenService();
     fetchSpy = jest.spyOn(global, 'fetch');
+    assertPublicUrlAsync.mockReset();
+    assertPublicUrlAsync.mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -51,6 +71,26 @@ describe('SugarcrmTokenService', () => {
       expect(bodyParsed.grant_type).toBe('password');
       expect(bodyParsed.platform).toBe('base');
       expect(bodyParsed.client_id).toBe(MOCK_CLIENT_ID);
+    });
+
+    it('SSRF-guards the user-supplied instanceUrl before any network egress', async () => {
+      // assertPublicUrlAsync rejects a private/loopback host — the guard must
+      // fire BEFORE fetch is ever called.
+      assertPublicUrlAsync.mockRejectedValueOnce(new Error('host 169.254.169.254 is not allowed'));
+
+      await expect(service.mintToken('http://169.254.169.254/', MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow('host 169.254.169.254 is not allowed');
+
+      expect(assertPublicUrlAsync).toHaveBeenCalledWith('http://169.254.169.254/rest/v11/oauth2/token', 'instanceUrl');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('passes the assembled token URL (public host) through the SSRF guard, then fetches', async () => {
+      fetchSpy.mockResolvedValueOnce(fetchJson(200, { access_token: MOCK_ACCESS_TOKEN }));
+
+      await service.mintToken(MOCK_INSTANCE_URL, MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET);
+
+      expect(assertPublicUrlAsync).toHaveBeenCalledWith(`${MOCK_INSTANCE_URL}/rest/v11/oauth2/token`, 'instanceUrl');
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
     });
 
     it('throws BadRequestException on 401', async () => {
@@ -96,6 +136,23 @@ describe('SugarcrmTokenService', () => {
       if (!result.ok) {
         expect(result.reason).toMatch(/authentication failed/i);
         expect(result.reason).not.toContain(MOCK_PASSWORD);
+      }
+    });
+
+    it('fully redacts a secret that appears multiple times in the error message', async () => {
+      const repeatedSecret = 'pw-REPEAT-xyz';
+      // Force a non-"invalid" message that echoes the password twice so the
+      // reason falls through to the raw safeMsg branch (not the canned
+      // "authentication failed" string) — proving full multi-occurrence redaction.
+      fetchSpy.mockResolvedValueOnce(fetchJson(500, { error_message: `boom ${repeatedSecret} mid ${repeatedSecret} end` }));
+
+      const result = await service.testCredentials(MOCK_INSTANCE_URL, MOCK_USERNAME, repeatedSecret, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET);
+
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.reason).not.toContain(repeatedSecret);
+        // Both occurrences replaced, not just the first.
+        expect(result.reason.match(/\[REDACTED\]/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
       }
     });
   });

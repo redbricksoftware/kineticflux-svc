@@ -41,9 +41,10 @@ const SHOPIFY_SHOP_RE = /^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\.myshopify\.com$/;
  *
  * Additionally Shopify signs the callback with a proprietary `hmac` query
  * parameter. After verifying our state HMAC, we perform Shopify's HMAC check:
- * remove `hmac` from query params, sort remaining lexicographically, join as
- * `key=value&key=value`, compute HMAC-SHA256(clientSecret, sortedParams),
- * compare with timingSafeEqual (security review §2).
+ * remove BOTH `hmac` and the legacy `signature` param, sort the remaining keys
+ * in BYTE (lexicographic) order, join as `key=value&key=value`, compute
+ * HMAC-SHA256(clientSecret, sortedParams), compare with timingSafeEqual
+ * (security review §2 / sec C2).
  *
  * Tokens are permanent — no refresh token, no expiry (security review §5).
  * Store only `{ accessToken }` in Vault; shop lives on ConnectorInstance.metadata.
@@ -194,9 +195,13 @@ export class ShopifyOauthService {
   /**
    * Validate Shopify's proprietary callback HMAC (security review §2).
    *
-   * Algorithm:
-   * 1. Remove `hmac` key from query params
-   * 2. Sort remaining params lexicographically by key
+   * Algorithm (Shopify spec):
+   * 1. Remove BOTH the `hmac` key and the legacy `signature` key from the
+   *    query params (neither is part of the signed message).
+   * 2. Sort remaining params lexicographically by key in BYTE order — NOT
+   *    `localeCompare`, which is locale/case-aware and produces a different
+   *    ordering (e.g. would group `Z_x` next to `a_x`), yielding a wrong
+   *    message and silently failing every uppercase-keyed callback.
    * 3. Join as `key=value&key=value`
    * 4. Compute HMAC-SHA256(clientSecret, sortedParams)
    * 5. Compare with timingSafeEqual
@@ -205,10 +210,11 @@ export class ShopifyOauthService {
     const providedHmac = query.hmac;
     if (!providedHmac) return false;
 
-    // Build sorted param string excluding the hmac key itself.
+    // Build sorted param string excluding the hmac + signature keys. Byte-order
+    // sort (a < b ? -1 : a > b ? 1 : 0), matching Shopify's reference.
     const sortedParams = Object.entries(query)
-      .filter(([key]) => key !== 'hmac')
-      .sort(([a], [b]) => a.localeCompare(b))
+      .filter(([key]) => key !== 'hmac' && key !== 'signature')
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([key, value]) => `${key}=${value ?? ''}`)
       .join('&');
 

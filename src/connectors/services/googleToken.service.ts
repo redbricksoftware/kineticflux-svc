@@ -59,7 +59,7 @@ export class GoogleTokenService {
       refresh_token: refreshToken,
     });
 
-    this.logger.log(`Refreshing BYO Google token for clientId=${clientId}`);
+    this.logger.debug(`Refreshing BYO Google token for clientId=${clientId}`);
 
     let resp: Response;
     try {

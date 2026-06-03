@@ -37,7 +37,7 @@ export class PaypalTokenService {
     // in a named variable that could be captured in a stack trace or log.
     const authHeader = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`;
 
-    this.logger.log(`Minting PayPal token for environment=${environment}`);
+    this.logger.debug(`Minting PayPal token for environment=${environment}`);
 
     let resp: Response;
     try {

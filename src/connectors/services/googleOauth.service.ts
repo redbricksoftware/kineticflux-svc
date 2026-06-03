@@ -311,7 +311,11 @@ export class GoogleOauthService {
     } catch {
       throw new BadRequestException({ code: 'OAUTH_STATE_INVALID', message: 'state payload unparseable' });
     }
-    if (!payload?.organizationId || !payload?.userId || typeof payload.expiresAt !== 'number') {
+    if (!payload?.organizationId || !payload?.userId || typeof payload.expiresAt !== 'number' || typeof payload.nonce !== 'string' || !payload.nonce) {
+      // nonce MUST be a non-empty string — it keys the single-use Redis claim
+      // below. Without this guard a missing/non-string nonce would build the
+      // key `kf:oauth:google:state:undefined`, collapsing every such request
+      // onto one shared claim slot (mirror airtable/shopify which already guard).
       throw new BadRequestException({ code: 'OAUTH_STATE_INVALID', message: 'state payload incomplete' });
     }
     if (payload.expiresAt < Date.now()) {

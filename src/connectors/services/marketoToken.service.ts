@@ -9,15 +9,19 @@ import { Injectable, Logger } from '@nestjs/common';
  *   - clientId     — OAuth2 client ID
  *   - clientSecret — OAuth2 client secret
  *
- * Token endpoint: `GET https://{munchkin}.mktorest.com/identity/oauth/token
- *                       ?grant_type=client_credentials&client_id={id}&client_secret={secret}`
+ * Token endpoint: `POST https://{munchkin}.mktorest.com/identity/oauth/token`
+ *   body (application/x-www-form-urlencoded):
+ *     grant_type=client_credentials&client_id={id}&client_secret={secret}
  *
  * Tokens are 1-hour lived. They are minted JIT — never persisted in Vault.
  * Vault stores only `{ clientSecret }`; instance.metadata stores `{ munchkinId, clientId }`.
  *
- * Security note: client_secret is sent as a query parameter — this is the official
- * Marketo spec. The URL is never logged (would expose the secret). The secret is
- * redacted in error messages.
+ * Security note (sec C2): Marketo's docs show a GET with credentials in the
+ * query string, but the identity endpoint also accepts POST. We use POST with
+ * the credentials in the FORM BODY so the `client_secret` never appears in a
+ * URL — URLs are routinely captured by reverse proxies, load balancers, and
+ * access logs, whereas request bodies are not. The secret is additionally
+ * redacted (every occurrence) from any surfaced error message.
  */
 @Injectable()
 export class MarketoTokenService {
@@ -37,9 +41,10 @@ export class MarketoTokenService {
   /**
    * Mint a fresh Marketo access token via the client_credentials grant.
    *
-   * Uses GET with credentials as query params — this is Marketo's official spec.
-   * The token endpoint URL is assembled from the munchkinId; munchkinId format is
-   * validated before use to prevent hostname injection.
+   * Uses POST with credentials in the form body (NOT the query string) so the
+   * `client_secret` never lands in a URL that proxies/access-logs would capture
+   * (sec C2). The token endpoint URL is assembled from the munchkinId;
+   * munchkinId format is validated before use to prevent hostname injection.
    *
    * @param munchkinId   Marketo Munchkin ID (123-ABC-456 format)
    * @param clientId     OAuth2 client ID
@@ -58,11 +63,17 @@ export class MarketoTokenService {
       client_id: clientId,
       client_secret: clientSecret,
     });
-    const fullUrl = `${tokenUrl}?${params.toString()}`;
 
     let resp: Response;
     try {
-      resp = await fetch(fullUrl, { method: 'GET' });
+      resp = await fetch(tokenUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: 'application/json',
+        },
+        body: params.toString(),
+      });
     } catch (err) {
       // Network error — log URL without the secret query params
       this.logger.warn(`MarketoTokenService: network error calling ${tokenUrl} (secret redacted)`);
@@ -106,8 +117,9 @@ export class MarketoTokenService {
       accessToken = await this.mintToken(munchkinId, clientId, clientSecret);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      // Strip any accidentally-included secret values from the message
-      const safeMsg = msg.replace(clientSecret, '[REDACTED]');
+      // Strip EVERY occurrence of an accidentally-included secret from the
+      // message (split/join, not replace which only hits the first).
+      const safeMsg = clientSecret ? msg.split(clientSecret).join('[REDACTED]') : msg;
       return { ok: false, reason: safeMsg };
     }
 

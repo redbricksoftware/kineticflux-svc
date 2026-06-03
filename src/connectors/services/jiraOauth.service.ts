@@ -1,4 +1,5 @@
 import { BadRequestException, Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Redis } from 'ioredis';
@@ -78,6 +79,7 @@ export class JiraOauthService {
     private readonly secretRefService: SecretRefService,
     private readonly events: KFEventEmitterV2,
     @Inject(IB_REDIS_CLIENT) private readonly redis: Redis,
+    private readonly config: ConfigService,
   ) {}
 
   /**
@@ -324,7 +326,9 @@ export class JiraOauthService {
   // ─── Env helpers ──────────────────────────────────────────────────────────
 
   private envOr(name: string): string | undefined {
-    const v = process.env[name];
+    // Read deployment config via ConfigService (PATTERN-CONFIG) rather than
+    // touching process.env directly. Same env var NAMES, same runtime values.
+    const v = this.config.get<string>(name);
     return v && v.length > 0 ? v : undefined;
   }
 

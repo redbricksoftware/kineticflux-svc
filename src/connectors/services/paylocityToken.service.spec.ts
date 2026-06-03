@@ -154,5 +154,17 @@ describe('PaylocityTokenService', () => {
         expect(result.reason).not.toContain(MOCK_CLIENT_SECRET);
       }
     });
+
+    it('fully redacts a secret appearing multiple times in the failure reason', async () => {
+      const repeated = 'sec-REPEAT-pay';
+      fetchSpy.mockRejectedValueOnce(new Error(`boom ${repeated} mid ${repeated} end`));
+
+      const result = await service.testCredentials(MOCK_CLIENT_ID, repeated);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.reason).not.toContain(repeated);
+        expect(result.reason.match(/\[REDACTED\]/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+      }
+    });
   });
 });

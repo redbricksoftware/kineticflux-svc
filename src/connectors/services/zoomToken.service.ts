@@ -58,7 +58,7 @@ export class ZoomTokenService {
       refresh_token: refreshToken,
     });
 
-    this.logger.log(`Refreshing Zoom token for clientId=${clientId}`);
+    this.logger.debug(`Refreshing Zoom token for clientId=${clientId}`);
 
     let resp: Response;
     try {
@@ -84,10 +84,7 @@ export class ZoomTokenService {
     }
 
     if (!resp.ok) {
-      const rawDesc =
-        body != null && typeof body === 'object' && 'reason' in (body as Record<string, unknown>)
-          ? String((body as Record<string, unknown>).reason)
-          : `HTTP ${resp.status}`;
+      const rawDesc = body != null && typeof body === 'object' && 'reason' in (body as Record<string, unknown>) ? String((body as Record<string, unknown>).reason) : `HTTP ${resp.status}`;
       // Redact submitted secrets in case a misconfigured/hostile IdP echoes them.
       let errorDesc = rawDesc;
       if (clientSecret) errorDesc = errorDesc.split(clientSecret).join('[redacted]');

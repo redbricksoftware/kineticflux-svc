@@ -79,7 +79,7 @@ export class ZoominfoTokenService {
    * @throws BadRequestException on auth failure, signing failure, or network error
    */
   async mintToken(username: string, clientId: string, privateKey: string): Promise<string> {
-    this.logger.log('Minting ZoomInfo PKI access token');
+    this.logger.debug('Minting ZoomInfo PKI access token');
 
     let clientJwt: string;
     try {

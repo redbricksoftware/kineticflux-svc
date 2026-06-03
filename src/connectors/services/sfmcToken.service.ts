@@ -122,8 +122,9 @@ export class SfmcTokenService {
       return { ok: true };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      // Redact any accidentally-included secret from the message
-      const safeMsg = msg.replace(clientSecret, '[REDACTED]');
+      // Redact EVERY occurrence of an accidentally-included secret (split/join,
+      // not replace which only hits the first).
+      const safeMsg = clientSecret ? msg.split(clientSecret).join('[REDACTED]') : msg;
 
       if (safeMsg.toLowerCase().includes('401') || safeMsg.toLowerCase().includes('403') || safeMsg.toLowerCase().includes('unauthorized') || safeMsg.toLowerCase().includes('invalid_client')) {
         return {

@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
 
 /**
  * SugarCRM JIT token minting service.
@@ -20,8 +21,13 @@ import { BadRequestException, Injectable, Logger } from '@nestjs/common';
  * Vault stores: `{ password, clientSecret? }`.
  * Instance metadata stores: `{ instanceUrl, username, clientId }`.
  *
- * Security: password and clientSecret are sent in the JSON body and are never
- * logged. The token URL logged uses only instanceUrl (no credentials).
+ * Security:
+ *  - `instanceUrl` is fully user-supplied, so the assembled token endpoint is
+ *    SSRF-guarded with the DNS-resolving `assertPublicUrlAsync` (blocks
+ *    loopback / RFC-1918 / link-local / metadata targets in every env) BEFORE
+ *    any network egress (sec C2).
+ *  - password and clientSecret are sent in the JSON body and are never logged;
+ *    error messages redact every occurrence of a submitted secret.
  */
 @Injectable()
 export class SugarcrmTokenService {
@@ -40,7 +46,13 @@ export class SugarcrmTokenService {
    */
   async mintToken(instanceUrl: string, username: string, password: string, clientId: string, clientSecret: string): Promise<string> {
     const tokenUrl = `${instanceUrl.replace(/\/$/, '')}/rest/v11/oauth2/token`;
-    this.logger.log(`Minting SugarCRM access token for ${tokenUrl}`);
+
+    // SSRF guard the user-supplied instance endpoint before any network egress.
+    await assertPublicUrlAsync(tokenUrl, 'instanceUrl');
+
+    // Per-mint diagnostic — debug level, no URL/credentials in the message
+    // (PATTERN-NOLOG-SECRET). instanceUrl can carry a userinfo segment.
+    this.logger.debug(`Minting SugarCRM access token (clientId=${clientId})`);
 
     let resp: Response;
     try {
@@ -107,8 +119,11 @@ export class SugarcrmTokenService {
       return { ok: true };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      // Redact any accidentally-included secret from the message
-      const safeMsg = msg.replace(password, '[REDACTED]').replace(clientSecret || '', '[REDACTED]');
+      // Redact EVERY occurrence of any accidentally-included secret from the
+      // message (split/join, not replace which only hits the first). Skip empty
+      // secrets so we don't splice [REDACTED] into every gap.
+      let safeMsg = password ? msg.split(password).join('[REDACTED]') : msg;
+      if (clientSecret) safeMsg = safeMsg.split(clientSecret).join('[REDACTED]');
 
       if (safeMsg.toLowerCase().includes('invalid') || safeMsg.toLowerCase().includes('401') || safeMsg.toLowerCase().includes('unauthorized') || safeMsg.toLowerCase().includes('credentials are invalid')) {
         return {

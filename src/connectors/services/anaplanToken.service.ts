@@ -38,7 +38,7 @@ export class AnaplanTokenService {
    * @throws BadRequestException on auth failure, network error, or unexpected response shape
    */
   async mintToken(username: string, password: string): Promise<string> {
-    this.logger.log(`Minting Anaplan token for username=${username}`);
+    this.logger.debug(`Minting Anaplan token for username=${username}`);
 
     let resp: Response;
     try {

@@ -43,7 +43,7 @@ export class GenericHttpTokenService {
     });
     if (scopes) bodyParams.set('scope', scopes);
 
-    this.logger.log(`Minting generic_http client_credentials token (clientId=${clientId})`);
+    this.logger.debug(`Minting generic_http client_credentials token (clientId=${clientId})`);
 
     let resp: Response;
     try {
