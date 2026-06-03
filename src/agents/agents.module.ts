@@ -1,10 +1,11 @@
 // svc/src/agents/agents.module.ts
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { Redis } from 'ioredis';
 import { Agent, FlowRun, Flow, FlowVersion } from '@kineticflux/shared-dto';
 import { AgentAuthService } from './services/agentAuth.service.js';
 import { AgentsService } from './services/agents.service.js';
-import { AgentRuntimeService } from './services/agentRuntime.service.js';
+import { AgentRuntimeService, AGENT_STREAM_REDIS_CLIENT } from './services/agentRuntime.service.js';
 import { AgentBearerGuard } from './guards/agentBearer.guard.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { AgentsAdminController } from './controllers/agentsAdmin.controller.js';
@@ -13,10 +14,36 @@ import { AgentRuntimeController } from './controllers/agentRuntime.controller.js
 import { AgentDispatcherService } from './services/agentDispatcher.service.js';
 import { AgentStreamController } from './controllers/agentStream.controller.js';
 import { BudgetModule } from '../budget/budget.module.js';
+import { ArtifactsModule } from '../artifacts/artifacts.module.js';
+import { ConnectorsModule } from '../connectors/connectors.module.js';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Agent, FlowRun, Flow, FlowVersion]), TypeOrmModule.forFeature([Agent, FlowRun, Flow, FlowVersion], 'read'), BudgetModule],
-  providers: [AgentAuthService, AgentsService, AgentRuntimeService, AgentBearerGuard, KFEventEmitterV2, AgentDispatcherService],
+  imports: [
+    TypeOrmModule.forFeature([Agent, FlowRun, Flow, FlowVersion]),
+    TypeOrmModule.forFeature([Agent, FlowRun, Flow, FlowVersion], 'read'),
+    BudgetModule,
+    ArtifactsModule,
+    ConnectorsModule,
+  ],
+  providers: [
+    AgentAuthService,
+    AgentsService,
+    AgentRuntimeService,
+    AgentBearerGuard,
+    KFEventEmitterV2,
+    AgentDispatcherService,
+    {
+      // Dedicated Redis client for XADD writes to the run-events stream.
+      // Mirrors the STREAM_REDIS_URL fallback chain in RunEventsModule so
+      // single-Redis deployments work without extra configuration.
+      provide: AGENT_STREAM_REDIS_CLIENT,
+      useFactory: () =>
+        new Redis(process.env.STREAM_REDIS_URL ?? process.env.REDIS_URL ?? 'redis://localhost:6379', {
+          maxRetriesPerRequest: null,
+          lazyConnect: false,
+        }),
+    },
+  ],
   controllers: [AgentsAdminController, AgentRegisterController, AgentRuntimeController, AgentStreamController],
   exports: [AgentAuthService, AgentsService, AgentRuntimeService, AgentBearerGuard, AgentDispatcherService],
 })
