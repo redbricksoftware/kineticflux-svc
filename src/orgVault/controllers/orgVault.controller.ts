@@ -17,9 +17,13 @@ import { RecoverOrgVaultDTO } from '../dtos/recoverOrgVault.dto.js';
 import { MigrateOrgVaultDTO } from '../dtos/migrateOrgVault.dto.js';
 import { AddRecoverySharesDTO } from '../dtos/addRecoveryShares.dto.js';
 
-// Tight per-IP throttle for the verify-token unlock oracle (audit: T_org
-// brute-force). 5 requests / minute / IP — the cross-IP / per-org dimension is
-// closed by the consecutive-failure lockout in OrgVaultService.verifyToken.
+// Tight per-IP throttle for EVERY canary-verify unlock oracle (audit: T_org
+// brute-force). 5 requests / minute / IP. P0.2: this is applied not just to
+// verify-token but to every route that derives K_derived from a user-supplied
+// token and verifies it against the canary (rotate, rotate/preview,
+// rotate/commit, resume-rotation, recovery-shares) — each is an equivalent
+// token-guessing oracle. The cross-IP / per-org dimension is closed by the
+// consecutive-failure lockout shared across all those service methods.
 const VERIFY_TOKEN_THROTTLE = { default: { ttl: 60_000, limit: 5 } } as const;
 
 @ApiTags('OrgVault')
@@ -50,6 +54,7 @@ export class OrgVaultController {
 
   @Post('rotate')
   @HttpCode(200)
+  @Throttle(VERIFY_TOKEN_THROTTLE)
   @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
   @ApiOperation({
     summary: 'Rotate org vault token (legacy single-call)',
@@ -68,6 +73,7 @@ export class OrgVaultController {
 
   @Post('rotate/preview')
   @HttpCode(200)
+  @Throttle(VERIFY_TOKEN_THROTTLE)
   @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
   @ApiOperation({
     summary: 'Preview a Rotate (phase 1 of the two-phase Rotate)',
@@ -87,6 +93,7 @@ export class OrgVaultController {
 
   @Post('rotate/commit')
   @HttpCode(202)
+  @Throttle(VERIFY_TOKEN_THROTTLE)
   @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
   @ApiOperation({
     summary: 'Commit a Rotate (phase 2 of the two-phase Rotate)',
@@ -108,6 +115,7 @@ export class OrgVaultController {
 
   @Post('resume-rotation')
   @HttpCode(200)
+  @Throttle(VERIFY_TOKEN_THROTTLE)
   @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
   @ApiOperation({
     summary: 'Resume an in-progress vault rotation',
@@ -168,6 +176,7 @@ export class OrgVaultController {
 
   @Post('recovery-shares')
   @HttpCode(200)
+  @Throttle(VERIFY_TOKEN_THROTTLE)
   @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
   @ApiOperation({
     summary: 'Replace recovery shares',

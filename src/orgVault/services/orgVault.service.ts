@@ -214,6 +214,60 @@ export class OrgVaultService {
   }
 
   /**
+   * The single lockout exception used by EVERY canary-verify oracle. Surfaced as
+   * a 429 with a structured `VAULT_VERIFY_LOCKED_OUT` code so the wizard can show
+   * a distinct "locked out, retry later" message rather than treating it like a
+   * typo'd token. Returns `never` so callers can use it as a throw expression.
+   */
+  private throwLockedOut(): never {
+    throw new HttpException(
+      {
+        code: 'VAULT_VERIFY_LOCKED_OUT',
+        message: 'Too many failed vault-token attempts for this organization. Try again later.',
+      },
+      HttpStatus.TOO_MANY_REQUESTS,
+    );
+  }
+
+  /**
+   * Shared canary-verify primitive for the THROWING oracles (rotate,
+   * rotatePreview, rotateCommit, resumeRotation, addRecoveryShares). P0.2: each
+   * of these derives K_derived from a user-supplied token and verifies it
+   * against the stored canary — i.e. each is a token-guessing oracle, exactly
+   * like verify-token. Routing them all through here gives them the SAME per-org
+   * brute-force lockout that verify-token already has.
+   *
+   * Ordering is security-critical: the lockout is consulted FIRST, before any
+   * key derivation, so a locked-out org never even attempts a decrypt (no
+   * oracle, no crypto). On a canary mismatch we record the failure toward the
+   * shared per-org counter and delegate to `onMismatch` (each caller throws its
+   * own historical error code — TOKEN_INVALID / CANARY_MISMATCH / etc.). On
+   * success we reset the counter and return the derived key for the caller's
+   * downstream use.
+   *
+   * The token value is NEVER logged or returned in any error — only orgId-keyed
+   * counter state changes.
+   */
+  private verifyTokenOrThrow(orgId: string, token: string, canaryCiphertext: string, canaryExpected: string, onMismatch: () => never): Buffer {
+    // 1 — Lockout FIRST, before any derivation. Shared counter with verify-token.
+    if (this.unlockAttemptTracker.isLockedOut(orgId)) {
+      this.throwLockedOut();
+    }
+
+    // 2 — Derive + verify the canary.
+    const kDerived = deriveKDerived(token, orgId);
+    if (!verifyCanary(canaryCiphertext, canaryExpected, kDerived)) {
+      // 3 — Mismatch: count toward the lockout, then surface the caller's error.
+      this.unlockAttemptTracker.recordFailure(orgId);
+      onMismatch();
+    }
+
+    // 4 — Success: reset the shared counter and hand the key back to the caller.
+    this.unlockAttemptTracker.recordSuccess(orgId);
+    return kDerived;
+  }
+
+  /**
    * Initialize an org vault: create the Transit key, derive K_derived from the
    * supplied (or generated) T_org, encrypt the canary, and optionally split
    * T_org into Shamir recovery shares.
@@ -338,14 +392,12 @@ export class OrgVaultService {
         throw new ConflictException(`Vault for org "${orgId}" is not ACTIVE (status: ${orgVault?.status ?? 'NOT_FOUND'})`);
       }
 
-      // Step 3 — Derive K_derived_old.
-      const kOld = deriveKDerived(dto.currentToken, orgId);
-
-      // Step 4 — Verify canary against K_derived_old.
-      const canaryValid = verifyCanary(orgVault.canaryCiphertext!, orgVault.canaryExpected, kOld);
-      if (!canaryValid) {
+      // Step 3+4 — Derive K_derived_old and verify it against the canary, behind
+      // the shared per-org brute-force lockout (P0.2). Throws 429 if locked out
+      // BEFORE deriving; throws TOKEN_INVALID (422) on a canary mismatch.
+      const kOld = this.verifyTokenOrThrow(orgId, dto.currentToken, orgVault.canaryCiphertext!, orgVault.canaryExpected, () => {
         throw new UnprocessableEntityException('TOKEN_INVALID');
-      }
+      });
 
       // Step 5 — Resolve newToken (platform-generate if omitted).
       let newToken: string;
@@ -459,12 +511,13 @@ export class OrgVaultService {
         throw new ConflictException(`Vault for org "${orgId}" is not ACTIVE (status: ${orgVault?.status ?? 'NOT_FOUND'})`);
       }
 
-      // Verify currentToken decrypts the canary — without this any caller
-      // could spam pending state and rotate Transit at will.
-      const kOld = deriveKDerived(dto.currentToken, orgId);
-      if (!verifyCanary(orgVault.canaryCiphertext!, orgVault.canaryExpected, kOld)) {
+      // Verify currentToken decrypts the canary — without this any caller could
+      // spam pending state and rotate Transit at will. Behind the shared per-org
+      // brute-force lockout (P0.2): 429 if locked out (before any derivation),
+      // TOKEN_INVALID (422) on a canary mismatch.
+      const kOld = this.verifyTokenOrThrow(orgId, dto.currentToken, orgVault.canaryCiphertext!, orgVault.canaryExpected, () => {
         throw new UnprocessableEntityException('TOKEN_INVALID');
-      }
+      });
 
       // Resolve newToken: caller-supplied or platform-generated.
       let newToken: string;
@@ -595,11 +648,12 @@ export class OrgVaultService {
       }
       const pendingKekVersion = orgVault.pendingKekVersion;
 
-      // Verify currentToken against the live canary.
-      const kOld = deriveKDerived(dto.currentToken, orgId);
-      if (!verifyCanary(orgVault.canaryCiphertext!, orgVault.canaryExpected, kOld)) {
+      // Verify currentToken against the live canary, behind the shared per-org
+      // brute-force lockout (P0.2): 429 if locked out (before deriving),
+      // TOKEN_INVALID (422) on a canary mismatch.
+      const kOld = this.verifyTokenOrThrow(orgId, dto.currentToken, orgVault.canaryCiphertext!, orgVault.canaryExpected, () => {
         throw new UnprocessableEntityException('TOKEN_INVALID');
-      }
+      });
 
       // Verify newToken against the pending canary written at preview.
       const kNew = deriveKDerived(dto.newToken, orgId);
@@ -821,11 +875,12 @@ export class OrgVaultService {
 
       const pendingKekVersion = orgVault.pendingKekVersion;
 
-      // Step 3 — Verify currentToken canary (K_derived_old).
-      const kOld = deriveKDerived(dto.currentToken, orgId);
-      if (!verifyCanary(orgVault.canaryCiphertext!, orgVault.canaryExpected, kOld)) {
+      // Step 3 — Verify currentToken canary (K_derived_old), behind the shared
+      // per-org brute-force lockout (P0.2): 429 if locked out (before deriving),
+      // bare 422 on a canary mismatch (preserves the historical no-message form).
+      const kOld = this.verifyTokenOrThrow(orgId, dto.currentToken, orgVault.canaryCiphertext!, orgVault.canaryExpected, () => {
         throw new UnprocessableEntityException();
-      }
+      });
 
       // Step 4 — Verify newToken against pendingCanaryCiphertext (K_derived_new).
       const kNew = deriveKDerived(dto.newToken, orgId);
@@ -906,13 +961,8 @@ export class OrgVaultService {
         succeeded: false,
         errorReason: 'locked-out',
       });
-      throw new HttpException(
-        {
-          code: 'VAULT_VERIFY_LOCKED_OUT',
-          message: 'Too many failed vault-token attempts for this organization. Try again later.',
-        },
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
+      // Same 429 every canary-verify oracle throws (shared primitive).
+      this.throwLockedOut();
     }
 
     let internalReason: 'canary-mismatch' | 'aes-gcm-auth-fail' | 'internal-error' | 'no-vault-row' = 'internal-error';
@@ -1115,13 +1165,12 @@ export class OrgVaultService {
       throw new UnprocessableEntityException('holderHints.length must equal totalShares');
     }
 
-    // Step 8 — Derive K_derived.
-    const kDerived = deriveKDerived(dto.orgToken, orgId);
-
-    // Step 9 — Verify canary.
-    if (!verifyCanary(orgVault.canaryCiphertext, orgVault.canaryExpected, kDerived)) {
+    // Step 8+9 — Derive K_derived and verify the canary, behind the shared
+    // per-org brute-force lockout (P0.2): 429 if locked out (before deriving),
+    // ForbiddenException('TOKEN_INVALID') (403) on a canary mismatch.
+    const kDerived = this.verifyTokenOrThrow(orgId, dto.orgToken, orgVault.canaryCiphertext, orgVault.canaryExpected, () => {
       throw new ForbiddenException('TOKEN_INVALID');
-    }
+    });
 
     // Step 10 — Shamir-split K_derived.
     const rawShares: Uint8Array[] = await split(new Uint8Array(kDerived.buffer, kDerived.byteOffset, kDerived.byteLength), dto.totalShares, dto.threshold);

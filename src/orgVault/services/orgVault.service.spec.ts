@@ -900,6 +900,133 @@ describe('OrgVaultService', () => {
   });
 
   // -------------------------------------------------------------------------
+  // P0.2 — brute-force lockout on EVERY canary-verify oracle, not just
+  // verify-token. rotate / rotatePreview / rotateCommit / resumeRotation /
+  // addRecoveryShares each derive K from a user-supplied token and verify it
+  // against the stored canary — i.e. each is a token-guessing oracle. They must
+  // all consult the SAME per-org consecutive-failure lockout that verify-token
+  // does, and the lockout check must run BEFORE any key derivation (a locked org
+  // never attempts a decrypt).
+  // -------------------------------------------------------------------------
+
+  describe('canary-verify brute-force lockout (P0.2)', () => {
+    const ORG_ID = 'org-p02-lockout-1';
+    const USER_ID = 'user-p02-lockout-1';
+    const CORRECT_TOKEN = 'aB3dEfGhJkMnPqRsTuVwXyZ1234567890aB3dEfGhJk';
+    const WRONG_TOKEN = 'qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq1111';
+    // A second high-entropy token used where a SUPPLIED newToken must pass the
+    // entropy gate (rotate asserts entropy on a caller-supplied newToken).
+    const VALID_NEW_TOKEN = 'zZ9yY8xX7wW6vV5uU4tT3sS2rR1qQ0pP9oO8nN7mM6lL';
+
+    function buildRealVault(orgId: string, token: string) {
+      const kDerived: Buffer = deriveKDerived(token, orgId);
+      const canaryExpected = 'kf-canary-v1';
+      const canaryCiphertext: string = buildCanary(kDerived, canaryExpected);
+      return { kDerived, canaryExpected, canaryCiphertext };
+    }
+
+    beforeEach(() => {
+      h.repos.secretAccessLogWrite.save.mockResolvedValue({} as unknown as SecretAccessLog);
+      h.repos.orgVaultWrite.update.mockResolvedValue({ affected: 1, raw: [], generatedMaps: [] });
+      h.repos.secretRefWrite.update.mockResolvedValue({ affected: 1, raw: [], generatedMaps: [] });
+      h.repos.secretRefRead.find.mockResolvedValue([]);
+      h.repos.recoveryShareRead.find.mockResolvedValue([]);
+      h.repos.recoveryShareWrite.find.mockResolvedValue([]);
+    });
+
+    // (a) rotate — once the org is locked out, a rotate with the CORRECT token is
+    // still refused with the lockout 429, and NO key derivation / decrypt path is
+    // entered (transitRotateKey is never called, Transit is never touched).
+    it('rotate: after MAX_FAILURES wrong-token rotates, a CORRECT-token rotate is refused (429) with NO canary decrypt', async () => {
+      const { canaryCiphertext, canaryExpected } = buildRealVault(ORG_ID, CORRECT_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+
+      // Burn MAX_FAILURES wrong-token rotate attempts — each rejects with 422
+      // (TOKEN_INVALID) and records a failure toward the per-org lockout.
+      for (let i = 0; i < VAULT_VERIFY_MAX_FAILURES; i++) {
+        await expect(h.service.rotate(ORG_ID, { currentToken: WRONG_TOKEN, newToken: CORRECT_TOKEN }, USER_ID)).rejects.toMatchObject({ status: 422 });
+      }
+
+      // Org is now locked out. A rotate with the CORRECT token must be refused
+      // with the lockout 429 — and the lockout must short-circuit BEFORE any key
+      // derivation, so Transit is never rotated.
+      h.vaultClient.transitRotateKey.mockClear();
+      await expect(h.service.rotate(ORG_ID, { currentToken: CORRECT_TOKEN, newToken: WRONG_TOKEN }, USER_ID)).rejects.toMatchObject({ status: 429 });
+      expect(h.vaultClient.transitRotateKey).not.toHaveBeenCalled();
+    });
+
+    // (b) rotatePreview — same contract.
+    it('rotatePreview: after MAX_FAILURES wrong-token previews, a CORRECT-token preview is refused (429) with Transit NOT rotated', async () => {
+      const { canaryCiphertext, canaryExpected } = buildRealVault(ORG_ID, CORRECT_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+
+      for (let i = 0; i < VAULT_VERIFY_MAX_FAILURES; i++) {
+        await expect(h.service.rotatePreview(ORG_ID, { currentToken: WRONG_TOKEN }, USER_ID)).rejects.toMatchObject({ status: 422 });
+      }
+
+      h.vaultClient.transitRotateKey.mockClear();
+      await expect(h.service.rotatePreview(ORG_ID, { currentToken: CORRECT_TOKEN }, USER_ID)).rejects.toMatchObject({ status: 429 });
+      expect(h.vaultClient.transitRotateKey).not.toHaveBeenCalled();
+    });
+
+    // (b) addRecoveryShares — same contract. addRecoveryShares Shamir-splits
+    // K_derived after the canary check, so the lockout short-circuit must prevent
+    // the split from ever running (recoveryShareWrite is never touched).
+    it('addRecoveryShares: after MAX_FAILURES wrong-token calls, a CORRECT-token call is refused (429) with NO share split', async () => {
+      const { canaryCiphertext, canaryExpected } = buildRealVault(ORG_ID, CORRECT_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+
+      // Wrong token → ForbiddenException('TOKEN_INVALID') = 403 today.
+      for (let i = 0; i < VAULT_VERIFY_MAX_FAILURES; i++) {
+        await expect(h.service.addRecoveryShares(ORG_ID, { orgToken: WRONG_TOKEN, threshold: 2, totalShares: 3 }, USER_ID)).rejects.toMatchObject({ status: 403 });
+      }
+
+      // Locked out — the CORRECT token is now refused with the lockout 429, and
+      // the Shamir split / metadata transaction never runs.
+      h.dataSource.transaction.mockClear();
+      await expect(h.service.addRecoveryShares(ORG_ID, { orgToken: CORRECT_TOKEN, threshold: 2, totalShares: 3 }, USER_ID)).rejects.toMatchObject({ status: 429 });
+      expect(h.dataSource.transaction).not.toHaveBeenCalled();
+    });
+
+    // (c) The lockout counter is SHARED across oracles: failures on one oracle
+    // (rotatePreview) count toward the SAME per-org lockout that verify-token
+    // consults. After MAX_FAILURES failed previews, verify-token itself is locked.
+    it('shared counter: failed rotatePreview attempts lock out verify-token (and vice-versa)', async () => {
+      const { canaryCiphertext, canaryExpected } = buildRealVault(ORG_ID, CORRECT_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+
+      // Drive the lockout entirely through rotatePreview failures.
+      for (let i = 0; i < VAULT_VERIFY_MAX_FAILURES; i++) {
+        await expect(h.service.rotatePreview(ORG_ID, { currentToken: WRONG_TOKEN }, USER_ID)).rejects.toMatchObject({ status: 422 });
+      }
+      expect(h.unlockAttemptTracker.isLockedOut(ORG_ID)).toBe(true);
+
+      // verify-token now short-circuits on the SAME lockout — returns the 429,
+      // not { valid: true }, even with the correct token. (verify-token surfaces
+      // the lockout as a thrown 429, distinct from its normal { valid:false }.)
+      await expect(h.service.verifyToken(ORG_ID, { orgToken: CORRECT_TOKEN }, USER_ID)).rejects.toMatchObject({ status: 429 });
+      expect(h.kDerivedCache.getForKekVersion(ORG_ID, 1)).toBeUndefined();
+    });
+
+    // Reverse direction of (c): a successful canary-verify oracle resets the
+    // shared counter, so a near-miss on rotatePreview followed by a successful
+    // rotate does NOT leave the org locked.
+    it('shared counter: a successful rotate resets the shared lockout counter', async () => {
+      const { canaryCiphertext, canaryExpected } = buildRealVault(ORG_ID, CORRECT_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+
+      // One short of the threshold via rotatePreview.
+      for (let i = 0; i < VAULT_VERIFY_MAX_FAILURES - 1; i++) {
+        await expect(h.service.rotatePreview(ORG_ID, { currentToken: WRONG_TOKEN }, USER_ID)).rejects.toMatchObject({ status: 422 });
+      }
+
+      // A successful rotate (correct currentToken) resets the shared counter.
+      await h.service.rotate(ORG_ID, { currentToken: CORRECT_TOKEN, newToken: VALID_NEW_TOKEN }, USER_ID);
+      expect(h.unlockAttemptTracker.isLockedOut(ORG_ID)).toBe(false);
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // Phase 6.4 — resumeRotation
   // -------------------------------------------------------------------------
 
