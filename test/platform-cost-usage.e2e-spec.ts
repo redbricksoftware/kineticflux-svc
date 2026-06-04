@@ -134,23 +134,42 @@ describe('GET /platform/cost-usage (e2e)', () => {
       ...overrides,
     });
 
-    const rows: Partial<FlowRunVertexResult>[] = [
-      // OrgA: 5000ms at -1h → included in 24h window
-      baseRow({ organizationId: orgAId, flowRunId: runAId, durationMs: 5000, createdAt: hAgo(1) }),
-      // OrgA: 3000ms at -2h → included in 24h window
-      baseRow({ organizationId: orgAId, flowRunId: runAId, durationMs: 3000, createdAt: hAgo(2) }),
-      // OrgA: 7000ms at -3d → included in 7d window, excluded from 24h
-      baseRow({ organizationId: orgAId, flowRunId: runAId, durationMs: 7000, createdAt: dAgo(3) }),
-      // OrgA: 1000ms at -8d → excluded from 7d window entirely
-      baseRow({ organizationId: orgAId, flowRunId: runAId, durationMs: 1000, createdAt: dAgo(8) }),
-      // OrgB: 12000ms at -1h → included in 24h window
-      baseRow({ organizationId: orgBId, flowRunId: runBId, durationMs: 12000, createdAt: hAgo(1) }),
-      // OrgB: null durationMs at -1h → excluded (durationMs IS NOT NULL filter)
-      baseRow({ organizationId: orgBId, flowRunId: runBId, durationMs: null, createdAt: hAgo(1) }),
+    // durationMs is a STORED generated column (finishedAt − startedAt, in ms,
+    // migration 1780235869000) and createdAt is a @CreateDateColumn — TypeORM
+    // ignores any value supplied for EITHER on insert. So we encode the intended
+    // duration via startedAt/finishedAt and backdate createdAt with a raw UPDATE
+    // after insert. The probe windows on createdAt and filters `durationMs IS NOT
+    // NULL`. (The old fixture set `durationMs`/`createdAt` directly; both were
+    // silently dropped once durationMs became generated, yielding compute=0.)
+    const computeSpecs: { org: string; run: string; ms: number | null; at: Date; note: string }[] = [
+      { org: orgAId, run: runAId, ms: 5000, at: hAgo(1), note: 'OrgA -1h → in 24h' },
+      { org: orgAId, run: runAId, ms: 3000, at: hAgo(2), note: 'OrgA -2h → in 24h' },
+      { org: orgAId, run: runAId, ms: 7000, at: dAgo(3), note: 'OrgA -3d → in 7d, not 24h' },
+      { org: orgAId, run: runAId, ms: 1000, at: dAgo(8), note: 'OrgA -8d → outside 7d' },
+      { org: orgBId, run: runBId, ms: 12000, at: hAgo(1), note: 'OrgB -1h → in 24h' },
+      { org: orgBId, run: runBId, ms: null, at: hAgo(1), note: 'OrgB null duration → excluded by IS NOT NULL' },
     ];
+
+    const rows: Partial<FlowRunVertexResult>[] = computeSpecs.map((s) =>
+      baseRow({
+        organizationId: s.org,
+        flowRunId: s.run,
+        startedAt: s.at,
+        finishedAt: s.ms === null ? null : new Date(s.at.getTime() + s.ms),
+      }),
+    );
 
     const saved = await vrRepo.save(rows as FlowRunVertexResult[]);
     for (const row of saved) vrIds.push(row.flowRunVertexResultId);
+
+    // Backdate createdAt: the @CreateDateColumn defaulted every inserted row to
+    // now(), so the 24h/7d window split never held. Raw UPDATE by PK — the table's
+    // only partition is the catch-all _default, so changing createdAt never
+    // triggers a partition row-movement failure. save() preserves input order, so
+    // saved[i] aligns with computeSpecs[i].
+    for (let i = 0; i < saved.length; i++) {
+      await ds.query(`UPDATE flow_run_vertex_results SET "createdAt" = $1 WHERE "flowRunVertexResultId" = $2`, [computeSpecs[i].at, saved[i].flowRunVertexResultId]);
+    }
 
     // Mock the token-svc response. Includes orgCDeleted which does NOT exist
     // in the svc Organization table — verifies that organizationName surfaces
