@@ -1,10 +1,15 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
+import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { AdminUserDetailDTO, AdminUserMembershipDTO, AdminUserSummaryDTO, CreateUserDTO, ListUsersQueryDTO, ListUsersResponseDTO, Role, RoleENUM, RoleMembership, UpdateUserDTO, User, UserSummaryDTO } from '@kineticflux/shared-dto';
 import * as bcrypt from 'bcrypt';
-import { IsNull, Repository } from 'typeorm';
+import { DataSource, IsNull, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { assertPasswordStrength } from '../utils/passwordStrength.util.js';
+
+/** Narrow an unknown thrown value to a Postgres unique-violation (SQLSTATE 23505). */
+function isPgUniqueViolation(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === '23505';
+}
 
 const PLATFORM_ROLES: ReadonlySet<RoleENUM> = new Set([RoleENUM.PLATFORM_ADMIN, RoleENUM.SUPER_ADMIN]);
 // SECURITY (audit svc-M2): bumped from 10 → 12 per OWASP recommendation.
@@ -68,6 +73,8 @@ export class AdminUserService {
     private readonly membershipRepo: Repository<RoleMembership>,
     @InjectRepository(RoleMembership, 'read')
     private readonly membershipReadRepo: Repository<RoleMembership>,
+    @InjectDataSource()
+    private readonly dataSource: DataSource,
     private readonly events: KFEventEmitterV2,
   ) {}
 
@@ -239,24 +246,58 @@ export class AdminUserService {
     const role = await this.roleReadRepo.findOne({ where: { roleENUM } });
     if (!role) throw new NotFoundException(`Role ${roleENUM} not found (seed missing?)`);
 
-    const existing = await this.membershipReadRepo.findOne({
-      where: {
-        userId,
-        roleId: role.roleId,
-        organizationId: IsNull(),
-        isActive: true,
-      },
-    });
-    if (existing) throw new ConflictException(`User ${userId} already has active platform role ${roleENUM}.`);
+    // SECURITY (W10 race): two concurrent grants both passed a read-replica
+    // existence check and both INSERTed, creating duplicate active platform
+    // grants — the read-then-write was not atomic. Now the re-check + insert run
+    // inside one transaction, and the partial UNIQUE index
+    // `UQ_role_memberships_user_role_platform (userId, roleId) WHERE
+    // organizationId IS NULL` is the hard backstop. A grant that the in-txn
+    // re-check already sees is a genuine duplicate → 409 ConflictException
+    // (preserves the existing contract). A grant lost to a CONCURRENT insert
+    // surfaces as a 23505 on our INSERT instead; that is the race we must make
+    // idempotent — we re-read the winner's row and return it rather than 500.
+    let racedIntoExisting = false;
+    const savedMembership = await this.dataSource.transaction(async (em): Promise<RoleMembership> => {
+      const existing = await em.findOne(RoleMembership, {
+        where: {
+          userId,
+          roleId: role.roleId,
+          organizationId: IsNull(),
+          isActive: true,
+        },
+      });
+      if (existing) throw new ConflictException(`User ${userId} already has active platform role ${roleENUM}.`);
 
-    const created = this.membershipRepo.create({
-      userId,
-      roleId: role.roleId,
-      organizationId: null as unknown as undefined,
-      isActive: true,
+      try {
+        const created = em.create(RoleMembership, {
+          userId,
+          roleId: role.roleId,
+          organizationId: null,
+          isActive: true,
+        });
+        return await em.save(RoleMembership, created);
+      } catch (err) {
+        // A concurrent grant won the race and the partial unique index rejected
+        // this INSERT (23505). Re-read the winner's row and return it — idempotent,
+        // not a 500.
+        if (isPgUniqueViolation(err)) {
+          const winner = await em.findOne(RoleMembership, {
+            where: { userId, roleId: role.roleId, organizationId: IsNull(), isActive: true },
+          });
+          if (winner) {
+            racedIntoExisting = true;
+            return winner;
+          }
+        }
+        throw err;
+      }
     });
-    const savedMembership = await this.membershipRepo.save(created);
-    this.events.emit('user.platformRole.granted', { userId, roleENUM, roleMembershipId: savedMembership.roleMembershipId });
+
+    // Only emit on a genuine new grant — an idempotent race no-op must not
+    // re-fire the audit event.
+    if (!racedIntoExisting) {
+      this.events.emit('user.platformRole.granted', { userId, roleENUM, roleMembershipId: savedMembership.roleMembershipId });
+    }
     return savedMembership;
   }
 

@@ -62,7 +62,7 @@ export class SuperAdminSeedService implements OnApplicationBootstrap {
       this.membershipRepo.create({
         userId: user.userId,
         roleId: superRole.roleId,
-        organizationId: null as unknown as undefined,
+        organizationId: null,
         isActive: true,
       }),
     );

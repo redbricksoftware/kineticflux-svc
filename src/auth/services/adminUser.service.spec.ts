@@ -178,15 +178,50 @@ describe('AdminUserService', () => {
     { roleId: 'r-member', roleENUM: RoleENUM.MEMBER, name: 'Member' } as Role,
   ];
 
-  function build(users: User[] = [], memberships: RoleMembership[] = [], userQbResults: Array<QbResult<User>> = [], membershipQbResults: Array<QbResult<RoleMembership>> = []) {
+  function build(users: User[] = [], memberships: RoleMembership[] = [], userQbResults: Array<QbResult<User>> = [], membershipQbResults: Array<QbResult<RoleMembership>> = [], txnInsertError?: Error) {
     const userRepo = repoStub<User>([]);
     const userReadRepo = repoStub<User>(users, userQbResults);
     const roleReadRepo = repoStub<Role>(adminRoles);
     const membershipRepo = repoStub<RoleMembership>([]);
     const membershipReadRepo = repoStub<RoleMembership>(memberships, membershipQbResults);
     const events = { emit: jest.fn(() => true), sendMessage: jest.fn(() => Promise.resolve(undefined)) } as unknown as EventsStub;
-    const sut: AdminUserServiceType = new AdminUserService(userRepo, userReadRepo, roleReadRepo, membershipRepo, membershipReadRepo, events);
-    return { sut, userRepo, userReadRepo, membershipRepo, membershipReadRepo, events };
+
+    // grantPlatformRole now runs its re-check + insert inside
+    // dataSource.transaction(async (em) => ...). The stub EntityManager reads
+    // platform-grant rows from the SAME `memberships` array the read repo uses
+    // (models the in-txn re-check seeing a committed duplicate) and writes
+    // through `membershipRepo` (so existing `membershipRepo.save` assertions
+    // hold). When `txnInsertError` is supplied, the first em.save throws it
+    // (models a concurrent-insert 23505); the subsequent winner re-read returns
+    // the row pushed into `memberships`.
+    const txnEm = {
+      findOne: jest.fn((_entity: unknown, opts: WhereOpts) => Promise.resolve(memberships.find((r) => Object.entries(opts.where).every(([k, v]) => matches((r as unknown as Record<string, unknown>)[k], v))) ?? null)),
+      create: jest.fn((_entity: unknown, dto: Partial<RoleMembership>) => ({ ...dto })),
+      save: jest.fn(),
+    };
+    // Write through membershipRepo.save so callers asserting on it
+    // (organizationId=null shape) keep working. When `txnInsertError` is set,
+    // the FIRST save models the loser of a concurrent insert: a competing tx
+    // already committed the winner row (we make it discoverable for the catch's
+    // re-read), then our INSERT raises the unique-violation.
+    txnEm.save.mockImplementation((_entity: unknown, value: RoleMembership) => {
+      if (txnInsertError !== undefined && txnEm.save.mock.calls.length === 1) {
+        // The concurrent winner is now visible to a fresh read inside the txn.
+        memberships.push({ ...value, roleMembershipId: 'rm-winner' });
+        return Promise.reject(txnInsertError);
+      }
+      memberships.push(value);
+      // Route the return through membershipRepo.save so a test that overrides it
+      // (e.g. to stamp roleMembershipId) still controls the persisted shape, and
+      // membershipRepo.save assertions keep working.
+      return (membershipRepo.save as jest.Mock)(value) as Promise<RoleMembership>;
+    });
+
+    const transaction = jest.fn((cb: (em: unknown) => Promise<unknown>) => cb(txnEm));
+    const dataSource = { transaction } as unknown as import('typeorm').DataSource;
+
+    const sut: AdminUserServiceType = new AdminUserService(userRepo, userReadRepo, roleReadRepo, membershipRepo, membershipReadRepo, dataSource, events);
+    return { sut, userRepo, userReadRepo, membershipRepo, membershipReadRepo, dataSource, transaction, txnEm, events };
   }
 
   it('list returns paginated envelope with default page/pageSize', async () => {
@@ -441,6 +476,29 @@ describe('AdminUserService', () => {
     } as unknown as RoleMembership;
     const { sut } = build([u], [existing]);
     await expect(sut.grantPlatformRole('u1', RoleENUM.PLATFORM_ADMIN)).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('grantPlatformRole runs inside a transaction (atomic re-check + insert)', async () => {
+    const u: User = { userId: 'u1' } as User;
+    const { sut, transaction } = build([u]);
+    await sut.grantPlatformRole('u1', RoleENUM.PLATFORM_ADMIN);
+    expect(transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('grantPlatformRole is idempotent on a concurrent-insert 23505 (returns the winner, does not 500 or re-emit)', async () => {
+    const u: User = { userId: 'u1' } as User;
+    // No pre-existing grant → the in-txn re-check passes; the INSERT then loses
+    // the race and the partial unique index raises 23505.
+    const pgUnique = Object.assign(new Error('duplicate key value violates unique constraint "UQ_role_memberships_user_role_platform"'), { code: '23505' });
+    const { sut, events } = build([u], [], [], [], pgUnique);
+
+    const out = await sut.grantPlatformRole('u1', RoleENUM.PLATFORM_ADMIN);
+
+    // The winner row (pushed by the raced save) is returned, not a 500.
+    expect(out.userId).toBe('u1');
+    expect(out.roleId).toBe('r-platform');
+    // An idempotent race no-op must NOT re-fire the audit event.
+    expect(events.emit).not.toHaveBeenCalled();
   });
 
   it('revokePlatformRole sets isActive=false and stamps deactivatedAt', async () => {

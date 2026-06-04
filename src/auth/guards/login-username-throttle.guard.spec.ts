@@ -1,7 +1,29 @@
 import { Reflector } from '@nestjs/core';
 import type { ThrottlerModuleOptions } from '@nestjs/throttler';
 import type { ThrottlerStorage } from '@nestjs/throttler';
+import type { Redis } from 'ioredis';
 import { LoginUsernameThrottleGuard, MAX_USERNAME_TRACKER_LEN } from './login-username-throttle.guard.js';
+import { ThrottlerRedisStorage } from '../../shared/throttlerRedisStorage.js';
+
+// Minimal in-memory Redis emulating the storage's INCREMENT_LUA (svc has no
+// ioredis-mock; same convention as throttlerRedisStorage.spec.ts). Lets us drive
+// the genuine cluster-shared storage and assert the DENY path: the auth route's
+// 10/min budget rejects the 11th attempt for one username key.
+function makeRedis(): Redis {
+  const counters = new Map<string, { value: number; expiresAt: number }>();
+  const now = 0;
+  const evalFn = jest.fn((_script: string, _numKeys: number, hitKey: string, _blockKey: string, ttlStr: string, limitStr: string): Promise<[number, number, number, number]> => {
+    const ttl = Number(ttlStr);
+    const limit = Number(limitStr);
+    const existing = counters.get(hitKey);
+    const totalHits = (existing?.value ?? 0) + 1;
+    const expiresAt = existing ? existing.expiresAt : now + ttl;
+    counters.set(hitKey, { value: totalHits, expiresAt });
+    const isBlocked = totalHits > limit ? 1 : 0;
+    return Promise.resolve([totalHits, expiresAt - now, isBlocked, isBlocked ? expiresAt - now : 0]);
+  }) as unknown as Redis['eval'];
+  return { eval: evalFn } as unknown as Redis;
+}
 
 // Subclass to reach the protected getTracker in a type-safe way (no `as any`).
 class TestableGuard extends LoginUsernameThrottleGuard {
@@ -56,5 +78,36 @@ describe('LoginUsernameThrottleGuard', () => {
   it('uses "unknown" when both emailOrUserName is missing and ip is undefined', async () => {
     const req = { body: {} };
     expect(await guard.callGetTracker(req)).toBe('ip:unknown');
+  });
+
+  // The e2e suite skips throttling under NODE_ENV=test, so the DENY transition is
+  // unit-tested here against the real Redis-backed storage the auth routes use.
+  describe('deny path through the Redis-backed storage (auth 10/min budget)', () => {
+    const AUTH_TTL = 60_000;
+    const AUTH_LIMIT = 10; // mirrors AUTH_THROTTLE in auth.controller.ts
+
+    it('denies the 11th attempt for the same username key within the window', async () => {
+      const storage = new ThrottlerRedisStorage(makeRedis());
+      const key = 'user:alice@example.com';
+
+      for (let i = 1; i <= AUTH_LIMIT; i += 1) {
+        const attempt = await storage.increment(key, AUTH_TTL, AUTH_LIMIT, 0, 'auth');
+        expect(attempt.isBlocked).toBe(false); // attempts 1..10 are allowed
+      }
+      const eleventh = await storage.increment(key, AUTH_TTL, AUTH_LIMIT, 0, 'auth');
+      expect(eleventh.totalHits).toBe(11);
+      expect(eleventh.isBlocked).toBe(true); // 11th attempt is denied
+    });
+
+    it('keys per username — a second username has an independent budget', async () => {
+      const storage = new ThrottlerRedisStorage(makeRedis());
+      // Burn through one user's budget...
+      for (let i = 0; i <= AUTH_LIMIT; i += 1) {
+        await storage.increment('user:alice@example.com', AUTH_TTL, AUTH_LIMIT, 0, 'auth');
+      }
+      // ...a different username's first attempt is still allowed.
+      const otherUser = await storage.increment('user:bob@example.com', AUTH_TTL, AUTH_LIMIT, 0, 'auth');
+      expect(otherUser.isBlocked).toBe(false);
+    });
   });
 });

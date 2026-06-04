@@ -3,6 +3,7 @@ import { Organization, Role, RoleMembership, User } from '@kineticflux/shared-dt
 import { RoleENUM } from '@kineticflux/shared-dto';
 import { FindManyOptions, FindOneOptions, ObjectLiteral, Repository } from 'typeorm';
 import { MembershipService } from './membership.service.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
 // A FindOperator (e.g. In([...])) is recognised by its `_type`/`_value` shape.
 function isInOperator(v: unknown): v is { _type: string; _value: unknown } {
@@ -28,6 +29,7 @@ interface RepoStub<T extends ObjectLiteral> {
   create: jest.Mock;
   update: jest.Mock;
   delete: jest.Mock;
+  increment: jest.Mock;
 }
 
 function repoStub<T extends ObjectLiteral>(rows: T[]): RepoStub<T> {
@@ -47,7 +49,8 @@ function repoStub<T extends ObjectLiteral>(rows: T[]): RepoStub<T> {
   const create = jest.fn((d: Partial<T>): T => ({ ...d }) as T);
   const update = jest.fn(() => Promise.resolve({ affected: 1 }));
   const del = jest.fn(() => Promise.resolve({ affected: 1 }));
-  return { rows, find, findOne, save, create, update, delete: del };
+  const increment = jest.fn(() => Promise.resolve({ affected: 1 }));
+  return { rows, find, findOne, save, create, update, delete: del, increment };
 }
 
 function asRepo<T extends ObjectLiteral>(stub: RepoStub<T>): Repository<T> {
@@ -83,10 +86,12 @@ describe('MembershipService', () => {
     const membershipRepo = repoStub<RoleMembership>([]);
     const membershipReadRepo = repoStub<RoleMembership>(memberships);
     const orgReadRepo = repoStub<Organization>(orgs);
+    const userRepo = repoStub<User>([...users]);
     const userReadRepo = repoStub<User>(users);
     const roleReadRepo = repoStub<Role>(roles);
-    const sut = new MembershipService(asRepo(membershipRepo), asRepo(membershipReadRepo), asRepo(orgReadRepo), asRepo(userReadRepo), asRepo(roleReadRepo));
-    return { sut, membershipRepo };
+    const events = { sendMessage: jest.fn(() => Promise.resolve()), emit: jest.fn(() => true) };
+    const sut = new MembershipService(asRepo(membershipRepo), asRepo(membershipReadRepo), asRepo(orgReadRepo), asRepo(userRepo), asRepo(userReadRepo), asRepo(roleReadRepo), events as unknown as KFEventEmitterV2);
+    return { sut, membershipRepo, userRepo, events };
   }
 
   it('list returns memberships for the given org with joined user + role', async () => {
@@ -157,14 +162,15 @@ describe('MembershipService', () => {
     await expect(sut.create('org-A', { userId: 'u1', roleENUM: RoleENUM.MEMBER })).rejects.toBeInstanceOf(ConflictException);
   });
 
-  it('create succeeds and saves', async () => {
-    const { sut, membershipRepo } = build();
+  it('create succeeds, saves, and emits membership.created', async () => {
+    const { sut, membershipRepo, events } = build();
     await sut.create('org-A', { userId: 'u1', roleENUM: RoleENUM.MEMBER });
     const saved = firstArg<RoleMembership>(membershipRepo.save);
     expect(saved.userId).toBe('u1');
     expect(saved.organizationId).toBe('org-A');
     expect(saved.roleId).toBe('r-member');
     expect(saved.isActive).toBe(true);
+    expect(events.sendMessage).toHaveBeenCalledWith('membership.created', expect.objectContaining({ userId: 'u1', organizationId: 'org-A', roleId: 'r-member' }));
   });
 
   it('update can change role and isActive (stamps deactivatedAt when going inactive)', async () => {
@@ -175,7 +181,7 @@ describe('MembershipService', () => {
       roleId: 'r-member',
       isActive: true,
     } as RoleMembership;
-    const { sut, membershipRepo } = build([m]);
+    const { sut, membershipRepo, userRepo, events } = build([m]);
 
     await sut.update('org-A', 'm1', { isActive: false });
 
@@ -184,7 +190,26 @@ describe('MembershipService', () => {
       isActive: false,
       deactivatedAt: anyDate,
     });
-    expect(membershipRepo.update).toHaveBeenCalledWith({ roleMembershipId: 'm1' }, updateMatcher);
+    // PATTERN-ORGSCOPE: the write WHERE carries organizationId, not bare PK.
+    expect(membershipRepo.update).toHaveBeenCalledWith({ roleMembershipId: 'm1', organizationId: 'org-A' }, updateMatcher);
+    // RBAC revocation: deactivating an active membership bumps the target user's tokenVersion.
+    expect(userRepo.increment).toHaveBeenCalledWith({ userId: 'u1' }, 'tokenVersion', 1);
+    // PATTERN-EVENT (payload mirrors the persisted/read-back row).
+    expect(events.sendMessage).toHaveBeenCalledWith('membership.updated', expect.objectContaining({ roleMembershipId: 'm1', userId: 'u1', organizationId: 'org-A' }));
+  });
+
+  it('update does NOT bump tokenVersion when nothing access-relevant changes', async () => {
+    const m = {
+      roleMembershipId: 'm1',
+      userId: 'u1',
+      organizationId: 'org-A',
+      roleId: 'r-member',
+      isActive: true,
+    } as RoleMembership;
+    const { sut, userRepo } = build([m]);
+    // No role change, no deactivation (re-activating / no-op patch).
+    await sut.update('org-A', 'm1', {});
+    expect(userRepo.increment).not.toHaveBeenCalled();
   });
 
   it('update 404s when membership not in this org', async () => {
@@ -199,18 +224,47 @@ describe('MembershipService', () => {
     await expect(sut.update('org-A', 'm1', { isActive: false })).rejects.toBeInstanceOf(NotFoundException);
   });
 
-  it('delete removes the row', async () => {
+  it('delete soft-deactivates the row (org-scoped), bumps tokenVersion, and emits', async () => {
     const m = {
       roleMembershipId: 'm1',
       userId: 'u1',
       organizationId: 'org-A',
       roleId: 'r-member',
+      isActive: true,
     } as RoleMembership;
-    const { sut, membershipRepo } = build([m]);
+    const { sut, membershipRepo, userRepo, events } = build([m]);
     await sut.delete('org-A', 'm1');
-    expect(membershipRepo.delete).toHaveBeenCalledWith({
+    // Soft-deactivate, not a hard DELETE — and org-scoped WHERE.
+    expect(membershipRepo.delete).not.toHaveBeenCalled();
+    const deactivateMatcher: unknown = expect.objectContaining({ isActive: false, deactivatedAt: expect.any(Date) as unknown });
+    expect(membershipRepo.update).toHaveBeenCalledWith({ roleMembershipId: 'm1', organizationId: 'org-A' }, deactivateMatcher);
+    expect(userRepo.increment).toHaveBeenCalledWith({ userId: 'u1' }, 'tokenVersion', 1);
+    expect(events.sendMessage).toHaveBeenCalledWith('membership.deleted', expect.objectContaining({ roleMembershipId: 'm1', userId: 'u1', organizationId: 'org-A' }));
+  });
+
+  it('delete 404s when membership not in this org', async () => {
+    const m = {
       roleMembershipId: 'm1',
-    });
+      userId: 'u1',
+      organizationId: 'org-X',
+      roleId: 'r-member',
+      isActive: true,
+    } as RoleMembership;
+    const { sut } = build([m]);
+    await expect(sut.delete('org-A', 'm1')).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('delete does NOT bump tokenVersion when the membership was already inactive', async () => {
+    const m = {
+      roleMembershipId: 'm1',
+      userId: 'u1',
+      organizationId: 'org-A',
+      roleId: 'r-member',
+      isActive: false,
+    } as RoleMembership;
+    const { sut, userRepo } = build([m]);
+    await sut.delete('org-A', 'm1');
+    expect(userRepo.increment).not.toHaveBeenCalled();
   });
 
   describe('isMember', () => {

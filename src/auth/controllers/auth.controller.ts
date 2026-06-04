@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Patch, Post, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Patch, Post, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiBearerAuth, ApiCookieAuth, ApiNoContentResponse, ApiOkResponse, ApiOperation, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 
@@ -7,7 +7,7 @@ import { Throttle } from '@nestjs/throttler';
 // global ThrottlerModule registration in AppModule ships a 300/min default
 // for everything else. This is IP-based; a per-username layer is a follow-up.
 const AUTH_THROTTLE = { default: { ttl: 60_000, limit: 10 } } as const;
-import type { CookieOptions, Response } from 'express';
+import type { CookieOptions, Request, Response } from 'express';
 import { ChangePasswordDTO, LoginDTO, LoginResponseDTO, PasswordResetConfirmDTO, PasswordResetRequestDTO, ProfileResponseDTO, UpdateProfileDTO, UserAccessResponseDTO, UserSummaryDTO } from '@kineticflux/shared-dto';
 import { CurrentUser } from '../decorators/user.decorator.js';
 import type { RequestUser } from '../decorators/user.decorator.js';
@@ -19,27 +19,44 @@ import { RefreshTokenGuard } from '../guards/refreshToken.guard.js';
 import { AuthService, BuiltSession } from '../services/auth.service.js';
 import { REFRESH_COOKIE_NAME } from '../strategies/refreshToken.strategy.js';
 
-function refreshCookieOptions(maxAgeMs: number): CookieOptions {
+/**
+ * True when the inbound request reached us over HTTPS. Trusts `req.secure` /
+ * `req.protocol` because `trust proxy` is configured from TRUST_PROXY (see
+ * main.ts) — Express then derives both from the leftmost trusted
+ * `X-Forwarded-Proto`. We also check the header directly as a belt-and-braces
+ * fallback. This is request-driven, NOT NODE_ENV-driven, so the refresh cookie
+ * is marked Secure in EVERY https-served environment (staging, prod, preview)
+ * and left non-Secure only on genuine plain-http requests (local dev).
+ */
+export function isHttpsRequest(req: Request): boolean {
+  if (req.secure) return true;
+  const forwardedProto = req.headers['x-forwarded-proto'];
+  const proto = Array.isArray(forwardedProto) ? forwardedProto[0] : forwardedProto;
+  return typeof proto === 'string' && proto.split(',')[0]?.trim().toLowerCase() === 'https';
+}
+
+function refreshCookieOptions(maxAgeMs: number, req: Request): CookieOptions {
   return {
     httpOnly: true,
     // SECURITY (audit svc-M1): 'strict' blocks the cookie on any cross-site
     // navigation or fetch, including top-level GET. The web app is served from
     // the same origin (or a sibling subdomain via cross-site cookies), so the
-    // login UX is unaffected.
+    // login UX is unaffected. DO NOT weaken — paired with strict CORS this is
+    // the CSRF defense (CLAUDE.md).
     sameSite: 'strict',
-    // L3 (tracker 9.2): mark Secure in every HTTPS-served environment, not only
-    // production. Staging runs over HTTPS too, so a `secure` flag gated on
-    // production alone would have left the refresh cookie sendable over plain
-    // HTTP in staging. Local dev (NODE_ENV=development or unset — start:dev sets
-    // none) serves over http, so it stays non-Secure there.
-    secure: process.env.NODE_ENV === 'production' || process.env.NODE_ENV === 'staging',
+    // SECURITY (W10): mark Secure whenever the request itself arrived over
+    // HTTPS, derived from the request protocol (req.secure / X-Forwarded-Proto)
+    // rather than a NODE_ENV allowlist. A NODE_ENV gate silently dropped Secure
+    // for any https env that wasn't on the list; gating on the actual protocol
+    // is correct in every environment and can't drift.
+    secure: isHttpsRequest(req),
     path: '/auth',
     maxAge: maxAgeMs,
   };
 }
 
-function setRefreshCookie(res: Response, session: BuiltSession): void {
-  res.cookie(REFRESH_COOKIE_NAME, session.refreshToken, refreshCookieOptions(session.refreshMaxAgeMs));
+function setRefreshCookie(res: Response, req: Request, session: BuiltSession): void {
+  res.cookie(REFRESH_COOKIE_NAME, session.refreshToken, refreshCookieOptions(session.refreshMaxAgeMs, req));
 }
 
 function clearRefreshCookie(res: Response): void {
@@ -65,9 +82,9 @@ export class AuthController {
   @ApiOkResponse({ type: LoginResponseDTO, description: 'Authenticated; refresh cookie set.' })
   @ApiUnauthorizedResponse({ description: 'Invalid credentials or inactive account.' })
   @ApiBadRequestResponse({ description: 'Validation failure on the body.' })
-  async login(@Body() dto: LoginDTO, @Res({ passthrough: true }) res: Response): Promise<LoginResponseDTO> {
+  async login(@Body() dto: LoginDTO, @Req() req: Request, @Res({ passthrough: true }) res: Response): Promise<LoginResponseDTO> {
     const session = await this.auth.login(dto);
-    setRefreshCookie(res, session);
+    setRefreshCookie(res, req, session);
     return session.response;
   }
 
@@ -86,13 +103,16 @@ export class AuthController {
   @ApiUnauthorizedResponse({ description: 'Missing, expired, or revoked refresh token.' })
   async refresh(
     @CurrentUser()
-    user: { sub: string; jti: string } | { payload: { sub: string; jti: string } },
+    user: { payload: { sub: string; jti: string } },
+    @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ): Promise<LoginResponseDTO> {
-    // RefreshTokenStrategy.validate returns { payload, rawToken } — pull the payload out either way.
-    const payload = 'payload' in user ? user.payload : user;
+    // RefreshTokenStrategy.validate ALWAYS returns { payload, rawToken } (it is the
+    // sole strategy guarding this route via RefreshTokenGuard → 'jwt-refresh'),
+    // so the param is exactly that single shape — no dual-shape narrowing needed.
+    const { payload } = user;
     const session = await this.auth.refresh({ sub: payload.sub, jti: payload.jti });
-    setRefreshCookie(res, session);
+    setRefreshCookie(res, req, session);
     return session.response;
   }
 
@@ -109,10 +129,11 @@ export class AuthController {
   @ApiUnauthorizedResponse({ description: 'Missing or invalid refresh token.' })
   async logout(
     @CurrentUser()
-    user: { sub: string; jti: string } | { payload: { sub: string; jti: string } },
+    user: { payload: { sub: string; jti: string } },
     @Res({ passthrough: true }) res: Response,
   ): Promise<void> {
-    const payload = 'payload' in user ? user.payload : user;
+    // Same single { payload, rawToken } shape from RefreshTokenStrategy.validate.
+    const { payload } = user;
     await this.auth.logout({ sub: payload.sub, jti: payload.jti });
     clearRefreshCookie(res);
   }

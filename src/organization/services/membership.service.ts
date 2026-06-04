@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { InjectRepository } from '@nestjs/typeorm';
 import { CreateMembershipDTO, Organization, Role, RoleENUM, RoleMembership, UpdateMembershipDTO, User } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
 const PLATFORM_ROLES: ReadonlySet<RoleENUM> = new Set([RoleENUM.PLATFORM_ADMIN, RoleENUM.SUPER_ADMIN]);
 
@@ -63,10 +64,13 @@ export class MembershipService {
     private readonly membershipReadRepo: Repository<RoleMembership>,
     @InjectRepository(Organization, 'read')
     private readonly orgReadRepo: Repository<Organization>,
+    @InjectRepository(User)
+    private readonly userRepo: Repository<User>,
     @InjectRepository(User, 'read')
     private readonly userReadRepo: Repository<User>,
     @InjectRepository(Role, 'read')
     private readonly roleReadRepo: Repository<Role>,
+    private readonly events: KFEventEmitterV2,
   ) {}
 
   async list(organizationId: string): Promise<OrgMembershipResponse[]> {
@@ -99,7 +103,7 @@ export class MembershipService {
     });
     if (dup) throw new ConflictException(`User ${dto.userId} already has active membership in ${organizationId}.`);
 
-    return this.membershipRepo.save(
+    const saved = await this.membershipRepo.save(
       this.membershipRepo.create({
         userId: dto.userId,
         organizationId,
@@ -107,17 +111,30 @@ export class MembershipService {
         isActive: true,
       }),
     );
+    // PATTERN-EVENT: a membership grant changes the user's effective access in
+    // this org; downstream consumers (audit log, cache invalidation) need it.
+    await this.events.sendMessage('membership.created', {
+      roleMembershipId: saved.roleMembershipId,
+      userId: saved.userId,
+      organizationId,
+      roleId: saved.roleId,
+    });
+    return saved;
   }
 
   async update(organizationId: string, roleMembershipId: string, dto: UpdateMembershipDTO): Promise<RoleMembership> {
+    // PATTERN-ORGSCOPE: org-scope the lookup directly (predicate in the WHERE,
+    // not a post-fetch code check) so a bare-PK match can't surface another
+    // org's row.
     const m = await this.membershipReadRepo.findOne({
-      where: { roleMembershipId },
+      where: { roleMembershipId, organizationId },
     });
-    if (!m || m.organizationId !== organizationId) {
+    if (!m) {
       throw new NotFoundException(`Membership not found: ${roleMembershipId}`);
     }
 
     const patch: { roleId?: string; isActive?: boolean; deactivatedAt?: Date } = {};
+    let roleChanged = false;
     if (dto.roleENUM !== undefined) {
       if (PLATFORM_ROLES.has(dto.roleENUM)) {
         throw new BadRequestException(`Role ${dto.roleENUM} is platform-scoped.`);
@@ -127,28 +144,72 @@ export class MembershipService {
       });
       if (!role) throw new NotFoundException(`Role ${dto.roleENUM} not seeded.`);
       patch.roleId = role.roleId;
+      roleChanged = role.roleId !== m.roleId;
     }
+    let deactivated = false;
     if (dto.isActive !== undefined) {
       patch.isActive = dto.isActive;
-      if (!dto.isActive) patch.deactivatedAt = new Date();
+      if (!dto.isActive) {
+        patch.deactivatedAt = new Date();
+        deactivated = m.isActive; // only counts as a deactivation if it was active
+      }
     }
 
-    await this.membershipRepo.update({ roleMembershipId }, patch);
+    // PATTERN-ORGSCOPE: org-scope the write itself — a bare-PK update could
+    // touch another org's row if the read-replica pre-check is stale/raced.
+    await this.membershipRepo.update({ roleMembershipId, organizationId }, patch);
+
+    // RBAC revocation (H1/W3/W14): a role change OR a deactivation alters the
+    // target user's effective permissions. Bump their tokenVersion so existing
+    // access tokens are rejected on the user's NEXT request (they re-derive
+    // permissions via /auth/refresh_token rather than waiting out the access TTL).
+    // Mirrors AdminUserService.revokePlatformRole's increment.
+    if (roleChanged || deactivated) {
+      await this.userRepo.increment({ userId: m.userId }, 'tokenVersion', 1);
+    }
+
     const refreshed = await this.membershipReadRepo.findOne({
-      where: { roleMembershipId },
+      where: { roleMembershipId, organizationId },
     });
     if (!refreshed) throw new NotFoundException(`Membership disappeared: ${roleMembershipId}`);
+    // PATTERN-EVENT
+    await this.events.sendMessage('membership.updated', {
+      roleMembershipId: refreshed.roleMembershipId,
+      userId: refreshed.userId,
+      organizationId,
+      roleId: refreshed.roleId,
+      isActive: refreshed.isActive,
+    });
     return refreshed;
   }
 
   async delete(organizationId: string, roleMembershipId: string): Promise<void> {
+    // PATTERN-ORGSCOPE: org-scope the lookup directly so a bare-PK match can't
+    // surface another org's row.
     const m = await this.membershipReadRepo.findOne({
-      where: { roleMembershipId },
+      where: { roleMembershipId, organizationId },
     });
-    if (!m || m.organizationId !== organizationId) {
+    if (!m) {
       throw new NotFoundException(`Membership not found: ${roleMembershipId}`);
     }
-    await this.membershipRepo.delete({ roleMembershipId });
+    // Soft-deactivate (the entity carries isActive + deactivatedAt) rather than a
+    // hard DELETE: preserves the audit trail of who held what, and keeps the row
+    // for downstream consumers — consistent with revokePlatformRole. The write is
+    // org-scoped so a bare-PK update can't touch another org's row.
+    await this.membershipRepo.update({ roleMembershipId, organizationId }, { isActive: false, deactivatedAt: new Date() });
+    // RBAC revocation: removing a membership strips the user's access in this
+    // org; bump tokenVersion so outstanding access tokens are rejected on the
+    // next request. Only meaningful when the membership was still active.
+    if (m.isActive) {
+      await this.userRepo.increment({ userId: m.userId }, 'tokenVersion', 1);
+    }
+    // PATTERN-EVENT
+    await this.events.sendMessage('membership.deleted', {
+      roleMembershipId: m.roleMembershipId,
+      userId: m.userId,
+      organizationId,
+      roleId: m.roleId,
+    });
   }
 
   /**

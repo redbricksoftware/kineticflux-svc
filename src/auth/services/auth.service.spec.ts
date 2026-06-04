@@ -29,6 +29,19 @@ function fakeMailer(): { send: jest.Mock } {
 }
 
 /**
+ * Drain the microtask queue. requestPasswordReset now dispatches the token
+ * persist + email send FIRE-AND-FORGET (not awaited) so the request path is
+ * wall-clock equivalent for known/unknown users (anti-enumeration). The
+ * dispatch chain is two resolved-promise turns (userRepo.update → mailer.send),
+ * so a couple of macrotask ticks let it settle before we assert on it.
+ */
+async function flushAsyncDispatch(): Promise<void> {
+  for (let i = 0; i < 5; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+/**
  * Return the `argIndex`-th argument of the `callIndex`-th call to a `jest.Mock`,
  * typed as the caller-declared shape — avoids the `no-unsafe-member-access`
  * cascade from reading `mock.calls[0][0].field` (calls is `any[][]`).
@@ -543,6 +556,7 @@ describe('AuthService.requestPasswordReset', () => {
     const before = Date.now();
     await sut.requestPasswordReset({ emailOrUserName: 'a@b' });
     const after = Date.now();
+    await flushAsyncDispatch(); // let the fire-and-forget persist + email settle
 
     // bcrypt.hash called once with a UUID-shaped plaintext and the standard rounds
     expect(fakeBcrypt.hash).toHaveBeenCalledTimes(1);
@@ -579,6 +593,7 @@ describe('AuthService.requestPasswordReset', () => {
     } as User;
 
     await sut.requestPasswordReset({ emailOrUserName: 'a@b' });
+    await flushAsyncDispatch();
 
     expect(userRepo.update).toHaveBeenCalledTimes(1);
     const payload = callArg<{ passwordResetCodeHash: string }>(userRepo.update, 1);
@@ -598,12 +613,55 @@ describe('AuthService.requestPasswordReset', () => {
     } as User;
 
     await sut.requestPasswordReset({ emailOrUserName: 'a@b' });
+    await flushAsyncDispatch();
 
     const params = callArg<{ to: string; subject: string; body: string }>(mailer.send, 0);
     expect(params.to).toBe('a@b');
     expect(params.subject).toContain('Reset');
     expect(params.body).toMatch(/http:\/\/test\.local\/reset\?token=u1\.[0-9a-f-]{36}/);
     expect(params.body).toContain('expires in 1 hour');
+  });
+
+  it('dispatches the email FIRE-AND-FORGET — request does not await the persist/send chain (timing parity vs unknown user)', async () => {
+    const { sut, userSvc, userRepo, mailer } = build();
+    userSvc.user = { userId: 'u1', emailOrUserName: 'a@b', name: 'A', tokenVersion: 0, isAccountActive: true } as User;
+
+    // Gate the DB persist on a deferred we control. The email send sits BEHIND
+    // this awaited persist inside the fire-and-forget dispatch. If the request
+    // path awaited the chain, requestPasswordReset would hang until we release
+    // the deferred; instead it resolves immediately and mailer.send has not run
+    // — proving neither the DB write nor the SMTP round-trip can move the
+    // response time and leak account existence.
+    let releaseUpdate: () => void = () => undefined;
+    const updateGate = new Promise<{ affected: number }>((resolve) => {
+      releaseUpdate = () => resolve({ affected: 1 });
+    });
+    (userRepo.update as jest.Mock).mockReturnValueOnce(updateGate);
+
+    await sut.requestPasswordReset({ emailOrUserName: 'a@b' }); // resolves WITHOUT awaiting the gated chain
+    expect(mailer.send).not.toHaveBeenCalled();
+
+    // Release the persist; the chain now completes out of the request path.
+    releaseUpdate();
+    await flushAsyncDispatch();
+    expect(userRepo.update).toHaveBeenCalledTimes(1);
+    expect(mailer.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('both known and unknown branches perform exactly one bcrypt.hash (cost parity)', async () => {
+    const { sut, userSvc } = build();
+    // Unknown user → dummy hash only.
+    userSvc.user = null;
+    await sut.requestPasswordReset({ emailOrUserName: 'nobody@example.com' });
+    expect(fakeBcrypt.hash).toHaveBeenCalledTimes(1);
+
+    fakeBcrypt.hash.mockClear();
+
+    // Known user → exactly one real token hash in the request path.
+    userSvc.user = { userId: 'u1', emailOrUserName: 'a@b', name: 'A', tokenVersion: 0, isAccountActive: true } as User;
+    await sut.requestPasswordReset({ emailOrUserName: 'a@b' });
+    expect(fakeBcrypt.hash).toHaveBeenCalledTimes(1);
+    await flushAsyncDispatch();
   });
 });
 
@@ -817,6 +875,18 @@ describe('AuthService.updateProfile / getProfile / getUserAccess', () => {
     expect(userRepo.update).toHaveBeenCalledWith({ userId: 'u1' }, { name: 'A2', preferredTheme: 'dark' });
     expect(out.name).toBe('A2');
     expect(out.preferredTheme).toBe('dark');
+  });
+
+  it('updateProfile maps only the allowed fields — an unexpected key is NOT written (no mass-assignment)', async () => {
+    const { sut, userRepo } = build();
+    // A rogue field that passed validation (e.g. forbidNonWhitelisted off) must
+    // never reach the row. Explicit field-by-field mapping drops it.
+    await sut.updateProfile('u1', { name: 'A2', isAccountActive: false, tokenVersion: 999, hashedPassword: 'pwn' } as unknown as Parameters<typeof sut.updateProfile>[1]);
+    const patch = callArg<Record<string, unknown>>(userRepo.update, 1);
+    expect(patch).toEqual({ name: 'A2' });
+    expect(patch).not.toHaveProperty('isAccountActive');
+    expect(patch).not.toHaveProperty('tokenVersion');
+    expect(patch).not.toHaveProperty('hashedPassword');
   });
 
   it('getProfile returns user + memberships', async () => {

@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import { JwtService, JwtSignOptions } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
@@ -79,6 +79,8 @@ function expiresInToMs(spec: string): number {
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
+
   constructor(
     private readonly userService: UserService,
     @InjectRepository(User) private readonly userRepo: Repository<User>,
@@ -119,8 +121,10 @@ export class AuthService {
         const upgraded = await bcrypt.hash(dto.password, PASSWORD_HASH_TARGET_ROUNDS);
         await this.userRepo.update({ userId: user.userId }, { hashedPassword: upgraded });
       }
-    } catch {
-      // ignore — never block login on a rehash bookkeeping error
+    } catch (err) {
+      // Never block login on a rehash bookkeeping error — but surface it.
+      // Identifiers only (PATTERN-NOLOG-SECRET — no password / hash).
+      this.logger.warn(`bcrypt rehash on login skipped for userId=${user.userId}: ${err instanceof Error ? err.message : 'unknown error'}`);
     }
     return this.buildSession(user);
   }
@@ -171,9 +175,14 @@ export class AuthService {
 
   async requestPasswordReset(dto: PasswordResetRequestDTO): Promise<void> {
     const user = await this.userService.findActiveByEmail(dto.emailOrUserName);
-    // SECURITY (audit svc-M5): always perform a bcrypt.hash on the unknown-
-    // user branch so its wall-clock time matches the matched-user branch.
-    // Without this, response timing leaks whether the email is registered.
+    // SECURITY (audit svc-M5 + W10): the request path must be wall-clock
+    // equivalent whether or not the email maps to a real account, otherwise
+    // response timing leaks which emails are registered (user enumeration).
+    // Both branches perform exactly ONE bcrypt.hash (the dominant cost). The
+    // token persistence + email delivery on the known branch are dispatched
+    // fire-and-forget (NOT awaited), so neither the DB write nor the SMTP
+    // round-trip — both of which are absent on the unknown branch — can move
+    // the response time. The endpoint always returns 204 regardless.
     if (!user) {
       await bcrypt.hash(DUMMY_RESET_HASH_INPUT, REFRESH_BCRYPT_ROUNDS);
       return;
@@ -183,19 +192,31 @@ export class AuthService {
     const passwordResetCodeHash = await bcrypt.hash(plaintext, REFRESH_BCRYPT_ROUNDS);
     const passwordResetCodeExpiresAt = new Date(Date.now() + PASSWORD_RESET_TTL_MS);
 
-    await this.userRepo.update(
-      { userId: user.userId },
-      {
-        passwordResetCodeHash,
-        passwordResetCodeExpiresAt,
-      },
-    );
+    // Fire-and-forget: persist the reset token then send the email out of the
+    // request path. Awaiting these would add the DB-write + SMTP latency only on
+    // the known-user branch and reintroduce the timing oracle. Failures are
+    // logged with identifiers only (PATTERN-NOLOG-SECRET — never the token).
+    void this.dispatchPasswordResetEmail(user.userId, user.emailOrUserName, passwordResetCodeHash, passwordResetCodeExpiresAt, plaintext);
+  }
 
-    await this.mailer.send({
-      to: user.emailOrUserName,
-      subject: 'Reset your Kinetic Flux password',
-      body: `Click to reset your password: ${this.webBaseUrl}/reset?token=${user.userId}.${plaintext}\n\n` + `This link expires in 1 hour. If you didn't request this, ignore this email.`,
-    });
+  private async dispatchPasswordResetEmail(userId: string, emailOrUserName: string, passwordResetCodeHash: string, passwordResetCodeExpiresAt: Date, plaintext: string): Promise<void> {
+    try {
+      await this.userRepo.update(
+        { userId },
+        {
+          passwordResetCodeHash,
+          passwordResetCodeExpiresAt,
+        },
+      );
+      await this.mailer.send({
+        to: emailOrUserName,
+        subject: 'Reset your Kinetic Flux password',
+        body: `Click to reset your password: ${this.webBaseUrl}/reset?token=${userId}.${plaintext}\n\n` + `This link expires in 1 hour. If you didn't request this, ignore this email.`,
+      });
+    } catch (err) {
+      // Identifiers only — never the reset token or hash.
+      this.logger.warn(`password-reset dispatch failed for userId=${userId}: ${err instanceof Error ? err.message : 'unknown error'}`);
+    }
   }
 
   async confirmPasswordReset(dto: PasswordResetConfirmDTO): Promise<void> {
@@ -290,7 +311,21 @@ export class AuthService {
   }
 
   async updateProfile(userId: string, dto: UpdateProfileDTO): Promise<UserSummaryDTO> {
-    await this.userRepo.update({ userId }, { ...dto } as QueryDeepPartialEntity<User>);
+    // Map the allowed fields EXPLICITLY (field-by-field) rather than spreading
+    // the DTO — a spread+cast would write any extra key that slipped past
+    // validation straight onto the User row (mass-assignment). Only these four
+    // profile fields are user-editable here.
+    const patch: Pick<Partial<User>, 'name' | 'preferredLanguage' | 'preferredTheme' | 'notificationPreferences'> = {};
+    if (dto.name !== undefined) patch.name = dto.name;
+    if (dto.preferredLanguage !== undefined) patch.preferredLanguage = dto.preferredLanguage;
+    if (dto.preferredTheme !== undefined) patch.preferredTheme = dto.preferredTheme;
+    if (dto.notificationPreferences !== undefined) patch.notificationPreferences = dto.notificationPreferences;
+    // Entity-typed partial cast to QueryDeepPartialEntity at the repo boundary —
+    // TypeORM deep-partials the `Record<string,unknown>` jsonb column into an
+    // incompatible shape otherwise. Same boundary-cast convention as
+    // flowRunVertexResult.service.ts; the safety property (explicit allow-listed
+    // fields, no spread/mass-assignment) is enforced by `patch` above, not the cast.
+    await this.userRepo.update({ userId }, patch as QueryDeepPartialEntity<User>);
     const refreshed = await this.userService.findActiveById(userId);
     if (!refreshed) throw new UnauthorizedException();
     return this.toSummary(refreshed);
