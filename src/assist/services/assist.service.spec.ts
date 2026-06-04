@@ -301,6 +301,63 @@ describe('AssistService — greet/load/reset', () => {
       await svc.reset('org-1', 'flow-1', 'user-1');
       await expect(svc.greet('org-1', 'flow-1', 'user-1')).resolves.toBeTruthy();
     });
+
+    // ASMISC-3: getOrCreateActive (the gate for greet/sendUserMessage) must read
+    // from the WRITER, not the read replica. Simulate replica lag: the read repo
+    // never sees the active row, the writer does. The fix means the second caller
+    // reuses the existing conversation (no duplicate create → no 23505) because
+    // the pre-write existence check now hits the writer.
+    it('getOrCreateActive reads from the writer so replica lag cannot duplicate-create (ASMISC-3)', async () => {
+      const writerRepos = fakeRepoFactory();
+      // Replica that ALWAYS reports no active conversation (worst-case lag).
+      const laggyReadRepo = {
+        findOne: () => Promise.resolve(undefined),
+        find: () => Promise.resolve([]),
+        save: writerRepos.conv.save,
+      };
+      const localEvents: Array<{ name: string; payload: unknown }> = [];
+      const localEmitter = {
+        emit: (name: string, payload: unknown) => {
+          localEvents.push({ name, payload });
+          return true;
+        },
+      };
+      const svcSplit = new AssistService(
+        writerRepos.conv as unknown as Repository<AssistConversation>, // convRepo (writer)
+        laggyReadRepo as unknown as Repository<AssistConversation>, // convRepoRead (laggy replica)
+        writerRepos.msg as unknown as Repository<AssistMessage>, // msgRepo (writer)
+        writerRepos.msg as unknown as Repository<AssistMessage>, // msgRepoRead
+        localEmitter as unknown as KFEventEmitterV2,
+        {} as unknown as CostCalculatorService,
+        {} as unknown as CanvasSummaryService,
+        fakeFlowTemplateContext(),
+        {} as unknown as AssistStreamService,
+        fakeFlowsService(),
+        fakeTemplatesService(),
+        {} as unknown as SecretRefsServiceP,
+        {} as unknown as ComponentsServiceP,
+        {} as unknown as ComponentAIMetadataServiceP,
+        {} as unknown as ConnectorInstanceServiceP,
+        defaultOkResolver,
+        {} as unknown as ConnectorRegistryServiceP,
+        null as unknown as BudgetGate,
+      );
+
+      // First greet creates the conversation.
+      await svcSplit.greet('org-1', 'flow-1', 'user-1');
+      const createdCount = localEvents.filter((e) => e.name === 'assist.conversation.created').length;
+      expect(createdCount).toBe(1);
+      expect(writerRepos.conversations.filter((c) => !c.archived)).toHaveLength(1);
+
+      // A concurrent-style second greet: even though the read replica still
+      // reports no active row (lag), getOrCreateActive consults the writer and
+      // reuses the existing conversation → exactly ONE create event total, ONE
+      // active row. (It then ConflictExceptions on the already-greeted check —
+      // that is the duplicate-greeting guard, NOT a duplicate conversation.)
+      await expect(svcSplit.greet('org-1', 'flow-1', 'user-1')).rejects.toThrow(ConflictException);
+      expect(localEvents.filter((e) => e.name === 'assist.conversation.created')).toHaveLength(1);
+      expect(writerRepos.conversations.filter((c) => !c.archived)).toHaveLength(1);
+    });
   });
 
   describe('loadConversation', () => {
@@ -1503,16 +1560,19 @@ describe('AssistService — resolveOrThrow returns baseUrl for Ollama', () => {
   });
 });
 
-// ─── getOrCreateActive read-replica isolation (#13b) ─────────────────────────
+// ─── getOrCreateActive uses the WRITER for the constrained-insert gate (ASMISC-3) ─
 
-describe('AssistService — getOrCreateActive uses read replica (#13b)', () => {
-  it('existence check in getOrCreateActive queries convRepoRead, not convRepo (write)', async () => {
+describe('AssistService — getOrCreateActive uses the writer (ASMISC-3)', () => {
+  it('existence check in getOrCreateActive queries convRepo (write), not convRepoRead', async () => {
+    // ASMISC-3 reversal of #13b: the pre-write existence check gates the
+    // partial-unique INSERT, so it MUST read the writer (replica lag would
+    // otherwise let two callers both miss the active row → 23505 → 500).
     const convWrite = {
-      findOne: jest.fn(),
+      findOne: jest.fn().mockResolvedValue(null), // nothing found → triggers create path
       save: jest.fn().mockResolvedValue({ id: 'c-new', organizationId: 'org-1', flowId: 'flow-1', createdByUserId: 'u-1', greeted: false, archived: false, createdAt: new Date(), updatedAt: new Date() }),
     };
     const convRead = {
-      findOne: jest.fn().mockResolvedValue(null), // nothing found → triggers create path
+      findOne: jest.fn(),
     };
     const msgWrite = {
       save: jest.fn().mockResolvedValue({ id: 'm-1', conversationId: 'c-new', organizationId: 'org-1', role: AssistMessageRoleENUM.ASSISTANT, blocks: [], createdAt: new Date(), inputTokens: null, outputTokens: null, costUsd: null, modelId: null }),
@@ -1541,11 +1601,11 @@ describe('AssistService — getOrCreateActive uses read replica (#13b)', () => {
       null as unknown as BudgetGate,
     );
 
-    // greet() → getOrCreateActive() → findOne on the read replica
+    // greet() → getOrCreateActive() → findOne on the WRITER
     await svcUnderTest.greet('org-1', 'flow-1', 'u-1');
 
-    expect(convRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { organizationId: 'org-1', flowId: 'flow-1', archived: false } }));
-    // The write repo's findOne must NOT be called for the existence check
-    expect(convWrite.findOne).not.toHaveBeenCalled();
+    expect(convWrite.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { organizationId: 'org-1', flowId: 'flow-1', archived: false } }));
+    // The read replica must NOT be used for the constrained-insert existence gate.
+    expect(convRead.findOne).not.toHaveBeenCalled();
   });
 });

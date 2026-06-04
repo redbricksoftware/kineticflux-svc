@@ -621,7 +621,14 @@ export class AssistService {
   // ─── helpers ─────────────────────────────────────────────────────────────────
 
   private async getOrCreateActive(orgId: string, flowId: string, actorUserId: string): Promise<AssistConversation> {
-    const existing = await this.convRepoRead.findOne({
+    // Writer (NOT read replica): this read gates the uniqueness-constrained
+    // INSERT in createConversation against the partial unique index
+    // (organizationId, flowId) WHERE archived=false. Under replica lag two
+    // concurrent sendUserMessage/greet callers would both miss the active row
+    // → both INSERT → 23505 → uncaught 500. Same constrained-insert gate as
+    // reset() at L186 (see its comment); Hard Rule 1's "replica for pre-write
+    // reads" exception applies only when the read does NOT gate such an INSERT.
+    const existing = await this.convRepo.findOne({
       where: { organizationId: orgId, flowId, archived: false },
     });
     if (existing) return existing;
