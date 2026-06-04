@@ -121,10 +121,16 @@ export class PayloadOffloadService {
     return key;
   }
 
-  // NOTE (S5): flowRunId is optional here because there are currently no callers
-  // that have a runId at the resolve/presignedUrl call site (both are wired for
-  // future runner→svc payload-fetch). When the runner integration lands, make
-  // flowRunId REQUIRED in both signatures to close the intra-org IDOR window.
+  // NOTE (S5 / svc-flows-runs-10): flowRunId is optional here because there are
+  // currently no callers that have a runId at the resolve/presignedUrl call site
+  // (both are wired for a future runner→svc payload-fetch). The org segment is
+  // ALWAYS enforced by keyForOrg (closes the cross-org IDOR); the run segment is
+  // only enforced when flowRunId is passed.
+  // TODO(svc-flows-runs-10): make flowRunId REQUIRED in BOTH resolve() and
+  // presignedUrl() when the runner→svc payload-fetch controller is wired — that
+  // closes the residual intra-org IDOR (one org member addressing another run's
+  // payload in the same org). Until then, NO external route exposes these methods;
+  // before adding any route, verify both callers pass flowRunId.
   async resolve(organizationId: string, ref: { [OFFLOAD_REF_KEY]: string; sizeBytes: number }, flowRunId?: string): Promise<unknown> {
     if (!this.client || !this.bucket) {
       throw new Error('Payload offload not configured');

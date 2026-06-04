@@ -135,6 +135,22 @@ describe('PayloadOffloadService', () => {
       expect(send).not.toHaveBeenCalled();
     });
 
+    it('refuses an intra-org $ref whose run segment does not match the supplied flowRunId (svc-flows-runs-10)', async () => {
+      const send = jest.fn();
+      // @ts-expect-error — overriding private fields for the test
+      service.client = { send };
+      // @ts-expect-error — overriding private fields for the test
+      service.bucket = 'test-bucket';
+
+      // Same org, but the ref points at run-1 while the caller passes run-2.
+      const sameOrgOtherRun = { [OFFLOAD_REF_KEY]: 's3://test-bucket/payloads/org-A/run-1/result.json.gz', sizeBytes: 100 };
+      await expect(service.resolve('org-A', sameOrgOtherRun, 'run-2')).rejects.toMatchObject({
+        status: 403,
+        response: { code: 'PAYLOAD_OFFLOAD_REF_RUN_MISMATCH' },
+      });
+      expect(send).not.toHaveBeenCalled();
+    });
+
     it('resolves a same-org ref (happy path)', async () => {
       const gz = (await import('node:zlib')).gzipSync(JSON.stringify({ ok: true }));
       const stubClient = {
