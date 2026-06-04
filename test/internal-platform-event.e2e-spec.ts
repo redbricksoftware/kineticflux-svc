@@ -23,11 +23,13 @@
  *   platform-level RoleMembership (organizationId IS NULL). seedMultiOrg
  *   creates this row for seeded.platformAdmin, so we use that user.
  */
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
+import express from 'express';
 import { AppModule } from '../src/app.module.js';
 import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
 import { httpServer, jsonBody, internalHmacHeaders } from './helpers/http.js';
@@ -36,10 +38,10 @@ const INTERNAL_TOKEN = 'e2e-internal-platform-event-token';
 const INTERNAL_PATH = '/internal/platform-event';
 
 /** Shorthand: build the Authorization + HMAC headers for a signed internal POST. */
-function internalHeaders(): Record<string, string> {
+function internalHeaders(body: unknown): Record<string, string> {
   return {
     Authorization: `Bearer ${INTERNAL_TOKEN}`,
-    ...internalHmacHeaders(INTERNAL_TOKEN, 'POST', INTERNAL_PATH),
+    ...internalHmacHeaders(INTERNAL_TOKEN, 'POST', INTERNAL_PATH, body),
   };
 }
 
@@ -58,8 +60,13 @@ describe('POST /internal/platform-event (e2e)', () => {
       imports: [AppModule],
     }).compile();
 
-    app = moduleRef.createNestApplication();
+    app = moduleRef.createNestApplication({ bodyParser: false });
     app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    // Install rawBody capture so InternalRunnerGuard can verify the v2 HMAC body-binding.
+    const captureRawBody = (req: IncomingMessage & { rawBody?: Buffer }, _res: ServerResponse, buf: Buffer): void => {
+      req.rawBody = Buffer.from(buf);
+    };
+    app.use(express.json({ verify: captureRawBody }));
     await app.init();
 
     ds = moduleRef.get(DataSource);
@@ -113,29 +120,31 @@ describe('POST /internal/platform-event (e2e)', () => {
 
   describe('valid body — accepted', () => {
     it('204 — minimal valid body (no organizationId)', async () => {
+      const reqBody = {
+        eventName: 'token.budget.exceeded',
+        payload: { amountCents: 5000 },
+        occurredAt: new Date().toISOString(),
+      };
       await request(httpServer(app))
         .post('/internal/platform-event')
-        .set(internalHeaders())
-        .send({
-          eventName: 'token.budget.exceeded',
-          payload: { amountCents: 5000 },
-          occurredAt: new Date().toISOString(),
-        })
+        .set(internalHeaders(reqBody))
+        .send(reqBody)
         .expect(204);
     });
 
     it('204 — full body with organizationId and actorUserId', async () => {
       // Use real UUID v4 values — class-validator @IsUUID() rejects all-zeros UUIDs.
+      const reqBody = {
+        eventName: 'eval.run.completed',
+        organizationId: '3d3ef5c7-edd7-456e-b4aa-5dba5da04e47',
+        actorUserId: 'a1b2c3d4-e5f6-4789-abcd-ef0123456789',
+        payload: { runId: 'r1', durationMs: 300 },
+        occurredAt: new Date().toISOString(),
+      };
       await request(httpServer(app))
         .post('/internal/platform-event')
-        .set(internalHeaders())
-        .send({
-          eventName: 'eval.run.completed',
-          organizationId: '3d3ef5c7-edd7-456e-b4aa-5dba5da04e47',
-          actorUserId: 'a1b2c3d4-e5f6-4789-abcd-ef0123456789',
-          payload: { runId: 'r1', durationMs: 300 },
-          occurredAt: new Date().toISOString(),
-        })
+        .set(internalHeaders(reqBody))
+        .send(reqBody)
         .expect(204);
     });
   });
@@ -160,50 +169,54 @@ describe('POST /internal/platform-event (e2e)', () => {
     // explicitly documents the reserved prefix, and test that a valid-regex name
     // NOT starting with that prefix is accepted (204).
     it('400 — event name with uppercase letters does not match regex', async () => {
+      const reqBody = {
+        eventName: 'Token.Budget.Exceeded',
+        payload: {},
+        occurredAt: new Date().toISOString(),
+      };
       await request(httpServer(app))
         .post('/internal/platform-event')
-        .set(internalHeaders())
-        .send({
-          eventName: 'Token.Budget.Exceeded',
-          payload: {},
-          occurredAt: new Date().toISOString(),
-        })
+        .set(internalHeaders(reqBody))
+        .send(reqBody)
         .expect(400);
     });
 
     it('400 — event name with only one segment (no dot)', async () => {
+      const reqBody = {
+        eventName: 'nodot',
+        payload: {},
+        occurredAt: new Date().toISOString(),
+      };
       await request(httpServer(app))
         .post('/internal/platform-event')
-        .set(internalHeaders())
-        .send({
-          eventName: 'nodot',
-          payload: {},
-          occurredAt: new Date().toISOString(),
-        })
+        .set(internalHeaders(reqBody))
+        .send(reqBody)
         .expect(400);
     });
 
     it('400 — event name with four segments (too many dots)', async () => {
+      const reqBody = {
+        eventName: 'token.budget.limit.exceeded',
+        payload: {},
+        occurredAt: new Date().toISOString(),
+      };
       await request(httpServer(app))
         .post('/internal/platform-event')
-        .set(internalHeaders())
-        .send({
-          eventName: 'token.budget.limit.exceeded',
-          payload: {},
-          occurredAt: new Date().toISOString(),
-        })
+        .set(internalHeaders(reqBody))
+        .send(reqBody)
         .expect(400);
     });
 
     it('204 — three-segment event name is accepted by the regex', async () => {
+      const reqBody = {
+        eventName: 'token.budget.exceeded',
+        payload: {},
+        occurredAt: new Date().toISOString(),
+      };
       await request(httpServer(app))
         .post('/internal/platform-event')
-        .set(internalHeaders())
-        .send({
-          eventName: 'token.budget.exceeded',
-          payload: {},
-          occurredAt: new Date().toISOString(),
-        })
+        .set(internalHeaders(reqBody))
+        .send(reqBody)
         .expect(204);
     });
   });
@@ -215,15 +228,16 @@ describe('POST /internal/platform-event (e2e)', () => {
   describe('clock-skew validation', () => {
     it('400 — occurredAt more than 5 minutes in the future', async () => {
       const futureTs = new Date(Date.now() + 6 * 60_000).toISOString();
+      const reqBody = {
+        eventName: 'token.budget.exceeded',
+        payload: {},
+        occurredAt: futureTs,
+      };
 
       const res = await request(httpServer(app))
         .post('/internal/platform-event')
-        .set(internalHeaders())
-        .send({
-          eventName: 'token.budget.exceeded',
-          payload: {},
-          occurredAt: futureTs,
-        })
+        .set(internalHeaders(reqBody))
+        .send(reqBody)
         .expect(400);
 
       const body = jsonBody<{ code?: string; message?: string }>(res);
@@ -232,15 +246,16 @@ describe('POST /internal/platform-event (e2e)', () => {
 
     it('400 — occurredAt more than 5 minutes in the past', async () => {
       const pastTs = new Date(Date.now() - 6 * 60_000).toISOString();
+      const reqBody = {
+        eventName: 'token.budget.exceeded',
+        payload: {},
+        occurredAt: pastTs,
+      };
 
       const res = await request(httpServer(app))
         .post('/internal/platform-event')
-        .set(internalHeaders())
-        .send({
-          eventName: 'token.budget.exceeded',
-          payload: {},
-          occurredAt: pastTs,
-        })
+        .set(internalHeaders(reqBody))
+        .send(reqBody)
         .expect(400);
 
       const body = jsonBody<{ code?: string; message?: string }>(res);
@@ -248,14 +263,15 @@ describe('POST /internal/platform-event (e2e)', () => {
     });
 
     it('204 — occurredAt exactly at now (zero skew)', async () => {
+      const reqBody = {
+        eventName: 'token.budget.exceeded',
+        payload: {},
+        occurredAt: new Date().toISOString(),
+      };
       await request(httpServer(app))
         .post('/internal/platform-event')
-        .set(internalHeaders())
-        .send({
-          eventName: 'token.budget.exceeded',
-          payload: {},
-          occurredAt: new Date().toISOString(),
-        })
+        .set(internalHeaders(reqBody))
+        .send(reqBody)
         .expect(204);
     });
   });
@@ -266,50 +282,54 @@ describe('POST /internal/platform-event (e2e)', () => {
 
   describe('missing required fields', () => {
     it('400 — missing payload field', async () => {
+      const reqBody = {
+        eventName: 'token.budget.exceeded',
+        occurredAt: new Date().toISOString(),
+        // payload intentionally omitted
+      };
       await request(httpServer(app))
         .post('/internal/platform-event')
-        .set(internalHeaders())
-        .send({
-          eventName: 'token.budget.exceeded',
-          occurredAt: new Date().toISOString(),
-          // payload intentionally omitted
-        })
+        .set(internalHeaders(reqBody))
+        .send(reqBody)
         .expect(400);
     });
 
     it('400 — missing eventName field', async () => {
+      const reqBody = {
+        payload: {},
+        occurredAt: new Date().toISOString(),
+        // eventName intentionally omitted
+      };
       await request(httpServer(app))
         .post('/internal/platform-event')
-        .set(internalHeaders())
-        .send({
-          payload: {},
-          occurredAt: new Date().toISOString(),
-          // eventName intentionally omitted
-        })
+        .set(internalHeaders(reqBody))
+        .send(reqBody)
         .expect(400);
     });
 
     it('400 — missing occurredAt field', async () => {
+      const reqBody = {
+        eventName: 'token.budget.exceeded',
+        payload: {},
+        // occurredAt intentionally omitted
+      };
       await request(httpServer(app))
         .post('/internal/platform-event')
-        .set(internalHeaders())
-        .send({
-          eventName: 'token.budget.exceeded',
-          payload: {},
-          // occurredAt intentionally omitted
-        })
+        .set(internalHeaders(reqBody))
+        .send(reqBody)
         .expect(400);
     });
 
     it('400 — payload is not an object (string instead)', async () => {
+      const reqBody = {
+        eventName: 'token.budget.exceeded',
+        payload: 'not-an-object',
+        occurredAt: new Date().toISOString(),
+      };
       await request(httpServer(app))
         .post('/internal/platform-event')
-        .set(internalHeaders())
-        .send({
-          eventName: 'token.budget.exceeded',
-          payload: 'not-an-object',
-          occurredAt: new Date().toISOString(),
-        })
+        .set(internalHeaders(reqBody))
+        .send(reqBody)
         .expect(400);
     });
   });
@@ -322,16 +342,17 @@ describe('POST /internal/platform-event (e2e)', () => {
     it('row appears in GET /platform/event-log after successful POST', async () => {
       const occurredAt = new Date().toISOString();
       const uniquePayload = { test: 'e2e-ingest-then-read', ts: occurredAt };
+      const reqBody = {
+        eventName: 'token.budget.exceeded',
+        payload: uniquePayload,
+        occurredAt,
+      };
 
       // Ingest via the internal endpoint.
       await request(httpServer(app))
         .post('/internal/platform-event')
-        .set(internalHeaders())
-        .send({
-          eventName: 'token.budget.exceeded',
-          payload: uniquePayload,
-          occurredAt,
-        })
+        .set(internalHeaders(reqBody))
+        .send(reqBody)
         .expect(204);
 
       // PlatformEventLogService.record persists synchronously, but the

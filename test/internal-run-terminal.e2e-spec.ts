@@ -1,8 +1,10 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { Alert, FlowRun, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
+import express from 'express';
 import { AppModule } from '../src/app.module.js';
 import { httpServer, internalHmacHeaders } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
@@ -21,8 +23,13 @@ describe('POST /internal/runs/:flowRunId/terminal (e2e)', () => {
     process.env['SVC_INTERNAL_TOKEN'] = INTERNAL_TOKEN;
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
-    app = moduleRef.createNestApplication();
+    app = moduleRef.createNestApplication({ bodyParser: false });
     app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true }));
+    // Install rawBody capture so InternalRunnerGuard can verify the v2 HMAC body-binding.
+    const captureRawBody = (req: IncomingMessage & { rawBody?: Buffer }, _res: ServerResponse, buf: Buffer): void => {
+      req.rawBody = Buffer.from(buf);
+    };
+    app.use(express.json({ verify: captureRawBody }));
     await app.init();
     ds = app.get(DataSource);
 
@@ -75,11 +82,12 @@ describe('POST /internal/runs/:flowRunId/terminal (e2e)', () => {
 
   it('204 with valid token; inserts a RUN_FAILED alert via the listener', async () => {
     const path = `/internal/runs/${flowRunId}/terminal`;
+    const reqBody = body({ status: 'FAILED' });
     await request(httpServer(app))
       .post(path)
       .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
-      .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path))
-      .send(body({ status: 'FAILED' }))
+      .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path, reqBody))
+      .send(reqBody)
       .expect(204);
 
     // The alert consumer is async via EventEmitter2; poll briefly.
@@ -101,41 +109,45 @@ describe('POST /internal/runs/:flowRunId/terminal (e2e)', () => {
     // A mismatched organizationId means no row is found, which throws
     // NotFoundException (404) — not a validation error (400).
     const path = `/internal/runs/${flowRunId}/terminal`;
+    const reqBody = body({ organizationId: '00000000-0000-0000-0000-000000000000' });
     await request(httpServer(app))
       .post(path)
       .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
-      .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path))
-      .send(body({ organizationId: '00000000-0000-0000-0000-000000000000' }))
+      .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path, reqBody))
+      .send(reqBody)
       .expect(404);
   });
 
   it('404 when flowRunId does not exist', async () => {
     const path = '/internal/runs/00000000-0000-0000-0000-000000000099/terminal';
+    const reqBody = body();
     await request(httpServer(app))
       .post(path)
       .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
-      .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path))
-      .send(body())
+      .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path, reqBody))
+      .send(reqBody)
       .expect(404);
   });
 
   it('400 on unknown status string', async () => {
     const path = `/internal/runs/${flowRunId}/terminal`;
+    const reqBody = body({ status: 'WAT' });
     await request(httpServer(app))
       .post(path)
       .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
-      .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path))
-      .send(body({ status: 'WAT' }))
+      .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path, reqBody))
+      .send(reqBody)
       .expect(400);
   });
 
   it('204 for SUCCEEDED status', async () => {
     const path = `/internal/runs/${flowRunId}/terminal`;
+    const reqBody = body({ status: 'SUCCEEDED', errorType: null, errorMessage: null });
     await request(httpServer(app))
       .post(path)
       .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
-      .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path))
-      .send(body({ status: 'SUCCEEDED', errorType: null, errorMessage: null }))
+      .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path, reqBody))
+      .send(reqBody)
       .expect(204);
   });
 
@@ -146,11 +158,12 @@ describe('POST /internal/runs/:flowRunId/terminal (e2e)', () => {
     // a CHECK constraint blocked the UPDATE and the listener swallowed the
     // QueryFailedError — incident stayed unresolved and no recovery row.
     const path = `/internal/runs/${flowRunId}/terminal`;
+    const reqBody = body({ status: 'SUCCEEDED', errorType: null, errorMessage: null });
     await request(httpServer(app))
       .post(path)
       .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
-      .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path))
-      .send(body({ status: 'SUCCEEDED', errorType: null, errorMessage: null }))
+      .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path, reqBody))
+      .send(reqBody)
       .expect(204);
 
     const alertRepo = ds.getRepository(Alert);

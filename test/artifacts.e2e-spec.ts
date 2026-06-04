@@ -19,12 +19,14 @@
  * follow-up task.
  */
 
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { FlowRun, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, DestinationKindENUM } from '@kineticflux/shared-dto';
 import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
+import express from 'express';
 import { AppModule } from '../src/app.module.js';
 import { httpServer, internalHmacHeaders, jsonBody } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
@@ -97,8 +99,13 @@ describe('POST /internal/runs/:flowRunId/artifacts — idempotent dedup (real DB
     process.env['SVC_INTERNAL_TOKEN'] = INTERNAL_TOKEN;
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
-    app = moduleRef.createNestApplication();
+    app = moduleRef.createNestApplication({ bodyParser: false });
     app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true }));
+    // Install rawBody capture so InternalRunnerGuard can verify the v2 HMAC body-binding.
+    const captureRawBody = (req: IncomingMessage & { rawBody?: Buffer }, _res: ServerResponse, buf: Buffer): void => {
+      req.rawBody = Buffer.from(buf);
+    };
+    app.use(express.json({ verify: captureRawBody }));
     await app.init();
     ds = app.get(DataSource);
 
@@ -141,7 +148,7 @@ describe('POST /internal/runs/:flowRunId/artifacts — idempotent dedup (real DB
     const res = await request(httpServer(app))
       .post(path)
       .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
-      .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path))
+      .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path, batch))
       .send(batch)
       .expect(201);
 
@@ -164,7 +171,7 @@ describe('POST /internal/runs/:flowRunId/artifacts — idempotent dedup (real DB
     const res1 = await request(httpServer(app))
       .post(path)
       .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
-      .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path))
+      .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path, batch))
       .send(batch)
       .expect(201);
 
@@ -176,7 +183,7 @@ describe('POST /internal/runs/:flowRunId/artifacts — idempotent dedup (real DB
     const res2 = await request(httpServer(app))
       .post(path)
       .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
-      .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path))
+      .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path, batch))
       .send(batch)
       .expect(201);
 

@@ -19,11 +19,13 @@
  * when `KF_E2E_VAULT=skip`.
  */
 
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test, TestingModule } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
+import express from 'express';
 import { Flow, FlowRun, type FlowGraph, OrganizationVault, OrgVaultRecoveryShare, PermissionENUM, RoleENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, SecretAccessLog, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { AppModule } from '../src/app.module.js';
@@ -70,8 +72,13 @@ describeVault('OrgVault resume-rotation drill (e2e)', () => {
 
     module = await Test.createTestingModule({ imports: [AppModule] }).compile();
 
-    app = module.createNestApplication();
+    app = module.createNestApplication({ bodyParser: false });
     app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    // Install rawBody capture so InternalRunnerGuard can verify the v2 HMAC body-binding.
+    const captureRawBody = (req: IncomingMessage & { rawBody?: Buffer }, _res: ServerResponse, buf: Buffer): void => {
+      req.rawBody = Buffer.from(buf);
+    };
+    app.use(express.json({ verify: captureRawBody }));
     await app.init();
 
     ds = module.get(DataSource);
@@ -239,11 +246,12 @@ describeVault('OrgVault resume-rotation drill (e2e)', () => {
 
   it('step 5c: resolve-secrets post-resume-rotation → plaintext returned', async () => {
     const path = `/internal/runs/${flowRunId}/resolve-secrets`;
+    const reqBody = { secretRefIds };
     const res = await request(httpServer(app))
       .post(path)
       .set('Authorization', `Bearer ${internalToken}`)
-      .set(internalHmacHeaders(internalToken, 'POST', path))
-      .send({ secretRefIds });
+      .set(internalHmacHeaders(internalToken, 'POST', path, reqBody))
+      .send(reqBody);
 
     expect([200, 201]).toContain(res.status);
     const resolveBody = jsonBody<ResolveSecretsResult>(res);
