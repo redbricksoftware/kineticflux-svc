@@ -28,7 +28,10 @@ export class PlatformSettingsService {
 
   async set(key: string, value: string, updatedBy: string | null): Promise<void> {
     await this.repo.createQueryBuilder().insert().into(PlatformSetting).values({ key, value, updatedBy }).orUpdate(['value', 'updatedBy', 'updatedAt'], ['key']).execute();
-    this.logger.log(`platform_settings.${key} set to "${value}"`);
+    // Log the key NAME only — never the value (may be a secret / API key).
+    // NestJS Logger's second arg is the context string, not structured metadata,
+    // so embed the key name in the message string directly.
+    this.logger.log(`platform_settings.${key} updated`);
   }
 
   async list(): Promise<PlatformSetting[]> {

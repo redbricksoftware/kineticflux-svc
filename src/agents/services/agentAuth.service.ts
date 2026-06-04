@@ -23,7 +23,10 @@ import ipaddr from 'ipaddr.js';
  * derive the key the same way, so this is exported and used by both.
  */
 export function deriveLookupKey(token: string): string {
-  const key = process.env.AGENT_TOKEN_LOOKUP_SECRET ?? process.env.JWT_ACCESS_SECRET ?? '';
+  const key = process.env.AGENT_TOKEN_LOOKUP_SECRET ?? process.env.JWT_ACCESS_SECRET;
+  if (!key) {
+    throw new Error('AGENT_TOKEN_LOOKUP_SECRET (or JWT_ACCESS_SECRET) must be set — empty HMAC key is insecure');
+  }
   return createHmac('sha256', key).update(token).digest('hex');
 }
 

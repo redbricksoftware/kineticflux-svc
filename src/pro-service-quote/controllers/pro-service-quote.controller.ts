@@ -1,4 +1,4 @@
-import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, HttpCode, HttpStatus, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, Get, HttpCode, HttpStatus, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { CreateProServiceQuoteDTO, PermissionENUM, PreviewProServiceQuoteDTO, ProServiceQuoteRead, QuoteStatusENUM, UpdateProServiceQuoteDTO } from '@kineticflux/shared-dto';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
@@ -52,7 +52,11 @@ export class ProServiceQuoteController {
   @RequirePermissions(PermissionENUM.PRO_SERVICE_QUOTE_VIEW)
   @Get('pro-service-quotes')
   async list(@Param('orgId', ParseUUIDPipe) orgId: string, @Query('status') status: QuoteStatusENUM | undefined, @Query('limit') limit = '50', @Query('cursor') cursor?: string): Promise<{ items: ProServiceQuoteRead[]; nextCursor: string | null }> {
-    const result = await this.svc.list({ organizationId: orgId, status, limit: Number(limit), cursor });
+    const limitNum = Number(limit);
+    if (!Number.isFinite(limitNum) || limitNum !== Math.trunc(limitNum)) {
+      throw new BadRequestException('limit must be a finite integer');
+    }
+    const result = await this.svc.list({ organizationId: orgId, status, limit: limitNum, cursor });
     return {
       items: result.items.map((q) => this.svc.toRead(q, null, null, null)),
       nextCursor: result.nextCursor,
@@ -109,14 +113,8 @@ export class ProServiceQuoteController {
       });
       return this.svc.toRead(saved, null, null, null);
     } catch (err) {
-      if (err instanceof Error && err.message === 'cannot_close') {
-        throw new ForbiddenException('cannot_close');
-      }
       if (err instanceof IllegalTransitionError) {
         throw new ConflictException(err.message);
-      }
-      if (err instanceof Error && err.message === 'only_close_allowed_on_org_surface') {
-        throw new BadRequestException(err.message);
       }
       throw err;
     }
@@ -125,9 +123,6 @@ export class ProServiceQuoteController {
   private mapKnownErrors(err: unknown): void {
     if (err instanceof ActiveRequestError) {
       throw new ConflictException({ code: 'ps_request_active' });
-    }
-    if (err instanceof Error && err.message === 'flow_not_found') {
-      throw new NotFoundException('flow_not_found');
     }
   }
 }

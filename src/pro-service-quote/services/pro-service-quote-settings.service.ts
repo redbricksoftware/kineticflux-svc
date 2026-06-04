@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { ComponentIntegrationMinutes, OrgProServiceConfig, ProServiceQuoteSettings, UpdateOrgProServiceConfigDTO, UpdateProServiceQuoteSettingsDTO, UpsertComponentIntegrationMinutesDTO } from '@kineticflux/shared-dto';
@@ -7,7 +7,9 @@ import { encryptSecret } from '../utils/encrypt-secret.js';
 const SINGLETON_ID = 'singleton' as const;
 
 @Injectable()
-export class ProServiceQuoteSettingsService {
+export class ProServiceQuoteSettingsService implements OnApplicationBootstrap {
+  private readonly logger = new Logger(ProServiceQuoteSettingsService.name);
+
   constructor(
     @InjectRepository(ProServiceQuoteSettings)
     private readonly settingsRepo: Repository<ProServiceQuoteSettings>,
@@ -16,6 +18,14 @@ export class ProServiceQuoteSettingsService {
     @InjectRepository(ComponentIntegrationMinutes)
     private readonly minutesRepo: Repository<ComponentIntegrationMinutes>,
   ) {}
+
+  onApplicationBootstrap(): void {
+    // Fail fast: updateSingleton() encrypts webhook secrets with this key.
+    // A missing key would silently write null-encrypted values to the DB.
+    if (!process.env.PRO_SERVICE_WEBHOOK_KEY) {
+      this.logger.warn('PRO_SERVICE_WEBHOOK_KEY is not set — webhook secret encryption will fail at runtime');
+    }
+  }
 
   async readSingleton(): Promise<ProServiceQuoteSettings> {
     const row = await this.settingsRepo.findOne({ where: { id: SINGLETON_ID } });

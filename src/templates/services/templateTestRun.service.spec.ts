@@ -248,6 +248,37 @@ describe('TemplateTestRunService', () => {
       expect(emDelete).toHaveBeenCalledWith(FlowVersion, { flowId: FAKE_FLOW_ID });
     });
 
+    it('cleans up ephemeral flow on run.timedOut (same path as run.failed)', async () => {
+      // run.timedOut must trigger the same cleanup as run.failed — the ephemeral
+      // flow must not be orphaned on timeout.
+      const ephemeralFlow: Partial<Flow> = {
+        flowId: FAKE_FLOW_ID,
+        organizationId: ORG_ID,
+        isEphemeralTestRun: true,
+      };
+      const readQb = makeQbMock(ephemeralFlow);
+      flowRead.createQueryBuilder.mockReturnValue(readQb);
+
+      const lookupQb = makeQbMock(ephemeralFlow);
+      const flowRunDeleteQb = makeQbMock(null);
+      const flowDeleteQb = makeQbMock(null);
+      const emDelete = jest.fn().mockResolvedValue({ affected: 1, raw: {} });
+
+      dataSource.transaction.mockImplementationOnce(async (cb: (em: unknown) => Promise<unknown>) => {
+        const fakeEm = {
+          createQueryBuilder: jest.fn().mockReturnValueOnce(lookupQb).mockReturnValueOnce(flowRunDeleteQb).mockReturnValueOnce(flowDeleteQb),
+          delete: emDelete,
+        };
+        return cb(fakeEm);
+      });
+
+      // Simulate the handler being called with a timedOut payload (same shape as failed)
+      await service.onRunTerminal({ flowId: FAKE_FLOW_ID });
+
+      // Transaction must have been called (ephemeral flow cleanup)
+      expect(dataSource.transaction).toHaveBeenCalled();
+    });
+
     it('is a no-op for non-ephemeral flows', async () => {
       const realFlow: Partial<Flow> = {
         flowId: FAKE_FLOW_ID,

@@ -289,8 +289,12 @@ describe('AgentDispatcherService', () => {
         executionTargetAgentId: 'agent-offline',
         enqueuedAt: new Date(Date.now() - 600_000),
       });
-      // No connections for agent-offline
-      qbMock.getMany.mockResolvedValue([offlineRun]);
+      // sweepOfflineRuns and sweepStaleRunningRuns both use createQueryBuilder
+      // (in that order — Promise.all calls sweepOfflineRuns before sweepStaleRunningRuns).
+      // Give each its own QB so each sweep returns only its own runs.
+      const offlineQb = { ...qbMock, getMany: jest.fn<Promise<FlowRun[]>, []>().mockResolvedValue([offlineRun]) };
+      const staleQb = { ...qbMock, getMany: jest.fn<Promise<FlowRun[]>, []>().mockResolvedValue([]) };
+      flowRunsRead.createQueryBuilder.mockReturnValueOnce(offlineQb).mockReturnValueOnce(staleQb);
 
       await svc.sweep();
 
@@ -327,6 +331,62 @@ describe('AgentDispatcherService', () => {
 
       const written: string | undefined = res.write.mock.calls[0]?.[0];
       expect(written).toContain('run-pending');
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // sweepStaleRunningRuns (PATTERN-RECONCILER)
+  // ---------------------------------------------------------------------------
+
+  describe('sweepStaleRunningRuns', () => {
+    it('marks RUNNING runs with stale heartbeat as FAILED and emits run.failed', async () => {
+      const staleRun = makeFlowRun({
+        flowRunId: 'run-stale',
+        status: RunStatusENUM.RUNNING,
+        executionTargetAgentId: 'agent-stale',
+        enqueuedAt: new Date(Date.now() - 600_000),
+      });
+      // sweepStaleRunningRuns uses createQueryBuilder on the read repo
+      qbMock.getMany.mockResolvedValueOnce([]).mockResolvedValueOnce([staleRun]).mockResolvedValueOnce([]);
+      // Reset the default qbMock so it only returns staleRun for the stale sweep
+      // by wiring getMany to return [] for sweepOfflineRuns and [staleRun] for sweepStaleRunningRuns
+      let callCount = 0;
+      qbMock.getMany.mockImplementation(() => {
+        callCount++;
+        // sweepOfflineRuns is the 1st qb call, sweepStaleRunningRuns is the 2nd
+        return Promise.resolve(callCount === 2 ? [staleRun] : []);
+      });
+
+      await svc.sweep();
+
+      // Should have updated the stale run to FAILED
+      const updateCalls = flowRunsWrite.update.mock.calls as Array<[Record<string, unknown>, Record<string, unknown>]>;
+      const staleUpdateCall = updateCalls.find(([criteria]) => criteria['flowRunId'] === 'run-stale');
+      expect(staleUpdateCall).toBeDefined();
+      expect((staleUpdateCall as [Record<string, unknown>, Record<string, unknown>])[1].status).toBe(RunStatusENUM.FAILED);
+      expect((staleUpdateCall as [Record<string, unknown>, Record<string, unknown>])[1].error).toMatchObject({ type: 'agent_stale_heartbeat' });
+      expect(events.emit).toHaveBeenCalledWith('run.failed', expect.objectContaining({ flowRunId: 'run-stale', status: RunStatusENUM.FAILED }));
+    });
+
+    it('does not throw when no stale runs exist', async () => {
+      qbMock.getMany.mockResolvedValue([]);
+      await expect(svc.sweep()).resolves.toBeUndefined();
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // writeSseEvent try/catch
+  // ---------------------------------------------------------------------------
+
+  describe('writeSseEvent error resilience', () => {
+    it('does not propagate when res.write throws (socket already closed)', () => {
+      const res = makeRes();
+      res.write.mockImplementation(() => {
+        throw new Error('socket closed');
+      });
+      svc.registerConnection('agent-1', 5, res as unknown as Response);
+      // dispatchToAgent calls writeSseEvent — should not throw
+      expect(() => svc.dispatchToAgent('agent-1', 'run-1')).not.toThrow();
     });
   });
 

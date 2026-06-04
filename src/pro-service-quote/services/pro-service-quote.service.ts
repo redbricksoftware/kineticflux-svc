@@ -1,8 +1,8 @@
-import { Injectable } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { EventEmitter2 } from '@nestjs/event-emitter';
-import { Repository, FindOptionsWhere, LessThan } from 'typeorm';
+import { Injectable, NotFoundException, BadRequestException, ForbiddenException, OnApplicationBootstrap } from '@nestjs/common';
+import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
+import { DataSource, Repository, FindOptionsWhere, LessThan } from 'typeorm';
 import { CreateProServiceQuoteDTO, Flow, FlowVersion, Organization, ProServiceQuote, ProServiceQuoteRead, PreviewProServiceQuoteDTO, QuoteCloseReasonENUM, QuoteStatusENUM, UpdateProServiceQuoteDTO, User } from '@kineticflux/shared-dto';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { ActiveRequestError } from '../errors.js';
 import { assertValidTransition } from './state-machine.js';
 import { EstimateService } from './estimate.service.js';
@@ -28,7 +28,7 @@ interface PatchArgs {
 }
 
 @Injectable()
-export class ProServiceQuoteService {
+export class ProServiceQuoteService implements OnApplicationBootstrap {
   constructor(
     @InjectRepository(ProServiceQuote) private readonly writeRepo: Repository<ProServiceQuote>,
     @InjectRepository(ProServiceQuote, 'read') private readonly readRepo: Repository<ProServiceQuote>,
@@ -37,18 +37,27 @@ export class ProServiceQuoteService {
     @InjectRepository(FlowVersion, 'read') private readonly versionReadRepo: Repository<FlowVersion>,
     @InjectRepository(Organization, 'read') private readonly orgReadRepo: Repository<Organization>,
     @InjectRepository(User, 'read') private readonly userReadRepo: Repository<User>,
+    @InjectDataSource() private readonly dataSource: DataSource,
     private readonly estimate: EstimateService,
     private readonly quoteText: QuoteTextService,
     private readonly settings: ProServiceQuoteSettingsService,
     private readonly webhook: WebhookService,
-    private readonly events: EventEmitter2,
+    private readonly events: KFEventEmitterV2,
   ) {}
+
+  onApplicationBootstrap(): void {
+    // Fail fast: PRO_SERVICE_WEBHOOK_KEY must be set or webhook secret delivery
+    // will crash at runtime when a quote is submitted. Mirror assertMailProductionConfig.
+    if (!process.env.PRO_SERVICE_WEBHOOK_KEY) {
+      throw new Error('PRO_SERVICE_WEBHOOK_KEY env var must be set — required for pro-service webhook secret encryption/decryption');
+    }
+  }
 
   async preview(args: { organizationId: string; flowId: string }): Promise<PreviewProServiceQuoteDTO> {
     const flow = await this.flowReadRepo.findOne({
       where: { flowId: args.flowId, organizationId: args.organizationId },
     });
-    if (!flow) throw new Error('flow_not_found');
+    if (!flow) throw new NotFoundException('flow_not_found');
     if (flow.proServiceQuoteActive) throw new ActiveRequestError();
 
     const nodes = await this.loadFlowNodes(flow);
@@ -80,7 +89,7 @@ export class ProServiceQuoteService {
     const flow = await this.flowReadRepo.findOne({
       where: { flowId: args.flowId, organizationId: args.organizationId },
     });
-    if (!flow) throw new Error('flow_not_found');
+    if (!flow) throw new NotFoundException('flow_not_found');
     if (flow.proServiceQuoteActive) throw new ActiveRequestError();
 
     const orgConfig = await this.settings.readOrgConfig(args.organizationId);
@@ -88,23 +97,29 @@ export class ProServiceQuoteService {
     const rate = this.settings.resolveRateBand(orgConfig, settingsRow);
 
     const now = new Date();
-    const quote = this.writeRepo.create({
-      organizationId: args.organizationId,
-      flowId: args.flowId,
-      requesterUserId: args.requesterUserId,
-      status: QuoteStatusENUM.OPEN,
-      estimatedMinutesLow: args.body.minutesLow,
-      estimatedMinutesHigh: args.body.minutesHigh,
-      rateLowPerHour: rate.low,
-      rateHighPerHour: rate.high,
-      headlineSummary: args.body.headlineSummary,
-      narrative: args.body.narrative,
-      conversationSummary: args.body.conversationSummary ?? null,
-      orgNotes: args.body.orgNotes ?? null,
-      submittedAt: now,
+    // Wrap quote insert + flow flag in one transaction so we never have a quote
+    // without proServiceQuoteActive=true (or vice-versa) if the svc crashes mid-write.
+    const saved = await this.dataSource.transaction(async (em) => {
+      const quote = em.create(ProServiceQuote, {
+        organizationId: args.organizationId,
+        flowId: args.flowId,
+        requesterUserId: args.requesterUserId,
+        status: QuoteStatusENUM.OPEN,
+        estimatedMinutesLow: args.body.minutesLow,
+        estimatedMinutesHigh: args.body.minutesHigh,
+        rateLowPerHour: rate.low,
+        rateHighPerHour: rate.high,
+        headlineSummary: args.body.headlineSummary,
+        narrative: args.body.narrative,
+        conversationSummary: args.body.conversationSummary ?? null,
+        orgNotes: args.body.orgNotes ?? null,
+        submittedAt: now,
+      });
+      const savedQuote = await em.save(ProServiceQuote, quote);
+      await em.createQueryBuilder().update(Flow).set({ proServiceQuoteActive: true }).where('"flowId" = :flowId AND "organizationId" = :orgId', { flowId: args.flowId, orgId: args.organizationId }).execute();
+      return savedQuote;
     });
-    const saved = await this.writeRepo.save(quote);
-    await this.flowWriteRepo.update({ flowId: args.flowId }, { proServiceQuoteActive: true });
+
     this.events.emit('pro_service_quote.submitted', {
       organizationId: saved.organizationId,
       actorUserId: args.requesterUserId,
@@ -159,7 +174,7 @@ export class ProServiceQuoteService {
     const row = await this.readRepo.findOne({
       where: { id: args.quoteId, organizationId: args.organizationId },
     });
-    if (!row) throw new Error('quote_not_found');
+    if (!row) throw new NotFoundException('quote_not_found');
     return row;
   }
 
@@ -167,7 +182,7 @@ export class ProServiceQuoteService {
     const quote = await this.writeRepo.findOne({
       where: { id: args.quoteId, organizationId: args.organizationId },
     });
-    if (!quote) throw new Error('quote_not_found');
+    if (!quote) throw new NotFoundException('quote_not_found');
 
     let touchedNotes = false;
     let touchedStatus = false;
@@ -179,10 +194,10 @@ export class ProServiceQuoteService {
 
     if (args.body.status !== undefined && args.body.status !== quote.status) {
       if (args.body.status !== QuoteStatusENUM.CLOSED) {
-        throw new Error('only_close_allowed_on_org_surface');
+        throw new BadRequestException('only_close_allowed_on_org_surface');
       }
       if (!(args.actorIsRequester && quote.status === QuoteStatusENUM.OPEN)) {
-        throw new Error('cannot_close');
+        throw new ForbiddenException('cannot_close');
       }
       assertValidTransition(quote.status, QuoteStatusENUM.CLOSED);
       quote.status = QuoteStatusENUM.CLOSED;
@@ -244,7 +259,7 @@ export class ProServiceQuoteService {
 
   async patchAdmin(args: { quoteId: string; actorUserId: string; body: UpdateProServiceQuoteDTO }): Promise<ProServiceQuote> {
     const quote = await this.writeRepo.findOne({ where: { id: args.quoteId } });
-    if (!quote) throw new Error('quote_not_found');
+    if (!quote) throw new NotFoundException('quote_not_found');
 
     let changedAdminNotes = false;
     let changedAssigned = false;

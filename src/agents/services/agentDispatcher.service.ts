@@ -126,9 +126,19 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
       this.pgClient = await pool.connect();
       await this.pgClient.query('LISTEN agent_run_pending');
       this.pgClient.on('notification', (msg: Notification) => {
-        const [agentId, flowRunId] = (msg.payload ?? '').split(':');
-        if (agentId && flowRunId) {
+        try {
+          const parts = (msg.payload ?? '').split(':');
+          // Validate: exactly two non-empty colon-separated segments.
+          // (Full UUID format validation is intentionally omitted — format is an
+          // internal contract; bad UUIDs will simply miss the DB lookup.)
+          const [agentId, flowRunId] = parts;
+          if (!agentId || !flowRunId || parts.length !== 2) {
+            this.logger.warn('agent_run_pending notification: unexpected payload shape', { payload: msg.payload ?? '' });
+            return;
+          }
           this.dispatchToAgent(agentId, flowRunId);
+        } catch (err) {
+          this.logger.error('agent_run_pending notification handler error', { err });
         }
       });
       this.logger.log('LISTEN agent_run_pending active');
@@ -144,7 +154,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
   async sweep(): Promise<void> {
     const connectedIds = Array.from(this.connections.keys());
 
-    await Promise.all([this.sweepPendingRuns(connectedIds), this.sweepOfflineRuns(connectedIds)]);
+    await Promise.all([this.sweepPendingRuns(connectedIds), this.sweepOfflineRuns(connectedIds), this.sweepStaleRunningRuns()]);
   }
 
   private async sweepPendingRuns(connectedIds: string[]): Promise<void> {
@@ -178,6 +188,57 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
       }
     } catch (err) {
       this.logger.error('sweepPendingRuns failed', { err });
+    }
+  }
+
+  /**
+   * RUNNING→FAILED sweep (PATTERN-RECONCILER).
+   *
+   * An agent may die (OOM, SIGKILL, network partition) after transitioning a run
+   * to RUNNING but before emitting a terminal event. Without this reconciler such
+   * runs remain RUNNING forever, blocking all capacity reads.
+   *
+   * A run is considered stale when its `heartbeatAt` has not been updated in the
+   * last WORKER_AGENT_OFFLINE_TIMEOUT_S seconds (reuses the same env knob as the
+   * offline-QUEUED sweep). Runs that were never heartbeated (heartbeatAt IS NULL)
+   * are swept when their `startedAt` is stale — guarding against agents that die
+   * immediately after claiming without ever writing a heartbeat.
+   */
+  private async sweepStaleRunningRuns(): Promise<void> {
+    try {
+      const staleThreshold = new Date(Date.now() - getOfflineTimeoutS() * 1000);
+
+      const runs = await this.flowRunsRead
+        .createQueryBuilder('run')
+        .comment('@cross-org: stale RUNNING→FAILED reconciler sweeps across all orgs')
+        .select(['run.flowRunId', 'run.flowId', 'run.organizationId', 'run.actorUserId', 'run.executionTargetAgentId'])
+        .where('run.status = :status', { status: RunStatusENUM.RUNNING })
+        .andWhere('run."executionTargetAgentId" IS NOT NULL')
+        .andWhere('(run."heartbeatAt" IS NOT NULL AND run."heartbeatAt" < :threshold) OR (run."heartbeatAt" IS NULL AND run."startedAt" < :threshold)', { threshold: staleThreshold })
+        .getMany();
+
+      for (const run of runs) {
+        await this.flowRuns.update(
+          { flowRunId: run.flowRunId, organizationId: run.organizationId },
+          {
+            status: RunStatusENUM.FAILED,
+            finishedAt: new Date(),
+            error: { type: 'agent_stale_heartbeat', message: `Agent heartbeat stale beyond ${getOfflineTimeoutS()}s` },
+          },
+        );
+
+        this.events.emit(mapStatusToEventName(RunStatusENUM.FAILED), {
+          flowRunId: run.flowRunId,
+          flowId: run.flowId,
+          organizationId: run.organizationId,
+          status: RunStatusENUM.FAILED,
+          actorUserId: run.actorUserId ?? null,
+        });
+
+        this.logger.warn(`Run ${run.flowRunId} failed — agent heartbeat stale beyond ${getOfflineTimeoutS()}s`, { flowRunId: run.flowRunId, org_id: run.organizationId });
+      }
+    } catch (err) {
+      this.logger.error('sweepStaleRunningRuns failed', { err });
     }
   }
 
@@ -248,13 +309,13 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
    * the owning agent from the FlowRun row.
    *
    * Bound to every terminal event the platform emits — completed (incl. the
-   * offline-sweep FAILED above), failed, cancelled, and timedOut. Idempotent:
+   * offline-sweep FAILED above), failed, cancelled, and timed_out. Idempotent:
    * releaseSlot() no-ops when inFlight is already 0 or the agent disconnected.
    */
   @OnEvent('run.completed')
   @OnEvent('run.failed')
   @OnEvent('run.cancelled')
-  @OnEvent('run.timedOut')
+  @OnEvent('run.timed_out')
   async onRunTerminal(payload: { flowRunId?: string; organizationId?: string }): Promise<void> {
     const agentId = await this.resolveAgentForRun(payload.flowRunId, payload.organizationId);
     if (agentId) this.releaseSlot(agentId);
@@ -300,6 +361,12 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
   // ---------------------------------------------------------------------------
 
   private writeSseEvent(res: Response, event: string, data: unknown): void {
-    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    try {
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    } catch (err) {
+      // Socket may have closed between the connected-check and the write; log
+      // and swallow — the 'close' handler will clean up the connection entry.
+      this.logger.warn('writeSseEvent failed (socket likely closed)', { event, err });
+    }
   }
 }

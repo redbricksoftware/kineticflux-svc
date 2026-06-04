@@ -1,5 +1,5 @@
 import { Alert, AlertKindENUM, AlertSeverityENUM, AlertSourceENUM, User } from '@kineticflux/shared-dto';
-import { Repository, type Relation } from 'typeorm';
+import { DataSource, Repository, type Relation } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { AlertService, ALERT_DEFAULT_DEBOUNCE_MS } from './alerts.service.js';
 
@@ -44,8 +44,8 @@ function build() {
     save: jest.fn<Promise<Partial<Alert>>, [Partial<Alert>]>().mockImplementation((e: Partial<Alert>) => Promise.resolve({ ...makeAlert(), ...e, alertId: e.alertId ?? 'new-alert-id', createdAt: new Date() })),
     create: jest.fn().mockImplementation((e: Partial<Alert>) => ({ ...e })),
     update: jest.fn<Promise<unknown>, [unknown, Partial<Alert>]>().mockResolvedValue({ affected: 1 }),
-    // M25: debounce/recovery lookups now read from the writer so the
-    // read-then-write decision sees just-committed rows under replica lag.
+    // M25: debounce/merge and recovery lookups use the writer repo (or the
+    // transaction EntityManager which proxies back to writeRepo in tests).
     findOne: jest.fn<Promise<unknown>, [unknown]>().mockResolvedValue(null),
   };
   const readRepo: AlertReadRepoMock = {
@@ -55,8 +55,19 @@ function build() {
     sendMessage: jest.fn().mockResolvedValue(undefined),
     emit: jest.fn().mockReturnValue(true),
   };
-  const svc = new AlertService(writeRepo as unknown as Repository<Alert>, readRepo as unknown as Repository<Alert>, events as unknown as KFEventEmitterV2);
-  return { svc, writeRepo, readRepo, events };
+
+  // Mock DataSource: transaction() executes the callback with a mock EntityManager
+  // that proxies getRepository(Alert) back to writeRepo so existing test stubs work.
+  const emMock = {
+    getRepository: jest.fn().mockReturnValue(writeRepo),
+  };
+  const dsMock = {
+    manager: emMock,
+    transaction: jest.fn().mockImplementation(async (cb: (em: typeof emMock) => Promise<unknown>) => cb(emMock)),
+  };
+
+  const svc = new AlertService(writeRepo as unknown as Repository<Alert>, readRepo as unknown as Repository<Alert>, dsMock as unknown as DataSource, events as unknown as KFEventEmitterV2);
+  return { svc, writeRepo, readRepo, events, dsMock };
 }
 
 describe('AlertService.create', () => {
@@ -295,6 +306,71 @@ describe('AlertService.create', () => {
       const sinceMs = arg._value.getTime();
       expect(now - sinceMs).toBeGreaterThanOrEqual(ALERT_DEFAULT_DEBOUNCE_MS - 100);
       expect(now - sinceMs).toBeLessThanOrEqual(ALERT_DEFAULT_DEBOUNCE_MS + 100);
+    });
+  });
+
+  describe('race-safe merge: SELECT FOR UPDATE via transaction', () => {
+    it('wraps the merge candidate lookup in a transaction (M25 race-fix)', async () => {
+      // The non-recovery, non-forceNew path must run inside ds.transaction()
+      // so concurrent creates serialize on the row lock and never produce a
+      // duplicate alert inside the debounce window.
+      const { svc, writeRepo, dsMock } = build();
+      writeRepo.findOne.mockResolvedValueOnce(null);
+
+      await svc.create({
+        organizationId: ORG_A,
+        kind: AlertKindENUM.RUN_FAILED,
+        severity: AlertSeverityENUM.ERROR,
+        title: 'Flow X failed',
+        source: AlertSourceENUM.FLOW,
+        sourceId: FLOW_ID,
+      });
+
+      // ds.transaction must have been called once
+      expect(dsMock.transaction).toHaveBeenCalledTimes(1);
+    });
+
+    it('does NOT use ds.transaction for the forceNew path (no merge candidate possible)', async () => {
+      const { svc, dsMock } = build();
+
+      await svc.create({
+        organizationId: ORG_A,
+        kind: AlertKindENUM.RUN_FAILED,
+        severity: AlertSeverityENUM.ERROR,
+        title: 'Flow X failed',
+        source: AlertSourceENUM.FLOW,
+        sourceId: FLOW_ID,
+        forceNew: true,
+      });
+
+      // forceNew bypasses the transaction; ds.transaction is NOT called
+      expect(dsMock.transaction).not.toHaveBeenCalled();
+    });
+
+    it('second concurrent create merges rather than duplicates when first has inserted', async () => {
+      // Simulate the "second concurrent call sees the first's row" scenario:
+      // the EntityManager's findOne returns an existing row (as it would after the
+      // serialized first transaction commits), so the second call merges instead of
+      // inserting fresh.
+      const { svc, writeRepo, events } = build();
+      const existing = makeAlert({ alertId: 'alert-from-first-call', impact: { count: 1, runsAffected: 1, firstSeenAt: '2026-05-09T11:00:00.000Z', lastSeenAt: '2026-05-09T11:00:00.000Z' } });
+      // Second concurrent call: findOne now returns the row inserted by the first
+      writeRepo.findOne.mockResolvedValueOnce(existing);
+
+      await svc.create({
+        organizationId: ORG_A,
+        kind: AlertKindENUM.RUN_FAILED,
+        severity: AlertSeverityENUM.ERROR,
+        title: 'Flow X failed (2)',
+        source: AlertSourceENUM.FLOW,
+        sourceId: FLOW_ID,
+      });
+
+      // Merged, not fresh insert
+      expect(events.sendMessage).toHaveBeenCalledWith('alert.merged', expect.any(Object));
+      expect(events.sendMessage).not.toHaveBeenCalledWith('alert.created', expect.any(Object));
+      const saveArg = writeRepo.save.mock.calls[0][0] as Alert;
+      expect(saveArg.alertId).toBe('alert-from-first-call');
     });
   });
 });

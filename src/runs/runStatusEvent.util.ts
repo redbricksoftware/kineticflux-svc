@@ -17,7 +17,7 @@ export function mapStatusToEventName(status: TerminalStatusString): string {
     case 'SUCCEEDED':
       return 'run.completed';
     case 'TIMED_OUT':
-      return 'run.timedOut';
+      return 'run.timed_out';
     case 'CANCELLED':
       return 'run.cancelled';
   }

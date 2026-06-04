@@ -151,7 +151,7 @@ function eventNameToStatus(eventName: string): string {
       return 'SUCCEEDED';
     case 'run.failed':
       return 'FAILED';
-    case 'run.timedOut':
+    case 'run.timed_out':
       return 'TIMED_OUT';
     case 'run.cancelled':
       return 'CANCELLED';

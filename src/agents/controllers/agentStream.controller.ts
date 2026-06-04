@@ -57,8 +57,9 @@ export class AgentStreamController {
     // Write connected event
     res.write(`event: connected\ndata: ${JSON.stringify({ agentId: agentCtx.agentId })}\n\n`);
 
-    // Update agent connection metadata
-    await this.agents.update({ agentId: agentCtx.agentId }, { lastConnectedAt: new Date(), lastConnectedFromIp: sourceIp });
+    // Update agent connection metadata — scope by organizationId so a
+    // mismatched agentId in another org can never overwrite connection state.
+    await this.agents.update({ agentId: agentCtx.agentId, organizationId: agentCtx.organizationId }, { lastConnectedAt: new Date(), lastConnectedFromIp: sourceIp });
 
     // Register with dispatcher
     this.dispatcher.registerConnection(agentCtx.agentId, agentCtx.runsMaxConcurrent, res);
@@ -77,7 +78,7 @@ export class AgentStreamController {
     req.on('close', () => {
       clearInterval(pingTimer);
       this.dispatcher.unregisterConnection(agentCtx.agentId);
-      this.agents.update({ agentId: agentCtx.agentId }, { lastDisconnectedAt: new Date() }).catch(() => {
+      this.agents.update({ agentId: agentCtx.agentId, organizationId: agentCtx.organizationId }, { lastDisconnectedAt: new Date() }).catch(() => {
         // best-effort
       });
       this.logger.log(`Agent ${agentCtx.agentId} disconnected`);

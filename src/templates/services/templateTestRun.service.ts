@@ -127,12 +127,16 @@ export class TemplateTestRunService {
   // ─── Terminal-event listener ───────────────────────────────────────────────
 
   /**
-   * Listens for run.completed / run.failed / run.cancelled events.
+   * Listens for run.completed / run.failed / run.cancelled / run.timed_out events.
    * When the run was on an ephemeral flow, deletes Run → FlowVersion → Flow.
+   *
+   * run.timed_out must trigger the same cleanup path as run.failed — a timed-out
+   * test run is a terminal outcome and the ephemeral flow must not be orphaned.
    */
   @OnEvent('run.completed')
   @OnEvent('run.failed')
   @OnEvent('run.cancelled')
+  @OnEvent('run.timed_out')
   async onRunTerminal(payload: RunTerminalPayload): Promise<void> {
     if (!payload?.flowId) return;
 

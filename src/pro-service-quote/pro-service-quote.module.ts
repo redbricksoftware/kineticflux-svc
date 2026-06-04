@@ -10,6 +10,7 @@ import { PRO_SERVICE_LLM_PROVIDER } from './services/pro-service-llm-provider.in
 import { QuoteTextService } from './services/quote-text.service.js';
 import { ProServiceQuoteService } from './services/pro-service-quote.service.js';
 import { WebhookService } from './services/webhook.service.js';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { ProServiceQuoteController } from './controllers/pro-service-quote.controller.js';
 import { ProServiceQuoteAdminController } from './controllers/pro-service-quote-admin.controller.js';
 
@@ -20,6 +21,7 @@ import { ProServiceQuoteAdminController } from './controllers/pro-service-quote-
     AssistConfigModule,
   ],
   providers: [
+    KFEventEmitterV2,
     ProServiceQuoteSettingsService,
     EstimateService,
     StubProServiceLLMProvider,

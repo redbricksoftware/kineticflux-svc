@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
+import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { Alert, AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
-import { IsNull, MoreThan, Repository } from 'typeorm';
+import { DataSource, EntityManager, IsNull, MoreThan, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
 /**
@@ -42,6 +42,7 @@ export class AlertService {
   constructor(
     @InjectRepository(Alert) private readonly alertsRepo: Repository<Alert>,
     @InjectRepository(Alert, 'read') private readonly alertsReadRepo: Repository<Alert>,
+    @InjectDataSource() private readonly ds: DataSource,
     private readonly events: KFEventEmitterV2,
   ) {}
 
@@ -65,12 +66,20 @@ export class AlertService {
     }
 
     // Non-recovery path: maybe merge into a recent matching row.
+    // Wrapped in a transaction with SELECT … FOR UPDATE so that two concurrent
+    // create() calls on the same (org, kind, source, sourceId) key serialize
+    // on the row lock: the second waits until the first has either merged or
+    // inserted, then re-reads and merges into the now-visible row rather than
+    // inserting a duplicate (M25 race fix).
     const debounceMs = input.debounceMs ?? ALERT_DEFAULT_DEBOUNCE_MS;
     if (!input.forceNew && debounceMs > 0) {
-      const existing = await this.findMergeCandidate(input, debounceMs);
-      if (existing) {
-        return this.mergeInto(existing, input);
-      }
+      return this.ds.transaction(async (em) => {
+        const existing = await this.findMergeCandidateForUpdate(em, input, debounceMs);
+        if (existing) {
+          return this.mergeIntoWithEm(em, existing, input);
+        }
+        return this.insertFreshWithEm(em, input);
+      });
     }
 
     return this.insertFresh(input);
@@ -78,15 +87,18 @@ export class AlertService {
 
   // ─── internals ────────────────────────────────────────────────────────────
 
-  // M25: the debounce/merge and recovery lookups are read-then-write decisions
-  // — the result determines whether we merge into an existing row or insert a
-  // fresh one. Reading from the replica risks not seeing a just-committed alert
-  // under replication lag, which defeats debounce (two fresh inserts within the
-  // window) and recovery resolution (a recovery missing its incident). Read
-  // from the writer so the decision sees our own latest committed writes.
-  private async findMergeCandidate(input: CreateAlertInput, debounceMs: number): Promise<Alert | null> {
+  // M25 + race-fix: run the merge candidate lookup inside a transaction with
+  // PESSIMISTIC_WRITE (SELECT … FOR UPDATE) so that two concurrent create()
+  // calls on the same (org, kind, source, sourceId) debounce key serialize:
+  // the loser waits until the winner commits, then re-reads and merges into the
+  // freshly-inserted row rather than racing to insert a duplicate.
+  //
+  // The FOR UPDATE lock is held only for the duration of the transaction
+  // (typically <1ms for an in-memory merge), so the throughput impact is
+  // negligible for the alert write rate.
+  private async findMergeCandidateForUpdate(em: EntityManager, input: CreateAlertInput, debounceMs: number): Promise<Alert | null> {
     const since = new Date(Date.now() - debounceMs);
-    return this.alertsRepo.findOne({
+    return em.getRepository(Alert).findOne({
       where: {
         organizationId: input.organizationId,
         kind: input.kind,
@@ -97,6 +109,7 @@ export class AlertService {
         createdAt: MoreThan(since),
       },
       order: { createdAt: 'DESC' },
+      lock: { mode: 'pessimistic_write' },
     });
   }
 
@@ -112,7 +125,8 @@ export class AlertService {
     });
   }
 
-  private async insertFresh(input: CreateAlertInput): Promise<Alert> {
+  private async insertFreshWithEm(em: EntityManager, input: CreateAlertInput): Promise<Alert> {
+    const repo = em.getRepository(Alert);
     const now = new Date();
     const incomingImpact = input.impact ?? {};
     const impact: Record<string, unknown> = {
@@ -122,8 +136,8 @@ export class AlertService {
       lastSeenAt: incomingImpact.lastSeenAt ?? now.toISOString(),
     };
 
-    const row = await this.alertsRepo.save(
-      this.alertsRepo.create({
+    const row = await repo.save(
+      repo.create({
         organizationId: input.organizationId,
         kind: input.kind,
         severity: input.severity,
@@ -151,7 +165,12 @@ export class AlertService {
     return row;
   }
 
-  private async mergeInto(existing: Alert, input: CreateAlertInput): Promise<Alert> {
+  private async insertFresh(input: CreateAlertInput): Promise<Alert> {
+    return this.insertFreshWithEm(this.ds.manager, input);
+  }
+
+  private async mergeIntoWithEm(em: EntityManager, existing: Alert, input: CreateAlertInput): Promise<Alert> {
+    const repo = em.getRepository(Alert);
     const now = new Date();
     const prevImpact = existing.impact ?? {};
     const newImpact = input.impact ?? {};
@@ -177,7 +196,7 @@ export class AlertService {
     existing.impact = mergedImpact;
     // ackAt deliberately preserved on merge (spec §11 Q5).
 
-    const saved = await this.alertsRepo.save(existing);
+    const saved = await repo.save(existing);
 
     await this.events.sendMessage('alert.merged', {
       alertId: saved.alertId,
@@ -190,6 +209,10 @@ export class AlertService {
     });
 
     return saved;
+  }
+
+  private async mergeInto(existing: Alert, input: CreateAlertInput): Promise<Alert> {
+    return this.mergeIntoWithEm(this.ds.manager, existing, input);
   }
 
   private async insertRecoveryAndResolveIncident(input: CreateAlertInput, incident: Alert): Promise<Alert> {

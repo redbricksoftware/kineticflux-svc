@@ -36,6 +36,9 @@ export class CategoryService {
   }
 
   async update(categoryId: string, dto: UpdateCategoryDTO, actorUserId: string): Promise<Category> {
+    // Writer-read: load the entity via the write repo to avoid acting on a stale
+    // replica view before the immediate save (read-replica lag could cause a
+    // 404 on a row that was just inserted by the same request chain).
     const row = await this.repo.findOne({ where: { categoryId } });
     if (!row) throw new NotFoundException(`Category ${categoryId} not found`);
     if (dto.name !== undefined) row.name = dto.name;
@@ -59,6 +62,7 @@ export class CategoryService {
   }
 
   async delete(categoryId: string, actorUserId: string): Promise<void> {
+    // Writer-read: same rationale as update() above — existence check before delete.
     const row = await this.repo.findOne({ where: { categoryId } });
     if (!row) throw new NotFoundException(`Category ${categoryId} not found`);
     await this.repo.delete({ categoryId });

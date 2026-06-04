@@ -104,6 +104,11 @@ export class DashboardKpisService {
    *
    * INNER JOIN on `publishedVersionId` is correct: only published flows can
    * produce runs, so the EXISTS filter already implies a published version.
+   *
+   * Performance note: the LATERAL jsonb_array_elements + EXISTS correlation is
+   * bounded by active published flows (typically small). If query time becomes
+   * a concern, add a GIN index on `flow_versions.data`->'nodes' and materialize
+   * the per-flow vendor set into a side table on each publish event.
    */
   private async countActiveConnectors(organizationId: string, start: Date, end: Date): Promise<number> {
     const rows: ActiveConnectorRow[] = await this.flowsReadRepo.query(
@@ -131,7 +136,8 @@ export class DashboardKpisService {
 
   private delta(current: number, previous: number): KpiValueDTO {
     if (previous === 0) {
-      return { current, previous: previous === 0 ? 0 : previous, deltaPct: null, deltaDirection: directionFor(current - previous) };
+      // No previous data: delta percentage is undefined, direction still computable.
+      return { current, previous: 0, deltaPct: null, deltaDirection: directionFor(current - previous) };
     }
     const pct = ((current - previous) / previous) * 100;
     return { current, previous, deltaPct: round2(pct), deltaDirection: directionFor(current - previous) };

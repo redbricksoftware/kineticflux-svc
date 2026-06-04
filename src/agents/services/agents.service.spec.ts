@@ -67,6 +67,9 @@ describe('AgentsService', () => {
   let auth: AuthStub;
 
   beforeEach(async () => {
+    // Provide a test HMAC key so deriveLookupKey (called by rotateSessionToken)
+    // does not throw in environments where neither secret is set.
+    process.env.AGENT_TOKEN_LOOKUP_SECRET = 'test-hmac-key-for-unit-tests';
     agentsWrite = { count: jest.fn(), save: jest.fn(), findOne: jest.fn(), update: jest.fn(), delete: jest.fn(), find: jest.fn() };
     agentsRead = { find: jest.fn(), findOne: jest.fn(), count: jest.fn() };
     flowsRead = { count: jest.fn() };
@@ -87,6 +90,10 @@ describe('AgentsService', () => {
     }).compile();
 
     svc = module.get<AgentsServiceType>(AgentsService);
+  });
+
+  afterEach(() => {
+    delete process.env.AGENT_TOKEN_LOOKUP_SECRET;
   });
 
   // -----------------------------------------------------------------------
@@ -329,14 +336,24 @@ describe('AgentsService', () => {
       await expect(svc.register({ agentId: 'agent-1', registrationToken: 'b'.repeat(64) }, '1.2.3.4')).rejects.toBeInstanceOf(UnauthorizedException);
     });
 
-    it('rejects an expired OTT', async () => {
+    it('rejects an expired OTT — without calling argon2.verify (timing side-channel guard)', async () => {
+      // The expiry check must happen BEFORE argon2.verify so an attacker cannot
+      // extend their verification window by submitting expired tokens repeatedly.
       const agent = makeAgent({
         status: AgentStatusENUM.PENDING_REGISTRATION,
         registrationTokenHash: validHash,
         registrationTokenExpiresAt: new Date(Date.now() - 1000), // expired
       });
       dsManager.findOne.mockResolvedValue(agent);
+      const argon2Mod = await import('argon2');
+      const verifySpy = jest.spyOn(argon2Mod, 'verify');
+      // Clear any calls from prior tests in this describe block
+      verifySpy.mockClear();
+
       await expect(svc.register({ agentId: 'agent-1', registrationToken: validToken }, '1.2.3.4')).rejects.toBeInstanceOf(UnauthorizedException);
+
+      // Argon2 verify must NOT have been called — the expiry gate comes first.
+      expect(verifySpy).not.toHaveBeenCalled();
     });
 
     it('rejects when agent not found', async () => {
@@ -421,6 +438,17 @@ describe('AgentsService', () => {
       expect(result.cliCommand).toContain('<REGISTRATION_TOKEN>');
       // The live OTT must NOT appear in cliCommand — only in registrationToken
       expect(result.cliCommand).not.toContain(result.registrationToken);
+    });
+
+    it('emits agent.registration_token_regenerated (distinct from agent.created)', async () => {
+      agentsWrite.findOne.mockResolvedValue(makeAgent({ agentId: 'agent-1', status: AgentStatusENUM.PENDING_REGISTRATION }));
+      agentsWrite.update.mockResolvedValue({});
+
+      await svc.regenerateRegistrationToken('org-1', 'agent-1', 'u-1');
+
+      expect(events.emit).toHaveBeenCalledWith('agent.registration_token_regenerated', expect.objectContaining({ agentId: 'agent-1', organizationId: 'org-1', actor: { userId: 'u-1' } }));
+      // Must NOT reuse agent.created (see W13 — separate event name for auditability)
+      expect(events.emit).not.toHaveBeenCalledWith('agent.created', expect.anything());
     });
   });
 

@@ -1,7 +1,7 @@
 // svc/src/agents/controllers/agentRuntime.controller.ts
 import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
-import { ApiTags, ApiBearerAuth, ApiOperation, ApiBody, ApiProperty, ApiPropertyOptional, ApiCreatedResponse, ApiForbiddenResponse, ApiNotFoundResponse } from '@nestjs/swagger';
-import { ArrayMaxSize, ArrayMinSize, IsArray, IsEnum, IsIn, IsNotEmpty, IsObject, IsOptional, IsString, IsUUID, MaxLength, ValidateNested } from 'class-validator';
+import { ApiTags, ApiBearerAuth, ApiOperation, ApiProperty, ApiPropertyOptional, ApiCreatedResponse, ApiForbiddenResponse, ApiNotFoundResponse } from '@nestjs/swagger';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsNotEmpty, IsObject, IsOptional, IsString, IsUUID, MaxLength, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
 import { AgentClaimStartDto, RunTerminalDto } from '@kineticflux/shared-dto';
 import { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/dto/create-run-artifact.dto';
@@ -44,10 +44,7 @@ class BatchArtifactsResponse {
 /** Body for the resolve-credentials endpoint. */
 export class AgentResolveCredentialsBody {
   @ApiProperty({
-    description:
-      'UUID of the ConnectorInstance whose credentials the agent needs. ' +
-      'MUST be referenced by a CONNECTOR_INSTANCE input in the assigned run\'s flow graph; ' +
-      'requests for unreferenced instances are rejected 403.',
+    description: 'UUID of the ConnectorInstance whose credentials the agent needs. ' + "MUST be referenced by a CONNECTOR_INSTANCE input in the assigned run's flow graph; " + 'requests for unreferenced instances are rejected 403.',
     type: String,
     format: 'uuid',
     example: '6f1e2d3c-4b5a-4c6d-8e7f-0a1b2c3d4e5f',
@@ -161,18 +158,14 @@ export class AgentRuntimeController {
     description:
       'Called by the on-prem agent after artifact bytes are written to the destination. ' +
       'Mirrors POST /internal/runs/:id/artifacts (InternalRunnerGuard) but is authenticated ' +
-      'via the agent session bearer and additionally scoped to the agent\'s assigned run. ' +
+      "via the agent session bearer and additionally scoped to the agent's assigned run. " +
       'The orgId is always resolved server-side from the FlowRun row — it is never trusted ' +
       'from the request body.',
   })
   @ApiCreatedResponse({ type: BatchArtifactsResponse, description: 'Created artifact records.' })
   @ApiForbiddenResponse({ description: 'Run not assigned to this agent, or batch too large.' })
   @ApiNotFoundResponse({ description: 'FlowRun not found.' })
-  async agentBatchCreateArtifacts(
-    @Param('flowRunId', ParseUUIDPipe) flowRunId: string,
-    @Body() body: BatchArtifactsBody,
-    @Req() req: RequestWithAgent,
-  ): Promise<BatchArtifactsResponse> {
+  async agentBatchCreateArtifacts(@Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Body() body: BatchArtifactsBody, @Req() req: RequestWithAgent): Promise<BatchArtifactsResponse> {
     const artifacts = await this.runtime.batchCreateArtifacts(flowRunId, req.agent, body.records);
     return { artifacts };
   }
@@ -187,18 +180,14 @@ export class AgentRuntimeController {
     description:
       'Returns a tagged `{ authType, creds }` envelope for a ConnectorInstance. ' +
       'SECURITY: the connectorInstanceId MUST be referenced by a CONNECTOR_INSTANCE input in the ' +
-      'run\'s flow graph — requests for unreferenced instances are rejected with 403 to prevent ' +
+      "run's flow graph — requests for unreferenced instances are rejected with 403 to prevent " +
       'a compromised agent from exfiltrating arbitrary org credentials. ' +
-      'The lookup is also org-scoped (via the run\'s owning org) so a cross-org id 404s. ' +
+      "The lookup is also org-scoped (via the run's owning org) so a cross-org id 404s. " +
       'Credential access is audit-logged (actor + run + connectorInstanceId; values are never logged).',
   })
   @ApiForbiddenResponse({ description: 'Run not assigned to this agent, or connectorInstanceId not referenced by the run graph.' })
-  @ApiNotFoundResponse({ description: 'FlowRun not found, or ConnectorInstance not found in the run\'s org.' })
-  agentResolveCredentials(
-    @Param('flowRunId', ParseUUIDPipe) flowRunId: string,
-    @Body() body: AgentResolveCredentialsBody,
-    @Req() req: RequestWithAgent,
-  ): Promise<ResolvedConnectorCredentialsEnvelope> {
+  @ApiNotFoundResponse({ description: "FlowRun not found, or ConnectorInstance not found in the run's org." })
+  agentResolveCredentials(@Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Body() body: AgentResolveCredentialsBody, @Req() req: RequestWithAgent): Promise<ResolvedConnectorCredentialsEnvelope> {
     return this.runtime.resolveCredentials(flowRunId, req.agent, body.connectorInstanceId);
   }
 
@@ -219,11 +208,7 @@ export class AgentRuntimeController {
   })
   @ApiForbiddenResponse({ description: 'Run not assigned to this agent, or batch too large.' })
   @ApiNotFoundResponse({ description: 'FlowRun not found.' })
-  async agentBatchLog(
-    @Param('flowRunId', ParseUUIDPipe) flowRunId: string,
-    @Body() body: BatchLogBody,
-    @Req() req: RequestWithAgent,
-  ): Promise<void> {
+  async agentBatchLog(@Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Body() body: BatchLogBody, @Req() req: RequestWithAgent): Promise<void> {
     await this.runtime.batchLog(flowRunId, req.agent, body.entries);
   }
 }

@@ -85,10 +85,10 @@ describe('InternalRunTerminalController', () => {
     expect(emitter.sendMessage).toHaveBeenCalledWith('run.completed', expect.any(Object));
   });
 
-  it('emits run.timedOut for status TIMED_OUT', async () => {
+  it('emits run.timed_out for status TIMED_OUT', async () => {
     runsRepo.findOne.mockResolvedValueOnce(row());
     await controller.postTerminal(flowRunId, body('TIMED_OUT'));
-    expect(emitter.sendMessage).toHaveBeenCalledWith('run.timedOut', expect.any(Object));
+    expect(emitter.sendMessage).toHaveBeenCalledWith('run.timed_out', expect.any(Object));
   });
 
   it('emits run.cancelled for status CANCELLED', async () => {

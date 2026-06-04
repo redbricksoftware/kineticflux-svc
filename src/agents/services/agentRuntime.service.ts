@@ -49,7 +49,25 @@ const AGENT_BUDGET_ALLOW: BudgetVerdictDTO = {
   remaining: { day: null, week: null, month: null, year: '0' },
 };
 
-const TERMINAL_STATUSES: ReadonlySet<string> = new Set([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT]);
+// CANCELLED is included so an agent cannot overwrite a server-initiated
+// cancellation with SUCCEEDED/FAILED/TIMED_OUT. AGENT_REPORTABLE_TERMINAL_STATUSES
+// (below) is the orthogonal gate that prevents agents from actively self-reporting
+// CANCELLED; TERMINAL_STATUSES is the idempotent early-return guard.
+const TERMINAL_STATUSES: ReadonlySet<string> = new Set([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED]);
+
+/**
+ * Statuses an agent may self-report via the terminal endpoint.
+ *
+ * CANCELLED is explicitly excluded: cancellation is server-initiated (via the
+ * admin or user surface) and is written by svc, not by the agent. An agent
+ * reporting CANCELLED would mask the real outcome; the run state machine should
+ * only move to CANCELLED through the authoritative cancel endpoint.
+ *
+ * Follow-up: tighten shared-dto RunTerminalDto.status @IsIn to exclude
+ * CANCELLED at the DTO level in a coordinated release (the DTO is shared with
+ * the worker runner, which also cannot self-report CANCELLED).
+ */
+const AGENT_REPORTABLE_TERMINAL_STATUSES: ReadonlySet<string> = new Set([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT]);
 
 const RETRY_BASE_DELAY_S = parseInt(process.env.WORKER_AGENT_RETRY_BASE_DELAY_S ?? '30', 10);
 const RETRY_CEILING_S = parseInt(process.env.WORKER_AGENT_RETRY_CEILING_S ?? '1800', 10);
@@ -242,6 +260,13 @@ export class AgentRuntimeService {
       return;
     }
 
+    // Defense-in-depth: reject CANCELLED — server-initiated only. Even if
+    // shared-dto's @IsIn is ever relaxed, this service guard is the authoritative
+    // gate. See AGENT_REPORTABLE_TERMINAL_STATUSES comment for the follow-up.
+    if (!AGENT_REPORTABLE_TERMINAL_STATUSES.has(dto.status)) {
+      throw new ForbiddenException(`Agents may not self-report status '${dto.status}'. Only SUCCEEDED, FAILED, and TIMED_OUT are permitted.`);
+    }
+
     const shouldRetry = (dto.status === RunStatusENUM.FAILED || dto.status === RunStatusENUM.TIMED_OUT) && flowRun.attempt < flowRun.maxRetries;
 
     if (shouldRetry) {
@@ -328,11 +353,7 @@ export class AgentRuntimeService {
    * emit multiple artifacts per vertex. The service deduplication contract is
    * documented in RunArtifactService.createBatch.
    */
-  async batchCreateArtifacts(
-    flowRunId: string,
-    agent: AgentContext,
-    records: CreateRunArtifactDTO[],
-  ): Promise<RunArtifact[]> {
+  async batchCreateArtifacts(flowRunId: string, agent: AgentContext, records: CreateRunArtifactDTO[]): Promise<RunArtifact[]> {
     if (records.length > MAX_ARTIFACTS_BATCH) {
       throw new ForbiddenException(`Batch size ${records.length} exceeds the maximum of ${MAX_ARTIFACTS_BATCH} artifacts per request`);
     }
@@ -363,11 +384,7 @@ export class AgentRuntimeService {
    * agentId). WARN so the security trail survives aggregator INFO filters.
    * Credential VALUES are never logged.
    */
-  async resolveCredentials(
-    flowRunId: string,
-    agent: AgentContext,
-    connectorInstanceId: string,
-  ): Promise<ResolvedConnectorCredentialsEnvelope> {
+  async resolveCredentials(flowRunId: string, agent: AgentContext, connectorInstanceId: string): Promise<ResolvedConnectorCredentialsEnvelope> {
     // Single read: ownership check + flowId fetch in one query. Eliminates the
     // second FlowRun read that would otherwise happen inside
     // extractConnectorInstanceIdsForRun (MED-1 fix).
@@ -408,18 +425,12 @@ export class AgentRuntimeService {
    *
    * This is the key run-reference scoping control described in the Wave 4.1b spec.
    */
-  private async assertConnectorInstanceReferencedByRun(
-    flowId: string,
-    organizationId: string,
-    connectorInstanceId: string,
-  ): Promise<void> {
+  private async assertConnectorInstanceReferencedByRun(flowId: string, organizationId: string, connectorInstanceId: string): Promise<void> {
     const referenced = await this.extractConnectorInstanceIdsForFlow(flowId, organizationId);
     if (!referenced.has(connectorInstanceId)) {
       // Use 403 (not 404) to avoid confirming that the connector instance exists
       // at all; an attacker probing for valid IDs gets nothing useful.
-      throw new ForbiddenException(
-        `ConnectorInstance ${connectorInstanceId} is not referenced by the run's flow graph`,
-      );
+      throw new ForbiddenException(`ConnectorInstance ${connectorInstanceId} is not referenced by the run's flow graph`);
     }
   }
 
@@ -448,10 +459,7 @@ export class AgentRuntimeService {
    * If a stricter approach is needed later (e.g., manifest-type-based scanning),
    * that can be added without a breaking API change.
    */
-  private async extractConnectorInstanceIdsForFlow(
-    flowId: string,
-    organizationId: string,
-  ): Promise<Set<string>> {
+  private async extractConnectorInstanceIdsForFlow(flowId: string, organizationId: string): Promise<Set<string>> {
     const flow = await this.flowsRead.findOne({
       where: { flowId, organizationId },
       select: { publishedVersionId: true, draftVersionId: true },
@@ -513,11 +521,7 @@ export class AgentRuntimeService {
    * The event shape matches the existing `log` RunEvent type so the SSE pipeline
    * and the browser's run-viewer treat agent logs identically to worker logs.
    */
-  async batchLog(
-    flowRunId: string,
-    agent: AgentContext,
-    entries: AgentLogEntry[],
-  ): Promise<void> {
+  async batchLog(flowRunId: string, agent: AgentContext, entries: AgentLogEntry[]): Promise<void> {
     if (entries.length > MAX_LOG_BATCH) {
       throw new ForbiddenException(`Batch size ${entries.length} exceeds the maximum of ${MAX_LOG_BATCH} log entries per request`);
     }
@@ -543,11 +547,9 @@ export class AgentRuntimeService {
       };
 
       const payload = JSON.stringify(event);
-      void this.streamRedis
-        .xadd(RUN_EVENTS_STREAM_KEY, 'MAXLEN', '~', String(STREAM_MAXLEN), '*', 'event', payload)
-        .catch((err: Error) => {
-          this.logger.warn('agent log XADD failed', { flowRunId, error: err.message });
-        });
+      void this.streamRedis.xadd(RUN_EVENTS_STREAM_KEY, 'MAXLEN', '~', String(STREAM_MAXLEN), '*', 'event', payload).catch((err: Error) => {
+        this.logger.warn('agent log XADD failed', { flowRunId, error: err.message });
+      });
     }
   }
 }
@@ -583,12 +585,7 @@ function truncateString(s: string, maxBytes: number, suffix: string): string {
  * Depth is measured via a bounded recursive walk — early-exits on the first
  * violation so it can't be used to scan unbounded input.
  */
-function normalizeMeta(
-  meta: Record<string, unknown>,
-  maxDepth: number,
-  maxKeys: number,
-  maxBytes: number,
-): Record<string, unknown> {
+function normalizeMeta(meta: Record<string, unknown>, maxDepth: number, maxKeys: number, maxBytes: number): Record<string, unknown> {
   const topKeys = Object.keys(meta).length;
   if (topKeys > maxKeys) {
     return { _truncated: true, _reason: 'too_many_keys', _keyCount: topKeys };

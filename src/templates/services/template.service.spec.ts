@@ -3,7 +3,24 @@ import { ConflictException, ForbiddenException, NotFoundException, Unprocessable
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource, OptimisticLockVersionMismatchError, QueryFailedError, Relation, Repository } from 'typeorm';
 import { plainToInstance } from 'class-transformer';
-import { Category, CreateTemplateDTO, Flow, FlowGraph, FlowVersion, GraphPayloadDTO, Organization, PatchTemplateDTO, PermissionENUM, RoleENUM, StandardFields, Template, TemplateScopeENUM, TemplateStatusENUM, UpdateTemplateDTO, User } from '@kineticflux/shared-dto';
+import {
+  Category,
+  CreateTemplateDTO,
+  Flow,
+  FlowGraph,
+  FlowVersion,
+  GraphPayloadDTO,
+  Organization,
+  PatchTemplateDTO,
+  PermissionENUM,
+  RoleENUM,
+  StandardFields,
+  Template,
+  TemplateScopeENUM,
+  TemplateStatusENUM,
+  UpdateTemplateDTO,
+  User,
+} from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TEMPLATE_ARCHIVED, TEMPLATE_CREATED, TEMPLATE_DELETED, TEMPLATE_PLATFORM_INGESTED_FROM_ORG, TEMPLATE_UNARCHIVED, TEMPLATE_UPDATED } from '../events/template.events.js';
 import { TemplateService, type TemplateCaller } from './template.service.js';

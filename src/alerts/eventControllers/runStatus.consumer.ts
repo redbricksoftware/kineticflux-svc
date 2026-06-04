@@ -37,6 +37,17 @@ export class RunStatusAlertConsumer {
 
   constructor(private readonly alerts: AlertService) {}
 
+  /**
+   * `run.timed_out` must trip the same alert path as `run.failed`: a timed-out
+   * run is an error condition that the on-call team should be notified about.
+   * The `kind` is still RUN_FAILED so the existing debounce / recovery logic
+   * works correctly — a subsequent `run.completed` will resolve it.
+   */
+  @OnEvent('run.timed_out')
+  async onRunTimedOut(payload: RunTerminalEventPayload): Promise<void> {
+    return this.onRunFailed(payload);
+  }
+
   @OnEvent('run.failed')
   async onRunFailed(payload: RunTerminalEventPayload): Promise<void> {
     if (!payload?.organizationId || !payload?.flowId) {

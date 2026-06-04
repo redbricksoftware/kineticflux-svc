@@ -23,11 +23,19 @@ describe('AgentAuthService', () => {
     }) as Agent;
 
   beforeEach(async () => {
+    // Provide a test HMAC key so deriveLookupKey does not throw.
+    // The 'deriveLookupKey throws when neither … is set' test clears both and
+    // restores them in its own finally block.
+    process.env.AGENT_TOKEN_LOOKUP_SECRET = 'test-hmac-key-for-unit-tests';
     mockManager = { findOne: jest.fn<Promise<Agent | null>, [unknown, unknown]>(), find: jest.fn() };
     const module = await Test.createTestingModule({
       providers: [AgentAuthService, { provide: DataSource, useValue: { manager: mockManager } }],
     }).compile();
     svc = module.get(AgentAuthService);
+  });
+
+  afterEach(() => {
+    delete process.env.AGENT_TOKEN_LOOKUP_SECRET;
   });
 
   it('rejects an empty bearer', async () => {
@@ -133,5 +141,19 @@ describe('AgentAuthService', () => {
     expect(k1).toBe(k2);
     expect(k1).toMatch(/^[0-9a-f]{64}$/);
     expect(k1).not.toBe(token);
+  });
+
+  it('deriveLookupKey throws when neither AGENT_TOKEN_LOOKUP_SECRET nor JWT_ACCESS_SECRET is set', () => {
+    const savedLookup = process.env.AGENT_TOKEN_LOOKUP_SECRET;
+    const savedJwt = process.env.JWT_ACCESS_SECRET;
+    delete process.env.AGENT_TOKEN_LOOKUP_SECRET;
+    delete process.env.JWT_ACCESS_SECRET;
+    try {
+      expect(() => deriveLookupKey('x'.repeat(64))).toThrow(/must be set/i);
+    } finally {
+      // Restore env so other tests are not affected
+      if (savedLookup !== undefined) process.env.AGENT_TOKEN_LOOKUP_SECRET = savedLookup;
+      if (savedJwt !== undefined) process.env.JWT_ACCESS_SECRET = savedJwt;
+    }
   });
 });

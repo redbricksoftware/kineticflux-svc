@@ -188,7 +188,7 @@ describe('auto-retry', () => {
     await request(httpServer(app))
       .post(`/agent/runs/${retryRunId}/terminal`)
       .set('Authorization', `Bearer ${sessionToken}`)
-      .send({ status: 'FAILED', error: { message: 'component failed' } })
+      .send({ status: 'FAILED', error: { type: 'component_error', message: 'component failed' } })
       .expect(204);
   });
 

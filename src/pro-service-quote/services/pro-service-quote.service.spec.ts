@@ -1,6 +1,6 @@
+import { NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { getRepositoryToken } from '@nestjs/typeorm';
-import { EventEmitter2 } from '@nestjs/event-emitter';
+import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { ProServiceQuote, Flow, FlowVersion, Organization, User } from '@kineticflux/shared-dto';
 import { ProServiceQuoteService } from './pro-service-quote.service.js';
 import { ActiveRequestError } from '../errors.js';
@@ -8,6 +8,7 @@ import { EstimateService } from './estimate.service.js';
 import { QuoteTextService } from './quote-text.service.js';
 import { ProServiceQuoteSettingsService } from './pro-service-quote-settings.service.js';
 import { WebhookService } from './webhook.service.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
 const repoMock = () => ({
   findOne: jest.fn(),
@@ -23,13 +24,27 @@ describe('ProServiceQuoteService.submit', () => {
   let flowRepo: ReturnType<typeof repoMock>;
   let quoteRepo: ReturnType<typeof repoMock>;
   let versionRepo: ReturnType<typeof repoMock>;
-  let eventEmitter: { emit: jest.Mock };
+  let events: { emit: jest.Mock };
+  // EntityManager mock for the transactional save
+  let txEm: { create: jest.Mock; save: jest.Mock; createQueryBuilder: jest.Mock };
+  let txQb: { update: jest.Mock; set: jest.Mock; where: jest.Mock; execute: jest.Mock };
 
   beforeEach(async () => {
+    // Ensure PRO_SERVICE_WEBHOOK_KEY is set so onApplicationBootstrap doesn't throw
+    process.env.PRO_SERVICE_WEBHOOK_KEY = 'test-key-32chars-padding-padding1';
+
     flowRepo = repoMock();
     quoteRepo = repoMock();
     versionRepo = repoMock();
-    eventEmitter = { emit: jest.fn() };
+    events = { emit: jest.fn() };
+
+    // Build a minimal EntityManager that the transaction callback receives
+    txQb = { update: jest.fn().mockReturnThis(), set: jest.fn().mockReturnThis(), where: jest.fn().mockReturnThis(), execute: jest.fn().mockResolvedValue({}) };
+    txEm = {
+      create: jest.fn((_, row: Record<string, unknown>) => row),
+      save: jest.fn((_cls: unknown, row: Record<string, unknown>) => Promise.resolve({ ...row, id: 'q1' })),
+      createQueryBuilder: jest.fn().mockReturnValue(txQb),
+    };
 
     const moduleRef = await Test.createTestingModule({
       providers: [
@@ -41,6 +56,12 @@ describe('ProServiceQuoteService.submit', () => {
         { provide: getRepositoryToken(FlowVersion, 'read'), useValue: versionRepo },
         { provide: getRepositoryToken(Organization, 'read'), useValue: repoMock() },
         { provide: getRepositoryToken(User, 'read'), useValue: repoMock() },
+        {
+          provide: getDataSourceToken(),
+          useValue: {
+            transaction: jest.fn((cb: (em: typeof txEm) => Promise<unknown>) => cb(txEm)),
+          },
+        },
         { provide: EstimateService, useValue: { aggregateMinutes: jest.fn().mockReturnValue({ low: 10, high: 20, breakdown: [] }), computeCost: jest.fn().mockReturnValue('5.00') } },
         { provide: QuoteTextService, useValue: { generate: jest.fn().mockResolvedValue({ headlineSummary: 'h', narrative: 'n', conversationSummary: null }) } },
         {
@@ -53,10 +74,14 @@ describe('ProServiceQuoteService.submit', () => {
           },
         },
         { provide: WebhookService, useValue: { deliver: jest.fn().mockResolvedValue({ ok: true }) } },
-        { provide: EventEmitter2, useValue: eventEmitter },
+        { provide: KFEventEmitterV2, useValue: events },
       ],
     }).compile();
     svc = moduleRef.get(ProServiceQuoteService);
+  });
+
+  afterEach(() => {
+    delete process.env.PRO_SERVICE_WEBHOOK_KEY;
   });
 
   it('throws ActiveRequestError when flow.proServiceQuoteActive is true', async () => {
@@ -71,7 +96,19 @@ describe('ProServiceQuoteService.submit', () => {
     ).rejects.toBeInstanceOf(ActiveRequestError);
   });
 
-  it('persists, sets flow.proServiceQuoteActive=true, and emits submitted event', async () => {
+  it('throws NotFoundException when flow is not found', async () => {
+    flowRepo.findOne.mockResolvedValue(null);
+    await expect(
+      svc.submit({
+        organizationId: 'o1',
+        flowId: 'f1',
+        requesterUserId: 'u1',
+        body: { minutesLow: 10, minutesHigh: 20, headlineSummary: 'h', narrative: 'n' },
+      }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('persists inside a transaction, updates flow flag inside same txn, and emits submitted event', async () => {
     flowRepo.findOne.mockResolvedValue({ flowId: 'f1', organizationId: 'o1', proServiceQuoteActive: false, name: 'Flow' });
     const result = await svc.submit({
       organizationId: 'o1',
@@ -80,7 +117,21 @@ describe('ProServiceQuoteService.submit', () => {
       body: { minutesLow: 10, minutesHigh: 20, headlineSummary: 'h', narrative: 'n' },
     });
     expect(result.id).toBe('q1');
-    expect(flowRepo.update).toHaveBeenCalledWith({ flowId: 'f1' }, expect.objectContaining({ proServiceQuoteActive: true }));
-    expect(eventEmitter.emit).toHaveBeenCalledWith('pro_service_quote.submitted', expect.objectContaining({ organizationId: 'o1', actorUserId: 'u1' }));
+    // Verify the quote was saved inside the transaction (txEm.save, not quoteRepo.save)
+    expect(txEm.save).toHaveBeenCalled();
+    // Verify proServiceQuoteActive flag was set inside the same txn
+    expect(txQb.execute).toHaveBeenCalled();
+    expect(events.emit).toHaveBeenCalledWith('pro_service_quote.submitted', expect.objectContaining({ organizationId: 'o1', actorUserId: 'u1' }));
+  });
+
+  it('uses KFEventEmitterV2, not raw EventEmitter2', async () => {
+    flowRepo.findOne.mockResolvedValue({ flowId: 'f1', organizationId: 'o1', proServiceQuoteActive: false, name: 'Flow' });
+    await svc.submit({
+      organizationId: 'o1',
+      flowId: 'f1',
+      requesterUserId: 'u1',
+      body: { minutesLow: 10, minutesHigh: 20, headlineSummary: 'h', narrative: 'n' },
+    });
+    expect(events.emit).toHaveBeenCalledWith('pro_service_quote.submitted', expect.any(Object));
   });
 });

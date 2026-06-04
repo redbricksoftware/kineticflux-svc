@@ -24,9 +24,9 @@ export class RunTerminalWebhookEventController {
     await this.dispatch('run.failed', payload);
   }
 
-  @OnEvent('run.timedOut')
+  @OnEvent('run.timed_out')
   async onRunTimedOut(payload: RunTerminalEventPayload): Promise<void> {
-    await this.dispatch('run.timedOut', payload);
+    await this.dispatch('run.timed_out', payload);
   }
 
   @OnEvent('run.cancelled')

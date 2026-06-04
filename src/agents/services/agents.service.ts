@@ -132,11 +132,10 @@ export class AgentsService {
       },
     );
 
-    this.events.emit('agent.created', {
+    this.events.emit('agent.registration_token_regenerated', {
       agentId,
       organizationId: orgId,
       actor: { userId: actorUserId },
-      regenerated: true,
     });
 
     return {
@@ -220,6 +219,13 @@ export class AgentsService {
       throw OPAQUE_401;
     }
 
+    // Check expiry BEFORE argon2.verify to avoid spending CPU on a stale token
+    // (timing side-channel: an attacker should not be able to extend their
+    // verification window by submitting expired tokens repeatedly).
+    if (!agent.registrationTokenExpiresAt || agent.registrationTokenExpiresAt < new Date()) {
+      throw OPAQUE_401;
+    }
+
     let tokenOk: boolean;
     try {
       tokenOk = await argon2.verify(agent.registrationTokenHash, dto.registrationToken);
@@ -228,15 +234,11 @@ export class AgentsService {
     }
     if (!tokenOk) throw OPAQUE_401;
 
-    if (!agent.registrationTokenExpiresAt || agent.registrationTokenExpiresAt < new Date()) {
-      throw OPAQUE_401;
-    }
-
     const sessionToken = generateToken();
     const sessionHash = await argon2.hash(sessionToken, { type: argon2.argon2id });
 
     await this.agents.update(
-      { agentId: dto.agentId },
+      { agentId: dto.agentId, organizationId: agent.organizationId },
       {
         status: AgentStatusENUM.ACTIVE,
         registrationTokenHash: null,

@@ -71,6 +71,28 @@ describe('RunStatusAlertConsumer', () => {
     });
   });
 
+  describe('onRunTimedOut', () => {
+    it('creates a RUN_FAILED alert — timed-out runs trip the same alert path as failed', async () => {
+      const { consumer, alerts } = build();
+      await consumer.onRunTimedOut(makePayload({ errorType: 'TIMED_OUT' }));
+      expect(alerts.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          organizationId: ORG_A,
+          kind: AlertKindENUM.RUN_FAILED,
+          severity: AlertSeverityENUM.ERROR,
+          source: AlertSourceENUM.FLOW,
+          sourceId: FLOW_ID,
+        }),
+      );
+    });
+
+    it('skips when payload is missing organizationId', async () => {
+      const { consumer, alerts } = build();
+      await consumer.onRunTimedOut({ ...makePayload(), organizationId: '' });
+      expect(alerts.create).not.toHaveBeenCalled();
+    });
+  });
+
   describe('onRunCompleted', () => {
     it('creates a RUN_RECOVERED alert with recoversKind=RUN_FAILED + forceNew + debounceMs:0', async () => {
       const { consumer, alerts } = build();

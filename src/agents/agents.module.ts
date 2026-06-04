@@ -18,13 +18,7 @@ import { ArtifactsModule } from '../artifacts/artifacts.module.js';
 import { ConnectorsModule } from '../connectors/connectors.module.js';
 
 @Module({
-  imports: [
-    TypeOrmModule.forFeature([Agent, FlowRun, Flow, FlowVersion]),
-    TypeOrmModule.forFeature([Agent, FlowRun, Flow, FlowVersion], 'read'),
-    BudgetModule,
-    ArtifactsModule,
-    ConnectorsModule,
-  ],
+  imports: [TypeOrmModule.forFeature([Agent, FlowRun, Flow, FlowVersion]), TypeOrmModule.forFeature([Agent, FlowRun, Flow, FlowVersion], 'read'), BudgetModule, ArtifactsModule, ConnectorsModule],
   providers: [
     AgentAuthService,
     AgentsService,

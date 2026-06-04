@@ -382,19 +382,44 @@ describe('AgentRuntimeService', () => {
       );
     });
 
-    it('emits run.timedOut on a terminal TIMED_OUT when retries exhausted (H13)', async () => {
+    it('emits run.timed_out on a terminal TIMED_OUT when retries exhausted (H13)', async () => {
       flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 2, maxRetries: 2 }));
 
       await svc.applyTerminal('run-1', agentCtx, timedOutDto);
 
       expect(flowRunsWrite.update).toHaveBeenCalledWith({ flowRunId: 'run-1', organizationId: 'org-1' }, expect.objectContaining({ status: RunStatusENUM.TIMED_OUT }));
-      expect(events.emit).toHaveBeenCalledWith('run.timedOut', expect.objectContaining({ status: RunStatusENUM.TIMED_OUT }));
+      expect(events.emit).toHaveBeenCalledWith('run.timed_out', expect.objectContaining({ status: RunStatusENUM.TIMED_OUT }));
     });
 
     it('throws NotFoundException when run not found', async () => {
       flowRunsRead.findOne.mockResolvedValue(null);
 
       await expect(svc.applyTerminal('run-1', agentCtx, successDto)).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('rejects CANCELLED — agents may not self-report cancellation (server-initiated only)', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
+      const cancelledDto = { status: RunStatusENUM.CANCELLED } as RunTerminalDto;
+
+      await expect(svc.applyTerminal('run-1', agentCtx, cancelledDto)).rejects.toBeInstanceOf(ForbiddenException);
+      // No DB write must have occurred
+      expect(flowRunsWrite.update).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('is idempotent (no-op) when run is already CANCELLED — agent cannot overwrite server cancellation', async () => {
+      // A server-cancelled run must not have its status overwritten by a late
+      // SUCCEEDED/FAILED terminal from the agent. TERMINAL_STATUSES now includes
+      // CANCELLED so the idempotent early-return fires before the AGENT_REPORTABLE
+      // guard is reached — status stays CANCELLED regardless of the dto.status.
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.CANCELLED }));
+
+      // Agent tries to report SUCCEEDED on a run the server already cancelled
+      await svc.applyTerminal('run-1', agentCtx, successDto);
+
+      // Must be a no-op: no DB write, no event emission
+      expect(flowRunsWrite.update).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
     });
 
     it('includes org_id scope in all reads', async () => {
