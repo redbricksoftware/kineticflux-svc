@@ -4,6 +4,7 @@ import { CreateMembershipDTO, PermissionENUM, RoleMembership, UpdateMembershipDT
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { MembershipService, OrgMembershipResponse } from '../services/membership.service.js';
 
 @ApiTags('Memberships')
@@ -73,8 +74,8 @@ export class MembershipController {
   @ApiForbiddenResponse({ description: 'Caller lacks MEMBERSHIP_MANAGE in this org.' })
   @ApiNotFoundResponse({ description: 'Organization or user not found.' })
   @ApiConflictResponse({ description: 'User already has an active membership in this org.' })
-  create(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: CreateMembershipDTO): Promise<RoleMembership> {
-    return this.service.create(orgId, dto);
+  create(@CurrentUser() user: RequestUser, @Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: CreateMembershipDTO): Promise<RoleMembership> {
+    return this.service.create(orgId, dto, user.sub);
   }
 
   @Patch(':membershipId')

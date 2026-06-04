@@ -81,7 +81,19 @@ export class MembershipService {
     return rows.map(toMembershipResponse);
   }
 
-  async create(organizationId: string, dto: CreateMembershipDTO): Promise<RoleMembership> {
+  /**
+   * Grant an org-scoped role membership to an existing user.
+   *
+   * INVITE SEMANTICS (svc-auth-rbac-7): any authenticated MEMBERSHIP_MANAGE
+   * holder may add ANY existing user (by UUID) into this org — there is no check
+   * that the target user already belongs to a related org or was previously
+   * invited. This is intentional: it is the org-admin "add a teammate by their
+   * account id" path. Invitation-by-link (where the invitee opts in) is a future
+   * feature. Because arbitrary-user grants are allowed, the `membership.created`
+   * event carries `actorUserId` so the platform audit trail attributes WHO made
+   * the grant (the consumer's `actor()` helper reads it).
+   */
+  async create(organizationId: string, dto: CreateMembershipDTO, actorUserId: string): Promise<RoleMembership> {
     if (PLATFORM_ROLES.has(dto.roleENUM)) {
       throw new BadRequestException(`Role ${dto.roleENUM} is platform-scoped — use POST /admin/users/:userId/platform-role.`);
     }
@@ -113,11 +125,15 @@ export class MembershipService {
     );
     // PATTERN-EVENT: a membership grant changes the user's effective access in
     // this org; downstream consumers (audit log, cache invalidation) need it.
+    // `actorUserId` attributes WHO made the grant in the platform audit trail
+    // (svc-auth-rbac-7) — without it the audit row would fall back to the SYSTEM
+    // sentinel and the grant would be unattributable.
     await this.events.sendMessage('membership.created', {
       roleMembershipId: saved.roleMembershipId,
       userId: saved.userId,
       organizationId,
       roleId: saved.roleId,
+      actorUserId,
     });
     return saved;
   }

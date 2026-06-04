@@ -139,17 +139,17 @@ describe('MembershipService', () => {
 
   it('create rejects platform-scoped role with 400', async () => {
     const { sut } = build();
-    await expect(sut.create('org-A', { userId: 'u1', roleENUM: RoleENUM.PLATFORM_ADMIN })).rejects.toBeInstanceOf(BadRequestException);
+    await expect(sut.create('org-A', { userId: 'u1', roleENUM: RoleENUM.PLATFORM_ADMIN }, 'actor-1')).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('create 404s when org missing', async () => {
     const { sut } = build();
-    await expect(sut.create('org-missing', { userId: 'u1', roleENUM: RoleENUM.MEMBER })).rejects.toBeInstanceOf(NotFoundException);
+    await expect(sut.create('org-missing', { userId: 'u1', roleENUM: RoleENUM.MEMBER }, 'actor-1')).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('create 404s when user missing', async () => {
     const { sut } = build();
-    await expect(sut.create('org-A', { userId: 'u-missing', roleENUM: RoleENUM.MEMBER })).rejects.toBeInstanceOf(NotFoundException);
+    await expect(sut.create('org-A', { userId: 'u-missing', roleENUM: RoleENUM.MEMBER }, 'actor-1')).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('create 409s on duplicate active membership', async () => {
@@ -159,18 +159,19 @@ describe('MembershipService', () => {
       isActive: true,
     } as unknown as RoleMembership;
     const { sut } = build([dup]);
-    await expect(sut.create('org-A', { userId: 'u1', roleENUM: RoleENUM.MEMBER })).rejects.toBeInstanceOf(ConflictException);
+    await expect(sut.create('org-A', { userId: 'u1', roleENUM: RoleENUM.MEMBER }, 'actor-1')).rejects.toBeInstanceOf(ConflictException);
   });
 
-  it('create succeeds, saves, and emits membership.created', async () => {
+  it('create succeeds, saves, and emits membership.created with actorUserId (svc-auth-rbac-7)', async () => {
     const { sut, membershipRepo, events } = build();
-    await sut.create('org-A', { userId: 'u1', roleENUM: RoleENUM.MEMBER });
+    await sut.create('org-A', { userId: 'u1', roleENUM: RoleENUM.MEMBER }, 'actor-1');
     const saved = firstArg<RoleMembership>(membershipRepo.save);
     expect(saved.userId).toBe('u1');
     expect(saved.organizationId).toBe('org-A');
     expect(saved.roleId).toBe('r-member');
     expect(saved.isActive).toBe(true);
-    expect(events.sendMessage).toHaveBeenCalledWith('membership.created', expect.objectContaining({ userId: 'u1', organizationId: 'org-A', roleId: 'r-member' }));
+    // actorUserId attributes WHO made the grant in the audit trail.
+    expect(events.sendMessage).toHaveBeenCalledWith('membership.created', expect.objectContaining({ userId: 'u1', organizationId: 'org-A', roleId: 'r-member', actorUserId: 'actor-1' }));
   });
 
   it('update can change role and isActive (stamps deactivatedAt when going inactive)', async () => {
