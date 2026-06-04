@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException, PayloadTooLargeException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { type ComponentManifestDTO, type ComponentNodeData, COMPONENT_NODE_TYPE, CreateFlowDTO, Flow, FlowVersion, type FlowGraph, FlowRowDTO, FlowSecretBinding, InputTypeENUM, UpdateFlowDTO } from '@kineticflux/shared-dto';
+import { type ComponentManifestDTO, type ComponentNodeData, COMPONENT_NODE_TYPE, CreateFlowDTO, Flow, FlowVersion, type FlowGraph, FlowRowDTO, FlowSecretBinding, InputTypeENUM, SecretRef, UpdateFlowDTO } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { DataSource, EntityManager, Repository, In } from 'typeorm';
 import { getFlowSizeLimits } from '../dto/sizeLimits.js';
@@ -568,6 +568,30 @@ export class FlowService {
             fieldPath: `data.${input.name}`,
           });
         }
+      }
+    }
+
+    // svc-flows-runs-3: validate every graph-supplied secretRefId belongs to an
+    // ACTIVE SecretRef in THIS org before persisting the binding. A FLOW_EDIT user
+    // could otherwise bind a node to another org's (or a deleted) secretRefId; the
+    // resolve paths already refuse cross-org decryption, but storing a dangling /
+    // foreign FK is an invariant violation the dependency-graph sync layer and
+    // listVariableNamesForFlow reason over. Fail closed (422) on any unknown ref.
+    // Runs inside the save transaction (`em`) so it sees a same-transaction secret
+    // create. Mirrors the active-only scoping of the resolve path.
+    if (rows.length > 0) {
+      const secretRefIds = [...new Set(rows.map((r) => r.secretRefId))];
+      const validRefs = await em.find(SecretRef, {
+        where: { secretRefId: In(secretRefIds), organizationId, isActive: true },
+        select: { secretRefId: true },
+      });
+      const validIds = new Set(validRefs.map((r) => r.secretRefId));
+      const invalid = secretRefIds.filter((id) => !validIds.has(id));
+      if (invalid.length > 0) {
+        throw new UnprocessableEntityException({
+          message: 'One or more secret references are not found in this organization',
+          invalidSecretRefIds: invalid,
+        });
       }
     }
 

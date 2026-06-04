@@ -1,6 +1,6 @@
 import { jest as jestEsm } from '@jest/globals';
-import { ConflictException, NotFoundException } from '@nestjs/common';
-import { CreateFlowDTO, Flow, FlowSecretBinding, FlowVersion, type FlowGraph } from '@kineticflux/shared-dto';
+import { ConflictException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { CreateFlowDTO, Flow, FlowSecretBinding, FlowVersion, type FlowGraph, SecretRef } from '@kineticflux/shared-dto';
 import { DataSource, EntityManager, In, type Repository } from 'typeorm';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { TriggerSyncService } from '../../triggers/services/triggerSync.service.js';
@@ -1097,8 +1097,12 @@ describe('FlowService.rebuildBindings event emission', () => {
     const flow = buildFlow();
     const { sut, em, events } = build(flow);
 
-    // No pre-existing bindings for this flow.
-    em.find.mockResolvedValue([]);
+    // No pre-existing bindings for this flow; SECRET_REF_ID is a valid active ref
+    // in this org (so the svc-flows-runs-3 membership check passes).
+    em.find.mockImplementation((cls: unknown) => {
+      if (cls === SecretRef) return Promise.resolve([{ secretRefId: SECRET_REF_ID }]);
+      return Promise.resolve([]); // FlowSecretBinding: no pre-existing bindings
+    });
 
     // Graph contains a node using the fake manifest component with a SECRET input
     // wired to SECRET_REF_ID. rebuildBindings should detect this as a new binding
@@ -1170,7 +1174,10 @@ describe('FlowService.rebuildBindings event emission', () => {
       secretRefId: SECRET_REF_ID,
       fieldPath: `data.${FAKE_SECRET_INPUT_NAME}`,
     } as FlowSecretBinding;
-    em.find.mockResolvedValue([existingBinding]);
+    em.find.mockImplementation((cls: unknown) => {
+      if (cls === SecretRef) return Promise.resolve([{ secretRefId: SECRET_REF_ID }]);
+      return Promise.resolve([existingBinding]);
+    });
 
     const graph: FlowGraph = {
       nodes: [
@@ -1203,7 +1210,10 @@ describe('FlowService.rebuildBindings event emission', () => {
       secretRefId: SECRET_REF_ID,
       fieldPath: `data.${FAKE_SECRET_INPUT_NAME}`,
     } as FlowSecretBinding;
-    em.find.mockResolvedValue([existingBinding]);
+    em.find.mockImplementation((cls: unknown) => {
+      if (cls === SecretRef) return Promise.resolve([{ secretRefId: SECRET_REF_ID }]);
+      return Promise.resolve([existingBinding]);
+    });
 
     const graph: FlowGraph = {
       nodes: [
@@ -1228,5 +1238,70 @@ describe('FlowService.rebuildBindings event emission', () => {
     const bindingInserts = em.insert.mock.calls.filter((c) => c[0] === FlowSecretBinding);
     expect(bindingDeletes).toHaveLength(0);
     expect(bindingInserts).toHaveLength(0);
+  });
+
+  it('throws 422 and does NOT insert when a node references a secretRefId not in this org (svc-flows-runs-3)', async () => {
+    const flow = buildFlow();
+    const { sut, em } = build(flow);
+
+    // The org owns NO active SecretRef matching SECRET_REF_ID (cross-org / deleted).
+    em.find.mockImplementation((cls: unknown) => {
+      if (cls === SecretRef) return Promise.resolve([]); // membership check finds nothing
+      return Promise.resolve([]); // no pre-existing bindings
+    });
+
+    const graph: FlowGraph = {
+      nodes: [
+        {
+          id: NODE_ID,
+          type: 'component',
+          position: { x: 0, y: 0 },
+          data: {
+            componentId: FAKE_COMPONENT_ID,
+            [FAKE_SECRET_INPUT_NAME]: SECRET_REF_ID,
+          },
+        },
+      ] as FlowGraph['nodes'],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+
+    await expect(sut.update(ORG, FLOW_ID, { data: graph }, ACTOR)).rejects.toBeInstanceOf(UnprocessableEntityException);
+
+    // Fail-closed: no binding insert happened.
+    const bindingInserts = em.insert.mock.calls.filter((c) => c[0] === FlowSecretBinding);
+    expect(bindingInserts).toHaveLength(0);
+  });
+
+  it('scopes the membership check to organizationId + isActive (cannot match another org or a soft-deleted ref)', async () => {
+    const flow = buildFlow();
+    const { sut, em } = build(flow);
+
+    em.find.mockImplementation((cls: unknown) => {
+      if (cls === SecretRef) return Promise.resolve([{ secretRefId: SECRET_REF_ID }]);
+      return Promise.resolve([]);
+    });
+
+    const graph: FlowGraph = {
+      nodes: [
+        {
+          id: NODE_ID,
+          type: 'component',
+          position: { x: 0, y: 0 },
+          data: { componentId: FAKE_COMPONENT_ID, [FAKE_SECRET_INPUT_NAME]: SECRET_REF_ID },
+        },
+      ] as FlowGraph['nodes'],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+
+    await sut.update(ORG, FLOW_ID, { data: graph }, ACTOR);
+
+    const secretRefFind = em.find.mock.calls.find((c) => c[0] === SecretRef);
+    expect(secretRefFind).toBeDefined();
+    const where = (secretRefFind?.[1] as { where?: Record<string, unknown> } | undefined)?.where ?? {};
+    expect(where.organizationId).toBe(ORG);
+    expect(where.isActive).toBe(true);
+    expect(where.secretRefId).toEqual(In([SECRET_REF_ID]));
   });
 });
