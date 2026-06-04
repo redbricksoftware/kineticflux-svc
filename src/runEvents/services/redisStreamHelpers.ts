@@ -1,11 +1,12 @@
 /**
  * Typed wrappers for ioredis Redis Stream commands.
  *
- * ioredis's TypeScript overloads do not model the variadic / BLOCK+COUNT call
- * shapes for XREAD, XREADGROUP, XRANGE, XPENDING, XDEL. Prior code worked
- * around this with 5 copies of `this.redis.xXxx.bind(...) as (...)` casts.
- * This module centralises the typed call site once and removes all per-call
- * `as unknown as` / `bind(…) as` patterns from consumers.
+ * ioredis's TypeScript overloads do not model the variadic BLOCK+COUNT+STREAMS
+ * call shapes for XREAD / XREADGROUP, so those two helpers retain a single
+ * `redis.xZZZ.bind(redis) as (...)` cast (no `as unknown as`). XRANGE, XPENDING,
+ * XDEL and XACK have clean ioredis signatures and call through directly. This
+ * module centralises every such call site once and keeps the casts out of
+ * consumers.
  *
  * The functions below are thin call wrappers; they delegate entirely to the
  * underlying ioredis client and add no buffering or retries of their own.
@@ -64,8 +65,7 @@ export function xpendingIdle(redis: Redis, key: string, group: string, idleMs: n
  * Returns the number of entries removed.
  */
 export function xdel(redis: Redis, key: string, ...ids: string[]): Promise<number> {
-  const fn = redis.xdel.bind(redis) as (key: string, ...ids: string[]) => Promise<number>;
-  return fn(key, ...ids);
+  return redis.xdel(key, ...ids);
 }
 
 /**
@@ -73,9 +73,5 @@ export function xdel(redis: Redis, key: string, ...ids: string[]): Promise<numbe
  * Returns the number of entries acknowledged.
  */
 export function xack(redis: Redis, key: string, group: string, ...ids: string[]): Promise<number> {
-  // ioredis's TypeScript overloads for xack don't expose the variadic signature
-  // cleanly. Bind to get the correct `this` and cast to the known variadic shape
-  // — same pattern as the other helpers in this file (no `as unknown as`).
-  const fn = redis.xack.bind(redis) as (key: string, group: string, ...ids: string[]) => Promise<number>;
-  return fn(key, group, ...ids);
+  return redis.xack(key, group, ...ids);
 }
