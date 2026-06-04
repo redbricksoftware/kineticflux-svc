@@ -175,7 +175,7 @@ describe('DependencyGraphService.findInboundEdgesFresh', () => {
     edgeRepoRead.find
       .mockResolvedValueOnce([{ sourceId: 'flow-stale', sourceType: NodeTypeENUM.FLOW, computedAt: stale } as FlowDependencyEdge, { sourceId: 'flow-fresh', sourceType: NodeTypeENUM.FLOW, computedAt: fresh } as FlowDependencyEdge])
       .mockResolvedValueOnce([{ sourceId: 'flow-stale', sourceType: NodeTypeENUM.FLOW, computedAt: new Date() } as FlowDependencyEdge, { sourceId: 'flow-fresh', sourceType: NodeTypeENUM.FLOW, computedAt: fresh } as FlowDependencyEdge]);
-    const spy = jest.spyOn(service, 'extractEdgesForFlow').mockResolvedValue();
+    const spy = jest.spyOn(service, 'extractEdgesForFlow').mockResolvedValue({ edgesAdded: 0, edgesRemoved: 0 });
     const out = await service.findInboundEdgesFresh({
       organizationId: 'org-1',
       targetType: NodeTypeENUM.CONNECTOR_INSTANCE,
@@ -297,7 +297,7 @@ describe('DependencyGraphService.reconcileOrg', () => {
     service = moduleRef.get(DependencyGraphService);
   });
 
-  it('returns counts and reports driftDetected when a fresh extract disagrees with stored rows', async () => {
+  it('returns counts and reports driftDetected from the per-flow extract delta (no pre/post outbound diff) — ASMISC-4', async () => {
     // One flow whose published version references ci-real (the truth)
     flowRepoRead.find.mockResolvedValue([
       {
@@ -311,30 +311,22 @@ describe('DependencyGraphService.reconcileOrg', () => {
         },
       },
     ] as unknown);
-    // Before-extract: stored edge points at ci-stale (drift). After-extract: stored edge points at ci-real.
-    edgeRepoRead.find
-      .mockResolvedValueOnce([
-        {
-          sourceId: 'flow-1',
-          sourceType: NodeTypeENUM.FLOW,
-          targetId: '99999999-9999-9999-9999-999999999999',
-          targetType: NodeTypeENUM.CONNECTOR_INSTANCE,
-          edgeKind: EdgeKindENUM.FLOW_USES_CONNECTOR_INSTANCE,
-          sourceVertexId: 'v1',
-          sourceLocation: { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'A', componentVersion: 1 },
-        } as FlowDependencyEdge,
-      ])
-      .mockResolvedValueOnce([
-        {
-          sourceId: 'flow-1',
-          sourceType: NodeTypeENUM.FLOW,
-          targetId: '11111111-1111-1111-1111-111111111111',
-          targetType: NodeTypeENUM.CONNECTOR_INSTANCE,
-          edgeKind: EdgeKindENUM.FLOW_USES_CONNECTOR_INSTANCE,
-          sourceVertexId: 'v1',
-          sourceLocation: { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'A', componentVersion: 1 },
-        } as FlowDependencyEdge,
-      ]);
+    // ASMISC-4: reconcileOrg no longer issues its own before/after
+    // findOutboundEdges round-trips — drift is derived from extractEdgesForFlow's
+    // in-transaction key-set diff. The stored-before state is the em.find result
+    // INSIDE the extract transaction: a stale edge at ci-99 (removed) vs the
+    // freshly-produced edge at ci-11 (added) → driftDetected.
+    em.find.mockResolvedValueOnce([
+      {
+        sourceId: 'flow-1',
+        sourceType: NodeTypeENUM.FLOW,
+        targetId: '99999999-9999-9999-9999-999999999999',
+        targetType: NodeTypeENUM.CONNECTOR_INSTANCE,
+        edgeKind: EdgeKindENUM.FLOW_USES_CONNECTOR_INSTANCE,
+        sourceVertexId: 'v1',
+        sourceLocation: { vertexId: 'v1', inputName: 'connectorInstanceId', componentName: 'A', componentVersion: 1 },
+      } as FlowDependencyEdge,
+    ]);
     // The actual re-extract inside reconcileOrg goes through extractEdgesForFlow, which fetches flow via findOne:
     flowRepoRead.findOne.mockResolvedValueOnce({
       flowId: 'flow-1',
@@ -352,6 +344,9 @@ describe('DependencyGraphService.reconcileOrg', () => {
     expect(out.flowsScanned).toBe(1);
     expect(out.edgesAdded).toBeGreaterThanOrEqual(1);
     expect(out.edgesRemoved).toBeGreaterThanOrEqual(1);
+
+    // ASMISC-4: the read-replica outbound diff is no longer used by reconcileOrg.
+    expect(edgeRepoRead.find).not.toHaveBeenCalled();
 
     // drift_detected fires for the flow that changed
     const driftCall = events.emit.mock.calls.find((c) => c[0] === 'dependency_graph.drift_detected');

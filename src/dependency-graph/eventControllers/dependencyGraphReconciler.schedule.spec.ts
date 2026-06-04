@@ -31,4 +31,30 @@ describe('DependencyGraphReconcilerSchedule', () => {
     await schedule.nightlyReconcile();
     expect(graph.reconcileOrg).toHaveBeenCalledTimes(2);
   });
+
+  it('pages the org list cursor-style and passes the last id as the next cursor (ASMISC-4)', async () => {
+    process.env['DEPGRAPH_RECONCILE_ORG_PAGE_SIZE'] = '2';
+    // Re-create so the page-size env is read fresh.
+    const local = { reconcileOrg: jest.fn().mockResolvedValue({ flowsScanned: 0, edgesAdded: 0, edgesRemoved: 0, driftDetected: false }) };
+    const repo = {
+      find: jest
+        .fn()
+        // page 1: full page of 2 → loop continues
+        .mockResolvedValueOnce([{ organizationId: 'org-a' }, { organizationId: 'org-b' }])
+        // page 2: partial page of 1 → loop stops after this page
+        .mockResolvedValueOnce([{ organizationId: 'org-c' }]),
+    };
+    const m = await Test.createTestingModule({
+      providers: [DependencyGraphReconcilerSchedule, { provide: DependencyGraphService, useValue: local }, { provide: getRepositoryToken(Organization, 'read'), useValue: repo }],
+    }).compile();
+    const sched = m.get(DependencyGraphReconcilerSchedule);
+
+    await sched.nightlyReconcile();
+
+    expect(local.reconcileOrg).toHaveBeenCalledTimes(3);
+    // Second page query must carry a MoreThan cursor seeded from the last id of page 1.
+    const secondCallWhere = (repo.find.mock.calls[1][0] as { where: { organizationId?: unknown } }).where;
+    expect(secondCallWhere.organizationId).toBeDefined();
+    delete process.env['DEPGRAPH_RECONCILE_ORG_PAGE_SIZE'];
+  });
 });

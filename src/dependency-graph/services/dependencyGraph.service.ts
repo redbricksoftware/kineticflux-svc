@@ -6,6 +6,12 @@ import { EDGE_EXTRACTOR, type EdgeExtractor, type ExtractedEdge } from '../extra
 import type { GraphEdge, GraphNode } from './atlas.types.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
+// ASMISC-4: per-flow extract concurrency inside reconcileOrg. Each extract holds
+// a per-flow advisory lock for its own transaction, so distinct flows don't
+// contend; keep this modest to bound DB-connection-pool pressure under the
+// nightly job. Env-overridable for ops tuning.
+const RECONCILE_CONCURRENCY = Number(process.env['DEPGRAPH_RECONCILE_CONCURRENCY'] ?? '10') || 10;
+
 @Injectable()
 export class DependencyGraphService {
   constructor(
@@ -20,21 +26,22 @@ export class DependencyGraphService {
     private readonly events: KFEventEmitterV2,
   ) {}
 
-  async extractEdgesForFlow(flowId: string, organizationId: string): Promise<void> {
+  async extractEdgesForFlow(flowId: string, organizationId: string): Promise<{ edgesAdded: number; edgesRemoved: number }> {
     const flow = await this.flowRead.findOne({
       where: { flowId, organizationId },
       relations: {
         publishedVersion: true,
       },
     });
-    if (!flow) return;
+    if (!flow) return { edgesAdded: 0, edgesRemoved: 0 };
     // Published-only: drafts are scratch space. Unpublished flows produce no
     // edges; previously-published-then-unpublished flows have their edges
     // cleared below (produced[] is empty, falls through to delete + skip insert).
     const versionAny = flow.publishedVersion as { flowVersionId: string } | null;
     if (!versionAny) {
-      await this.edgeWrite.delete({ sourceId: flowId, organizationId });
-      return;
+      // Count cleared edges so the reconciler can attribute the removal (ASMISC-4).
+      const removed = await this.edgeWrite.delete({ sourceId: flowId, organizationId });
+      return { edgesAdded: 0, edgesRemoved: removed.affected ?? 0 };
     }
     const flowVersionId = versionAny.flowVersionId;
 
@@ -76,6 +83,7 @@ export class DependencyGraphService {
       }
     });
     this.events.emit('dependency_graph.recomputed', { flowId, organizationId, edgesAdded, edgesRemoved });
+    return { edgesAdded, edgesRemoved };
   }
 
   async findInboundEdges(params: { organizationId: string; targetType: NodeTypeENUM; targetId: string }): Promise<FlowDependencyEdge[]> {
@@ -186,25 +194,46 @@ export class DependencyGraphService {
     let edgesAdded = 0;
     let edgesRemoved = 0;
     let driftDetected = false;
-    for (const flow of flows) {
+
+    // ASMISC-4: do NOT re-derive the per-flow delta with a pre/post
+    // findOutboundEdges diff — extractEdgesForFlow already computes
+    // edgesAdded/edgesRemoved from its in-transaction before/after key-set diff
+    // and returns them. Consuming that return drops 2 of the 4 DB round-trips
+    // per flow (4×K → 2×K). Run the per-flow extract through a bounded
+    // concurrency pool so one slow flow can't serialize the whole org; each
+    // extract is already idempotent under its own per-flow advisory lock.
+    await this.mapWithConcurrency(flows, RECONCILE_CONCURRENCY, async (flow) => {
       flowsScanned++;
-      const before = await this.findOutboundEdges({ organizationId, sourceType: NodeTypeENUM.FLOW, sourceId: flow.flowId });
-      const beforeKey = (e: FlowDependencyEdge) => `${e.targetId}|${e.edgeKind}|${e.sourceVertexId ?? ''}`;
-      const beforeSet = new Set(before.map(beforeKey));
-      await this.extractEdgesForFlow(flow.flowId, organizationId);
-      const after = await this.findOutboundEdges({ organizationId, sourceType: NodeTypeENUM.FLOW, sourceId: flow.flowId });
-      const afterSet = new Set(after.map(beforeKey));
-      const added = [...afterSet].filter((k) => !beforeSet.has(k)).length;
-      const removed = [...beforeSet].filter((k) => !afterSet.has(k)).length;
+      const { edgesAdded: added, edgesRemoved: removed } = await this.extractEdgesForFlow(flow.flowId, organizationId);
       if (added > 0 || removed > 0) {
         driftDetected = true;
         this.events.emit('dependency_graph.drift_detected', { organizationId, flowId: flow.flowId, edgesAdded: added, edgesRemoved: removed });
       }
       edgesAdded += added;
       edgesRemoved += removed;
-    }
+    });
+
     this.events.emit('dependency_graph.reconciled', { organizationId, flowsScanned, edgesAdded, edgesRemoved, driftDetected });
     return { flowsScanned, edgesAdded, edgesRemoved, driftDetected };
+  }
+
+  /**
+   * Run `fn` over `items` with at most `concurrency` in flight at once. Small
+   * dependency-free bounded pool (avoids pulling in p-limit). Preserves
+   * fail-fast semantics: the first rejection propagates after in-flight tasks
+   * settle. (ASMISC-4)
+   */
+  private async mapWithConcurrency<T>(items: readonly T[], concurrency: number, fn: (item: T) => Promise<void>): Promise<void> {
+    if (items.length === 0) return;
+    const limit = Math.max(1, concurrency);
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (cursor < items.length) {
+        const idx = cursor++;
+        await fn(items[idx]);
+      }
+    });
+    await Promise.all(workers);
   }
 
   async purgeBySource(params: { organizationId: string; sourceId: string }): Promise<void> {
