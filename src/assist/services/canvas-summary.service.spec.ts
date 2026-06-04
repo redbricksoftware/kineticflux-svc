@@ -71,4 +71,34 @@ describe('CanvasSummaryService', () => {
     expect(out).not.toContain('[object Object]');
     expect(out).toContain('"Content-Type"');
   });
+
+  // ASMISC-8: large-graph caps prevent Anthropic context overflow (400 → 500).
+  it('caps the rendered node list at 50 with a "... and N more nodes" sentinel', () => {
+    const nodes = Array.from({ length: 200 }, (_, i) => ({ id: `v-${i}`, data: { componentId: 'http.request' } }));
+    const out = svc.summarize({ nodes, edges: [] });
+    // Header still reports the true total.
+    expect(out).toContain('Vertices (200):');
+    // Only the first 50 node ids are rendered.
+    expect(out).toContain('v-0 ');
+    expect(out).toContain('v-49 ');
+    expect(out).not.toContain('v-50 ');
+    expect(out).toContain('... and 150 more nodes');
+  });
+
+  it('does not add the sentinel for a small graph (≤ 50 nodes)', () => {
+    const nodes = Array.from({ length: 10 }, (_, i) => ({ id: `v-${i}`, data: { componentId: 'http.request' } }));
+    const out = svc.summarize({ nodes, edges: [] });
+    expect(out).not.toContain('more nodes');
+    expect(out).toContain('v-9 ');
+  });
+
+  it('clamps total output to ~8000 chars and keeps the closing delimiter well-formed', () => {
+    // 50 nodes each with a long field value → assembled body would exceed 8000.
+    const longVal = 'x'.repeat(300);
+    const nodes = Array.from({ length: 50 }, (_, i) => ({ id: `v-${i}`, data: { componentId: 'http.request', a: longVal, b: longVal, c: longVal, d: longVal } }));
+    const out = svc.summarize({ nodes, edges: [] });
+    expect(out.length).toBeLessThan(8200); // 8000 body + wrapper + truncation note
+    expect(out).toMatch(/<\/canvas_data>$/);
+    expect(out).toContain('(canvas summary truncated)');
+  });
 });

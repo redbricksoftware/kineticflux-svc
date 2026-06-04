@@ -20,6 +20,13 @@ export function xmlEscape(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+// ASMISC-8: cap the canvas summary so a large flow can't blow the Anthropic
+// context window (a 400 that surfaced as an unhandled 500). Render at most
+// MAX_NODES vertices (with a "… and N more" sentinel) and clamp the whole
+// assembled string to MAX_SUMMARY_CHARS (~2000 tokens) as a final backstop.
+const MAX_NODES = 50;
+const MAX_SUMMARY_CHARS = 8000;
+
 @Injectable()
 export class CanvasSummaryService {
   /**
@@ -38,7 +45,9 @@ export class CanvasSummaryService {
     if (nodes.length === 0 && edges.length === 0) return '<canvas_data>Flow is empty.</canvas_data>';
     const lines: string[] = [];
     lines.push(`Vertices (${nodes.length}):`);
-    for (const n of nodes) {
+    // ASMISC-8: render at most MAX_NODES vertices; a larger graph gets a sentinel.
+    const renderedNodes = nodes.slice(0, MAX_NODES);
+    for (const n of renderedNodes) {
       const data = n.data ?? {};
       const componentId = typeof data.componentId === 'string' ? xmlEscape(data.componentId) : '(unknown)';
       const fields = Object.entries(data)
@@ -48,11 +57,22 @@ export class CanvasSummaryService {
         .join(', ');
       lines.push(`  - ${xmlEscape(n.id)} [${componentId}]${fields ? ` (${fields})` : ''}`);
     }
+    if (nodes.length > MAX_NODES) {
+      lines.push(`  ... and ${nodes.length - MAX_NODES} more nodes`);
+    }
     lines.push(`Edges (${edges.length}):`);
     for (const e of edges) {
       lines.push(`  - ${xmlEscape(e.source)}.${xmlEscape(e.sourceHandle ?? '')} -> ${xmlEscape(e.target)}.${xmlEscape(e.targetHandle ?? '')}`);
     }
-    return `<canvas_data>\n${lines.join('\n')}\n</canvas_data>`;
+
+    // ASMISC-8: final length backstop. Clamp the assembled body so even many
+    // edges or wide field rows can't overflow the context window. The closing
+    // delimiter is always preserved so the XML wrapper stays well-formed.
+    let body = lines.join('\n');
+    if (body.length > MAX_SUMMARY_CHARS) {
+      body = `${body.slice(0, MAX_SUMMARY_CHARS)}\n... (canvas summary truncated)`;
+    }
+    return `<canvas_data>\n${body}\n</canvas_data>`;
   }
 
   private stringifyValue(v: unknown): string {
