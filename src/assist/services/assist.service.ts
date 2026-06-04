@@ -862,7 +862,11 @@ export class AssistService {
               content: JSON.stringify(b.values),
             });
         }
-        out.push({ role: 'user', content });
+        // ASMISC-14: a TOOL row whose only content is error block(s) yields an
+        // EMPTY content array — Anthropic 400s on empty user content, which
+        // surfaced as an unhandled 500 that wedged the conversation until reset.
+        // Skip the row entirely rather than push an empty user message.
+        if (content.length > 0) out.push({ role: 'user', content });
         continue;
       }
       out.push({ role: 'user', content: '' });

@@ -1616,6 +1616,38 @@ describe('AssistService — resolveOrThrow returns baseUrl for Ollama', () => {
   });
 });
 
+// ─── toAnthropicMessages omits empty user content (ASMISC-14) ────────────────
+describe('AssistService — toAnthropicMessages (ASMISC-14)', () => {
+  // Private method; cast a stub service to reach it.
+  type WithToAnthropic = { toAnthropicMessages: (rows: AssistMessage[]) => Array<{ role: string; content: unknown }> };
+  function toMessages(rows: AssistMessage[]): Array<{ role: string; content: unknown }> {
+    const svc = newStubSvc() as unknown as WithToAnthropic;
+    return svc.toAnthropicMessages(rows);
+  }
+
+  it('skips a TOOL row whose only block is an error (no empty user message)', () => {
+    const rows = [
+      { role: AssistMessageRoleENUM.USER, blocks: [{ kind: 'text', text: 'hi' }] },
+      { role: AssistMessageRoleENUM.TOOL, blocks: [{ kind: 'error', code: 'x', message: 'boom' }] },
+    ] as unknown as AssistMessage[];
+    const out = toMessages(rows);
+    // The user text survives; the error-only TOOL row produces NO message.
+    expect(out).toEqual([{ role: 'user', content: 'hi' }]);
+    // Specifically: no empty-content user message that would 400 at Anthropic.
+    expect(out.some((m) => Array.isArray(m.content) && (m.content as unknown[]).length === 0)).toBe(false);
+  });
+
+  it('still emits a TOOL row that carries a real tool-result', () => {
+    const rows = [
+      { role: AssistMessageRoleENUM.TOOL, blocks: [{ kind: 'tool-result', callId: 'c1', result: { ok: true } }] },
+    ] as unknown as AssistMessage[];
+    const out = toMessages(rows);
+    expect(out).toHaveLength(1);
+    expect(out[0].role).toBe('user');
+    expect((out[0].content as unknown[]).length).toBe(1);
+  });
+});
+
 // ─── getOrCreateActive uses the WRITER for the constrained-insert gate (ASMISC-3) ─
 
 describe('AssistService — getOrCreateActive uses the writer (ASMISC-3)', () => {
