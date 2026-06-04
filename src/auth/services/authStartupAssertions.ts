@@ -4,6 +4,18 @@ const KNOWN_BAD_LITERALS: ReadonlySet<string> = new Set(['changeme', 'dev-access
 
 const MIN_SECRET_LENGTH = 32;
 
+/**
+ * Validate a single JWT signing secret in production-like environments. Exported
+ * so the DI factory in `auth.module.ts` can validate the EXACT resolved value it
+ * is about to inject (svc-auth-rbac-8) — guaranteeing the validated value and
+ * the injected value are provably identical, rather than validating
+ * `process.env` separately (a different source of truth).
+ */
+export function assertJwtSecret(name: string, value: string | undefined): void {
+  if (!isProductionLike()) return;
+  assertSecret(name, value);
+}
+
 function assertSecret(name: string, value: string | undefined): void {
   if (!value) {
     throw new Error(`FATAL: ${name} must be set in production.`);
@@ -68,10 +80,17 @@ function assertWebOrigin(value: string | undefined): void {
  * NODE_ENV==='production' check so staging deployments exercise the same
  * fail-fast secret hygiene before real traffic reaches production.
  */
-export function assertAuthProductionConfig(): void {
+export function assertAuthProductionConfig(jwtAccessSecret: string | undefined = process.env.JWT_ACCESS_SECRET, jwtRefreshSecret: string | undefined = process.env.JWT_REFRESH_SECRET): void {
   if (!isProductionLike()) return;
-  assertSecret('JWT_ACCESS_SECRET', process.env.JWT_ACCESS_SECRET);
-  assertSecret('JWT_REFRESH_SECRET', process.env.JWT_REFRESH_SECRET);
+  // The two JWT secrets are validated against the values passed in. main.ts
+  // calls this before DI exists and so passes the env values; the auth.module
+  // DI factory ALSO validates the resolved ConfigService value at the single
+  // injection point via assertJwtSecret, so the value actually injected can
+  // never diverge from a validated one (svc-auth-rbac-8).
+  assertSecret('JWT_ACCESS_SECRET', jwtAccessSecret);
+  assertSecret('JWT_REFRESH_SECRET', jwtRefreshSecret);
+  // WEB_ORIGIN and SVC_INTERNAL_TOKEN remain env-only — they are not resolved
+  // through the auth DI factories.
   assertWebOrigin(process.env.WEB_ORIGIN);
   assertSecret('SVC_INTERNAL_TOKEN', process.env.SVC_INTERNAL_TOKEN);
 }

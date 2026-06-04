@@ -22,6 +22,7 @@ import { UserService } from './services/user.service.js';
 import { AccessTokenStrategy, ACCESS_TOKEN_SECRET_INJECT } from './strategies/accessToken.strategy.js';
 import { RefreshTokenStrategy, REFRESH_TOKEN_SECRET_INJECT } from './strategies/refreshToken.strategy.js';
 import { AuthRouteAuditService } from './services/authRouteAudit.service.js';
+import { assertJwtSecret } from './services/authStartupAssertions.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 
 const ENTITIES = [Permission, RefreshTokenSession, Role, RoleMembership, RolePermission, User];
@@ -46,12 +47,24 @@ const ENTITIES = [Permission, RefreshTokenSession, Role, RoleMembership, RolePer
     {
       provide: ACCESS_TOKEN_SECRET_INJECT,
       inject: [ConfigService],
-      useFactory: (config: ConfigService): string => config.get<string>('JWT_ACCESS_SECRET') ?? 'dev-access-secret',
+      useFactory: (config: ConfigService): string => {
+        const resolved = config.get<string>('JWT_ACCESS_SECRET');
+        // Validate the EXACT resolved value about to be injected (svc-auth-rbac-8):
+        // in production-like envs a missing / insecure-default / too-short secret
+        // throws here, so the value the strategies sign+verify with is provably
+        // the one the boot assertion checked. No-op in dev (the fallback applies).
+        assertJwtSecret('JWT_ACCESS_SECRET', resolved);
+        return resolved ?? 'dev-access-secret';
+      },
     },
     {
       provide: REFRESH_TOKEN_SECRET_INJECT,
       inject: [ConfigService],
-      useFactory: (config: ConfigService): string => config.get<string>('JWT_REFRESH_SECRET') ?? 'dev-refresh-secret',
+      useFactory: (config: ConfigService): string => {
+        const resolved = config.get<string>('JWT_REFRESH_SECRET');
+        assertJwtSecret('JWT_REFRESH_SECRET', resolved);
+        return resolved ?? 'dev-refresh-secret';
+      },
     },
     {
       provide: JWT_ACCESS_EXPIRES_IN_INJECT,

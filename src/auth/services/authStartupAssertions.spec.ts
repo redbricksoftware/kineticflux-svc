@@ -1,4 +1,4 @@
-import { assertAuthProductionConfig } from './authStartupAssertions.js';
+import { assertAuthProductionConfig, assertJwtSecret } from './authStartupAssertions.js';
 
 describe('assertAuthProductionConfig', () => {
   const orig = process.env;
@@ -110,5 +110,42 @@ describe('assertAuthProductionConfig', () => {
     delete process.env.WEB_ORIGIN;
     delete process.env.SVC_INTERNAL_TOKEN;
     expect(() => assertAuthProductionConfig()).not.toThrow();
+  });
+
+  // ─── svc-auth-rbac-8: validate the RESOLVED value, not raw process.env ────────
+
+  describe('resolved-value validation (svc-auth-rbac-8)', () => {
+    it('validates the secret PARAMS over process.env — passed-in bad literal throws even when env is fine', () => {
+      // The env has a perfectly good JWT_ACCESS_SECRET, but the value the DI
+      // factory actually resolved (passed as the first arg) is the insecure
+      // default. The assertion must catch the value that will be INJECTED.
+      prodEnv();
+      expect(() => assertAuthProductionConfig('dev-access-secret', process.env.JWT_REFRESH_SECRET)).toThrow(/insecure default/i);
+    });
+
+    it('divergence case: ConfigService value blank while env is set still throws (validates the injected value)', () => {
+      prodEnv();
+      // ConfigService resolved a blank value (e.g. a custom config source that
+      // did not populate it) — validating the resolved value catches it even
+      // though process.env.JWT_ACCESS_SECRET is a strong secret. An empty string
+      // is a falsy resolved value, distinct from the omitted-arg default.
+      expect(() => assertAuthProductionConfig('', process.env.JWT_REFRESH_SECRET)).toThrow(/JWT_ACCESS_SECRET/);
+    });
+
+    it('assertJwtSecret throws on a known-bad resolved value in production', () => {
+      prodEnv();
+      expect(() => assertJwtSecret('JWT_ACCESS_SECRET', 'dev-access-secret')).toThrow(/insecure default/i);
+    });
+
+    it('assertJwtSecret throws on undefined resolved value in production', () => {
+      prodEnv();
+      expect(() => assertJwtSecret('JWT_REFRESH_SECRET', undefined)).toThrow(/JWT_REFRESH_SECRET/);
+    });
+
+    it('assertJwtSecret is a no-op in non-production (dev fallback secret allowed)', () => {
+      process.env = { ...orig, NODE_ENV: 'development' };
+      expect(() => assertJwtSecret('JWT_ACCESS_SECRET', undefined)).not.toThrow();
+      expect(() => assertJwtSecret('JWT_ACCESS_SECRET', 'dev-access-secret')).not.toThrow();
+    });
   });
 });
