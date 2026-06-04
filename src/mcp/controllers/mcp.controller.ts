@@ -6,20 +6,21 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { McpService } from '../services/mcp.service.js';
 import { McpAuthBridgeGuard } from '../guards/mcp-auth-bridge.guard.js';
 import { McpJwtAuthGuard } from '../guards/mcp-jwt.guard.js';
+import { PerUserMcpThrottlerGuard } from '../guards/perUserMcp.throttler.guard.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 
-// 60 MCP requests per minute per IP. MCP tool calls can drive downstream
+// 60 MCP requests per minute per user. MCP tool calls can drive downstream
 // service reads and fan-out LLM work. An uncapped endpoint is a path to
 // abuse under valid JWT. Sec AS1 W10.
 //
-// TODO(AS1-FU2): Switch to a PerUserMcpThrottlerGuard (keyed by req.user.sub,
-// mirroring connectors/guards/perUserVendor.throttler.guard.ts) so a single
-// attacker behind a proxy can't exhaust co-tenants' shared IP bucket. Deferred
-// because it requires a new guard class + McpModule wiring — not trivial in place.
+// Throttle is now keyed per user via PerUserMcpThrottlerGuard (keyed by
+// req.user.sub), so a single attacker behind a proxy can't exhaust
+// co-tenants' shared IP bucket. The global IP-keyed ThrottlerGuard (APP_GUARD)
+// still runs first as a cheap pre-auth flood backstop.
 const MCP_THROTTLE = { default: { ttl: 60_000, limit: 60 } } as const;
 
 @ApiResponse({ status: 401, description: 'Not Authorized.' })
-@UseGuards(McpJwtAuthGuard, McpAuthBridgeGuard)
+@UseGuards(McpJwtAuthGuard, McpAuthBridgeGuard, PerUserMcpThrottlerGuard)
 @Controller('mcp')
 // Own auth (controller-scoped guard) or unauthenticated — exempt from the global auth pipeline.
 @Public()
