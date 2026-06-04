@@ -13,6 +13,15 @@ export interface RecordInput {
   actorUserId: string | null;
   payload: Record<string, unknown>;
   occurredAt: Date;
+  /**
+   * Explicit impersonation-session linkage. When provided (including `null` to
+   * force "not impersonated"), it WINS over the ALS-derived context — so a
+   * caller that already knows the session id from the request object
+   * (`req.impersonation`) does not depend on the ALS scope still being live.
+   * Omit (undefined) to fall back to the ALS context, which the event-listener
+   * path relies on (it fires synchronously inside the request's emit). (svc-auth-rbac-4)
+   */
+  impersonationSessionId?: string | null;
 }
 
 @Injectable()
@@ -30,7 +39,8 @@ export class PlatformEventLogService {
       const { payload: redacted, status } = redactEvent(input.eventName, input.payload);
       const capped = applySizeCap(redacted);
 
-      const impCtx = getImpersonationContext();
+      // Explicit param wins; otherwise fall back to the ALS context (listener path).
+      const impersonationSessionId = input.impersonationSessionId !== undefined ? input.impersonationSessionId : (getImpersonationContext()?.sessionId ?? null);
       const row = this.writer.create({
         eventName: input.eventName,
         organizationId: input.organizationId,
@@ -38,7 +48,7 @@ export class PlatformEventLogService {
         payload: capped,
         redactionStatus: status,
         occurredAt: input.occurredAt,
-        impersonationSessionId: impCtx?.sessionId ?? null,
+        impersonationSessionId,
       });
       const saved = await this.writer.save(row);
 

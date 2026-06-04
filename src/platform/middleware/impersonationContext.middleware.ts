@@ -6,7 +6,7 @@ import { ImpersonationSession, UserPermissionEntryDTO } from '@kineticflux/share
 import { UserService } from '../../auth/services/user.service.js';
 import { ACCESS_TOKEN_SECRET_INJECT } from '../../auth/strategies/accessToken.strategy.js';
 import { verifyAccessToken } from '../../auth/utils/verifyAccessToken.js';
-import { withImpersonationContext } from '../helpers/impersonationContext.als.js';
+import { runWithImpersonationContext } from '../helpers/impersonationContext.als.js';
 
 export interface RequestImpersonation {
   sessionId: string;
@@ -102,17 +102,19 @@ export class ImpersonationContextMiddleware implements NestMiddleware {
       expiresAt: newExpiresAt,
     };
 
-    await withImpersonationContext(
+    // Enter the ALS scope and continue the chain inside it. The platform
+    // audit/event listeners read the impersonation context from ALS (they fire
+    // synchronously within the request's events.emit), while the request itself
+    // already carries the same data on `req.impersonation` for any code that
+    // prefers to read it explicitly (e.g. AuditPlatformAccessInterceptor).
+    runWithImpersonationContext(
       {
         sessionId: active.id,
         adminUserId: active.adminUserId,
         effectiveUserId: active.targetUserId,
         effectiveOrgId: active.targetOrgId,
       },
-      () => {
-        next();
-        return Promise.resolve();
-      },
+      () => next(),
     );
   }
 }

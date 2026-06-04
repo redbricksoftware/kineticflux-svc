@@ -123,4 +123,49 @@ describe('PlatformEventLogService', () => {
       expect(saved.impersonationSessionId).toBeNull();
     });
   });
+
+  describe('record — explicit impersonationSessionId param (svc-auth-rbac-4)', () => {
+    it('uses the explicit param even with NO ALS context (request-object propagation)', async () => {
+      await service.record({
+        eventName: 'flow.created',
+        organizationId: 'o1',
+        actorUserId: 'a1',
+        payload: {},
+        occurredAt: new Date(),
+        impersonationSessionId: 'sess-explicit',
+      });
+      const [saved] = writerRepo.save.mock.calls.pop() as [PlatformEventLog];
+      expect(saved.impersonationSessionId).toBe('sess-explicit');
+    });
+
+    it('explicit param WINS over a divergent ALS context', async () => {
+      await withImpersonationContext({ sessionId: 'sess-als', adminUserId: 'a1', effectiveUserId: 'u1', effectiveOrgId: 'o1' }, async () => {
+        await service.record({
+          eventName: 'flow.created',
+          organizationId: 'o1',
+          actorUserId: 'a1',
+          payload: {},
+          occurredAt: new Date(),
+          impersonationSessionId: 'sess-explicit',
+        });
+      });
+      const [saved] = writerRepo.save.mock.calls.pop() as [PlatformEventLog];
+      expect(saved.impersonationSessionId).toBe('sess-explicit');
+    });
+
+    it('explicit null forces "not impersonated" even inside an ALS context', async () => {
+      await withImpersonationContext({ sessionId: 'sess-als', adminUserId: 'a1', effectiveUserId: 'u1', effectiveOrgId: 'o1' }, async () => {
+        await service.record({
+          eventName: 'flow.created',
+          organizationId: 'o1',
+          actorUserId: 'a1',
+          payload: {},
+          occurredAt: new Date(),
+          impersonationSessionId: null,
+        });
+      });
+      const [saved] = writerRepo.save.mock.calls.pop() as [PlatformEventLog];
+      expect(saved.impersonationSessionId).toBeNull();
+    });
+  });
 });
