@@ -17,6 +17,11 @@ interface QbMock {
   getMany: jest.Mock;
 }
 
+interface EmailQbMock {
+  where: jest.Mock<EmailQbMock, [string, ({ email?: string } | undefined)?]>;
+  getOne: jest.Mock<Promise<User | null>>;
+}
+
 interface MembershipRepoMock {
   createQueryBuilder: jest.Mock;
 }
@@ -26,9 +31,9 @@ function userRepoStub(rows: User[]): Repository<User> {
   // LOWER(:email) predicate (H3 case-insensitive login). The QB stub captures
   // the :email param and resolves getOne() with a case-insensitive match,
   // mirroring the functional unique index UQ_users_emailOrUserName.
-  const makeEmailQb = () => {
+  const makeEmailQb = (): EmailQbMock => {
     let emailParam = '';
-    const qb = {
+    const qb: EmailQbMock = {
       where: jest.fn((_sql: string, params?: { email?: string }) => {
         emailParam = params?.email ?? '';
         return qb;
@@ -90,7 +95,7 @@ describe('UserService', () => {
   });
 
   it('findActiveByEmail is case-insensitive (H3)', async () => {
-    const mixedCase: User = { ...u, emailOrUserName: 'Jane@Acme.com' } as User;
+    const mixedCase: User = { ...u, emailOrUserName: 'Jane@Acme.com' };
     const userRepo = userRepoStub([mixedCase]);
     const sut = new UserService(userRepo, asMembershipRepo(membershipRepoStub([]).repo));
     expect(await sut.findActiveByEmail('jane@acme.com')).toBe(mixedCase);

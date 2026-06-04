@@ -142,8 +142,7 @@ describe('StepTraceFlushService e2e', () => {
       expect(Number(row!.sizeBytes)).toBeGreaterThan(0);
 
       // 4. Assert Redis stream's content events for this run were XDEL'd
-      const xrange = redis.xrange.bind(redis) as (...args: (string | number)[]) => Promise<Array<[string, string[]]>>;
-      const remaining = await xrange(RUN_EVENTS_STREAM_KEY, '-', '+');
+      const remaining = await (redis.xrange(RUN_EVENTS_STREAM_KEY, '-', '+') as Promise<Array<[string, string[]]>>);
       const contentRemaining = remaining.filter(([, fs]) => {
         const eventIdx = fs.indexOf('event');
         if (eventIdx < 0) return false;

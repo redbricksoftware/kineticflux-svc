@@ -59,12 +59,12 @@ export class DbOptimizationWave1780235867000 implements MigrationInterface {
 
     // ── M5: drop redundant indexes (each covered by a composite/unique leftmost prefix).
     await queryRunner.query(`DROP INDEX "public"."IX_connector_instance_usages_flowVersion"`); // covered by UQ(flowVersionId, vertexId)
-    await queryRunner.query(`DROP INDEX "public"."IDX_run_artifact_organizationId"`);          // covered by (org, createdAt) and (org, flowRunId)
-    await queryRunner.query(`DROP INDEX "public"."IDX_1f6bae8ed5c9ca9a6056a901f2"`);           // organization_vaults: covered by UQ_organization_vaults_org
-    await queryRunner.query(`DROP INDEX "public"."IDX_d2d82230c93da52e496862ead6"`);           // org_vault_recovery_shares: covered by (org, shareIndex)
-    await queryRunner.query(`DROP INDEX "public"."IDX_eb3371cf94efe49703fc433696"`);           // flow_secret_bindings flowId: covered by UQ(flowId, nodeId, fieldPath)
-    await queryRunner.query(`DROP INDEX "public"."IDX_9d1b45e10ec457910a09fe9222"`);           // flow_secret_bindings secretRefId: covered by (secretRefId, flowId)
-    await queryRunner.query(`DROP INDEX "public"."IDX_b4dde3b2486650dce00bf12f33"`);           // flow_versions flowId: covered by UQ(flowId, versionNumber)
+    await queryRunner.query(`DROP INDEX "public"."IDX_run_artifact_organizationId"`); // covered by (org, createdAt) and (org, flowRunId)
+    await queryRunner.query(`DROP INDEX "public"."IDX_1f6bae8ed5c9ca9a6056a901f2"`); // organization_vaults: covered by UQ_organization_vaults_org
+    await queryRunner.query(`DROP INDEX "public"."IDX_d2d82230c93da52e496862ead6"`); // org_vault_recovery_shares: covered by (org, shareIndex)
+    await queryRunner.query(`DROP INDEX "public"."IDX_eb3371cf94efe49703fc433696"`); // flow_secret_bindings flowId: covered by UQ(flowId, nodeId, fieldPath)
+    await queryRunner.query(`DROP INDEX "public"."IDX_9d1b45e10ec457910a09fe9222"`); // flow_secret_bindings secretRefId: covered by (secretRefId, flowId)
+    await queryRunner.query(`DROP INDEX "public"."IDX_b4dde3b2486650dce00bf12f33"`); // flow_versions flowId: covered by UQ(flowId, versionNumber)
 
     // ── M6: partial indexes for the dominant query shapes.
     // Ephemeral cleanup: lead-with-boolean wastes the index; partial indexes only

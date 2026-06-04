@@ -47,9 +47,7 @@ describe('users email uniqueness — H3 (case-insensitive)', () => {
     const first = await userRepo.save(userRepo.create({ emailOrUserName: `Jane.${suffix}@Acme.com`, name: 'Jane' }));
     created.push(first.userId);
 
-    await expect(
-      userRepo.save(userRepo.create({ emailOrUserName: `jane.${suffix}@acme.com`, name: 'Jane Lower' })),
-    ).rejects.toBeInstanceOf(QueryFailedError);
+    await expect(userRepo.save(userRepo.create({ emailOrUserName: `jane.${suffix}@acme.com`, name: 'Jane Lower' }))).rejects.toBeInstanceOf(QueryFailedError);
   });
 
   it('LOWER(emailOrUserName) lookup finds the row regardless of input case', async () => {
@@ -59,10 +57,7 @@ describe('users email uniqueness — H3 (case-insensitive)', () => {
     created.push(saved.userId);
 
     for (const probe of [email.toLowerCase(), email.toUpperCase(), email]) {
-      const found = await userRepo
-        .createQueryBuilder('u')
-        .where('LOWER(u.emailOrUserName) = LOWER(:email)', { email: probe })
-        .getOne();
+      const found = await userRepo.createQueryBuilder('u').where('LOWER(u.emailOrUserName) = LOWER(:email)', { email: probe }).getOne();
       expect(found?.userId).toBe(saved.userId);
     }
   });

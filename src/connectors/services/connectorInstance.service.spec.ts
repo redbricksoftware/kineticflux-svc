@@ -3189,7 +3189,7 @@ describe('ConnectorInstanceService', () => {
       const [url, init] = (fetchMock.mock.calls[0] ?? []) as [string, RequestInit];
       expect(url).toBe('https://slack.com/api/auth.revoke');
       expect(init.method).toBe('POST');
-      expect(init.headers?.['Authorization']).toBe('Bearer xoxb-slack-token');
+      expect((init.headers as Record<string, string>)?.['Authorization']).toBe('Bearer xoxb-slack-token');
 
       // Row must still be removed and event emitted.
       expect(instanceWrite.remove).toHaveBeenCalledTimes(1);
@@ -3232,7 +3232,7 @@ describe('ConnectorInstanceService', () => {
       const [url, init] = (fetchMock.mock.calls[0] ?? []) as [string, RequestInit];
       expect(url).toBe('https://airtable.com/oauth2/v1/token/revoke');
       expect(init.method).toBe('DELETE');
-      expect(init.headers?.['Authorization']).toBe('Bearer airtable-access-token');
+      expect((init.headers as Record<string, string>)?.['Authorization']).toBe('Bearer airtable-access-token');
 
       expect(instanceWrite.remove).toHaveBeenCalledTimes(1);
     });

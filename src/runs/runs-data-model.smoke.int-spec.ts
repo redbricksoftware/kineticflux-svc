@@ -147,11 +147,7 @@ describe('runs data model — smoke', () => {
     expect(lean.error).toEqual({ type: 'BoomError', message: 'kaboom' });
 
     // An explicit addSelect re-includes them (the run-detail / executor pattern).
-    const full = await runRepo
-      .createQueryBuilder('run')
-      .where('run.flowRunId = :id', { id: saved.flowRunId })
-      .addSelect(['run.flowSnapshot', 'run.result', 'run.seedOutputs', 'run.vertexConfigHashes'])
-      .getOneOrFail();
+    const full = await runRepo.createQueryBuilder('run').where('run.flowRunId = :id', { id: saved.flowRunId }).addSelect(['run.flowSnapshot', 'run.result', 'run.seedOutputs', 'run.vertexConfigHashes']).getOneOrFail();
     expect(full.flowSnapshot).toEqual(flowSnapshot);
     expect(full.result).toEqual({ outputs: { n1: { ok: true } } });
     expect(full.vertexConfigHashes).toEqual({ n1: 'hash-1' });

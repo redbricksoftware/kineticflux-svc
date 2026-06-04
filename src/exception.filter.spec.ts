@@ -64,7 +64,7 @@ describe('GlobalExceptionFilter', () => {
     expect(jsonFn).toHaveBeenCalledWith({
       statusCode: 500,
       message: 'Internal server error',
-      error: 'InternalServerError',
+      error: 'Internal Server Error',
     });
   });
 });

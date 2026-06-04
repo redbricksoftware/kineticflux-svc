@@ -17,10 +17,7 @@ export class UserService {
     // Case-insensitive login (H3): match on LOWER(emailOrUserName) so
     // Jane@acme.com and jane@acme.com resolve to the same account. This hits the
     // functional unique index UQ_users_emailOrUserName (LOWER(emailOrUserName)).
-    const row = await this.userReadRepo
-      .createQueryBuilder('u')
-      .where('LOWER(u.emailOrUserName) = LOWER(:email)', { email: emailOrUserName })
-      .getOne();
+    const row = await this.userReadRepo.createQueryBuilder('u').where('LOWER(u.emailOrUserName) = LOWER(:email)', { email: emailOrUserName }).getOne();
     return row && row.isAccountActive ? row : null;
   }
 

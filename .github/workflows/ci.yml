@@ -87,6 +87,8 @@ jobs:
       # violations, red by design" was a stale tsconfig projectService cascade,
       # since fixed), so `npm run lint` is green and gates again.
       - run: npm run lint
+      # Prod-dependency vulnerability gate (high/critical, allowlist in scripts/audit-gate.mjs).
+      - run: npm run audit:gate
 
   migrate-check:
     name: migrate · enum-drift (postgres 18)

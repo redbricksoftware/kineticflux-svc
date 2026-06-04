@@ -31,12 +31,8 @@ export class FlowSoftDeleteToDeletedDate1780235870000 implements MigrationInterf
     await queryRunner.query(`UPDATE "flows" SET "deletedDate" = "deletedAt" WHERE "deletedAt" IS NOT NULL`);
     await queryRunner.query(`DROP INDEX IF EXISTS "public"."IDX_flows_deletedAt"`);
     await queryRunner.query(`DROP INDEX IF EXISTS "public"."idx_flows_org_created_active"`);
-    await queryRunner.query(
-      `CREATE INDEX "idx_flows_org_created_active" ON "flows" ("organizationId", "createdDate") WHERE "deletedDate" IS NULL`,
-    );
-    await queryRunner.query(
-      `CREATE INDEX "IDX_flows_deletedDate" ON "flows" ("deletedDate") WHERE "deletedDate" IS NOT NULL`,
-    );
+    await queryRunner.query(`CREATE INDEX "idx_flows_org_created_active" ON "flows" ("organizationId", "createdDate") WHERE "deletedDate" IS NULL`);
+    await queryRunner.query(`CREATE INDEX "IDX_flows_deletedDate" ON "flows" ("deletedDate") WHERE "deletedDate" IS NOT NULL`);
     await queryRunner.query(`ALTER TABLE "flows" DROP COLUMN "deletedAt"`);
   }
 
@@ -46,9 +42,7 @@ export class FlowSoftDeleteToDeletedDate1780235870000 implements MigrationInterf
     await queryRunner.query(`UPDATE "flows" SET "deletedDate" = NULL WHERE "deletedDate" IS NOT NULL`);
     await queryRunner.query(`DROP INDEX IF EXISTS "public"."IDX_flows_deletedDate"`);
     await queryRunner.query(`DROP INDEX IF EXISTS "public"."idx_flows_org_created_active"`);
-    await queryRunner.query(
-      `CREATE INDEX "idx_flows_org_created_active" ON "flows" ("organizationId", "createdDate") WHERE "deletedAt" IS NULL`,
-    );
+    await queryRunner.query(`CREATE INDEX "idx_flows_org_created_active" ON "flows" ("organizationId", "createdDate") WHERE "deletedAt" IS NULL`);
     await queryRunner.query(`CREATE INDEX "IDX_flows_deletedAt" ON "flows" ("deletedAt")`);
   }
 }

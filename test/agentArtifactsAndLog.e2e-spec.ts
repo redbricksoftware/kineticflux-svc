@@ -18,16 +18,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import {
-  Agent,
-  FlowRun,
-  PermissionENUM,
-  RoleENUM,
-  RunPriorityTierENUM,
-  RunStatusENUM,
-  RunTriggerENUM,
-  DestinationKindENUM,
-} from '@kineticflux/shared-dto';
+import { Agent, FlowRun, PermissionENUM, RoleENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, DestinationKindENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { AGENT_STREAM_REDIS_CLIENT } from '../src/agents/services/agentRuntime.service.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
@@ -101,9 +92,7 @@ describe('Agent Artifacts, Credentials & Log (Wave 4.1b) (e2e)', () => {
       .compile();
 
     app = moduleRef.createNestApplication();
-    app.useGlobalPipes(
-      new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true }),
-    );
+    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true }));
     await app.init();
 
     ds = moduleRef.get(DataSource);
@@ -113,26 +102,13 @@ describe('Agent Artifacts, Credentials & Log (Wave 4.1b) (e2e)', () => {
     fixture = await seedOrgAndFlow(ds);
     orgId = fixture.org.organizationId;
 
-    admin = await bootstrapTestUser(
-      ds,
-      orgId,
-      jwt,
-      [PermissionENUM.AGENT_CREATE, PermissionENUM.AGENT_READ, PermissionENUM.AGENT_UPDATE, PermissionENUM.AGENT_DELETE],
-      RoleENUM.ADMIN,
-    );
+    admin = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.AGENT_CREATE, PermissionENUM.AGENT_READ, PermissionENUM.AGENT_UPDATE, PermissionENUM.AGENT_DELETE], RoleENUM.ADMIN);
 
-    const createRes = await request(httpServer(app))
-      .post(`/organizations/${orgId}/agents`)
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .send({ name: 'e2e-wave41b-primary' })
-      .expect(201);
+    const createRes = await request(httpServer(app)).post(`/organizations/${orgId}/agents`).set('Authorization', `Bearer ${admin.accessToken}`).send({ name: 'e2e-wave41b-primary' }).expect(201);
     const createBody = jsonBody<{ agentId: string; registrationToken: string }>(createRes);
     agentId = createBody.agentId;
 
-    const regRes = await request(httpServer(app))
-      .post('/agent/register')
-      .send({ agentId, registrationToken: createBody.registrationToken })
-      .expect(201);
+    const regRes = await request(httpServer(app)).post('/agent/register').send({ agentId, registrationToken: createBody.registrationToken }).expect(201);
     sessionToken = jsonBody<{ sessionToken: string }>(regRes).sessionToken;
     expect(sessionToken).toBeTruthy();
 
@@ -140,26 +116,13 @@ describe('Agent Artifacts, Credentials & Log (Wave 4.1b) (e2e)', () => {
     fixture2 = await seedOrgAndFlow(ds);
     const orgId2 = fixture2.org.organizationId;
 
-    admin2 = await bootstrapTestUser(
-      ds,
-      orgId2,
-      jwt,
-      [PermissionENUM.AGENT_CREATE, PermissionENUM.AGENT_READ, PermissionENUM.AGENT_UPDATE, PermissionENUM.AGENT_DELETE],
-      RoleENUM.ADMIN,
-    );
+    admin2 = await bootstrapTestUser(ds, orgId2, jwt, [PermissionENUM.AGENT_CREATE, PermissionENUM.AGENT_READ, PermissionENUM.AGENT_UPDATE, PermissionENUM.AGENT_DELETE], RoleENUM.ADMIN);
 
-    const create2Res = await request(httpServer(app))
-      .post(`/organizations/${orgId2}/agents`)
-      .set('Authorization', `Bearer ${admin2.accessToken}`)
-      .send({ name: 'e2e-wave41b-other' })
-      .expect(201);
+    const create2Res = await request(httpServer(app)).post(`/organizations/${orgId2}/agents`).set('Authorization', `Bearer ${admin2.accessToken}`).send({ name: 'e2e-wave41b-other' }).expect(201);
     const create2Body = jsonBody<{ agentId: string; registrationToken: string }>(create2Res);
     const otherAgentId = create2Body.agentId;
 
-    const reg2Res = await request(httpServer(app))
-      .post('/agent/register')
-      .send({ agentId: otherAgentId, registrationToken: create2Body.registrationToken })
-      .expect(201);
+    const reg2Res = await request(httpServer(app)).post('/agent/register').send({ agentId: otherAgentId, registrationToken: create2Body.registrationToken }).expect(201);
     otherSessionToken = jsonBody<{ sessionToken: string }>(reg2Res).sessionToken;
     expect(otherSessionToken).toBeTruthy();
 
@@ -180,9 +143,7 @@ describe('Agent Artifacts, Credentials & Log (Wave 4.1b) (e2e)', () => {
         inputs: {},
         workerId: `agent:${agentId}`,
         startedAt: new Date(),
-        flowSnapshot:
-          (fixture.flow as typeof fixture.flow & { data?: unknown }).data ??
-          { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+        flowSnapshot: (fixture.flow as typeof fixture.flow & { data?: unknown }).data ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
       } as Partial<FlowRun>),
     );
     flowRunId = flowRun.flowRunId;
@@ -190,13 +151,41 @@ describe('Agent Artifacts, Credentials & Log (Wave 4.1b) (e2e)', () => {
 
   afterAll(async () => {
     // Best-effort cleanup
-    try { await ds.getRepository(RunArtifact).delete({ flowRunId }); } catch { /* ignore */ }
-    try { await ds.getRepository(Agent).delete({ organizationId: orgId }); } catch { /* ignore */ }
-    try { await ds.getRepository(Agent).delete({ organizationId: fixture2.org.organizationId }); } catch { /* ignore */ }
-    try { await deleteSeededOrg(ds, orgId); } catch { /* ignore */ }
-    try { await deleteSeededOrg(ds, fixture2.org.organizationId); } catch { /* ignore */ }
-    try { await deleteBootstrappedUser(ds, admin); } catch { /* ignore */ }
-    try { await deleteBootstrappedUser(ds, admin2); } catch { /* ignore */ }
+    try {
+      await ds.getRepository(RunArtifact).delete({ flowRunId });
+    } catch {
+      /* ignore */
+    }
+    try {
+      await ds.getRepository(Agent).delete({ organizationId: orgId });
+    } catch {
+      /* ignore */
+    }
+    try {
+      await ds.getRepository(Agent).delete({ organizationId: fixture2.org.organizationId });
+    } catch {
+      /* ignore */
+    }
+    try {
+      await deleteSeededOrg(ds, orgId);
+    } catch {
+      /* ignore */
+    }
+    try {
+      await deleteSeededOrg(ds, fixture2.org.organizationId);
+    } catch {
+      /* ignore */
+    }
+    try {
+      await deleteBootstrappedUser(ds, admin);
+    } catch {
+      /* ignore */
+    }
+    try {
+      await deleteBootstrappedUser(ds, admin2);
+    } catch {
+      /* ignore */
+    }
     (httpServer(app) as unknown as { closeAllConnections?: () => void }).closeAllConnections?.();
     await app.close();
   });
@@ -209,11 +198,7 @@ describe('Agent Artifacts, Credentials & Log (Wave 4.1b) (e2e)', () => {
     it('201 — creates artifact records and returns them', async () => {
       const body = { records: [makeFakeArtifactRecord(flowRunId)] };
 
-      const res = await request(httpServer(app))
-        .post(`/agent/runs/${flowRunId}/artifacts`)
-        .set('Authorization', `Bearer ${sessionToken}`)
-        .send(body)
-        .expect(201);
+      const res = await request(httpServer(app)).post(`/agent/runs/${flowRunId}/artifacts`).set('Authorization', `Bearer ${sessionToken}`).send(body).expect(201);
 
       const result = jsonBody<{ artifacts: { runArtifactId: string; flowRunId: string }[] }>(res);
       expect(Array.isArray(result.artifacts)).toBe(true);
@@ -229,31 +214,19 @@ describe('Agent Artifacts, Credentials & Log (Wave 4.1b) (e2e)', () => {
         .expect(401);
     });
 
-    it('404 — run belongs to a different org\'s agent (cross-org ownership rejection)', async () => {
+    it("404 — run belongs to a different org's agent (cross-org ownership rejection)", async () => {
       // otherSessionToken belongs to an agent in org2; the run is in org1
       const body = { records: [makeFakeArtifactRecord(flowRunId)] };
 
-      await request(httpServer(app))
-        .post(`/agent/runs/${flowRunId}/artifacts`)
-        .set('Authorization', `Bearer ${otherSessionToken}`)
-        .send(body)
-        .expect(404);
+      await request(httpServer(app)).post(`/agent/runs/${flowRunId}/artifacts`).set('Authorization', `Bearer ${otherSessionToken}`).send(body).expect(404);
     });
 
     it('400 — empty records array is rejected', async () => {
-      await request(httpServer(app))
-        .post(`/agent/runs/${flowRunId}/artifacts`)
-        .set('Authorization', `Bearer ${sessionToken}`)
-        .send({ records: [] })
-        .expect(400);
+      await request(httpServer(app)).post(`/agent/runs/${flowRunId}/artifacts`).set('Authorization', `Bearer ${sessionToken}`).send({ records: [] }).expect(400);
     });
 
     it('400 — body missing records field', async () => {
-      await request(httpServer(app))
-        .post(`/agent/runs/${flowRunId}/artifacts`)
-        .set('Authorization', `Bearer ${sessionToken}`)
-        .send({})
-        .expect(400);
+      await request(httpServer(app)).post(`/agent/runs/${flowRunId}/artifacts`).set('Authorization', `Bearer ${sessionToken}`).send({}).expect(400);
     });
   });
 
@@ -269,42 +242,23 @@ describe('Agent Artifacts, Credentials & Log (Wave 4.1b) (e2e)', () => {
       // connectorInstanceId is not in the run's graph, so the reference gate fires.
       const foreignId = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d'; // valid UUID v4
 
-      await request(httpServer(app))
-        .post(`/agent/runs/${flowRunId}/resolve-credentials`)
-        .set('Authorization', `Bearer ${sessionToken}`)
-        .send({ connectorInstanceId: foreignId })
-        .expect(403);
+      await request(httpServer(app)).post(`/agent/runs/${flowRunId}/resolve-credentials`).set('Authorization', `Bearer ${sessionToken}`).send({ connectorInstanceId: foreignId }).expect(403);
     });
 
     it('401 — missing bearer token', async () => {
-      await request(httpServer(app))
-        .post(`/agent/runs/${flowRunId}/resolve-credentials`)
-        .send({ connectorInstanceId: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d' })
-        .expect(401);
+      await request(httpServer(app)).post(`/agent/runs/${flowRunId}/resolve-credentials`).send({ connectorInstanceId: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d' }).expect(401);
     });
 
-    it('404 — run belongs to a different org\'s agent', async () => {
-      await request(httpServer(app))
-        .post(`/agent/runs/${flowRunId}/resolve-credentials`)
-        .set('Authorization', `Bearer ${otherSessionToken}`)
-        .send({ connectorInstanceId: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d' })
-        .expect(404);
+    it("404 — run belongs to a different org's agent", async () => {
+      await request(httpServer(app)).post(`/agent/runs/${flowRunId}/resolve-credentials`).set('Authorization', `Bearer ${otherSessionToken}`).send({ connectorInstanceId: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d' }).expect(404);
     });
 
     it('400 — connectorInstanceId missing from body', async () => {
-      await request(httpServer(app))
-        .post(`/agent/runs/${flowRunId}/resolve-credentials`)
-        .set('Authorization', `Bearer ${sessionToken}`)
-        .send({})
-        .expect(400);
+      await request(httpServer(app)).post(`/agent/runs/${flowRunId}/resolve-credentials`).set('Authorization', `Bearer ${sessionToken}`).send({}).expect(400);
     });
 
     it('400 — connectorInstanceId is not a UUID', async () => {
-      await request(httpServer(app))
-        .post(`/agent/runs/${flowRunId}/resolve-credentials`)
-        .set('Authorization', `Bearer ${sessionToken}`)
-        .send({ connectorInstanceId: 'not-a-uuid' })
-        .expect(400);
+      await request(httpServer(app)).post(`/agent/runs/${flowRunId}/resolve-credentials`).set('Authorization', `Bearer ${sessionToken}`).send({ connectorInstanceId: 'not-a-uuid' }).expect(400);
     });
   });
 
@@ -323,11 +277,7 @@ describe('Agent Artifacts, Credentials & Log (Wave 4.1b) (e2e)', () => {
         ],
       };
 
-      await request(httpServer(app))
-        .post(`/agent/runs/${flowRunId}/log`)
-        .set('Authorization', `Bearer ${sessionToken}`)
-        .send(body)
-        .expect(204);
+      await request(httpServer(app)).post(`/agent/runs/${flowRunId}/log`).set('Authorization', `Bearer ${sessionToken}`).send(body).expect(204);
 
       // Allow micro-task queue to drain (fire-and-forget XADDs are void)
       await new Promise((r) => setImmediate(r));
@@ -353,7 +303,7 @@ describe('Agent Artifacts, Credentials & Log (Wave 4.1b) (e2e)', () => {
         .expect(401);
     });
 
-    it('404 — run belongs to a different org\'s agent', async () => {
+    it("404 — run belongs to a different org's agent", async () => {
       await request(httpServer(app))
         .post(`/agent/runs/${flowRunId}/log`)
         .set('Authorization', `Bearer ${otherSessionToken}`)
@@ -362,11 +312,7 @@ describe('Agent Artifacts, Credentials & Log (Wave 4.1b) (e2e)', () => {
     });
 
     it('400 — empty entries array is rejected', async () => {
-      await request(httpServer(app))
-        .post(`/agent/runs/${flowRunId}/log`)
-        .set('Authorization', `Bearer ${sessionToken}`)
-        .send({ entries: [] })
-        .expect(400);
+      await request(httpServer(app)).post(`/agent/runs/${flowRunId}/log`).set('Authorization', `Bearer ${sessionToken}`).send({ entries: [] }).expect(400);
     });
 
     it('400 — invalid level value', async () => {

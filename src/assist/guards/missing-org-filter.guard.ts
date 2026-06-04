@@ -75,7 +75,7 @@ function calledByTypeOrmInternalLoader(): boolean {
  */
 export function installMissingOrgFilterGuard(ds: DataSource): void {
   if (process.env.NODE_ENV === 'production') return;
-  const original = ds.createQueryRunner.bind(ds) as (mode?: ReplicationMode) => QueryRunner;
+  const original = ds.createQueryRunner.bind(ds);
   ds.createQueryRunner = (mode?: ReplicationMode): QueryRunner => {
     const qr = original(mode);
     const wrap: (...a: unknown[]) => Promise<unknown> = qr.query.bind(qr) as (...a: unknown[]) => Promise<unknown>;

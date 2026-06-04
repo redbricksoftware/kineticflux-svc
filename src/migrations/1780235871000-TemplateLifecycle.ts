@@ -43,9 +43,7 @@ export class TemplateLifecycle1780235871000 implements MigrationInterface {
     await queryRunner.query(`ALTER TABLE "templates" DROP COLUMN "deletedAt"`);
 
     // ── catalog index: active, non-deleted, ordered by name ──
-    await queryRunner.query(
-      `CREATE INDEX "IDX_templates_active_name" ON "templates" ("name") WHERE "deletedDate" IS NULL AND "status" = 'ACTIVE'::"public"."templates_status_enum"`,
-    );
+    await queryRunner.query(`CREATE INDEX "IDX_templates_active_name" ON "templates" ("name") WHERE "deletedDate" IS NULL AND "status" = 'ACTIVE'::"public"."templates_status_enum"`);
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {

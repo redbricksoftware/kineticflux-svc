@@ -184,7 +184,7 @@ describe('RunsEnqueueService', () => {
     };
     runsReadRepo = {
       createQueryBuilder: jest.fn().mockReturnValue(recentRunsQb),
-    } as unknown as jest.Mocked<Pick<Repository<FlowRun>, 'createQueryBuilder'>>;
+    };
     orgReadRepo = {
       findOne: jest.fn(() =>
         Promise.resolve({

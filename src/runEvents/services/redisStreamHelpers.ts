@@ -42,11 +42,10 @@ export function xreadgroup(redis: Redis, group: string, consumer: string, key: s
  * Returns entries in the half-open range [start, end].
  */
 export function xrange(redis: Redis, key: string, start: string, end: string, count?: number): Promise<StreamEntry[]> {
-  const fn = redis.xrange.bind(redis) as (...args: (string | number)[]) => Promise<StreamEntry[]>;
   if (count !== undefined) {
-    return fn(key, start, end, 'COUNT', count);
+    return redis.xrange(key, start, end, 'COUNT', count);
   }
-  return fn(key, start, end);
+  return redis.xrange(key, start, end);
 }
 
 /**
@@ -57,8 +56,7 @@ export function xrange(redis: Redis, key: string, start: string, end: string, co
 export type PendingEntry = [string, string, number, number];
 
 export function xpendingIdle(redis: Redis, key: string, group: string, idleMs: number, start: string, end: string, count: number): Promise<PendingEntry[]> {
-  const fn = redis.xpending.bind(redis) as (...args: (string | number)[]) => Promise<PendingEntry[]>;
-  return fn(key, group, 'IDLE', idleMs, start, end, count);
+  return redis.xpending(key, group, 'IDLE', idleMs, start, end, count) as Promise<PendingEntry[]>;
 }
 
 /**

@@ -110,28 +110,12 @@ async function bootstrap() {
   // no cross-origin iframe embedding. Configure CSP for an API server
   // (no script-src needed for actual page rendering since /api/docs
   // serves the only HTML and Swagger needs its own inline scripts).
-  // L1: Swagger UI is the ONLY route that renders HTML and needs inline
-  // scripts; mount a relaxed CSP scoped to /api/docs and keep the global
-  // policy strict (no 'unsafe-inline' script-src). A scoped helmet runs
-  // before the global one for that path.
-  app.use(
-    '/api/docs',
-    helmet({
-      contentSecurityPolicy: {
-        useDefaults: true,
-        directives: {
-          defaultSrc: ["'self'"],
-          scriptSrc: ["'self'", "'unsafe-inline'"],
-          styleSrc: ["'self'", "'unsafe-inline'"],
-          imgSrc: ["'self'", 'data:'],
-          frameAncestors: ["'none'"],
-          objectSrc: ["'none'"],
-        },
-      },
-      crossOriginEmbedderPolicy: false,
-      crossOriginResourcePolicy: { policy: 'cross-origin' },
-    }),
-  );
+  // L1: The relaxed /api/docs CSP (unsafe-inline for Swagger UI) is
+  // mounted inside the swaggerEnabled block below so it is never active
+  // in production when Swagger is disabled (where /api/docs 404s and the
+  // loosened policy would be dead but still unnecessary loosening). It
+  // MUST be mounted before the global strict helmet for that path, which
+  // is achieved by mounting it first in the swaggerEnabled block.
   app.use(
     helmet({
       contentSecurityPolicy: {
@@ -197,6 +181,36 @@ async function bootstrap() {
   // staging may opt in via ENABLE_SWAGGER + SWAGGER_USERNAME/SWAGGER_PASSWORD.
   const swaggerEnabled = process.env.NODE_ENV !== 'production' || process.env.ENABLE_SWAGGER === 'true';
   if (swaggerEnabled) {
+    // L1: Swagger UI is the ONLY route that renders HTML and needs inline
+    // scripts; mount a relaxed CSP scoped to /api/docs and keep the global
+    // policy strict (no 'unsafe-inline' script-src). This runs AFTER the
+    // global strict helmet (above) so it overwrites the CSP header for
+    // /api/docs only, and BEFORE SwaggerModule.setup so it is in the
+    // middleware chain before the route handler responds.
+    // Ordering rationale: Express runs path-scoped middleware in mount order,
+    // so this SECOND `/api/docs` mount wins over the global helmet that ran
+    // first. Reversing the order — strict global helmet after this relaxed
+    // one — would let the global policy override the relaxed directives, which
+    // was the pre-fix bug (relaxed CSP was unconditional but the strict global
+    // helmet, mounted after it, silently won for /api/docs).
+    app.use(
+      '/api/docs',
+      helmet({
+        contentSecurityPolicy: {
+          useDefaults: true,
+          directives: {
+            defaultSrc: ["'self'"],
+            scriptSrc: ["'self'", "'unsafe-inline'"],
+            styleSrc: ["'self'", "'unsafe-inline'"],
+            imgSrc: ["'self'", 'data:'],
+            frameAncestors: ["'none'"],
+            objectSrc: ["'none'"],
+          },
+        },
+        crossOriginEmbedderPolicy: false,
+        crossOriginResourcePolicy: { policy: 'cross-origin' },
+      }),
+    );
     if (process.env.NODE_ENV === 'production') {
       const swaggerUser = process.env.SWAGGER_USERNAME;
       const swaggerPass = process.env.SWAGGER_PASSWORD;

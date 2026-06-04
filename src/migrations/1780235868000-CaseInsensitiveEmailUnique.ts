@@ -31,15 +31,11 @@ export class CaseInsensitiveEmailUnique1780235868000 implements MigrationInterfa
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(`DROP INDEX IF EXISTS "public"."UQ_users_emailOrUserName"`);
-    await queryRunner.query(
-      `CREATE UNIQUE INDEX "UQ_users_emailOrUserName" ON "public"."users" (LOWER("emailOrUserName"))`,
-    );
+    await queryRunner.query(`CREATE UNIQUE INDEX "UQ_users_emailOrUserName" ON "public"."users" (LOWER("emailOrUserName"))`);
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(`DROP INDEX IF EXISTS "public"."UQ_users_emailOrUserName"`);
-    await queryRunner.query(
-      `CREATE UNIQUE INDEX "UQ_users_emailOrUserName" ON "public"."users" ("emailOrUserName")`,
-    );
+    await queryRunner.query(`CREATE UNIQUE INDEX "UQ_users_emailOrUserName" ON "public"."users" ("emailOrUserName")`);
   }
 }

@@ -54,7 +54,7 @@ describe('RunsQueryService', () => {
     expect(qb.andWhere).toHaveBeenCalledWith('run.organizationId = :organizationId', { organizationId: 'org-1' });
     // Detail endpoint must re-include the select:false heavy columns so the
     // response contract is unchanged from before H5.
-    const added = qb.addSelect.mock.calls.flatMap((c) => c[0] as string[]);
+    const added = qb.addSelect.mock.calls.flatMap((c: unknown[]) => c[0] as string[]);
     for (const col of ['run.flowSnapshot', 'run.result', 'run.seedOutputs', 'run.vertexConfigHashes']) {
       expect(added).toContain(col);
     }

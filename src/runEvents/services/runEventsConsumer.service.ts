@@ -457,7 +457,9 @@ function classifyMeteringError(err: unknown): string {
   const msg = String((err as Error)?.message ?? err);
   if (msg.includes('timeout') || msg.includes('ETIMEDOUT')) return 'token_svc_timeout';
   // Use an HTTP status object if available (AxiosError / HttpException shapes).
-  const status: unknown = (err as Record<string, unknown>)?.['response']?.['status'] ?? (err as Record<string, unknown>)?.['status'];
+  const errRecord = err as Record<string, unknown>;
+  const responseRecord = errRecord?.['response'] as Record<string, unknown> | undefined;
+  const status: unknown = responseRecord?.['status'] ?? errRecord?.['status'];
   if (typeof status === 'number' && status >= 500 && status < 600) return 'token_svc_5xx';
   // Fall back to scanning the message string with a precise 3-digit 5xx match.
   if (/\b5[0-9]{2}\b/.test(msg)) return 'token_svc_5xx';

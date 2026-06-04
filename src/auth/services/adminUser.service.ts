@@ -190,10 +190,7 @@ export class AdminUserService {
     // Case-insensitive duplicate check (H3): catch Jane@acme.com vs jane@acme.com
     // at the precheck (friendly 409) rather than only at the functional unique
     // index on INSERT. Matches LOWER(emailOrUserName) → uses UQ_users_emailOrUserName.
-    const existing = await this.userReadRepo
-      .createQueryBuilder('u')
-      .where('LOWER(u.emailOrUserName) = LOWER(:email)', { email: dto.emailOrUserName })
-      .getOne();
+    const existing = await this.userReadRepo.createQueryBuilder('u').where('LOWER(u.emailOrUserName) = LOWER(:email)', { email: dto.emailOrUserName }).getOne();
     if (existing) throw new ConflictException(`User with email ${dto.emailOrUserName} already exists.`);
 
     assertPasswordStrength(dto.temporaryPassword, [dto.emailOrUserName, dto.name]);

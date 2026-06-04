@@ -79,10 +79,8 @@ describeVault('OrgVault resume-rotation drill (e2e)', () => {
     kDerivedCache = module.get(KDerivedCacheService);
     vaultClient = module.get(VaultClient);
     // Bound reference so we can re-enter the production path from inside the
-    // fault-injection spy without recursing through the spy itself. `Function.bind`
-    // erases its signature to `any` under this project's `strictBindCallApply:false`,
-    // so re-annotate the bound result with the original method's type.
-    originalTransitDecrypt = vaultClient.transitDecrypt.bind(vaultClient) as VaultClient['transitDecrypt'];
+    // fault-injection spy without recursing through the spy itself.
+    originalTransitDecrypt = vaultClient.transitDecrypt.bind(vaultClient);
 
     fixture = await seedOrgAndFlow(ds);
     admin = await bootstrapTestUser(ds, fixture.org.organizationId, jwt, [PermissionENUM.MANAGE_ORG_VAULT, PermissionENUM.VIEW_ORG_VAULT_STATUS, PermissionENUM.SECRET_MANAGE, PermissionENUM.FLOW_READ], RoleENUM.ADMIN);

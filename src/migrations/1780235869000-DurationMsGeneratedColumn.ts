@@ -29,10 +29,7 @@ export class DurationMsGeneratedColumn1780235869000 implements MigrationInterfac
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(`ALTER TABLE "flow_run_vertex_results" DROP COLUMN "durationMs"`);
-    await queryRunner.query(
-      `ALTER TABLE "flow_run_vertex_results" ADD COLUMN "durationMs" integer ` +
-        `GENERATED ALWAYS AS ((EXTRACT(EPOCH FROM ("finishedAt" - "startedAt")) * 1000)::int) STORED`,
-    );
+    await queryRunner.query(`ALTER TABLE "flow_run_vertex_results" ADD COLUMN "durationMs" integer ` + `GENERATED ALWAYS AS ((EXTRACT(EPOCH FROM ("finishedAt" - "startedAt")) * 1000)::int) STORED`);
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
