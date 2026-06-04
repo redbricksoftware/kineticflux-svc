@@ -22,7 +22,7 @@ import { AssistConversation } from '../entities/assist-conversation.entity.js';
 import { AssistMessage } from '../entities/assist-message.entity.js';
 import { ASSIST_EVENTS } from '../events/assist.events.js';
 import { CostCalculatorService } from './cost-calculator.service.js';
-import { CanvasSummaryService } from './canvas-summary.service.js';
+import { CanvasSummaryService, xmlEscape } from './canvas-summary.service.js';
 import { FlowTemplateContextService } from './flow-template-context.service.js';
 import { AssistStreamService, SseSink } from './assist-stream.service.js';
 import { ASSIST_TOOLS } from '../tools/registry.js';
@@ -258,7 +258,12 @@ export class AssistService {
     // Build LLM context: system prompt + the full message history.
     const tplCtx = await this.flowTemplateContext.buildContext(orgId, flowId, this.flowsService, this.templatesService);
     const tpls = await this.templatesService.listForOrg(orgId);
-    const availableTemplates = tpls.map((t) => `- ${t.id}: ${t.name}${t.aiSummary ? ` — ${t.aiSummary}` : ''}`).join('\n') || '(none)';
+    // ASMISC-19: XML-escape platform-admin-editable template name/aiSummary so a
+    // crafted value (e.g. an aiSummary embedding fake instructions or a closing
+    // </available_templates> tag) can't break out of the delimiter block and
+    // inject instructions into the system prompt. Wrapped in <available_templates>
+    // in the template (mirrors flowTemplateContext / <template_context>).
+    const availableTemplates = tpls.map((t) => `- ${xmlEscape(t.id)}: ${xmlEscape(t.name)}${t.aiSummary ? ` — ${xmlEscape(t.aiSummary)}` : ''}`).join('\n') || '(none)';
     // Load db messages early to check soft warning threshold before building
     // the system prompt so the hint can be embedded there.
     const dbMessages = await this.msgRepoRead.find({
