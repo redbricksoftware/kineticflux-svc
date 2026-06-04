@@ -4,11 +4,11 @@ import type { AssistConfigService } from '../services/assist-config.service.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 
 describe('AssistOrgConfigController', () => {
-  let svc: { getOrgConfigView: jest.Mock; updateOrgConfig: jest.Mock };
+  let svc: { getOrgConfigView: jest.Mock; updateOrgConfig: jest.Mock; listOllamaModels: jest.Mock };
   let ctrl: AssistOrgConfigController;
 
   beforeEach(() => {
-    svc = { getOrgConfigView: jest.fn(), updateOrgConfig: jest.fn() };
+    svc = { getOrgConfigView: jest.fn(), updateOrgConfig: jest.fn(), listOllamaModels: jest.fn().mockResolvedValue({ models: [] }) };
     ctrl = new AssistOrgConfigController(svc as unknown as AssistConfigService);
   });
 
@@ -42,5 +42,14 @@ describe('AssistOrgConfigController', () => {
     };
     await ctrl.patch('org-1', user as unknown as RequestUser, { mode: AssistModeENUM.PLATFORM_KEY });
     expect(svc.updateOrgConfig).toHaveBeenCalledWith('org-1', 'platform-admin', [PermissionENUM.ASSIST_PLATFORM_CONFIGURE], { mode: AssistModeENUM.PLATFORM_KEY });
+  });
+
+  // ASMISC-11: with no baseUrl query param the default is '' (matching the
+  // platform controller), so the service short-circuits to { models: [] } with
+  // no SSRF/DNS probe — not the old localhost:11434 default.
+  it('listOllamaModels defaults baseUrl to "" (no localhost probe) when the param is omitted', async () => {
+    const result = await ctrl.listOllamaModels();
+    expect(svc.listOllamaModels).toHaveBeenCalledWith('');
+    expect(result).toEqual({ models: [] });
   });
 });

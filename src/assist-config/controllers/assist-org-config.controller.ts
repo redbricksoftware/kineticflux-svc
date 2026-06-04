@@ -73,12 +73,18 @@ export class AssistOrgConfigController {
     name: 'baseUrl',
     type: String,
     required: false,
-    description: 'Ollama base URL. Defaults to http://localhost:11434.',
+    description: 'Ollama base URL. When omitted, returns an empty model list (no probe).',
   })
   @ApiOkResponse({ type: OllamaModelsResponseDTO, description: 'Model names returned by Ollama.' })
   @Get('ollama-models')
   @RequirePermissions([PermissionENUM.ASSIST_ORG_CONFIGURE, PermissionENUM.ASSIST_PLATFORM_CONFIGURE])
-  async listOllamaModels(@Query('baseUrl') baseUrl = 'http://localhost:11434'): Promise<{ models: string[] }> {
+  async listOllamaModels(
+    // ASMISC-11: default to '' (matching the platform controller) so the service
+    // short-circuits to { models: [] } when no baseUrl is supplied — instead of
+    // firing an assertPublicUrlAsync + DNS probe against a localhost default on
+    // every config GET that omits the param.
+    @Query('baseUrl') baseUrl = '',
+  ): Promise<{ models: string[] }> {
     return this.svc.listOllamaModels(baseUrl);
   }
 }
