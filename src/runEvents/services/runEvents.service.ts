@@ -13,7 +13,7 @@ import type { RunEvent } from '@kineticflux/shared-dto';
 import { RUN_EVENTS_STREAM_KEY } from '../runEvents.constants.js';
 import { redactSecrets } from '@kineticflux/runner/dist/engine/content-blocks/redactor.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
-import { xread as xreadHelper } from './redisStreamHelpers.js';
+import { xread as xreadHelper, xrevrange as xrevrangeHelper } from './redisStreamHelpers.js';
 // Re-export so streamToPubSubBridge can share the already-loaded runner module
 // rather than importing runner a second time (avoids duplicate module load cost).
 export { redactSecrets };
@@ -88,18 +88,35 @@ export class RunEventsService {
       // model + no pattern subscribe. Worst-case scan is bounded by the
       // shared stream's MAXLEN (default 100k entries).
       const streamKey = RUN_EVENTS_STREAM_KEY;
-      // Default cursor is '0' — start from the beginning of the shared stream
-      // and let the runId filter drop other runs' entries. The MAXLEN bound on
-      // the shared stream caps the worst-case scan; in steady state the
-      // filter is cheap. With a Last-Event-ID that matches the stream-id shape
-      // (<ms>-<seq>), we resume from that cursor; invalid shapes are rejected
-      // and fall back to '0' to prevent injection into the XREAD command.
+      // Cursor resolution (svc-flows-runs-7 / THEME-MULTIREPLICA):
+      //  - A valid Last-Event-ID (<ms>-<seq>) resumes from exactly there. This is
+      //    the reconnect path; a client that drops the EventSource mid-run MUST send
+      //    its last id so no events are missed. Invalid shapes are rejected to
+      //    prevent injection into XREAD.
+      //  - With NO Last-Event-ID (a FRESH connection), default to the stream TAIL
+      //    (the newest entry's id via XREVRANGE COUNT 1) rather than '0'. Starting
+      //    at '0' made every fresh connection re-scan the whole MAXLEN-bounded shared
+      //    stream (up to ~100k entries) and discard other runs' events — O(stream)
+      //    per connection. The tail cursor makes a fresh connection O(new events).
+      //    Trade-off: a fresh connection will NOT replay events emitted BEFORE it
+      //    opened. That is correct for new connections (the reconnect path carries
+      //    Last-Event-ID); the proper scale fix is routing SSE through sse-gateway's
+      //    per-run pub/sub channel (set SSE_GATEWAY_DEPLOYED=true in prod) so svc
+      //    never serves the direct shared-stream path at all.
       const validatedLastEventId = lastEventId && STREAM_ID_RE.test(lastEventId) ? lastEventId : undefined;
       if (lastEventId && !validatedLastEventId) {
         // PATTERN-NOLOG-SECRET: value in structured field, not message string.
-        this.logger.warn('SSE: invalid Last-Event-ID shape — falling back to cursor 0', { lastEventId });
+        this.logger.warn('SSE: invalid Last-Event-ID shape — falling back to stream tail', { lastEventId });
       }
-      let cursor = validatedLastEventId ?? '0';
+      let cursor: string;
+      if (validatedLastEventId) {
+        cursor = validatedLastEventId;
+      } else {
+        // Newest entry id, or '0' if the stream is empty (no events yet → nothing
+        // to skip; '0' on an empty stream is also O(1)).
+        const tail = await xrevrangeHelper(this.redis, streamKey, '+', '-', 1);
+        cursor = tail.length > 0 ? tail[0][0] : '0';
+      }
       const startedAt = Date.now();
 
       while (!res.writableEnded && Date.now() - startedAt < IDLE_TIMEOUT_MS) {

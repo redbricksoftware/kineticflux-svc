@@ -50,6 +50,18 @@ export function xrange(redis: Redis, key: string, start: string, end: string, co
 }
 
 /**
+ * XREVRANGE <key> <end> <start> [COUNT <count>]
+ * Returns entries in REVERSE order over [start, end]. Use end='+' start='-'
+ * COUNT=1 to fetch the single newest entry's id (the stream tail).
+ */
+export function xrevrange(redis: Redis, key: string, end: string, start: string, count?: number): Promise<StreamEntry[]> {
+  if (count !== undefined) {
+    return redis.xrevrange(key, end, start, 'COUNT', count);
+  }
+  return redis.xrevrange(key, end, start);
+}
+
+/**
  * XPENDING <key> <group> IDLE <idleMs> <start> <end> <count>
  * Returns pending entries idle for at least idleMs.
  * Each entry: [id, consumerName, idleMs, deliveryCount].

@@ -14,6 +14,10 @@ function makeRepo(overrides: Partial<{ findOne: jest.Mock }> = {}) {
 function makeRedis() {
   return {
     xread: jest.fn(),
+    // svc-flows-runs-7: fresh connections (no Last-Event-ID) default to the stream
+    // TAIL via XREVRANGE COUNT 1. Default the tail to entry '9-9' so tests that
+    // don't pass a Last-Event-ID assert the tail cursor rather than '0'.
+    xrevrange: jest.fn().mockResolvedValue([['9-9', ['event', '{}']]]),
     publish: jest.fn(),
   };
 }
@@ -103,9 +107,12 @@ describe('RunEventsService', () => {
 
       await svc.pipeStream(orgId, flowRunId, undefined, res as unknown as Response);
 
-      // The shared stream key, not a per-run key. Default cursor is '0'
-      // (start of stream) — see service comments for rationale.
-      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 30000, 'COUNT', 50, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, '0');
+      // The shared stream key, not a per-run key. A FRESH connection (no
+      // Last-Event-ID) starts at the stream TAIL ('9-9' from the xrevrange mock),
+      // not '0' — see svc-flows-runs-7. We still read from the tail forward, so a
+      // run-finished arriving after connect is delivered.
+      expect(redis.xrevrange).toHaveBeenCalledWith(SHARED_RUN_EVENTS_STREAM_KEY, '+', '-', 'COUNT', 1);
+      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 30000, 'COUNT', 50, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, '9-9');
       expect(res.write).toHaveBeenCalledWith(`id: 1-1\nevent: run-finished\ndata: ${runFinishedPayload}\n\n`);
       expect(res.end).toHaveBeenCalled();
     });
@@ -131,7 +138,7 @@ describe('RunEventsService', () => {
       expect(res.end).toHaveBeenCalled();
     });
 
-    it('falls back to cursor "0" when Last-Event-ID has an invalid shape (e.g. injection attempt)', async () => {
+    it('falls back to the stream TAIL when Last-Event-ID has an invalid shape (e.g. injection attempt)', async () => {
       const orgId = 'org-1';
       const flowRunId = 'run-bad-cursor';
       const malformedId = 'not-a-stream-id; XDEL kf:run-events 1-0';
@@ -142,11 +149,12 @@ describe('RunEventsService', () => {
 
       await svc.pipeStream(orgId, flowRunId, malformedId, res as unknown as Response);
 
-      // Cursor should have been reset to '0', not the malformed value
-      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 30000, 'COUNT', 50, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, '0');
+      // The malformed value is NOT injected into XREAD; cursor resets to the tail.
+      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 30000, 'COUNT', 50, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, '9-9');
+      expect(redis.xread).not.toHaveBeenCalledWith('BLOCK', 30000, 'COUNT', 50, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, malformedId);
     });
 
-    it('falls back to cursor "0" when Last-Event-ID is an empty string', async () => {
+    it('falls back to the stream TAIL when Last-Event-ID is an empty string', async () => {
       const orgId = 'org-1';
       const flowRunId = 'run-empty-cursor';
       const res = makeRes();
@@ -156,7 +164,34 @@ describe('RunEventsService', () => {
 
       await svc.pipeStream(orgId, flowRunId, '', res as unknown as Response);
 
+      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 30000, 'COUNT', 50, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, '9-9');
+    });
+
+    it('starts at "0" only when the stream is EMPTY and no Last-Event-ID is supplied', async () => {
+      const orgId = 'org-1';
+      const flowRunId = 'run-empty-stream';
+      const res = makeRes();
+      // Empty stream → xrevrange returns []; cursor falls back to '0' (O(1) on empty).
+      redis.xrevrange.mockResolvedValueOnce([]);
+      const payload = JSON.stringify({ type: 'run-finished', runId: flowRunId, ts: '', status: 'SUCCEEDED' });
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['1-0', ['event', payload]]]]]);
+
+      await svc.pipeStream(orgId, flowRunId, undefined, res as unknown as Response);
+
       expect(redis.xread).toHaveBeenCalledWith('BLOCK', 30000, 'COUNT', 50, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, '0');
+    });
+
+    it('does NOT call xrevrange when a valid Last-Event-ID is supplied (reconnect resumes from the exact cursor)', async () => {
+      const orgId = 'org-1';
+      const flowRunId = 'run-reconnect';
+      const res = makeRes();
+      const payload = JSON.stringify({ type: 'run-finished', runId: flowRunId, ts: '', status: 'SUCCEEDED' });
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['43-0', ['event', payload]]]]]);
+
+      await svc.pipeStream(orgId, flowRunId, '42-0', res as unknown as Response);
+
+      expect(redis.xrevrange).not.toHaveBeenCalled();
+      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 30000, 'COUNT', 50, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, '42-0');
     });
 
     it('accepts a valid multi-digit stream id as the cursor (1748392847123-42)', async () => {
