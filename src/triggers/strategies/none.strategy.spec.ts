@@ -49,10 +49,7 @@ describe('NoneStrategy', () => {
       signatureHeader: 'X-Kf-Signature',
     });
     expect(warnSpy).toHaveBeenCalledTimes(1);
-    expect(warnSpy).toHaveBeenCalledWith(
-      expect.stringContaining('NO_SIGNATURE_STRATEGY'),
-      expect.objectContaining({ signatureHeader: 'X-Kf-Signature' }),
-    );
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('NO_SIGNATURE_STRATEGY'), expect.objectContaining({ signatureHeader: 'X-Kf-Signature' }));
   });
 
   it('includes signatureHeader and timestampHeader in the warn metadata', () => {
@@ -64,9 +61,6 @@ describe('NoneStrategy', () => {
       replayWindowSeconds: 300,
       signatureHeader: 'X-Custom-Sig',
     });
-    expect(warnSpy).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({ signatureHeader: 'X-Custom-Sig', timestampHeader: 'X-Kf-Timestamp' }),
-    );
+    expect(warnSpy).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ signatureHeader: 'X-Custom-Sig', timestampHeader: 'X-Kf-Timestamp' }));
   });
 });

@@ -10,35 +10,34 @@ function makeCtx(triggerId: string): ExecutionContext {
 }
 
 describe('WebhookRateLimitGuard', () => {
-  let redis: { incr: jest.Mock; expire: jest.Mock };
+  // W10: guard now uses redis.eval (Lua) for atomic INCR+TTL rather than the
+  // non-atomic INCR + separate EXPIRE.  Mock `eval` instead of `incr/expire`.
+  let redis: { eval: jest.Mock };
   let guard: WebhookRateLimitGuard;
 
   beforeEach(() => {
-    redis = { incr: jest.fn(), expire: jest.fn() };
+    redis = { eval: jest.fn() };
     guard = new WebhookRateLimitGuard(redis as unknown as Redis);
   });
 
-  it('allows the first request', async () => {
-    redis.incr.mockResolvedValueOnce(1);
-    redis.expire.mockResolvedValueOnce(1);
+  it('allows the first request (count = 1, below cap)', async () => {
+    redis.eval.mockResolvedValueOnce(1);
     await expect(guard.canActivate(makeCtx('t1'))).resolves.toBe(true);
-    expect(redis.incr).toHaveBeenCalledWith('kf:wh:t1:rl');
-    expect(redis.expire).toHaveBeenCalledWith('kf:wh:t1:rl', 60);
+    expect(redis.eval).toHaveBeenCalledWith(expect.stringContaining('INCR'), 1, 'kf:wh:t1:rl', '60');
   });
 
-  it('only sets EXPIRE on first increment', async () => {
-    redis.incr.mockResolvedValueOnce(2);
+  it('allows a request within the cap', async () => {
+    redis.eval.mockResolvedValueOnce(WEBHOOK_RATE_LIMIT_PER_MIN);
     await expect(guard.canActivate(makeCtx('t1'))).resolves.toBe(true);
-    expect(redis.expire).not.toHaveBeenCalled();
   });
 
   it('blocks past the per-minute cap', async () => {
-    redis.incr.mockResolvedValueOnce(WEBHOOK_RATE_LIMIT_PER_MIN + 1);
+    redis.eval.mockResolvedValueOnce(WEBHOOK_RATE_LIMIT_PER_MIN + 1);
     await expect(guard.canActivate(makeCtx('t1'))).rejects.toBeInstanceOf(HttpException);
   });
 
   it('fails open if Redis errors', async () => {
-    redis.incr.mockRejectedValueOnce(new Error('redis down'));
+    redis.eval.mockRejectedValueOnce(new Error('redis down'));
     await expect(guard.canActivate(makeCtx('t1'))).resolves.toBe(true);
   });
 

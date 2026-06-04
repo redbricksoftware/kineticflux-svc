@@ -14,6 +14,11 @@
  * When the scheduler is fully implemented, extend this service with the
  * nextFireAt lookup and the BullMQ enqueue logic. Do NOT remove the
  * `flow.deletedDate IS NULL` join condition.
+ *
+ * NOTE (W3 code-review): this service is registered in TriggersModule as a
+ * provider so the Nest DI container can inject it when the full implementation
+ * lands.  It has no callers today; removing it from the module would make it
+ * invisible to new contributors and risk the querybuilder shape drifting.
  */
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';

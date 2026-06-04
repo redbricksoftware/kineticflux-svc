@@ -120,10 +120,12 @@ export class TriggerCrudService {
     const flow = await this.flowsRead.findOne({ where: { flowId, organizationId } });
     if (!flow) throw new NotFoundException(`Flow not found: ${flowId}`);
 
-    // Reject duplicates per (flowId, vertexId). The unique index would catch
-    // it but we want a clean 409 rather than a TypeORM EntityViolation.
+    // Reject duplicates per (organizationId, flowId, vertexId). The unique
+    // index would catch it but we want a clean 409 rather than a TypeORM
+    // EntityViolation.  organizationId is required in every tenant-scoped
+    // where clause (MissingOrgFilterGuard; org-scoping rule §3).
     const existing = await this.triggersRead.findOne({
-      where: { flowId, vertexId: dto.vertexId },
+      where: { organizationId, flowId, vertexId: dto.vertexId },
     });
     if (existing) {
       throw new ConflictException({
@@ -137,20 +139,24 @@ export class TriggerCrudService {
       ...(dto.config ?? {}),
     };
 
+    // W3: extend the transaction over the optional name/enabled patch so the
+    // trigger row and its scalar fields are committed atomically.  A failure
+    // in the patch previously left a trigger row with a mismatched name/enabled
+    // state and an orphaned SecretRef in Vault.
     const {
       row,
       signingSecret: signingPlaintext,
       pollingSecret: pollingPlaintext,
     } = await this.dataSource.transaction(async (em) => {
-      return this.createForVertex(em, organizationId, flowId, dto.vertexId, actorUserId, config);
+      const result = await this.createForVertex(em, organizationId, flowId, dto.vertexId, actorUserId, config);
+      // Apply optional caller-supplied scalar fields inside the same transaction.
+      if (dto.name !== undefined || dto.enabled === false) {
+        if (dto.name !== undefined) result.row.name = dto.name;
+        if (dto.enabled !== undefined) result.row.enabled = dto.enabled;
+        await em.save(Trigger, result.row);
+      }
+      return result;
     });
-
-    // Apply optional caller-supplied scalar fields not in createForVertex's contract.
-    if (dto.name !== undefined || dto.enabled === false) {
-      if (dto.name !== undefined) row.name = dto.name;
-      if (dto.enabled !== undefined) row.enabled = dto.enabled;
-      await this.triggers.save(row);
-    }
 
     // Schedule repeatable poll job if this is an enabled POLLING trigger.
     if (row.kind === TriggerKindENUM.POLLING && row.enabled && this.pollScheduler) {

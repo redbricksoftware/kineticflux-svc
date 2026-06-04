@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -6,6 +6,7 @@ import { FlowRun, RunStatusENUM, Trigger, TriggerKindENUM, type WebhookTriggerCo
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import type { TriggerPollScheduler } from '../services/triggerPollScheduler.service.js';
 
 /**
  * Payload shape for `flow.deleted` — must mirror `FlowService.deleteFlow`
@@ -74,6 +75,10 @@ export class FlowDeletedTriggerConsumer {
     @InjectQueue('runs-high') private readonly highQueue: Queue,
     @InjectQueue('runs-low') private readonly lowQueue: Queue,
     private readonly events: KFEventEmitterV2,
+    // W14: inject the poll scheduler so POLLING triggers can be unscheduled
+    // when their flow is deleted.  Optional so tests and non-scheduler
+    // deployments don't require it.
+    @Optional() private readonly pollScheduler: TriggerPollScheduler | null = null,
   ) {}
 
   @OnEvent('flow.deleted')
@@ -114,6 +119,21 @@ export class FlowDeletedTriggerConsumer {
           ingress_path: ingressPath,
           operator_note: vendor !== 'generic' && vendor !== 'n/a' ? `Manual revoke needed at vendor "${vendor}" — external subscriptions still point here.` : null,
         });
+
+        // W14: unschedule BullMQ repeatable job for POLLING triggers so the
+        // job does not continue firing after the flow is deleted.  Failure is
+        // non-fatal (the poll executor also re-loads the trigger on each fire
+        // and will skip disabled/missing rows), but we should clean up eagerly.
+        if (trigger.kind === TriggerKindENUM.POLLING && this.pollScheduler) {
+          await this.pollScheduler.unscheduleTrigger(trigger.triggerId).catch((err: unknown) => {
+            this.log.warn('Failed to unschedule poll job for deleted flow trigger', {
+              trigger_id: trigger.triggerId,
+              flow_id: trigger.flowId,
+              org_id: trigger.organizationId,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
+        }
 
         try {
           await this.events.sendMessage('trigger.disabled', {

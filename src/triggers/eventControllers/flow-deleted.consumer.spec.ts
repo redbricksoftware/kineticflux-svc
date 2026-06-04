@@ -244,6 +244,92 @@ describe('FlowDeletedTriggerConsumer', () => {
     }
   });
 
+  // ── W14: POLLING trigger unschedule on flow delete ──────────────────────
+
+  it('calls pollScheduler.unscheduleTrigger for POLLING-kind triggers', async () => {
+    const pollingTrigger = makeTrigger({
+      triggerId: 't-poll',
+      vertexId: 'v-poll',
+      kind: TriggerKindENUM.POLLING,
+    });
+    triggersRead.find.mockResolvedValueOnce([pollingTrigger]);
+
+    const pollScheduler = { unscheduleTrigger: jest.fn().mockResolvedValue(undefined) };
+    const consumerWithScheduler = new FlowDeletedTriggerConsumer(
+      triggers as unknown as Repository<Trigger>,
+      triggersRead as unknown as Repository<Trigger>,
+      flowRunsRead as unknown as Repository<FlowRun>,
+      defaultQueue as unknown as Queue,
+      highQueue as unknown as Queue,
+      lowQueue as unknown as Queue,
+      events as unknown as KFEventEmitterV2,
+      pollScheduler as unknown as import('../services/triggerPollScheduler.service.js').TriggerPollScheduler,
+    );
+
+    await consumerWithScheduler.onFlowDeleted(payload);
+
+    expect(pollScheduler.unscheduleTrigger).toHaveBeenCalledWith('t-poll');
+  });
+
+  it('does NOT call pollScheduler.unscheduleTrigger for WEBHOOK-kind triggers', async () => {
+    const webhookTrigger = makeTrigger({ triggerId: 't-wh', vertexId: 'v-wh', kind: TriggerKindENUM.WEBHOOK });
+    triggersRead.find.mockResolvedValueOnce([webhookTrigger]);
+
+    const pollScheduler = { unscheduleTrigger: jest.fn().mockResolvedValue(undefined) };
+    const consumerWithScheduler = new FlowDeletedTriggerConsumer(
+      triggers as unknown as Repository<Trigger>,
+      triggersRead as unknown as Repository<Trigger>,
+      flowRunsRead as unknown as Repository<FlowRun>,
+      defaultQueue as unknown as Queue,
+      highQueue as unknown as Queue,
+      lowQueue as unknown as Queue,
+      events as unknown as KFEventEmitterV2,
+      pollScheduler as unknown as import('../services/triggerPollScheduler.service.js').TriggerPollScheduler,
+    );
+
+    await consumerWithScheduler.onFlowDeleted(payload);
+
+    expect(pollScheduler.unscheduleTrigger).not.toHaveBeenCalled();
+  });
+
+  it('does not throw if pollScheduler is null (no scheduler injected)', async () => {
+    const pollingTrigger = makeTrigger({
+      triggerId: 't-poll',
+      vertexId: 'v-poll',
+      kind: TriggerKindENUM.POLLING,
+    });
+    triggersRead.find.mockResolvedValueOnce([pollingTrigger]);
+
+    // consumer is constructed WITHOUT pollScheduler (the default null case)
+    await expect(consumer.onFlowDeleted(payload)).resolves.toBeUndefined();
+  });
+
+  it('continues processing when pollScheduler.unscheduleTrigger throws', async () => {
+    const pollingTrigger = makeTrigger({
+      triggerId: 't-poll',
+      vertexId: 'v-poll',
+      kind: TriggerKindENUM.POLLING,
+    });
+    triggersRead.find.mockResolvedValueOnce([pollingTrigger]);
+
+    const pollScheduler = { unscheduleTrigger: jest.fn().mockRejectedValue(new Error('scheduler down')) };
+    const consumerWithScheduler = new FlowDeletedTriggerConsumer(
+      triggers as unknown as Repository<Trigger>,
+      triggersRead as unknown as Repository<Trigger>,
+      flowRunsRead as unknown as Repository<FlowRun>,
+      defaultQueue as unknown as Queue,
+      highQueue as unknown as Queue,
+      lowQueue as unknown as Queue,
+      events as unknown as KFEventEmitterV2,
+      pollScheduler as unknown as import('../services/triggerPollScheduler.service.js').TriggerPollScheduler,
+    );
+
+    // Must not throw even though unscheduleTrigger throws.
+    await expect(consumerWithScheduler.onFlowDeleted(payload)).resolves.toBeUndefined();
+    // event was still emitted.
+    expect(events.sendMessage).toHaveBeenCalledWith('trigger.disabled', expect.objectContaining({ triggerId: 't-poll' }));
+  });
+
   it('continues draining when one remove() throws', async () => {
     flowRunsRead.find.mockResolvedValueOnce([{ flowRunId: 'run-1' } as FlowRun, { flowRunId: 'run-2' } as FlowRun, { flowRunId: 'run-3' } as FlowRun]);
 

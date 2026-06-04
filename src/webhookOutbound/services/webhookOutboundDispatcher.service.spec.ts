@@ -3,6 +3,7 @@ import { WebhookOutboundDispatcherService } from './webhookOutboundDispatcher.se
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Flow, FlowRun, WebhookDelivery } from '@kineticflux/shared-dto';
 import { getQueueToken } from '@nestjs/bullmq';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
 describe('WebhookOutboundDispatcherService', () => {
   let service: WebhookOutboundDispatcherService;
@@ -10,9 +11,11 @@ describe('WebhookOutboundDispatcherService', () => {
   const mockFlowRunRepo = { findOne: jest.fn() };
   const mockDeliveryRepo = { save: jest.fn(), create: jest.fn((v: unknown) => v) };
   const mockQueue = { add: jest.fn() as jest.Mock<unknown, [string, { body?: Record<string, unknown> } & Record<string, unknown>, Record<string, unknown>?]> };
+  const mockEvents = { sendMessage: jest.fn().mockResolvedValue(undefined) };
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    mockEvents.sendMessage.mockResolvedValue(undefined);
     const module = await Test.createTestingModule({
       providers: [
         WebhookOutboundDispatcherService,
@@ -20,6 +23,7 @@ describe('WebhookOutboundDispatcherService', () => {
         { provide: getRepositoryToken(FlowRun, 'read'), useValue: mockFlowRunRepo },
         { provide: getRepositoryToken(WebhookDelivery), useValue: mockDeliveryRepo },
         { provide: getQueueToken('webhooks-delivery'), useValue: mockQueue },
+        { provide: KFEventEmitterV2, useValue: mockEvents },
       ],
     }).compile();
     service = module.get(WebhookOutboundDispatcherService);
@@ -86,6 +90,47 @@ describe('WebhookOutboundDispatcherService', () => {
       attempts: 5,
       backoff: { type: 'exponential', delay: 2000 },
     });
+
+    // SECURITY (audit W10): the dispatched event must emit a sanitized URL
+    // (origin+pathname only) — never the raw webhookUrl which may contain
+    // userinfo or query-string credentials.
+    const deliveryId = (jobData as { deliveryId: string }).deliveryId;
+    expect(mockEvents.sendMessage).toHaveBeenCalledWith(
+      'webhook.outbound.dispatched',
+      expect.objectContaining({
+        deliveryId,
+        flowId: 'f1',
+        flowRunId: 'r1',
+        organizationId: 'org1',
+        webhookUrl: 'https://example.com/hook', // origin+pathname, no credentials
+      }),
+    );
+  });
+
+  it('strips credentials from webhookUrl in dispatched event', async () => {
+    mockFlowRepo.findOne.mockResolvedValue({
+      webhookUrl: 'https://user:pass@example.com/hook?token=secret',
+      webhookSecretRefId: null,
+    });
+    mockFlowRunRepo.findOne.mockResolvedValue(null);
+
+    await service.dispatchIfConfigured('run.completed', {
+      flowId: 'f1',
+      organizationId: 'org1',
+      flowRunId: 'r1',
+    });
+
+    // The job payload still carries the full URL (needed for the actual fetch).
+    const [, jobData] = mockQueue.add.mock.calls[0];
+    expect((jobData as { webhookUrl: string }).webhookUrl).toBe('https://user:pass@example.com/hook?token=secret');
+
+    // The event payload must NOT include userinfo or query params.
+    expect(mockEvents.sendMessage).toHaveBeenCalledWith(
+      'webhook.outbound.dispatched',
+      expect.objectContaining({
+        webhookUrl: 'https://example.com/hook', // sanitized: no user:pass, no ?token=
+      }),
+    );
   });
 
   it('falls back to event name status when FlowRun not found', async () => {

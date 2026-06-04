@@ -191,12 +191,15 @@ describe('Webhook ingress (e2e)', () => {
     expect(deliveries.length).toBeGreaterThanOrEqual(1);
   });
 
-  it('disabled trigger returns 410 + TRIGGER_DISABLED delivery', async () => {
+  it('disabled trigger returns 401 + TRIGGER_DISABLED delivery', async () => {
     const t = await createTrigger({ enabled: false });
     const body = JSON.stringify({ hello: 'world' });
     const sig = signHmacSha256({ secret: t.signingSecret, body: Buffer.from(body, 'utf8') });
-    const res = await request(httpServer(app)).post(`/webhooks/${org.flow.flowId}/${t.triggerId}`).set('Content-Type', 'application/json').set('X-Kf-Signature', sig).send(body).expect(410);
-    expect(jsonBody<{ error: string }>(res).error).toBe('trigger_disabled');
+    // SECURITY (audit W10): uniform 401 so callers cannot distinguish a disabled
+    // trigger from a non-existent one — delivery log still records TRIGGER_DISABLED
+    // for operator visibility.
+    const res = await request(httpServer(app)).post(`/webhooks/${org.flow.flowId}/${t.triggerId}`).set('Content-Type', 'application/json').set('X-Kf-Signature', sig).send(body).expect(401);
+    expect(jsonBody<{ error: string }>(res).error).toBe('unauthorized');
 
     const deliveries = await ds.getRepository(WebhookDelivery).find({ where: { triggerId: t.triggerId, result: WebhookDeliveryResultENUM.TRIGGER_DISABLED } });
     expect(deliveries.length).toBeGreaterThanOrEqual(1);

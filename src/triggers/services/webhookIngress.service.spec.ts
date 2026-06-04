@@ -1,4 +1,4 @@
-import { GoneException, UnauthorizedException } from '@nestjs/common';
+import { UnauthorizedException } from '@nestjs/common';
 import { Flow, FlowVersion, SecretRef, Trigger, WebhookDelivery, WebhookDeliveryResultENUM, SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import type { Repository } from 'typeorm';
 import { WebhookIngressService, WebhookIngressArgs } from './webhookIngress.service.js';
@@ -122,14 +122,16 @@ describe('WebhookIngressService — triggerId threading', () => {
   });
 });
 
-describe('WebhookIngressService — soft-deleted flow (410)', () => {
-  it('throws GoneException when the flow is soft-deleted', async () => {
+describe('WebhookIngressService — soft-deleted flow (uniform 401, delivery log records 410)', () => {
+  it('throws UnauthorizedException (not GoneException) when the flow is soft-deleted (W10 uniform 401)', async () => {
     const trigger = makeHappyTrigger();
     const { svc } = makeSvc({
       triggersRead: { findOne: jest.fn().mockResolvedValue(trigger) },
       flowsRead: { findOne: jest.fn().mockResolvedValue({ flowId: 'flow-1', standardFields: { deletedDate: new Date('2026-05-18T00:00:00Z') } }) },
     });
-    await expect(svc.ingress(baseArgs)).rejects.toBeInstanceOf(GoneException);
+    // W10: must be 401 (uniform) not 410 — callers must not distinguish deleted
+    // flows from bad signatures or non-existent triggers.
+    await expect(svc.ingress(baseArgs)).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
   it('records FLOW_DELETED result in webhook_deliveries when flow is soft-deleted', async () => {
@@ -160,7 +162,7 @@ describe('WebhookIngressService — soft-deleted flow (410)', () => {
     expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ status: 410 }));
   });
 
-  it('does not throw GoneException for flow_deleted when flow is active (deletedAt is null)', async () => {
+  it('does not throw when flow is active (deletedAt is null)', async () => {
     const trigger = makeHappyTrigger();
     const mockEnqueue = jest.fn().mockResolvedValue({
       flowRunId: RUN_ID_HAPPY,
@@ -480,5 +482,140 @@ describe('WebhookIngressService — body-hash idempotency window (HIGH-3)', () =
     // matchers (avoids no-unsafe-assignment).
     const [findOneArg] = dedupRead.findOne.mock.calls[0] as [{ where?: { triggerId?: unknown } }];
     expect(findOneArg.where?.triggerId).toBe(TRIGGER_ROW.triggerId);
+  });
+});
+
+describe('WebhookIngressService — disabled trigger enumeration prevention (W10)', () => {
+  // W10: the !trigger.enabled check must fire AFTER signature verification so
+  // an unauthenticated probe cannot distinguish a disabled trigger (410) from
+  // a missing one (401).  After the fix, disabled triggers return uniform 401.
+
+  function disabledTrigger() {
+    return {
+      triggerId: 'trigger-1',
+      flowId: 'flow-1',
+      organizationId: 'org-1',
+      enabled: false, // disabled
+      vertexId: 'v-1',
+      config: { signatureStrategy: SignatureStrategyENUM.NONE },
+      signingSecretRefId: null,
+    };
+  }
+
+  it('returns 401 (not 410) for a disabled trigger — prevents enabled/disabled enumeration', async () => {
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(disabledTrigger()) },
+      triggers: { update: jest.fn() },
+    });
+    const err = await svc.ingress(baseArgs).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(UnauthorizedException);
+    expect((err as UnauthorizedException).getStatus()).toBe(401);
+  });
+
+  it('records TRIGGER_DISABLED result in the delivery log even though HTTP response is 401', async () => {
+    const delivery = { record: jest.fn().mockResolvedValue(undefined) };
+    const events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(disabledTrigger()) },
+      delivery,
+      events,
+    });
+    await svc.ingress(baseArgs).catch(() => {});
+    expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.TRIGGER_DISABLED }));
+  });
+
+  it('calls signatures.verify before checking !trigger.enabled — verifies auth before leaking state', async () => {
+    const verifyMock = jest.fn().mockReturnValue({ ok: false, reason: 'SIGNATURE_INVALID' });
+    // Trigger with non-NONE strategy + valid signing secret but disabled.
+    const trigger = {
+      triggerId: 'trigger-1',
+      flowId: 'flow-1',
+      organizationId: 'org-1',
+      enabled: false,
+      vertexId: 'v-1',
+      config: { signatureStrategy: SignatureStrategyENUM.HMAC_SHA256, signatureHeader: 'X-Kf-Signature', timestampHeader: null },
+      signingSecretRefId: 'sr-ok',
+    };
+    const delivery = { record: jest.fn().mockResolvedValue(undefined) };
+    const events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(trigger) },
+      secretRefsRead: { findOne: jest.fn().mockResolvedValue({ secretRefId: 'sr-ok', vaultPath: 'kf/data/x', organizationId: 'org-1' }) },
+      vault: { read: jest.fn().mockResolvedValue('real-secret') },
+      signatures: { verify: verifyMock },
+      delivery,
+      events,
+    });
+    // The signature check fires first and fails — so the 401 is from
+    // SIGNATURE_INVALID, not from TRIGGER_DISABLED.
+    const err = await svc.ingress(baseArgs).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(UnauthorizedException);
+    // verify was called — the signature gate ran before the disabled check.
+    expect(verifyMock).toHaveBeenCalled();
+    // The delivery record should be SIGNATURE_INVALID (the gate that fired),
+    // not TRIGGER_DISABLED (which never ran because sig check failed first).
+    expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.SIGNATURE_INVALID }));
+    expect(delivery.record).not.toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.TRIGGER_DISABLED }));
+  });
+});
+
+describe('WebhookIngressService — non-object body rejection (W16)', () => {
+  const NONE_TRIGGER = {
+    triggerId: 'trigger-1',
+    flowId: 'flow-1',
+    organizationId: 'org-1',
+    enabled: true,
+    vertexId: 'v-1',
+    config: { signatureStrategy: SignatureStrategyENUM.NONE },
+    signingSecretRefId: null,
+  };
+
+  it('rejects a JSON array body with 400', async () => {
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(NONE_TRIGGER) },
+    });
+    const args = { ...baseArgs, rawBody: Buffer.from(JSON.stringify([1, 2, 3])) };
+    const err = await svc.ingress(args).catch((e: unknown) => e);
+    // Re-import BadRequestException for the check.
+    const { BadRequestException: Bre } = await import('@nestjs/common');
+    expect(err).toBeInstanceOf(Bre);
+  });
+
+  it('records BAD_REQUEST in the delivery log for an array body', async () => {
+    const delivery = { record: jest.fn().mockResolvedValue(undefined) };
+    const events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(NONE_TRIGGER) },
+      delivery,
+      events,
+    });
+    const args = { ...baseArgs, rawBody: Buffer.from(JSON.stringify([1, 2, 3])) };
+    await svc.ingress(args).catch(() => {});
+    expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.BAD_REQUEST }));
+  });
+
+  it('rejects a JSON number (primitive) body with 400', async () => {
+    const delivery = { record: jest.fn().mockResolvedValue(undefined) };
+    const events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(NONE_TRIGGER) },
+      delivery,
+      events,
+    });
+    const args = { ...baseArgs, rawBody: Buffer.from('42') };
+    await svc.ingress(args).catch(() => {});
+    expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.BAD_REQUEST }));
+  });
+
+  it('accepts a valid JSON object body', async () => {
+    const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(NONE_TRIGGER) },
+      enqueue: { enqueue: enqueueMock },
+    });
+    const args = { ...baseArgs, rawBody: Buffer.from(JSON.stringify({ key: 'value' })) };
+    const result = await svc.ingress(args);
+    expect(result.status).toBe('QUEUED');
+    expect(enqueueMock).toHaveBeenCalledTimes(1);
   });
 });

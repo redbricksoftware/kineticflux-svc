@@ -5,6 +5,7 @@ import { Flow, FlowRun, RunTerminalEventPayload, WebhookDelivery } from '@kineti
 import { Queue } from 'bullmq';
 import { Repository } from 'typeorm';
 import { randomUUID } from 'node:crypto';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
 /**
  * Enriched payload that the dispatcher builds by combining the slim event
@@ -54,6 +55,7 @@ export class WebhookOutboundDispatcherService {
     private readonly deliveryRepo: Repository<WebhookDelivery>,
     @InjectQueue('webhooks-delivery')
     private readonly queue: Queue,
+    private readonly events: KFEventEmitterV2,
   ) {}
 
   async dispatchIfConfigured(eventName: string, payload: RunTerminalEventPayload): Promise<void> {
@@ -119,6 +121,27 @@ export class WebhookOutboundDispatcherService {
     });
 
     this.log.log(`webhook delivery enqueued deliveryId=${deliveryId} flow=${payload.flowId} run=${payload.flowRunId}`);
+
+    // Emit webhook.outbound.dispatched so downstream consumers (metrics, audit)
+    // can observe every outbound delivery attempt.
+    // SECURITY (audit W10): strip userinfo + query from the URL before emitting
+    // to the event bus — webhook URLs can contain credentials
+    // (e.g. https://user:pass@host/path or ?token=…). Emit only origin+pathname.
+    let sanitizedWebhookUrl: string;
+    try {
+      const parsed = new URL(flow.webhookUrl);
+      sanitizedWebhookUrl = parsed.origin + parsed.pathname;
+    } catch {
+      // Malformed URL — omit webhookUrl from the event rather than leaking anything.
+      sanitizedWebhookUrl = '[invalid-url]';
+    }
+    await this.events.sendMessage('webhook.outbound.dispatched', {
+      deliveryId,
+      flowId: payload.flowId,
+      flowRunId: payload.flowRunId,
+      organizationId: payload.organizationId,
+      webhookUrl: sanitizedWebhookUrl,
+    });
   }
 }
 

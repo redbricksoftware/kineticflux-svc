@@ -120,16 +120,25 @@ describe('WebhookDeliveryProcessor', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('records ACCEPTED with the signature header on a 2xx response', async () => {
+  it('records ACCEPTED with a REDACTED signature header on a 2xx response', async () => {
     mockSecretRefService.resolve.mockResolvedValueOnce('topsecret');
     await processor.process(makeJob({ webhookSecretRefId: 'sr-1' }));
+    // W2: the full HMAC is not stored — only the algorithm prefix + "…" so
+    // delivery-log readers cannot replay authenticated webhook calls.
     expect(mockDeliveryRepo.save).toHaveBeenCalledWith(
       expect.objectContaining({
         result: WebhookDeliveryResultENUM.ACCEPTED,
-        sigHeader: 'sha256=deadbeef',
+        sigHeader: 'sha256=…',
         direction: 'outbound',
       }),
     );
+  });
+
+  it('records latencyMs as a number (not null) on successful delivery', async () => {
+    await processor.process(makeJob());
+    const [[saved]] = mockDeliveryRepo.save.mock.calls as [[Record<string, unknown>]];
+    expect(typeof saved['latencyMs']).toBe('number');
+    expect(saved['latencyMs']).toBeGreaterThanOrEqual(0);
   });
 
   it('records ERROR and throws on a non-2xx response (BullMQ retries)', async () => {

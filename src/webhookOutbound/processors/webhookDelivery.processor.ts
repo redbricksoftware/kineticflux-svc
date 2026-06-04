@@ -7,6 +7,7 @@ import { Repository } from 'typeorm';
 import { Job, UnrecoverableError } from 'bullmq';
 import { WebhookDeliveryJobData } from '../services/webhookOutboundDispatcher.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { redactSignatureHeader } from '../../shared/webhook.util.js';
 
 const TIMEOUT_MS = 10_000;
 const RESPONSE_BODY_CAP = 1024;
@@ -99,16 +100,31 @@ export class WebhookDeliveryProcessor extends WorkerHost {
       throw new UnrecoverableError(`Webhook URL blocked by SSRF policy: ${(err as Error).message}`);
     }
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    // W2: capture startMs here (after SSRF/signing guards) so latencyMs
+    // reflects the true network round-trip rather than setup overhead.
+    const startMs = Date.now();
+
+    // Use AbortSignal.timeout instead of the manual AbortController+setTimeout
+    // pattern — fewer moving parts and the signal is GC'd automatically on
+    // timeout rather than needing an explicit clearTimeout.
+    const signal = AbortSignal.timeout(TIMEOUT_MS);
+
+    // W2: redact the outbound X-KF-Signature before storing.  The full HMAC
+    // value is a secret — it lets anyone who reads the delivery log replay
+    // webhook calls authenticated as us.  Store only the algorithm prefix
+    // (e.g. "sha256=…") for operator diagnostics.
+    const sigHeaderRaw = headers['X-KF-Signature'] ?? null;
+    const sigHeaderStored = sigHeaderRaw ? this.redactSig(sigHeaderRaw) : null;
 
     try {
       const resp = await fetch(webhookUrl, {
         method: 'POST',
         headers,
         body: rawBody,
-        signal: controller.signal,
+        signal,
       });
+
+      const latencyMs = Date.now() - startMs;
 
       const responseBody = await resp
         .text()
@@ -123,11 +139,11 @@ export class WebhookDeliveryProcessor extends WorkerHost {
           flowRunId,
           result: resp.ok ? WebhookDeliveryResultENUM.ACCEPTED : WebhookDeliveryResultENUM.ERROR,
           status: resp.status,
-          latencyMs: null,
+          latencyMs,
           sourceIp: null,
           userAgent: null,
           bodyHash: null,
-          sigHeader: headers['X-KF-Signature'] ?? null,
+          sigHeader: sigHeaderStored,
           errorMessage: resp.ok ? null : responseBody,
           direction: WebhookDirectionENUM.OUTBOUND,
         }),
@@ -139,9 +155,16 @@ export class WebhookDeliveryProcessor extends WorkerHost {
     } catch (err) {
       this.log.warn(`webhook delivery failed deliveryId=${deliveryId}: ${(err as Error).message}`);
       throw err; // BullMQ will retry
-    } finally {
-      clearTimeout(timeout);
     }
+  }
+
+  /**
+   * Redacts a webhook signature header value for storage.
+   * Delegates to the shared `redactSignatureHeader` helper (keeps the algorithm
+   * prefix e.g. "sha256=" and replaces the rest with "…").
+   */
+  private redactSig(value: string): string {
+    return redactSignatureHeader(value);
   }
 
   /**

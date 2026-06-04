@@ -104,12 +104,24 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
   });
 
   /**
-   * HMAC_SHA256 mode (per configFromToggle when requireSignature=true) signs
-   * the raw body bytes — `timestampHeader` is null, so there is no
-   * `<ts>.<body>` envelope. Helper returns just the signature.
+   * HMAC_SHA256 mode (per configFromToggle when requireSignature=true) now
+   * includes `timestampHeader: 'X-Kf-Timestamp'` so the strategy builds a
+   * `${tsRaw}.${rawBody}` canonical signed payload (HmacSha256Strategy:45).
+   * The timestamp value is the epoch-seconds integer string exactly as sent
+   * in the header — the strategy uses the raw string value, not a parsed int.
+   *
+   * Replay window is 300s (DEFAULT_WEBHOOK_TRIGGER_CONFIG.replayWindowSeconds)
+   * so a freshly-generated epoch-seconds value always passes.
+   *
+   * @param secret  - the plaintext signing secret
+   * @param body    - the raw request body string (will be sent verbatim)
+   * @param tsEpochSec - epoch-seconds integer string sent in X-Kf-Timestamp
    */
-  function signBody(secret: string, body: string): string {
-    return signHmacSha256({ secret, body: Buffer.from(body, 'utf8') });
+  function signBody(secret: string, body: string, tsEpochSec: string): string {
+    // Mirror HmacSha256Strategy line 45:
+    //   signedPayload = Buffer.concat([Buffer.from(`${tsRaw}.`, 'utf8'), args.rawBody]);
+    const signedPayload = Buffer.concat([Buffer.from(`${tsEpochSec}.`, 'utf8'), Buffer.from(body, 'utf8')]);
+    return signHmacSha256({ secret, body: signedPayload });
   }
 
   it('save reveals secret; signed request enqueues; rotate invalidates old', async () => {
@@ -138,8 +150,17 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
     await addVertexToPublishedVersion(ds, org.flow.flowId, { id: vertexId });
 
     // 3. POST signed with secret1 → 202.
+    // Each request gets a fresh epoch-seconds timestamp to satisfy the
+    // X-Kf-Timestamp requirement added by W10 / configFromToggle(true).
     const body1 = JSON.stringify({ hello: 'world' });
-    await request(httpServer(app)).post(`/webhooks/${org.flow.flowId}/${triggerId}`).set('Content-Type', 'application/json').set('X-Kf-Signature', signBody(secret1, body1)).send(body1).expect(202);
+    const ts1 = String(Math.floor(Date.now() / 1000));
+    await request(httpServer(app))
+      .post(`/webhooks/${org.flow.flowId}/${triggerId}`)
+      .set('Content-Type', 'application/json')
+      .set('X-Kf-Timestamp', ts1)
+      .set('X-Kf-Signature', signBody(secret1, body1, ts1))
+      .send(body1)
+      .expect(202);
 
     // 4. Rotate via by-vertex endpoint.
     const rotateRes = await request(httpServer(app)).patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}/triggers/by-vertex/${vertexId}/rotate`).set('Authorization', `Bearer ${userEdit.accessToken}`).expect(200);
@@ -148,11 +169,28 @@ describe('Webhook trigger save/reveal/rotate (e2e)', () => {
     expect(secret2).not.toBe(secret1);
 
     // 5. POST signed with secret1 (old) → 401.
+    // Provide a valid timestamp so the rejection is on SIGNATURE_INVALID
+    // (wrong secret), not REPLAY_WINDOW_EXPIRED or missing timestamp —
+    // the test is asserting that old secrets are invalidated after rotate.
     const body2 = JSON.stringify({ post: 'rotate' });
-    await request(httpServer(app)).post(`/webhooks/${org.flow.flowId}/${triggerId}`).set('Content-Type', 'application/json').set('X-Kf-Signature', signBody(secret1, body2)).send(body2).expect(401);
+    const ts2 = String(Math.floor(Date.now() / 1000));
+    await request(httpServer(app))
+      .post(`/webhooks/${org.flow.flowId}/${triggerId}`)
+      .set('Content-Type', 'application/json')
+      .set('X-Kf-Timestamp', ts2)
+      .set('X-Kf-Signature', signBody(secret1, body2, ts2))
+      .send(body2)
+      .expect(401);
 
     // 6. POST signed with secret2 (new) → 202.
-    await request(httpServer(app)).post(`/webhooks/${org.flow.flowId}/${triggerId}`).set('Content-Type', 'application/json').set('X-Kf-Signature', signBody(secret2, body2)).send(body2).expect(202);
+    const ts3 = String(Math.floor(Date.now() / 1000));
+    await request(httpServer(app))
+      .post(`/webhooks/${org.flow.flowId}/${triggerId}`)
+      .set('Content-Type', 'application/json')
+      .set('X-Kf-Timestamp', ts3)
+      .set('X-Kf-Signature', signBody(secret2, body2, ts3))
+      .send(body2)
+      .expect(202);
   });
 
   it('second save with same graph returns no new secrets', async () => {

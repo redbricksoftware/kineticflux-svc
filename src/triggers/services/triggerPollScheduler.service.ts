@@ -213,9 +213,28 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
 
   /**
    * Schedule a BullMQ repeatable job for a POLLING trigger.
-   * Idempotent — BullMQ deduplicates by (name, every) key.
+   *
+   * W14: BullMQ deduplicates repeatable jobs by (name, every) key.  When the
+   * poll interval changes, the old job persists under the old key — two jobs
+   * fire for the same trigger.  To prevent that, we remove any existing
+   * repeatable job for this triggerId before adding the new one.  The remove
+   * is best-effort: if it fails we log and proceed (the reconciler on next
+   * boot will clean up the orphan).
    */
   async scheduleTrigger(trigger: { triggerId: string; organizationId: string; config: Record<string, unknown> }): Promise<void> {
+    // Remove any pre-existing job for this trigger so an interval change
+    // does not leave a stale job alongside the new one.
+    try {
+      const existing = await this.pollQueue.getRepeatableJobs();
+      const old = existing.find((j) => j.name === trigger.triggerId);
+      if (old) {
+        await this.pollQueue.removeRepeatableByKey(old.key);
+        this.logger.debug(`Removed old poll job before reschedule triggerId=${trigger.triggerId} oldKey=${old.key}`);
+      }
+    } catch (err) {
+      this.logger.warn('Failed to remove old poll job before reschedule — proceeding', { err, triggerId: trigger.triggerId });
+    }
+
     await this.addRepeatableJob(trigger.triggerId, trigger.organizationId, trigger.config);
     await this.events.sendMessage('trigger.poll_scheduled', {
       triggerId: trigger.triggerId,

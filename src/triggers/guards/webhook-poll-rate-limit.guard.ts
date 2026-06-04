@@ -35,8 +35,18 @@ export class WebhookPollRateLimitGuard implements CanActivate {
     const key = `kf:whpoll:${triggerId}:rl`;
     let count: number;
     try {
-      count = await this.redis.incr(key);
-      if (count === 1) await this.redis.expire(key, WINDOW_SECONDS);
+      // Atomic increment-and-conditionally-set-TTL via a Lua script.
+      // See WebhookRateLimitGuard for the same rationale: INCR + EXPIRE is
+      // non-atomic and can leave a keyspace entry without a TTL on a crash.
+      const result = await this.redis.eval(
+        `local c = redis.call('INCR', KEYS[1])
+         if c == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
+         return c`,
+        1,
+        key,
+        String(WINDOW_SECONDS),
+      );
+      count = result as number;
     } catch (err) {
       this.logger.warn(`webhook poll rate limit redis error: ${(err as Error).message}`);
       return true;

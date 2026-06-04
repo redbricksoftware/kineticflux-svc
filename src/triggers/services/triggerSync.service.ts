@@ -1,7 +1,8 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
-import { COMPONENT_NODE_TYPE, type ComponentNodeData, DEFAULT_WEBHOOK_TRIGGER_CONFIG, type FlowGraph, SignatureStrategyENUM, Trigger, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
+import { COMPONENT_NODE_TYPE, type ComponentNodeData, DEFAULT_WEBHOOK_TRIGGER_CONFIG, type FlowGraph, SignatureStrategyENUM, Trigger, TriggerKindENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TriggerCrudService } from './triggerCrud.service.js';
 
 const WEBHOOK_TRIGGER_COMPONENT_ID = 'generic.webhook_trigger';
@@ -26,7 +27,11 @@ function configFromToggle(requireSignature: boolean): Pick<WebhookTriggerConfig,
     return {
       signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
       signatureHeader: 'X-Kf-Signature',
-      timestampHeader: null,
+      // W10: set the timestamp header so HMAC triggers get replay-window
+      // protection.  When present, HmacSha256Strategy includes the timestamp
+      // value in the signed payload and rejects requests whose timestamp is
+      // outside the configured replayWindowSeconds window.
+      timestampHeader: 'X-Kf-Timestamp',
     };
   }
   return {
@@ -50,9 +55,12 @@ function configFromToggle(requireSignature: boolean): Pick<WebhookTriggerConfig,
  */
 @Injectable()
 export class TriggerSyncService {
+  private readonly logger = new Logger(TriggerSyncService.name);
+
   constructor(
     @InjectRepository(Trigger) private readonly triggers: Repository<Trigger>,
     private readonly crud: TriggerCrudService,
+    private readonly events: KFEventEmitterV2,
   ) {}
 
   async rebuildForFlow(em: EntityManager, organizationId: string, flowId: string, graph: FlowGraph, actorUserId: string): Promise<{ vertexId: string; signingSecret?: string; pollingSecret?: string }[]> {
@@ -118,12 +126,34 @@ export class TriggerSyncService {
     }
 
     // Soft-delete rows whose vertex is gone from the graph.
+    // W14: emit `trigger.disabled` so listeners (audit, metrics) can react to
+    // orphan teardowns triggered by graph edits, not just flow deletes.
     const presentVertexIds = new Set([...webhookVertices.map((v) => v.vertexId), ...manualVertexIds, ...connectorWebhookVertices.map((v) => v.vertexId)]);
     for (const row of existingRows) {
       if (presentVertexIds.has(row.vertexId)) continue;
       if (row.enabled) {
         row.enabled = false;
         await em.save(Trigger, row);
+
+        // Fire-and-forget: a failed event must not roll back the graph save.
+        // The enabled=false is the durable state; the event is best-effort
+        // observability for downstream consumers.
+        this.events
+          .sendMessage('trigger.disabled', {
+            triggerId: row.triggerId,
+            flowId: row.flowId,
+            organizationId: row.organizationId,
+            reason: 'vertex_removed',
+            kind: row.kind ?? TriggerKindENUM.WEBHOOK,
+          })
+          .catch((err: unknown) => {
+            this.logger.warn('trigger.disabled emit failed (vertex_removed)', {
+              trigger_id: row.triggerId,
+              flow_id: row.flowId,
+              org_id: row.organizationId,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
       }
     }
 

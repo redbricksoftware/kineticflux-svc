@@ -1,4 +1,4 @@
-import { BadRequestException, GoneException, HttpException, Injectable, InternalServerErrorException, Logger, PayloadTooLargeException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, HttpException, Injectable, InternalServerErrorException, Logger, PayloadTooLargeException, UnauthorizedException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
   DEFAULT_WEBHOOK_TRIGGER_CONFIG,
@@ -18,6 +18,7 @@ import {
 import { createHash } from 'node:crypto';
 import { MoreThan, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { redactSignatureHeader } from '../../shared/webhook.util.js';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { TriggerSignatureService } from './triggerSignature.service.js';
@@ -46,8 +47,6 @@ export interface WebhookIngressResult {
   };
 }
 
-const SIG_HEADER_LOG_PREFIX_LEN = 12; // sha256=abcdef…
-
 /**
  * How long to retain body-hash dedup state. Within this window a second
  * delivery with the same bodyHash from the same trigger is suppressed and
@@ -59,13 +58,15 @@ const DEDUP_WINDOW_MS = parseInt(process.env.WEBHOOK_DEDUP_WINDOW_MS ?? String(5
 /**
  * Orchestrates the inbound webhook path:
  *
- *   1. Resolve trigger row and assert flow + enabled.
+ *   1. Resolve trigger row; verify signature BEFORE checking enabled/flow state.
  *   2. Enforce body-size cap (defense-in-depth on top of the framework limit).
  *   3. Resolve signing secret from Vault.
  *   4. Verify signature (and replay window) via TriggerSignatureService.
- *   5. Parse JSON body.
- *   6. Enqueue a FlowRun via RunsEnqueueService with seedInputs.
- *   7. Update lastTriggeredAt; write WebhookDelivery ACCEPTED row.
+ *   5. Check enabled flag and flow-deleted state (AFTER signature verify so
+ *      callers cannot distinguish those states from a bad signature — uniform 401).
+ *   6. Parse JSON body.
+ *   7. Enqueue a FlowRun via RunsEnqueueService with seedInputs.
+ *   8. Update lastTriggeredAt; write WebhookDelivery ACCEPTED row.
  *
  * Every reject path writes its own WebhookDelivery row (NOT_FOUND,
  * SIGNATURE_INVALID, REPLAY_WINDOW_EXPIRED, PAYLOAD_TOO_LARGE,
@@ -96,7 +97,12 @@ export class WebhookIngressService {
   async ingress(args: WebhookIngressArgs): Promise<WebhookIngressResult> {
     const startedAt = Date.now();
     const bodyHash = createHash('sha256').update(args.rawBody).digest('hex');
-    const sigHeaderRaw = args.headers[DEFAULT_WEBHOOK_TRIGGER_CONFIG.signatureHeader.toLowerCase()];
+    // W10: sigHeaderRaw is read AFTER the trigger config is assembled so the
+    // correct signatureHeader key is used (it varies by trigger config, not
+    // by the global default).  For the early rejection paths that fire before
+    // cfg is assembled, sigHeaderRaw is undefined (we don't know the header
+    // name yet).  After cfg is assembled the correct value is resolved below.
+    let sigHeaderRaw: string | undefined = void 0;
 
     const trigger = await this.triggersRead.findOne({
       where: { triggerId: args.triggerId, flowId: args.flowId },
@@ -147,23 +153,6 @@ export class WebhookIngressService {
       throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
-    if (!trigger.enabled) {
-      await this.recordReject({
-        organizationId: trigger.organizationId,
-        triggerId: trigger.triggerId,
-        flowId: trigger.flowId,
-        result: WebhookDeliveryResultENUM.TRIGGER_DISABLED,
-        status: 410,
-        startedAt,
-        sigHeaderRaw,
-        bodyHash,
-        sourceIp: args.sourceIp,
-        userAgent: args.userAgent,
-        errorMessage: 'Trigger is disabled.',
-      });
-      throw new GoneException({ error: 'trigger_disabled' });
-    }
-
     // Soft-deleted flow: 410 Gone. Per the org-filter guard anti-pattern, always
     // include organizationId in the where clause on tenant-scoped tables. N3:
     // deletedDate is a @DeleteDateColumn, so find() auto-excludes deleted rows —
@@ -188,7 +177,10 @@ export class WebhookIngressService {
         userAgent: args.userAgent,
         errorMessage: 'Flow has been deleted.',
       });
-      throw new GoneException({ error: 'flow_deleted' });
+      // SECURITY (audit W10): uniform 401 — callers must not be able to
+      // distinguish a deleted flow from a bad signature or non-existent trigger.
+      // The delivery log above records status=410/FLOW_DELETED for operators.
+      throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
     // Publish gate (bug #19): a Trigger row is allocated as soon as the user
@@ -232,6 +224,11 @@ export class WebhookIngressService {
       ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
       ...(trigger.config as unknown as Partial<WebhookTriggerConfig>),
     };
+
+    // W10: read sigHeaderRaw AFTER cfg is assembled so the correct
+    // signatureHeader key is used (e.g. 'X-Adp-Signature' vs 'X-Kf-Signature').
+    // The header name is trigger-config-specific, not a global constant.
+    sigHeaderRaw = args.headers[cfg.signatureHeader.toLowerCase()];
 
     if (args.rawBody.length > cfg.maxBodyBytes) {
       await this.recordReject({
@@ -336,6 +333,33 @@ export class WebhookIngressService {
       }
     }
 
+    // W10: check trigger.enabled AFTER signature verification so the
+    // TRIGGER_DISABLED state cannot be enumerated by probing disabled
+    // triggers with arbitrary payloads (they would return 410 before
+    // signature auth, leaking the enabled/disabled state to unauthenticated
+    // callers).  The HTTP response is a uniform 401 — same as NOT_FOUND and
+    // SIGNATURE_INVALID — so external callers cannot distinguish these cases.
+    // The delivery log still records TRIGGER_DISABLED for operator visibility.
+    if (!trigger.enabled) {
+      await this.recordReject({
+        organizationId: trigger.organizationId,
+        triggerId: trigger.triggerId,
+        flowId: trigger.flowId,
+        result: WebhookDeliveryResultENUM.TRIGGER_DISABLED,
+        // SECURITY: delivery-log status 410 for operator grep-ability;
+        // HTTP response is uniform 401 (see throw below).
+        status: 410,
+        startedAt,
+        sigHeaderRaw,
+        bodyHash,
+        sourceIp: args.sourceIp,
+        userAgent: args.userAgent,
+        errorMessage: 'Trigger is disabled.',
+      });
+      // Uniform 401 — prevents callers from enumerating disabled triggers.
+      throw new UnauthorizedException({ error: 'unauthorized' });
+    }
+
     // Parse JSON.
     let body: unknown;
     if (args.rawBody.length === 0) {
@@ -385,6 +409,27 @@ export class WebhookIngressService {
         sourceIp: args.sourceIp,
         userAgent: args.userAgent,
         errorMessage: 'Body is JSON null.',
+      });
+      throw new BadRequestException({ error: 'invalid_body' });
+    }
+    // W16: reject non-object top-level values (arrays, primitives). The flow
+    // graph expects a JSON object at the trigger vertex's inputs.body field.
+    // Arrays and scalars are rejected here so connectors don't need to
+    // defensively handle non-object bodies. This also prevents a DoS vector
+    // where a deeply-nested array triggers O(n) spread in downstream handling.
+    if (typeof body !== 'object' || Array.isArray(body)) {
+      await this.recordReject({
+        organizationId: trigger.organizationId,
+        triggerId: trigger.triggerId,
+        flowId: trigger.flowId,
+        result: WebhookDeliveryResultENUM.BAD_REQUEST,
+        status: 400,
+        startedAt,
+        sigHeaderRaw,
+        bodyHash,
+        sourceIp: args.sourceIp,
+        userAgent: args.userAgent,
+        errorMessage: 'Body must be a JSON object.',
       });
       throw new BadRequestException({ error: 'invalid_body' });
     }
@@ -541,7 +586,6 @@ export class WebhookIngressService {
 
   private redactSig(value: string | undefined): string | null {
     if (!value) return null;
-    if (value.length <= SIG_HEADER_LOG_PREFIX_LEN) return value;
-    return `${value.slice(0, SIG_HEADER_LOG_PREFIX_LEN)}…`;
+    return redactSignatureHeader(value);
   }
 }

@@ -28,6 +28,7 @@ import { HmacSha256Strategy } from './strategies/hmacSha256.strategy.js';
 import { NoneStrategy } from './strategies/none.strategy.js';
 import { FlowDeletedTriggerConsumer } from './eventControllers/flow-deleted.consumer.js';
 import { TriggerPollProcessor } from './processors/triggerPoll.processor.js';
+import { SchedulePollerService } from './services/schedulePoller.service.js';
 
 const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion, FlowRun, SecretRef];
 
@@ -60,6 +61,9 @@ const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion
     WebhookPollRateLimitGuard,
     WebhookRunsService,
     FlowDeletedTriggerConsumer,
+    // Pre-wire placeholder — no callers today; registered so the shape is
+    // visible to the DI container and contributors can extend it in place.
+    SchedulePollerService,
     {
       provide: IB_REDIS_CLIENT,
       useFactory: () =>

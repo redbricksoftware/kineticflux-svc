@@ -54,6 +54,7 @@ describe('TriggerSyncService', () => {
   let em: EntityManager;
   let existingRows: Trigger[];
   let savedRows: Trigger[];
+  let eventsMock: { sendMessage: jest.Mock };
 
   function newPlaintext(): string {
     return Array.from({ length: 64 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
@@ -89,7 +90,8 @@ describe('TriggerSyncService', () => {
     };
     em = emMock as unknown as EntityManager;
 
-    sync = new TriggerSyncService({} as unknown as Repository<Trigger>, crud as unknown as TriggerCrudService);
+    eventsMock = { sendMessage: jest.fn().mockResolvedValue(undefined) };
+    sync = new TriggerSyncService({} as unknown as Repository<Trigger>, crud as unknown as TriggerCrudService, eventsMock as unknown as import('../../shared/events/kfEventEmitterV2.service.js').KFEventEmitterV2);
   });
 
   it('returns empty array for graph with no webhook vertices', async () => {
@@ -218,7 +220,9 @@ describe('TriggerSyncService', () => {
       expect.objectContaining({
         signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
         signatureHeader: 'X-Kf-Signature',
-        timestampHeader: null,
+        // W10: HMAC triggers get timestampHeader='X-Kf-Timestamp' so the
+        // replay-window check is active for canvas-created HMAC triggers.
+        timestampHeader: 'X-Kf-Timestamp',
       }),
     );
   });
@@ -361,28 +365,14 @@ describe('TriggerSyncService', () => {
       const graph = graphWith([{ id: 'adp1', componentId: 'adp_trigger', extraData: { eventTypes: ['New Hire', 'Rehire'] } }]);
       await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
 
-      expect(crud.createForVertex).toHaveBeenCalledWith(
-        em,
-        ORG_A,
-        FLOW_ID,
-        'adp1',
-        ACTOR_ID,
-        expect.objectContaining({ eventTypes: ['New Hire', 'Rehire'] }),
-      );
+      expect(crud.createForVertex).toHaveBeenCalledWith(em, ORG_A, FLOW_ID, 'adp1', ACTOR_ID, expect.objectContaining({ eventTypes: ['New Hire', 'Rehire'] }));
     });
 
     it('defaults eventTypes to [] when absent from adp_trigger node data', async () => {
       const graph = graphWith([{ id: 'adp1', componentId: 'adp_trigger' }]);
       await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
 
-      expect(crud.createForVertex).toHaveBeenCalledWith(
-        em,
-        ORG_A,
-        FLOW_ID,
-        'adp1',
-        ACTOR_ID,
-        expect.objectContaining({ eventTypes: [] }),
-      );
+      expect(crud.createForVertex).toHaveBeenCalledWith(em, ORG_A, FLOW_ID, 'adp1', ACTOR_ID, expect.objectContaining({ eventTypes: [] }));
     });
 
     it('is idempotent for adp_trigger — does not re-provision on second call', async () => {
@@ -423,6 +413,89 @@ describe('TriggerSyncService', () => {
       // Generic trigger uses API_KEY; ADP uses ADP_SHARED_SECRET.
       expect(crud.createForVertex).toHaveBeenCalledWith(em, ORG_A, FLOW_ID, 'wh1', ACTOR_ID, expect.objectContaining({ signatureStrategy: SignatureStrategyENUM.API_KEY }));
       expect(crud.createForVertex).toHaveBeenCalledWith(em, ORG_A, FLOW_ID, 'adp1', ACTOR_ID, expect.objectContaining({ signatureStrategy: SignatureStrategyENUM.ADP_SHARED_SECRET }));
+    });
+  });
+
+  // ─── W14: trigger.disabled event emission on orphan soft-disable ─────────
+
+  describe('trigger.disabled event emission (W14)', () => {
+    it('emits trigger.disabled when an orphan row is soft-disabled', async () => {
+      const graph1 = graphWith([{ id: 'v1', componentId: 'generic.webhook_trigger' }]);
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph1, ACTOR_ID);
+      eventsMock.sendMessage.mockClear();
+
+      // Second call with empty graph — orphan 'v1' gets soft-disabled.
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([]), ACTOR_ID);
+
+      expect(eventsMock.sendMessage).toHaveBeenCalledWith(
+        'trigger.disabled',
+        expect.objectContaining({
+          reason: 'vertex_removed',
+          flowId: FLOW_ID,
+          organizationId: ORG_A,
+        }),
+      );
+    });
+
+    it('does NOT emit trigger.disabled when the orphan row is already disabled', async () => {
+      existingRows.push(makeRow({ vertexId: 'old', enabled: false }));
+      eventsMock.sendMessage.mockClear();
+
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([]), ACTOR_ID);
+
+      expect(eventsMock.sendMessage).not.toHaveBeenCalledWith('trigger.disabled', expect.anything());
+    });
+
+    it('emits trigger.disabled once per newly-disabled orphan in a batch', async () => {
+      const graph = graphWith([
+        { id: 'a', componentId: 'generic.webhook_trigger' },
+        { id: 'b', componentId: 'generic.webhook_trigger' },
+      ]);
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+      eventsMock.sendMessage.mockClear();
+
+      // Remove both vertices.
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([]), ACTOR_ID);
+
+      const disabledEmits = (eventsMock.sendMessage.mock.calls as [string, unknown][]).filter(([name]) => name === 'trigger.disabled');
+      expect(disabledEmits).toHaveLength(2);
+    });
+  });
+
+  // ─── W10: timestampHeader for HMAC triggers ───────────────────────────────
+
+  describe('HMAC configFromToggle timestampHeader (W10)', () => {
+    it('sets timestampHeader=X-Kf-Timestamp when requireSignature=true (new provision)', async () => {
+      const graph = graphWith([{ id: 'v1', componentId: 'generic.webhook_trigger', requireSignature: true }]);
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+      expect(crud.createForVertex).toHaveBeenCalledWith(em, ORG_A, FLOW_ID, 'v1', ACTOR_ID, expect.objectContaining({ timestampHeader: 'X-Kf-Timestamp' }));
+    });
+
+    it('sets timestampHeader=null for API_KEY (requireSignature=false)', async () => {
+      const graph = graphWith([{ id: 'v1', componentId: 'generic.webhook_trigger', requireSignature: false }]);
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
+      expect(crud.createForVertex).toHaveBeenCalledWith(em, ORG_A, FLOW_ID, 'v1', ACTOR_ID, expect.objectContaining({ timestampHeader: null }));
+    });
+
+    it('reconciles an existing HMAC row: sets timestampHeader=X-Kf-Timestamp when already null', async () => {
+      existingRows.push(
+        makeRow({
+          vertexId: 'v1',
+          config: {
+            ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
+            signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
+            signatureHeader: 'X-Kf-Signature',
+            timestampHeader: null, // pre-fix row has null
+          },
+        }),
+      );
+      emMock.save.mockClear();
+
+      await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([{ id: 'v1', componentId: 'generic.webhook_trigger', requireSignature: true }]), ACTOR_ID);
+
+      const saved = emMock.save.mock.calls.find((c) => c[1].vertexId === 'v1')?.[1];
+      expect(saved).toBeDefined();
+      expect(saved?.config).toMatchObject({ timestampHeader: 'X-Kf-Timestamp' });
     });
   });
 });

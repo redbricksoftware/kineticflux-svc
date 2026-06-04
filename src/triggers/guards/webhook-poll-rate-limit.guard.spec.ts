@@ -10,41 +10,42 @@ function mockCtx(params: Record<string, unknown> = { triggerId: TRIGGER_ID }): E
   return { switchToHttp: () => ({ getRequest: () => req }) } as unknown as ExecutionContext;
 }
 
-function buildGuard(redisMock: { incr: jest.Mock; expire: jest.Mock }) {
+function buildGuard(redisMock: { eval: jest.Mock }) {
   return new WebhookPollRateLimitGuard(redisMock as unknown as Redis);
 }
 
 describe('WebhookPollRateLimitGuard', () => {
+  // W10: guard now uses redis.eval (Lua) for atomic INCR+TTL rather than the
+  // non-atomic INCR + separate EXPIRE.  Mock `eval` instead of `incr/expire`.
+
   it('allows the request when count is at or under the cap', async () => {
-    const redis = { incr: jest.fn().mockResolvedValue(1), expire: jest.fn().mockResolvedValue(1) };
+    const redis = { eval: jest.fn().mockResolvedValue(1) };
     const guard = buildGuard(redis);
     await expect(guard.canActivate(mockCtx())).resolves.toBe(true);
-    expect(redis.incr).toHaveBeenCalledWith(`kf:whpoll:${TRIGGER_ID}:rl`);
-    expect(redis.expire).toHaveBeenCalledWith(`kf:whpoll:${TRIGGER_ID}:rl`, 60);
+    expect(redis.eval).toHaveBeenCalledWith(expect.stringContaining('INCR'), 1, `kf:whpoll:${TRIGGER_ID}:rl`, '60');
   });
 
-  it('does NOT call EXPIRE on subsequent hits within the window', async () => {
-    const redis = { incr: jest.fn().mockResolvedValue(2), expire: jest.fn() };
+  it('allows the request at exactly the cap threshold', async () => {
+    const redis = { eval: jest.fn().mockResolvedValue(WEBHOOK_POLL_RATE_LIMIT_PER_MIN) };
     const guard = buildGuard(redis);
     await expect(guard.canActivate(mockCtx())).resolves.toBe(true);
-    expect(redis.expire).not.toHaveBeenCalled();
   });
 
   it('rejects with 429 when count exceeds the cap', async () => {
-    const redis = { incr: jest.fn().mockResolvedValue(WEBHOOK_POLL_RATE_LIMIT_PER_MIN + 1), expire: jest.fn() };
+    const redis = { eval: jest.fn().mockResolvedValue(WEBHOOK_POLL_RATE_LIMIT_PER_MIN + 1) };
     const guard = buildGuard(redis);
     await expect(guard.canActivate(mockCtx())).rejects.toBeInstanceOf(HttpException);
     await expect(guard.canActivate(mockCtx())).rejects.toMatchObject({ response: { error: 'too_many_requests' } });
   });
 
   it('fails open when Redis throws', async () => {
-    const redis = { incr: jest.fn().mockRejectedValue(new Error('redis down')), expire: jest.fn() };
+    const redis = { eval: jest.fn().mockRejectedValue(new Error('redis down')) };
     const guard = buildGuard(redis);
     await expect(guard.canActivate(mockCtx())).resolves.toBe(true);
   });
 
   it('rejects with 400 when triggerId path param is missing', async () => {
-    const redis = { incr: jest.fn(), expire: jest.fn() };
+    const redis = { eval: jest.fn() };
     const guard = buildGuard(redis);
     const ctx = { switchToHttp: () => ({ getRequest: () => ({ params: {} }) }) } as unknown as ExecutionContext;
     await expect(guard.canActivate(ctx)).rejects.toMatchObject({ response: { error: 'bad_request' } });

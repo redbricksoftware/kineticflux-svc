@@ -38,8 +38,20 @@ export class WebhookRateLimitGuard implements CanActivate {
     const key = `kf:wh:${triggerId}:rl`;
     let count: number;
     try {
-      count = await this.redis.incr(key);
-      if (count === 1) await this.redis.expire(key, WINDOW_SECONDS);
+      // Atomic increment-and-conditionally-set-TTL via a Lua script.
+      // INCR + separate EXPIRE is non-atomic: if svc crashes between the two
+      // commands the key lives forever (no TTL) and that triggerId is
+      // permanently rate-limited.  The Lua approach runs both in a single
+      // Redis round-trip and is atomic from Redis's perspective.
+      const result = await this.redis.eval(
+        `local c = redis.call('INCR', KEYS[1])
+         if c == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
+         return c`,
+        1,
+        key,
+        String(WINDOW_SECONDS),
+      );
+      count = result as number;
     } catch (err) {
       // Fail-open: a Redis blip must not turn webhooks into a hard outage.
       this.logger.warn(`webhook rate limit redis error: ${(err as Error).message}`);
