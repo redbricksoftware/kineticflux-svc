@@ -161,6 +161,13 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
   });
 
   it('step 3 — POST /connectors creates the ConnectorInstance', async () => {
+    // `lastTestStatus` / `lastTestedAt` are server-managed and NOT accepted on
+    // the create DTO (commit d8924d7, M3/M21): a freshly-created instance is
+    // always untested (`lastTestStatus: null`), because a client must not be
+    // able to self-assert VERIFIED without an actual server-side credential
+    // test. The canvas re-verifies post-create via the instance-level
+    // credential-test endpoint. So we do NOT send those fields and we expect
+    // `lastTestStatus` to come back null here.
     const res = await request(httpServer(app))
       .post(`/organizations/${fixture.org.organizationId}/connectors`)
       .set('Authorization', `Bearer ${admin.accessToken}`)
@@ -169,28 +176,27 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
         name: 'E2E ADP Production',
         credsJson: ADP_CREDS_A,
         environment: ConnectorEnvironmentENUM.PRODUCTION,
-        lastTestStatus: CredentialTestStatusENUM.VERIFIED,
-        lastTestedAt: new Date().toISOString(),
       })
       .expect(201);
 
-    const body = jsonBody<{ connectorInstanceId: string; connectorVendor: string; secretRefId: string; environment: ConnectorEnvironmentENUM; lastTestStatus: CredentialTestStatusENUM }>(res);
+    const body = jsonBody<{ connectorInstanceId: string; connectorVendor: string; secretRefId: string; environment: ConnectorEnvironmentENUM; lastTestStatus: CredentialTestStatusENUM | null }>(res);
     expect(body.connectorInstanceId).toBeDefined();
     expect(body.connectorVendor).toBe('adp');
     expect(body.secretRefId).toBeDefined();
     expect(body.environment).toBe(ConnectorEnvironmentENUM.PRODUCTION);
-    expect(body.lastTestStatus).toBe(CredentialTestStatusENUM.VERIFIED);
+    expect(body.lastTestStatus).toBeNull();
     instanceId = body.connectorInstanceId;
     initialSecretRefId = body.secretRefId;
   });
 
-  it('step 4 — GET /connectors lists the saved instance with env + lastTestStatus', async () => {
+  it('step 4 — GET /connectors lists the saved instance with env (untested on create)', async () => {
     const res = await request(httpServer(app)).get(`/organizations/${fixture.org.organizationId}/connectors`).set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
 
     const row = (res.body as Array<Record<string, unknown>>).find((i) => i.connectorInstanceId === instanceId);
     expect(row).toBeDefined();
     expect(row?.environment).toBe(ConnectorEnvironmentENUM.PRODUCTION);
-    expect(row?.lastTestStatus).toBe(CredentialTestStatusENUM.VERIFIED);
+    // Server-managed: a created-but-not-yet-tested instance reports null (see step 3).
+    expect(row?.lastTestStatus).toBeNull();
     expect(row?.connectorVendor).toBe('adp');
   });
 
@@ -233,7 +239,13 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
       final = await repo.findOneOrFail({ where: { flowRunId } });
     }
     expect(final.status).toBe(RunStatusENUM.SUCCEEDED);
-    expect(final.result).toEqual({
+
+    // `FlowRun.result` is `@Column({ select: false })` (shared-dto flowRun.entity),
+    // so the default find above never hydrates it — `final.result` is undefined
+    // even on a SUCCEEDED run. Re-read with an explicit addSelect to assert the
+    // worker-written payload. (Same select:false trap fixed in enqueue.e2e — R3-XPKG1.)
+    const withResult = await repo.createQueryBuilder('fr').where('fr.flowRunId = :flowRunId', { flowRunId }).addSelect('fr.result').getOneOrFail();
+    expect(withResult.result).toEqual({
       outputs: { v1: { matched: true, clientId: ADP_CREDS_A.clientId } },
     });
   }, 90_000);

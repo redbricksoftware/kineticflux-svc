@@ -187,6 +187,11 @@ describe('MCP Connector (e2e)', () => {
 
   // ─── 3. Instance creation with BEARER auth ────────────────────────────────
 
+  // The `serverUrl` field passes through `enforceUrlSsrfGuard` (case 'mcp' in
+  // validateCredsShape), which DNS-resolves the host in EVERY environment and
+  // fails closed (400 "Invalid MCP credentials") on NXDOMAIN. The host must
+  // therefore actually resolve to a public IP — `mcp.example.com` (a non-existent
+  // subdomain) does NOT resolve, so we use the apex `example.com`, which does.
   describe('POST /organizations/:orgId/connectors — BEARER auth', () => {
     it('creates an MCP ConnectorInstance with BEARER auth', async () => {
       const orgId = fixture.org.organizationId;
@@ -199,7 +204,7 @@ describe('MCP Connector (e2e)', () => {
           name: 'e2e-mcp-bearer',
           authType: ConnectorAuthTypeENUM.BEARER,
           credsJson: {
-            serverUrl: 'https://mcp.example.com/mcp',
+            serverUrl: 'https://example.com/mcp',
             token: 'e2e-test-bearer-token',
           },
           environment: ConnectorEnvironmentENUM.PRODUCTION,
@@ -228,7 +233,9 @@ describe('MCP Connector (e2e)', () => {
           name: 'e2e-mcp-none',
           authType: ConnectorAuthTypeENUM.NONE,
           credsJson: {
-            serverUrl: 'https://mcp-open.example.com/mcp',
+            // Same resolvable apex host as the BEARER case (distinct path) so the
+            // DNS-resolving 'mcp' SSRF guard passes. See note above test 3.
+            serverUrl: 'https://example.com/open-mcp',
           },
           environment: ConnectorEnvironmentENUM.PRODUCTION,
         })
@@ -264,7 +271,7 @@ describe('MCP Connector (e2e)', () => {
       expect(body.vendor).toBe('mcp');
       expect(body.authType).toBe(ConnectorAuthTypeENUM.BEARER);
       expect(body.creds).toBeDefined();
-      expect(body.creds.serverUrl).toBe('https://mcp.example.com/mcp');
+      expect(body.creds.serverUrl).toBe('https://example.com/mcp');
       expect(body.creds.token).toBe('e2e-test-bearer-token');
     });
   });
@@ -291,7 +298,7 @@ describe('MCP Connector (e2e)', () => {
       expect(body.vendor).toBe('mcp');
       expect(body.authType).toBe(ConnectorAuthTypeENUM.NONE);
       expect(body.creds).toBeDefined();
-      expect(body.creds.serverUrl).toBe('https://mcp-open.example.com/mcp');
+      expect(body.creds.serverUrl).toBe('https://example.com/open-mcp');
       // NONE mode should NOT have a token field
       expect(body.creds.token).toBeUndefined();
     });
