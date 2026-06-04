@@ -71,7 +71,12 @@ describe('POST /organizations/:orgId/flows/:flowId/run (e2e)', () => {
       }
       expect(final.status).toBe(RunStatusENUM.SUCCEEDED);
       expect(final.workerId).toMatch(/:\d+$/);
-      expect(final.result).toEqual({ outputs: { v1: { value: 'hello' } } });
+      // `result` is `select: false` on FlowRun (large jsonb, excluded from the
+      // default selection), so the polling `findOneOrFail` above never loads it
+      // (`final.result` is undefined even though the worker wrote it). Re-fetch
+      // with `result` explicitly added to assert the terminal envelope. (R3-XPKG1)
+      const withResult = await repo.createQueryBuilder('fr').where('fr.flowRunId = :flowRunId', { flowRunId }).addSelect('fr.result').getOneOrFail();
+      expect(withResult.result).toEqual({ outputs: { v1: { value: 'hello' } } });
     } finally {
       // Delete org (and its FlowRuns) before user to satisfy actorUserId FK.
       await deleteSeededOrg(ds, org.organizationId);
