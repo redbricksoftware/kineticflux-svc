@@ -2,6 +2,7 @@
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import { Agent, AgentStatusENUM } from '@kineticflux/shared-dto';
+import { createHmac } from 'node:crypto';
 import { AgentAuthService, AgentContext, deriveLookupKey } from './agentAuth.service.js';
 import * as argon2 from 'argon2';
 
@@ -185,17 +186,50 @@ describe('AgentAuthService', () => {
     expect(k1).not.toBe(token);
   });
 
-  it('deriveLookupKey throws when neither AGENT_TOKEN_LOOKUP_SECRET nor JWT_ACCESS_SECRET is set', () => {
+  // ASMISC-17: AGENT_TOKEN_LOOKUP_SECRET is independently required in deployed
+  // envs (no JWT_ACCESS_SECRET fallback). Dev falls back to a fixed local default.
+  it('deriveLookupKey does NOT fall back to JWT_ACCESS_SECRET', () => {
     const savedLookup = process.env.AGENT_TOKEN_LOOKUP_SECRET;
     const savedJwt = process.env.JWT_ACCESS_SECRET;
     delete process.env.AGENT_TOKEN_LOOKUP_SECRET;
-    delete process.env.JWT_ACCESS_SECRET;
+    process.env.JWT_ACCESS_SECRET = 'jwt-signing-key-must-not-be-reused';
     try {
-      expect(() => deriveLookupKey('x'.repeat(64))).toThrow(/must be set/i);
+      // Compute the key with only the JWT secret set (dev env → uses dev default,
+      // NOT the JWT secret). The result must differ from an HMAC keyed by the JWT
+      // secret, proving the cross-domain fallback is gone.
+      const got = deriveLookupKey('x'.repeat(64));
+      const ifFellBackToJwt = createHmac('sha256', 'jwt-signing-key-must-not-be-reused').update('x'.repeat(64)).digest('hex');
+      expect(got).not.toBe(ifFellBackToJwt);
     } finally {
-      // Restore env so other tests are not affected
       if (savedLookup !== undefined) process.env.AGENT_TOKEN_LOOKUP_SECRET = savedLookup;
       if (savedJwt !== undefined) process.env.JWT_ACCESS_SECRET = savedJwt;
+      else delete process.env.JWT_ACCESS_SECRET;
+    }
+  });
+
+  it('deriveLookupKey throws in a deployed env (NODE_ENV=production) when AGENT_TOKEN_LOOKUP_SECRET is absent', () => {
+    const savedLookup = process.env.AGENT_TOKEN_LOOKUP_SECRET;
+    const savedNodeEnv = process.env.NODE_ENV;
+    delete process.env.AGENT_TOKEN_LOOKUP_SECRET;
+    process.env.NODE_ENV = 'production';
+    try {
+      expect(() => deriveLookupKey('x'.repeat(64))).toThrow(/must be set in deployed/i);
+    } finally {
+      if (savedLookup !== undefined) process.env.AGENT_TOKEN_LOOKUP_SECRET = savedLookup;
+      if (savedNodeEnv !== undefined) process.env.NODE_ENV = savedNodeEnv;
+      else delete process.env.NODE_ENV;
+    }
+  });
+
+  it('deriveLookupKey uses a fixed dev default when unset in a non-deployed env', () => {
+    const savedLookup = process.env.AGENT_TOKEN_LOOKUP_SECRET;
+    delete process.env.AGENT_TOKEN_LOOKUP_SECRET;
+    try {
+      // NODE_ENV=test (set by the test harness) is non-deployed → no throw.
+      expect(() => deriveLookupKey('y'.repeat(64))).not.toThrow();
+      expect(deriveLookupKey('y'.repeat(64))).toMatch(/^[0-9a-f]{64}$/);
+    } finally {
+      if (savedLookup !== undefined) process.env.AGENT_TOKEN_LOOKUP_SECRET = savedLookup;
     }
   });
 });

@@ -23,9 +23,20 @@ import ipaddr from 'ipaddr.js';
  * derive the key the same way, so this is exported and used by both.
  */
 export function deriveLookupKey(token: string): string {
-  const key = process.env.AGENT_TOKEN_LOOKUP_SECRET ?? process.env.JWT_ACCESS_SECRET;
+  // ASMISC-17: require AGENT_TOKEN_LOOKUP_SECRET to be set INDEPENDENTLY. The
+  // previous `?? JWT_ACCESS_SECRET` fallback reused the JWT signing key for a
+  // separate HMAC purpose (cross-domain key reuse) and coupled agent-token
+  // rotation to JWT-secret rotation. In a deployed environment (production or
+  // staging) the var is mandatory — throw if absent. In dev (NODE_ENV unset or
+  // 'development') fall back to a fixed local default to avoid friction, the
+  // same dev-vs-prod posture as the other env gates.
+  let key = process.env.AGENT_TOKEN_LOOKUP_SECRET;
   if (!key) {
-    throw new Error('AGENT_TOKEN_LOOKUP_SECRET (or JWT_ACCESS_SECRET) must be set — empty HMAC key is insecure');
+    const isDeployed = process.env.NODE_ENV === 'production' || process.env.NODE_ENV === 'staging';
+    if (isDeployed) {
+      throw new Error('AGENT_TOKEN_LOOKUP_SECRET must be set in deployed environments — do not reuse JWT_ACCESS_SECRET');
+    }
+    key = 'dev-agent-token-lookup-secret';
   }
   return createHmac('sha256', key).update(token).digest('hex');
 }
