@@ -3,7 +3,15 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull, Repository } from 'typeorm';
 import { RoleENUM, RoleMembership } from '@kineticflux/shared-dto';
 
+type PlatformRoleENUM = RoleENUM.PLATFORM_ADMIN | RoleENUM.SUPER_ADMIN;
+
 const PLATFORM_ROLES: ReadonlySet<RoleENUM> = new Set([RoleENUM.PLATFORM_ADMIN, RoleENUM.SUPER_ADMIN]);
+
+/** Type predicate so a positive check narrows the value to the platform-role
+ *  union — lets `req.platformRole` be assigned without an `as` cast. */
+function isPlatformRole(role: RoleENUM | null | undefined): role is PlatformRoleENUM {
+  return role != null && PLATFORM_ROLES.has(role);
+}
 
 @Injectable()
 export class PlatformAdminGuard implements CanActivate {
@@ -23,10 +31,13 @@ export class PlatformAdminGuard implements CanActivate {
         role: true,
       },
     });
-    if (!membership || !membership.role || membership.role.roleENUM === null || !PLATFORM_ROLES.has(membership.role.roleENUM)) {
+    const roleENUM = membership?.role?.roleENUM;
+    if (!isPlatformRole(roleENUM)) {
       throw new ForbiddenException('Platform-admin role required.');
     }
-    (req as unknown as { platformRole: 'PLATFORM_ADMIN' | 'SUPER_ADMIN' }).platformRole = membership.role.roleENUM as 'PLATFORM_ADMIN' | 'SUPER_ADMIN';
+    // roleENUM is narrowed to PlatformRoleENUM by the isPlatformRole predicate,
+    // so no `as` cast is needed (svc-auth-rbac-16).
+    (req as unknown as { platformRole: PlatformRoleENUM }).platformRole = roleENUM;
     return true;
   }
 }

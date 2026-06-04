@@ -22,7 +22,10 @@ class HistoryQueryDTO {
 @ApiTags('Platform — Impersonation')
 @ApiBearerAuth()
 @Controller('platform/impersonate')
-@UseGuards(AccessTokenGuard, PlatformAdminGuard, PermissionsRESTGuard)
+// Guard order matches every other platform controller (platformFlows,
+// platformEventLog, queueMetrics, …): authn → authz → platform-admin.
+// (svc-auth-rbac-5)
+@UseGuards(AccessTokenGuard, PermissionsRESTGuard, PlatformAdminGuard)
 export class PlatformImpersonationController {
   constructor(private readonly svc: PlatformImpersonationService) {}
 
