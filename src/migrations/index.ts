@@ -14,6 +14,7 @@ import { FlowSoftDeleteToDeletedDate1780235870000 } from './1780235870000-FlowSo
 import { TemplateLifecycle1780235871000 } from './1780235871000-TemplateLifecycle.js';
 import { ArtifactDedupeIndex1780235872000 } from './1780235872000-ArtifactDedupeIndex.js';
 import { FlowVersionsDataNodesGinIndex1780235873000 } from './1780235873000-FlowVersionsDataNodesGinIndex.js';
+import { ImpersonationReasonVarchar500_1780235874000 } from './1780235874000-ImpersonationReasonVarchar500.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -38,4 +39,5 @@ export const MIGRATIONS = [
   TemplateLifecycle1780235871000,
   ArtifactDedupeIndex1780235872000,
   FlowVersionsDataNodesGinIndex1780235873000,
+  ImpersonationReasonVarchar500_1780235874000,
 ];
