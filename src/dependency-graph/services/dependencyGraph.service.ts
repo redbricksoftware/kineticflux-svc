@@ -149,6 +149,14 @@ export class DependencyGraphService {
       .orderBy('e.sourceId', 'ASC')
       .limit(limit + 1);
     if (params.cursor) qb.andWhere('e.sourceId > :cursor', { cursor: params.cursor });
+    // ASMISC-12: push nodeTypeFilter into the distinct-sourceId query so only
+    // matching source rows are paged. Without this the filter ran in memory
+    // AFTER the fetch — a filter that matched zero of a page's sources still
+    // returned a non-null nextCursor, producing 0-node phantom pages and forcing
+    // clients to over-fetch through the whole graph to find matching nodes.
+    if (params.nodeTypeFilter && params.nodeTypeFilter.length > 0) {
+      qb.andWhere('e.sourceType IN (:...nodeTypes)', { nodeTypes: params.nodeTypeFilter });
+    }
     const rows = await qb.getRawMany<{ sourceId: string }>();
     const hasMore = rows.length > limit;
     const pageSourceIds = rows.slice(0, limit).map((r) => r.sourceId);
@@ -171,10 +179,11 @@ export class DependencyGraphService {
     const names = await this.resolveNodeNames(params.organizationId, refs);
     for (const [id, n] of nodeMap) nodeMap.set(id, { ...n, name: names.get(id) ?? null });
 
-    if (params.nodeTypeFilter && params.nodeTypeFilter.length > 0) {
-      const allow = new Set(params.nodeTypeFilter);
-      for (const [k, v] of nodeMap) if (!allow.has(v.type)) nodeMap.delete(k);
-    }
+    // ASMISC-12: the source-type filter is now applied in SQL above, so the
+    // paged sources already match the filter. The previous in-memory pass also
+    // deleted *target* nodes of other types, which orphaned their edges; we drop
+    // it so the returned subgraph (matching sources + the targets they point at)
+    // stays edge-consistent.
     return {
       nodes: Array.from(nodeMap.values()),
       edges: graphEdges,

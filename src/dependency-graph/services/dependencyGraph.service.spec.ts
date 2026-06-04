@@ -247,6 +247,50 @@ describe('DependencyGraphService.buildOrgAtlas', () => {
     expect(nodeById['ci-1'].name).toBe('My Connector');
     expect(nodeById['sr-1'].name).toBe('My Secret');
   });
+
+  // ASMISC-12: nodeTypeFilter is pushed into the distinct-sourceId query (a
+  // sourceType IN predicate), not applied in memory after the fetch — so the
+  // page contains only matching sources and nextCursor never points past a page
+  // of all-filtered-out rows (no phantom 0-node pages).
+  it('pushes nodeTypeFilter into SQL as a sourceType IN predicate', async () => {
+    const andWhere = jest.fn().mockReturnThis();
+    edgeRepoRead.createQueryBuilder = jest.fn().mockReturnValue({
+      select: jest.fn().mockReturnThis(),
+      distinct: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      andWhere,
+      orderBy: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockReturnThis(),
+      getRawMany: jest.fn().mockResolvedValue([{ sourceId: 'flow-a' }]),
+    });
+    edgeRepoRead.find.mockResolvedValue([{ flowDependencyEdgeId: 'e1', sourceId: 'flow-a', sourceType: NodeTypeENUM.FLOW, targetId: 'ci-1', targetType: NodeTypeENUM.CONNECTOR_INSTANCE, edgeKind: EdgeKindENUM.FLOW_USES_CONNECTOR_INSTANCE } as FlowDependencyEdge]);
+    flowRepoRead.find.mockResolvedValue([{ flowId: 'flow-a', name: 'Flow A' } as Flow]);
+    ciRepoRead.find.mockResolvedValue([{ connectorInstanceId: 'ci-1', name: 'CI' } as ConnectorInstance]);
+
+    await service.buildOrgAtlas({ organizationId: 'org-1', limit: 50, nodeTypeFilter: [NodeTypeENUM.FLOW] });
+
+    const inCall = andWhere.mock.calls.find((c) => typeof c[0] === 'string' && (c[0] as string).includes('sourceType IN'));
+    expect(inCall).toBeDefined();
+    expect(inCall?.[1]).toEqual({ nodeTypes: [NodeTypeENUM.FLOW] });
+  });
+
+  it('does NOT add a sourceType predicate when nodeTypeFilter is omitted', async () => {
+    const andWhere = jest.fn().mockReturnThis();
+    edgeRepoRead.createQueryBuilder = jest.fn().mockReturnValue({
+      select: jest.fn().mockReturnThis(),
+      distinct: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      andWhere,
+      orderBy: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockReturnThis(),
+      getRawMany: jest.fn().mockResolvedValue([]),
+    });
+
+    await service.buildOrgAtlas({ organizationId: 'org-1', limit: 50 });
+
+    const inCall = andWhere.mock.calls.find((c) => typeof c[0] === 'string' && (c[0] as string).includes('sourceType IN'));
+    expect(inCall).toBeUndefined();
+  });
 });
 
 describe('DependencyGraphService.reconcileOrg', () => {
