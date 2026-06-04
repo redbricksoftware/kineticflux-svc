@@ -14,6 +14,21 @@ import { PermissionENUM } from '@kineticflux/shared-dto';
 import { PERMISSIONS_KEY } from '../auth/decorators/permissions.decorator.js';
 import { EvalSvcProxyController } from './eval-svc-proxy.controller.js';
 import { EvalSvcProxyService } from './eval-svc-proxy.service.js';
+import { EVAL_SVC_REDIS_CLIENT } from './eval-svc.constants.js';
+
+// ASMISC-6: stateful in-memory stand-in for the distributed SSE counter. INCR/
+// DECR mutate a single integer (the global key) so the counter-behaviour tests
+// assert against `fakeRedis.value` exactly as they used to read the per-process
+// field. expire() is a no-op (TTL is a real-Redis self-heal, not unit-tested).
+function makeFakeRedis() {
+  const state = { value: 0 };
+  return {
+    state,
+    incr: jest.fn((): Promise<number> => Promise.resolve((state.value += 1))),
+    decr: jest.fn((): Promise<number> => Promise.resolve((state.value -= 1))),
+    expire: jest.fn().mockResolvedValue(1),
+  };
+}
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -96,6 +111,7 @@ describe('EvalSvcProxyController', () => {
   // `forward`/`forwardStream` exposed as plain jest.Mock handles so
   // `expect(proxyService.forward)` does not trip unbound-method.
   let proxyService: EvalSvcProxyService & { forward: jest.Mock; forwardStream: jest.Mock };
+  let fakeRedis: ReturnType<typeof makeFakeRedis>;
 
   beforeEach(async () => {
     // Use small env values so tests run quickly.
@@ -103,6 +119,7 @@ describe('EvalSvcProxyController', () => {
     process.env.EVAL_SVC_SSE_MAX_DURATION_MS = '60000';
     process.env.EVAL_INTERNAL_TOKEN = 'tok';
 
+    fakeRedis = makeFakeRedis();
     const module: TestingModule = await Test.createTestingModule({
       controllers: [EvalSvcProxyController],
       providers: [
@@ -113,6 +130,7 @@ describe('EvalSvcProxyController', () => {
             forwardStream: jest.fn(),
           },
         },
+        { provide: EVAL_SVC_REDIS_CLIENT, useValue: fakeRedis },
         Reflector,
       ],
     }).compile();
@@ -344,6 +362,38 @@ describe('EvalSvcProxyController', () => {
     expect(blockedRes._status).toBe(429);
     const jsonArg = (blockedRes.json.mock.calls[0] as unknown[] | undefined)?.[0] as { message?: string };
     expect(jsonArg.message).toContain('limit');
+    // ASMISC-6: the cap is enforced against the DISTRIBUTED Redis counter, and
+    // the rejected 4th claim is released back (DECR) so the value settles at 3.
+    expect(fakeRedis.incr).toHaveBeenCalledTimes(4);
+    expect(fakeRedis.state.value).toBe(3);
+  });
+
+  it('ASMISC-6: enforces the cap against a pre-seeded distributed counter (cross-replica)', async () => {
+    // Simulate OTHER replicas already holding 3 connections — this replica has
+    // opened none locally, yet the very first SSE must 429 because the counter
+    // is shared. (Pre-ASMISC-6 per-process counter would have allowed it.)
+    fakeRedis.state.value = 3;
+    proxyService.forwardStream.mockResolvedValue({ status: 200, data: makeFakeStream(), headers: {} });
+
+    const res = makeRes();
+    await controller.proxyAll(makeReq({ method: 'GET', path: '/admin/eval-svc/runs/x/events', on: jest.fn() }), res);
+
+    expect(res._status).toBe(429);
+    // Claimed (INCR→4) then released (DECR→3) — no net change, no upstream call.
+    expect(fakeRedis.state.value).toBe(3);
+    expect(proxyService.forwardStream).not.toHaveBeenCalled();
+  });
+
+  it('ASMISC-6: fails OPEN when the Redis counter errors (does not block admin)', async () => {
+    fakeRedis.incr.mockRejectedValueOnce(new Error('redis down'));
+    proxyService.forwardStream.mockResolvedValue({ status: 200, data: makeFakeStream(), headers: {} });
+
+    const res = makeRes();
+    await controller.proxyAll(makeReq({ method: 'GET', path: '/admin/eval-svc/runs/x/events', on: jest.fn() }), res);
+
+    // No 429 — the stream proceeded despite the counter backend hiccup.
+    expect(res._status).not.toBe(429);
+    expect(proxyService.forwardStream).toHaveBeenCalled();
   });
 
   // ─── M2: SSE max-duration timer ──────────────────────────────────────
@@ -407,19 +457,20 @@ describe('EvalSvcProxyController', () => {
 
     await controller.proxyAll(req, res);
 
-    // Counter is now 1.
-    const ctrl = controller as unknown as { sseActiveConnections: number };
-    expect(ctrl.sseActiveConnections).toBe(1);
+    // Counter is now 1 (one distributed INCR).
+    expect(fakeRedis.state.value).toBe(1);
 
     // Fire stream.on('end') — normal stream completion.
     streamHandlers['end']?.();
+    await Promise.resolve(); // let the fire-and-forget releaseSlot settle
     // Counter must drop to 0, not below.
-    expect(ctrl.sseActiveConnections).toBe(0);
+    expect(fakeRedis.state.value).toBe(0);
 
     // Fire req.on('close') — client disconnect arriving shortly after.
     // With the idempotency guard, this must NOT decrement again.
     reqHandlers['close']?.();
-    expect(ctrl.sseActiveConnections).toBe(0);
+    await Promise.resolve();
+    expect(fakeRedis.state.value).toBe(0);
   });
 
   it('counter returns to 0 after stream.error fires followed by req.close — no underflow', async () => {
@@ -450,16 +501,17 @@ describe('EvalSvcProxyController', () => {
     const res = makeRes();
     await controller.proxyAll(req, res);
 
-    const ctrl = controller as unknown as { sseActiveConnections: number };
-    expect(ctrl.sseActiveConnections).toBe(1);
+    expect(fakeRedis.state.value).toBe(1);
 
     // Simulate upstream stream error (e.g., eval-svc restarts mid-stream).
     streamHandlers['error']?.(new Error('upstream reset'));
-    expect(ctrl.sseActiveConnections).toBe(0);
+    await Promise.resolve();
+    expect(fakeRedis.state.value).toBe(0);
 
     // req.close fires shortly after stream.error — must be idempotent.
     reqHandlers['close']?.();
-    expect(ctrl.sseActiveConnections).toBe(0);
+    await Promise.resolve();
+    expect(fakeRedis.state.value).toBe(0);
   });
 
   it('counter returns to prior value when forwardStream throws (no leak)', async () => {
@@ -474,14 +526,13 @@ describe('EvalSvcProxyController', () => {
     });
     const res = makeRes();
 
-    const ctrl = controller as unknown as { sseActiveConnections: number };
-    expect(ctrl.sseActiveConnections).toBe(0);
+    expect(fakeRedis.state.value).toBe(0);
 
     // proxyAll propagates the error.
     await expect(controller.proxyAll(req, res)).rejects.toThrow('ECONNREFUSED');
 
-    // Counter must NOT have leaked — back to 0.
-    expect(ctrl.sseActiveConnections).toBe(0);
+    // Counter must NOT have leaked — back to 0 (INCR then releaseSlot DECR).
+    expect(fakeRedis.state.value).toBe(0);
   });
 
   // ─── Cookie forwarding + Authorization contract ──────────────────────

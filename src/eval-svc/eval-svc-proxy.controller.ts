@@ -19,7 +19,7 @@
  *   - EVAL_SVC_SSE_MAX_DURATION_MS (default 300000 / 5 min): forced close to
  *     clean orphaned connections.
  */
-import { All, BadRequestException, Controller, ForbiddenException, Logger, Req, Res, UseGuards } from '@nestjs/common';
+import { All, BadRequestException, Controller, ForbiddenException, Inject, Logger, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiOperation, ApiResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { posix } from 'node:path';
@@ -29,6 +29,17 @@ import { PermissionsRESTGuard } from '../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../auth/decorators/permissions.decorator.js';
 import { EvalSvcProxyService } from './eval-svc-proxy.service.js';
 import { evalSvcConfig } from './eval-svc.config.js';
+import { EVAL_SVC_REDIS_CLIENT, EVAL_SVC_SSE_ACTIVE_KEY, EVAL_SVC_SSE_ACTIVE_TTL_S } from './eval-svc.constants.js';
+
+/**
+ * Minimal Redis surface the SSE counter needs (ASMISC-6). Keeps the controller
+ * decoupled from the full ioredis type and trivially mockable in unit tests.
+ */
+export interface SseCounterRedis {
+  incr(key: string): Promise<number>;
+  decr(key: string): Promise<number>;
+  expire(key: string, seconds: number): Promise<number>;
+}
 
 /** Routes that should be proxied as SSE streams (keep-alive, no body buffering). */
 const SSE_PATH_PATTERN = /\/runs\/[^/]+\/events$/;
@@ -44,9 +55,14 @@ export class EvalSvcProxyController {
   private readonly logger = new Logger(EvalSvcProxyController.name);
   private readonly sseMaxConnections: number;
   private readonly sseMaxDurationMs: number;
-  private sseActiveConnections = 0;
 
-  constructor(private readonly proxy: EvalSvcProxyService) {
+  constructor(
+    private readonly proxy: EvalSvcProxyService,
+    // ASMISC-6: distributed SSE connection counter lives in Redis (global key,
+    // INCR/DECR) so the cap is enforced fleet-wide, not per-replica, and a pod
+    // crash self-heals via the key TTL instead of leaking a phantom slot.
+    @Inject(EVAL_SVC_REDIS_CLIENT) private readonly redis: SseCounterRedis,
+  ) {
     const cfg = evalSvcConfig();
     this.sseMaxConnections = cfg.sseMaxConnections;
     this.sseMaxDurationMs = cfg.sseMaxDurationMs;
@@ -134,20 +150,39 @@ export class EvalSvcProxyController {
   private async handleSse(req: Request, res: Response, path: string, params: Record<string, string>): Promise<void> {
     this.logger.debug(`[SSE] proxy handler start path=${path}`);
 
-    // M2: Connection cap — prevent a compromised admin token from pinning sockets.
-    if (this.sseActiveConnections >= this.sseMaxConnections) {
-      this.logger.warn('eval-svc SSE connection cap exceeded', { sseActiveConnections: this.sseActiveConnections, sseMaxConnections: this.sseMaxConnections });
+    // M2 + ASMISC-6: distributed connection cap. INCR first to atomically claim
+    // a slot fleet-wide (avoids the per-replica check-then-increment race), then
+    // 429 + DECR if we blew past the cap. Refresh the key TTL on every claim so
+    // an actively-streaming fleet keeps the watchdog alive while a crashed pod's
+    // phantom slot still expires. Fail-OPEN on a Redis error: never block a
+    // PLATFORM_ADMIN's stream because the counter backend hiccuped.
+    let active: number;
+    try {
+      active = await this.redis.incr(EVAL_SVC_SSE_ACTIVE_KEY);
+      await this.redis.expire(EVAL_SVC_SSE_ACTIVE_KEY, EVAL_SVC_SSE_ACTIVE_TTL_S);
+    } catch (err) {
+      this.logger.warn('eval-svc SSE counter INCR failed — allowing (fail-open)', { message: err instanceof Error ? err.message : String(err) });
+      active = 0; // treat as "claimed, but don't gate on a degraded counter"
+    }
+
+    if (active > this.sseMaxConnections) {
+      this.logger.warn('eval-svc SSE connection cap exceeded', { sseActiveConnections: active, sseMaxConnections: this.sseMaxConnections });
+      // Release the slot we just claimed — this request is rejected.
+      try {
+        await this.redis.decr(EVAL_SVC_SSE_ACTIVE_KEY);
+      } catch {
+        // TTL reaps it; do not surface a counter error to the client.
+      }
       res.status(429).json({ message: 'SSE connection limit exceeded. Try again later.' });
       return;
     }
 
-    // HIGH 1 fix (A+B): the increment below is unconditional and runs right before
-    // the try, so the catch path can always undo it directly (cleanup is not
-    // registered yet at that point). The `cleaned` flag inside `cleanup` makes the
-    // three event listeners (req.close / stream.error / stream.end) idempotent —
-    // only the first one that fires will decrement the counter; subsequent fires
-    // are no-ops.
-    this.sseActiveConnections++;
+    // HIGH 1 fix (A+B): the slot is claimed above (via INCR), right before the
+    // try, so the catch path can always release it directly (cleanup is not
+    // registered yet at that point). The `cleaned` flag inside `cleanup` makes
+    // the three event listeners (req.close / stream.error / stream.end)
+    // idempotent — only the first one that fires releases the slot; subsequent
+    // fires are no-ops.
 
     const method = req.method.toUpperCase() as 'GET' | 'POST';
 
@@ -165,10 +200,10 @@ export class EvalSvcProxyController {
     try {
       upstream = await this.proxy.forwardStream({ method, path, params, cookie });
     } catch (err) {
-      // forwardStream threw (e.g. ECONNREFUSED) after we already incremented.
-      // Undo the increment now — cleanup has not been registered yet so this is
-      // the only place that can do it.
-      this.sseActiveConnections--;
+      // forwardStream threw (e.g. ECONNREFUSED) after we already claimed a slot.
+      // Release it now — cleanup has not been registered yet so this is the only
+      // place that can do it.
+      await this.releaseSlot();
       throw err;
     }
 
@@ -179,7 +214,7 @@ export class EvalSvcProxyController {
       this.logger.warn(`eval-svc SSE connect failed: ${upstream.status} ${path}`);
       res.write(`event: error\ndata: ${JSON.stringify({ status: upstream.status })}\n\n`);
       res.end();
-      this.sseActiveConnections--;
+      await this.releaseSlot();
       return;
     }
 
@@ -201,7 +236,9 @@ export class EvalSvcProxyController {
       if (cleaned) return;
       cleaned = true;
       clearTimeout(maxDurationTimer);
-      this.sseActiveConnections--;
+      // Fire-and-forget DECR; a failed release is reaped by the key TTL and must
+      // not throw out of an event-listener callback.
+      void this.releaseSlot();
     };
 
     // Pipe the Node Readable (eval-svc SSE body) directly into the Express Response.
@@ -224,5 +261,20 @@ export class EvalSvcProxyController {
       this.logger.debug(`[SSE] proxy upstream stream.end path=${path}`);
       cleanup();
     });
+  }
+
+  /**
+   * ASMISC-6: release one SSE slot from the distributed counter. Clamps a
+   * negative result back to 0 (defensive against a double-release racing the
+   * TTL reset) and swallows Redis errors — the key TTL is the backstop, and a
+   * counter hiccup must never throw out of a cleanup path.
+   */
+  private async releaseSlot(): Promise<void> {
+    try {
+      const v = await this.redis.decr(EVAL_SVC_SSE_ACTIVE_KEY);
+      if (v < 0) await this.redis.incr(EVAL_SVC_SSE_ACTIVE_KEY); // re-clamp to 0
+    } catch (err) {
+      this.logger.warn('eval-svc SSE counter DECR failed — TTL will reap', { message: err instanceof Error ? err.message : String(err) });
+    }
   }
 }
