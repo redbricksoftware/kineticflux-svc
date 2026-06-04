@@ -17,7 +17,7 @@ describe('TriggerSignatureService', () => {
   };
 
   it('routes NONE to NoneStrategy', () => {
-    expect(svc.verify(SignatureStrategyENUM.NONE, baseArgs)).toEqual({ ok: true });
+    expect(svc.verify(SignatureStrategyENUM.NONE, baseArgs)).toEqual({ ok: true, reason: 'NO_SIGNATURE_STRATEGY' });
   });
 
   it('routes API_KEY to ApiKeyStrategy', () => {
