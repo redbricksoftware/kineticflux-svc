@@ -375,4 +375,47 @@ describe('McpToolDispatcher', () => {
     expect(res.error?.data).toMatchObject({ kind: 'internal' });
     expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
   });
+
+  // ASMISC-10: secret-SHAPED string value under a NON-sensitive key name.
+  it('output with a secret-shaped value under a non-sensitive key → internal_error', async () => {
+    const audit = fakeAudit();
+    // `result` is not a sensitive key, but the value is a Slack-token shape that
+    // looksLikeSecret matches — the value-level scan must now block it.
+    const leakyTool = okTool({ handler: () => Promise.resolve({ result: 'xoxb-1234567890-abcdefghijklmnop' }) });
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [leakyTool] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
+    expect(res.error?.code).toBe(-32000);
+    expect(res.error?.data).toMatchObject({ kind: 'internal' });
+    expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
+  });
+
+  // ASMISC-10 negative: a benign string value under a non-sensitive key passes.
+  it('output with an ordinary value under a non-sensitive key → success (no false positive)', async () => {
+    const audit = fakeAudit();
+    const okHandlerTool = okTool({ handler: () => Promise.resolve({ result: 'general-channel' }) });
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [okHandlerTool] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
+    expect(res.isError).toBe(false);
+    expect(audit.calls[0]).toMatchObject({ outcome: 'success' });
+  });
 });

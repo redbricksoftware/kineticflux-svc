@@ -4,7 +4,7 @@ import { z, ZodObject, ZodType } from 'zod';
 import type { Request } from 'express';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import type { AssistToolDefinition, AssistToolContext, AssistToolServices } from '../../assist/tools/types.js';
-import { isSensitiveKey } from '../../assist/tools/mutation/secret-pattern-detector.js';
+import { isSensitiveKey, looksLikeSecret } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
 import { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { McpAuditService } from './mcp-audit.service.js';
@@ -51,6 +51,11 @@ export interface McpCallResult {
 const FORBIDDEN_OUTPUT_KEYS = new Set(['value', 'secret', 'plaintext', 'password', 'token', 'apiKey', 'credential', 'bearer', 'accessToken']);
 
 function deepScanForbiddenKeys(value: unknown, seen: WeakSet<object> = new WeakSet()): string | null {
+  // ASMISC-10: also flag secret-SHAPED string LEAF VALUES, not just key names.
+  // A tool returning `{ result: 'sk-ant-api03-…' }` (non-sensitive key, secret
+  // value) previously passed the key-only scan. Mirror redactSecretsDeep's
+  // value-pattern check (looksLikeSecret) so the MCP output gate blocks it too.
+  if (typeof value === 'string') return looksLikeSecret(value) ? '<secret-shaped value>' : null;
   if (value === null || typeof value !== 'object') return null;
   if (seen.has(value)) return null;
   seen.add(value);
