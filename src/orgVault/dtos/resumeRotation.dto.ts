@@ -10,7 +10,7 @@ export class ResumeRotateOrgVaultDTO {
   @IsString()
   @MinLength(32)
   @MaxLength(512)
-  currentToken: string;
+  currentToken!: string;
 
   @ApiProperty({
     description: 'New org token to complete the in-progress rotation.',
@@ -20,5 +20,5 @@ export class ResumeRotateOrgVaultDTO {
   @IsString()
   @MinLength(32)
   @MaxLength(512)
-  newToken: string;
+  newToken!: string;
 }

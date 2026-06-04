@@ -33,12 +33,12 @@ class BatchArtifactsBody {
   // authoritative. AgentRuntimeService.batchCreateArtifacts passes the path param
   // to RunArtifactService.createBatch; dto.flowRunId is never read. See also
   // RunArtifactService.createBatch for the matching server-side note.
-  records: CreateRunArtifactDTO[];
+  records!: CreateRunArtifactDTO[];
 }
 
 class BatchArtifactsResponse {
   @ApiProperty({ type: [Object], description: 'Created RunArtifact rows.' })
-  artifacts: RunArtifact[];
+  artifacts!: RunArtifact[];
 }
 
 /** Body for the resolve-credentials endpoint. */
@@ -50,7 +50,7 @@ export class AgentResolveCredentialsBody {
     example: '6f1e2d3c-4b5a-4c6d-8e7f-0a1b2c3d4e5f',
   })
   @IsUUID()
-  connectorInstanceId: string;
+  connectorInstanceId!: string;
 }
 
 /** One log event in a batch POST to /log. */
@@ -63,7 +63,7 @@ export class AgentLogEntryDto implements AgentLogEntry {
   @IsString()
   @IsNotEmpty()
   @MaxLength(64)
-  vertexId: string;
+  vertexId!: string;
 
   @ApiProperty({
     description: 'Log severity level.',
@@ -71,7 +71,7 @@ export class AgentLogEntryDto implements AgentLogEntry {
     example: 'info',
   })
   @IsIn(['debug', 'info', 'warn', 'error'])
-  level: 'debug' | 'info' | 'warn' | 'error';
+  level!: 'debug' | 'info' | 'warn' | 'error';
 
   @ApiProperty({
     description: 'Human-readable log message. Capped to 1024 bytes server-side.',
@@ -81,7 +81,7 @@ export class AgentLogEntryDto implements AgentLogEntry {
   @IsString()
   @IsNotEmpty()
   @MaxLength(4096) // generous client-side limit; server enforces the tighter 1024-byte cap
-  message: string;
+  message!: string;
 
   @ApiPropertyOptional({
     description: 'Structured metadata (e.g. row counts, timing). Capped to 4 KB server-side.',
@@ -102,7 +102,7 @@ class BatchLogBody {
   @ArrayMaxSize(100)
   @ValidateNested({ each: true })
   @Type(() => AgentLogEntryDto)
-  entries: AgentLogEntryDto[];
+  entries!: AgentLogEntryDto[];
 }
 
 @Controller('agent/runs')

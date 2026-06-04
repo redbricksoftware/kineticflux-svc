@@ -10,7 +10,7 @@ export class RotateOrgVaultDTO {
   @IsString()
   @MinLength(32)
   @MaxLength(512)
-  currentToken: string;
+  currentToken!: string;
 
   @ApiPropertyOptional({
     description: 'New org token to replace the current one. If omitted, a cryptographically random token is generated and returned once.',

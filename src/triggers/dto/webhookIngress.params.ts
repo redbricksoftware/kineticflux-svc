@@ -13,7 +13,7 @@ export class WebhookIngressParams {
     format: 'uuid',
   })
   @IsUUID()
-  flowId: string;
+  flowId!: string;
 
   @ApiProperty({
     description: 'Trigger id.',
@@ -22,5 +22,5 @@ export class WebhookIngressParams {
     format: 'uuid',
   })
   @IsUUID()
-  triggerId: string;
+  triggerId!: string;
 }

@@ -13,5 +13,5 @@ export class ResolveSecretsDTO {
   @ArrayMinSize(0)
   @ArrayMaxSize(1000)
   @IsUUID(undefined, { each: true })
-  secretRefIds: string[];
+  secretRefIds!: string[];
 }

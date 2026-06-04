@@ -10,5 +10,5 @@ export class VerifyOrgTokenDTO {
   @IsString()
   @MinLength(32)
   @MaxLength(512)
-  orgToken: string;
+  orgToken!: string;
 }

@@ -23,13 +23,13 @@ class UnlockBodyDTO {
 
 class FlowLockResponseDTO {
   @ApiProperty({ description: 'Whether the flow is currently locked', example: true, type: Boolean })
-  isLocked: boolean;
+  isLocked!: boolean;
 
   @ApiProperty({ description: 'User holding the lock; null when unlocked', example: null, type: String, format: 'uuid', nullable: true })
-  lockedByUserId: string | null;
+  lockedByUserId!: string | null;
 
   @ApiProperty({ description: 'When the lock was acquired; null when unlocked', example: null, type: String, format: 'date-time', nullable: true })
-  lockedAt: Date | null;
+  lockedAt!: Date | null;
 }
 
 @ApiTags('Flow Versions')

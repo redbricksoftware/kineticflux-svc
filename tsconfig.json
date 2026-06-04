@@ -18,7 +18,7 @@
     "incremental": true,
     "skipLibCheck": true,
     "strictNullChecks": true,
-    "strictPropertyInitialization": false, // off: TypeORM entities use decorator-initialized columns; full strict tracked as follow-up
+    "strictPropertyInitialization": true,
     "forceConsistentCasingInFileNames": true,
     "noImplicitAny": true,
     "strictBindCallApply": true,

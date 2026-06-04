@@ -10,10 +10,10 @@ import { RunsEnqueueService } from '../services/runsEnqueue.service.js';
 
 class PartialRunCreatedResponseDTO {
   @ApiProperty({ description: 'Id of the newly-enqueued partial run', example: '6f2c7e1a-7b1d-4e1d-9f2e-2a8b1c4d6e10', type: String, format: 'uuid' })
-  flowRunId: string;
+  flowRunId!: string;
 
   @ApiProperty({ description: 'Run kind; always PARTIAL for this endpoint', example: FlowRunKindENUM.PARTIAL, type: String })
-  kind: string;
+  kind!: string;
 }
 
 @ApiTags('Runs')

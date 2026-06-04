@@ -10,7 +10,7 @@ export class AddRecoverySharesDTO {
   @IsString()
   @MinLength(32)
   @MaxLength(512)
-  orgToken: string;
+  orgToken!: string;
 
   @ApiProperty({
     description: 'Minimum shares required for recovery (Shamir threshold m).',
@@ -21,7 +21,7 @@ export class AddRecoverySharesDTO {
   @IsInt()
   @Min(2)
   @Max(10)
-  threshold: number;
+  threshold!: number;
 
   @ApiProperty({
     description: 'Total number of shares to generate (Shamir n). Must be >= threshold.',
@@ -32,7 +32,7 @@ export class AddRecoverySharesDTO {
   @IsInt()
   @Min(3)
   @Max(10)
-  totalShares: number;
+  totalShares!: number;
 
   @ApiPropertyOptional({
     description: 'Human-readable hints identifying share holders. Length must equal totalShares if supplied.',

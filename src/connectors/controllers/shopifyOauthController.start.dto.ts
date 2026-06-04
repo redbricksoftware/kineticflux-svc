@@ -11,5 +11,5 @@ export class ShopifyOauthStartDTO {
     message: 'shop must be a valid *.myshopify.com domain',
   })
   @Length(1, 128)
-  shop: string;
+  shop!: string;
 }

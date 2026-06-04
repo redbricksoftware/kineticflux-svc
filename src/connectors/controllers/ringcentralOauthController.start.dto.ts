@@ -16,5 +16,5 @@ import type { RingcentralEnvironment } from '../services/ringcentralOauth.servic
 export class RingcentralStartDto {
   @ApiProperty({ enum: ['sandbox', 'production'], description: 'RingCentral environment to authorize against.' })
   @IsEnum(['sandbox', 'production'])
-  environment: RingcentralEnvironment;
+  environment!: RingcentralEnvironment;
 }

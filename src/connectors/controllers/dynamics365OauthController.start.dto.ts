@@ -22,5 +22,5 @@ export class Dynamics365StartDTO {
   @IsString()
   @MaxLength(512)
   @IsUrl({ require_protocol: true, protocols: ['https'] })
-  dataverseUrl: string;
+  dataverseUrl!: string;
 }

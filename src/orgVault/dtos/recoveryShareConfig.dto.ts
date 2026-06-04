@@ -11,7 +11,7 @@ export class RecoveryShareConfigDTO {
   @IsInt()
   @Min(2)
   @Max(20)
-  threshold: number;
+  threshold!: number;
 
   @ApiProperty({
     description: 'Total number of shares to generate (n in Shamir secret sharing). Must be >= threshold.',
@@ -22,7 +22,7 @@ export class RecoveryShareConfigDTO {
   @IsInt()
   @Min(2)
   @Max(20)
-  totalShares: number;
+  totalShares!: number;
 
   @ApiPropertyOptional({
     description: 'Human-readable hints identifying share holders. Length must equal totalShares if supplied.',

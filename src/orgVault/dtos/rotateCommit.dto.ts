@@ -19,7 +19,7 @@ export class RotateCommitDTO {
   @IsString()
   @MinLength(32)
   @MaxLength(512)
-  currentToken: string;
+  currentToken!: string;
 
   @ApiProperty({
     description: 'New org token returned by /vault/rotate/preview. Must match the persisted pending canary.',
@@ -29,5 +29,5 @@ export class RotateCommitDTO {
   @IsString()
   @MinLength(32)
   @MaxLength(512)
-  newToken: string;
+  newToken!: string;
 }

@@ -11,5 +11,5 @@ export class RunErrorDTO {
     type: 'object',
     additionalProperties: true,
   })
-  error: object | null;
+  error!: object | null;
 }

@@ -25,5 +25,5 @@ export class RunVertexInputDTO {
     type: 'object',
     additionalProperties: true,
   })
-  input: Record<string, unknown> | null;
+  input!: Record<string, unknown> | null;
 }

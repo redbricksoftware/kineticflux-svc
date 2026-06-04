@@ -9,5 +9,5 @@ export class RunVertexRequestDTO {
     additionalProperties: true,
   })
   @IsObject()
-  inputs: object;
+  inputs!: object;
 }

@@ -14,15 +14,15 @@ import { VertexRunService } from '../services/vertexRun.service.js';
 
 class EnqueuedRunResponseDTO {
   @ApiProperty({ description: 'Id of the newly-enqueued flow run', example: '6f2c7e1a-7b1d-4e1d-9f2e-2a8b1c4d6e10', type: String, format: 'uuid' })
-  flowRunId: string;
+  flowRunId!: string;
 }
 
 class VertexRunResultDTO {
   @ApiProperty({ description: 'Vertex id that was executed', example: 'http-request-1', type: String })
-  vertexId: string;
+  vertexId!: string;
 
   @ApiProperty({ description: 'Output produced by the component for this vertex', example: {}, type: 'object', additionalProperties: true })
-  output: unknown;
+  output!: unknown;
 }
 
 @ApiTags('Flows')

@@ -7,16 +7,16 @@ import { Public } from '../../auth/decorators/public.decorator.js';
 
 class ResolvedS3CredentialsResponse implements ResolvedS3Credentials {
   @ApiProperty({ description: 'AWS access key id', example: 'AKIAIOSFODNN7EXAMPLE' })
-  accessKeyId: string;
+  accessKeyId!: string;
 
   @ApiProperty({ description: 'AWS secret access key', example: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY' })
-  secretAccessKey: string;
+  secretAccessKey!: string;
 
   @ApiProperty({ description: 'AWS region or S3-compatible region', example: 'us-east-1' })
-  region: string;
+  region!: string;
 
   @ApiProperty({ description: 'S3 bucket name', example: 'my-kineticflux-artifacts' })
-  bucket: string;
+  bucket!: string;
 
   @ApiPropertyOptional({
     description: 'Custom endpoint URL for Minio / Cloudflare R2 / etc. Absent for standard AWS S3.',
@@ -28,23 +28,23 @@ class ResolvedS3CredentialsResponse implements ResolvedS3Credentials {
 
 class ResolvedSftpCredentialsResponse implements ResolvedSftpCredentials {
   @ApiProperty({ description: 'SFTP host', example: 'sftp.partner.example.com' })
-  host: string;
+  host!: string;
 
   @ApiPropertyOptional({ description: 'TCP port. Default 22.', example: 22 })
   port?: number;
 
   @ApiProperty({ description: 'SFTP username', example: 'svc_kineticflux' })
-  username: string;
+  username!: string;
 
   @ApiProperty({
     description: 'Pinned SHA256 host-key fingerprint; null when host verification is disabled.',
     nullable: true,
     example: 'SHA256:abc...',
   })
-  hostKeyFingerprint: string | null;
+  hostKeyFingerprint!: string | null;
 
   @ApiProperty({ description: 'Auth mode discriminator', enum: ['password', 'ssh_key', 'ssh_key_with_passphrase'] })
-  authMode: 'password' | 'ssh_key' | 'ssh_key_with_passphrase';
+  authMode!: 'password' | 'ssh_key' | 'ssh_key_with_passphrase';
 
   @ApiPropertyOptional({ description: 'Password (only for authMode=password)' })
   password?: string;
@@ -61,13 +61,13 @@ class ResolvedCredentialsEnvelopeResponse {
     description: 'Discriminator. Runner-side dispatcher branches on this to pick the cred parser.',
     enum: ['S3_ACCESS_KEY', 'SFTP'],
   })
-  authType: ResolvedConnectorCredentialsEnvelope['authType'];
+  authType!: ResolvedConnectorCredentialsEnvelope['authType'];
 
   @ApiProperty({
     description: 'Credential payload — shape depends on `authType`.',
     oneOf: [{ $ref: getSchemaPath(ResolvedS3CredentialsResponse) }, { $ref: getSchemaPath(ResolvedSftpCredentialsResponse) }],
   })
-  creds: ResolvedS3Credentials | ResolvedSftpCredentials;
+  creds!: ResolvedS3Credentials | ResolvedSftpCredentials;
 }
 
 /**

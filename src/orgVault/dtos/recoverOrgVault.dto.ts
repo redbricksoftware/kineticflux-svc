@@ -12,7 +12,7 @@ export class RecoverOrgVaultDTO {
   @ArrayMinSize(2)
   @ArrayMaxSize(20)
   @IsString({ each: true })
-  shares: string[];
+  shares!: string[];
 
   @ApiPropertyOptional({
     description: 'New org token to set after successful recovery. If omitted, a cryptographically random token is generated and returned once.',

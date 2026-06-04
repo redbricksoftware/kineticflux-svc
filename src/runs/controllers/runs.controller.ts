@@ -18,15 +18,15 @@ import { RunStatusENUM } from '@kineticflux/shared-dto';
 
 class RerunResponseDTO {
   @ApiProperty({ description: 'Id of the newly-enqueued rerun', example: '6f2c7e1a-7b1d-4e1d-9f2e-2a8b1c4d6e10', type: String, format: 'uuid' })
-  flowRunId: string;
+  flowRunId!: string;
 }
 
 class CancelResponseDTO {
   @ApiProperty({ description: 'Id of the cancelled run', example: '6f2c7e1a-7b1d-4e1d-9f2e-2a8b1c4d6e10', type: String, format: 'uuid' })
-  flowRunId: string;
+  flowRunId!: string;
 
   @ApiProperty({ enum: RunStatusENUM, enumName: 'RunStatusENUM', description: 'New run status after the cancel call', example: RunStatusENUM.CANCELLED })
-  status: RunStatusENUM;
+  status!: RunStatusENUM;
 }
 
 @ApiTags('Runs')

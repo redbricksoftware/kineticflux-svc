@@ -6,7 +6,7 @@ export class BulkRerunRequestDTO {
   @IsArray()
   @IsUUID('all', { each: true })
   @ArrayMaxSize(100)
-  flowRunIds: string[];
+  flowRunIds!: string[];
 }
 
 export class RerunFailedRequestDTO {
@@ -23,8 +23,8 @@ export class RerunFailedRequestDTO {
 
 export class BulkRerunResponseDTO {
   @ApiProperty({ description: 'IDs of newly created FlowRuns', type: [String] })
-  accepted: string[];
+  accepted!: string[];
 
   @ApiProperty({ description: 'Runs that could not be rerun', type: 'array' })
-  rejected: Array<{ flowRunId: string; reason: string }>;
+  rejected!: Array<{ flowRunId: string; reason: string }>;
 }

@@ -21,7 +21,7 @@ class BatchCreateArtifactsBody {
   @ArrayMinSize(1)
   @ValidateNested({ each: true })
   @Type(() => CreateRunArtifactDTO)
-  records: CreateRunArtifactDTO[];
+  records!: CreateRunArtifactDTO[];
 }
 
 class BatchCreateArtifactsResponse {
@@ -29,7 +29,7 @@ class BatchCreateArtifactsResponse {
     description: 'Created RunArtifact rows with real runArtifactId values.',
     type: [RunArtifact],
   })
-  artifacts: RunArtifact[];
+  artifacts!: RunArtifact[];
 }
 
 /**

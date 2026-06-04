@@ -11,5 +11,5 @@ export class ZendeskOauthStartDTO {
     message: 'subdomain must match ^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$ — no dots, ASCII only',
   })
   @Length(1, 63)
-  subdomain: string;
+  subdomain!: string;
 }
