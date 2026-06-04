@@ -46,7 +46,9 @@ export class VaultClient {
     return segments
       .map((seg) => {
         if (seg.length === 0) {
-          throw new InternalServerErrorException(`Invalid Vault path "${path}" — empty segment`);
+          // Don't echo the raw Vault path to the caller (reveals the secret-store
+          // path structure; OWASP A05). The path layout is internal. (F5-FU2)
+          throw new InternalServerErrorException('Invalid Vault path — empty segment');
         }
         return encodeURIComponent(seg);
       })
@@ -271,7 +273,7 @@ export class VaultClient {
     // 404 is semantically distinct from a transient failure: Vault has no data
     // at this path. Callers (e.g. resolveSecretsForRun) catch this and surface
     // a clearer SECRET_VALUE_MISSING error instead of a generic 500.
-    if (res.status === 404) throw new NotFoundException(`Vault has no data at path "${path}"`);
+    if (res.status === 404) throw new NotFoundException('Vault has no data at the requested path');
     if (!res.ok) throw new InternalServerErrorException(`Vault kvReadVersion failed (${res.status})`);
     const body = this.assertObject(await res.json(), 'kvReadVersion', 'root');
     const outer = this.assertObject(body.data, 'kvReadVersion', 'data');

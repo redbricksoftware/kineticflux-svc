@@ -1422,6 +1422,10 @@ describe('AssistService — sendUserMessage budget gate', () => {
     expect(errorEvent).toBeDefined();
     expect(anthropicMock.messages.stream).not.toHaveBeenCalled();
     expect(sink.events.at(-1)?.type).toBe('done');
+    // The placeholder assistant message is finalized with a BUDGET_EXCEEDED error
+    // block — not left empty/orphaned. (F7-budget-orphan)
+    const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+    expect(assistantMsg?.blocks).toEqual([{ kind: 'error', code: 'BUDGET_EXCEEDED', message: 'MONTH cap reached — assistant paused.' }]);
   });
 
   it('(b) warningTriggered:true,canProceed:true → exactly one warning event then proceeds', async () => {

@@ -302,8 +302,13 @@ export class AssistService {
     for (let loop = 0; loop < MAX_DISPATCH_LOOPS; loop++) {
       const budgetVerdict = await this.budgetGate.verdict(orgId);
       if (budgetVerdict && budgetVerdict.configured && !budgetVerdict.canProceed) {
-        this.stream.emitError(sink, assistantMsg.id, 'BUDGET_EXCEEDED', `${budgetVerdict.blockedBy ?? 'Budget'} cap reached — assistant paused.`);
-        this.stream.emitDone(sink, assistantMsg.id);
+        const budgetMsg = `${budgetVerdict.blockedBy ?? 'Budget'} cap reached — assistant paused.`;
+        this.stream.emitError(sink, assistantMsg.id, 'BUDGET_EXCEEDED', budgetMsg);
+        // Persist an error block + finalize so the placeholder assistant message
+        // isn't left empty/orphaned (same class as the SSE-disconnect path).
+        // finalizeAssistantMessage emits done + closes the sink. (F7-budget-orphan)
+        blocks.push({ kind: 'error', code: 'BUDGET_EXCEEDED', message: budgetMsg });
+        await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, sink);
         return;
       }
       if (budgetVerdict && budgetVerdict.warningTriggered && !warnedThisMessage) {

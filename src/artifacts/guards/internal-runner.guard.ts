@@ -68,7 +68,11 @@ export class InternalRunnerGuard implements CanActivate {
     const result = verifyInternalHmac(expectedToken as string, request.method ?? 'POST', signedPath, ts, sig);
     if (result !== HmacVerifyResult.VALID) {
       this.logger.warn(`InternalRunnerGuard: HMAC ${result} from ${request.ip ?? 'unknown'} — ${request.method ?? '?'} ${request.url ?? '?'}`);
-      throw new UnauthorizedException(`HMAC verification failed: ${result}`);
+      // Don't echo the specific result to the caller: EXPIRED vs INVALID is a
+      // replay/timing oracle (tells a prober whether their timestamp was in the
+      // window vs the signature was wrong). The detail stays in the WARN log
+      // above for ops. (F5-FU1)
+      throw new UnauthorizedException('HMAC verification failed');
     }
 
     this.logger.log(`${request.method ?? '?'} ${request.url ?? '?'} from ${request.ip ?? 'unknown'}`);

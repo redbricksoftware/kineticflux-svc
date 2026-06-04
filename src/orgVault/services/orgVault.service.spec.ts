@@ -2680,7 +2680,7 @@ describe('OrgVaultService', () => {
         vaultPath: `${ORG_ID}/ref-phase1-missing`,
       });
 
-      h.vaultClient.kvReadVersion.mockRejectedValueOnce(new NotFoundException(`Vault has no data at path "${ref.vaultPath}"`));
+      h.vaultClient.kvReadVersion.mockRejectedValueOnce(new NotFoundException('Vault has no data at the requested path'));
 
       const rejection = await h.service.resolveSecretsForRun(RUN_ID, [ref.secretRefId], {}).then(
         () => {
@@ -2712,7 +2712,7 @@ describe('OrgVaultService', () => {
         kekVersion: undefined,
         vaultPath: `${ORG_ID}/ref-phase1-leak`,
       });
-      h.vaultClient.kvReadVersion.mockRejectedValueOnce(new NotFoundException(`Vault has no data at path "${ref.vaultPath}"`));
+      h.vaultClient.kvReadVersion.mockRejectedValueOnce(new NotFoundException('Vault has no data at the requested path'));
 
       let captured: unknown = null;
       try {
@@ -2746,7 +2746,7 @@ describe('OrgVaultService', () => {
 
       // transitDecrypt succeeds (returns a buffer), kvReadVersion 404s.
       h.vaultClient.transitDecrypt.mockResolvedValueOnce(Buffer.from(buildInnerBlob(Buffer.alloc(32, 0xaa), K_DERIVED), 'utf8'));
-      h.vaultClient.kvReadVersion.mockRejectedValueOnce(new NotFoundException(`Vault has no data at path "${ref.vaultPath}"`));
+      h.vaultClient.kvReadVersion.mockRejectedValueOnce(new NotFoundException('Vault has no data at the requested path'));
 
       const rejection = await h.service.resolveSecretsForRun(RUN_ID, [ref.secretRefId], {}).then(
         () => {
@@ -2782,7 +2782,7 @@ describe('OrgVaultService', () => {
         vaultPath: `${ORG_ID}/ref-phase2-leak`,
       });
       h.vaultClient.transitDecrypt.mockResolvedValueOnce(Buffer.from(buildInnerBlob(Buffer.alloc(32, 0xaa), K_DERIVED), 'utf8'));
-      h.vaultClient.kvReadVersion.mockRejectedValueOnce(new NotFoundException(`Vault has no data at path "${ref.vaultPath}"`));
+      h.vaultClient.kvReadVersion.mockRejectedValueOnce(new NotFoundException('Vault has no data at the requested path'));
 
       let captured: unknown = null;
       try {
