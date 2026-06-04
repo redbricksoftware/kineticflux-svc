@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, InternalServerErrorException, Logger, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, InternalServerErrorException, Logger, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, LessThan, Not, Repository } from 'typeorm';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -1703,6 +1703,26 @@ export class OrgVaultService {
     // spec §5.2 step 4a.
     const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
     const refs = secretRefIds.length > 0 ? await this.secretRefRead.find({ where: { secretRefId: In(secretRefIds), organizationId: orgId } }) : [];
+
+    // svc-flows-runs-6: fail fast on missing / cross-org refs. The SQL predicate
+    // above already prevents any cross-org VALUE leak (correct), but a requested
+    // ref that is absent or belongs to another org is silently filtered out — the
+    // result map would then omit it and the runner executes with `undefined` for
+    // that secret input, failing opaquely deep inside a component. Surface a clear
+    // typed error (listing the missing ids) at resolve time instead. Pairs with
+    // svc-flows-runs-3, which prevents new bad bindings from being persisted.
+    // Compare against the DEDUPED requested set — the DTO does not enforce
+    // ArrayUnique, so a duplicate id must not false-positive as "missing".
+    const requestedIds = [...new Set(secretRefIds)];
+    const foundIds = new Set(refs.map((r) => r.secretRefId));
+    const missingIds = requestedIds.filter((id) => !foundIds.has(id));
+    if (missingIds.length > 0) {
+      throw new BadRequestException({
+        code: 'SECRET_REF_NOT_FOUND',
+        message: 'One or more secretRefIds not found in this organization',
+        missingIds,
+      });
+    }
 
     // Pre-pass: assert no per-ref org-mismatch and no MIGRATING ref.
     for (const ref of refs) {

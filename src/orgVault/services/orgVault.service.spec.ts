@@ -2656,12 +2656,51 @@ describe('OrgVaultService', () => {
     it('SecretRef lookup is scoped by organizationId (defense-in-depth)', async () => {
       h.seedActiveOrg(ORG_ID);
       h.seedFlowRun({ flowRunId: RUN_ID, organizationId: ORG_ID });
-      h.repos.secretRefRead.find.mockResolvedValue([]);
+      h.kDerivedCache.setCurrent(ORG_ID, { kDerived: K_DERIVED, kekVersion: KEK_VERSION, populatedAt: new Date(), populatedBy: 'initialize' });
+      // Seed the requested ref so the resolve completes (svc-flows-runs-6 now
+      // throws SECRET_REF_NOT_FOUND when a requested id is absent).
+      const dek = Buffer.alloc(32, 0xaa);
+      h.seedSecretRef(ORG_ID, {
+        secretRefId: 'ref-x',
+        migrationState: SecretRefMigrationStateENUM.PHASE2,
+        wrappedDek: 'vault:v1:WRAPPED_X',
+        kekVersion: KEK_VERSION,
+        vaultPath: `${ORG_ID}/ref-x`,
+      });
+      h.vaultClient.transitDecrypt.mockResolvedValueOnce(Buffer.from(buildInnerBlob(dek, K_DERIVED), 'utf8'));
+      h.vaultClient.kvReadVersion.mockResolvedValueOnce({ value: buildValueCt('v', dek), version: 2 });
 
       await h.service.resolveSecretsForRun(RUN_ID, ['ref-x'], {});
 
       const findArg = (h.repos.secretRefRead.find.mock.calls[0]?.[0] ?? {}) as { where?: { organizationId?: string } };
       expect(findArg.where?.organizationId).toBe(ORG_ID);
+    });
+
+    it('throws 400 SECRET_REF_NOT_FOUND (with missing ids) when a requested ref is absent or cross-org (svc-flows-runs-6)', async () => {
+      h.seedActiveOrg(ORG_ID);
+      h.seedFlowRun({ flowRunId: RUN_ID, organizationId: ORG_ID });
+      // Only ref-present exists in this org; ref-missing does not (deleted / cross-org).
+      h.kDerivedCache.setCurrent(ORG_ID, { kDerived: K_DERIVED, kekVersion: KEK_VERSION, populatedAt: new Date(), populatedBy: 'initialize' });
+      const dek = Buffer.alloc(32, 0xaa);
+      h.seedSecretRef(ORG_ID, {
+        secretRefId: 'ref-present',
+        migrationState: SecretRefMigrationStateENUM.PHASE2,
+        wrappedDek: 'vault:v1:WRAPPED_P',
+        kekVersion: KEK_VERSION,
+        vaultPath: `${ORG_ID}/ref-present`,
+      });
+      h.vaultClient.transitDecrypt.mockResolvedValue(Buffer.from(buildInnerBlob(dek, K_DERIVED), 'utf8'));
+      h.vaultClient.kvReadVersion.mockResolvedValue({ value: buildValueCt('v', dek), version: 2 });
+
+      const rejection = await h.service.resolveSecretsForRun(RUN_ID, ['ref-present', 'ref-missing'], {}).then(
+        () => {
+          throw new Error('expected rejection');
+        },
+        (e: unknown) => e as { status?: number; response?: { code?: string; missingIds?: string[] } },
+      );
+      expect(rejection.status).toBe(400);
+      expect(rejection.response?.code).toBe('SECRET_REF_NOT_FOUND');
+      expect(rejection.response?.missingIds).toEqual(['ref-missing']);
     });
 
     // -----------------------------------------------------------------------
