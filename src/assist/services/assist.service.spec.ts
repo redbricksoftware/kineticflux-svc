@@ -1634,6 +1634,63 @@ describe('AssistService — sendUserMessage budget gate', () => {
     await expect(svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink)).rejects.toThrow('anthropic exploded');
     expect(release).toHaveBeenCalledWith('org-1', 'r-99');
   });
+
+  // ASMISC-2-GAP2: on a SUCCESSFUL turn the actual spend is recorded via the
+  // usage pipeline (finalizeAssistantMessage → MESSAGE_COMPLETED). The pre-turn
+  // reservation must be released so reserved_cents + total_cost_cents don't
+  // double-count the spend during the reservation's TTL window. Release was
+  // previously only wired on the abort/stream-error paths, so a successful turn
+  // left the hold alive until TTL.
+  it('(f) successful turn releases the reservation after usage is recorded — ASMISC-2-GAP2', async () => {
+    const release = jest.fn().mockResolvedValue(undefined);
+    const budgetGate = { reserve: jest.fn().mockResolvedValue({ reservationId: 'r-ok', warningTriggered: false }), release };
+    const svc = buildSvc(budgetGate);
+    anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
+    const sink = fakeSink();
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink);
+    // Turn completed (done emitted) AND the reservation was freed.
+    expect(sink.events.at(-1)?.type).toBe('done');
+    expect(release).toHaveBeenCalledWith('org-1', 'r-ok');
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('(g) form-prompt suspend releases the reservation after usage is recorded — ASMISC-2-GAP2', async () => {
+    const release = jest.fn().mockResolvedValue(undefined);
+    const budgetGate = { reserve: jest.fn().mockResolvedValue({ reservationId: 'r-form', warningTriggered: false }), release };
+    const svc = buildSvc(budgetGate);
+    anthropicMock.messages.stream.mockReturnValueOnce(
+      asyncIterable([
+        {
+          type: 'content_block_start',
+          content_block: {
+            type: 'tool_use',
+            id: 'tu-form',
+            name: AssistToolNameENUM.REQUEST_USER_INPUT,
+            input: { fields: [{ name: 'apiKey', label: 'API Key', kind: 'secret', required: true }] },
+          },
+        },
+        { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+      ]),
+    );
+    const sink = fakeSink();
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'connect to slack' }, sink);
+    // The turn suspended on a form-prompt (usage finalized) — the hold must be freed.
+    expect(sink.events.find((e) => e.type === 'form-prompt')).toBeTruthy();
+    expect(release).toHaveBeenCalledWith('org-1', 'r-form');
+  });
+
+  it('(h) a release that rejects does not surface into the response path — ASMISC-2-GAP2', async () => {
+    const release = jest.fn().mockRejectedValue(new Error('token-svc down'));
+    const budgetGate = { reserve: jest.fn().mockResolvedValue({ reservationId: 'r-throw', warningTriggered: false }), release };
+    const svc = buildSvc(budgetGate);
+    anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
+    const sink = fakeSink();
+    // The turn must complete cleanly even though release() rejected (BudgetGate
+    // swallows its own errors, but the call site must also not await-throw).
+    await expect(svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink)).resolves.toBeUndefined();
+    expect(sink.events.at(-1)?.type).toBe('done');
+    expect(release).toHaveBeenCalledWith('org-1', 'r-throw');
+  });
 });
 
 describe('AssistService.buildClient', () => {
@@ -1707,9 +1764,7 @@ describe('AssistService — toAnthropicMessages (ASMISC-14)', () => {
   });
 
   it('still emits a TOOL row that carries a real tool-result', () => {
-    const rows = [
-      { role: AssistMessageRoleENUM.TOOL, blocks: [{ kind: 'tool-result', callId: 'c1', result: { ok: true } }] },
-    ] as unknown as AssistMessage[];
+    const rows = [{ role: AssistMessageRoleENUM.TOOL, blocks: [{ kind: 'tool-result', callId: 'c1', result: { ok: true } }] }] as unknown as AssistMessage[];
     const out = toMessages(rows);
     expect(out).toHaveLength(1);
     expect(out[0].role).toBe('user');

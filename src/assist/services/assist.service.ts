@@ -341,284 +341,315 @@ export class AssistService {
       throw e;
     }
 
-    // Tool dispatch loop
-    let pendingMessages = this.toAnthropicMessages(allMsgs);
-    for (let loop = 0; loop < MAX_DISPATCH_LOOPS; loop++) {
-      this.logger.log(`sendUserMessage: anthropic stream iter=${loop} pendingMessages=${pendingMessages.length}`);
-      const systemContent = resolved.provider === AssistProviderENUM.OLLAMA ? ([{ type: 'text', text: systemPrompt }] as never) : ([{ type: 'text', text: systemPrompt, cache_control: { type: 'ephemeral' } }] as never);
-      const stream = anthropic.messages.stream(
-        {
-          model: resolved.modelId,
-          max_tokens: 4096,
-          system: systemContent,
-          tools: this.buildAnthropicToolsManifest('flow') as never,
-          messages: pendingMessages as never,
-        },
-        // Stream lifecycle (W15): wire the turn-level AbortController so a
-        // client disconnect (sink.close → abortCtrl.abort) terminates the
-        // Anthropic stream without exhausting tokens. The SDK timeout (90 s)
-        // caps wall-clock per-loop-iteration to prevent zombie streams when
-        // Anthropic is slow.
-        { signal: abortCtrl.signal, timeout: 90_000 },
-      );
+    // ASMISC-2-GAP2: release the reservation on EVERY terminal path below — not
+    // just abort/stream-error. The pre-turn hold's only job is pre-authorization;
+    // once the dispatch loop ends (success, form-prompt suspend, abort, or error)
+    // the ACTUAL spend has either been recorded via finalizeAssistantMessage
+    // (→ MESSAGE_COMPLETED → usage pipeline) or there was nothing to spend, so the
+    // hold MUST be freed. Leaving it held until its TTL double-counts the spend
+    // (reserved_cents + total_cost_cents) and causes false budget blocks for
+    // high-frequency Assist users. release() is idempotent + fire-and-forget and
+    // swallows its own errors, so the finally never surfaces into the response
+    // path. Success was the previously-missing case.
+    try {
+      // Tool dispatch loop
+      let pendingMessages = this.toAnthropicMessages(allMsgs);
+      for (let loop = 0; loop < MAX_DISPATCH_LOOPS; loop++) {
+        this.logger.log(`sendUserMessage: anthropic stream iter=${loop} pendingMessages=${pendingMessages.length}`);
+        const systemContent = resolved.provider === AssistProviderENUM.OLLAMA ? ([{ type: 'text', text: systemPrompt }] as never) : ([{ type: 'text', text: systemPrompt, cache_control: { type: 'ephemeral' } }] as never);
+        const stream = anthropic.messages.stream(
+          {
+            model: resolved.modelId,
+            max_tokens: 4096,
+            system: systemContent,
+            tools: this.buildAnthropicToolsManifest('flow') as never,
+            messages: pendingMessages as never,
+          },
+          // Stream lifecycle (W15): wire the turn-level AbortController so a
+          // client disconnect (sink.close → abortCtrl.abort) terminates the
+          // Anthropic stream without exhausting tokens. The SDK timeout (90 s)
+          // caps wall-clock per-loop-iteration to prevent zombie streams when
+          // Anthropic is slow.
+          { signal: abortCtrl.signal, timeout: 90_000 },
+        );
 
-      let currentText = '';
-      const toolUsesThisLoop: Array<{ id: string; name: string; input: unknown }> = [];
-      // For tool_use blocks, content_block_start carries `input: {}`; the real
-      // payload arrives chunked via content_block_delta { type: 'input_json_delta' }.
-      // We accumulate per-index, parse on content_block_stop, then emit + dispatch.
-      // Some test fakes still pass the full input on content_block_start — we
-      // honor that by treating it as a seed and only parsing the accumulated
-      // JSON when at least one delta was received.
-      const pendingToolUses = new Map<number, { id: string; name: string; seedInput: unknown; partialJson: string; emitted: boolean }>();
+        let currentText = '';
+        const toolUsesThisLoop: Array<{ id: string; name: string; input: unknown }> = [];
+        // For tool_use blocks, content_block_start carries `input: {}`; the real
+        // payload arrives chunked via content_block_delta { type: 'input_json_delta' }.
+        // We accumulate per-index, parse on content_block_stop, then emit + dispatch.
+        // Some test fakes still pass the full input on content_block_start — we
+        // honor that by treating it as a seed and only parsing the accumulated
+        // JSON when at least one delta was received.
+        const pendingToolUses = new Map<number, { id: string; name: string; seedInput: unknown; partialJson: string; emitted: boolean }>();
 
-      try {
-        for await (const ev of stream as AsyncIterable<{
-          type: string;
-          [k: string]: unknown;
-        }>) {
-          if (ev.type === 'content_block_delta' && (ev.delta as { type: string; text?: string }).type === 'text_delta') {
-            const delta = (ev.delta as { text: string }).text;
-            currentText += delta;
-            this.stream.emitTextDelta(sink, assistantMsg.id, delta);
-          } else if (ev.type === 'content_block_delta' && (ev.delta as { type: string }).type === 'input_json_delta') {
-            const idx = (ev.index as number | undefined) ?? 0;
-            const slot = pendingToolUses.get(idx);
-            if (slot) {
-              slot.partialJson += (ev.delta as { partial_json?: string }).partial_json ?? '';
-            }
-          } else if (ev.type === 'content_block_start' && (ev.content_block as { type: string }).type === 'tool_use') {
-            const tu = ev.content_block as { id: string; name: string; input: unknown };
-            const idx = (ev.index as number | undefined) ?? pendingToolUses.size;
-            pendingToolUses.set(idx, { id: tu.id, name: tu.name, seedInput: tu.input, partialJson: '', emitted: false });
-          } else if (ev.type === 'content_block_stop') {
-            const idx = (ev.index as number | undefined) ?? -1;
-            const slot = pendingToolUses.get(idx);
-            if (slot && !slot.emitted) {
-              slot.emitted = true;
-              const input = slot.partialJson.length > 0 ? this.safeParseToolInput(slot.partialJson, slot.name) : slot.seedInput;
-              toolUsesThisLoop.push({ id: slot.id, name: slot.name, input });
-              // Defense-in-depth (P0.1): a misbehaving model can put a raw
-              // secret-shaped string in a tool argument (e.g. credsJson.apiKey).
-              // Scrub those leaves before the value reaches the browser SSE
-              // channel — the REAL `input` stays in toolUsesThisLoop for dispatch.
-              this.stream.emitToolCall(sink, assistantMsg.id, slot.id, slot.name as AssistToolNameENUM, redactSecretsDeep(input));
-            }
-          } else if (ev.type === 'message_stop') {
-            const usage = ev.usage as
-              | {
-                  input_tokens: number;
-                  output_tokens: number;
-                  cache_creation_input_tokens?: number;
-                  cache_read_input_tokens?: number;
-                }
-              | undefined;
-            if (usage) {
-              totalInputTokens += usage.input_tokens;
-              totalOutputTokens += usage.output_tokens;
-              totalCacheCreationTokens += usage.cache_creation_input_tokens ?? 0;
-              totalCacheReadTokens += usage.cache_read_input_tokens ?? 0;
+        try {
+          for await (const ev of stream as AsyncIterable<{
+            type: string;
+            [k: string]: unknown;
+          }>) {
+            if (ev.type === 'content_block_delta' && (ev.delta as { type: string; text?: string }).type === 'text_delta') {
+              const delta = (ev.delta as { text: string }).text;
+              currentText += delta;
+              this.stream.emitTextDelta(sink, assistantMsg.id, delta);
+            } else if (ev.type === 'content_block_delta' && (ev.delta as { type: string }).type === 'input_json_delta') {
+              const idx = (ev.index as number | undefined) ?? 0;
+              const slot = pendingToolUses.get(idx);
+              if (slot) {
+                slot.partialJson += (ev.delta as { partial_json?: string }).partial_json ?? '';
+              }
+            } else if (ev.type === 'content_block_start' && (ev.content_block as { type: string }).type === 'tool_use') {
+              const tu = ev.content_block as { id: string; name: string; input: unknown };
+              const idx = (ev.index as number | undefined) ?? pendingToolUses.size;
+              pendingToolUses.set(idx, { id: tu.id, name: tu.name, seedInput: tu.input, partialJson: '', emitted: false });
+            } else if (ev.type === 'content_block_stop') {
+              const idx = (ev.index as number | undefined) ?? -1;
+              const slot = pendingToolUses.get(idx);
+              if (slot && !slot.emitted) {
+                slot.emitted = true;
+                const input = slot.partialJson.length > 0 ? this.safeParseToolInput(slot.partialJson, slot.name) : slot.seedInput;
+                toolUsesThisLoop.push({ id: slot.id, name: slot.name, input });
+                // Defense-in-depth (P0.1): a misbehaving model can put a raw
+                // secret-shaped string in a tool argument (e.g. credsJson.apiKey).
+                // Scrub those leaves before the value reaches the browser SSE
+                // channel — the REAL `input` stays in toolUsesThisLoop for dispatch.
+                this.stream.emitToolCall(sink, assistantMsg.id, slot.id, slot.name as AssistToolNameENUM, redactSecretsDeep(input));
+              }
+            } else if (ev.type === 'message_stop') {
+              const usage = ev.usage as
+                | {
+                    input_tokens: number;
+                    output_tokens: number;
+                    cache_creation_input_tokens?: number;
+                    cache_read_input_tokens?: number;
+                  }
+                | undefined;
+              if (usage) {
+                totalInputTokens += usage.input_tokens;
+                totalOutputTokens += usage.output_tokens;
+                totalCacheCreationTokens += usage.cache_creation_input_tokens ?? 0;
+                totalCacheReadTokens += usage.cache_read_input_tokens ?? 0;
+              }
             }
           }
-        }
-        // Some streams omit content_block_stop in the synthetic event list.
-        // Flush any pending tool_uses that haven't been emitted yet.
-        for (const slot of pendingToolUses.values()) {
-          if (slot.emitted) continue;
-          const input = slot.partialJson.length > 0 ? this.safeParseToolInput(slot.partialJson, slot.name) : slot.seedInput;
-          toolUsesThisLoop.push({ id: slot.id, name: slot.name, input });
-          // See note above — redact secret-shaped leaves before the SSE emit.
-          this.stream.emitToolCall(sink, assistantMsg.id, slot.id, slot.name as AssistToolNameENUM, redactSecretsDeep(input));
-          slot.emitted = true;
-        }
-      } catch (e) {
-        const err = e instanceof Error ? e : new Error(String(e));
-        if (abortCtrl.signal.aborted) {
-          // Client disconnected mid-stream (W15 abort): sink.close fired
-          // abortCtrl.abort, so the Anthropic stream rejected here. Without this
-          // branch the placeholder assistant message (persisted above) is left
-          // empty and orphaned. Persist any text streamed before the break, then
-          // finalize — or delete the row if nothing was produced — so the
-          // conversation never carries a blank assistant turn. Swallow the abort:
-          // the client is gone and the sink is already closed (emits are no-ops).
-          if (currentText) blocks.push({ kind: 'text', text: currentText });
-          if (blocks.length > 0) {
-            await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, sink);
-          } else {
-            await this.msgRepo.delete({ id: assistantMsg.id, organizationId: orgId });
+          // Some streams omit content_block_stop in the synthetic event list.
+          // Flush any pending tool_uses that haven't been emitted yet.
+          for (const slot of pendingToolUses.values()) {
+            if (slot.emitted) continue;
+            const input = slot.partialJson.length > 0 ? this.safeParseToolInput(slot.partialJson, slot.name) : slot.seedInput;
+            toolUsesThisLoop.push({ id: slot.id, name: slot.name, input });
+            // See note above — redact secret-shaped leaves before the SSE emit.
+            this.stream.emitToolCall(sink, assistantMsg.id, slot.id, slot.name as AssistToolNameENUM, redactSecretsDeep(input));
+            slot.emitted = true;
           }
-          // ASMISC-2: the reserved-but-unused budget for this aborted turn is
-          // released so a client disconnect can't permanently shrink the org's
-          // remaining cap. Fire-and-forget; token-svc TTL reaps a failed release.
-          await this.budgetGate.release(orgId, budgetReservationId);
-          this.logger.log(`sendUserMessage: stream aborted (client disconnect) iter=${loop} — finalized ${blocks.length} partial block(s)`);
-          return;
+        } catch (e) {
+          const err = e instanceof Error ? e : new Error(String(e));
+          if (abortCtrl.signal.aborted) {
+            // Client disconnected mid-stream (W15 abort): sink.close fired
+            // abortCtrl.abort, so the Anthropic stream rejected here. Without this
+            // branch the placeholder assistant message (persisted above) is left
+            // empty and orphaned. Persist any text streamed before the break, then
+            // finalize — or delete the row if nothing was produced — so the
+            // conversation never carries a blank assistant turn. Swallow the abort:
+            // the client is gone and the sink is already closed (emits are no-ops).
+            if (currentText) blocks.push({ kind: 'text', text: currentText });
+            if (blocks.length > 0) {
+              await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, sink);
+            } else {
+              await this.msgRepo.delete({ id: assistantMsg.id, organizationId: orgId });
+            }
+            // ASMISC-2 / ASMISC-2-GAP2: the reserved-but-unused budget for this
+            // aborted turn is released by the enclosing finally (covers every
+            // terminal path, success included), so a client disconnect can't
+            // permanently shrink the org's remaining cap.
+            this.logger.log(`sendUserMessage: stream aborted (client disconnect) iter=${loop} — finalized ${blocks.length} partial block(s)`);
+            return;
+          }
+          // ASMISC-2 / ASMISC-2-GAP2: stream error before usage was recorded —
+          // the enclosing finally releases the reservation so a transient
+          // Anthropic failure doesn't leak cap.
+          this.logger.error(`sendUserMessage: anthropic stream error iter=${loop} model=${resolved.modelId} msg=${err.message}`, err.stack);
+          throw err;
         }
-        // ASMISC-2: stream error before usage was recorded — release the
-        // reservation so a transient Anthropic failure doesn't leak cap.
-        await this.budgetGate.release(orgId, budgetReservationId);
-        this.logger.error(`sendUserMessage: anthropic stream error iter=${loop} model=${resolved.modelId} msg=${err.message}`, err.stack);
-        throw err;
+
+        this.logger.log(`sendUserMessage: iter=${loop} done text=${currentText.length}c tools=${toolUsesThisLoop.length}` + (toolUsesThisLoop.length > 0 ? ` toolNames=[${toolUsesThisLoop.map((t) => t.name).join(',')}]` : ''));
+        if (currentText) blocks.push({ kind: 'text', text: currentText });
+        for (const tu of toolUsesThisLoop) {
+          blocks.push({
+            kind: 'tool-call',
+            callId: tu.id,
+            toolName: tu.name as AssistToolNameENUM,
+            // Persist a redacted copy of the args (P0.1) so a raw secret-shaped
+            // value can never land in the conversation DB. Dispatch below still
+            // uses the real `tu.input`.
+            args: redactSecretsDeep(tu.input),
+          });
+        }
+
+        if (toolUsesThisLoop.length === 0) {
+          break; // no more tool calls — final text reached
+        }
+
+        // Dispatch each tool call.
+        const toolResults: Array<{ tool_use_id: string; content: unknown }> = [];
+        for (const tu of toolUsesThisLoop) {
+          // tu.name is an LLM-provided string; compare against the enum's string value.
+          const tool = ASSIST_TOOLS.find((t) => (t.name as string) === tu.name);
+          if (!tool) {
+            const err = `unknown tool: ${tu.name}`;
+            blocks.push({ kind: 'error', code: 'unknown_tool', message: err });
+            // Persist a synthesized tool-result so that on subsequent turns the
+            // replay of this assistant message satisfies Anthropic's pairing
+            // rule (every tool_use must be followed by a tool_result).
+            blocks.push({ kind: 'tool-result', callId: tu.id, result: { error: err } });
+            toolResults.push({ tool_use_id: tu.id, content: JSON.stringify({ error: err }) });
+            continue;
+          }
+          try {
+            const parsed = tool.inputSchema.parse(tu.input);
+            let result = await tool.handler(parsed, this.buildToolContext(orgId, actorUserId, flowId, conv.id, assistantMsg.id, workingFlowData, sink));
+            // Validate the handler's return shape against the tool's outputSchema.
+            // On parse failure, surface a tool_error (keeps the turn alive) and
+            // skip emitting a malformed tool-result to Anthropic.
+            if (tool.outputSchema && !isDeferredResult(result)) {
+              const parsed2 = tool.outputSchema.safeParse(result);
+              if (!parsed2.success) {
+                const errMsg = `outputSchema validation failed for ${tu.name}: ${parsed2.error.message}`;
+                this.logger.warn(errMsg, { toolName: tu.name });
+                blocks.push({ kind: 'error', code: 'tool_output_invalid', message: errMsg });
+                blocks.push({ kind: 'tool-result', callId: tu.id, result: { error: errMsg } });
+                this.stream.emitError(sink, assistantMsg.id, 'tool_output_invalid', errMsg);
+                toolResults.push({ tool_use_id: tu.id, content: JSON.stringify({ error: errMsg }) });
+                continue;
+              }
+              result = parsed2.data;
+            }
+            if (isDeferredResult(result)) {
+              // request_user_input — pause the conversation. Persist a
+              // form-prompt block reflecting the parsed form descriptor so
+              // re-loading the conversation surfaces the form again.
+              const form = parsed as AssistFormDescriptor;
+              blocks.push({
+                kind: 'form-prompt',
+                callId: result.callId,
+                form: {
+                  title: form.title,
+                  description: form.description,
+                  submitLabel: form.submitLabel,
+                  fields: form.fields,
+                },
+              });
+              // Persist any workingFlowData mutations made in THIS turn before
+              // the form suspends. Without this, the resume turn would reload
+              // flow.data from disk (line 194) and lose every pre-suspend
+              // add_node / set_field_value — set_field_value calls on the lost
+              // vertex then no-op and the model gives up on the in-flight node.
+              await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id);
+              await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, sink);
+              return;
+            }
+            // Defense-in-depth (P0.1): a tool handler can return data that
+            // contains secret-shaped values (e.g. a connector returning its
+            // resolved credentials). Redact before SSE emit and DB persist so
+            // secrets never reach the browser or the conversation DB.
+            // The unredacted `result` is still passed to toolResults below so
+            // Anthropic's next turn receives the real data.
+            const redactedResult = redactSecretsDeep(result);
+            blocks.push({ kind: 'tool-result', callId: tu.id, result: redactedResult });
+            this.stream.emitToolResult(sink, assistantMsg.id, tu.id, redactedResult);
+            // Mutation tools changed `workingFlowData` — push the new graph to
+            // the canvas via SSE so the user sees per-tool updates accumulate
+            // live. Snapshot is JSON-cloned so subsequent in-place mutations on
+            // workingFlowData don't retroactively edit the SSE payload buffered
+            // for slow consumers.
+            if (MUTATION_TOOL_NAMES.has(tu.name as AssistToolNameENUM)) {
+              const snapshot = JSON.parse(JSON.stringify(workingFlowData)) as FlowGraph;
+              this.stream.emitFlowSnapshot(sink, assistantMsg.id, snapshot);
+            }
+            toolResults.push({ tool_use_id: tu.id, content: JSON.stringify(result) });
+          } catch (e) {
+            // ZodError's raw .message is a JSON-stringified issues array — useful
+            // for code, useless for the model. Reformat as one human/model-
+            // readable line per issue so the actionable refinement messages
+            // (e.g. "malformed UUID — copy-paste...") aren't buried. Bug #8.
+            const message = e instanceof z.ZodError ? formatZodIssuesForModel(e) : (e as Error).message;
+            blocks.push({ kind: 'error', code: 'tool_error', message });
+            blocks.push({ kind: 'tool-result', callId: tu.id, result: { error: message } });
+            toolResults.push({
+              tool_use_id: tu.id,
+              content: JSON.stringify({ error: message }),
+            });
+          }
+        }
+
+        // Append the assistant's tool_use turn + the tool_result turn for next loop.
+        pendingMessages = [
+          ...pendingMessages,
+          {
+            role: 'assistant',
+            content: toolUsesThisLoop.map((tu) => ({
+              type: 'tool_use',
+              id: tu.id,
+              name: tu.name,
+              input: tu.input,
+            })),
+          },
+          {
+            role: 'user',
+            content: toolResults.map((tr) => ({
+              type: 'tool_result',
+              tool_use_id: tr.tool_use_id,
+              content: tr.content,
+            })),
+          },
+        ];
+      }
+      // If the loop ran to the cap (MAX_DISPATCH_LOOPS) and the last iteration
+      // still had pending tool uses, the assistant message has N tool-call blocks
+      // but no final text. Log a warning so ops can detect runaway tool loops.
+      // The message is still finalized below so the turn closes cleanly.
+      if (blocks.length > 0 && !blocks.some((b) => b.kind === 'text')) {
+        this.logger.warn(`dispatch loop cap hit after ${MAX_DISPATCH_LOOPS} iterations without final text`, { flowId, conversationId: conv.id, organizationId: orgId });
       }
 
-      this.logger.log(`sendUserMessage: iter=${loop} done text=${currentText.length}c tools=${toolUsesThisLoop.length}` + (toolUsesThisLoop.length > 0 ? ` toolNames=[${toolUsesThisLoop.map((t) => t.name).join(',')}]` : ''));
-      if (currentText) blocks.push({ kind: 'text', text: currentText });
-      for (const tu of toolUsesThisLoop) {
+      // End-of-turn lint: if this turn called add_node AND the resulting flow
+      // has 2+ nodes but 0 edges, surface a user-visible warning so a partial-
+      // wiring failure (model ran out of iterations on a budget burn — see
+      // bugs #8, #24-B) doesn't render as silent success on the canvas. The
+      // model's own text block may or may not have explained it; this block
+      // makes it unambiguous to the user.
+      const addedNodeThisTurn = blocks.some((b) => b.kind === 'tool-call' && b.toolName === AssistToolNameENUM.ADD_NODE);
+      if (addedNodeThisTurn && workingFlowData.nodes.length >= 2 && workingFlowData.edges.length === 0) {
         blocks.push({
-          kind: 'tool-call',
-          callId: tu.id,
-          toolName: tu.name as AssistToolNameENUM,
-          // Persist a redacted copy of the args (P0.1) so a raw secret-shaped
-          // value can never land in the conversation DB. Dispatch below still
-          // uses the real `tu.input`.
-          args: redactSecretsDeep(tu.input),
+          kind: 'error',
+          code: 'unwired_multi_node_flow',
+          message: `Heads up: the canvas now has ${workingFlowData.nodes.length} nodes but no edges. The flow won't execute until they're connected. Re-prompt Assist to wire them, or drag connections on the canvas.`,
         });
       }
 
-      if (toolUsesThisLoop.length === 0) {
-        break; // no more tool calls — final text reached
+      // Loop ended without deferral. Persist mutated flow if changed.
+      await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id);
+      await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, sink);
+    } finally {
+      // ASMISC-2-GAP2: free the pre-turn reservation now that the turn has
+      // reached a terminal state. The real spend was recorded by
+      // finalizeAssistantMessage on the success/suspend paths (and the abort
+      // path persists/deletes before returning), so keeping the hold alive would
+      // double-count against the org's cap until the reservation TTL reaps it.
+      // release() is idempotent (no-op on a null id / unknown id). No-op when the
+      // reservation fail-opened (budgetReservationId === null).
+      //
+      // Belt-and-braces: BudgetGate.release already swallows its own errors, but
+      // we ALSO guard here so a contract regression in release() can never throw
+      // out of this finally and mask the turn's real outcome (or, on the error
+      // path, replace the original error). A failed release is at worst a brief
+      // over-reservation that token-svc's TTL reaps — never user-visible.
+      try {
+        await this.budgetGate.release(orgId, budgetReservationId);
+      } catch (releaseErr) {
+        this.logger.warn(`sendUserMessage: budget release failed orgId=${orgId} reservationId=${budgetReservationId ?? 'null'} err=${String(releaseErr)} — reservation will expire via TTL`);
       }
-
-      // Dispatch each tool call.
-      const toolResults: Array<{ tool_use_id: string; content: unknown }> = [];
-      for (const tu of toolUsesThisLoop) {
-        // tu.name is an LLM-provided string; compare against the enum's string value.
-        const tool = ASSIST_TOOLS.find((t) => (t.name as string) === tu.name);
-        if (!tool) {
-          const err = `unknown tool: ${tu.name}`;
-          blocks.push({ kind: 'error', code: 'unknown_tool', message: err });
-          // Persist a synthesized tool-result so that on subsequent turns the
-          // replay of this assistant message satisfies Anthropic's pairing
-          // rule (every tool_use must be followed by a tool_result).
-          blocks.push({ kind: 'tool-result', callId: tu.id, result: { error: err } });
-          toolResults.push({ tool_use_id: tu.id, content: JSON.stringify({ error: err }) });
-          continue;
-        }
-        try {
-          const parsed = tool.inputSchema.parse(tu.input);
-          let result = await tool.handler(parsed, this.buildToolContext(orgId, actorUserId, flowId, conv.id, assistantMsg.id, workingFlowData, sink));
-          // Validate the handler's return shape against the tool's outputSchema.
-          // On parse failure, surface a tool_error (keeps the turn alive) and
-          // skip emitting a malformed tool-result to Anthropic.
-          if (tool.outputSchema && !isDeferredResult(result)) {
-            const parsed2 = tool.outputSchema.safeParse(result);
-            if (!parsed2.success) {
-              const errMsg = `outputSchema validation failed for ${tu.name}: ${parsed2.error.message}`;
-              this.logger.warn(errMsg, { toolName: tu.name });
-              blocks.push({ kind: 'error', code: 'tool_output_invalid', message: errMsg });
-              blocks.push({ kind: 'tool-result', callId: tu.id, result: { error: errMsg } });
-              this.stream.emitError(sink, assistantMsg.id, 'tool_output_invalid', errMsg);
-              toolResults.push({ tool_use_id: tu.id, content: JSON.stringify({ error: errMsg }) });
-              continue;
-            }
-            result = parsed2.data;
-          }
-          if (isDeferredResult(result)) {
-            // request_user_input — pause the conversation. Persist a
-            // form-prompt block reflecting the parsed form descriptor so
-            // re-loading the conversation surfaces the form again.
-            const form = parsed as AssistFormDescriptor;
-            blocks.push({
-              kind: 'form-prompt',
-              callId: result.callId,
-              form: {
-                title: form.title,
-                description: form.description,
-                submitLabel: form.submitLabel,
-                fields: form.fields,
-              },
-            });
-            // Persist any workingFlowData mutations made in THIS turn before
-            // the form suspends. Without this, the resume turn would reload
-            // flow.data from disk (line 194) and lose every pre-suspend
-            // add_node / set_field_value — set_field_value calls on the lost
-            // vertex then no-op and the model gives up on the in-flight node.
-            await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id);
-            await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, sink);
-            return;
-          }
-          // Defense-in-depth (P0.1): a tool handler can return data that
-          // contains secret-shaped values (e.g. a connector returning its
-          // resolved credentials). Redact before SSE emit and DB persist so
-          // secrets never reach the browser or the conversation DB.
-          // The unredacted `result` is still passed to toolResults below so
-          // Anthropic's next turn receives the real data.
-          const redactedResult = redactSecretsDeep(result);
-          blocks.push({ kind: 'tool-result', callId: tu.id, result: redactedResult });
-          this.stream.emitToolResult(sink, assistantMsg.id, tu.id, redactedResult);
-          // Mutation tools changed `workingFlowData` — push the new graph to
-          // the canvas via SSE so the user sees per-tool updates accumulate
-          // live. Snapshot is JSON-cloned so subsequent in-place mutations on
-          // workingFlowData don't retroactively edit the SSE payload buffered
-          // for slow consumers.
-          if (MUTATION_TOOL_NAMES.has(tu.name as AssistToolNameENUM)) {
-            const snapshot = JSON.parse(JSON.stringify(workingFlowData)) as FlowGraph;
-            this.stream.emitFlowSnapshot(sink, assistantMsg.id, snapshot);
-          }
-          toolResults.push({ tool_use_id: tu.id, content: JSON.stringify(result) });
-        } catch (e) {
-          // ZodError's raw .message is a JSON-stringified issues array — useful
-          // for code, useless for the model. Reformat as one human/model-
-          // readable line per issue so the actionable refinement messages
-          // (e.g. "malformed UUID — copy-paste...") aren't buried. Bug #8.
-          const message = e instanceof z.ZodError ? formatZodIssuesForModel(e) : (e as Error).message;
-          blocks.push({ kind: 'error', code: 'tool_error', message });
-          blocks.push({ kind: 'tool-result', callId: tu.id, result: { error: message } });
-          toolResults.push({
-            tool_use_id: tu.id,
-            content: JSON.stringify({ error: message }),
-          });
-        }
-      }
-
-      // Append the assistant's tool_use turn + the tool_result turn for next loop.
-      pendingMessages = [
-        ...pendingMessages,
-        {
-          role: 'assistant',
-          content: toolUsesThisLoop.map((tu) => ({
-            type: 'tool_use',
-            id: tu.id,
-            name: tu.name,
-            input: tu.input,
-          })),
-        },
-        {
-          role: 'user',
-          content: toolResults.map((tr) => ({
-            type: 'tool_result',
-            tool_use_id: tr.tool_use_id,
-            content: tr.content,
-          })),
-        },
-      ];
     }
-    // If the loop ran to the cap (MAX_DISPATCH_LOOPS) and the last iteration
-    // still had pending tool uses, the assistant message has N tool-call blocks
-    // but no final text. Log a warning so ops can detect runaway tool loops.
-    // The message is still finalized below so the turn closes cleanly.
-    if (blocks.length > 0 && !blocks.some((b) => b.kind === 'text')) {
-      this.logger.warn(`dispatch loop cap hit after ${MAX_DISPATCH_LOOPS} iterations without final text`, { flowId, conversationId: conv.id, organizationId: orgId });
-    }
-
-    // End-of-turn lint: if this turn called add_node AND the resulting flow
-    // has 2+ nodes but 0 edges, surface a user-visible warning so a partial-
-    // wiring failure (model ran out of iterations on a budget burn — see
-    // bugs #8, #24-B) doesn't render as silent success on the canvas. The
-    // model's own text block may or may not have explained it; this block
-    // makes it unambiguous to the user.
-    const addedNodeThisTurn = blocks.some((b) => b.kind === 'tool-call' && b.toolName === AssistToolNameENUM.ADD_NODE);
-    if (addedNodeThisTurn && workingFlowData.nodes.length >= 2 && workingFlowData.edges.length === 0) {
-      blocks.push({
-        kind: 'error',
-        code: 'unwired_multi_node_flow',
-        message: `Heads up: the canvas now has ${workingFlowData.nodes.length} nodes but no edges. The flow won't execute until they're connected. Re-prompt Assist to wire them, or drag connections on the canvas.`,
-      });
-    }
-
-    // Loop ended without deferral. Persist mutated flow if changed.
-    await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id);
-    await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, sink);
   }
 
   // Writes the in-memory workingFlowData back to the persisted draft and emits
