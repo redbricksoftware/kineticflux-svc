@@ -188,7 +188,7 @@ describe('InternalRunTerminalController', () => {
       runsRepo.findOne.mockResolvedValueOnce(row());
       await controller.postTerminal(flowRunId, body('FAILED'));
 
-      expect(redis.set).toHaveBeenCalledWith(`kf:run-terminal-emitted:${flowRunId}`, '1', 'PX', expect.any(Number), 'NX');
+      expect(redis.set).toHaveBeenCalledWith(`kf:run-terminal-emitted:${flowRunId}:FAILED`, '1', 'PX', expect.any(Number), 'NX');
     });
 
     it('emits the event when redis.set returns OK (marker newly acquired)', async () => {

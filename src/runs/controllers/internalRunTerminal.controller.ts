@@ -76,13 +76,22 @@ export class InternalRunTerminalController {
     // return 204 without re-emitting the event. The 24-hour TTL auto-cleans the
     // marker so storage does not grow unbounded.
     //
+    // KEYED BY (flowRunId, status): the dedup target is a *retried* terminal
+    // POST, which always carries the same status. A run reaches exactly one
+    // terminal status, so in production this is equivalent to keying by
+    // flowRunId alone — but scoping by status avoids suppressing a genuinely
+    // distinct terminal transition for the same run id (e.g. the run-recovered
+    // flow, where a SUCCEEDED terminal must still emit even though a prior
+    // FAILED terminal for that id already emitted). A flowRunId-only marker
+    // would silently swallow that second, different event.
+    //
     // FAIL-OPEN-TO-EMIT: if Redis is unavailable we proceed to emit anyway.
     // A duplicate terminal event is tolerable (all consumers are idempotent);
     // a lost terminal event is not (the DB status is already written, so
     // in-process consumers miss a run-completed/failed/etc. notification).
     // Only suppress the emit when SET definitively returns null (confirmed
     // prior emit — key exists, Redis is healthy).
-    const markerKey = `kf:run-terminal-emitted:${flowRunId}`;
+    const markerKey = `kf:run-terminal-emitted:${flowRunId}:${body.status}`;
     let acquired: string | null;
     try {
       acquired = await this.redis.set(markerKey, '1', 'PX', TERMINAL_EMIT_TTL_MS, 'NX');
