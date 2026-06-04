@@ -275,12 +275,17 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
     return { items: trimmed.map((q) => this.toRead(q, null, null, null)), nextCursor };
   }
 
+  // ASMISC-20: @cross-org: PLATFORM_ADMIN viewing any org's quote — intentional.
+  // The `.comment('@cross-org: …')` marker opts this org-unscoped read out of the
+  // dev-only MissingOrgFilterGuard so admin quote management is testable in
+  // non-prod (NODE_ENV !== 'production') without tripping MissingOrgFilterError.
   async getAny(quoteId: string): Promise<ProServiceQuote | null> {
-    return this.readRepo.findOne({ where: { id: quoteId } });
+    return this.readRepo.createQueryBuilder('q').comment('@cross-org: PLATFORM_ADMIN reads any org quote by id').where('q.id = :quoteId', { quoteId }).getOne();
   }
 
+  // ASMISC-20: @cross-org: PLATFORM_ADMIN patching any org's quote — intentional.
   async patchAdmin(args: { quoteId: string; actorUserId: string; body: UpdateProServiceQuoteDTO }): Promise<ProServiceQuote> {
-    const quote = await this.writeRepo.findOne({ where: { id: args.quoteId } });
+    const quote = await this.writeRepo.createQueryBuilder('q').comment('@cross-org: PLATFORM_ADMIN loads any org quote by id for admin patch').where('q.id = :quoteId', { quoteId: args.quoteId }).getOne();
     if (!quote) throw new NotFoundException('quote_not_found');
 
     let changedAdminNotes = false;
