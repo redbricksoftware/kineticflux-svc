@@ -1,4 +1,4 @@
-import { ForbiddenException } from '@nestjs/common';
+import { NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
@@ -79,9 +79,9 @@ describe('RunEventsService', () => {
       );
     });
 
-    it('throws ForbiddenException when no row matches (wrong org or missing run)', async () => {
+    it('throws NotFoundException (404, "don\'t confirm existence") when no row matches (wrong org or missing run) — svc-flows-runs-9', async () => {
       repo.findOne.mockResolvedValue(null);
-      await expect(svc.assertOwnership('org-1', 'run-1')).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(svc.assertOwnership('org-1', 'run-1')).rejects.toBeInstanceOf(NotFoundException);
     });
   });
 

@@ -83,14 +83,14 @@ describe('FlowRunVertexResults endpoints (e2e)', () => {
       }
     });
 
-    it('returns 403 for cross-org access even with FLOW_READ in own org', async () => {
+    it('returns 404 for cross-org access even with FLOW_READ in own org (svc-flows-runs-9 — "don\'t confirm existence")', async () => {
       const { org: orgA } = await seedOrgAndFlow(ds);
       const { org: orgB, flow: flowB } = await seedOrgAndFlow(ds);
       const runB = await seedFlowRun(ds, orgB.organizationId, flowB.flowId);
       const bootstrapped = await bootstrapTestUser(ds, orgA.organizationId, jwt, [PermissionENUM.FLOW_READ]);
 
       try {
-        await request(httpServer(app)).get(`/organizations/${orgA.organizationId}/runs/${runB.flowRunId}/vertex-results`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(403);
+        await request(httpServer(app)).get(`/organizations/${orgA.organizationId}/runs/${runB.flowRunId}/vertex-results`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(404);
       } finally {
         await ds.getRepository(FlowRunVertexResult).delete({ flowRunId: runB.flowRunId });
         await deleteSeededOrg(ds, orgA.organizationId);

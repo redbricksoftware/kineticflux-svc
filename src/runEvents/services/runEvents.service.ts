@@ -1,4 +1,4 @@
-import { ForbiddenException, Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import type { Response } from 'express';
@@ -51,13 +51,16 @@ export class RunEventsService {
     // shape (no point fetching cross-org rows just to reject them) and because
     // the MissingOrgFilter guard requires an organizationId predicate on every
     // query against tenant-scoped tables. A miss collapses both "wrong org" and
-    // "no such run" into the same 403, which is what the prior code returned.
+    // "no such run" into the same 404 — svc-flows-runs-9 standardizes on the
+    // "don't confirm existence" 404 idiom (the runs detail/list paths already use
+    // 404 for the same condition), so a cross-org probe gets a consistent answer
+    // across every run-scoped route instead of 403 here and 404 there.
     const run = await this.runs.findOne({
       where: { flowRunId, organizationId: orgId },
       select: { flowRunId: true },
     });
     if (!run) {
-      throw new ForbiddenException('flow run not found in org');
+      throw new NotFoundException('flow run not found');
     }
   }
 

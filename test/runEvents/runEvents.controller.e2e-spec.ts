@@ -84,7 +84,7 @@ describe('RunEvents endpoints (e2e)', () => {
       }
     });
 
-    it('returns 403 for cross-org access even with FLOW_READ in own org', async () => {
+    it('returns 404 for cross-org access even with FLOW_READ in own org (svc-flows-runs-9 — "don\'t confirm existence")', async () => {
       const { org: orgA } = await seedOrgAndFlow(ds);
       const { org: orgB, flow: flowB } = await seedOrgAndFlow(ds);
       const runB = await seedFlowRun(ds, orgB.organizationId, flowB.flowId, EMPTY_FLOW_GRAPH);
@@ -92,8 +92,9 @@ describe('RunEvents endpoints (e2e)', () => {
       const bootstrapped = await bootstrapTestUser(ds, orgA.organizationId, jwt, [PermissionENUM.FLOW_READ]);
 
       try {
-        // Try to access orgB's run using orgA's token
-        await request(httpServer(app)).get(`/organizations/${orgA.organizationId}/runs/${runB.flowRunId}/events`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(403);
+        // Try to access orgB's run using orgA's token: the ownership check finds no
+        // run in orgA → 404 (standardized with the runs detail/list paths).
+        await request(httpServer(app)).get(`/organizations/${orgA.organizationId}/runs/${runB.flowRunId}/events`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).expect(404);
       } finally {
         await deleteSeededOrg(ds, orgA.organizationId);
         await deleteSeededOrg(ds, orgB.organizationId);

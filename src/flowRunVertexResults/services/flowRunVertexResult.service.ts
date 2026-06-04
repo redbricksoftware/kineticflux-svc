@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm';
@@ -653,14 +653,15 @@ export class FlowRunVertexResultService {
 
   /** Read-replica: list all per-vertex rows for a run, ordered for the snapshot viewer. */
   async findByRunId(orgId: string, flowRunId: string): Promise<FlowRunVertexResultDTO[]> {
-    // Assert ownership — a miss collapses both "wrong org" and "no such run"
-    // into 403, the same shape as RunEventsService.assertOwnership.
+    // Assert ownership — a miss collapses both "wrong org" and "no such run" into
+    // 404 (svc-flows-runs-9: the "don't confirm existence" idiom, standardized
+    // across every run-scoped route — SSE, vertex-results, and runs detail/list).
     const owns = await this.readRuns.findOne({
       where: { flowRunId, organizationId: orgId },
       select: { flowRunId: true },
     });
     if (!owns) {
-      throw new ForbiddenException('flow run not found in org');
+      throw new NotFoundException('flow run not found');
     }
 
     const rows = await this.readRepo.find({
@@ -682,12 +683,13 @@ export class FlowRunVertexResultService {
    * for pre-feature rows that never had payloads written.
    */
   async findPayload(orgId: string, flowRunId: string, vertexId: string, iterationIndex: number): Promise<{ inputPayload: Record<string, unknown> | null; outputPayload: Record<string, unknown> | null; payloadPurgedAt: string | null }> {
-    // Assert run ownership — a miss collapses "wrong org" + "no such run" into 403.
+    // Assert run ownership — a miss collapses "wrong org" + "no such run" into 404
+    // (svc-flows-runs-9: standardized "don't confirm existence" idiom).
     const owns = await this.readRuns.findOne({
       where: { flowRunId, organizationId: orgId },
       select: { flowRunId: true },
     });
-    if (!owns) throw new ForbiddenException('flow run not found in org');
+    if (!owns) throw new NotFoundException('flow run not found');
 
     const row = await this.readRepo
       .createQueryBuilder('vr')

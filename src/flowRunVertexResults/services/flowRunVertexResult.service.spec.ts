@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -445,9 +445,9 @@ describe('FlowRunVertexResultService', () => {
   });
 
   describe('findByRunId', () => {
-    it('throws ForbiddenException when run is missing or in another org', async () => {
+    it('throws NotFoundException (404, "don\'t confirm existence") when run is missing or in another org — svc-flows-runs-9', async () => {
       readRuns.findOne.mockResolvedValue(null);
-      await expect(svc.findByRunId('org-1', 'run-1')).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(svc.findByRunId('org-1', 'run-1')).rejects.toBeInstanceOf(NotFoundException);
     });
 
     it('queries the read replica with org+run scope and returns DTOs ordered by eventSeq ASC', async () => {
