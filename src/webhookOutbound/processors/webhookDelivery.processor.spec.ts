@@ -5,15 +5,34 @@ import { WebhookDelivery, WebhookDeliveryResultENUM } from '@kineticflux/shared-
 import { Job, UnrecoverableError } from 'bullmq';
 import type { WebhookDeliveryJobData } from '../services/webhookOutboundDispatcher.service.js';
 import type { WebhookDeliveryProcessor as WebhookDeliveryProcessorType } from './webhookDelivery.processor.js';
+import type { Response as UndiciResponse } from 'undici';
 
 const network = {
-  assertPublicUrlAsync: jest.fn(),
   signWebhookBody: jest.fn(() => 'sha256=deadbeef'),
 };
 
 jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
-  assertPublicUrlAsync: network.assertPublicUrlAsync,
   signWebhookBody: network.signWebhookBody,
+}));
+
+// SsrfPolicyError must be a real class instance so the processor's
+// `err instanceof SsrfPolicyError` branch works; fetchPinned is mocked so we can
+// drive both the success path and the SSRF-block / transient-error paths.
+class SsrfPolicyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SsrfPolicyError';
+  }
+}
+
+const pinned = {
+  // (rawUrl, init, consume, options) — mirrors the real fetchPinned signature.
+  fetchPinned: jest.fn((_url: string, _init: unknown, consume: (resp: UndiciResponse) => Promise<unknown>) => consume({ ok: true, status: 202, text: () => Promise.resolve('') } as unknown as UndiciResponse)),
+};
+
+jestEsm.unstable_mockModule('../../shared/network/fetchPinned.js', () => ({
+  fetchPinned: pinned.fetchPinned,
+  SsrfPolicyError,
 }));
 
 const { WebhookDeliveryProcessor } = await import('./webhookDelivery.processor.js');
@@ -47,20 +66,28 @@ function makeJob(overrides: Partial<WebhookDeliveryJobData> = {}): Job<WebhookDe
   } as Job<WebhookDeliveryJobData>;
 }
 
+/** Drives fetchPinned to invoke its consume callback against a stub Response. */
+function respondWith(resp: { ok: boolean; status: number; body?: string }): void {
+  pinned.fetchPinned.mockImplementationOnce((_url, _init, consume) =>
+    consume({
+      ok: resp.ok,
+      status: resp.status,
+      text: () => Promise.resolve(resp.body ?? ''),
+    } as unknown as UndiciResponse),
+  );
+}
+
 describe('WebhookDeliveryProcessor', () => {
   let processor: WebhookDeliveryProcessorType;
   const mockDeliveryRepo = { save: jest.fn().mockResolvedValue(undefined), create: jest.fn((v: Partial<WebhookDelivery>) => v) };
   const mockSecretRefService = { resolve: jest.fn() };
-  const fetchMock = jest.fn();
 
   beforeEach(async () => {
     jest.clearAllMocks();
     mockDeliveryRepo.save.mockResolvedValue(undefined);
     mockDeliveryRepo.create.mockImplementation((v: Partial<WebhookDelivery>) => v);
-    network.assertPublicUrlAsync.mockResolvedValue(undefined);
     network.signWebhookBody.mockReturnValue('sha256=deadbeef');
-    global.fetch = fetchMock;
-    fetchMock.mockResolvedValue({ ok: true, status: 202, text: () => Promise.resolve('') });
+    pinned.fetchPinned.mockImplementation((_url, _init, consume) => consume({ ok: true, status: 202, text: () => Promise.resolve('') } as unknown as UndiciResponse));
 
     const module = await Test.createTestingModule({
       providers: [WebhookDeliveryProcessor, { provide: getRepositoryToken(WebhookDelivery), useValue: mockDeliveryRepo }, { provide: SecretRefServiceCls, useValue: mockSecretRefService }],
@@ -68,32 +95,40 @@ describe('WebhookDeliveryProcessor', () => {
     processor = module.get<WebhookDeliveryProcessorType>(WebhookDeliveryProcessor);
   });
 
-  it('validates the URL with assertPublicUrlAsync (SSRF, every env)', async () => {
+  it('delivers via fetchPinned (single-resolution IP pinning) with the field hint', async () => {
     await processor.process(makeJob());
-    expect(network.assertPublicUrlAsync).toHaveBeenCalledWith('https://example.com/hook', 'webhookUrl');
+    const [url, , , options] = pinned.fetchPinned.mock.calls[0] as unknown as [string, unknown, unknown, { field?: string }];
+    expect(url).toBe('https://example.com/hook');
+    expect(options).toEqual({ field: 'webhookUrl' });
   });
 
-  it('fails closed and records ERROR when SSRF check rejects', async () => {
-    network.assertPublicUrlAsync.mockRejectedValueOnce(new Error('private IP'));
-    await expect(processor.process(makeJob())).rejects.toThrow('private IP');
-    expect(fetchMock).not.toHaveBeenCalled();
+  it('fails closed and records ERROR when fetchPinned rejects with an SSRF policy error', async () => {
+    pinned.fetchPinned.mockRejectedValueOnce(new SsrfPolicyError('webhookUrl: host not allowed'));
+    await expect(processor.process(makeJob())).rejects.toThrow(/SSRF/);
     expect(mockDeliveryRepo.save).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.ERROR, status: 0 }));
   });
 
   it('throws UnrecoverableError on an SSRF block so BullMQ does NOT retry (permanent failure)', async () => {
-    network.assertPublicUrlAsync.mockRejectedValueOnce(new Error('private IP'));
-    // A blocked private URL is permanent — the URL will not change between
-    // retries, so the job must move straight to failed (no 5x backoff storm).
+    pinned.fetchPinned.mockRejectedValueOnce(new SsrfPolicyError('webhookUrl: host not allowed'));
     await expect(processor.process(makeJob())).rejects.toBeInstanceOf(UnrecoverableError);
+  });
+
+  it('DNS-rebinding: a host that passes the initial resolve but pins to a blocked IP fails closed (UnrecoverableError)', async () => {
+    // fetchPinned validates the RESOLVED IPs and throws SsrfPolicyError before any
+    // socket opens — modelling a rebinding host whose record flipped to a private
+    // IP. The processor must classify this as permanent and never deliver.
+    pinned.fetchPinned.mockRejectedValueOnce(new SsrfPolicyError('webhookUrl: host not allowed'));
+    await expect(processor.process(makeJob({ webhookUrl: 'https://rebind.attacker.test/hook' }))).rejects.toBeInstanceOf(UnrecoverableError);
+    expect(mockDeliveryRepo.save).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.ERROR, status: 0 }));
   });
 
   it('does not sign when no secret ref is configured', async () => {
     await processor.process(makeJob({ webhookSecretRefId: null }));
     expect(mockSecretRefService.resolve).not.toHaveBeenCalled();
     expect(network.signWebhookBody).not.toHaveBeenCalled();
-    const [url, opts] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const [url, init] = pinned.fetchPinned.mock.calls[0] as unknown as [string, { headers: Record<string, string> }];
     expect(url).toBe('https://example.com/hook');
-    expect((opts.headers as Record<string, string>)['X-KF-Signature']).toBeUndefined();
+    expect(init.headers['X-KF-Signature']).toBeUndefined();
   });
 
   it('resolves the secret and sets X-KF-Signature when a secret ref is configured', async () => {
@@ -101,30 +136,26 @@ describe('WebhookDeliveryProcessor', () => {
     await processor.process(makeJob({ webhookSecretRefId: 'sr-1' }));
     expect(mockSecretRefService.resolve).toHaveBeenCalledWith('org1', 'sr-1');
     expect(network.signWebhookBody).toHaveBeenCalledWith(expect.any(String), 'topsecret');
-    const [, opts] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect((opts.headers as Record<string, string>)['X-KF-Signature']).toBe('sha256=deadbeef');
+    const [, init] = pinned.fetchPinned.mock.calls[0] as unknown as [string, { headers: Record<string, string> }];
+    expect(init.headers['X-KF-Signature']).toBe('sha256=deadbeef');
   });
 
   it('fails closed (records ERROR, throws UnrecoverableError, no fetch) when signing secret is unresolvable', async () => {
     mockSecretRefService.resolve.mockRejectedValueOnce(new Error('not found'));
-    // A misconfigured/missing signing secret is permanent — never deliver
-    // unsigned, and don't burn 5 retries on a config error.
     await expect(processor.process(makeJob({ webhookSecretRefId: 'sr-1' }))).rejects.toBeInstanceOf(UnrecoverableError);
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(pinned.fetchPinned).not.toHaveBeenCalled();
     expect(mockDeliveryRepo.save).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.ERROR }));
   });
 
   it('fails closed with UnrecoverableError when signing secret resolves empty', async () => {
     mockSecretRefService.resolve.mockResolvedValueOnce('');
     await expect(processor.process(makeJob({ webhookSecretRefId: 'sr-1' }))).rejects.toBeInstanceOf(UnrecoverableError);
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(pinned.fetchPinned).not.toHaveBeenCalled();
   });
 
   it('records ACCEPTED with a REDACTED signature header on a 2xx response', async () => {
     mockSecretRefService.resolve.mockResolvedValueOnce('topsecret');
     await processor.process(makeJob({ webhookSecretRefId: 'sr-1' }));
-    // W2: the full HMAC is not stored — only the algorithm prefix + "…" so
-    // delivery-log readers cannot replay authenticated webhook calls.
     expect(mockDeliveryRepo.save).toHaveBeenCalledWith(
       expect.objectContaining({
         result: WebhookDeliveryResultENUM.ACCEPTED,
@@ -142,18 +173,18 @@ describe('WebhookDeliveryProcessor', () => {
   });
 
   it('records ERROR and throws on a non-2xx response (BullMQ retries)', async () => {
-    fetchMock.mockResolvedValueOnce({ ok: false, status: 500, text: () => Promise.resolve('boom') });
+    respondWith({ ok: false, status: 500, body: 'boom' });
     await expect(processor.process(makeJob())).rejects.toThrow('Webhook returned 500');
     expect(mockDeliveryRepo.save).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.ERROR, status: 500 }));
   });
 
   it('a non-2xx response is RETRYABLE — it must NOT be an UnrecoverableError (transient failures keep retrying)', async () => {
-    fetchMock.mockResolvedValueOnce({ ok: false, status: 503, text: () => Promise.resolve('unavailable') });
+    respondWith({ ok: false, status: 503, body: 'unavailable' });
     await expect(processor.process(makeJob())).rejects.not.toBeInstanceOf(UnrecoverableError);
   });
 
   it('a transient network error is RETRYABLE — not an UnrecoverableError', async () => {
-    fetchMock.mockRejectedValueOnce(new Error('ECONNRESET'));
+    pinned.fetchPinned.mockRejectedValueOnce(new Error('ECONNRESET'));
     const err = await processor.process(makeJob()).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(Error);
     expect(err).not.toBeInstanceOf(UnrecoverableError);

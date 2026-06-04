@@ -2,12 +2,13 @@ import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { WebhookDelivery, WebhookDeliveryResultENUM, WebhookDirectionENUM } from '@kineticflux/shared-dto';
-import { assertPublicUrlAsync, signWebhookBody } from '@kineticflux/shared-dto/network';
+import { signWebhookBody } from '@kineticflux/shared-dto/network';
 import { Repository } from 'typeorm';
 import { Job, UnrecoverableError } from 'bullmq';
 import { WebhookDeliveryJobData } from '../services/webhookOutboundDispatcher.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { redactSignatureHeader } from '../../shared/webhook.util.js';
+import { fetchPinned, SsrfPolicyError } from '../../shared/network/fetchPinned.js';
 
 const TIMEOUT_MS = 10_000;
 const RESPONSE_BODY_CAP = 1024;
@@ -27,9 +28,10 @@ const RESPONSE_BODY_CAP = 1024;
  *    delivery log with duplicate ERROR rows and delay the final FAILED state.
  *
  * Security:
- *  - SSRF: every outbound URL is validated with `assertPublicUrlAsync`, which
- *    resolves DNS and rejects loopback / RFC-1918 / link-local / metadata IPs
- *    (closing the DNS-rebinding hole the old prod-only string blocklist left).
+ *  - SSRF: every outbound URL is delivered via `fetchPinned`, which resolves DNS
+ *    ONCE, rejects loopback / RFC-1918 / link-local / metadata IPs, and PINS the
+ *    connection to the validated address (undici never re-resolves) — closing the
+ *    resolve-then-fetch DNS-rebinding TOCTOU left by the old assert+fetch pair.
  *  - HMAC: when the flow carries a `webhookSecretRefId`, the body is signed
  *    (`X-KF-Signature: sha256=<hex>`). A configured-but-unresolvable secret
  *    fails closed (records ERROR, throws) rather than sending unsigned.
@@ -85,30 +87,6 @@ export class WebhookDeliveryProcessor extends WorkerHost {
       headers['X-KF-Signature'] = signWebhookBody(rawBody, secret);
     }
 
-    // SSRF: resolve DNS and reject private / loopback / link-local / metadata
-    // targets in every environment (closes the DNS-rebinding hole of the old
-    // prod-only string blocklist). An SSRF block is a PERMANENT failure — the
-    // URL won't change between retries — so throw UnrecoverableError to move the
-    // job straight to failed instead of burning 5 backoff attempts (each of
-    // which would log another identical ERROR delivery row). Transient network
-    // / non-2xx failures below still throw a plain Error and keep retrying.
-    try {
-      await assertPublicUrlAsync(webhookUrl, 'webhookUrl');
-    } catch (err) {
-      this.log.warn(`webhook SSRF blocked: ${(err as Error).message}`);
-      await this.recordError(organizationId, flowId, flowRunId, `SSRF blocked: ${(err as Error).message}`);
-      throw new UnrecoverableError(`Webhook URL blocked by SSRF policy: ${(err as Error).message}`);
-    }
-
-    // W2: capture startMs here (after SSRF/signing guards) so latencyMs
-    // reflects the true network round-trip rather than setup overhead.
-    const startMs = Date.now();
-
-    // Use AbortSignal.timeout instead of the manual AbortController+setTimeout
-    // pattern — fewer moving parts and the signal is GC'd automatically on
-    // timeout rather than needing an explicit clearTimeout.
-    const signal = AbortSignal.timeout(TIMEOUT_MS);
-
     // W2: redact the outbound X-KF-Signature before storing.  The full HMAC
     // value is a secret — it lets anyone who reads the delivery log replay
     // webhook calls authenticated as us.  Store only the algorithm prefix
@@ -116,44 +94,75 @@ export class WebhookDeliveryProcessor extends WorkerHost {
     const sigHeaderRaw = headers['X-KF-Signature'] ?? null;
     const sigHeaderStored = sigHeaderRaw ? this.redactSig(sigHeaderRaw) : null;
 
+    // W2: capture startMs here (after signing guard) so latencyMs reflects the
+    // true network round-trip rather than setup overhead.
+    const startMs = Date.now();
+
+    // Use AbortSignal.timeout instead of the manual AbortController+setTimeout
+    // pattern — fewer moving parts and the signal is GC'd automatically on
+    // timeout rather than needing an explicit clearTimeout.
+    const signal = AbortSignal.timeout(TIMEOUT_MS);
+
+    // SSRF + DNS-rebinding (svc-flows-runs-1 / THEME-DNS-REBIND): fetchPinned
+    // resolves the hostname ONCE, validates every resolved IP against the
+    // private/loopback/link-local/metadata blocklist, and pins the connection to
+    // those validated addresses (undici never re-resolves). This closes the
+    // resolve-then-fetch TOCTOU where a rebinding host passed the old
+    // assertPublicUrlAsync guard and then connected to a private IP.
+    //
+    // An SSRF block is a PERMANENT failure (the URL won't change between retries)
+    // so we throw UnrecoverableError to move the job straight to failed instead
+    // of burning 5 backoff attempts. Transient network / non-2xx failures still
+    // throw a plain Error and keep retrying.
+    let outcome: { ok: boolean; status: number; responseBody: string };
     try {
-      const resp = await fetch(webhookUrl, {
-        method: 'POST',
-        headers,
-        body: rawBody,
-        signal,
-      });
-
-      const latencyMs = Date.now() - startMs;
-
-      const responseBody = await resp
-        .text()
-        .then((t) => t.slice(0, RESPONSE_BODY_CAP))
-        .catch(() => '');
-
-      await this.deliveryRepo.save(
-        this.deliveryRepo.create({
-          organizationId,
-          triggerId: null,
-          flowId,
-          flowRunId,
-          result: resp.ok ? WebhookDeliveryResultENUM.ACCEPTED : WebhookDeliveryResultENUM.ERROR,
-          status: resp.status,
-          latencyMs,
-          sourceIp: null,
-          userAgent: null,
-          bodyHash: null,
-          sigHeader: sigHeaderStored,
-          errorMessage: resp.ok ? null : responseBody,
-          direction: WebhookDirectionENUM.OUTBOUND,
-        }),
+      outcome = await fetchPinned(
+        webhookUrl,
+        { method: 'POST', headers, body: rawBody, signal },
+        async (resp) => {
+          const responseBody = await resp
+            .text()
+            .then((t) => t.slice(0, RESPONSE_BODY_CAP))
+            .catch(() => '');
+          return { ok: resp.ok, status: resp.status, responseBody };
+        },
+        { field: 'webhookUrl' },
       );
-
-      if (!resp.ok) {
-        throw new Error(`Webhook returned ${resp.status}`);
-      }
     } catch (err) {
+      if (err instanceof SsrfPolicyError) {
+        this.log.warn(`webhook SSRF blocked: ${err.message}`);
+        await this.recordError(organizationId, flowId, flowRunId, `SSRF blocked: ${err.message}`);
+        throw new UnrecoverableError(`Webhook URL blocked by SSRF policy: ${err.message}`);
+      }
+      // Transient network failure (DNS unreachable, connection reset, timeout):
+      // retryable — keep BullMQ's backoff alive.
       this.log.warn(`webhook delivery failed deliveryId=${deliveryId}: ${(err as Error).message}`);
+      throw err;
+    }
+
+    const latencyMs = Date.now() - startMs;
+
+    await this.deliveryRepo.save(
+      this.deliveryRepo.create({
+        organizationId,
+        triggerId: null,
+        flowId,
+        flowRunId,
+        result: outcome.ok ? WebhookDeliveryResultENUM.ACCEPTED : WebhookDeliveryResultENUM.ERROR,
+        status: outcome.status,
+        latencyMs,
+        sourceIp: null,
+        userAgent: null,
+        bodyHash: null,
+        sigHeader: sigHeaderStored,
+        errorMessage: outcome.ok ? null : outcome.responseBody,
+        direction: WebhookDirectionENUM.OUTBOUND,
+      }),
+    );
+
+    if (!outcome.ok) {
+      const err = new Error(`Webhook returned ${outcome.status}`);
+      this.log.warn(`webhook delivery failed deliveryId=${deliveryId}: ${err.message}`);
       throw err; // BullMQ will retry
     }
   }
