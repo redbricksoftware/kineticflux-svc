@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, InternalServerErrorException, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { CreateOrganizationDTO, ListOrgsQueryDTO, ListOrgsResponseDTO, Organization, OrganizationSummaryDTO, PermissionENUM, RoleMembership, UpdateOrganizationDTO } from '@kineticflux/shared-dto';
 import { DataSource, Repository } from 'typeorm';
@@ -79,6 +79,17 @@ export class OrganizationService {
       if (visibleOrgIds.length === 0) {
         return { items: [], total: 0, page, pageSize };
       }
+    }
+
+    // Defensive backstop (svc-auth-rbac-3): GET /organizations is @NoPermissionCheck()
+    // (not :orgId-scoped) so PermissionsRESTGuard can't gate it — the ONLY tenant
+    // isolation boundary is `visibleOrgIds`. A regression that left `visibleOrgIds`
+    // null for a non-platform user (e.g. an early return that skipped the membership
+    // roll-up) would run the unfiltered query and leak every org. Fail loudly rather
+    // than leak. The happy path already sets visibleOrgIds to a (possibly empty)
+    // array and empty short-circuits above, so this branch is unreachable today.
+    if (!isPlatform && visibleOrgIds === null) {
+      throw new InternalServerErrorException('Organization visibility invariant violated');
     }
 
     const qb = this.orgReadRepo.createQueryBuilder('o');

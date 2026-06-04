@@ -307,6 +307,42 @@ describe('OrganizationService', () => {
     expect(orgListQb.whereClauses.find((w) => w.sql.includes('visibleOrgIds'))?.params).toEqual({ visibleOrgIds: ['org-B'] });
   });
 
+  it('list never leaks an org the non-platform user is NOT a member of (A,B member → C excluded) (svc-auth-rbac-3)', async () => {
+    // User is a member of org-A and org-B but NOT org-C. The visibleOrgIds
+    // filter must restrict the org query to [A,B] — org-C must never appear in
+    // the IN(...) params, so it can't surface in the result.
+    const orgsABC: Organization[] = [
+      { organizationId: 'org-A', name: 'A', slug: 'a', isActive: true } as Organization,
+      { organizationId: 'org-B', name: 'B', slug: 'b', isActive: true } as Organization,
+      { organizationId: 'org-C', name: 'C', slug: 'c', isActive: true } as Organization,
+    ];
+    const memberships: RoleMembership[] = [
+      { userId: 'u1', organizationId: 'org-A', isActive: true } as RoleMembership,
+      { userId: 'u1', organizationId: 'org-B', isActive: true } as RoleMembership,
+    ];
+    const { sut, orgReadRepo } = build(
+      orgsABC,
+      memberships,
+      [{ rows: [orgsABC[0], orgsABC[1]], total: 2 }],
+      [
+        { rows: memberships, total: 2 },
+        { rows: [], total: 0, raw: [] },
+      ],
+    );
+    const out = await sut.list({
+      sub: 'u1',
+      username: 'a@b',
+      tokenVersion: 0,
+      userPermissions: [{ organizationId: 'org-A', permissions: [PermissionENUM.ORGANIZATION_READ] }],
+    });
+    expect(out.items.map((o) => o.organizationId).sort()).toEqual(['org-A', 'org-B']);
+    expect(out.items.map((o) => o.organizationId)).not.toContain('org-C');
+    const orgListQb = orgReadRepo.qbCalls[0];
+    const visibleClause = orgListQb.whereClauses.find((w) => w.sql.includes('visibleOrgIds'));
+    expect((visibleClause?.params?.visibleOrgIds as string[]).sort()).toEqual(['org-A', 'org-B']);
+    expect((visibleClause?.params?.visibleOrgIds as string[])).not.toContain('org-C');
+  });
+
   it('list short-circuits to empty envelope when non-platform user has no memberships', async () => {
     const { sut, orgReadRepo } = build([], []);
     const out = await sut.list({
