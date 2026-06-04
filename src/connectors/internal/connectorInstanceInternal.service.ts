@@ -1427,6 +1427,18 @@ type Mutable<T> = { -readonly [K in keyof T]: T[K] };
  *
  * See: meta/docs/superpowers/specs/2026-05-08-artifact-storage-design.md §6.3
  * See: meta/docs/superpowers/specs/2026-05-11-sftp-connector-design.md §3.7
+ *
+ * MAINTENANCE NOTE (svc-flows-runs-11): this service is large (~70 per-authType
+ * materialisers in one file). The reviewed remediation calls for extracting the
+ * materialisers into a registry of small `materialisers/` modules — but that is an
+ * L-effort, no-functional-change restructure whose own risk note says to schedule
+ * it as a DEDICATED cleanup sprint, NOT on a feature/remediation branch (the
+ * validate↔resolve authType parity must not regress). The highest-value safety net
+ * the restructure would add — "every SUPPORTED_AUTH_TYPES member reaches a real
+ * dispatch arm, never the default throw" — is ALREADY enforced by the
+ * `resolve switch exhaustiveness over SUPPORTED_AUTH_TYPES` test in
+ * connectorInstanceInternal.service.spec.ts. The file split is tracked as a
+ * standalone follow-up (svc-flows-runs-11-FU).
  */
 @Injectable()
 export class ConnectorInstanceInternalService {
