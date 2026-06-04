@@ -11,6 +11,23 @@ export interface ValidationResult {
 }
 
 /**
+ * A structured enqueue-time validation error. svc-flows-runs-14: replaces the
+ * Phase-1-dead `as unknown as string` cast so the object shape is type-checked
+ * before Phase 3 makes the LOCAL_FS branch live. The enqueue result `errors`
+ * field is a union so existing callers that only read `errors.length` keep
+ * working while the structured shape is now honest about what it carries.
+ */
+export interface ArtifactValidationError {
+  type: 'destination_capability_missing';
+  vertexId: string;
+  kind: DestinationKindENUM;
+}
+
+export interface EnqueueValidationResult {
+  errors: Array<string | ArtifactValidationError>;
+}
+
+/**
  * Validates flow destinations against runner capabilities.
  *
  * Phase 1 scope: The skeleton for LOCAL_FS-on-cloud-runner validation per §13.1.
@@ -74,7 +91,7 @@ export class ArtifactValidationService {
    *
    * Phase 1: No-op (LOCAL_FS blocked at DTO layer).
    */
-  validateForEnqueue(flowGraph: FlowGraph, runner: Runner | null): Promise<{ errors: string[] }> {
+  validateForEnqueue(flowGraph: FlowGraph, runner: Runner | null): Promise<EnqueueValidationResult> {
     const destinations = this.walkFlowGraphForDestinations(flowGraph);
     const localFsDestinations = destinations.filter((d) => d.destination?.kind === DestinationKindENUM.LOCAL_FS);
 
@@ -86,12 +103,11 @@ export class ArtifactValidationService {
     if (!runner || !runner.selfHosted || !runner.capabilitiesJson?.includes(DestinationKindENUM.LOCAL_FS as unknown as (typeof runner.capabilitiesJson)[0])) {
       return Promise.resolve({
         errors: localFsDestinations.map(
-          (d) =>
-            ({
-              type: 'destination_capability_missing',
-              vertexId: d.vertexId,
-              kind: DestinationKindENUM.LOCAL_FS,
-            }) as unknown as string,
+          (d): ArtifactValidationError => ({
+            type: 'destination_capability_missing',
+            vertexId: d.vertexId,
+            kind: DestinationKindENUM.LOCAL_FS,
+          }),
         ),
       });
     }
