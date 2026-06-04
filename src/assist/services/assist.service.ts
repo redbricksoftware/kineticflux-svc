@@ -399,6 +399,23 @@ export class AssistService {
         }
       } catch (e) {
         const err = e instanceof Error ? e : new Error(String(e));
+        if (abortCtrl.signal.aborted) {
+          // Client disconnected mid-stream (W15 abort): sink.close fired
+          // abortCtrl.abort, so the Anthropic stream rejected here. Without this
+          // branch the placeholder assistant message (persisted above) is left
+          // empty and orphaned. Persist any text streamed before the break, then
+          // finalize — or delete the row if nothing was produced — so the
+          // conversation never carries a blank assistant turn. Swallow the abort:
+          // the client is gone and the sink is already closed (emits are no-ops).
+          if (currentText) blocks.push({ kind: 'text', text: currentText });
+          if (blocks.length > 0) {
+            await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, sink);
+          } else {
+            await this.msgRepo.delete({ id: assistantMsg.id, organizationId: orgId });
+          }
+          this.logger.log(`sendUserMessage: stream aborted (client disconnect) iter=${loop} — finalized ${blocks.length} partial block(s)`);
+          return;
+        }
         this.logger.error(`sendUserMessage: anthropic stream error iter=${loop} model=${resolved.modelId} msg=${err.message}`, err.stack);
         throw err;
       }

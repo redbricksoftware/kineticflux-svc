@@ -448,6 +448,25 @@ function asyncIterable<T>(items: T[]): AsyncIterable<T> {
   };
 }
 
+// Simulates a client disconnecting mid-stream: optionally yields some events,
+// then calls sink.close() (which sendUserMessage has wrapped to fire its
+// AbortController) and throws like the Anthropic SDK does on abort.
+function abortingStream(sink: { close: () => void }, preYield?: unknown): AsyncIterable<unknown> {
+  return {
+    async *[Symbol.asyncIterator]() {
+      if (preYield !== undefined) {
+        await Promise.resolve();
+        yield preYield;
+      }
+      await Promise.resolve();
+      sink.close();
+      const e = new Error('Request was aborted.');
+      e.name = 'AbortError';
+      throw e;
+    },
+  };
+}
+
 describe('AssistService — sendUserMessage', () => {
   let svc: AssistServiceType;
   let repos: ReturnType<typeof fakeRepoFactory>;
@@ -487,11 +506,18 @@ describe('AssistService — sendUserMessage', () => {
     const msg = repos.msg as unknown as {
       save: (row: Partial<{ id: string; blocks: unknown[]; inputTokens: number | null; outputTokens: number | null; costUsd: string | null; modelId: string | null }>) => Promise<unknown>;
       update: (where: { id: string }, partial: Record<string, unknown>) => Promise<unknown>;
+      delete: (where: { id: string }) => Promise<unknown>;
     };
     msg.update = (where, partial) => {
       const row = repos.messages.find((m) => m.id === where.id);
       if (row) Object.assign(row, partial);
       return Promise.resolve({ affected: row ? 1 : 0 });
+    };
+    // Used by the client-disconnect path to drop an empty placeholder row.
+    msg.delete = (where) => {
+      const idx = repos.messages.findIndex((m) => m.id === where.id);
+      if (idx >= 0) repos.messages.splice(idx, 1);
+      return Promise.resolve({ affected: idx >= 0 ? 1 : 0 });
     };
 
     const failOpenBudgetGate = { verdict: jest.fn().mockResolvedValue(null) } as unknown as BudgetGate;
@@ -535,6 +561,25 @@ describe('AssistService — sendUserMessage', () => {
     const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
     expect(assistantMsg).toMatchObject({ inputTokens: 100, outputTokens: 5, cacheCreationTokens: 12, cacheReadTokens: 80 });
     expect(sink.events.at(-1)?.type).toBe('done');
+  });
+
+  it('on mid-stream client disconnect, finalizes the placeholder with the partial text (no orphaned empty row)', async () => {
+    const sink = fakeSink();
+    anthropicMock.messages.stream.mockReturnValueOnce(abortingStream(sink, { type: 'content_block_delta', delta: { type: 'text_delta', text: 'partial answer' } }));
+    // The abort is swallowed — the client is gone, nothing to surface.
+    await expect(svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink)).resolves.toBeUndefined();
+    const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+    expect(assistantMsg).toBeDefined();
+    // The placeholder is finalized with the partial text rather than left empty.
+    expect(assistantMsg?.blocks).toEqual([{ kind: 'text', text: 'partial answer' }]);
+  });
+
+  it('on client disconnect before any content, deletes the empty placeholder (no orphaned row)', async () => {
+    const sink = fakeSink();
+    anthropicMock.messages.stream.mockReturnValueOnce(abortingStream(sink));
+    await expect(svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink)).resolves.toBeUndefined();
+    const assistantMsgs = repos.messages.filter((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+    expect(assistantMsgs).toHaveLength(0);
   });
 
   it('assembles tool_use input from input_json_delta when content_block_start input is empty', async () => {
