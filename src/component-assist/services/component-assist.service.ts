@@ -1,6 +1,7 @@
 import { ForbiddenException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import Anthropic from '@anthropic-ai/sdk';
 import { AssistToolNameENUM, uuidv7 } from '@kineticflux/shared-dto';
+import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
 import { AssistStreamService, SseSink } from '../../assist/services/assist-stream.service.js';
 import { xmlEscape } from '../../assist/services/canvas-summary.service.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
@@ -94,7 +95,17 @@ export class ComponentAssistService {
     this.testClient = client as Anthropic;
   }
 
-  private buildClient(apiKey: string, baseUrl?: string | null): Anthropic {
+  private async buildClient(apiKey: string, baseUrl?: string | null): Promise<Anthropic> {
+    // SSRF guard (ASMISC-1): an admin-supplied baseUrl (Ollama / custom endpoint)
+    // is passed straight into the SDK's baseURL, so it must be validated with the
+    // DNS-resolving public-URL check (every environment, no NODE_ENV gate) BEFORE
+    // the client is constructed. resolveForOrg validates at config-resolve time,
+    // but the SDK call is the real network boundary — this is defence-in-depth,
+    // mirroring AssistService.buildClient. Skipped when no baseUrl (provider
+    // defaults like api.anthropic.com are not user-supplied).
+    if (baseUrl) {
+      await assertPublicUrlAsync(baseUrl, 'baseUrl');
+    }
     return this.testClient ?? new Anthropic({ apiKey, ...(baseUrl ? { baseURL: baseUrl } : {}) });
   }
 
@@ -170,7 +181,7 @@ export class ComponentAssistService {
     // before headers are flushed so the controller surfaces a proper HTTP
     // status, matching the panel surface).
     const resolved = await this.resolveOrThrow(orgId);
-    const anthropic = this.buildClient(resolved.apiKey, resolved.baseUrl);
+    const anthropic = await this.buildClient(resolved.apiKey, resolved.baseUrl);
     this.logger.debug(`stream$ org=${orgId} flow=${flowId} vertex=${vertexId} component=${componentId} model=${resolved.modelId} prompt="${userPrompt.slice(0, 200)}"`);
 
     const messageId = uuidv7();

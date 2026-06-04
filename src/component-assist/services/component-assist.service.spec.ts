@@ -1,7 +1,19 @@
+import { jest as jestEsm } from '@jest/globals';
 import { ForbiddenException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
-import { ComponentAssistService } from './component-assist.service.js';
 import { AssistStreamService } from '../../assist/services/assist-stream.service.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
+
+// ── ESM mock: assertPublicUrlAsync from shared-dto/network ───────────────────
+// buildClient awaits this guard before constructing the Anthropic client so an
+// admin-supplied Ollama baseUrl can't point the SDK at an internal host
+// (SSRF, ASMISC-1). Default: resolves (public host). Tests override per-case.
+const assertPublicUrlAsyncMock = jestEsm.fn<(url: string, field: string) => Promise<void>>().mockResolvedValue(undefined);
+jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
+  assertPublicUrlAsync: assertPublicUrlAsyncMock,
+}));
+
+// SUT imported dynamically after the mock so it picks up the intercepted guard.
+const { ComponentAssistService } = await import('./component-assist.service.js');
 
 /**
  * Unit-level coverage for the popover dispatch loop. The Anthropic SDK boundary
@@ -80,6 +92,8 @@ describe('ComponentAssistService', () => {
   beforeEach(() => {
     flows.getById.mockClear();
     ai.resolveForComponent.mockClear();
+    assertPublicUrlAsyncMock.mockReset();
+    assertPublicUrlAsyncMock.mockResolvedValue(undefined);
   });
 
   it('emits a valid proposal on first attempt when patch fields match manifest', async () => {
@@ -278,5 +292,61 @@ describe('ComponentAssistService', () => {
 
     const sink = fakeSink();
     await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', sink)).rejects.toThrow(ServiceUnavailableException);
+  });
+
+  it('SSRF guard: validates an admin-supplied baseUrl before constructing the client', async () => {
+    const ollamaConfig = {
+      resolveForOrg: jest.fn().mockResolvedValue({
+        status: 'OK',
+        provider: 'OLLAMA',
+        modelId: 'llama3',
+        apiKey: 'sk-test',
+        baseUrl: 'http://ollama.example.com:11434',
+      }),
+    } as unknown as AssistConfigService;
+    const stream = new AssistStreamService();
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, ollamaConfig);
+
+    const anth = {
+      messages: {
+        stream: jest.fn().mockReturnValue(
+          asyncIter([
+            {
+              type: 'content_block_start',
+              content_block: { type: 'tool_use', id: 'tu-1', name: 'propose_config_update', input: { patch: { url: 'https://x.com' }, rationale: 'r' } },
+            },
+          ]),
+        ),
+      },
+    };
+    svc.setAnthropicClientForTest(anth);
+
+    const sink = fakeSink();
+    await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', sink);
+
+    expect(assertPublicUrlAsyncMock).toHaveBeenCalledWith('http://ollama.example.com:11434', 'baseUrl');
+  });
+
+  it('SSRF guard: rejects when baseUrl points at an internal host (guard throws, SDK never reached)', async () => {
+    assertPublicUrlAsyncMock.mockRejectedValueOnce(new Error('baseUrl: host not allowed'));
+    const metadataConfig = {
+      resolveForOrg: jest.fn().mockResolvedValue({
+        status: 'OK',
+        provider: 'OLLAMA',
+        modelId: 'llama3',
+        apiKey: 'sk-test',
+        baseUrl: 'http://169.254.169.254/',
+      }),
+    } as unknown as AssistConfigService;
+    const stream = new AssistStreamService();
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, metadataConfig);
+
+    const anth = { messages: { stream: jest.fn() } };
+    svc.setAnthropicClientForTest(anth);
+
+    const sink = fakeSink();
+    await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', sink)).rejects.toThrow('host not allowed');
+    // The guard threw before the LLM stream was ever invoked.
+    expect(anth.messages.stream).not.toHaveBeenCalled();
   });
 });
