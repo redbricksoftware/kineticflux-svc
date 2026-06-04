@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException, ForbiddenException, OnApplicationBootstrap } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, BadRequestException, ForbiddenException, OnApplicationBootstrap } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository, FindOptionsWhere, LessThan } from 'typeorm';
 import { CreateProServiceQuoteDTO, Flow, FlowVersion, Organization, ProServiceQuote, ProServiceQuoteRead, PreviewProServiceQuoteDTO, QuoteCloseReasonENUM, QuoteStatusENUM, UpdateProServiceQuoteDTO, User } from '@kineticflux/shared-dto';
@@ -29,6 +29,8 @@ interface PatchArgs {
 
 @Injectable()
 export class ProServiceQuoteService implements OnApplicationBootstrap {
+  private readonly logger = new Logger(ProServiceQuoteService.name);
+
   constructor(
     @InjectRepository(ProServiceQuote) private readonly writeRepo: Repository<ProServiceQuote>,
     @InjectRepository(ProServiceQuote, 'read') private readonly readRepo: Repository<ProServiceQuote>,
@@ -132,13 +134,17 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
       rateHighPerHour: saved.rateHighPerHour,
     });
 
-    // Webhook delivery — fire-and-forget; failure must never surface to the caller
+    // Webhook delivery — fire-and-forget; failure must never surface to the
+    // caller, but (ASMISC-7) it MUST be observable. A swallowed delivery failure
+    // previously left ops blind to a quote they were supposed to act on. We now
+    // inspect the {ok} result, WARN on a non-ok delivery or a thrown error, and
+    // emit pro_service_quote.webhook_failed so an alert rule can pick it up.
     try {
       const settingsRow = await this.settings.readSingleton();
       if (settingsRow.webhookUrl && settingsRow.webhookSecretEncrypted) {
         const secret = decryptSecret(settingsRow.webhookSecretEncrypted, process.env.PRO_SERVICE_WEBHOOK_KEY!);
         const [org, user] = await Promise.all([this.orgReadRepo.findOne({ where: { organizationId: args.organizationId } }), this.userReadRepo.findOne({ where: { userId: args.requesterUserId } })]);
-        await this.webhook.deliver({
+        const result = await this.webhook.deliver({
           quote: saved,
           orgName: org?.name ?? '',
           requesterEmail: user?.emailOrUserName ?? null,
@@ -146,12 +152,28 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
           webhookUrl: settingsRow.webhookUrl,
           secret,
         });
+        if (!result.ok) {
+          this.logger.warn(`pro_service_quote webhook delivery not ok quoteId=${saved.id} statusCode=${result.statusCode ?? 'none'} detail=${result.detail ?? ''}`);
+          this.emitWebhookFailed(saved, `status_${result.statusCode ?? 'none'}`);
+        }
       }
-    } catch {
-      // Webhook errors must not affect the submit response
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.warn(`pro_service_quote webhook delivery threw quoteId=${saved.id} err=${message}`);
+      this.emitWebhookFailed(saved, message);
     }
 
     return saved;
+  }
+
+  /** ASMISC-7: make a swallowed webhook delivery failure observable to ops. */
+  private emitWebhookFailed(quote: ProServiceQuote, reason: string): void {
+    this.events.emit('pro_service_quote.webhook_failed', {
+      organizationId: quote.organizationId,
+      quoteId: quote.id,
+      flowId: quote.flowId,
+      reason,
+    });
   }
 
   async list(args: { organizationId: string; status?: QuoteStatusENUM; limit: number; cursor?: string }) {
