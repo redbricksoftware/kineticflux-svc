@@ -1,4 +1,4 @@
-import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm';
@@ -223,7 +223,7 @@ export interface UsageResultInput {
  * is "many events for the same run", which keeps the run hot at the head).
  */
 export class FlowRunSnapshotCache implements FlowRunSnapshotLookup {
-  private readonly cache = new Map<string, { componentByVertex: Map<string, { componentId: string; componentVersion: number }>; organizationId: string }>();
+  private readonly cache = new Map<string, { componentByVertex: Map<string, { componentId: string; componentVersion: number }>; vertexIds: Set<string>; organizationId: string }>();
 
   constructor(
     private readonly runs: Repository<FlowRun>,
@@ -241,7 +241,23 @@ export class FlowRunSnapshotCache implements FlowRunSnapshotLookup {
     return entry?.organizationId ?? null;
   }
 
-  private async loadRun(flowRunId: string): Promise<{ componentByVertex: Map<string, { componentId: string; componentVersion: number }>; organizationId: string } | null> {
+  /**
+   * Snapshot vertex-id membership check (svc-flows-runs-2). Returns:
+   *  - `true`  → the vertexId is present in the run's flowSnapshot.nodes
+   *  - `false` → the run exists but the vertexId is NOT in its snapshot (forgery)
+   *  - `null`  → the run is unknown, OR the run has no usable snapshot node set
+   *             (caller treats `null` as "cannot validate — allow", since the
+   *             runner is the trust boundary for token holders and an empty
+   *             snapshot must not hard-fail legitimate writes).
+   */
+  async isKnownVertex(flowRunId: string, vertexId: string): Promise<boolean | null> {
+    const entry = await this.loadRun(flowRunId);
+    if (!entry) return null;
+    if (entry.vertexIds.size === 0) return null;
+    return entry.vertexIds.has(vertexId);
+  }
+
+  private async loadRun(flowRunId: string): Promise<{ componentByVertex: Map<string, { componentId: string; componentVersion: number }>; vertexIds: Set<string>; organizationId: string } | null> {
     const cached = this.cache.get(flowRunId);
     if (cached) return cached;
 
@@ -262,8 +278,13 @@ export class FlowRunSnapshotCache implements FlowRunSnapshotLookup {
     if (!run) return null;
 
     const componentByVertex = new Map<string, { componentId: string; componentVersion: number }>();
+    // Full node-id set (every node, not just component-bearing ones) so the
+    // internal-write vertexId-forgery guard (svc-flows-runs-2) can validate
+    // against the complete snapshot.
+    const vertexIds = new Set<string>();
     if (run.flowSnapshot && Array.isArray(run.flowSnapshot.nodes)) {
       for (const node of run.flowSnapshot.nodes) {
+        if (typeof node.id === 'string') vertexIds.add(node.id);
         const data = node.data as { componentId?: unknown; componentVersion?: unknown } | undefined;
         if (data && typeof data.componentId === 'string') {
           const componentVersion = typeof data.componentVersion === 'number' ? data.componentVersion : 1;
@@ -271,7 +292,7 @@ export class FlowRunSnapshotCache implements FlowRunSnapshotLookup {
         }
       }
     }
-    const entry = { componentByVertex, organizationId: run.organizationId };
+    const entry = { componentByVertex, vertexIds, organizationId: run.organizationId };
 
     if (this.cache.size >= this.capacity) {
       // Evict the oldest entry (insertion-ordered Map)
@@ -705,6 +726,19 @@ export class FlowRunVertexResultService {
     const run = await this.readRuns.createQueryBuilder('r').comment('@cross-org: vertexPayloads internal endpoint resolves orgId from FlowRun row.').select(['r.flowRunId', 'r.organizationId']).where('r.flowRunId = :flowRunId', { flowRunId }).getOne();
     if (!run) {
       throw new NotFoundException('flow run not found');
+    }
+
+    // svc-flows-runs-2: validate the caller-supplied vertexId against the run's
+    // flowSnapshot node set before writing. A compromised runner / leaked
+    // SVC_INTERNAL_TOKEN must NOT be able to INSERT phantom-vertex rows (with
+    // attacker-chosen payloads later served to the org's run viewer) for arbitrary
+    // vertexIds. The node-id set is cached in FlowRunSnapshotCache (shared with the
+    // RunEventsConsumer enrich path) so the steady-state path adds no DB round-trip.
+    // `null` = run has no usable snapshot (empty graph) → allow; the runner remains
+    // the trust boundary for token holders in that degenerate case.
+    const known = await this.snapshotCache.isKnownVertex(flowRunId, dto.vertexId);
+    if (known === false) {
+      throw new BadRequestException(`vertexId '${dto.vertexId}' not found in run flowSnapshot`);
     }
 
     // Partitioned tables cannot use ON CONFLICT without the partition key

@@ -1,4 +1,4 @@
-import { ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -45,6 +45,8 @@ function makeRepoMock() {
     query: jest.fn().mockResolvedValue([]),
     find: jest.fn().mockResolvedValue([]),
     findOne: jest.fn().mockResolvedValue(null),
+    insert: jest.fn().mockResolvedValue(undefined),
+    update: jest.fn().mockResolvedValue(undefined),
     createQueryBuilder: jest.fn((): MockQb => {
       const calls: QbCalls = { whereClauses: [] };
       const qb: MockQb = {
@@ -281,7 +283,7 @@ describe('FlowRunVertexResultService', () => {
   let writeRepo: ReturnType<typeof makeRepoMock>;
   let readRepo: ReturnType<typeof makeRepoMock>;
   let writeRuns: { findOne: jest.Mock; createQueryBuilder: jest.Mock; setSnapshotResolver: (v: SnapshotResolver) => void };
-  let readRuns: { findOne: jest.Mock };
+  let readRuns: { findOne: jest.Mock; createQueryBuilder: jest.Mock };
   let dataSourceMock: ReturnType<typeof makeDataSourceMock>;
 
   beforeEach(async () => {
@@ -297,7 +299,7 @@ describe('FlowRunVertexResultService', () => {
       createQueryBuilder: snapshotMock.createQueryBuilder,
       setSnapshotResolver: snapshotMock.setResolver,
     };
-    readRuns = { findOne: jest.fn() };
+    readRuns = { findOne: jest.fn(), createQueryBuilder: jest.fn() };
     dataSourceMock = makeDataSourceMock();
 
     const module: TestingModule = await Test.createTestingModule({
@@ -479,6 +481,73 @@ describe('FlowRunVertexResultService', () => {
       expect(dtos[0].flowRunVertexResultId).toBe('rv-1');
       expect(dtos[0].outputSummary).toEqual({ keys: ['ok'], size: 4 });
       expect(dtos[0].startedAt).toBe('2026-05-08T12:00:00.000Z');
+    });
+  });
+
+  describe('upsertPayload (svc-flows-runs-2 — vertexId forgery guard)', () => {
+    // Build a chainable QB whose getOne() resolves a staged value. Used for the
+    // readRuns orgId lookup and the repo existing-row lookup. Typed as the same
+    // jest.Mock<MockQb, []> the repo/runs mocks use so assignment is type-safe.
+    function stageGetOne(value: unknown): jest.Mock<MockQb, []> {
+      const qb = {
+        comment: jest.fn().mockReturnThis(),
+        select: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        getOne: jest.fn().mockResolvedValue(value),
+      } as unknown as MockQb;
+      return jest.fn(() => qb);
+    }
+
+    beforeEach(() => {
+      // readRuns resolves the orgId row for the run.
+      readRuns.createQueryBuilder = stageGetOne({ flowRunId: 'run-1', organizationId: 'org-1' });
+      // repo existing-row SELECT → null (so the insert path runs).
+      writeRepo.createQueryBuilder = stageGetOne(null);
+      writeRepo.insert.mockResolvedValue(undefined);
+      writeRepo.update.mockResolvedValue(undefined);
+    });
+
+    it('throws BadRequestException when vertexId is NOT in the run flowSnapshot (phantom-vertex forgery)', async () => {
+      // snapshotCache (writeRuns) returns a snapshot with nodes v1/v2 only.
+      writeRuns.setSnapshotResolver({
+        flowRunId: 'run-1',
+        organizationId: 'org-1',
+        flowSnapshot: {
+          nodes: [
+            { id: 'v1', data: { componentId: 'a.b' } },
+            { id: 'v2', data: {} },
+          ],
+        },
+      });
+
+      await expect(svc.upsertPayload('run-1', { vertexId: 'attacker-vertex', iterationIndex: 0, outputPayload: { evil: true } })).rejects.toBeInstanceOf(BadRequestException);
+      expect(writeRepo.insert).not.toHaveBeenCalled();
+    });
+
+    it('allows a vertexId that IS present in the flowSnapshot', async () => {
+      writeRuns.setSnapshotResolver({
+        flowRunId: 'run-1',
+        organizationId: 'org-1',
+        flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'a.b' } }] },
+      });
+
+      const res = await svc.upsertPayload('run-1', { vertexId: 'v1', iterationIndex: 0, outputPayload: { ok: true } });
+      expect(res).toEqual({ organizationId: 'org-1' });
+      expect(writeRepo.insert).toHaveBeenCalledTimes(1);
+    });
+
+    it('allows the write when the snapshot has no usable node set (empty graph → cannot validate, runner is trust boundary)', async () => {
+      writeRuns.setSnapshotResolver({ flowRunId: 'run-1', organizationId: 'org-1', flowSnapshot: { nodes: [] } });
+
+      const res = await svc.upsertPayload('run-1', { vertexId: 'whatever', iterationIndex: 0, inputPayload: { x: 1 } });
+      expect(res).toEqual({ organizationId: 'org-1' });
+      expect(writeRepo.insert).toHaveBeenCalledTimes(1);
+    });
+
+    it('throws NotFoundException when the run does not exist', async () => {
+      readRuns.createQueryBuilder = stageGetOne(null);
+      await expect(svc.upsertPayload('missing-run', { vertexId: 'v1', iterationIndex: 0 })).rejects.toBeInstanceOf(NotFoundException);
     });
   });
 
