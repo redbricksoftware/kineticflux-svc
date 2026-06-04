@@ -44,9 +44,13 @@ export class ComponentDriftService {
     const manifestsById = new Map(this.allManifests.map((m) => [m.componentId, m]));
     const drift: FlowComponentDriftRow[] = [];
 
-    for (const node of (fv.data as unknown as { nodes?: unknown[] })?.nodes ?? []) {
-      if ((node as { type?: string }).type !== COMPONENT_NODE_TYPE) continue;
-      const data = (node as { data: ComponentNodeData }).data;
+    // FlowVersion.data is already typed as FlowGraph — iterate nodes directly
+    // instead of casting `node` (id/type/data) inline three times.
+    for (const node of fv.data?.nodes ?? []) {
+      if (node.type !== COMPONENT_NODE_TYPE) continue;
+      // After the COMPONENT_NODE_TYPE guard, node.data is the ComponentNodeData
+      // shape (componentId/componentVersion) — same narrowing flow.service.ts uses.
+      const data = node.data as ComponentNodeData;
       const live = manifestsById.get(data.componentId);
       if (!live) continue;
       const stamped = data.componentVersion ?? 1;
@@ -56,7 +60,7 @@ export class ComponentDriftService {
       const hasBreaking = entries.some((e) => e.breaking);
 
       drift.push({
-        vertexId: (node as { id: string }).id,
+        vertexId: node.id,
         componentId: data.componentId,
         stampedVersion: stamped,
         liveVersion: live.version,

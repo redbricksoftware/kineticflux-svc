@@ -175,11 +175,12 @@ export class DependencyGraphService {
   }
 
   async reconcileOrg(organizationId: string): Promise<{ flowsScanned: number; edgesAdded: number; edgesRemoved: number; driftDetected: boolean }> {
+    // Only flow.flowId is read here; extractEdgesForFlow() re-loads each flow WITH
+    // its publishedVersion relation internally, so eagerly joining publishedVersion
+    // here was a wasted load per flow. Select just the id.
     const flows = await this.flowRead.find({
       where: { organizationId },
-      relations: {
-        publishedVersion: true,
-      },
+      select: { flowId: true },
     });
     let flowsScanned = 0;
     let edgesAdded = 0;

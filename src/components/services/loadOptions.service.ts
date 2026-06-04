@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { ComponentManifestDTO, LoadOptionsDeclaration } from '@kineticflux/shared-dto';
 import { ConnectorAuthTypeENUM, InputTypeENUM } from '@kineticflux/shared-dto';
 import type { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
@@ -22,7 +22,8 @@ export interface ComponentClassWithLoadOptions {
 }
 
 export interface LoadOptionsServiceOptions {
-  manifestsByName: Map<string, ComponentManifestDTO>;
+  /** Manifests keyed by `componentId` (e.g. `core.loop`) — matches the controller route param and the class registry. */
+  manifestsById: Map<string, ComponentManifestDTO>;
   componentClassRegistry: Map<string, ComponentClassWithLoadOptions>;
   /** Optional: injected by svc to support connector-instance-aware loadOptions (e.g. Ollama /api/tags). */
   connectorInstanceInternalService?: ConnectorInstanceInternalService;
@@ -33,12 +34,12 @@ const SECRET_KEY_REGEX = /secret|key|token|password/i;
 @Injectable()
 export class LoadOptionsService {
   private readonly logger = new Logger(LoadOptionsService.name);
-  private readonly manifestsByName: Map<string, ComponentManifestDTO>;
+  private readonly manifestsById: Map<string, ComponentManifestDTO>;
   private readonly componentClassRegistry: Map<string, ComponentClassWithLoadOptions>;
   private readonly connectorInstanceInternalService?: ConnectorInstanceInternalService;
 
   constructor(opts: LoadOptionsServiceOptions) {
-    this.manifestsByName = opts.manifestsByName;
+    this.manifestsById = opts.manifestsById;
     this.componentClassRegistry = opts.componentClassRegistry;
     this.connectorInstanceInternalService = opts.connectorInstanceInternalService;
   }
@@ -102,22 +103,27 @@ export class LoadOptionsService {
     };
   }
 
-  async invoke(organizationId: string, componentName: string, inputName: string, inputs: Record<string, unknown>): Promise<{ options: LoadedOption[] }> {
-    const manifest = this.manifestsByName.get(componentName);
-    if (!manifest) throw new Error(`Unknown component: ${componentName}`);
+  async invoke(organizationId: string, componentId: string, inputName: string, inputs: Record<string, unknown>): Promise<{ options: LoadedOption[] }> {
+    // `componentId` is the manifest id from the route (e.g. `core.loop`). Both
+    // the manifest map and the class registry are componentId-keyed.
+    // Client-error branches map to 4xx (a bad componentId/input is the caller's
+    // fault, not a 500). The class-not-registered branch is a server-side wiring
+    // bug, so it stays a 500.
+    const manifest = this.manifestsById.get(componentId);
+    if (!manifest) throw new NotFoundException(`Unknown component: ${componentId}`);
 
     const inputDef = manifest.inputs.find((i) => i.name === inputName);
-    if (!inputDef) throw new Error(`Unknown input: ${componentName}.${inputName}`);
+    if (!inputDef) throw new NotFoundException(`Unknown input: ${componentId}.${inputName}`);
     if (inputDef.type !== InputTypeENUM.DROPDOWN) {
-      throw new Error(`Input ${componentName}.${inputName} is not a dropdown`);
+      throw new BadRequestException(`Input ${componentId}.${inputName} is not a dropdown`);
     }
     const decl: LoadOptionsDeclaration | undefined = inputDef.loadOptions;
-    if (!decl) throw new Error(`Input ${componentName}.${inputName} is not loadable (no loadOptions declared)`);
+    if (!decl) throw new BadRequestException(`Input ${componentId}.${inputName} is not loadable (no loadOptions declared)`);
 
     if (decl.activeWhen) {
       for (const [k, v] of Object.entries(decl.activeWhen)) {
         if (inputs[k] !== v) {
-          throw new Error(`activeWhen mismatch for ${inputName}: expected ${k}=${v}, got ${k}=${String(inputs[k])}`);
+          throw new BadRequestException(`activeWhen mismatch for ${inputName}: expected ${k}=${v}, got ${k}=${String(inputs[k])}`);
         }
       }
     }

@@ -1,7 +1,7 @@
-import { NotFoundException } from '@nestjs/common';
+import { ConflictException, NotFoundException } from '@nestjs/common';
 import { ConnectorInstanceUsage, FlowVersion } from '@kineticflux/shared-dto';
 import type { FlowNode } from '@kineticflux/shared-dto';
-import { EntityManager, Repository } from 'typeorm';
+import { EntityManager, QueryFailedError, Repository } from 'typeorm';
 import { FlowVersionService } from './flowVersion.service.js';
 
 // Plain jest.Mock bag for the EntityManager surface the service touches; cast
@@ -115,6 +115,43 @@ describe('FlowVersionService.createNewVersion', () => {
     // query should NOT be called when override is set
     expect(em.query).not.toHaveBeenCalled();
     expect(em.create).toHaveBeenCalledWith(FlowVersion, expect.objectContaining({ versionNumber: 1 }));
+  });
+
+  it('maps a Postgres 23505 unique-violation on (flowId, versionNumber) to a 409 ConflictException, not a 500', async () => {
+    // The pg driverError carries the SQLSTATE on `.code`; it is an Error subclass.
+    const dupErr = new QueryFailedError('insert', [], Object.assign(new Error('duplicate key value violates unique constraint'), { code: '23505' }));
+    const em = makeEm({
+      save: jest.fn().mockRejectedValue(dupErr),
+    });
+    const { sut } = buildSut();
+
+    await expect(
+      sut.createNewVersion(asEm(em), {
+        organizationId: ORG,
+        flowId: FLOW_ID,
+        createdByUserId: ACTOR,
+        data: EMPTY_GRAPH,
+        overrideVersionNumber: 1,
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('re-throws non-unique-violation save errors unchanged (does not mask them as conflicts)', async () => {
+    const otherErr = new QueryFailedError('insert', [], Object.assign(new Error('null value violates not-null constraint'), { code: '23502' }));
+    const em = makeEm({
+      save: jest.fn().mockRejectedValue(otherErr),
+    });
+    const { sut } = buildSut();
+
+    await expect(
+      sut.createNewVersion(asEm(em), {
+        organizationId: ORG,
+        flowId: FLOW_ID,
+        createdByUserId: ACTOR,
+        data: EMPTY_GRAPH,
+        overrideVersionNumber: 1,
+      }),
+    ).rejects.toBe(otherErr);
   });
 });
 

@@ -104,7 +104,10 @@ export class UsageEventRetrySchedule {
       }
 
       if (lastEventId) {
-        await this.repo.update({ flowRunVertexResultId: row.flowRunVertexResultId }, { usageEventId: lastEventId });
+        // Org-scope the writeback (flow_run_vertex_results is tenant-scoped). A bare
+        // PK-only update is the anti-pattern the MissingOrgFilter guard flags; we
+        // already carry the row's organizationId from the SELECT, so include it.
+        await this.repo.update({ flowRunVertexResultId: row.flowRunVertexResultId, organizationId: row.organizationId }, { usageEventId: lastEventId });
       }
     }
   }

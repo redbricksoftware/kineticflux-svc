@@ -316,13 +316,18 @@ describe('FlowRunVertexResultService', () => {
   });
 
   describe('upsert', () => {
-    it('runs an INSERT … ON CONFLICT … DO UPDATE … WHERE eventSeq guard SQL', async () => {
+    it('delegates to the transactional upsertWithCost path (no broken ON CONFLICT) and keys non-loop rows with the NULL-aware predicate', async () => {
+      // Capture the mgr the transaction callback runs against so we can inspect
+      // the SELECT…FOR UPDATE keying.
+      const mgrQuery = jest.fn().mockResolvedValue([]);
+      dataSourceMock.transaction.mockImplementation((cb: (mgr: unknown) => Promise<unknown>) => cb({ query: mgrQuery }));
+
       await svc.upsert({
         organizationId: 'org-1',
         flowRunId: 'r',
         vertexId: 'v',
         loopVertexId: null,
-        iterationIndex: null,
+        iterationIndex: null, // non-loop vertex
         iterationTotal: null,
         componentId: 'a.b',
         componentVersion: null,
@@ -337,17 +342,16 @@ describe('FlowRunVertexResultService', () => {
         reusedFromRunId: null,
         eventSeq: '100',
       });
-      expect(writeRepo.query).toHaveBeenCalledTimes(1);
-      const queryCall = writeRepo.query.mock.calls[0] as [string, unknown[]];
-      const sql = queryCall[0];
-      const params = queryCall[1];
-      expect(sql).toContain('INSERT INTO "flow_run_vertex_results"');
-      expect(sql).toContain('ON CONFLICT ("flowRunId", "vertexId", "iterationIndex")');
-      expect(sql).toContain('WHERE "flow_run_vertex_results"."eventSeq" <= EXCLUDED."eventSeq"::bigint');
-      expect(params[0]).toBe('org-1');
-      // eventSeq is index 16 now that durationMs (a STORED generated column, P4)
-      // is no longer a param — it shifted down from index 17.
-      expect(params[16]).toBe('100');
+
+      // Runs inside a transaction (upsertWithCost), not the broken bare ON CONFLICT query.
+      expect(dataSourceMock.transaction).toHaveBeenCalledTimes(1);
+      expect(writeRepo.query).not.toHaveBeenCalled();
+
+      // The first round-trip is the SELECT … FOR UPDATE existence/keying check,
+      // which matches a non-loop (NULL iterationIndex) row via the IS NULL predicate.
+      const firstSql = (mgrQuery.mock.calls[0] as [string, unknown[]])[0];
+      expect(firstSql).toContain('FOR UPDATE');
+      expect(firstSql).toContain('IS NULL AND "iterationIndex" IS NULL');
     });
   });
 

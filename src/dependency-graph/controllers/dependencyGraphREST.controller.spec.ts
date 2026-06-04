@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { NodeTypeENUM } from '@kineticflux/shared-dto';
 import type { FlowDependencyEdge } from '@kineticflux/shared-dto/dependency-graph/flowDependencyEdge.entity';
@@ -47,6 +48,11 @@ describe('DependencyGraphRESTController', () => {
         cursor: undefined,
         limit: 100,
       });
+    });
+
+    it('rejects an unknown nodeType value with a 400 (no blind cast)', async () => {
+      await expect(controller.atlas('org-1', 'FLOW,NOT_A_REAL_TYPE', undefined, undefined)).rejects.toBeInstanceOf(BadRequestException);
+      expect(service.buildOrgAtlas).not.toHaveBeenCalled();
     });
 
     it('clamps limit to [1, 500]', async () => {

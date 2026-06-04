@@ -25,10 +25,10 @@ describe('DependencyGraphSyncService', () => {
   });
 
   it('re-extracts on flow.draft.updated only when there is no published version (the published edges are authoritative otherwise)', async () => {
-    await sync.onFlowDraftUpdated({ flowId: 'f1', organizationId: 'o1', draftVersionId: 'v2', hasPublishedVersion: false });
+    await sync.onFlowDraftUpdated({ flowId: 'f1', organizationId: 'o1', flowVersionId: 'v2', hasPublishedVersion: false });
     expect(graph.extractEdgesForFlow).toHaveBeenCalledTimes(1);
     graph.extractEdgesForFlow.mockClear();
-    await sync.onFlowDraftUpdated({ flowId: 'f1', organizationId: 'o1', draftVersionId: 'v2', hasPublishedVersion: true });
+    await sync.onFlowDraftUpdated({ flowId: 'f1', organizationId: 'o1', flowVersionId: 'v2', hasPublishedVersion: true });
     expect(graph.extractEdgesForFlow).not.toHaveBeenCalled();
   });
 

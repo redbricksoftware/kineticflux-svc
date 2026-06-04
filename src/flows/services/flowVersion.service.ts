@@ -1,7 +1,10 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConnectorInstanceUsage, FlowVersion, FlowVersionDetailDTO, FlowVersionRowDTO, type FlowGraph } from '@kineticflux/shared-dto';
-import { EntityManager, Repository } from 'typeorm';
+import { EntityManager, QueryFailedError, Repository } from 'typeorm';
+
+/** Postgres unique-violation SQLSTATE. */
+const PG_UNIQUE_VIOLATION = '23505';
 
 const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
@@ -52,7 +55,18 @@ export class FlowVersionService {
       createdByUserId: input.createdByUserId,
     });
 
-    const saved = await em.save(FlowVersion, version);
+    // The (flowId, versionNumber) UNIQUE constraint (UQ_9ff21dc4…) backs this insert.
+    // Even under the caller's FOR UPDATE on the flow row, a concurrent revert/backfill
+    // can collide on a versionNumber — surface that as a 409 retry/conflict, not a 500.
+    let saved: FlowVersion;
+    try {
+      saved = await em.save(FlowVersion, version);
+    } catch (err) {
+      if (err instanceof QueryFailedError && (err.driverError as { code?: string } | undefined)?.code === PG_UNIQUE_VIOLATION) {
+        throw new ConflictException({ code: 'FLOW_VERSION_CONFLICT', message: `A version ${versionNumber} already exists for flow ${input.flowId}; retry.` });
+      }
+      throw err;
+    }
 
     // Spec §3.2 (b): materialize connector_instance_usages for this version
     // in the same transaction. listUsage joins against this table instead of

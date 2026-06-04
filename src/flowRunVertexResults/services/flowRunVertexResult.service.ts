@@ -2,7 +2,7 @@ import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nest
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm';
-import { FlowRun, FlowRunVertexResult, FlowRunVertexResultDTO, RunEvent, VertexErrorPayload, VertexIOSummary, VertexResultStatusENUM, VertexSkipReason } from '@kineticflux/shared-dto';
+import { FlowRun, FlowRunVertexResult, FlowRunVertexResultDTO, type LoopIterationFields, RunEvent, VertexErrorPayload, VertexIOSummary, VertexResultStatusENUM, VertexSkipReason } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
 /** Narrow an unknown thrown value to a Postgres unique-violation (SQLSTATE 23505). */
@@ -54,6 +54,20 @@ export interface FlowRunSnapshotLookup {
 }
 
 /**
+ * Reads the optional loop-iteration fields off a wire RunEvent without an `as`
+ * cast. Only the per-vertex terminal members carry `LoopIterationFields`; the
+ * content-category members (log/log_truncated/vertex-content-block) do not.
+ * `in`-narrowing keys off property presence — a typed discriminator (W12).
+ */
+function loopFieldsOf(event: RunEvent): LoopIterationFields {
+  return {
+    loopVertexId: 'loopVertexId' in event ? event.loopVertexId : undefined,
+    iterationIndex: 'iterationIndex' in event ? event.iterationIndex : undefined,
+    iterationTotal: 'iterationTotal' in event ? event.iterationTotal : undefined,
+  };
+}
+
+/**
  * Maps a wire RunEvent to an upsert input. Pure — no I/O. Returns null when
  * the event type does not warrant a row (e.g. `run-started`, `run-finished`).
  *
@@ -70,13 +84,18 @@ export function mapEventToUpsert(event: RunEvent, componentId: string, component
   const ts = new Date(event.ts);
   const vendor = componentId.includes('.') ? componentId.split('.')[0] : null;
 
+  // Per-vertex terminal events carry the optional `LoopIterationFields`; the
+  // content-category members (log/content) do not. `in`-narrowing reads the
+  // fields with no `as` cast (W12) — the discriminator is the property presence.
+  const loop = loopFieldsOf(event);
+
   const base: Omit<VertexResultUpsertInput, 'status' | 'startedAt' | 'finishedAt' | 'inputSummary' | 'outputSummary' | 'error' | 'skipReason' | 'reusedFromRunId'> = {
     organizationId,
     flowRunId: event.runId,
     vertexId: event.vertexId,
-    loopVertexId: (event as { loopVertexId?: string }).loopVertexId ?? null,
-    iterationIndex: (event as { iterationIndex?: number }).iterationIndex ?? null,
-    iterationTotal: (event as { iterationTotal?: number }).iterationTotal ?? null,
+    loopVertexId: loop.loopVertexId ?? null,
+    iterationIndex: loop.iterationIndex ?? null,
+    iterationTotal: loop.iterationTotal ?? null,
     componentId,
     componentVersion,
     vendor,
@@ -89,7 +108,8 @@ export function mapEventToUpsert(event: RunEvent, componentId: string, component
         ...base,
         status: VertexResultStatusENUM.BUILDING,
         startedAt: ts,
-        finishedAt: null,        inputSummary: null, // runner does not emit inputSummary yet (spec §10.2)
+        finishedAt: null,
+        inputSummary: null, // runner does not emit inputSummary yet (spec §10.2)
         outputSummary: null,
         error: null,
         skipReason: null,
@@ -100,7 +120,8 @@ export function mapEventToUpsert(event: RunEvent, componentId: string, component
         ...base,
         status: VertexResultStatusENUM.BUILT,
         startedAt: null,
-        finishedAt: ts,        inputSummary: null,
+        finishedAt: ts,
+        inputSummary: null,
         outputSummary: event.outputSummary ?? null,
         error: null,
         skipReason: null,
@@ -111,7 +132,8 @@ export function mapEventToUpsert(event: RunEvent, componentId: string, component
         ...base,
         status: VertexResultStatusENUM.FAILED,
         startedAt: null,
-        finishedAt: ts,        inputSummary: null,
+        finishedAt: ts,
+        inputSummary: null,
         outputSummary: null,
         error: {
           errorType: event.error.errorType,
@@ -128,7 +150,8 @@ export function mapEventToUpsert(event: RunEvent, componentId: string, component
         ...base,
         status: VertexResultStatusENUM.FAILED_HANDLED,
         startedAt: null,
-        finishedAt: ts,        inputSummary: null,
+        finishedAt: ts,
+        inputSummary: null,
         outputSummary: null,
         error: {
           errorType: event.error.errorType,
@@ -145,7 +168,8 @@ export function mapEventToUpsert(event: RunEvent, componentId: string, component
         ...base,
         status: VertexResultStatusENUM.CANCELLED,
         startedAt: null,
-        finishedAt: ts,        inputSummary: null,
+        finishedAt: ts,
+        inputSummary: null,
         outputSummary: null,
         error: null,
         skipReason: null,
@@ -162,7 +186,8 @@ export function mapEventToUpsert(event: RunEvent, componentId: string, component
         ...base,
         status: isReused ? VertexResultStatusENUM.CACHED : VertexResultStatusENUM.SKIPPED,
         startedAt: null,
-        finishedAt: ts,        inputSummary: null,
+        finishedAt: ts,
+        inputSummary: null,
         outputSummary: null,
         error: null,
         skipReason: persistedSkipReason,
@@ -285,72 +310,23 @@ export class FlowRunVertexResultService {
   }
 
   /**
-   * Idempotent upsert keyed on (flowRunId, vertexId). The eventSeq guard
-   * defends against out-of-order delivery — a regression-update is silently
-   * dropped (its eventSeq is older than the row's persisted eventSeq).
+   * Idempotent upsert keyed on (flowRunId, vertexId, iterationIndex). The
+   * eventSeq guard defends against out-of-order delivery — a regression-update
+   * is silently dropped (its eventSeq is older than the row's persisted eventSeq).
    *
-   * Mirrors spec §3.5.
+   * Delegates to upsertWithCost (without a usage payload). The previous bespoke
+   * `INSERT … ON CONFLICT ("flowRunId","vertexId","iterationIndex")` was broken
+   * two ways: (1) there is NO unique index on that triple — only a plain btree
+   * `idx_flow_run_vertex_result_run_vertex_iter` — so ON CONFLICT could not infer
+   * an arbiter and would error at runtime; (2) even with a unique index, a NULL
+   * iterationIndex (every non-loop vertex) is DISTINCT under standard unique
+   * semantics, so the conflict would never fire and each event would duplicate a
+   * row. upsertWithCost's SELECT…FOR UPDATE → branch path keys non-loop rows with
+   * the explicit `($n::integer IS NULL AND "iterationIndex" IS NULL)` predicate,
+   * which matches correctly. Mirrors spec §3.5.
    */
   async upsert(input: VertexResultUpsertInput): Promise<void> {
-    // Use a parameterized native upsert so we can express the eventSeq guard
-    // and the COALESCE-merge of nullable fields in one round trip. TypeORM's
-    // QueryBuilder upsert lacks a WHERE on the UPDATE branch.
-    await this.repo.query(
-      `
-      INSERT INTO "flow_run_vertex_results" (
-        "organizationId", "flowRunId", "vertexId", "loopVertexId", "iterationIndex", "iterationTotal",
-        "componentId", "vendor",
-        "status", "startedAt", "finishedAt",
-        "inputSummary", "outputSummary", "error",
-        "skipReason", "reusedFromRunId", "eventSeq",
-        "componentVersion"
-      ) VALUES (
-        $1, $2, $3, $4, $5, $6,
-        $7, $8,
-        $9, $10, $11,
-        $12, $13, $14,
-        $15, $16, $17,
-        $18
-      )
-      ON CONFLICT ("flowRunId", "vertexId", "iterationIndex") DO UPDATE SET
-        "status"          = EXCLUDED."status",
-        "startedAt"       = COALESCE("flow_run_vertex_results"."startedAt", EXCLUDED."startedAt"),
-        "finishedAt"      = COALESCE(EXCLUDED."finishedAt", "flow_run_vertex_results"."finishedAt"),
-        "inputSummary"    = COALESCE(EXCLUDED."inputSummary", "flow_run_vertex_results"."inputSummary"),
-        "outputSummary"   = COALESCE(EXCLUDED."outputSummary", "flow_run_vertex_results"."outputSummary"),
-        "error"           = COALESCE(EXCLUDED."error", "flow_run_vertex_results"."error"),
-        "skipReason"      = COALESCE(EXCLUDED."skipReason", "flow_run_vertex_results"."skipReason"),
-        "reusedFromRunId" = COALESCE(EXCLUDED."reusedFromRunId", "flow_run_vertex_results"."reusedFromRunId"),
-        "eventSeq"        = GREATEST("flow_run_vertex_results"."eventSeq", EXCLUDED."eventSeq"::bigint),
-        "vendor"          = COALESCE(EXCLUDED."vendor", "flow_run_vertex_results"."vendor"),
-        "componentId"     = COALESCE(NULLIF(EXCLUDED."componentId", ''), "flow_run_vertex_results"."componentId"),
-        "loopVertexId"    = COALESCE(EXCLUDED."loopVertexId", "flow_run_vertex_results"."loopVertexId"),
-        "iterationTotal"  = COALESCE(EXCLUDED."iterationTotal", "flow_run_vertex_results"."iterationTotal"),
-        "componentVersion" = COALESCE(EXCLUDED."componentVersion", "flow_run_vertex_results"."componentVersion"),
-        "updatedAt"       = NOW()
-      WHERE "flow_run_vertex_results"."eventSeq" <= EXCLUDED."eventSeq"::bigint
-      `,
-      [
-        input.organizationId,
-        input.flowRunId,
-        input.vertexId,
-        input.loopVertexId,
-        input.iterationIndex,
-        input.iterationTotal,
-        input.componentId,
-        input.vendor,
-        input.status,
-        input.startedAt,
-        input.finishedAt,
-        input.inputSummary ? JSON.stringify(input.inputSummary) : null,
-        input.outputSummary ? JSON.stringify(input.outputSummary) : null,
-        input.error ? JSON.stringify(input.error) : null,
-        input.skipReason,
-        input.reusedFromRunId,
-        input.eventSeq,
-        input.componentVersion,
-      ],
-    );
+    await this.upsertWithCost(input);
   }
 
   /**

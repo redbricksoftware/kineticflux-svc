@@ -34,8 +34,6 @@ export class FlowService {
   constructor(
     @InjectRepository(Flow, 'read')
     private readonly flowReadRepo: Repository<Flow>,
-    @InjectRepository(FlowVersion)
-    private readonly versionWrite: Repository<FlowVersion>,
     @InjectRepository(FlowVersion, 'read')
     private readonly versionRead: Repository<FlowVersion>,
     private readonly dataSource: DataSource,
@@ -381,9 +379,22 @@ export class FlowService {
 
       const fromVersionId = flow.publishedVersionId;
 
-      await em.update(Flow, { flowId, organizationId }, { publishedVersionId: flowVersionId });
+      // Repoint BOTH pointers at the reverted version IN THE SAME TRANSACTION.
+      // Repointing draftVersionId is the actual bug fix: without it (a) the
+      // draft-version GET keeps returning the OLD draft graph, so the editor
+      // never shows the reverted graph, and (b) a later publish() sets
+      // publishedVersionId = (old) draftVersionId, silently resurrecting the
+      // pre-revert graph. Pointing draft at the reverted version makes the
+      // reverted version both published AND draft — the same invariant create()
+      // and publish() leave behind — so publish() then hits its idempotent path.
+      await em.update(Flow, { flowId, organizationId }, { publishedVersionId: flowVersionId, draftVersionId: flowVersionId });
       const now = new Date();
       await em.update(FlowVersion, { flowVersionId }, { publishedAt: now });
+
+      // Rebuild secret bindings from the now-active (reverted) graph so the
+      // dependency-graph sync layer and FlowSecretBinding rows reflect the graph
+      // that is actually live, not the pre-revert draft.
+      await this.rebuildBindings(em, organizationId, flowId, version.data);
 
       await this.events.sendMessage('flow.reverted', {
         flowId: flow.flowId,
@@ -462,10 +473,12 @@ export class FlowService {
    * organization the caller passed in their request context.
    */
   async getOwningOrgId(flowId: string): Promise<string | null> {
-    const flow = await this.flowReadRepo.findOne({
-      where: { flowId },
-      select: { organizationId: true },
-    });
+    // Genuinely cross-org by design: this is the ONE place that reads across orgs
+    // to FIND the owning org from a flowId (McpToolDispatcher uses it to verify a
+    // caller-supplied flowId belongs to their org). The `@cross-org:` marker opts
+    // this query out of the MissingOrgFilter guard (which would otherwise throw on
+    // a tenant-scoped query with no organizationId predicate).
+    const flow = await this.flowReadRepo.createQueryBuilder('f').comment('@cross-org: resolving org from flowId').select('f.organizationId', 'organizationId').where('f.flowId = :flowId', { flowId }).getRawOne<{ organizationId: string }>();
     return flow?.organizationId ?? null;
   }
 
@@ -526,7 +539,8 @@ export class FlowService {
     // and emit per-row created/deleted events for the dependency-graph sync layer.
     const existing = await em.find(FlowSecretBinding, { where: { organizationId, flowId } });
 
-    await em.delete(FlowSecretBinding, { organizationId, flowId });
+    // Compute the desired binding set from the graph FIRST (no DB writes yet) so we
+    // can short-circuit when nothing changed.
     const manifestById = new Map<string, ComponentManifestDTO>(ALL_MANIFESTS.map((m) => [m.componentId, m]));
     const rows: {
       organizationId: string;
@@ -556,16 +570,27 @@ export class FlowService {
         }
       }
     }
+
+    // Diff by (nodeId, secretRefId, fieldPath) triple.
+    const bindingKey = (r: { nodeId: string; secretRefId: string; fieldPath: string }) => `${r.nodeId}::${r.secretRefId}::${r.fieldPath}`;
+    const existingKeys = new Set(existing.map(bindingKey));
+    const newKeys = new Set(rows.map(bindingKey));
+
+    // No-op short-circuit: when the desired set is identical to what's persisted,
+    // skip the delete+insert churn (and the event emission). This is the common
+    // case for scalar-only patches and re-saves that don't touch any secret input.
+    if (existingKeys.size === newKeys.size && [...newKeys].every((k) => existingKeys.has(k))) {
+      return;
+    }
+
+    await em.delete(FlowSecretBinding, { organizationId, flowId });
     if (rows.length > 0) {
       await em.insert(FlowSecretBinding, rows);
     }
 
-    // Compute diff by (nodeId, secretRefId, fieldPath) triple and emit events.
+    // Emit per-row created/deleted events for the dependency-graph sync layer.
     // Uses emit() (permissive 2-or-3-segment form) because the event name
     // contains underscores in the first segment, which sendMessage() rejects.
-    const bindingKey = (r: { nodeId: string; secretRefId: string; fieldPath: string }) => `${r.nodeId}::${r.secretRefId}::${r.fieldPath}`;
-    const existingKeys = new Set(existing.map(bindingKey));
-    const newKeys = new Set(rows.map(bindingKey));
 
     for (const row of rows) {
       if (!existingKeys.has(bindingKey(row))) {

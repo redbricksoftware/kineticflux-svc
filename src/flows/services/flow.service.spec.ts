@@ -135,13 +135,20 @@ function makeDeleteDataSource(affected: number): { dataSource: DataSource; em: M
 
 function build(savedEntity: Flow, draftVersion?: FlowVersion) {
   const { dataSource, em } = makeDataSource(savedEntity);
+  // getOwningOrgId() reads org via a QueryBuilder (so it can carry the
+  // `@cross-org:` comment that opts out of the MissingOrgFilter guard). Expose a
+  // chainable QB whose getRawOne resolves to the saved flow's org by default.
+  const owningOrgQb = {
+    comment: jest.fn().mockReturnThis(),
+    select: jest.fn().mockReturnThis(),
+    where: jest.fn().mockReturnThis(),
+    getRawOne: jest.fn().mockResolvedValue(savedEntity ? { organizationId: savedEntity.organizationId } : undefined),
+  };
   const flowReadRepo = {
     findOne: jest.fn().mockResolvedValue(savedEntity),
     find: jest.fn().mockResolvedValue([savedEntity]),
     findBy: jest.fn().mockResolvedValue(draftVersion ? [draftVersion] : []),
-  };
-  const versionWrite = {
-    findOne: jest.fn().mockResolvedValue(draftVersion ?? buildVersion()),
+    createQueryBuilder: jest.fn().mockReturnValue(owningOrgQb),
   };
   const versionRead = {
     findOne: jest.fn().mockResolvedValue(draftVersion ?? buildVersion()),
@@ -172,7 +179,6 @@ function build(savedEntity: Flow, draftVersion?: FlowVersion) {
 
   const sut = new FlowService(
     flowReadRepo as unknown as Repository<Flow>,
-    versionWrite as unknown as Repository<FlowVersion>,
     versionRead as unknown as Repository<FlowVersion>,
     dataSource,
     validator as unknown as FlowGraphValidator,
@@ -182,7 +188,7 @@ function build(savedEntity: Flow, draftVersion?: FlowVersion) {
     triggerSync as unknown as TriggerSyncService,
   );
 
-  return { sut, dataSource, em, flowReadRepo, events, validator, flowVersionService, triggerSync };
+  return { sut, dataSource, em, flowReadRepo, owningOrgQb, events, validator, flowVersionService, triggerSync };
 }
 
 // ─── FlowService.create ───────────────────────────────────────────────────────
@@ -370,7 +376,6 @@ describe('FlowService.update scalar-only patch', () => {
     const sut = new FlowService(
       flowReadRepo as unknown as Repository<Flow>,
       {} as unknown as Repository<FlowVersion>,
-      {} as unknown as Repository<FlowVersion>,
       dataSource,
       validator as unknown as FlowGraphValidator,
       events as unknown as KFEventEmitterV2,
@@ -475,7 +480,7 @@ describe('FlowService.publish', () => {
 // ─── FlowService.revert ───────────────────────────────────────────────────────
 
 describe('FlowService.revert', () => {
-  it('flips publishedVersionId to target version; draft unchanged', async () => {
+  it('repoints BOTH publishedVersionId AND draftVersionId to the target, in one Flow UPDATE', async () => {
     const flow = buildFlow({ publishedVersionId: PUB_VERSION_ID, draftVersionId: DRAFT_VERSION_ID });
     const targetVersionId = 'old-version-id';
     const targetVersion = buildVersion({ flowVersionId: targetVersionId, versionNumber: 1 });
@@ -488,14 +493,17 @@ describe('FlowService.revert', () => {
 
     const result = await sut.revert(ORG, FLOW_ID, targetVersionId, ACTOR);
 
-    expect(em.update).toHaveBeenCalledWith(Flow, { flowId: FLOW_ID, organizationId: ORG }, { publishedVersionId: targetVersionId });
+    // BUG FIX: the Flow UPDATE must set draftVersionId too, not just publishedVersionId.
+    // Without the draft repoint, the editor keeps showing the old draft and a later
+    // publish resurrects the pre-revert graph.
+    expect(em.update).toHaveBeenCalledWith(Flow, { flowId: FLOW_ID, organizationId: ORG }, { publishedVersionId: targetVersionId, draftVersionId: targetVersionId });
     const fvUpdate = em.update.mock.calls.find((c) => c[0] === FlowVersion);
     expect(fvUpdate).toBeDefined();
     expect(fvUpdate![1]).toEqual({ flowVersionId: targetVersionId });
     expect((fvUpdate![2] as { publishedAt: unknown }).publishedAt).toBeInstanceOf(Date);
-    // draft pointer NOT touched
-    const draftCalls = em.update.mock.calls.filter((c) => (c[2] as { draftVersionId?: unknown } | undefined)?.draftVersionId !== undefined);
-    expect(draftCalls).toHaveLength(0);
+    // draft pointer IS repointed (to the reverted version)
+    const flowUpdate = em.update.mock.calls.find((c) => c[0] === Flow);
+    expect((flowUpdate![2] as { draftVersionId?: unknown }).draftVersionId).toBe(targetVersionId);
     expect(result.publishedVersionId).toBe(targetVersionId);
     expect(events.sendMessage).toHaveBeenCalledWith(
       'flow.reverted',
@@ -503,6 +511,73 @@ describe('FlowService.revert', () => {
         toVersionId: targetVersionId,
       }),
     );
+  });
+
+  it('after revert, the draft-version GET returns the reverted graph (draft pointer now == reverted version)', async () => {
+    // The reverted version carries a distinctive graph; once draftVersionId points
+    // at it, findOne()'s draftVersion relation resolves to the reverted data.
+    const revertedGraph: FlowGraph = { nodes: [{ id: 'n1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'test-component.with-secret' } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
+    const targetVersionId = 'old-version-id';
+    const targetVersion = buildVersion({ flowVersionId: targetVersionId, versionNumber: 1, data: revertedGraph });
+    const flow = buildFlow({ publishedVersionId: PUB_VERSION_ID, draftVersionId: DRAFT_VERSION_ID });
+
+    const { sut, em, flowReadRepo } = build(flow);
+    em.findOne.mockImplementation((cls) => {
+      if (cls === FlowVersion) return Promise.resolve(targetVersion);
+      return Promise.resolve(flow);
+    });
+
+    await sut.revert(ORG, FLOW_ID, targetVersionId, ACTOR);
+
+    // Simulate the post-revert GET: draftVersion is now the reverted version.
+    flowReadRepo.findOne.mockResolvedValueOnce(
+      buildFlow({
+        publishedVersionId: targetVersionId,
+        draftVersionId: targetVersionId,
+        draftVersion: targetVersion,
+        publishedVersion: targetVersion,
+      }),
+    );
+    const got = await sut.findOne(ORG, FLOW_ID);
+    expect((got as Flow & { data?: FlowGraph }).data).toEqual(revertedGraph);
+  });
+
+  it('a publish right after revert is idempotent (does NOT resurrect the pre-revert graph)', async () => {
+    // Post-revert, draft == published == reverted version. publish() must take the
+    // idempotent path (no Flow UPDATE, no flow.published event) so the old graph
+    // cannot be re-published.
+    const targetVersionId = 'old-version-id';
+    const postRevertFlow = buildFlow({ publishedVersionId: targetVersionId, draftVersionId: targetVersionId });
+    const { sut, em, events } = build(postRevertFlow);
+    em.findOne.mockImplementation((cls) => {
+      if (cls === FlowVersion) return Promise.resolve(buildVersion({ flowVersionId: targetVersionId, versionNumber: 1 }));
+      return Promise.resolve(postRevertFlow);
+    });
+
+    const result = await sut.publish(ORG, FLOW_ID, ACTOR);
+
+    // Idempotent path: no Flow row UPDATE, no flow.published event.
+    expect(em.update).not.toHaveBeenCalled();
+    expect(events.sendMessage).not.toHaveBeenCalledWith('flow.published', expect.anything());
+    expect(result.publishedVersionId).toBe(targetVersionId);
+  });
+
+  it('scopes EVERY FlowVersion lookup during revert by organizationId', async () => {
+    const flow = buildFlow({ publishedVersionId: PUB_VERSION_ID, draftVersionId: DRAFT_VERSION_ID });
+    const targetVersionId = 'old-version-id';
+    const { sut, em } = build(flow);
+    em.findOne.mockImplementation((cls) => {
+      if (cls === FlowVersion) return Promise.resolve(buildVersion({ flowVersionId: targetVersionId, versionNumber: 1 }));
+      return Promise.resolve(flow);
+    });
+
+    await sut.revert(ORG, FLOW_ID, targetVersionId, ACTOR);
+
+    const versionLookups = em.findOne.mock.calls.filter(([cls]) => cls === FlowVersion);
+    expect(versionLookups.length).toBeGreaterThan(0);
+    for (const [, opts] of versionLookups) {
+      expect(opts?.where).toMatchObject({ organizationId: ORG });
+    }
   });
 
   it('throws NotFoundException for an unknown versionId', async () => {
@@ -534,7 +609,6 @@ describe('FlowService.disable', () => {
     const sut = new FlowService(
       flowReadRepo as unknown as Repository<Flow>,
       {} as unknown as Repository<FlowVersion>,
-      {} as unknown as Repository<FlowVersion>,
       dataSource,
       validator as unknown as FlowGraphValidator,
       events as unknown as KFEventEmitterV2,
@@ -560,7 +634,6 @@ describe('FlowService.disable', () => {
     const triggerSyncStub = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
     const sut = new FlowService(
       flowReadRepo as unknown as Repository<Flow>,
-      {} as unknown as Repository<FlowVersion>,
       {} as unknown as Repository<FlowVersion>,
       dataSource,
       validator as unknown as FlowGraphValidator,
@@ -591,7 +664,6 @@ describe('FlowService.enable', () => {
     const triggerSyncStub = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
     const sut = new FlowService(
       flowReadRepo as unknown as Repository<Flow>,
-      {} as unknown as Repository<FlowVersion>,
       {} as unknown as Repository<FlowVersion>,
       dataSource,
       validator as unknown as FlowGraphValidator,
@@ -694,7 +766,6 @@ describe('FlowService.listForOrg', () => {
 
     const sut = new FlowService(
       flowReadRepo as unknown as Repository<Flow>,
-      {} as unknown as Repository<FlowVersion>,
       versionRead as unknown as Repository<FlowVersion>,
       dataSource,
       validator as unknown as FlowGraphValidator,
@@ -785,10 +856,17 @@ describe('FlowService.getOwningOrgId', () => {
 
   it('returns null when the flow does not exist', async () => {
     const flow = buildFlow();
-    const { sut, flowReadRepo } = build(flow);
-    flowReadRepo.findOne.mockResolvedValueOnce(null);
+    const { sut, owningOrgQb } = build(flow);
+    owningOrgQb.getRawOne.mockResolvedValueOnce(undefined);
     const result = await sut.getOwningOrgId('nonexistent-id');
     expect(result).toBeNull();
+  });
+
+  it('marks the cross-org resolve with the @cross-org comment (opts out of the MissingOrgFilter guard)', async () => {
+    const flow = buildFlow();
+    const { sut, owningOrgQb } = build(flow);
+    await sut.getOwningOrgId(FLOW_ID);
+    expect(owningOrgQb.comment).toHaveBeenCalledWith('@cross-org: resolving org from flowId');
   });
 });
 
@@ -804,7 +882,6 @@ describe('FlowService.deleteFlow', () => {
     const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
     const sut = new FlowService(
       flowReadRepo as unknown as Repository<Flow>,
-      {} as unknown as Repository<FlowVersion>,
       {} as unknown as Repository<FlowVersion>,
       dataSource,
       validator as unknown as FlowGraphValidator,
@@ -835,7 +912,6 @@ describe('FlowService.deleteFlow', () => {
     const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
     const sut = new FlowService(
       flowReadRepo as unknown as Repository<Flow>,
-      {} as unknown as Repository<FlowVersion>,
       {} as unknown as Repository<FlowVersion>,
       dataSource,
       validator as unknown as FlowGraphValidator,
@@ -868,7 +944,6 @@ describe('FlowService.deleteFlow', () => {
     const sut = new FlowService(
       flowReadRepo as unknown as Repository<Flow>,
       {} as unknown as Repository<FlowVersion>,
-      {} as unknown as Repository<FlowVersion>,
       dataSource,
       validator as unknown as FlowGraphValidator,
       events as unknown as KFEventEmitterV2,
@@ -890,7 +965,6 @@ describe('FlowService.deleteFlow', () => {
     const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
     const sut = new FlowService(
       flowReadRepo as unknown as Repository<Flow>,
-      {} as unknown as Repository<FlowVersion>,
       {} as unknown as Repository<FlowVersion>,
       dataSource,
       validator as unknown as FlowGraphValidator,
@@ -928,14 +1002,17 @@ describe('read paths rely on the deletedDate auto-filter (N3)', () => {
     expect(findArg.where).not.toHaveProperty('deletedAt');
   });
 
-  it('getOwningOrgId relies on the deletedDate auto-filter (N3)', async () => {
+  it('getOwningOrgId relies on the deletedDate auto-filter (N3) and never opts into soft-deleted rows', async () => {
+    // getOwningOrgId reads via a QueryBuilder so it can carry the @cross-org comment.
+    // TypeORM applies the @DeleteDateColumn soft-delete filter automatically on a QB
+    // unless .withDeleted() is called — assert we never call it, so the auto-filter holds.
     const flow = buildFlow();
-    const { sut, flowReadRepo } = build(flow);
+    const { sut, owningOrgQb } = build(flow);
 
     await sut.getOwningOrgId(FLOW_ID);
 
-    const findOneArg = (flowReadRepo.findOne.mock.calls as Array<[{ where?: Record<string, unknown> }]>)[0][0];
-    expect(findOneArg.where).not.toHaveProperty('deletedAt');
+    expect((owningOrgQb as Record<string, unknown>).withDeleted).toBeUndefined();
+    expect(owningOrgQb.where).toHaveBeenCalledWith('f.flowId = :flowId', { flowId: FLOW_ID });
   });
 
   it('update (em.findOne) relies on the deletedDate auto-filter (N3)', async () => {
@@ -962,7 +1039,6 @@ describe('read paths rely on the deletedDate auto-filter (N3)', () => {
     const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
     const sut = new FlowService(
       flowReadRepo as unknown as Repository<Flow>,
-      {} as unknown as Repository<FlowVersion>,
       {} as unknown as Repository<FlowVersion>,
       dataSource,
       { validate: jest.fn() } as unknown as FlowGraphValidator,
@@ -992,7 +1068,6 @@ describe('read paths rely on the deletedDate auto-filter (N3)', () => {
     const triggerSync = { rebuildForFlow: jest.fn().mockResolvedValue([]) };
     const sut = new FlowService(
       flowReadRepo as unknown as Repository<Flow>,
-      {} as unknown as Repository<FlowVersion>,
       {} as unknown as Repository<FlowVersion>,
       dataSource,
       { validate: jest.fn() } as unknown as FlowGraphValidator,
@@ -1117,5 +1192,41 @@ describe('FlowService.rebuildBindings event emission', () => {
 
     expect(events.emit).not.toHaveBeenCalledWith('flow_secret_binding.created', expect.anything());
     expect(events.emit).not.toHaveBeenCalledWith('flow_secret_binding.deleted', expect.anything());
+  });
+
+  it('short-circuits the FlowSecretBinding delete+insert when the binding set is unchanged', async () => {
+    const flow = buildFlow();
+    const { sut, em } = build(flow);
+
+    const existingBinding = {
+      nodeId: NODE_ID,
+      secretRefId: SECRET_REF_ID,
+      fieldPath: `data.${FAKE_SECRET_INPUT_NAME}`,
+    } as FlowSecretBinding;
+    em.find.mockResolvedValue([existingBinding]);
+
+    const graph: FlowGraph = {
+      nodes: [
+        {
+          id: NODE_ID,
+          type: 'component',
+          position: { x: 0, y: 0 },
+          data: {
+            componentId: FAKE_COMPONENT_ID,
+            [FAKE_SECRET_INPUT_NAME]: SECRET_REF_ID,
+          },
+        },
+      ] as FlowGraph['nodes'],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+
+    await sut.update(ORG, FLOW_ID, { data: graph }, ACTOR);
+
+    // No FlowSecretBinding write churn when nothing changed.
+    const bindingDeletes = em.delete.mock.calls.filter((c) => c[0] === FlowSecretBinding);
+    const bindingInserts = em.insert.mock.calls.filter((c) => c[0] === FlowSecretBinding);
+    expect(bindingDeletes).toHaveLength(0);
+    expect(bindingInserts).toHaveLength(0);
   });
 });

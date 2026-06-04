@@ -122,7 +122,8 @@ describe('UsageEventRetrySchedule', () => {
 
     expect(repo.update).toHaveBeenCalledTimes(1);
     const [where, set] = repo.update.mock.calls[0];
-    expect(where).toEqual({ flowRunVertexResultId: 'result-1' });
+    // Org-scoped writeback (tenant-scoped table — no bare PK-only update).
+    expect(where).toEqual({ flowRunVertexResultId: 'result-1', organizationId: 'org-1' });
     expect(set).toEqual({ usageEventId: 'event-id-3' }); // last of 3 calls
   });
 

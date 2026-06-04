@@ -16,7 +16,7 @@ export class DependencyGraphSyncService {
   }
 
   @OnEvent('flow.draft.updated')
-  async onFlowDraftUpdated(payload: { flowId: string; organizationId: string; draftVersionId: string; hasPublishedVersion: boolean }): Promise<void> {
+  async onFlowDraftUpdated(payload: { flowId: string; organizationId: string; flowVersionId: string; hasPublishedVersion: boolean }): Promise<void> {
     if (!payload?.flowId || !payload?.organizationId) return;
     if (payload.hasPublishedVersion) return; // published edges are authoritative
     await this.graph.extractEdgesForFlow(payload.flowId, payload.organizationId);

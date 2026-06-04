@@ -1,3 +1,4 @@
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { LoadOptionsService, LoadOptionsServiceOptions } from './loadOptions.service.js';
 import { ComponentCategoryENUM, ComponentKindENUM, InputTypeENUM } from '@kineticflux/shared-dto';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
@@ -60,10 +61,11 @@ class OllamaAwareLlmClass {
 
 const componentClassRegistry = new Map<string, typeof FakeLlmComponentClass>([['kineticflux.llm', FakeLlmComponentClass]]);
 
-const manifestsByName = new Map<string, ComponentManifestDTO>([['llm', llmManifest]]);
+// Keyed by componentId (matches the production wiring + the controller route param).
+const manifestsById = new Map<string, ComponentManifestDTO>([['kineticflux.llm', llmManifest]]);
 
 const opts: LoadOptionsServiceOptions = {
-  manifestsByName,
+  manifestsById,
   componentClassRegistry,
 };
 
@@ -84,26 +86,29 @@ describe('LoadOptionsService', () => {
     OllamaAwareLlmClass.loadOptions.mockClear();
   });
 
-  it('invokes the component class loadOptions when activeWhen matches', async () => {
+  it('resolves a real componentId (kineticflux.llm) and invokes loadOptions when activeWhen matches', async () => {
     const svc = new LoadOptionsService(opts);
-    const out = await svc.invoke('org-1', 'llm', 'model', { provider: 'ollama', baseUrl: 'http://localhost:11434' });
+    const out = await svc.invoke('org-1', 'kineticflux.llm', 'model', { provider: 'ollama', baseUrl: 'http://localhost:11434' });
     expect(out.options).toEqual([{ value: 'llama3.2:latest' }, { value: 'qwen2.5-coder:7b' }]);
     expect(FakeLlmComponentClass.loadOptions).toHaveBeenCalledWith('model', { provider: 'ollama', baseUrl: 'http://localhost:11434' }, expect.objectContaining({ organizationId: 'org-1', fetch: expect.any(Function) as () => unknown }));
   });
 
-  it('throws ACTIVE_WHEN_MISMATCH when activeWhen does not match the snapshot', async () => {
+  it('throws a 4xx BadRequestException (activeWhen mismatch), not a 500', async () => {
     const svc = new LoadOptionsService(opts);
-    await expect(svc.invoke('org-1', 'llm', 'model', { provider: 'anthropic' })).rejects.toThrow(/activeWhen/i);
+    await expect(svc.invoke('org-1', 'kineticflux.llm', 'model', { provider: 'anthropic' })).rejects.toBeInstanceOf(BadRequestException);
+    await expect(svc.invoke('org-1', 'kineticflux.llm', 'model', { provider: 'anthropic' })).rejects.toThrow(/activeWhen/i);
   });
 
-  it('throws when the named input is not declared loadable', async () => {
+  it('throws a 4xx BadRequestException when the named input is not declared loadable', async () => {
     const svc = new LoadOptionsService(opts);
-    await expect(svc.invoke('org-1', 'llm', 'provider', { provider: 'ollama' })).rejects.toThrow(/not loadable/i);
+    await expect(svc.invoke('org-1', 'kineticflux.llm', 'provider', { provider: 'ollama' })).rejects.toBeInstanceOf(BadRequestException);
+    await expect(svc.invoke('org-1', 'kineticflux.llm', 'provider', { provider: 'ollama' })).rejects.toThrow(/not loadable/i);
   });
 
-  it('throws when the component is unknown', async () => {
+  it('throws a 4xx NotFoundException (not a 500) when the componentId is unknown', async () => {
     const svc = new LoadOptionsService(opts);
-    await expect(svc.invoke('org-1', 'unknown', 'model', { provider: 'ollama' })).rejects.toThrow(/unknown component/i);
+    await expect(svc.invoke('org-1', 'core.does-not-exist', 'model', { provider: 'ollama' })).rejects.toBeInstanceOf(NotFoundException);
+    await expect(svc.invoke('org-1', 'core.does-not-exist', 'model', { provider: 'ollama' })).rejects.toThrow(/unknown component/i);
   });
 
   it('strips secret-keyed values from error messages', async () => {
@@ -113,12 +118,12 @@ describe('LoadOptionsService', () => {
       };
     }
     const localOpts: LoadOptionsServiceOptions = {
-      manifestsByName: new Map([['llm', llmManifest]]),
+      manifestsById: new Map([['kineticflux.llm', llmManifest]]),
       componentClassRegistry: new Map([['kineticflux.llm', ThrowingComponent]]),
     };
     const svc = new LoadOptionsService(localOpts);
     try {
-      await svc.invoke('org-1', 'llm', 'model', { provider: 'ollama', apiKey: 'sk-shouldnotleak' });
+      await svc.invoke('org-1', 'kineticflux.llm', 'model', { provider: 'ollama', apiKey: 'sk-shouldnotleak' });
       throw new Error('should have thrown');
     } catch (e) {
       expect((e as Error).message).not.toContain('sk-shouldnotleak');
@@ -139,7 +144,7 @@ describe('LoadOptionsService', () => {
         inputs: [...llmManifest.inputs],
       };
       const localOpts: LoadOptionsServiceOptions = {
-        manifestsByName: new Map([['llm-ollama', ollamaManifest]]),
+        manifestsById: new Map([['kineticflux.llm-ollama', ollamaManifest]]),
         componentClassRegistry: new Map([['kineticflux.llm-ollama', OllamaAwareLlmClass]]),
         connectorInstanceInternalService: mockSvc as ConnectorInstanceInternalService,
       };
@@ -152,7 +157,7 @@ describe('LoadOptionsService', () => {
       const mockResponse = new Response(JSON.stringify(mockTagsPayload), { status: 200 });
       jest.spyOn(global, 'fetch').mockResolvedValueOnce(mockResponse);
 
-      const out = await svc.invoke('org-1', 'llm-ollama', 'model', { provider: 'ollama' });
+      const out = await svc.invoke('org-1', 'kineticflux.llm-ollama', 'model', { provider: 'ollama' });
       expect(OllamaAwareLlmClass.loadOptions).toHaveBeenCalledWith('model', { provider: 'ollama' }, expect.objectContaining({ fetchFromConnectorInstance: expect.any(Function) as () => unknown }));
       // The component got models from the mock Ollama response
       expect(out.options.map((o) => o.value)).toEqual(['llama3.2:latest', 'qwen2.5-coder:7b']);
@@ -169,12 +174,12 @@ describe('LoadOptionsService', () => {
         });
       }
       const localOpts: LoadOptionsServiceOptions = {
-        manifestsByName: new Map([['llm', llmManifest]]),
+        manifestsById: new Map([['kineticflux.llm', llmManifest]]),
         componentClassRegistry: new Map([['kineticflux.llm', CtxCapturingClass]]),
         // no connectorInstanceInternalService
       };
       const svc = new LoadOptionsService(localOpts);
-      await svc.invoke('org-1', 'llm', 'model', { provider: 'ollama' });
+      await svc.invoke('org-1', 'kineticflux.llm', 'model', { provider: 'ollama' });
       expect(capturedCtx.fetchFromConnectorInstance).toBeUndefined();
     });
 
@@ -195,12 +200,12 @@ describe('LoadOptionsService', () => {
         });
       }
       const localOpts: LoadOptionsServiceOptions = {
-        manifestsByName: new Map([['llm', llmManifest]]),
+        manifestsById: new Map([['kineticflux.llm', llmManifest]]),
         componentClassRegistry: new Map([['kineticflux.llm', CtxCapturingClass]]),
         connectorInstanceInternalService: mockSvc,
       };
       const svc = new LoadOptionsService(localOpts);
-      const out = await svc.invoke('org-1', 'llm', 'model', { provider: 'ollama' });
+      const out = await svc.invoke('org-1', 'kineticflux.llm', 'model', { provider: 'ollama' });
       // fetchFromConnectorInstance returned null because authType was API_KEY
       expect(out.options[0].value).toBe('null-returned');
     });
@@ -217,12 +222,12 @@ describe('LoadOptionsService', () => {
         });
       }
       const localOpts: LoadOptionsServiceOptions = {
-        manifestsByName: new Map([['llm', llmManifest]]),
+        manifestsById: new Map([['kineticflux.llm', llmManifest]]),
         componentClassRegistry: new Map([['kineticflux.llm', CtxCapturingClass]]),
         connectorInstanceInternalService: mockSvc,
       };
       const svc = new LoadOptionsService(localOpts);
-      const out = await svc.invoke('org-1', 'llm', 'model', { provider: 'ollama' });
+      const out = await svc.invoke('org-1', 'kineticflux.llm', 'model', { provider: 'ollama' });
       expect(out.options[0].value).toBe('null-returned');
     });
   });

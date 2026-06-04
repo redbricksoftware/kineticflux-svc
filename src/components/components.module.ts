@@ -30,9 +30,12 @@ const ClassRegistryProvider = {
 
 const LoadOptionsServiceProvider = {
   provide: LoadOptionsService,
-  useFactory: (manifests: ReadonlyArray<{ name: string }>, classRegistry: Map<string, unknown>, connectorInstanceInternalService: ConnectorInstanceInternalService) =>
+  useFactory: (manifests: ReadonlyArray<{ componentId: string }>, classRegistry: Map<string, unknown>, connectorInstanceInternalService: ConnectorInstanceInternalService) =>
     new LoadOptionsService({
-      manifestsByName: new Map(manifests.map((m) => [m.name, m as never])),
+      // Keyed by componentId (e.g. `core.loop`) — the controller route param is a
+      // componentId, and the class registry is also componentId-keyed. Keying by
+      // `m.name` (e.g. `loop`) silently never resolved, so loadOptions always 404'd.
+      manifestsById: new Map(manifests.map((m) => [m.componentId, m as never])),
       componentClassRegistry: classRegistry as never,
       connectorInstanceInternalService,
     }),
