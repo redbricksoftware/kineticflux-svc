@@ -67,6 +67,12 @@ export class RateLimitsService {
         }
       } catch {
         // Redis read failure — return 0 (fail-open per spec §4).
+        // INTENTIONAL and acceptable as-is (svc-auth-rbac-9): this is read-only
+        // DASHBOARD data, not an enforcement path. The worst case is
+        // under-reporting utilization (0%) during a Redis blip — no request is
+        // ever wrongly allowed or blocked here. The ENFORCEMENT fail-open lives
+        // in WebhookRateLimitGuard, which now degrades to an in-process counter
+        // and emits a metric rather than allowing unconditionally.
         current = 0;
       }
 
