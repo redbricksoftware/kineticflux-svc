@@ -216,21 +216,31 @@ describe('EvalSvcProxyService', () => {
   // ─── forward — happy path via nock ───────────────────────────────────
 
   describe('forward', () => {
-    it('sends Authorization Bearer and Cookie headers', async () => {
-      nock(baseUrl).get('/test-cases').matchHeader('Authorization', `Bearer ${internalToken}`).matchHeader('Cookie', 'kf_refresh=abc123').reply(200, { items: [] });
+    // ASMISC-18: identity is forwarded as X-Kf-User-Id, NOT the raw Cookie jar.
+    it('sends Authorization Bearer and X-Kf-User-Id (not Cookie)', async () => {
+      nock(baseUrl)
+        .get('/test-cases')
+        .matchHeader('Authorization', `Bearer ${internalToken}`)
+        .matchHeader('X-Kf-User-Id', 'user-123')
+        .matchHeader('Cookie', (val) => val === undefined)
+        .reply(200, { items: [] });
 
       const result = await svc.forward({
         method: 'GET',
         path: '/test-cases',
-        cookie: 'kf_refresh=abc123',
+        userId: 'user-123',
       });
 
       expect(result.status).toBe(200);
       expect(result.data).toEqual({ items: [] });
     });
 
-    it('omits Cookie header when not provided', async () => {
-      nock(baseUrl).get('/health').matchHeader('Authorization', `Bearer ${internalToken}`).reply(200, { ok: true });
+    it('omits X-Kf-User-Id header when no userId is provided', async () => {
+      nock(baseUrl)
+        .get('/health')
+        .matchHeader('Authorization', `Bearer ${internalToken}`)
+        .matchHeader('X-Kf-User-Id', (val) => val === undefined)
+        .reply(200, { ok: true });
 
       const result = await svc.forward({ method: 'GET', path: '/health' });
       expect(result.data).toEqual({ ok: true });

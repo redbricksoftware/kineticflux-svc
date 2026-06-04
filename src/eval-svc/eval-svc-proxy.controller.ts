@@ -127,8 +127,11 @@ export class EvalSvcProxyController {
       this.logger.log('eval-svc proxy', { method, path, userId });
     }
 
-    const cookie = req.headers['cookie'];
-    const upstream = await this.proxy.forward({ method, path, params, body, cookie });
+    // ASMISC-18: forward the validated user identity as a targeted header
+    // (X-Kf-User-Id) instead of the entire browser Cookie jar — so no svc-set
+    // cookie (now or future) leaks downstream to eval-svc.
+    const userId = (req as Request & { user?: { sub?: string } }).user?.sub;
+    const upstream = await this.proxy.forward({ method, path, params, body, userId });
 
     // Forward upstream response headers that are safe to re-expose.
     const safeHeaders = ['content-type', 'location', 'x-request-id'];
@@ -194,11 +197,12 @@ export class EvalSvcProxyController {
     res.setHeader('X-Accel-Buffering', 'no'); // Nginx: disable proxy buffering for SSE.
     res.flushHeaders(); // Flush headers before the first event arrives.
 
-    const cookie = req.headers['cookie'];
+    // ASMISC-18: forward identity via X-Kf-User-Id, not the raw Cookie header.
+    const userId = (req as Request & { user?: { sub?: string } }).user?.sub;
 
     let upstream: Awaited<ReturnType<EvalSvcProxyService['forwardStream']>>;
     try {
-      upstream = await this.proxy.forwardStream({ method, path, params, cookie });
+      upstream = await this.proxy.forwardStream({ method, path, params, userId });
     } catch (err) {
       // forwardStream threw (e.g. ECONNREFUSED) after we already claimed a slot.
       // Release it now — cleanup has not been registered yet so this is the only

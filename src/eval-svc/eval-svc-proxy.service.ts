@@ -41,22 +41,22 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Forward a standard JSON request to eval-svc.
-   * The user's JWT cookie is forwarded for user-identity context; eval-svc
-   * additionally requires `Authorization: Bearer ${EVAL_INTERNAL_TOKEN}` for
-   * cross-svc auth.
+   * The validated user identity is forwarded as `X-Kf-User-Id` (ASMISC-18) for
+   * user-identity context (e.g. runs.triggeredByUserId); eval-svc additionally
+   * requires `Authorization: Bearer ${EVAL_INTERNAL_TOKEN}` for cross-svc auth.
    *
    * A per-call timeout (EVAL_SVC_TIMEOUT_MS, default 15 s) is applied here.
    * It is NOT set on axios.create() because that would close SSE streams.
    */
-  async forward<T = unknown>(opts: { method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; path: string; params?: Record<string, string>; body?: unknown; cookie?: string }): Promise<{ status: number; data: T; headers: Record<string, string> }> {
-    const { method, path, params, body, cookie } = opts;
+  async forward<T = unknown>(opts: { method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; path: string; params?: Record<string, string>; body?: unknown; userId?: string }): Promise<{ status: number; data: T; headers: Record<string, string> }> {
+    const { method, path, params, body, userId } = opts;
     try {
       const res = await this.client.request<T>({
         method,
         url: path,
         params,
         data: body,
-        headers: this.internalHeaders(cookie),
+        headers: this.internalHeaders(userId),
         timeout: this.timeoutMs,
       });
       return { status: res.status, data: res.data, headers: res.headers as Record<string, string> };
@@ -70,15 +70,15 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
    * Caller is responsible for piping `axiosResponse.data` (Node Readable) to
    * the Express response.
    */
-  async forwardStream(opts: { method: 'GET' | 'POST'; path: string; params?: Record<string, string>; body?: unknown; cookie?: string }): Promise<AxiosResponse<IncomingMessage>> {
-    const { method, path, params, body, cookie } = opts;
+  async forwardStream(opts: { method: 'GET' | 'POST'; path: string; params?: Record<string, string>; body?: unknown; userId?: string }): Promise<AxiosResponse<IncomingMessage>> {
+    const { method, path, params, body, userId } = opts;
     try {
       return await this.client.request<IncomingMessage>({
         method,
         url: path,
         params,
         data: body,
-        headers: this.internalHeaders(cookie),
+        headers: this.internalHeaders(userId),
         responseType: 'stream',
         // No timeout for streaming endpoints — connection lives for the run duration.
         timeout: 0,
@@ -91,12 +91,14 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private internalHeaders(cookie?: string): Record<string, string> {
+  private internalHeaders(userId?: string): Record<string, string> {
     const headers: Record<string, string> = {
       Authorization: `Bearer ${this.internalToken}`,
     };
-    if (cookie) {
-      headers['Cookie'] = cookie;
+    // ASMISC-18: forward only the validated user id, never the raw Cookie jar,
+    // so no svc-set cookie leaks downstream to eval-svc.
+    if (userId) {
+      headers['X-Kf-User-Id'] = userId;
     }
     return headers;
   }

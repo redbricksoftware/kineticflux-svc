@@ -535,13 +535,14 @@ describe('EvalSvcProxyController', () => {
     expect(fakeRedis.state.value).toBe(0);
   });
 
-  // ─── Cookie forwarding + Authorization contract ──────────────────────
+  // ─── Identity forwarding + Authorization contract (ASMISC-18) ─────────
 
-  it('forwards the cookie header to the service but not the user Authorization header', async () => {
+  it('forwards X-Kf-User-Id (from the validated JWT) and NOT the raw Cookie jar', async () => {
     proxyService.forward.mockResolvedValue({ status: 200, data: {}, headers: {} });
 
     const req = makeReq({
       path: '/admin/eval-svc/test-cases',
+      user: { sub: 'user-123' },
       headers: {
         authorization: 'Bearer user-jwt-should-not-reach-eval-svc',
         cookie: 'kf_refresh=tok; kf_session=sess',
@@ -552,7 +553,9 @@ describe('EvalSvcProxyController', () => {
     await controller.proxyAll(req, res);
 
     const forwardArg = (proxyService.forward.mock.calls[0] as unknown[] | undefined)?.[0] as Record<string, unknown>;
-    expect(forwardArg).toHaveProperty('cookie', 'kf_refresh=tok; kf_session=sess');
+    // Identity is forwarded as the validated user id, not the browser cookie jar.
+    expect(forwardArg).toHaveProperty('userId', 'user-123');
+    expect(forwardArg).not.toHaveProperty('cookie');
     expect(forwardArg).not.toHaveProperty('authorization');
     expect(forwardArg).not.toHaveProperty('headers');
   });
