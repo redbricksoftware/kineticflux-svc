@@ -2,6 +2,7 @@ import { ForbiddenException, Inject, Injectable, Logger, NotFoundException, Serv
 import Anthropic from '@anthropic-ai/sdk';
 import { AssistToolNameENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { AssistStreamService, SseSink } from '../../assist/services/assist-stream.service.js';
+import { xmlEscape } from '../../assist/services/canvas-summary.service.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 import { proposeConfigUpdateTool } from '../tools/propose-config-update.tool.js';
 import { buildComponentSystemPrompt } from '../prompts/component-system-prompt.template.js';
@@ -110,6 +111,17 @@ export class ComponentAssistService {
   }
 
   async stream$(orgId: string, flowId: string, vertexId: string, userPrompt: string, sink: SseSink): Promise<void> {
+    // Stream lifecycle (W15): abort all Anthropic streams on SSE client
+    // disconnect. We wrap the incoming sink so abort fires exactly once.
+    const abortCtrl = new AbortController();
+    // Snapshot the original close function before overwriting it. Stored as an
+    // explicit `() => void` so ESLint sees a plain function, not an unbound method.
+    const savedClose: () => void = sink.close;
+    sink.close = (): void => {
+      abortCtrl.abort();
+      savedClose();
+    };
+
     // 1. Load flow (cross-org → 404 surfaces here through FlowService.findOne).
     const flow = await this.flowsService.getById(orgId, flowId);
     const graph = (flow.data as FlowGraphLike) ?? { nodes: [], edges: [] };
@@ -140,9 +152,14 @@ export class ComponentAssistService {
     const aiMeta = await this.componentAiMetadataService.resolveForComponent(componentId);
 
     // 6. Build the popover system prompt.
+    // Prompt-injection mitigation (AS1 MEDIUM): wrap the user-controlled config
+    // in XML delimiters so the model can distinguish canvas field values from
+    // surrounding instruction text, per Anthropic's prompt hardening guidance.
     const targetCfg = target.data?.config ?? {};
+    // XML-escape the JSON-serialised config so a crafted field value containing
+    // `</vertex_config>` cannot break out of the delimiter (AS1 MEDIUM).
     const systemPrompt = buildComponentSystemPrompt({
-      targetVertex: `${target.id} [${componentId}] config: ${JSON.stringify(targetCfg)}`,
+      targetVertex: `${xmlEscape(target.id)} [${xmlEscape(componentId)}] config: <vertex_config>${xmlEscape(JSON.stringify(targetCfg))}</vertex_config>`,
       upstreamNeighbors: upstream.map((n) => `- ${n.id} [${n.data?.componentId ?? n.type ?? '?'}]`).join('\n'),
       downstreamNeighbors: downstream.map((n) => `- ${n.id} [${n.data?.componentId ?? n.type ?? '?'}]`).join('\n'),
       componentSchema: renderSchemaForAI(manifest.inputs, manifest.outputs),
@@ -166,26 +183,32 @@ export class ComponentAssistService {
       const messages = [{ role: 'user', content: userTurnText }];
       this.logger.debug(`attempt ${attempt + 1}/${MAX_VALIDATION_RETRIES} validFieldNames=${JSON.stringify(validFieldNames)}${lastError ? ` lastError="${lastError}"` : ''}`);
 
-      const llmStream = anthropic.messages.stream({
-        model: resolved.modelId,
-        max_tokens: 1024,
-        system: [{ type: 'text', text: systemPrompt }] as never,
-        tools: [
-          {
-            name: proposeConfigUpdateTool.name,
-            description: proposeConfigUpdateTool.description,
-            input_schema: {
-              type: 'object',
-              properties: {
-                patch: { type: 'object' },
-                rationale: { type: 'string' },
+      const llmStream = anthropic.messages.stream(
+        {
+          model: resolved.modelId,
+          max_tokens: 1024,
+          system: [{ type: 'text', text: systemPrompt }] as never,
+          tools: [
+            {
+              name: proposeConfigUpdateTool.name,
+              description: proposeConfigUpdateTool.description,
+              input_schema: {
+                type: 'object',
+                properties: {
+                  patch: { type: 'object' },
+                  rationale: { type: 'string' },
+                },
+                required: ['patch', 'rationale'],
               },
-              required: ['patch', 'rationale'],
             },
-          },
-        ] as never,
-        messages: messages as never,
-      });
+          ] as never,
+          messages: messages as never,
+        },
+        // Stream lifecycle (W15): wire the turn-level AbortController so a
+        // client disconnect terminates the Anthropic stream. The SDK timeout
+        // (60 s) caps per-attempt wall-clock to prevent zombie streams.
+        { signal: abortCtrl.signal, timeout: 60_000 },
+      );
 
       let proposedPatch: Record<string, unknown> | null = null;
       let proposedRationale = '';

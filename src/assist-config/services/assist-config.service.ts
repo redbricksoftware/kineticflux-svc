@@ -1,6 +1,6 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { randomUUID } from 'node:crypto';
 import {
   AssistModeENUM,
@@ -45,6 +45,7 @@ export class AssistConfigService {
     @InjectRepository(SecretRef, 'read') private readonly secretRefRepoRead: Repository<SecretRef>,
     @InjectRepository(SecretRef) private secretRefRepo: Repository<SecretRef>,
     @InjectRepository(Organization) private organizationRepo: Repository<Organization>,
+    @InjectDataSource() private readonly dataSource: DataSource,
   ) {}
 
   validateModeTransition(actorPermissions: PermissionENUM[], from: AssistModeENUM, to: AssistModeENUM): void {
@@ -192,22 +193,33 @@ export class AssistConfigService {
       throw new BadRequestException('provider/modelId/apiKey only accepted when target mode is ORG_KEY');
     }
 
-    // Apply mode change first.
+    // Track the mode change intent — the actual DB write is deferred into the
+    // transaction below so that a tx rollback leaves org.assistMode unchanged.
     let modeChanged = false;
     let from: AssistModeENUM | null = null;
     if (body.mode && body.mode !== org.assistMode) {
       from = org.assistMode;
       org.assistMode = body.mode;
-      await this.organizationRepo.save(org);
       modeChanged = true;
     }
 
     // Org-key write path (only meaningful when target mode is ORG_KEY).
     let orgConfig: AssistOrgConfig | null = null;
     if (targetMode === AssistModeENUM.ORG_KEY) {
-      const existing = await this.orgConfigRepo.findOne({ where: { organizationId } });
-      let secretRef = existing?.apiKeySecretRefId ? await this.secretRefRepo.findOne({ where: { secretRefId: existing.apiKeySecretRefId } }) : null;
+      // Pre-write existence reads use the read replica (Hard Rule 1). The
+      // subsequent vault.write + save() calls use write repos.
+      const existing = await this.orgRepoRead.findOne({ where: { organizationId } });
+      let secretRef = existing?.apiKeySecretRefId ? await this.secretRefRepoRead.findOne({ where: { secretRefId: existing.apiKeySecretRefId, organizationId } }) : null;
 
+      // Vault write is external (cannot participate in the DB transaction) and
+      // must happen before the DB writes so the secretRef row always points to
+      // a valid vault path. Failure here aborts before any DB mutation.
+      //
+      // Track secretRefIsNew separately from "existing.apiKeySecretRefId is null"
+      // so that a replica-lagged miss (existing row present but SecretRef row not
+      // found) still gates the INSERT correctly: we only INSERT when secretRef was
+      // CONSTRUCTED HERE (brand new), not when it was fetched from the DB.
+      let secretRefIsNew = false;
       if (body.apiKey && (body.provider ?? existing?.provider) !== AssistProviderENUM.OLLAMA) {
         if (!secretRef) {
           // Suffix-only path under the `secret/` KV mount.
@@ -218,14 +230,9 @@ export class AssistConfigService {
             actorId: actorUserId,
             source: SecretAccessSourceENUM.SVC,
           });
-          secretRef = await this.secretRefRepo.save({
-            secretRefId: uuidv7(),
-            organizationId,
-            name: '__assist_org_key__',
-            kind: SecretKindENUM.API_KEY,
-            vaultPath,
-            isActive: true,
-          } as SecretRef);
+          // Capture the new path for use inside the transaction below.
+          secretRef = { secretRefId: uuidv7(), organizationId, name: '__assist_org_key__', kind: SecretKindENUM.API_KEY, vaultPath, isActive: true } as SecretRef;
+          secretRefIsNew = true;
         } else {
           await this.vault.write(secretRef.vaultPath, body.apiKey, {
             organizationId,
@@ -240,24 +247,55 @@ export class AssistConfigService {
         if (!body.provider || !body.modelId) {
           throw new BadRequestException('provider and modelId required when first configuring ORG_KEY');
         }
-        orgConfig = await this.orgConfigRepo.save({
-          organizationId,
-          provider: body.provider,
-          modelId: body.modelId,
-          apiKeySecretRefId: secretRef?.secretRefId ?? null,
-          baseUrl: body.baseUrl !== undefined ? body.baseUrl : null,
-          updatedByUserId: actorUserId,
-        } as AssistOrgConfig);
-      } else if (existing) {
-        orgConfig = await this.orgConfigRepo.save({
-          ...existing,
-          provider: body.provider ?? existing.provider,
-          modelId: body.modelId ?? existing.modelId,
-          apiKeySecretRefId: secretRef?.secretRefId ?? existing.apiKeySecretRefId,
-          baseUrl: body.baseUrl !== undefined ? body.baseUrl : (existing?.baseUrl ?? null),
-          updatedByUserId: actorUserId,
-        } as AssistOrgConfig);
       }
+
+      // Transaction: org mode-change + secretRef insert + orgConfig upsert must
+      // be atomic. Moving org.assistMode save INSIDE the transaction ensures that
+      // a tx rollback (e.g. vault write succeeds but DB write fails) does not
+      // leave assistMode=ORG_KEY with no AssistOrgConfig row (Assist silently
+      // broken). Vault write stays OUTSIDE (external service, cannot roll back).
+      const pendingOrg = org;
+      const pendingModeChanged = modeChanged;
+      const pendingSecretRef = secretRef;
+      const pendingExisting = existing;
+      const pendingSecretRefIsNew = secretRefIsNew;
+      orgConfig = await this.dataSource.transaction(async (em) => {
+        // Save mode change inside the tx so a tx rollback reverts both the mode
+        // and the OrgConfig writes atomically.
+        if (pendingModeChanged) {
+          await em.save(Organization, pendingOrg);
+        }
+        let savedSecretRef = pendingSecretRef;
+        // Only INSERT when the SecretRef was constructed in THIS call (brand new),
+        // not when it was fetched from the DB. Using secretRefIsNew (not
+        // !pendingExisting?.apiKeySecretRefId) prevents a dangling INSERT when the
+        // OrgConfig row has an apiKeySecretRefId but the SecretRef row is temporarily
+        // missing due to replica lag — in that case secretRef was fetched as null,
+        // we built a new in-memory one, but we must still INSERT it.
+        if (pendingSecretRefIsNew) {
+          savedSecretRef = await em.save(SecretRef, pendingSecretRef!);
+        }
+        if (!pendingExisting && (body.provider || body.modelId || body.apiKey)) {
+          return em.save(AssistOrgConfig, {
+            organizationId,
+            provider: body.provider,
+            modelId: body.modelId,
+            apiKeySecretRefId: savedSecretRef?.secretRefId ?? null,
+            baseUrl: body.baseUrl !== undefined ? body.baseUrl : null,
+            updatedByUserId: actorUserId,
+          } as AssistOrgConfig);
+        } else if (pendingExisting) {
+          return em.save(AssistOrgConfig, {
+            ...pendingExisting,
+            provider: body.provider ?? pendingExisting.provider,
+            modelId: body.modelId ?? pendingExisting.modelId,
+            apiKeySecretRefId: savedSecretRef?.secretRefId ?? pendingExisting.apiKeySecretRefId,
+            baseUrl: body.baseUrl !== undefined ? body.baseUrl : (pendingExisting?.baseUrl ?? null),
+            updatedByUserId: actorUserId,
+          } as AssistOrgConfig);
+        }
+        return null;
+      });
 
       this.events.emit(ASSIST_CONFIG_EVENTS.ORG_CONFIG_UPDATED, {
         organizationId,
@@ -266,6 +304,13 @@ export class AssistConfigService {
         rotatedKey: Boolean(body.apiKey),
         updatedByUserId: actorUserId,
       });
+    }
+
+    if (modeChanged && targetMode !== AssistModeENUM.ORG_KEY) {
+      // ORG_KEY path already saves org inside the transaction above.
+      // For all other mode changes (e.g. PLATFORM_KEY → DISABLED) there is no
+      // OrgConfig transaction, so we save the mode change here standalone.
+      await this.organizationRepo.save(org);
     }
 
     if (modeChanged) {
@@ -280,7 +325,10 @@ export class AssistConfigService {
     return { org, orgConfig };
   }
 
-  async listOllamaModels(baseUrl: string): Promise<{ models: string[] }> {
+  async listOllamaModels(baseUrl = ''): Promise<{ models: string[] }> {
+    // Treat an empty/blank baseUrl as "not configured" and return silently.
+    if (!baseUrl.trim()) return { models: [] };
+
     // SSRF guard: DNS-resolving, every environment (replaces the legacy
     // prod-only string-only isBlockedSsrfHostname check). Returns { models: [] }
     // silently on a blocked host so the admin UI degrades gracefully rather

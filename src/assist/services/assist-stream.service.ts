@@ -2,8 +2,8 @@ import { Injectable } from '@nestjs/common';
 import { AssistStreamEvent, AssistToolNameENUM, AssistFormDescriptor, AssistFormSubmissionValues, FlowGraph } from '@kineticflux/shared-dto';
 
 export interface SseSink {
-  emit(event: AssistStreamEvent): void;
-  close(): void;
+  emit: (event: AssistStreamEvent) => void;
+  close: () => void;
 }
 
 @Injectable()

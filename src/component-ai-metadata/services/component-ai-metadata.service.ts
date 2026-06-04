@@ -80,8 +80,14 @@ export class ComponentAIMetadataService {
 
     await this.writeRepo.save({ componentId, aiSummary, aiSystemPromptNotes });
 
-    const fresh = await this.readRepo.findOne({ where: { componentId } });
-    const row = buildRow(componentId, manifest, fresh ?? undefined);
+    // Build the response directly from the write payload + manifest to avoid
+    // a post-save replica read. A read from the replica immediately after a
+    // write risks returning stale data under replica lag, falsely showing the
+    // old value (AS1). We know exactly what we wrote — use it directly.
+    // `normalize()` converts undefined/empty-string → null, so `aiSummary`
+    // and `aiSystemPromptNotes` here are the canonical saved values.
+    const savedDb = { componentId, aiSummary, aiSystemPromptNotes } as ComponentAIMetadata;
+    const row = buildRow(componentId, manifest, savedDb);
 
     const payload: ComponentAIMetadataUpsertedPayload = {
       componentId,

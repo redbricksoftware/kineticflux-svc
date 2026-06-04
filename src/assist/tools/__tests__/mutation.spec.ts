@@ -4,7 +4,7 @@ import { setFieldValueTool } from '../mutation/set-field-value.tool.js';
 import { applyTemplateTool } from '../mutation/apply-template.tool.js';
 import { createConnectorInstanceTool } from '../mutation/create-connector-instance.tool.js';
 import { updateConnectorInstanceTool } from '../mutation/update-connector-instance.tool.js';
-import { deepScanForSecret, looksLikeSecret, redactSecretsDeep, SECRET_REDACTION_SENTINEL } from '../mutation/secret-pattern-detector.js';
+import { deepScanForSecret, isSensitiveKey, looksLikeSecret, redactSecretsDeep, SECRET_REDACTION_SENTINEL } from '../mutation/secret-pattern-detector.js';
 import { AssistToolContext } from '../types.js';
 import { InputTypeENUM } from '@kineticflux/shared-dto';
 
@@ -452,6 +452,65 @@ describe('mutation tools', () => {
     });
   });
 
+  // ── AS1-FU1: isSensitiveKey word-boundary tightening ──────────────────────
+  describe('isSensitiveKey (AS1-FU1: camelCase segment matching)', () => {
+    // True positives — should be treated as sensitive.
+    it.each([
+      // Standalone words
+      ['key', true],
+      ['token', true],
+      ['secret', true],
+      ['password', true],
+      ['authorization', true],
+      ['bearer', true],
+      ['credential', true],
+      // camelCase with sensitive suffix
+      ['apiKey', true],
+      ['secretKey', true],
+      ['accessToken', true],
+      ['authToken', true],
+      ['bearerToken', true],
+      ['credentials', true], // 'credentials' is a single segment in SENSITIVE_KEY_SEGMENTS
+      // snake_case / uppercase
+      ['API_KEY', true],
+      ['ACCESS_TOKEN', true],
+      ['SECRET_VALUE', true],
+      // UPPER-run prefixes: APIKey, APIToken, APISecret, GCPKey, APIKEY
+      // These were false negatives in the original single-pass camelCase splitter
+      // because the first pass only handled lower→UPPER boundaries.
+      ['APIKey', true],
+      ['APIToken', true],
+      ['APISecret', true],
+      ['GCPKey', true],
+      ['APIKEY', true],
+      ['ACCESSTOKEN', true],
+      // letter/digit boundaries: oauth2Token → [oauth, 2, token], token2, key1
+      ['oauth2Token', true],
+      ['token2', true],
+      ['key1', true],
+    ] as [string, boolean][])('isSensitiveKey(%p) → %p', (key, expected) => {
+      expect(isSensitiveKey(key)).toBe(expected);
+    });
+
+    // False positives FIXED by AS1-FU1 — must NOT trigger.
+    it.each([
+      // Words that happened to contain a sensitive substring in the old regex
+      ['monkey', false],
+      ['keywords', false],
+      ['jockey', false],
+      ['donkey', false],
+      // Common non-sensitive camelCase keys
+      ['retryCount', false],
+      ['pageSize', false],
+      ['itemCount', false],
+      ['flowId', false],
+      ['componentId', false],
+      ['displayName', false],
+    ] as [string, boolean][])('isSensitiveKey(%p) → %p (false-positive prevention)', (key, expected) => {
+      expect(isSensitiveKey(key)).toBe(expected);
+    });
+  });
+
   describe('deepScanForSecret', () => {
     it('detects a secret-shaped leaf nested inside an object', () => {
       expect(deepScanForSecret({ creds: { apiKey: 'sk_live_4eC39HqLyjWDarjtT1zdp7dc' } })).toBe(true);
@@ -474,7 +533,7 @@ describe('mutation tools', () => {
     // KEY-BASED BYPASS CASES (P0.1 Phase 2)
 
     it('detects Anthropic sk-ant-api03 token (key-blind miss in Phase 1)', () => {
-      // sk-ant-api03-… does not match any PATTERNS regex — only caught by SENSITIVE_KEY_REGEX
+      // sk-ant-api03-… does not match any PATTERNS regex — only caught by isSensitiveKey('apiKey')
       expect(deepScanForSecret({ apiKey: 'sk-ant-api03-EXAMPLE0000000000000000000000000000000000000000000' })).toBe(true);
     });
 

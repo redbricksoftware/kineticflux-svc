@@ -1,6 +1,7 @@
 // svc/src/assist/prompts/system-prompt.template.ts
 import { ASSIST_TOOLS } from '../tools/registry.js';
 import { AssistToolDefinition } from '../tools/types.js';
+import { xmlEscape } from '../services/canvas-summary.service.js';
 
 export interface SystemPromptInputs {
   canvasSummary: string;
@@ -26,7 +27,7 @@ export function buildSystemPrompt(inputs: SystemPromptInputs): string {
 - Request structured input from the user via request_user_input (use this for secrets, IDs, and any deterministic value you need from the user)
 
 ## Template context (only when fullscreen entry from a template)
-${inputs.flowTemplateContext || '(no template context)'}
+<template_context>${inputs.flowTemplateContext ? xmlEscape(inputs.flowTemplateContext) : '(no template context)'}</template_context>
 
 ## Unknown components — stop retrying
 If add_node returns "unknown componentId" with a list of suggestions, pick one of the suggestions on the NEXT call. Do NOT retry add_node with the same invented id, and do NOT invent variations of the same id (e.g. "manual.trigger" → "manual_trigger" → "manualtrigger"). If none of the suggestions fits, stop calling add_node and tell the user plainly that the requested component doesn't exist and what alternatives are available.

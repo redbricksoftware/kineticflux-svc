@@ -175,6 +175,14 @@ export class AssistService {
 
   async reset(orgId: string, flowId: string, actorUserId: string): Promise<AssistConversationDTO> {
     await this.flowsService.getById(orgId, flowId);
+    // Pre-write existence check MUST use the WRITER (not read replica) here
+    // because assist_conversations has a partial unique index
+    // (organizationId, flowId) WHERE archived=false. Under replica lag,
+    // convRepoRead.findOne would miss the active row → skip the archive →
+    // createConversation's unconditional INSERT hits the unique constraint →
+    // uncaught 23505 → 500. This is a constrained-insert gate; Hard Rule 1's
+    // "read replica for pre-write reads" exception applies only when the read
+    // does NOT gate a uniqueness-constrained INSERT.
     const active = await this.convRepo.findOne({
       where: { organizationId: orgId, flowId, archived: false },
     });
@@ -205,6 +213,18 @@ export class AssistService {
    * with the form values fed back as the deferred tool's result.
    */
   async sendUserMessage(orgId: string, flowId: string, actorUserId: string, body: StartAssistMessageDTO, sink: SseSink): Promise<void> {
+    // Stream lifecycle (W15): create an AbortController at turn-start and
+    // abort all Anthropic streams when the SSE sink is closed (client
+    // disconnect). We wrap the incoming sink so abort fires exactly once.
+    const abortCtrl = new AbortController();
+    // Snapshot the original close function before overwriting it. Stored as an
+    // explicit `() => void` so ESLint sees a plain function, not an unbound method.
+    const savedClose: () => void = sink.close;
+    sink.close = (): void => {
+      abortCtrl.abort();
+      savedClose();
+    };
+
     this.logger.log(`sendUserMessage: orgId=${orgId} flowId=${flowId} kind=${body.text ? 'text' : 'formSubmission'} textLen=${body.text?.length ?? 0}`);
     const conv = await this.getOrCreateActive(orgId, flowId, actorUserId);
     this.logger.log(`sendUserMessage: conversation=${conv.id}`);
@@ -292,13 +312,21 @@ export class AssistService {
       }
       this.logger.log(`sendUserMessage: anthropic stream iter=${loop} pendingMessages=${pendingMessages.length}`);
       const systemContent = resolved.provider === AssistProviderENUM.OLLAMA ? ([{ type: 'text', text: systemPrompt }] as never) : ([{ type: 'text', text: systemPrompt, cache_control: { type: 'ephemeral' } }] as never);
-      const stream = anthropic.messages.stream({
-        model: resolved.modelId,
-        max_tokens: 4096,
-        system: systemContent,
-        tools: this.buildAnthropicToolsManifest('flow') as never,
-        messages: pendingMessages as never,
-      });
+      const stream = anthropic.messages.stream(
+        {
+          model: resolved.modelId,
+          max_tokens: 4096,
+          system: systemContent,
+          tools: this.buildAnthropicToolsManifest('flow') as never,
+          messages: pendingMessages as never,
+        },
+        // Stream lifecycle (W15): wire the turn-level AbortController so a
+        // client disconnect (sink.close → abortCtrl.abort) terminates the
+        // Anthropic stream without exhausting tokens. The SDK timeout (90 s)
+        // caps wall-clock per-loop-iteration to prevent zombie streams when
+        // Anthropic is slow.
+        { signal: abortCtrl.signal, timeout: 90_000 },
+      );
 
       let currentText = '';
       const toolUsesThisLoop: Array<{ id: string; name: string; input: unknown }> = [];

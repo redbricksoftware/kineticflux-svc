@@ -1276,7 +1276,7 @@ describe('AssistService — config resolver gates', () => {
     spyBuildClient(service, mockAnthropicInstance);
     const sink: SseSink = { emit: jest.fn(), close: jest.fn() };
     await service.sendUserMessage(orgId, flowId, userId, { text: 'hi' }, sink);
-    expect(streamSpy).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-sonnet-4-6' }));
+    expect(streamSpy).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-sonnet-4-6' }), expect.objectContaining({ timeout: 90_000 }));
   });
 
   it('does not log apiKey length — only logs apiKeyPresent boolean (L6 security fix)', async () => {

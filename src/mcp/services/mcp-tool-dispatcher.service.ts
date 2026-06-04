@@ -4,6 +4,7 @@ import { z, ZodObject, ZodType } from 'zod';
 import type { Request } from 'express';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import type { AssistToolDefinition, AssistToolContext, AssistToolServices } from '../../assist/tools/types.js';
+import { isSensitiveKey } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
 import { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { McpAuditService } from './mcp-audit.service.js';
@@ -42,8 +43,12 @@ export interface McpCallResult {
  *                       innocuously (e.g. OAuth scope names).
  * If future tools are added that carry these fields with sensitive meaning,
  * revisit then with a focused audit of all mcpReadOnly handler outputs.
+ *
+ * `bearer` and `accessToken` added (AS1 W10): bearer-token patterns and
+ * camelCase access-token fields are a common credential shape in OAuth tool
+ * responses.
  */
-const FORBIDDEN_OUTPUT_KEYS = new Set(['value', 'secret', 'plaintext', 'password', 'token', 'apiKey', 'credential']);
+const FORBIDDEN_OUTPUT_KEYS = new Set(['value', 'secret', 'plaintext', 'password', 'token', 'apiKey', 'credential', 'bearer', 'accessToken']);
 
 function deepScanForbiddenKeys(value: unknown, seen: WeakSet<object> = new WeakSet()): string | null {
   if (value === null || typeof value !== 'object') return null;
@@ -57,7 +62,12 @@ function deepScanForbiddenKeys(value: unknown, seen: WeakSet<object> = new WeakS
     return null;
   }
   for (const k of Object.keys(value)) {
-    if (FORBIDDEN_OUTPUT_KEYS.has(k)) return k;
+    // Primary: exact-case membership in the known-bad set.
+    // Secondary: camelCase/UPPER/snake segment matching via isSensitiveKey
+    //   catches variants the Set misses: access_token, refreshToken,
+    //   refresh_token, id_token, client_secret, clientSecret, Token (title-case),
+    //   APIKey, ACCESSTOKEN, oauth2Token, etc.
+    if (FORBIDDEN_OUTPUT_KEYS.has(k) || isSensitiveKey(k)) return k;
     const hit = deepScanForbiddenKeys((value as Record<string, unknown>)[k], seen);
     if (hit) return hit;
   }

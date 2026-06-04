@@ -105,7 +105,7 @@ export class AssistPlatformConfigController {
   @ApiOkResponse({ type: OllamaModelsResponseDTO, description: 'Model names returned by Ollama.' })
   @Get('ollama-models')
   @RequirePermissions(PermissionENUM.ASSIST_PLATFORM_CONFIGURE)
-  async listOllamaModels(@Query('baseUrl') baseUrl = 'http://localhost:11434'): Promise<{ models: string[] }> {
+  async listOllamaModels(@Query('baseUrl') baseUrl = ''): Promise<{ models: string[] }> {
     return this.svc.listOllamaModels(baseUrl);
   }
 }

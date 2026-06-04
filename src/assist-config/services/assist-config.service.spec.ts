@@ -1,7 +1,7 @@
 import { jest as jestEsm } from '@jest/globals';
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { AssistModeENUM, AssistOrgConfig, AssistPlatformConfig, AssistProviderENUM, Organization, PermissionENUM, SecretRef } from '@kineticflux/shared-dto';
-import { Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 import type { AssistConfigService as AssistConfigServiceType } from './assist-config.service.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { VaultClient } from '../../secretRefs/services/vault.client.js';
@@ -31,6 +31,7 @@ describe('AssistConfigService.validateModeTransition', () => {
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
+      null as unknown as DataSource,
     );
   });
 
@@ -102,6 +103,7 @@ describe('AssistConfigService.resolveForOrg', () => {
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
+      null as unknown as DataSource,
     );
     (svc as unknown as { secretRefRepoRead: unknown }).secretRefRepoRead = secretRepoRead;
     return svc;
@@ -170,6 +172,7 @@ describe('AssistConfigService.updatePlatformConfig', () => {
         null as unknown as Repository<SecretRef>,
         null as unknown as Repository<SecretRef>,
         null as unknown as Repository<Organization>,
+        null as unknown as DataSource,
       ),
       events,
       vault,
@@ -234,33 +237,40 @@ describe('AssistConfigService.updateOrgConfig', () => {
       findOne: jest.fn().mockResolvedValue({ organizationId: orgId, assistMode: currentMode }),
       save: jest.fn().mockImplementation((e: unknown) => Promise.resolve(e)),
     };
-    const orgConfigRepo: { findOne: jest.Mock; save: jest.Mock } = {
+    // orgRepoRead: read replica for AssistOrgConfig pre-write reads (AS1 W10).
+    const orgRepoRead: { findOne: jest.Mock } = {
       findOne: jest.fn().mockResolvedValue(existingOrgConfig),
-      save: jest.fn().mockImplementation((e: unknown) => Promise.resolve(e)),
     };
-    const secretRepo: { findOne: jest.Mock; save: jest.Mock } = {
+    // secretRefRepoRead: read replica for SecretRef pre-write reads (AS1 W10).
+    const secretRefRepoRead: { findOne: jest.Mock } = {
       findOne: jest.fn().mockResolvedValue(existingSecretRef),
-      save: jest.fn().mockImplementation((e: { secretRefId?: string }) => Promise.resolve({ ...e, secretRefId: e.secretRefId ?? 'new-ref' })),
     };
     const events: { emit: jest.Mock } = { emit: jest.fn() };
     const vault: { write: jest.Mock } = {
       write: jest.fn().mockResolvedValue('assist/org/x'),
     };
+    // dataSource.transaction mock: calls the callback with a mock EntityManager
+    // whose save() returns the entity passed (with a synthetic secretRefId when
+    // saving a new SecretRef). This covers the AS1 atomicity requirement.
+    const emSave = jest.fn().mockImplementation((_Entity: unknown, entity: { secretRefId?: string }) => Promise.resolve({ ...entity, secretRefId: entity.secretRefId ?? 'new-ref' }));
+    const dataSource = {
+      transaction: jest.fn().mockImplementation((fn: (em: { save: jest.Mock }) => Promise<unknown>) => fn({ save: emSave })),
+    };
     const svc = new AssistConfigService(
       null as unknown as Repository<AssistPlatformConfig>,
       null as unknown as Repository<AssistPlatformConfig>,
-      orgConfigRepo as unknown as Repository<AssistOrgConfig>,
       null as unknown as Repository<AssistOrgConfig>,
+      orgRepoRead as unknown as Repository<AssistOrgConfig>,
       null as unknown as Repository<Organization>,
       events as unknown as KFEventEmitterV2,
       vault as unknown as VaultClient,
-      null as unknown as Repository<SecretRef>,
+      secretRefRepoRead as unknown as Repository<SecretRef>,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
+      dataSource as unknown as import('typeorm').DataSource,
     );
-    (svc as unknown as { secretRefRepo: unknown }).secretRefRepo = secretRepo;
     (svc as unknown as { organizationRepo: unknown }).organizationRepo = organizationRepo;
-    return { svc, events, vault, orgConfigRepo, secretRepo, organizationRepo };
+    return { svc, events, vault, orgRepoRead, secretRefRepoRead, organizationRepo, emSave, dataSource };
   }
 
   it('descent transition (PLATFORM_KEY → DISABLED) is allowed for org admin and emits mode.changed', async () => {
@@ -280,8 +290,8 @@ describe('AssistConfigService.updateOrgConfig', () => {
     await expect(svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { mode: AssistModeENUM.DISABLED, apiKey: 'sk-ant-1' })).rejects.toThrow(BadRequestException);
   });
 
-  it('first-time ORG_KEY: creates SecretRef + AssistOrgConfig row', async () => {
-    const { svc, vault, secretRepo, orgConfigRepo } = buildSvc({ currentMode: AssistModeENUM.PLATFORM_KEY, existingOrgConfig: null, existingSecretRef: null });
+  it('first-time ORG_KEY: vault write + org mode + SecretRef + AssistOrgConfig all inside transaction', async () => {
+    const { svc, vault, emSave, dataSource } = buildSvc({ currentMode: AssistModeENUM.PLATFORM_KEY, existingOrgConfig: null, existingSecretRef: null });
     await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {
       mode: AssistModeENUM.ORG_KEY,
       provider: AssistProviderENUM.ANTHROPIC,
@@ -289,17 +299,62 @@ describe('AssistConfigService.updateOrgConfig', () => {
       apiKey: 'sk-ant-1',
     });
     expect(vault.write).toHaveBeenCalledWith(expect.stringContaining('assist/org/'), 'sk-ant-1', expect.any(Object));
-    expect(secretRepo.save).toHaveBeenCalled();
-    expect(orgConfigRepo.save).toHaveBeenCalled();
+    // All DB writes happen inside the transaction (AS1 atomicity + Fix 7).
+    expect(dataSource.transaction).toHaveBeenCalled();
+    // Organization (mode) + SecretRef + AssistOrgConfig = 3 saves inside the tx.
+    expect(emSave).toHaveBeenCalledTimes(3);
   });
 
-  it('rotation: writes new value at existing SecretRef.vaultPath', async () => {
+  it('first-time ORG_KEY: pre-write reads use read replicas, not write repos (AS1 W10)', async () => {
+    const { svc, orgRepoRead, secretRefRepoRead } = buildSvc({ currentMode: AssistModeENUM.PLATFORM_KEY, existingOrgConfig: null, existingSecretRef: null });
+    await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {
+      mode: AssistModeENUM.ORG_KEY,
+      provider: AssistProviderENUM.ANTHROPIC,
+      modelId: 'claude-opus-4-7',
+      apiKey: 'sk-ant-1',
+    });
+    expect(orgRepoRead.findOne).toHaveBeenCalled();
+    // No existing config → secretRefRepoRead not called (no existing secretRefId).
+    expect(secretRefRepoRead.findOne).not.toHaveBeenCalled();
+  });
+
+  it('rotation: writes new value at existing SecretRef.vaultPath, no new SecretRef row', async () => {
     const existingOrgConfig = { organizationId: orgId, apiKeySecretRefId: 'ref-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' } as AssistOrgConfig;
     const existingSecretRef = { secretRefId: 'ref-1', vaultPath: 'assist/org/orig' };
-    const { svc, vault, secretRepo } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig, existingSecretRef });
+    const { svc, vault, secretRefRepoRead, emSave } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig, existingSecretRef });
     await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { apiKey: 'sk-ant-2' });
     expect(vault.write).toHaveBeenCalledWith('assist/org/orig', 'sk-ant-2', expect.any(Object));
-    expect(secretRepo.save).not.toHaveBeenCalled(); // SecretRef row already exists
+    // Read replica was queried for the existing SecretRef (rotation path).
+    expect(secretRefRepoRead.findOne).toHaveBeenCalled();
+    // No new SecretRef row — only the OrgConfig is saved inside the transaction.
+    // No mode change — so no Organization save either.
+    expect(emSave).toHaveBeenCalledTimes(1); // AssistOrgConfig only
+  });
+
+  it('Fix 2: existing.apiKeySecretRefId set but SecretRef row missing (replica lag) — still INSERTs a new SecretRef', async () => {
+    // OrgConfig says apiKeySecretRefId='ref-stale' but the SecretRef row is not
+    // found on the read replica. Without the secretRefIsNew flag, the old code
+    // gated INSERT on !existing.apiKeySecretRefId, which is false here, so it
+    // skipped the INSERT and saved an OrgConfig pointing at a never-persisted
+    // secretRefId (dangling FK). With the fix, secretRefIsNew=true drives the INSERT.
+    const existingOrgConfig = { organizationId: orgId, apiKeySecretRefId: 'ref-stale', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' } as AssistOrgConfig;
+    // SecretRef row is missing (null) — simulates replica lag.
+    const { svc, vault, emSave } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig, existingSecretRef: null });
+    await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { apiKey: 'sk-ant-new' });
+    expect(vault.write).toHaveBeenCalled();
+    // A new SecretRef must be INSERTed (Fix 2: secretRefIsNew flag).
+    // Plus the AssistOrgConfig update = 2 total em.save calls (no mode change).
+    expect(emSave).toHaveBeenCalledTimes(2);
+  });
+
+  it('Fix 7: non-ORG_KEY mode change (PLATFORM_KEY → DISABLED) saves org via organizationRepo, not transaction', async () => {
+    // For non-ORG_KEY targets there is no dataSource.transaction block — the
+    // org mode save must still happen via organizationRepo.save (standalone).
+    const { svc, organizationRepo, dataSource } = buildSvc({ currentMode: AssistModeENUM.PLATFORM_KEY, existingOrgConfig: null, existingSecretRef: null });
+    await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { mode: AssistModeENUM.DISABLED });
+    expect(organizationRepo.save).toHaveBeenCalled();
+    // No ORG_KEY tx for this path.
+    expect(dataSource.transaction).not.toHaveBeenCalled();
   });
 });
 
@@ -324,6 +379,7 @@ describe('AssistConfigService.resolveForOrg — Ollama', () => {
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
+      null as unknown as DataSource,
     );
     (svc as unknown as { secretRefRepoRead: unknown }).secretRefRepoRead = { findOne: jest.fn() };
     return { svc, vault };
@@ -362,6 +418,7 @@ describe('AssistConfigService.resolveForOrg — Ollama', () => {
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
+      null as unknown as DataSource,
     );
     await expect(svc.resolveForOrg(orgId)).rejects.toThrow(/host not allowed/i);
     expect(assertPublicUrlAsync).toHaveBeenCalledWith('http://169.254.169.254', 'baseUrl');
@@ -381,6 +438,7 @@ describe('AssistConfigService.resolveForOrg — Ollama', () => {
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
+      null as unknown as DataSource,
     );
     const result = await svc.resolveForOrg(orgId);
     expect(result).toMatchObject({ status: 'OK', baseUrl: 'http://localhost:11434' });
@@ -414,6 +472,7 @@ describe('AssistConfigService.resolveForOrg — Ollama', () => {
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
+      null as unknown as DataSource,
     );
     const result = await svc.resolveForOrg('00000000-0000-0000-0000-000000000001');
     expect(result).toMatchObject({ status: 'OK', provider: AssistProviderENUM.OLLAMA, apiKey: 'ollama' });
@@ -446,6 +505,7 @@ describe('AssistConfigService.updatePlatformConfig — Ollama skips vault', () =
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
+      null as unknown as DataSource,
     );
     await svc.updatePlatformConfig(actorUserId, actorPerms, {
       provider: AssistProviderENUM.OLLAMA,
@@ -480,6 +540,7 @@ describe('AssistConfigService.listOllamaModels — SSRF validation (DNS-resolvin
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
+      null as unknown as DataSource,
     );
   }
 
@@ -510,6 +571,27 @@ describe('AssistConfigService.listOllamaModels — SSRF validation (DNS-resolvin
     expect(url).toBe('https://ollama.example.com/api/tags');
     expect(init?.signal).toBeInstanceOf(AbortSignal);
     expect(result).toEqual({ models: ['gemma4:latest'] });
+    fetchSpy.mockRestore();
+  });
+
+  // AS1 Step 3: empty/blank baseUrl must return silently without SSRF guard or fetch.
+  it('returns { models: [] } immediately when baseUrl is empty string (no guard, no fetch)', async () => {
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+    const svc = buildSvc();
+    const result = await svc.listOllamaModels('');
+    expect(result).toEqual({ models: [] });
+    expect(assertPublicUrlAsync).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
+
+  it('returns { models: [] } immediately when baseUrl is whitespace only', async () => {
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+    const svc = buildSvc();
+    const result = await svc.listOllamaModels('   ');
+    expect(result).toEqual({ models: [] });
+    expect(assertPublicUrlAsync).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
     fetchSpy.mockRestore();
   });
 });

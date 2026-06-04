@@ -73,7 +73,7 @@ export class ComponentAssistController {
   @ApiOkResponse({ description: 'SSE stream of `tool-call` / `tool-result` / `error` / `done` events.' })
   @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
   @ApiNotFoundResponse({ description: 'Flow / vertex not found in this org, or `assistEnabled === false` on the target component.' })
-  async stream(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: StreamComponentAssistDTO, @Req() _req: Request, @Res() res: Response): Promise<void> {
+  async stream(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: StreamComponentAssistDTO, @Req() req: Request, @Res() res: Response): Promise<void> {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
@@ -82,6 +82,11 @@ export class ComponentAssistController {
     // vertex, assistEnabled=false) bubbles to Nest's exception filter as a
     // proper HTTP 404 instead of a 200/201 SSE response with an error event.
     const sink = createSseSink(res);
+    // Stream lifecycle (W15): abort the Anthropic stream when the SSE client
+    // disconnects. The service wraps sink.close with an AbortController; calling
+    // sink.close() here triggers the abort. Without this, the service's abort
+    // wiring is dead — the AbortController is never fired on client disconnect.
+    req.on('close', () => sink.close());
     try {
       await this.svc.stream$(orgId, flowId, body.vertexId, body.userPrompt, sink);
     } catch (e) {
