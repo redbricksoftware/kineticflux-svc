@@ -1,12 +1,19 @@
-import { Controller, Get, Param, ParseUUIDPipe } from '@nestjs/common';
+import { Controller, Get, Param, ParseUUIDPipe, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiParam, ApiOkResponse, ApiTags } from '@nestjs/swagger';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import type { CurrentRateLimitDTO } from '@kineticflux/shared-dto/rateLimits/CurrentRateLimitDTO';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { RateLimitsService } from '../services/rateLimits.service.js';
 
 @ApiTags('rate-limits')
 @Controller('organizations/:orgId/rate-limits')
+// Belt-and-suspenders: the global APP_GUARD chain already enforces authn+authz,
+// but declaring the guards explicitly (matching MembershipController /
+// OrganizationController) makes this org-scoped route's protection obvious on
+// inspection and survives any change to the global registration. (svc-auth-rbac-6)
+@UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 export class RateLimitsController {
   constructor(private readonly rateLimits: RateLimitsService) {}
 
