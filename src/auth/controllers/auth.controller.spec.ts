@@ -14,25 +14,25 @@ describe('isHttpsRequest (refresh-cookie Secure gate)', () => {
     expect(isHttpsRequest(req({ secure: true }))).toBe(true);
   });
 
-  it('is true when X-Forwarded-Proto is https (terminating LB, behind trust proxy)', () => {
-    expect(isHttpsRequest(req({ secure: false, xfp: 'https' }))).toBe(true);
-  });
-
-  it('honors the leftmost (client-facing) proto when the header is a comma list', () => {
-    expect(isHttpsRequest(req({ secure: false, xfp: 'https, http' }))).toBe(true);
-    expect(isHttpsRequest(req({ secure: false, xfp: 'http, https' }))).toBe(false);
-  });
-
-  it('handles a header delivered as an array (multiple hops)', () => {
-    expect(isHttpsRequest(req({ secure: false, xfp: ['https', 'http'] }))).toBe(true);
-  });
-
   it('is false on a genuine plain-http request (local dev) — no Secure flag', () => {
     expect(isHttpsRequest(req({ secure: false }))).toBe(false);
     expect(isHttpsRequest(req({ secure: false, xfp: 'http' }))).toBe(false);
   });
 
-  it('is case-insensitive on the proto value', () => {
-    expect(isHttpsRequest(req({ secure: false, xfp: 'HTTPS' }))).toBe(true);
+  // svc-auth-rbac-10: the direct X-Forwarded-Proto read was removed. The header
+  // is now honored ONLY via Express's `req.secure` (which respects the validated
+  // `trust proxy` allowlist). A spoofed header on a plain-http request must NOT
+  // flip the Secure flag.
+  it('ignores a spoofed X-Forwarded-Proto: https when req.secure is false', () => {
+    expect(isHttpsRequest(req({ secure: false, xfp: 'https' }))).toBe(false);
+    expect(isHttpsRequest(req({ secure: false, xfp: 'HTTPS' }))).toBe(false);
+    expect(isHttpsRequest(req({ secure: false, xfp: 'https, http' }))).toBe(false);
+    expect(isHttpsRequest(req({ secure: false, xfp: ['https', 'http'] }))).toBe(false);
+  });
+
+  it('trusts req.secure regardless of any header value (proxy already resolved it)', () => {
+    // When the trusted proxy terminates TLS, Express sets req.secure=true from
+    // the trusted X-Forwarded-Proto; the raw header value here is irrelevant.
+    expect(isHttpsRequest(req({ secure: true, xfp: 'http' }))).toBe(true);
   });
 });

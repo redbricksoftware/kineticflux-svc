@@ -20,19 +20,19 @@ import { AuthService, BuiltSession } from '../services/auth.service.js';
 import { REFRESH_COOKIE_NAME } from '../strategies/refreshToken.strategy.js';
 
 /**
- * True when the inbound request reached us over HTTPS. Trusts `req.secure` /
- * `req.protocol` because `trust proxy` is configured from TRUST_PROXY (see
- * main.ts) — Express then derives both from the leftmost trusted
- * `X-Forwarded-Proto`. We also check the header directly as a belt-and-braces
- * fallback. This is request-driven, NOT NODE_ENV-driven, so the refresh cookie
- * is marked Secure in EVERY https-served environment (staging, prod, preview)
- * and left non-Secure only on genuine plain-http requests (local dev).
+ * True when the inbound request reached us over HTTPS. Trusts ONLY `req.secure`,
+ * which Express derives from the leftmost trusted `X-Forwarded-Proto` according
+ * to the validated `trust proxy` setting (configured from TRUST_PROXY in
+ * main.ts). We deliberately do NOT read `X-Forwarded-Proto` directly
+ * (svc-auth-rbac-10): a direct header read bypasses the `trust proxy` allowlist
+ * and would let a client over plain HTTP spoof `X-Forwarded-Proto: https` to
+ * flip the cookie's Secure flag. This is request-driven, NOT NODE_ENV-driven, so
+ * the refresh cookie is marked Secure in EVERY https-served environment
+ * (staging, prod, preview) and left non-Secure only on genuine plain-http
+ * requests (local dev).
  */
 export function isHttpsRequest(req: Request): boolean {
-  if (req.secure) return true;
-  const forwardedProto = req.headers['x-forwarded-proto'];
-  const proto = Array.isArray(forwardedProto) ? forwardedProto[0] : forwardedProto;
-  return typeof proto === 'string' && proto.split(',')[0]?.trim().toLowerCase() === 'https';
+  return req.secure;
 }
 
 function refreshCookieOptions(maxAgeMs: number, req: Request): CookieOptions {
