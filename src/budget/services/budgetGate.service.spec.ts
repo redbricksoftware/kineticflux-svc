@@ -215,6 +215,56 @@ describe('BudgetGate', () => {
     });
   });
 
+  // ─── ASMISC-24: inline cap skips the secondary budget-config fetch ──────────
+  describe('inline cap (ASMISC-24)', () => {
+    it('assertCanProceed uses an inline cap on the verdict — no secondary adminGet', async () => {
+      tokenSvc.adminPost.mockResolvedValueOnce(
+        makeVerdict({
+          configured: true,
+          canProceed: false,
+          blockedBy: TokenBudgetBlockerENUM.MONTH,
+          cap: { day: null, week: null, month: '10000', year: '120000' },
+        }),
+      );
+
+      let thrown: unknown;
+      try {
+        await gate.assertCanProceed('org-1');
+      } catch (e) {
+        thrown = e;
+      }
+      expect(thrown).toBeInstanceOf(BudgetExceededException);
+      const body = (thrown as BudgetExceededException).getResponse() as Record<string, unknown>;
+      expect(body.cap).toMatchObject({ month: '10000', year: '120000' });
+      // The whole point: no GET /budget-config round-trip when the cap is inline.
+      expect(tokenSvc.adminGet).not.toHaveBeenCalled();
+    });
+
+    it('reserve uses an inline cap on the reserve response — no secondary adminGet', async () => {
+      tokenSvc.reserveBudget.mockResolvedValueOnce({
+        configured: true,
+        canProceed: false,
+        reservationId: null,
+        blockedBy: TokenBudgetBlockerENUM.DAY,
+        warningTriggered: false,
+        currency: CURRENCY,
+        remaining: { day: '0', week: '3000', month: '10000', year: '50000' },
+        cap: { day: '500', week: null, month: null, year: '120000' },
+      });
+
+      let thrown: unknown;
+      try {
+        await gate.reserve('org-1', '250');
+      } catch (e) {
+        thrown = e;
+      }
+      expect(thrown).toBeInstanceOf(BudgetExceededException);
+      const body = (thrown as BudgetExceededException).getResponse() as Record<string, unknown>;
+      expect(body.cap).toMatchObject({ day: '500', year: '120000' });
+      expect(tokenSvc.adminGet).not.toHaveBeenCalled();
+    });
+  });
+
   describe('release()', () => {
     it('calls token-svc releaseBudget with the reservationId', async () => {
       tokenSvc.releaseBudget.mockResolvedValueOnce(undefined);

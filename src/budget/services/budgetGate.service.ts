@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import type { BudgetVerdictDTO, OrgBudgetConfigDTO, BudgetExceededErrorDTO } from '@kineticflux/shared-dto';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
-import { TokenSvcClientService, type ReserveBudgetResponse } from '../../token-svc/services/token-svc-client.service.js';
+import { TokenSvcClientService, type BudgetCapCents, type ReserveBudgetResponse } from '../../token-svc/services/token-svc-client.service.js';
 import { BudgetExceededException } from '../exceptions/budgetExceeded.exception.js';
 
 const BUDGET_CHECK_TIMEOUT_MS = 2_000;
@@ -87,14 +87,14 @@ export class BudgetGate {
     }
 
     if (res.configured && !res.canProceed) {
-      // Cap value isn't on the reserve response — fetch config so the toast can
-      // render "$X used of $Y cap". Fail-open on this secondary fetch.
-      const cfg = await this.tokenSvc.adminGet<OrgBudgetConfigDTO>(`/v1/admin/organizations/${orgId}/budget-config`).catch(() => null);
+      // ASMISC-24: prefer the inline cap from the reserve response (no extra
+      // round-trip); fall back to the GET /budget-config fetch only when absent.
+      const cap = await this.resolveCap(orgId, res.cap);
       throw new BudgetExceededException({
         code: 'BUDGET_EXCEEDED',
         blockedBy: (res.blockedBy as TokenBudgetBlockerENUM | null) ?? TokenBudgetBlockerENUM.DAY,
         remaining: res.remaining,
-        cap: cfg ? extractCaps(cfg) : { day: null, week: null, month: null, year: null },
+        cap,
         currency: res.currency,
         message: `${periodLabel((res.blockedBy as TokenBudgetBlockerENUM | null) ?? TokenBudgetBlockerENUM.DAY)} budget cap reached`,
       });
@@ -125,18 +125,32 @@ export class BudgetGate {
     if (!v.configured) return;
     if (v.canProceed) return;
 
-    // Cap value isn't on the verdict — fetch config so the toast can render
-    // "$X used of $Y cap". Fail-open on this secondary fetch.
-    const cfg = await this.tokenSvc.adminGet<OrgBudgetConfigDTO>(`/v1/admin/organizations/${orgId}/budget-config`).catch(() => null);
+    // ASMISC-24: prefer an inline cap from the verdict response (if token-svc
+    // populates it); fall back to the GET /budget-config round-trip otherwise.
+    const inlineCap = (v as { cap?: BudgetCapCents }).cap;
+    const cap = await this.resolveCap(orgId, inlineCap);
 
     throw new BudgetExceededException({
       code: 'BUDGET_EXCEEDED',
       blockedBy: v.blockedBy!,
       remaining: v.remaining,
-      cap: cfg ? extractCaps(cfg) : { day: null, week: null, month: null, year: null },
+      cap,
       currency: v.currency,
       message: `${periodLabel(v.blockedBy!)} budget cap reached`,
     });
+  }
+
+  /**
+   * ASMISC-24: resolve the cap for a BudgetExceededException. Prefers the
+   * `inlineCap` carried on the primary verdict/reserve response (no extra
+   * round-trip); falls back to GET /budget-config only when token-svc has not
+   * (yet) populated it. Fail-open: a failed secondary fetch yields an all-null
+   * cap rather than throwing.
+   */
+  private async resolveCap(orgId: string, inlineCap: BudgetCapCents | undefined): Promise<BudgetExceededErrorDTO['cap']> {
+    if (inlineCap) return inlineCap;
+    const cfg = await this.tokenSvc.adminGet<OrgBudgetConfigDTO>(`/v1/admin/organizations/${orgId}/budget-config`).catch(() => null);
+    return cfg ? extractCaps(cfg) : { day: null, week: null, month: null, year: null };
   }
 
   private async race<T>(p: Promise<T>, ms: number, label: string): Promise<T> {

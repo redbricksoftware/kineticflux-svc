@@ -47,6 +47,13 @@ export interface RecordUsageAdminResponse {
  *  - release body: { reservationId: string }  → credits the reserved amount back.
  *      • idempotent: releasing an unknown/expired/already-released id is a 200 no-op.
  */
+export interface BudgetCapCents {
+  day: string | null;
+  week: string | null;
+  month: string | null;
+  year: string | null;
+}
+
 export interface ReserveBudgetResponse {
   /** true when no budget caps are configured for the org. */
   configured: boolean;
@@ -61,6 +68,13 @@ export interface ReserveBudgetResponse {
   currency: string;
   /** Remaining-after-reservation per period (integer-string cents or null). */
   remaining: { day: string | null; week: string | null; month: string | null; year: string | null };
+  /**
+   * ASMISC-24 (OPTIONAL): the org's configured cap per period. When token-svc
+   * populates this on the block path, svc skips the secondary budget-config
+   * round-trip when building the BudgetExceededException. Absent → svc falls
+   * back to the GET /budget-config fetch (current behavior).
+   */
+  cap?: BudgetCapCents;
 }
 
 @Injectable()
