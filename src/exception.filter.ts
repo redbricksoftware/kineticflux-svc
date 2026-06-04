@@ -8,6 +8,38 @@ export class GlobalExceptionFilter implements ExceptionFilter {
   private readonly logger = new Logger(GlobalExceptionFilter.name);
   private readonly isDev = process.env.NODE_ENV !== 'production';
 
+  // UUID v1–v8 anywhere in a string — the internal-identifier shape that leaked
+  // into authenticated 404/409 bodies (e.g. "ConnectorInstance <uuid> not
+  // found"). Global flag so every occurrence in a message is redacted.
+  private static readonly INTERNAL_ID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+
+  /**
+   * Production-only: recursively strip internal entity UUIDs out of any string
+   * leaf of a caller-facing error body so authenticated responses don't disclose
+   * internal identifiers (OWASP A05 minimal disclosure — security review LOW-2).
+   * Walks scalar messages AND nested `errors` / `details` / validator-array
+   * leaves so a UUID can't slip through in a structured field. Returns a fresh
+   * value (never mutates the exception's own response). Dev keeps everything raw
+   * for debuggability.
+   */
+  private redact<T>(value: T): T {
+    if (this.isDev) return value;
+    if (typeof value === 'string') {
+      return value.replace(GlobalExceptionFilter.INTERNAL_ID_RE, '[id]') as T;
+    }
+    if (Array.isArray(value)) {
+      return (value as unknown[]).map((v) => this.redact(v)) as T;
+    }
+    if (value !== null && typeof value === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        out[k] = this.redact(v);
+      }
+      return out as T;
+    }
+    return value;
+  }
+
   catch(exception: unknown, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();
     const response = ctx.getResponse<Response>();
@@ -28,7 +60,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       response.status(status).json({
         statusCode: status,
         code: exception.code,
-        message: exception.userMessage ?? exception.message,
+        message: this.redact(exception.userMessage ?? exception.message),
       });
       return;
     }
@@ -49,17 +81,19 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       if (typeof resp === 'string') {
         response.status(status).json({
           statusCode: status,
-          message: resp,
+          message: this.redact(resp),
           error: reasonPhrase,
         });
         return;
       }
-      const responseBody = (resp ?? {}) as Record<string, unknown>;
+      // Redact UUIDs from every string leaf of the body (prod) before spreading,
+      // so `errors` / `details` / validator-array messages can't leak an id.
+      const responseBody = this.redact((resp ?? {}) as Record<string, unknown>);
       // Spread the full HttpException response so callers see fields like
       // `errors` (validator), `details`, etc — not just `message`.
-      // `error: reasonPhrase` is placed BEFORE the spread so a standard Nest
-      // exception's own `error: "Not Found"` (a non-sensitive standard phrase)
-      // still wins over our derived phrase.
+      // `error: reasonPhrase` is placed BEFORE the spread so the spread's own
+      // `error` field (e.g. Nest's standard "Not Found") takes precedence over
+      // our derived phrase.
       response.status(status).json({
         statusCode: status,
         error: reasonPhrase,

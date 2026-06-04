@@ -7,7 +7,7 @@ import { GlobalExceptionFilter } from './exception.filter.js';
 interface ErrorResponseBody {
   statusCode: number;
   code?: string;
-  message?: string;
+  message?: string | string[];
   error?: string;
 }
 
@@ -138,6 +138,74 @@ describe('GlobalExceptionFilter — production logging behaviour', () => {
     prodFilter.catch(err, mockHost());
     expect(errorSpy).not.toHaveBeenCalled();
     expect(warnSpy).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * Message redaction (security review LOW-2 / X1-FU-MSGLEAK):
+ *   - In production, internal entity UUIDs are stripped out of caller-facing
+ *     error messages (replaced with `[id]`).
+ *   - Validator `message` arrays / `errors` / `details` pass through untouched.
+ *   - In dev, messages are left verbose.
+ */
+describe('GlobalExceptionFilter — message UUID redaction', () => {
+  const UUID = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
+
+  function mkFilter(env: string): GlobalExceptionFilter {
+    const prev = process.env.NODE_ENV;
+    process.env.NODE_ENV = env;
+    const f = new GlobalExceptionFilter();
+    process.env.NODE_ENV = prev;
+    return f;
+  }
+
+  function runCatch(filter: GlobalExceptionFilter, err: unknown): ErrorResponseBody {
+    const jsonFn = jest.fn<unknown, [ErrorResponseBody]>();
+    const host = {
+      switchToHttp: () => ({
+        getResponse: () => ({ status: jest.fn().mockReturnThis(), json: jsonFn }),
+        getRequest: () => ({ method: 'GET', originalUrl: '/api/test' }),
+      }),
+    } as unknown as ArgumentsHost;
+    // Silence the logger so prod 5xx logging doesn't pollute test output.
+    const logger = (filter as unknown as { logger: Logger }).logger;
+    jest.spyOn(logger, 'error').mockImplementation(() => undefined);
+    jest.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    filter.catch(err, host);
+    return jsonFn.mock.calls[0][0];
+  }
+
+  it('[prod] redacts a UUID embedded in a NotFoundException message', () => {
+    const body = runCatch(mkFilter('production'), new HttpException(`ConnectorInstance ${UUID} not found`, HttpStatus.NOT_FOUND));
+    expect(body.message).toBe('ConnectorInstance [id] not found');
+    expect(body.message).not.toContain(UUID);
+  });
+
+  it('[prod] redacts a UUID in a structured HttpException message object', () => {
+    const body = runCatch(mkFilter('production'), new HttpException({ message: `Flow ${UUID} is archived`, error: 'Conflict' }, HttpStatus.CONFLICT));
+    expect(body.message).toBe('Flow [id] is archived');
+  });
+
+  it('[prod] redacts a UUID in a KFHttpError fallback message', () => {
+    const body = runCatch(mkFilter('production'), new KFHttpError(HttpErrorCodeENUM.HTTP_NOT_FOUND, `SecretRef ${UUID} missing`));
+    expect(body.message).toBe('SecretRef [id] missing');
+  });
+
+  it('[prod] leaves a validator message array untouched (no ids present)', () => {
+    const body = runCatch(mkFilter('production'), new HttpException({ message: ['email must be an email', 'name should not be empty'], error: 'Bad Request' }, HttpStatus.BAD_REQUEST));
+    expect(body.message).toEqual(['email must be an email', 'name should not be empty']);
+  });
+
+  it('[prod] recursively redacts a UUID nested in an errors field', () => {
+    const body = runCatch(mkFilter('production'), new HttpException({ message: 'Validation failed', errors: { connectorInstanceId: `'${UUID}' not found` }, error: 'Bad Request' }, HttpStatus.BAD_REQUEST));
+    const errors = (body as unknown as { errors: { connectorInstanceId: string } }).errors;
+    expect(errors.connectorInstanceId).toBe("'[id]' not found");
+    expect(JSON.stringify(body)).not.toContain(UUID);
+  });
+
+  it('[dev] leaves the UUID in the message (verbose)', () => {
+    const body = runCatch(mkFilter('development'), new HttpException(`ConnectorInstance ${UUID} not found`, HttpStatus.NOT_FOUND));
+    expect(body.message).toContain(UUID);
   });
 });
 
