@@ -756,7 +756,7 @@ describe('AssistService — sendUserMessage', () => {
     expect(assistantMsg).toMatchObject({ inputTokens: 200, outputTokens: 50, cacheCreationTokens: 25, cacheReadTokens: 0 });
   });
 
-  describe('redactSecretValues threshold', () => {
+  describe('redactSecretValues field-kind-aware (ASMISC-15)', () => {
     it('passes through short strings (≤32 chars) unchanged', async () => {
       // 32-char string must NOT be redacted
       anthropicMock.messages.stream.mockReturnValueOnce(
@@ -819,6 +819,75 @@ describe('AssistService — sendUserMessage', () => {
       await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { formSubmission: { callId: fp!.callId, values: { apiKey: 'sk_live_' + 'X'.repeat(32) } } }, sink2);
       const echo = sink2.events.find((e) => e.type === 'form-submission') as { values: Record<string, unknown> } | undefined;
       expect(echo!.values.apiKey).toBe('[REDACTED]');
+    });
+
+    // ASMISC-15: a LONG but NON-SECRET free-text answer must survive — the old
+    // 32-char threshold would have over-redacted it.
+    it('passes through a >32-char NON-secret free-text answer (no over-redaction)', async () => {
+      anthropicMock.messages.stream.mockReturnValueOnce(
+        asyncIterable([
+          {
+            type: 'content_block_start',
+            content_block: {
+              type: 'tool_use',
+              id: 'tu-rdt-3',
+              name: AssistToolNameENUM.REQUEST_USER_INPUT,
+              input: { fields: [{ name: 'channel', label: 'Channel', kind: 'text', required: true }] },
+            },
+          },
+          { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+        ]),
+      );
+      const sink1 = fakeSink();
+      await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'pick a channel' }, sink1);
+      const fp = sink1.events.find((e) => e.type === 'form-prompt') as { callId: string } | undefined;
+
+      anthropicMock.messages.stream.mockReturnValueOnce(
+        asyncIterable([
+          { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Done' } },
+          { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 3 } },
+        ]),
+      );
+      const sink2 = fakeSink();
+      const longChannel = '#very-long-channel-name-that-exceeds-thirty-two-chars';
+      await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { formSubmission: { callId: fp!.callId, values: { channel: longChannel } } }, sink2);
+      const echo = sink2.events.find((e) => e.type === 'form-submission') as { values: Record<string, unknown> } | undefined;
+      // kind:'text' field, value not secret-shaped → survives unredacted.
+      expect(echo!.values.channel).toBe(longChannel);
+    });
+
+    // ASMISC-15: a kind:'secret' field is redacted regardless of length —
+    // even a SHORT secret value (where the old length threshold would have let
+    // it through).
+    it('redacts a kind:secret field even when the value is short (≤32 chars)', async () => {
+      anthropicMock.messages.stream.mockReturnValueOnce(
+        asyncIterable([
+          {
+            type: 'content_block_start',
+            content_block: {
+              type: 'tool_use',
+              id: 'tu-rdt-4',
+              name: AssistToolNameENUM.REQUEST_USER_INPUT,
+              input: { fields: [{ name: 'pin', label: 'PIN', kind: 'secret', required: true }] },
+            },
+          },
+          { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+        ]),
+      );
+      const sink1 = fakeSink();
+      await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'enter pin' }, sink1);
+      const fp = sink1.events.find((e) => e.type === 'form-prompt') as { callId: string } | undefined;
+
+      anthropicMock.messages.stream.mockReturnValueOnce(
+        asyncIterable([
+          { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Done' } },
+          { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 3 } },
+        ]),
+      );
+      const sink2 = fakeSink();
+      await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { formSubmission: { callId: fp!.callId, values: { pin: 'short123' } } }, sink2);
+      const echo = sink2.events.find((e) => e.type === 'form-submission') as { values: Record<string, unknown> } | undefined;
+      expect(echo!.values.pin).toBe('[REDACTED]');
     });
   });
 

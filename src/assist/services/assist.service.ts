@@ -27,7 +27,7 @@ import { FlowTemplateContextService } from './flow-template-context.service.js';
 import { AssistStreamService, SseSink } from './assist-stream.service.js';
 import { ASSIST_TOOLS } from '../tools/registry.js';
 import { AssistToolContext, AssistToolDefinition, AssistToolWorkingFlowData, isDeferredResult } from '../tools/types.js';
-import { redactSecretsDeep, SECRET_REDACTION_SENTINEL } from '../tools/mutation/secret-pattern-detector.js';
+import { looksLikeSecret, redactSecretsDeep, SECRET_REDACTION_SENTINEL } from '../tools/mutation/secret-pattern-detector.js';
 import { buildSystemPrompt } from '../prompts/system-prompt.template.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
@@ -237,7 +237,12 @@ export class AssistService {
     if (body.text) {
       persistedUserMessage = await this.persistMessage(conv.id, orgId, AssistMessageRoleENUM.USER, [{ kind: 'text', text: body.text }]);
     } else if (body.formSubmission) {
-      const redactedValues = this.redactSecretValues(body.formSubmission.values);
+      // ASMISC-15: redact field-kind-aware, not by a blanket 32-char threshold.
+      // Look up the form-prompt descriptor for this callId so we redact only
+      // `kind: 'secret'` fields (regardless of length) — a long but non-secret
+      // free-text answer (e.g. a long Slack channel name) now survives.
+      const secretFieldNames = await this.loadSecretFieldNames(conv.id, orgId, body.formSubmission.callId);
+      const redactedValues = this.redactSecretValues(body.formSubmission.values, secretFieldNames);
       persistedUserMessage = await this.persistMessage(conv.id, orgId, AssistMessageRoleENUM.TOOL, [
         {
           kind: 'form-submission',
@@ -935,28 +940,55 @@ export class AssistService {
   /**
    * Defense-in-depth: the frontend already replaces secret-kind values with
    * `{ variableName }`, so a raw secret-shaped string arriving here is a
-   * security violation. We replace any string value longer than 32 chars with
-   * `[REDACTED]` so it never lands in the persisted block or the SSE echo.
+   * security violation. We replace such a value with `[REDACTED]` so it never
+   * lands in the persisted block or the SSE echo.
    *
-   * Threshold rationale: legitimate form submissions for secret fields produce
-   * a `{ variableName }` object (not a string), so the string branch is only
-   * reached by non-secret fields or by a misbehaving client that bypasses the
-   * frontend secret flow. Short non-secret free-text values (≤32 chars) are
-   * allowed through; values longer than 32 chars cover all common API-key
-   * formats (typically 32–100+ chars) and are redacted as a precaution.
+   * ASMISC-15: redaction is FIELD-KIND-AWARE, not a blanket length threshold.
+   * A value is redacted when EITHER:
+   *   - the form descriptor declares the field `kind: 'secret'` (regardless of
+   *     length) — the authoritative signal that this is a credential field, OR
+   *   - the raw string matches a known secret pattern (`looksLikeSecret`) — a
+   *     defense-in-depth backstop for a misbehaving client that submits a
+   *     secret-shaped value for a non-secret field.
+   * Long-but-non-secret free-text answers (e.g. a 40-char Slack channel name)
+   * now survive unredacted, fixing the prior 32-char over-redaction.
    *
-   * Limitation: this redacts ALL non-`{ variableName }` strings >32 chars,
-   * including any legitimate free-text answers that exceed that length. This
-   * is intentional — prefer the per-field-kind plumbing approach if free-text
-   * inputs regularly exceed 32 chars in practice.
+   * `secretFieldNames` is the set of field names the form-prompt descriptor
+   * marked `kind: 'secret'`; an empty set (descriptor not found) falls back to
+   * pattern-only redaction so we still never persist a recognisable secret.
    */
-  private redactSecretValues(values: AssistFormSubmissionValues): AssistFormSubmissionValues {
+  private redactSecretValues(values: AssistFormSubmissionValues, secretFieldNames: ReadonlySet<string>): AssistFormSubmissionValues {
     const out: AssistFormSubmissionValues = {};
     for (const [k, v] of Object.entries(values)) {
-      if (typeof v === 'string' && v.length > 32) out[k] = SECRET_REDACTION_SENTINEL;
-      else out[k] = v;
+      if (typeof v === 'string' && (secretFieldNames.has(k) || looksLikeSecret(v))) {
+        out[k] = SECRET_REDACTION_SENTINEL;
+      } else {
+        out[k] = v;
+      }
     }
     return out;
+  }
+
+  /**
+   * ASMISC-15: resolve the set of `kind: 'secret'` field names from the
+   * form-prompt block matching `callId` in the conversation's persisted
+   * messages. Used to drive field-kind-aware redaction. Reads the replica
+   * (read-only lookup, no constrained insert) and returns an empty set when the
+   * descriptor can't be found — the caller then falls back to pattern-only
+   * redaction.
+   */
+  private async loadSecretFieldNames(conversationId: string, orgId: string, callId: string): Promise<ReadonlySet<string>> {
+    const messages = await this.msgRepoRead.find({
+      where: { conversationId, organizationId: orgId },
+    });
+    for (const m of messages) {
+      for (const b of m.blocks) {
+        if (b.kind === 'form-prompt' && b.callId === callId) {
+          return new Set(b.form.fields.filter((f) => f.kind === 'secret').map((f) => f.name));
+        }
+      }
+    }
+    return new Set<string>();
   }
 
   private testClient?: Anthropic;
