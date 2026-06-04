@@ -1071,7 +1071,7 @@ CREATE TABLE public.runners (
     "runnerId" uuid DEFAULT gen_random_uuid() NOT NULL,
     hostname text NOT NULL,
     "selfHosted" boolean DEFAULT false NOT NULL,
-    "capabilitiesJson" jsonb,
+    "capabilities" text[],
     "lastHeartbeatAt" timestamp with time zone,
     active boolean DEFAULT true NOT NULL,
     "createdAt" timestamp with time zone DEFAULT now() NOT NULL,

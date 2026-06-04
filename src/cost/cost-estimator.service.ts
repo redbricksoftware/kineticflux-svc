@@ -324,7 +324,7 @@ export class CostEstimatorService {
               inboundByTargetHandle.set(handle, list);
             }
             const data = nodeData(node);
-            for (const inputName of contract.promptInputs) {
+            for (const inputName of contract.promptInputs ?? []) {
               const sources = inboundByTargetHandle.get(inputName) ?? [];
               if (sources.length > 0) {
                 for (const s of sources) {
@@ -337,14 +337,17 @@ export class CostEstimatorService {
             }
           }
 
-          const schemaVal = nodeData(node)[contract.schemaInput];
+          // schemaInput/retryFactor are optional on the llmCall arm: single-shot
+          // callers (LlmExtract) supply them; a model-handle router (LlmRouter)
+          // omits them — no schema to size, no retry.
+          const schemaVal = contract.schemaInput != null ? nodeData(node)[contract.schemaInput] : undefined;
           const outputTokensEst = estimateTokensFromSchema(schemaVal);
 
           cost = estimateLlmCallCost({
             modelId: resolvedModelId,
             inputTokens: baseTokens,
             outputTokens: outputTokensEst,
-            retryFactor: contract.retryFactor,
+            retryFactor: contract.retryFactor ?? 1,
             lookupPricing: (id) => this.pricingCache.lookup(id),
           });
           if (cost.warning) {
@@ -355,6 +358,21 @@ export class CostEstimatorService {
           outputTokens = String(outputTokensEst);
           break;
         }
+        case 'dbCall':
+          // DatabaseQuery makes no model call — $0 direct cost. Its row-data
+          // output size is handled by size-propagation (the dbCall arm carries
+          // outputSize), so downstream LLM vertices still see the right input size.
+          cost = { lowUsd: '0.000000', expectedUsd: '0.000000', highUsd: '0.000000' };
+          break;
+        case 'embeddingCall':
+        case 'ragCall':
+          // Embedding / RAG model pricing is not wired into the estimator yet.
+          // Report $0 with a warning instead of throwing — these previously rode
+          // an `any` cast and would have hit the default arm (runtime throw) once
+          // typed. TODO: wire embedding-model pricing into the estimate.
+          cost = { lowUsd: '0.000000', expectedUsd: '0.000000', highUsd: '0.000000' };
+          warnings.push(`${manifest.name} vertex ${node.id}: ${contract.kind} cost not yet estimated (embedding/RAG pricing pending); shown as $0`);
+          break;
         case 'loop':
           // Loop vertices themselves have $0 direct cost; they are represented
           // as a reporting row emitted after the body multiplier pass below.

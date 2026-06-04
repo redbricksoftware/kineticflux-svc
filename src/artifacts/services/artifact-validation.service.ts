@@ -100,7 +100,7 @@ export class ArtifactValidationService {
     }
 
     // Phase 3 logic (unreachable in Phase 1)
-    if (!runner || !runner.selfHosted || !runner.capabilitiesJson?.includes(DestinationKindENUM.LOCAL_FS as unknown as (typeof runner.capabilitiesJson)[0])) {
+    if (!runner || !runner.selfHosted || !runner.capabilities?.includes(DestinationKindENUM.LOCAL_FS as unknown as (typeof runner.capabilities)[0])) {
       return Promise.resolve({
         errors: localFsDestinations.map(
           (d): ArtifactValidationError => ({
