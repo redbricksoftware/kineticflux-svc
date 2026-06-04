@@ -102,7 +102,11 @@ export class RunsQueryService {
     const rows = await this.runsReadRepo
       .createQueryBuilder('run')
       .withDeleted()
-      .innerJoin(Flow, 'flow', 'flow.flowId = run.flowId')
+      // svc-flows-runs-5: belt-and-braces — constrain the Flow JOIN to the SAME org
+      // as the run. `run` is already org-scoped (the WHERE below) and `flowId` is a
+      // global PK, so this is redundant today; but it closes a latent cross-org
+      // name-leak if a FlowRun↔Flow org invariant ever breaks (bad clone/rerun path).
+      .innerJoin(Flow, 'flow', 'flow.flowId = run.flowId AND flow.organizationId = run.organizationId')
       .select('flow.flowId', 'flowId')
       .addSelect('flow.name', 'name')
       .addSelect('flow.standardFields.deletedDate', 'deletedAt')

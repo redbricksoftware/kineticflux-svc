@@ -228,6 +228,17 @@ describe('RunsQueryService', () => {
       expect(qb.where).toHaveBeenCalledWith('run.organizationId = :orgId', { orgId: 'org-abc' });
     });
 
+    it('constrains the Flow JOIN to the same org as the run (svc-flows-runs-5 — belt-and-braces cross-org name-leak guard)', async () => {
+      const qb = makeQb([]);
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
+
+      await service.listFlowFilterOptions('org-abc');
+
+      const joinCondition = (qb.innerJoin.mock.calls[0] as unknown[])[2] as string;
+      expect(joinCondition).toContain('flow.flowId = run.flowId');
+      expect(joinCondition).toContain('flow.organizationId = run.organizationId');
+    });
+
     it('joins against the Flow entity', async () => {
       const qb = makeQb([]);
       runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
