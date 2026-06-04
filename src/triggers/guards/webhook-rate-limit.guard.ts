@@ -4,6 +4,13 @@ import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 
 export const WEBHOOK_RATE_LIMIT_PER_MIN = Number(process.env.WEBHOOK_RATE_LIMIT_PER_MIN ?? 60);
+// Per-source-IP ceiling for the unauthenticated webhook ingress (svc-flows-runs-4).
+// Higher than the per-trigger cap because one IP legitimately fans many triggers,
+// but still bounded so a single source can't flood the endpoint across many
+// (flowId, triggerId) pairs. `req.ip` is reliable: main.ts sets `trust proxy`
+// (fail-closed in prod when TRUST_PROXY is unset), so this reflects the real
+// client behind the LB, not the LB's address.
+export const WEBHOOK_IP_RATE_LIMIT_PER_MIN = Number(process.env.WEBHOOK_IP_RATE_LIMIT_PER_MIN ?? 300);
 const WINDOW_SECONDS = 60;
 const WINDOW_MS = WINDOW_SECONDS * 1000;
 
@@ -30,8 +37,22 @@ interface InProcessWindow {
  *      per replica. This is per-replica (not cluster-global) and resets on pod
  *      restart — an acceptable degraded mode that keeps a coarse flood cap.
  *
- * The cap defaults to 60 req/min/triggerId and is overridable via
- * WEBHOOK_RATE_LIMIT_PER_MIN env.
+ * The per-trigger cap defaults to 60 req/min/triggerId (WEBHOOK_RATE_LIMIT_PER_MIN).
+ *
+ * Per-source-IP layer (svc-flows-runs-4 / THEME-FAILOPEN-RL): in ADDITION to the
+ * per-trigger functional limit, a coarse per-source-IP cap (default 300/min via
+ * WEBHOOK_IP_RATE_LIMIT_PER_MIN) bounds how hard a single source can hammer the
+ * endpoint across MANY (flowId, triggerId) pairs — each bad request still costs a
+ * DB trigger lookup + graph scan + (for signed triggers) a Vault read before the
+ * 401, so the per-trigger cap alone leaves an unauthenticated amplification vector.
+ *
+ * The two layers have DIFFERENT degraded-mode policies on a Redis error:
+ *   - per-trigger (functional): fail-OPEN → degrade to the in-process counter
+ *     (a Redis blip must never hard-outage webhooks).
+ *   - per-IP (abuse-prevention): fail-CLOSED → 429. This layer exists precisely to
+ *     stop a flood; allowing it through during a Redis blip would remove the only
+ *     abuse cap in exactly the window an attacker would exploit. We emit a metric so
+ *     a sustained Redis outage is alertable rather than silent.
  */
 @Injectable()
 export class WebhookRateLimitGuard implements CanActivate {
@@ -45,7 +66,7 @@ export class WebhookRateLimitGuard implements CanActivate {
   constructor(@Inject(IB_REDIS_CLIENT) private readonly redis: Redis) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
-    const req = ctx.switchToHttp().getRequest<{ params?: { triggerId?: string } }>();
+    const req = ctx.switchToHttp().getRequest<{ params?: { triggerId?: string }; ip?: string }>();
     const triggerId = req.params?.triggerId;
     if (!triggerId || typeof triggerId !== 'string') {
       // Belt-and-braces: ParseUUIDPipe at the controller will already have
@@ -53,6 +74,12 @@ export class WebhookRateLimitGuard implements CanActivate {
       // a basic shape check here.
       throw new HttpException({ error: 'bad_request' }, HttpStatus.BAD_REQUEST);
     }
+
+    // Layer 1 — per-source-IP abuse cap (fail-CLOSED). Checked first so a flood
+    // from one source is rejected before we even touch the per-trigger counter.
+    await this.enforceIpLimit(req.ip ?? 'unknown');
+
+    // Layer 2 — per-trigger functional cap (fail-OPEN → in-process fallback).
     const key = `kf:wh:${triggerId}:rl`;
     let count: number;
     try {
@@ -61,14 +88,7 @@ export class WebhookRateLimitGuard implements CanActivate {
       // commands the key lives forever (no TTL) and that triggerId is
       // permanently rate-limited.  The Lua approach runs both in a single
       // Redis round-trip and is atomic from Redis's perspective.
-      const result = await this.redis.eval(
-        `local c = redis.call('INCR', KEYS[1])
-         if c == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
-         return c`,
-        1,
-        key,
-        String(WINDOW_SECONDS),
-      );
+      const result = await this.redis.eval(INCR_EXPIRE_LUA, 1, key, String(WINDOW_SECONDS));
       count = result as number;
     } catch (err) {
       // Redis unavailable: emit the fail-open metric and degrade to the
@@ -81,6 +101,31 @@ export class WebhookRateLimitGuard implements CanActivate {
       throw new HttpException({ error: 'too_many_requests' }, HttpStatus.TOO_MANY_REQUESTS);
     }
     return true;
+  }
+
+  /**
+   * Per-source-IP token bucket. Fails CLOSED (429) on a Redis error — this is the
+   * abuse-prevention layer, not the functional one. Throws on cap-exceeded or
+   * Redis error; returns void on pass.
+   */
+  private async enforceIpLimit(ip: string): Promise<void> {
+    const ipKey = `kf:wh:ip:${ip}:rl`;
+    let ipCount: number;
+    try {
+      const result = await this.redis.eval(INCR_EXPIRE_LUA, 1, ipKey, String(WINDOW_SECONDS));
+      ipCount = result as number;
+    } catch (err) {
+      // Fail CLOSED: the IP cap is the abuse barrier. Removing it during a Redis
+      // blip would expose the unauthenticated amplification vector. Emit a metric
+      // so a sustained outage is alertable.
+      KFMetrics.webhookIpRlRedisError.add(1);
+      this.logger.warn(`webhook IP rate limit redis error — failing closed (429): ${(err as Error).message}`);
+      throw new HttpException({ error: 'too_many_requests' }, HttpStatus.TOO_MANY_REQUESTS);
+    }
+    if (ipCount > WEBHOOK_IP_RATE_LIMIT_PER_MIN) {
+      KFMetrics.webhookIpRlExceeded.add(1);
+      throw new HttpException({ error: 'too_many_requests' }, HttpStatus.TOO_MANY_REQUESTS);
+    }
   }
 
   /**
@@ -98,3 +143,8 @@ export class WebhookRateLimitGuard implements CanActivate {
     return existing.count;
   }
 }
+
+// Atomic INCR + first-write EXPIRE in one round-trip (shared by both layers).
+const INCR_EXPIRE_LUA = `local c = redis.call('INCR', KEYS[1])
+if c == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
+return c`;

@@ -33,6 +33,12 @@ export class WebhooksController {
   constructor(private readonly ingress: WebhookIngressService) {}
 
   @Post(':flowId/:triggerId')
+  // svc-flows-runs-4: WebhookRateLimitGuard runs BEFORE this handler, so both the
+  // per-source-IP abuse cap (fail-closed) and the per-trigger functional cap
+  // (fail-open) gate every request before any DB trigger lookup, published-version
+  // graph scan, or the Vault read for `signingSecretRefId`. That ordering is what
+  // bounds the unauthenticated pre-signature work a flood can force: a bad-signature
+  // flood from one IP is 429'd at the IP cap before it ever reaches the Vault read.
   @UseGuards(WebhookRateLimitGuard)
   @HttpCode(HttpStatus.ACCEPTED)
   @ApiOperation({

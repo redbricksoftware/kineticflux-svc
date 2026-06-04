@@ -25,4 +25,13 @@ export const KFMetrics = {
   webhookRlFailOpen: meter.createCounter('kf.webhook_rate_limit.redis_failopen_total', {
     description: 'Webhook rate-limit guard Redis failures that fell back to the in-process counter',
   }),
+  // Per-source-IP webhook ingress cap (svc-flows-runs-4). The IP layer is the
+  // abuse-prevention layer (vs the per-trigger functional layer): it fails CLOSED
+  // (429) on a Redis error rather than degrading. Both counters are alertable.
+  webhookIpRlExceeded: meter.createCounter('kf.webhook_rate_limit.ip_exceeded_total', {
+    description: 'Webhook ingress requests rejected (429) for exceeding the per-source-IP cap',
+  }),
+  webhookIpRlRedisError: meter.createCounter('kf.webhook_rate_limit.ip_redis_error_total', {
+    description: 'Webhook per-IP rate-limit Redis errors (fail-closed → 429); a sustained rate means Redis is down for the ingress guard',
+  }),
 };
