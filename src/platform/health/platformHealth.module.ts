@@ -1,14 +1,15 @@
 // svc/src/platform/health/platformHealth.module.ts
-import { Module } from '@nestjs/common';
+import { Inject, Module, OnApplicationShutdown } from '@nestjs/common';
 import { Redis } from 'ioredis';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { ConfigService } from '@nestjs/config';
 import { PlatformHealthTransition } from '@kineticflux/shared-dto/platform/platformHealthTransition.entity';
 import { RoleMembership } from '@kineticflux/shared-dto';
 import { AuthModule } from '../../auth/auth.module.js';
 import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { healthRedisProvider } from './healthRedis.provider.js';
+import { healthRedisProvider, HEALTH_REDIS_TOKEN } from './healthRedis.provider.js';
 import { PlatformHealthController } from './controllers/platformHealth.controller.js';
 import { HealthPollerService } from './services/healthPoller.service.js';
 import { HealthRetentionPruneCron } from './services/healthRetentionPrune.cron.js';
@@ -17,6 +18,7 @@ import { HealthStateService } from './services/healthState.service.js';
 import { HealthTransitionWriterService } from './services/healthTransitionWriter.service.js';
 import { PlatformHealthReadService } from './services/platformHealthRead.service.js';
 import { HealthProbeRegistry } from './probes/healthProbeRegistry.js';
+import { ConnectionPoolProbe } from './probes/connectionPool.probe.js';
 import { EvalSvcProbe } from './probes/evalSvc.probe.js';
 import { PostgresPrimaryProbe } from './probes/postgresPrimary.probe.js';
 import { PostgresReplicaProbe } from './probes/postgresReplica.probe.js';
@@ -43,6 +45,7 @@ const ENTITIES = [PlatformHealthTransition, RoleMembership];
     PlatformHealthReadService,
     HealthRetentionPruneCron,
     // probes
+    ConnectionPoolProbe,
     SvcProbe,
     RunnerPoolProbe,
     TokenSvcProbe,
@@ -54,16 +57,41 @@ const ENTITIES = [PlatformHealthTransition, RoleMembership];
     RedisHealthProbe,
     TokenSvcDbProbe,
     {
+      // svc-probe Redis client — uses ConfigService to fail at boot if REDIS_URL
+      // is absent, rather than silently connecting to localhost:6379.
       provide: REDIS_SVC_PROBE_TOKEN,
-      useFactory: () => new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379', { maxRetriesPerRequest: null, lazyConnect: false }),
+      useFactory: (config: ConfigService) => new Redis(config.getOrThrow<string>('REDIS_URL'), { maxRetriesPerRequest: null, lazyConnect: false }),
+      inject: [ConfigService],
     },
     {
       provide: HealthProbeRegistry,
-      useFactory: (svc: SvcProbe, runner: RunnerPoolProbe, token: TokenSvcProbe, evalSvc: EvalSvcProbe, vault: VaultProbe, pgP: PostgresPrimaryProbe, pgR: PostgresReplicaProbe, rSvc: RedisSvcProbe, rH: RedisHealthProbe, tDb: TokenSvcDbProbe) =>
-        new HealthProbeRegistry([svc, runner, token, evalSvc, vault, pgP, pgR, rSvc, rH, tDb]),
-      inject: [SvcProbe, RunnerPoolProbe, TokenSvcProbe, EvalSvcProbe, VaultProbe, PostgresPrimaryProbe, PostgresReplicaProbe, RedisSvcProbe, RedisHealthProbe, TokenSvcDbProbe],
+      useFactory: (
+        pool: ConnectionPoolProbe,
+        svc: SvcProbe,
+        runner: RunnerPoolProbe,
+        token: TokenSvcProbe,
+        evalSvc: EvalSvcProbe,
+        vault: VaultProbe,
+        pgP: PostgresPrimaryProbe,
+        pgR: PostgresReplicaProbe,
+        rSvc: RedisSvcProbe,
+        rH: RedisHealthProbe,
+        tDb: TokenSvcDbProbe,
+      ) => new HealthProbeRegistry([pool, svc, runner, token, evalSvc, vault, pgP, pgR, rSvc, rH, tDb]),
+      inject: [ConnectionPoolProbe, SvcProbe, RunnerPoolProbe, TokenSvcProbe, EvalSvcProbe, VaultProbe, PostgresPrimaryProbe, PostgresReplicaProbe, RedisSvcProbe, RedisHealthProbe, TokenSvcDbProbe],
     },
     HealthPollerService,
   ],
 })
-export class PlatformHealthModule {}
+export class PlatformHealthModule implements OnApplicationShutdown {
+  constructor(
+    @Inject(REDIS_SVC_PROBE_TOKEN) private readonly redisSvcProbe: Redis,
+    @Inject(HEALTH_REDIS_TOKEN) private readonly redisHealth: Redis,
+  ) {}
+
+  async onApplicationShutdown(): Promise<void> {
+    // Quit both dedicated health-module Redis clients so the process can exit
+    // cleanly without leaving dangling sockets. (W15)
+    await Promise.allSettled([this.redisSvcProbe.quit(), this.redisHealth.quit()]);
+  }
+}

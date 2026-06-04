@@ -1,7 +1,17 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Redis } from 'ioredis';
 import { HEALTH_REDIS_TOKEN } from '../healthRedis.provider.js';
 import type { HealthStatus, ProbeResult } from '../probes/healthProbe.interface.js';
+
+/** Safe JSON.parse — returns null on any error rather than throwing. */
+function safeParse(json: string): EntityState | null {
+  try {
+    return JSON.parse(json) as EntityState;
+  } catch {
+    new Logger('HealthStateService').warn('Failed to parse health state JSON', { json: json.slice(0, 80) });
+    return null;
+  }
+}
 
 export interface EntityState {
   status: HealthStatus;
@@ -28,13 +38,17 @@ export class HealthStateService {
 
   async readState(entityId: string): Promise<EntityState | null> {
     const raw = await this.redis.hget(KEY, entityId);
-    return raw ? (JSON.parse(raw) as EntityState) : null;
+    if (!raw) return null;
+    return safeParse(raw);
   }
 
   async readAllStates(): Promise<Record<string, EntityState>> {
     const raw = await this.redis.hgetall(KEY);
     const out: Record<string, EntityState> = {};
-    for (const [id, json] of Object.entries(raw)) out[id] = JSON.parse(json) as EntityState;
+    for (const [id, json] of Object.entries(raw)) {
+      const parsed = safeParse(json);
+      if (parsed) out[id] = parsed;
+    }
     return out;
   }
 

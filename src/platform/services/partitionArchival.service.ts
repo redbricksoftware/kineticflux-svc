@@ -1,18 +1,33 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { DataSource } from 'typeorm';
+import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
 
 const PARENT_TABLES = ['flow_runs', 'flow_run_vertex_results', 'run_artifacts'] as const;
+
+// Lock held for the duration of a full archival run. Each per-partition
+// DETACH+DROP takes at most a few seconds; 10 minutes is a safe hard cap.
+const LOCK_NAME = 'partition:archival-leader';
+const LOCK_TTL_MS = 10 * 60_000;
 
 @Injectable()
 export class PartitionArchivalService {
   private readonly logger = new Logger(PartitionArchivalService.name);
   private readonly retentionMonths = Number(process.env.PARTITION_RETENTION_MONTHS ?? 6);
 
-  constructor(private readonly dataSource: DataSource) {}
+  constructor(
+    private readonly dataSource: DataSource,
+    private readonly leaderLock: RedisLeaderLockService,
+  ) {}
 
   @Cron('0 2 1 * *') // 1st of each month at 2am
   async archiveOldPartitions(): Promise<void> {
+    // Multi-pod safety: only one svc replica performs partition archival per run.
+    // Treat a Redis error as "skip this tick" so a transient Redis outage does
+    // not allow multiple pods to run destructive DDL concurrently.
+    const won = await this.leaderLock.acquire(LOCK_NAME, LOCK_TTL_MS).catch(() => false);
+    if (!won) return;
+
     const qr = this.dataSource.createQueryRunner();
     await qr.connect();
     try {
@@ -46,9 +61,21 @@ export class PartitionArchivalService {
           // this injection-safe even if the source ever widens.
           const safeName = `"${name.replace(/"/g, '""')}"`;
           this.logger.log(`Archiving partition ${name} (older than ${this.retentionMonths} months)`);
-          await qr.query(`ALTER TABLE "${table}" DETACH PARTITION ${safeName}`);
-          await qr.query(`DROP TABLE ${safeName}`);
-          this.logger.log(`Dropped partition ${name}`);
+
+          // Wrap DETACH + DROP in an explicit transaction per-partition so a
+          // partial failure leaves the table in a consistent state. DETACH is
+          // transactional in Postgres; if the DROP fails the DETACH is rolled back.
+          try {
+            await qr.startTransaction();
+            await qr.query(`ALTER TABLE "${table}" DETACH PARTITION ${safeName}`);
+            await qr.query(`DROP TABLE ${safeName}`);
+            await qr.commitTransaction();
+            this.logger.log(`Dropped partition ${name}`);
+          } catch (partErr) {
+            await qr.rollbackTransaction();
+            this.logger.error(`Failed to archive partition ${name}`, partErr instanceof Error ? partErr.stack : String(partErr));
+            // Continue to next partition — a single failure must not abort the rest.
+          }
         }
       }
     } finally {

@@ -53,9 +53,13 @@ export class PlatformLookupController {
 
   private async tryAudit(req: PlatformRequest, action: string, metadata: Record<string, unknown>): Promise<void> {
     try {
+      // PlatformAdminGuard + AccessTokenGuard guarantee req.user.sub and
+      // req.platformRole are always present by the time this runs. Drop the
+      // defensive nullish coalescing — 'unknown' would silently corrupt the
+      // audit record if the guard contract were ever violated.
       await this.audit.auditPlatformAction({
-        actorUserId: req.user?.sub ?? 'unknown',
-        actorRole: req.platformRole ?? 'PLATFORM_ADMIN',
+        actorUserId: req.user.sub,
+        actorRole: req.platformRole,
         action,
         targetOrgId: null,
         metadata,

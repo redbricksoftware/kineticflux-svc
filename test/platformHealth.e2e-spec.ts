@@ -46,7 +46,9 @@ import { bootstrapPlatformUser, bootstrapTestUser, type BootstrappedUser } from 
 import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
 import { jsonBody, httpServer } from './helpers/http.js';
 
-const LOCK_KEY = 'kf:health:poller-leader';
+// RedisLeaderLockService.keyFor() prefixes with 'kf:leaderlock:' and the service
+// passes name 'health:poller-leader', so the actual Redis key is the full path below.
+const LOCK_KEY = 'kf:leaderlock:health:poller-leader';
 const FAKE_ENTITY_ID = 'fake-entity-e2e';
 
 // Minimal shape of the GET /platform/health snapshot response the assertions read.
@@ -124,14 +126,14 @@ describe('/platform/health (e2e)', () => {
     orgScopedUser = await bootstrapTestUser(ds, seeded.orgs[0].organizationId, jwt, [PermissionENUM.FLOW_READ], RoleENUM.ADMIN);
 
     // Clean any state left by prior runs of this suite.
-    await ds.query(`DELETE FROM platform_health_transition WHERE entity_id = $1`, [FAKE_ENTITY_ID]);
+    await ds.query(`DELETE FROM platform_health_transitions WHERE "entityId" = $1`, [FAKE_ENTITY_ID]);
     await redis.hdel('kf:health:state', FAKE_ENTITY_ID);
     await redis.del(LOCK_KEY);
   });
 
   afterAll(async () => {
     // Clean up DB rows created by this suite.
-    await ds.query(`DELETE FROM platform_health_transition WHERE entity_id = $1`, [FAKE_ENTITY_ID]);
+    await ds.query(`DELETE FROM platform_health_transitions WHERE "entityId" = $1`, [FAKE_ENTITY_ID]);
     await redis.hdel('kf:health:state', FAKE_ENTITY_ID);
     await redis.del(LOCK_KEY);
 
@@ -222,7 +224,7 @@ describe('/platform/health (e2e)', () => {
       expect(flip).toBeDefined();
 
       // Verify the row also landed in Postgres.
-      const rows = await ds.query<unknown[]>(`SELECT * FROM platform_health_transition WHERE entity_id = $1 AND from_status = 'up' AND to_status = 'down'`, [FAKE_ENTITY_ID]);
+      const rows = await ds.query<unknown[]>(`SELECT * FROM platform_health_transitions WHERE "entityId" = $1 AND "fromStatus" = 'up' AND "toStatus" = 'down'`, [FAKE_ENTITY_ID]);
       expect(rows.length).toBeGreaterThanOrEqual(1);
     });
   });

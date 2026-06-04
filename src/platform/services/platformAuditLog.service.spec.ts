@@ -9,6 +9,7 @@ interface AuditQbMock {
   where: jest.Mock;
   andWhere: jest.Mock;
   orderBy: jest.Mock;
+  addOrderBy: jest.Mock;
   limit: jest.Mock;
   getMany: jest.Mock;
 }
@@ -64,43 +65,83 @@ describe('PlatformAuditLogService', () => {
   });
 
   describe('listAuditLog', () => {
-    it('builds a cursor-paginated query ordered by createdAt DESC', async () => {
-      const qb: AuditQbMock = {
+    function makeAuditQb(rows: unknown[] = []): AuditQbMock {
+      return {
         where: jest.fn().mockReturnThis(),
         andWhere: jest.fn().mockReturnThis(),
         orderBy: jest.fn().mockReturnThis(),
+        addOrderBy: jest.fn().mockReturnThis(),
         limit: jest.fn().mockReturnThis(),
-        getMany: jest.fn().mockResolvedValue([]),
+        getMany: jest.fn().mockResolvedValue(rows),
       };
-      // P2: cast chainable QB mock to SelectQueryBuilder at the mock boundary
+    }
+
+    it('builds a cursor-paginated query ordered by createdAt DESC with id tiebreaker', async () => {
+      const qb = makeAuditQb();
       readRepo.createQueryBuilder.mockReturnValue(qb as unknown as ReturnType<Repository<PlatformAuditLog>['createQueryBuilder']>);
       const result = await svc.listAuditLog({ limit: 20 });
       expect(qb.orderBy).toHaveBeenCalledWith(expect.stringContaining('createdAt'), 'DESC');
+      expect(qb.addOrderBy).toHaveBeenCalledWith('a.id', 'DESC');
       expect(qb.limit).toHaveBeenCalledWith(21);
       expect(result).toEqual({ items: [], nextCursor: null });
     });
 
+    it('applies composite (createdAt, id) cursor when provided', async () => {
+      const qb = makeAuditQb();
+      readRepo.createQueryBuilder.mockReturnValue(qb as unknown as ReturnType<Repository<PlatformAuditLog>['createQueryBuilder']>);
+      // Encode a valid cursor manually.
+      const cursorPayload = Buffer.from(JSON.stringify({ t: '2026-05-01T00:00:00.000Z', i: 'test-uuid' })).toString('base64url');
+      await svc.listAuditLog({ limit: 20, cursor: cursorPayload });
+      // The andWhere call must use the composite keyset pattern.
+      const compositeCalls = (qb.andWhere.mock.calls as Array<[string, Record<string, unknown>]>).filter(([sql]) => typeof sql === 'string' && sql.includes('createdAt') && sql.includes('a.id'));
+      expect(compositeCalls.length).toBeGreaterThanOrEqual(1);
+      const [sql] = compositeCalls[0];
+      expect(sql).toContain('timestamptz');
+    });
+
+    it('ignores a malformed cursor gracefully (does not apply predicate)', async () => {
+      const qb = makeAuditQb();
+      readRepo.createQueryBuilder.mockReturnValue(qb as unknown as ReturnType<Repository<PlatformAuditLog>['createQueryBuilder']>);
+      await svc.listAuditLog({ limit: 20, cursor: 'not-valid-base64url-json' });
+      // No andWhere call for createdAt — malformed cursor is skipped.
+      const cursorCalls = (qb.andWhere.mock.calls as Array<[string, unknown]>).filter(([sql]) => typeof sql === 'string' && sql.includes('createdAt'));
+      expect(cursorCalls).toHaveLength(0);
+    });
+
+    it('emits a composite (createdAt, id) nextCursor when hasMore', async () => {
+      const now = new Date('2026-05-01T00:00:00.000Z');
+      const rows = Array.from({ length: 21 }, (_, i) => ({
+        id: `id-${i}`,
+        createdAt: new Date(now.getTime() + i),
+        actorUserId: 'u1',
+        actorRole: 'PLATFORM_ADMIN' as const,
+        action: 'flow.created',
+        targetOrgId: null,
+        targetResourceType: null,
+        targetResourceId: null,
+        metadata: null,
+        impersonationSessionId: null,
+      }));
+      const qb = makeAuditQb(rows);
+      readRepo.createQueryBuilder.mockReturnValue(qb as unknown as ReturnType<Repository<PlatformAuditLog>['createQueryBuilder']>);
+      const result = await svc.listAuditLog({ limit: 20 });
+      expect(result.items).toHaveLength(20);
+      // nextCursor must be a non-empty base64url string that decodes to {t, i}.
+      expect(result.nextCursor).toBeTruthy();
+      const decoded = JSON.parse(Buffer.from(result.nextCursor!, 'base64url').toString('utf8')) as Record<string, unknown>;
+      expect(typeof decoded['t']).toBe('string');
+      expect(decoded['i']).toBe('id-19');
+    });
+
     it('filters by impersonationSessionId when provided', async () => {
-      const qb: AuditQbMock = {
-        where: jest.fn().mockReturnThis(),
-        andWhere: jest.fn().mockReturnThis(),
-        orderBy: jest.fn().mockReturnThis(),
-        limit: jest.fn().mockReturnThis(),
-        getMany: jest.fn().mockResolvedValue([]),
-      };
+      const qb = makeAuditQb();
       readRepo.createQueryBuilder.mockReturnValue(qb as unknown as ReturnType<Repository<PlatformAuditLog>['createQueryBuilder']>);
       await svc.listAuditLog({ limit: 20, impersonationSessionId: 'sess-abc' });
       expect(qb.andWhere).toHaveBeenCalledWith('a.impersonationSessionId = :sid', { sid: 'sess-abc' });
     });
 
     it('omits the impersonationSessionId predicate when not provided', async () => {
-      const qb: AuditQbMock = {
-        where: jest.fn().mockReturnThis(),
-        andWhere: jest.fn().mockReturnThis(),
-        orderBy: jest.fn().mockReturnThis(),
-        limit: jest.fn().mockReturnThis(),
-        getMany: jest.fn().mockResolvedValue([]),
-      };
+      const qb = makeAuditQb();
       readRepo.createQueryBuilder.mockReturnValue(qb as unknown as ReturnType<Repository<PlatformAuditLog>['createQueryBuilder']>);
       await svc.listAuditLog({ limit: 20 });
       const sidCalls = qb.andWhere.mock.calls.filter(([sql]) => typeof sql === 'string' && sql.includes('impersonationSessionId'));

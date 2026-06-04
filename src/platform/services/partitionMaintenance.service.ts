@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { DataSource } from 'typeorm';
+import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
 
 const PARTITIONED_TABLES = [
   { table: 'flow_runs', partitionKey: 'enqueuedAt' },
@@ -8,14 +9,24 @@ const PARTITIONED_TABLES = [
   { table: 'run_artifacts', partitionKey: 'createdAt' },
 ] as const;
 
+const LOCK_NAME = 'partition:maintenance-leader';
+const LOCK_TTL_MS = 5 * 60_000;
+
 @Injectable()
 export class PartitionMaintenanceService {
   private readonly logger = new Logger(PartitionMaintenanceService.name);
 
-  constructor(private readonly dataSource: DataSource) {}
+  constructor(
+    private readonly dataSource: DataSource,
+    private readonly leaderLock: RedisLeaderLockService,
+  ) {}
 
   @Cron('0 0 25 * *') // 25th of each month at midnight
   async createUpcomingPartitions(): Promise<void> {
+    // Multi-pod safety: only one replica creates the upcoming partitions.
+    const won = await this.leaderLock.acquire(LOCK_NAME, LOCK_TTL_MS).catch(() => false);
+    if (!won) return;
+
     const now = new Date();
     const nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1);
     const monthAfter = new Date(now.getFullYear(), now.getMonth() + 2, 1);

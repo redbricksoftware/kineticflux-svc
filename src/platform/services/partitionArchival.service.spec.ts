@@ -1,11 +1,13 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { DataSource, QueryRunner } from 'typeorm';
 import { PartitionArchivalService } from './partitionArchival.service.js';
+import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
 
 describe('PartitionArchivalService', () => {
   let service: PartitionArchivalService;
-  let mockQueryRunner: jest.Mocked<Pick<QueryRunner, 'connect' | 'release' | 'query'>>;
+  let mockQueryRunner: jest.Mocked<Pick<QueryRunner, 'connect' | 'release' | 'query' | 'startTransaction' | 'commitTransaction' | 'rollbackTransaction'>>;
   let mockDataSource: jest.Mocked<Pick<DataSource, 'createQueryRunner'>>;
+  let mockLeaderLock: jest.Mocked<Pick<RedisLeaderLockService, 'acquire'>>;
 
   // Fixed "now" so tests are deterministic. Using 2026-05-01 with 6-month retention,
   // cutoff = 2025-11-01. Partitions for 2025-10 and earlier should be archived.
@@ -16,14 +18,21 @@ describe('PartitionArchivalService', () => {
       connect: jest.fn().mockResolvedValue(undefined),
       release: jest.fn().mockResolvedValue(undefined),
       query: jest.fn(),
+      startTransaction: jest.fn().mockResolvedValue(undefined),
+      commitTransaction: jest.fn().mockResolvedValue(undefined),
+      rollbackTransaction: jest.fn().mockResolvedValue(undefined),
     };
 
     mockDataSource = {
       createQueryRunner: jest.fn().mockReturnValue(mockQueryRunner),
     };
 
+    mockLeaderLock = {
+      acquire: jest.fn().mockResolvedValue(true),
+    };
+
     const module: TestingModule = await Test.createTestingModule({
-      providers: [PartitionArchivalService, { provide: DataSource, useValue: mockDataSource }],
+      providers: [PartitionArchivalService, { provide: DataSource, useValue: mockDataSource }, { provide: RedisLeaderLockService, useValue: mockLeaderLock }],
     }).compile();
 
     service = module.get<PartitionArchivalService>(PartitionArchivalService);
@@ -56,6 +65,23 @@ describe('PartitionArchivalService', () => {
     });
   }
 
+  // ── 0. leader-lock guard ──────────────────────────────────────────────────────
+
+  it('skips archival when leader lock is not acquired', async () => {
+    mockLeaderLock.acquire.mockResolvedValueOnce(false);
+    mockPartitionsForAllTables(['flow_runs_y2025m10']);
+    await service.archiveOldPartitions();
+    // QueryRunner should not be created when the lock is not held.
+    expect(mockDataSource.createQueryRunner).not.toHaveBeenCalled();
+  });
+
+  it('skips archival (safe) when leader lock acquire rejects (Redis down)', async () => {
+    mockLeaderLock.acquire.mockRejectedValueOnce(new Error('connection refused'));
+    mockPartitionsForAllTables(['flow_runs_y2025m10']);
+    await service.archiveOldPartitions();
+    expect(mockDataSource.createQueryRunner).not.toHaveBeenCalled();
+  });
+
   // ── 1. partitions older than retention are detached and dropped ──────────────
 
   it('detaches and drops partitions older than retention', async () => {
@@ -65,7 +91,10 @@ describe('PartitionArchivalService', () => {
 
     await service.archiveOldPartitions();
 
-    // Three parent tables × 1 old partition each → 6 DROP calls total
+    // Three parent tables × 1 old partition each → 3 transactions started
+    expect(mockQueryRunner.startTransaction).toHaveBeenCalledTimes(3);
+    expect(mockQueryRunner.commitTransaction).toHaveBeenCalledTimes(3);
+
     const dropCalls = mockQueryRunner.query.mock.calls.filter(([sql]) => sql.startsWith('DROP TABLE'));
     expect(dropCalls.length).toBe(3); // one per table
 
@@ -128,7 +157,9 @@ describe('PartitionArchivalService', () => {
 
   // ── 5. queryRunner is released in the finally block ─────────────────────────
 
-  it('releases the queryRunner even when an error is thrown mid-loop', async () => {
+  it('releases the queryRunner even when a partition DETACH fails', async () => {
+    // Simulate DETACH failing — the per-partition try/catch must log and continue;
+    // the outer finally must still release the queryRunner.
     mockQueryRunner.query.mockImplementation((sql: string) => {
       if (sql.trim().startsWith('SELECT inhrelid')) {
         return Promise.resolve(buildPartitionRows(['flow_runs_y2025m10']));
@@ -139,8 +170,11 @@ describe('PartitionArchivalService', () => {
       return Promise.resolve([]);
     });
 
-    await expect(service.archiveOldPartitions()).rejects.toThrow('detach failed');
+    // With per-partition try/catch the outer archiveOldPartitions() no longer
+    // re-throws — it swallows per-partition errors and continues.
+    await service.archiveOldPartitions();
     expect(mockQueryRunner.release).toHaveBeenCalledTimes(1);
+    expect(mockQueryRunner.rollbackTransaction).toHaveBeenCalledTimes(3); // one per table
   });
 
   it('releases the queryRunner on successful run', async () => {
@@ -151,13 +185,35 @@ describe('PartitionArchivalService', () => {
     expect(mockQueryRunner.release).toHaveBeenCalledTimes(1);
   });
 
-  // ── 6. respects PARTITION_RETENTION_MONTHS env override ──────────────────────
+  // ── 6. transaction per partition ensures atomic DETACH + DROP ─────────────────
+
+  it('rolls back the per-partition transaction when DROP fails after DETACH', async () => {
+    let detachCalled = false;
+    mockQueryRunner.query.mockImplementation((sql: string) => {
+      if (sql.trim().startsWith('SELECT inhrelid')) return Promise.resolve(buildPartitionRows(['flow_runs_y2025m10']));
+      if (sql.startsWith('ALTER TABLE')) {
+        detachCalled = true;
+        return Promise.resolve([]);
+      }
+      if (sql.startsWith('DROP TABLE') && detachCalled) {
+        detachCalled = false;
+        return Promise.reject(new Error('drop failed'));
+      }
+      return Promise.resolve([]);
+    });
+
+    await service.archiveOldPartitions(); // must not throw — per-partition catch
+    expect(mockQueryRunner.rollbackTransaction).toHaveBeenCalled();
+    expect(mockQueryRunner.release).toHaveBeenCalledTimes(1);
+  });
+
+  // ── 7. respects PARTITION_RETENTION_MONTHS env override ──────────────────────
 
   it('respects PARTITION_RETENTION_MONTHS env variable', async () => {
     // Recreate service with a 1-month retention
     process.env.PARTITION_RETENTION_MONTHS = '1';
     const module: TestingModule = await Test.createTestingModule({
-      providers: [PartitionArchivalService, { provide: DataSource, useValue: mockDataSource }],
+      providers: [PartitionArchivalService, { provide: DataSource, useValue: mockDataSource }, { provide: RedisLeaderLockService, useValue: mockLeaderLock }],
     }).compile();
     const svcWith1Month = module.get<PartitionArchivalService>(PartitionArchivalService);
 

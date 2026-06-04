@@ -1,6 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import { PartitionMaintenanceService } from './partitionMaintenance.service.js';
+import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
 
 interface MockQueryRunner {
   connect: jest.Mock;
@@ -12,6 +13,7 @@ describe('PartitionMaintenanceService', () => {
   let svc: PartitionMaintenanceService;
   let mockQueryRunner: MockQueryRunner;
   let mockDataSource: { createQueryRunner: jest.Mock };
+  let mockLeaderLock: jest.Mocked<Pick<RedisLeaderLockService, 'acquire'>>;
   let executedSql: string[];
 
   beforeEach(async () => {
@@ -27,13 +29,32 @@ describe('PartitionMaintenanceService', () => {
     mockDataSource = {
       createQueryRunner: jest.fn().mockReturnValue(mockQueryRunner),
     };
+    mockLeaderLock = {
+      acquire: jest.fn().mockResolvedValue(true),
+    };
 
     const mod = await Test.createTestingModule({
-      providers: [PartitionMaintenanceService, { provide: DataSource, useValue: mockDataSource }],
+      providers: [PartitionMaintenanceService, { provide: DataSource, useValue: mockDataSource }, { provide: RedisLeaderLockService, useValue: mockLeaderLock }],
     }).compile();
 
     svc = mod.get(PartitionMaintenanceService);
   });
+
+  // ── leader-lock guard ──────────────────────────────────────────────────
+
+  it('skips partition creation when leader lock is not acquired', async () => {
+    mockLeaderLock.acquire.mockResolvedValueOnce(false);
+    await svc.createUpcomingPartitions();
+    expect(mockDataSource.createQueryRunner).not.toHaveBeenCalled();
+  });
+
+  it('skips partition creation (safe) when leader lock acquire rejects', async () => {
+    mockLeaderLock.acquire.mockRejectedValueOnce(new Error('connection refused'));
+    await svc.createUpcomingPartitions();
+    expect(mockDataSource.createQueryRunner).not.toHaveBeenCalled();
+  });
+
+  // ── normal operation ───────────────────────────────────────────────────
 
   it('creates partitions for all three tables', async () => {
     await svc.createUpcomingPartitions();

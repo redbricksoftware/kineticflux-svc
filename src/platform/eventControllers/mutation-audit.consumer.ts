@@ -5,6 +5,16 @@ import { Repository } from 'typeorm';
 import { PlatformAuditLog, type PlatformAuditActorRole } from '@kineticflux/shared-dto';
 
 /**
+ * Typed string-or-null extractor. Returns the value only when it is actually a
+ * string at runtime — prevents non-string payload values (numbers, booleans,
+ * objects) from being silently coerced into columns that expect strings or
+ * UUIDs, which would produce a DB error and swallow the audit INSERT entirely.
+ */
+function asStringOrNull(v: unknown): string | null {
+  return typeof v === 'string' && v.length > 0 ? v : null;
+}
+
+/**
  * System sentinel used for actorRole when an event is emitted by an
  * automated process (token-svc proxy, webhook ingress, system sweep) that has
  * NO interactive actor at all. The DB column is NOT NULL, so we must supply a
@@ -129,9 +139,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'flow.created',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'flow',
-      targetResourceId: (p['flowId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['flowId']),
       metadata: { basedOnTemplateId: p['basedOnTemplateId'] ?? null },
     });
   }
@@ -143,9 +153,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'flow.updated',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'flow',
-      targetResourceId: (p['flowId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['flowId']),
       metadata: null,
     });
   }
@@ -157,9 +167,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'flow.draft.updated',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'flow',
-      targetResourceId: (p['flowId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['flowId']),
       metadata: { flowVersionId: p['flowVersionId'] ?? null, versionNumber: p['versionNumber'] ?? null },
     });
   }
@@ -171,9 +181,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'flow.published',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'flow',
-      targetResourceId: (p['flowId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['flowId']),
       metadata: { flowVersionId: p['flowVersionId'] ?? null, versionNumber: p['versionNumber'] ?? null },
     });
   }
@@ -185,9 +195,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'flow.reverted',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'flow',
-      targetResourceId: (p['flowId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['flowId']),
       metadata: { fromVersionId: p['fromVersionId'] ?? null, toVersionId: p['toVersionId'] ?? null, versionNumber: p['versionNumber'] ?? null },
     });
   }
@@ -199,9 +209,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'flow.disabled',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'flow',
-      targetResourceId: (p['flowId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['flowId']),
       metadata: null,
     });
   }
@@ -213,9 +223,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'flow.enabled',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'flow',
-      targetResourceId: (p['flowId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['flowId']),
       metadata: null,
     });
   }
@@ -227,9 +237,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'flow.deleted',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'flow',
-      targetResourceId: (p['flowId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['flowId']),
       metadata: { deletedAt: p['deletedAt'] ?? null },
     });
   }
@@ -241,9 +251,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'flow_secret_binding.created',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'flow',
-      targetResourceId: (p['flowId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['flowId']),
       metadata: { secretRefId: p['secretRefId'] ?? null, nodeId: p['nodeId'] ?? null, fieldPath: p['fieldPath'] ?? null },
     });
   }
@@ -255,9 +265,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'flow_secret_binding.deleted',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'flow',
-      targetResourceId: (p['flowId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['flowId']),
       metadata: { secretRefId: p['secretRefId'] ?? null, nodeId: p['nodeId'] ?? null, fieldPath: p['fieldPath'] ?? null },
     });
   }
@@ -272,9 +282,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'connector_instance.created',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'connector_instance',
-      targetResourceId: (p['connectorInstanceId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['connectorInstanceId']),
       metadata: { connectorId: p['connectorId'] ?? null, name: p['name'] ?? null, source: p['source'] ?? null },
     });
   }
@@ -291,9 +301,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'connector_instance.created',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'connector_instance',
-      targetResourceId: (p['connectorInstanceId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['connectorInstanceId']),
       metadata: { source: p['source'] ?? null },
     });
   }
@@ -305,9 +315,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'connector_instance.updated',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'connector_instance',
-      targetResourceId: (p['connectorInstanceId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['connectorInstanceId']),
       metadata: null,
     });
   }
@@ -319,9 +329,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'connector_instance.deleted',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'connector_instance',
-      targetResourceId: (p['connectorInstanceId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['connectorInstanceId']),
       metadata: null,
     });
   }
@@ -335,9 +345,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'trigger.created',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'trigger',
-      targetResourceId: (p['triggerId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['triggerId']),
       metadata: { flowId: p['flowId'] ?? null },
     });
   }
@@ -349,9 +359,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'trigger.updated',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'trigger',
-      targetResourceId: (p['triggerId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['triggerId']),
       metadata: { flowId: p['flowId'] ?? null },
     });
   }
@@ -363,9 +373,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'trigger.deleted',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'trigger',
-      targetResourceId: (p['triggerId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['triggerId']),
       metadata: { flowId: p['flowId'] ?? null },
     });
   }
@@ -377,9 +387,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'trigger.disabled',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'trigger',
-      targetResourceId: (p['triggerId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['triggerId']),
       metadata: { flowId: p['flowId'] ?? null, reason: p['reason'] ?? null },
     });
   }
@@ -393,9 +403,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'secretref.created',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'secret_ref',
-      targetResourceId: (p['secretRefId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['secretRefId']),
       metadata: null,
     });
   }
@@ -407,9 +417,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'secretref.updated',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'secret_ref',
-      targetResourceId: (p['secretRefId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['secretRefId']),
       metadata: null,
     });
   }
@@ -421,9 +431,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'secretref.deleted',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'secret_ref',
-      targetResourceId: (p['secretRefId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['secretRefId']),
       metadata: { hardDeleted: p['hardDeleted'] ?? null },
     });
   }
@@ -437,9 +447,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'run.enqueued',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'flow_run',
-      targetResourceId: (p['flowRunId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['flowRunId']),
       metadata: { flowVersionId: p['flowVersionId'] ?? null, mode: p['mode'] ?? null },
     });
   }
@@ -451,9 +461,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'run.partial_enqueued',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'flow_run',
-      targetResourceId: (p['flowRunId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['flowRunId']),
       metadata: { targetVertexId: p['targetVertexId'] ?? null },
     });
   }
@@ -465,9 +475,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'run.cancelled',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'flow_run',
-      targetResourceId: (p['flowRunId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['flowRunId']),
       metadata: { flowId: p['flowId'] ?? null, flowName: p['flowName'] ?? null },
     });
   }
@@ -486,9 +496,9 @@ export class MutationAuditConsumer {
       actorUserId: SYSTEM_ACTOR_USER_ID,
       actorRole: SYSTEM_ACTOR_ROLE,
       action: 'step_trace.flushed',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'run_artifact',
-      targetResourceId: (p['runId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['runId']),
       metadata: {
         blockCount: p['blockCount'] ?? null,
         sizeBytes: p['sizeBytes'] ?? null,
@@ -506,9 +516,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'alert.created',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'alert',
-      targetResourceId: (p['alertId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['alertId']),
       metadata: { kind: p['kind'] ?? null, severity: p['severity'] ?? null, source: p['source'] ?? null, sourceId: p['sourceId'] ?? null },
     });
   }
@@ -520,9 +530,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'alert.merged',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'alert',
-      targetResourceId: (p['alertId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['alertId']),
       metadata: { kind: p['kind'] ?? null, count: p['count'] ?? null },
     });
   }
@@ -534,9 +544,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'alert.resolved',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'alert',
-      targetResourceId: (p['alertId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['alertId']),
       metadata: { kind: p['kind'] ?? null, via: p['via'] ?? null, recoveryAlertId: p['recoveryAlertId'] ?? null },
     });
   }
@@ -550,9 +560,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'pro_service_quote.submitted',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'pro_service_quote',
-      targetResourceId: (p['quoteId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['quoteId']),
       metadata: { flowId: p['flowId'] ?? null },
     });
   }
@@ -564,9 +574,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'pro_service_quote.closed',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'pro_service_quote',
-      targetResourceId: (p['quoteId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['quoteId']),
       metadata: { closeReason: p['closeReason'] ?? null, closedByUserId: p['closedByUserId'] ?? null },
     });
   }
@@ -578,9 +588,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'pro_service_quote.notes_updated',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'pro_service_quote',
-      targetResourceId: (p['quoteId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['quoteId']),
       metadata: { field: p['field'] ?? null },
     });
   }
@@ -592,9 +602,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'pro_service_quote.in_progress',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'pro_service_quote',
-      targetResourceId: (p['quoteId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['quoteId']),
       metadata: { assignedAdminUserId: p['assignedAdminUserId'] ?? null },
     });
   }
@@ -606,9 +616,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'pro_service_quote.assigned',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'pro_service_quote',
-      targetResourceId: (p['quoteId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['quoteId']),
       metadata: { assignedAdminUserId: p['assignedAdminUserId'] ?? null },
     });
   }
@@ -625,7 +635,7 @@ export class MutationAuditConsumer {
       actorUserId: SYSTEM_ACTOR_USER_ID,
       actorRole: SYSTEM_ACTOR_ROLE,
       action: 'token_webhook.alert.received',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'token_budget',
       targetResourceId: null,
       metadata: { periodType: p['periodType'] ?? null, thresholdKind: p['thresholdKind'] ?? null, currentCents: p['currentCents'] ?? null, capCents: p['capCents'] ?? null },
@@ -638,7 +648,7 @@ export class MutationAuditConsumer {
       actorUserId: SYSTEM_ACTOR_USER_ID,
       actorRole: SYSTEM_ACTOR_ROLE,
       action: 'token_webhook.billing.received',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'token_budget',
       targetResourceId: null,
       metadata: { currency: p['currency'] ?? null, period: p['period'] ?? null, totalCents: p['totalCents'] ?? null },
@@ -659,9 +669,9 @@ export class MutationAuditConsumer {
       actorUserId: SYSTEM_ACTOR_USER_ID,
       actorRole: SYSTEM_ACTOR_ROLE,
       action: 'token_svc.org.created',
-      targetOrgId: (p['orgId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['orgId']),
       targetResourceType: 'organization',
-      targetResourceId: (p['orgId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['orgId']),
       metadata: { name: p['name'] ?? null },
     });
   }
@@ -672,9 +682,9 @@ export class MutationAuditConsumer {
       actorUserId: SYSTEM_ACTOR_USER_ID,
       actorRole: SYSTEM_ACTOR_ROLE,
       action: 'token_svc.org.updated',
-      targetOrgId: (p['orgId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['orgId']),
       targetResourceType: 'organization',
-      targetResourceId: (p['orgId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['orgId']),
       metadata: null,
     });
   }
@@ -685,9 +695,9 @@ export class MutationAuditConsumer {
       actorUserId: SYSTEM_ACTOR_USER_ID,
       actorRole: SYSTEM_ACTOR_ROLE,
       action: 'token_svc.api_key.issued',
-      targetOrgId: (p['orgId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['orgId']),
       targetResourceType: 'token_api_key',
-      targetResourceId: (p['keyId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['keyId']),
       metadata: { keyPrefix: p['keyPrefix'] ?? null },
     });
   }
@@ -698,9 +708,9 @@ export class MutationAuditConsumer {
       actorUserId: SYSTEM_ACTOR_USER_ID,
       actorRole: SYSTEM_ACTOR_ROLE,
       action: 'token_svc.api_key.revoked',
-      targetOrgId: (p['orgId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['orgId']),
       targetResourceType: 'token_api_key',
-      targetResourceId: (p['keyId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['keyId']),
       metadata: null,
     });
   }
@@ -711,9 +721,9 @@ export class MutationAuditConsumer {
       actorUserId: SYSTEM_ACTOR_USER_ID,
       actorRole: SYSTEM_ACTOR_ROLE,
       action: 'token_svc.budget_config.updated',
-      targetOrgId: (p['orgId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['orgId']),
       targetResourceType: 'organization',
-      targetResourceId: (p['orgId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['orgId']),
       metadata: null,
     });
   }
@@ -724,9 +734,9 @@ export class MutationAuditConsumer {
       actorUserId: SYSTEM_ACTOR_USER_ID,
       actorRole: SYSTEM_ACTOR_ROLE,
       action: 'token_svc.webhooks.updated',
-      targetOrgId: (p['orgId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['orgId']),
       targetResourceType: 'organization',
-      targetResourceId: (p['orgId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['orgId']),
       metadata: null,
     });
   }
@@ -740,7 +750,7 @@ export class MutationAuditConsumer {
       action: 'token_svc.llm.created',
       targetOrgId: null,
       targetResourceType: 'token_llm',
-      targetResourceId: (p['llmId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['llmId']),
       metadata: { slug: p['slug'] ?? null },
     });
   }
@@ -753,7 +763,7 @@ export class MutationAuditConsumer {
       action: 'token_svc.model.created',
       targetOrgId: null,
       targetResourceType: 'token_model',
-      targetResourceId: (p['modelId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['modelId']),
       metadata: { llmId: p['llmId'] ?? null, slug: p['slug'] ?? null },
     });
   }
@@ -766,7 +776,7 @@ export class MutationAuditConsumer {
       action: 'token_svc.model_price.set',
       targetOrgId: null,
       targetResourceType: 'token_model',
-      targetResourceId: (p['modelId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['modelId']),
       metadata: { priceId: p['priceId'] ?? null },
     });
   }
@@ -777,9 +787,9 @@ export class MutationAuditConsumer {
       actorUserId: SYSTEM_ACTOR_USER_ID,
       actorRole: SYSTEM_ACTOR_ROLE,
       action: 'token_svc.billing_export.triggered',
-      targetOrgId: (p['orgId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['orgId']),
       targetResourceType: 'organization',
-      targetResourceId: (p['orgId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['orgId']),
       metadata: { period: p['period'] ?? null, runId: p['runId'] ?? null },
     });
   }
@@ -799,7 +809,7 @@ export class MutationAuditConsumer {
       action: 'componentaimetadata.upserted',
       targetOrgId: null,
       targetResourceType: 'component_ai_metadata',
-      targetResourceId: (p['componentId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['componentId']),
       metadata: { summarySource: p['summarySource'] ?? null, notesSource: p['notesSource'] ?? null },
     });
   }
@@ -813,7 +823,7 @@ export class MutationAuditConsumer {
       action: 'componentaimetadata.removed',
       targetOrgId: null,
       targetResourceType: 'component_ai_metadata',
-      targetResourceId: (p['componentId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['componentId']),
       metadata: null,
     });
   }
@@ -827,9 +837,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'assist.conversation.created',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'assist_conversation',
-      targetResourceId: (p['conversationId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['conversationId']),
       metadata: { flowId: p['flowId'] ?? null },
     });
   }
@@ -841,9 +851,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'assist.conversation.reset',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'assist_conversation',
-      targetResourceId: (p['conversationId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['conversationId']),
       metadata: { flowId: p['flowId'] ?? null },
     });
   }
@@ -855,9 +865,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'assist.message.created',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'assist_conversation',
-      targetResourceId: (p['conversationId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['conversationId']),
       metadata: { messageId: p['messageId'] ?? null, role: p['role'] ?? null },
     });
   }
@@ -869,9 +879,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'assist.message.completed',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'assist_conversation',
-      targetResourceId: (p['messageId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['messageId']),
       metadata: { inputTokens: p['inputTokens'] ?? null, outputTokens: p['outputTokens'] ?? null, costUsd: p['costUsd'] ?? null, modelId: p['modelId'] ?? null },
     });
   }
@@ -883,9 +893,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'assist.flow.mutated',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'flow',
-      targetResourceId: (p['flowId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['flowId']),
       metadata: { conversationId: p['conversationId'] ?? null, vertexCount: p['vertexCount'] ?? null, edgeCount: p['edgeCount'] ?? null },
     });
   }
@@ -897,9 +907,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'assist.secret.created_from_form',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'secret_ref',
-      targetResourceId: (p['secretRefId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['secretRefId']),
       metadata: { flowId: p['flowId'] ?? null },
     });
   }
@@ -915,7 +925,7 @@ export class MutationAuditConsumer {
       action: 'assist.platform_config.updated',
       targetOrgId: null,
       targetResourceType: 'assist_platform_config',
-      targetResourceId: (p['assistPlatformConfigId'] as string | null) ?? null,
+      targetResourceId: asStringOrNull(p['assistPlatformConfigId']),
       metadata: { provider: p['provider'] ?? null, modelId: p['modelId'] ?? null, rotatedKey: p['rotatedKey'] ?? null },
     });
   }
@@ -927,7 +937,7 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'assist.org_config.updated',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'assist_org_config',
       targetResourceId: null,
       metadata: { provider: p['provider'] ?? null, modelId: p['modelId'] ?? null, rotatedKey: p['rotatedKey'] ?? null },
@@ -941,9 +951,9 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'assist.mode.changed',
-      targetOrgId: (p['orgId'] as string | null) ?? (p['organizationId'] as string | null) ?? null,
+      targetOrgId: (p['orgId'] as string | null) ?? asStringOrNull(p['organizationId']),
       targetResourceType: 'organization',
-      targetResourceId: (p['orgId'] as string | null) ?? (p['organizationId'] as string | null) ?? null,
+      targetResourceId: (p['orgId'] as string | null) ?? asStringOrNull(p['organizationId']),
       metadata: { from: p['from'] ?? null, to: p['to'] ?? null },
     });
   }
@@ -952,12 +962,15 @@ export class MutationAuditConsumer {
 
   @OnEvent('mcp.tool.invoked')
   async onMcpToolInvoked(p: Record<string, unknown>): Promise<void> {
-    const userId = (p['userId'] as string | undefined) ?? SYSTEM_ACTOR_USER_ID;
+    // Use the shared actor() helper so the role reflects the real caller's role
+    // (threaded by the MCP server from the request principal) rather than always
+    // stamping SUPER_ADMIN for what may be an ordinary org-user invocation.
+    const { actorUserId, actorRole } = this.actor(p);
     await this.write({
-      actorUserId: userId,
-      actorRole: SYSTEM_ACTOR_ROLE,
+      actorUserId,
+      actorRole,
       action: 'mcp.tool.invoked',
-      targetOrgId: (p['organizationId'] as string | null) ?? null,
+      targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'mcp_tool',
       targetResourceId: null,
       metadata: { toolName: p['toolName'] ?? null, outcome: p['outcome'] ?? null, durationMs: p['durationMs'] ?? null },

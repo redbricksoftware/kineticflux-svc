@@ -5,6 +5,32 @@ import { PlatformAuditLog, PlatformAuditLogDTO } from '@kineticflux/shared-dto';
 import type { PlatformAuditActorRole } from '@kineticflux/shared-dto/platform/platformAuditLog.entity';
 import { getImpersonationContext } from '../helpers/impersonationContext.als.js';
 
+// ── Pagination cursor helpers ─────────────────────────────────────────────────
+// Composite (createdAt, id) keyset cursor. Matches the pattern already used by
+// platformImpersonation.service.ts — encodes as base64url JSON for opaqueness.
+
+interface AuditCursorPayload {
+  t: string; // ISO 8601 createdAt
+  i: string; // row id (UUID)
+}
+
+function isAuditCursorPayload(v: unknown): v is AuditCursorPayload {
+  return typeof v === 'object' && v !== null && typeof (v as Record<string, unknown>).t === 'string' && typeof (v as Record<string, unknown>).i === 'string';
+}
+
+function encodeAuditCursor(createdAt: Date, id: string): string {
+  return Buffer.from(JSON.stringify({ t: createdAt.toISOString(), i: id })).toString('base64url');
+}
+
+function decodeAuditCursor(cursor: string): AuditCursorPayload | null {
+  try {
+    const obj: unknown = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+    return isAuditCursorPayload(obj) ? obj : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface AuditPlatformActionInput {
   actorUserId: string;
   actorRole: PlatformAuditActorRole;
@@ -59,10 +85,17 @@ export class PlatformAuditLogService {
     const qb = this.readRepo
       .createQueryBuilder('a')
       .orderBy('a.createdAt', 'DESC')
+      .addOrderBy('a.id', 'DESC')
       .limit(input.limit + 1);
 
     if (input.cursor) {
-      qb.andWhere('a.createdAt < :cursor', { cursor: new Date(input.cursor) });
+      // Composite (createdAt, id) keyset cursor prevents silent row skipping when
+      // two audit rows share the same createdAt millisecond — matches the same
+      // pattern already used by platformImpersonation.service.ts:listHistory.
+      const decoded = decodeAuditCursor(input.cursor);
+      if (decoded) {
+        qb.andWhere('(a.createdAt, a.id) < (:cAt::timestamptz, :cId)', { cAt: decoded.t, cId: decoded.i });
+      }
     }
     if (input.actorUserId) qb.andWhere('a.actorUserId = :uid', { uid: input.actorUserId });
     if (input.targetOrgId) qb.andWhere('a.targetOrgId = :tid', { tid: input.targetOrgId });
@@ -73,7 +106,8 @@ export class PlatformAuditLogService {
 
     const rows = await qb.getMany();
     const hasMore = rows.length > input.limit;
-    const items = (hasMore ? rows.slice(0, input.limit) : rows).map((r) => ({
+    const page = hasMore ? rows.slice(0, input.limit) : rows;
+    const items = page.map((r) => ({
       id: r.id,
       createdAt: r.createdAt.toISOString(),
       actorUserId: r.actorUserId,
@@ -85,7 +119,8 @@ export class PlatformAuditLogService {
       metadata: r.metadata,
       impersonationSessionId: r.impersonationSessionId ?? null,
     }));
-    const nextCursor = hasMore ? items[items.length - 1].createdAt : null;
+    const last = page[page.length - 1];
+    const nextCursor = hasMore && last ? encodeAuditCursor(last.createdAt, last.id) : null;
     return { items, nextCursor };
   }
 }

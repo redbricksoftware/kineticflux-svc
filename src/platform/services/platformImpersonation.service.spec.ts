@@ -1,6 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { DataSource } from 'typeorm';
 import { ImpersonationElevation, ImpersonationSession, Organization, RoleMembership, User } from '@kineticflux/shared-dto';
 import { PlatformImpersonationService } from './platformImpersonation.service.js';
 import { PlatformAuditLogService } from './platformAuditLog.service.js';
@@ -10,6 +11,20 @@ const TARGET = 'target-id';
 const ORG = 'org-id';
 
 function makeRepos() {
+  const mgrUpdate = jest.fn().mockResolvedValue({});
+  const mgrSave = jest.fn().mockImplementation((entity: unknown, r: Record<string, unknown>) => Promise.resolve({ ...r, id: 'sess-id' }));
+  const mgrAudit = jest.fn().mockResolvedValue(undefined);
+  // dataSource.transaction(cb) calls the callback with a mock EntityManager that
+  // delegates write operations to the writer repo mocks so assertions still work.
+  const mockDataSource: { transaction: jest.Mock; mgrUpdate: jest.Mock; mgrSave: jest.Mock; mgrAudit: jest.Mock } = {
+    mgrUpdate,
+    mgrSave,
+    mgrAudit,
+    transaction: jest.fn().mockImplementation(async (cb: (mgr: unknown) => Promise<unknown>) => {
+      return cb({ update: mgrUpdate, save: mgrSave, auditPlatformAction: mgrAudit });
+    }),
+  };
+
   return {
     sessionsWriter: {
       update: jest.fn().mockResolvedValue({}),
@@ -21,6 +36,7 @@ function makeRepos() {
     orgs: { findOne: jest.fn(), find: jest.fn() },
     elevations: { createQueryBuilder: jest.fn(), find: jest.fn() },
     audit: { auditPlatformAction: jest.fn().mockResolvedValue(undefined) },
+    dataSource: mockDataSource,
   };
 }
 
@@ -35,6 +51,7 @@ async function build(deps: ReturnType<typeof makeRepos>): Promise<PlatformImpers
       { provide: getRepositoryToken(Organization, 'read'), useValue: deps.orgs },
       { provide: getRepositoryToken(ImpersonationElevation, 'read'), useValue: deps.elevations },
       { provide: PlatformAuditLogService, useValue: deps.audit },
+      { provide: DataSource, useValue: deps.dataSource },
     ],
   }).compile();
   return mod.get(PlatformImpersonationService);
@@ -80,11 +97,14 @@ describe('PlatformImpersonationService.start', () => {
 
     const out = await svc.start({ adminUserId: ADMIN, adminRole: 'PLATFORM_ADMIN', targetUserId: TARGET, targetOrgId: ORG, reason: 'investigating SUP-1234' });
 
-    expect(deps.sessionsWriter.update).toHaveBeenCalledWith(expect.objectContaining({ adminUserId: ADMIN }), expect.objectContaining({ endReason: 'revoked' }));
-    expect(deps.sessionsWriter.save).toHaveBeenCalled();
+    // start() wraps revoke + save + audit in a single transaction; all writes go through mgr.
+    expect(deps.dataSource.mgrUpdate).toHaveBeenCalledWith(ImpersonationSession, expect.objectContaining({ adminUserId: ADMIN }), expect.objectContaining({ endReason: 'revoked' }));
+    expect(deps.dataSource.mgrSave).toHaveBeenCalled();
     expect(out.adminUserId).toBe(ADMIN);
     expect(out.targetUserId).toBe(TARGET);
     expect(out.targetOrgId).toBe(ORG);
+    // Audit write must be inside the transaction (mgr passed as second arg) so no
+    // forensic gap can occur if the outer process dies between commit and audit write.
     expect(deps.audit.auditPlatformAction).toHaveBeenCalledWith(
       expect.objectContaining({
         actorUserId: ADMIN,
@@ -94,6 +114,7 @@ describe('PlatformImpersonationService.start', () => {
         targetResourceId: TARGET,
         impersonationSessionId: 'sess-id',
       }),
+      expect.anything(), // EntityManager — confirms the write is inside the transaction
     );
   });
 
@@ -139,13 +160,16 @@ describe('PlatformImpersonationService.end', () => {
 
     await svc.end({ adminUserId: ADMIN, adminRole: 'PLATFORM_ADMIN', endReason: 'user' });
 
-    expect(deps.sessionsWriter.update).toHaveBeenCalledWith('sess-x', expect.objectContaining({ endReason: 'user' }));
+    // end() wraps update + audit in a transaction; the update goes through mgr, not the repo.
+    expect(deps.dataSource.mgrUpdate).toHaveBeenCalledWith(ImpersonationSession, 'sess-x', expect.objectContaining({ endReason: 'user' }));
+    // auditPlatformAction is still called on this.audit (with mgr passed as second arg).
     expect(deps.audit.auditPlatformAction).toHaveBeenCalledWith(
       expect.objectContaining({
         action: 'platform.impersonation.ended',
         impersonationSessionId: 'sess-x',
         metadata: expect.objectContaining({ endReason: 'user' }) as Record<string, unknown>,
       }),
+      expect.anything(), // EntityManager
     );
   });
 });

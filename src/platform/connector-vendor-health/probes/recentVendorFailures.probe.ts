@@ -68,7 +68,10 @@ export class RecentVendorFailuresProbe {
       status: r.status,
       errorCode: r.errorCode,
       errorType: r.errorType,
-      errorMessage: r.errorMessage,
+      // Truncate error messages at 500 chars. Raw error.message can include stack
+      // traces, user-supplied data, or credential fragments from poorly-written
+      // connector catch handlers — truncating limits the blast radius.
+      errorMessage: typeof r.errorMessage === 'string' ? r.errorMessage.slice(0, 500) : r.errorMessage,
       createdAt: new Date(r.createdAt).toISOString(),
     }));
   }

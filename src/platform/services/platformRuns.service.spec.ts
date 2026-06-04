@@ -10,6 +10,7 @@ interface RunsQbMock {
   where: jest.Mock;
   andWhere: jest.Mock;
   orderBy: jest.Mock;
+  addOrderBy: jest.Mock;
   limit: jest.Mock;
   getRawMany: jest.Mock;
 }
@@ -26,6 +27,7 @@ describe('PlatformRunsService', () => {
       where: jest.fn().mockReturnThis(),
       andWhere: jest.fn().mockReturnThis(),
       orderBy: jest.fn().mockReturnThis(),
+      addOrderBy: jest.fn().mockReturnThis(),
       limit: jest.fn().mockReturnThis(),
       getRawMany: jest.fn().mockResolvedValue(rawRows),
     };
@@ -67,14 +69,28 @@ describe('PlatformRunsService', () => {
     expect(result.items[0].externalOrgId).toBe('ACME-001');
     expect(result.items[0].startedAt).toBe(rows[0].startedAt.toISOString());
     expect(result.nextCursor).toBeNull();
+    // Both sort columns must be DESC so the `(col1, col2) < (:p1, :p2)` keyset predicate is coherent.
+    expect(qb.addOrderBy).toHaveBeenCalledWith('r.flowRunId', 'DESC');
   });
 
-  it('applies cursor', async () => {
+  it('applies composite (startedAt, flowRunId) cursor when cursor is provided', async () => {
     const qb = makeQb([]);
     runs.createQueryBuilder.mockReturnValue(asQb(qb));
-    await svc.listFailedRuns({ limit: 20, cursor: '2026-05-17T08:00:00Z', window: '7d' });
-    const calls = (qb.andWhere.mock.calls as unknown[][]).map((c) => c.join(' '));
-    expect(calls.some((c) => c.includes('startedAt'))).toBe(true);
+    const cursorPayload = Buffer.from(JSON.stringify({ t: '2026-05-17T08:00:00.000Z', i: 'run-uuid' })).toString('base64url');
+    await svc.listFailedRuns({ limit: 20, cursor: cursorPayload, window: '7d' });
+    const cursorCalls = (qb.andWhere.mock.calls as Array<[string, Record<string, unknown>]>).filter(([sql]) => typeof sql === 'string' && sql.includes('cAt'));
+    expect(cursorCalls.length).toBeGreaterThanOrEqual(1);
+    const [sql, params] = cursorCalls[0];
+    expect(sql).toContain('startedAt');
+    expect(params).toMatchObject({ cAt: '2026-05-17T08:00:00.000Z', cId: 'run-uuid' });
+  });
+
+  it('ignores a malformed cursor gracefully (no predicate applied)', async () => {
+    const qb = makeQb([]);
+    runs.createQueryBuilder.mockReturnValue(asQb(qb));
+    await svc.listFailedRuns({ limit: 20, cursor: 'not-valid-base64url', window: '7d' });
+    const cursorCalls = (qb.andWhere.mock.calls as Array<[string, unknown]>).filter(([sql]) => typeof sql === 'string' && sql.includes('cAt'));
+    expect(cursorCalls).toHaveLength(0);
   });
 
   it('applies organizationId filter', async () => {
@@ -132,7 +148,7 @@ describe('PlatformRunsService', () => {
     expect(result.items[0].error).toBeNull();
   });
 
-  it('hasMore + nextCursor set when result count exceeds limit', async () => {
+  it('hasMore + composite nextCursor set when result count exceeds limit', async () => {
     const rows = Array.from({ length: 21 }, (_, i) => ({
       flowRunId: `r${i}`,
       organizationId: 'o',
@@ -148,6 +164,9 @@ describe('PlatformRunsService', () => {
     runs.createQueryBuilder.mockReturnValue(asQb(qb));
     const result = await svc.listFailedRuns({ limit: 20, cursor: null, window: '24h' });
     expect(result.items).toHaveLength(20);
-    expect(result.nextCursor).toBe(rows[19].startedAt.toISOString());
+    // nextCursor is now a composite (startedAt, flowRunId) base64url cursor.
+    expect(result.nextCursor).toBeTruthy();
+    const decoded = JSON.parse(Buffer.from(result.nextCursor!, 'base64url').toString('utf8')) as Record<string, unknown>;
+    expect(decoded).toMatchObject({ t: rows[19].startedAt.toISOString(), i: 'r19' });
   });
 });

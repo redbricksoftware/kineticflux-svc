@@ -1,7 +1,8 @@
 // svc/src/platform/queue-health/queueMetrics.service.ts
 import { Injectable } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
-import { Queue } from 'bullmq';
+import type { Queue } from 'bullmq';
+import { QUEUE_NAMES } from './services/queueHealthSnapshot.service.js';
 
 export interface QueueMetric {
   queue: string;
@@ -11,6 +12,7 @@ export interface QueueMetric {
   failed: number;
 }
 
+/** Returns per-queue job counts for all four queues via direct BullMQ calls. */
 @Injectable()
 export class QueueMetricsService {
   constructor(
@@ -22,14 +24,14 @@ export class QueueMetricsService {
 
   async getMetrics(): Promise<QueueMetric[]> {
     const queues: Array<{ name: string; q: Queue }> = [
-      { name: 'runs-default', q: this.defaultQ },
-      { name: 'runs-high', q: this.highQ },
-      { name: 'runs-low', q: this.lowQ },
+      { name: QUEUE_NAMES[0], q: this.defaultQ },
+      { name: QUEUE_NAMES[1], q: this.highQ },
+      { name: QUEUE_NAMES[2], q: this.lowQ },
       { name: 'usage-retry', q: this.usageRetryQ },
     ];
+
     return Promise.all(
       queues.map(async ({ name, q }) => {
-        // BullMQ uses 'wait' internally; 'waiting' is aliased to 'wait' but the returned key is 'wait'.
         const counts = await q.getJobCounts('wait', 'active', 'delayed', 'failed');
         return {
           queue: name,

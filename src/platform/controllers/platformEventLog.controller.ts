@@ -69,11 +69,9 @@ export class PlatformEventLogController {
     const userId = req.user.sub;
     const connId = `${userId}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
 
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
-    res.setHeader('Connection', 'keep-alive');
-    res.flushHeaders();
-
+    // Subscribe BEFORE flushing headers so a 429 (per-user SSE cap exceeded) can
+    // be returned as a real HTTP response. Flushing headers first would commit
+    // the 200 status and make the subsequent res.status(429) a no-op.
     const predicate = buildPredicate(q);
     let conn: ReturnType<PlatformEventLogStream['subscribe']>;
     try {
@@ -85,6 +83,11 @@ export class PlatformEventLogController {
       }
       throw err;
     }
+
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders();
 
     conn.onLog((row: PlatformEventLogDTO) => {
       res.write(`event: log\ndata: ${JSON.stringify(row)}\n\n`);

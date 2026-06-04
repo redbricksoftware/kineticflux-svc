@@ -25,6 +25,32 @@ type RawFlowRow = {
   lastEditedByEmail: string | null;
 };
 
+// ── Pagination cursor helpers ────────────────────────────────────────────────
+
+interface FlowPaginationCursor {
+  /** ISO 8601 timestamp */
+  t: string;
+  /** flowId tiebreaker */
+  i: string;
+}
+
+function isFlowPaginationCursor(v: unknown): v is FlowPaginationCursor {
+  return typeof v === 'object' && v !== null && typeof (v as Record<string, unknown>).t === 'string' && typeof (v as Record<string, unknown>).i === 'string';
+}
+
+function encodePaginationCursor(updatedDate: Date, flowId: string): string {
+  return Buffer.from(JSON.stringify({ t: updatedDate.toISOString(), i: flowId })).toString('base64url');
+}
+
+function decodePaginationCursor(cursor: string): FlowPaginationCursor | null {
+  try {
+    const obj: unknown = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+    return isFlowPaginationCursor(obj) ? obj : null;
+  } catch {
+    return null;
+  }
+}
+
 @Injectable()
 export class PlatformFlowsService {
   constructor(
@@ -45,13 +71,26 @@ export class PlatformFlowsService {
       .addSelect('f.isActive', 'isActive')
       // standardFields is @Column(() => StandardFields, { prefix: false }) — columns live directly on flows
       .addSelect('f.updatedDate', 'updatedDate')
+      .addSelect('f.flowId', 'flowIdForCursor')
       .addSelect('f.modifiedByUserId', 'lastEditedByUserId')
       .addSelect('u.emailOrUserName', 'lastEditedByEmail')
+      // Exclude soft-deleted flows (StandardFields.deletedDate maps to "deletedDate"
+      // column directly on the flows table because the prefix is false). TypeORM's
+      // automatic soft-delete filtering does NOT apply when using createQueryBuilder
+      // with raw joins, so we must add the predicate explicitly.
+      .andWhere('f.deletedDate IS NULL')
       .orderBy('"updatedDate"', 'DESC')
+      .addOrderBy('f.flowId', 'DESC')
       .limit(input.limit + 1);
 
     if (input.cursor) {
-      qb.andWhere('"updatedDate" < :cursor', { cursor: new Date(input.cursor) });
+      // Composite (updatedDate, flowId) keyset cursor prevents silent row
+      // skipping/duplication when two rows share the same updatedDate millisecond.
+      // Both columns must order DESC so the row-value `<` comparison is coherent.
+      const decoded = decodePaginationCursor(input.cursor);
+      if (decoded) {
+        qb.andWhere('(f."updatedDate", f."flowId") < (:cAt::timestamptz, :cId)', { cAt: decoded.t, cId: decoded.i });
+      }
     }
     if (input.organizationId) {
       qb.andWhere('f.organizationId = :oid', { oid: input.organizationId });
@@ -86,7 +125,8 @@ export class PlatformFlowsService {
       lastEditedByEmail: r.lastEditedByEmail ?? null,
     }));
 
-    const nextCursor = hasMore ? items[items.length - 1].updatedAt : null;
+    const last = pageRows[pageRows.length - 1];
+    const nextCursor = hasMore && last ? encodePaginationCursor(last.updatedDate instanceof Date ? last.updatedDate : new Date(0), last.flowId) : null;
     return { items, nextCursor };
   }
 

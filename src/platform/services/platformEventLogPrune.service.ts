@@ -3,15 +3,25 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { PlatformEventLog } from '@kineticflux/shared-dto';
+import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
+
+const LOCK_NAME = 'platform-event-log:prune-leader';
+const LOCK_TTL_MS = 5 * 60_000;
 
 @Injectable()
 export class PlatformEventLogPruneService {
   private readonly logger = new Logger(PlatformEventLogPruneService.name);
 
-  constructor(@InjectRepository(PlatformEventLog) private readonly repo: Repository<PlatformEventLog>) {}
+  constructor(
+    @InjectRepository(PlatformEventLog) private readonly repo: Repository<PlatformEventLog>,
+    private readonly leaderLock: RedisLeaderLockService,
+  ) {}
 
   @Cron(CronExpression.EVERY_DAY_AT_4AM)
   async pruneCron(): Promise<void> {
+    // Multi-pod safety: only one replica performs the prune per day.
+    const won = await this.leaderLock.acquire(LOCK_NAME, LOCK_TTL_MS).catch(() => false);
+    if (!won) return;
     await this.prune();
   }
 

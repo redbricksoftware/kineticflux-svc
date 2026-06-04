@@ -3,7 +3,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { RedisLeaderLockService } from '../../../shared/redisLeaderLock.js';
 import { KFEventEmitterV2 } from '../../../shared/events/kfEventEmitterV2.service.js';
-import type { PlatformWorkerTransitionPayload, QueueHealthEventDTO, QueueHealthSnapshotDTO } from '@kineticflux/shared-dto/health/queueHealth.dto';
+import type { PlatformWorkerTransitionPayload, QueueHealthEventDTO, QueueHealthSnapshotDTO, WorkerRowDTO } from '@kineticflux/shared-dto/health/queueHealth.dto';
 import { QueueHealthSnapshotService } from './queueHealthSnapshot.service.js';
 import { QueueHealthStateService } from './queueHealthState.service.js';
 import { QueueHealthSseBroadcasterService } from './queueHealthSseBroadcaster.service.js';
@@ -59,7 +59,21 @@ export class QueueHealthPollerService {
       this.events.emit('platform.worker.transition', payload);
     }
     for (const id of delta.offline) {
-      const evt: QueueHealthEventDTO = { type: 'workerOffline', at: snapshot.generatedAt, worker: { workerId: id } as never };
+      // For a workerOffline event the full WorkerRowDTO is unavailable — the
+      // worker has left the BullMQ worker set and its runtime state is gone.
+      // Build a minimal stub with sentinel defaults so the event is typed
+      // correctly without an `as never` escape hatch. Consumers that process
+      // workerOffline events MUST rely solely on `workerId`; the other fields
+      // carry these sentinels and MUST NOT be used for display.
+      const offlineWorkerStub: WorkerRowDTO = {
+        workerId: id,
+        queue: null,
+        version: 'unknown',
+        startedAt: snapshot.generatedAt,
+        state: 'idle',
+        currentJob: null,
+      };
+      const evt: QueueHealthEventDTO = { type: 'workerOffline', at: snapshot.generatedAt, worker: offlineWorkerStub };
       this.sse.push(evt);
       const payload: PlatformWorkerTransitionPayload = { workerId: id, prev: 'online', next: 'offline', queue: null, version: 'unknown', at: snapshot.generatedAt };
       this.events.emit('platform.worker.transition', payload);

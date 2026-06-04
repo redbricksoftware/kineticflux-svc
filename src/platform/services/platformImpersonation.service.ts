@@ -1,6 +1,6 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, IsNull, Repository } from 'typeorm';
+import { DataSource, In, IsNull, Repository } from 'typeorm';
 import { ImpersonationElevation, ImpersonationSession, Organization, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
 import type { ImpersonationCurrentDTO, ImpersonationElevationDTO, ImpersonationEndReason, ImpersonationHistoryListDTO, ImpersonationSessionDetailDTO, ImpersonationSessionDTO } from '@kineticflux/shared-dto';
 import { PlatformAuditLogService } from './platformAuditLog.service.js';
@@ -40,6 +40,7 @@ export class PlatformImpersonationService {
     @InjectRepository(Organization, 'read') private readonly orgs: Repository<Organization>,
     @InjectRepository(ImpersonationElevation, 'read') private readonly elevations: Repository<ImpersonationElevation>,
     private readonly audit: PlatformAuditLogService,
+    private readonly dataSource: DataSource,
   ) {}
 
   async start(input: StartImpersonationInput): Promise<ImpersonationSession> {
@@ -66,34 +67,44 @@ export class PlatformImpersonationService {
       throw new BadRequestException({ code: 'TARGET_NOT_IN_ORG' });
     }
 
-    // End any prior active session for this admin (one-at-a-time invariant).
-    // The partial unique index also protects this at the DB level.
-    await this.sessionsWriter.update({ adminUserId: input.adminUserId, endedAt: IsNull() }, { endedAt: new Date(), endReason: 'revoked' });
-
+    // End any prior active session for this admin and create the new one in a
+    // single transaction so the two writes are atomic (one-at-a-time invariant).
+    // The partial unique index is a belt-and-suspenders DB-level guard; the
+    // transaction ensures no partial state is visible if the second write fails.
     const now = new Date();
     const initialMs = Number(process.env['IMPERSONATION_INITIAL_DURATION_MIN'] ?? 60) * 60_000;
 
-    const session = await this.sessionsWriter.save({
-      adminUserId: input.adminUserId,
-      targetUserId: input.targetUserId,
-      targetOrgId: input.targetOrgId,
-      reason: input.reason,
-      startedAt: now,
-      expiresAt: new Date(now.getTime() + initialMs),
-      lastActivityAt: now,
-      endedAt: null,
-      endReason: null,
-    });
+    // The audit write joins the same transaction so the forensic record is
+    // always present if the session row commits — mirrors the end() pattern.
+    const session = await this.dataSource.transaction(async (mgr) => {
+      await mgr.update(ImpersonationSession, { adminUserId: input.adminUserId, endedAt: IsNull() }, { endedAt: now, endReason: 'revoked' });
+      const saved = await mgr.save(ImpersonationSession, {
+        adminUserId: input.adminUserId,
+        targetUserId: input.targetUserId,
+        targetOrgId: input.targetOrgId,
+        reason: input.reason,
+        startedAt: now,
+        expiresAt: new Date(now.getTime() + initialMs),
+        lastActivityAt: now,
+        endedAt: null,
+        endReason: null,
+      });
 
-    await this.audit.auditPlatformAction({
-      actorUserId: input.adminUserId,
-      actorRole: input.adminRole,
-      action: 'platform.impersonation.started',
-      targetOrgId: input.targetOrgId,
-      targetResourceType: 'user',
-      targetResourceId: input.targetUserId,
-      impersonationSessionId: session.id,
-      metadata: { reason: input.reason, targetEmail: target.emailOrUserName, targetName: target.name },
+      await this.audit.auditPlatformAction(
+        {
+          actorUserId: input.adminUserId,
+          actorRole: input.adminRole,
+          action: 'platform.impersonation.started',
+          targetOrgId: input.targetOrgId,
+          targetResourceType: 'user',
+          targetResourceId: input.targetUserId,
+          impersonationSessionId: saved.id,
+          metadata: { reason: input.reason, targetEmail: target.emailOrUserName, targetName: target.name },
+        },
+        mgr,
+      );
+
+      return saved;
     });
 
     return session;
@@ -103,20 +114,29 @@ export class PlatformImpersonationService {
     const active = await this.sessionsReader.createQueryBuilder('s').where('s.adminUserId = :adminUserId', { adminUserId: input.adminUserId }).andWhere('s.endedAt IS NULL').getOne();
     if (!active) return; // idempotent
 
-    await this.sessionsWriter.update(active.id, {
-      endedAt: new Date(),
-      endReason: input.endReason,
-    });
+    const endedAt = new Date();
 
-    await this.audit.auditPlatformAction({
-      actorUserId: input.adminUserId,
-      actorRole: input.adminRole,
-      action: 'platform.impersonation.ended',
-      targetOrgId: active.targetOrgId,
-      targetResourceType: 'user',
-      targetResourceId: active.targetUserId,
-      impersonationSessionId: active.id,
-      metadata: { endReason: input.endReason },
+    // Wrap the session update + audit write in a transaction so the forensic
+    // record is always consistent with the session state.
+    await this.dataSource.transaction(async (mgr) => {
+      await mgr.update(ImpersonationSession, active.id, {
+        endedAt,
+        endReason: input.endReason,
+      });
+
+      await this.audit.auditPlatformAction(
+        {
+          actorUserId: input.adminUserId,
+          actorRole: input.adminRole,
+          action: 'platform.impersonation.ended',
+          targetOrgId: active.targetOrgId,
+          targetResourceType: 'user',
+          targetResourceId: active.targetUserId,
+          impersonationSessionId: active.id,
+          metadata: { endReason: input.endReason },
+        },
+        mgr,
+      );
     });
   }
 

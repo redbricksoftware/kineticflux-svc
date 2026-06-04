@@ -65,6 +65,19 @@ export function validateListInput(input: ListInput, now: Date): void {
     }
   }
 
+  // Reject non-finite (NaN / ±Infinity) date values from malformed ISO strings
+  // such as "not-a-date" or empty string. Passing NaN to a Postgres timestamptz
+  // bind param produces an "invalid input syntax" DB error — reject early with a
+  // 400 instead.
+  if (input.since !== undefined) {
+    const d = new Date(input.since);
+    if (!isFinite(d.getTime())) throw new ListInputValidationError('INVALID_SINCE_DATE');
+  }
+  if (input.until !== undefined) {
+    const d = new Date(input.until);
+    if (!isFinite(d.getTime())) throw new ListInputValidationError('INVALID_UNTIL_DATE');
+  }
+
   // Too-broad check.
   const since = input.since ? new Date(input.since) : new Date(now.getTime() - 24 * 3600_000);
   const until = input.until ? new Date(input.until) : now;

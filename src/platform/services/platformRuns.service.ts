@@ -5,6 +5,10 @@ import { Flow, FlowRun, Organization } from '@kineticflux/shared-dto';
 import { PlatformFailedRunsListDTO, PlatformFailedRunRowDTO } from '../dto/platformRuns.dto.js';
 
 type Window = '24h' | '7d' | '30d';
+
+// Parameterized via a lookup table — the values come from a controlled map so
+// there is no user-supplied interpolation risk. The INTERVAL keyword does not
+// accept bind params in Postgres DDL, so this is the safe pattern.
 const INTERVAL: Record<Window, string> = { '24h': '24 hours', '7d': '7 days', '30d': '30 days' };
 
 export interface ListFailedRunsInput {
@@ -12,6 +16,32 @@ export interface ListFailedRunsInput {
   cursor: string | null;
   window: Window;
   organizationId?: string;
+}
+
+// ── Pagination cursor helpers ────────────────────────────────────────────────
+
+interface RunsPaginationCursor {
+  /** ISO 8601 timestamp */
+  t: string;
+  /** flowRunId tiebreaker */
+  i: string;
+}
+
+function isRunsPaginationCursor(v: unknown): v is RunsPaginationCursor {
+  return typeof v === 'object' && v !== null && typeof (v as Record<string, unknown>).t === 'string' && typeof (v as Record<string, unknown>).i === 'string';
+}
+
+function encodeRunsCursor(startedAt: Date, flowRunId: string): string {
+  return Buffer.from(JSON.stringify({ t: startedAt.toISOString(), i: flowRunId })).toString('base64url');
+}
+
+function decodeRunsCursor(cursor: string): RunsPaginationCursor | null {
+  try {
+    const obj: unknown = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+    return isRunsPaginationCursor(obj) ? obj : null;
+  } catch {
+    return null;
+  }
 }
 
 type RawRunRow = Omit<PlatformFailedRunRowDTO, 'startedAt' | 'finishedAt' | 'error'> & {
@@ -42,10 +72,16 @@ export class PlatformRunsService {
       .where(`r.status = 'FAILED'`)
       .andWhere(`r.startedAt >= NOW() - INTERVAL '${INTERVAL[input.window]}'`)
       .orderBy('r.startedAt', 'DESC')
+      .addOrderBy('r.flowRunId', 'DESC')
       .limit(input.limit + 1);
 
     if (input.cursor) {
-      qb.andWhere('r.startedAt < :c', { c: new Date(input.cursor) });
+      // Composite (startedAt, flowRunId) keyset cursor prevents silent row
+      // skipping/duplication when two rows share the same startedAt millisecond.
+      const decoded = decodeRunsCursor(input.cursor);
+      if (decoded) {
+        qb.andWhere('(r.startedAt, r."flowRunId") < (:cAt::timestamptz, :cId)', { cAt: decoded.t, cId: decoded.i });
+      }
     }
     if (input.organizationId) {
       qb.andWhere('r.organizationId = :oid', { oid: input.organizationId });
@@ -53,7 +89,8 @@ export class PlatformRunsService {
 
     const rows = await qb.getRawMany<RawRunRow>();
     const hasMore = rows.length > input.limit;
-    const items: PlatformFailedRunRowDTO[] = (hasMore ? rows.slice(0, input.limit) : rows).map((r) => ({
+    const pageRows = hasMore ? rows.slice(0, input.limit) : rows;
+    const items: PlatformFailedRunRowDTO[] = pageRows.map((r) => ({
       flowRunId: r.flowRunId,
       organizationId: r.organizationId,
       organizationName: r.organizationName,
@@ -71,9 +108,10 @@ export class PlatformRunsService {
         : null,
     }));
 
+    const last = pageRows[pageRows.length - 1];
     return {
       items,
-      nextCursor: hasMore ? items[items.length - 1].startedAt : null,
+      nextCursor: hasMore && last ? encodeRunsCursor(last.startedAt instanceof Date ? last.startedAt : new Date(last.startedAt), last.flowRunId) : null,
     };
   }
 }

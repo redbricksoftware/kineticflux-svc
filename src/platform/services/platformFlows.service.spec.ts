@@ -11,6 +11,7 @@ interface FlowsListQbMock {
   where: jest.Mock;
   andWhere: jest.Mock;
   orderBy: jest.Mock;
+  addOrderBy: jest.Mock;
   limit: jest.Mock;
   getRawMany: jest.Mock;
 }
@@ -29,6 +30,7 @@ describe('PlatformFlowsService', () => {
       where: jest.fn().mockReturnThis(),
       andWhere: jest.fn().mockReturnThis(),
       orderBy: jest.fn().mockReturnThis(),
+      addOrderBy: jest.fn().mockReturnThis(),
       limit: jest.fn().mockReturnThis(),
       getRawMany: jest.fn().mockResolvedValue(rawRows),
     };
@@ -47,7 +49,7 @@ describe('PlatformFlowsService', () => {
   });
 
   describe('listFlows', () => {
-    it('returns cursor-paginated rows joined with organization name + externalOrgId; hasMore sets nextCursor', async () => {
+    it('returns cursor-paginated rows joined with organization name + externalOrgId; hasMore sets composite nextCursor', async () => {
       const rows = Array.from({ length: 21 }, (_, i) => ({
         flowId: `f${i}`,
         name: `Flow ${i}`,
@@ -68,7 +70,10 @@ describe('PlatformFlowsService', () => {
       expect(qb.limit).toHaveBeenCalledWith(21);
       expect(result.items).toHaveLength(20);
       expect(result.items[0].externalOrgId).toBe('ACME-001');
-      expect(result.nextCursor).toBe(rows[19].updatedDate.toISOString());
+      // nextCursor must be a composite (updatedDate, flowId) base64url cursor.
+      expect(result.nextCursor).toBeTruthy();
+      const decoded = JSON.parse(Buffer.from(result.nextCursor!, 'base64url').toString('utf8')) as Record<string, unknown>;
+      expect(decoded).toMatchObject({ t: rows[19].updatedDate.toISOString(), i: 'f19' });
 
       const addSelectArgs = qb.addSelect.mock.calls.map((c: string[]) => c.join(' '));
       expect(addSelectArgs.some((s) => s.includes('externalOrgId'))).toBe(true);
@@ -77,6 +82,36 @@ describe('PlatformFlowsService', () => {
       expect(addSelectArgs.some((s) => s.includes('lastEditedByEmail'))).toBe(true);
       expect(result.items[0].lastEditedByUserId).toBe('u0');
       expect(result.items[0].lastEditedByEmail).toBe('editor0@acme.test');
+      // Both sort columns must be DESC so the `(col1, col2) < (:p1, :p2)` keyset predicate is coherent.
+      expect(qb.addOrderBy).toHaveBeenCalledWith('f.flowId', 'DESC');
+    });
+
+    it('applies deletedDate IS NULL filter to exclude soft-deleted flows', async () => {
+      const qb = makeListQb([]);
+      flows.createQueryBuilder.mockReturnValue(asQb(qb));
+      await svc.listFlows({ limit: 20 });
+      const allCalls = [...(qb.andWhere.mock.calls as unknown[][]), ...(qb.where.mock.calls as unknown[][])].map((c) => c.join(' '));
+      expect(allCalls.some((c) => c.toLowerCase().includes('deleteddate is null') || c.toLowerCase().includes('deletedate is null') || c.toLowerCase().includes('deleted_date is null') || c.includes('deletedDate IS NULL'))).toBe(true);
+    });
+
+    it('decodes a composite cursor and applies (updatedDate, flowId) < (:cAt, :cId) predicate', async () => {
+      const qb = makeListQb([]);
+      flows.createQueryBuilder.mockReturnValue(asQb(qb));
+      const cursorPayload = Buffer.from(JSON.stringify({ t: '2026-05-01T00:00:00.000Z', i: 'flow-uuid' })).toString('base64url');
+      await svc.listFlows({ limit: 20, cursor: cursorPayload });
+      const cursorCalls = (qb.andWhere.mock.calls as Array<[string, Record<string, unknown>]>).filter(([sql]) => typeof sql === 'string' && sql.includes('cAt'));
+      expect(cursorCalls.length).toBeGreaterThanOrEqual(1);
+      const [sql, params] = cursorCalls[0];
+      expect(sql).toContain('updatedDate');
+      expect(params).toMatchObject({ cAt: '2026-05-01T00:00:00.000Z', cId: 'flow-uuid' });
+    });
+
+    it('ignores a malformed cursor gracefully (no predicate applied)', async () => {
+      const qb = makeListQb([]);
+      flows.createQueryBuilder.mockReturnValue(asQb(qb));
+      await svc.listFlows({ limit: 20, cursor: 'garbage-not-valid' });
+      const cursorCalls = (qb.andWhere.mock.calls as Array<[string, unknown]>).filter(([sql]) => typeof sql === 'string' && sql.includes('cAt'));
+      expect(cursorCalls).toHaveLength(0);
     });
 
     it('applies organizationId filter when provided', async () => {
