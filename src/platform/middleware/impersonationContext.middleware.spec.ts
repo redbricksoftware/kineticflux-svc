@@ -69,6 +69,36 @@ describe('ImpersonationContextMiddleware', () => {
     expect(next).toHaveBeenCalled();
   });
 
+  it('rejects a token with alg:none even when the payload is otherwise valid (svc-auth-rbac-1)', async () => {
+    const deps = makeRepos();
+    const mw = await build(deps);
+    const next = jest.fn();
+    // alg:none is the canonical algorithm-confusion attack. With the HS256 pin
+    // the verify must throw, so the middleware passes through WITHOUT loading any
+    // impersonation context and WITHOUT touching the session repo.
+    const unsignedToken = jwt.sign({ sub: 'admin' }, '', { algorithm: 'none' });
+    const req = makeReq({ headers: { authorization: 'Bearer ' + unsignedToken }, method: 'GET', path: '/x', route: { path: '/x' } });
+    await mw.use(req, emptyRes, next);
+    expect(next).toHaveBeenCalled();
+    expect(req.impersonation).toBeUndefined();
+    expect(deps.sessionsReader.createQueryBuilder).not.toHaveBeenCalled();
+  });
+
+  it('rejects a token signed with a different HMAC algorithm (HS512) even when the secret matches (svc-auth-rbac-1)', async () => {
+    const deps = makeRepos();
+    const mw = await build(deps);
+    const next = jest.fn();
+    // HS512 with the SAME secret: the signature is cryptographically valid for
+    // that secret, but the algorithm is not the pinned HS256, so verify must
+    // reject. Without the pin, jwt.verify would accept this token.
+    const hs512Token = jwt.sign({ sub: 'admin' }, SECRET, { algorithm: 'HS512' });
+    const req = makeReq({ headers: { authorization: 'Bearer ' + hs512Token }, method: 'GET', path: '/x', route: { path: '/x' } });
+    await mw.use(req, emptyRes, next);
+    expect(next).toHaveBeenCalled();
+    expect(req.impersonation).toBeUndefined();
+    expect(deps.sessionsReader.createQueryBuilder).not.toHaveBeenCalled();
+  });
+
   it('passes through with null impersonation when route is exempt', async () => {
     const deps = makeRepos();
     const mw = await build(deps);

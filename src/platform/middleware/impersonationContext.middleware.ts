@@ -2,10 +2,10 @@ import { Inject, Injectable, Logger, NestMiddleware } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { NextFunction, Request, Response } from 'express';
-import * as jwt from 'jsonwebtoken';
 import { ImpersonationSession, UserPermissionEntryDTO } from '@kineticflux/shared-dto';
 import { UserService } from '../../auth/services/user.service.js';
 import { ACCESS_TOKEN_SECRET_INJECT } from '../../auth/strategies/accessToken.strategy.js';
+import { verifyAccessToken } from '../../auth/utils/verifyAccessToken.js';
 import { withImpersonationContext } from '../helpers/impersonationContext.als.js';
 
 export interface RequestImpersonation {
@@ -31,7 +31,11 @@ function extractAndVerifyJwtSub(req: Request, secret: string): string | null {
   const token = header.slice('Bearer '.length).trim();
   if (!token) return null;
   try {
-    const decoded = jwt.verify(token, secret) as { sub?: unknown };
+    // Pin HS256 (via the shared helper) so this verify can't be tricked into
+    // accepting a token with a different `alg` header — matching the passport
+    // strategies. A future asymmetric-key change must not silently open an
+    // algorithm-confusion hole on this security-sensitive path.
+    const decoded = verifyAccessToken(token, secret) as { sub?: unknown };
     return typeof decoded.sub === 'string' ? decoded.sub : null;
   } catch {
     // Verify failed (expired / signature / malformed). Downstream AccessTokenGuard
