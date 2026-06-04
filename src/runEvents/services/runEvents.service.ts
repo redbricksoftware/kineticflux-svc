@@ -96,7 +96,8 @@ export class RunEventsService {
       // and fall back to '0' to prevent injection into the XREAD command.
       const validatedLastEventId = lastEventId && STREAM_ID_RE.test(lastEventId) ? lastEventId : undefined;
       if (lastEventId && !validatedLastEventId) {
-        this.logger.warn(`SSE: invalid Last-Event-ID shape '${lastEventId}' — falling back to cursor 0`);
+        // PATTERN-NOLOG-SECRET: value in structured field, not message string.
+        this.logger.warn('SSE: invalid Last-Event-ID shape — falling back to cursor 0', { lastEventId });
       }
       let cursor = validatedLastEventId ?? '0';
       const startedAt = Date.now();
@@ -122,6 +123,10 @@ export class RunEventsService {
           // Shared-stream filter: drop events for other runs.
           if (parsed.runId !== flowRunId) continue;
           // §9.3 layer 3: defense-in-depth secret redaction backstop at the HTTP boundary.
+          // Pattern-only backstop; the runner's emit-path redaction (with the run's
+          // resolved secretValues) is the PRIMARY gate. A custom non-prefixed secret
+          // relies on that first pass — svc has no secretValues so only vendor-prefixed
+          // formats are caught here. Follow-up R1-FU1: propagate secretValues to svc.
           const safePayload = redactSecrets(payload);
           res.write(`id: ${id}\nevent: ${parsed.type}\ndata: ${safePayload}\n\n`);
           if (parsed.type === 'run-finished') {

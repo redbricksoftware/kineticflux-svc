@@ -79,7 +79,8 @@ export interface EnqueueRunInput {
   mode?: 'test' | 'prod';
 }
 
-const JOB_OPTS = {
+/** Shared BullMQ job options. Exported so runsReconciler can reuse them without drift. */
+export const JOB_OPTS = {
   removeOnComplete: { age: 3600 },
   removeOnFail: { age: 86400 },
   attempts: 1,

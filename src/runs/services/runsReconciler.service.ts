@@ -5,6 +5,7 @@ import { Repository } from 'typeorm';
 import type { Queue } from 'bullmq';
 import { FlowRun, RunStatusENUM, RunPriorityTierENUM } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { JOB_OPTS } from './runsEnqueue.service.js';
 
 /**
  * How long a RUNNING run must be heartbeat-silent before we consider it
@@ -22,12 +23,6 @@ const STALE_RUNNING_THRESHOLD_MS = parseInt(process.env.RUNS_RECONCILER_STALE_MS
  * `RUNS_RECONCILER_QUEUED_MS`.
  */
 const STALE_QUEUED_THRESHOLD_MS = parseInt(process.env.RUNS_RECONCILER_QUEUED_MS ?? String(10 * 60 * 1000), 10);
-
-const JOB_OPTS = {
-  removeOnComplete: { age: 3600 },
-  removeOnFail: { age: 86400 },
-  attempts: 1,
-} as const;
 
 /**
  * Boot-time reconciler for flow_runs rows left RUNNING when the svc pod was
@@ -164,9 +159,11 @@ export class RunsReconcilerService implements OnApplicationBootstrap {
     const staleRuns = await this.runsReadRepo
       .createQueryBuilder('run')
       .comment('@cross-org: system reconciler re-enqueues or fails stale QUEUED runs across all orgs')
-      .select(['run.flowRunId', 'run.flowId', 'run.organizationId', 'run.actorUserId', 'run.priorityTier', 'run.enqueueNonce', 'run.executionTargetAgentId'])
+      .select(['run.flowRunId', 'run.flowId', 'run.organizationId', 'run.actorUserId', 'run.priorityTier', 'run.enqueueNonce'])
       .where('run.status = :status', { status: RunStatusENUM.QUEUED })
       .andWhere('run."enqueuedAt" < :threshold', { threshold })
+      // agent-dispatched QUEUED runs are owned by agentDispatcher.sweep, not BullMQ.
+      .andWhere('run."executionTargetAgentId" IS NULL')
       .getMany();
 
     if (staleRuns.length === 0) {

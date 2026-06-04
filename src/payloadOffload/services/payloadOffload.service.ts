@@ -121,6 +121,10 @@ export class PayloadOffloadService {
     return key;
   }
 
+  // NOTE (S5): flowRunId is optional here because there are currently no callers
+  // that have a runId at the resolve/presignedUrl call site (both are wired for
+  // future runner→svc payload-fetch). When the runner integration lands, make
+  // flowRunId REQUIRED in both signatures to close the intra-org IDOR window.
   async resolve(organizationId: string, ref: { [OFFLOAD_REF_KEY]: string; sizeBytes: number }, flowRunId?: string): Promise<unknown> {
     if (!this.client || !this.bucket) {
       throw new Error('Payload offload not configured');

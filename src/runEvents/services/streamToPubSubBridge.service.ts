@@ -104,6 +104,10 @@ export class StreamToPubSubBridge implements OnModuleInit, OnModuleDestroy {
       try {
         const parsed = JSON.parse(rawPayload) as { runId: string };
         // §9.3 layer 3: defense-in-depth secret redaction backstop before publishing.
+        // Pattern-only backstop; the runner's emit-path redaction (with the run's
+        // resolved secretValues) is the PRIMARY gate. A custom non-prefixed secret
+        // relies on that first pass — svc has no secretValues so only vendor-prefixed
+        // formats are caught here. Follow-up R1-FU1: propagate secretValues to svc.
         const safePayload = redactSecrets(rawPayload);
         await this.publishRedis.publish(runEventsChannel(parsed.runId), safePayload);
       } catch {

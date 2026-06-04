@@ -270,6 +270,9 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
         continue;
       }
       await this.redis.hset(this.reaperRetriesKey, id, String(retries)).catch(() => undefined);
+      // Rolling 7-day TTL so the hash is auto-reaped after a pod rename or
+      // consumer churn — prevents orphaned hashes from accumulating indefinitely.
+      await this.redis.expire(this.reaperRetriesKey, 7 * 24 * 3600).catch(() => undefined);
 
       // Re-read the entry payload (XPENDING doesn't return fields).
       const got = await xrange(this.redis, RUN_EVENTS_STREAM_KEY, id, id);

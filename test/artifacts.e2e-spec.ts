@@ -32,4 +32,5 @@ describe('Artifacts E2E (Phase 1 — DB-dependent, skipped without DB)', () => {
   it.todo('403 for wrong-org requests (cross-org returns 404 per RBAC convention)');
   it.todo('POST /internal/runs/:flowRunId/artifacts → 401 with missing bearer');
   it.todo('POST /internal/runs/:flowRunId/artifacts → 401 with invalid bearer');
+  it.todo('POST /internal/runs/:flowRunId/artifacts — idempotent: double-POST same batch returns same rowIds, no duplicate DB rows (PATTERN-IDEMPOTENT)');
 });

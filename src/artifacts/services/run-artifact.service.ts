@@ -108,28 +108,42 @@ export class RunArtifactService {
       };
     });
 
-    // PATTERN-IDEMPOTENT: use INSERT … ON CONFLICT DO NOTHING backed by the
-    // partial unique index ix_run_artifact_dedupe (flowRunId, vertexId,
-    // checksum, filename WHERE vertexId <> 'run'). A runner retry that sends
-    // the same records simply returns the already-existing rows.
-    // Rows with vertexId='run' (step-trace sentinel) fall outside the partial
-    // index and always INSERT — their idempotency is handled by existsStepTrace
-    // in StepTraceFlushService.
+    // PATTERN-IDEMPOTENT: runner retries must be idempotent — the same artifact
+    // batch POSTed twice must not produce duplicate rows.
     //
-    // Implementation: TypeORM's `upsert` can't target a partial index directly
-    // (it doesn't support the WHERE clause on the ON CONFLICT target), so we
-    // split the batch: non-sentinel rows go through a raw upsert; sentinel rows
-    // use save(). Both paths resolve to the same find() below.
+    // run_artifacts is PARTITION BY RANGE ("createdAt"), so a unique index on
+    // (flowRunId, vertexId, checksum, filename) is not possible without including
+    // the partition key — which would change the dedup semantic (different
+    // createdAt timestamps → no conflict). We therefore enforce idempotency at
+    // the application layer:
+    //   1. Fetch existing rows matching the dedup key set for this batch.
+    //   2. Filter out any rows whose key is already present.
+    //   3. Plain-insert the remainder.
+    // The non-unique index ix_run_artifact_dedupe makes step 1 fast.
+    //
+    // Rows with vertexId='run' (step-trace sentinel) are always re-saved —
+    // their idempotency is handled by existsStepTrace in StepTraceFlushService.
     const sentinelRows = rows.filter((r) => r.vertexId === 'run');
     const artifactRows = rows.filter((r) => r.vertexId !== 'run');
 
+    let newArtifactRows = artifactRows;
     if (artifactRows.length > 0) {
-      // TypeORM upsert expects a deep-partial type; we have plain column objects
-      // (no fully-hydrated relations), so this cast is correct and safe.
-      await this.artifactWrite.upsert(artifactRows as unknown as Parameters<typeof this.artifactWrite.upsert>[0], {
-        conflictPaths: ['flowRunId', 'vertexId', 'checksum', 'filename'],
-        skipUpdateIfNoValuesChanged: true,
+      const existing = await this.artifactWrite.find({
+        where: artifactRows.map((r) => ({
+          flowRunId: r.flowRunId as string,
+          vertexId: r.vertexId as string,
+          checksum: r.checksum as string,
+          filename: r.filename as string,
+          organizationId: orgId,
+        })),
+        select: { flowRunId: true, vertexId: true, checksum: true, filename: true },
       });
+      const existingKeys = new Set(existing.map((e) => `${e.flowRunId}|${e.vertexId}|${e.checksum}|${e.filename}`));
+      newArtifactRows = artifactRows.filter((r) => !existingKeys.has(`${r.flowRunId as string}|${r.vertexId as string}|${r.checksum as string}|${r.filename as string}`));
+    }
+
+    if (newArtifactRows.length > 0) {
+      await this.artifactWrite.save(newArtifactRows as RunArtifact[]);
     }
     if (sentinelRows.length > 0) {
       await this.artifactWrite.save(sentinelRows as RunArtifact[]);

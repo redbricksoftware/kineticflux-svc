@@ -13,7 +13,6 @@ import { RunArtifactService } from './run-artifact.service.js';
 // Typed mock bags so unbound-method does not fire and `.mock.calls` reads typed.
 interface WriteRepoMock {
   save: jest.Mock<Promise<RunArtifact[]>, [RunArtifact[]]>;
-  upsert: jest.Mock;
   delete: jest.Mock;
   find: jest.Mock<Promise<RunArtifact[]>, [FindManyOptions<RunArtifact>?]>;
   findOne: jest.Mock;
@@ -77,7 +76,6 @@ describe('RunArtifactService', () => {
   beforeEach(async () => {
     writeRepo = {
       save: jest.fn() as WriteRepoMock['save'],
-      upsert: jest.fn().mockResolvedValue(undefined),
       delete: jest.fn(),
       find: jest.fn() as WriteRepoMock['find'],
       findOne: jest.fn(),
@@ -112,34 +110,35 @@ describe('RunArtifactService', () => {
   // createBatch
   // -------------------------------------------------------------------------
   describe('createBatch', () => {
-    it('saves rows and emits artifact.created per row', async () => {
-      const dto = {
+    // Helper DTO for artifact rows
+    function makeDto(overrides: Partial<CreateRunArtifactDTO> = {}): CreateRunArtifactDTO {
+      return {
         flowRunId: RUN_ID,
         vertexId: 'v1',
         destinationKind: DestinationKindENUM.S3,
         destinationRef: { bucketKey: 'k', bucket: 'b', region: 'us-east-1' },
-        destination: {
-          kind: 'S3' as const,
-          connectorInstanceId: 'ci-1',
-          bucketKey: 'k',
-        },
+        destination: { kind: 'S3' as const, connectorInstanceId: 'ci-1', bucketKey: 'k' },
         filename: 'out.csv',
         mimeType: 'text/csv',
         sizeBytes: 500,
         checksum: 'abc',
+        ...overrides,
       };
+    }
 
+    it('saves new rows and emits artifact.created per row', async () => {
       const saved = [makeArtifact()];
-      // createBatch: upsert non-sentinel rows, then find() to re-read stable PKs.
-      writeRepo.upsert.mockResolvedValue(undefined);
-      writeRepo.find.mockResolvedValue(saved);
+      // First find() = existence check (no existing rows); second find() = re-read stable PKs.
+      writeRepo.find.mockResolvedValueOnce([]).mockResolvedValueOnce(saved);
+      writeRepo.save.mockResolvedValue(saved);
 
-      const result = await service.createBatch(ORG_A, RUN_ID, [dto]);
+      const result = await service.createBatch(ORG_A, RUN_ID, [makeDto()]);
 
-      expect(writeRepo.upsert).toHaveBeenCalledTimes(1);
-      const [upsertedRows] = writeRepo.upsert.mock.calls[0] as [Array<Partial<RunArtifact>>, unknown];
-      expect(upsertedRows[0].organizationId).toBe(ORG_A);
-      expect(upsertedRows[0].flowRunId).toBe(RUN_ID);
+      // save() called once (new rows)
+      expect(writeRepo.save).toHaveBeenCalledTimes(1);
+      const [savedRows] = writeRepo.save.mock.calls[0] as [Array<Partial<RunArtifact>>];
+      expect(savedRows[0].organizationId).toBe(ORG_A);
+      expect(savedRows[0].flowRunId).toBe(RUN_ID);
 
       expect(events.emit).toHaveBeenCalledTimes(1);
       expect(events.emit).toHaveBeenCalledWith(
@@ -154,73 +153,69 @@ describe('RunArtifactService', () => {
     });
 
     it('emits artifact.created once per row in batch', async () => {
-      const dto = {
-        flowRunId: RUN_ID,
-        vertexId: 'v1',
-        destinationKind: DestinationKindENUM.S3,
-        destinationRef: {},
-        destination: { kind: 'S3', connectorInstanceId: 'ci-1', bucketKey: 'k' },
-        filename: 'a.csv',
-        mimeType: 'text/csv',
-        sizeBytes: 100,
-        checksum: 'x',
-      };
-
       const saved = [makeArtifact({ runArtifactId: 'id1' }), makeArtifact({ runArtifactId: 'id2' })];
-      writeRepo.upsert.mockResolvedValue(undefined);
-      writeRepo.find.mockResolvedValue(saved);
+      writeRepo.find.mockResolvedValueOnce([]).mockResolvedValueOnce(saved);
+      writeRepo.save.mockResolvedValue(saved);
 
-      await service.createBatch(ORG_A, RUN_ID, [dto as unknown as CreateRunArtifactDTO, { ...dto } as unknown as CreateRunArtifactDTO]);
+      await service.createBatch(ORG_A, RUN_ID, [makeDto(), makeDto({ vertexId: 'v2', checksum: 'def' })]);
       expect(events.emit).toHaveBeenCalledTimes(2);
+    });
+
+    it('skips already-existing rows (PATTERN-IDEMPOTENT — runner retry dedup)', async () => {
+      // makeDto() uses vertexId='v1', checksum='abc', filename='out.csv' — match exactly.
+      const existing = makeArtifact({ vertexId: 'v1', checksum: 'abc', filename: 'out.csv' });
+      // First find() = existence check returns the existing row
+      writeRepo.find.mockResolvedValueOnce([existing]).mockResolvedValueOnce([existing]);
+
+      await service.createBatch(ORG_A, RUN_ID, [makeDto()]);
+
+      // save() must NOT be called for the duplicate artifact row
+      expect(writeRepo.save).not.toHaveBeenCalled();
+      // Event still fires because the re-read find() returns the existing row
+      expect(events.emit).toHaveBeenCalledTimes(1);
+    });
+
+    it('inserts genuinely new rows when some are duplicates', async () => {
+      const existingArtifact = makeArtifact({ vertexId: 'v1', checksum: 'abc', filename: 'out.csv' });
+      // Existence check: v1/abc/out.csv already exists; v2/def/new.csv does not
+      writeRepo.find
+        .mockResolvedValueOnce([existingArtifact]) // existence check
+        .mockResolvedValueOnce([existingArtifact, makeArtifact({ runArtifactId: 'id2', vertexId: 'v2' })]); // re-read
+      writeRepo.save.mockResolvedValue([makeArtifact({ runArtifactId: 'id2', vertexId: 'v2' })]);
+
+      const dtos = [makeDto(), makeDto({ vertexId: 'v2', checksum: 'def', filename: 'new.csv' })];
+      await service.createBatch(ORG_A, RUN_ID, dtos);
+
+      // Only the new row should be saved
+      expect(writeRepo.save).toHaveBeenCalledTimes(1);
+      const [savedRows] = writeRepo.save.mock.calls[0] as [Array<Partial<RunArtifact>>];
+      expect(savedRows).toHaveLength(1);
+      expect(savedRows[0].vertexId).toBe('v2');
     });
 
     it('stores a truncation marker (not null) when metadata exceeds the 8 KB cap (M17)', async () => {
       const oversized = { blob: 'x'.repeat(9000) };
-      const dto = {
-        flowRunId: RUN_ID,
-        vertexId: 'v1',
-        destinationKind: DestinationKindENUM.S3,
-        destinationRef: { bucketKey: 'k', bucket: 'b', region: 'us-east-1' },
-        destination: { kind: 'S3' as const, connectorInstanceId: 'ci-1', bucketKey: 'k' },
-        filename: 'out.csv',
-        mimeType: 'text/csv',
-        sizeBytes: 500,
-        checksum: 'abc',
-        metadata: oversized,
-      };
-      writeRepo.upsert.mockResolvedValue(undefined);
-      writeRepo.find.mockResolvedValue([makeArtifact()]);
+      writeRepo.find.mockResolvedValueOnce([]).mockResolvedValueOnce([makeArtifact()]);
+      writeRepo.save.mockResolvedValue([makeArtifact()]);
 
-      await service.createBatch(ORG_A, RUN_ID, [dto]);
+      await service.createBatch(ORG_A, RUN_ID, [makeDto({ metadata: oversized as unknown as CreateRunArtifactDTO['metadata'] })]);
 
-      // upsert receives the built rows; check the metadataJson shape on the first arg.
-      const [upsertedRows] = writeRepo.upsert.mock.calls[0] as [Array<{ metadataJson: unknown }>, unknown];
-      expect(upsertedRows[0].metadataJson).toMatchObject({ truncated: true });
+      // save() receives the built rows with the truncation marker
+      const [savedRows] = writeRepo.save.mock.calls[0] as [Array<{ metadataJson: unknown }>];
+      expect(savedRows[0].metadataJson).toMatchObject({ truncated: true });
       // Must NOT be silently dropped to null.
-      expect(upsertedRows[0].metadataJson).not.toBeNull();
+      expect(savedRows[0].metadataJson).not.toBeNull();
     });
 
     it('stores metadata as-is when under the 8 KB cap (M17)', async () => {
       const small = { ok: true };
-      const dto = {
-        flowRunId: RUN_ID,
-        vertexId: 'v1',
-        destinationKind: DestinationKindENUM.S3,
-        destinationRef: { bucketKey: 'k', bucket: 'b', region: 'us-east-1' },
-        destination: { kind: 'S3' as const, connectorInstanceId: 'ci-1', bucketKey: 'k' },
-        filename: 'out.csv',
-        mimeType: 'text/csv',
-        sizeBytes: 500,
-        checksum: 'abc',
-        metadata: small,
-      };
-      writeRepo.upsert.mockResolvedValue(undefined);
-      writeRepo.find.mockResolvedValue([makeArtifact()]);
+      writeRepo.find.mockResolvedValueOnce([]).mockResolvedValueOnce([makeArtifact()]);
+      writeRepo.save.mockResolvedValue([makeArtifact()]);
 
-      await service.createBatch(ORG_A, RUN_ID, [dto]);
+      await service.createBatch(ORG_A, RUN_ID, [makeDto({ metadata: small as unknown as CreateRunArtifactDTO['metadata'] })]);
 
-      const [upsertedRows] = writeRepo.upsert.mock.calls[0] as [Array<{ metadataJson: unknown }>, unknown];
-      expect(upsertedRows[0].metadataJson).toEqual(small);
+      const [savedRows] = writeRepo.save.mock.calls[0] as [Array<{ metadataJson: unknown }>];
+      expect(savedRows[0].metadataJson).toEqual(small);
     });
   });
 

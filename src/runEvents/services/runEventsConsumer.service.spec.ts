@@ -29,6 +29,7 @@ function makeRedis(
     hget: jest.Mock;
     hset: jest.Mock;
     hdel: jest.Mock;
+    expire: jest.Mock;
   }> = {},
 ) {
   return {
@@ -42,6 +43,8 @@ function makeRedis(
     hget: overrides.hget ?? jest.fn().mockResolvedValue(null),
     hset: overrides.hset ?? jest.fn().mockResolvedValue(1),
     hdel: overrides.hdel ?? jest.fn().mockResolvedValue(1),
+    // Rolling TTL on the reaper-retries hash — always succeeds in tests.
+    expire: overrides.expire ?? jest.fn().mockResolvedValue(1),
   };
 }
 

@@ -1,29 +1,32 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
 
 /**
- * Adds a unique partial index on run_artifacts(flowRunId, vertexId, checksum,
- * filename) to support idempotent artifact creation via INSERT … ON CONFLICT
- * DO NOTHING (PATTERN-IDEMPOTENT).
+ * Adds a non-unique partial index on run_artifacts(flowRunId, vertexId,
+ * checksum, filename) to support fast dedup lookups (PATTERN-IDEMPOTENT).
+ *
+ * NOTE ON PARTITIONING: run_artifacts is PARTITION BY RANGE ("createdAt").
+ * Postgres requires every UNIQUE index on a partitioned table to include the
+ * partition key — which would change the dedup semantic (two rows at different
+ * timestamps would not conflict). We therefore use a NON-UNIQUE index here and
+ * enforce idempotency at the application layer (see RunArtifactService.createBatch):
+ * before inserting, existing rows are fetched by (flowRunId, vertexId, checksum,
+ * filename); only genuinely new rows are inserted.
  *
  * Runner workers retry the /internal/runs/:id/artifacts POST on transient
- * failures. Without a unique constraint the retry would create duplicate rows.
- * The natural dedup key is (flowRunId, vertexId, checksum, filename) — a
- * vertex writing the same bytes twice in the same run will produce the same
- * checksum + filename, so those are safe to deduplicate.
+ * failures. This index makes the pre-insert existsCheck fast even for large runs.
  *
- * Partial on "vertexId <> 'run'" to avoid conflating the step-trace sentinel
- * row (vertexId='run') with user artifact rows. The sentinel's checksum changes
- * on every flush (content changes), so it is better managed by the
- * existsStepTrace idempotency guard rather than a DB unique constraint.
+ * Partial on "vertexId <> 'run'" to exclude the step-trace sentinel row
+ * (vertexId='run'), which has a different idempotency contract (existsStepTrace
+ * in StepTraceFlushService).
  *
- * Idempotent: CREATE UNIQUE INDEX IF NOT EXISTS.
+ * Idempotent: CREATE INDEX IF NOT EXISTS.
  */
 export class ArtifactDedupeIndex1780235872000 implements MigrationInterface {
   name = 'ArtifactDedupeIndex1780235872000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(`
-      CREATE UNIQUE INDEX IF NOT EXISTS "ix_run_artifact_dedupe"
+      CREATE INDEX IF NOT EXISTS "ix_run_artifact_dedupe"
         ON "run_artifacts" ("flowRunId", "vertexId", "checksum", "filename")
         WHERE "vertexId" <> 'run'
     `);

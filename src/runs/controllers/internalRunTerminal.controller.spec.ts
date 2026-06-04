@@ -225,5 +225,17 @@ describe('InternalRunTerminalController', () => {
       // redis.set must NOT have been called — the 404 path exits before the marker
       expect(redis.set).not.toHaveBeenCalled();
     });
+
+    it('FAIL-OPEN: emits the event when redis.set throws (Redis outage) — a lost event is worse than a duplicate', async () => {
+      // Redis down → SET throws. Must NOT 500; must STILL emit so in-process
+      // consumers don't miss a run-completed/failed notification.
+      redis.set.mockRejectedValueOnce(new Error('Redis connection refused'));
+      runsRepo.findOne.mockResolvedValueOnce(row());
+
+      // Should not throw (not a 500)
+      await expect(controller.postTerminal(flowRunId, body('FAILED'))).resolves.toBeUndefined();
+      // Must still emit
+      expect(emitter.sendMessage).toHaveBeenCalledWith('run.failed', expect.objectContaining({ flowRunId }));
+    });
   });
 });

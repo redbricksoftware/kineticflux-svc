@@ -75,8 +75,21 @@ export class InternalRunTerminalController {
     // only the first call proceeds to emit; subsequent retries see null and
     // return 204 without re-emitting the event. The 24-hour TTL auto-cleans the
     // marker so storage does not grow unbounded.
+    //
+    // FAIL-OPEN-TO-EMIT: if Redis is unavailable we proceed to emit anyway.
+    // A duplicate terminal event is tolerable (all consumers are idempotent);
+    // a lost terminal event is not (the DB status is already written, so
+    // in-process consumers miss a run-completed/failed/etc. notification).
+    // Only suppress the emit when SET definitively returns null (confirmed
+    // prior emit — key exists, Redis is healthy).
     const markerKey = `kf:run-terminal-emitted:${flowRunId}`;
-    const acquired = await this.redis.set(markerKey, '1', 'PX', TERMINAL_EMIT_TTL_MS, 'NX');
+    let acquired: string | null;
+    try {
+      acquired = await this.redis.set(markerKey, '1', 'PX', TERMINAL_EMIT_TTL_MS, 'NX');
+    } catch {
+      this.log.warn('emit-once marker unavailable (Redis error) — emitting anyway (fail-open)', { flowRunId });
+      acquired = 'OK'; // treat as first emit
+    }
     if (!acquired) {
       // Duplicate POST from a runner retry — respond idempotently without re-emitting.
       this.log.log(`terminal POST duplicate (emit-once marker present): flowRunId=${flowRunId} status=${body.status} — skipping re-emit`);

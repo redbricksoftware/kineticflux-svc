@@ -75,9 +75,9 @@ export function xdel(redis: Redis, key: string, ...ids: string[]): Promise<numbe
  * Returns the number of entries acknowledged.
  */
 export function xack(redis: Redis, key: string, group: string, ...ids: string[]): Promise<number> {
-  // ioredis does expose .xack properly, but some builds expose it as a method
-  // that rejects non-string arguments in its overloads. Cast through the
-  // variadic shape to match actual runtime behaviour.
-  const fn = (redis as unknown as { xack: (key: string, group: string, ...ids: string[]) => Promise<number> }).xack;
-  return fn.call(redis, key, group, ...ids) as Promise<number>;
+  // ioredis's TypeScript overloads for xack don't expose the variadic signature
+  // cleanly. Bind to get the correct `this` and cast to the known variadic shape
+  // — same pattern as the other helpers in this file (no `as unknown as`).
+  const fn = redis.xack.bind(redis) as (key: string, group: string, ...ids: string[]) => Promise<number>;
+  return fn(key, group, ...ids);
 }

@@ -149,12 +149,12 @@ export class SignedUrlService implements OnModuleDestroy {
     // Use the cached client for this config combination so that a single
     // listForRun (up to 200 artifacts) reuses one client rather than creating
     // 200 ephemeral clients that are never destroyed. Cache key captures all
-    // dimensions that affect socket routing: region, endpoint, and credential
-    // identity (accessKeyId). secretAccessKey is NOT in the key — it rotates
-    // independently and we'd need to evict on rotation, which we don't do.
-    // Worst-case: a key rotation causes the cached client to use a stale
-    // credential until module restart; acceptable for the presign + delete use.
-    const cacheKey = `${region}|${ref.endpoint ?? ''}|${creds.accessKeyId}`;
+    // dimensions that affect socket routing: region, endpoint, credential
+    // identity (accessKeyId), and a short secret discriminator (last 8 chars
+    // of secretAccessKey). The secret suffix means a credential rotation
+    // automatically evicts the stale client on the next request — no pod
+    // restart required. The suffix is NOT logged anywhere.
+    const cacheKey = `${region}|${ref.endpoint ?? ''}|${creds.accessKeyId}|${creds.secretAccessKey.slice(-8)}`;
     let s3 = this.s3ClientCache.get(cacheKey);
     if (!s3) {
       s3 = new S3Client({

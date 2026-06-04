@@ -267,15 +267,20 @@ describe('RunsReconcilerService', () => {
       expect(result).toEqual({ reEnqueuedCount: 0, failedCount: 0 });
     });
 
-    it('query uses cross-org WHERE status=QUEUED AND enqueuedAt < threshold', async () => {
+    it('query uses cross-org WHERE status=QUEUED AND enqueuedAt < threshold AND executionTargetAgentId IS NULL', async () => {
       queryBuilder.getMany.mockResolvedValueOnce([]);
 
       await service.reconcileStaleQueuedRuns();
 
       expect(queryBuilder.where).toHaveBeenCalledWith('run.status = :status', { status: RunStatusENUM.QUEUED });
-      const andWhereCall = queryBuilder.andWhere.mock.calls[0] as [string, { threshold: unknown }];
-      expect(andWhereCall[0]).toContain('enqueuedAt');
-      expect(andWhereCall[1].threshold).toBeInstanceOf(Date);
+      // andWhere calls: [0]=enqueuedAt threshold, [1]=executionTargetAgentId IS NULL
+      const andWhereCalls = queryBuilder.andWhere.mock.calls as [string, unknown?][];
+      const enqueuedAtCall = andWhereCalls.find(([sql]) => sql.includes('enqueuedAt'));
+      expect(enqueuedAtCall).toBeDefined();
+      expect((enqueuedAtCall as [string, { threshold: unknown }])[1].threshold).toBeInstanceOf(Date);
+      // agent-dispatched runs are excluded — owned by agentDispatcher.sweep
+      const agentExcludeCall = andWhereCalls.find(([sql]) => sql.includes('executionTargetAgentId') && sql.includes('IS NULL'));
+      expect(agentExcludeCall).toBeDefined();
     });
 
     it('processes multiple stale QUEUED runs, re-enqueueing each', async () => {
