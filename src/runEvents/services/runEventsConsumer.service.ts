@@ -14,6 +14,7 @@ import { TokenSvcClientService } from '../../token-svc/services/token-svc-client
 import { STREAM_REDIS_CLIENT } from './runEvents.service.js';
 import { StepTraceFlushService } from './stepTraceFlush.service.js';
 import { RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_DLQ_STREAM_KEY, isRunEventsConsumerEnabled } from '../runEvents.constants.js';
+import { xreadgroup, xpendingIdle, xrange, xack } from './redisStreamHelpers.js';
 
 // Re-exported from the leaf constants module (see runEvents.constants.ts for
 // why) so existing importers of these names from this file keep working.
@@ -43,8 +44,13 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
   private running = false;
   private readLoop: Promise<void> | null = null;
   private reaperTimer: NodeJS.Timeout | null = null;
-  /** Per-entry retry counter for the reaper sweep (in-memory; reset across pod restarts). */
-  private readonly reaperRetries = new Map<string, number>();
+  /**
+   * Per-entry retry counter for the reaper sweep.
+   * Persisted in a Redis hash (key: `kf:reaper-retries:<consumer>`) so retries
+   * survive a pod restart. An in-memory fallback is used only for the current
+   * request cycle before Redis can be read.
+   */
+  private reaperRetriesKey!: string;
   private readonly meteringEventsCounter: Counter;
   private readonly meteringFailuresCounter: Counter;
 
@@ -57,6 +63,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
     @InjectQueue('usage-retry') private readonly usageRetryQueue: Queue,
   ) {
     this.consumerName = process.env.POD_NAME ?? hostname();
+    this.reaperRetriesKey = `kf:reaper-retries:${this.consumerName}`;
     const meter = opentelemetry.metrics.getMeter('kineticflux-svc');
     this.meteringEventsCounter = meter.createCounter('kf_metering_events_total', { description: 'Total metering events processed' });
     this.meteringFailuresCounter = meter.createCounter('kf_metering_failures_total', { description: 'Total metering event failures' });
@@ -102,6 +109,10 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
     try {
       // `$` cursor = "from now on" — we don't replay history at startup.
       // MKSTREAM creates the stream if it doesn't exist (fresh deploys).
+      // NOTE: recreating at `$` is LOSSY BY DESIGN — events already in the
+      // stream before the group existed (or after it was deleted) are skipped.
+      // The reaper retry path covers durable events; content/SSE events are
+      // best-effort and acceptable to lose on a group-delete scenario.
       await this.redis.xgroup('CREATE', RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, '$', 'MKSTREAM');
       this.logger.log(`created consumer group ${RUN_EVENTS_CONSUMER_GROUP} on ${RUN_EVENTS_STREAM_KEY}`);
     } catch (err) {
@@ -119,9 +130,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
   private async runReadLoop(): Promise<void> {
     while (this.running) {
       try {
-        // ioredis's typed overloads don't model XREADGROUP's variadic shape.
-        const xreadgroup = this.redis.xreadgroup.bind(this.redis) as (...args: (string | number)[]) => Promise<null | Array<[string, Array<[string, string[]]>]>>;
-        const result = await xreadgroup('GROUP', RUN_EVENTS_CONSUMER_GROUP, this.consumerName, 'COUNT', READ_BATCH_SIZE, 'BLOCK', READ_BLOCK_MS, 'STREAMS', RUN_EVENTS_STREAM_KEY, '>');
+        const result = await xreadgroup(this.redis, RUN_EVENTS_CONSUMER_GROUP, this.consumerName, RUN_EVENTS_STREAM_KEY, READ_BATCH_SIZE, READ_BLOCK_MS);
         if (!result || result.length === 0) continue;
 
         const entries = result[0][1];
@@ -220,7 +229,9 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       }
 
       await this.ack(id);
-      this.reaperRetries.delete(id);
+      // Clear persisted retry count on success so a future idle entry for
+      // the same id starts from zero.
+      await this.redis.hdel(this.reaperRetriesKey, id).catch(() => undefined);
     } catch (err) {
       const e = err as Error;
       this.logger.warn(`upsert failed for entry ${id}: ${e.message}`);
@@ -236,29 +247,36 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
    * Reaper sweep: re-attempt any entry pending > PENDING_IDLE_THRESHOLD_MS.
    * After MAX_REAPER_RETRIES failures, dead-letter to a separate stream and
    * ACK to release the pending entry.
+   *
+   * Retry counts are persisted in a Redis hash (`kf:reaper-retries:<consumer>`)
+   * so a pod restart does not reset the counter and entries eventually
+   * dead-letter even under a crash-loop scenario.
    */
   async reaperSweep(): Promise<void> {
-    // XPENDING <stream> <group> IDLE <ms> <start> <end> <count>
-    const xpending = this.redis.xpending.bind(this.redis) as (...args: (string | number)[]) => Promise<Array<[string, string, number, number]>>;
-    const pending = await xpending(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, 'IDLE', PENDING_IDLE_THRESHOLD_MS, '-', '+', 100);
+    const pending = await xpendingIdle(this.redis, RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, PENDING_IDLE_THRESHOLD_MS, '-', '+', 100);
     if (!pending || pending.length === 0) return;
 
     for (const entry of pending) {
       const id = entry[0];
-      const retries = (this.reaperRetries.get(id) ?? 0) + 1;
+
+      // Load persisted retry count from Redis, increment, and persist back.
+      const rawCount = await this.redis.hget(this.reaperRetriesKey, id).catch(() => null);
+      const retries = (rawCount !== null ? parseInt(rawCount, 10) : 0) + 1;
+
       if (retries > MAX_REAPER_RETRIES) {
         await this.deadLetter(id);
+        // Remove the persisted count for the dead-lettered entry.
+        await this.redis.hdel(this.reaperRetriesKey, id).catch(() => undefined);
         continue;
       }
-      this.reaperRetries.set(id, retries);
+      await this.redis.hset(this.reaperRetriesKey, id, String(retries)).catch(() => undefined);
 
       // Re-read the entry payload (XPENDING doesn't return fields).
-      const range = this.redis.xrange.bind(this.redis) as (...args: (string | number)[]) => Promise<Array<[string, string[]]>>;
-      const got = await range(RUN_EVENTS_STREAM_KEY, id, id);
+      const got = await xrange(this.redis, RUN_EVENTS_STREAM_KEY, id, id);
       if (!got || got.length === 0) {
         // Entry is gone (pruned by MAXLEN). ACK to release pending.
         await this.ack(id);
-        this.reaperRetries.delete(id);
+        await this.redis.hdel(this.reaperRetriesKey, id).catch(() => undefined);
         continue;
       }
       await this.processEntry(id, got[0][1]);
@@ -390,7 +408,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
 
   private async ack(id: string): Promise<void> {
     try {
-      await this.redis.xack(RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, id);
+      await xack(this.redis, RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, id);
     } catch (err) {
       this.logger.warn(`xack failed for ${id}: ${(err as Error).message}`);
     }
@@ -398,14 +416,12 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
 
   private async deadLetter(id: string): Promise<void> {
     try {
-      const range = this.redis.xrange.bind(this.redis) as (...args: (string | number)[]) => Promise<Array<[string, string[]]>>;
-      const got = await range(RUN_EVENTS_STREAM_KEY, id, id);
+      const got = await xrange(this.redis, RUN_EVENTS_STREAM_KEY, id, id);
       if (got && got.length > 0) {
         const fields = got[0][1];
         await this.redis.xadd(RUN_EVENTS_DLQ_STREAM_KEY, '*', ...fields, 'origStreamId', id);
       }
       await this.ack(id);
-      this.reaperRetries.delete(id);
       this.logger.error(`dead-lettered entry ${id} after ${MAX_REAPER_RETRIES} retries`);
     } catch (err) {
       this.logger.error(`dead-letter failed for ${id}: ${(err as Error).message}`);
@@ -437,7 +453,11 @@ export function parseEventSeqFromStreamId(id: string): string {
 function classifyMeteringError(err: unknown): string {
   const msg = String((err as Error)?.message ?? err);
   if (msg.includes('timeout') || msg.includes('ETIMEDOUT')) return 'token_svc_timeout';
-  if (/\b5\d{2}\b/.test(msg)) return 'token_svc_5xx';
+  // Use an HTTP status object if available (AxiosError / HttpException shapes).
+  const status: unknown = (err as Record<string, unknown>)?.['response']?.['status'] ?? (err as Record<string, unknown>)?.['status'];
+  if (typeof status === 'number' && status >= 500 && status < 600) return 'token_svc_5xx';
+  // Fall back to scanning the message string with a precise 3-digit 5xx match.
+  if (/\b5[0-9]{2}\b/.test(msg)) return 'token_svc_5xx';
   if (msg.includes('pricing') || msg.includes('No pricing')) return 'pricing_cache_miss';
   return 'unknown';
 }

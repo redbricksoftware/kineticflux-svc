@@ -467,7 +467,7 @@ describe('RunsEnqueueService', () => {
 
       await service.enqueuePartial({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'vertex-A' });
 
-      const saved = runsRepo.save.mock.calls[0][0] as Partial<FlowRun>;
+      const saved = savedFlowRun();
       expect(saved.flowVersionId).toBe(DRAFT_VERSION_ID);
     });
   });
@@ -772,7 +772,7 @@ describe('RunsEnqueueService', () => {
         reuseStrategy: 'REUSE',
       });
 
-      const saved = runsRepo.save.mock.calls[0][0] as Partial<FlowRun>;
+      const saved = savedFlowRun();
       expect(saved.seedOutputs).toMatchObject({ A: { value: 1 }, B: { value: 2 } });
       expect(saved.parentFlowRunId).toBe(priorRunId);
     });
@@ -789,7 +789,7 @@ describe('RunsEnqueueService', () => {
         reuseStrategy: 'RERUN_ALL',
       });
 
-      const saved = runsRepo.save.mock.calls[0][0] as Partial<FlowRun>;
+      const saved = savedFlowRun();
       expect(saved.seedOutputs).toBeNull();
     });
   });

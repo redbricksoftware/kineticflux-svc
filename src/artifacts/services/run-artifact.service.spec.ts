@@ -13,6 +13,7 @@ import { RunArtifactService } from './run-artifact.service.js';
 // Typed mock bags so unbound-method does not fire and `.mock.calls` reads typed.
 interface WriteRepoMock {
   save: jest.Mock<Promise<RunArtifact[]>, [RunArtifact[]]>;
+  upsert: jest.Mock;
   delete: jest.Mock;
   find: jest.Mock<Promise<RunArtifact[]>, [FindManyOptions<RunArtifact>?]>;
   findOne: jest.Mock;
@@ -76,6 +77,7 @@ describe('RunArtifactService', () => {
   beforeEach(async () => {
     writeRepo = {
       save: jest.fn() as WriteRepoMock['save'],
+      upsert: jest.fn().mockResolvedValue(undefined),
       delete: jest.fn(),
       find: jest.fn() as WriteRepoMock['find'],
       findOne: jest.fn(),
@@ -128,14 +130,16 @@ describe('RunArtifactService', () => {
       };
 
       const saved = [makeArtifact()];
-      writeRepo.save.mockResolvedValue(saved);
+      // createBatch: upsert non-sentinel rows, then find() to re-read stable PKs.
+      writeRepo.upsert.mockResolvedValue(undefined);
+      writeRepo.find.mockResolvedValue(saved);
 
       const result = await service.createBatch(ORG_A, RUN_ID, [dto]);
 
-      expect(writeRepo.save).toHaveBeenCalledTimes(1);
-      const savedRow = writeRepo.save.mock.calls[0][0][0] as Partial<RunArtifact>;
-      expect(savedRow.organizationId).toBe(ORG_A);
-      expect(savedRow.flowRunId).toBe(RUN_ID);
+      expect(writeRepo.upsert).toHaveBeenCalledTimes(1);
+      const [upsertedRows] = writeRepo.upsert.mock.calls[0] as [Array<Partial<RunArtifact>>, unknown];
+      expect(upsertedRows[0].organizationId).toBe(ORG_A);
+      expect(upsertedRows[0].flowRunId).toBe(RUN_ID);
 
       expect(events.emit).toHaveBeenCalledTimes(1);
       expect(events.emit).toHaveBeenCalledWith(
@@ -163,7 +167,8 @@ describe('RunArtifactService', () => {
       };
 
       const saved = [makeArtifact({ runArtifactId: 'id1' }), makeArtifact({ runArtifactId: 'id2' })];
-      writeRepo.save.mockResolvedValue(saved);
+      writeRepo.upsert.mockResolvedValue(undefined);
+      writeRepo.find.mockResolvedValue(saved);
 
       await service.createBatch(ORG_A, RUN_ID, [dto as unknown as CreateRunArtifactDTO, { ...dto } as unknown as CreateRunArtifactDTO]);
       expect(events.emit).toHaveBeenCalledTimes(2);
@@ -183,14 +188,16 @@ describe('RunArtifactService', () => {
         checksum: 'abc',
         metadata: oversized,
       };
-      writeRepo.save.mockResolvedValue([makeArtifact()]);
+      writeRepo.upsert.mockResolvedValue(undefined);
+      writeRepo.find.mockResolvedValue([makeArtifact()]);
 
       await service.createBatch(ORG_A, RUN_ID, [dto]);
 
-      const savedRows = writeRepo.save.mock.calls[0][0] as Array<{ metadataJson: unknown }>;
-      expect(savedRows[0].metadataJson).toMatchObject({ truncated: true });
+      // upsert receives the built rows; check the metadataJson shape on the first arg.
+      const [upsertedRows] = writeRepo.upsert.mock.calls[0] as [Array<{ metadataJson: unknown }>, unknown];
+      expect(upsertedRows[0].metadataJson).toMatchObject({ truncated: true });
       // Must NOT be silently dropped to null.
-      expect(savedRows[0].metadataJson).not.toBeNull();
+      expect(upsertedRows[0].metadataJson).not.toBeNull();
     });
 
     it('stores metadata as-is when under the 8 KB cap (M17)', async () => {
@@ -207,12 +214,13 @@ describe('RunArtifactService', () => {
         checksum: 'abc',
         metadata: small,
       };
-      writeRepo.save.mockResolvedValue([makeArtifact()]);
+      writeRepo.upsert.mockResolvedValue(undefined);
+      writeRepo.find.mockResolvedValue([makeArtifact()]);
 
       await service.createBatch(ORG_A, RUN_ID, [dto]);
 
-      const savedRows = writeRepo.save.mock.calls[0][0] as Array<{ metadataJson: unknown }>;
-      expect(savedRows[0].metadataJson).toEqual(small);
+      const [upsertedRows] = writeRepo.upsert.mock.calls[0] as [Array<{ metadataJson: unknown }>, unknown];
+      expect(upsertedRows[0].metadataJson).toEqual(small);
     });
   });
 

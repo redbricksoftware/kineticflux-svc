@@ -92,7 +92,13 @@ export class PayloadOffloadService {
    *   3. assert the `<orgId>` segment equals the calling org.
    * Any deviation throws 403 BEFORE any S3 call.
    */
-  private keyForOrg(organizationId: string, uri: string): string {
+  /**
+   * Parse the S3 key from a `$ref` URI and assert it belongs to both
+   * `organizationId` AND `flowRunId`. The runId binding prevents a caller
+   * with access to the correct org from addressing another run's payload
+   * within that org (IDOR tightening).
+   */
+  private keyForOrg(organizationId: string, uri: string, flowRunId?: string): string {
     const prefix = `s3://${this.bucket}/`;
     if (typeof uri !== 'string' || !uri.startsWith(prefix)) {
       throw new ForbiddenException({ code: 'PAYLOAD_OFFLOAD_REF_INVALID', message: 'Offloaded payload reference is not recognized.' });
@@ -100,7 +106,7 @@ export class PayloadOffloadService {
     const key = uri.slice(prefix.length);
     // Strict shape: payloads/<org>/<run>/<inputs|result>.json.gz. Segment class
     // [A-Za-z0-9_-]+ excludes '/' and '.', so a '..' traversal segment can never match.
-    const match = /^payloads\/([A-Za-z0-9_-]+)\/[A-Za-z0-9_-]+\/(?:inputs|result)\.json\.gz$/.exec(key);
+    const match = /^payloads\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)\/(?:inputs|result)\.json\.gz$/.exec(key);
     if (!match) {
       throw new ForbiddenException({ code: 'PAYLOAD_OFFLOAD_REF_INVALID', message: 'Offloaded payload reference is not recognized.' });
     }
@@ -108,28 +114,35 @@ export class PayloadOffloadService {
       this.log.warn(`payload-offload ref org mismatch: caller org=${organizationId} ref org=${match[1]}`);
       throw new ForbiddenException({ code: 'PAYLOAD_OFFLOAD_REF_ORG_MISMATCH', message: 'Offloaded payload does not belong to this organization.' });
     }
+    if (flowRunId !== undefined && match[2] !== flowRunId) {
+      this.log.warn(`payload-offload ref run mismatch: caller runId=${flowRunId} ref runId=${match[2]}`);
+      throw new ForbiddenException({ code: 'PAYLOAD_OFFLOAD_REF_RUN_MISMATCH', message: 'Offloaded payload does not belong to this run.' });
+    }
     return key;
   }
 
-  async resolve(organizationId: string, ref: { [OFFLOAD_REF_KEY]: string; sizeBytes: number }): Promise<unknown> {
+  async resolve(organizationId: string, ref: { [OFFLOAD_REF_KEY]: string; sizeBytes: number }, flowRunId?: string): Promise<unknown> {
     if (!this.client || !this.bucket) {
       throw new Error('Payload offload not configured');
     }
 
-    const key = this.keyForOrg(organizationId, ref[OFFLOAD_REF_KEY]);
+    const key = this.keyForOrg(organizationId, ref[OFFLOAD_REF_KEY], flowRunId);
 
     const resp = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
-    const body = await resp.Body!.transformToByteArray();
+    if (!resp.Body) {
+      throw new Error(`S3 GetObject returned no body for payload offload key=${key}`);
+    }
+    const body = await resp.Body.transformToByteArray();
     const decompressed = gunzipSync(Buffer.from(body));
     return JSON.parse(decompressed.toString());
   }
 
-  async presignedUrl(organizationId: string, ref: { [OFFLOAD_REF_KEY]: string }): Promise<string> {
+  async presignedUrl(organizationId: string, ref: { [OFFLOAD_REF_KEY]: string }, flowRunId?: string): Promise<string> {
     if (!this.client || !this.bucket) {
       throw new Error('Payload offload not configured');
     }
 
-    const key = this.keyForOrg(organizationId, ref[OFFLOAD_REF_KEY]);
+    const key = this.keyForOrg(organizationId, ref[OFFLOAD_REF_KEY], flowRunId);
 
     return getSignedUrl(this.client, new GetObjectCommand({ Bucket: this.bucket, Key: key }), { expiresIn: 300 });
   }

@@ -2,7 +2,7 @@ import { InjectQueue } from '@nestjs/bullmq';
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowRunKindENUM, FlowVersion, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
-import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
+import type { ComponentManifestDTO, FlowGraph } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
 
 const MANIFEST_BY_ID: ReadonlyMap<string, ComponentManifestDTO> = new Map(ALL_MANIFESTS.map((m) => [m.componentId, m] as const));
@@ -11,12 +11,16 @@ const MANIFEST_BY_ID: ReadonlyMap<string, ComponentManifestDTO> = new Map(ALL_MA
  * Returns true iff the flow graph contains at least one component node whose
  * manifest declares a costContract (LLM, agent, embedding, data-mapper, etc.).
  * Only flows that are cost-incurring need to pass the budget gate.
+ *
+ * Accepts `FlowGraph` (the authoritative shared-dto type) rather than `unknown`
+ * to avoid the inline structural cast.
  */
-function graphHasCostIncurringComponent(data: unknown): boolean {
-  const nodes = (data as { nodes?: Array<{ type?: string; data?: { componentId?: string } }> } | null)?.nodes ?? [];
+function graphHasCostIncurringComponent(data: FlowGraph): boolean {
+  const nodes = data.nodes ?? [];
   for (const n of nodes) {
     if (n.type !== COMPONENT_NODE_TYPE) continue;
-    const id = n.data?.componentId;
+    // FlowNodeData is Record<string, unknown>; componentId is a well-known key.
+    const id = typeof n.data['componentId'] === 'string' ? n.data['componentId'] : undefined;
     if (id && MANIFEST_BY_ID.get(id)?.costContract != null) return true;
   }
   return false;
@@ -118,6 +122,10 @@ export interface KickoffTransactionInput {
   flowSnapshot: object;
   flowVersionId?: string;
   executionTargetAgentId?: string | null;
+  /** Partial-run fields — omit for full runs. */
+  kind?: FlowRunKindENUM;
+  targetVertexId?: string | null;
+  seedOutputs?: Record<string, unknown> | null;
 }
 
 @Injectable()
@@ -270,6 +278,10 @@ export class RunsEnqueueService {
         timeoutSeconds: input.timeoutSeconds ?? null,
         enqueueNonce,
         executionTargetAgentId: input.executionTargetAgentId ?? null,
+        // Partial-run fields (only set when provided)
+        ...(input.kind !== undefined ? { kind: input.kind } : {}),
+        ...(input.targetVertexId !== undefined ? { targetVertexId: input.targetVertexId } : {}),
+        ...(input.seedOutputs !== undefined ? { seedOutputs: input.seedOutputs } : {}),
       }),
     );
 
@@ -364,32 +376,32 @@ export class RunsEnqueueService {
       }
     }
 
-    const enqueueNonce = randomUUID();
-    const run = await this.runsRepo.save(
-      this.runsRepo.create({
+    // Route through the shared transaction helper so the FlowRun commit and the
+    // queue.add happen in the same atomic pattern as enqueue(): the row is never
+    // committed without a subsequent queue.add attempt, and the boot-time
+    // reconciler handles the case where queue.add fails post-commit.
+    const { run, queueDescriptor } = await this.dataSource.transaction((em) =>
+      this.kickoffWithinTransaction(em, {
         organizationId: input.organizationId,
         flowId: input.flowId,
-        actorUserId: input.actorUserId ?? null,
-        parentFlowRunId,
-        status: RunStatusENUM.QUEUED,
         triggeredBy: RunTriggerENUM.MANUAL_UI,
-        priorityTier: tier,
+        triggerId: null,
+        actorUserId: input.actorUserId,
+        parentFlowRunId: parentFlowRunId ?? undefined,
         inputs: {},
+        priorityTier: tier,
+        maxRetries,
+        timeoutSeconds: input.timeoutSeconds,
         flowSnapshot: graphData,
         flowVersionId: targetVersionId,
+        executionTargetAgentId: flow.executionTargetAgentId ?? null,
         kind: FlowRunKindENUM.PARTIAL,
         targetVertexId: input.targetVertexId,
         seedOutputs,
-        attempt: 1,
-        maxRetries,
-        autoRetry: true,
-        timeoutSeconds: input.timeoutSeconds ?? null,
-        enqueueNonce,
-        executionTargetAgentId: flow.executionTargetAgentId ?? null,
       }),
     );
 
-    await this.enqueueRun({ flowRunId: run.flowRunId, tier, enqueueNonce, executionTargetAgentId: flow.executionTargetAgentId });
+    await this.enqueueRun(queueDescriptor);
     this.log.log(`enqueuePartial queued flowRun=${run.flowRunId} queue=${tier} target=${input.targetVertexId} seedVertices=${seedOutputs ? Object.keys(seedOutputs).length : 0}`);
 
     await this.events.sendMessage('run.partial_enqueued', {

@@ -38,6 +38,14 @@ export class RunsCancelService {
     const previousStatus = run.status;
 
     // Cover the RUNNING case: worker subscribes to this channel and aborts.
+    // If the worker pod is already dead the publish is a no-op and the run
+    // stays RUNNING until the startup reconciler (RunsReconcilerService.
+    // reconcileStaleRunningRuns) flips it to FAILED after the heartbeat
+    // threshold (~5 min). The run therefore appears RUNNING for up to 5 min
+    // after a dead-worker cancel request — this is a known/accepted window.
+    // A richer fix (record `cancelRequestedAt` + resolve to CANCELLED in the
+    // reconciler) is deferred to a future spec because the user-visible impact
+    // is minimal (the row goes FAILED not CANCELLED after at most 5 min).
     // Publish on the queue that owns the run's priority tier so the correct
     // Redis connection receives the message (future-proofs per-tier Redis
     // splits; today all tiers share one instance but the semantics are

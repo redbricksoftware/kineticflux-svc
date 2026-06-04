@@ -105,7 +105,7 @@ describe('RunEventsService', () => {
 
       // The shared stream key, not a per-run key. Default cursor is '0'
       // (start of stream) — see service comments for rationale.
-      expect(redis.xread).toHaveBeenCalledWith('BLOCK', '30000', 'COUNT', '50', 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, '0');
+      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 30000, 'COUNT', 50, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, '0');
       expect(res.write).toHaveBeenCalledWith(`id: 1-1\nevent: run-finished\ndata: ${runFinishedPayload}\n\n`);
       expect(res.end).toHaveBeenCalled();
     });
@@ -127,8 +127,50 @@ describe('RunEventsService', () => {
       await svc.pipeStream(orgId, flowRunId, lastEventId, res as unknown as Response);
 
       // Verify the cursor passed to XREAD was lastEventId, on the shared key
-      expect(redis.xread).toHaveBeenCalledWith('BLOCK', '30000', 'COUNT', '50', 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, lastEventId);
+      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 30000, 'COUNT', 50, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, lastEventId);
       expect(res.end).toHaveBeenCalled();
+    });
+
+    it('falls back to cursor "0" when Last-Event-ID has an invalid shape (e.g. injection attempt)', async () => {
+      const orgId = 'org-1';
+      const flowRunId = 'run-bad-cursor';
+      const malformedId = 'not-a-stream-id; XDEL kf:run-events 1-0';
+      const res = makeRes();
+
+      const payload = JSON.stringify({ type: 'run-finished', runId: flowRunId, ts: '', status: 'SUCCEEDED' });
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['1-0', ['event', payload]]]]]);
+
+      await svc.pipeStream(orgId, flowRunId, malformedId, res as unknown as Response);
+
+      // Cursor should have been reset to '0', not the malformed value
+      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 30000, 'COUNT', 50, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, '0');
+    });
+
+    it('falls back to cursor "0" when Last-Event-ID is an empty string', async () => {
+      const orgId = 'org-1';
+      const flowRunId = 'run-empty-cursor';
+      const res = makeRes();
+
+      const payload = JSON.stringify({ type: 'run-finished', runId: flowRunId, ts: '', status: 'SUCCEEDED' });
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['1-0', ['event', payload]]]]]);
+
+      await svc.pipeStream(orgId, flowRunId, '', res as unknown as Response);
+
+      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 30000, 'COUNT', 50, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, '0');
+    });
+
+    it('accepts a valid multi-digit stream id as the cursor (1748392847123-42)', async () => {
+      const orgId = 'org-1';
+      const flowRunId = 'run-valid-cursor';
+      const validId = '1748392847123-42';
+      const res = makeRes();
+
+      const payload = JSON.stringify({ type: 'run-finished', runId: flowRunId, ts: '', status: 'SUCCEEDED' });
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['1748392847124-0', ['event', payload]]]]]);
+
+      await svc.pipeStream(orgId, flowRunId, validId, res as unknown as Response);
+
+      expect(redis.xread).toHaveBeenCalledWith('BLOCK', 30000, 'COUNT', 50, 'STREAMS', SHARED_RUN_EVENTS_STREAM_KEY, validId);
     });
 
     it('terminates the loop on run-finished event', async () => {

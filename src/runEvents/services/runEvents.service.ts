@@ -1,4 +1,4 @@
-import { ForbiddenException, Inject, Injectable } from '@nestjs/common';
+import { ForbiddenException, Inject, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import type { Response } from 'express';
@@ -13,6 +13,13 @@ import type { RunEvent } from '@kineticflux/shared-dto';
 import { RUN_EVENTS_STREAM_KEY } from '../runEvents.constants.js';
 import { redactSecrets } from '@kineticflux/runner/dist/engine/content-blocks/redactor.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
+import { xread as xreadHelper } from './redisStreamHelpers.js';
+// Re-export so streamToPubSubBridge can share the already-loaded runner module
+// rather than importing runner a second time (avoids duplicate module load cost).
+export { redactSecrets };
+
+/** Validates a Redis Stream ID shape: <ms>-<seq> (e.g. 1748392847123-42). */
+const STREAM_ID_RE = /^\d+-\d+$/;
 
 export const IB_REDIS_CLIENT = 'IB_REDIS_CLIENT';
 export const STREAM_REDIS_CLIENT = 'STREAM_REDIS_CLIENT';
@@ -28,6 +35,7 @@ const PER_ORG_CONCURRENT_LIMIT = Number(process.env.SSE_PER_ORG_LIMIT ?? 50);
 
 @Injectable()
 export class RunEventsService {
+  private readonly logger = new Logger(RunEventsService.name);
   // Tracks the number of live SSE connections per org on this pod.
   // In-process map; a second pod would have its own counter.
   private readonly orgConnections = new Map<string, number>();
@@ -83,15 +91,18 @@ export class RunEventsService {
       // Default cursor is '0' — start from the beginning of the shared stream
       // and let the runId filter drop other runs' entries. The MAXLEN bound on
       // the shared stream caps the worst-case scan; in steady state the
-      // filter is cheap. With a Last-Event-ID, we resume from that cursor.
-      let cursor = lastEventId ?? '0';
+      // filter is cheap. With a Last-Event-ID that matches the stream-id shape
+      // (<ms>-<seq>), we resume from that cursor; invalid shapes are rejected
+      // and fall back to '0' to prevent injection into the XREAD command.
+      const validatedLastEventId = lastEventId && STREAM_ID_RE.test(lastEventId) ? lastEventId : undefined;
+      if (lastEventId && !validatedLastEventId) {
+        this.logger.warn(`SSE: invalid Last-Event-ID shape '${lastEventId}' — falling back to cursor 0`);
+      }
+      let cursor = validatedLastEventId ?? '0';
       const startedAt = Date.now();
 
       while (!res.writableEnded && Date.now() - startedAt < IDLE_TIMEOUT_MS) {
-        // XREAD BLOCK <ms> COUNT <n> STREAMS <stream> <cursor>
-        // ioredis's typed overloads don't model the BLOCK+COUNT variadic call.
-        const xread = this.redis.xread.bind(this.redis) as (...args: (string | number)[]) => Promise<null | Array<[string, Array<[string, string[]]>]>>;
-        const result = await xread('BLOCK', '30000', 'COUNT', '50', 'STREAMS', streamKey, cursor);
+        const result = await xreadHelper(this.redis, streamKey, cursor, 50, 30000);
 
         if (!result) continue;
 

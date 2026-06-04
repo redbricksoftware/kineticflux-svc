@@ -10,6 +10,7 @@ import { S3ArtifactStore } from '../../artifacts/services/s3-artifact-store.serv
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
 import { STREAM_REDIS_CLIENT } from './runEvents.service.js';
 import { RUN_EVENTS_STREAM_KEY } from '../runEvents.constants.js';
+import { xrange, xdel } from './redisStreamHelpers.js';
 
 /**
  * Flushes content-block events for a completed run into a JSONL artifact.
@@ -52,10 +53,20 @@ export class StepTraceFlushService {
       return;
     }
 
-    // Step 2: XRANGE the shared stream, parse, filter to content events for THIS run.
-    // The svc uses a single shared stream (all runs), so we must filter by runId.
-    const xrange = this.redis.xrange.bind(this.redis) as (...args: (string | number)[]) => Promise<Array<[string, string[]]>>;
-    const entries = await xrange(RUN_EVENTS_STREAM_KEY, '-', '+');
+    // Step 2: XRANGE the shared stream bounded to the run's approximate start.
+    // The svc uses a single shared stream (all runs); scanning '-' to '+' would
+    // be O(total-stream). Instead, use the run's enqueuedAt timestamp (ms epoch)
+    // as the lower XRANGE bound: stream IDs are '<ms>-<seq>', so '<enqueuedMs>-0'
+    // skips all entries produced before the run started. We still filter by
+    // runId below to drop other runs' concurrent entries in this window.
+    const runRow = await this.flowRunRead.findOne({
+      where: { flowRunId: runId, organizationId },
+      select: { enqueuedAt: true },
+    });
+    // Fall back to '0-0' (scan from stream head) only if the row isn't visible —
+    // this is safe but slower; in normal operation the row is always found.
+    const rangeStart = runRow?.enqueuedAt ? `${runRow.enqueuedAt.getTime()}-0` : '0-0';
+    const entries = await xrange(this.redis, RUN_EVENTS_STREAM_KEY, rangeStart, '+');
 
     const contentEntries: Array<{ id: string; ev: Record<string, unknown> }> = [];
     for (const [id, fields] of entries) {
@@ -118,8 +129,7 @@ export class StepTraceFlushService {
     // Per-id deletion (NOT MINID) so terminal events interleaved in the stream
     // are preserved per spec §7.4.
     const ids = contentEntries.map((c) => c.id);
-    const xdel = this.redis.xdel.bind(this.redis) as (key: string, ...ids: string[]) => Promise<number>;
-    await xdel(RUN_EVENTS_STREAM_KEY, ...ids);
+    await xdel(this.redis, RUN_EVENTS_STREAM_KEY, ...ids);
 
     // Step 8: Emit for the mutation audit consumer.
     this.kfEvents.emit('step_trace.flushed', {

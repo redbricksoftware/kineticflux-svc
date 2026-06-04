@@ -13,7 +13,12 @@ describe('StreamToPubSubBridge', () => {
     publish: jest.Mock;
   };
 
-  beforeEach(async () => {
+  // Compile the NestJS module ONCE per suite (beforeAll) to avoid
+  // accumulating ~170 MB of NestJS/runner heap per test under jest's
+  // VM-modules mode (the original 10 tests used beforeEach which was fine,
+  // but adding ≥13 more tests pushes the per-worker heap over 1 GB). The
+  // beforeEach resets mock call history so each test sees a clean slate.
+  beforeAll(async () => {
     streamRedis = {
       xreadgroup: jest.fn(),
       xgroup: jest.fn().mockResolvedValue('OK'),
@@ -28,6 +33,61 @@ describe('StreamToPubSubBridge', () => {
     }).compile();
 
     bridge = module.get<StreamToPubSubBridge>(StreamToPubSubBridge);
+  });
+
+  beforeEach(() => {
+    // Reset mock call history between tests without re-compiling the module.
+    streamRedis.xreadgroup.mockReset();
+    streamRedis.xgroup.mockReset();
+    streamRedis.xgroup.mockResolvedValue('OK');
+    streamRedis.xack.mockReset();
+    streamRedis.xack.mockResolvedValue(1);
+    publishRedis.publish.mockReset();
+    publishRedis.publish.mockResolvedValue(1);
+  });
+
+  // ---------------------------------------------------------------------------
+  // onModuleInit — consumer group creation (PATTERN-IDEMPOTENT)
+  // ---------------------------------------------------------------------------
+
+  describe('onModuleInit()', () => {
+    afterEach(() => {
+      // Ensure the background poll loop is stopped after each onModuleInit test
+      // so it does not leak into subsequent tests or cause unhandled rejections.
+      bridge.onModuleDestroy();
+    });
+
+    it('creates the consumer group on a fresh deployment (XGROUP CREATE succeeds)', async () => {
+      streamRedis.xgroup.mockResolvedValueOnce('OK');
+      // Let the poll loop return immediately so the background fiber exits cleanly.
+      streamRedis.xreadgroup.mockResolvedValue(null);
+
+      await bridge.onModuleInit();
+
+      expect(streamRedis.xgroup).toHaveBeenCalledWith('CREATE', 'kf:run-events', 'sse-bridge', '$', 'MKSTREAM');
+    });
+
+    it('silently ignores BUSYGROUP error (group already exists — normal restart)', async () => {
+      streamRedis.xgroup.mockRejectedValueOnce(new Error('BUSYGROUP Consumer Group name already exists'));
+      streamRedis.xreadgroup.mockResolvedValue(null);
+
+      // Should not throw
+      await expect(bridge.onModuleInit()).resolves.not.toThrow();
+    });
+
+    it('does not call xgroup when consumer is disabled via RUN_EVENTS_CONSUMER_ENABLED=false', async () => {
+      // isRunEventsConsumerEnabled() reads from env at call time — flip the flag
+      // before the call without creating a second NestJS module.
+      const saved = process.env['RUN_EVENTS_CONSUMER_ENABLED'];
+      process.env['RUN_EVENTS_CONSUMER_ENABLED'] = 'false';
+      try {
+        await bridge.onModuleInit();
+        expect(streamRedis.xgroup).not.toHaveBeenCalled();
+      } finally {
+        if (saved === undefined) delete process.env['RUN_EVENTS_CONSUMER_ENABLED'];
+        else process.env['RUN_EVENTS_CONSUMER_ENABLED'] = saved;
+      }
+    });
   });
 
   describe('poll()', () => {

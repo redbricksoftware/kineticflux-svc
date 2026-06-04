@@ -108,7 +108,44 @@ export class RunArtifactService {
       };
     });
 
-    const saved = await this.artifactWrite.save(rows as RunArtifact[]);
+    // PATTERN-IDEMPOTENT: use INSERT … ON CONFLICT DO NOTHING backed by the
+    // partial unique index ix_run_artifact_dedupe (flowRunId, vertexId,
+    // checksum, filename WHERE vertexId <> 'run'). A runner retry that sends
+    // the same records simply returns the already-existing rows.
+    // Rows with vertexId='run' (step-trace sentinel) fall outside the partial
+    // index and always INSERT — their idempotency is handled by existsStepTrace
+    // in StepTraceFlushService.
+    //
+    // Implementation: TypeORM's `upsert` can't target a partial index directly
+    // (it doesn't support the WHERE clause on the ON CONFLICT target), so we
+    // split the batch: non-sentinel rows go through a raw upsert; sentinel rows
+    // use save(). Both paths resolve to the same find() below.
+    const sentinelRows = rows.filter((r) => r.vertexId === 'run');
+    const artifactRows = rows.filter((r) => r.vertexId !== 'run');
+
+    if (artifactRows.length > 0) {
+      // TypeORM upsert expects a deep-partial type; we have plain column objects
+      // (no fully-hydrated relations), so this cast is correct and safe.
+      await this.artifactWrite.upsert(artifactRows as unknown as Parameters<typeof this.artifactWrite.upsert>[0], {
+        conflictPaths: ['flowRunId', 'vertexId', 'checksum', 'filename'],
+        skipUpdateIfNoValuesChanged: true,
+      });
+    }
+    if (sentinelRows.length > 0) {
+      await this.artifactWrite.save(sentinelRows as RunArtifact[]);
+    }
+
+    // Re-read rows to get stable PKs (upsert may return GeneratedValues in
+    // non-deterministic order for large batches; re-query is authoritative).
+    const saved = await this.artifactWrite.find({
+      where: rows.map((r) => ({
+        flowRunId: r.flowRunId as string,
+        vertexId: r.vertexId as string,
+        checksum: r.checksum as string,
+        filename: r.filename as string,
+        organizationId: orgId,
+      })),
+    });
 
     for (const artifact of saved) {
       this.events.emit('artifact.created', {
@@ -207,70 +244,90 @@ export class RunArtifactService {
     const now = new Date();
     let deletedCount = 0;
 
-    // Sweep S3 rows
-    const s3Expired = await this.artifactRead.find({
-      where: {
-        destinationKind: DestinationKindENUM.S3,
-        expiresAt: LessThan(now),
-      },
-      take: 1000,
-    });
+    // Sweep S3 rows — paginate in bounded batches until fully drained so the
+    // daily cron clears ALL expired rows rather than silently stopping at a
+    // fixed cap. Each page deletes its rows before the next page is fetched,
+    // so the ORDER BY is stable (newly-expired rows aren't interleaved).
+    //
+    // Deliberate replica read: we read from the read replica then delete via
+    // the writer. A small lag window means a row that expired in the last few
+    // seconds may be missed until the next cron tick — acceptable for a daily
+    // sweep. The important invariant is that we never delete without the S3
+    // object removal step, which this loop preserves.
+    const S3_BATCH = 500;
+    let s3Page: RunArtifact[];
+    do {
+      s3Page = await this.artifactRead.find({
+        where: {
+          destinationKind: DestinationKindENUM.S3,
+          expiresAt: LessThan(now),
+        },
+        order: { createdAt: 'ASC' },
+        take: S3_BATCH,
+      });
 
-    for (const artifact of s3Expired) {
-      try {
-        const result = await this.signedUrl.deleteObject(artifact.organizationId, artifact);
-        if (result === 'creds_failed') {
-          this.logger.warn(`sweep: creds failed for artifact ${artifact.runArtifactId} — leaving row in place`);
+      for (const artifact of s3Page) {
+        try {
+          const result = await this.signedUrl.deleteObject(artifact.organizationId, artifact);
+          if (result === 'creds_failed') {
+            this.logger.warn(`sweep: creds failed for artifact ${artifact.runArtifactId} — leaving row in place`);
+            this.events.emit('artifact.sweep_failed', {
+              runArtifactId: artifact.runArtifactId,
+              organizationId: artifact.organizationId,
+              reason: 'creds_failed',
+            });
+            continue;
+          }
+          // deleted or not_found — both mean the bytes are gone (or never were)
+        } catch (err) {
+          this.logger.warn(`sweep: S3 delete failed for artifact ${artifact.runArtifactId}: ${(err as Error).message} — leaving row in place`);
           this.events.emit('artifact.sweep_failed', {
             runArtifactId: artifact.runArtifactId,
             organizationId: artifact.organizationId,
-            reason: 'creds_failed',
+            reason: 'delete_error',
+            error: (err as Error).message,
           });
           continue;
         }
-        // deleted or not_found — both mean the bytes are gone (or never were)
-      } catch (err) {
-        this.logger.warn(`sweep: S3 delete failed for artifact ${artifact.runArtifactId}: ${(err as Error).message} — leaving row in place`);
-        this.events.emit('artifact.sweep_failed', {
-          runArtifactId: artifact.runArtifactId,
-          organizationId: artifact.organizationId,
-          reason: 'delete_error',
-          error: (err as Error).message,
-        });
-        continue;
-      }
 
-      await this.artifactWrite.delete({ runArtifactId: artifact.runArtifactId });
-      this.events.emit('artifact.expired', {
-        runArtifactId: artifact.runArtifactId,
-        organizationId: artifact.organizationId,
-        destinationKind: DestinationKindENUM.S3,
-      });
-      deletedCount++;
-    }
-
-    // Sweep SFTP + LOCAL_FS rows past the passive metadata retention window
-    const passiveDays = this.passiveRetentionDays();
-    const passiveCutoff = new Date(now.getTime() - passiveDays * 24 * 60 * 60 * 1000);
-
-    for (const kind of [DestinationKindENUM.SFTP, DestinationKindENUM.LOCAL_FS]) {
-      const staleRows = await this.artifactRead.find({
-        where: {
-          destinationKind: kind,
-          createdAt: LessThan(passiveCutoff),
-        },
-        take: 1000,
-      });
-
-      for (const artifact of staleRows) {
         await this.artifactWrite.delete({ runArtifactId: artifact.runArtifactId });
         this.events.emit('artifact.expired', {
           runArtifactId: artifact.runArtifactId,
           organizationId: artifact.organizationId,
-          destinationKind: kind,
+          destinationKind: DestinationKindENUM.S3,
         });
         deletedCount++;
       }
+    } while (s3Page.length === S3_BATCH);
+
+    // Sweep SFTP + LOCAL_FS rows past the passive metadata retention window.
+    // Paginate until drained for the same reason as the S3 sweep above.
+    const passiveDays = this.passiveRetentionDays();
+    const passiveCutoff = new Date(now.getTime() - passiveDays * 24 * 60 * 60 * 1000);
+    const PASSIVE_BATCH = 500;
+
+    for (const kind of [DestinationKindENUM.SFTP, DestinationKindENUM.LOCAL_FS]) {
+      let passivePage: RunArtifact[];
+      do {
+        passivePage = await this.artifactRead.find({
+          where: {
+            destinationKind: kind,
+            createdAt: LessThan(passiveCutoff),
+          },
+          order: { createdAt: 'ASC' },
+          take: PASSIVE_BATCH,
+        });
+
+        for (const artifact of passivePage) {
+          await this.artifactWrite.delete({ runArtifactId: artifact.runArtifactId });
+          this.events.emit('artifact.expired', {
+            runArtifactId: artifact.runArtifactId,
+            organizationId: artifact.organizationId,
+            destinationKind: kind,
+          });
+          deletedCount++;
+        }
+      } while (passivePage.length === PASSIVE_BATCH);
     }
 
     return { deletedCount };

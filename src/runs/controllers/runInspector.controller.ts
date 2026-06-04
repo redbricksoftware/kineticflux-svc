@@ -29,6 +29,9 @@ export class RunInspectorController {
   @ApiOkResponse({ type: RunVertexOutputDTO, description: 'The vertex output (or null when not yet available).' })
   @ApiNotFoundResponse({ description: 'Run not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
+  // vertexId intentionally omits ParseUUIDPipe: vertex ids are free-form
+  // xyflow node ids (arbitrary strings), not UUIDs. Validation is done inside
+  // RunInspectorService against the stored flowSnapshot.
   getVertexOutput(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Param('vertexId') vertexId: string): Promise<RunVertexOutputDTO> {
     return this.inspector.getVertexOutput(orgId, flowRunId, vertexId);
   }
@@ -45,6 +48,7 @@ export class RunInspectorController {
   @ApiOkResponse({ type: RunVertexInputDTO, description: 'The reconstructed vertex input (or null when the vertex is not in the snapshot).' })
   @ApiNotFoundResponse({ description: 'Run not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
+  // vertexId intentionally omits ParseUUIDPipe: free-form xyflow node id (see above).
   getVertexInput(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Param('vertexId') vertexId: string): Promise<RunVertexInputDTO> {
     return this.inspector.getVertexInput(orgId, flowRunId, vertexId);
   }

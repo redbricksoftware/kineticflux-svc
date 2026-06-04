@@ -12,6 +12,7 @@ import { CaseInsensitiveEmailUnique1780235868000 } from './1780235868000-CaseIns
 import { DurationMsGeneratedColumn1780235869000 } from './1780235869000-DurationMsGeneratedColumn.js';
 import { FlowSoftDeleteToDeletedDate1780235870000 } from './1780235870000-FlowSoftDeleteToDeletedDate.js';
 import { TemplateLifecycle1780235871000 } from './1780235871000-TemplateLifecycle.js';
+import { ArtifactDedupeIndex1780235872000 } from './1780235872000-ArtifactDedupeIndex.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -34,4 +35,5 @@ export const MIGRATIONS = [
   DurationMsGeneratedColumn1780235869000,
   FlowSoftDeleteToDeletedDate1780235870000,
   TemplateLifecycle1780235871000,
+  ArtifactDedupeIndex1780235872000,
 ];

@@ -1,12 +1,17 @@
-import { Body, Controller, HttpCode, Logger, NotFoundException, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, HttpCode, Inject, Logger, NotFoundException, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import type { Redis } from 'ioredis';
 import { FlowRun, PostRunTerminalDTO, RunTerminalEventPayload } from '@kineticflux/shared-dto';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { mapStatusToEventName } from '../runStatusEvent.util.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
+
+/** TTL for the emit-once idempotency marker (24 hours). */
+const TERMINAL_EMIT_TTL_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Internal endpoint posted by the runner-worker after writing a terminal
@@ -34,6 +39,7 @@ export class InternalRunTerminalController {
     // read-modify-write-on-replica anti-pattern as C1.
     @InjectRepository(FlowRun) private readonly runsRepo: Repository<FlowRun>,
     private readonly events: KFEventEmitterV2,
+    @Inject(SHARED_REDIS_CLIENT) private readonly redis: Redis,
   ) {}
 
   @Post(':flowRunId/terminal')
@@ -63,6 +69,19 @@ export class InternalRunTerminalController {
       errorType: body.errorType ?? null,
       errorMessage: body.errorMessage ?? null,
     };
+
+    // PATTERN-IDEMPOTENT: emit-once marker prevents double-emission on runner
+    // retry. SET NX returns 'OK' only when the key did not previously exist —
+    // only the first call proceeds to emit; subsequent retries see null and
+    // return 204 without re-emitting the event. The 24-hour TTL auto-cleans the
+    // marker so storage does not grow unbounded.
+    const markerKey = `kf:run-terminal-emitted:${flowRunId}`;
+    const acquired = await this.redis.set(markerKey, '1', 'PX', TERMINAL_EMIT_TTL_MS, 'NX');
+    if (!acquired) {
+      // Duplicate POST from a runner retry — respond idempotently without re-emitting.
+      this.log.log(`terminal POST duplicate (emit-once marker present): flowRunId=${flowRunId} status=${body.status} — skipping re-emit`);
+      return;
+    }
 
     this.log.log(`terminal POST: flowRunId=${flowRunId} status=${body.status} → emit ${eventName}`);
     await this.events.sendMessage(eventName, payload);

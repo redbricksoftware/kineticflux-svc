@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { DeleteObjectCommand, S3Client } from '@aws-sdk/client-s3';
@@ -34,8 +34,19 @@ export interface S3ClientContext {
 }
 
 @Injectable()
-export class SignedUrlService {
+export class SignedUrlService implements OnModuleDestroy {
   private readonly logger = new Logger(SignedUrlService.name);
+
+  /**
+   * Lazy S3Client cache keyed by a config fingerprint.
+   * A single run's `listForRun` may invoke `mint` up to 200 times — all for
+   * the same connector credentials. Caching avoids creating 200 ephemeral
+   * clients that are never destroyed, each holding an open socket and an
+   * internal interval. Cache is destroyed on module teardown via `onModuleDestroy`.
+   *
+   * Key format: `<region>|<endpoint>|<accessKeyId>` (endpoint empty-string when absent).
+   */
+  private readonly s3ClientCache = new Map<string, S3Client>();
 
   constructor(
     @InjectRepository(ConnectorInstance, 'read')
@@ -44,6 +55,13 @@ export class SignedUrlService {
     private readonly secretRefRead: Repository<SecretRef>,
     private readonly vault: VaultClient,
   ) {}
+
+  onModuleDestroy(): void {
+    for (const client of this.s3ClientCache.values()) {
+      client.destroy();
+    }
+    this.s3ClientCache.clear();
+  }
 
   /**
    * Mint a signed GET URL for an S3 artifact. Returns null if:
@@ -128,11 +146,24 @@ export class SignedUrlService {
       return null;
     }
 
-    const s3 = new S3Client({
-      region,
-      credentials: creds,
-      ...(ref.endpoint ? { endpoint: ref.endpoint, forcePathStyle: true } : {}),
-    });
+    // Use the cached client for this config combination so that a single
+    // listForRun (up to 200 artifacts) reuses one client rather than creating
+    // 200 ephemeral clients that are never destroyed. Cache key captures all
+    // dimensions that affect socket routing: region, endpoint, and credential
+    // identity (accessKeyId). secretAccessKey is NOT in the key — it rotates
+    // independently and we'd need to evict on rotation, which we don't do.
+    // Worst-case: a key rotation causes the cached client to use a stale
+    // credential until module restart; acceptable for the presign + delete use.
+    const cacheKey = `${region}|${ref.endpoint ?? ''}|${creds.accessKeyId}`;
+    let s3 = this.s3ClientCache.get(cacheKey);
+    if (!s3) {
+      s3 = new S3Client({
+        region,
+        credentials: creds,
+        ...(ref.endpoint ? { endpoint: ref.endpoint, forcePathStyle: true } : {}),
+      });
+      this.s3ClientCache.set(cacheKey, s3);
+    }
 
     return { s3, bucket, bucketKey };
   }

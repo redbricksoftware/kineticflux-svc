@@ -1,7 +1,9 @@
 import { Inject, Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import { runEventsChannel } from '@kineticflux/shared-dto/run-events';
-import { SHARED_RUN_EVENTS_STREAM_KEY, STREAM_REDIS_CLIENT } from './runEvents.service.js';
+import { SHARED_RUN_EVENTS_STREAM_KEY, STREAM_REDIS_CLIENT, redactSecrets } from './runEvents.service.js';
+import { xreadgroup, xack } from './redisStreamHelpers.js';
+import { isRunEventsConsumerEnabled } from '../runEvents.constants.js';
 
 export const PUBLISH_REDIS_CLIENT = 'PUBLISH_REDIS_CLIENT';
 
@@ -36,7 +38,18 @@ export class StreamToPubSubBridge implements OnModuleInit, OnModuleDestroy {
     @Inject(PUBLISH_REDIS_CLIENT) private readonly publishRedis: Redis,
   ) {}
 
-  onModuleInit(): void {
+  async onModuleInit(): Promise<void> {
+    if (!isRunEventsConsumerEnabled()) {
+      return;
+    }
+    // Ensure the consumer group exists before the poll loop starts. MKSTREAM
+    // creates the stream if absent; BUSYGROUP means it already exists (normal
+    // on any restart) and is safely swallowed.
+    try {
+      await this.streamRedis.xgroup('CREATE', this.streamKey, this.groupName, '$', 'MKSTREAM');
+    } catch (err) {
+      if (!(err instanceof Error) || !err.message.includes('BUSYGROUP')) throw err;
+    }
     this.running = true;
     void this.pollLoop();
   }
@@ -66,8 +79,7 @@ export class StreamToPubSubBridge implements OnModuleInit, OnModuleDestroy {
   async poll(): Promise<void> {
     let result: Array<[string, Array<[string, string[]]>]> | null;
     try {
-      const xreadgroup = this.streamRedis.xreadgroup.bind(this.streamRedis) as (...args: (string | number)[]) => Promise<Array<[string, Array<[string, string[]]>]> | null>;
-      result = await xreadgroup('GROUP', this.groupName, this.consumerName, 'BLOCK', '5000', 'COUNT', '100', 'STREAMS', this.streamKey, '>');
+      result = await xreadgroup(this.streamRedis, this.groupName, this.consumerName, this.streamKey, 100, 5000);
     } catch (err) {
       if ((err as Error).message?.includes('NOGROUP')) {
         await this.streamRedis.xgroup('CREATE', this.streamKey, this.groupName, '$', 'MKSTREAM');
@@ -88,10 +100,12 @@ export class StreamToPubSubBridge implements OnModuleInit, OnModuleDestroy {
         ackIds.push(id);
         continue;
       }
-      const payload = fields[eventIdx + 1];
+      const rawPayload = fields[eventIdx + 1];
       try {
-        const parsed = JSON.parse(payload) as { runId: string };
-        await this.publishRedis.publish(runEventsChannel(parsed.runId), payload);
+        const parsed = JSON.parse(rawPayload) as { runId: string };
+        // §9.3 layer 3: defense-in-depth secret redaction backstop before publishing.
+        const safePayload = redactSecrets(rawPayload);
+        await this.publishRedis.publish(runEventsChannel(parsed.runId), safePayload);
       } catch {
         this.logger.warn(`Bridge: unparseable event at ${id}`);
       }
@@ -99,7 +113,7 @@ export class StreamToPubSubBridge implements OnModuleInit, OnModuleDestroy {
     }
 
     if (ackIds.length > 0) {
-      await (this.streamRedis as unknown as { xack: (...args: (string | number)[]) => Promise<number> }).xack(this.streamKey, this.groupName, ...ackIds);
+      await xack(this.streamRedis, this.streamKey, this.groupName, ...ackIds);
     }
   }
 }

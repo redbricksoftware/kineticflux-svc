@@ -26,6 +26,9 @@ function makeRedis(
     xpending: jest.Mock;
     xrange: jest.Mock;
     xadd: jest.Mock;
+    hget: jest.Mock;
+    hset: jest.Mock;
+    hdel: jest.Mock;
   }> = {},
 ) {
   return {
@@ -35,6 +38,10 @@ function makeRedis(
     xpending: overrides.xpending ?? jest.fn().mockResolvedValue([]),
     xrange: overrides.xrange ?? jest.fn().mockResolvedValue([]),
     xadd: overrides.xadd ?? jest.fn().mockResolvedValue('1-0'),
+    // Reaper retry-count hash — null means no prior retries recorded.
+    hget: overrides.hget ?? jest.fn().mockResolvedValue(null),
+    hset: overrides.hset ?? jest.fn().mockResolvedValue(1),
+    hdel: overrides.hdel ?? jest.fn().mockResolvedValue(1),
   };
 }
 
@@ -388,9 +395,25 @@ describe('RunEventsConsumerService.reaperSweep', () => {
   });
 
   it('dead-letters an entry after MAX_REAPER_RETRIES (3) failed sweeps', async () => {
+    // Stateful counter mock: hget returns the value last written by hset, so
+    // the reaper's persisted-retry-count logic can be exercised without a real
+    // Redis instance.
+    const store = new Map<string, string>();
+    const hget = jest.fn((_key: string, field: string) => Promise.resolve(store.get(field) ?? null));
+    const hset = jest.fn((_key: string, field: string, val: string) => {
+      store.set(field, val);
+      return Promise.resolve(1);
+    });
+    const hdel = jest.fn((_key: string, field: string) => {
+      store.delete(field);
+      return Promise.resolve(1);
+    });
     const redis = makeRedis({
       xpending: jest.fn().mockResolvedValue([['1-0', 'consumer', 600_000, 1]]),
       xrange: jest.fn().mockResolvedValue([['1-0', ['event', JSON.stringify({ type: 'vertex-started', runId: 'r1', vertexId: 'v1', ts: '' })]]]),
+      hget,
+      hset,
+      hdel,
     });
     const upsert = jest.fn().mockRejectedValue(new Error('still down'));
     const svc = makeService(redis, { upsertFromEvent: upsert });

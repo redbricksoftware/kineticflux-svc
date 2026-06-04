@@ -4,15 +4,19 @@ import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
 import { InternalRunTerminalController } from './internalRunTerminal.controller.js';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 
 describe('InternalRunTerminalController', () => {
   let controller: InternalRunTerminalController;
   let emitter: { sendMessage: jest.Mock };
   let runsRepo: { findOne: jest.Mock<Promise<unknown>, [{ where?: Record<string, unknown>; relations?: Record<string, unknown> }]> };
+  let redis: { set: jest.Mock };
 
   beforeEach(async () => {
     emitter = { sendMessage: jest.fn().mockResolvedValue(undefined) };
     runsRepo = { findOne: jest.fn<Promise<unknown>, [{ where?: Record<string, unknown>; relations?: Record<string, unknown> }]>() };
+    // Default: SET NX returns 'OK' (marker newly set — proceed with emit)
+    redis = { set: jest.fn().mockResolvedValue('OK') };
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       controllers: [InternalRunTerminalController],
@@ -20,6 +24,7 @@ describe('InternalRunTerminalController', () => {
         { provide: KFEventEmitterV2, useValue: emitter },
         // M10: bound to the PRIMARY writer (default token), not the 'read' replica.
         { provide: getRepositoryToken(FlowRun), useValue: runsRepo },
+        { provide: SHARED_REDIS_CLIENT, useValue: redis },
       ],
     })
       .overrideGuard(InternalRunnerGuard)
@@ -172,5 +177,53 @@ describe('InternalRunTerminalController', () => {
     runsRepo.findOne.mockResolvedValueOnce(row());
     await expect(controller.postTerminal(flowRunId, body('FAILED'))).resolves.toBeUndefined();
     expect(emitter.sendMessage).toHaveBeenCalledWith('run.failed', expect.any(Object));
+  });
+
+  // ---------------------------------------------------------------------------
+  // Emit-once idempotency (PATTERN-IDEMPOTENT)
+  // ---------------------------------------------------------------------------
+
+  describe('emit-once idempotency marker', () => {
+    it('calls redis.set with the correct marker key and NX semantics', async () => {
+      runsRepo.findOne.mockResolvedValueOnce(row());
+      await controller.postTerminal(flowRunId, body('FAILED'));
+
+      expect(redis.set).toHaveBeenCalledWith(`kf:run-terminal-emitted:${flowRunId}`, '1', 'PX', expect.any(Number), 'NX');
+    });
+
+    it('emits the event when redis.set returns OK (marker newly acquired)', async () => {
+      redis.set.mockResolvedValueOnce('OK');
+      runsRepo.findOne.mockResolvedValueOnce(row());
+
+      await controller.postTerminal(flowRunId, body('FAILED'));
+
+      expect(emitter.sendMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it('does NOT re-emit when redis.set returns null (marker already present — runner retry)', async () => {
+      // SET NX on an existing key returns null (not 'OK').
+      redis.set.mockResolvedValueOnce(null);
+      runsRepo.findOne.mockResolvedValueOnce(row());
+
+      await controller.postTerminal(flowRunId, body('FAILED'));
+
+      expect(emitter.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('returns 204 (resolves undefined) even on a duplicate POST', async () => {
+      redis.set.mockResolvedValueOnce(null);
+      runsRepo.findOne.mockResolvedValueOnce(row());
+
+      await expect(controller.postTerminal(flowRunId, body('FAILED'))).resolves.toBeUndefined();
+    });
+
+    it('still reads the DB row before checking the marker (404 takes priority over idempotency skip)', async () => {
+      // Row not found → should throw 404 before ever touching Redis
+      runsRepo.findOne.mockResolvedValueOnce(null);
+
+      await expect(controller.postTerminal(flowRunId, body('FAILED'))).rejects.toMatchObject({ status: 404 });
+      // redis.set must NOT have been called — the 404 path exits before the marker
+      expect(redis.set).not.toHaveBeenCalled();
+    });
   });
 });

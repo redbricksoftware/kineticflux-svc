@@ -1,7 +1,9 @@
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
+import { InjectQueue } from '@nestjs/bullmq';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
+import type { Queue } from 'bullmq';
+import { FlowRun, RunStatusENUM, RunPriorityTierENUM } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
 /**
@@ -11,6 +13,21 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
  * emit at least 10 heartbeats and didn't, so it's gone.
  */
 const STALE_RUNNING_THRESHOLD_MS = parseInt(process.env.RUNS_RECONCILER_STALE_MS ?? String(5 * 60 * 1000), 10);
+
+/**
+ * How long a QUEUED run must sit without a worker picking it up before we
+ * treat it as stuck and attempt re-enqueue or fail. Default 10 minutes —
+ * enqueue → first-dequeue latency under normal load is < 1s; 10 min is
+ * generous even under a depleted worker pool. Override via
+ * `RUNS_RECONCILER_QUEUED_MS`.
+ */
+const STALE_QUEUED_THRESHOLD_MS = parseInt(process.env.RUNS_RECONCILER_QUEUED_MS ?? String(10 * 60 * 1000), 10);
+
+const JOB_OPTS = {
+  removeOnComplete: { age: 3600 },
+  removeOnFail: { age: 86400 },
+  attempts: 1,
+} as const;
 
 /**
  * Boot-time reconciler for flow_runs rows left RUNNING when the svc pod was
@@ -38,6 +55,9 @@ export class RunsReconcilerService implements OnApplicationBootstrap {
     @InjectRepository(FlowRun) private readonly runsRepo: Repository<FlowRun>,
     @InjectRepository(FlowRun, 'read') private readonly runsReadRepo: Repository<FlowRun>,
     private readonly events: KFEventEmitterV2,
+    @InjectQueue('runs-default') private readonly defaultQueue: Queue,
+    @InjectQueue('runs-high') private readonly highQueue: Queue,
+    @InjectQueue('runs-low') private readonly lowQueue: Queue,
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
@@ -46,7 +66,12 @@ export class RunsReconcilerService implements OnApplicationBootstrap {
     } catch (err) {
       // Never crash the boot — log and proceed. A failed reconciliation is
       // worse than no reconciliation (it would prevent svc from starting).
-      this.logger.error('Startup reconciler failed — svc continuing without run reconciliation', { err });
+      this.logger.error('Startup reconciler (RUNNING) failed — svc continuing without run reconciliation', { err });
+    }
+    try {
+      await this.reconcileStaleQueuedRuns();
+    } catch (err) {
+      this.logger.error('Startup reconciler (QUEUED) failed — svc continuing without QUEUED run reconciliation', { err });
     }
   }
 
@@ -117,5 +142,95 @@ export class RunsReconcilerService implements OnApplicationBootstrap {
 
     this.logger.warn(`Startup reconciler: reconciled ${reconciledCount} run(s) → FAILED`);
     return { reconciledCount };
+  }
+
+  /**
+   * Exposed for testing. Queries QUEUED runs older than the threshold and
+   * attempts to re-enqueue each one. If the queue is reachable, the run stays
+   * QUEUED (re-enqueued); if queue.add throws, the run is marked FAILED.
+   *
+   * Root cause: `RunsEnqueueService.enqueue` commits the FlowRun row as
+   * QUEUED inside a transaction, then calls `queue.add` post-commit. If
+   * `queue.add` throws (Redis outage, restart race), the row is stuck QUEUED
+   * forever with no rescue. This sweep re-enqueues them.
+   *
+   * Mirror of `reconcileStaleRunningRuns` — read-replica discovery, org-scoped
+   * + status-guarded UPDATE, event emit on FAILED transition, `.comment`
+   * cross-org annotation so `installMissingOrgFilterGuard` doesn't trip.
+   */
+  async reconcileStaleQueuedRuns(): Promise<{ reEnqueuedCount: number; failedCount: number }> {
+    const threshold = new Date(Date.now() - STALE_QUEUED_THRESHOLD_MS);
+
+    const staleRuns = await this.runsReadRepo
+      .createQueryBuilder('run')
+      .comment('@cross-org: system reconciler re-enqueues or fails stale QUEUED runs across all orgs')
+      .select(['run.flowRunId', 'run.flowId', 'run.organizationId', 'run.actorUserId', 'run.priorityTier', 'run.enqueueNonce', 'run.executionTargetAgentId'])
+      .where('run.status = :status', { status: RunStatusENUM.QUEUED })
+      .andWhere('run."enqueuedAt" < :threshold', { threshold })
+      .getMany();
+
+    if (staleRuns.length === 0) {
+      this.logger.log('Startup reconciler (QUEUED): no stale QUEUED runs found');
+      return { reEnqueuedCount: 0, failedCount: 0 };
+    }
+
+    this.logger.warn(`Startup reconciler (QUEUED): found ${staleRuns.length} stale QUEUED run(s)`, {
+      flowRunIds: staleRuns.map((r) => r.flowRunId),
+    });
+
+    let reEnqueuedCount = 0;
+    let failedCount = 0;
+
+    for (const run of staleRuns) {
+      try {
+        const queue = this.queueForTier(run.priorityTier);
+        await queue.add('run', { flowRunId: run.flowRunId, enqueueNonce: run.enqueueNonce }, { ...JOB_OPTS, jobId: run.flowRunId });
+        reEnqueuedCount++;
+        this.logger.warn(`Reconciler (QUEUED): re-enqueued stale run ${run.flowRunId}`, {
+          flowRunId: run.flowRunId,
+          org_id: run.organizationId,
+        });
+      } catch (enqueueErr) {
+        // Queue unreachable — mark FAILED so the run doesn't stay stuck forever.
+        // Guard with status=QUEUED so we never clobber a row advanced by a worker.
+        const res = await this.runsRepo.update(
+          { flowRunId: run.flowRunId, organizationId: run.organizationId, status: RunStatusENUM.QUEUED },
+          {
+            status: RunStatusENUM.FAILED,
+            finishedAt: new Date(),
+            error: { type: 'enqueue_failed', message: 'svc boot-time reconciler: queue add failed; run marked FAILED' },
+          },
+        );
+        if (res.affected && res.affected > 0) {
+          failedCount++;
+          this.events.emit('run.failed', {
+            flowRunId: run.flowRunId,
+            flowId: run.flowId,
+            organizationId: run.organizationId,
+            status: RunStatusENUM.FAILED,
+            actorUserId: run.actorUserId ?? null,
+          });
+          this.logger.warn(`Reconciler (QUEUED): run ${run.flowRunId} → FAILED (queue add failed: ${(enqueueErr as Error).message})`, {
+            flowRunId: run.flowRunId,
+            org_id: run.organizationId,
+          });
+        }
+      }
+    }
+
+    this.logger.warn(`Startup reconciler (QUEUED): re-enqueued=${reEnqueuedCount} failed=${failedCount}`);
+    return { reEnqueuedCount, failedCount };
+  }
+
+  private queueForTier(tier: RunPriorityTierENUM): Queue {
+    switch (tier) {
+      case RunPriorityTierENUM.HIGH:
+        return this.highQueue;
+      case RunPriorityTierENUM.LOW:
+        return this.lowQueue;
+      case RunPriorityTierENUM.DEFAULT:
+      default:
+        return this.defaultQueue;
+    }
   }
 }
