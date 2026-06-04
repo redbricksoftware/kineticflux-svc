@@ -238,4 +238,52 @@ describe('InternalRunTerminalController', () => {
       expect(emitter.sendMessage).toHaveBeenCalledWith('run.failed', expect.objectContaining({ flowRunId }));
     });
   });
+
+  // ---------------------------------------------------------------------------
+  // Double-emit consumer-idempotency contract (svc-flows-runs-8)
+  // ---------------------------------------------------------------------------
+  describe('double-emit terminal POST → exactly one event (svc-flows-runs-8)', () => {
+    /**
+     * Stateful SET NX simulation: the FIRST set for a given key returns 'OK'
+     * (marker acquired); every subsequent set for that key returns null (already
+     * present). Models the real Redis SET NX semantics a runner retry would hit.
+     */
+    function statefulSetNx(): jest.Mock {
+      const keys = new Set<string>();
+      return jest.fn((key: string) => {
+        if (keys.has(key)) return Promise.resolve(null);
+        keys.add(key);
+        return Promise.resolve('OK');
+      });
+    }
+
+    it('two identical (flowRunId, status) terminal POSTs emit the event exactly ONCE', async () => {
+      redis.set = statefulSetNx();
+      runsRepo.findOne.mockResolvedValue(row());
+
+      // Simulate the runner retrying the SAME terminal POST twice.
+      await controller.postTerminal(flowRunId, body('FAILED'));
+      await controller.postTerminal(flowRunId, body('FAILED'));
+
+      // The emit-once marker collapses the retry: exactly one event reaches the
+      // bus, so every downstream consumer (outbound-webhook dispatch, template-test)
+      // fires at most once. This is the contract the fail-open marker depends on.
+      expect(emitter.sendMessage).toHaveBeenCalledTimes(1);
+      expect(emitter.sendMessage).toHaveBeenCalledWith('run.failed', expect.objectContaining({ flowRunId }));
+    });
+
+    it('a genuinely different terminal status for the same run is NOT suppressed (distinct marker key)', async () => {
+      redis.set = statefulSetNx();
+      runsRepo.findOne.mockResolvedValue(row());
+
+      // run-recovered flow: a FAILED terminal already emitted, then a later
+      // SUCCEEDED terminal for the same run id must STILL emit (different key).
+      await controller.postTerminal(flowRunId, body('FAILED'));
+      await controller.postTerminal(flowRunId, body('SUCCEEDED'));
+
+      expect(emitter.sendMessage).toHaveBeenCalledTimes(2);
+      expect(emitter.sendMessage).toHaveBeenCalledWith('run.failed', expect.objectContaining({ flowRunId }));
+      expect(emitter.sendMessage).toHaveBeenCalledWith('run.completed', expect.objectContaining({ flowRunId }));
+    });
+  });
 });
