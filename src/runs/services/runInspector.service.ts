@@ -101,6 +101,12 @@ export class RunInspectorService {
     // double-escapes. `-> 'outputs' -> :vertexId IS NOT NULL` is equivalent
     // for our case — vertex outputs are always objects (never JSON null) at
     // the time the runner persists FlowRun.result (see worker/handler.ts).
+    // svc-flows-runs-15: the (organizationId, flowId, enqueuedAt DESC) ORDER-BY
+    // prefix is served by the existing partitioned index
+    // `ix_flow_runs_org_flow_enqueued` (InitialSchema migration) — the planner
+    // narrows to the newest few rows via the index BEFORE the jsonb
+    // `result -> 'outputs' -> :vertexId` filter runs, so no GIN/expression index
+    // is needed and this stays an Index Scan (not a Seq Scan) at scale.
     const row = await this.runsRead
       .createQueryBuilder('run')
       .where('run.organizationId = :organizationId', { organizationId })
