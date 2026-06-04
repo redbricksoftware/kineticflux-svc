@@ -13,6 +13,7 @@ import { DurationMsGeneratedColumn1780235869000 } from './1780235869000-Duration
 import { FlowSoftDeleteToDeletedDate1780235870000 } from './1780235870000-FlowSoftDeleteToDeletedDate.js';
 import { TemplateLifecycle1780235871000 } from './1780235871000-TemplateLifecycle.js';
 import { ArtifactDedupeIndex1780235872000 } from './1780235872000-ArtifactDedupeIndex.js';
+import { FlowVersionsDataNodesGinIndex1780235873000 } from './1780235873000-FlowVersionsDataNodesGinIndex.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -36,4 +37,5 @@ export const MIGRATIONS = [
   FlowSoftDeleteToDeletedDate1780235870000,
   TemplateLifecycle1780235871000,
   ArtifactDedupeIndex1780235872000,
+  FlowVersionsDataNodesGinIndex1780235873000,
 ];

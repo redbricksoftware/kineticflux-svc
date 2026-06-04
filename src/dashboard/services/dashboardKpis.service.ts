@@ -106,9 +106,11 @@ export class DashboardKpisService {
    * produce runs, so the EXISTS filter already implies a published version.
    *
    * Performance note: the LATERAL jsonb_array_elements + EXISTS correlation is
-   * bounded by active published flows (typically small). If query time becomes
-   * a concern, add a GIN index on `flow_versions.data`->'nodes' and materialize
-   * the per-flow vendor set into a side table on each publish event.
+   * bounded by active published flows (typically small). A GIN index on
+   * flow_versions(data) backs this scan (migration
+   * FlowVersionsDataNodesGinIndex1780235873000, ASMISC-16). If it ever becomes
+   * hot at scale, the heavier follow-up is to materialize the per-flow vendor
+   * set into a side column on each publish event (avoids the per-load unnest).
    */
   private async countActiveConnectors(organizationId: string, start: Date, end: Date): Promise<number> {
     const rows: ActiveConnectorRow[] = await this.flowsReadRepo.query(
