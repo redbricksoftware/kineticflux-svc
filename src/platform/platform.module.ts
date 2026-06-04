@@ -62,6 +62,12 @@ const ENTITIES = [PlatformAuditLog, PlatformEventLog, RoleMembership, Flow, Flow
     PartitionMaintenanceService,
     PartitionArchivalService,
     KFEventEmitterV2,
+    // GLOBAL guard (svc-auth-rbac-13): runs on EVERY request with near-zero cost
+    // for non-impersonated ones (it early-returns true when req.impersonation is
+    // absent). Registered globally — not scoped to platform routes — so an
+    // impersonated session cannot perform write mutations on ANY controller,
+    // including org-level write endpoints. Scoping it to platform routes would
+    // leave those org writes unprotected during impersonation.
     { provide: APP_GUARD, useClass: PlatformImpersonationReadOnlyGuard },
     { provide: APP_INTERCEPTOR, useClass: AuditPlatformAccessInterceptor },
   ],

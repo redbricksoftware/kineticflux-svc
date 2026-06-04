@@ -21,6 +21,12 @@ export class GlobalExceptionFilter implements ExceptionFilter {
    * leaves so a UUID can't slip through in a structured field. Returns a fresh
    * value (never mutates the exception's own response). Dev keeps everything raw
    * for debuggability.
+   *
+   * BACKSTOP, NOT A LICENSE (svc-auth-rbac-14): this only scrubs canonical UUID
+   * shapes. It does NOT scrub integer PKs, slugs, email addresses, or vault
+   * paths. Services MUST construct deliberate KFError / userMessage bodies and
+   * never interpolate raw internal identifiers into error messages — do not rely
+   * on this function as a substitute.
    */
   private redact<T>(value: T): T {
     if (this.isDev) return value;
@@ -106,6 +112,10 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       this.logger.error(exception.stack);
     }
 
+    // Both `message` ('Internal server error') and `error` (the status reason
+    // phrase) are intentionally present on the 500 body (svc-auth-rbac-11) — a
+    // minor redundancy. The load-bearing invariant is that the stack trace is
+    // LOGGED ONLY (above), never returned to the client.
     response.status(status).json({
       statusCode: status,
       message: 'Internal server error',

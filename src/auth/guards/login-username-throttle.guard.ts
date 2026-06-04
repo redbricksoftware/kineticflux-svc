@@ -19,6 +19,10 @@ export class LoginUsernameThrottleGuard extends ThrottlerGuard {
   protected getTracker(req: Record<string, unknown>): Promise<string> {
     const raw = (req.body as { emailOrUserName?: unknown } | undefined)?.emailOrUserName;
     if (typeof raw === 'string' && raw.trim().length > 0) {
+      // JS toLowerCase() matches Postgres LOWER() for ASCII; rare Unicode
+      // case-fold edge cases (e.g. Turkish dotless-i) could theoretically split
+      // a username's throttle bucket across two keys. Accepted risk
+      // (svc-auth-rbac-12): extremely low probability, no user-data exposure.
       const normalized = raw.trim().toLowerCase().slice(0, MAX_USERNAME_TRACKER_LEN);
       return Promise.resolve(`user:${normalized}`);
     }

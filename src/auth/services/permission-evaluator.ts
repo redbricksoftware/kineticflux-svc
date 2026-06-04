@@ -25,6 +25,9 @@ export interface EvaluateOptions {
  * URL path) and `McpToolDispatcher` (org from JSON-RPC input arg).
  */
 export function evaluateUserPermissions(user: EvaluatedUser, organizationId: string | null, opts: EvaluateOptions): boolean {
+  // O(entries × perms) per gated request, intentionally non-memoized
+  // (svc-auth-rbac-17): the permission set is already in memory from the JWT, so
+  // there is no DB hit to amortize. Memoization is not worth it at current scale.
   const entries = user.userPermissions ?? [];
   const effective: PermissionENUM[] = entries.filter((entry) => entry.organizationId === null || (organizationId !== null && entry.organizationId === organizationId)).flatMap((entry) => entry.permissions ?? []);
 

@@ -53,6 +53,13 @@ export function resolveTrustProxy(raw: string | undefined): boolean | number | s
  * wider 2mb body cap; every other route is capped at the documented 1mb
  * per-trigger default. Mounted ahead of the global JSON parser in `main.ts`
  * (Express runs path-scoped middleware first, so the larger limit wins here).
+ *
+ * IMPORTANT (svc-auth-rbac-15): any NEW HMAC-authenticated webhook route whose
+ * path prefix is NOT listed here falls under the global 1mb body-parser cap —
+ * rawBody is still captured (the global parser also installs captureRawBody, so
+ * HMAC verification keeps working), but valid vendor payloads >1mb are rejected
+ * with 413. Add the prefix here when you add a new webhook ingress endpoint.
+ * Future: derive this list from the trigger connector registry automatically.
  */
 export const WEBHOOK_INGRESS_PREFIXES = ['/webhooks', '/triggers/github/events', '/triggers/zendesk/events', '/triggers/slack/events'] as const;
 
