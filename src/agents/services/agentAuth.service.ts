@@ -1,5 +1,5 @@
 // svc/src/agents/services/agentAuth.service.ts
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { Injectable, OnModuleDestroy, OnModuleInit, UnauthorizedException } from '@nestjs/common';
 import { Agent, AgentStatusENUM } from '@kineticflux/shared-dto';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
@@ -37,16 +37,51 @@ export type AgentContext = {
   runsMaxConcurrent: number;
 };
 
-type CacheEntry = { ctx: AgentContext; allowlist: string[] | null; expiresAt: number };
+type CacheEntry = { ctx: AgentContext; allowlist: string[] | null; expiresAt: number; agentId: string };
 
 const TTL_MS = parseInt(process.env.WORKER_AGENT_AUTH_CACHE_TTL_S ?? '60', 10) * 1000;
 
 @Injectable()
-export class AgentAuthService {
+export class AgentAuthService implements OnModuleInit, OnModuleDestroy {
   private cache = new Map<string, CacheEntry>();
   private agentToCacheKey = new Map<string, string>();
+  private sweepTimer: NodeJS.Timeout | null = null;
 
   constructor(@InjectDataSource() private readonly ds: DataSource) {}
+
+  onModuleInit(): void {
+    // ASMISC-5: evict expired entries on a TTL-cadence sweep so the maps can't
+    // grow unbounded under agent/key churn (a rotated token leaves a stale
+    // entry that `invalidate` is never called for). `.unref()` so the interval
+    // never holds the process (or a test runner) open.
+    this.sweepTimer = setInterval(() => this.sweepExpired(), TTL_MS);
+    this.sweepTimer.unref();
+  }
+
+  onModuleDestroy(): void {
+    if (this.sweepTimer) {
+      clearInterval(this.sweepTimer);
+      this.sweepTimer = null;
+    }
+  }
+
+  /**
+   * ASMISC-5: delete every cache entry whose TTL has lapsed, cascading each
+   * delete into `agentToCacheKey` via the agentId stored on the entry. Public
+   * for direct unit testing (the interval just calls it on a cadence).
+   */
+  sweepExpired(now: number = Date.now()): void {
+    for (const [cacheKey, entry] of this.cache) {
+      if (entry.expiresAt <= now) {
+        this.cache.delete(cacheKey);
+        // Only drop the reverse mapping if it still points at THIS cacheKey — a
+        // re-auth between sweeps may have remapped the agent to a newer key.
+        if (this.agentToCacheKey.get(entry.agentId) === cacheKey) {
+          this.agentToCacheKey.delete(entry.agentId);
+        }
+      }
+    }
+  }
 
   async verifyBearer(token: string, sourceIp: string): Promise<AgentContext> {
     if (!token || token.length < 32) throw new UnauthorizedException('invalid token');
@@ -112,6 +147,7 @@ export class AgentAuthService {
       ctx,
       allowlist: a.egressIpAllowlist ?? null,
       expiresAt: Date.now() + TTL_MS,
+      agentId: a.agentId,
     });
     this.agentToCacheKey.set(a.agentId, cacheKey);
     return ctx;

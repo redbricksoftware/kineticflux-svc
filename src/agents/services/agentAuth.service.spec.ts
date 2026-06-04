@@ -111,6 +111,48 @@ describe('AgentAuthService', () => {
     expect(mockManager.findOne).toHaveBeenCalledTimes(2);
   });
 
+  it('sweepExpired evicts an expired entry from BOTH maps (ASMISC-5)', async () => {
+    const token = 'h'.repeat(64);
+    const hash = await argon2.hash(token, { type: argon2.argon2id });
+    mockManager.findOne.mockResolvedValue(makeAgent({ sessionTokenHash: hash }));
+    await svc.verifyBearer(token, '1.2.3.4');
+
+    const maps = svc as unknown as { cache: Map<string, unknown>; agentToCacheKey: Map<string, string> };
+    expect(maps.cache.size).toBe(1);
+    expect(maps.agentToCacheKey.size).toBe(1);
+
+    // Sweep with a clock far past the TTL → both maps drained.
+    svc.sweepExpired(Date.now() + 10 * 60 * 1000);
+    expect(maps.cache.size).toBe(0);
+    expect(maps.agentToCacheKey.size).toBe(0);
+
+    // Next verify must hit the DB again (entry was actually evicted).
+    await svc.verifyBearer(token, '1.2.3.4');
+    expect(mockManager.findOne).toHaveBeenCalledTimes(2);
+  });
+
+  it('sweepExpired keeps a still-valid entry (ASMISC-5)', async () => {
+    const token = 'i'.repeat(64);
+    const hash = await argon2.hash(token, { type: argon2.argon2id });
+    mockManager.findOne.mockResolvedValue(makeAgent({ sessionTokenHash: hash }));
+    await svc.verifyBearer(token, '1.2.3.4');
+
+    // Sweep at the current instant → the fresh entry's expiresAt is still in the future.
+    svc.sweepExpired(Date.now());
+    const maps = svc as unknown as { cache: Map<string, unknown> };
+    expect(maps.cache.size).toBe(1);
+    await svc.verifyBearer(token, '1.2.3.4');
+    expect(mockManager.findOne).toHaveBeenCalledTimes(1); // served from cache
+  });
+
+  it('onModuleInit starts an unref()ed sweep timer; onModuleDestroy clears it (ASMISC-5)', () => {
+    svc.onModuleInit();
+    const timer = (svc as unknown as { sweepTimer: NodeJS.Timeout | null }).sweepTimer;
+    expect(timer).not.toBeNull();
+    svc.onModuleDestroy();
+    expect((svc as unknown as { sweepTimer: NodeJS.Timeout | null }).sweepTimer).toBeNull();
+  });
+
   it('enforces IP allowlist when set', async () => {
     const token = 'f'.repeat(64);
     const hash = await argon2.hash(token, { type: argon2.argon2id });
