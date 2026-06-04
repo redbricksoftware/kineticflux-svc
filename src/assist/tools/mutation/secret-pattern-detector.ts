@@ -11,18 +11,6 @@ const PATTERNS: RegExp[] = [
 ];
 
 /**
- * Key names that semantically indicate a credential field. When a property key
- * matches this regex, its leaf value is redacted regardless of value shape. This
- * catches formats that `looksLikeSecret` misses: Anthropic sk-ant-api03-…
- * tokens, short passwords, numeric tokens, base64 blobs, etc.
- *
- * @deprecated Use isSensitiveKey() instead. This regex is retained only so that
- * callers that reference it directly continue to compile; new code must call
- * isSensitiveKey() which uses the safer segment-split approach.
- */
-export const SENSITIVE_KEY_REGEX = /token|secret|password|key|authorization|bearer|credential/i;
-
-/**
  * Sensitive word segments. A property key is considered sensitive when any of
  * its camelCase/snake_case segments exactly matches one of these words.
  * Segment-splitting prevents the original regex over-matches:
@@ -110,7 +98,7 @@ function isSecretLeaf(key: string | undefined, value: unknown): boolean {
 /**
  * Recursively walks an arbitrary JSON-ish value and returns true if any leaf
  * is secret-shaped — either by value pattern (looksLikeSecret) or by property
- * key semantics (SENSITIVE_KEY_REGEX). Used as a defense-in-depth gate before
+ * key semantics (isSensitiveKey). Used as a defense-in-depth gate before
  * a tool-call argument object is streamed to the browser SSE channel or
  * persisted to the conversation DB.
  *
@@ -136,7 +124,7 @@ export function deepScanForSecret(value: unknown, seen: WeakSet<object> = new We
 /**
  * Returns a structurally-identical DEEP COPY of `value` with every secret-shaped
  * leaf replaced by `SECRET_REDACTION_SENTINEL`. A leaf is redacted when:
- *  - its property key matches SENSITIVE_KEY_REGEX, OR
+ *  - its property key is sensitive (isSensitiveKey), OR
  *  - its string value matches a known secret pattern (looksLikeSecret).
  *
  * The input is never mutated, so the caller can keep the original (real) object

@@ -119,6 +119,11 @@ export class AssistService {
   // (sendUserMessage lands in T20)
 
   async loadConversation(orgId: string, flowId: string, actorUserId: string): Promise<AssistConversationDTO> {
+    // ASMISC-21: loadConversation intentionally does NOT call resolveOrThrow.
+    // It is a read-only fetch (no LLM call), so a disabled/unconfigured org may
+    // still load its prior conversation — the config guard belongs only on paths
+    // that actually dispatch to the model (sendUserMessage, greet). Do not add a
+    // spurious resolveOrThrow guard here.
     await this.flowsService.getById(orgId, flowId);
     let conv = await this.convRepoRead.findOne({
       where: { organizationId: orgId, flowId, archived: false },
