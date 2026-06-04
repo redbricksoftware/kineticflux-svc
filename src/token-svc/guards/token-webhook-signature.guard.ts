@@ -1,4 +1,4 @@
-import { CanActivate, ExecutionContext, Injectable, Logger, SetMetadata, UnauthorizedException } from '@nestjs/common';
+import { CanActivate, ExecutionContext, Injectable, Logger, SetMetadata, BadRequestException, UnauthorizedException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -47,6 +47,14 @@ export class TokenWebhookSignatureGuard implements CanActivate {
 
     const kind = this.reflector.get<WebhookKind>(WEBHOOK_KIND_KEY, context.getHandler());
     const orgId = req.params.orgId;
+
+    // W16 (PATTERN-QUERYVALIDATE): validate orgId is a UUID before the DB lookup so
+    // malformed :orgId values fail fast with 400 rather than executing a query that
+    // will return no rows and produce a 401 (leaking the presence of the endpoint).
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orgId ?? '')) {
+      throw new BadRequestException('orgId must be a UUID');
+    }
+
     const signatureHeader = req.headers['x-token-signature'];
     const signature = Array.isArray(signatureHeader) ? signatureHeader[0] : (signatureHeader ?? '');
 

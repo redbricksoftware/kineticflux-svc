@@ -1,4 +1,4 @@
-import { Body, Controller, ForbiddenException, Get, HttpCode, Logger, Param, ParseUUIDPipe, Post, Put, Query, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, ForbiddenException, Get, HttpCode, Logger, Param, ParseUUIDPipe, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { DailyUsageRollupResponseDTO } from '@kineticflux/shared-dto/cost/usageRollup.dto';
@@ -18,10 +18,25 @@ import { BudgetCheckDTO, BudgetVerdictDTO, OrgBudgetConfigDTO, UpdateOrgBudgetCo
  *  to deduplicate when multiple recent runs map to the same flow. Spec §4. */
 const OVER_FETCH = 20;
 
-/** Friendly alias map: web sends short tokens (e.g. 'flow') that map to the ENUM token-svc expects. */
+/** Friendly alias map: web sends short tokens (e.g. 'flow') that map to the ENUM token-svc expects.
+ * NOTE: ParseEnumPipe is intentionally NOT used on the `by` query param because the web client
+ * sends alias values ('flow') that are not in UsageBreakdownDimensionENUM. BY_ALIAS is applied
+ * first, then the result is validated against the enum — keeping alias support while still
+ * rejecting truly-invalid values. */
 const BY_ALIAS: Record<string, UsageBreakdownDimensionENUM> = {
   flow: UsageBreakdownDimensionENUM.FLOW_RUN_ID,
 };
+
+const VALID_BY_VALUES = new Set<string>(Object.values(UsageBreakdownDimensionENUM));
+
+/** ISO-8601 date string (YYYY-MM-DD). */
+const ISO_DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+
+function assertIsoDate(value: string, paramName: string): void {
+  if (!ISO_DATE_RE.test(value)) {
+    throw new BadRequestException(`${paramName} must be an ISO date (YYYY-MM-DD)`);
+  }
+}
 
 /**
  * Org-self proxy routes — gated by per-org membership scoped via :orgId.
@@ -91,6 +106,9 @@ export class OrgTokenSvcController {
   @ApiQuery({ name: 'to', required: false, type: String })
   @ApiQuery({ name: 'cursor', required: false, type: String })
   async usage(@Param('orgId', ParseUUIDPipe) orgId: string, @Query('from') from?: string, @Query('to') to?: string, @Query('cursor') cursor?: string): Promise<unknown> {
+    // SEV-L: validate ISO dates when provided — same as sibling rollups/breakdown/top-flows.
+    if (from) assertIsoDate(from, 'from');
+    if (to) assertIsoDate(to, 'to');
     await this.assertOrgKnown(orgId);
     return this.client.adminGet(`/v1/admin/organizations/${orgId}/usage`, { from, to, cursor });
   }
@@ -119,34 +137,50 @@ export class OrgTokenSvcController {
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @ApiOperation({ summary: 'Daily usage rollups for the org' })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
-  @ApiQuery({ name: 'from', required: true, type: String })
-  @ApiQuery({ name: 'to', required: true, type: String })
+  @ApiQuery({ name: 'from', required: true, type: String, description: 'ISO date YYYY-MM-DD' })
+  @ApiQuery({ name: 'to', required: true, type: String, description: 'ISO date YYYY-MM-DD' })
   async getRollups(@Param('orgId', ParseUUIDPipe) orgId: string, @Query('from') from: string, @Query('to') to: string): Promise<DailyUsageRollupResponseDTO> {
-    return this.client.adminGet<DailyUsageRollupResponseDTO>(`/v1/admin/usage/${orgId}/rollups?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+    assertIsoDate(from, 'from');
+    assertIsoDate(to, 'to');
+    await this.assertOrgKnown(orgId);
+    // Pass from/to as params so axios handles encoding — avoids URL-string injection.
+    return this.client.adminGet<DailyUsageRollupResponseDTO>(`/v1/admin/usage/${orgId}/rollups`, { from, to });
   }
 
   @Get('usage/breakdown')
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @ApiOperation({ summary: 'Cost breakdown by vendor / model / flow' })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
-  @ApiQuery({ name: 'from', required: true, type: String })
-  @ApiQuery({ name: 'to', required: true, type: String })
-  @ApiQuery({ name: 'by', required: true, enum: UsageBreakdownDimensionENUM })
-  async getBreakdown(@Param('orgId', ParseUUIDPipe) orgId: string, @Query('from') from: string, @Query('to') to: string, @Query('by') by: UsageBreakdownDimensionENUM): Promise<UsageBreakdownResponseDTO> {
-    const mappedBy = BY_ALIAS[by as string] ?? by;
-    return this.client.adminGet<UsageBreakdownResponseDTO>(`/v1/admin/usage/${orgId}/breakdown?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&by=${encodeURIComponent(mappedBy)}`);
+  @ApiQuery({ name: 'from', required: true, type: String, description: 'ISO date YYYY-MM-DD' })
+  @ApiQuery({ name: 'to', required: true, type: String, description: 'ISO date YYYY-MM-DD' })
+  @ApiQuery({ name: 'by', required: true, description: 'UsageBreakdownDimension or alias (e.g. "flow")' })
+  async getBreakdown(@Param('orgId', ParseUUIDPipe) orgId: string, @Query('from') from: string, @Query('to') to: string, @Query('by') by: string): Promise<UsageBreakdownResponseDTO> {
+    assertIsoDate(from, 'from');
+    assertIsoDate(to, 'to');
+    // Apply alias first (e.g. 'flow' → 'flow_run_id'), then validate against the enum.
+    // ParseEnumPipe is intentionally NOT used — the web client sends alias values ('flow')
+    // not present in UsageBreakdownDimensionENUM; ParseEnumPipe would 400 before the handler.
+    const mappedBy = BY_ALIAS[by] ?? by;
+    if (!VALID_BY_VALUES.has(mappedBy)) {
+      throw new BadRequestException(`"by" must be one of: ${[...Object.keys(BY_ALIAS), ...VALID_BY_VALUES].join(', ')}`);
+    }
+    await this.assertOrgKnown(orgId);
+    return this.client.adminGet<UsageBreakdownResponseDTO>(`/v1/admin/usage/${orgId}/breakdown`, { from, to, by: mappedBy });
   }
 
   @Get('usage/top-flows')
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @ApiOperation({ summary: 'Top-N flows by spend, enriched with flow names' })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
-  @ApiQuery({ name: 'from', required: true, type: String })
-  @ApiQuery({ name: 'to', required: true, type: String })
+  @ApiQuery({ name: 'from', required: true, type: String, description: 'ISO date YYYY-MM-DD' })
+  @ApiQuery({ name: 'to', required: true, type: String, description: 'ISO date YYYY-MM-DD' })
   @ApiQuery({ name: 'limit', required: false, type: Number })
   async getTopFlows(@Param('orgId', ParseUUIDPipe) orgId: string, @Query('from') from: string, @Query('to') to: string, @Query('limit') limit?: string): Promise<TopFlowsResponseDTO> {
+    assertIsoDate(from, 'from');
+    assertIsoDate(to, 'to');
+    await this.assertOrgKnown(orgId);
     const topN = Math.max(1, Math.min(50, Number(limit) || 5));
-    const raw = await this.client.adminGet<TokenSvcTopFlowRunsResponse>(`/v1/admin/usage/${orgId}/top-flow-runs?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&limit=${OVER_FETCH}`);
+    const raw = await this.client.adminGet<TokenSvcTopFlowRunsResponse>(`/v1/admin/usage/${orgId}/top-flow-runs`, { from, to, limit: OVER_FETCH });
     return this.enrichment.enrich(orgId, raw, topN);
   }
 }

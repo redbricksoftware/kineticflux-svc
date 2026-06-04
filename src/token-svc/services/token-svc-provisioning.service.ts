@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
 import { Repository } from 'typeorm';
 import { Organization } from '@kineticflux/shared-dto';
@@ -27,6 +28,9 @@ export class TokenSvcProvisioningService {
     private readonly configRepo: Repository<TokenWebhookConfig>,
     @InjectRepository(Organization, 'read')
     private readonly orgReadRepo: Repository<Organization>,
+    // W13 (PATTERN-CONFIG): use ConfigService so env reads participate in
+    // NestJS config validation and fail-fast on missing vars.
+    private readonly config: ConfigService,
   ) {}
 
   /**
@@ -60,18 +64,26 @@ export class TokenSvcProvisioningService {
           alertWebhookSecret: randomBytes(32).toString('hex'),
           billingWebhookSecret: randomBytes(32).toString('hex'),
         });
-        await this.configRepo.save(config);
+        try {
+          await this.configRepo.save(config);
+        } catch (dbErr) {
+          // W13: Surface DB-save failures distinctly so they are not silently
+          // absorbed by the outer catch. A missing TokenWebhookConfig means
+          // future lazy-provisions will regenerate different secrets each time.
+          this.log.error(`provisionOrg: failed to persist TokenWebhookConfig for org=${orgId}`, { error: (dbErr as Error).message });
+          throw dbErr;
+        }
       }
       const { alertWebhookSecret, billingWebhookSecret } = config;
 
-      const adminKey = process.env.TOKEN_SVC_ADMIN_KEY;
+      const adminKey = this.config.get<string>('TOKEN_SVC_ADMIN_KEY');
       if (!adminKey) {
         this.log.warn(`provisionOrg: TOKEN_SVC_ADMIN_KEY not set; skipping token-svc HTTP calls for org=${orgId}`);
         return;
       }
 
-      const baseUrl = (process.env.TOKEN_SVC_BASE_URL ?? 'http://localhost:3001').replace(/\/$/, '');
-      const callbackBase = (process.env.TOKEN_SVC_CALLBACK_BASE_URL ?? 'http://localhost:3000').replace(/\/$/, '');
+      const baseUrl = (this.config.get<string>('TOKEN_SVC_BASE_URL') ?? 'http://localhost:3001').replace(/\/$/, '');
+      const callbackBase = (this.config.get<string>('TOKEN_SVC_CALLBACK_BASE_URL') ?? 'http://localhost:3000').replace(/\/$/, '');
       const headers = { 'Content-Type': 'application/json', 'X-Admin-Key': adminKey };
 
       // Step 1: create the org record in token-svc. A 409 means the org already

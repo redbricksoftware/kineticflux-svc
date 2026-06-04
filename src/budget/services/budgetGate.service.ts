@@ -32,6 +32,13 @@ export class BudgetGate {
   constructor(private readonly tokenSvc: TokenSvcClientService) {}
 
   async verdict(orgId: string): Promise<BudgetVerdictDTO | null> {
+    // TODO(budget-race): The check (this.verdict) and the usage increment that
+    // follows in the caller happen in two separate HTTP calls with no distributed
+    // lock. Under concurrent flow runs for the same org, multiple callers can
+    // pass the check simultaneously and collectively exceed the budget cap before
+    // any increment is recorded. token-svc should support an atomic
+    // check-and-reserve endpoint; until then the race window is bounded by the
+    // burst rate of concurrent runs per org (acceptable for v1 but tracked).
     try {
       return await this.race(this.tokenSvc.adminPost<BudgetVerdictDTO>(`/v1/admin/organizations/${orgId}/budget/check`, {}), BUDGET_CHECK_TIMEOUT_MS, 'budget/check');
     } catch (err) {

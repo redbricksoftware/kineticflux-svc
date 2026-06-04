@@ -72,6 +72,55 @@ describe('TokenSvcClientService', () => {
     await expect(svc.adminGet('/v1/admin/organizations')).rejects.toBeInstanceOf(BadGatewayException);
   });
 
+  describe('5xx body strip (W11 PATTERN-5XXSTRIP)', () => {
+    it('does not include upstream body in the exception detail on 500', async () => {
+      nock(baseUrl).get('/v1/admin/orgs').reply(500, { message: 'internal details', stack: 'Error at line 1' });
+      let caught: BadGatewayException | undefined;
+      try {
+        await svc.adminGet('/v1/admin/orgs');
+      } catch (err) {
+        caught = err as BadGatewayException;
+      }
+      expect(caught).toBeInstanceOf(BadGatewayException);
+      const response = caught!.getResponse() as { upstreamStatus: number; upstreamPath: string; message?: string; stack?: string };
+      // Only metadata — no stack/message from upstream body.
+      expect(response.upstreamStatus).toBe(500);
+      expect(response.upstreamPath).toBe('/v1/admin/orgs');
+      expect(response.stack).toBeUndefined();
+      expect((response as Record<string, unknown>).message).toBeUndefined();
+    });
+
+    it('does not strip body for 4xx — upstream validation errors should reach callers', async () => {
+      nock(baseUrl).get('/v1/admin/orgs/missing').reply(404, { code: 'NOT_FOUND', message: 'not found' });
+      let caught: Error | undefined;
+      try {
+        await svc.adminGet('/v1/admin/orgs/missing');
+      } catch (err) {
+        caught = err as Error;
+      }
+      expect(caught).toBeDefined();
+      const response = (caught as BadGatewayException).getResponse() as Record<string, unknown>;
+      expect(response.code).toBe('NOT_FOUND');
+    });
+
+    it('strips body on 5xx coming through the toHttp (AxiosError.response) path', async () => {
+      // Token-svc client uses validateStatus to accept 4xx but still throw via
+      // fromUpstream when status >= 400. For 5xx axios throws directly because
+      // validateStatus only covers 2xx–4xx.
+      nock(baseUrl).post('/v1/admin/usage').reply(503, { message: 'service overloaded', internal: 'detail' });
+      let caught: BadGatewayException | undefined;
+      try {
+        await svc.adminPost('/v1/admin/usage', {});
+      } catch (err) {
+        caught = err as BadGatewayException;
+      }
+      expect(caught).toBeInstanceOf(BadGatewayException);
+      const response = caught!.getResponse() as Record<string, unknown>;
+      expect(response.upstreamStatus).toBe(503);
+      expect(response.internal).toBeUndefined();
+    });
+  });
+
   it('maps timeout to GatewayTimeoutException', async () => {
     nock(baseUrl).get('/v1/admin/organizations').delayConnection(200).reply(200, {});
     const fastConfig = {

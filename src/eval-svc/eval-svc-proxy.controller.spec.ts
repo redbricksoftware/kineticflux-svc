@@ -147,6 +147,36 @@ describe('EvalSvcProxyController', () => {
     expect(proxyService.forwardStream).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['/admin/eval-svc/%69nternal/secrets', 'encoded first char (%69 = i)'],
+    ['/admin/eval-svc/%69%6e%74%65%72%6e%61%6c', 'fully encoded "internal"'],
+    ['/admin/eval-svc/%2Finternal', 'encoded leading slash (%2F) — was bypass vector before normalize'],
+    ['/admin/eval-svc/%2Finternal%2Fanything', 'encoded slashes around segment'],
+    ['/admin/eval-svc/..%2F..%2Finternal', 'dot-segment traversal + encoded slash'],
+  ])('refuses percent-encoded /internal path: %s (%s)', async (path) => {
+    // G4 fix: posix.normalize(decodeURIComponent(stripped)) collapses encoded chars
+    // AND encoded slashes/dot-segments before the /internal check.
+    const req = makeReq({ method: 'GET', path });
+    const res = makeRes();
+    await expect(controller.proxyAll(req, res)).rejects.toMatchObject({ status: 403 });
+    expect(proxyService.forward).not.toHaveBeenCalled();
+    expect(proxyService.forwardStream).not.toHaveBeenCalled();
+  });
+
+  it('throws BadRequestException (400) on malformed percent-encoding — not 500', async () => {
+    // Fix #3: decodeURIComponent throws URIError on /%ZZ — catch and return 400.
+    const req = makeReq({ method: 'GET', path: '/admin/eval-svc/%ZZ/test-cases' });
+    const res = makeRes();
+    await expect(controller.proxyAll(req, res)).rejects.toMatchObject({ status: 400 });
+    expect(proxyService.forward).not.toHaveBeenCalled();
+  });
+
+  it('throws BadRequestException on a bare invalid percent sequence', async () => {
+    const req = makeReq({ method: 'GET', path: '/admin/eval-svc/test/%' });
+    const res = makeRes();
+    await expect(controller.proxyAll(req, res)).rejects.toMatchObject({ status: 400 });
+  });
+
   it('still proxies a path that merely contains the substring "internal" elsewhere', async () => {
     // Guard must be anchored to the stripped path prefix, not a naive includes().
     proxyService.forward.mockResolvedValue({ status: 200, data: {}, headers: {} });

@@ -8,7 +8,7 @@
  * PermissionsRESTGuard is overridden to allow-all in the test module.
  */
 import { Test, TestingModule } from '@nestjs/testing';
-import { ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { UsageBreakdownDimensionENUM } from '@kineticflux/shared-dto/enums/usageBreakdownDimension.enum';
@@ -133,35 +133,113 @@ describe('OrgTokenSvcController', () => {
   // ─── forecasting endpoints ──────────────────────────────────────────────────
 
   describe('GET usage/rollups', () => {
-    it('forwards from/to to the correct upstream path', async () => {
+    it('forwards from/to as params to the correct upstream path', async () => {
       clientMock.adminGet.mockResolvedValueOnce({ items: [], from: '2026-05-01', to: '2026-06-01' });
       await controller.getRollups(ORG, '2026-05-01', '2026-06-01');
-      expect(clientMock.adminGet).toHaveBeenCalledWith(expect.stringContaining(`/v1/admin/usage/${ORG}/rollups?from=2026-05-01&to=2026-06-01`));
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/usage/${ORG}/rollups`, { from: '2026-05-01', to: '2026-06-01' });
+    });
+
+    it('calls assertOrgKnown before proxying', async () => {
+      clientMock.adminGet.mockResolvedValueOnce({ items: [] });
+      await controller.getRollups(ORG, '2026-05-01', '2026-06-01');
+      expect(resolverMock.verifyOrgKnown).toHaveBeenCalledWith(ORG);
+    });
+
+    it('throws BadRequestException when from is not an ISO date — does not proxy', async () => {
+      await expect(controller.getRollups(ORG, 'not-a-date', '2026-06-01')).rejects.toBeInstanceOf(BadRequestException);
+      expect(clientMock.adminGet).not.toHaveBeenCalled();
+    });
+
+    it('throws BadRequestException when to is not an ISO date — does not proxy', async () => {
+      await expect(controller.getRollups(ORG, '2026-05-01', 'bad')).rejects.toBeInstanceOf(BadRequestException);
+      expect(clientMock.adminGet).not.toHaveBeenCalled();
     });
   });
 
   describe('GET usage/breakdown', () => {
-    it('maps "flow" alias to flow_run_id in the upstream path', async () => {
-      clientMock.adminGet.mockResolvedValueOnce({ items: [], from: 'F', to: 'T', by: 'flow_run_id' });
-      await controller.getBreakdown(ORG, 'F', 'T', 'flow' as UsageBreakdownDimensionENUM);
-      expect(clientMock.adminGet).toHaveBeenCalledWith(expect.stringContaining('by=flow_run_id'));
+    it('accepts alias "flow" and maps it to FLOW_RUN_ID before proxying (BY_ALIAS live)', async () => {
+      // BLOCKER fix: ParseEnumPipe removed so 'flow' is not rejected before the handler.
+      // BY_ALIAS maps 'flow' → FLOW_RUN_ID, then post-alias enum validation accepts it.
+      clientMock.adminGet.mockResolvedValueOnce({ items: [], from: '2026-05-01', to: '2026-06-01', by: 'flow_run_id' });
+      await controller.getBreakdown(ORG, '2026-05-01', '2026-06-01', 'flow');
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/usage/${ORG}/breakdown`, expect.objectContaining({ by: UsageBreakdownDimensionENUM.FLOW_RUN_ID }));
+    });
+
+    it('accepts a raw enum value without an alias', async () => {
+      clientMock.adminGet.mockResolvedValueOnce({ items: [] });
+      await controller.getBreakdown(ORG, '2026-05-01', '2026-06-01', UsageBreakdownDimensionENUM.FLOW_RUN_ID);
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/usage/${ORG}/breakdown`, expect.objectContaining({ by: UsageBreakdownDimensionENUM.FLOW_RUN_ID }));
+    });
+
+    it('throws BadRequestException for a truly-invalid "by" value — does not proxy', async () => {
+      await expect(controller.getBreakdown(ORG, '2026-05-01', '2026-06-01', 'not_a_valid_dimension')).rejects.toBeInstanceOf(BadRequestException);
+      expect(clientMock.adminGet).not.toHaveBeenCalled();
+    });
+
+    it('calls assertOrgKnown before proxying', async () => {
+      clientMock.adminGet.mockResolvedValueOnce({ items: [] });
+      await controller.getBreakdown(ORG, '2026-05-01', '2026-06-01', UsageBreakdownDimensionENUM.FLOW_RUN_ID);
+      expect(resolverMock.verifyOrgKnown).toHaveBeenCalledWith(ORG);
+    });
+
+    it('throws BadRequestException for invalid ISO dates — does not proxy', async () => {
+      await expect(controller.getBreakdown(ORG, 'bad-date', '2026-06-01', UsageBreakdownDimensionENUM.FLOW_RUN_ID)).rejects.toBeInstanceOf(BadRequestException);
+      expect(clientMock.adminGet).not.toHaveBeenCalled();
     });
   });
 
   describe('GET usage/top-flows', () => {
     it('over-fetches 20 then delegates to enrichment with topN=5 default', async () => {
-      clientMock.adminGet.mockResolvedValueOnce({ items: [], from: 'F', to: 'T', limit: 20 });
-      enrichmentMock.enrich.mockResolvedValueOnce({ items: [], from: 'F', to: 'T', limit: 5 });
-      await controller.getTopFlows(ORG, 'F', 'T', undefined);
-      expect(clientMock.adminGet).toHaveBeenCalledWith(expect.stringContaining('limit=20'));
+      clientMock.adminGet.mockResolvedValueOnce({ items: [], from: '2026-05-01', to: '2026-06-01', limit: 20 });
+      enrichmentMock.enrich.mockResolvedValueOnce({ items: [], from: '2026-05-01', to: '2026-06-01', limit: 5 });
+      await controller.getTopFlows(ORG, '2026-05-01', '2026-06-01', undefined);
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/usage/${ORG}/top-flow-runs`, expect.objectContaining({ limit: 20 }));
       expect(enrichmentMock.enrich).toHaveBeenCalledWith(ORG, expect.objectContaining({ limit: 20 }), 5);
     });
 
     it('clamps user-supplied limit to [1, 50]', async () => {
-      clientMock.adminGet.mockResolvedValueOnce({ items: [], from: 'F', to: 'T', limit: 20 });
-      enrichmentMock.enrich.mockResolvedValueOnce({ items: [], from: 'F', to: 'T', limit: 50 });
-      await controller.getTopFlows(ORG, 'F', 'T', '999');
+      clientMock.adminGet.mockResolvedValueOnce({ items: [], from: '2026-05-01', to: '2026-06-01', limit: 20 });
+      enrichmentMock.enrich.mockResolvedValueOnce({ items: [], from: '2026-05-01', to: '2026-06-01', limit: 50 });
+      await controller.getTopFlows(ORG, '2026-05-01', '2026-06-01', '999');
       expect(enrichmentMock.enrich).toHaveBeenCalledWith(ORG, expect.anything(), 50);
+    });
+
+    it('calls assertOrgKnown before proxying', async () => {
+      clientMock.adminGet.mockResolvedValueOnce({ items: [] });
+      enrichmentMock.enrich.mockResolvedValueOnce({ items: [] });
+      await controller.getTopFlows(ORG, '2026-05-01', '2026-06-01', undefined);
+      expect(resolverMock.verifyOrgKnown).toHaveBeenCalledWith(ORG);
+    });
+
+    it('throws BadRequestException for invalid from date — does not proxy', async () => {
+      await expect(controller.getTopFlows(ORG, 'bad', '2026-06-01', undefined)).rejects.toBeInstanceOf(BadRequestException);
+      expect(clientMock.adminGet).not.toHaveBeenCalled();
+    });
+  });
+
+  // ─── GET usage (SEV-L: ISO-date validation) ─────────────────────────────────
+
+  describe('GET usage — ISO-date validation', () => {
+    it('passes through when no date params are given', async () => {
+      clientMock.adminGet.mockResolvedValueOnce({ items: [] });
+      await controller.usage(ORG);
+      expect(clientMock.adminGet).toHaveBeenCalledWith(expect.stringContaining(`/usage`), expect.anything());
+    });
+
+    it('throws BadRequestException when from is not an ISO date — does not proxy', async () => {
+      await expect(controller.usage(ORG, 'not-a-date')).rejects.toBeInstanceOf(BadRequestException);
+      expect(clientMock.adminGet).not.toHaveBeenCalled();
+    });
+
+    it('throws BadRequestException when to is not an ISO date — does not proxy', async () => {
+      await expect(controller.usage(ORG, undefined, 'bad-to')).rejects.toBeInstanceOf(BadRequestException);
+      expect(clientMock.adminGet).not.toHaveBeenCalled();
+    });
+
+    it('passes valid ISO dates through to adminGet', async () => {
+      clientMock.adminGet.mockResolvedValueOnce({ items: [] });
+      await controller.usage(ORG, '2026-01-01', '2026-06-01');
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/usage`, expect.objectContaining({ from: '2026-01-01', to: '2026-06-01' }));
     });
   });
 });

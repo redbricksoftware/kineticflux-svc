@@ -182,7 +182,7 @@ export class AdminTokenSvcController {
   @ApiOperation({ summary: 'Insert a new effective-dated price (closes the prior price)' })
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
   @ApiCreatedResponse({ type: ModelPriceRowDTO })
-  async setModelPrice(@Param('id') id: string, @Body() body: SetModelPriceDTO): Promise<ModelPriceRowDTO> {
+  async setModelPrice(@Param('id', ParseUUIDPipe) id: string, @Body() body: SetModelPriceDTO): Promise<ModelPriceRowDTO> {
     const row = await this.client.adminPost<ModelPriceRowDTO>(`/v1/admin/catalog/models/${id}/prices`, body);
     this.events.emit('token_svc.model_price.set', { modelId: id, priceId: row.id });
     return row;
@@ -201,7 +201,8 @@ export class AdminTokenSvcController {
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period ?? '')) {
       throw new BadRequestException('period must be YYYY-MM');
     }
-    const row = await this.client.adminPost<BillingExportRunRowDTO>(`/v1/admin/organizations/${id}/billing-export/run?period=${period}`);
+    // Pass period via query params so axios handles encoding rather than via URL-string interpolation.
+    const row = await this.client.adminPost<BillingExportRunRowDTO>(`/v1/admin/organizations/${id}/billing-export/run`, undefined, { period });
     this.events.emit('token_svc.billing_export.triggered', { orgId: id, period, runId: row.id });
     return row;
   }

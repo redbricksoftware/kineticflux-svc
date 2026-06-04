@@ -1,6 +1,7 @@
 // svc/src/cost/cost.module.ts
 import { Module, OnModuleInit } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { ConfigModule, ConfigService } from '@nestjs/config';
 import { Flow, FlowRun, FlowRunVertexResult } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
@@ -14,14 +15,23 @@ import { FlowSampleSizesService } from './flow-sample-sizes.service.js';
 const TOKEN_SVC_CLIENT_CONFIG = 'TOKEN_SVC_CLIENT_CONFIG';
 const PRICING_CACHE_CONFIG = 'PRICING_CACHE_CONFIG';
 
+/** Default refresh interval: 15 minutes in ms. */
+const DEFAULT_PRICING_CACHE_TTL_MS = 15 * 60 * 1000;
+
+/** Maximum entries kept in the TtlCache to bound memory. */
+export const PRICING_CACHE_MAX_ENTRIES = 500;
+
 @Module({
-  imports: [TypeOrmModule.forFeature([Flow, FlowRun, FlowRunVertexResult], 'read')],
+  imports: [TypeOrmModule.forFeature([Flow, FlowRun, FlowRunVertexResult], 'read'), ConfigModule],
   providers: [
     {
       provide: TOKEN_SVC_CLIENT_CONFIG,
-      useFactory: (): TokenSvcClientConfig => ({
-        baseUrl: process.env.TOKEN_SVC_BASE_URL ?? 'http://localhost:3001',
-        orgKey: process.env.TOKEN_SVC_ORG_KEY ?? '',
+      inject: [ConfigService],
+      // W13 (PATTERN-CONFIG): read env through ConfigService so the values
+      // participate in NestJS config validation and fail-fast on missing vars.
+      useFactory: (config: ConfigService): TokenSvcClientConfig => ({
+        baseUrl: config.get<string>('TOKEN_SVC_BASE_URL') ?? 'http://localhost:3001',
+        orgKey: config.get<string>('TOKEN_SVC_ORG_KEY') ?? '',
         timeoutMs: 5000,
       }),
     },
@@ -32,8 +42,9 @@ const PRICING_CACHE_CONFIG = 'PRICING_CACHE_CONFIG';
     },
     {
       provide: PRICING_CACHE_CONFIG,
-      useFactory: (): PricingCacheConfig => ({
-        ttlMs: Number(process.env.PRICING_CACHE_TTL_MS ?? 15 * 60 * 1000),
+      inject: [ConfigService],
+      useFactory: (config: ConfigService): PricingCacheConfig => ({
+        ttlMs: Number(config.get<string>('PRICING_CACHE_TTL_MS') ?? DEFAULT_PRICING_CACHE_TTL_MS),
       }),
     },
     {

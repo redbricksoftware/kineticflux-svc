@@ -206,9 +206,11 @@ describe('Token-svc proxy (e2e)', () => {
     });
 
     it('POST /admin/token-svc/catalog/models/:id/prices inserts a price', async () => {
-      tokenSvcAdminNock().post('/v1/admin/catalog/models/M1/prices').reply(201, {
+      // ParseUUIDPipe guards :id — use a UUID here (mirrors the GET-prices test below).
+      const modelId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+      tokenSvcAdminNock().post(`/v1/admin/catalog/models/${modelId}/prices`).reply(201, {
         id: 'P1',
-        modelId: 'M1',
+        modelId,
         inputMicroCentsPerToken: '300',
         outputMicroCentsPerToken: '1500',
         cacheWriteMicroCentsPerToken: '0',
@@ -218,7 +220,7 @@ describe('Token-svc proxy (e2e)', () => {
         effectiveTo: null,
       });
       const res = await request(httpServer(app))
-        .post('/admin/token-svc/catalog/models/M1/prices')
+        .post(`/admin/token-svc/catalog/models/${modelId}/prices`)
         .set('Authorization', `Bearer ${platformAdmin.accessToken}`)
         .send({
           inputMicroCentsPerToken: '300',

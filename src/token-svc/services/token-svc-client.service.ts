@@ -47,8 +47,8 @@ export class TokenSvcClientService implements OnModuleDestroy {
   adminGet<T = unknown>(path: string, params?: Record<string, unknown>): Promise<T> {
     return this.run<T>('GET', path, { params, headers: this.adminHeaders() });
   }
-  adminPost<T = unknown>(path: string, body?: unknown): Promise<T> {
-    return this.run<T>('POST', path, { data: body, headers: this.adminHeaders() });
+  adminPost<T = unknown>(path: string, body?: unknown, params?: Record<string, unknown>): Promise<T> {
+    return this.run<T>('POST', path, { data: body, params, headers: this.adminHeaders() });
   }
   adminPatch<T = unknown>(path: string, body?: unknown): Promise<T> {
     return this.run<T>('PATCH', path, { data: body, headers: this.adminHeaders() });
@@ -118,6 +118,17 @@ export class TokenSvcClientService implements OnModuleDestroy {
   private fromUpstream(res: AxiosResponse, path: string): HttpException {
     const body = (res.data ?? {}) as { code?: string; message?: string };
     const message = body.message ?? `token-svc ${res.status} on ${path}`;
+
+    if (res.status >= 500) {
+      // W11 (PATTERN-5XXSTRIP): Do not surface token-svc internal body on 5xx —
+      // it may contain stack traces or internal paths. Log it server-side and
+      // return only the metadata callers need for diagnostics.
+      this.logger.error('token-svc 5xx', { upstreamStatus: res.status, upstreamPath: path, body });
+      const detail = { upstreamStatus: res.status, upstreamPath: path };
+      return new BadGatewayException(detail, message);
+    }
+
+    // 4xx: surface full body — these are legitimate validation errors the caller needs.
     const detail = { ...body, upstreamStatus: res.status, upstreamPath: path };
     switch (res.status) {
       case 400:

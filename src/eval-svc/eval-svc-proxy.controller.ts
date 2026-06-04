@@ -19,9 +19,10 @@
  *   - EVAL_SVC_SSE_MAX_DURATION_MS (default 300000 / 5 min): forced close to
  *     clean orphaned connections.
  */
-import { All, Controller, ForbiddenException, Logger, Req, Res, UseGuards } from '@nestjs/common';
+import { All, BadRequestException, Controller, ForbiddenException, Logger, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiOperation, ApiResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
+import { posix } from 'node:path';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../auth/guards/permissionsREST.guard.js';
@@ -62,11 +63,27 @@ export class EvalSvcProxyController {
     // req.path on a catch-all includes the leading slash.
     const stripped = req.path.replace(/^\/admin\/eval-svc/, '') || '/';
 
-    // G4: eval-svc's /internal/* surface is for cross-svc machine auth
-    // (EVAL_INTERNAL_TOKEN) only and must never be reachable through this
-    // PLATFORM_ADMIN proxy. Refuse before any downstream call. Anchored to the
-    // stripped path so /test-cases/internal-mapping (substring) is unaffected.
-    if (stripped === '/internal' || stripped.startsWith('/internal/')) {
+    // G4 / W3 (PATTERN-QUERYVALIDATE): Block /internal/* before any downstream call.
+    //
+    // Two bypass vectors we must close:
+    //   (a) Encoded characters in path segments: /admin/eval-svc/%69nternal
+    //       → stripped = /%69nternal → decoded = /internal → blocked.
+    //   (b) Encoded slashes: /admin/eval-svc/%2Finternal
+    //       → stripped = /%2Finternal → decoded = //internal
+    //       Without normalisation this bypasses the `/internal` prefix check.
+    //       posix.normalize collapses repeated slashes and resolves dot-segments,
+    //       so `//internal` → `/internal` and `/../internal` → `/internal`.
+    //
+    // Malformed percent-encoding (e.g. /%ZZ) would throw URIError from
+    // decodeURIComponent — catch it and reject with 400 before reaching the guard.
+    let normalizedPath: string;
+    try {
+      normalizedPath = posix.normalize(decodeURIComponent(stripped)).replace(/\/{2,}/g, '/');
+    } catch {
+      throw new BadRequestException('malformed path encoding');
+    }
+
+    if (normalizedPath === '/internal' || normalizedPath.startsWith('/internal/')) {
       throw new ForbiddenException('internal paths are not proxied');
     }
 

@@ -3,10 +3,14 @@ import { TokenSvcClientService } from './token-svc-client.service.js';
 import { TtlCache } from './ttl-cache.js';
 
 const ORG_VERIFY_TTL_MS = 5 * 60 * 1000;
+// W13: Bound the cache so a burst of unique (possibly invalid) orgIds cannot
+// grow the heap without limit. 1000 entries covers any realistic number of
+// platform orgs with comfortable headroom.
+const ORG_VERIFY_CACHE_MAX = 1_000;
 
 @Injectable()
 export class OrgKeyResolverService {
-  private verifyCache = new TtlCache<string, true>(ORG_VERIFY_TTL_MS);
+  private verifyCache = new TtlCache<string, true>(ORG_VERIFY_TTL_MS, ORG_VERIFY_CACHE_MAX);
 
   constructor(private readonly client: TokenSvcClientService) {}
 
@@ -29,6 +33,6 @@ export class OrgKeyResolverService {
    * over-eagerly removed in dca55ad — the `verifyCache` it resets is still live.
    */
   resetCache(): void {
-    this.verifyCache = new TtlCache<string, true>(ORG_VERIFY_TTL_MS);
+    this.verifyCache = new TtlCache<string, true>(ORG_VERIFY_TTL_MS, ORG_VERIFY_CACHE_MAX);
   }
 }

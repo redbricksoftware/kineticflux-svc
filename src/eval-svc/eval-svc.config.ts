@@ -12,8 +12,14 @@ export function evalSvcConfig(): { baseURL: string; internalToken: string; timeo
   const sseMaxConnections = Number(process.env.EVAL_SVC_SSE_MAX_CONNECTIONS ?? '50');
   const sseMaxDurationMs = Number(process.env.EVAL_SVC_SSE_MAX_DURATION_MS ?? '300000');
 
-  if (internalToken === '' && process.env.NODE_ENV === 'production') {
-    throw new Error('EVAL_INTERNAL_TOKEN is required in production');
+  // W13: Fail-fast when EVAL_INTERNAL_TOKEN is absent in deployed environments.
+  // The check is intentionally broader than prod-only: staging (NODE_ENV=staging
+  // or NODE_ENV=production) also requires the token. The dev-only exemption
+  // (no NODE_ENV set, or NODE_ENV=development) is retained because eval-svc may
+  // not be running locally. Unit tests are unaffected (NODE_ENV=test).
+  const isDeployed = process.env.NODE_ENV === 'production' || process.env.NODE_ENV === 'staging';
+  if (internalToken === '' && isDeployed) {
+    throw new Error('EVAL_INTERNAL_TOKEN is required in deployed environments');
   }
 
   return { baseURL, internalToken, timeoutMs, sseMaxConnections, sseMaxDurationMs };

@@ -39,8 +39,12 @@ export class FlowSampleSizesService {
       };
     }
 
+    // W3 (PATTERN-QUERYVALIDATE): include organizationId in the where clause so
+    // this query is org-scoped even though flowRunId is a FK into flow_runs.
+    // FlowRunVertexResult has its own organizationId column and the
+    // installMissingOrgFilterGuard would catch a missing predicate in dev/CI.
     const rows = await this.resultRepo.find({
-      where: { flowRunId: lastRun.flowRunId },
+      where: { flowRunId: lastRun.flowRunId, organizationId: orgId },
     });
 
     const sampleSizesByVertexId: Record<string, number> = {};

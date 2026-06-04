@@ -10,6 +10,7 @@ import { UsageBreakdownResponseDTO } from '@kineticflux/shared-dto/cost/usageBre
 import { TopFlowsResponseDTO } from '@kineticflux/shared-dto/cost/topFlows.dto';
 import { AppModule } from '../src/app.module.js';
 import { GlobalExceptionFilter } from '../src/exception.filter.js';
+import { OrgKeyResolverService } from '../src/token-svc/services/org-key-resolver.service.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer, jsonBody } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
@@ -42,6 +43,8 @@ describe('Forecasting UI (e2e) — /organizations/:orgId/token-svc/usage/*', () 
   let jwt: JwtService;
   let flowRunRepo: Repository<FlowRun>;
 
+  let resolver: OrgKeyResolverService;
+
   let orgId: string;
   let flowId: string;
   let seedUserId: string;
@@ -67,6 +70,7 @@ describe('Forecasting UI (e2e) — /organizations/:orgId/token-svc/usage/*', () 
     ds = moduleRef.get(DataSource);
     jwt = moduleRef.get(JwtService);
     flowRunRepo = ds.getRepository(FlowRun);
+    resolver = moduleRef.get(OrgKeyResolverService);
 
     const fixture = await seedOrgAndFlow(ds);
     orgId = fixture.org.organizationId;
@@ -127,6 +131,7 @@ describe('Forecasting UI (e2e) — /organizations/:orgId/token-svc/usage/*', () 
     await app.close();
   });
 
+  beforeEach(() => resolver.resetCache());
   afterEach(() => nock.cleanAll());
 
   // ---------------------------------------------------------------------------
@@ -141,6 +146,8 @@ describe('Forecasting UI (e2e) — /organizations/:orgId/token-svc/usage/*', () 
       from: FROM,
       to: TO,
     };
+    // assertOrgKnown fires GET /v1/admin/organizations/:orgId before the proxy call.
+    tokenSvcAdminNock().get(`/v1/admin/organizations/${orgId}`).reply(200, { id: orgId });
     tokenSvcAdminNock().get(`/v1/admin/usage/${orgId}/rollups`).query({ from: FROM, to: TO }).reply(200, upstreamBody);
 
     const res = await request(httpServer(app)).get(`/organizations/${orgId}/token-svc/usage/rollups`).query({ from: FROM, to: TO }).set('Authorization', `Bearer ${owner.accessToken}`);
@@ -166,6 +173,8 @@ describe('Forecasting UI (e2e) — /organizations/:orgId/token-svc/usage/*', () 
       to: TO,
       by: 'vendor',
     };
+    // assertOrgKnown fires GET /v1/admin/organizations/:orgId before the proxy call.
+    tokenSvcAdminNock().get(`/v1/admin/organizations/${orgId}`).reply(200, { id: orgId });
     tokenSvcAdminNock().get(`/v1/admin/usage/${orgId}/breakdown`).query({ from: FROM, to: TO, by: 'vendor' }).reply(200, upstreamBody);
 
     const res = await request(httpServer(app)).get(`/organizations/${orgId}/token-svc/usage/breakdown`).query({ from: FROM, to: TO, by: 'vendor' }).set('Authorization', `Bearer ${owner.accessToken}`);
@@ -183,6 +192,8 @@ describe('Forecasting UI (e2e) — /organizations/:orgId/token-svc/usage/*', () 
       to: TO,
       by: 'flow_run_id',
     };
+    // assertOrgKnown fires GET /v1/admin/organizations/:orgId before the proxy call.
+    tokenSvcAdminNock().get(`/v1/admin/organizations/${orgId}`).reply(200, { id: orgId });
     // svc maps friendly `flow` → `flow_run_id`; assert the remapping fires.
     tokenSvcAdminNock().get(`/v1/admin/usage/${orgId}/breakdown`).query({ from: FROM, to: TO, by: 'flow_run_id' }).reply(200, upstreamBody);
 
@@ -211,6 +222,8 @@ describe('Forecasting UI (e2e) — /organizations/:orgId/token-svc/usage/*', () 
       to: TO,
       limit: 20,
     };
+    // assertOrgKnown fires GET /v1/admin/organizations/:orgId before the proxy call.
+    tokenSvcAdminNock().get(`/v1/admin/organizations/${orgId}`).reply(200, { id: orgId });
     // OVER_FETCH = 20 — svc always asks upstream for 20 rows regardless of caller limit.
     tokenSvcAdminNock().get(`/v1/admin/usage/${orgId}/top-flow-runs`).query({ from: FROM, to: TO, limit: 20 }).reply(200, upstreamBody);
 

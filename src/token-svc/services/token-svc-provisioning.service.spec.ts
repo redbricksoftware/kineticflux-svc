@@ -1,4 +1,5 @@
 import { Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { TokenSvcProvisioningService } from './token-svc-provisioning.service.js';
 import { Repository } from 'typeorm';
 import { TokenWebhookConfig } from '../entities/token-webhook-config.entity.js';
@@ -6,7 +7,7 @@ import { Organization } from '@kineticflux/shared-dto';
 
 jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
 jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
-jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
 
 const ORG_ID = '11111111-1111-1111-1111-111111111111';
 const ORG_NAME = 'Test Org';
@@ -33,6 +34,8 @@ describe('TokenSvcProvisioningService', () => {
   let orgReadRepo: jest.Mocked<Pick<Repository<Organization>, 'findOne'>>;
   let fetchMock: jest.SpyInstance;
 
+  let configSvc: ConfigService;
+
   beforeEach(() => {
     configRepo = {
       findOneBy: jest.fn().mockResolvedValue(null),
@@ -42,18 +45,20 @@ describe('TokenSvcProvisioningService', () => {
     orgReadRepo = {
       findOne: jest.fn().mockResolvedValue(makeOrg()),
     };
-    service = new TokenSvcProvisioningService(configRepo as unknown as Repository<TokenWebhookConfig>, orgReadRepo as unknown as Repository<Organization>);
+    configSvc = {
+      get: jest.fn((key: string) => {
+        if (key === 'TOKEN_SVC_BASE_URL') return 'http://token-svc:3001';
+        if (key === 'TOKEN_SVC_ADMIN_KEY') return 'tok_admin_testkey';
+        if (key === 'TOKEN_SVC_CALLBACK_BASE_URL') return 'https://svc.example.com';
+        return undefined;
+      }),
+    } as unknown as ConfigService;
+    service = new TokenSvcProvisioningService(configRepo as unknown as Repository<TokenWebhookConfig>, orgReadRepo as unknown as Repository<Organization>, configSvc);
     fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue(new Response(JSON.stringify({}), { status: 200 }));
-    process.env.TOKEN_SVC_BASE_URL = 'http://token-svc:3001';
-    process.env.TOKEN_SVC_ADMIN_KEY = 'tok_admin_testkey';
-    process.env.TOKEN_SVC_CALLBACK_BASE_URL = 'https://svc.example.com';
   });
 
   afterEach(() => {
     fetchMock.mockRestore();
-    delete process.env.TOKEN_SVC_BASE_URL;
-    delete process.env.TOKEN_SVC_ADMIN_KEY;
-    delete process.env.TOKEN_SVC_CALLBACK_BASE_URL;
   });
 
   it('persists a TokenWebhookConfig row on provisionOrg (new org)', async () => {
@@ -114,7 +119,13 @@ describe('TokenSvcProvisioningService', () => {
   });
 
   it('skips HTTP calls but still persists when TOKEN_SVC_ADMIN_KEY is absent', async () => {
-    delete process.env.TOKEN_SVC_ADMIN_KEY;
+    // Override configSvc to return undefined for TOKEN_SVC_ADMIN_KEY.
+    (configSvc.get as jest.Mock).mockImplementation((key: string) => {
+      if (key === 'TOKEN_SVC_ADMIN_KEY') return undefined;
+      if (key === 'TOKEN_SVC_BASE_URL') return 'http://token-svc:3001';
+      if (key === 'TOKEN_SVC_CALLBACK_BASE_URL') return 'https://svc.example.com';
+      return undefined;
+    });
     await service.provisionOrg(makeOrg());
     expect(configRepo.save).toHaveBeenCalledTimes(1);
     expect(fetchMock).not.toHaveBeenCalled();
@@ -124,6 +135,24 @@ describe('TokenSvcProvisioningService', () => {
     fetchMock.mockResolvedValueOnce(new Response('Internal Server Error', { status: 500 }));
     await expect(service.provisionOrg(makeOrg())).resolves.not.toThrow();
     expect(configRepo.save).toHaveBeenCalledTimes(1);
+  });
+
+  it('surfaces DB-save failures distinctly — re-throws inside the outer no-throw boundary', async () => {
+    // W13: DB save errors should be distinctly logged (not silently swallowed).
+    // provisionOrg has an outer try/catch no-throw guarantee for the caller,
+    // but the inner DB-save error is re-thrown into that outer catch, where it
+    // gets logged as error (not warn). Verify the save path was attempted and
+    // that the call still resolves (outer catch absorbs it).
+    const dbErr = new Error('connection refused to postgres');
+    (configRepo.save as jest.Mock).mockRejectedValueOnce(dbErr);
+    // provisionOrg must not propagate — outer try/catch ensures no-throw.
+    await expect(service.provisionOrg(makeOrg())).resolves.not.toThrow();
+    // DB save was attempted.
+    expect(configRepo.save).toHaveBeenCalledTimes(1);
+    // The distinct error logger should have been called with the DB error.
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('failed to persist TokenWebhookConfig'), expect.objectContaining({ error: dbErr.message }));
+    // fetch was NOT called because we bailed early on DB error.
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('does not throw when fetch rejects (token-svc unreachable)', async () => {
