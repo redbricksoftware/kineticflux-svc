@@ -52,8 +52,10 @@ const makeAgent = (overrides: Partial<Agent> = {}): Agent =>
     lastDisconnectedAt: null,
     runsMaxConcurrent: 5,
     egressIpAllowlist: null,
-    createdDate: new Date('2026-01-01'),
-    updatedDate: new Date('2026-01-01'),
+    standardFields: {
+      createdDate: new Date('2026-01-01'),
+      updatedDate: new Date('2026-01-01'),
+    },
     ...overrides,
   }) as Agent;
 

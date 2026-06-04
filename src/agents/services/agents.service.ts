@@ -76,7 +76,7 @@ export class AgentsService {
   async list(orgId: string): Promise<AgentResponseDto[]> {
     const rows = await this.agentsRead.find({
       where: { organizationId: orgId },
-      order: { createdDate: 'DESC' },
+      order: { standardFields: { createdDate: 'DESC' } },
     });
     return rows.map((a) => this.toResponseDto(a));
   }
@@ -283,8 +283,8 @@ export class AgentsService {
       lastDisconnectedAt: a.lastDisconnectedAt ?? undefined,
       runsMaxConcurrent: a.runsMaxConcurrent,
       egressIpAllowlist: a.egressIpAllowlist ?? undefined,
-      createdDate: a.createdDate!,
-      updatedDate: a.updatedDate!,
+      createdDate: a.standardFields.createdDate!,
+      updatedDate: a.standardFields.updatedDate!,
     };
   }
 }

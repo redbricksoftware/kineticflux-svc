@@ -9,6 +9,8 @@ export class TokenSvcSpendProbe {
 
   async probe(): Promise<CrossOrgCostRowDTO[]> {
     const res = await this.client.adminGetCrossOrgCostSummary();
-    return res.rows;
+    // shared-dto: CrossOrgCostSummaryDTO.rows was renamed to .items (now cursor-paginated).
+    // This probe reads the first page only; the rollup-backed summary is bounded per call.
+    return res.items;
   }
 }
