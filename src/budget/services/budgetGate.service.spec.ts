@@ -22,12 +22,14 @@ function makeVerdict(overrides: Record<string, unknown> = {}) {
 
 describe('BudgetGate', () => {
   let gate: BudgetGate;
-  let tokenSvc: { adminPost: jest.Mock; adminGet: jest.Mock };
+  let tokenSvc: { adminPost: jest.Mock; adminGet: jest.Mock; reserveBudget: jest.Mock; releaseBudget: jest.Mock };
 
   beforeEach(async () => {
     tokenSvc = {
       adminPost: jest.fn(),
       adminGet: jest.fn(),
+      reserveBudget: jest.fn(),
+      releaseBudget: jest.fn(),
     };
 
     const moduleRef: TestingModule = await Test.createTestingModule({
@@ -133,6 +135,101 @@ describe('BudgetGate', () => {
       jest.advanceTimersByTime(2_100);
       await expect(promise).resolves.toBeNull();
       jest.useRealTimers();
+    });
+  });
+
+  // ─── ASMISC-2: atomic reserve/release ──────────────────────────────────────
+  describe('reserve()', () => {
+    const RESERVE_OK = {
+      configured: true,
+      canProceed: true,
+      reservationId: 'res-1',
+      blockedBy: null,
+      warningTriggered: false,
+      currency: CURRENCY,
+      remaining: REMAINING,
+    };
+
+    it('returns the reservationId + warning flag when the reservation fits', async () => {
+      tokenSvc.reserveBudget.mockResolvedValueOnce({ ...RESERVE_OK, warningTriggered: true });
+      const r = await gate.reserve('org-1', '250');
+      expect(r).toEqual({ reservationId: 'res-1', warningTriggered: true });
+      expect(tokenSvc.reserveBudget).toHaveBeenCalledWith('org-1', '250');
+    });
+
+    it('unconfigured org → proceed with null reservationId (nothing to release)', async () => {
+      tokenSvc.reserveBudget.mockResolvedValueOnce({ ...RESERVE_OK, configured: false, reservationId: null });
+      const r = await gate.reserve('org-1', '250');
+      expect(r).toEqual({ reservationId: null, warningTriggered: false });
+    });
+
+    it('configured + cannot proceed → throws BudgetExceededException with cap from budget-config', async () => {
+      tokenSvc.reserveBudget.mockResolvedValueOnce({
+        ...RESERVE_OK,
+        canProceed: false,
+        reservationId: null,
+        blockedBy: TokenBudgetBlockerENUM.DAY,
+        remaining: { ...REMAINING, day: '0' },
+      });
+      tokenSvc.adminGet.mockResolvedValueOnce({
+        orgId: 'org-1',
+        yearlyCutoffCents: '120000',
+        monthlyCutoffCents: '10000',
+        weeklyCutoffCents: null,
+        dailyCutoffCents: '500',
+        currency: CURRENCY,
+      });
+
+      let thrown: unknown;
+      try {
+        await gate.reserve('org-1', '250');
+      } catch (e) {
+        thrown = e;
+      }
+      expect(thrown).toBeInstanceOf(BudgetExceededException);
+      const body = (thrown as BudgetExceededException).getResponse() as Record<string, unknown>;
+      expect(body.code).toBe('BUDGET_EXCEEDED');
+      expect(body.blockedBy).toBe(TokenBudgetBlockerENUM.DAY);
+      expect(body.cap).toMatchObject({ day: '500', year: '120000' });
+      expect(body.message).toBe('Daily budget cap reached');
+    });
+
+    it('token-svc reserve throws → FAIL-OPEN (null reservationId), no throw', async () => {
+      tokenSvc.reserveBudget.mockRejectedValueOnce(new Error('connect ECONNREFUSED'));
+      await expect(gate.reserve('org-1', '250')).resolves.toEqual({ reservationId: null, warningTriggered: false });
+      expect(tokenSvc.adminGet).not.toHaveBeenCalled();
+    });
+
+    it('token-svc reserve times out (>2s) → FAIL-OPEN', async () => {
+      jest.useFakeTimers();
+      tokenSvc.reserveBudget.mockImplementationOnce(
+        () =>
+          new Promise(() => {
+            /* never resolves */
+          }),
+      );
+      const promise = gate.reserve('org-1', '250');
+      jest.advanceTimersByTime(2_100);
+      await expect(promise).resolves.toEqual({ reservationId: null, warningTriggered: false });
+      jest.useRealTimers();
+    });
+  });
+
+  describe('release()', () => {
+    it('calls token-svc releaseBudget with the reservationId', async () => {
+      tokenSvc.releaseBudget.mockResolvedValueOnce(undefined);
+      await gate.release('org-1', 'res-1');
+      expect(tokenSvc.releaseBudget).toHaveBeenCalledWith('org-1', 'res-1');
+    });
+
+    it('no-ops on a null reservationId (fail-open / unconfigured)', async () => {
+      await gate.release('org-1', null);
+      expect(tokenSvc.releaseBudget).not.toHaveBeenCalled();
+    });
+
+    it('swallows release errors (TTL reaps the reservation) — never throws', async () => {
+      tokenSvc.releaseBudget.mockRejectedValueOnce(new Error('token-svc down'));
+      await expect(gate.release('org-1', 'res-1')).resolves.toBeUndefined();
     });
   });
 });

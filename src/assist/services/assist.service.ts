@@ -31,6 +31,7 @@ import { redactSecretsDeep, SECRET_REDACTION_SENTINEL } from '../tools/mutation/
 import { buildSystemPrompt } from '../prompts/system-prompt.template.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
+import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
 import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
 
 const MAX_DISPATCH_LOOPS = 12; // safety cap on tool-call back-and-forth per turn
@@ -296,25 +297,38 @@ export class AssistService {
     let totalCacheCreationTokens = 0;
     let totalCacheReadTokens = 0;
 
-    // Tool dispatch loop
-    let pendingMessages = this.toAnthropicMessages(allMsgs);
-    let warnedThisMessage = false;
-    for (let loop = 0; loop < MAX_DISPATCH_LOOPS; loop++) {
-      const budgetVerdict = await this.budgetGate.verdict(orgId);
-      if (budgetVerdict && budgetVerdict.configured && !budgetVerdict.canProceed) {
-        const budgetMsg = `${budgetVerdict.blockedBy ?? 'Budget'} cap reached — assistant paused.`;
+    // ASMISC-2 + ASMISC-9: reserve the turn's budget ONCE, before the dispatch
+    // loop, instead of re-checking per iteration (up to 12×). The atomic reserve
+    // closes the check-then-use race (concurrent turns can't all pass a stale
+    // check and overspend); doing it once per turn also bounds a degraded
+    // token-svc to a single 2s wait per turn rather than 12×2s. The reservation
+    // is released on abort/stream-error before usage is recorded; on success the
+    // actual spend is reconciled via the usage-recording pipeline downstream.
+    let budgetReservationId: string | null = null;
+    try {
+      const reservation = await this.budgetGate.reserve(orgId, this.estimateTurnCostCents(resolved.modelId));
+      budgetReservationId = reservation.reservationId;
+      if (reservation.warningTriggered) {
+        this.stream.emitWarning(sink, assistantMsg.id, 'BUDGET_WARNING', 'Approaching your LLM budget cap.');
+      }
+    } catch (e) {
+      if (e instanceof BudgetExceededException) {
+        // Graceful in-stream budget block (preserves the prior SSE UX): emit the
+        // error, persist an error block + finalize so the placeholder assistant
+        // message isn't left empty/orphaned. No reservation was held. (F7)
+        const body = e.getResponse() as { blockedBy?: string };
+        const budgetMsg = `${body.blockedBy ?? 'Budget'} cap reached — assistant paused.`;
         this.stream.emitError(sink, assistantMsg.id, 'BUDGET_EXCEEDED', budgetMsg);
-        // Persist an error block + finalize so the placeholder assistant message
-        // isn't left empty/orphaned (same class as the SSE-disconnect path).
-        // finalizeAssistantMessage emits done + closes the sink. (F7-budget-orphan)
         blocks.push({ kind: 'error', code: 'BUDGET_EXCEEDED', message: budgetMsg });
         await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, sink);
         return;
       }
-      if (budgetVerdict && budgetVerdict.warningTriggered && !warnedThisMessage) {
-        this.stream.emitWarning(sink, assistantMsg.id, 'BUDGET_WARNING', 'Approaching your LLM budget cap.');
-        warnedThisMessage = true;
-      }
+      throw e;
+    }
+
+    // Tool dispatch loop
+    let pendingMessages = this.toAnthropicMessages(allMsgs);
+    for (let loop = 0; loop < MAX_DISPATCH_LOOPS; loop++) {
       this.logger.log(`sendUserMessage: anthropic stream iter=${loop} pendingMessages=${pendingMessages.length}`);
       const systemContent = resolved.provider === AssistProviderENUM.OLLAMA ? ([{ type: 'text', text: systemPrompt }] as never) : ([{ type: 'text', text: systemPrompt, cache_control: { type: 'ephemeral' } }] as never);
       const stream = anthropic.messages.stream(
@@ -418,9 +432,16 @@ export class AssistService {
           } else {
             await this.msgRepo.delete({ id: assistantMsg.id, organizationId: orgId });
           }
+          // ASMISC-2: the reserved-but-unused budget for this aborted turn is
+          // released so a client disconnect can't permanently shrink the org's
+          // remaining cap. Fire-and-forget; token-svc TTL reaps a failed release.
+          await this.budgetGate.release(orgId, budgetReservationId);
           this.logger.log(`sendUserMessage: stream aborted (client disconnect) iter=${loop} — finalized ${blocks.length} partial block(s)`);
           return;
         }
+        // ASMISC-2: stream error before usage was recorded — release the
+        // reservation so a transient Anthropic failure doesn't leak cap.
+        await this.budgetGate.release(orgId, budgetReservationId);
         this.logger.error(`sendUserMessage: anthropic stream error iter=${loop} model=${resolved.modelId} msg=${err.message}`, err.stack);
         throw err;
       }
@@ -721,6 +742,31 @@ export class AssistService {
       modelId,
     });
     this.stream.emitDone(sink, messageId);
+  }
+
+  /**
+   * ASMISC-2 — conservative pre-turn cost estimate (integer cents) used as the
+   * reservation amount. A turn may run up to MAX_DISPATCH_LOOPS dispatch
+   * iterations, each capped at 4096 output tokens (the `max_tokens` we send);
+   * we bound input per iteration at ~8K tokens (system prompt + history). The
+   * actual spend is reconciled by the usage pipeline after the turn, so
+   * over-estimating only briefly reserves headroom — it never over-charges. For
+   * an unknown/unpriced model the estimate is 0 (token-svc then treats it as a
+   * no-cost reservation; an unconfigured org short-circuits regardless).
+   */
+  private estimateTurnCostCents(modelId: string): string {
+    if (!this.cost.isKnownModel(modelId)) return '0';
+    const PER_TURN_OUTPUT_TOKENS = MAX_DISPATCH_LOOPS * 4096;
+    const PER_TURN_INPUT_TOKENS = MAX_DISPATCH_LOOPS * 8192;
+    const { costUsd } = this.cost.calculate({
+      modelId,
+      inputTokens: PER_TURN_INPUT_TOKENS,
+      outputTokens: PER_TURN_OUTPUT_TOKENS,
+      cacheCreationTokens: 0,
+      cacheReadTokens: 0,
+    });
+    // costUsd is a numeric(12,6) string in dollars → integer cents, rounded up.
+    return String(Math.ceil(Number(costUsd) * 100));
   }
 
   private async persistMessage(conversationId: string, orgId: string, role: AssistMessageRoleENUM, blocks: AssistMessageBlock[]): Promise<AssistMessage> {

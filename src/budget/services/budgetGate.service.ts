@@ -1,10 +1,22 @@
 import { Injectable, Logger } from '@nestjs/common';
 import type { BudgetVerdictDTO, OrgBudgetConfigDTO, BudgetExceededErrorDTO } from '@kineticflux/shared-dto';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
-import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import { TokenSvcClientService, type ReserveBudgetResponse } from '../../token-svc/services/token-svc-client.service.js';
 import { BudgetExceededException } from '../exceptions/budgetExceeded.exception.js';
 
 const BUDGET_CHECK_TIMEOUT_MS = 2_000;
+
+/**
+ * ASMISC-2 — outcome of a budget reservation. `reservationId` is non-null only
+ * when token-svc actually held a reservation (configured org, fit under caps);
+ * callers MUST pass it to `release()` on abort/failure. A fail-open reservation
+ * (token-svc down/timeout) or an unconfigured org yields `reservationId: null`
+ * and `warningTriggered: false` — nothing to release.
+ */
+export interface BudgetReservation {
+  reservationId: string | null;
+  warningTriggered: boolean;
+}
 
 function periodLabel(p: TokenBudgetBlockerENUM): string {
   const map: Record<TokenBudgetBlockerENUM, string> = {
@@ -31,19 +43,79 @@ export class BudgetGate {
 
   constructor(private readonly tokenSvc: TokenSvcClientService) {}
 
+  /**
+   * Read-only budget verdict (no reservation). Use for polling/observability
+   * surfaces (agent budgetCheck, internal run gate). For the check-then-use race
+   * on the LLM-call path, use {@link reserve} instead — `verdict` carries no
+   * atomicity guarantee (see ASMISC-2).
+   */
   async verdict(orgId: string): Promise<BudgetVerdictDTO | null> {
-    // TODO(budget-race): The check (this.verdict) and the usage increment that
-    // follows in the caller happen in two separate HTTP calls with no distributed
-    // lock. Under concurrent flow runs for the same org, multiple callers can
-    // pass the check simultaneously and collectively exceed the budget cap before
-    // any increment is recorded. token-svc should support an atomic
-    // check-and-reserve endpoint; until then the race window is bounded by the
-    // burst rate of concurrent runs per org (acceptable for v1 but tracked).
     try {
       return await this.race(this.tokenSvc.adminPost<BudgetVerdictDTO>(`/v1/admin/organizations/${orgId}/budget/check`, {}), BUDGET_CHECK_TIMEOUT_MS, 'budget/check');
     } catch (err) {
       this.log.warn(`budget-check failed orgId=${orgId} err=${String(err)} — allowing (fail-open)`);
       return null;
+    }
+  }
+
+  /**
+   * ASMISC-2 — atomically reserve `estimatedCostCents` against the org's caps
+   * BEFORE an LLM call. Closes the check-then-use race: token-svc decrements
+   * remaining atomically, so N concurrent callers can no longer all pass a stale
+   * check and collectively overspend.
+   *
+   * - Configured + fits: returns a non-null `reservationId` (release on abort).
+   * - Configured + does NOT fit: throws {@link BudgetExceededException}.
+   * - Not configured (no caps): returns `{ reservationId: null }` — proceed.
+   * - token-svc down/timeout: FAIL-OPEN — returns `{ reservationId: null }`
+   *   (same posture as `verdict`; availability of the LLM path is not gated on
+   *   the budget service being up). Nothing is reserved, so nothing to release.
+   *
+   * NOTE (integration dependency): the token-svc `POST .../budget/reserve`
+   * endpoint is being built in a parallel PR. Until it ships, this method
+   * fail-opens on the resulting 404/network error — production Assist is
+   * unaffected, and the atomicity guarantee activates the moment token-svc
+   * exposes the endpoint. No svc redeploy required for the cutover.
+   */
+  async reserve(orgId: string, estimatedCostCents: string): Promise<BudgetReservation> {
+    let res: ReserveBudgetResponse;
+    try {
+      res = await this.race(this.tokenSvc.reserveBudget(orgId, estimatedCostCents), BUDGET_CHECK_TIMEOUT_MS, 'budget/reserve');
+    } catch (err) {
+      this.log.warn(`budget-reserve failed orgId=${orgId} err=${String(err)} — allowing (fail-open)`);
+      return { reservationId: null, warningTriggered: false };
+    }
+
+    if (res.configured && !res.canProceed) {
+      // Cap value isn't on the reserve response — fetch config so the toast can
+      // render "$X used of $Y cap". Fail-open on this secondary fetch.
+      const cfg = await this.tokenSvc.adminGet<OrgBudgetConfigDTO>(`/v1/admin/organizations/${orgId}/budget-config`).catch(() => null);
+      throw new BudgetExceededException({
+        code: 'BUDGET_EXCEEDED',
+        blockedBy: (res.blockedBy as TokenBudgetBlockerENUM | null) ?? TokenBudgetBlockerENUM.DAY,
+        remaining: res.remaining,
+        cap: cfg ? extractCaps(cfg) : { day: null, week: null, month: null, year: null },
+        currency: res.currency,
+        message: `${periodLabel((res.blockedBy as TokenBudgetBlockerENUM | null) ?? TokenBudgetBlockerENUM.DAY)} budget cap reached`,
+      });
+    }
+
+    return { reservationId: res.reservationId, warningTriggered: res.warningTriggered };
+  }
+
+  /**
+   * ASMISC-2 — release a reservation (credit the amount back) when the reserved
+   * LLM call was aborted/failed before usage was recorded. Fire-and-forget:
+   * a failed release is a worst-case temporary over-reservation that token-svc's
+   * reservation TTL reaps, so it must never surface to the user. No-ops on a null
+   * id (fail-open reservation or unconfigured org — nothing was held).
+   */
+  async release(orgId: string, reservationId: string | null): Promise<void> {
+    if (!reservationId) return;
+    try {
+      await this.tokenSvc.releaseBudget(orgId, reservationId);
+    } catch (err) {
+      this.log.warn(`budget-release failed orgId=${orgId} reservationId=${reservationId} err=${String(err)} — reservation will expire via TTL`);
     }
   }
 

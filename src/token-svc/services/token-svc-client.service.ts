@@ -27,6 +27,42 @@ export interface RecordUsageAdminResponse {
   costUsd: string;
 }
 
+/**
+ * ASMISC-2 — atomic budget reservation contract.
+ *
+ * These shapes describe the token-svc `POST /v1/admin/organizations/:orgId/budget/reserve`
+ * and `.../budget/release` endpoints. They are declared locally here (rather
+ * than imported from shared-dto) because the token-svc endpoint + the matching
+ * `ReserveBudgetDTO`/`BudgetReservationDTO` are being built in a parallel PR.
+ * Once shared-dto ships those DTOs, replace these with the imported types.
+ *
+ * Contract (token-svc MUST match):
+ *  - reserve body: { estimatedCostCents: string }  // integer-string cents, ≥ 0
+ *  - reserve 200:  ReserveBudgetResponse below
+ *      • atomically decrements remaining by estimatedCostCents IFF it fits the
+ *        most-constraining active cap; returns canProceed accordingly.
+ *      • when canProceed=true a reservationId MUST be returned (used by release).
+ *      • when configured=false (no caps) → canProceed=true, reservationId=null.
+ *      • blockedBy/remaining/currency mirror BudgetVerdictDTO for the block toast.
+ *  - release body: { reservationId: string }  → credits the reserved amount back.
+ *      • idempotent: releasing an unknown/expired/already-released id is a 200 no-op.
+ */
+export interface ReserveBudgetResponse {
+  /** true when no budget caps are configured for the org. */
+  configured: boolean;
+  /** true when the reservation fit under every active cap (and was applied). */
+  canProceed: boolean;
+  /** Present iff canProceed && configured; pass to release() on abort/failure. */
+  reservationId: string | null;
+  /** Set when canProceed=false: which cap period blocked the reservation. */
+  blockedBy: string | null;
+  /** true when the post-reservation remaining crossed the warning threshold. */
+  warningTriggered: boolean;
+  currency: string;
+  /** Remaining-after-reservation per period (integer-string cents or null). */
+  remaining: { day: string | null; week: string | null; month: string | null; year: string | null };
+}
+
 @Injectable()
 export class TokenSvcClientService implements OnModuleDestroy {
   private readonly logger = new Logger(TokenSvcClientService.name);
@@ -62,6 +98,24 @@ export class TokenSvcClientService implements OnModuleDestroy {
 
   recordUsageAdmin(body: PostAdminUsageDTO): Promise<RecordUsageAdminResponse> {
     return this.adminPost('/v1/admin/usage', body);
+  }
+
+  /**
+   * ASMISC-2 — atomically reserve `estimatedCostCents` against the org's budget
+   * caps BEFORE an LLM call, closing the check-then-use race. token-svc applies
+   * the decrement atomically (Redis DECRBY or `UPDATE ... WHERE remaining >= amount`).
+   */
+  reserveBudget(orgId: string, estimatedCostCents: string): Promise<ReserveBudgetResponse> {
+    return this.adminPost<ReserveBudgetResponse>(`/v1/admin/organizations/${orgId}/budget/reserve`, { estimatedCostCents });
+  }
+
+  /**
+   * ASMISC-2 — release a previously-acquired reservation (credit the amount back)
+   * when the reserved LLM call is aborted or fails before usage is recorded.
+   * Idempotent on the token-svc side.
+   */
+  releaseBudget(orgId: string, reservationId: string): Promise<void> {
+    return this.adminPost<void>(`/v1/admin/organizations/${orgId}/budget/release`, { reservationId });
   }
 
   recordConnectorUsageAdmin(body: PostConnectorUsageDTO): Promise<{ id?: string; replayed?: boolean; skipped?: boolean }> {

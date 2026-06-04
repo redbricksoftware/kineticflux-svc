@@ -3,6 +3,7 @@ import { ConflictException, ForbiddenException, NotFoundException, ServiceUnavai
 import { z } from 'zod';
 import type Anthropic from '@anthropic-ai/sdk';
 import { AssistMessageRoleENUM, AssistProviderENUM, AssistToolNameENUM } from '@kineticflux/shared-dto';
+import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 import type { Repository } from 'typeorm';
 import type { AssistService as AssistServiceType } from './assist.service.js';
 import type { AssistConfigService, ResolvedAssistConfig } from '../../assist-config/services/assist-config.service.js';
@@ -15,6 +16,7 @@ import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.serv
 import type { AssistConversation } from '../entities/assist-conversation.entity.js';
 import type { AssistMessage } from '../entities/assist-message.entity.js';
 import type { BudgetGate } from '../../budget/services/budgetGate.service.js';
+import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
 
 // A minimal Anthropic-client stand-in: only `messages.stream` is exercised.
 interface AnthropicLike {
@@ -577,7 +579,7 @@ describe('AssistService — sendUserMessage', () => {
       return Promise.resolve({ affected: idx >= 0 ? 1 : 0 });
     };
 
-    const failOpenBudgetGate = { verdict: jest.fn().mockResolvedValue(null) } as unknown as BudgetGate;
+    const failOpenBudgetGate = { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
     svc = new AssistService(
       repos.conv as unknown as Repository<AssistConversation>,
       repos.conv as unknown as Repository<AssistConversation>,
@@ -713,7 +715,7 @@ describe('AssistService — sendUserMessage', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { verdict: jest.fn().mockResolvedValue(null) } as unknown as BudgetGate,
+      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
     );
     spyBuildClient(svc2, anthropicMock);
     const sink = fakeSink();
@@ -1143,7 +1145,7 @@ describe('AssistService — outputSchema dispatch validation', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { verdict: jest.fn().mockResolvedValue(null) } as unknown as BudgetGate,
+      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
     );
 
     const anthropicMock2 = {
@@ -1257,7 +1259,7 @@ describe('AssistService — tool-result redaction (P0.1 Phase 2)', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { verdict: jest.fn().mockResolvedValue(null) } as unknown as BudgetGate,
+      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
     );
 
     const anthropicMockResult = {
@@ -1356,7 +1358,7 @@ describe('AssistService — config resolver gates', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { verdict: jest.fn().mockResolvedValue(null) } as unknown as BudgetGate,
+      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
     );
   });
 
@@ -1432,10 +1434,11 @@ describe('AssistService — sendUserMessage budget gate', () => {
     ]);
   }
 
-  function buildSvc(budgetGateMock: { verdict: jest.Mock }) {
+  function buildSvc(budgetGateMock: { reserve: jest.Mock; release?: jest.Mock }) {
     repos = fakeRepoFactory();
     events.length = 0;
     anthropicMock.messages.stream = jest.fn() as jest.Mock<unknown, [{ messages: unknown[]; model?: string }]>;
+    budgetGateMock.release ??= jest.fn().mockResolvedValue(undefined);
 
     const msg = repos.msg as unknown as {
       update: (where: { id: string }, partial: Record<string, unknown>) => Promise<unknown>;
@@ -1470,8 +1473,23 @@ describe('AssistService — sendUserMessage budget gate', () => {
     return svc;
   }
 
-  it('(a) canProceed:false → emits SSE error with BUDGET_EXCEEDED and never opens anthropic stream', async () => {
-    const budgetGate = { verdict: jest.fn().mockResolvedValue({ configured: true, canProceed: false, warningTriggered: false, blockedBy: 'MONTH' }) };
+  // ASMISC-2: dispatch now RESERVES once per turn (reserve throws
+  // BudgetExceededException when blocked) instead of re-checking verdict per
+  // loop iteration. The graceful in-stream BUDGET_EXCEEDED UX is preserved by
+  // catching the exception and emitting the SSE error + finalizing.
+  it('(a) reserve blocked → emits SSE error with BUDGET_EXCEEDED and never opens anthropic stream', async () => {
+    const budgetGate = {
+      reserve: jest.fn().mockRejectedValue(
+        new BudgetExceededException({
+          code: 'BUDGET_EXCEEDED',
+          blockedBy: TokenBudgetBlockerENUM.MONTH,
+          remaining: { day: null, week: null, month: '0', year: null },
+          cap: { day: null, week: null, month: '10000', year: null },
+          currency: 'USD',
+          message: 'Monthly budget cap reached',
+        }),
+      ),
+    };
     const svc = buildSvc(budgetGate);
     const sink = fakeSink();
     await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink);
@@ -1485,8 +1503,8 @@ describe('AssistService — sendUserMessage budget gate', () => {
     expect(assistantMsg?.blocks).toEqual([{ kind: 'error', code: 'BUDGET_EXCEEDED', message: 'MONTH cap reached — assistant paused.' }]);
   });
 
-  it('(b) warningTriggered:true,canProceed:true → exactly one warning event then proceeds', async () => {
-    const budgetGate = { verdict: jest.fn().mockResolvedValue({ configured: true, canProceed: true, warningTriggered: true, blockedBy: null }) };
+  it('(b) warningTriggered:true → exactly one warning event then proceeds', async () => {
+    const budgetGate = { reserve: jest.fn().mockResolvedValue({ reservationId: 'r-1', warningTriggered: true }) };
     const svc = buildSvc(budgetGate);
     anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
     const sink = fakeSink();
@@ -1498,8 +1516,8 @@ describe('AssistService — sendUserMessage budget gate', () => {
     expect(sink.events.at(-1)?.type).toBe('done');
   });
 
-  it('(c) null verdict (fail-open) → no BUDGET_EXCEEDED error, proceeds normally', async () => {
-    const budgetGate = { verdict: jest.fn().mockResolvedValue(null) };
+  it('(c) fail-open reservation (null id) → no BUDGET_EXCEEDED error, proceeds normally', async () => {
+    const budgetGate = { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }) };
     const svc = buildSvc(budgetGate);
     anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
     const sink = fakeSink();
@@ -1508,6 +1526,44 @@ describe('AssistService — sendUserMessage budget gate', () => {
     expect(errorEvents).toHaveLength(0);
     expect(anthropicMock.messages.stream).toHaveBeenCalledTimes(1);
     expect(sink.events.at(-1)?.type).toBe('done');
+  });
+
+  it('(d) reserve once per turn (not per dispatch iteration) — ASMISC-2/ASMISC-9', async () => {
+    const budgetGate = { reserve: jest.fn().mockResolvedValue({ reservationId: 'r-1', warningTriggered: false }) };
+    const svc = buildSvc(budgetGate);
+    // Two-iteration turn: first stream emits a tool_use, second a final text.
+    anthropicMock.messages.stream
+      .mockReturnValueOnce(
+        asyncIterable([
+          { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 't-1', name: 'set_field_value', input: {} } },
+          { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{}' } },
+          { type: 'content_block_stop', index: 0 },
+          { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 2 } },
+        ]),
+      )
+      .mockReturnValueOnce(trivialStream());
+    const sink = fakeSink();
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'set a field' }, sink);
+    // Stream ran twice (tool dispatch loop) but reserve was called exactly once.
+    expect(anthropicMock.messages.stream.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(budgetGate.reserve).toHaveBeenCalledTimes(1);
+  });
+
+  it('(e) stream error releases the reservation before rethrow — ASMISC-2', async () => {
+    const release = jest.fn().mockResolvedValue(undefined);
+    const budgetGate = { reserve: jest.fn().mockResolvedValue({ reservationId: 'r-99', warningTriggered: false }), release };
+    const svc = buildSvc(budgetGate);
+    // Reject mid-iteration (NOT abort) — like the SDK on a transient error. The
+    // dispatch loop's try/catch must release the reservation, then rethrow.
+    anthropicMock.messages.stream.mockReturnValueOnce({
+      // eslint-disable-next-line @typescript-eslint/require-await
+      async *[Symbol.asyncIterator]() {
+        throw new Error('anthropic exploded');
+      },
+    } as AsyncIterable<unknown>);
+    const sink = fakeSink();
+    await expect(svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink)).rejects.toThrow('anthropic exploded');
+    expect(release).toHaveBeenCalledWith('org-1', 'r-99');
   });
 });
 
