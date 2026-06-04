@@ -1,5 +1,5 @@
 import type { Server } from 'node:http';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import type { Response } from 'supertest';
 
@@ -32,21 +32,32 @@ export function httpServer(app: INestApplication): Server {
 }
 
 /**
- * Returns the HMAC headers required by `InternalRunnerGuard` for the given
- * request. The guard verifies HMAC-SHA256 over `${method}\n${path}\n${ts}`.
+ * Returns the v2 HMAC headers required by `InternalRunnerGuard` (RE-1 cutover).
+ * The guard verifies HMAC-SHA256 over the v2 canonical string
+ * `${method}\n${path}\n${ts}\n${nonce}\n${sha256hex(body)}` and rejects anything
+ * without `x-internal-sig-version: 2`.
+ *
+ * `body` MUST be the SAME value passed to supertest's `.send(...)` — the guard
+ * rehashes `req.rawBody` (the exact bytes supertest serializes), so the helper
+ * hashes `JSON.stringify(body)` to match. Omit `body` for bodyless GETs.
  *
  * @example
+ *   const body = { foo: 1 };
  *   await request(httpServer(app))
  *     .post('/internal/runs/runId/resolve-secrets')
- *     .set('Authorization', `Bearer ${token}`)
- *     .set(internalHmacHeaders(token, 'POST', '/internal/runs/runId/resolve-secrets'))
+ *     .set(internalHmacHeaders(token, 'POST', '/internal/runs/runId/resolve-secrets', body))
  *     .send(body);
  */
-export function internalHmacHeaders(secret: string, method: string, path: string): Record<string, string> {
+export function internalHmacHeaders(secret: string, method: string, path: string, body?: unknown): Record<string, string> {
   const ts = Math.floor(Date.now() / 1000).toString();
-  const sig = createHmac('sha256', secret).update(`${method}\n${path}\n${ts}`).digest('hex');
+  const nonce = randomBytes(16).toString('hex');
+  const bodyStr = body === undefined ? '' : JSON.stringify(body);
+  const bodyHash = createHash('sha256').update(bodyStr).digest('hex');
+  const sig = createHmac('sha256', secret).update(`${method}\n${path}\n${ts}\n${nonce}\n${bodyHash}`).digest('hex');
   return {
     'x-internal-timestamp': ts,
+    'x-internal-nonce': nonce,
+    'x-internal-sig-version': '2',
     'x-internal-signature': sig,
   };
 }

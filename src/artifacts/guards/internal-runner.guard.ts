@@ -28,6 +28,10 @@ export class InternalRunnerGuard implements CanActivate {
       method?: string;
       url?: string;
       ip?: string;
+      // Captured by the body parser's verify hook (main.ts captureRawBody) — the
+      // EXACT incoming bytes, needed for v2 HMAC body binding. Undefined for
+      // bodyless GETs (treated as the empty string).
+      rawBody?: Buffer;
     }>();
 
     const expectedToken = process.env['SVC_INTERNAL_TOKEN'];
@@ -52,10 +56,20 @@ export class InternalRunnerGuard implements CanActivate {
 
     const sig = this.headerStr(request.headers['x-internal-signature']);
     const ts = this.headerStr(request.headers['x-internal-timestamp']);
+    const nonce = this.headerStr(request.headers['x-internal-nonce']);
+    const sigVersion = this.headerStr(request.headers['x-internal-sig-version']);
 
-    if (!sig || !ts) {
+    if (!sig || !ts || !nonce) {
       this.logger.warn(`InternalRunnerGuard: HMAC headers missing from ${request.ip ?? 'unknown'} — ${request.method ?? '?'} ${request.url ?? '?'}`);
       throw new UnauthorizedException('HMAC signature required');
+    }
+
+    // RE-1: only the v2 signed form is accepted (body-bound + nonce). A request
+    // without `X-Internal-Sig-Version: 2` is a legacy/replayable v1 signature and
+    // is rejected — every signer (runner workers, sse-gateway) emits v2.
+    if (sigVersion !== '2') {
+      this.logger.warn(`InternalRunnerGuard: rejecting non-v2 HMAC (version=${sigVersion ?? 'absent'}) from ${request.ip ?? 'unknown'} — ${request.method ?? '?'} ${request.url ?? '?'}`);
+      throw new UnauthorizedException('HMAC verification failed');
     }
 
     // M19: the runner signs over the request *pathname* only (see runner
@@ -65,7 +79,11 @@ export class InternalRunnerGuard implements CanActivate {
     // signed material by appending query parameters.
     const signedPath = this.pathnameOf(request.url ?? '/');
 
-    const result = verifyInternalHmac(expectedToken as string, request.method ?? 'POST', signedPath, ts, sig);
+    // v2 binds sha256(body); the signer hashed the exact bytes it sent, so we
+    // hash the exact bytes we received (req.rawBody). Bodyless GETs ⇒ ''.
+    const body = request.rawBody ? request.rawBody.toString('utf8') : '';
+
+    const result = verifyInternalHmac(expectedToken as string, request.method ?? 'POST', signedPath, ts, nonce, body, sig);
     if (result !== HmacVerifyResult.VALID) {
       this.logger.warn(`InternalRunnerGuard: HMAC ${result} from ${request.ip ?? 'unknown'} — ${request.method ?? '?'} ${request.url ?? '?'}`);
       // Don't echo the specific result to the caller: EXPIRED vs INVALID is a
