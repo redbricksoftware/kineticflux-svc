@@ -8,10 +8,10 @@ interface ClientMock {
 
 describe('TokenSvcSpendProbe', () => {
   it('delegates to TokenSvcClientService.adminGetCrossOrgCostSummary', async () => {
-    const rows = [{ orgId: 'a', spend24hCents: '100', spend7dCents: '500', eventCount24h: '2', eventCount7d: '5', lastEventAt: 'X' }];
-    const client: ClientMock = { adminGetCrossOrgCostSummary: jest.fn().mockResolvedValue({ rows, asOf: 'Y' }) };
+    const items = [{ orgId: 'a', spend24hCents: '100', spend7dCents: '500', eventCount24h: '2', eventCount7d: '5', lastEventAt: 'X' }];
+    const client: ClientMock = { adminGetCrossOrgCostSummary: jest.fn().mockResolvedValue({ items, nextCursor: null, asOf: 'Y' }) };
     const probe = new TokenSvcSpendProbe(client as unknown as TokenSvcClientService);
-    expect(await probe.probe()).toEqual(rows);
+    expect(await probe.probe()).toEqual(items);
     expect(client.adminGetCrossOrgCostSummary).toHaveBeenCalledTimes(1);
     expect(client.adminGetCrossOrgCostSummary).toHaveBeenCalledWith();
   });
