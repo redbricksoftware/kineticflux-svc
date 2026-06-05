@@ -1,6 +1,6 @@
 import { Repository } from 'typeorm';
 import { Flow, FlowVersion } from '@kineticflux/shared-dto';
-import { PlatformFlowsService } from './platformFlows.service.js';
+import { PlatformFlowsService, deriveConnectorVendors } from './platformFlows.service.js';
 
 // Local type for the chainable QB mock used by PlatformFlowsService.listFlows.
 interface FlowsListQbMock {
@@ -41,11 +41,20 @@ describe('PlatformFlowsService', () => {
     return qb as unknown as ReturnType<Repository<Flow>['createQueryBuilder']>;
   }
 
+  /** Minimal manifest fixtures covering two connector vendors + two non-connector sentinels. */
+  const TEST_MANIFESTS = [
+    { componentId: 'slack.send-message', vendor: 'slack', name: 'send-message', displayName: 'Send Message', description: '', icon: '', category: 'CONNECTOR' as never, inputs: [], outputs: [] },
+    { componentId: 'slack.list-channels', vendor: 'slack', name: 'list-channels', displayName: 'List Channels', description: '', icon: '', category: 'CONNECTOR' as never, inputs: [], outputs: [] },
+    { componentId: 'stripe.create-charge', vendor: 'stripe', name: 'create-charge', displayName: 'Create Charge', description: '', icon: '', category: 'CONNECTOR' as never, inputs: [], outputs: [] },
+    { componentId: 'core.loop', vendor: 'core', name: 'loop', displayName: 'Loop', description: '', icon: '', category: 'FLOW_CONTROL' as never, inputs: [], outputs: [] },
+    { componentId: 'kineticflux.llm', vendor: 'kineticflux', name: 'llm', displayName: 'LLM', description: '', icon: '', category: 'AI' as never, inputs: [], outputs: [] },
+  ];
+
   beforeEach(() => {
     flows = { createQueryBuilder: jest.fn(), findOne: jest.fn() };
     versions = { findOne: jest.fn() };
     // P1: cast Pick mocks to full Repository at the constructor seam
-    svc = new PlatformFlowsService(flows as unknown as Repository<Flow>, versions as unknown as Repository<FlowVersion>);
+    svc = new PlatformFlowsService(flows as unknown as Repository<Flow>, versions as unknown as Repository<FlowVersion>, TEST_MANIFESTS as never);
   });
 
   describe('listFlows', () => {
@@ -225,5 +234,103 @@ describe('PlatformFlowsService', () => {
       flows.findOne.mockResolvedValue(null);
       await expect(svc.getFlowDetail('o1', 'f1')).rejects.toThrow(/not found/i);
     });
+  });
+});
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Pure helper: deriveConnectorVendors
+// ──────────────────────────────────────────────────────────────────────────────
+
+describe('deriveConnectorVendors', () => {
+  const vendorMap = new Map([
+    ['slack.send-message', 'slack'],
+    ['slack.list-channels', 'slack'],
+    ['stripe.create-charge', 'stripe'],
+    ['core.loop', 'core'],
+    ['core.if-then-split', 'core'],
+    ['kineticflux.llm', 'kineticflux'],
+    ['system.halt', 'system'],
+  ]);
+
+  it('returns [] for null graph', () => {
+    expect(deriveConnectorVendors(null, vendorMap)).toEqual([]);
+  });
+
+  it('returns [] for undefined graph', () => {
+    expect(deriveConnectorVendors(undefined, vendorMap)).toEqual([]);
+  });
+
+  it('returns [] for graph with no nodes', () => {
+    expect(deriveConnectorVendors({ nodes: [], edges: [] }, vendorMap)).toEqual([]);
+  });
+
+  it('returns distinct connector vendors sorted alphabetically, excluding core and kineticflux sentinels', () => {
+    const graph = {
+      nodes: [
+        { id: 'n1', position: { x: 0, y: 0 }, data: { componentId: 'slack.send-message' } },
+        { id: 'n2', position: { x: 0, y: 0 }, data: { componentId: 'stripe.create-charge' } },
+        { id: 'n3', position: { x: 0, y: 0 }, data: { componentId: 'core.loop' } },
+        { id: 'n4', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm' } },
+      ],
+      edges: [],
+    };
+    expect(deriveConnectorVendors(graph, vendorMap)).toEqual(['slack', 'stripe']);
+  });
+
+  it('deduplicates the same vendor appearing on multiple nodes', () => {
+    const graph = {
+      nodes: [
+        { id: 'n1', position: { x: 0, y: 0 }, data: { componentId: 'slack.send-message' } },
+        { id: 'n2', position: { x: 0, y: 0 }, data: { componentId: 'slack.list-channels' } },
+      ],
+      edges: [],
+    };
+    expect(deriveConnectorVendors(graph, vendorMap)).toEqual(['slack']);
+  });
+
+  it('ignores nodes with unknown componentId (not in manifest map)', () => {
+    const graph = {
+      nodes: [
+        { id: 'n1', position: { x: 0, y: 0 }, data: { componentId: 'unknown.widget' } },
+        { id: 'n2', position: { x: 0, y: 0 }, data: { componentId: 'stripe.create-charge' } },
+      ],
+      edges: [],
+    };
+    expect(deriveConnectorVendors(graph, vendorMap)).toEqual(['stripe']);
+  });
+
+  it('ignores nodes with missing or non-string componentId', () => {
+    const graph = {
+      nodes: [
+        { id: 'n1', position: { x: 0, y: 0 }, data: {} },
+        { id: 'n2', position: { x: 0, y: 0 }, data: { componentId: 42 } },
+        { id: 'n3', position: { x: 0, y: 0 }, data: { componentId: 'slack.send-message' } },
+      ],
+      edges: [],
+    };
+    expect(deriveConnectorVendors(graph, vendorMap)).toEqual(['slack']);
+  });
+
+  it('excludes system vendor alongside core and kineticflux', () => {
+    const graph = {
+      nodes: [
+        { id: 'n1', position: { x: 0, y: 0 }, data: { componentId: 'system.halt' } },
+        { id: 'n2', position: { x: 0, y: 0 }, data: { componentId: 'core.if-then-split' } },
+        { id: 'n3', position: { x: 0, y: 0 }, data: { componentId: 'stripe.create-charge' } },
+      ],
+      edges: [],
+    };
+    expect(deriveConnectorVendors(graph, vendorMap)).toEqual(['stripe']);
+  });
+
+  it('returns [] when all nodes are non-connector vendors', () => {
+    const graph = {
+      nodes: [
+        { id: 'n1', position: { x: 0, y: 0 }, data: { componentId: 'core.loop' } },
+        { id: 'n2', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm' } },
+      ],
+      edges: [],
+    };
+    expect(deriveConnectorVendors(graph, vendorMap)).toEqual([]);
   });
 });

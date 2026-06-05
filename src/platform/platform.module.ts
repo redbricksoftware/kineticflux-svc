@@ -5,6 +5,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { Flow, FlowRun, FlowVersion, ImpersonationElevation, ImpersonationSession, Organization, PlatformAuditLog, PlatformEventLog, RoleMembership, User } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module.js';
 import { ComponentDriftModule } from '../component-drift/component-drift.module.js';
+import { ComponentsModule } from '../components/components.module.js';
 import { PlatformAdminGuard } from './guards/platformAdmin.guard.js';
 import { PlatformImpersonationReadOnlyGuard } from './guards/platformImpersonationReadOnly.guard.js';
 import { PlatformAuditLogController } from './controllers/platformAuditLog.controller.js';
@@ -42,7 +43,7 @@ import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 const ENTITIES = [PlatformAuditLog, PlatformEventLog, RoleMembership, Flow, FlowVersion, FlowRun, Organization, ImpersonationSession, ImpersonationElevation, User];
 
 @Module({
-  imports: [AuthModule, ComponentDriftModule, ScheduleModule.forRoot(), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
+  imports: [AuthModule, ComponentDriftModule, ComponentsModule, ScheduleModule.forRoot(), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   providers: [
     PlatformAdminGuard,
     PlatformAuditLogService,

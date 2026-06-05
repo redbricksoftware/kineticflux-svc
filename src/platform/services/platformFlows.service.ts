@@ -1,7 +1,9 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { Flow, FlowVersion, Organization, User } from '@kineticflux/shared-dto';
+import { Flow, FlowGraph, FlowVersion, Organization, User } from '@kineticflux/shared-dto';
+import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
+import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
 import { PlatformFlowDetailDTO, PlatformFlowListDTO, PlatformFlowRowDTO } from '../dto/platformFlows.dto.js';
 
 export interface ListFlowsInput {
@@ -23,7 +25,37 @@ type RawFlowRow = {
   updatedDate: Date;
   lastEditedByUserId: string | null;
   lastEditedByEmail: string | null;
+  /** Parsed jsonb from FlowVersion.data; null when no version exists. */
+  graphData: FlowGraph | null;
 };
+
+/**
+ * Non-connector vendors that represent built-in platform components.
+ * Excluded from the `connectorVendors` field on every flow row.
+ */
+const NON_CONNECTOR_VENDORS = new Set(['system', 'core', 'kineticflux']);
+
+/**
+ * Pure helper: derives the distinct set of SaaS connector vendors used by a
+ * flow graph, sorted for stable output.
+ *
+ * - `null`/`undefined` graph (flow has no version) → `[]`
+ * - Nodes with missing/unknown `componentId` are silently skipped
+ * - `system`, `core`, and `kineticflux` vendors are excluded (non-connector)
+ * - Duplicate vendors are deduplicated
+ */
+export function deriveConnectorVendors(data: FlowGraph | null | undefined, vendorByComponentId: Map<string, string>): string[] {
+  if (!data?.nodes?.length) return [];
+  const seen = new Set<string>();
+  for (const node of data.nodes) {
+    const componentId = (node.data as { componentId?: unknown })?.componentId;
+    if (typeof componentId !== 'string') continue;
+    const vendor = vendorByComponentId.get(componentId);
+    if (!vendor || NON_CONNECTOR_VENDORS.has(vendor)) continue;
+    seen.add(vendor);
+  }
+  return Array.from(seen).sort();
+}
 
 // ── Pagination cursor helpers ────────────────────────────────────────────────
 
@@ -53,16 +85,36 @@ function decodePaginationCursor(cursor: string): FlowPaginationCursor | null {
 
 @Injectable()
 export class PlatformFlowsService {
+  /** Maps `componentId` (e.g. `'slack.send-message'`) → vendor (e.g. `'slack'`). Built once at startup. */
+  private readonly vendorByComponentId: Map<string, string>;
+
   constructor(
     @InjectRepository(Flow, 'read') private readonly flows: Repository<Flow>,
     @InjectRepository(FlowVersion, 'read') private readonly versions: Repository<FlowVersion>,
-  ) {}
+    @Inject(COMPONENT_MANIFESTS_TOKEN) manifests: ReadonlyArray<ComponentManifestDTO>,
+  ) {
+    this.vendorByComponentId = new Map(manifests.map((m) => [m.componentId, m.vendor]));
+  }
 
   async listFlows(input: ListFlowsInput): Promise<PlatformFlowListDTO> {
+    // Precompute the set of componentIds that match the requested connectorVendor
+    // (case-sensitive match to the catalog value). Used for SQL filter pushdown.
+    let connectorVendorComponentIds: string[] | null = null;
+    if (input.connectorVendor) {
+      connectorVendorComponentIds = [];
+      for (const [cid, v] of this.vendorByComponentId) {
+        if (v === input.connectorVendor) connectorVendorComponentIds.push(cid);
+      }
+      // Unknown vendor → no componentIds → result will be empty (EXISTS returns no rows).
+    }
+
     const qb = this.flows
       .createQueryBuilder('f')
       .innerJoin(Organization, 'o', 'o.organizationId = f.organizationId')
       .leftJoin(User, 'u', 'u.userId = f.modifiedByUserId')
+      // LEFT JOIN flow_versions so flows without any version still appear (graphData will be null).
+      // COALESCE prefers the published version; falls back to draft per CLAUDE.md convention.
+      .leftJoin(FlowVersion, 'fv', 'fv.flowVersionId = COALESCE(f.publishedVersionId, f.draftVersionId)')
       .select('f.flowId', 'flowId')
       .addSelect('f.name', 'name')
       .addSelect('f.organizationId', 'organizationId')
@@ -74,6 +126,8 @@ export class PlatformFlowsService {
       .addSelect('f.flowId', 'flowIdForCursor')
       .addSelect('f.modifiedByUserId', 'lastEditedByUserId')
       .addSelect('u.emailOrUserName', 'lastEditedByEmail')
+      // Postgres parses jsonb → JS object; null when fv row doesn't exist (LEFT JOIN miss).
+      .addSelect('fv.data', 'graphData')
       // Exclude soft-deleted flows (StandardFields.deletedDate maps to "deletedDate"
       // column directly on the flows table because the prefix is false). TypeORM's
       // automatic soft-delete filtering does NOT apply when using createQueryBuilder
@@ -105,6 +159,31 @@ export class PlatformFlowsService {
       const escaped = input.search.toLowerCase().replace(/[~%_]/g, '~$&');
       qb.andWhere("LOWER(f.name) LIKE :s ESCAPE '~'", { s: `%${escaped}%` });
     }
+    if (connectorVendorComponentIds !== null) {
+      // Push the vendor filter into SQL via an EXISTS correlated subquery against
+      // the jsonb nodes array. This keeps pagination + limit+1 semantics intact.
+      // The vendor string itself is NOT used in SQL — only the pre-resolved
+      // component id array is bound, preventing any injection via the vendor param.
+      //
+      // When connectorVendorComponentIds is empty (unknown vendor), the ANY(:cvIds)
+      // expression evaluates to false for every row → empty result set, which is correct.
+      //
+      // COALESCE('')::text[] produces an empty array literal if cvIds is empty
+      // so Postgres doesn't throw a type-inference error on an empty param.
+      if (connectorVendorComponentIds.length === 0) {
+        // Short-circuit: no component matches this vendor → no rows possible.
+        qb.andWhere('1 = 0');
+      } else {
+        qb.andWhere(
+          `EXISTS (
+            SELECT 1
+            FROM jsonb_array_elements(fv.data->'nodes') AS n
+            WHERE n->'data'->>'componentId' = ANY(:cvIds)
+          )`,
+          { cvIds: connectorVendorComponentIds },
+        );
+      }
+    }
 
     const rows = await qb.getRawMany<RawFlowRow>();
     const hasMore = rows.length > input.limit;
@@ -117,7 +196,7 @@ export class PlatformFlowsService {
       organizationName: r.organizationName,
       externalOrgId: r.externalOrgId ?? null,
       isActive: r.isActive,
-      connectorVendors: [],
+      connectorVendors: deriveConnectorVendors(r.graphData, this.vendorByComponentId),
       updatedAt: r.updatedDate instanceof Date ? r.updatedDate.toISOString() : new Date(0).toISOString(),
       lastRunAt: null,
       lastRunStatus: null,
