@@ -57,13 +57,34 @@ describe('HealthStateService', () => {
     expect(second).toMatchObject({ fromStatus: 'up', toStatus: 'down', errorSummary: 'x' });
   });
 
-  it('flips down→up on a SINGLE success', async () => {
+  it('requires TWO consecutive successes to flip down→up', async () => {
     const s = svc();
     // get to down
     await s.recordProbe('postgres-primary', { status: 'up' }, new Date('2026-05-21T10:00:00Z'));
     await s.recordProbe('postgres-primary', { status: 'down' }, new Date('2026-05-21T10:00:10Z'));
     await s.recordProbe('postgres-primary', { status: 'down' }, new Date('2026-05-21T10:00:20Z'));
-    const recover = await s.recordProbe('postgres-primary', { status: 'up' }, new Date('2026-05-21T10:00:30Z'));
+    // first success: no transition yet
+    const first = await s.recordProbe('postgres-primary', { status: 'up' }, new Date('2026-05-21T10:00:30Z'));
+    expect(first).toBeNull();
+    // second consecutive success: transition fires
+    const recover = await s.recordProbe('postgres-primary', { status: 'up' }, new Date('2026-05-21T10:00:40Z'));
+    expect(recover).toMatchObject({ fromStatus: 'down', toStatus: 'up' });
+  });
+
+  it('resets down→up debounce if a failure interrupts the recovery', async () => {
+    const s = svc();
+    // get to down
+    await s.recordProbe('postgres-primary', { status: 'up' }, new Date('2026-05-21T10:00:00Z'));
+    await s.recordProbe('postgres-primary', { status: 'down' }, new Date('2026-05-21T10:00:10Z'));
+    await s.recordProbe('postgres-primary', { status: 'down' }, new Date('2026-05-21T10:00:20Z'));
+    // first success, then another failure (flap)
+    await s.recordProbe('postgres-primary', { status: 'up' }, new Date('2026-05-21T10:00:30Z'));
+    const interrupted = await s.recordProbe('postgres-primary', { status: 'down', errorSummary: 'blip' }, new Date('2026-05-21T10:00:40Z'));
+    expect(interrupted).toBeNull(); // already down, no new transition
+    // now two clean successes from down
+    const noRecover = await s.recordProbe('postgres-primary', { status: 'up' }, new Date('2026-05-21T10:00:50Z'));
+    expect(noRecover).toBeNull(); // only 1st success
+    const recover = await s.recordProbe('postgres-primary', { status: 'up' }, new Date('2026-05-21T10:01:00Z'));
     expect(recover).toMatchObject({ fromStatus: 'down', toStatus: 'up' });
   });
 
@@ -76,6 +97,7 @@ describe('HealthStateService', () => {
     expect(st).toMatchObject({
       status: 'unknown',
       consecutiveFailures: 0,
+      consecutiveSuccesses: 0,
       lastTransitionAt: '2026-05-21T10:00:00.000Z',
       lastErrorSummary: 'EVAL_SVC_BASE_URL not set',
     });

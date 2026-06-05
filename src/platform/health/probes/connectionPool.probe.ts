@@ -40,28 +40,36 @@ export class ConnectionPoolProbe implements HealthProbe {
   // async (there is nothing to await).
   probe(): Promise<ProbeResult> {
     try {
-      const writer = this.getPoolStats(this.writerDs);
-      const read = this.getPoolStats(this.readDs);
+      const writerPool = getMasterPool(this.writerDs);
+      const readPool = getMasterPool(this.readDs);
 
-      const writerUtil = writer.total > 0 ? writer.active / writer.total : 0;
-      const readUtil = read.total > 0 ? read.active / read.total : 0;
-      const degraded = writerUtil > 0.8 || readUtil > 0.8;
+      // Return unknown (not up) when the pg.Pool object isn't yet accessible —
+      // e.g. during startup. A null pool falsely reads as 0% utilization which
+      // would produce a spurious down→up transition.
+      if (!writerPool || !readPool) {
+        return Promise.resolve({ status: 'unknown', errorSummary: 'connection pool not yet initialized' });
+      }
+
+      const writer = this.poolStats(writerPool);
+      const read = this.poolStats(readPool);
+
+      // Use waiting connections as the degraded signal: a non-zero wait queue
+      // means queries are actually blocked waiting for a free slot, which is
+      // the real sign of exhaustion. Utilization % alone is misleading on
+      // small pools (max=5) where high-but-not-exhausted is normal.
+      const degraded = writer.waiting > 0 || read.waiting > 0;
 
       return Promise.resolve({
         status: degraded ? 'down' : 'up',
         detail: { writer, read },
-        ...(degraded ? { errorSummary: `Pool utilization high: writer=${Math.round(writerUtil * 100)}% read=${Math.round(readUtil * 100)}%` } : {}),
+        ...(degraded ? { errorSummary: `Connection pool exhausted: writer waiting=${writer.waiting} read waiting=${read.waiting}` } : {}),
       });
     } catch (err) {
       return Promise.resolve({ status: 'unknown', errorSummary: (err as Error).message.slice(0, 200) });
     }
   }
 
-  private getPoolStats(ds: DataSource): PoolStats {
-    const pool = getMasterPool(ds);
-    if (!pool) {
-      return { active: 0, idle: 0, total: 0, waiting: 0 };
-    }
+  private poolStats(pool: Pool): PoolStats {
     return {
       active: pool.totalCount - pool.idleCount,
       idle: pool.idleCount,

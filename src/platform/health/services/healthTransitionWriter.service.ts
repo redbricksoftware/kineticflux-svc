@@ -49,7 +49,11 @@ export class HealthTransitionWriterService {
     const queued: QueuedTransition = { ...t, id: uuidv7() };
     const payload = this.toPayload(queued);
 
-    this.log.warn('health-transition WAL entry', { event: 'health.transition.wal', transition: payload });
+    if (payload.toStatus === 'down') {
+      this.log.warn('health-transition WAL entry', { event: 'health.transition.wal', transition: payload });
+    } else {
+      this.log.log('health-transition WAL entry', { event: 'health.transition.wal', transition: payload });
+    }
     this.events.emit('platform.health.transition', payload);
     this.sse.push(payload);
 

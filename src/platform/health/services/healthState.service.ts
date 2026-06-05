@@ -16,6 +16,8 @@ function safeParse(json: string): EntityState | null {
 export interface EntityState {
   status: HealthStatus;
   consecutiveFailures: number;
+  /** Tracks consecutive 'up' results while recovering from 'down' (debounce). */
+  consecutiveSuccesses: number;
   lastCheckAt: string; // ISO
   lastTransitionAt: string | null;
   lastErrorSummary: string | null;
@@ -54,7 +56,8 @@ export class HealthStateService {
 
   /**
    * Records a probe result and computes whether a transition fires.
-   * Debounce: 2 consecutive failures → down, 1 success → up.
+   * Debounce: 2 consecutive failures → down; 2 consecutive successes → up
+   * (the up debounce only applies to the down→up path; unknown→up fires on 1).
    * Returns the transition descriptor when one fires; otherwise null.
    */
   async recordProbe(entityId: string, result: ProbeResult, now: Date): Promise<ComputedTransition | null> {
@@ -70,28 +73,55 @@ export class HealthStateService {
       next = {
         status: 'unknown',
         consecutiveFailures: 0,
+        consecutiveSuccesses: 0,
         lastCheckAt: now.toISOString(),
         lastTransitionAt: prev?.lastTransitionAt ?? null,
         lastErrorSummary: result.errorSummary?.slice(0, 200) ?? null,
       };
     } else if (result.status === 'up') {
-      // 1 success → up (always reset counter)
-      if (prevStatus !== 'up') {
-        transition = {
-          entityId,
-          fromStatus: prevStatus,
-          toStatus: 'up',
-          atTs: now,
-          errorSummary: null,
+      if (prevStatus === 'down') {
+        // Debounce down→up: require 2 consecutive successes before declaring
+        // recovery. A single good tick after a blip (e.g. momentary pool drain)
+        // no longer fires a transition and immediately re-triggers down.
+        const newSuccesses = (prev?.consecutiveSuccesses ?? 0) + 1;
+        const fireUp = newSuccesses >= 2;
+        if (fireUp) {
+          transition = {
+            entityId,
+            fromStatus: 'down',
+            toStatus: 'up',
+            atTs: now,
+            errorSummary: null,
+          };
+        }
+        next = {
+          status: fireUp ? 'up' : 'down',
+          consecutiveFailures: 0,
+          consecutiveSuccesses: fireUp ? 0 : newSuccesses,
+          lastCheckAt: now.toISOString(),
+          lastTransitionAt: transition ? now.toISOString() : (prev?.lastTransitionAt ?? null),
+          lastErrorSummary: null,
+        };
+      } else {
+        // unknown→up or up→up: fire immediately on first success.
+        if (prevStatus !== 'up') {
+          transition = {
+            entityId,
+            fromStatus: prevStatus,
+            toStatus: 'up',
+            atTs: now,
+            errorSummary: null,
+          };
+        }
+        next = {
+          status: 'up',
+          consecutiveFailures: 0,
+          consecutiveSuccesses: 0,
+          lastCheckAt: now.toISOString(),
+          lastTransitionAt: transition ? now.toISOString() : (prev?.lastTransitionAt ?? null),
+          lastErrorSummary: null,
         };
       }
-      next = {
-        status: 'up',
-        consecutiveFailures: 0,
-        lastCheckAt: now.toISOString(),
-        lastTransitionAt: transition ? now.toISOString() : (prev?.lastTransitionAt ?? null),
-        lastErrorSummary: null,
-      };
     } else {
       // status === 'down': require 2 consecutive failures
       const newFailures = (prev?.consecutiveFailures ?? 0) + 1;
@@ -108,6 +138,7 @@ export class HealthStateService {
       next = {
         status: fireDown ? 'down' : prevStatus,
         consecutiveFailures: fireDown ? 0 : newFailures,
+        consecutiveSuccesses: 0,
         lastCheckAt: now.toISOString(),
         lastTransitionAt: transition ? now.toISOString() : (prev?.lastTransitionAt ?? null),
         lastErrorSummary: result.errorSummary?.slice(0, 200) ?? null,
