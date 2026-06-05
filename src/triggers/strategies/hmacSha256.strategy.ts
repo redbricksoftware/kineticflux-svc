@@ -28,6 +28,15 @@ export class HmacSha256Strategy implements SignatureStrategy {
     const now = args.now ?? Date.now;
     const sig = args.headers[args.signatureHeader.toLowerCase()];
 
+    // No signature header at all → fail fast, before the timestamp gate or any
+    // HMAC work. Same `SIGNATURE_INVALID` outcome `verifyHmacSignature` would
+    // produce for a missing header, surfaced explicitly (clarity + skips the
+    // drift computation), mirroring the "reject without computing the HMAC"
+    // approach used by the replay-window gate below.
+    if (!sig) {
+      return { ok: false, reason: 'SIGNATURE_INVALID' };
+    }
+
     let signedPayload = args.rawBody;
     if (args.timestampHeader) {
       const tsRaw = args.headers[args.timestampHeader.toLowerCase()];

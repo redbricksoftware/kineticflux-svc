@@ -116,6 +116,34 @@ describe('HmacSha256Strategy', () => {
     expect(result).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
   });
 
+  it('rejects (SIGNATURE_INVALID) when the signature header is absent, no timestamp configured', () => {
+    const result = strategy.verify({
+      secret,
+      rawBody: body,
+      headers: {}, // no x-kf-signature
+      timestampHeader: null,
+      replayWindowSeconds: 300,
+      signatureHeader: 'X-Kf-Signature',
+    });
+    expect(result).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
+  });
+
+  it('fails fast on a missing signature BEFORE the timestamp/replay gate (returns SIGNATURE_INVALID, not REPLAY_WINDOW_EXPIRED)', () => {
+    // A request with no signature header but a stale timestamp must surface the
+    // missing-signature failure, not the replay-window failure — the early
+    // return short-circuits the timestamp gate entirely.
+    const staleTs = new Date(Date.now() - 600_000).toISOString();
+    const result = strategy.verify({
+      secret,
+      rawBody: body,
+      headers: { 'x-kf-timestamp': staleTs }, // timestamp present, signature absent
+      timestampHeader: 'X-Kf-Timestamp',
+      replayWindowSeconds: 300,
+      signatureHeader: 'X-Kf-Signature',
+    });
+    expect(result).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
+  });
+
   it('rejects a future timestamp beyond replayWindowSeconds + 60s as REPLAY_WINDOW_EXPIRED (Math.abs branch)', () => {
     // Math.abs in the drift calculation means timestamps far in the FUTURE
     // (e.g. clock-skew attacks or replays with a future-dated header) are
