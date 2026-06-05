@@ -1,4 +1,5 @@
-import * as jwt from 'jsonwebtoken';
+import jwt from 'jsonwebtoken';
+import type { JwtPayload } from 'jsonwebtoken';
 
 /**
  * The single algorithm we sign access tokens with. Pinned everywhere a raw
@@ -16,6 +17,6 @@ export const ACCESS_TOKEN_ALGORITHM = 'HS256' as const;
  * Throws (same as `jwt.verify`) on an invalid signature, wrong algorithm,
  * expiry, or malformed token — callers decide how to handle the rejection.
  */
-export function verifyAccessToken(token: string, secret: string): jwt.JwtPayload | string {
+export function verifyAccessToken(token: string, secret: string): JwtPayload | string {
   return jwt.verify(token, secret, { algorithms: [ACCESS_TOKEN_ALGORITHM] });
 }

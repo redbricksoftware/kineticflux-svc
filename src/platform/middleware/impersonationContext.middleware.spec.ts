@@ -1,7 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import type { Response } from 'express';
-import * as jwt from 'jsonwebtoken';
+import jwt from 'jsonwebtoken';
 import { ImpersonationSession } from '@kineticflux/shared-dto';
 import { ImpersonationContextMiddleware } from './impersonationContext.middleware.js';
 import type { RequestWithImpersonation } from './impersonationContext.middleware.js';
