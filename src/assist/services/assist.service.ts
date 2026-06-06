@@ -319,7 +319,7 @@ export class AssistService {
     // token-svc to a single 2s wait per turn rather than 12×2s. The reservation
     // is released on abort/stream-error before usage is recorded; on success the
     // actual spend is reconciled via the usage-recording pipeline downstream.
-    let budgetReservationId: string | null = null;
+    let budgetReservationId: string | null;
     try {
       const reservation = await this.budgetGate.reserve(orgId, this.estimateTurnCostCents(resolved.modelId));
       budgetReservationId = reservation.reservationId;

@@ -49,9 +49,13 @@ const manifests: Record<string, ComponentManifestDTO> = {
     },
   ),
   // Router-shape llmCall: modelFrom only, no promptInputs/schemaInput/retryFactor.
-  'kineticflux.llm-router': manifest('kineticflux.llm-router', { kind: 'llmCall', modelFrom: { handleInput: 'llm' } }, {
-    inputs: [{ kind: 'handle', name: 'llm', displayName: 'LLM', accepts: 'LlmClient' }] as unknown as InputDefinitionDTO[],
-  }),
+  'kineticflux.llm-router': manifest(
+    'kineticflux.llm-router',
+    { kind: 'llmCall', modelFrom: { handleInput: 'llm' } },
+    {
+      inputs: [{ kind: 'handle', name: 'llm', displayName: 'LLM', accepts: 'LlmClient' }] as unknown as InputDefinitionDTO[],
+    },
+  ),
 };
 
 function node(id: string, componentId: string, data: Record<string, unknown> = {}) {
@@ -91,10 +95,7 @@ describe('CostEstimatorService — dbCall/embeddingCall/ragCall/router-llmCall (
 
   it('estimates a router-shape llmCall (modelFrom only) without throwing', () => {
     const flowData: FlowGraph = {
-      nodes: [
-        node('llm', 'kineticflux.llm', { model: 'gpt-4o-mini' }),
-        node('router', 'kineticflux.llm-router'),
-      ],
+      nodes: [node('llm', 'kineticflux.llm', { model: 'gpt-4o-mini' }), node('router', 'kineticflux.llm-router')],
       edges: [{ id: 'e1', source: 'llm', target: 'router', sourceHandle: 'llm', targetHandle: 'llm' }],
       viewport: { x: 0, y: 0, zoom: 1 },
     };

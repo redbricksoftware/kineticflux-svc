@@ -86,10 +86,7 @@ function buildRun(overrides: Record<string, unknown> = {}): Record<string, unkno
 // function. This avoids breaking other modules (e.g. stripe's NodeHttpClient)
 // that also import `https` and use `https.Agent`.
 
-type RequestCb = (res: {
-  statusCode: number;
-  on: (event: string, cb: (...args: unknown[]) => void) => void;
-}) => void;
+type RequestCb = (res: { statusCode: number; on: (event: string, cb: (...args: unknown[]) => void) => void }) => void;
 type ReqObj = {
   on: (event: string, cb: (...args: unknown[]) => void) => void;
   write: (data: Buffer) => void;
@@ -115,7 +112,9 @@ function makeHttpsMockImpl(statusCode: number, body: string | null, errorOnReque
       on: (event: string, handler: (...args: unknown[]) => void) => {
         if (event === 'error') errCbs.push(handler);
       },
-      write: (_data: Buffer) => { /* no-op */ },
+      write: (_data: Buffer) => {
+        /* no-op */
+      },
       end: () => {
         if (errorOnRequest) {
           setTimeout(() => {
@@ -133,7 +132,9 @@ function makeHttpsMockImpl(statusCode: number, body: string | null, errorOnReque
           }, 0).unref();
         }, 0).unref();
       },
-      destroy: (_err?: Error) => { /* abort */ },
+      destroy: (_err?: Error) => {
+        /* abort */
+      },
     };
 
     return reqObj;
@@ -179,10 +180,10 @@ function buildDeps(overrides: Partial<ServiceDeps> = {}): ServiceDeps {
 // `import * as https from 'node:https'` picks up the mock.
 // We spread the real module to preserve Agent, globalAgent, etc. so other
 // modules that import https (e.g. stripe) don't break.
-let requestMock: jest.Mock = jest.fn();
+const requestMock: jest.Mock = jest.fn();
 
-jestEsm.unstable_mockModule('node:https', async () => {
-  const real = await jestEsm.requireActual<typeof import('node:https')>('node:https');
+jestEsm.unstable_mockModule('node:https', () => {
+  const real = jestEsm.requireActual<typeof import('node:https')>('node:https');
   return {
     ...real,
     default: { ...(real as unknown as Record<string, unknown>), request: requestMock },
@@ -199,13 +200,7 @@ const { AdpProxyRequestDTO } = await import('./adpProxy.request.dto.js');
 function buildService(deps: ServiceDeps): InstanceType<typeof AdpProxyService> {
   // Construct without NestJS DI (the decorators only attach metadata; they
   // don't change the constructor behaviour).
-  return new (AdpProxyService as new (...args: unknown[]) => InstanceType<typeof AdpProxyService>)(
-    deps.flowRunRead as unknown as ReturnType<typeof buildDeps>['flowRunRead'],
-    deps.instanceRead as unknown as ReturnType<typeof buildDeps>['instanceRead'],
-    deps.secretRefRead as unknown as ReturnType<typeof buildDeps>['secretRefRead'],
-    deps.vault as unknown as ReturnType<typeof buildDeps>['vault'],
-    deps.connectorRegistry as unknown as ReturnType<typeof buildDeps>['connectorRegistry'],
-  );
+  return new (AdpProxyService as new (...args: unknown[]) => InstanceType<typeof AdpProxyService>)(deps.flowRunRead, deps.instanceRead, deps.secretRefRead, deps.vault, deps.connectorRegistry);
 }
 
 /** Build a valid AdpProxyRequestDTO spec. */
@@ -230,9 +225,7 @@ describe('AdpProxyService', () => {
   describe('token mint and cache', () => {
     it('mints a token on first call and caches it', async () => {
       // Sequence: mint call returns token, resource call returns data.
-      requestMock
-        .mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok-abc', expires_in: 3600 })))
-        .mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ workers: [] })));
+      requestMock.mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok-abc', expires_in: 3600 }))).mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ workers: [] })));
 
       const deps = buildDeps();
       const svc = buildService(deps);
@@ -295,9 +288,9 @@ describe('AdpProxyService', () => {
     it('on 401 from resource call, re-mints and retries once', async () => {
       requestMock
         .mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok-first', expires_in: 3600 })))
-        .mockImplementationOnce(makeHttpsMockImpl(401, JSON.stringify({ error: 'unauthorized' })))  // resource → 401
+        .mockImplementationOnce(makeHttpsMockImpl(401, JSON.stringify({ error: 'unauthorized' }))) // resource → 401
         .mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok-second', expires_in: 3600 }))) // re-mint
-        .mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ workers: [] })));           // retry → 200
+        .mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ workers: [] }))); // retry → 200
 
       const deps = buildDeps();
       const svc = buildService(deps);
@@ -312,7 +305,7 @@ describe('AdpProxyService', () => {
     it('if re-mint also fails, returns the original 401 response', async () => {
       requestMock
         .mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok', expires_in: 3600 })))
-        .mockImplementationOnce(makeHttpsMockImpl(401, JSON.stringify({ error: 'unauthorized' })))   // resource → 401
+        .mockImplementationOnce(makeHttpsMockImpl(401, JSON.stringify({ error: 'unauthorized' }))) // resource → 401
         .mockImplementationOnce(makeHttpsMockImpl(400, JSON.stringify({ error: 'invalid_client' }))); // re-mint fails
 
       const deps = buildDeps();
@@ -329,9 +322,7 @@ describe('AdpProxyService', () => {
 
   describe('method allowlist', () => {
     it.each(['GET', 'POST', 'PATCH', 'PUT', 'DELETE'])('allows method %s', async (method) => {
-      requestMock
-        .mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok', expires_in: 3600 })))
-        .mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({})));
+      requestMock.mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok', expires_in: 3600 }))).mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({})));
 
       const deps = buildDeps();
       const svc = buildService(deps);
@@ -344,9 +335,7 @@ describe('AdpProxyService', () => {
       const deps = buildDeps();
       const svc = buildService(deps);
 
-      await expect(
-        svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec({ method: 'HEAD' })),
-      ).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec({ method: 'HEAD' }))).rejects.toBeInstanceOf(BadRequestException);
     });
   });
 
@@ -366,11 +355,7 @@ describe('AdpProxyService', () => {
       expect(() => assertSafePath(path)).toThrow(BadRequestException);
     });
 
-    it.each([
-      ['/hr/v2/workers'],
-      ['/hr/v2/workers/12345'],
-      ['/api-mp/v1/plb/workers/WFN~123456'],
-    ])('allows safe path "%s"', (path) => {
+    it.each([['/hr/v2/workers'], ['/hr/v2/workers/12345'], ['/api-mp/v1/plb/workers/WFN~123456']])('allows safe path "%s"', (path) => {
       expect(() => assertSafePath(path)).not.toThrow();
     });
   });
@@ -378,21 +363,11 @@ describe('AdpProxyService', () => {
   // ── tokenUrl allowlist ──────────────────────────────────────────────────────
 
   describe('tokenUrl allowlist — assertAllowedTokenUrl', () => {
-    it.each([
-      'https://accounts.adp.com/auth/oauth/v2/token',
-      'https://iat-accounts.adp.com/auth/oauth/v2/token',
-      'https://api.adp.com/auth/oauth/v2/token',
-      'https://iat-api.adp.com/auth/oauth/v2/token',
-    ])('allows %s', (url) => {
+    it.each(['https://accounts.adp.com/auth/oauth/v2/token', 'https://iat-accounts.adp.com/auth/oauth/v2/token', 'https://api.adp.com/auth/oauth/v2/token', 'https://iat-api.adp.com/auth/oauth/v2/token'])('allows %s', (url) => {
       expect(() => assertAllowedTokenUrl(url)).not.toThrow();
     });
 
-    it.each([
-      'https://evil.example.com/token',
-      'https://accounts.adp.com.evil.com/token',
-      'https://metadata.google.internal/token',
-      'http://localhost:8080/token',
-    ])('rejects %s', (url) => {
+    it.each(['https://evil.example.com/token', 'https://accounts.adp.com.evil.com/token', 'https://metadata.google.internal/token', 'http://localhost:8080/token'])('rejects %s', (url) => {
       expect(() => assertAllowedTokenUrl(url)).toThrow(BadRequestException);
     });
   });
@@ -406,9 +381,7 @@ describe('AdpProxyService', () => {
       });
       const svc = buildService(deps);
 
-      await expect(
-        svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec()),
-      ).rejects.toBeInstanceOf(NotFoundException);
+      await expect(svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec())).rejects.toBeInstanceOf(NotFoundException);
     });
 
     it('throws NotFoundException when the instance does not belong to the run org', async () => {
@@ -418,24 +391,22 @@ describe('AdpProxyService', () => {
       });
       const svc = buildService(deps);
 
-      await expect(
-        svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec()),
-      ).rejects.toBeInstanceOf(NotFoundException);
+      await expect(svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec())).rejects.toBeInstanceOf(NotFoundException);
     });
 
     it('throws BadRequestException when the instance has wrong authType', async () => {
       const deps = buildDeps({
         instanceRead: {
-          findOne: jest.fn().mockResolvedValue(buildInstance({
-            connector: { vendor: 'slack', authType: 'BOT_TOKEN' },
-          })),
+          findOne: jest.fn().mockResolvedValue(
+            buildInstance({
+              connector: { vendor: 'slack', authType: 'BOT_TOKEN' },
+            }),
+          ),
         },
       });
       const svc = buildService(deps);
 
-      await expect(
-        svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec()),
-      ).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec())).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it('throws BadRequestException when instance is disabled', async () => {
@@ -446,9 +417,7 @@ describe('AdpProxyService', () => {
       });
       const svc = buildService(deps);
 
-      await expect(
-        svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec()),
-      ).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec())).rejects.toBeInstanceOf(BadRequestException);
     });
   });
 

@@ -253,7 +253,7 @@ describe('DependencyGraphService.buildOrgAtlas', () => {
   // page contains only matching sources and nextCursor never points past a page
   // of all-filtered-out rows (no phantom 0-node pages).
   it('pushes nodeTypeFilter into SQL as a sourceType IN predicate', async () => {
-    const andWhere = jest.fn().mockReturnThis();
+    const andWhere = jest.fn<unknown, [string, Record<string, unknown>?]>().mockReturnThis();
     edgeRepoRead.createQueryBuilder = jest.fn().mockReturnValue({
       select: jest.fn().mockReturnThis(),
       distinct: jest.fn().mockReturnThis(),
@@ -263,19 +263,21 @@ describe('DependencyGraphService.buildOrgAtlas', () => {
       limit: jest.fn().mockReturnThis(),
       getRawMany: jest.fn().mockResolvedValue([{ sourceId: 'flow-a' }]),
     });
-    edgeRepoRead.find.mockResolvedValue([{ flowDependencyEdgeId: 'e1', sourceId: 'flow-a', sourceType: NodeTypeENUM.FLOW, targetId: 'ci-1', targetType: NodeTypeENUM.CONNECTOR_INSTANCE, edgeKind: EdgeKindENUM.FLOW_USES_CONNECTOR_INSTANCE } as FlowDependencyEdge]);
+    edgeRepoRead.find.mockResolvedValue([
+      { flowDependencyEdgeId: 'e1', sourceId: 'flow-a', sourceType: NodeTypeENUM.FLOW, targetId: 'ci-1', targetType: NodeTypeENUM.CONNECTOR_INSTANCE, edgeKind: EdgeKindENUM.FLOW_USES_CONNECTOR_INSTANCE } as FlowDependencyEdge,
+    ]);
     flowRepoRead.find.mockResolvedValue([{ flowId: 'flow-a', name: 'Flow A' } as Flow]);
     ciRepoRead.find.mockResolvedValue([{ connectorInstanceId: 'ci-1', name: 'CI' } as ConnectorInstance]);
 
     await service.buildOrgAtlas({ organizationId: 'org-1', limit: 50, nodeTypeFilter: [NodeTypeENUM.FLOW] });
 
-    const inCall = andWhere.mock.calls.find((c) => typeof c[0] === 'string' && (c[0] as string).includes('sourceType IN'));
+    const inCall = andWhere.mock.calls.find((c) => typeof c[0] === 'string' && c[0].includes('sourceType IN'));
     expect(inCall).toBeDefined();
     expect(inCall?.[1]).toEqual({ nodeTypes: [NodeTypeENUM.FLOW] });
   });
 
   it('does NOT add a sourceType predicate when nodeTypeFilter is omitted', async () => {
-    const andWhere = jest.fn().mockReturnThis();
+    const andWhere = jest.fn<unknown, [string, Record<string, unknown>?]>().mockReturnThis();
     edgeRepoRead.createQueryBuilder = jest.fn().mockReturnValue({
       select: jest.fn().mockReturnThis(),
       distinct: jest.fn().mockReturnThis(),
@@ -288,7 +290,7 @@ describe('DependencyGraphService.buildOrgAtlas', () => {
 
     await service.buildOrgAtlas({ organizationId: 'org-1', limit: 50 });
 
-    const inCall = andWhere.mock.calls.find((c) => typeof c[0] === 'string' && (c[0] as string).includes('sourceType IN'));
+    const inCall = andWhere.mock.calls.find((c) => typeof c[0] === 'string' && c[0].includes('sourceType IN'));
     expect(inCall).toBeUndefined();
   });
 });

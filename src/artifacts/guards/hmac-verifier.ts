@@ -21,15 +21,7 @@ export enum HmacVerifyResult {
  * `body` is the EXACT request body string the signer hashed (`''` for bodyless
  * GETs); the guard supplies `req.rawBody` so the bytes match byte-for-byte.
  */
-export function verifyInternalHmac(
-  secret: string,
-  method: string,
-  path: string,
-  timestampSec: string,
-  nonce: string,
-  body: string,
-  signature: string,
-): HmacVerifyResult {
+export function verifyInternalHmac(secret: string, method: string, path: string, timestampSec: string, nonce: string, body: string, signature: string): HmacVerifyResult {
   const nowSec = Math.floor(Date.now() / 1000);
   const ts = Number(timestampSec);
   if (Number.isNaN(ts) || nowSec - ts > INTERNAL_HMAC_MAX_AGE_SEC || ts - nowSec > INTERNAL_HMAC_MAX_FUTURE_SEC) {

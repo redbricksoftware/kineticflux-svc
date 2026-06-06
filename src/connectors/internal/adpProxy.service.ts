@@ -3,15 +3,7 @@ import * as http from 'node:http';
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import {
-  ConnectorAuthTypeENUM,
-  ConnectorInstance,
-  CredentialSchemaDTO,
-  FlowRun,
-  SecretRef,
-  SecretAccessActorTypeENUM,
-  SecretAccessSourceENUM,
-} from '@kineticflux/shared-dto';
+import { ConnectorAuthTypeENUM, ConnectorInstance, CredentialSchemaDTO, FlowRun, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
 import { isVaultField } from '../utils/vaultField.util.js';
@@ -29,12 +21,7 @@ export const ADP_API_BASE = 'https://api.adp.com';
  * Allowlist of hostnames permitted for the OAuth token endpoint (tokenUrl).
  * Mirrors `ADP_ALLOWED_HOSTS` in runner/src/connectors/adp/_shared.ts.
  */
-export const ADP_ALLOWED_TOKEN_HOSTS: ReadonlySet<string> = new Set([
-  'accounts.adp.com',
-  'api.adp.com',
-  'iat-accounts.adp.com',
-  'iat-api.adp.com',
-]);
+export const ADP_ALLOWED_TOKEN_HOSTS: ReadonlySet<string> = new Set(['accounts.adp.com', 'api.adp.com', 'iat-accounts.adp.com', 'iat-api.adp.com']);
 
 /** Default ADP token endpoint — matches the runner's DEFAULT_TOKEN_URL. */
 export const DEFAULT_TOKEN_URL = 'https://accounts.adp.com/auth/oauth/v2/token';
@@ -508,10 +495,7 @@ export class AdpProxyService {
 
     // Build form body — client credentials grant over mTLS.
     // clientSecret is only in the buffer and never in a log-eligible variable.
-    const rawBody = Buffer.from(
-      `grant_type=client_credentials&client_id=${encodeURIComponent(creds.clientId)}&client_secret=${encodeURIComponent(creds.clientSecret)}`,
-      'utf8',
-    );
+    const rawBody = Buffer.from(`grant_type=client_credentials&client_id=${encodeURIComponent(creds.clientId)}&client_secret=${encodeURIComponent(creds.clientSecret)}`, 'utf8');
 
     let resp: MtlsResponse;
     try {
@@ -537,10 +521,7 @@ export class AdpProxyService {
       // ADP's `error_description` can carry diagnostic context (e.g. client id /
       // cert serial). Log it to svc ops logs, but return a GENERIC message to the
       // runner so it isn't echoed into flow-run error output (SEC-ADP review SEV-L).
-      const errorDesc =
-        resp.body != null && typeof resp.body === 'object' && 'error_description' in (resp.body as Record<string, unknown>)
-          ? String((resp.body as Record<string, unknown>).error_description)
-          : `HTTP ${resp.statusCode}`;
+      const errorDesc = resp.body != null && typeof resp.body === 'object' && 'error_description' in (resp.body as Record<string, unknown>) ? String((resp.body as Record<string, unknown>).error_description) : `HTTP ${resp.statusCode}`;
       this.logger.warn(`ADP token mint returned ${resp.statusCode} for ConnectorInstance ${connectorInstanceId}: ${errorDesc}`);
       throw new BadRequestException(`ADP token mint failed for ConnectorInstance ${connectorInstanceId} (HTTP ${resp.statusCode}) — check the connector credentials`);
     }

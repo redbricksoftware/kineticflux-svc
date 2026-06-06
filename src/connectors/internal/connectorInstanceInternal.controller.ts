@@ -136,11 +136,7 @@ export class ConnectorInstanceInternalController {
   })
   @ApiNotFoundResponse({ description: 'Run or ConnectorInstance not found (or wrong org).' })
   @ApiBadRequestResponse({ description: 'X-KF-Run-Id missing/invalid, wrong authType, path/method rejected, or ADP returned an error.' })
-  async adpRequest(
-    @Param('id', ParseUUIDPipe) connectorInstanceId: string,
-    @Headers('x-kf-run-id') runId: string | undefined,
-    @Body() dto: AdpProxyRequestDTO,
-  ): Promise<{ statusCode: number; body: unknown }> {
+  async adpRequest(@Param('id', ParseUUIDPipe) connectorInstanceId: string, @Headers('x-kf-run-id') runId: string | undefined, @Body() dto: AdpProxyRequestDTO): Promise<{ statusCode: number; body: unknown }> {
     // Require the run-id binding — same fail-closed pattern as resolveCredentials.
     if (!runId || !isUUID(runId)) {
       throw new BadRequestException('X-KF-Run-Id header is required and must be a UUID');

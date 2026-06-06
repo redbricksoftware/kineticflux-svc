@@ -316,10 +316,7 @@ describe('OrganizationService', () => {
       { organizationId: 'org-B', name: 'B', slug: 'b', isActive: true } as Organization,
       { organizationId: 'org-C', name: 'C', slug: 'c', isActive: true } as Organization,
     ];
-    const memberships: RoleMembership[] = [
-      { userId: 'u1', organizationId: 'org-A', isActive: true } as RoleMembership,
-      { userId: 'u1', organizationId: 'org-B', isActive: true } as RoleMembership,
-    ];
+    const memberships: RoleMembership[] = [{ userId: 'u1', organizationId: 'org-A', isActive: true } as RoleMembership, { userId: 'u1', organizationId: 'org-B', isActive: true } as RoleMembership];
     const { sut, orgReadRepo } = build(
       orgsABC,
       memberships,
@@ -340,7 +337,7 @@ describe('OrganizationService', () => {
     const orgListQb = orgReadRepo.qbCalls[0];
     const visibleClause = orgListQb.whereClauses.find((w) => w.sql.includes('visibleOrgIds'));
     expect((visibleClause?.params?.visibleOrgIds as string[]).sort()).toEqual(['org-A', 'org-B']);
-    expect((visibleClause?.params?.visibleOrgIds as string[])).not.toContain('org-C');
+    expect(visibleClause?.params?.visibleOrgIds as string[]).not.toContain('org-C');
   });
 
   it('list short-circuits to empty envelope when non-platform user has no memberships', async () => {

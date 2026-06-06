@@ -125,11 +125,7 @@ describe('POST /internal/platform-event (e2e)', () => {
         payload: { amountCents: 5000 },
         occurredAt: new Date().toISOString(),
       };
-      await request(httpServer(app))
-        .post('/internal/platform-event')
-        .set(internalHeaders(reqBody))
-        .send(reqBody)
-        .expect(204);
+      await request(httpServer(app)).post('/internal/platform-event').set(internalHeaders(reqBody)).send(reqBody).expect(204);
     });
 
     it('204 — full body with organizationId and actorUserId', async () => {
@@ -141,11 +137,7 @@ describe('POST /internal/platform-event (e2e)', () => {
         payload: { runId: 'r1', durationMs: 300 },
         occurredAt: new Date().toISOString(),
       };
-      await request(httpServer(app))
-        .post('/internal/platform-event')
-        .set(internalHeaders(reqBody))
-        .send(reqBody)
-        .expect(204);
+      await request(httpServer(app)).post('/internal/platform-event').set(internalHeaders(reqBody)).send(reqBody).expect(204);
     });
   });
 
@@ -174,11 +166,7 @@ describe('POST /internal/platform-event (e2e)', () => {
         payload: {},
         occurredAt: new Date().toISOString(),
       };
-      await request(httpServer(app))
-        .post('/internal/platform-event')
-        .set(internalHeaders(reqBody))
-        .send(reqBody)
-        .expect(400);
+      await request(httpServer(app)).post('/internal/platform-event').set(internalHeaders(reqBody)).send(reqBody).expect(400);
     });
 
     it('400 — event name with only one segment (no dot)', async () => {
@@ -187,11 +175,7 @@ describe('POST /internal/platform-event (e2e)', () => {
         payload: {},
         occurredAt: new Date().toISOString(),
       };
-      await request(httpServer(app))
-        .post('/internal/platform-event')
-        .set(internalHeaders(reqBody))
-        .send(reqBody)
-        .expect(400);
+      await request(httpServer(app)).post('/internal/platform-event').set(internalHeaders(reqBody)).send(reqBody).expect(400);
     });
 
     it('400 — event name with four segments (too many dots)', async () => {
@@ -200,11 +184,7 @@ describe('POST /internal/platform-event (e2e)', () => {
         payload: {},
         occurredAt: new Date().toISOString(),
       };
-      await request(httpServer(app))
-        .post('/internal/platform-event')
-        .set(internalHeaders(reqBody))
-        .send(reqBody)
-        .expect(400);
+      await request(httpServer(app)).post('/internal/platform-event').set(internalHeaders(reqBody)).send(reqBody).expect(400);
     });
 
     it('204 — three-segment event name is accepted by the regex', async () => {
@@ -213,11 +193,7 @@ describe('POST /internal/platform-event (e2e)', () => {
         payload: {},
         occurredAt: new Date().toISOString(),
       };
-      await request(httpServer(app))
-        .post('/internal/platform-event')
-        .set(internalHeaders(reqBody))
-        .send(reqBody)
-        .expect(204);
+      await request(httpServer(app)).post('/internal/platform-event').set(internalHeaders(reqBody)).send(reqBody).expect(204);
     });
   });
 
@@ -234,11 +210,7 @@ describe('POST /internal/platform-event (e2e)', () => {
         occurredAt: futureTs,
       };
 
-      const res = await request(httpServer(app))
-        .post('/internal/platform-event')
-        .set(internalHeaders(reqBody))
-        .send(reqBody)
-        .expect(400);
+      const res = await request(httpServer(app)).post('/internal/platform-event').set(internalHeaders(reqBody)).send(reqBody).expect(400);
 
       const body = jsonBody<{ code?: string; message?: string }>(res);
       expect(body.code ?? body.message).toMatch(/CLOCK_SKEW|clock/i);
@@ -252,11 +224,7 @@ describe('POST /internal/platform-event (e2e)', () => {
         occurredAt: pastTs,
       };
 
-      const res = await request(httpServer(app))
-        .post('/internal/platform-event')
-        .set(internalHeaders(reqBody))
-        .send(reqBody)
-        .expect(400);
+      const res = await request(httpServer(app)).post('/internal/platform-event').set(internalHeaders(reqBody)).send(reqBody).expect(400);
 
       const body = jsonBody<{ code?: string; message?: string }>(res);
       expect(body.code ?? body.message).toMatch(/CLOCK_SKEW|clock/i);
@@ -268,11 +236,7 @@ describe('POST /internal/platform-event (e2e)', () => {
         payload: {},
         occurredAt: new Date().toISOString(),
       };
-      await request(httpServer(app))
-        .post('/internal/platform-event')
-        .set(internalHeaders(reqBody))
-        .send(reqBody)
-        .expect(204);
+      await request(httpServer(app)).post('/internal/platform-event').set(internalHeaders(reqBody)).send(reqBody).expect(204);
     });
   });
 
@@ -287,11 +251,7 @@ describe('POST /internal/platform-event (e2e)', () => {
         occurredAt: new Date().toISOString(),
         // payload intentionally omitted
       };
-      await request(httpServer(app))
-        .post('/internal/platform-event')
-        .set(internalHeaders(reqBody))
-        .send(reqBody)
-        .expect(400);
+      await request(httpServer(app)).post('/internal/platform-event').set(internalHeaders(reqBody)).send(reqBody).expect(400);
     });
 
     it('400 — missing eventName field', async () => {
@@ -300,11 +260,7 @@ describe('POST /internal/platform-event (e2e)', () => {
         occurredAt: new Date().toISOString(),
         // eventName intentionally omitted
       };
-      await request(httpServer(app))
-        .post('/internal/platform-event')
-        .set(internalHeaders(reqBody))
-        .send(reqBody)
-        .expect(400);
+      await request(httpServer(app)).post('/internal/platform-event').set(internalHeaders(reqBody)).send(reqBody).expect(400);
     });
 
     it('400 — missing occurredAt field', async () => {
@@ -313,11 +269,7 @@ describe('POST /internal/platform-event (e2e)', () => {
         payload: {},
         // occurredAt intentionally omitted
       };
-      await request(httpServer(app))
-        .post('/internal/platform-event')
-        .set(internalHeaders(reqBody))
-        .send(reqBody)
-        .expect(400);
+      await request(httpServer(app)).post('/internal/platform-event').set(internalHeaders(reqBody)).send(reqBody).expect(400);
     });
 
     it('400 — payload is not an object (string instead)', async () => {
@@ -326,11 +278,7 @@ describe('POST /internal/platform-event (e2e)', () => {
         payload: 'not-an-object',
         occurredAt: new Date().toISOString(),
       };
-      await request(httpServer(app))
-        .post('/internal/platform-event')
-        .set(internalHeaders(reqBody))
-        .send(reqBody)
-        .expect(400);
+      await request(httpServer(app)).post('/internal/platform-event').set(internalHeaders(reqBody)).send(reqBody).expect(400);
     });
   });
 
@@ -349,11 +297,7 @@ describe('POST /internal/platform-event (e2e)', () => {
       };
 
       // Ingest via the internal endpoint.
-      await request(httpServer(app))
-        .post('/internal/platform-event')
-        .set(internalHeaders(reqBody))
-        .send(reqBody)
-        .expect(204);
+      await request(httpServer(app)).post('/internal/platform-event').set(internalHeaders(reqBody)).send(reqBody).expect(204);
 
       // PlatformEventLogService.record persists synchronously, but the
       // listener path is async via EventEmitter2. Give it a brief moment.

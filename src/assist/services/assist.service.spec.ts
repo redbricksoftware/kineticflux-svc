@@ -1625,11 +1625,12 @@ describe('AssistService — sendUserMessage budget gate', () => {
     // Reject mid-iteration (NOT abort) — like the SDK on a transient error. The
     // dispatch loop's try/catch must release the reservation, then rethrow.
     anthropicMock.messages.stream.mockReturnValueOnce({
-      // eslint-disable-next-line @typescript-eslint/require-await
-      async *[Symbol.asyncIterator]() {
-        throw new Error('anthropic exploded');
+      [Symbol.asyncIterator](): AsyncIterator<unknown> {
+        return {
+          next: () => Promise.reject(new Error('anthropic exploded')),
+        };
       },
-    } as AsyncIterable<unknown>);
+    });
     const sink = fakeSink();
     await expect(svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink)).rejects.toThrow('anthropic exploded');
     expect(release).toHaveBeenCalledWith('org-1', 'r-99');

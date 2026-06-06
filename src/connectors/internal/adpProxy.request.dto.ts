@@ -49,7 +49,7 @@ export class AdpProxyRequestDTO {
    */
   @IsOptional()
   @IsString()
-  @Matches(/^[A-Za-z0-9$\-_.+!*'(),;:@&=\/%~]*$/, {
+  @Matches(/^[A-Za-z0-9$\-_.+!*'(),;:@&=/%~]*$/, {
     message: 'query contains invalid characters (spaces, #, <>, or control chars are not allowed)',
   })
   query?: string;

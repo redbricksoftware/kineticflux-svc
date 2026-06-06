@@ -203,7 +203,8 @@ describe('ProServiceQuoteService.submit — webhook failure observability (ASMIS
 
     expect(result.id).toBe('q1'); // submit still succeeds
     expect(deliver).toHaveBeenCalledTimes(1);
-    expect(events.emit).toHaveBeenCalledWith('pro_service_quote.webhook_failed', expect.objectContaining({ organizationId: 'o1', quoteId: 'q1', reason: expect.stringContaining('500') }));
+    const reasonContains500: unknown = expect.stringContaining('500');
+    expect(events.emit).toHaveBeenCalledWith('pro_service_quote.webhook_failed', expect.objectContaining({ organizationId: 'o1', quoteId: 'q1', reason: reasonContains500 }));
   });
 
   it('emits pro_service_quote.webhook_failed and still returns the quote when deliver throws', async () => {
@@ -213,7 +214,8 @@ describe('ProServiceQuoteService.submit — webhook failure observability (ASMIS
     const result = await svc.submit(submitArgs);
 
     expect(result.id).toBe('q1');
-    expect(events.emit).toHaveBeenCalledWith('pro_service_quote.webhook_failed', expect.objectContaining({ quoteId: 'q1', reason: expect.stringContaining('ECONNREFUSED') }));
+    const reasonContainsEconnrefused: unknown = expect.stringContaining('ECONNREFUSED');
+    expect(events.emit).toHaveBeenCalledWith('pro_service_quote.webhook_failed', expect.objectContaining({ quoteId: 'q1', reason: reasonContainsEconnrefused }));
   });
 
   it('does NOT emit webhook_failed on a successful delivery', async () => {
