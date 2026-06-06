@@ -4,6 +4,7 @@ import { Permission, Role, RolePermission } from '@kineticflux/shared-dto';
 import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm';
+import { PLATFORM_EXCLUDED_PERMISSIONS } from '../services/platformExcludedPermissions.js';
 
 const ROLE_DEFS: Array<{
   roleENUM: RoleENUM;
@@ -226,16 +227,15 @@ const PERMISSION_DEFS: Array<{
   },
 ];
 
-/**
- * Permissions in this set MUST NOT be granted to platform-level roles
- * (PLATFORM_ADMIN or SUPER_ADMIN). These permissions carry org-scoped
- * cryptographic authority — granting them to platform roles would allow
- * platform-level actors to manipulate per-org vault keys, violating the
- * cryptographic isolation model.
- *
- * See spec: 2026-05-08-vault-per-org-cryptographic-isolation-design.md §11.4
- */
-const PLATFORM_EXCLUDED_PERMISSIONS: ReadonlySet<PermissionENUM> = new Set([PermissionENUM.MANAGE_ORG_VAULT, PermissionENUM.VIEW_ORG_VAULT_STATUS]);
+// Permissions in PLATFORM_EXCLUDED_PERMISSIONS MUST NOT be granted to
+// platform-level roles (PLATFORM_ADMIN or SUPER_ADMIN). They carry org-scoped
+// cryptographic authority — granting them to platform roles would let platform
+// actors manipulate per-org vault keys, violating the cryptographic isolation
+// model (spec: 2026-05-08-vault-per-org-cryptographic-isolation-design.md §11.4).
+// Canonical set lives in auth/services/platformExcludedPermissions.ts so the
+// runtime guard (permission-evaluator.ts) enforces the SAME exclusion against
+// the SUPER_ADMIN_SUPER_ADMIN wildcard — keeping the two in lockstep structurally
+// rather than by comment (closes the ST-RBAC-5 drift gap).
 
 const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
   // DASHBOARD_VIEW is granted everywhere FLOW_READ is granted — the dashboard
