@@ -69,4 +69,15 @@ export interface AssistToolDefinition<I = unknown, O = unknown> {
   /** Which dispatcher loads the tool. */
   surface: 'flow' | 'popover';
   handler(args: I, ctx: AssistToolContext): Promise<O | AssistToolDeferredResult>;
+  /**
+   * ALL of these must be held by the actor (requireAll). Enforced by the canvas dispatcher
+   * (and the future MCP dispatcher). Distinct from `mcpReadOnly` (exposability over MCP).
+   */
+  requiredPermissions?: PermissionENUM | PermissionENUM[];
+  /** When set, the dispatcher gates invoke behind explicit user confirmation. */
+  consequence?: 'confirm';
+  /** Resolve consequence from args (e.g. run_flow is consequential only for mode='prod'). */
+  consequenceFor?(args: I): 'confirm' | undefined;
+  /** Human summary rendered in the confirmation card. */
+  confirmationSummary?(args: I, ctx: AssistToolContext): { title: string; detail: string };
 }
