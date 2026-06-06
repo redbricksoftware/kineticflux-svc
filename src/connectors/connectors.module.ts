@@ -73,6 +73,7 @@ import { RingcentralOauthController } from './controllers/ringcentralOauth.contr
 import { RingcentralOauthService } from './services/ringcentralOauth.service.js';
 import { AdrollOauthController } from './controllers/adrollOauth.controller.js';
 import { AdrollOauthService } from './services/adrollOauth.service.js';
+import { AdpProxyService } from './internal/adpProxy.service.js';
 
 // FlowRun (read arm only is used) — the internal credential-resolution endpoint
 // derives the caller's org from the run named in X-KF-Run-Id (G2 IDOR fix).
@@ -111,6 +112,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     ConnectorInstanceService,
     ConnectorSeedService,
     ConnectorInstanceInternalService,
+    AdpProxyService,
     SlackOauthService,
     GoogleOauthService,
     ZendeskOauthService,

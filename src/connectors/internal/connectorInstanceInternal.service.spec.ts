@@ -711,94 +711,27 @@ describe('ConnectorInstanceInternalService', () => {
     });
   });
 
-  describe('resolveCredentialsEnvelope (ADP / MTLS_OAUTH2)', () => {
-    it('returns an MTLS_OAUTH2 envelope with all 4 vault fields + tokenUrl from metadata', async () => {
+  describe('resolveCredentialsEnvelope (ADP / MTLS_OAUTH2) — REFUSED (SEC-ADP egress proxy)', () => {
+    // SEC-ADP (2026-06-05): ADP cert/privateKey/clientSecret must NEVER leave
+    // svc. MTLS_OAUTH2 was removed from SUPPORTED_AUTH_TYPES, so the
+    // resolve-credentials endpoint now REFUSES ADP — no envelope can ever carry
+    // the cert/key/secret. ADP API calls go through AdpProxyService (mTLS egress
+    // proxy) instead. These tests are the leak-close regression guard.
+    it('refuses to resolve an ADP/MTLS_OAUTH2 instance (400) — creds never materialise into an envelope', async () => {
       const instance = buildAdpInstance();
       const { svc } = build({ instance, vaultValue: ADP_VAULT_OK });
 
-      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
-
-      expect(result.authType).toBe('MTLS_OAUTH2');
-      expect(result.creds).toEqual({
-        clientId: 'adp-client-id-123',
-        clientSecret: 'adp-secret-abc-def',
-        certificatePem: '-----BEGIN CERTIFICATE-----\nFAKE_CERT_BYTES\n-----END CERTIFICATE-----\n',
-        privateKeyPem: '-----BEGIN PRIVATE KEY-----\nFAKE_KEY_BYTES\n-----END PRIVATE KEY-----\n',
-        tokenUrl: 'https://accounts.adp.com/auth/oauth/v2/token',
-      });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow(/not supported for connector authType='MTLS_OAUTH2'/);
     });
 
-    it('returns creds without tokenUrl when metadata.tokenUrl is absent (clientId still required in metadata)', async () => {
-      const instance = buildAdpInstance({ metadata: { clientId: 'adp-client-id-123' } });
-      const { svc } = build({ instance, vaultValue: ADP_VAULT_OK });
-
-      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
-
-      expect(result.authType).toBe('MTLS_OAUTH2');
-      expect((result.creds as { tokenUrl?: string }).tokenUrl).toBeUndefined();
-    });
-
-    it('throws BadRequestException identifying clientId when both metadata.clientId and vault clientId are absent', async () => {
-      // Post-Task-3: clientId is a 'text' field, classified to metadata. The
-      // merge logic also accepts a vault-side clientId for defense-in-depth,
-      // so to assert the error we must drop it from BOTH sources.
-      const instance = buildAdpInstance({ metadata: { tokenUrl: 'https://accounts.adp.com/auth/oauth/v2/token' } });
-      const vaultValue = JSON.stringify({
-        clientSecret: 'x',
-        certificatePem: '-----BEGIN CERTIFICATE-----\nFAKE\n-----END CERTIFICATE-----\n',
-        privateKeyPem: '-----BEGIN PRIVATE KEY-----\nFAKE\n-----END PRIVATE KEY-----\n',
-      });
-      const { svc } = build({ instance, vaultValue });
-      // Generic helper format: "ConnectorInstance <id>: missing or invalid `clientId` on metadata".
-      // Assert on the field key + the storage location (metadata, since clientId is type='text').
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow(/clientId.*metadata/);
-    });
-
-    // Schema-driven-merge regression guard: after Task 3, ADP's clientId
-    // ('text') lives on `instance.metadata` while the three secret-typed
-    // fields (clientSecret/certificatePem/privateKeyPem) live in vault. The
-    // resolver MUST merge metadata + vault — reading from only one source
-    // breaks newly-created instances. This test fails if the merge is ever
-    // collapsed back to a single source.
-    it('schema-driven merge: composes the full envelope when clientId comes from metadata and the three secrets from vault', async () => {
+    it('rejects on authType BEFORE any Vault read — the cert/key/secret are never even fetched on the resolve path', async () => {
       const instance = buildAdpInstance();
-      const { svc } = build({ instance, vaultValue: ADP_VAULT_OK });
+      const { svc, vaultReadFn } = build({ instance, vaultValue: ADP_VAULT_OK });
 
-      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
-      expect(result.authType).toBe('MTLS_OAUTH2');
-      expect(result.creds).toEqual({
-        clientId: 'adp-client-id-123', // sourced from instance.metadata
-        clientSecret: 'adp-secret-abc-def', // sourced from vault payload
-        certificatePem: '-----BEGIN CERTIFICATE-----\nFAKE_CERT_BYTES\n-----END CERTIFICATE-----\n',
-        privateKeyPem: '-----BEGIN PRIVATE KEY-----\nFAKE_KEY_BYTES\n-----END PRIVATE KEY-----\n',
-        tokenUrl: 'https://accounts.adp.com/auth/oauth/v2/token',
-      });
-    });
-
-    it('throws BadRequestException identifying certificatePem when ADP vault secret certificatePem is not a string', async () => {
-      const instance = buildAdpInstance();
-      const vaultValue = JSON.stringify({
-        clientId: 'x',
-        clientSecret: 'y',
-        certificatePem: 12345,
-        privateKeyPem: '-----BEGIN PRIVATE KEY-----\nFAKE\n-----END PRIVATE KEY-----\n',
-      });
-      const { svc } = build({ instance, vaultValue });
-      // Generic helper format: "ConnectorInstance <id>: missing or invalid `certificatePem` on vault secret".
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow(/certificatePem.*vault secret/);
-    });
-
-    it('throws BadRequestException identifying privateKeyPem when ADP vault secret privateKeyPem is an empty string', async () => {
-      const instance = buildAdpInstance();
-      const vaultValue = JSON.stringify({
-        clientId: 'x',
-        clientSecret: 'y',
-        certificatePem: '-----BEGIN CERTIFICATE-----\nFAKE\n-----END CERTIFICATE-----\n',
-        privateKeyPem: '',
-      });
-      const { svc } = build({ instance, vaultValue });
-      // Generic helper format: "ConnectorInstance <id>: missing or invalid `privateKeyPem` on vault secret".
-      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow(/privateKeyPem.*vault secret/);
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow(/not supported for connector authType='MTLS_OAUTH2'/);
+      // The SUPPORTED_AUTH_TYPES gate throws before the SecretRef/Vault lookup,
+      // so the ADP secrets are never read out of Vault on this path.
+      expect(vaultReadFn).not.toHaveBeenCalled();
     });
   });
 

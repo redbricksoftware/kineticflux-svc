@@ -1,9 +1,11 @@
-import { BadRequestException, Controller, Get, Headers, Param, ParseUUIDPipe, UseGuards } from '@nestjs/common';
-import { ApiBadRequestResponse, ApiBearerAuth, ApiExtraModels, ApiHeader, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProperty, ApiPropertyOptional, ApiTags, ApiUnauthorizedResponse, getSchemaPath } from '@nestjs/swagger';
+import { BadRequestException, Body, Controller, Get, Headers, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
+import { ApiBadRequestResponse, ApiBearerAuth, ApiBody, ApiExtraModels, ApiHeader, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProperty, ApiPropertyOptional, ApiTags, ApiUnauthorizedResponse, getSchemaPath } from '@nestjs/swagger';
 import { isUUID } from 'class-validator';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
 import { ConnectorInstanceInternalService, type ResolvedConnectorCredentialsEnvelope, type ResolvedS3Credentials, type ResolvedSftpCredentials } from './connectorInstanceInternal.service.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
+import { AdpProxyService } from './adpProxy.service.js';
+import { AdpProxyRequestDTO } from './adpProxy.request.dto.js';
 
 class ResolvedS3CredentialsResponse implements ResolvedS3Credentials {
   @ApiProperty({ description: 'AWS access key id', example: 'AKIAIOSFODNN7EXAMPLE' })
@@ -97,7 +99,56 @@ class ResolvedCredentialsEnvelopeResponse {
 // Own auth (controller-scoped guard) or unauthenticated — exempt from the global auth pipeline.
 @Public()
 export class ConnectorInstanceInternalController {
-  constructor(private readonly service: ConnectorInstanceInternalService) {}
+  constructor(
+    private readonly service: ConnectorInstanceInternalService,
+    private readonly adpProxy: AdpProxyService,
+  ) {}
+
+  // ── ADP mTLS egress proxy ────────────────────────────────────────────────────
+
+  @Post(':id/adp-request')
+  @ApiOperation({
+    summary: 'Execute an ADP API request via the svc mTLS egress proxy (runner only)',
+    description:
+      'Performs the OAuth token mint (client_credentials + mTLS) and the resource call ' +
+      'to https://api.adp.com on behalf of the runner. cert/key/clientSecret never leave svc. ' +
+      'Returns the raw { statusCode, body } so the runner decides raise_on_status and pagination. ' +
+      'Org is derived from X-KF-Run-Id (G2 IDOR binding — same as resolved-credentials). ' +
+      'Ref: meta/todo_and_plans/_archive/2026-06-02-adp-mtls-egress-proxy.md',
+  })
+  @ApiParam({ name: 'id', type: String, format: 'uuid', description: 'ConnectorInstance id (must be MTLS_OAUTH2 authType)' })
+  @ApiHeader({
+    name: 'X-KF-Run-Id',
+    required: true,
+    description: 'Id of the flow run the runner is executing. svc derives the owning org from it (G2 IDOR binding).',
+  })
+  @ApiBody({ type: AdpProxyRequestDTO, description: 'ADP request spec: method, path, optional query and body.' })
+  @ApiOkResponse({
+    description: 'Raw ADP response envelope. statusCode mirrors ADP HTTP status; body is the parsed JSON (or raw string for non-JSON responses).',
+    schema: {
+      type: 'object',
+      required: ['statusCode', 'body'],
+      properties: {
+        statusCode: { type: 'integer', example: 200 },
+        body: { description: 'Parsed ADP response body.' },
+      },
+    },
+  })
+  @ApiNotFoundResponse({ description: 'Run or ConnectorInstance not found (or wrong org).' })
+  @ApiBadRequestResponse({ description: 'X-KF-Run-Id missing/invalid, wrong authType, path/method rejected, or ADP returned an error.' })
+  async adpRequest(
+    @Param('id', ParseUUIDPipe) connectorInstanceId: string,
+    @Headers('x-kf-run-id') runId: string | undefined,
+    @Body() dto: AdpProxyRequestDTO,
+  ): Promise<{ statusCode: number; body: unknown }> {
+    // Require the run-id binding — same fail-closed pattern as resolveCredentials.
+    if (!runId || !isUUID(runId)) {
+      throw new BadRequestException('X-KF-Run-Id header is required and must be a UUID');
+    }
+    return this.adpProxy.executeForRun(connectorInstanceId, runId, dto);
+  }
+
+  // ── Credential resolution (existing) ─────────────────────────────────────────
 
   @Get(':id/resolved-credentials')
   @ApiOperation({

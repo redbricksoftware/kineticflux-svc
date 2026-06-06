@@ -117,20 +117,13 @@ export interface ResolvedSlackCredentials {
   readonly botToken: string;
 }
 
-/**
- * Credential shape for an ADP ConnectorInstance (authType=MTLS_OAUTH2).
- * Mirrors `AdpMTLSOAuth2CredentialsDTO`: the 4 sensitive fields
- * (clientId/clientSecret/certificatePem/privateKeyPem) come from Vault;
- * `tokenUrl` is stitched in from `ConnectorInstance.metadata` (non-sensitive,
- * defaults to https://accounts.adp.com/auth/oauth/v2/token in the runner).
- */
-export interface ResolvedAdpCredentials {
-  readonly clientId: string;
-  readonly clientSecret: string;
-  readonly certificatePem: string;
-  readonly privateKeyPem: string;
-  readonly tokenUrl?: string;
-}
+// ADP (authType=MTLS_OAUTH2) has NO resolved-credentials shape: its
+// cert/privateKey/clientSecret must never leave svc. ADP API calls are made by
+// `AdpProxyService` (svc/src/connectors/internal/adpProxy.service.ts), which
+// performs the mTLS handshake + OAuth mint server-side; the runner sends a
+// request *spec* and receives only the response. MTLS_OAUTH2 is therefore
+// excluded from SUPPORTED_AUTH_TYPES so the resolve-credentials endpoint refuses
+// it (400). (SEC-ADP — egress proxy, 2026-06-05.)
 
 /**
  * Credential shape for a vendor ConnectorInstance whose authType is API_KEY
@@ -1069,7 +1062,8 @@ export type ResolvedConnectorCredentialsEnvelope =
   | { authType: 'S3_ACCESS_KEY'; creds: ResolvedS3Credentials }
   | { authType: ConnectorAuthTypeENUM.SFTP; creds: ResolvedSftpCredentials }
   | { authType: ConnectorAuthTypeENUM.BOT_TOKEN; creds: ResolvedSlackCredentials }
-  | { authType: ConnectorAuthTypeENUM.MTLS_OAUTH2; creds: ResolvedAdpCredentials }
+  // No MTLS_OAUTH2 (ADP) member: ADP creds never materialise into a
+  // runner-facing envelope — they're used only by AdpProxyService over mTLS.
   // Phase 6+: vendor-arm API_KEY for Stripe / HubSpot / Pipedrive / Calendly.
   // The generic_http arm below also uses API_KEY but is disambiguated by its
   // explicit `vendor: 'generic_http'` discriminator. Vendor-arm API_KEY is
@@ -1329,7 +1323,10 @@ export const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   'S3_ACCESS_KEY',
   ConnectorAuthTypeENUM.SFTP,
   ConnectorAuthTypeENUM.BOT_TOKEN,
-  ConnectorAuthTypeENUM.MTLS_OAUTH2,
+  // MTLS_OAUTH2 (ADP) is intentionally ABSENT: ADP cert/key/clientSecret must
+  // never leave svc, so the resolve-credentials endpoint refuses ADP (400).
+  // ADP API calls go through AdpProxyService (mTLS egress proxy) instead.
+  // (SEC-ADP, 2026-06-05.)
   // Phase 4: generic_http modes. The resolver dispatch below couples each to
   // vendor='generic_http' so a hypothetical future BASIC-auth Vendor X must
   // add its own arm rather than accidentally inheriting the generic_http one.
@@ -1673,8 +1670,10 @@ export class ConnectorInstanceInternalService {
       case ConnectorAuthTypeENUM.BOT_TOKEN:
         return { authType: ConnectorAuthTypeENUM.BOT_TOKEN, creds: this.materialiseSlack(connectorInstanceId, parsed) };
 
-      case ConnectorAuthTypeENUM.MTLS_OAUTH2:
-        return { authType: ConnectorAuthTypeENUM.MTLS_OAUTH2, creds: this.materialiseAdp(connectorInstanceId, instance, parsed) };
+      // MTLS_OAUTH2 (ADP) has no arm: it's gated out by SUPPORTED_AUTH_TYPES
+      // above and served by AdpProxyService instead (cert/key/secret stay in
+      // svc). A request that somehow reaches here falls through to the
+      // `default` 400.
 
       case ConnectorAuthTypeENUM.API_KEY:
         // Jobvite stores both apiKey and apiSecret in Vault. Intercept before
@@ -2589,32 +2588,11 @@ export class ConnectorInstanceInternalService {
     };
   }
 
-  private materialiseAdp(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedAdpCredentials {
-    // Post-Task-3: schema-driven `splitCredsByClassification` places clientId
-    // (type='text') in metadata and the three secret-typed fields
-    // (clientSecret/certificatePem/privateKeyPem) in vault. Merge to read
-    // every field from a single view; vault wins on overlap as a defensive
-    // measure against any future regression that double-stores secrets.
-    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
-
-    // Location ('metadata' vs 'vault secret') is derived from the schema's
-    // field `type` inside `requireFieldFromMerged` — no per-vendor location
-    // map is required, the schema is the single source of truth.
-    const schema = this.connectorRegistry.getSchema('adp');
-    const require = (key: string) => requireFieldFromMerged(connectorInstanceId, schema, merged, key);
-
-    const result: ResolvedAdpCredentials = {
-      clientId: require('clientId'),
-      clientSecret: require('clientSecret'),
-      certificatePem: require('certificatePem'),
-      privateKeyPem: require('privateKeyPem'),
-    };
-
-    if (typeof merged.tokenUrl === 'string' && merged.tokenUrl) {
-      return { ...result, tokenUrl: merged.tokenUrl };
-    }
-    return result;
-  }
+  // materialiseAdp removed (SEC-ADP, 2026-06-05). ADP cert/key/clientSecret must
+  // never leave svc, so there is no resolved-credentials path for ADP. ADP API
+  // calls are performed by AdpProxyService over mTLS; the runner only sends a
+  // request spec. The credential CREATE/validate path (AdpMTLSOAuth2CredentialsDTO
+  // in connectorInstance.service.ts) and Vault storage are unchanged.
 
   private async materialiseGoogleOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>, secretRef: SecretRef): Promise<ResolvedGoogleOAuth2Credentials> {
     // Schema-driven `splitCredsByClassification` places `refreshToken` and
@@ -2623,8 +2601,7 @@ export class ConnectorInstanceInternalService {
     // the runner schema — splitViaSchema funnels those non-schema extras to
     // metadata too. Merge so every field is read from a single view; vault
     // wins on overlap as a defensive measure against any future regression
-    // that double-stores a secret in metadata. Mirrors `materialiseSftp` /
-    // `materialiseAdp`.
+    // that double-stores a secret in metadata. Mirrors `materialiseSftp`.
     const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
 
     const refreshToken = merged.refreshToken;

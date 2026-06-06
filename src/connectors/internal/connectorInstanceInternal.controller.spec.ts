@@ -4,6 +4,12 @@ import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
 import { ConnectorInstanceInternalController } from './connectorInstanceInternal.controller.js';
 import { ConnectorInstanceInternalService, type ResolvedConnectorCredentialsEnvelope } from './connectorInstanceInternal.service.js';
+import { AdpProxyService } from './adpProxy.service.js';
+
+/** Minimal stub for AdpProxyService — the controller just delegates to it. */
+const ADP_PROXY_STUB = {
+  executeForRun: jest.fn().mockResolvedValue({ statusCode: 200, body: {} }),
+};
 
 const INSTANCE_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const RUN_ID = 'ffffffff-ffff-ffff-ffff-ffffffffffff';
@@ -43,6 +49,10 @@ function buildModule(resolveResult: unknown) {
             resolveCredentialsEnvelopeForRun: forRun,
             resolveCredentialsEnvelope: jest.fn(),
           },
+        },
+        {
+          provide: AdpProxyService,
+          useValue: ADP_PROXY_STUB,
         },
       ],
     }).compile(),
@@ -125,6 +135,7 @@ describe('ConnectorInstanceInternalController', () => {
             resolveCredentialsEnvelopeForRun: jest.fn().mockRejectedValue(new NotFoundException(`ConnectorInstance ${INSTANCE_ID} not found`)),
           },
         },
+        { provide: AdpProxyService, useValue: ADP_PROXY_STUB },
       ],
     }).compile();
 
@@ -142,6 +153,7 @@ describe('ConnectorInstanceInternalController', () => {
             resolveCredentialsEnvelopeForRun: jest.fn().mockRejectedValue(new BadRequestException(`Credential resolution is not supported for connector authType='API_KEY'`)),
           },
         },
+        { provide: AdpProxyService, useValue: ADP_PROXY_STUB },
       ],
     }).compile();
 

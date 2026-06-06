@@ -1,0 +1,579 @@
+import * as https from 'node:https';
+import * as http from 'node:http';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import {
+  ConnectorAuthTypeENUM,
+  ConnectorInstance,
+  CredentialSchemaDTO,
+  FlowRun,
+  SecretRef,
+  SecretAccessActorTypeENUM,
+  SecretAccessSourceENUM,
+} from '@kineticflux/shared-dto';
+import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
+import { isVaultField } from '../utils/vaultField.util.js';
+import { AdpProxyRequestDTO } from './adpProxy.request.dto.js';
+
+// ─── Public constants (also exported for tests) ───────────────────────────────
+
+/**
+ * ADP resource API base URL — FIXED BY SVC, never taken from the runner.
+ * Only calls to this host are made for resource requests.
+ */
+export const ADP_API_BASE = 'https://api.adp.com';
+
+/**
+ * Allowlist of hostnames permitted for the OAuth token endpoint (tokenUrl).
+ * Mirrors `ADP_ALLOWED_HOSTS` in runner/src/connectors/adp/_shared.ts.
+ */
+export const ADP_ALLOWED_TOKEN_HOSTS: ReadonlySet<string> = new Set([
+  'accounts.adp.com',
+  'api.adp.com',
+  'iat-accounts.adp.com',
+  'iat-api.adp.com',
+]);
+
+/** Default ADP token endpoint — matches the runner's DEFAULT_TOKEN_URL. */
+export const DEFAULT_TOKEN_URL = 'https://accounts.adp.com/auth/oauth/v2/token';
+
+/**
+ * Safety margin for token cache expiry — evict a cached token when it has
+ * less than this much time remaining. Prevents using a token that expires
+ * mid-flight. 10 minutes matches GOOGLE_TOKEN_EXPIRY_SAFETY_MS pattern.
+ */
+export const ADP_TOKEN_EXPIRY_SAFETY_MS = 10 * 60 * 1000;
+
+/**
+ * Maximum ADP API response size (bytes). Requests that produce a larger body
+ * are aborted to prevent memory exhaustion. Mirrors the runner's 10 MB cap.
+ */
+export const ADP_RESPONSE_MAX_BYTES = 10 * 1024 * 1024; // 10 MB
+
+/**
+ * Whole-request timeout (ms) for both the token mint and the resource call.
+ */
+export const ADP_REQUEST_TIMEOUT_MS = 30_000; // 30 s
+
+// ─── Allowed HTTP methods ─────────────────────────────────────────────────────
+
+const ALLOWED_METHODS: ReadonlySet<string> = new Set(['GET', 'POST', 'PATCH', 'PUT', 'DELETE']);
+
+// ─── Helpers ─────────────────────────────────────────────────────────────────
+
+/**
+ * Read a string field off a ConnectorInstance.metadata record. Returns
+ * `undefined` for null metadata, a missing key, or a non-string value.
+ */
+function readMetaString(metadata: Record<string, unknown> | null, key: string): string | undefined {
+  const value = metadata?.[key];
+  return typeof value === 'string' ? value : undefined;
+}
+
+/**
+ * Pull a required string field from the merged metadata+vault view. Throws
+ * `BadRequestException` with an actionable error if missing or empty.
+ * Location ('metadata' vs 'vault secret') is derived from the schema's field
+ * `type` — mirrors `requireFieldFromMerged` in connectorInstanceInternal.service.ts.
+ */
+function requireField(connectorInstanceId: string, schema: CredentialSchemaDTO, merged: Record<string, unknown>, key: string): string {
+  const value = merged[key];
+  if (typeof value !== 'string' || value.trim() === '') {
+    const field = schema.fields.find((f) => f.key === key);
+    const location = field ? (isVaultField(field) ? 'vault secret' : 'metadata') : 'credsJson';
+    throw new BadRequestException(`ConnectorInstance ${connectorInstanceId}: missing or invalid \`${key}\` on ${location}`);
+  }
+  return value;
+}
+
+/**
+ * Reject path traversal sequences that would escape the ADP API path namespace.
+ * Belt-and-suspenders on top of the DTO regex — the regex alone can't catch
+ * mixed-case percent-encoding like `%2E`.
+ */
+export function assertSafePath(path: string): void {
+  const lower = path.toLowerCase();
+  // Reject traversal sequences AND consecutive slashes. `//` can't redirect the
+  // host (it stays api.adp.com), but a `//evil.com`-style path is malformed and
+  // lets a caller probe ADP's path-normalization behaviour as an oracle
+  // (SEC-ADP review SEV-M). A leading single `/` is required by the DTO regex.
+  if (lower.includes('..') || lower.includes('%2e') || lower.includes('%2f') || path.includes('//')) {
+    throw new BadRequestException('ADP proxy path contains a forbidden sequence (.. / %2e / %2f / //)');
+  }
+}
+
+/**
+ * Validate the tokenUrl against the ADP allowlist. Throws `BadRequestException`
+ * if the host is not in `ADP_ALLOWED_TOKEN_HOSTS`.
+ */
+export function assertAllowedTokenUrl(tokenUrl: string): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(tokenUrl);
+  } catch {
+    throw new BadRequestException(`ADP proxy: invalid tokenUrl format — ${tokenUrl.slice(0, 80)}`);
+  }
+  if (!ADP_ALLOWED_TOKEN_HOSTS.has(parsed.hostname)) {
+    throw new BadRequestException(`ADP proxy: tokenUrl hostname '${parsed.hostname}' is not in the ADP allowlist`);
+  }
+}
+
+// ─── mTLS HTTP layer ──────────────────────────────────────────────────────────
+
+export interface MtlsRequestOptions {
+  /** Full URL including protocol, host, path, and query. */
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  /** PEM-encoded client certificate for mTLS. NEVER log. */
+  cert: string;
+  /** PEM-encoded private key for mTLS. NEVER log. */
+  key: string;
+  /**
+   * Pre-serialized request body bytes. If present, also set the appropriate
+   * Content-Type and Content-Length in `headers`.
+   */
+  rawBody?: Buffer;
+}
+
+export interface MtlsResponse {
+  statusCode: number;
+  body: unknown;
+}
+
+/**
+ * Perform a single HTTPS request with a client certificate (mTLS).
+ *
+ * Uses `node:https` (svc has no undici dep). The cert/key are passed directly
+ * in the request options so they are used for the TLS handshake. Enforces a
+ * whole-request timeout and a response-body size cap.
+ *
+ * SECURITY: cert/key/tokens must NEVER appear in error messages or log lines.
+ *
+ * Exported so that tests can jest.mock('node:https') and control the behaviour.
+ */
+export function mtlsRequest(opts: MtlsRequestOptions): Promise<MtlsResponse> {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(opts.url);
+
+    const reqOptions: https.RequestOptions = {
+      hostname: parsed.hostname,
+      port: parsed.port ? parseInt(parsed.port, 10) : 443,
+      path: parsed.pathname + (parsed.search ?? ''),
+      method: opts.method,
+      headers: opts.headers,
+      cert: opts.cert,
+      key: opts.key,
+      rejectUnauthorized: true,
+    };
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let settled = false;
+
+    const settle = (fn: () => void): void => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      fn();
+    };
+
+    const req = https.request(reqOptions, (res: http.IncomingMessage) => {
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+
+      res.on('data', (chunk: Buffer) => {
+        totalBytes += chunk.length;
+        if (totalBytes > ADP_RESPONSE_MAX_BYTES) {
+          req.destroy(new Error(`ADP proxy response exceeded ${ADP_RESPONSE_MAX_BYTES} byte limit`));
+          return;
+        }
+        chunks.push(chunk);
+      });
+
+      res.on('end', () => {
+        const rawBody = Buffer.concat(chunks).toString('utf8');
+        let parsedBody: unknown = rawBody;
+        try {
+          parsedBody = JSON.parse(rawBody);
+        } catch {
+          // Non-JSON body — return the raw string as-is.
+        }
+        settle(() => {
+          resolve({
+            statusCode: res.statusCode ?? 0,
+            body: parsedBody,
+          });
+        });
+      });
+
+      res.on('error', (err: Error) => {
+        settle(() => reject(new Error(`ADP proxy response stream error: ${err.message}`)));
+      });
+    });
+
+    timer = setTimeout(() => {
+      settle(() => {
+        req.destroy();
+        reject(new Error(`ADP proxy request timed out after ${ADP_REQUEST_TIMEOUT_MS}ms`));
+      });
+    }, ADP_REQUEST_TIMEOUT_MS);
+    // Allow the process to exit even if a timeout is pending (test hygiene).
+    timer.unref();
+
+    req.on('error', (err: Error) => {
+      settle(() => reject(new Error(`ADP proxy request error: ${err.message}`)));
+    });
+
+    if (opts.rawBody) {
+      req.write(opts.rawBody);
+    }
+    req.end();
+  });
+}
+
+// ─── Token cache entry ────────────────────────────────────────────────────────
+
+interface TokenCacheEntry {
+  token: string;
+  /** Epoch-ms when the token expires (as reported by `expires_in` from ADP). */
+  expiresAt: number;
+}
+
+// ─── ADP credential shape (loaded from Vault + metadata) ─────────────────────
+
+interface AdpCreds {
+  clientId: string;
+  /** NEVER log. */
+  clientSecret: string;
+  /** NEVER log. */
+  certificatePem: string;
+  /** NEVER log. */
+  privateKeyPem: string;
+  tokenUrl: string;
+}
+
+// ─── Service ─────────────────────────────────────────────────────────────────
+
+/**
+ * AdpProxyService — svc-side mTLS egress proxy for ADP API calls.
+ *
+ * The runner sends a request spec (`method`, `path`, `query?`, `body?`);
+ * this service performs the full OAuth token mint (via mTLS) and the resource
+ * call (also via mTLS) to ADP on the runner's behalf. cert/key/clientSecret
+ * NEVER leave svc.
+ *
+ * SSRF controls:
+ *  1. Resource host is FIXED to `api.adp.com` — never runner-supplied.
+ *  2. Token URL must pass the `ADP_ALLOWED_TOKEN_HOSTS` allowlist.
+ *  3. Path is validated against a safe charset + traversal rejection.
+ *  4. Method is restricted to GET/POST/PATCH/PUT/DELETE.
+ *  5. Response capped at 10 MB with a 30s whole-request timeout.
+ *  6. Org binding: lookup is scoped to the org that owns the run (via
+ *     X-KF-Run-Id → FlowRun.organizationId).
+ *  7. cert/key/clientSecret/token are never logged (not even on errors).
+ *
+ * Spec: meta/todo_and_plans/_archive/2026-06-02-adp-mtls-egress-proxy.md
+ */
+@Injectable()
+export class AdpProxyService {
+  private readonly logger = new Logger(AdpProxyService.name);
+
+  /**
+   * Per-instance token cache. Map key = connectorInstanceId.
+   * Tokens are evicted when they have less than ADP_TOKEN_EXPIRY_SAFETY_MS
+   * remaining validity.
+   */
+  readonly tokenCache = new Map<string, TokenCacheEntry>();
+
+  constructor(
+    @InjectRepository(FlowRun, 'read')
+    private readonly flowRunRead: Repository<FlowRun>,
+    @InjectRepository(ConnectorInstance, 'read')
+    private readonly instanceRead: Repository<ConnectorInstance>,
+    @InjectRepository(SecretRef, 'read')
+    private readonly secretRefRead: Repository<SecretRef>,
+    private readonly vault: VaultClient,
+    private readonly connectorRegistry: ConnectorRegistryService,
+  ) {}
+
+  /**
+   * Execute an ADP API request on behalf of the runner.
+   *
+   * @param connectorInstanceId  The ADP ConnectorInstance id.
+   * @param flowRunId            The current flow run id (X-KF-Run-Id). Used to
+   *                             derive the owning org and scope the instance lookup.
+   * @param spec                 The validated request spec from the runner.
+   * @returns `{ statusCode, body }` — the raw ADP response. The runner decides
+   *          `raise_on_status` and pagination; svc is a dumb single-request forwarder.
+   */
+  async executeForRun(connectorInstanceId: string, flowRunId: string, spec: AdpProxyRequestDTO): Promise<{ statusCode: number; body: unknown }> {
+    // ── 1. Validate method (belt-and-suspenders — DTO already validates) ──────
+    if (!ALLOWED_METHODS.has(spec.method)) {
+      throw new BadRequestException(`ADP proxy: method '${spec.method}' is not allowed`);
+    }
+
+    // ── 2. Validate path for traversal sequences ──────────────────────────────
+    assertSafePath(spec.path);
+
+    // ── 3. Derive org from the run (G2 IDOR pattern) ─────────────────────────
+    const run = await this.flowRunRead.findOne({
+      where: { flowRunId },
+      select: { flowRunId: true, organizationId: true },
+    });
+    if (!run) {
+      throw new NotFoundException(`Run ${flowRunId} not found`);
+    }
+
+    // ── 4. Load connector instance — org-scoped ───────────────────────────────
+    const instance = await this.instanceRead.findOne({
+      where: { connectorInstanceId, organizationId: run.organizationId },
+      relations: { connector: true },
+    });
+    if (!instance) {
+      throw new NotFoundException(`ConnectorInstance ${connectorInstanceId} not found`);
+    }
+
+    if (!instance.enabled) {
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} is disabled`);
+    }
+
+    const authType: ConnectorAuthTypeENUM | undefined = instance.authType ?? instance.connector?.authType;
+    if (authType !== ConnectorAuthTypeENUM.MTLS_OAUTH2) {
+      throw new BadRequestException(`ADP proxy only supports MTLS_OAUTH2 ConnectorInstances (got '${authType ?? 'undefined'}')`);
+    }
+
+    // ── 5. Load ADP credentials from Vault ───────────────────────────────────
+    const creds = await this.loadAdpCreds(connectorInstanceId, instance);
+
+    // ── 6. Validate tokenUrl against ADP allowlist ────────────────────────────
+    assertAllowedTokenUrl(creds.tokenUrl);
+
+    // ── 7. Get or mint access token (cached) ──────────────────────────────────
+    let token = this.getCachedToken(connectorInstanceId);
+    if (!token) {
+      token = await this.mintToken(connectorInstanceId, creds);
+    }
+
+    // ── 8. Build the resource URL ─────────────────────────────────────────────
+    // Host is FIXED — never taken from the runner.
+    const resourceUrl = `${ADP_API_BASE}${spec.path}${spec.query ? '?' + spec.query : ''}`;
+
+    this.logger.debug(`ADP proxy: ${spec.method} ${resourceUrl} for instance=${connectorInstanceId}`);
+
+    // ── 9. Execute the resource call ──────────────────────────────────────────
+    let result: MtlsResponse;
+    try {
+      result = await this.doResourceRequest(resourceUrl, spec.method, token, creds, spec.body);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'unknown error';
+      this.logger.error(`ADP proxy resource call failed for instance=${connectorInstanceId}: ${msg}`);
+      throw new BadRequestException(`ADP proxy resource call failed: ${msg}`);
+    }
+
+    // ── 10. 401 → re-mint once + retry ────────────────────────────────────────
+    if (result.statusCode === 401) {
+      this.logger.debug(`ADP proxy: 401 received, re-minting token for instance=${connectorInstanceId}`);
+      this.invalidateCachedToken(connectorInstanceId);
+
+      let freshToken: string;
+      try {
+        freshToken = await this.mintToken(connectorInstanceId, creds);
+      } catch (mintErr) {
+        const msg = mintErr instanceof Error ? mintErr.message : 'unknown error';
+        this.logger.error(`ADP proxy token re-mint failed for instance=${connectorInstanceId}: ${msg}`);
+        // Return the original 401 — the runner sees the terminal state.
+        return { statusCode: result.statusCode, body: result.body };
+      }
+
+      try {
+        result = await this.doResourceRequest(resourceUrl, spec.method, freshToken, creds, spec.body);
+      } catch (retryErr) {
+        const msg = retryErr instanceof Error ? retryErr.message : 'unknown error';
+        this.logger.error(`ADP proxy retry resource call failed for instance=${connectorInstanceId}: ${msg}`);
+        throw new BadRequestException(`ADP proxy resource call (retry) failed: ${msg}`);
+      }
+    }
+
+    // Return the raw response — runner decides raise_on_status + pagination.
+    return { statusCode: result.statusCode, body: result.body };
+  }
+
+  // ─── Private helpers ───────────────────────────────────────────────────────
+
+  /**
+   * Build and execute the mTLS resource request to https://api.adp.com.
+   * JSON-encodes `body` for write methods.
+   */
+  private async doResourceRequest(url: string, method: string, token: string, creds: AdpCreds, body?: unknown): Promise<MtlsResponse> {
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/json',
+    };
+
+    let rawBody: Buffer | undefined;
+    if (method !== 'GET' && method !== 'DELETE' && method !== 'HEAD' && body !== undefined) {
+      rawBody = Buffer.from(JSON.stringify(body), 'utf8');
+      headers['Content-Type'] = 'application/json';
+      headers['Content-Length'] = String(rawBody.length);
+    }
+
+    return mtlsRequest({
+      url,
+      method,
+      headers,
+      cert: creds.certificatePem,
+      key: creds.privateKeyPem,
+      rawBody,
+    });
+  }
+
+  /**
+   * Load ADP credentials from Vault + instance metadata. Mirrors the logic in
+   * `materialiseAdp` in connectorInstanceInternal.service.ts — schema-driven
+   * merge (vault wins on overlap) so the field-location map is not hard-coded.
+   *
+   * SECURITY: never log the returned creds object. The returned interface
+   * carries cert/key/clientSecret.
+   */
+  private async loadAdpCreds(connectorInstanceId: string, instance: ConnectorInstance): Promise<AdpCreds> {
+    if (!instance.secretRefId) {
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} has no associated SecretRef — cannot load ADP credentials`);
+    }
+
+    const secretRef = await this.secretRefRead.findOne({
+      where: {
+        secretRefId: instance.secretRefId,
+        organizationId: instance.organizationId,
+        isActive: true,
+      },
+    });
+    if (!secretRef) {
+      throw new NotFoundException(`SecretRef ${instance.secretRefId} for ConnectorInstance ${connectorInstanceId} not found`);
+    }
+
+    let rawValue: string;
+    try {
+      rawValue = await this.vault.read(secretRef.vaultPath, {
+        organizationId: instance.organizationId,
+        secretRefId: secretRef.secretRefId,
+        actorType: SecretAccessActorTypeENUM.SYSTEM,
+        actorId: 'adp-proxy',
+        source: SecretAccessSourceENUM.RUNNER,
+      });
+    } catch (err) {
+      // Do NOT include the vault path or any credential material in the message.
+      this.logger.error(`ADP proxy: failed to read Vault secret for ConnectorInstance ${connectorInstanceId}: ${(err as Error).message}`);
+      throw err;
+    }
+
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(rawValue) as Record<string, unknown>;
+    } catch {
+      throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is not valid JSON`);
+    }
+
+    // Schema-driven merge: vault wins on overlap (same pattern as materialiseAdp).
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+
+    const schema = this.connectorRegistry.getSchema('adp');
+    const require = (key: string): string => requireField(connectorInstanceId, schema, merged, key);
+
+    const tokenUrlRaw = readMetaString(instance.metadata, 'tokenUrl') ?? DEFAULT_TOKEN_URL;
+
+    return {
+      clientId: require('clientId'),
+      clientSecret: require('clientSecret'),
+      certificatePem: require('certificatePem'),
+      privateKeyPem: require('privateKeyPem'),
+      tokenUrl: tokenUrlRaw,
+    };
+  }
+
+  /**
+   * Mint an ADP OAuth access token using the client_credentials grant over mTLS.
+   * Caches the result per connectorInstanceId.
+   *
+   * SECURITY: clientSecret appears only in `rawBody` which is a Buffer — never
+   * stored in a named variable that would show up in a stack trace or log line.
+   * The returned token is also never logged.
+   */
+  private async mintToken(connectorInstanceId: string, creds: AdpCreds): Promise<string> {
+    this.logger.debug(`ADP proxy: minting token for instance=${connectorInstanceId}`);
+
+    // Build form body — client credentials grant over mTLS.
+    // clientSecret is only in the buffer and never in a log-eligible variable.
+    const rawBody = Buffer.from(
+      `grant_type=client_credentials&client_id=${encodeURIComponent(creds.clientId)}&client_secret=${encodeURIComponent(creds.clientSecret)}`,
+      'utf8',
+    );
+
+    let resp: MtlsResponse;
+    try {
+      resp = await mtlsRequest({
+        url: creds.tokenUrl,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'Content-Length': String(rawBody.length),
+          Accept: 'application/json',
+        },
+        cert: creds.certificatePem,
+        key: creds.privateKeyPem,
+        rawBody,
+      });
+    } catch (err) {
+      // Do not include clientSecret or cert/key in the error.
+      const msg = err instanceof Error ? err.message : 'unknown';
+      throw new BadRequestException(`ADP token mint failed for ConnectorInstance ${connectorInstanceId}: ${msg}`);
+    }
+
+    if (resp.statusCode < 200 || resp.statusCode >= 300) {
+      // ADP's `error_description` can carry diagnostic context (e.g. client id /
+      // cert serial). Log it to svc ops logs, but return a GENERIC message to the
+      // runner so it isn't echoed into flow-run error output (SEC-ADP review SEV-L).
+      const errorDesc =
+        resp.body != null && typeof resp.body === 'object' && 'error_description' in (resp.body as Record<string, unknown>)
+          ? String((resp.body as Record<string, unknown>).error_description)
+          : `HTTP ${resp.statusCode}`;
+      this.logger.warn(`ADP token mint returned ${resp.statusCode} for ConnectorInstance ${connectorInstanceId}: ${errorDesc}`);
+      throw new BadRequestException(`ADP token mint failed for ConnectorInstance ${connectorInstanceId} (HTTP ${resp.statusCode}) — check the connector credentials`);
+    }
+
+    const tokenBody = resp.body as Record<string, unknown>;
+    if (typeof tokenBody?.access_token !== 'string' || !tokenBody.access_token) {
+      throw new BadRequestException(`ADP token response did not include an access_token for ConnectorInstance ${connectorInstanceId}`);
+    }
+
+    const accessToken: string = tokenBody.access_token;
+    const expiresIn = typeof tokenBody.expires_in === 'number' ? tokenBody.expires_in : 3600;
+    const expiresAt = Date.now() + expiresIn * 1000;
+
+    this.tokenCache.set(connectorInstanceId, { token: accessToken, expiresAt });
+    this.logger.debug(`ADP proxy: token minted and cached for instance=${connectorInstanceId}, expiresIn=${expiresIn}s`);
+
+    return accessToken;
+  }
+
+  /** Return cached token if still valid within the safety margin; else null. */
+  getCachedToken(connectorInstanceId: string): string | null {
+    const entry = this.tokenCache.get(connectorInstanceId);
+    if (!entry) return null;
+    // Evict when the token has LESS than the safety margin remaining (strict >).
+    if (Date.now() + ADP_TOKEN_EXPIRY_SAFETY_MS > entry.expiresAt) {
+      this.tokenCache.delete(connectorInstanceId);
+      return null;
+    }
+    return entry.token;
+  }
+
+  /** Evict the cached token for this instance (called on 401). */
+  private invalidateCachedToken(connectorInstanceId: string): void {
+    this.tokenCache.delete(connectorInstanceId);
+  }
+}
