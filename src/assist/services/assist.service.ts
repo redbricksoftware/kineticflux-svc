@@ -319,7 +319,9 @@ export class AssistService {
       // `kind: 'secret'` fields (regardless of length) — a long but non-secret
       // free-text answer (e.g. a long Slack channel name) now survives.
       const secretFieldNames = await this.loadSecretFieldNames(conv.id, orgId, body.formSubmission.callId);
-      const redactedValues = this.redactSecretValues(body.formSubmission.values, secretFieldNames);
+      // isConfirmationSubmission() guard above already narrowed this branch to
+      // non-confirmation submissions, so `values` is AssistFormSubmissionValues.
+      const redactedValues = this.redactSecretValues(body.formSubmission.values as AssistFormSubmissionValues, secretFieldNames);
       persistedUserMessage = await this.persistMessage(conv.id, orgId, AssistMessageRoleENUM.TOOL, [
         {
           kind: 'form-submission',

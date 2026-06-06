@@ -3,7 +3,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
+import { FlowRun, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { AssistConversation } from '../src/assist/entities/assist-conversation.entity.js';
 import { AssistMessage } from '../src/assist/entities/assist-message.entity.js';
@@ -258,5 +258,115 @@ describe('Assist (e2e) — flow level', () => {
 
     const res = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/greet`).set('Authorization', `Bearer ${viewerToken!}`);
     expect(res.status).toBe(403);
+  });
+
+  // ─── Regression: confirmation flow accepts Anthropic tool_use callIds ─────────
+  //
+  // Before shared-dto v0.0.124, SubmitAssistFormDTO.callId was @IsUUID(),
+  // which 400-rejected confirmation resumes because Anthropic's tool_use ids
+  // look like "toolu_01ABCdef0123" — not UUIDs. These tests exercise the
+  // full flow THROUGH the global ValidationPipe (per-unit tests that call
+  // AssistService.sendUserMessage directly bypass it and therefore missed
+  // the regression).
+
+  describe('confirmation flow — tool_use callId accepted by ValidationPipe', () => {
+    /** Seed a scenario with FLOW_EDIT + FLOW_READ + FLOW_EXECUTE for the actor. */
+    async function seedWithExecute(): Promise<{
+      orgId: string;
+      flowId: string;
+      token: string;
+    }> {
+      const fixture = await seedOrgAndFlow(ds, { flowGraph: EMPTY_FLOW_GRAPH });
+      seededOrgs.push(fixture.org.organizationId);
+      const actor = await bootstrapTestUser(ds, fixture.org.organizationId, jwt, [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE], RoleENUM.ADMIN);
+      seededUsers.push(actor);
+      return {
+        orgId: fixture.org.organizationId,
+        flowId: fixture.flow.flowId,
+        token: actor.accessToken,
+      };
+    }
+
+    it('(a-confirmed) tool_use callId passes ValidationPipe, confirmation accepted, tool invoked and run created', async () => {
+      const { orgId, flowId, token } = await seedWithExecute();
+
+      // Anthropic tool_use ids look like this — NOT a UUID.
+      const toolUseId = 'toolu_01ABCdef0123_regression';
+
+      // Turn 1: LLM emits run_flow{mode:'prod'} → consequential → suspend.
+      anthropic.enqueue([toolUse(toolUseId, 'run_flow', { mode: 'prod' }), stop(100, 5)]);
+      const turn1 = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${token}`).send({ text: 'run the flow in prod' });
+      expect(turn1.status).toBe(201);
+
+      // Assert SSE contains a confirmation-required block with the tool_use callId.
+      const confBlock = turn1.text
+        .split('\n\n')
+        .map((blk: string) => blk.trim())
+        .find((blk: string) => blk.startsWith('event: confirmation-required'));
+      expect(confBlock).toBeDefined();
+      const confDataLine = confBlock!.split('\n').find((l: string) => l.startsWith('data: '))!;
+      const confData = JSON.parse(confDataLine.slice('data: '.length)) as { callId: string };
+      expect(confData.callId).toBe(toolUseId); // must be the Anthropic-style id
+
+      // Turn 2: resume with confirmed:true using the Anthropic tool_use id.
+      // The LLM is called again after the tool executes — enqueue the follow-up.
+      anthropic.enqueue([textDelta('Done! The production run has been queued.'), stop(50, 10)]);
+
+      const turn2 = await request(httpServer(app))
+        .post(`/organizations/${orgId}/flows/${flowId}/assist/messages`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({
+          formSubmission: { callId: toolUseId, values: { __confirmation: true, confirmed: true } },
+        });
+
+      // Must NOT be a 400 validation error (the pre-v0.0.124 regression).
+      expect(turn2.status).not.toBe(400);
+      // Must be 201 (normal SSE turn response).
+      expect(turn2.status).toBe(201);
+      expect(turn2.text).toContain('event: done');
+
+      // Belt-and-suspenders: confirm that a FlowRun row was actually created for
+      // this org (the tool executed, not just accepted the callId).
+      const runRepo = ds.getRepository(FlowRun);
+      const runs = await runRepo.find({ where: { organizationId: orgId, flowId } });
+      expect(runs.length).toBeGreaterThan(0);
+
+      // Cleanup FlowRun rows for this org so deleteSeededOrg can drop the org.
+      await runRepo.delete({ organizationId: orgId });
+    });
+
+    it('(a-declined) tool_use callId passes ValidationPipe, confirmation declined, tool NOT invoked', async () => {
+      const { orgId, flowId, token } = await seedWithExecute();
+
+      const toolUseId = 'toolu_declinetest_01';
+
+      // Turn 1: LLM emits run_flow{mode:'prod'} → suspend.
+      anthropic.enqueue([toolUse(toolUseId, 'run_flow', { mode: 'prod' }), stop(100, 5)]);
+      const turn1 = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${token}`).send({ text: 'run prod flow' });
+      expect(turn1.status).toBe(201);
+
+      // Confirm the confirmation-required block arrived.
+      const hasConfBlock = turn1.text.includes('event: confirmation-required');
+      expect(hasConfBlock).toBe(true);
+
+      // Turn 2: decline — the tool should NOT run, model should acknowledge.
+      anthropic.enqueue([textDelta('Understood, I cancelled the run.'), stop(30, 5)]);
+
+      const turn2 = await request(httpServer(app))
+        .post(`/organizations/${orgId}/flows/${flowId}/assist/messages`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({
+          formSubmission: { callId: toolUseId, values: { __confirmation: true, confirmed: false } },
+        });
+
+      // Must NOT be 400 (regression guard — old IsUUID would reject "toolu_...").
+      expect(turn2.status).not.toBe(400);
+      expect(turn2.status).toBe(201);
+
+      // No FlowRun should have been created for this org (tool did not execute).
+      const runRepo = ds.getRepository(FlowRun);
+      const runs = await runRepo.find({ where: { organizationId: orgId, flowId } });
+      expect(runs.length).toBe(0);
+    });
   });
 });
