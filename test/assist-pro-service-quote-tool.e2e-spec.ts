@@ -34,6 +34,11 @@ function buildCtx(overrides?: Partial<AssistToolContext>): AssistToolContext {
       componentAiMetadata: {},
       connectorInstances: undefined,
       connectorRegistry: undefined,
+      runsEnqueue: undefined as unknown as AssistToolContext['services']['runsEnqueue'],
+      runsQuery: undefined as unknown as AssistToolContext['services']['runsQuery'],
+      runsRerun: undefined as unknown as AssistToolContext['services']['runsRerun'],
+      runsCancel: undefined as unknown as AssistToolContext['services']['runsCancel'],
+      runInspector: undefined as unknown as AssistToolContext['services']['runInspector'],
     },
     ...overrides,
   };

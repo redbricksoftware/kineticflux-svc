@@ -38,6 +38,11 @@ import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.
 import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
 import { UserService } from '../../auth/services/user.service.js';
 import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
+import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
+import { RunsQueryService } from '../../runs/services/runsQuery.service.js';
+import { RunsRerunService } from '../../runs/services/runsRerun.service.js';
+import { RunsCancelService } from '../../runs/services/runsCancel.service.js';
+import { RunInspectorService } from '../../runs/services/runInspector.service.js';
 
 /**
  * Normalize the optional `requiredPermissions` field on a tool definition
@@ -152,6 +157,11 @@ export class AssistService {
     @Inject('ConnectorRegistryService') private readonly connectorRegistry: ConnectorRegistryServiceLike,
     private readonly budgetGate: BudgetGate,
     private readonly userService: UserService,
+    private readonly runsEnqueue: RunsEnqueueService,
+    private readonly runsQuery: RunsQueryService,
+    private readonly runsRerun: RunsRerunService,
+    private readonly runsCancel: RunsCancelService,
+    private readonly runInspector: RunInspectorService,
   ) {}
 
   // ─── public API: greet / loadConversation / reset ────────────────────────────
@@ -1201,6 +1211,11 @@ export class AssistService {
         componentAiMetadata: this.componentAiMetadataService,
         connectorInstances: this.connectorInstanceService,
         connectorRegistry: this.connectorRegistry,
+        runsEnqueue: this.runsEnqueue,
+        runsQuery: this.runsQuery,
+        runsRerun: this.runsRerun,
+        runsCancel: this.runsCancel,
+        runInspector: this.runInspector,
       },
     };
   }

@@ -23,6 +23,11 @@ function buildCtx(validateAndRunMock: jest.Mock, orgId = 'org-abc', actorUserId 
       // After Fix 2, the registry exposes only `validateAndRun` to callers —
       // the shape gate runs inside that single entry point.
       connectorRegistry: { validateAndRun: validateAndRunMock },
+      runsEnqueue: {} as unknown as AssistToolContext['services']['runsEnqueue'],
+      runsQuery: {} as unknown as AssistToolContext['services']['runsQuery'],
+      runsRerun: {} as unknown as AssistToolContext['services']['runsRerun'],
+      runsCancel: {} as unknown as AssistToolContext['services']['runsCancel'],
+      runInspector: {} as unknown as AssistToolContext['services']['runInspector'],
     },
   };
 }

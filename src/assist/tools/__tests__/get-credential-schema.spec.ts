@@ -20,6 +20,11 @@ function buildCtx(getSchemaMock: jest.Mock, orgId = 'org-abc'): AssistToolContex
       componentAiMetadata: {},
       connectorInstances: {},
       connectorRegistry: { getSchema: getSchemaMock },
+      runsEnqueue: {} as unknown as AssistToolContext['services']['runsEnqueue'],
+      runsQuery: {} as unknown as AssistToolContext['services']['runsQuery'],
+      runsRerun: {} as unknown as AssistToolContext['services']['runsRerun'],
+      runsCancel: {} as unknown as AssistToolContext['services']['runsCancel'],
+      runInspector: {} as unknown as AssistToolContext['services']['runInspector'],
     },
   };
 }

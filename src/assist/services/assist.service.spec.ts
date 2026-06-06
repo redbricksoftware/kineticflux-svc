@@ -19,6 +19,11 @@ import type { AssistMessage } from '../entities/assist-message.entity.js';
 import type { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
 import type { UserService } from '../../auth/services/user.service.js';
+import type { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
+import type { RunsQueryService } from '../../runs/services/runsQuery.service.js';
+import type { RunsRerunService } from '../../runs/services/runsRerun.service.js';
+import type { RunsCancelService } from '../../runs/services/runsCancel.service.js';
+import type { RunInspectorService } from '../../runs/services/runInspector.service.js';
 
 // A minimal Anthropic-client stand-in: only `messages.stream` is exercised.
 interface AnthropicLike {
@@ -100,10 +105,10 @@ type ComponentAIMetadataServiceP = P[13];
 type ConnectorInstanceServiceP = P[14];
 type ConnectorRegistryServiceP = P[16];
 
-// Constructs a fully-stubbed AssistService (all 19 deps null) for tests that only
+// Constructs a fully-stubbed AssistService (all 24 deps null) for tests that only
 // exercise buildClient / resolveOrThrow with a per-test injected config.
 function newStubSvc(): SvcWithSpies {
-  const nulls = Array.from({ length: 19 }, () => null) as unknown as ConstructorParameters<typeof AssistService>;
+  const nulls = Array.from({ length: 24 }, () => null) as unknown as ConstructorParameters<typeof AssistService>;
   return new AssistService(...nulls) as unknown as SvcWithSpies;
 }
 
@@ -292,6 +297,11 @@ describe('AssistService — greet/load/reset', () => {
       {} as unknown as ConnectorRegistryServiceP, // unused
       null as unknown as BudgetGate,
       null as unknown as UserService,
+      null as unknown as RunsEnqueueService,
+      null as unknown as RunsQueryService,
+      null as unknown as RunsRerunService,
+      null as unknown as RunsCancelService,
+      null as unknown as RunInspectorService,
     );
   });
 
@@ -355,6 +365,11 @@ describe('AssistService — greet/load/reset', () => {
         {} as unknown as ConnectorRegistryServiceP,
         null as unknown as BudgetGate,
         null as unknown as UserService,
+        null as unknown as RunsEnqueueService,
+        null as unknown as RunsQueryService,
+        null as unknown as RunsRerunService,
+        null as unknown as RunsCancelService,
+        null as unknown as RunInspectorService,
       );
 
       // First greet creates the conversation.
@@ -411,6 +426,11 @@ describe('AssistService — greet/load/reset', () => {
         {} as unknown as ConnectorRegistryServiceP,
         null as unknown as BudgetGate,
         null as unknown as UserService,
+        null as unknown as RunsEnqueueService,
+        null as unknown as RunsQueryService,
+        null as unknown as RunsRerunService,
+        null as unknown as RunsCancelService,
+        null as unknown as RunInspectorService,
       );
       await expect(svcWithReject.loadConversation('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
     });
@@ -439,6 +459,11 @@ describe('AssistService — greet/load/reset', () => {
         {} as unknown as ConnectorRegistryServiceP,
         null as unknown as BudgetGate,
         null as unknown as UserService,
+        null as unknown as RunsEnqueueService,
+        null as unknown as RunsQueryService,
+        null as unknown as RunsRerunService,
+        null as unknown as RunsCancelService,
+        null as unknown as RunInspectorService,
       );
       await expect(svcWithReject.loadConversation('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
       expect(localRepos.conversations).toHaveLength(0);
@@ -475,6 +500,11 @@ describe('AssistService — greet/load/reset', () => {
         {} as unknown as ConnectorRegistryServiceP,
         null as unknown as BudgetGate,
         null as unknown as UserService,
+        null as unknown as RunsEnqueueService,
+        null as unknown as RunsQueryService,
+        null as unknown as RunsRerunService,
+        null as unknown as RunsCancelService,
+        null as unknown as RunInspectorService,
       );
       await expect(svcWithReject.reset('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
     });
@@ -503,6 +533,11 @@ describe('AssistService — greet/load/reset', () => {
         {} as unknown as ConnectorRegistryServiceP,
         null as unknown as BudgetGate,
         null as unknown as UserService,
+        null as unknown as RunsEnqueueService,
+        null as unknown as RunsQueryService,
+        null as unknown as RunsRerunService,
+        null as unknown as RunsCancelService,
+        null as unknown as RunInspectorService,
       );
       await expect(svcWithReject.reset('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
       expect(localRepos.conversations).toHaveLength(0);
@@ -616,6 +651,11 @@ describe('AssistService — sendUserMessage', () => {
       {} as unknown as ConnectorRegistryServiceP,
       failOpenBudgetGate,
       fakeUserService(), // per-turn perm snapshot; tools in these tests have no requiredPermissions
+      null as unknown as RunsEnqueueService,
+      null as unknown as RunsQueryService,
+      null as unknown as RunsRerunService,
+      null as unknown as RunsCancelService,
+      null as unknown as RunInspectorService,
     );
     // Stub buildClient so tests control the Anthropic SDK mock without network.
     spyBuildClient(svc, anthropicMock);
@@ -734,6 +774,11 @@ describe('AssistService — sendUserMessage', () => {
       {} as unknown as ConnectorRegistryServiceP,
       { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
       fakeUserService(),
+      null as unknown as RunsEnqueueService,
+      null as unknown as RunsQueryService,
+      null as unknown as RunsRerunService,
+      null as unknown as RunsCancelService,
+      null as unknown as RunInspectorService,
     );
     spyBuildClient(svc2, anthropicMock);
     const sink = fakeSink();
@@ -1234,6 +1279,11 @@ describe('AssistService — outputSchema dispatch validation', () => {
       {} as unknown as ConnectorRegistryServiceP,
       { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
       fakeUserService(),
+      null as unknown as RunsEnqueueService,
+      null as unknown as RunsQueryService,
+      null as unknown as RunsRerunService,
+      null as unknown as RunsCancelService,
+      null as unknown as RunInspectorService,
     );
 
     const anthropicMock2 = {
@@ -1349,6 +1399,11 @@ describe('AssistService — tool-result redaction (P0.1 Phase 2)', () => {
       {} as unknown as ConnectorRegistryServiceP,
       { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
       fakeUserService(),
+      null as unknown as RunsEnqueueService,
+      null as unknown as RunsQueryService,
+      null as unknown as RunsRerunService,
+      null as unknown as RunsCancelService,
+      null as unknown as RunInspectorService,
     );
 
     const anthropicMockResult = {
@@ -1449,6 +1504,11 @@ describe('AssistService — config resolver gates', () => {
       {} as unknown as ConnectorRegistryServiceP,
       { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
       fakeUserService(),
+      null as unknown as RunsEnqueueService,
+      null as unknown as RunsQueryService,
+      null as unknown as RunsRerunService,
+      null as unknown as RunsCancelService,
+      null as unknown as RunInspectorService,
     );
   });
 
@@ -1559,6 +1619,11 @@ describe('AssistService — sendUserMessage budget gate', () => {
       {} as unknown as ConnectorRegistryServiceP,
       budgetGateMock as unknown as BudgetGate,
       fakeUserService(),
+      null as unknown as RunsEnqueueService,
+      null as unknown as RunsQueryService,
+      null as unknown as RunsRerunService,
+      null as unknown as RunsCancelService,
+      null as unknown as RunInspectorService,
     );
     spyBuildClient(svc, anthropicMock);
     return svc;
@@ -1859,6 +1924,11 @@ describe('AssistService — per-turn permission cache (Task 5)', () => {
       {} as unknown as ConnectorRegistryServiceP,
       { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
       userSvc,
+      null as unknown as RunsEnqueueService,
+      null as unknown as RunsQueryService,
+      null as unknown as RunsRerunService,
+      null as unknown as RunsCancelService,
+      null as unknown as RunInspectorService,
     );
 
     const anthropicMockPerms = {
@@ -1952,6 +2022,11 @@ describe('AssistService — per-tool RBAC gate (Task 6)', () => {
         {} as unknown as ConnectorRegistryServiceP,
         { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
         fakeUserService(perms),
+        null as unknown as RunsEnqueueService,
+        null as unknown as RunsQueryService,
+        null as unknown as RunsRerunService,
+        null as unknown as RunsCancelService,
+        null as unknown as RunInspectorService,
       );
       return { localSvc, repos };
     });
@@ -2077,6 +2152,11 @@ describe('AssistService — getOrCreateActive uses the writer (ASMISC-3)', () =>
       {} as unknown as ConnectorRegistryServiceP,
       null as unknown as BudgetGate,
       null as unknown as UserService,
+      null as unknown as RunsEnqueueService,
+      null as unknown as RunsQueryService,
+      null as unknown as RunsRerunService,
+      null as unknown as RunsCancelService,
+      null as unknown as RunInspectorService,
     );
 
     // greet() → getOrCreateActive() → findOne on the WRITER
@@ -2160,6 +2240,11 @@ describe('AssistService — consequence confirmation gate (U4)', () => {
       {} as unknown as ConnectorRegistryServiceP,
       { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
       fakeUserService([{ organizationId: 'org-1', permissions: [PermissionENUM.FLOW_EXECUTE] }]),
+      null as unknown as RunsEnqueueService,
+      null as unknown as RunsQueryService,
+      null as unknown as RunsRerunService,
+      null as unknown as RunsCancelService,
+      null as unknown as RunInspectorService,
     );
     return { localSvc, repos };
   }

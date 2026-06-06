@@ -1,6 +1,11 @@
 // svc/src/assist/tools/types.ts
 import { ZodObject, ZodType } from 'zod';
 import { AssistStreamEvent, AssistToolNameENUM, FlowEdge, FlowNode, PermissionENUM } from '@kineticflux/shared-dto';
+import type { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
+import type { RunsQueryService } from '../../runs/services/runsQuery.service.js';
+import type { RunsRerunService } from '../../runs/services/runsRerun.service.js';
+import type { RunsCancelService } from '../../runs/services/runsCancel.service.js';
+import type { RunInspectorService } from '../../runs/services/runInspector.service.js';
 
 export interface AssistToolDeferredResult {
   __deferred: true;
@@ -43,6 +48,16 @@ export interface AssistToolServices {
   connectorInstances: unknown;
   /** ConnectorRegistryService — injected by AssistService; used by get_credential_schema and test_credentials. */
   connectorRegistry: unknown;
+  /** RunsEnqueueService — injected by AssistService; used by run_flow tool. */
+  runsEnqueue: RunsEnqueueService;
+  /** RunsQueryService — injected by AssistService; used by run status tools. */
+  runsQuery: RunsQueryService;
+  /** RunsRerunService — injected by AssistService; used by rerun_flow tool. */
+  runsRerun: RunsRerunService;
+  /** RunsCancelService — injected by AssistService; used by cancel_run tool. */
+  runsCancel: RunsCancelService;
+  /** RunInspectorService — injected by AssistService; used by get_run_error and get_run_input tools. */
+  runInspector: RunInspectorService;
 }
 
 export interface AssistToolDefinition<I = unknown, O = unknown> {

@@ -43,6 +43,11 @@ function buildCtx(instances: ReturnType<typeof makeInstance>[], orgId = 'org-abc
         listForOrg: jest.fn().mockResolvedValue(instances),
       },
       connectorRegistry: {},
+      runsEnqueue: {} as unknown as AssistToolContext['services']['runsEnqueue'],
+      runsQuery: {} as unknown as AssistToolContext['services']['runsQuery'],
+      runsRerun: {} as unknown as AssistToolContext['services']['runsRerun'],
+      runsCancel: {} as unknown as AssistToolContext['services']['runsCancel'],
+      runInspector: {} as unknown as AssistToolContext['services']['runInspector'],
     },
   };
 }

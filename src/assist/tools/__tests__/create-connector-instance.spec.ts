@@ -22,6 +22,11 @@ function buildCtx(createMock: jest.Mock, orgId = 'org-abc', actorUserId = 'user-
         create: createMock,
       },
       connectorRegistry: {},
+      runsEnqueue: {} as unknown as AssistToolContext['services']['runsEnqueue'],
+      runsQuery: {} as unknown as AssistToolContext['services']['runsQuery'],
+      runsRerun: {} as unknown as AssistToolContext['services']['runsRerun'],
+      runsCancel: {} as unknown as AssistToolContext['services']['runsCancel'],
+      runInspector: {} as unknown as AssistToolContext['services']['runInspector'],
     },
   };
 }

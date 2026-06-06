@@ -18,6 +18,11 @@ function buildCtx(orgId: string, flowId: string, listFn: jest.Mock): AssistToolC
       secretRefs: { listVariableNamesForFlow: listFn },
       connectorInstances: {},
       connectorRegistry: {},
+      runsEnqueue: {} as unknown as AssistToolContext['services']['runsEnqueue'],
+      runsQuery: {} as unknown as AssistToolContext['services']['runsQuery'],
+      runsRerun: {} as unknown as AssistToolContext['services']['runsRerun'],
+      runsCancel: {} as unknown as AssistToolContext['services']['runsCancel'],
+      runInspector: {} as unknown as AssistToolContext['services']['runInspector'],
     },
   };
 }
