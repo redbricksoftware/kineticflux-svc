@@ -1812,8 +1812,7 @@ describe('AssistService — per-turn permission cache (Task 5)', () => {
     outputSchema: null as unknown as z.ZodTypeAny,
     mcpReadOnly: false,
     surface: 'flow' as const,
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    requiredPermissions: PermissionENUM.FLOW_EXECUTE as any,
+    requiredPermissions: PermissionENUM.FLOW_EXECUTE,
     handler: handlerSpy,
   };
 
@@ -1908,8 +1907,7 @@ describe('AssistService — per-tool RBAC gate (Task 6)', () => {
     outputSchema: null as unknown as z.ZodTypeAny,
     mcpReadOnly: false,
     surface: 'flow' as const,
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    requiredPermissions: PermissionENUM.FLOW_EXECUTE as any,
+    requiredPermissions: PermissionENUM.FLOW_EXECUTE,
     handler: handlerSpy6,
   };
 
