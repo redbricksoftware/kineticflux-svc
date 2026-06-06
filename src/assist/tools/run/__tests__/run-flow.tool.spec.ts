@@ -1,0 +1,98 @@
+import { runFlowTool } from '../run-flow.tool.js';
+import { AssistToolContext } from '../../types.js';
+import { AssistToolNameENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+
+function buildCtx(overrides: Partial<AssistToolContext['services']> = {}): AssistToolContext {
+  return {
+    organizationId: 'org-abc',
+    actorUserId: 'user-xyz',
+    flowId: 'flow-123',
+    conversationId: 'conv-1',
+    messageId: 'msg-1',
+    workingFlowData: { nodes: [], edges: [] },
+    emit: jest.fn(),
+    services: {
+      components: {},
+      flows: {},
+      templates: {},
+      secretRefs: {},
+      componentAiMetadata: {},
+      connectorInstances: {},
+      connectorRegistry: {},
+      runsEnqueue: {
+        enqueue: jest.fn().mockResolvedValue({ flowRunId: 'run-aaa', status: RunStatusENUM.QUEUED }),
+      } as unknown as AssistToolContext['services']['runsEnqueue'],
+      runsQuery: {} as unknown as AssistToolContext['services']['runsQuery'],
+      runsRerun: {} as unknown as AssistToolContext['services']['runsRerun'],
+      runsCancel: {} as unknown as AssistToolContext['services']['runsCancel'],
+      runInspector: {} as unknown as AssistToolContext['services']['runInspector'],
+      ...overrides,
+    },
+  };
+}
+
+describe('run_flow tool', () => {
+  it('has the correct name and is not read-only', () => {
+    expect(runFlowTool.name).toBe(AssistToolNameENUM.RUN_FLOW);
+    expect(runFlowTool.mcpReadOnly).toBe(false);
+  });
+
+  it('calls runsEnqueue.enqueue with ASSIST trigger and context ids (test mode default)', async () => {
+    const ctx = buildCtx();
+    const result = (await runFlowTool.handler({ mode: 'test', inputs: undefined }, ctx)) as { flowRunId: string; status: string };
+
+    const enqueueSvc = ctx.services.runsEnqueue as { enqueue: jest.Mock };
+    expect(enqueueSvc.enqueue).toHaveBeenCalledWith({
+      organizationId: 'org-abc',
+      flowId: 'flow-123',
+      actorUserId: 'user-xyz',
+      triggeredBy: RunTriggerENUM.ASSIST,
+      inputs: undefined,
+      mode: 'test',
+    });
+    expect(result).toEqual({ flowRunId: 'run-aaa', status: RunStatusENUM.QUEUED });
+  });
+
+  it('passes inputs through to enqueue when provided', async () => {
+    const ctx = buildCtx();
+    const inputs = { message: 'hello', count: 3 };
+    await runFlowTool.handler({ mode: 'test', inputs }, ctx);
+
+    const enqueueSvc = ctx.services.runsEnqueue as { enqueue: jest.Mock };
+    expect(enqueueSvc.enqueue).toHaveBeenCalledWith(expect.objectContaining({ inputs }));
+  });
+
+  it('passes mode=prod through to enqueue', async () => {
+    const ctx = buildCtx();
+    await runFlowTool.handler({ mode: 'prod' }, ctx);
+
+    const enqueueSvc = ctx.services.runsEnqueue as { enqueue: jest.Mock };
+    expect(enqueueSvc.enqueue).toHaveBeenCalledWith(expect.objectContaining({ mode: 'prod' }));
+  });
+
+  it('consequenceFor returns "confirm" for mode=prod and undefined for mode=test', () => {
+    expect(runFlowTool.consequenceFor?.({ mode: 'prod' })).toBe('confirm');
+    expect(runFlowTool.consequenceFor?.({ mode: 'test' })).toBeUndefined();
+  });
+
+  it('confirmationSummary includes the mode in the detail', () => {
+    const ctx = buildCtx();
+    const summary = runFlowTool.confirmationSummary?.({ mode: 'prod' }, ctx);
+    expect(summary?.title).toBe('Run flow');
+    expect(summary?.detail).toContain('production');
+
+    const summaryTest = runFlowTool.confirmationSummary?.({ mode: 'test' }, ctx);
+    expect(summaryTest?.detail).toContain('test');
+  });
+
+  it('returns flowRunId and status from the enqueued run', async () => {
+    const ctx = buildCtx({
+      runsEnqueue: {
+        enqueue: jest.fn().mockResolvedValue({ flowRunId: 'run-bbb', status: RunStatusENUM.RUNNING }),
+      } as unknown as AssistToolContext['services']['runsEnqueue'],
+    });
+    const result = (await runFlowTool.handler({ mode: 'test' }, ctx)) as { flowRunId: string; status: string };
+    expect(result.flowRunId).toBe('run-bbb');
+    expect(result.status).toBe(RunStatusENUM.RUNNING);
+  });
+});
