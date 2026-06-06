@@ -70,4 +70,26 @@ describe('computeCostMicrosLocal', () => {
   it('returns 0n on all-zero usage', () => {
     expect(computeCostMicrosLocal(sonnet, usage())).toBe(0n);
   });
+
+  it('costs STT durationSec at the per-second micros rate (zero tokens)', () => {
+    // whisper-1 local rate: 100 micros/sec. 600 s → 60000 micros ($0.06 = 6¢, matches token-svc).
+    const whisper: ModelPricing = { inputPerMtok: 0, outputPerMtok: 0, audioSecondMicros: 100 };
+    expect(computeCostMicrosLocal(whisper, usage({ provider: 'openai', model: 'whisper-1', durationSec: 600 }))).toBe(60000n);
+  });
+
+  it('costs fractional durationSec', () => {
+    const whisper: ModelPricing = { inputPerMtok: 0, outputPerMtok: 0, audioSecondMicros: 100 };
+    // 12.5 s × 100 = 1250 micros.
+    expect(computeCostMicrosLocal(whisper, usage({ provider: 'openai', model: 'whisper-1', durationSec: 12.5 }))).toBe(1250n);
+  });
+
+  it('costs TTS characterCount at the per-character micros rate (zero tokens)', () => {
+    // tts-1 local rate: 15 micros/char. 2000 chars → 30000 micros ($0.03 = 3¢).
+    const tts: ModelPricing = { inputPerMtok: 0, outputPerMtok: 0, charMicros: 15 };
+    expect(computeCostMicrosLocal(tts, usage({ provider: 'openai', model: 'tts-1', characterCount: 2000 }))).toBe(30000n);
+  });
+
+  it('ignores durationSec/characterCount for a token model with no such rate', () => {
+    expect(computeCostMicrosLocal(sonnet, usage({ inputTokens: 1000, durationSec: 999, characterCount: 999 }))).toBe(3000n);
+  });
 });

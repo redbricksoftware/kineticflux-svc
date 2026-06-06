@@ -211,8 +211,10 @@ export interface UsageResultInput {
   outputTokens: number;
   cacheCreationTokens: number;
   cacheReadTokens: number;
-  modelSlug: string;
-  providerSlug: string;
+  // null for a multi-record (multi-model) vertex — there is no single
+  // representative model; the per-model line items live in token-svc.
+  modelSlug: string | null;
+  providerSlug: string | null;
   usageOccurredAt: Date | null;
 }
 

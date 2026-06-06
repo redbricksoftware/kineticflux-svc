@@ -102,7 +102,7 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
       runId: 'fr-1',
       vertexId: 'v-abc',
       ts: '2026-05-21T00:00:00Z',
-      usage: { inputTokens: 100, outputTokens: 200, provider: 'anthropic', model: 'claude-sonnet-4-6' },
+      usage: [{ inputTokens: 100, outputTokens: 200, provider: 'anthropic', model: 'claude-sonnet-4-6' }],
       category: 'terminal',
     };
     const [id, fields] = makeEntry(event);
@@ -145,7 +145,7 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
       runId: 'fr-1',
       vertexId: 'v-abc',
       ts: '2026-05-21T00:00:00Z',
-      usage: { inputTokens: 100, outputTokens: 0, provider: 'anthropic', model: 'claude-sonnet-4-6' },
+      usage: [{ inputTokens: 100, outputTokens: 0, provider: 'anthropic', model: 'claude-sonnet-4-6' }],
       category: 'terminal',
     };
     const [id, fields] = makeEntry(event);
@@ -185,12 +185,94 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
       vertexId: 'v-xyz',
       ts: '2026-05-21T00:00:00Z',
       error: { errorType: 'EngineError', code: null, message: 'timeout', retryable: false, userMessage: null },
-      usage: { inputTokens: 50, outputTokens: 10, provider: 'openai', model: 'gpt-unknown' },
+      usage: [{ inputTokens: 50, outputTokens: 10, provider: 'openai', model: 'gpt-unknown' }],
       category: 'terminal',
     };
     const [id, fields] = makeEntry(event);
     await consumer.processEntry(id, fields);
 
     expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.anything(), expect.any(String), expect.objectContaining({ costMicros: 0n, usageEventId: 'evt-2' }));
+  });
+
+  it('multi-record vertex (RAG embed + chat): bills BOTH as distinct line items, aggregates the row, null model', async () => {
+    // embed: text-embedding-3-small 0.02 USD/Mtok → 12 tok × 0.02 = 0.24 micros → round 0
+    //   use a clean rate to avoid rounding noise: embed 2 micros/Mtok-equivalent
+    pricingCache.lookup.mockImplementation((model: string) => {
+      if (model === 'text-embedding-3-small') return { inputPerMtok: 0.02, outputPerMtok: 0 };
+      if (model === 'gpt-4o') return { inputPerMtok: 2.5, outputPerMtok: 10.0 };
+      return null;
+    });
+    tokenSvcClient.recordUsageAdmin.mockResolvedValueOnce({ id: 'evt-embed', replayed: false, costCents: '0', costUsd: '$0' }).mockResolvedValueOnce({ id: 'evt-chat', replayed: false, costCents: '1', costUsd: '$0.01' });
+
+    const event: RunEvent = {
+      type: 'vertex-built',
+      runId: 'fr-rag',
+      vertexId: 'v-rag',
+      ts: '2026-05-21T00:00:00Z',
+      usage: [
+        { inputTokens: 1_000_000, outputTokens: 0, provider: 'openai', model: 'text-embedding-3-small' },
+        { inputTokens: 1000, outputTokens: 500, provider: 'openai', model: 'gpt-4o' },
+      ],
+      category: 'terminal',
+    };
+    const [id, fields] = makeEntry(event);
+    await consumer.processEntry(id, fields);
+
+    // Two POSTs — one per distinct model — with per-record idempotency keys.
+    expect(tokenSvcClient.recordUsageAdmin).toHaveBeenCalledTimes(2);
+    expect(tokenSvcClient.recordUsageAdmin).toHaveBeenNthCalledWith(1, expect.objectContaining({ model: 'text-embedding-3-small', idempotencyKey: `fr-rag:v-rag:${EVENT_SEQ}` }));
+    expect(tokenSvcClient.recordUsageAdmin).toHaveBeenNthCalledWith(2, expect.objectContaining({ model: 'gpt-4o', idempotencyKey: `fr-rag:v-rag:${EVENT_SEQ}:1` }));
+    // Aggregate row: summed tokens, null model (no single representative), first minted event id.
+    expect(results.upsertFromEvent).toHaveBeenCalledWith(
+      expect.anything(),
+      EVENT_SEQ,
+      expect.objectContaining({
+        inputTokens: 1_001_000,
+        outputTokens: 500,
+        modelSlug: null,
+        providerSlug: null,
+        usageEventId: 'evt-embed',
+      }),
+    );
+  });
+
+  it('STT record forwards durationSec to token-svc and costs by audio-second locally', async () => {
+    // whisper-1 local rate: 100 micros/sec (audioSecondMicros). 600s → 60000 micros.
+    pricingCache.lookup.mockReturnValue({ inputPerMtok: 0, outputPerMtok: 0, audioSecondMicros: 100 });
+    tokenSvcClient.recordUsageAdmin.mockResolvedValue({ id: 'evt-stt', replayed: false, costCents: '6', costUsd: '$0.06' });
+
+    const event: RunEvent = {
+      type: 'vertex-built',
+      runId: 'fr-stt',
+      vertexId: 'v-stt',
+      ts: '2026-05-21T00:00:00Z',
+      usage: [{ inputTokens: 0, outputTokens: 0, provider: 'openai', model: 'whisper-1', durationSec: 600 }],
+      category: 'terminal',
+    };
+    const [id, fields] = makeEntry(event);
+    await consumer.processEntry(id, fields);
+
+    expect(tokenSvcClient.recordUsageAdmin).toHaveBeenCalledWith(expect.objectContaining({ model: 'whisper-1', durationSec: '600' }));
+    expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.anything(), EVENT_SEQ, expect.objectContaining({ costMicros: 60000n, modelSlug: 'whisper-1' }));
+  });
+
+  it('TTS record forwards characterCount to token-svc and costs by character locally', async () => {
+    // tts-1 local rate: 15 micros/char (charMicros). 2000 chars → 30000 micros.
+    pricingCache.lookup.mockReturnValue({ inputPerMtok: 0, outputPerMtok: 0, charMicros: 15 });
+    tokenSvcClient.recordUsageAdmin.mockResolvedValue({ id: 'evt-tts', replayed: false, costCents: '3', costUsd: '$0.03' });
+
+    const event: RunEvent = {
+      type: 'vertex-built',
+      runId: 'fr-tts',
+      vertexId: 'v-tts',
+      ts: '2026-05-21T00:00:00Z',
+      usage: [{ inputTokens: 0, outputTokens: 0, provider: 'openai', model: 'tts-1', characterCount: 2000 }],
+      category: 'terminal',
+    };
+    const [id, fields] = makeEntry(event);
+    await consumer.processEntry(id, fields);
+
+    expect(tokenSvcClient.recordUsageAdmin).toHaveBeenCalledWith(expect.objectContaining({ model: 'tts-1', characterCount: '2000' }));
+    expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.anything(), EVENT_SEQ, expect.objectContaining({ costMicros: 30000n, modelSlug: 'tts-1' }));
   });
 });

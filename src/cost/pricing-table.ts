@@ -21,6 +21,14 @@ export interface ModelPricing {
   outputPerMtok: number;
   cacheCreationPerMtok?: number;
   cacheReadPerMtok?: number;
+  /**
+   * Non-token rates for STT (per audio-second) / TTS (per character), expressed
+   * as micros (1e-6 USD) per unit — i.e. token-svc's micro_cents-per-unit / 100,
+   * the same scaling the per-token rates use. Undefined/0 for token models.
+   * Used by computeCostMicrosLocal to cost STT/TTS run vertices locally.
+   */
+  audioSecondMicros?: number;
+  charMicros?: number;
 }
 
 export const BOOTSTRAP_PRICING: Readonly<Record<string, ModelPricing>> = Object.freeze({

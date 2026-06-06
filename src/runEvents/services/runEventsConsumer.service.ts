@@ -190,17 +190,25 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
     try {
       const eventSeq = parseEventSeqFromStreamId(id);
       // Branch on whether the event carries LLM usage data. Supported on
-      // vertex-built and vertex-failed (spec §6.4).
-      const usageEvent = event as RunEvent & { usage?: LlmUsageWireDTO; vertexId?: string };
-      const hasUsage = (event.type === 'vertex-built' || event.type === 'vertex-failed') && Boolean(usageEvent.usage) && this.isCostTrackingEnabled();
+      // vertex-built and vertex-failed (spec §6.4). `usage` is a LIST — one
+      // record per distinct billable provider/model call on the vertex (e.g.
+      // RAG: an embedding model then a chat model). Each record bills as its own
+      // token-svc line item; the persisted per-vertex row stores the aggregate.
+      const usageEvent = event as RunEvent & { usage?: LlmUsageWireDTO[]; vertexId?: string };
+      const usageRecords = usageEvent.usage;
+      const hasUsage = (event.type === 'vertex-built' || event.type === 'vertex-failed') && Array.isArray(usageRecords) && usageRecords.length > 0 && this.isCostTrackingEnabled();
 
       let usageResult: UsageResultInput | undefined;
-      if (hasUsage && usageEvent.usage && usageEvent.vertexId) {
+      if (hasUsage && usageRecords && usageEvent.vertexId) {
         // Resolve orgId from the snapshot cache (same lookup upsertFromEvent
         // will do internally). Pre-resolving here lets us pass it to token-svc.
         const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
         if (orgId) {
-          usageResult = await this.resolveUsage(usageEvent.usage, event.runId, usageEvent.vertexId, eventSeq, orgId, event.ts);
+          const perRecord: UsageResultInput[] = [];
+          for (let i = 0; i < usageRecords.length; i++) {
+            perRecord.push(await this.resolveUsage(usageRecords[i], event.runId, usageEvent.vertexId, eventSeq, i, orgId, event.ts));
+          }
+          usageResult = aggregateUsageResults(perRecord);
         }
       }
 
@@ -308,12 +316,17 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
    *
    * Spec: meta/docs/superpowers/specs/2026-05-21-agent-runtime-cache-tokens-and-post-run-cost-design.md §6.5-6.6
    */
-  private async resolveUsage(wire: LlmUsageWireDTO, runId: string, vertexId: string, eventSeq: string, orgId: string, eventTs: string): Promise<UsageResultInput> {
+  private async resolveUsage(wire: LlmUsageWireDTO, runId: string, vertexId: string, eventSeq: string, recordIndex: number, orgId: string, eventTs: string): Promise<UsageResultInput> {
     const pricing = this.pricingCache.lookup(wire.model);
     if (!pricing) {
       this.logger.warn(`No pricing for model=${wire.model} provider=${wire.provider}; costMicros=0`);
     }
     const costMicros = pricing ? computeCostMicrosLocal(pricing, wire) : 0n;
+
+    // Per-record idempotency key. Record 0 keeps the legacy key so single-record
+    // vertices (the common case) dedupe exactly against the cron-retry backstop;
+    // records ≥1 (e.g. RAG's chat call after the embed call) append the index.
+    const idempotencyKey = recordIndex === 0 ? `${runId}:${vertexId}:${eventSeq}` : `${runId}:${vertexId}:${eventSeq}:${recordIndex}`;
 
     let usageEventId: string | null = null;
     const usageBody = {
@@ -326,7 +339,10 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       outputTokens: String(wire.outputTokens),
       cacheWriteTokens: String(wire.cacheCreationTokens ?? 0),
       cacheReadTokens: String(wire.cacheReadTokens ?? 0),
-      idempotencyKey: `${runId}:${vertexId}:${eventSeq}`,
+      // Non-token billable units (STT per audio-second, TTS per character).
+      ...(wire.durationSec !== undefined ? { durationSec: String(wire.durationSec) } : {}),
+      ...(wire.characterCount !== undefined ? { characterCount: String(wire.characterCount) } : {}),
+      idempotencyKey,
       metadata: { flowRunId: runId, vertexId },
     };
     try {
@@ -337,7 +353,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       this.logger.warn(`token-svc usage record failed; will retry. err=${(err as Error).message}`);
       this.meteringEventsCounter.add(1, { status: 'failed', type: 'llm', org_id: orgId });
       this.meteringFailuresCounter.add(1, { reason: classifyMeteringError(err), type: 'llm', org_id: orgId });
-      await this.enqueueRetry('llm', usageBody, runId, vertexId, eventSeq);
+      await this.enqueueRetry('llm', usageBody, runId, vertexId, recordIndex === 0 ? eventSeq : `${eventSeq}:${recordIndex}`);
     }
 
     return {
@@ -451,6 +467,38 @@ export function parseEventSeqFromStreamId(id: string): string {
   const ms = id.slice(0, dash);
   const seq = id.slice(dash + 1);
   return (BigInt(ms) * EVENT_SEQ_MS_MULTIPLIER + BigInt(seq)).toString();
+}
+
+/**
+ * Collapse the per-record usage results for a single vertex into ONE
+ * UsageResultInput for the persisted `flow_run_vertex_results` row (whose usage
+ * columns are single-valued). Costs and tokens are summed; the row's
+ * usageEventId is the first record that actually minted a token-svc event (null
+ * only when EVERY record's POST failed — that's the cron-retry signal).
+ *
+ * model/provider: a single record → that record's; multiple DISTINCT billable
+ * calls (e.g. RAG embed + chat) → null, because there is no single representative
+ * model AND because a null model makes the aggregate-reconstruction cron retry
+ * skip the row (it can't faithfully re-price summed cross-model tokens). The
+ * per-record BullMQ retries — which carry each record's exact body — remain the
+ * retry path for multi-record vertices. Records preserve the exact token-svc
+ * line items either way.
+ */
+function aggregateUsageResults(records: UsageResultInput[]): UsageResultInput {
+  if (records.length === 1) return records[0];
+  const firstMinted = records.find((r) => r.usageEventId !== null);
+  return {
+    costMicros: records.reduce((s, r) => s + r.costMicros, 0n),
+    usageEventId: firstMinted?.usageEventId ?? null,
+    inputTokens: records.reduce((s, r) => s + r.inputTokens, 0),
+    outputTokens: records.reduce((s, r) => s + r.outputTokens, 0),
+    cacheCreationTokens: records.reduce((s, r) => s + r.cacheCreationTokens, 0),
+    cacheReadTokens: records.reduce((s, r) => s + r.cacheReadTokens, 0),
+    // No single representative model across distinct billable calls → null.
+    modelSlug: null,
+    providerSlug: null,
+    usageOccurredAt: records[0].usageOccurredAt,
+  };
 }
 
 function classifyMeteringError(err: unknown): string {

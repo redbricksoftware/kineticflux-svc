@@ -18,6 +18,10 @@ interface TokenSvcModelPrice {
   // "cacheWrite" → "cacheCreation" to align with Anthropic API terminology.
   cacheWriteMicroCentsPerToken: string;
   cacheReadMicroCentsPerToken: string;
+  // Non-token rates (STT per audio-second, TTS per character). Optional so an
+  // older token-svc that predates these fields still parses.
+  audioSecondMicroCents?: string;
+  charMicroCents?: string;
 }
 
 interface TokenSvcModel {
@@ -58,11 +62,16 @@ export class TokenSvcClient {
         if (!m.isActive || !m.currentPrice) continue;
         const cacheCreation = parseMicroCentsPerToken(m.currentPrice.cacheWriteMicroCentsPerToken);
         const cacheRead = parseMicroCentsPerToken(m.currentPrice.cacheReadMicroCentsPerToken);
+        // Non-token rates use the same /100 scaling (micro-cents/unit → micros/unit).
+        const audioSecond = parseMicroCentsPerToken(m.currentPrice.audioSecondMicroCents);
+        const perChar = parseMicroCentsPerToken(m.currentPrice.charMicroCents);
         modelsBySlug[m.slug] = {
           inputPerMtok: Number(m.currentPrice.inputMicroCentsPerToken) / 100,
           outputPerMtok: Number(m.currentPrice.outputMicroCentsPerToken) / 100,
           ...(cacheCreation !== undefined ? { cacheCreationPerMtok: cacheCreation } : {}),
           ...(cacheRead !== undefined ? { cacheReadPerMtok: cacheRead } : {}),
+          ...(audioSecond !== undefined ? { audioSecondMicros: audioSecond } : {}),
+          ...(perChar !== undefined ? { charMicros: perChar } : {}),
         };
       }
     }
