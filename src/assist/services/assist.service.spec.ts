@@ -2,7 +2,8 @@ import { jest as jestEsm } from '@jest/globals';
 import { ConflictException, ForbiddenException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { z } from 'zod';
 import type Anthropic from '@anthropic-ai/sdk';
-import { AssistMessageRoleENUM, AssistProviderENUM, AssistToolNameENUM } from '@kineticflux/shared-dto';
+import { AssistMessageRoleENUM, AssistProviderENUM, AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
+import type { UserPermissionEntryDTO } from '@kineticflux/shared-dto';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 import type { Repository } from 'typeorm';
 import type { AssistService as AssistServiceType } from './assist.service.js';
@@ -17,6 +18,7 @@ import type { AssistConversation } from '../entities/assist-conversation.entity.
 import type { AssistMessage } from '../entities/assist-message.entity.js';
 import type { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
+import type { UserService } from '../../auth/services/user.service.js';
 
 // A minimal Anthropic-client stand-in: only `messages.stream` is exercised.
 interface AnthropicLike {
@@ -58,6 +60,7 @@ type RegistryTools = {
   mcpReadOnly: boolean;
   surface: 'flow';
   handler: () => Promise<unknown>;
+  requiredPermissions?: PermissionENUM | PermissionENUM[];
 }[];
 
 let assistToolsOverride: RegistryTools | null = null;
@@ -97,10 +100,10 @@ type ComponentAIMetadataServiceP = P[13];
 type ConnectorInstanceServiceP = P[14];
 type ConnectorRegistryServiceP = P[16];
 
-// Constructs a fully-stubbed AssistService (all 18 deps null) for tests that only
+// Constructs a fully-stubbed AssistService (all 19 deps null) for tests that only
 // exercise buildClient / resolveOrThrow with a per-test injected config.
 function newStubSvc(): SvcWithSpies {
-  const nulls = Array.from({ length: 18 }, () => null) as unknown as ConstructorParameters<typeof AssistService>;
+  const nulls = Array.from({ length: 19 }, () => null) as unknown as ConstructorParameters<typeof AssistService>;
   return new AssistService(...nulls) as unknown as SvcWithSpies;
 }
 
@@ -246,6 +249,13 @@ function fakeFlowTemplateContext() {
   };
 }
 
+// Returns a UserService stub that resolves with the given permission entries.
+// Defaults to an empty permission set (no special permissions), which is fine
+// for tools without requiredPermissions (the gate is a no-op for empty arrays).
+function fakeUserService(perms: UserPermissionEntryDTO[] = []): UserService {
+  return { computeUserPermissions: jest.fn().mockResolvedValue(perms) } as unknown as UserService;
+}
+
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
 describe('AssistService — greet/load/reset', () => {
@@ -281,6 +291,7 @@ describe('AssistService — greet/load/reset', () => {
       defaultOkResolver,
       {} as unknown as ConnectorRegistryServiceP, // unused
       null as unknown as BudgetGate,
+      null as unknown as UserService,
     );
   });
 
@@ -343,6 +354,7 @@ describe('AssistService — greet/load/reset', () => {
         defaultOkResolver,
         {} as unknown as ConnectorRegistryServiceP,
         null as unknown as BudgetGate,
+        null as unknown as UserService,
       );
 
       // First greet creates the conversation.
@@ -398,6 +410,7 @@ describe('AssistService — greet/load/reset', () => {
         {} as unknown as AssistConfigService,
         {} as unknown as ConnectorRegistryServiceP,
         null as unknown as BudgetGate,
+        null as unknown as UserService,
       );
       await expect(svcWithReject.loadConversation('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
     });
@@ -425,6 +438,7 @@ describe('AssistService — greet/load/reset', () => {
         {} as unknown as AssistConfigService,
         {} as unknown as ConnectorRegistryServiceP,
         null as unknown as BudgetGate,
+        null as unknown as UserService,
       );
       await expect(svcWithReject.loadConversation('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
       expect(localRepos.conversations).toHaveLength(0);
@@ -460,6 +474,7 @@ describe('AssistService — greet/load/reset', () => {
         {} as unknown as AssistConfigService,
         {} as unknown as ConnectorRegistryServiceP,
         null as unknown as BudgetGate,
+        null as unknown as UserService,
       );
       await expect(svcWithReject.reset('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
     });
@@ -487,6 +502,7 @@ describe('AssistService — greet/load/reset', () => {
         {} as unknown as AssistConfigService,
         {} as unknown as ConnectorRegistryServiceP,
         null as unknown as BudgetGate,
+        null as unknown as UserService,
       );
       await expect(svcWithReject.reset('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
       expect(localRepos.conversations).toHaveLength(0);
@@ -599,6 +615,7 @@ describe('AssistService — sendUserMessage', () => {
       defaultOkResolver,
       {} as unknown as ConnectorRegistryServiceP,
       failOpenBudgetGate,
+      fakeUserService(), // per-turn perm snapshot; tools in these tests have no requiredPermissions
     );
     // Stub buildClient so tests control the Anthropic SDK mock without network.
     spyBuildClient(svc, anthropicMock);
@@ -716,6 +733,7 @@ describe('AssistService — sendUserMessage', () => {
       defaultOkResolver,
       {} as unknown as ConnectorRegistryServiceP,
       { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      fakeUserService(),
     );
     spyBuildClient(svc2, anthropicMock);
     const sink = fakeSink();
@@ -1215,6 +1233,7 @@ describe('AssistService — outputSchema dispatch validation', () => {
       defaultOkResolver,
       {} as unknown as ConnectorRegistryServiceP,
       { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      fakeUserService(),
     );
 
     const anthropicMock2 = {
@@ -1329,6 +1348,7 @@ describe('AssistService — tool-result redaction (P0.1 Phase 2)', () => {
       defaultOkResolver,
       {} as unknown as ConnectorRegistryServiceP,
       { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      fakeUserService(),
     );
 
     const anthropicMockResult = {
@@ -1428,6 +1448,7 @@ describe('AssistService — config resolver gates', () => {
       defaultOkResolver,
       {} as unknown as ConnectorRegistryServiceP,
       { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      fakeUserService(),
     );
   });
 
@@ -1537,6 +1558,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
       defaultOkResolver,
       {} as unknown as ConnectorRegistryServiceP,
       budgetGateMock as unknown as BudgetGate,
+      fakeUserService(),
     );
     spyBuildClient(svc, anthropicMock);
     return svc;
@@ -1773,6 +1795,250 @@ describe('AssistService — toAnthropicMessages (ASMISC-14)', () => {
   });
 });
 
+// ─── per-turn RBAC gate (Task 5 + Task 6) ────────────────────────────────────
+//
+// These two describe blocks exercise the per-tool RBAC enforcement added in the
+// per-tool-RBAC slice. The fake tool carries `requiredPermissions:
+// PermissionENUM.FLOW_EXECUTE`. We inject it via `assistToolsOverride` (the same
+// mechanism as the outputSchema / tool-result-redaction suites above).
+
+describe('AssistService — per-turn permission cache (Task 5)', () => {
+  // A real tool that requires FLOW_EXECUTE to invoke.
+  const handlerSpy = jest.fn().mockResolvedValue({ ok: true });
+  const permGatedTool: RegistryTools[number] = {
+    name: AssistToolNameENUM.LIST_CATEGORIES, // reuse an existing name so the manifest builder doesn't complain
+    description: 'test',
+    inputSchema: z.object({}),
+    outputSchema: null as unknown as z.ZodTypeAny,
+    mcpReadOnly: false,
+    surface: 'flow' as const,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    requiredPermissions: PermissionENUM.FLOW_EXECUTE as any,
+    handler: handlerSpy,
+  };
+
+  beforeAll(() => {
+    assistToolsOverride = [permGatedTool];
+  });
+
+  afterAll(() => {
+    assistToolsOverride = null;
+    jest.resetModules();
+  });
+
+  it('computeUserPermissions is called exactly ONCE even when two tools fire in the same turn', async () => {
+    jest.resetModules();
+    const { AssistService: LocalAssistService } = await import('./assist.service.js');
+    const repos = fakeRepoFactory();
+    const eventEmitter = { emit: jest.fn() };
+    const msg = repos.msg as unknown as { update: (where: { id: string }, partial: Record<string, unknown>) => Promise<unknown> };
+    msg.update = (where, partial) => {
+      const row = repos.messages.find((m) => m.id === where.id);
+      if (row) Object.assign(row, partial);
+      return Promise.resolve({ affected: row ? 1 : 0 });
+    };
+    const userSvc = fakeUserService([{ organizationId: 'org-1', permissions: [PermissionENUM.FLOW_EXECUTE] }]);
+    const computeSpy = jest.spyOn(userSvc, 'computeUserPermissions');
+
+    const localSvc = new LocalAssistService(
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      eventEmitter as unknown as KFEventEmitterV2,
+      new CostCalculatorService(makeCache()),
+      new CanvasSummaryService(),
+      fakeFlowTemplateContext(),
+      new AssistStreamService(),
+      fakeFlowsService(),
+      fakeTemplatesService(),
+      {} as unknown as SecretRefsServiceP,
+      {} as unknown as ComponentsServiceP,
+      {} as unknown as ComponentAIMetadataServiceP,
+      {} as unknown as ConnectorInstanceServiceP,
+      defaultOkResolver,
+      {} as unknown as ConnectorRegistryServiceP,
+      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      userSvc,
+    );
+
+    const anthropicMockPerms = {
+      messages: {
+        stream: jest
+          .fn()
+          // First iteration: TWO tool calls in one batch
+          .mockReturnValueOnce(
+            asyncIterable([
+              { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tu-perm-a', name: AssistToolNameENUM.LIST_CATEGORIES, input: {} } },
+              { type: 'content_block_stop', index: 0 },
+              { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'tu-perm-b', name: AssistToolNameENUM.LIST_CATEGORIES, input: {} } },
+              { type: 'content_block_stop', index: 1 },
+              { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+            ]),
+          )
+          // Second iteration: final text so the loop terminates
+          .mockReturnValueOnce(
+            asyncIterable([
+              { type: 'content_block_delta', delta: { type: 'text_delta', text: 'done' } },
+              { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 2 } },
+            ]),
+          ),
+      },
+    };
+    spyBuildClient(localSvc, anthropicMockPerms);
+
+    handlerSpy.mockClear();
+    const sink = { events: [] as unknown[], emit: jest.fn(), close: jest.fn() };
+    await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'list' }, sink);
+
+    // computeUserPermissions must be called ONCE (not twice) for a turn with two tools.
+    expect(computeSpy).toHaveBeenCalledTimes(1);
+    expect(computeSpy).toHaveBeenCalledWith('user-1');
+    // Both tool calls must succeed since the actor holds FLOW_EXECUTE.
+    expect(handlerSpy).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('AssistService — per-tool RBAC gate (Task 6)', () => {
+  const handlerSpy6 = jest.fn().mockResolvedValue({ ok: true });
+  const permGatedTool6: RegistryTools[number] = {
+    name: AssistToolNameENUM.LIST_CATEGORIES,
+    description: 'test',
+    inputSchema: z.object({}),
+    outputSchema: null as unknown as z.ZodTypeAny,
+    mcpReadOnly: false,
+    surface: 'flow' as const,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    requiredPermissions: PermissionENUM.FLOW_EXECUTE as any,
+    handler: handlerSpy6,
+  };
+
+  beforeAll(() => {
+    assistToolsOverride = [permGatedTool6];
+  });
+
+  afterAll(() => {
+    assistToolsOverride = null;
+    jest.resetModules();
+  });
+
+  function buildRbacSvc(perms: UserPermissionEntryDTO[]) {
+    // Re-import AssistService inside the test so the mock factory picks up
+    // the current assistToolsOverride (same technique as outputSchema suite).
+    return import('./assist.service.js').then(({ AssistService: LocalAssistService }) => {
+      const repos = fakeRepoFactory();
+      const eventEmitter = { emit: jest.fn() };
+      const msg = repos.msg as unknown as { update: (where: { id: string }, partial: Record<string, unknown>) => Promise<unknown> };
+      msg.update = (where, partial) => {
+        const row = repos.messages.find((m) => m.id === where.id);
+        if (row) Object.assign(row, partial);
+        return Promise.resolve({ affected: row ? 1 : 0 });
+      };
+      const localSvc = new LocalAssistService(
+        repos.conv as unknown as Repository<AssistConversation>,
+        repos.conv as unknown as Repository<AssistConversation>,
+        repos.msg as unknown as Repository<AssistMessage>,
+        repos.msg as unknown as Repository<AssistMessage>,
+        eventEmitter as unknown as KFEventEmitterV2,
+        new CostCalculatorService(makeCache()),
+        new CanvasSummaryService(),
+        fakeFlowTemplateContext(),
+        new AssistStreamService(),
+        fakeFlowsService(),
+        fakeTemplatesService(),
+        {} as unknown as SecretRefsServiceP,
+        {} as unknown as ComponentsServiceP,
+        {} as unknown as ComponentAIMetadataServiceP,
+        {} as unknown as ConnectorInstanceServiceP,
+        defaultOkResolver,
+        {} as unknown as ConnectorRegistryServiceP,
+        { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+        fakeUserService(perms),
+      );
+      return { localSvc, repos };
+    });
+  }
+
+  function makeFinalStream() {
+    return asyncIterable([
+      { type: 'content_block_delta', delta: { type: 'text_delta', text: 'done' } },
+      { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 2 } },
+    ]);
+  }
+
+  it('(a) actor WITHOUT required permission → handler NOT called, tool_permission_denied emitted', async () => {
+    jest.resetModules();
+    const { localSvc, repos } = await buildRbacSvc([]); // no permissions
+
+    const anthropicMockDenied = {
+      messages: {
+        stream: jest
+          .fn()
+          // First iteration: tool call requiring FLOW_EXECUTE
+          .mockReturnValueOnce(
+            asyncIterable([
+              { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tu-denied', name: AssistToolNameENUM.LIST_CATEGORIES, input: {} } },
+              { type: 'content_block_stop', index: 0 },
+              { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+            ]),
+          )
+          // Second iteration: LLM sees the permission-denied result and responds
+          .mockReturnValueOnce(makeFinalStream()),
+      },
+    };
+    spyBuildClient(localSvc, anthropicMockDenied);
+
+    handlerSpy6.mockClear();
+    const sinkEvents: Array<{ type: string; [k: string]: unknown }> = [];
+    const sink = { events: sinkEvents, emit: (e: { type: string; [k: string]: unknown }) => sinkEvents.push(e), close: jest.fn() };
+    await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'list' }, sink);
+
+    // Handler must NOT have been called.
+    expect(handlerSpy6).not.toHaveBeenCalled();
+
+    // A tool-result SSE event with the permission-denied error must have been emitted.
+    const toolResultEvent = sinkEvents.find((e) => e.type === 'tool-result') as { result?: { error?: { code?: string } } } | undefined;
+    expect(toolResultEvent).toBeDefined();
+    expect(toolResultEvent!.result?.error?.code).toBe('tool_permission_denied');
+
+    // The persisted assistant message must also carry the tool-result block with the error.
+    const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+    const toolResultBlock = (assistantMsg?.blocks as Array<{ kind: string; result?: { error?: { code?: string } } }>).find((b) => b.kind === 'tool-result');
+    expect(toolResultBlock?.result?.error?.code).toBe('tool_permission_denied');
+
+    // Turn must complete cleanly.
+    expect(sinkEvents.at(-1)?.type).toBe('done');
+  });
+
+  it('(b) actor WITH required permission → handler called once', async () => {
+    jest.resetModules();
+    const { localSvc } = await buildRbacSvc([{ organizationId: 'org-1', permissions: [PermissionENUM.FLOW_EXECUTE] }]);
+
+    const anthropicMockAllowed = {
+      messages: {
+        stream: jest
+          .fn()
+          .mockReturnValueOnce(
+            asyncIterable([
+              { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tu-allowed', name: AssistToolNameENUM.LIST_CATEGORIES, input: {} } },
+              { type: 'content_block_stop', index: 0 },
+              { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+            ]),
+          )
+          .mockReturnValueOnce(makeFinalStream()),
+      },
+    };
+    spyBuildClient(localSvc, anthropicMockAllowed);
+
+    handlerSpy6.mockClear();
+    const sink = { events: [] as unknown[], emit: jest.fn(), close: jest.fn() };
+    await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'list' }, sink);
+
+    // Handler must have been called exactly once (the actor has FLOW_EXECUTE).
+    expect(handlerSpy6).toHaveBeenCalledTimes(1);
+  });
+});
+
 // ─── getOrCreateActive uses the WRITER for the constrained-insert gate (ASMISC-3) ─
 
 describe('AssistService — getOrCreateActive uses the writer (ASMISC-3)', () => {
@@ -1812,6 +2078,7 @@ describe('AssistService — getOrCreateActive uses the writer (ASMISC-3)', () =>
       defaultOkResolver,
       {} as unknown as ConnectorRegistryServiceP,
       null as unknown as BudgetGate,
+      null as unknown as UserService,
     );
 
     // greet() → getOrCreateActive() → findOne on the WRITER
