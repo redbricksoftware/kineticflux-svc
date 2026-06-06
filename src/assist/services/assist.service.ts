@@ -531,6 +531,11 @@ export class AssistService {
             const required = normalizePerms(tool.requiredPermissions);
             if (!this.actorHolds(turnPerms, orgId, required)) {
               const message = `You do not have permission to use ${tu.name} (requires ${required.join(', ')}).`;
+              // Deliberately structured `{ error: { code, message } }` (NOT a flat
+              // error string like the other dispatch error paths): the nested
+              // `code` gives the model AND the web client a stable, machine-readable
+              // discriminant for "permission denied" they can branch on, distinct
+              // from generic tool errors. Keep this shape stable.
               const err = { error: { code: 'tool_permission_denied', message } };
               blocks.push({ kind: 'tool-result', callId: tu.id, result: err });
               this.stream.emitToolResult(sink, assistantMsg.id, tu.id, err);
@@ -1073,7 +1078,10 @@ export class AssistService {
    */
   private actorHolds(actorPerms: UserPermissionEntryDTO[], orgId: string, required: PermissionENUM[]): boolean {
     if (required.length === 0) return true;
-    return evaluateUserPermissions({ sub: '', userPermissions: actorPerms }, orgId, { requireAll: required });
+    // `sub` is unused by evaluateUserPermissions' requireAll path, but pass a
+    // named sentinel (not '') so any future use of the field is greppable and
+    // unambiguous about its origin (the in-dispatcher tool RBAC gate).
+    return evaluateUserPermissions({ sub: 'assist-tool-gate', userPermissions: actorPerms }, orgId, { requireAll: required });
   }
 
   private testClient?: Anthropic;
