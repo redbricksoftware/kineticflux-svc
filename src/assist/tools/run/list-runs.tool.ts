@@ -13,6 +13,8 @@ export const listRunsTool: AssistToolDefinition<z.infer<typeof inputSchema>, Arr
   inputSchema,
   surface: 'flow',
   mcpReadOnly: true,
+  mcpPermissions: PermissionENUM.FLOW_READ,
+  mcpExtraInputSchema: z.object({ organizationId: z.string().uuid(), flowId: z.string().uuid() }),
   requiredPermissions: PermissionENUM.FLOW_READ,
   handler: async (args, ctx) => {
     const rows = await ctx.services.runsQuery.list(ctx.organizationId, {

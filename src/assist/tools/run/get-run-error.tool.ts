@@ -11,6 +11,8 @@ export const getRunErrorTool: AssistToolDefinition<z.infer<typeof inputSchema>, 
   inputSchema,
   surface: 'flow',
   mcpReadOnly: true,
+  mcpPermissions: PermissionENUM.FLOW_READ,
+  mcpExtraInputSchema: z.object({ organizationId: z.string().uuid(), flowId: z.string().uuid() }),
   requiredPermissions: PermissionENUM.FLOW_READ,
   handler: async (args, ctx) => capResult(await ctx.services.runInspector.getError(ctx.organizationId, args.flowRunId)),
 };
