@@ -2087,3 +2087,244 @@ describe('AssistService — getOrCreateActive uses the writer (ASMISC-3)', () =>
     expect(convRead.findOne).not.toHaveBeenCalled();
   });
 });
+
+// ─── Consequence confirmation gate (U4) ────────────────────────────────────────
+//
+// A consequential tool (run_flow{mode:'prod'}) must SUSPEND with a
+// confirmation-required block on the first turn (NOT invoke), then on
+// confirm:true invoke EXACTLY ONCE feeding the real result back, and on
+// confirm:false NOT invoke (feeding the model { declined: true }). A
+// non-consequential call (mode:'test' → consequenceFor undefined) invokes
+// immediately. Same assistToolsOverride harness as the RBAC / outputSchema suites.
+
+describe('AssistService — consequence confirmation gate (U4)', () => {
+  // A fake consequential run tool. `consequenceFor` returns 'confirm' ONLY for
+  // mode:'prod'; mode:'test' is benign (returns undefined → no confirmation).
+  const handlerSpyU4 = jest.fn().mockResolvedValue({ runId: 'run-xyz', status: 'STARTED' });
+  const confSummarySpy = jest.fn((args: { mode: string }) => ({ title: 'Run flow in prod', detail: `mode=${args.mode}` }));
+  const consequentialTool: RegistryTools[number] & {
+    consequenceFor: (a: { mode: string }) => 'confirm' | undefined;
+    confirmationSummary: (a: { mode: string }) => { title: string; detail: string };
+  } = {
+    name: AssistToolNameENUM.RUN_FLOW,
+    description: 'run the flow',
+    inputSchema: z.object({ mode: z.enum(['test', 'prod']) }),
+    outputSchema: null as unknown as z.ZodTypeAny,
+    mcpReadOnly: false,
+    surface: 'flow' as const,
+    requiredPermissions: PermissionENUM.FLOW_EXECUTE,
+    handler: handlerSpyU4,
+    consequenceFor: (a: { mode: string }) => (a.mode === 'prod' ? 'confirm' : undefined),
+    confirmationSummary: confSummarySpy,
+  };
+
+  beforeAll(() => {
+    assistToolsOverride = [consequentialTool];
+  });
+
+  afterAll(() => {
+    assistToolsOverride = null;
+    jest.resetModules();
+  });
+
+  // Builds a fresh SUT against a fresh in-memory repo + fake Anthropic client.
+  // The actor holds FLOW_EXECUTE so the RBAC gate (which runs before the
+  // confirmation gate) never short-circuits.
+  async function buildConfirmSvc() {
+    const { AssistService: LocalAssistService } = await import('./assist.service.js');
+    const repos = fakeRepoFactory();
+    const eventEmitter = { emit: jest.fn() };
+    const msg = repos.msg as unknown as { update: (where: { id: string }, partial: Record<string, unknown>) => Promise<unknown> };
+    msg.update = (where, partial) => {
+      const row = repos.messages.find((m) => m.id === where.id);
+      if (row) Object.assign(row, partial);
+      return Promise.resolve({ affected: row ? 1 : 0 });
+    };
+    const localSvc = new LocalAssistService(
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      eventEmitter as unknown as KFEventEmitterV2,
+      new CostCalculatorService(makeCache()),
+      new CanvasSummaryService(),
+      fakeFlowTemplateContext(),
+      new AssistStreamService(),
+      fakeFlowsService(),
+      fakeTemplatesService(),
+      {} as unknown as SecretRefsServiceP,
+      {} as unknown as ComponentsServiceP,
+      {} as unknown as ComponentAIMetadataServiceP,
+      {} as unknown as ConnectorInstanceServiceP,
+      defaultOkResolver,
+      {} as unknown as ConnectorRegistryServiceP,
+      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      fakeUserService([{ organizationId: 'org-1', permissions: [PermissionENUM.FLOW_EXECUTE] }]),
+    );
+    return { localSvc, repos };
+  }
+
+  // A stream that emits a single run_flow tool_use with the given mode, then stops.
+  function runFlowToolStream(callId: string, mode: 'test' | 'prod') {
+    return asyncIterable([
+      { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: callId, name: AssistToolNameENUM.RUN_FLOW, input: { mode } } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+    ]);
+  }
+  function finalTextStream(text = 'done') {
+    return asyncIterable([
+      { type: 'content_block_delta', delta: { type: 'text_delta', text } },
+      { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 2 } },
+    ]);
+  }
+  function recordingSink() {
+    const events: Array<{ type: string; [k: string]: unknown }> = [];
+    return { events, emit: (e: { type: string; [k: string]: unknown }) => events.push(e), close: jest.fn() };
+  }
+  // Typed accessor for the `messages` arg of the Nth anthropic.messages.stream call.
+  type StreamMsg = { role: string; content: unknown };
+  function streamCallMessages(stream: jest.Mock, callIndex: number): StreamMsg[] {
+    const call = stream.mock.calls[callIndex] as [{ messages: StreamMsg[] }];
+    return call[0].messages;
+  }
+
+  it('(1) consequential call (mode:prod) SUSPENDS with confirmation-required, handler NOT called', async () => {
+    jest.resetModules();
+    const { localSvc, repos } = await buildConfirmSvc();
+    const anthropic = { messages: { stream: jest.fn().mockReturnValueOnce(runFlowToolStream('tu-prod', 'prod')) } };
+    spyBuildClient(localSvc, anthropic);
+
+    handlerSpyU4.mockClear();
+    confSummarySpy.mockClear();
+    const sink = recordingSink();
+    await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'run it in prod' }, sink);
+
+    // Handler must NOT have run on the first turn.
+    expect(handlerSpyU4).not.toHaveBeenCalled();
+    // A confirmation-required SSE event must have fired with the summary.
+    const confEvent = sink.events.find((e) => e.type === 'confirmation-required') as { callId?: string; toolName?: string; summary?: { title?: string } } | undefined;
+    expect(confEvent).toBeDefined();
+    expect(confEvent!.callId).toBe('tu-prod');
+    expect(confEvent!.toolName).toBe(AssistToolNameENUM.RUN_FLOW);
+    expect(confEvent!.summary?.title).toBe('Run flow in prod');
+    // confirmationSummary was consulted with the parsed args.
+    expect(confSummarySpy).toHaveBeenCalledWith({ mode: 'prod' }, expect.anything());
+    // The persisted assistant message carries a confirmation-required block.
+    const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+    const confBlock = (assistantMsg?.blocks as Array<{ kind: string; callId?: string }>).find((b) => b.kind === 'confirmation-required');
+    expect(confBlock?.callId).toBe('tu-prod');
+    // Turn closed cleanly.
+    expect(sink.events.at(-1)?.type).toBe('done');
+    // Only one LLM stream call (suspend before the loop re-streams).
+    expect(anthropic.messages.stream).toHaveBeenCalledTimes(1);
+  });
+
+  it('(2) resume confirmed:true → handler invoked EXACTLY ONCE and its real result is fed to the model', async () => {
+    jest.resetModules();
+    const { localSvc, repos } = await buildConfirmSvc();
+    const anthropic = {
+      messages: {
+        stream: jest
+          .fn()
+          // Turn 1: suspend on run_flow{prod}
+          .mockReturnValueOnce(runFlowToolStream('tu-prod', 'prod'))
+          // Turn 2 (resume): model gets the real result and replies with text
+          .mockReturnValueOnce(finalTextStream('Run started.')),
+      },
+    };
+    spyBuildClient(localSvc, anthropic);
+
+    handlerSpyU4.mockClear();
+    // Turn 1 — suspend.
+    await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'run it in prod' }, recordingSink());
+    expect(handlerSpyU4).not.toHaveBeenCalled();
+
+    // Turn 2 — confirm.
+    const sink2 = recordingSink();
+    await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { formSubmission: { callId: 'tu-prod', values: { __confirmation: true, confirmed: true } as unknown as Record<string, never> } }, sink2);
+
+    // Handler ran EXACTLY ONCE (the confirmed re-dispatch).
+    expect(handlerSpyU4).toHaveBeenCalledTimes(1);
+    expect(handlerSpyU4).toHaveBeenCalledWith({ mode: 'prod' }, expect.anything());
+
+    // The REAL result must have been fed back to Anthropic on the resumed turn:
+    // the second stream call's messages must end with a tool_result for tu-prod
+    // whose content carries the handler's return value.
+    const secondCallMessages = streamCallMessages(anthropic.messages.stream, 1);
+    const lastUser = [...secondCallMessages].reverse().find((m) => m.role === 'user');
+    const toolResult = (lastUser!.content as Array<{ type: string; tool_use_id?: string; content?: string }>).find((c) => c.type === 'tool_result' && c.tool_use_id === 'tu-prod');
+    expect(toolResult).toBeDefined();
+    expect(toolResult!.content).toContain('run-xyz');
+    expect(toolResult!.content).not.toContain('__confirmation');
+
+    // Anthropic pairing invariant: across the resumed turn's messages, the
+    // suspended call must appear as EXACTLY ONE tool_use (replayed from turn 1)
+    // and EXACTLY ONE tool_result (produced by the pre-step). A double tool_use
+    // (e.g. if the replay AND the pre-step both emitted one) would 400 the real API.
+    const countBlocks = (type: string) =>
+      secondCallMessages.reduce((acc, m) => {
+        if (!Array.isArray(m.content)) return acc;
+        return acc + (m.content as Array<{ type: string; tool_use_id?: string; id?: string }>).filter((c) => c.type === type && (c.tool_use_id === 'tu-prod' || c.id === 'tu-prod')).length;
+      }, 0);
+    expect(countBlocks('tool_use')).toBe(1);
+    expect(countBlocks('tool_result')).toBe(1);
+
+    // The resumed assistant message persisted a real tool-result block (not declined).
+    const assistantMsgs = repos.messages.filter((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+    const resumedBlocks = assistantMsgs.at(-1)?.blocks as Array<{ kind: string; callId?: string; result?: unknown }>;
+    const resultBlock = resumedBlocks.find((b) => b.kind === 'tool-result' && b.callId === 'tu-prod');
+    expect((resultBlock?.result as { runId?: string }).runId).toBe('run-xyz');
+    expect(sink2.events.at(-1)?.type).toBe('done');
+  });
+
+  it('(3) resume confirmed:false → handler NOT invoked, model receives { declined: true }', async () => {
+    jest.resetModules();
+    const { localSvc } = await buildConfirmSvc();
+    const anthropic = {
+      messages: {
+        stream: jest.fn().mockReturnValueOnce(runFlowToolStream('tu-prod', 'prod')).mockReturnValueOnce(finalTextStream('Okay, cancelled.')),
+      },
+    };
+    spyBuildClient(localSvc, anthropic);
+
+    handlerSpyU4.mockClear();
+    await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'run it in prod' }, recordingSink());
+
+    const sink2 = recordingSink();
+    await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { formSubmission: { callId: 'tu-prod', values: { __confirmation: true, confirmed: false } as unknown as Record<string, never> } }, sink2);
+
+    // Handler must NOT have run.
+    expect(handlerSpyU4).not.toHaveBeenCalled();
+
+    // The model received a { declined: true } tool_result for tu-prod.
+    const secondCallMessages = streamCallMessages(anthropic.messages.stream, 1);
+    const lastUser = [...secondCallMessages].reverse().find((m) => m.role === 'user');
+    const toolResult = (lastUser!.content as Array<{ type: string; tool_use_id?: string; content?: string }>).find((c) => c.type === 'tool_result' && c.tool_use_id === 'tu-prod');
+    expect(toolResult).toBeDefined();
+    expect(toolResult!.content).toContain('declined');
+    expect(sink2.events.at(-1)?.type).toBe('done');
+  });
+
+  it('(4) non-consequential call (mode:test → consequenceFor undefined) invokes immediately, no confirmation', async () => {
+    jest.resetModules();
+    const { localSvc } = await buildConfirmSvc();
+    const anthropic = {
+      messages: {
+        stream: jest.fn().mockReturnValueOnce(runFlowToolStream('tu-test', 'test')).mockReturnValueOnce(finalTextStream('Test run done.')),
+      },
+    };
+    spyBuildClient(localSvc, anthropic);
+
+    handlerSpyU4.mockClear();
+    const sink = recordingSink();
+    await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'run a test' }, sink);
+
+    // Handler invoked immediately on the first turn.
+    expect(handlerSpyU4).toHaveBeenCalledTimes(1);
+    expect(handlerSpyU4).toHaveBeenCalledWith({ mode: 'test' }, expect.anything());
+    // No confirmation-required SSE event.
+    expect(sink.events.find((e) => e.type === 'confirmation-required')).toBeUndefined();
+    expect(sink.events.at(-1)?.type).toBe('done');
+  });
+});

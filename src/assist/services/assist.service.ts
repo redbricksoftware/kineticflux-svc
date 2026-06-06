@@ -19,6 +19,7 @@ import {
   UserPermissionEntryDTO,
   uuidv7,
 } from '@kineticflux/shared-dto';
+import type { AssistConfirmationSubmission } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { AssistConversation } from '../entities/assist-conversation.entity.js';
 import { AssistMessage } from '../entities/assist-message.entity.js';
@@ -101,6 +102,31 @@ interface ConnectorRegistryServiceLike {
   getSchema: (vendor: string) => unknown;
   run: (vendor: string, fields: Record<string, string>) => Promise<unknown>;
 }
+
+// Per-turn dispatch context threaded into dispatchOneTool. Bundles the closure
+// state the per-tool dispatch body needs (the RBAC snapshot, ids, the mutable
+// working graph, the SSE sink, the accumulating blocks array, and the loaded
+// message history used by the confirmation gate). `blocks` is mutated in place.
+interface DispatchContext {
+  turnPerms: UserPermissionEntryDTO[];
+  orgId: string;
+  actorUserId: string;
+  flowId: string;
+  conversationId: string;
+  assistantMessageId: string;
+  workingFlowData: AssistToolWorkingFlowData;
+  sink: SseSink;
+  blocks: AssistMessageBlock[];
+  /** Loaded conversation history — scanned for prior confirmation submissions. */
+  history: AssistMessage[];
+}
+
+// Outcome of dispatching a single tool call.
+//  - 'result': a tool_result is available to feed Anthropic (success, declined,
+//    permission-denied, unknown-tool, output-invalid, or handler error).
+//  - 'suspend': the turn must pause (a deferred form OR a confirmation-required
+//    gate). The caller finalizes the assistant message and returns from the turn.
+type DispatchOutcome = { kind: 'result'; content: string } | { kind: 'suspend' };
 
 @Injectable()
 export class AssistService {
@@ -259,6 +285,24 @@ export class AssistService {
     let persistedUserMessage: AssistMessage;
     if (body.text) {
       persistedUserMessage = await this.persistMessage(conv.id, orgId, AssistMessageRoleENUM.USER, [{ kind: 'text', text: body.text }]);
+    } else if (body.formSubmission && this.isConfirmationSubmission(body.formSubmission.values)) {
+      // Confirmation resume: persist the user's decision as a TOOL-role
+      // form-submission block whose `values` is the { __confirmation, confirmed }
+      // object. This reuses the form-resume machinery (history → confirmationStatus
+      // → re-dispatch in the pre-step) without the secret-redaction path: a
+      // confirmation carries only booleans, never field values, so there is
+      // nothing to redact and no form-prompt descriptor to look up.
+      const confirmation: AssistConfirmationSubmission = { __confirmation: true, confirmed: body.formSubmission.values.confirmed === true };
+      persistedUserMessage = await this.persistMessage(conv.id, orgId, AssistMessageRoleENUM.TOOL, [
+        {
+          kind: 'form-submission',
+          callId: body.formSubmission.callId,
+          values: confirmation,
+        },
+      ]);
+      // Echo the confirmation decision for transcript continuity (same SSE event
+      // the web client renders for form submissions).
+      this.stream.emitFormSubmission(sink, conv.id, body.formSubmission.callId, confirmation);
     } else if (body.formSubmission) {
       // ASMISC-15: redact field-kind-aware, not by a blanket 32-char threshold.
       // Look up the form-prompt descriptor for this callId so we redact only
@@ -372,6 +416,46 @@ export class AssistService {
     try {
       // Tool dispatch loop
       let pendingMessages = this.toAnthropicMessages(allMsgs);
+
+      // ─── Confirmation resume pre-step ───────────────────────────────────────
+      // When this turn resumes a confirmation (formSubmission carrying
+      // { __confirmation: true, confirmed }), the originally-suspended tool call
+      // is re-driven HERE — BEFORE the first LLM stream — so its REAL result (on
+      // confirm) reaches the model. Mechanism: the suspended tool's `tool_use` is
+      // already present at the tail of `pendingMessages` (replayed from turn 1's
+      // persisted `tool-call` block). We re-dispatch the SAME callId via
+      // dispatchOneTool — the confirmation gate now reads `confirmed`/`declined`
+      // from history (the just-persisted submission) and either invokes once or
+      // short-circuits to { declined: true }. We append ONLY the matching
+      // `tool_result` user turn (the `tool_use` already exists), satisfying
+      // Anthropic's pairing rule with exactly one of each. The loop below then
+      // streams the model with the result in hand.
+      if (body.formSubmission && this.isConfirmationSubmission(body.formSubmission.values)) {
+        const suspended = this.findSuspendedToolCall(allMsgs, body.formSubmission.callId);
+        if (suspended) {
+          const dctx: DispatchContext = { turnPerms, orgId, actorUserId, flowId, conversationId: conv.id, assistantMessageId: assistantMsg.id, workingFlowData, sink, blocks, history: allMsgs };
+          const outcome = await this.dispatchOneTool(suspended, dctx);
+          // outcome.kind is always 'result' here: confirmationStatus is
+          // confirmed/declined (never undefined) so the gate can't re-suspend.
+          // (A pre-step suspend would be a contract violation; guard defensively.)
+          if (outcome.kind === 'result') {
+            // A confirmed mutation tool (e.g. apply_template) may have changed
+            // workingFlowData; persist it so the loop's end-of-turn save and the
+            // canvas reflect it. (No-op for non-mutating run tools.)
+            if (MUTATION_TOOL_NAMES.has(suspended.name as AssistToolNameENUM)) {
+              await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id);
+            }
+            pendingMessages = [
+              ...pendingMessages,
+              {
+                role: 'user',
+                content: [{ type: 'tool_result', tool_use_id: suspended.id, content: outcome.content }],
+              },
+            ];
+          }
+        }
+      }
+
       for (let loop = 0; loop < MAX_DISPATCH_LOOPS; loop++) {
         this.logger.log(`sendUserMessage: anthropic stream iter=${loop} pendingMessages=${pendingMessages.length}`);
         const systemContent = resolved.provider === AssistProviderENUM.OLLAMA ? ([{ type: 'text', text: systemPrompt }] as never) : ([{ type: 'text', text: systemPrompt, cache_control: { type: 'ephemeral' } }] as never);
@@ -509,115 +593,21 @@ export class AssistService {
         }
 
         // Dispatch each tool call.
+        const dctx: DispatchContext = { turnPerms, orgId, actorUserId, flowId, conversationId: conv.id, assistantMessageId: assistantMsg.id, workingFlowData, sink, blocks, history: allMsgs };
         const toolResults: Array<{ tool_use_id: string; content: unknown }> = [];
         for (const tu of toolUsesThisLoop) {
-          // tu.name is an LLM-provided string; compare against the enum's string value.
-          const tool = ASSIST_TOOLS.find((t) => (t.name as string) === tu.name);
-          if (!tool) {
-            const err = `unknown tool: ${tu.name}`;
-            blocks.push({ kind: 'error', code: 'unknown_tool', message: err });
-            // Persist a synthesized tool-result so that on subsequent turns the
-            // replay of this assistant message satisfies Anthropic's pairing
-            // rule (every tool_use must be followed by a tool_result).
-            blocks.push({ kind: 'tool-result', callId: tu.id, result: { error: err } });
-            toolResults.push({ tool_use_id: tu.id, content: JSON.stringify({ error: err }) });
-            continue;
+          const outcome = await this.dispatchOneTool(tu, dctx);
+          if (outcome.kind === 'suspend') {
+            // A deferred form (request_user_input) OR a confirmation-required gate
+            // paused the turn. dispatchOneTool already pushed the suspend block and
+            // emitted the SSE event; we mirror the form-deferral teardown here:
+            // persist any pre-suspend workingFlowData mutations (so the resume turn
+            // doesn't reload a stale graph) then finalize + exit the turn.
+            await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id);
+            await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, sink);
+            return;
           }
-          // Per-tool RBAC gate: tools call svc services directly, bypassing the
-          // controller @RequirePermissions guard. We enforce `requiredPermissions`
-          // here using the per-turn snapshot so we don't repeat the DB round-trip
-          // on every tool call within the same turn.
-          {
-            const required = normalizePerms(tool.requiredPermissions);
-            if (!this.actorHolds(turnPerms, orgId, required)) {
-              const message = `You do not have permission to use ${tu.name} (requires ${required.join(', ')}).`;
-              // Deliberately structured `{ error: { code, message } }` (NOT a flat
-              // error string like the other dispatch error paths): the nested
-              // `code` gives the model AND the web client a stable, machine-readable
-              // discriminant for "permission denied" they can branch on, distinct
-              // from generic tool errors. Keep this shape stable.
-              const err = { error: { code: 'tool_permission_denied', message } };
-              blocks.push({ kind: 'tool-result', callId: tu.id, result: err });
-              this.stream.emitToolResult(sink, assistantMsg.id, tu.id, err);
-              toolResults.push({ tool_use_id: tu.id, content: JSON.stringify(err) });
-              continue;
-            }
-          }
-          try {
-            const parsed = tool.inputSchema.parse(tu.input);
-            let result = await tool.handler(parsed, this.buildToolContext(orgId, actorUserId, flowId, conv.id, assistantMsg.id, workingFlowData, sink));
-            // Validate the handler's return shape against the tool's outputSchema.
-            // On parse failure, surface a tool_error (keeps the turn alive) and
-            // skip emitting a malformed tool-result to Anthropic.
-            if (tool.outputSchema && !isDeferredResult(result)) {
-              const parsed2 = tool.outputSchema.safeParse(result);
-              if (!parsed2.success) {
-                const errMsg = `outputSchema validation failed for ${tu.name}: ${parsed2.error.message}`;
-                this.logger.warn(errMsg, { toolName: tu.name });
-                blocks.push({ kind: 'error', code: 'tool_output_invalid', message: errMsg });
-                blocks.push({ kind: 'tool-result', callId: tu.id, result: { error: errMsg } });
-                this.stream.emitError(sink, assistantMsg.id, 'tool_output_invalid', errMsg);
-                toolResults.push({ tool_use_id: tu.id, content: JSON.stringify({ error: errMsg }) });
-                continue;
-              }
-              result = parsed2.data;
-            }
-            if (isDeferredResult(result)) {
-              // request_user_input — pause the conversation. Persist a
-              // form-prompt block reflecting the parsed form descriptor so
-              // re-loading the conversation surfaces the form again.
-              const form = parsed as AssistFormDescriptor;
-              blocks.push({
-                kind: 'form-prompt',
-                callId: result.callId,
-                form: {
-                  title: form.title,
-                  description: form.description,
-                  submitLabel: form.submitLabel,
-                  fields: form.fields,
-                },
-              });
-              // Persist any workingFlowData mutations made in THIS turn before
-              // the form suspends. Without this, the resume turn would reload
-              // flow.data from disk (line 194) and lose every pre-suspend
-              // add_node / set_field_value — set_field_value calls on the lost
-              // vertex then no-op and the model gives up on the in-flight node.
-              await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id);
-              await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, sink);
-              return;
-            }
-            // Defense-in-depth (P0.1): a tool handler can return data that
-            // contains secret-shaped values (e.g. a connector returning its
-            // resolved credentials). Redact before SSE emit and DB persist so
-            // secrets never reach the browser or the conversation DB.
-            // The unredacted `result` is still passed to toolResults below so
-            // Anthropic's next turn receives the real data.
-            const redactedResult = redactSecretsDeep(result);
-            blocks.push({ kind: 'tool-result', callId: tu.id, result: redactedResult });
-            this.stream.emitToolResult(sink, assistantMsg.id, tu.id, redactedResult);
-            // Mutation tools changed `workingFlowData` — push the new graph to
-            // the canvas via SSE so the user sees per-tool updates accumulate
-            // live. Snapshot is JSON-cloned so subsequent in-place mutations on
-            // workingFlowData don't retroactively edit the SSE payload buffered
-            // for slow consumers.
-            if (MUTATION_TOOL_NAMES.has(tu.name as AssistToolNameENUM)) {
-              const snapshot = JSON.parse(JSON.stringify(workingFlowData)) as FlowGraph;
-              this.stream.emitFlowSnapshot(sink, assistantMsg.id, snapshot);
-            }
-            toolResults.push({ tool_use_id: tu.id, content: JSON.stringify(result) });
-          } catch (e) {
-            // ZodError's raw .message is a JSON-stringified issues array — useful
-            // for code, useless for the model. Reformat as one human/model-
-            // readable line per issue so the actionable refinement messages
-            // (e.g. "malformed UUID — copy-paste...") aren't buried. Bug #8.
-            const message = e instanceof z.ZodError ? formatZodIssuesForModel(e) : (e as Error).message;
-            blocks.push({ kind: 'error', code: 'tool_error', message });
-            blocks.push({ kind: 'tool-result', callId: tu.id, result: { error: message } });
-            toolResults.push({
-              tool_use_id: tu.id,
-              content: JSON.stringify({ error: message }),
-            });
-          }
+          toolResults.push({ tool_use_id: tu.id, content: outcome.content });
         }
 
         // Append the assistant's tool_use turn + the tool_result turn for next loop.
@@ -721,6 +711,197 @@ export class AssistService {
       vertexCount: workingFlowData.nodes.length,
       edgeCount: workingFlowData.edges.length,
     });
+  }
+
+  /**
+   * Dispatch a single LLM-requested tool call. Extracted from the dispatch loop
+   * so BOTH the in-loop path AND the confirmation-resume pre-step reuse the exact
+   * same RBAC gate, confirmation gate, schema validation, secret redaction,
+   * mutation-snapshot and error handling — no duplicated/forked logic.
+   *
+   * Side effects: pushes blocks onto `dctx.blocks` and emits SSE events. Returns
+   * either a tool_result `content` to feed Anthropic, or a `suspend` signal when
+   * the call must pause the turn (deferred form OR confirmation-required). On
+   * suspend, the suspend block has already been pushed + emitted; the caller owns
+   * the persist-working-flow + finalize + return teardown.
+   */
+  private async dispatchOneTool(tu: { id: string; name: string; input: unknown }, dctx: DispatchContext): Promise<DispatchOutcome> {
+    const { orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, blocks, history, turnPerms } = dctx;
+    // tu.name is an LLM-provided string; compare against the enum's string value.
+    const tool = ASSIST_TOOLS.find((t) => (t.name as string) === tu.name);
+    if (!tool) {
+      const err = `unknown tool: ${tu.name}`;
+      blocks.push({ kind: 'error', code: 'unknown_tool', message: err });
+      // Persist a synthesized tool-result so that on subsequent turns the
+      // replay of this assistant message satisfies Anthropic's pairing
+      // rule (every tool_use must be followed by a tool_result).
+      blocks.push({ kind: 'tool-result', callId: tu.id, result: { error: err } });
+      return { kind: 'result', content: JSON.stringify({ error: err }) };
+    }
+    // Per-tool RBAC gate: tools call svc services directly, bypassing the
+    // controller @RequirePermissions guard. We enforce `requiredPermissions`
+    // here using the per-turn snapshot so we don't repeat the DB round-trip
+    // on every tool call within the same turn.
+    const required = normalizePerms(tool.requiredPermissions);
+    if (!this.actorHolds(turnPerms, orgId, required)) {
+      const message = `You do not have permission to use ${tu.name} (requires ${required.join(', ')}).`;
+      // Deliberately structured `{ error: { code, message } }` (NOT a flat
+      // error string like the other dispatch error paths): the nested
+      // `code` gives the model AND the web client a stable, machine-readable
+      // discriminant for "permission denied" they can branch on, distinct
+      // from generic tool errors. Keep this shape stable.
+      const err = { error: { code: 'tool_permission_denied', message } };
+      blocks.push({ kind: 'tool-result', callId: tu.id, result: err });
+      this.stream.emitToolResult(sink, assistantMessageId, tu.id, err);
+      return { kind: 'result', content: JSON.stringify(err) };
+    }
+    try {
+      const parsed = tool.inputSchema.parse(tu.input);
+      // Build the tool context ONCE — it's passed both to confirmationSummary
+      // (below) and to the handler (on invoke).
+      const ctx = this.buildToolContext(orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink);
+
+      // ─── Consequence confirmation gate ──────────────────────────────────────
+      // Placed AFTER input parse (so consequenceFor/confirmationSummary see the
+      // typed args) and BEFORE invoke. A tool is consequential when
+      // consequenceFor(args) (or the static `consequence`) resolves to 'confirm'.
+      const consequence = tool.consequenceFor ? tool.consequenceFor(parsed) : tool.consequence;
+      if (consequence === 'confirm') {
+        const status = this.confirmationStatus(history, tu.id);
+        if (status === undefined) {
+          // First time we see this consequential call this conversation: suspend
+          // with a confirmation-required block instead of invoking. Mirrors the
+          // form-deferral suspend — the caller finalizes + returns.
+          const summary = tool.confirmationSummary ? tool.confirmationSummary(parsed, ctx) : { title: tu.name, detail: '' };
+          blocks.push({ kind: 'confirmation-required', callId: tu.id, toolName: tu.name, summary });
+          this.stream.emitConfirmationRequired(sink, assistantMessageId, tu.id, tu.name, summary);
+          return { kind: 'suspend' };
+        }
+        if (status === 'declined') {
+          // The user cancelled: DO NOT invoke. Feed the model a { declined: true }
+          // tool_result so it can acknowledge and move on. (Same callId so the
+          // tool_use ⇄ tool_result pairing across the suspend turn is satisfied.)
+          const declined = { declined: true };
+          blocks.push({ kind: 'tool-result', callId: tu.id, result: declined });
+          this.stream.emitToolResult(sink, assistantMessageId, tu.id, declined);
+          return { kind: 'result', content: JSON.stringify(declined) };
+        }
+        // status === 'confirmed' → fall through and invoke exactly once below.
+      }
+
+      let result = await tool.handler(parsed, ctx);
+      // Validate the handler's return shape against the tool's outputSchema.
+      // On parse failure, surface a tool_error (keeps the turn alive) and
+      // skip emitting a malformed tool-result to Anthropic.
+      if (tool.outputSchema && !isDeferredResult(result)) {
+        const parsed2 = tool.outputSchema.safeParse(result);
+        if (!parsed2.success) {
+          const errMsg = `outputSchema validation failed for ${tu.name}: ${parsed2.error.message}`;
+          this.logger.warn(errMsg, { toolName: tu.name });
+          blocks.push({ kind: 'error', code: 'tool_output_invalid', message: errMsg });
+          blocks.push({ kind: 'tool-result', callId: tu.id, result: { error: errMsg } });
+          this.stream.emitError(sink, assistantMessageId, 'tool_output_invalid', errMsg);
+          return { kind: 'result', content: JSON.stringify({ error: errMsg }) };
+        }
+        result = parsed2.data;
+      }
+      if (isDeferredResult(result)) {
+        // request_user_input — pause the conversation. Persist a
+        // form-prompt block reflecting the parsed form descriptor so
+        // re-loading the conversation surfaces the form again.
+        const form = parsed as AssistFormDescriptor;
+        blocks.push({
+          kind: 'form-prompt',
+          callId: result.callId,
+          form: {
+            title: form.title,
+            description: form.description,
+            submitLabel: form.submitLabel,
+            fields: form.fields,
+          },
+        });
+        return { kind: 'suspend' };
+      }
+      // Defense-in-depth (P0.1): a tool handler can return data that
+      // contains secret-shaped values (e.g. a connector returning its
+      // resolved credentials). Redact before SSE emit and DB persist so
+      // secrets never reach the browser or the conversation DB.
+      // The unredacted `result` is still passed to toolResults below so
+      // Anthropic's next turn receives the real data.
+      const redactedResult = redactSecretsDeep(result);
+      blocks.push({ kind: 'tool-result', callId: tu.id, result: redactedResult });
+      this.stream.emitToolResult(sink, assistantMessageId, tu.id, redactedResult);
+      // Mutation tools changed `workingFlowData` — push the new graph to
+      // the canvas via SSE so the user sees per-tool updates accumulate
+      // live. Snapshot is JSON-cloned so subsequent in-place mutations on
+      // workingFlowData don't retroactively edit the SSE payload buffered
+      // for slow consumers.
+      if (MUTATION_TOOL_NAMES.has(tu.name as AssistToolNameENUM)) {
+        const snapshot = JSON.parse(JSON.stringify(workingFlowData)) as FlowGraph;
+        this.stream.emitFlowSnapshot(sink, assistantMessageId, snapshot);
+      }
+      return { kind: 'result', content: JSON.stringify(result) };
+    } catch (e) {
+      // ZodError's raw .message is a JSON-stringified issues array — useful
+      // for code, useless for the model. Reformat as one human/model-
+      // readable line per issue so the actionable refinement messages
+      // (e.g. "malformed UUID — copy-paste...") aren't buried. Bug #8.
+      const message = e instanceof z.ZodError ? formatZodIssuesForModel(e) : (e as Error).message;
+      blocks.push({ kind: 'error', code: 'tool_error', message });
+      blocks.push({ kind: 'tool-result', callId: tu.id, result: { error: message } });
+      return { kind: 'result', content: JSON.stringify({ error: message }) };
+    }
+  }
+
+  /**
+   * Type guard: is a formSubmission `values` payload a confirmation submission
+   * (`{ __confirmation: true, confirmed }`) rather than a regular field-value map?
+   * The `__confirmation` discriminant is added by the web confirmation card; the
+   * shared-dto `AssistConfirmationSubmission` type carries it.
+   */
+  private isConfirmationSubmission(values: unknown): values is AssistConfirmationSubmission {
+    return typeof values === 'object' && values !== null && (values as { __confirmation?: unknown }).__confirmation === true;
+  }
+
+  /**
+   * Resolve the prior confirmation decision for a suspended consequential call
+   * from the persisted conversation history. Returns:
+   *   - undefined: no confirmation submission exists yet → the call must suspend.
+   *   - 'confirmed': the user approved → the call must invoke exactly once.
+   *   - 'declined': the user cancelled → the call must NOT invoke.
+   * The confirmation is stored as a TOOL-role `form-submission` block whose
+   * `values` is an `AssistConfirmationSubmission` (reusing the resume machinery).
+   */
+  private confirmationStatus(history: AssistMessage[], callId: string): 'confirmed' | 'declined' | undefined {
+    for (const m of history) {
+      if (m.role !== AssistMessageRoleENUM.TOOL) continue;
+      for (const b of m.blocks) {
+        if (b.kind === 'form-submission' && b.callId === callId && this.isConfirmationSubmission(b.values)) {
+          return b.values.confirmed ? 'confirmed' : 'declined';
+        }
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * Reconstruct a suspended consequential tool call from the persisted
+   * `tool-call` block matching `callId`. Used on confirmation resume to
+   * re-dispatch the originally-requested tool. `args` is the persisted (possibly
+   * redacted) input — consequential run tools carry no secret-shaped args, and
+   * secret values travel as `{ variableName }` refs which redaction leaves
+   * untouched, so the reconstructed input is faithful for these tools.
+   */
+  private findSuspendedToolCall(history: AssistMessage[], callId: string): { id: string; name: string; input: unknown } | undefined {
+    for (const m of history) {
+      if (m.role !== AssistMessageRoleENUM.ASSISTANT) continue;
+      for (const b of m.blocks) {
+        if (b.kind === 'tool-call' && b.callId === callId) {
+          return { id: b.callId, name: b.toolName, input: b.args };
+        }
+      }
+    }
+    return undefined;
   }
 
   // ─── helpers ─────────────────────────────────────────────────────────────────
@@ -939,12 +1120,20 @@ export class AssistService {
               tool_use_id: b.callId,
               content: JSON.stringify(b.result),
             });
-          else if (b.kind === 'form-submission')
+          else if (b.kind === 'form-submission') {
+            // A confirmation submission ({ __confirmation: true, confirmed })
+            // is NOT a tool_result — the suspended consequential tool is
+            // re-dispatched in the confirmation-resume pre-step and produces the
+            // REAL tool_result for this callId there. Replaying it here as a
+            // tool_result would double-pair the tool_use AND feed the model the
+            // useless { __confirmation } object instead of the tool's output. Skip.
+            if (this.isConfirmationSubmission(b.values)) continue;
             content.push({
               type: 'tool_result',
               tool_use_id: b.callId,
               content: JSON.stringify(b.values),
             });
+          }
         }
         // ASMISC-14: a TOOL row whose only content is error block(s) yields an
         // EMPTY content array — Anthropic 400s on empty user content, which

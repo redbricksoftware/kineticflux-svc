@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { AssistStreamEvent, AssistToolNameENUM, AssistFormDescriptor, AssistFormSubmissionValues, FlowGraph } from '@kineticflux/shared-dto';
+import type { AssistConfirmationSubmission } from '@kineticflux/shared-dto';
 
 export interface SseSink {
   emit: (event: AssistStreamEvent) => void;
@@ -28,9 +29,14 @@ export class AssistStreamService {
     sink.emit({ type: 'form-prompt', messageId, callId, form });
   }
 
-  emitFormSubmission(sink: SseSink, messageId: string, callId: string, values: AssistFormSubmissionValues): void {
-    // Caller MUST have already redacted secrets to { variableName }
+  emitFormSubmission(sink: SseSink, messageId: string, callId: string, values: AssistFormSubmissionValues | AssistConfirmationSubmission): void {
+    // Caller MUST have already redacted secrets to { variableName }. A
+    // confirmation resume passes the { __confirmation, confirmed } object here.
     sink.emit({ type: 'form-submission', messageId, callId, values });
+  }
+
+  emitConfirmationRequired(sink: SseSink, messageId: string, callId: string, toolName: string, summary: { title: string; detail: string }): void {
+    sink.emit({ type: 'confirmation-required', messageId, callId, toolName, summary });
   }
 
   emitUsage(sink: SseSink, messageId: string, inputTokens: number, outputTokens: number, cacheCreationTokens: number, cacheReadTokens: number, costUsd: string, modelId: string): void {
