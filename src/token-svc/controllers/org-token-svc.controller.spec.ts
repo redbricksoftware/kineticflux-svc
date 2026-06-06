@@ -241,5 +241,22 @@ describe('OrgTokenSvcController', () => {
       await controller.usage(ORG, '2026-01-01', '2026-06-01');
       expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/usage`, expect.objectContaining({ from: '2026-01-01', to: '2026-06-01' }));
     });
+
+    it('accepts a fully-qualified ISO-8601 datetime and forwards it unchanged (ADMIN-EMBED-1)', async () => {
+      // The token-svc-ui OrgUsageHistory embed sends periodBounds .toISOString()
+      // (month bounds). The downstream token-svc REQUIRES fully-qualified ISO-8601
+      // (validateDateRange / new Date) to avoid UTC skew — so the proxy must accept
+      // datetimes, not just YYYY-MM-DD. Previously this 400'd on every mount.
+      clientMock.adminGet.mockResolvedValueOnce({ items: [] });
+      await controller.usage(ORG, '2026-06-01T00:00:00.000Z', '2026-07-01T00:00:00.000Z');
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/usage`, expect.objectContaining({ from: '2026-06-01T00:00:00.000Z', to: '2026-07-01T00:00:00.000Z' }));
+    });
+
+    it('still rejects a datetime missing its timezone designator — does not proxy', async () => {
+      // No trailing Z/offset → not fully-qualified → rejected (matches the downstream's
+      // "always pass Z or ±HH:MM" requirement; OrgUsageHistory always sends Z).
+      await expect(controller.usage(ORG, '2026-06-01T00:00:00.000')).rejects.toBeInstanceOf(BadRequestException);
+      expect(clientMock.adminGet).not.toHaveBeenCalled();
+    });
   });
 });

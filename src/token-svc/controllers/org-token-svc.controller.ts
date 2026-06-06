@@ -29,12 +29,21 @@ const BY_ALIAS: Record<string, UsageBreakdownDimensionENUM> = {
 
 const VALID_BY_VALUES = new Set<string>(Object.values(UsageBreakdownDimensionENUM));
 
-/** ISO-8601 date string (YYYY-MM-DD). */
-const ISO_DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+/**
+ * Accepts EITHER a date-only `YYYY-MM-DD` OR a fully-qualified ISO-8601 datetime
+ * (`YYYY-MM-DDTHH:MM[:SS[.sss]](Z|±HH:MM)`). The downstream token-svc validates
+ * via `new Date()` and explicitly REQUIRES fully-qualified ISO-8601 (with Z or
+ * offset) to avoid V8-local-vs-Postgres-UTC skew — see admin-usage.controller
+ * `validateDateRange`. The token-svc-ui `OrgUsageHistory` embed therefore sends
+ * `toISOString()` datetimes; this proxy used to reject them with a hard 400 on
+ * every `/settings/usage/raw` mount (ADMIN-EMBED-1). Date-only callers
+ * (rollups/breakdown/top-flows) keep working — the datetime form is additive.
+ */
+const ISO_DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d{1,3})?)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d))?$/;
 
 function assertIsoDate(value: string, paramName: string): void {
   if (!ISO_DATE_RE.test(value)) {
-    throw new BadRequestException(`${paramName} must be an ISO date (YYYY-MM-DD)`);
+    throw new BadRequestException(`${paramName} must be an ISO-8601 date (YYYY-MM-DD) or datetime`);
   }
 }
 
