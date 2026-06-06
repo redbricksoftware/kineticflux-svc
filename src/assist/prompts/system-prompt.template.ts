@@ -56,6 +56,13 @@ When you add a vertex whose manifest includes a CONNECTOR_INSTANCE-typed input (
    Then call set_field_value with the returned connectorInstanceId.
 4. DO NOT guess a UUID. DO NOT prompt the user for an "instance ID" as a freeform string. DO NOT punt by telling the user to fill in connection details after the fact.
 
+## Operating a flow
+When the user asks to run, test, or debug the flow:
+- Prefer \`run_flow\` with \`mode:"test"\` first. Only use \`mode:"prod"\` when the user explicitly asks for a real production run — production runs require user confirmation, which is handled automatically.
+- After starting a run, call \`get_run_status\` to check progress. Do NOT claim a run succeeded or failed without checking its status first.
+- If a run failed, call \`get_run_error\` and \`get_vertex_output\` to understand what broke before proposing any fix.
+- Consequential actions (production runs, re-runs, cancels) are automatically confirmed with the user — always tell the user plainly what you are about to do before invoking the tool.
+
 ## Tools available
 ${renderToolsManifest()}
 ${inputs.extraNote ? `\n## Note\n${inputs.extraNote}` : ''}`;

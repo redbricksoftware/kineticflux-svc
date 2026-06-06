@@ -1,5 +1,44 @@
 import { buildSystemPrompt } from './system-prompt.template.js';
 
+describe('buildSystemPrompt — operating a flow guidance', () => {
+  const base = {
+    canvasSummary: '',
+    flowTemplateContext: '',
+    availableTemplates: '',
+  };
+
+  it('includes run_flow guidance', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/run_flow/);
+  });
+
+  it('includes get_run_status guidance', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/get_run_status/);
+  });
+
+  it('includes get_run_error guidance', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/get_run_error/);
+  });
+
+  it('includes get_vertex_output guidance', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/get_vertex_output/);
+  });
+
+  it('instructs test mode first, prod only on explicit request', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/mode.*test/);
+    expect(p).toMatch(/mode.*prod/);
+  });
+
+  it('warns not to claim run status without checking', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/do NOT claim a run/i);
+  });
+});
+
 describe('buildSystemPrompt — availableTemplates hardening (ASMISC-19)', () => {
   const base = {
     canvasSummary: '<canvas_data>empty</canvas_data>',
