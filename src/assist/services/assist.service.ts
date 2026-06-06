@@ -14,7 +14,9 @@ import {
   AssistStreamEvent,
   AssistToolNameENUM,
   FlowGraph,
+  PermissionENUM,
   StartAssistMessageDTO,
+  UserPermissionEntryDTO,
   uuidv7,
 } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -33,6 +35,16 @@ import { AssistConfigService } from '../../assist-config/services/assist-config.
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
 import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
+import { UserService } from '../../auth/services/user.service.js';
+import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
+
+/**
+ * Normalize the optional `requiredPermissions` field on a tool definition
+ * into a plain array (empty array means "no permissions required").
+ */
+function normalizePerms(p?: PermissionENUM | PermissionENUM[]): PermissionENUM[] {
+  return p == null ? [] : Array.isArray(p) ? p : [p];
+}
 
 const MAX_DISPATCH_LOOPS = 12; // safety cap on tool-call back-and-forth per turn
 
@@ -113,6 +125,7 @@ export class AssistService {
     private readonly assistConfig: AssistConfigService,
     @Inject('ConnectorRegistryService') private readonly connectorRegistry: ConnectorRegistryServiceLike,
     private readonly budgetGate: BudgetGate,
+    private readonly userService: UserService,
   ) {}
 
   // ─── public API: greet / loadConversation / reset ────────────────────────────
@@ -236,6 +249,11 @@ export class AssistService {
     this.logger.log(`sendUserMessage: conversation=${conv.id}`);
     const flow = await this.flowsService.getById(orgId, flowId);
     const workingFlowData = JSON.parse(JSON.stringify(flow.data ?? { nodes: [], edges: [] })) as AssistToolWorkingFlowData;
+
+    // Compute the actor's permissions ONCE per turn (not per tool call). This is
+    // the RBAC spine: tool handlers call svc services directly, bypassing the
+    // controller @RequirePermissions guard, so we gate them here before dispatch.
+    const turnPerms = await this.userService.computeUserPermissions(actorUserId);
 
     // Persist the user-side block(s) and emit the form-submission echo when resuming.
     let persistedUserMessage: AssistMessage;
@@ -504,6 +522,21 @@ export class AssistService {
             blocks.push({ kind: 'tool-result', callId: tu.id, result: { error: err } });
             toolResults.push({ tool_use_id: tu.id, content: JSON.stringify({ error: err }) });
             continue;
+          }
+          // Per-tool RBAC gate: tools call svc services directly, bypassing the
+          // controller @RequirePermissions guard. We enforce `requiredPermissions`
+          // here using the per-turn snapshot so we don't repeat the DB round-trip
+          // on every tool call within the same turn.
+          {
+            const required = normalizePerms(tool.requiredPermissions);
+            if (!this.actorHolds(turnPerms, orgId, required)) {
+              const message = `You do not have permission to use ${tu.name} (requires ${required.join(', ')}).`;
+              const err = { error: { code: 'tool_permission_denied', message } };
+              blocks.push({ kind: 'tool-result', callId: tu.id, result: err });
+              this.stream.emitToolResult(sink, assistantMsg.id, tu.id, err);
+              toolResults.push({ tool_use_id: tu.id, content: JSON.stringify(err) });
+              continue;
+            }
           }
           try {
             const parsed = tool.inputSchema.parse(tu.input);
@@ -1030,6 +1063,17 @@ export class AssistService {
       }
     }
     return new Set<string>();
+  }
+
+  /**
+   * Returns true when `actorPerms` satisfies ALL of the `required` permissions
+   * in the scope of `orgId`. An empty `required` array always returns true.
+   * Delegates to `evaluateUserPermissions` so the SUPER_ADMIN wildcard and
+   * WILDCARD_EXEMPT_PERMISSIONS semantics are honored identically to the REST guard.
+   */
+  private actorHolds(actorPerms: UserPermissionEntryDTO[], orgId: string, required: PermissionENUM[]): boolean {
+    if (required.length === 0) return true;
+    return evaluateUserPermissions({ sub: '', userPermissions: actorPerms }, orgId, { requireAll: required });
   }
 
   private testClient?: Anthropic;
