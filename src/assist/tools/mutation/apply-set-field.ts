@@ -1,0 +1,168 @@
+import { Logger } from '@nestjs/common';
+import { FlowNode, InputTypeENUM } from '@kineticflux/shared-dto';
+import { looksLikeSecret } from './secret-pattern-detector.js';
+import type { AssistToolWorkingFlowData } from '../types.js';
+
+const logger = new Logger('ApplySetField');
+
+interface ManifestInput { name: string; type: InputTypeENUM; options?: readonly string[]; }
+interface ManifestEntry { componentId: string; inputs: ManifestInput[]; }
+interface ComponentsLike { listManifests: () => ManifestEntry[]; }
+
+function isVarRef(v: unknown): v is { variableName: string } {
+  return typeof v === 'object' && v !== null && typeof (v as { variableName?: unknown }).variableName === 'string';
+}
+
+/**
+ * Reconcile a value coming from the LLM against the manifest's declared input
+ * type. Returns either a coerced value or throws a tool_error explaining the
+ * mismatch (caught upstream and surfaced back to the model so it can retry).
+ *
+ * Coercion is intentionally narrow — only the common LLM type goofs
+ * (number↔string, "true"/"false"↔boolean) — to keep silent rewrites visible.
+ */
+function reconcileToManifest(input: ManifestInput, fieldName: string, value: unknown): unknown {
+  // VarRef: only valid for SECRET / SECRET_FILE; reject elsewhere so a raw
+  // secret reference doesn't leak into a non-secret field.
+  if (isVarRef(value)) {
+    if (input.type === InputTypeENUM.SECRET || input.type === InputTypeENUM.SECRET_FILE) {
+      return value;
+    }
+    throw new Error(`field "${fieldName}" expects type ${input.type}; got a { variableName } reference (only valid for SECRET / SECRET_FILE inputs)`);
+  }
+
+  switch (input.type) {
+    case InputTypeENUM.STRING:
+    case InputTypeENUM.MULTILINE_STRING: {
+      if (typeof value === 'string') return value;
+      if (typeof value === 'number' || typeof value === 'boolean') {
+        const coerced = String(value);
+        logger.warn(`coerced ${typeof value} → string for field "${fieldName}" (raw=${JSON.stringify(value)})`);
+        return coerced;
+      }
+      throw new Error(`field "${fieldName}" expects a string; got ${value === null ? 'null' : typeof value}`);
+    }
+    case InputTypeENUM.SECRET:
+    case InputTypeENUM.SECRET_FILE: {
+      // After the VarRef branch above, only a bare string would land here. The
+      // upstream looksLikeSecret check already rejects raw secret-shaped strings,
+      // so a remaining string is presumed to be an existing secretRefId (UUID).
+      // Catch the common model mistake of passing a raw "KF_VAR_*" variable
+      // name instead of wrapping it in { variableName: "..." } — Postgres
+      // would otherwise 22P02 on the UUID cast far downstream.
+      if (typeof value === 'string') {
+        if (value.startsWith('KF_VAR_')) {
+          throw new Error(`field "${fieldName}" got a bare variable-name string "${value}"; wrap it as { "variableName": "${value}" } (returned by request_user_input)`);
+        }
+        return value;
+      }
+      throw new Error(`field "${fieldName}" expects a SECRET reference (use request_user_input with kind: secret); got ${typeof value}`);
+    }
+    case InputTypeENUM.INTEGER: {
+      if (typeof value === 'number' && Number.isInteger(value)) return value;
+      if (typeof value === 'string' && /^-?\d+$/.test(value.trim())) {
+        const n = Number.parseInt(value, 10);
+        if (Number.isFinite(n)) {
+          logger.warn(`coerced string → integer for field "${fieldName}" (raw=${JSON.stringify(value)})`);
+          return n;
+        }
+      }
+      throw new Error(`field "${fieldName}" expects an integer; got ${JSON.stringify(value)}`);
+    }
+    case InputTypeENUM.BOOLEAN: {
+      if (typeof value === 'boolean') return value;
+      if (typeof value === 'string') {
+        const lower = value.trim().toLowerCase();
+        if (lower === 'true') {
+          logger.warn(`coerced "true" → boolean true for field "${fieldName}"`);
+          return true;
+        }
+        if (lower === 'false') {
+          logger.warn(`coerced "false" → boolean false for field "${fieldName}"`);
+          return false;
+        }
+      }
+      throw new Error(`field "${fieldName}" expects a boolean; got ${JSON.stringify(value)}`);
+    }
+    case InputTypeENUM.DROPDOWN:
+    case InputTypeENUM.TAB: {
+      const options = input.options ?? [];
+      if (typeof value === 'string' && options.includes(value)) return value;
+      if ((typeof value === 'number' || typeof value === 'boolean') && options.includes(String(value))) {
+        const coerced = String(value);
+        logger.warn(`coerced ${typeof value} → string option for field "${fieldName}" (raw=${JSON.stringify(value)})`);
+        return coerced;
+      }
+      throw new Error(`field "${fieldName}" expects one of [${options.join(', ')}]; got ${JSON.stringify(value)}`);
+    }
+    case InputTypeENUM.MULTISELECT: {
+      const options = input.options ?? [];
+      if (!Array.isArray(value)) {
+        throw new Error(`field "${fieldName}" expects an array of strings from [${options.join(', ')}]; got ${typeof value}`);
+      }
+      const out: string[] = [];
+      for (const item of value) {
+        if (typeof item === 'string' && options.includes(item)) {
+          out.push(item);
+          continue;
+        }
+        if ((typeof item === 'number' || typeof item === 'boolean') && options.includes(String(item))) {
+          out.push(String(item));
+          logger.warn(`coerced ${typeof item} → string option in field "${fieldName}" (raw=${JSON.stringify(item)})`);
+          continue;
+        }
+        throw new Error(`field "${fieldName}" item ${JSON.stringify(item)} is not in [${options.join(', ')}]`);
+      }
+      return out;
+    }
+    case InputTypeENUM.DATA: {
+      // Validator allows null or object (incl. arrays — `typeof [] === 'object'`).
+      if (value === null || typeof value === 'object') return value;
+      throw new Error(`field "${fieldName}" expects an object/array/null DATA payload; got ${typeof value}`);
+    }
+    case InputTypeENUM.HANDLE: {
+      throw new Error(`field "${fieldName}" is a HANDLE input — connect it via add_edge instead of set_field_value`);
+    }
+    default:
+      // TABLE / DATA_MAPPER_CONFIG / future types — pass through and rely on
+      // the downstream validators (e.g. DataMapperConfigDTO via class-validator).
+      return value;
+  }
+}
+
+/**
+ * Apply a single field set to the in-memory working flow, reconciled against the
+ * component manifest. Shared by `set_field_value` and `propose_flow_fix` so a fix
+ * applies changes identically to a manual set. Throws (surfaced upstream as a
+ * tool_error) on a secret-shaped value, unknown vertex, unknown field, or type
+ * mismatch. Mutates `workingFlowData` in place.
+ */
+export function applySetField(
+  workingFlowData: AssistToolWorkingFlowData,
+  components: unknown,
+  args: { vertexId: string; fieldName: string; value: unknown },
+): { applied: true } {
+  if (typeof args.value === 'string' && looksLikeSecret(args.value)) {
+    throw new Error('Value looks like a secret. Use request_user_input with kind: secret to capture this value via the encrypted form path.');
+  }
+  const node = workingFlowData.nodes.find((n: FlowNode) => n.id === args.vertexId);
+  if (!node) throw new Error(`vertex not found: ${args.vertexId}`);
+  const data = node.data as Record<string, unknown>;
+  const componentId = typeof data.componentId === 'string' ? data.componentId : undefined;
+  const manifests = (components as ComponentsLike).listManifests();
+  const manifest = manifests.find((m) => m.componentId === componentId);
+  if (!manifest) throw new Error(`no manifest found for componentId: ${componentId ?? '(unknown)'}`);
+  const inputDef = manifest.inputs.find((i) => i.name === args.fieldName);
+  if (!inputDef) {
+    const knownInputs = manifest.inputs.map((i) => {
+      const dn = (i as { displayName?: string }).displayName;
+      return dn ? `${i.name} ("${dn}")` : i.name;
+    });
+    throw new Error(`field not in manifest: "${args.fieldName}" is not a valid input for ${componentId}. Known inputs: ${knownInputs.join(', ')}`);
+  }
+  const reconciled = reconcileToManifest(inputDef, args.fieldName, args.value);
+  data[args.fieldName] = reconciled;
+  return { applied: true };
+}
+
+export { isVarRef, reconcileToManifest };
