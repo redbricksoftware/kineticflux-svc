@@ -7,10 +7,7 @@ const inputSchema = z.object({
   limit: z.number().int().min(1).max(50).default(20),
 });
 
-export const listRunsTool: AssistToolDefinition<
-  z.infer<typeof inputSchema>,
-  Array<{ flowRunId: string; status: string; enqueuedAt: Date | null; finishedAt: Date | null }>
-> = {
+export const listRunsTool: AssistToolDefinition<z.infer<typeof inputSchema>, Array<{ flowRunId: string; status: string; enqueuedAt: Date | null; finishedAt: Date | null }>> = {
   name: AssistToolNameENUM.LIST_RUNS,
   description: 'List recent runs of the current flow. Optionally filter by status. Returns a compact projection — use get_run_status for detail on a specific run, or get_vertex_output for vertex result data.',
   inputSchema,

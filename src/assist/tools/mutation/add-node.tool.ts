@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AssistToolNameENUM, FlowNode, uuidv7 } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, FlowNode, PermissionENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto/components/component-node.dto';
 import { AssistToolDefinition } from '../types.js';
 
@@ -19,6 +19,7 @@ export const addNodeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<ty
   outputSchema: Output,
   mcpReadOnly: false,
   surface: 'flow',
+  requiredPermissions: PermissionENUM.FLOW_EDIT,
   // Synchronous body wrapped so the unknown-componentId throw surfaces as a
   // rejected Promise (handler contract) without a no-op async (require-await).
   handler: (args, ctx) =>

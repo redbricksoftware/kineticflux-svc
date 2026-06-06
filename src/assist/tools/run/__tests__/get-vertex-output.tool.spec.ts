@@ -45,7 +45,8 @@ describe('get_vertex_output tool', () => {
 
   it('has no consequence', () => {
     expect(getVertexOutputTool.consequence).toBeUndefined();
-    expect(getVertexOutputTool.consequenceFor).toBeUndefined();
+    const tool = getVertexOutputTool as unknown as { consequenceFor?: unknown };
+    expect(tool.consequenceFor).toBeUndefined();
   });
 
   it('calls runInspector.getVertexOutput with orgId, flowRunId, and vertexId', async () => {

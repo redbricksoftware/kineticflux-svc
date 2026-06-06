@@ -27,6 +27,7 @@ export const listCompatibleOutputsTool: AssistToolDefinition<z.infer<typeof Inpu
   mcpPermissions: PermissionENUM.ORGANIZATION_READ,
   mcpExtraInputSchema: z.object({ organizationId: z.string().uuid() }),
   surface: 'flow',
+  requiredPermissions: PermissionENUM.FLOW_READ,
   // Synchronous body wrapped so throws surface as rejected Promises (handler
   // contract) without a no-op async (require-await).
   handler: (args, ctx) =>

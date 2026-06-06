@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AssistToolNameENUM } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../../assist/tools/types.js';
 
 const Input = z
@@ -22,5 +22,6 @@ export const proposeConfigUpdateTool: AssistToolDefinition<z.infer<typeof Input>
   outputSchema: Output,
   mcpReadOnly: false,
   surface: 'popover',
+  requiredPermissions: PermissionENUM.FLOW_EDIT,
   handler: (args) => Promise.resolve({ patch: args.patch, rationale: args.rationale }),
 };

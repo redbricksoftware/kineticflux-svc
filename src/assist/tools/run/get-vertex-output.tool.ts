@@ -15,6 +15,5 @@ export const getVertexOutputTool: AssistToolDefinition<z.infer<typeof inputSchem
   surface: 'flow',
   mcpReadOnly: true,
   requiredPermissions: PermissionENUM.FLOW_READ,
-  handler: async (args, ctx) =>
-    capResult(await ctx.services.runInspector.getVertexOutput(ctx.organizationId, args.flowRunId, args.vertexId)),
+  handler: async (args, ctx) => capResult(await ctx.services.runInspector.getVertexOutput(ctx.organizationId, args.flowRunId, args.vertexId)),
 };

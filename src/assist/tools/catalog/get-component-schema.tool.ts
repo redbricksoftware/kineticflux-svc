@@ -22,6 +22,7 @@ export const getComponentSchemaTool: AssistToolDefinition<z.infer<typeof Input>,
   mcpPermissions: PermissionENUM.ORGANIZATION_READ,
   mcpExtraInputSchema: z.object({ organizationId: z.string().uuid() }),
   surface: 'flow',
+  requiredPermissions: PermissionENUM.FLOW_READ,
   handler: async (args, ctx) => {
     const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string; displayName: string; category?: string; inputs: unknown[]; outputs: unknown[]; aiSummary?: string }> }).listManifests();
     const m = manifests.find((x) => x.componentId === args.componentId);

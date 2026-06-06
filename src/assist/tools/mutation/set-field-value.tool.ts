@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { z } from 'zod';
-import { AssistToolNameENUM, FlowNode, InputTypeENUM } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, FlowNode, InputTypeENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types.js';
 import { vertexIdString } from '../zod-helpers.js';
 import { looksLikeSecret } from './secret-pattern-detector.js';
@@ -160,6 +160,7 @@ export const setFieldValueTool: AssistToolDefinition<z.infer<typeof Input>, z.in
   outputSchema: Output,
   mcpReadOnly: false,
   surface: 'flow',
+  requiredPermissions: PermissionENUM.FLOW_EDIT,
   // Synchronous validation/mutation wrapped so its many throws surface as
   // rejected Promises (handler contract) without a no-op async (require-await).
   handler: (args, ctx) =>

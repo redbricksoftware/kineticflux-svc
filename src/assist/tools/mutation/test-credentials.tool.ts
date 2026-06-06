@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { BadRequestException, HttpException, MethodNotAllowedException } from '@nestjs/common';
 import { ThrottlerException } from '@nestjs/throttler';
-import { AssistToolNameENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, CredentialTestStatusENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types.js';
 
 const Input = z
@@ -45,6 +45,7 @@ export const testCredentialsTool: AssistToolDefinition<z.infer<typeof Input>, z.
   outputSchema: Output,
   mcpReadOnly: false,
   surface: 'flow',
+  requiredPermissions: PermissionENUM.CONNECTOR_MANAGE,
   handler: async (args, ctx) => {
     const registry = ctx.services.connectorRegistry as ConnectorRegistryServiceLike;
     try {

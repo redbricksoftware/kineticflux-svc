@@ -41,6 +41,7 @@ export const listConnectorInstancesTool: AssistToolDefinition<z.infer<typeof Inp
   mcpPermissions: PermissionENUM.ORGANIZATION_READ,
   mcpExtraInputSchema: z.object({ organizationId: z.string().uuid() }),
   surface: 'flow',
+  requiredPermissions: PermissionENUM.FLOW_READ,
   handler: async (args, ctx) => {
     const svc = ctx.services.connectorInstances as ConnectorInstancesServiceLike;
     let rows = await svc.listForOrg(ctx.organizationId);

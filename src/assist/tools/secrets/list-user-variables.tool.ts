@@ -26,6 +26,7 @@ export const listUserVariablesTool: AssistToolDefinition<z.infer<typeof Input>, 
   mcpPermissions: PermissionENUM.FLOW_READ,
   mcpExtraInputSchema: z.object({ organizationId: z.string().uuid(), flowId: z.string().uuid() }),
   surface: 'flow',
+  requiredPermissions: PermissionENUM.FLOW_READ,
   handler: async (_args, ctx) => {
     const svc = ctx.services.secretRefs as { listVariableNamesForFlow: ListVariableNamesForFlow };
     const rows = await svc.listVariableNamesForFlow(ctx.organizationId, ctx.flowId);

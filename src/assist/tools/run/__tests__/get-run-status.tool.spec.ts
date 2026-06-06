@@ -44,7 +44,9 @@ describe('get_run_status tool', () => {
 
   it('has no consequence', () => {
     expect(getRunStatusTool.consequence).toBeUndefined();
-    expect(getRunStatusTool.consequenceFor).toBeUndefined();
+    // read-only tools have no consequenceFor
+    const tool = getRunStatusTool as unknown as { consequenceFor?: unknown };
+    expect(tool.consequenceFor).toBeUndefined();
   });
 
   it('calls runsQuery.get with orgId and flowRunId', async () => {
@@ -76,8 +78,8 @@ describe('get_run_status tool', () => {
     expect(result).toEqual({
       flowRunId: VALID_UUID,
       status: RunStatusENUM.SUCCEEDED,
-      startedAt: expect.any(Date),
-      finishedAt: expect.any(Date),
+      startedAt: expect.any(Date) as Date,
+      finishedAt: expect.any(Date) as Date,
       hasError: false,
     });
     expect(result).not.toHaveProperty('flowSnapshot');

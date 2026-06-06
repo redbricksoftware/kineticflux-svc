@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AssistToolNameENUM, ConnectorEnvironmentENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, ConnectorEnvironmentENUM, CredentialTestStatusENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import { ConflictException } from '@nestjs/common';
 import { AssistToolDefinition } from '../types.js';
 import { deepScanForSecret } from './secret-pattern-detector.js';
@@ -59,6 +59,7 @@ export const createConnectorInstanceTool: AssistToolDefinition<z.infer<typeof In
   outputSchema: Output,
   mcpReadOnly: false,
   surface: 'flow',
+  requiredPermissions: PermissionENUM.CONNECTOR_MANAGE,
   handler: async (args, ctx) => {
     // Defense-in-depth (P0.1): the model must collect credentials via
     // request_user_input, not inline them here. Reject any raw secret-shaped

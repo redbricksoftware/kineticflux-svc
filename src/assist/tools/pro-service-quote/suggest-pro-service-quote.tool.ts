@@ -1,6 +1,6 @@
 // svc/src/assist/tools/pro-service-quote/suggest-pro-service-quote.tool.ts
 import { z } from 'zod';
-import { AssistToolNameENUM } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types.js';
 
 const Input = z
@@ -23,6 +23,7 @@ export const suggestProServiceQuoteTool: AssistToolDefinition<z.infer<typeof Inp
   outputSchema: Output,
   mcpReadOnly: false,
   surface: 'flow',
+  requiredPermissions: PermissionENUM.FLOW_READ,
   handler: (args) => {
     return Promise.resolve({ shown: true, reason: args.reason });
   },

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AssistToolNameENUM, FlowEdge, FlowNode, uuidv7 } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, FlowEdge, FlowNode, PermissionENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types.js';
 import { vertexIdString } from '../zod-helpers.js';
 
@@ -20,6 +20,7 @@ export const addEdgeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<ty
   outputSchema: Output,
   mcpReadOnly: false,
   surface: 'flow',
+  requiredPermissions: PermissionENUM.FLOW_EDIT,
   // Body is synchronous; wrapped in Promise.resolve().then(...) so throws
   // surface as rejected Promises (matching the handler contract) without a
   // no-op async (require-await).

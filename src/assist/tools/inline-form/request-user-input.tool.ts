@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AssistToolNameENUM, uuidv7 } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, PermissionENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types.js';
 
 // The "output" of request_user_input is the deferred result object. The form
@@ -69,6 +69,7 @@ export const requestUserInputTool: AssistToolDefinition<z.infer<typeof Input>, z
   outputSchema: Output,
   mcpReadOnly: false,
   surface: 'flow',
+  requiredPermissions: PermissionENUM.FLOW_EDIT,
   handler: (args, ctx) => {
     const callId = uuidv7();
     ctx.emit({

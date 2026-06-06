@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { ConflictException, NotFoundException } from '@nestjs/common';
-import { AssistToolNameENUM } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types.js';
 
 const Input = z
@@ -40,6 +40,7 @@ export const deleteConnectorInstanceTool: AssistToolDefinition<z.infer<typeof In
   outputSchema: Output,
   mcpReadOnly: false,
   surface: 'flow',
+  requiredPermissions: PermissionENUM.CONNECTOR_MANAGE,
   handler: async (args, ctx) => {
     const svc = ctx.services.connectorInstances as ConnectorInstancesServiceLike;
     try {

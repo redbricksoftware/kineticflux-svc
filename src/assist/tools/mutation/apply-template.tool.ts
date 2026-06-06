@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AssistToolNameENUM, FlowEdge, FlowNode } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, FlowEdge, FlowNode, PermissionENUM } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types.js';
 
 const Input = z.object({ templateId: z.string().min(1) }).strict();
@@ -15,6 +15,7 @@ export const applyTemplateTool: AssistToolDefinition<z.infer<typeof Input>, z.in
   outputSchema: Output,
   mcpReadOnly: false,
   surface: 'flow',
+  requiredPermissions: PermissionENUM.FLOW_EDIT,
   handler: async (args, ctx) => {
     if (ctx.workingFlowData.nodes.length > 0) {
       throw new Error('apply_template requires an empty flow — found existing vertices. Ask the user to reset or remove nodes first.');

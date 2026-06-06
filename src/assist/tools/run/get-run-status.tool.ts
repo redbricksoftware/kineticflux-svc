@@ -4,10 +4,7 @@ import type { AssistToolDefinition } from '../types.js';
 
 const inputSchema = z.object({ flowRunId: z.string().uuid() });
 
-export const getRunStatusTool: AssistToolDefinition<
-  z.infer<typeof inputSchema>,
-  { flowRunId: string; status: string; startedAt: Date | null; finishedAt: Date | null; hasError: boolean }
-> = {
+export const getRunStatusTool: AssistToolDefinition<z.infer<typeof inputSchema>, { flowRunId: string; status: string; startedAt: Date | null; finishedAt: Date | null; hasError: boolean }> = {
   name: AssistToolNameENUM.GET_RUN_STATUS,
   description: 'Get the current status of a flow run. Returns status, timing fields, and whether the run has an error. Does NOT return the full result payload — use get_vertex_output for that.',
   inputSchema,

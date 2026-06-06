@@ -8,10 +8,7 @@ const inputSchema = z.object({
   inputs: z.record(z.string(), z.unknown()).optional(),
 });
 
-export const rerunRunTool: AssistToolDefinition<
-  z.infer<typeof inputSchema>,
-  { flowRunId: string; status: string }
-> = {
+export const rerunRunTool: AssistToolDefinition<z.infer<typeof inputSchema>, { flowRunId: string; status: string }> = {
   name: AssistToolNameENUM.RERUN_RUN,
   description: 'Re-run a previous flow run. Optionally supply override inputs; omit to replay the original inputs. Requires confirmation before execution.',
   inputSchema,
