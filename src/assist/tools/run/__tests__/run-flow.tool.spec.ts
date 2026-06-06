@@ -41,7 +41,7 @@ describe('run_flow tool', () => {
     const ctx = buildCtx();
     const result = (await runFlowTool.handler({ mode: 'test', inputs: undefined }, ctx)) as { flowRunId: string; status: string };
 
-    const enqueueSvc = ctx.services.runsEnqueue as { enqueue: jest.Mock };
+    const enqueueSvc = ctx.services.runsEnqueue as unknown as { enqueue: jest.Mock };
     expect(enqueueSvc.enqueue).toHaveBeenCalledWith({
       organizationId: 'org-abc',
       flowId: 'flow-123',
@@ -58,7 +58,7 @@ describe('run_flow tool', () => {
     const inputs = { message: 'hello', count: 3 };
     await runFlowTool.handler({ mode: 'test', inputs }, ctx);
 
-    const enqueueSvc = ctx.services.runsEnqueue as { enqueue: jest.Mock };
+    const enqueueSvc = ctx.services.runsEnqueue as unknown as { enqueue: jest.Mock };
     expect(enqueueSvc.enqueue).toHaveBeenCalledWith(expect.objectContaining({ inputs }));
   });
 
@@ -66,7 +66,7 @@ describe('run_flow tool', () => {
     const ctx = buildCtx();
     await runFlowTool.handler({ mode: 'prod' }, ctx);
 
-    const enqueueSvc = ctx.services.runsEnqueue as { enqueue: jest.Mock };
+    const enqueueSvc = ctx.services.runsEnqueue as unknown as { enqueue: jest.Mock };
     expect(enqueueSvc.enqueue).toHaveBeenCalledWith(expect.objectContaining({ mode: 'prod' }));
   });
 
