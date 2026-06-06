@@ -1,8 +1,10 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Flow, FlowRun, Organization } from '@kineticflux/shared-dto';
+import { RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { PlatformFailedRunsListDTO, PlatformFailedRunRowDTO } from '../dto/platformRuns.dto.js';
+import { PlatformRunDetailDTO } from '../dto/platformRunDetail.dto.js';
 
 type Window = '24h' | '7d' | '30d';
 
@@ -47,6 +49,25 @@ function decodeRunsCursor(cursor: string): RunsPaginationCursor | null {
 type RawRunRow = Omit<PlatformFailedRunRowDTO, 'startedAt' | 'finishedAt' | 'error'> & {
   startedAt: Date;
   finishedAt: Date | null;
+  error: Record<string, unknown> | null;
+};
+
+type RawDetailRow = {
+  flowRunId: string;
+  organizationId: string;
+  organizationName: string;
+  externalOrgId: string | null;
+  flowId: string;
+  flowName: string;
+  flowVersionId: string | null;
+  status: RunStatusENUM;
+  triggeredBy: RunTriggerENUM;
+  enqueuedAt: Date;
+  startedAt: Date | null;
+  finishedAt: Date | null;
+  attempt: number;
+  maxRetries: number;
+  totalCostMicros: string;
   error: Record<string, unknown> | null;
 };
 
@@ -112,6 +133,61 @@ export class PlatformRunsService {
     return {
       items,
       nextCursor: hasMore && last ? encodeRunsCursor(last.startedAt instanceof Date ? last.startedAt : new Date(last.startedAt), last.flowRunId) : null,
+    };
+  }
+
+  // ── Run detail (cross-org) ───────────────────────────────────────────────
+
+  async getRunDetail(flowRunId: string): Promise<PlatformRunDetailDTO> {
+    const row = await this.runs
+      .createQueryBuilder('r')
+      .innerJoin(Flow, 'f', 'f.flowId = r.flowId')
+      .innerJoin(Organization, 'o', 'o.organizationId = r.organizationId')
+      .select('r.flowRunId', 'flowRunId')
+      .addSelect('r.organizationId', 'organizationId')
+      .addSelect('o.name', 'organizationName')
+      .addSelect('o.externalOrgId', 'externalOrgId')
+      .addSelect('r.flowId', 'flowId')
+      .addSelect('f.name', 'flowName')
+      .addSelect('r.flowVersionId', 'flowVersionId')
+      .addSelect('r.status', 'status')
+      .addSelect('r.triggeredBy', 'triggeredBy')
+      .addSelect('r.enqueuedAt', 'enqueuedAt')
+      .addSelect('r.startedAt', 'startedAt')
+      .addSelect('r.finishedAt', 'finishedAt')
+      .addSelect('r.attempt', 'attempt')
+      .addSelect('r.maxRetries', 'maxRetries')
+      .addSelect('r.totalCostMicros', 'totalCostMicros')
+      .addSelect('r.error', 'error')
+      .where('r.flowRunId = :flowRunId', { flowRunId })
+      .getRawOne<RawDetailRow>();
+
+    if (!row) {
+      throw new NotFoundException(`Run ${flowRunId} not found.`);
+    }
+
+    return {
+      flowRunId: row.flowRunId,
+      organizationId: row.organizationId,
+      organizationName: row.organizationName,
+      externalOrgId: row.externalOrgId ?? null,
+      flowId: row.flowId,
+      flowName: row.flowName,
+      flowVersionId: row.flowVersionId ?? null,
+      status: row.status,
+      triggeredBy: row.triggeredBy,
+      enqueuedAt: row.enqueuedAt instanceof Date ? row.enqueuedAt.toISOString() : new Date(row.enqueuedAt).toISOString(),
+      startedAt: row.startedAt instanceof Date ? row.startedAt.toISOString() : row.startedAt ? new Date(row.startedAt).toISOString() : null,
+      finishedAt: row.finishedAt instanceof Date ? row.finishedAt.toISOString() : row.finishedAt ? new Date(row.finishedAt).toISOString() : null,
+      attempt: row.attempt,
+      maxRetries: row.maxRetries,
+      totalCostMicros: row.totalCostMicros,
+      error: row.error
+        ? {
+            type: typeof row.error.type === 'string' ? row.error.type : null,
+            message: typeof row.error.message === 'string' ? row.error.message : null,
+          }
+        : null,
     };
   }
 }
