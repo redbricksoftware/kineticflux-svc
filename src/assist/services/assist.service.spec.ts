@@ -79,6 +79,23 @@ jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
   assertPublicUrlAsync: assertPublicUrlAsyncMock,
 }));
 
+// ── ESM mock: @kineticflux/runner ─────────────────────────────────────────────
+// AssistService now value-imports the run services (RunsEnqueueService et al.) for
+// Nest DI + emitDecoratorMetadata. RunsEnqueueService statically imports
+// ALL_MANIFESTS from @kineticflux/runner, whose barrel eagerly pulls in EVERY
+// connector — including the Snowflake connector, which does a module-scope
+// `import snowflake from 'snowflake-sdk'`. snowflake-sdk fires import-time
+// telemetry (detectPlatforms → async @aws-sdk/credential-provider-node) that
+// resolves AFTER the jest ESM environment is torn down, corrupting the module
+// registry and surfacing as the spurious "does not provide an export named
+// 'assertPublicUrlSync'" failure on the SUT import below. The dispatcher spec
+// stubs every run service with `null` and never touches ALL_MANIFESTS, so an
+// empty manifest array is a safe, behaviour-preserving stub. (Same pattern as
+// flows/services/flow.service.spec.ts.)
+jestEsm.unstable_mockModule('@kineticflux/runner', () => ({
+  ALL_MANIFESTS: [],
+}));
+
 // Import the real registry BEFORE registering the mock so jest hasn't yet
 // installed the interceptor and we get the genuine module.  We capture
 // ASSIST_TOOLS from it so the mock factory can fall back to real tools.
@@ -260,6 +277,18 @@ function fakeFlowTemplateContext() {
 function fakeUserService(perms: UserPermissionEntryDTO[] = []): UserService {
   return { computeUserPermissions: jest.fn().mockResolvedValue(perms) } as unknown as UserService;
 }
+
+// An "authorized assist user" snapshot for the dispatch/streaming/redaction/budget
+// blocks below. Those tests drive the agentic loop through real tools and assume an
+// actor allowed to use them — they are NOT exercising the per-tool RBAC gate (that
+// lives in its own `per-tool RBAC gate (Task 6)` describe block). The per-tool gate
+// (U3) added `requiredPermissions` to the tools these blocks invoke
+// (request_user_input → FLOW_EDIT, create_connector_instance → CONNECTOR_MANAGE,
+// list_categories → FLOW_READ), so the actor must hold that union or the gate
+// denies the call, the deferred/handler path never runs, and the loop spins into a
+// second (unstubbed) Anthropic turn. Granting the union restores the original
+// happy-path intent without weakening any assertion.
+const AUTHORIZED_ASSIST_PERMS: UserPermissionEntryDTO[] = [{ organizationId: 'org-1', permissions: [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.CONNECTOR_MANAGE] }];
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
@@ -650,7 +679,7 @@ describe('AssistService — sendUserMessage', () => {
       defaultOkResolver,
       {} as unknown as ConnectorRegistryServiceP,
       failOpenBudgetGate,
-      fakeUserService(), // per-turn perm snapshot; tools in these tests have no requiredPermissions
+      fakeUserService(AUTHORIZED_ASSIST_PERMS), // per-turn perm snapshot for an authorized assist user (see AUTHORIZED_ASSIST_PERMS)
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
       null as unknown as RunsRerunService,
@@ -773,7 +802,7 @@ describe('AssistService — sendUserMessage', () => {
       defaultOkResolver,
       {} as unknown as ConnectorRegistryServiceP,
       { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
-      fakeUserService(),
+      fakeUserService(AUTHORIZED_ASSIST_PERMS), // authorized assist user (see AUTHORIZED_ASSIST_PERMS) — request_user_input requires FLOW_EDIT
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
       null as unknown as RunsRerunService,
@@ -1618,7 +1647,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
       defaultOkResolver,
       {} as unknown as ConnectorRegistryServiceP,
       budgetGateMock as unknown as BudgetGate,
-      fakeUserService(),
+      fakeUserService(AUTHORIZED_ASSIST_PERMS), // authorized assist user (see AUTHORIZED_ASSIST_PERMS) — request_user_input requires FLOW_EDIT
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
       null as unknown as RunsRerunService,
