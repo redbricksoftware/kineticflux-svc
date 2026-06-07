@@ -1,9 +1,9 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
-import { DataSource, EntityManager } from 'typeorm';
+import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { Flow, FlowIoTypeENUM, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
+import { FlowIoTypeENUM, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../../src/app.module.js';
 import { GlobalExceptionFilter } from '../../src/exception.filter.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
@@ -11,7 +11,6 @@ import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from '../helpers/
 import { httpServer, jsonBody } from '../helpers/http.js';
 import { disableUpstreamNet, tokenSvcMeteringCatchAll } from '../helpers/tokenSvcNock.js';
 import type { FlowInterfaceDTO } from '@kineticflux/shared-dto';
-import { FlowVersionService } from '../../src/flows/services/flowVersion.service.js';
 
 /**
  * The flow_input_trigger graph used for both PATCH and the direct-seed path.
@@ -106,7 +105,6 @@ describe('GET /interface compute-on-save live path (R-C4) (e2e)', () => {
   let app: INestApplication;
   let ds: DataSource;
   let jwt: JwtService;
-  let flowVersionService: FlowVersionService;
   let fixture: SeededFixture;
   let userEditor: BootstrappedUser;
   let userReader: BootstrappedUser;
@@ -124,7 +122,6 @@ describe('GET /interface compute-on-save live path (R-C4) (e2e)', () => {
 
     ds = moduleRef.get(DataSource);
     jwt = moduleRef.get(JwtService);
-    flowVersionService = moduleRef.get(FlowVersionService);
 
     fixture = await seedOrgAndFlow(ds);
 
@@ -152,39 +149,29 @@ describe('GET /interface compute-on-save live path (R-C4) (e2e)', () => {
     await app.close();
   });
 
-  it('createNewVersion (computeFlowInterface) → wire as published → GET /interface returns 200, callable:true, correct fields, and a real 64-char hex hash', async () => {
+  it('PATCH draft + POST /publish → GET /interface returns 200, callable:true, correct fields, and a real 64-char hex hash (compute-on-save end-to-end)', async () => {
     const orgId = fixture.org.organizationId;
     const flowId = fixture.flow.flowId;
 
-    // 1. Create a new FlowVersion via FlowVersionService.createNewVersion which internally
-    //    calls computeFlowInterface. This exercises the live compute-on-save path.
-    //
-    //    NOTE: The API PATCH + POST /publish path also validates component IDs against
-    //    ALL_MANIFESTS (validateStructure/validateGraphFull), and generic.flow_input_trigger +
-    //    core.flow_return are NOT in the runner manifest registry — they are special synthetic
-    //    components stored only in the DB graph. This means both PATCH and POST /publish
-    //    return 422 for callable graphs. Using createNewVersion directly (the same code path
-    //    PATCH calls) lets us isolate and test computeFlowInterface without hitting that gate.
-    const newVersion = await ds.transaction((em: EntityManager) =>
-      flowVersionService.createNewVersion(em, {
-        organizationId: orgId,
-        flowId,
-        createdByUserId: fixture.seedUserId,
-        data: RC4_GRAPH,
-      }),
-    );
+    // 1. PATCH the draft graph with the callable trigger + return graph.
+    //    generic.flow_input_trigger and core.flow_return are now in ALL_MANIFESTS
+    //    (runner 0.0.171+) so validateStructure accepts them. Both components have
+    //    only noHandle DATA inputs and no required fields, so completeness passes too.
+    const patchRes = await request(httpServer(app))
+      .patch(`/organizations/${orgId}/flows/${flowId}`)
+      .set('Authorization', `Bearer ${userEditor.accessToken}`)
+      .send({ data: RC4_GRAPH });
+    expect(patchRes.status).toBe(200);
 
-    // Verify computeFlowInterface ran and produced a real hash on the saved version row.
-    expect(newVersion.flowInterface).not.toBeNull();
-    expect(newVersion.flowInterface?.callable).toBe(true);
-    expect(newVersion.flowInterface?.hash).toMatch(/^[a-f0-9]{64}$/);
-
-    // 2. Wire the new version as both published and draft (same invariant as the create()
-    //    and publish() flows leave behind), then mark it published.
-    const now = new Date();
-    const flowRepo = ds.getRepository(Flow);
-    await flowRepo.update({ flowId }, { publishedVersionId: newVersion.flowVersionId, draftVersionId: newVersion.flowVersionId });
-    await ds.query(`UPDATE "flow_versions" SET "publishedAt" = $1 WHERE "flowVersionId" = $2`, [now.toISOString(), newVersion.flowVersionId]);
+    // 2. POST /publish — validateGraphFull passes, promotes draft to published.
+    //    FlowVersionService.createNewVersion (called by FlowService.update on PATCH)
+    //    has already run computeFlowInterface and stored the interface on the draft row.
+    //    Publish just promotes the draftVersionId → publishedVersionId pointer.
+    const publishRes = await request(httpServer(app))
+      .post(`/organizations/${orgId}/flows/${flowId}/publish`)
+      .set('Authorization', `Bearer ${userEditor.accessToken}`)
+      .send();
+    expect(publishRes.status).toBe(200);
 
     // 3. GET /interface — reads from the published version's flowInterface column.
     const ifaceRes = await request(httpServer(app))
