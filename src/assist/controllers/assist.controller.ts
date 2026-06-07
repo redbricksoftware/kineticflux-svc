@@ -8,6 +8,7 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { AssistService } from '../services/assist.service.js';
+import { AssistUndoService } from '../services/assist-undo.service.js';
 import { createSseSink } from '../services/assist-stream.service.js';
 
 // 20 streaming calls per minute per IP. Each call spawns a new Anthropic SDK
@@ -25,7 +26,10 @@ const ASSIST_STREAM_THROTTLE = { default: { ttl: 60_000, limit: 20 } } as const;
 export class AssistController {
   private readonly logger = new Logger(AssistController.name);
 
-  constructor(private readonly assist: AssistService) {}
+  constructor(
+    private readonly assist: AssistService,
+    private readonly assistUndo: AssistUndoService,
+  ) {}
 
   @Post('greet')
   @RequirePermissions(PermissionENUM.FLOW_EDIT)
@@ -67,6 +71,35 @@ export class AssistController {
   @ApiCreatedResponse({ type: AssistConversationDTO, description: 'Newly created empty conversation.' })
   async reset(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @CurrentUser() user: RequestUser) {
     return this.assist.reset(orgId, flowId, user.sub);
+  }
+
+  @Get('undo')
+  @RequirePermissions(PermissionENUM.FLOW_EDIT)
+  @ApiOperation({
+    summary: 'Get undo availability for the last Assist change.',
+    description:
+      'Returns whether the most recent mutating Assist turn can still be undone (true only while the draft is unchanged since that turn), plus the pre-turn and current graphs so the client can render a diff. Requires FLOW_EDIT. Org-scoped by `orgId`.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiParam({ name: 'flowId', type: String, format: 'uuid' })
+  @ApiOkResponse({ description: 'Undo availability ({ available, messageId?, preGraph?, currentGraph? }).' })
+  async getUndo(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string) {
+    return this.assistUndo.getAvailability(orgId, flowId);
+  }
+
+  @Post('undo')
+  @RequirePermissions(PermissionENUM.FLOW_EDIT)
+  @ApiOperation({
+    summary: 'Undo the last Assist change.',
+    description:
+      'Reverts the flow draft to the graph captured before the most recent mutating Assist turn. 409 if there is nothing to undo, or if the draft changed since (manual edit / another turn) — undo never clobbers later changes. Requires FLOW_EDIT. Org-scoped by `orgId`.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiParam({ name: 'flowId', type: String, format: 'uuid' })
+  @ApiOkResponse({ description: 'The reverted flow graph ({ revertedGraph }).' })
+  @ApiConflictResponse({ description: 'Nothing to undo, or the flow changed since the last Assist change.' })
+  async undo(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @CurrentUser() user: RequestUser) {
+    return this.assistUndo.undoLastChange(orgId, flowId, user.sub);
   }
 
   @Post('messages')

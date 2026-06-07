@@ -4,6 +4,7 @@ import { Reflector } from '@nestjs/core';
 import type { Request, Response } from 'express';
 import { AssistController } from './assist.controller.js';
 import { AssistService } from '../services/assist.service.js';
+import { AssistUndoService } from '../services/assist-undo.service.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -36,7 +37,11 @@ describe('AssistController — messages client-disconnect', () => {
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [AssistController],
-      providers: [{ provide: AssistService, useValue: assistService }, Reflector],
+      providers: [
+        { provide: AssistService, useValue: assistService },
+        { provide: AssistUndoService, useValue: { getAvailability: jest.fn(), undoLastChange: jest.fn() } },
+        Reflector,
+      ],
     }).compile();
 
     controller = module.get(AssistController);
