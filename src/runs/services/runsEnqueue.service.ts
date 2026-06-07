@@ -201,7 +201,16 @@ export class RunsEnqueueService {
     // before any transaction opens — so a mismatch returns 422 with no run created.
     let effectiveInputs: Record<string, unknown> = (input.inputs as Record<string, unknown> | undefined) ?? {};
     if (version.flowInterface?.callable) {
-      const parsed = flowInterfaceInputsToZod(version.flowInterface.inputs).safeParse(effectiveInputs);
+      let schema;
+      try {
+        schema = flowInterfaceInputsToZod(version.flowInterface.inputs);
+      } catch {
+        throw new UnprocessableEntityException({
+          code: 'FLOW_INTERFACE_SCHEMA_ERROR',
+          message: 'Flow interface is malformed and cannot validate inputs',
+        });
+      }
+      const parsed = schema.safeParse(effectiveInputs);
       if (!parsed.success) {
         throw new UnprocessableEntityException({
           code: 'FLOW_INPUT_VALIDATION_FAILED',

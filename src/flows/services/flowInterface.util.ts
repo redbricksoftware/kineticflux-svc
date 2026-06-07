@@ -7,6 +7,12 @@ const FLOW_INPUT_TRIGGER_ID = 'generic.flow_input_trigger';
 const FLOW_RETURN_ID = 'core.flow_return';
 const NAME_RE = /^[A-Za-z][A-Za-z0-9_]*$/;
 
+const RESERVED_NAMES = new Set([
+  'constructor', 'prototype', '__proto__', 'toString', 'valueOf', 'hasOwnProperty',
+  'isPrototypeOf', '__defineGetter__', '__defineSetter__', '__lookupGetter__',
+  '__lookupSetter__', 'toLocaleString', 'propertyIsEnumerable',
+]);
+
 type InterfaceValidationError = {
   code: 'FLOW_INTERFACE_INVALID_FIELD_NAME' | 'FLOW_INTERFACE_DUPLICATE_FIELD' | 'FLOW_INTERFACE_ENUM_MISSING_VALUES';
   nodeId: string;
@@ -24,11 +30,16 @@ function normalizeFields(raw: unknown, nodeId: string): FlowIoFieldDTO[] {
   const out: FlowIoFieldDTO[] = [];
   for (const item of arr) {
     const f = item as FlowIoFieldDTO;
-    if (!NAME_RE.test(f?.name ?? '')) {
+    if (!NAME_RE.test(f?.name ?? '') || RESERVED_NAMES.has(f?.name ?? '')) {
       errors.push({ code: 'FLOW_INTERFACE_INVALID_FIELD_NAME', nodeId, fieldName: String(f?.name) });
     } else if (seen.has(f.name)) {
       errors.push({ code: 'FLOW_INTERFACE_DUPLICATE_FIELD', nodeId, fieldName: f.name });
-    } else if (f.type === FlowIoTypeENUM.ENUM && (!Array.isArray(f.enumValues) || f.enumValues.length === 0)) {
+    } else if (
+      f.type === FlowIoTypeENUM.ENUM &&
+      (!Array.isArray(f.enumValues) ||
+        f.enumValues.length === 0 ||
+        !f.enumValues.every((v) => typeof v === 'string' && v.length > 0))
+    ) {
       errors.push({ code: 'FLOW_INTERFACE_ENUM_MISSING_VALUES', nodeId, fieldName: f.name });
     } else {
       seen.add(f.name);
@@ -57,7 +68,14 @@ function hashInterface(inputs: FlowIoFieldDTO[], outputs: FlowIoFieldDTO[]): str
 }
 
 export function computeFlowInterface(graph: FlowGraph): { interface: FlowInterfaceDTO; normalizedData: FlowGraph } {
-  const trigger = graph.nodes.find((n) => componentId(n) === FLOW_INPUT_TRIGGER_ID);
+  const triggers = graph.nodes.filter((n) => componentId(n) === FLOW_INPUT_TRIGGER_ID);
+  if (triggers.length > 1) {
+    throw new UnprocessableEntityException({
+      message: 'Flow interface invalid',
+      errors: triggers.slice(1).map((n) => ({ code: 'FLOW_INTERFACE_MULTIPLE_TRIGGERS', nodeId: n.id })),
+    });
+  }
+  const trigger = triggers[0];
 
   if (!trigger) {
     const emptyInterface = {

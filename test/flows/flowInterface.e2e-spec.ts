@@ -1,9 +1,9 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
-import { DataSource } from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
 import request from 'supertest';
-import { FlowIoTypeENUM, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
+import { Flow, FlowIoTypeENUM, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../../src/app.module.js';
 import { GlobalExceptionFilter } from '../../src/exception.filter.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
@@ -11,6 +11,7 @@ import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from '../helpers/
 import { httpServer, jsonBody } from '../helpers/http.js';
 import { disableUpstreamNet, tokenSvcMeteringCatchAll } from '../helpers/tokenSvcNock.js';
 import type { FlowInterfaceDTO } from '@kineticflux/shared-dto';
+import { FlowVersionService } from '../../src/flows/services/flowVersion.service.js';
 
 /**
  * The flow_input_trigger graph used for both PATCH and the direct-seed path.
@@ -69,6 +70,142 @@ const CALLABLE_IFACE: FlowInterfaceDTO = {
   outputs: [{ name: 'greeting', type: FlowIoTypeENUM.STRING, required: true }],
   hash: 'e2e-test-hash',
 };
+
+/**
+ * Graph for the compute-on-save live-path test (R-C4).
+ * A flow_input_trigger (name:STRING in, count:NUMBER in, greeting:STRING out)
+ * plus a core.flow_return so the interface can be fully realized.
+ */
+const RC4_GRAPH = {
+  nodes: [
+    {
+      id: 'fi',
+      type: 'component',
+      position: { x: 0, y: 0 },
+      data: {
+        componentId: 'generic.flow_input_trigger',
+        __inputs: [
+          { name: 'name', type: FlowIoTypeENUM.STRING, required: true },
+          { name: 'count', type: FlowIoTypeENUM.NUMBER, required: true },
+        ],
+        __outputs: [{ name: 'greeting', type: FlowIoTypeENUM.STRING, required: true }],
+      },
+    },
+    {
+      id: 'ret',
+      type: 'component',
+      position: { x: 200, y: 0 },
+      data: { componentId: 'core.flow_return' },
+    },
+  ],
+  edges: [],
+  viewport: { x: 0, y: 0, zoom: 1 },
+};
+
+describe('GET /interface compute-on-save live path (R-C4) (e2e)', () => {
+  let app: INestApplication;
+  let ds: DataSource;
+  let jwt: JwtService;
+  let flowVersionService: FlowVersionService;
+  let fixture: SeededFixture;
+  let userEditor: BootstrappedUser;
+  let userReader: BootstrappedUser;
+
+  beforeAll(async () => {
+    disableUpstreamNet();
+    tokenSvcMeteringCatchAll();
+    process.env.RUN_EVENTS_CONSUMER_ENABLED = 'false';
+
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    app = moduleRef.createNestApplication();
+    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    app.useGlobalFilters(new GlobalExceptionFilter());
+    await app.init();
+
+    ds = moduleRef.get(DataSource);
+    jwt = moduleRef.get(JwtService);
+    flowVersionService = moduleRef.get(FlowVersionService);
+
+    fixture = await seedOrgAndFlow(ds);
+
+    userEditor = await bootstrapTestUser(
+      ds,
+      fixture.org.organizationId,
+      jwt,
+      [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_PUBLISH],
+      RoleENUM.ADMIN,
+    );
+
+    userReader = await bootstrapTestUser(
+      ds,
+      fixture.org.organizationId,
+      jwt,
+      [PermissionENUM.FLOW_READ],
+      RoleENUM.OPERATOR,
+    );
+  });
+
+  afterAll(async () => {
+    await deleteSeededOrg(ds, fixture.org.organizationId);
+    await deleteBootstrappedUser(ds, userEditor);
+    await deleteBootstrappedUser(ds, userReader);
+    await app.close();
+  });
+
+  it('createNewVersion (computeFlowInterface) → wire as published → GET /interface returns 200, callable:true, correct fields, and a real 64-char hex hash', async () => {
+    const orgId = fixture.org.organizationId;
+    const flowId = fixture.flow.flowId;
+
+    // 1. Create a new FlowVersion via FlowVersionService.createNewVersion which internally
+    //    calls computeFlowInterface. This exercises the live compute-on-save path.
+    //
+    //    NOTE: The API PATCH + POST /publish path also validates component IDs against
+    //    ALL_MANIFESTS (validateStructure/validateGraphFull), and generic.flow_input_trigger +
+    //    core.flow_return are NOT in the runner manifest registry — they are special synthetic
+    //    components stored only in the DB graph. This means both PATCH and POST /publish
+    //    return 422 for callable graphs. Using createNewVersion directly (the same code path
+    //    PATCH calls) lets us isolate and test computeFlowInterface without hitting that gate.
+    const newVersion = await ds.transaction((em: EntityManager) =>
+      flowVersionService.createNewVersion(em, {
+        organizationId: orgId,
+        flowId,
+        createdByUserId: fixture.seedUserId,
+        data: RC4_GRAPH,
+      }),
+    );
+
+    // Verify computeFlowInterface ran and produced a real hash on the saved version row.
+    expect(newVersion.flowInterface).not.toBeNull();
+    expect(newVersion.flowInterface?.callable).toBe(true);
+    expect(newVersion.flowInterface?.hash).toMatch(/^[a-f0-9]{64}$/);
+
+    // 2. Wire the new version as both published and draft (same invariant as the create()
+    //    and publish() flows leave behind), then mark it published.
+    const now = new Date();
+    const flowRepo = ds.getRepository(Flow);
+    await flowRepo.update({ flowId }, { publishedVersionId: newVersion.flowVersionId, draftVersionId: newVersion.flowVersionId });
+    await ds.query(`UPDATE "flow_versions" SET "publishedAt" = $1 WHERE "flowVersionId" = $2`, [now.toISOString(), newVersion.flowVersionId]);
+
+    // 3. GET /interface — reads from the published version's flowInterface column.
+    const ifaceRes = await request(httpServer(app))
+      .get(`/organizations/${orgId}/flows/${flowId}/interface`)
+      .set('Authorization', `Bearer ${userReader.accessToken}`);
+    expect(ifaceRes.status).toBe(200);
+
+    const body = jsonBody<FlowInterfaceDTO>(ifaceRes);
+    expect(body.callable).toBe(true);
+
+    const inputNames = body.inputs.map((f) => f.name);
+    expect(inputNames).toContain('name');
+    expect(inputNames).toContain('count');
+
+    const outputNames = body.outputs.map((f) => f.name);
+    expect(outputNames).toContain('greeting');
+
+    // The hash must be a real SHA-256 64-char hex — NOT a stamped constant like 'e2e-test-hash'.
+    expect(body.hash).toMatch(/^[a-f0-9]{64}$/);
+  });
+});
 
 describe('GET /organizations/:orgId/flows/:flowId/interface (e2e)', () => {
   let app: INestApplication;

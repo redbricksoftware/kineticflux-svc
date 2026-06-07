@@ -875,5 +875,24 @@ describe('RunsEnqueueService', () => {
       await service.enqueue({ organizationId: ORG, flowId: FLOW_ID, triggeredBy: RunTriggerENUM.WEBHOOK, inputs: { anything: true } });
       expect(mockTransactionEm.save).toHaveBeenCalled();
     });
+
+    it('throws 422 FLOW_INTERFACE_SCHEMA_ERROR and creates no run when flowInterfaceInputsToZod throws (malformed ENUM with empty enumValues)', async () => {
+      // An ENUM field that reaches flowInterfaceInputsToZod with empty enumValues causes it to throw.
+      // The service must catch that synchronous throw and surface it as a 422.
+      flowVersionReadRepo.findOne.mockResolvedValue(
+        buildVersion({
+          flowInterface: {
+            callable: true,
+            inputs: [{ name: 'e', type: FlowIoTypeENUM.ENUM, required: true, enumValues: [] }],
+            outputs: [],
+            hash: 'test-hash-schema-error',
+          },
+        }) as never,
+      );
+      await expect(
+        service.enqueue({ organizationId: ORG, flowId: FLOW_ID, triggeredBy: RunTriggerENUM.API, inputs: {} }),
+      ).rejects.toMatchObject({ status: 422, response: { code: 'FLOW_INTERFACE_SCHEMA_ERROR' } });
+      expect(mockTransactionEm.save).not.toHaveBeenCalled();
+    });
   });
 });

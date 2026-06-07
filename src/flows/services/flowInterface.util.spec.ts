@@ -1,3 +1,4 @@
+import { UnprocessableEntityException } from '@nestjs/common';
 import { computeFlowInterface } from './flowInterface.util.js';
 import type { FlowGraph } from '@kineticflux/shared-dto';
 
@@ -38,5 +39,50 @@ describe('computeFlowInterface', () => {
       { id: 't', data: { componentId: 'generic.flow_input_trigger',
         __inputs: [{ name: 'a', type: 'STRING', required: true }, { name: 'a', type: 'NUMBER', required: true }], __outputs: [] } },
     ]))).toThrow();
+  });
+
+  it('throws UnprocessableEntity with FLOW_INTERFACE_INVALID_FIELD_NAME for reserved JS name "constructor"', () => {
+    let caught: unknown;
+    try {
+      computeFlowInterface(graph([
+        { id: 't', data: { componentId: 'generic.flow_input_trigger',
+          __inputs: [{ name: 'constructor', type: 'STRING', required: true }], __outputs: [] } },
+      ]));
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(UnprocessableEntityException);
+    const response = (caught as UnprocessableEntityException).getResponse() as { errors: Array<{ code: string }> };
+    expect(response.errors[0].code).toBe('FLOW_INTERFACE_INVALID_FIELD_NAME');
+  });
+
+  it('throws UnprocessableEntity with FLOW_INTERFACE_ENUM_MISSING_VALUES for enum field with non-string elements', () => {
+    let caught: unknown;
+    try {
+      computeFlowInterface(graph([
+        { id: 't', data: { componentId: 'generic.flow_input_trigger',
+          __inputs: [{ name: 'e', type: 'ENUM', required: true, enumValues: [null, 42, ''] }], __outputs: [] } },
+      ]));
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(UnprocessableEntityException);
+    const response = (caught as UnprocessableEntityException).getResponse() as { errors: Array<{ code: string }> };
+    expect(response.errors[0].code).toBe('FLOW_INTERFACE_ENUM_MISSING_VALUES');
+  });
+
+  it('throws UnprocessableEntity with FLOW_INTERFACE_MULTIPLE_TRIGGERS when graph has two FlowInputTrigger nodes', () => {
+    let caught: unknown;
+    try {
+      computeFlowInterface(graph([
+        { id: 't1', data: { componentId: 'generic.flow_input_trigger', __inputs: [], __outputs: [] } },
+        { id: 't2', data: { componentId: 'generic.flow_input_trigger', __inputs: [], __outputs: [] } },
+      ]));
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(UnprocessableEntityException);
+    const response = (caught as UnprocessableEntityException).getResponse() as { errors: Array<{ code: string }> };
+    expect(response.errors[0].code).toBe('FLOW_INTERFACE_MULTIPLE_TRIGGERS');
   });
 });
