@@ -810,7 +810,7 @@ export class AssistService {
       // loops without converging. Prod runs are gated by the confirmation block
       // above, not here. `blocks` already contains this run's tool-call block
       // (pushed before dispatch), so the assessment count includes the attempt.
-      if (tu.name === AssistToolNameENUM.RUN_FLOW && (parsed as { mode?: string }).mode !== 'prod') {
+      if (tu.name === (AssistToolNameENUM.RUN_FLOW as string) && (parsed as { mode?: string }).mode !== 'prod') {
         const caps = resolveAutonomyCaps();
         const assessment = assessSelfDrivenRuns(history, blocks, Date.now());
         if (isOverAutonomyCap(assessment, caps)) {

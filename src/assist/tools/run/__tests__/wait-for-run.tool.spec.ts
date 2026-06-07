@@ -4,14 +4,26 @@ import { AssistToolNameENUM, PermissionENUM, RunStatusENUM } from '@kineticflux/
 
 function buildCtx(get: jest.Mock): AssistToolContext {
   return {
-    organizationId: 'org-abc', actorUserId: 'u1', flowId: 'flow-1', conversationId: 'c1', messageId: 'm1',
-    workingFlowData: { nodes: [], edges: [] }, emit: jest.fn(),
+    organizationId: 'org-abc',
+    actorUserId: 'u1',
+    flowId: 'flow-1',
+    conversationId: 'c1',
+    messageId: 'm1',
+    workingFlowData: { nodes: [], edges: [] },
+    emit: jest.fn(),
     services: {
-      components: {}, flows: {}, templates: {}, secretRefs: {}, componentAiMetadata: {},
-      connectorInstances: {}, connectorRegistry: {},
+      components: {},
+      flows: {},
+      templates: {},
+      secretRefs: {},
+      componentAiMetadata: {},
+      connectorInstances: {},
+      connectorRegistry: {},
       runsEnqueue: {} as never,
       runsQuery: { get } as unknown as AssistToolContext['services']['runsQuery'],
-      runsRerun: {} as never, runsCancel: {} as never, runInspector: {} as never,
+      runsRerun: {} as never,
+      runsCancel: {} as never,
+      runInspector: {} as never,
     },
   };
 }
@@ -31,10 +43,14 @@ describe('wait_for_run tool', () => {
     expect(out).toEqual({ flowRunId: 'r1', status: RunStatusENUM.FAILED, finished: true, hasError: true, timedOut: false });
   });
   it('polls until terminal', async () => {
-    const get = jest.fn()
-      .mockResolvedValueOnce({ flowRunId: 'r1', status: RunStatusENUM.RUNNING, error: null })
-      .mockResolvedValueOnce({ flowRunId: 'r1', status: RunStatusENUM.SUCCEEDED, error: null });
-    const out = await waitForRunTool.handler({ flowRunId: 'r1', timeoutMs: 5000 }, buildCtx(get));
+    const get = jest.fn().mockResolvedValueOnce({ flowRunId: 'r1', status: RunStatusENUM.RUNNING, error: null }).mockResolvedValueOnce({ flowRunId: 'r1', status: RunStatusENUM.SUCCEEDED, error: null });
+    const out = (await waitForRunTool.handler({ flowRunId: 'r1', timeoutMs: 5000 }, buildCtx(get))) as {
+      flowRunId: string;
+      status: string;
+      finished: boolean;
+      hasError: boolean;
+      timedOut: boolean;
+    };
     expect(out.finished).toBe(true);
     expect(out.status).toBe(RunStatusENUM.SUCCEEDED);
     expect(get).toHaveBeenCalledTimes(2);

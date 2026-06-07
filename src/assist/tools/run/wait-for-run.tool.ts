@@ -35,7 +35,7 @@ export const waitForRunTool: AssistToolDefinition<z.infer<typeof inputSchema>, O
     const deadline = Date.now() + timeoutMs;
     for (;;) {
       const r = await ctx.services.runsQuery.get(ctx.organizationId, args.flowRunId);
-      const status = r.status as unknown as RunStatusENUM;
+      const status = r.status;
       if (TERMINAL.has(status)) {
         return { flowRunId: r.flowRunId, status: r.status, finished: true, hasError: !!r.error, timedOut: false };
       }

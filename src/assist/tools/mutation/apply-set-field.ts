@@ -5,9 +5,18 @@ import type { AssistToolWorkingFlowData } from '../types.js';
 
 const logger = new Logger('ApplySetField');
 
-interface ManifestInput { name: string; type: InputTypeENUM; options?: readonly string[]; }
-interface ManifestEntry { componentId: string; inputs: ManifestInput[]; }
-interface ComponentsLike { listManifests: () => ManifestEntry[]; }
+interface ManifestInput {
+  name: string;
+  type: InputTypeENUM;
+  options?: readonly string[];
+}
+interface ManifestEntry {
+  componentId: string;
+  inputs: ManifestInput[];
+}
+interface ComponentsLike {
+  listManifests: () => ManifestEntry[];
+}
 
 function isVarRef(v: unknown): v is { variableName: string } {
   return typeof v === 'object' && v !== null && typeof (v as { variableName?: unknown }).variableName === 'string';
@@ -137,11 +146,7 @@ function reconcileToManifest(input: ManifestInput, fieldName: string, value: unk
  * tool_error) on a secret-shaped value, unknown vertex, unknown field, or type
  * mismatch. Mutates `workingFlowData` in place.
  */
-export function applySetField(
-  workingFlowData: AssistToolWorkingFlowData,
-  components: unknown,
-  args: { vertexId: string; fieldName: string; value: unknown },
-): { applied: true } {
+export function applySetField(workingFlowData: AssistToolWorkingFlowData, components: unknown, args: { vertexId: string; fieldName: string; value: unknown }): { applied: true } {
   if (typeof args.value === 'string' && looksLikeSecret(args.value)) {
     throw new Error('Value looks like a secret. Use request_user_input with kind: secret to capture this value via the encrypted form path.');
   }

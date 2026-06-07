@@ -8,7 +8,9 @@ export interface AssistAutonomyCaps {
 }
 export const DEFAULT_AUTONOMY_CAPS: AssistAutonomyCaps = { maxSelfDrivenRuns: 3, maxLoopWallClockMs: 120_000 };
 /** Org-config override deferred (B1). Returns the resolved default for now. */
-export function resolveAutonomyCaps(): AssistAutonomyCaps { return { ...DEFAULT_AUTONOMY_CAPS }; }
+export function resolveAutonomyCaps(): AssistAutonomyCaps {
+  return { ...DEFAULT_AUTONOMY_CAPS };
+}
 
 export interface SelfDrivenRunAssessment {
   /** test-mode run_flow calls since the last fresh USER text message (history + current turn). */
@@ -24,7 +26,7 @@ function isTestRunFlowBlock(b: AssistMessageBlock): boolean {
 }
 
 function blockTimeMs(m: AssistMessage): number {
-  return m.createdAt instanceof Date ? m.createdAt.getTime() : new Date(m.createdAt as unknown as string).getTime();
+  return m.createdAt instanceof Date ? m.createdAt.getTime() : new Date(m.createdAt).getTime();
 }
 
 /**
