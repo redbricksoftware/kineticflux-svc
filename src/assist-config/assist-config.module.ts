@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AssistOrgConfig, AssistPlatformConfig, Organization, SecretRef } from '@kineticflux/shared-dto';
+import { AssistUserConfig } from './entities/assist-user-config.entity.js';
 import { CostModule } from '../cost/cost.module.js';
 import { SecretRefsModule } from '../secretRefs/secretRefs.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
@@ -10,7 +11,7 @@ import { AssistConfigService } from './services/assist-config.service.js';
 import { AssistModelRegistryService } from './services/assist-model-registry.service.js';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([AssistPlatformConfig, AssistOrgConfig, Organization, SecretRef]), TypeOrmModule.forFeature([AssistPlatformConfig, AssistOrgConfig, Organization, SecretRef], 'read'), SecretRefsModule, CostModule],
+  imports: [TypeOrmModule.forFeature([AssistPlatformConfig, AssistOrgConfig, AssistUserConfig, Organization, SecretRef]), TypeOrmModule.forFeature([AssistPlatformConfig, AssistOrgConfig, AssistUserConfig, Organization, SecretRef], 'read'), SecretRefsModule, CostModule],
   providers: [AssistConfigService, AssistModelRegistryService, KFEventEmitterV2],
   controllers: [AssistPlatformConfigController, AssistOrgConfigController],
   exports: [AssistConfigService],
