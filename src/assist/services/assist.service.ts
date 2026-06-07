@@ -618,6 +618,12 @@ export class AssistService {
             // emitted the SSE event; we mirror the form-deferral teardown here:
             // persist any pre-suspend workingFlowData mutations (so the resume turn
             // doesn't reload a stale graph) then finalize + exit the turn.
+            // T2: intentionally NO assistUndo.captureIfChanged here — a suspended
+            // turn is not complete. If it already mutated the graph, the prior
+            // snapshot's postGraphHash no longer matches the now-further-mutated
+            // draft, so getAvailability fail-closes to { available:false } and undo
+            // is hidden until the next completed turn. Do not "fix" this into a
+            // capture call: it would offer undo for a half-finished turn.
             await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id);
             await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, sink);
             return;

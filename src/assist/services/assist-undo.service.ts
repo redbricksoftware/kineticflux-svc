@@ -57,6 +57,12 @@ export class AssistUndoService {
     return { available: true, messageId: snap.messageId, preGraph: snap.preGraph, currentGraph };
   }
 
+  // Known, accepted TOCTOU: the hash re-check below and the subsequent updateData
+  // are not transactional. A concurrent turn/edit landing in that sub-ms window
+  // could let undo write preGraph over newer state. The single-slot-per-conversation
+  // model + 409-on-mismatch keep the blast radius to a confusing UX state (never
+  // data loss or cross-org access), so a row lock is disproportionate pre-launch.
+  // Revisit if concurrent editing of one flow becomes real.
   async undoLastChange(orgId: string, flowId: string, actorUserId: string): Promise<AssistUndoResultDTO> {
     const conv = await this.convRepoRead.findOne({ where: { organizationId: orgId, flowId, archived: false } });
     const snap = conv ? await this.snapRepo.findOne({ where: { conversationId: conv.id, organizationId: orgId } }) : null;
