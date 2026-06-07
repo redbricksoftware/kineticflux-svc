@@ -16,6 +16,7 @@ import { ArtifactDedupeIndex1780235872000 } from './1780235872000-ArtifactDedupe
 import { FlowVersionsDataNodesGinIndex1780235873000 } from './1780235873000-FlowVersionsDataNodesGinIndex.js';
 import { ImpersonationReasonVarchar500_1780235874000 } from './1780235874000-ImpersonationReasonVarchar500.js';
 import { AddAssistRunTrigger1780235875000 } from './1780235875000-AddAssistRunTrigger.js';
+import { AddFlowVersionInterface1780235876000 } from './1780235876000-AddFlowVersionInterface.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -42,4 +43,5 @@ export const MIGRATIONS = [
   FlowVersionsDataNodesGinIndex1780235873000,
   ImpersonationReasonVarchar500_1780235874000,
   AddAssistRunTrigger1780235875000,
+  AddFlowVersionInterface1780235876000,
 ];
