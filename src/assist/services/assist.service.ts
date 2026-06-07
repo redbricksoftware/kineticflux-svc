@@ -58,14 +58,9 @@ function normalizePerms(p?: PermissionENUM | PermissionENUM[]): PermissionENUM[]
 
 const MAX_DISPATCH_LOOPS = 12; // safety cap on tool-call back-and-forth per turn
 
-// Phase 1 conversation history hard cap.
-// Rationale: Claude's context window is large (200K tokens) but long
-// conversations accumulate cost and risk hitting it. N=40 gives ~20 back-and-
-// forth turns before the user is prompted to reset. Phase 2 replaces this with
-// Anthropic SDK auto-compaction. The soft warning threshold (35) appends a
-// hint to the system prompt encouraging a reset before the hard cap fires.
-const HISTORY_HARD_CAP = 40;
-const HISTORY_SOFT_WARN_THRESHOLD = 35;
+// Conversation history length is now managed by AssistCompactionService (rolling
+// summarization at the COMPACT_TRIGGER threshold) — the old hard-cap slice +
+// reset-nag (HISTORY_HARD_CAP / HISTORY_SOFT_WARN_THRESHOLD) were removed in T3.
 
 // ─── Cross-module service contracts (string-token DI to avoid circular imports)
 
