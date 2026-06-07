@@ -12,7 +12,7 @@ export class Conversations1780235876000 implements MigrationInterface {
     // ── conversations ──
     await queryRunner.query(`
       CREATE TABLE IF NOT EXISTS "conversations" (
-        "conversationId" uuid PRIMARY KEY,
+        "conversationId" uuid PRIMARY KEY DEFAULT uuidv7(),
         "organizationId" uuid NOT NULL,
         "flowId" uuid NOT NULL,
         "sessionId" text NOT NULL,
@@ -30,7 +30,7 @@ export class Conversations1780235876000 implements MigrationInterface {
     // ── conversation_messages ──
     await queryRunner.query(`
       CREATE TABLE IF NOT EXISTS "conversation_messages" (
-        "conversationMessageId" uuid PRIMARY KEY,
+        "conversationMessageId" uuid PRIMARY KEY DEFAULT uuidv7(),
         "organizationId" uuid NOT NULL,
         "conversationId" uuid NOT NULL REFERENCES "conversations"("conversationId") ON DELETE CASCADE,
         "flowRunId" uuid,
