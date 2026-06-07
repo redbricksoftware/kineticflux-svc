@@ -126,7 +126,7 @@ describe('AssistConfigService.resolveForOrg', () => {
 
   it('returns OK when PLATFORM_KEY and key set', async () => {
     const svc = build({ mode: AssistModeENUM.PLATFORM_KEY, platform: { apiKeyVaultPath: 'platform', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' }, org: null });
-    await expect(svc.resolveForOrg(orgId)).resolves.toEqual({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'plaintext-key', baseUrl: null });
+    await expect(svc.resolveForOrg(orgId)).resolves.toEqual({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'plaintext-key', baseUrl: null, source: 'platform' });
   });
 
   it('returns NOT_CONFIGURED when ORG_KEY but org row missing', async () => {
@@ -140,7 +140,7 @@ describe('AssistConfigService.resolveForOrg', () => {
       platform: null,
       org: { apiKeySecretRefId: 'sec-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' },
     });
-    await expect(svc.resolveForOrg(orgId)).resolves.toEqual({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'plaintext-key', baseUrl: null });
+    await expect(svc.resolveForOrg(orgId)).resolves.toEqual({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'plaintext-key', baseUrl: null, source: 'org' });
   });
 });
 
@@ -399,6 +399,7 @@ describe('AssistConfigService.resolveForOrg — Ollama', () => {
       modelId: 'gemma4:latest',
       apiKey: 'ollama',
       baseUrl: 'http://localhost:11434',
+      source: 'platform',
     });
     expect(vault.read).not.toHaveBeenCalled();
   });
@@ -453,6 +454,7 @@ describe('AssistConfigService.resolveForOrg — Ollama', () => {
       modelId: 'gemma4:latest',
       apiKey: 'ollama',
       baseUrl: 'http://localhost:11434',
+      source: 'org',
     });
     expect(vault.read).not.toHaveBeenCalled();
   });

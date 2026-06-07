@@ -254,6 +254,7 @@ const defaultOkResolver = fakeResolver({
   modelId: 'claude-opus-4-7',
   apiKey: 'sk-ant-test',
   baseUrl: null,
+  source: 'org',
 });
 
 // ─── Functional stubs for the deps greet/load/reset actually exercise ─────────
@@ -1624,7 +1625,7 @@ describe('AssistService — config resolver gates', () => {
   });
 
   it('uses the resolved modelId on the Anthropic stream call', async () => {
-    service.setAssistConfigForTest(fakeResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-sonnet-4-6', apiKey: 'sk-ant-test', baseUrl: null }));
+    service.setAssistConfigForTest(fakeResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-sonnet-4-6', apiKey: 'sk-ant-test', baseUrl: null, source: 'org' }));
     const streamSpy = jest.fn(() => asyncIterable([{ type: 'message_stop', usage: { input_tokens: 0, output_tokens: 0 } }]));
     const mockAnthropicInstance = { messages: { stream: streamSpy } };
     spyBuildClient(service, mockAnthropicInstance);
@@ -1635,7 +1636,7 @@ describe('AssistService — config resolver gates', () => {
 
   it('does not log apiKey length — only logs apiKeyPresent boolean (L6 security fix)', async () => {
     // SECURITY (audit L6): verify the log line never emits key-length metadata.
-    service.setAssistConfigForTest(fakeResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-ant-test-key', baseUrl: null }));
+    service.setAssistConfigForTest(fakeResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-ant-test-key', baseUrl: null, source: 'org' }));
     const streamSpy = jest.fn(() => asyncIterable([{ type: 'message_stop', usage: { input_tokens: 0, output_tokens: 0 } }]));
     spyBuildClient(service, { messages: { stream: streamSpy } });
     const logSpy = jest.spyOn((service as unknown as { logger: { log: jest.Mock } }).logger, 'log');
@@ -1924,6 +1925,7 @@ describe('AssistService — resolveOrThrow returns baseUrl for Ollama', () => {
         modelId: 'gemma4:latest',
         apiKey: 'ollama',
         baseUrl: 'http://localhost:11434',
+        source: 'org',
       }),
     } as unknown as AssistConfigService;
     svc.setAssistConfigForTest(fakeCfgSvc);

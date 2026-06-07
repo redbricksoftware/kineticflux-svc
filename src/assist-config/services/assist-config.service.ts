@@ -24,7 +24,7 @@ import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
 import { ASSIST_CONFIG_EVENTS } from '../events/assist-config.events.js';
 
-export type ResolvedAssistConfig = { status: 'DISABLED' } | { status: 'NOT_CONFIGURED'; reason: 'platform_key_not_set' | 'org_key_not_set' } | { status: 'OK'; provider: AssistProviderENUM; modelId: string; apiKey: string; baseUrl: string | null };
+export type ResolvedAssistConfig = { status: 'DISABLED' } | { status: 'NOT_CONFIGURED'; reason: 'platform_key_not_set' | 'org_key_not_set' } | { status: 'OK'; provider: AssistProviderENUM; modelId: string; apiKey: string; baseUrl: string | null; source: 'user' | 'org' | 'platform' };
 
 const MODE_RANK: Record<AssistModeENUM, number> = {
   [AssistModeENUM.DISABLED]: 0,
@@ -144,7 +144,7 @@ export class AssistConfigService {
         // DNS-resolving public-URL check (every env, no NODE_ENV gate) before
         // it leaves this resolver.
         await assertPublicUrlAsync(baseUrl, 'baseUrl');
-        return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey: 'ollama', baseUrl };
+        return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey: 'ollama', baseUrl, source: 'platform' };
       }
 
       if (!cfg.apiKeyVaultPath) return { status: 'NOT_CONFIGURED', reason: 'platform_key_not_set' };
@@ -154,7 +154,7 @@ export class AssistConfigService {
         actorId: 'assist-config-resolver',
         source: SecretAccessSourceENUM.SVC,
       });
-      return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey, baseUrl: null };
+      return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey, baseUrl: null, source: 'platform' };
     }
 
     // ORG_KEY
@@ -165,7 +165,7 @@ export class AssistConfigService {
       const baseUrl = cfg.baseUrl ?? 'http://localhost:11434';
       // SSRF guard (P0.4): see the PLATFORM_KEY branch above.
       await assertPublicUrlAsync(baseUrl, 'baseUrl');
-      return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey: 'ollama', baseUrl };
+      return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey: 'ollama', baseUrl, source: 'org' };
     }
 
     if (!cfg.apiKeySecretRefId) return { status: 'NOT_CONFIGURED', reason: 'org_key_not_set' };
@@ -178,7 +178,7 @@ export class AssistConfigService {
       actorId: 'assist-config-resolver',
       source: SecretAccessSourceENUM.SVC,
     });
-    return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey, baseUrl: null };
+    return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey, baseUrl: null, source: 'org' };
   }
 
   async updateOrgConfig(organizationId: string, actorUserId: string, actorPermissions: PermissionENUM[], body: UpdateAssistOrgConfigDTO): Promise<{ org: Organization; orgConfig: AssistOrgConfig | null }> {
