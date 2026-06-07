@@ -13,6 +13,7 @@ import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
+import { FlowIoTypeENUM } from '@kineticflux/shared-dto/enums/flowIo.enum';
 
 const DRAFT_VERSION_ID = 'draft-version-id';
 const PUB_VERSION_ID = 'pub-version-id';
@@ -791,6 +792,43 @@ describe('RunsEnqueueService', () => {
 
       const saved = savedFlowRun();
       expect(saved.seedOutputs).toBeNull();
+    });
+  });
+
+  describe('interface validation', () => {
+    const ORG = 'org-1';
+    const FLOW_ID = 'flow-1';
+
+    it('coerces + defaults inputs for a callable flow', async () => {
+      flowVersionReadRepo.findOne.mockResolvedValue(
+        buildVersion({
+          flowInterface: { callable: true, inputs: [{ name: 'count', type: FlowIoTypeENUM.NUMBER, required: true }], outputs: [], hash: 'h' },
+        }) as never,
+      );
+      await service.enqueue({ organizationId: ORG, flowId: FLOW_ID, triggeredBy: RunTriggerENUM.API, inputs: { count: '5' } });
+      // coerced: count '5' → 5
+      expect(mockTransactionEm.save).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ inputs: expect.objectContaining({ count: 5 }) }),
+      );
+    });
+
+    it('throws 422 and creates no run on a bad input', async () => {
+      flowVersionReadRepo.findOne.mockResolvedValue(
+        buildVersion({
+          flowInterface: { callable: true, inputs: [{ name: 'count', type: FlowIoTypeENUM.NUMBER, required: true }], outputs: [], hash: 'h' },
+        }) as never,
+      );
+      await expect(
+        service.enqueue({ organizationId: ORG, flowId: FLOW_ID, triggeredBy: RunTriggerENUM.API, inputs: { count: 'abc' } }),
+      ).rejects.toMatchObject({ status: 422, response: { code: 'FLOW_INPUT_VALIDATION_FAILED' } });
+      expect(mockTransactionEm.save).not.toHaveBeenCalled();
+    });
+
+    it('skips validation for a non-callable flow (back-compat)', async () => {
+      flowVersionReadRepo.findOne.mockResolvedValue(buildVersion({ flowInterface: null }) as never);
+      await service.enqueue({ organizationId: ORG, flowId: FLOW_ID, triggeredBy: RunTriggerENUM.WEBHOOK, inputs: { anything: true } });
+      expect(mockTransactionEm.save).toHaveBeenCalled();
     });
   });
 });

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { InjectQueue } from '@nestjs/bullmq';
-import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowRunKindENUM, FlowVersion, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
 import type { ComponentManifestDTO, FlowGraph } from '@kineticflux/shared-dto';
@@ -12,6 +12,7 @@ import { ArtifactValidationService } from '../../artifacts/services/artifact-val
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
+import { flowInterfaceInputsToZod } from '@kineticflux/shared-dto/utils/flowIoToZod';
 
 const MANIFEST_BY_ID: ReadonlyMap<string, ComponentManifestDTO> = new Map(ALL_MANIFESTS.map((m) => [m.componentId, m] as const));
 
@@ -187,6 +188,22 @@ export class RunsEnqueueService {
       throw new NotFoundException(`FlowVersion ${targetVersionId} not found.`);
     }
 
+    // Coercive interface validation: if the flow declares a typed I/O contract
+    // (callable=true), validate + coerce the caller's inputs against it now —
+    // before any transaction opens — so a mismatch returns 422 with no run created.
+    let effectiveInputs: Record<string, unknown> = (input.inputs as Record<string, unknown> | undefined) ?? {};
+    if (version.flowInterface?.callable) {
+      const parsed = flowInterfaceInputsToZod(version.flowInterface.inputs).safeParse(effectiveInputs);
+      if (!parsed.success) {
+        throw new UnprocessableEntityException({
+          code: 'FLOW_INPUT_VALIDATION_FAILED',
+          message: 'Run inputs do not match the flow interface',
+          errors: parsed.error.issues.map((i) => ({ field: i.path.join('.') || '(root)', message: i.message })),
+        });
+      }
+      effectiveInputs = parsed.data as Record<string, unknown>;
+    }
+
     // Budget gate: only enforce for flows that actually incur LLM/AI cost.
     if (graphHasCostIncurringComponent(version.data)) {
       await this.budgetGate.assertCanProceed(input.organizationId);
@@ -217,7 +234,7 @@ export class RunsEnqueueService {
         triggerId: input.triggerId ?? null,
         actorUserId: input.actorUserId,
         parentFlowRunId: input.parentFlowRunId,
-        inputs: input.inputs,
+        inputs: effectiveInputs,
         priorityTier: tier,
         maxRetries,
         timeoutSeconds: input.timeoutSeconds,
