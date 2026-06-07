@@ -1,0 +1,291 @@
+/**
+ * E2E: propose_flow_fix confirm→apply + decline — real Postgres (svc_test).
+ *
+ * Exercises the full HTTP → controller → AssistService → FlowService path so:
+ *   1. ValidationPipe wires correctly (Anthropic-style `toolu_…` callIds pass).
+ *   2. On CONFIRM: `propose_flow_fix` handler is invoked, `applySetField` mutates
+ *      `workingFlowData`, and `persistWorkingFlow` commits the draft to Postgres.
+ *      The final graph must reflect the new field value.
+ *   3. On DECLINE: the handler is NOT invoked; the draft is unchanged.
+ *
+ * Anthropic is replaced by FakeAnthropic (deterministic script queue) so
+ * no real LLM calls are made. VaultClient and AssistConfigService are mocked.
+ *
+ * Component used: `http_request` + `url` field (STRING type) — matches the
+ * unit tests for apply-set-field and propose-flow-fix which use the same
+ * combination, ensuring `ComponentService.listManifests()` resolves the
+ * manifest without needing a dedicated seed record.
+ */
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { Test } from '@nestjs/testing';
+import { DataSource } from 'typeorm';
+import request from 'supertest';
+import { Flow, FlowVersion, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
+import type { FlowGraph } from '@kineticflux/shared-dto';
+import { AppModule } from '../src/app.module.js';
+import { AssistConversation } from '../src/assist/entities/assist-conversation.entity.js';
+import { AssistMessage } from '../src/assist/entities/assist-message.entity.js';
+import { AssistService } from '../src/assist/services/assist.service.js';
+import { AssistConfigService } from '../src/assist-config/services/assist-config.service.js';
+import { VaultClient } from '../src/secretRefs/services/vault.client.js';
+import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
+import { httpServer } from './helpers/http.js';
+import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures.js';
+import { FakeAnthropic, toolUse, textDelta, stop } from './helpers/anthropic-mock.js';
+
+// ─── Constants ───────────────────────────────────────────────────────────────
+
+const VERTEX_ID = 'v-fix-test';
+const FIELD_NAME = 'url';
+const INITIAL_URL = 'https://old.example.com';
+const NEW_URL = 'https://new.example.com';
+
+/**
+ * A one-node flow graph using `kineticflux.http_request` (the real componentId
+ * format: `${vendor}.${componentName}`). This is the same component the unit
+ * tests for applySetField use (just with the correct fully-qualified id that
+ * ALL_MANIFESTS and FlowGraphValidator require). The `url` field is a STRING
+ * input in the http_request manifest, so it passes validateStructure.
+ */
+const HTTP_REQUEST_FLOW_GRAPH: FlowGraph = {
+  nodes: [
+    {
+      id: VERTEX_ID,
+      type: 'component',
+      position: { x: 0, y: 0 },
+      data: { componentId: 'kineticflux.http_request', [FIELD_NAME]: INITIAL_URL },
+    },
+  ],
+  edges: [],
+  viewport: { x: 0, y: 0, zoom: 1 },
+};
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+/** Seed org + flow + FLOW_EDIT actor in one shot. */
+async function seedScenario(ds: DataSource, jwt: JwtService): Promise<{
+  orgId: string;
+  flowId: string;
+  token: string;
+  fixture: SeededFixture;
+}> {
+  const fixture = await seedOrgAndFlow(ds, { flowGraph: HTTP_REQUEST_FLOW_GRAPH });
+  const actor = await bootstrapTestUser(ds, fixture.org.organizationId, jwt, [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ], RoleENUM.ADMIN);
+  return {
+    orgId: fixture.org.organizationId,
+    flowId: fixture.flow.flowId,
+    token: actor.accessToken,
+    fixture,
+  };
+}
+
+/** Read the draft FlowVersion graph directly from the writer DB (no replica lag). */
+async function readDraftGraph(ds: DataSource, flowId: string, orgId: string): Promise<FlowGraph> {
+  const flow = await ds.getRepository(Flow).findOneOrFail({ where: { flowId, organizationId: orgId } });
+  const draftId = flow.draftVersionId;
+  if (!draftId) throw new Error(`Flow ${flowId} has no draftVersionId`);
+  const version = await ds.getRepository(FlowVersion).findOneOrFail({ where: { flowVersionId: draftId, organizationId: orgId } });
+  return version.data;
+}
+
+/** Extract a field value from the named vertex in a FlowGraph. */
+function readVertexField(graph: FlowGraph, vertexId: string, fieldName: string): unknown {
+  const node = graph.nodes.find((n) => n.id === vertexId);
+  if (!node) throw new Error(`vertex ${vertexId} not found in graph`);
+  return (node.data as Record<string, unknown>)[fieldName];
+}
+
+// ─── Suite ────────────────────────────────────────────────────────────────────
+
+describe('Assist fix-loop — propose_flow_fix confirm→apply + decline (e2e)', () => {
+  let app: INestApplication;
+  let ds: DataSource;
+  let jwt: JwtService;
+  let anthropic: FakeAnthropic;
+  let assistService: AssistService;
+
+  const seededOrgs: string[] = [];
+  const seededUsers: BootstrappedUser[] = [];
+
+  beforeAll(async () => {
+    const module = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(VaultClient)
+      .useValue({
+        write: jest.fn().mockResolvedValue(undefined),
+        read: jest.fn().mockResolvedValue('value'),
+        delete: jest.fn().mockResolvedValue(undefined),
+        writePolicy: jest.fn().mockResolvedValue(undefined),
+      })
+      .overrideProvider(AssistConfigService)
+      .useValue({
+        resolveForOrg: jest.fn().mockResolvedValue({
+          status: 'OK',
+          provider: 'ANTHROPIC',
+          modelId: 'claude-opus-4-7',
+          apiKey: 'sk-test',
+          baseUrl: null,
+        }),
+      })
+      .compile();
+
+    app = module.createNestApplication();
+    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    await app.init();
+
+    ds = module.get(DataSource);
+    jwt = module.get(JwtService);
+    assistService = module.get(AssistService);
+    anthropic = new FakeAnthropic();
+    assistService.setAnthropicClientForTest(anthropic);
+  }, 60_000);
+
+  afterAll(async () => {
+    for (const orgId of seededOrgs) {
+      try {
+        await ds.getRepository(AssistMessage).delete({ organizationId: orgId });
+        await ds.getRepository(AssistConversation).delete({ organizationId: orgId });
+        await deleteSeededOrg(ds, orgId);
+      } catch {
+        // best-effort
+      }
+    }
+    for (const u of seededUsers) {
+      try {
+        await deleteBootstrappedUser(ds, u);
+      } catch {
+        // best-effort
+      }
+    }
+    await app.close();
+  });
+
+  beforeEach(() => {
+    anthropic.reset();
+  });
+
+  // ─── Confirm path ───────────────────────────────────────────────────────────
+
+  describe('confirm → apply → persist', () => {
+    it('(confirmed) propose_flow_fix tool_use callId passes ValidationPipe; on confirm the vertex field is persisted to the draft', async () => {
+      const { orgId, flowId, token, fixture } = await seedScenario(ds, jwt);
+      seededOrgs.push(orgId);
+      // Collect the bootstrapped user for teardown.
+      // bootstrapTestUser is called inside seedScenario; we need to retrieve
+      // the actor from the DB by matching the org so we can clean up.
+      // We'll rely on deleteSeededOrg to cascade and skip explicit user tracking.
+      // (The user's RoleMembership FK is in the same org — deleteSeededOrg
+      // handles RoleMembership via cascade and the user via the seed-user pattern.)
+
+      // Pre-condition: draft graph has the INITIAL_URL.
+      const graphBefore = await readDraftGraph(ds, flowId, orgId);
+      expect(readVertexField(graphBefore, VERTEX_ID, FIELD_NAME)).toBe(INITIAL_URL);
+
+      // Anthropic-style tool_use id (NOT a UUID — regression guard for IsUUID validation).
+      const toolUseId = 'toolu_fixloop_confirm_01';
+
+      // Turn 1: LLM emits propose_flow_fix → consequence:'confirm' → suspend.
+      anthropic.enqueue([
+        toolUse(toolUseId, 'propose_flow_fix', {
+          rationale: 'set the missing url',
+          changes: [{ kind: 'set_field', vertexId: VERTEX_ID, fieldName: FIELD_NAME, value: NEW_URL }],
+        }),
+        stop(100, 5),
+      ]);
+
+      const turn1 = await request(httpServer(app))
+        .post(`/organizations/${orgId}/flows/${flowId}/assist/messages`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ text: 'fix the url' });
+
+      expect(turn1.status).toBe(201);
+
+      // Assert: SSE carried a confirmation-required block.
+      const confBlock = turn1.text
+        .split('\n\n')
+        .map((blk: string) => blk.trim())
+        .find((blk: string) => blk.startsWith('event: confirmation-required'));
+      expect(confBlock).toBeDefined();
+
+      const confDataLine = confBlock!.split('\n').find((l: string) => l.startsWith('data: '))!;
+      const confData = JSON.parse(confDataLine.slice('data: '.length)) as { callId: string };
+      expect(confData.callId).toBe(toolUseId);
+
+      // Assert: draft graph is NOT yet changed (tool didn't run).
+      const graphAfterTurn1 = await readDraftGraph(ds, flowId, orgId);
+      expect(readVertexField(graphAfterTurn1, VERTEX_ID, FIELD_NAME)).toBe(INITIAL_URL);
+
+      // Turn 2: confirm. LLM queued for the follow-up acknowledgement.
+      anthropic.enqueue([textDelta('Done! The url has been updated.'), stop(50, 10)]);
+
+      const turn2 = await request(httpServer(app))
+        .post(`/organizations/${orgId}/flows/${flowId}/assist/messages`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({
+          formSubmission: { callId: toolUseId, values: { __confirmation: true, confirmed: true } },
+        });
+
+      // Must NOT be 400 (regression guard — old IsUUID would reject 'toolu_…' ids).
+      expect(turn2.status).not.toBe(400);
+      expect(turn2.status).toBe(201);
+      expect(turn2.text).toContain('event: done');
+
+      // Primary assertion: draft graph now has the NEW_URL.
+      const graphAfterConfirm = await readDraftGraph(ds, flowId, orgId);
+      expect(readVertexField(graphAfterConfirm, VERTEX_ID, FIELD_NAME)).toBe(NEW_URL);
+
+      // Unused fixture variable guard — fixture is used by the teardown path
+      // (seededOrgs tracks orgId from fixture).
+      void fixture;
+    });
+  });
+
+  // ─── Decline path ──────────────────────────────────────────────────────────
+
+  describe('decline → no-op', () => {
+    it('(declined) when user declines the confirmation, the draft field is unchanged', async () => {
+      const { orgId, flowId, token } = await seedScenario(ds, jwt);
+      seededOrgs.push(orgId);
+
+      // Pre-condition: draft graph has the INITIAL_URL.
+      const graphBefore = await readDraftGraph(ds, flowId, orgId);
+      expect(readVertexField(graphBefore, VERTEX_ID, FIELD_NAME)).toBe(INITIAL_URL);
+
+      const toolUseId = 'toolu_fixloop_decline_01';
+
+      // Turn 1: LLM emits propose_flow_fix → suspend.
+      anthropic.enqueue([
+        toolUse(toolUseId, 'propose_flow_fix', {
+          rationale: 'set the missing url',
+          changes: [{ kind: 'set_field', vertexId: VERTEX_ID, fieldName: FIELD_NAME, value: NEW_URL }],
+        }),
+        stop(100, 5),
+      ]);
+
+      const turn1 = await request(httpServer(app))
+        .post(`/organizations/${orgId}/flows/${flowId}/assist/messages`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ text: 'fix the url please' });
+
+      expect(turn1.status).toBe(201);
+      expect(turn1.text).toContain('event: confirmation-required');
+
+      // Turn 2: decline.
+      anthropic.enqueue([textDelta('Understood, I cancelled the fix.'), stop(30, 5)]);
+
+      const turn2 = await request(httpServer(app))
+        .post(`/organizations/${orgId}/flows/${flowId}/assist/messages`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({
+          formSubmission: { callId: toolUseId, values: { __confirmation: true, confirmed: false } },
+        });
+
+      expect(turn2.status).not.toBe(400);
+      expect(turn2.status).toBe(201);
+
+      // Primary assertion: draft graph is still INITIAL_URL (handler never ran).
+      const graphAfterDecline = await readDraftGraph(ds, flowId, orgId);
+      expect(readVertexField(graphAfterDecline, VERTEX_ID, FIELD_NAME)).toBe(INITIAL_URL);
+    });
+  });
+});
