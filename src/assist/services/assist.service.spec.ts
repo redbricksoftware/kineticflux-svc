@@ -24,6 +24,7 @@ import type { RunsQueryService } from '../../runs/services/runsQuery.service.js'
 import type { RunsRerunService } from '../../runs/services/runsRerun.service.js';
 import type { RunsCancelService } from '../../runs/services/runsCancel.service.js';
 import type { RunInspectorService } from '../../runs/services/runInspector.service.js';
+import type { AssistUndoService } from './assist-undo.service.js';
 
 // A minimal Anthropic-client stand-in: only `messages.stream` is exercised.
 interface AnthropicLike {
@@ -122,11 +123,18 @@ type ComponentAIMetadataServiceP = P[13];
 type ConnectorInstanceServiceP = P[14];
 type ConnectorRegistryServiceP = P[16];
 
-// Constructs a fully-stubbed AssistService (all 24 deps null) for tests that only
+// Constructs a fully-stubbed AssistService (all 25 deps null) for tests that only
 // exercise buildClient / resolveOrThrow with a per-test injected config.
 function newStubSvc(): SvcWithSpies {
-  const nulls = Array.from({ length: 24 }, () => null) as unknown as ConstructorParameters<typeof AssistService>;
+  const nulls = Array.from({ length: 25 }, () => null) as unknown as ConstructorParameters<typeof AssistService>;
   return new AssistService(...nulls) as unknown as SvcWithSpies;
+}
+
+function fakeAssistUndoService(): AssistUndoService {
+  return {
+    captureIfChanged: jest.fn().mockResolvedValue(undefined),
+    clearForConversation: jest.fn().mockResolvedValue(undefined),
+  } as unknown as AssistUndoService;
 }
 
 function makeCache(): PricingCacheService {
@@ -333,6 +341,7 @@ describe('AssistService — greet/load/reset', () => {
       null as unknown as RunsRerunService,
       null as unknown as RunsCancelService,
       null as unknown as RunInspectorService,
+      fakeAssistUndoService(),
     );
   });
 
@@ -401,6 +410,7 @@ describe('AssistService — greet/load/reset', () => {
         null as unknown as RunsRerunService,
         null as unknown as RunsCancelService,
         null as unknown as RunInspectorService,
+        fakeAssistUndoService(),
       );
 
       // First greet creates the conversation.
@@ -462,6 +472,7 @@ describe('AssistService — greet/load/reset', () => {
         null as unknown as RunsRerunService,
         null as unknown as RunsCancelService,
         null as unknown as RunInspectorService,
+        fakeAssistUndoService(),
       );
       await expect(svcWithReject.loadConversation('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
     });
@@ -495,6 +506,7 @@ describe('AssistService — greet/load/reset', () => {
         null as unknown as RunsRerunService,
         null as unknown as RunsCancelService,
         null as unknown as RunInspectorService,
+        fakeAssistUndoService(),
       );
       await expect(svcWithReject.loadConversation('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
       expect(localRepos.conversations).toHaveLength(0);
@@ -536,6 +548,7 @@ describe('AssistService — greet/load/reset', () => {
         null as unknown as RunsRerunService,
         null as unknown as RunsCancelService,
         null as unknown as RunInspectorService,
+        fakeAssistUndoService(),
       );
       await expect(svcWithReject.reset('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
     });
@@ -569,6 +582,7 @@ describe('AssistService — greet/load/reset', () => {
         null as unknown as RunsRerunService,
         null as unknown as RunsCancelService,
         null as unknown as RunInspectorService,
+        fakeAssistUndoService(),
       );
       await expect(svcWithReject.reset('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
       expect(localRepos.conversations).toHaveLength(0);
@@ -611,6 +625,7 @@ function abortingStream(sink: { close: () => void }, preYield?: unknown): AsyncI
 describe('AssistService — sendUserMessage', () => {
   let svc: AssistServiceType;
   let repos: ReturnType<typeof fakeRepoFactory>;
+  let assistUndoMock: AssistUndoService;
   const events: Array<{ name: string; payload: unknown }> = [];
   const eventEmitter = {
     emit: (name: string, payload: unknown) => {
@@ -662,6 +677,7 @@ describe('AssistService — sendUserMessage', () => {
     };
 
     const failOpenBudgetGate = { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
+    assistUndoMock = fakeAssistUndoService();
     svc = new AssistService(
       repos.conv as unknown as Repository<AssistConversation>,
       repos.conv as unknown as Repository<AssistConversation>,
@@ -687,6 +703,7 @@ describe('AssistService — sendUserMessage', () => {
       null as unknown as RunsRerunService,
       null as unknown as RunsCancelService,
       null as unknown as RunInspectorService,
+      assistUndoMock,
     );
     // Stub buildClient so tests control the Anthropic SDK mock without network.
     spyBuildClient(svc, anthropicMock);
@@ -708,6 +725,30 @@ describe('AssistService — sendUserMessage', () => {
     const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
     expect(assistantMsg).toMatchObject({ inputTokens: 100, outputTokens: 5, cacheCreationTokens: 12, cacheReadTokens: 80 });
     expect(sink.events.at(-1)?.type).toBe('done');
+  });
+
+  // T2: undo snapshot captured on every normal-completion turn (the no-mutation
+  // case is a no-op inside captureIfChanged, but the call itself always fires).
+  it('T2: captureIfChanged called once on the normal-completion path', async () => {
+    anthropicMock.messages.stream.mockReturnValueOnce(
+      asyncIterable([
+        { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Done!' } },
+        { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 3 } },
+      ]),
+    );
+    const sink = fakeSink();
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'add a node' }, sink);
+    expect(sink.events.at(-1)?.type).toBe('done');
+    // captureIfChanged is called exactly once after the normal-completion persistWorkingFlow.
+    expect(assistUndoMock.captureIfChanged).toHaveBeenCalledTimes(1);
+    expect(assistUndoMock.captureIfChanged).toHaveBeenCalledWith(
+      'org-1',
+      'flow-1',
+      expect.any(String), // conv.id
+      expect.any(String), // assistantMsg.id
+      expect.anything(),  // preTurnGraph
+      expect.anything(),  // workingFlowData (post-turn graph)
+    );
   });
 
   it('on mid-stream client disconnect, finalizes the placeholder with the partial text (no orphaned empty row)', async () => {
@@ -811,6 +852,7 @@ describe('AssistService — sendUserMessage', () => {
       null as unknown as RunsRerunService,
       null as unknown as RunsCancelService,
       null as unknown as RunInspectorService,
+      fakeAssistUndoService(),
     );
     spyBuildClient(svc2, anthropicMock);
     const sink = fakeSink();
@@ -1316,6 +1358,7 @@ describe('AssistService — outputSchema dispatch validation', () => {
       null as unknown as RunsRerunService,
       null as unknown as RunsCancelService,
       null as unknown as RunInspectorService,
+      fakeAssistUndoService(),
     );
 
     const anthropicMock2 = {
@@ -1436,6 +1479,7 @@ describe('AssistService — tool-result redaction (P0.1 Phase 2)', () => {
       null as unknown as RunsRerunService,
       null as unknown as RunsCancelService,
       null as unknown as RunInspectorService,
+      fakeAssistUndoService(),
     );
 
     const anthropicMockResult = {
@@ -1541,6 +1585,7 @@ describe('AssistService — config resolver gates', () => {
       null as unknown as RunsRerunService,
       null as unknown as RunsCancelService,
       null as unknown as RunInspectorService,
+      fakeAssistUndoService(),
     );
   });
 
@@ -1656,6 +1701,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
       null as unknown as RunsRerunService,
       null as unknown as RunsCancelService,
       null as unknown as RunInspectorService,
+      fakeAssistUndoService(),
     );
     spyBuildClient(svc, anthropicMock);
     return svc;
@@ -1961,6 +2007,7 @@ describe('AssistService — per-turn permission cache (Task 5)', () => {
       null as unknown as RunsRerunService,
       null as unknown as RunsCancelService,
       null as unknown as RunInspectorService,
+      fakeAssistUndoService(),
     );
 
     const anthropicMockPerms = {
@@ -2059,6 +2106,7 @@ describe('AssistService — per-tool RBAC gate (Task 6)', () => {
         null as unknown as RunsRerunService,
         null as unknown as RunsCancelService,
         null as unknown as RunInspectorService,
+        fakeAssistUndoService(),
       );
       return { localSvc, repos };
     });
@@ -2189,6 +2237,7 @@ describe('AssistService — getOrCreateActive uses the writer (ASMISC-3)', () =>
       null as unknown as RunsRerunService,
       null as unknown as RunsCancelService,
       null as unknown as RunInspectorService,
+      fakeAssistUndoService(),
     );
 
     // greet() → getOrCreateActive() → findOne on the WRITER
@@ -2277,6 +2326,7 @@ describe('AssistService — consequence confirmation gate (U4)', () => {
       null as unknown as RunsRerunService,
       null as unknown as RunsCancelService,
       null as unknown as RunInspectorService,
+      fakeAssistUndoService(),
     );
     return { localSvc, repos };
   }
@@ -2528,6 +2578,7 @@ describe('AssistService — autonomy backstop gate (B1)', () => {
       null as unknown as RunsRerunService,
       null as unknown as RunsCancelService,
       null as unknown as RunInspectorService,
+      fakeAssistUndoService(),
     );
 
     // Fake LLM: emits run_flow{mode:'test'} 4 times (one per loop iteration).

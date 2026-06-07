@@ -45,6 +45,7 @@ import { RunsCancelService } from '../../runs/services/runsCancel.service.js';
 import { RunInspectorService } from '../../runs/services/runInspector.service.js';
 import { resolveAutonomyCaps, assessSelfDrivenRuns, isOverAutonomyCap } from './assist-autonomy-caps.js';
 import { MUTATION_TOOL_NAMES } from './mutation-tool-names.js';
+import { AssistUndoService } from './assist-undo.service.js';
 
 /**
  * Normalize the optional `requiredPermissions` field on a tool definition
@@ -160,6 +161,7 @@ export class AssistService {
     private readonly runsRerun: RunsRerunService,
     private readonly runsCancel: RunsCancelService,
     private readonly runInspector: RunInspectorService,
+    private readonly assistUndo: AssistUndoService,
   ) {}
 
   // ─── public API: greet / loadConversation / reset ────────────────────────────
@@ -241,6 +243,7 @@ export class AssistService {
     });
     if (active) {
       await this.convRepo.save({ ...active, archived: true } as AssistConversation);
+      await this.assistUndo.clearForConversation(orgId, active.id);
       this.events.emit(ASSIST_EVENTS.CONVERSATION_RESET, {
         conversationId: active.id,
         organizationId: orgId,
@@ -283,6 +286,8 @@ export class AssistService {
     this.logger.log(`sendUserMessage: conversation=${conv.id}`);
     const flow = await this.flowsService.getById(orgId, flowId);
     const workingFlowData = JSON.parse(JSON.stringify(flow.data ?? { nodes: [], edges: [] })) as AssistToolWorkingFlowData;
+    // T2: untouched pre-turn graph for the undo snapshot (mutation tools never touch this clone).
+    const preTurnGraph = JSON.parse(JSON.stringify(flow.data ?? { nodes: [], edges: [] })) as FlowGraph;
 
     // Compute the actor's permissions ONCE per turn (not per tool call). This is
     // the RBAC spine: tool handlers call svc services directly, bypassing the
@@ -667,6 +672,9 @@ export class AssistService {
 
       // Loop ended without deferral. Persist mutated flow if changed.
       await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id);
+      // T2: snapshot the pre-turn graph for one-click undo (no-op when the turn
+      // didn't change the graph — captureIfChanged hash-compares pre vs post).
+      await this.assistUndo.captureIfChanged(orgId, flowId, conv.id, assistantMsg.id, preTurnGraph, workingFlowData as FlowGraph);
       await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, sink);
     } finally {
       // ASMISC-2-GAP2: free the pre-turn reservation now that the turn has
