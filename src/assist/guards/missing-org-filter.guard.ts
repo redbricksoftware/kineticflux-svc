@@ -21,6 +21,7 @@ export class MissingOrgFilterError extends Error {
 export const TENANT_SCOPED_TABLES = [
   'assist_conversations',
   'assist_messages',
+  'assist_undo_snapshots',
   'flows',
   'flow_runs',
   'flow_secret_bindings',
