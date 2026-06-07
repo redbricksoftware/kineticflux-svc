@@ -1,0 +1,88 @@
+import { ConflictException } from '@nestjs/common';
+import { AssistUndoService } from './assist-undo.service.js';
+import { stableGraphHash } from './stable-graph-hash.js';
+import type { FlowGraph } from '@kineticflux/shared-dto';
+
+const ORG = '00000000-0000-0000-0000-0000000000aa';
+const FLOW = '00000000-0000-0000-0000-0000000000bb';
+const CONV = '00000000-0000-0000-0000-0000000000cc';
+const MSG = '00000000-0000-0000-0000-0000000000dd';
+const pre = { nodes: [{ id: 'n1' }], edges: [] } as unknown as FlowGraph;
+const post = { nodes: [{ id: 'n1' }, { id: 'n2' }], edges: [] } as unknown as FlowGraph;
+
+function build() {
+  const snapRows = new Map<string, Record<string, unknown>>();
+  const snapRepo = {
+    upsert: jest.fn(async (row: Record<string, unknown>) => { snapRows.set(String(row.conversationId), row); }),
+    findOne: jest.fn(async ({ where }: { where: { conversationId: string } }) => snapRows.get(where.conversationId) ?? null),
+    delete: jest.fn(async ({ conversationId }: { conversationId: string }) => { snapRows.delete(conversationId); }),
+  };
+  const convRepoRead = { findOne: jest.fn(async () => ({ id: CONV, organizationId: ORG, flowId: FLOW, archived: false })) };
+  let draft: FlowGraph = post;
+  const flows = {
+    getById: jest.fn(async () => ({ id: FLOW, data: draft, basedOnTemplateId: null })),
+    updateData: jest.fn(async (_o: string, _f: string, data: FlowGraph) => { draft = data; }),
+  };
+  const events = { emit: jest.fn() };
+  const svc = new AssistUndoService(snapRepo as never, convRepoRead as never, flows as never, events as never);
+  return { svc, snapRepo, convRepoRead, flows, events, setDraft: (g: FlowGraph) => { draft = g; }, snapRows };
+}
+
+describe('AssistUndoService', () => {
+  it('captureIfChanged upserts when pre != post', async () => {
+    const h = build();
+    await h.svc.captureIfChanged(ORG, FLOW, CONV, MSG, pre, post);
+    expect(h.snapRepo.upsert).toHaveBeenCalledTimes(1);
+    expect(h.snapRows.get(CONV)).toMatchObject({ conversationId: CONV, organizationId: ORG, flowId: FLOW, messageId: MSG, postGraphHash: stableGraphHash(post) });
+  });
+
+  it('captureIfChanged is a no-op when the graph is unchanged', async () => {
+    const h = build();
+    await h.svc.captureIfChanged(ORG, FLOW, CONV, MSG, pre, pre);
+    expect(h.snapRepo.upsert).not.toHaveBeenCalled();
+  });
+
+  it('captureIfChanged never throws (best-effort)', async () => {
+    const h = build();
+    h.snapRepo.upsert.mockRejectedValueOnce(new Error('db down'));
+    await expect(h.svc.captureIfChanged(ORG, FLOW, CONV, MSG, pre, post)).resolves.toBeUndefined();
+  });
+
+  it('getAvailability returns available with preGraph + currentGraph when draft hash matches', async () => {
+    const h = build();
+    await h.svc.captureIfChanged(ORG, FLOW, CONV, MSG, pre, post); // draft == post
+    const a = await h.svc.getAvailability(ORG, FLOW);
+    expect(a).toEqual({ available: true, messageId: MSG, preGraph: pre, currentGraph: post });
+  });
+
+  it('getAvailability returns { available:false } after a hand-edit (hash mismatch)', async () => {
+    const h = build();
+    await h.svc.captureIfChanged(ORG, FLOW, CONV, MSG, pre, post);
+    h.setDraft({ nodes: [{ id: 'n1' }, { id: 'n2' }, { id: 'n3-manual' }], edges: [] } as unknown as FlowGraph);
+    expect(await h.svc.getAvailability(ORG, FLOW)).toEqual({ available: false });
+  });
+
+  it('undoLastChange writes preGraph, deletes the snapshot, emits FLOW_MUTATED', async () => {
+    const h = build();
+    await h.svc.captureIfChanged(ORG, FLOW, CONV, MSG, pre, post);
+    const r = await h.svc.undoLastChange(ORG, FLOW, 'user-1');
+    expect(r).toEqual({ revertedGraph: pre });
+    expect(h.flows.updateData).toHaveBeenCalledWith(ORG, FLOW, pre, 'user-1');
+    expect(h.snapRows.get(CONV)).toBeUndefined();
+    expect(h.events.emit).toHaveBeenCalled();
+  });
+
+  it('undoLastChange 409s + deletes the snapshot when the draft changed since', async () => {
+    const h = build();
+    await h.svc.captureIfChanged(ORG, FLOW, CONV, MSG, pre, post);
+    h.setDraft({ nodes: [{ id: 'n1' }, { id: 'n2' }, { id: 'manual' }], edges: [] } as unknown as FlowGraph);
+    await expect(h.svc.undoLastChange(ORG, FLOW, 'user-1')).rejects.toBeInstanceOf(ConflictException);
+    expect(h.snapRows.get(CONV)).toBeUndefined(); // invalid snapshot pruned
+    expect(h.flows.updateData).not.toHaveBeenCalled();
+  });
+
+  it('undoLastChange 409s when there is no snapshot', async () => {
+    const h = build();
+    await expect(h.svc.undoLastChange(ORG, FLOW, 'user-1')).rejects.toBeInstanceOf(ConflictException);
+  });
+});

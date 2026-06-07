@@ -25,6 +25,7 @@ import { AssistConversation } from './entities/assist-conversation.entity.js';
 import { AssistMessage } from './entities/assist-message.entity.js';
 import { AssistUndoSnapshot } from './entities/assist-undo-snapshot.entity.js';
 import { AssistService } from './services/assist.service.js';
+import { AssistUndoService } from './services/assist-undo.service.js';
 import { AssistStreamService } from './services/assist-stream.service.js';
 import { CanvasSummaryService } from './services/canvas-summary.service.js';
 import { CostCalculatorService } from './services/cost-calculator.service.js';
@@ -55,6 +56,7 @@ import { SecretFromFormService } from './services/secret-from-form.service.js';
     FlowTemplateContextService,
     AssistStreamService,
     AssistService,
+    AssistUndoService,
     SecretFromFormService,
     // String-token bindings: AssistService injects cross-module services via
     // these tokens so the dependency edges live only in the module config —
@@ -68,6 +70,6 @@ import { SecretFromFormService } from './services/secret-from-form.service.js';
     { provide: 'ConnectorInstanceService', useExisting: ConnectorInstanceService },
     { provide: 'ConnectorRegistryService', useExisting: ConnectorRegistryService },
   ],
-  exports: [CostCalculatorService, CanvasSummaryService, FlowTemplateContextService, AssistStreamService, AssistService],
+  exports: [CostCalculatorService, CanvasSummaryService, FlowTemplateContextService, AssistStreamService, AssistService, AssistUndoService],
 })
 export class AssistModule {}
