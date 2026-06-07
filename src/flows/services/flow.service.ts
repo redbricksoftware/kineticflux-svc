@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException, PayloadTooLargeException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { type ComponentManifestDTO, type ComponentNodeData, COMPONENT_NODE_TYPE, CreateFlowDTO, Flow, FlowVersion, type FlowGraph, FlowRowDTO, FlowSecretBinding, InputTypeENUM, SecretRef, UpdateFlowDTO } from '@kineticflux/shared-dto';
+import { type ComponentManifestDTO, type ComponentNodeData, COMPONENT_NODE_TYPE, CreateFlowDTO, Flow, FlowVersion, type FlowGraph, FlowRowDTO, FlowSecretBinding, InputTypeENUM, SecretRef, UpdateFlowDTO, type FlowInterfaceDTO } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { DataSource, EntityManager, Repository, In } from 'typeorm';
 import { getFlowSizeLimits } from '../dto/sizeLimits.js';
@@ -480,6 +480,26 @@ export class FlowService {
     // a tenant-scoped query with no organizationId predicate).
     const flow = await this.flowReadRepo.createQueryBuilder('f').comment('@cross-org: resolving org from flowId').select('f.organizationId', 'organizationId').where('f.flowId = :flowId', { flowId }).getRawOne<{ organizationId: string }>();
     return flow?.organizationId ?? null;
+  }
+
+  /**
+   * Returns the typed I/O contract for the flow's active version.
+   * Prefers the published version; falls back to the draft when no published
+   * version exists. Throws 404 if the flow or version is not found in the org.
+   * Throws 422 (FLOW_NOT_CALLABLE) if the version has no typed interface or
+   * `callable` is false (e.g. it has no FlowInputTrigger).
+   */
+  async getVersionInterface(organizationId: string, flowId: string): Promise<FlowInterfaceDTO> {
+    const flow = await this.flowReadRepo.findOne({ where: { flowId, organizationId } });
+    const versionId = flow?.publishedVersionId ?? flow?.draftVersionId ?? null;
+    if (!flow || !versionId) throw new NotFoundException(`Flow ${flowId} not found`);
+    const version = await this.versionRead.findOne({ where: { flowVersionId: versionId, organizationId } });
+    if (!version) throw new NotFoundException(`Flow ${flowId} version not found`);
+    const iface = version.flowInterface;
+    if (!iface || !iface.callable) {
+      throw new UnprocessableEntityException({ code: 'FLOW_NOT_CALLABLE', message: 'Flow has no typed interface' });
+    }
+    return iface;
   }
 
   private async validateGraphStructure(data: FlowGraph, _organizationId: string, _em: EntityManager): Promise<void> {

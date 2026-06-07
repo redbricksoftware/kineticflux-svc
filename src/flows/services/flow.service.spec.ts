@@ -188,7 +188,7 @@ function build(savedEntity: Flow, draftVersion?: FlowVersion) {
     triggerSync as unknown as TriggerSyncService,
   );
 
-  return { sut, dataSource, em, flowReadRepo, owningOrgQb, events, validator, flowVersionService, triggerSync };
+  return { sut, dataSource, em, flowReadRepo, versionRead, owningOrgQb, events, validator, flowVersionService, triggerSync };
 }
 
 // ─── FlowService.create ───────────────────────────────────────────────────────
@@ -1084,6 +1084,47 @@ describe('read paths rely on the deletedDate auto-filter (N3)', () => {
       expect(arg).toBeDefined();
       expect(arg![1]?.where).not.toHaveProperty('deletedAt');
     }
+  });
+});
+
+// ─── FlowService.getVersionInterface ─────────────────────────────────────────
+
+describe('getVersionInterface', () => {
+  it('returns the published version interface', async () => {
+    const flow = buildFlow({ publishedVersionId: PUB_VERSION_ID });
+    const { sut, flowReadRepo, versionRead } = build(flow);
+    flowReadRepo.findOne.mockResolvedValue(flow);
+    versionRead.findOne.mockResolvedValue(
+      buildVersion({
+        flowVersionId: PUB_VERSION_ID,
+        flowInterface: { inputs: [], outputs: [], hash: 'h', callable: true },
+      }),
+    );
+
+    const r = await sut.getVersionInterface(ORG, FLOW_ID);
+
+    expect(r.callable).toBe(true);
+  });
+
+  it('throws 422 when not callable', async () => {
+    const flow = buildFlow({ publishedVersionId: PUB_VERSION_ID });
+    const { sut, flowReadRepo, versionRead } = build(flow);
+    flowReadRepo.findOne.mockResolvedValue(flow);
+    versionRead.findOne.mockResolvedValue(
+      buildVersion({
+        flowVersionId: PUB_VERSION_ID,
+        flowInterface: { inputs: [], outputs: [], hash: 'h', callable: false },
+      }),
+    );
+
+    await expect(sut.getVersionInterface(ORG, FLOW_ID)).rejects.toMatchObject({ status: 422, response: { code: 'FLOW_NOT_CALLABLE' } });
+  });
+
+  it('throws 404 cross-org / not found', async () => {
+    const { sut, flowReadRepo } = build(buildFlow());
+    flowReadRepo.findOne.mockResolvedValue(null);
+
+    await expect(sut.getVersionInterface(ORG, FLOW_ID)).rejects.toThrow();
   });
 });
 

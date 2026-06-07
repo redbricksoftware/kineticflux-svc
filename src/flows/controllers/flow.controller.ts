@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
-import { ApiBadRequestResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
-import { CreateFlowDTO, Flow, FlowRowDTO, PermissionENUM, UpdateFlowDTO } from '@kineticflux/shared-dto';
+import { ApiBadRequestResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse, ApiUnprocessableEntityResponse } from '@nestjs/swagger';
+import { CreateFlowDTO, Flow, FlowRowDTO, PermissionENUM, UpdateFlowDTO, type FlowInterfaceDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
@@ -55,6 +55,24 @@ export class FlowController {
   @RequirePermissions(PermissionENUM.FLOW_READ)
   async getOne(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string) {
     return this.flowService.findOne(organizationId, flowId);
+  }
+
+  @Get(':flowId/interface')
+  @ApiOperation({
+    summary: 'Get a flow typed I/O interface',
+    description: 'Returns the typed input/output signature for the flow\'s active version (published, falling back to draft). Returns 404 if the flow is not found, 422 if the version has no typed interface. Requires FLOW_READ.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
+  @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id' })
+  @ApiOkResponse({ description: 'The typed I/O interface for the active version.' })
+  @ApiNotFoundResponse({ description: 'Flow or version not found in this organization.' })
+  @ApiUnprocessableEntityResponse({ description: 'Flow has no typed interface (FLOW_NOT_CALLABLE).' })
+  @RequirePermissions(PermissionENUM.FLOW_READ)
+  async getInterface(
+    @Param('orgId', ParseUUIDPipe) organizationId: string,
+    @Param('flowId', ParseUUIDPipe) flowId: string,
+  ): Promise<FlowInterfaceDTO> {
+    return this.flowService.getVersionInterface(organizationId, flowId);
   }
 
   @Patch(':flowId')
