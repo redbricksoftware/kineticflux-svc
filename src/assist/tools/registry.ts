@@ -6,7 +6,8 @@ import { requestUserInputTool } from './inline-form/index.js';
 import { listUserVariablesTool } from './secrets/index.js';
 import { proposeConfigUpdateTool } from '../../component-assist/tools/propose-config-update.tool.js';
 import { suggestProServiceQuoteTool } from './pro-service-quote/suggest-pro-service-quote.tool.js';
-import { runFlowTool, getRunErrorTool, getRunStatusTool, listRunsTool, getVertexOutputTool, rerunRunTool, cancelRunTool } from './run/index.js';
+import { runFlowTool, getRunErrorTool, getRunStatusTool, listRunsTool, getVertexOutputTool, rerunRunTool, cancelRunTool, waitForRunTool } from './run/index.js';
+import { proposeFlowFixTool } from './fix/index.js';
 
 /**
  * Single source of truth for Assist tools. Tasks 13-16 + 34 populate the
@@ -41,4 +42,6 @@ export const ASSIST_TOOLS: ReadonlyArray<AssistToolDefinition<unknown, unknown>>
   getVertexOutputTool,
   rerunRunTool,
   cancelRunTool,
+  waitForRunTool,
+  proposeFlowFixTool,
 ] as ReadonlyArray<AssistToolDefinition<unknown, unknown>>;

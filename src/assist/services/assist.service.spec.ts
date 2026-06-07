@@ -2442,3 +2442,150 @@ describe('AssistService — consequence confirmation gate (U4)', () => {
     expect(sink.events.at(-1)?.type).toBe('done');
   });
 });
+
+// ─── Autonomy backstop gate (B1 fix-loop) ────────────────────────────────────
+//
+// When the model has already issued DEFAULT_AUTONOMY_CAPS.maxSelfDrivenRuns (3)
+// test-mode run_flow calls since the last fresh USER message, a 4th attempt must
+// be blocked before the handler (enqueue) is called. The tool-result block and
+// SSE event must carry { error: { code: 'autonomy_cap_reached' } }.
+//
+// Harness: reuse the assistToolsOverride pattern (same as U4 confirmation gate).
+// The fake run_flow handler is a spy — if the backstop works, it is never called.
+// Pre-seed repos.messages with a USER message + 3 ASSISTANT messages (each with
+// a tool-call block for run_flow/test) to simulate a 3-run debug loop, then
+// drive a 4th run_flow{mode:'test'} turn.
+
+describe('AssistService — autonomy backstop gate (B1)', () => {
+  const handlerSpyB1 = jest.fn().mockResolvedValue({ flowRunId: 'run-b1', status: 'STARTED' });
+  const runFlowToolB1: RegistryTools[number] = {
+    name: AssistToolNameENUM.RUN_FLOW,
+    description: 'run the flow',
+    inputSchema: z.object({ mode: z.enum(['test', 'prod']).default('test'), inputs: z.record(z.string(), z.unknown()).optional() }),
+    outputSchema: null as unknown as z.ZodTypeAny,
+    mcpReadOnly: false,
+    surface: 'flow' as const,
+    requiredPermissions: PermissionENUM.FLOW_EXECUTE,
+    handler: handlerSpyB1,
+  };
+
+  beforeAll(() => {
+    assistToolsOverride = [runFlowToolB1];
+  });
+
+  afterAll(() => {
+    assistToolsOverride = null;
+    jest.resetModules();
+  });
+
+  it('blocks the 4th self-driven test run within one turn, does NOT call handler, emits autonomy_cap_reached', async () => {
+    // Strategy: drive all 4 run_flow{mode:'test'} calls within a SINGLE
+    // sendUserMessage dispatch loop (no prior seeded history). The blocks array
+    // accumulates tool-call entries during each iteration. After 3 successful
+    // runs (iters 0-2), the 4th run_flow's tool-call block is pushed into
+    // `blocks` by the loop (before dispatch), making count = 4 > 3 → BLOCKED.
+    // This directly exercises the `assessSelfDrivenRuns(history, blocks, …)` gate
+    // in dispatchOneTool, confirming:
+    //   (a) handler NOT called on the 4th attempt
+    //   (b) tool-result with autonomy_cap_reached emitted + persisted
+    jest.resetModules();
+    const { AssistService: LocalAssistService } = await import('./assist.service.js');
+    const repos = fakeRepoFactory();
+    const eventEmitter = { emit: jest.fn() };
+    const msg = repos.msg as unknown as { update: (where: { id: string }, partial: Record<string, unknown>) => Promise<unknown> };
+    msg.update = (where, partial) => {
+      const row = repos.messages.find((m) => m.id === where.id);
+      if (row) Object.assign(row, partial);
+      return Promise.resolve({ affected: row ? 1 : 0 });
+    };
+
+    // Build the SUT. Actor holds FLOW_EXECUTE so the RBAC gate passes.
+    const localSvc = new LocalAssistService(
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      eventEmitter as unknown as KFEventEmitterV2,
+      new CostCalculatorService(makeCache()),
+      new CanvasSummaryService(),
+      fakeFlowTemplateContext(),
+      new AssistStreamService(),
+      fakeFlowsService(),
+      fakeTemplatesService(),
+      {} as unknown as SecretRefsServiceP,
+      {} as unknown as ComponentsServiceP,
+      {} as unknown as ComponentAIMetadataServiceP,
+      {} as unknown as ConnectorInstanceServiceP,
+      defaultOkResolver,
+      {} as unknown as ConnectorRegistryServiceP,
+      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      fakeUserService([{ organizationId: 'org-b1', permissions: [PermissionENUM.FLOW_EXECUTE] }]),
+      null as unknown as RunsEnqueueService,
+      null as unknown as RunsQueryService,
+      null as unknown as RunsRerunService,
+      null as unknown as RunsCancelService,
+      null as unknown as RunInspectorService,
+    );
+
+    // Fake LLM: emits run_flow{mode:'test'} 4 times (one per loop iteration).
+    // Runs 1–3 succeed (handler allowed); run 4 should be blocked by the backstop.
+    // After the backstop fires, the model receives autonomy_cap_reached and sends
+    // a final text reply to close the turn.
+    function runFlowIterStream(callId: string) {
+      return asyncIterable([
+        { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: callId, name: AssistToolNameENUM.RUN_FLOW, input: { mode: 'test' } } },
+        { type: 'content_block_stop', index: 0 },
+        { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+      ]);
+    }
+    const anthropicB1 = {
+      messages: {
+        stream: jest
+          .fn()
+          .mockReturnValueOnce(runFlowIterStream('tu-run-1'))  // iter 0 → run 1 (allowed)
+          .mockReturnValueOnce(runFlowIterStream('tu-run-2'))  // iter 1 → run 2 (allowed)
+          .mockReturnValueOnce(runFlowIterStream('tu-run-3'))  // iter 2 → run 3 (allowed)
+          .mockReturnValueOnce(runFlowIterStream('tu-run-4'))  // iter 3 → run 4 (BLOCKED)
+          .mockReturnValueOnce(
+            // model acknowledges the cap and summarizes
+            asyncIterable([
+              { type: 'content_block_delta', delta: { type: 'text_delta', text: 'I have reached the test-run limit. How would you like to proceed?' } },
+              { type: 'message_stop', usage: { input_tokens: 15, output_tokens: 10 } },
+            ]),
+          ),
+      },
+    };
+    spyBuildClient(localSvc, anthropicB1);
+
+    handlerSpyB1.mockClear();
+    const sinkEvents: Array<{ type: string; [k: string]: unknown }> = [];
+    const sink = {
+      events: sinkEvents,
+      emit: (e: { type: string; [k: string]: unknown }) => sinkEvents.push(e),
+      close: jest.fn(),
+    };
+
+    await localSvc.sendUserMessage('org-b1', 'flow-b1', 'user-b1', { text: 'run the flow' }, sink);
+
+    // (1) Handler called 3 times (runs 1–3 passed) but NOT the 4th time.
+    expect(handlerSpyB1).toHaveBeenCalledTimes(3);
+
+    // (2) The tool-result SSE event for tu-run-4 must carry autonomy_cap_reached.
+    const toolResultEvent = sinkEvents.find(
+      (e) => e.type === 'tool-result' && (e as { callId?: string }).callId === 'tu-run-4',
+    ) as { result?: { error?: { code?: string } } } | undefined;
+    expect(toolResultEvent).toBeDefined();
+    expect(toolResultEvent!.result?.error?.code).toBe('autonomy_cap_reached');
+
+    // (3) The persisted assistant message carries the autonomy_cap_reached tool-result block.
+    const assistantMsgs = repos.messages.filter((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+    const blocksWithCapResult = assistantMsgs
+      .flatMap((m) => m.blocks as Array<{ kind: string; callId?: string; result?: { error?: { code?: string } } }>)
+      .filter((b) => b.kind === 'tool-result' && b.callId === 'tu-run-4');
+    expect(blocksWithCapResult).toHaveLength(1);
+    expect(blocksWithCapResult[0]!.result?.error?.code).toBe('autonomy_cap_reached');
+
+    // (4) Turn completed cleanly.
+    expect(sinkEvents.at(-1)?.type).toBe('done');
+  });
+});

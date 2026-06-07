@@ -43,6 +43,7 @@ import { RunsQueryService } from '../../runs/services/runsQuery.service.js';
 import { RunsRerunService } from '../../runs/services/runsRerun.service.js';
 import { RunsCancelService } from '../../runs/services/runsCancel.service.js';
 import { RunInspectorService } from '../../runs/services/runInspector.service.js';
+import { resolveAutonomyCaps, assessSelfDrivenRuns, isOverAutonomyCap } from './assist-autonomy-caps.js';
 
 /**
  * Normalize the optional `requiredPermissions` field on a tool definition
@@ -58,7 +59,7 @@ const MAX_DISPATCH_LOOPS = 12; // safety cap on tool-call back-and-forth per tur
 // returns, AssistService emits a `flow-snapshot` SSE event so the canvas
 // reflects the change immediately — without waiting for end-of-turn
 // persistence + a useFlow refetch.
-const MUTATION_TOOL_NAMES: ReadonlySet<AssistToolNameENUM> = new Set([AssistToolNameENUM.ADD_NODE, AssistToolNameENUM.ADD_EDGE, AssistToolNameENUM.SET_FIELD_VALUE, AssistToolNameENUM.APPLY_TEMPLATE]);
+const MUTATION_TOOL_NAMES: ReadonlySet<AssistToolNameENUM> = new Set([AssistToolNameENUM.ADD_NODE, AssistToolNameENUM.ADD_EDGE, AssistToolNameENUM.SET_FIELD_VALUE, AssistToolNameENUM.APPLY_TEMPLATE, AssistToolNameENUM.PROPOSE_FLOW_FIX]);
 
 // Phase 1 conversation history hard cap.
 // Rationale: Claude's context window is large (200K tokens) but long
@@ -799,6 +800,26 @@ export class AssistService {
           return { kind: 'result', content: JSON.stringify(declined) };
         }
         // status === 'confirmed' → fall through and invoke exactly once below.
+      }
+
+      // ─── Autonomy backstop (B1 fix-loop) ─────────────────────────────────────
+      // Bound runaway self-driven test re-runs. A test-mode run_flow initiated as
+      // part of an ongoing run→fix→run loop (no fresh user instruction since the
+      // last USER message) counts toward the cap. The user still approves every
+      // fix via propose_flow_fix's confirmation gate; this only stops a model that
+      // loops without converging. Prod runs are gated by the confirmation block
+      // above, not here. `blocks` already contains this run's tool-call block
+      // (pushed before dispatch), so the assessment count includes the attempt.
+      if (tu.name === AssistToolNameENUM.RUN_FLOW && (parsed as { mode?: string }).mode !== 'prod') {
+        const caps = resolveAutonomyCaps();
+        const assessment = assessSelfDrivenRuns(history, blocks, Date.now());
+        if (isOverAutonomyCap(assessment, caps)) {
+          const message = `Reached the automatic test-run limit (${caps.maxSelfDrivenRuns}) for this debugging loop without a passing run. Stop here: summarize what you changed, what still fails, and ask the user how to proceed.`;
+          const err = { error: { code: 'autonomy_cap_reached', message } };
+          blocks.push({ kind: 'tool-result', callId: tu.id, result: err });
+          this.stream.emitToolResult(sink, assistantMessageId, tu.id, err);
+          return { kind: 'result', content: JSON.stringify(err) };
+        }
       }
 
       let result = await tool.handler(parsed, ctx);

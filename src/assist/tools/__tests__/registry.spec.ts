@@ -2,10 +2,10 @@ import { ASSIST_TOOLS } from '../registry.js';
 import { AssistToolNameENUM } from '@kineticflux/shared-dto';
 
 describe('ASSIST_TOOLS registry', () => {
-  it('registers all 7 run tools on the flow surface, each with requiredPermissions', () => {
+  it('registers all run and fix tools on the flow surface, each with requiredPermissions', () => {
     const flow = ASSIST_TOOLS.filter((t) => t.surface === 'flow');
     const names = flow.map((t) => t.name);
-    for (const n of [AssistToolNameENUM.RUN_FLOW, AssistToolNameENUM.GET_RUN_STATUS, AssistToolNameENUM.LIST_RUNS, AssistToolNameENUM.GET_RUN_ERROR, AssistToolNameENUM.GET_VERTEX_OUTPUT, AssistToolNameENUM.RERUN_RUN, AssistToolNameENUM.CANCEL_RUN]) {
+    for (const n of [AssistToolNameENUM.RUN_FLOW, AssistToolNameENUM.GET_RUN_STATUS, AssistToolNameENUM.LIST_RUNS, AssistToolNameENUM.GET_RUN_ERROR, AssistToolNameENUM.GET_VERTEX_OUTPUT, AssistToolNameENUM.RERUN_RUN, AssistToolNameENUM.CANCEL_RUN, AssistToolNameENUM.WAIT_FOR_RUN, AssistToolNameENUM.PROPOSE_FLOW_FIX]) {
       expect(names).toContain(n);
     }
     for (const t of flow) {
@@ -62,10 +62,22 @@ describe('ASSIST_TOOLS registry', () => {
       AssistToolNameENUM.GET_VERTEX_OUTPUT,
       AssistToolNameENUM.RERUN_RUN,
       AssistToolNameENUM.CANCEL_RUN,
+      AssistToolNameENUM.WAIT_FOR_RUN,
+      AssistToolNameENUM.PROPOSE_FLOW_FIX,
     ];
     for (const n of expectedNames) {
       expect(names).toContain(n);
     }
     expect(ASSIST_TOOLS).toHaveLength(expectedNames.length);
+  });
+
+  it('registers wait_for_run + propose_flow_fix with correct gating', () => {
+    const byName = (n: string) => ASSIST_TOOLS.find((t) => (t.name as string) === n)!;
+    expect(byName('wait_for_run').mcpReadOnly).toBe(true);
+    expect(byName('wait_for_run').mcpPermissions).toBeDefined();
+    expect(byName('wait_for_run').mcpExtraInputSchema).toBeDefined();
+    expect(byName('propose_flow_fix').mcpReadOnly).toBe(false);
+    expect(byName('propose_flow_fix').consequence).toBe('confirm');
+    expect(byName('propose_flow_fix').requiredPermissions).toBeDefined();
   });
 });
