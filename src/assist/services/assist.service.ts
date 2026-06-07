@@ -46,6 +46,7 @@ import { RunInspectorService } from '../../runs/services/runInspector.service.js
 import { resolveAutonomyCaps, assessSelfDrivenRuns, isOverAutonomyCap } from './assist-autonomy-caps.js';
 import { MUTATION_TOOL_NAMES } from './mutation-tool-names.js';
 import { AssistUndoService } from './assist-undo.service.js';
+import { AssistCompactionService } from './assist-compaction.service.js';
 
 /**
  * Normalize the optional `requiredPermissions` field on a tool definition
@@ -162,6 +163,7 @@ export class AssistService {
     private readonly runsCancel: RunsCancelService,
     private readonly runInspector: RunInspectorService,
     private readonly assistUndo: AssistUndoService,
+    private readonly assistCompaction: AssistCompactionService,
   ) {}
 
   // ─── public API: greet / loadConversation / reset ────────────────────────────
@@ -346,35 +348,16 @@ export class AssistService {
     // inject instructions into the system prompt. Wrapped in <available_templates>
     // in the template (mirrors flowTemplateContext / <template_context>).
     const availableTemplates = tpls.map((t) => `- ${xmlEscape(t.id)}: ${xmlEscape(t.name)}${t.aiSummary ? ` — ${xmlEscape(t.aiSummary)}` : ''}`).join('\n') || '(none)';
-    // Load db messages early to check soft warning threshold before building
-    // the system prompt so the hint can be embedded there.
-    const dbMessages = await this.msgRepoRead.find({
-      where: { conversationId: conv.id, organizationId: orgId },
-      order: { createdAt: 'ASC' },
-    });
-    const approachingCap = dbMessages.length >= HISTORY_SOFT_WARN_THRESHOLD;
-
-    const systemPrompt = buildSystemPrompt({
-      canvasSummary: this.canvasSummary.summarize(workingFlowData),
-      flowTemplateContext: tplCtx,
-      availableTemplates,
-      // Soft cap hint: appended when conversation is approaching the hard limit.
-      extraNote: approachingCap ? 'This conversation is approaching its length limit. Suggest the user reset the conversation to continue.' : undefined,
-    });
 
     // Load history from the read replica, but defensively merge in the
     // just-persisted user/tool message in case the replica hasn't caught up.
     // Without this guard, replica lag would drop the latest turn from the
     // LLM context and the model would respond to stale history.
-    // (dbMessages already loaded above for the soft-warn threshold check.)
+    const dbMessages = await this.msgRepoRead.find({
+      where: { conversationId: conv.id, organizationId: orgId },
+      order: { createdAt: 'ASC' },
+    });
     let allMsgs = dbMessages.some((m) => m.id === persistedUserMessage.id) ? dbMessages : [...dbMessages, persistedUserMessage];
-
-    // Hard cap: keep only the last HISTORY_HARD_CAP messages sent to Anthropic.
-    // Earlier messages are silently dropped — the user must reset to continue
-    // past this threshold (Phase 2 will replace this with auto-compaction).
-    if (allMsgs.length > HISTORY_HARD_CAP) {
-      allMsgs = allMsgs.slice(allMsgs.length - HISTORY_HARD_CAP);
-    }
 
     this.logger.log(`sendUserMessage: resolving assist config for org=${orgId}`);
     const resolved = await this.resolveOrThrow(orgId);
@@ -384,8 +367,6 @@ export class AssistService {
     // Persist a placeholder ASSISTANT message we'll fill as the dispatch loop runs.
     const assistantMsg = await this.persistMessage(conv.id, orgId, AssistMessageRoleENUM.ASSISTANT, []);
     const blocks: AssistMessageBlock[] = [];
-    let totalInputTokens = 0;
-    let totalOutputTokens = 0;
     let totalCacheCreationTokens = 0;
     let totalCacheReadTokens = 0;
 
@@ -408,15 +389,39 @@ export class AssistService {
         // Graceful in-stream budget block (preserves the prior SSE UX): emit the
         // error, persist an error block + finalize so the placeholder assistant
         // message isn't left empty/orphaned. No reservation was held. (F7)
-        const body = e.getResponse() as { blockedBy?: string };
-        const budgetMsg = `${body.blockedBy ?? 'Budget'} cap reached — assistant paused.`;
+        const errBody = e.getResponse() as { blockedBy?: string };
+        const budgetMsg = `${errBody.blockedBy ?? 'Budget'} cap reached — assistant paused.`;
         this.stream.emitError(sink, assistantMsg.id, 'BUDGET_EXCEEDED', budgetMsg);
         blocks.push({ kind: 'error', code: 'BUDGET_EXCEEDED', message: budgetMsg });
-        await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, sink);
+        // Budget-exceeded path: token counters are 0 at this point (no compaction ran).
+        await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, 0, 0, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, sink);
         return;
       }
       throw e;
     }
+
+    // T3: auto-compaction — roll older turns into a rolling summary when the
+    // verbatim window crosses COMPACT_TRIGGER. Best-effort: any failure returns
+    // the prior summary + a safe verbatim slice and never throws (see
+    // AssistCompactionService.maybeCompact). Runs AFTER the budget reserve so
+    // an over-budget org never pays a summary-call cost.
+    const { summary: priorSummary, verbatimMessages, summaryUsage } = await this.assistCompaction.maybeCompact(
+      conv, allMsgs, anthropic, resolved.modelId, orgId, flowId,
+    );
+    allMsgs = verbatimMessages;
+
+    // Seed the token totals with the compaction summary call's usage so the
+    // finalizeAssistantMessage cost/usage event includes the full turn spend.
+    let totalInputTokens = summaryUsage.inputTokens;
+    let totalOutputTokens = summaryUsage.outputTokens;
+
+    // Build the system prompt AFTER compaction so the summary is available.
+    const systemPrompt = buildSystemPrompt({
+      canvasSummary: this.canvasSummary.summarize(workingFlowData),
+      flowTemplateContext: tplCtx,
+      availableTemplates,
+      priorConversationSummary: priorSummary ?? undefined,
+    });
 
     // ASMISC-2-GAP2: release the reservation on EVERY terminal path below — not
     // just abort/stream-error. The pre-turn hold's only job is pre-authorization;
