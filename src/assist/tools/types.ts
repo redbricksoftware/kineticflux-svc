@@ -30,7 +30,14 @@ export interface AssistToolContext {
   conversationId: string;
   /** Persisted assistant message id for SSE events that reference the message. */
   messageId: string;
-  /** Mutable in-memory copy of Flow.data; mutation tools update; persisted on `done`. */
+  /**
+   * Mutable in-memory copy of THIS conversation's Flow.data (the flow identified by
+   * `flowId`/`organizationId` above). Mutation tools update it in place; it is persisted
+   * to the draft on `done`. INVARIANT: a tool must only mutate this graph — it must never
+   * replace it with, or splice in, nodes/edges sourced from a different flow or org.
+   * `publish_flow` flushes-then-publishes this graph trusting that invariant; violating it
+   * would publish a foreign graph to the conversation's flow (security review, O2/O3).
+   */
   workingFlowData: AssistToolWorkingFlowData;
   emit(event: AssistStreamEvent): void;
   services: AssistToolServices;

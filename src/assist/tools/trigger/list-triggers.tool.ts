@@ -1,12 +1,12 @@
 import { z } from 'zod';
-import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, PermissionENUM, TriggerKindENUM } from '@kineticflux/shared-dto';
 import type { AssistToolDefinition } from '../types.js';
 import { TRIGGER_KIND_BY_COMPONENT_ID, isTriggerComponentId } from './trigger-catalog.js';
 
 const inputSchema = z.object({}).strict();
-type TriggerSummary = { componentId: string; displayName: string; kind: string; description: string; configurableFields: string[] };
+type TriggerSummary = { componentId: string; displayName: string; kind: TriggerKindENUM; description: string; configurableFields: string[] };
 const outputSchema = z.object({
-  triggers: z.array(z.object({ componentId: z.string(), displayName: z.string(), kind: z.string(), description: z.string(), configurableFields: z.array(z.string()) })),
+  triggers: z.array(z.object({ componentId: z.string(), displayName: z.string(), kind: z.nativeEnum(TriggerKindENUM), description: z.string(), configurableFields: z.array(z.string()) })),
 });
 
 interface ManifestLike {
