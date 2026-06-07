@@ -1,0 +1,127 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import Anthropic from '@anthropic-ai/sdk';
+import { AssistConversation } from '../entities/assist-conversation.entity.js';
+import type { AssistMessage } from '../entities/assist-message.entity.js';
+import type { AssistMessageBlock } from '@kineticflux/shared-dto';
+import { computeCompactionBoundary } from './compaction-boundary.js';
+
+/** Verbatim-window size at/above which a turn compacts. Below the old 40-cap so summaries stay cheap. */
+export const COMPACT_TRIGGER = 30;
+/** Most-recent rows kept verbatim after compaction (~8 turns of recent fidelity). */
+export const KEEP_RECENT = 16;
+const MAX_SUMMARY_TOKENS = 1024;
+const SUMMARY_SYSTEM =
+  'You are compacting a conversation between a user and an AI flow-builder assistant. ' +
+  "Produce an updated running summary that preserves: decisions made, the user's goals and " +
+  'preferences, the current intended flow state, unresolved threads, and any constraints. ' +
+  'Be concise and factual. Fold the prior summary in. Output only the summary prose.';
+
+export interface CompactionResult {
+  summary: string | null;
+  verbatimMessages: AssistMessage[];
+  summaryUsage: { inputTokens: number; outputTokens: number };
+}
+
+const ZERO_USAGE = { inputTokens: 0, outputTokens: 0 };
+
+@Injectable()
+export class AssistCompactionService {
+  private readonly logger = new Logger(AssistCompactionService.name);
+
+  constructor(
+    @InjectRepository(AssistConversation) private readonly convRepo: Repository<AssistConversation>,
+  ) {}
+
+  /**
+   * Roll older turns into conv.summary when the post-pointer verbatim window crosses
+   * COMPACT_TRIGGER. Returns the summary (for the system prompt), the kept verbatim
+   * window (for the messages array), and the summary call's token usage (the caller
+   * folds it into the turn totals). Budget gating lives in the turn (which reserves
+   * before calling this). Best-effort: any failure returns the prior summary + a
+   * tool-pair-safe slice and never throws.
+   */
+  async maybeCompact(
+    conv: AssistConversation,
+    allMessages: AssistMessage[],
+    client: Anthropic,
+    modelId: string,
+    orgId: string,
+    flowId: string,
+  ): Promise<CompactionResult> {
+    const window = this.verbatimWindow(allMessages, conv.summarizedThroughMessageId);
+    if (window.length < COMPACT_TRIGGER) {
+      return { summary: conv.summary ?? null, verbatimMessages: window, summaryUsage: ZERO_USAGE };
+    }
+    const { toFold, kept } = computeCompactionBoundary(window, KEEP_RECENT);
+    if (toFold.length === 0) {
+      return { summary: conv.summary ?? null, verbatimMessages: kept, summaryUsage: ZERO_USAGE };
+    }
+    try {
+      const transcript = serializeForSummary(toFold);
+      const { summary, usage } = await this.summarize(client, modelId, conv.summary ?? null, transcript);
+      await this.convRepo.update(
+        { id: conv.id, organizationId: orgId },
+        { summary, summarizedThroughMessageId: toFold[toFold.length - 1].id, summaryUpdatedAt: new Date() },
+      );
+      return { summary, verbatimMessages: kept, summaryUsage: usage };
+    } catch (e) {
+      this.logger.warn(
+        `maybeCompact failed conv=${conv.id} flow=${flowId}: ${String(e)} — prior summary + safe slice this turn`,
+      );
+      return { summary: conv.summary ?? null, verbatimMessages: kept, summaryUsage: ZERO_USAGE };
+    }
+  }
+
+  /** Messages strictly after the summary pointer (or all, when no pointer / pointer not found). */
+  private verbatimWindow(all: AssistMessage[], throughId: string | null): AssistMessage[] {
+    if (!throughId) return all;
+    const idx = all.findIndex((m) => m.id === throughId);
+    return idx >= 0 ? all.slice(idx + 1) : all;
+  }
+
+  private async summarize(
+    client: Anthropic,
+    modelId: string,
+    priorSummary: string | null,
+    transcript: string,
+  ): Promise<{ summary: string; usage: { inputTokens: number; outputTokens: number } }> {
+    const userContent =
+      `${priorSummary ? `PRIOR SUMMARY:\n${priorSummary}\n\n` : ''}CONVERSATION TO FOLD IN:\n${transcript}`;
+    const res = await client.messages.create({
+      model: modelId,
+      max_tokens: MAX_SUMMARY_TOKENS,
+      system: SUMMARY_SYSTEM,
+      messages: [{ role: 'user', content: userContent }],
+    });
+    const summary = (res.content as Array<{ type: string; text?: string }>)
+      .filter((b) => b.type === 'text')
+      .map((b) => b.text ?? '')
+      .join('')
+      .trim();
+    return {
+      summary,
+      usage: { inputTokens: res.usage?.input_tokens ?? 0, outputTokens: res.usage?.output_tokens ?? 0 },
+    };
+  }
+}
+
+/** Compact, role-tagged text transcript of folded rows for the summarizer. NOT full JSON. */
+export function serializeForSummary(rows: AssistMessage[]): string {
+  const cap = (s: string, n = 500): string => (s.length > n ? `${s.slice(0, n)}…` : s);
+  const lines: string[] = [];
+  for (const r of rows) {
+    for (const b of r.blocks as AssistMessageBlock[]) {
+      if (b.kind === 'text') {
+        lines.push(`${r.role}: ${cap(b.text)}`);
+      } else if (b.kind === 'tool-call') {
+        lines.push(`${r.role} called ${b.toolName}(${cap(JSON.stringify(b.args), 200)})`);
+      } else if (b.kind === 'tool-result') {
+        lines.push(`tool ${b.callId} → ${cap(JSON.stringify(b.result), 200)}`);
+      }
+      // form-prompt / form-submission / confirmation-required / error: skipped — not useful summary signal
+    }
+  }
+  return lines.join('\n');
+}

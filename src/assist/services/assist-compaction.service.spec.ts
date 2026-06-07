@@ -1,0 +1,96 @@
+import { AssistCompactionService, serializeForSummary, COMPACT_TRIGGER } from './assist-compaction.service.js';
+import { AssistMessageRoleENUM } from '@kineticflux/shared-dto';
+import type { AssistMessage } from '../entities/assist-message.entity.js';
+import type { AssistConversation } from '../entities/assist-conversation.entity.js';
+
+const U = AssistMessageRoleENUM.USER;
+const A = AssistMessageRoleENUM.ASSISTANT;
+const ORG = '00000000-0000-0000-0000-0000000000aa';
+const FLOW = '00000000-0000-0000-0000-0000000000bb';
+const CONV = '00000000-0000-0000-0000-0000000000cc';
+
+const textMsg = (id: string, role: AssistMessageRoleENUM, text: string): AssistMessage =>
+  ({ id, role, blocks: [{ kind: 'text', text }] }) as unknown as AssistMessage;
+
+// 32 alternating U/A rows → a USER row sits at every even index (so the boundary at i=16 is a USER row).
+function gen(n: number): AssistMessage[] {
+  return Array.from({ length: n }, (_, i) => textMsg(`m${i}`, i % 2 === 0 ? U : A, `t${i}`));
+}
+
+function build(convPatch: Partial<AssistConversation> = {}) {
+  const conv = { id: CONV, organizationId: ORG, flowId: FLOW, summary: null, summarizedThroughMessageId: null, ...convPatch } as AssistConversation;
+  const convRepo = { update: jest.fn(async () => undefined) };
+  const create = jest.fn(async () => ({ content: [{ type: 'text', text: 'NEW SUMMARY' }], usage: { input_tokens: 100, output_tokens: 20 } }));
+  const client = { messages: { create } } as never;
+  const svc = new AssistCompactionService(convRepo as never);
+  return { svc, conv, convRepo, create, client };
+}
+
+describe('AssistCompactionService.maybeCompact', () => {
+  it('is a no-op below the trigger (returns existing summary + window, zero usage, no LLM call)', async () => {
+    const h = build({ summary: 'OLD' });
+    const window = gen(10);
+    const r = await h.svc.maybeCompact(h.conv, window, h.client, 'model-x', ORG, FLOW);
+    expect(r).toEqual({ summary: 'OLD', verbatimMessages: window, summaryUsage: { inputTokens: 0, outputTokens: 0 } });
+    expect(h.create).not.toHaveBeenCalled();
+    expect(h.convRepo.update).not.toHaveBeenCalled();
+  });
+
+  it('compacts above the trigger: summarizes, persists pointer, returns kept window + usage', async () => {
+    const h = build();
+    const window = gen(32); // toFold = m0..m15, kept = m16..m31
+    const r = await h.svc.maybeCompact(h.conv, window, h.client, 'model-x', ORG, FLOW);
+    expect(h.create).toHaveBeenCalledTimes(1);
+    expect(r.summary).toBe('NEW SUMMARY');
+    expect(r.verbatimMessages.map((m) => m.id)).toEqual(window.slice(16).map((m) => m.id));
+    expect(r.summaryUsage).toEqual({ inputTokens: 100, outputTokens: 20 });
+    expect(h.convRepo.update).toHaveBeenCalledWith(
+      { id: CONV, organizationId: ORG },
+      expect.objectContaining({ summary: 'NEW SUMMARY', summarizedThroughMessageId: 'm15' }),
+    );
+  });
+
+  it('folds the prior summary into the summarizer input', async () => {
+    const h = build({ summary: 'PRIOR-XYZ' });
+    await h.svc.maybeCompact(h.conv, gen(32), h.client, 'model-x', ORG, FLOW);
+    const calls = h.create.mock.calls as unknown as Array<[{ messages: Array<{ content: string }> }]>;
+    const body = calls[0]![0]!;
+    expect(body.messages[0]?.content).toContain('PRIOR-XYZ');
+  });
+
+  it('fail-safe on summarizer throw: prior summary + tool-pair-safe kept window, no persist, no throw', async () => {
+    const h = build({ summary: 'OLD' });
+    h.create.mockRejectedValueOnce(new Error('LLM down'));
+    const window = gen(32);
+    const r = await h.svc.maybeCompact(h.conv, window, h.client, 'model-x', ORG, FLOW);
+    expect(r.summary).toBe('OLD');
+    expect(r.verbatimMessages.map((m) => m.id)).toEqual(window.slice(16).map((m) => m.id));
+    expect(r.summaryUsage).toEqual({ inputTokens: 0, outputTokens: 0 });
+    expect(h.convRepo.update).not.toHaveBeenCalled();
+  });
+
+  it('resolves the verbatim window from the summary pointer', async () => {
+    const h = build({ summary: 'OLD', summarizedThroughMessageId: 'm1' });
+    const window = gen(34); // after m1 → m2..m33 = 32 rows ≥ trigger
+    const r = await h.svc.maybeCompact(h.conv, window, h.client, 'model-x', ORG, FLOW);
+    expect(h.create).toHaveBeenCalledTimes(1);
+    expect(r.verbatimMessages[0].id).not.toBe('m0');
+  });
+});
+
+describe('serializeForSummary', () => {
+  it('renders role-tagged text and one-line tool shapes, skipping form/error blocks', () => {
+    const rows = [
+      { id: 'a', role: U, blocks: [{ kind: 'text', text: 'hello' }] },
+      { id: 'b', role: A, blocks: [{ kind: 'tool-call', callId: 'c1', toolName: 'add_node', args: { x: 1 } }, { kind: 'tool-result', callId: 'c1', result: { ok: true } }] },
+      { id: 'c', role: A, blocks: [{ kind: 'error', message: 'boom' }] },
+    ] as unknown as AssistMessage[];
+    const out = serializeForSummary(rows);
+    expect(out).toContain('hello');
+    expect(out).toContain('add_node');
+    expect(out).not.toContain('boom');
+  });
+});
+
+// Export to silence unused-import warning on COMPACT_TRIGGER if not used in tests
+void COMPACT_TRIGGER;
