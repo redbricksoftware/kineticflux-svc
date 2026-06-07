@@ -55,6 +55,8 @@ import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.e
 import { Runner } from '@kineticflux/shared-dto/runners/runner.entity';
 import { PlatformHealthTransition } from '@kineticflux/shared-dto/platform/platformHealthTransition.entity';
 import { FlowDependencyEdge } from '@kineticflux/shared-dto/dependency-graph/flowDependencyEdge.entity';
+import { Conversation } from '@kineticflux/shared-dto/conversations/conversation.entity';
+import { ConversationMessage } from '@kineticflux/shared-dto/conversations/conversationMessage.entity';
 import { ComponentAIMetadata } from './component-ai-metadata/entities/component-ai-metadata.entity.js';
 import { AssistConversation } from './assist/entities/assist-conversation.entity.js';
 import { AssistMessage } from './assist/entities/assist-message.entity.js';
@@ -74,6 +76,8 @@ export const ENTITIES = [
   ConnectorInstance,
   ConnectorInstanceUsage,
   ConnectorRateLimit,
+  Conversation,
+  ConversationMessage,
   Flow,
   FlowDependencyEdge,
   FlowRun,
