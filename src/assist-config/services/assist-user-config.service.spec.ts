@@ -1,6 +1,6 @@
 import { jest as jestEsm } from '@jest/globals';
 import { BadRequestException } from '@nestjs/common';
-import { AssistProviderENUM, SecretRef } from '@kineticflux/shared-dto';
+import { AssistModeENUM, AssistProviderENUM, Organization, SecretRef } from '@kineticflux/shared-dto';
 import { DataSource, Repository } from 'typeorm';
 import type { AssistUserConfigService as AssistUserConfigServiceType } from './assist-user-config.service.js';
 import type { AssistConfigService } from './assist-config.service.js';
@@ -42,6 +42,7 @@ function buildSvc({
   vaultWrite = jest.fn().mockResolvedValue(undefined),
   vaultDelete = jest.fn().mockResolvedValue(undefined),
   assistConfigResolveForOrg = jest.fn().mockResolvedValue({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-3', apiKey: 'org-key', baseUrl: null, source: 'org' }),
+  orgAssistMode = AssistModeENUM.ORG_KEY as AssistModeENUM | null,
 }: {
   userConfig?: AssistUserConfig | null;
   secretRef?: { secretRefId: string; vaultPath: string; organizationId: string; isActive: boolean } | null;
@@ -49,6 +50,7 @@ function buildSvc({
   vaultWrite?: jest.Mock;
   vaultDelete?: jest.Mock;
   assistConfigResolveForOrg?: jest.Mock;
+  orgAssistMode?: AssistModeENUM | null;
 } = {}) {
   const repoRead: { findOne: jest.Mock } = { findOne: jest.fn().mockResolvedValue(userConfig) };
   const repo: { delete: jest.Mock; save: jest.Mock } = {
@@ -72,6 +74,9 @@ function buildSvc({
   const dataSource = {
     transaction: jest.fn().mockImplementation((fn: (em: { save: jest.Mock }) => Promise<unknown>) => fn({ save: emSave })),
   };
+  const organizationRepoRead: { findOne: jest.Mock } = {
+    findOne: jest.fn().mockResolvedValue(orgAssistMode !== null ? { assistMode: orgAssistMode } as Partial<Organization> : null),
+  };
   const events: { emit: jest.Mock } = { emit: jest.fn() };
 
   const svc = new AssistUserConfigService(
@@ -82,10 +87,11 @@ function buildSvc({
     vault as unknown as VaultClient,
     assistConfig as unknown as AssistConfigService,
     dataSource as unknown as DataSource,
+    organizationRepoRead as unknown as Repository<Organization>,
     events as unknown as KFEventEmitterV2,
   );
 
-  return { svc, repo, repoRead, secretRefRepo, secretRefRepoRead, vault, assistConfig, emSave, dataSource, events };
+  return { svc, repo, repoRead, secretRefRepo, secretRefRepoRead, vault, assistConfig, emSave, dataSource, organizationRepoRead, events };
 }
 
 describe('AssistUserConfigService.resolveForUser', () => {
@@ -197,6 +203,21 @@ describe('AssistUserConfigService.resolveForUser', () => {
 
     expect(result).toMatchObject({ status: 'OK', baseUrl: 'http://localhost:11434' });
     expect(assertPublicUrlAsync).toHaveBeenCalledWith('http://localhost:11434', 'baseUrl');
+  });
+
+  it('(Fix 1) returns DISABLED when org assistMode=DISABLED — user BYO key must not bypass the kill-switch', async () => {
+    // User has a complete, valid config — without the DISABLED check this would
+    // return source:'user' and the org kill-switch would be silently bypassed.
+    const userConfig = makeConfig({ apiKeySecretRefId: 'ref-1' });
+    const secretRef = { secretRefId: 'ref-1', vaultPath: 'assist/user/org/user/some-uuid', organizationId: orgId, isActive: true };
+    const vaultRead = jest.fn().mockResolvedValue('user-plaintext-key');
+    const { svc } = buildSvc({ userConfig, secretRef, vaultRead, orgAssistMode: AssistModeENUM.DISABLED });
+
+    const result = await svc.resolveForUser(orgId, userId);
+
+    expect(result).toEqual({ status: 'DISABLED' });
+    // vault.read must NOT be called — the key must never be read when the org is DISABLED
+    expect(vaultRead).not.toHaveBeenCalled();
   });
 });
 
@@ -378,6 +399,7 @@ describe('AssistUserConfigService.deleteMyConfig', () => {
       vault as unknown as VaultClient,
       { resolveForOrg: jest.fn() } as unknown as AssistConfigService,
       { transaction: jest.fn() } as unknown as DataSource,
+      { findOne: jest.fn().mockResolvedValue({ assistMode: AssistModeENUM.ORG_KEY }) } as unknown as Repository<Organization>,
       events as unknown as KFEventEmitterV2,
     );
 

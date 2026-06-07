@@ -3,7 +3,9 @@ import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import { randomUUID } from 'node:crypto';
 import {
+  AssistModeENUM,
   AssistProviderENUM,
+  Organization,
   SecretAccessActorTypeENUM,
   SecretAccessSourceENUM,
   SecretKindENUM,
@@ -30,6 +32,7 @@ export class AssistUserConfigService {
     private readonly vault: VaultClient,
     private readonly assistConfig: AssistConfigService,
     @InjectDataSource() private readonly dataSource: DataSource,
+    @InjectRepository(Organization, 'read') private readonly organizationRepoRead: Repository<Organization>,
     private readonly events: KFEventEmitterV2,
   ) {}
 
@@ -37,6 +40,14 @@ export class AssistUserConfigService {
     const cfg = await this.repoRead.findOne({ where: { organizationId: orgId, userId } });
 
     if (cfg && this.isComplete(cfg)) {
+      // Fix 1 (SEV-M): check org DISABLED kill-switch BEFORE honoring the user's
+      // personal BYO key. An org admin sets DISABLED to stop ALL LLM access for
+      // the org — a personal key must not be a bypass vector.
+      const org = await this.organizationRepoRead.findOne({ where: { organizationId: orgId } });
+      if (org?.assistMode === AssistModeENUM.DISABLED) {
+        return { status: 'DISABLED' };
+      }
+
       if (cfg.provider === AssistProviderENUM.OLLAMA) {
         const baseUrl = cfg.baseUrl ?? 'http://localhost:11434';
         await assertPublicUrlAsync(baseUrl, 'baseUrl');

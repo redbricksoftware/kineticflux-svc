@@ -7,7 +7,7 @@ import type { UserPermissionEntryDTO } from '@kineticflux/shared-dto';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 import type { Repository } from 'typeorm';
 import type { AssistService as AssistServiceType } from './assist.service.js';
-import type { AssistConfigService, ResolvedAssistConfig } from '../../assist-config/services/assist-config.service.js';
+import type { ResolvedAssistConfig } from '../../assist-config/services/assist-config.service.js';
 import type { AssistUserConfigService } from '../../assist-config/services/assist-user-config.service.js';
 import { AssistStreamService, type SseSink } from './assist-stream.service.js';
 import { CostCalculatorService } from './cost-calculator.service.js';
@@ -32,13 +32,12 @@ import type { AssistCompactionService } from './assist-compaction.service.js';
 interface AnthropicLike {
   messages: { stream: jest.Mock };
 }
-// `buildClient`/`resolveOrThrow`/`setAssistConfigForTest`/`setAssistUserConfigForTest`
+// `buildClient`/`resolveOrThrow`/`setAssistUserConfigForTest`
 // are private/internal on the SUT; a standalone view (NOT an intersection — intersecting
 // a public method onto a private one yields an error type) exposes them to the test.
 interface SvcWithSpies {
   buildClient: (apiKey: string, baseUrl?: string) => Promise<Anthropic>;
   resolveOrThrow: (orgId: string, userId: string) => Promise<unknown>;
-  setAssistConfigForTest: (cfg: AssistConfigService) => void;
   setAssistUserConfigForTest: (svc: AssistUserConfigService) => void;
 }
 function spyBuildClient(svc: AssistServiceType, client: AnthropicLike): void {
@@ -124,13 +123,13 @@ type SecretRefsServiceP = P[11];
 type ComponentsServiceP = P[12];
 type ComponentAIMetadataServiceP = P[13];
 type ConnectorInstanceServiceP = P[14];
-// P[15] = assistConfig, P[16] = assistUserConfig (T4 addition), P[17] = ConnectorRegistryService
-type ConnectorRegistryServiceP = P[17];
+// P[15] = assistUserConfig (T4), P[16] = ConnectorRegistryService
+type ConnectorRegistryServiceP = P[16];
 
-// Constructs a fully-stubbed AssistService (all 27 deps null) for tests that only
+// Constructs a fully-stubbed AssistService (all 26 deps null) for tests that only
 // exercise buildClient / resolveOrThrow with a per-test injected config.
 function newStubSvc(): SvcWithSpies {
-  const nulls = Array.from({ length: 27 }, () => null) as unknown as ConstructorParameters<typeof AssistService>;
+  const nulls = Array.from({ length: 26 }, () => null) as unknown as ConstructorParameters<typeof AssistService>;
   return new AssistService(...nulls) as unknown as SvcWithSpies;
 }
 
@@ -245,11 +244,7 @@ function fakeRepoFactory() {
   return { conv, msg, conversations, messages };
 }
 
-// ─── AssistConfigService / AssistUserConfigService fake helpers ───────────────
-
-function fakeResolver(result: ResolvedAssistConfig): AssistConfigService {
-  return { resolveForOrg: jest.fn().mockResolvedValue(result) } as unknown as AssistConfigService;
-}
+// ─── AssistUserConfigService fake helpers ─────────────────────────────────────
 
 function fakeUserResolver(result: ResolvedAssistConfig): AssistUserConfigService {
   return { resolveForUser: jest.fn().mockResolvedValue(result) } as unknown as AssistUserConfigService;
@@ -264,7 +259,6 @@ const defaultOkResult: ResolvedAssistConfig = {
   source: 'org',
 };
 
-const defaultOkResolver = fakeResolver(defaultOkResult);
 const defaultOkUserResolver = fakeUserResolver(defaultOkResult);
 
 // ─── Functional stubs for the deps greet/load/reset actually exercise ─────────
@@ -350,7 +344,6 @@ describe('AssistService — greet/load/reset', () => {
       {} as unknown as ComponentsServiceP, // unused
       {} as unknown as ComponentAIMetadataServiceP, // unused
       {} as unknown as ConnectorInstanceServiceP, // unused
-      defaultOkResolver,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP, // unused
       null as unknown as BudgetGate,
@@ -421,7 +414,6 @@ describe('AssistService — greet/load/reset', () => {
         {} as unknown as ComponentsServiceP,
         {} as unknown as ComponentAIMetadataServiceP,
         {} as unknown as ConnectorInstanceServiceP,
-        defaultOkResolver,
         defaultOkUserResolver,
         {} as unknown as ConnectorRegistryServiceP,
         null as unknown as BudgetGate,
@@ -485,7 +477,6 @@ describe('AssistService — greet/load/reset', () => {
         {} as unknown as ComponentsServiceP,
         {} as unknown as ComponentAIMetadataServiceP,
         {} as unknown as ConnectorInstanceServiceP,
-        {} as unknown as AssistConfigService,
         {} as unknown as AssistUserConfigService,
         {} as unknown as ConnectorRegistryServiceP,
         null as unknown as BudgetGate,
@@ -521,7 +512,6 @@ describe('AssistService — greet/load/reset', () => {
         {} as unknown as ComponentsServiceP,
         {} as unknown as ComponentAIMetadataServiceP,
         {} as unknown as ConnectorInstanceServiceP,
-        {} as unknown as AssistConfigService,
         {} as unknown as AssistUserConfigService,
         {} as unknown as ConnectorRegistryServiceP,
         null as unknown as BudgetGate,
@@ -565,7 +555,6 @@ describe('AssistService — greet/load/reset', () => {
         {} as unknown as ComponentsServiceP,
         {} as unknown as ComponentAIMetadataServiceP,
         {} as unknown as ConnectorInstanceServiceP,
-        {} as unknown as AssistConfigService,
         {} as unknown as AssistUserConfigService,
         {} as unknown as ConnectorRegistryServiceP,
         null as unknown as BudgetGate,
@@ -601,7 +590,6 @@ describe('AssistService — greet/load/reset', () => {
         {} as unknown as ComponentsServiceP,
         {} as unknown as ComponentAIMetadataServiceP,
         {} as unknown as ConnectorInstanceServiceP,
-        {} as unknown as AssistConfigService,
         {} as unknown as AssistUserConfigService,
         {} as unknown as ConnectorRegistryServiceP,
         null as unknown as BudgetGate,
@@ -726,7 +714,6 @@ describe('AssistService — sendUserMessage', () => {
       {} as unknown as ComponentsServiceP,
       {} as unknown as ComponentAIMetadataServiceP,
       {} as unknown as ConnectorInstanceServiceP,
-      defaultOkResolver,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
       failOpenBudgetGate,
@@ -879,7 +866,6 @@ describe('AssistService — sendUserMessage', () => {
       {} as unknown as ComponentsServiceP,
       {} as unknown as ComponentAIMetadataServiceP,
       {} as unknown as ConnectorInstanceServiceP,
-      defaultOkResolver,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
       { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
@@ -1388,7 +1374,6 @@ describe('AssistService — outputSchema dispatch validation', () => {
       { listManifests: () => [] },
       {} as unknown as ComponentAIMetadataServiceP,
       {} as unknown as ConnectorInstanceServiceP,
-      defaultOkResolver,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
       { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
@@ -1511,7 +1496,6 @@ describe('AssistService — tool-result redaction (P0.1 Phase 2)', () => {
       { listManifests: () => [] },
       {} as unknown as ComponentAIMetadataServiceP,
       {} as unknown as ConnectorInstanceServiceP,
-      defaultOkResolver,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
       { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
@@ -1619,7 +1603,6 @@ describe('AssistService — config resolver gates', () => {
       {} as unknown as ComponentsServiceP,
       {} as unknown as ComponentAIMetadataServiceP,
       {} as unknown as ConnectorInstanceServiceP,
-      defaultOkResolver,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
       { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
@@ -1737,7 +1720,6 @@ describe('AssistService — sendUserMessage budget gate', () => {
       {} as unknown as ComponentsServiceP,
       {} as unknown as ComponentAIMetadataServiceP,
       {} as unknown as ConnectorInstanceServiceP,
-      defaultOkResolver,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
       budgetGateMock as unknown as BudgetGate,
@@ -1922,6 +1904,8 @@ describe('AssistService — sendUserMessage budget gate', () => {
     expect(sink.events.at(-1)?.type).toBe('done');
     // reserve was NOT called for a user-funded turn
     expect(reserve).not.toHaveBeenCalled();
+    // release is called from the finally block with null (no-op) — nothing was actually reserved
+    expect(release).toHaveBeenCalledWith('org-1', null);
   });
 
   it('(T4-b) source:org turn DOES call budgetGate.reserve — preserving existing behavior', async () => {
@@ -2079,7 +2063,6 @@ describe('AssistService — per-turn permission cache (Task 5)', () => {
       {} as unknown as ComponentsServiceP,
       {} as unknown as ComponentAIMetadataServiceP,
       {} as unknown as ConnectorInstanceServiceP,
-      defaultOkResolver,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
       { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
@@ -2180,7 +2163,6 @@ describe('AssistService — per-tool RBAC gate (Task 6)', () => {
         {} as unknown as ComponentsServiceP,
         {} as unknown as ComponentAIMetadataServiceP,
         {} as unknown as ConnectorInstanceServiceP,
-        defaultOkResolver,
         defaultOkUserResolver,
         {} as unknown as ConnectorRegistryServiceP,
         { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
@@ -2313,7 +2295,6 @@ describe('AssistService — getOrCreateActive uses the writer (ASMISC-3)', () =>
       {} as unknown as ComponentsServiceP,
       {} as unknown as ComponentAIMetadataServiceP,
       {} as unknown as ConnectorInstanceServiceP,
-      defaultOkResolver,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
       null as unknown as BudgetGate,
@@ -2404,7 +2385,6 @@ describe('AssistService — consequence confirmation gate (U4)', () => {
       {} as unknown as ComponentsServiceP,
       {} as unknown as ComponentAIMetadataServiceP,
       {} as unknown as ConnectorInstanceServiceP,
-      defaultOkResolver,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
       { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
@@ -2658,7 +2638,6 @@ describe('AssistService — autonomy backstop gate (B1)', () => {
       {} as unknown as ComponentsServiceP,
       {} as unknown as ComponentAIMetadataServiceP,
       {} as unknown as ConnectorInstanceServiceP,
-      defaultOkResolver,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
       { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,

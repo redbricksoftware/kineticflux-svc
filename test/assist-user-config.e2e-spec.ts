@@ -72,7 +72,7 @@ describe('Assist User Config — /me endpoints (e2e)', () => {
     // FLOW_EDIT is required by the controller; ADMIN role grants it.
     userA = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_EDIT], RoleENUM.ADMIN);
     userB = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_EDIT], RoleENUM.ADMIN);
-    // No permissions — used for 403 assertion
+    // Empty perms array → empty JWT permissions → 403 on FLOW_EDIT-gated routes
     userNoPerms = await bootstrapTestUser(ds, orgId, jwt, [], RoleENUM.MEMBER);
   }, 90_000);
 

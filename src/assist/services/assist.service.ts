@@ -32,7 +32,6 @@ import { ASSIST_TOOLS } from '../tools/registry.js';
 import { AssistToolContext, AssistToolDefinition, AssistToolWorkingFlowData, isDeferredResult } from '../tools/types.js';
 import { looksLikeSecret, redactSecretsDeep, SECRET_REDACTION_SENTINEL } from '../tools/mutation/secret-pattern-detector.js';
 import { buildSystemPrompt } from '../prompts/system-prompt.template.js';
-import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 import { AssistUserConfigService } from '../../assist-config/services/assist-user-config.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
@@ -149,7 +148,6 @@ export class AssistService {
     @Inject('ComponentsService') private readonly componentsService: ComponentsServiceLike,
     @Inject('ComponentAIMetadataService') private readonly componentAiMetadataService: ComponentAIMetadataServiceLike,
     @Inject('ConnectorInstanceService') private readonly connectorInstanceService: ConnectorInstanceServiceLike,
-    private readonly assistConfig: AssistConfigService,
     private readonly assistUserConfig: AssistUserConfigService,
     @Inject('ConnectorRegistryService') private readonly connectorRegistry: ConnectorRegistryServiceLike,
     private readonly budgetGate: BudgetGate,
@@ -1056,6 +1054,7 @@ export class AssistService {
       outputTokens,
       costUsd: cost.costUsd,
       modelId,
+      source,
     });
     this.stream.emitDone(sink, messageId);
   }
@@ -1360,11 +1359,6 @@ export class AssistService {
       throw new ServiceUnavailableException({ code, message: 'Assist is not configured.' });
     }
     return { provider: r.provider, modelId: r.modelId, apiKey: r.apiKey, baseUrl: r.baseUrl ?? null, source: r.source };
-  }
-
-  /** Test seam — inject a fake AssistConfigService. NEVER call from production paths. */
-  public setAssistConfigForTest(svc: AssistConfigService): void {
-    (this as unknown as { assistConfig: AssistConfigService }).assistConfig = svc;
   }
 
   /** Test seam — inject a fake AssistUserConfigService. NEVER call from production paths. */
