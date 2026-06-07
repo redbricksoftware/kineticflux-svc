@@ -18,6 +18,7 @@ import { ImpersonationReasonVarchar500_1780235874000 } from './1780235874000-Imp
 import { AddAssistRunTrigger1780235875000 } from './1780235875000-AddAssistRunTrigger.js';
 import { Conversations1780235876000 } from './1780235876000-Conversations.js';
 import { AddFlowVersionInterface1780235877000 } from './1780235877000-AddFlowVersionInterface.js';
+import { AddAssistUndoSnapshots1780235878000 } from './1780235878000-AddAssistUndoSnapshots.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -46,4 +47,5 @@ export const MIGRATIONS = [
   AddAssistRunTrigger1780235875000,
   Conversations1780235876000,
   AddFlowVersionInterface1780235877000,
+  AddAssistUndoSnapshots1780235878000,
 ];

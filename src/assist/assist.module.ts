@@ -23,6 +23,7 @@ import { AssistController } from './controllers/assist.controller.js';
 import { SecretsFromFormController } from './controllers/secrets-from-form.controller.js';
 import { AssistConversation } from './entities/assist-conversation.entity.js';
 import { AssistMessage } from './entities/assist-message.entity.js';
+import { AssistUndoSnapshot } from './entities/assist-undo-snapshot.entity.js';
 import { AssistService } from './services/assist.service.js';
 import { AssistStreamService } from './services/assist-stream.service.js';
 import { CanvasSummaryService } from './services/canvas-summary.service.js';
@@ -38,8 +39,8 @@ import { SecretFromFormService } from './services/secret-from-form.service.js';
     FlowsModule,
     TemplatesModule,
     SecretRefsModule,
-    TypeOrmModule.forFeature([AssistConversation, AssistMessage]),
-    TypeOrmModule.forFeature([AssistConversation, AssistMessage], 'read'),
+    TypeOrmModule.forFeature([AssistConversation, AssistMessage, AssistUndoSnapshot]),
+    TypeOrmModule.forFeature([AssistConversation, AssistMessage, AssistUndoSnapshot], 'read'),
     forwardRef(() => AssistConfigModule),
     ConnectorsModule,
     CostModule,

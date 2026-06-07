@@ -60,6 +60,7 @@ import { ConversationMessage } from '@kineticflux/shared-dto/conversations/conve
 import { ComponentAIMetadata } from './component-ai-metadata/entities/component-ai-metadata.entity.js';
 import { AssistConversation } from './assist/entities/assist-conversation.entity.js';
 import { AssistMessage } from './assist/entities/assist-message.entity.js';
+import { AssistUndoSnapshot } from './assist/entities/assist-undo-snapshot.entity.js';
 import { TokenWebhookConfig } from './token-svc/entities/token-webhook-config.entity.js';
 
 export const ENTITIES = [
@@ -67,6 +68,7 @@ export const ENTITIES = [
   Alert,
   AssistConversation,
   AssistMessage,
+  AssistUndoSnapshot,
   AssistOrgConfig,
   AssistPlatformConfig,
   Category,
