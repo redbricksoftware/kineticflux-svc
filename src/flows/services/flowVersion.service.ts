@@ -2,6 +2,7 @@ import { ConflictException, Injectable, NotFoundException } from '@nestjs/common
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConnectorInstanceUsage, FlowVersion, FlowVersionDetailDTO, FlowVersionRowDTO, type FlowGraph } from '@kineticflux/shared-dto';
 import { EntityManager, QueryFailedError, Repository } from 'typeorm';
+import { computeFlowInterface } from './flowInterface.util.js';
 
 /** Postgres unique-violation SQLSTATE. */
 const PG_UNIQUE_VIOLATION = '23505';
@@ -46,11 +47,14 @@ export class FlowVersionService {
       versionNumber = Number(result[0]?.next ?? 1);
     }
 
+    const { interface: flowInterface, normalizedData } = computeFlowInterface(input.data);
+
     const version = em.create(FlowVersion, {
       organizationId: input.organizationId,
       flowId: input.flowId,
       versionNumber,
-      data: input.data,
+      data: normalizedData,
+      flowInterface,
       publishedAt: null,
       createdByUserId: input.createdByUserId,
     });
@@ -71,7 +75,7 @@ export class FlowVersionService {
     // Spec §3.2 (b): materialize connector_instance_usages for this version
     // in the same transaction. listUsage joins against this table instead of
     // re-scanning data.nodes on every read.
-    await this.syncConnectorInstanceUsages(em, input.organizationId, input.flowId, saved.flowVersionId, input.data);
+    await this.syncConnectorInstanceUsages(em, input.organizationId, input.flowId, saved.flowVersionId, normalizedData);
 
     return saved;
   }

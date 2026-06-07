@@ -83,6 +83,7 @@ function makeFlowVersion(data: FlowGraph = { nodes: [], edges: [], viewport: { x
     organizationId: ORG_A,
     versionNumber: 1,
     data,
+    flowInterface: null,
     publishedAt: null,
     createdByUserId: USER_ID,
     flow: null,
