@@ -5,6 +5,7 @@ import { DataSource, Repository } from 'typeorm';
 import type { AssistUserConfigService as AssistUserConfigServiceType } from './assist-user-config.service.js';
 import type { AssistConfigService } from './assist-config.service.js';
 import type { VaultClient } from '../../secretRefs/services/vault.client.js';
+import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { AssistUserConfig } from '../entities/assist-user-config.entity.js';
 
 // ── ESM mock: assertPublicUrlAsync from shared-dto/network ───────────────────
@@ -71,6 +72,7 @@ function buildSvc({
   const dataSource = {
     transaction: jest.fn().mockImplementation((fn: (em: { save: jest.Mock }) => Promise<unknown>) => fn({ save: emSave })),
   };
+  const events: { emit: jest.Mock } = { emit: jest.fn() };
 
   const svc = new AssistUserConfigService(
     repo as unknown as Repository<AssistUserConfig>,
@@ -80,9 +82,10 @@ function buildSvc({
     vault as unknown as VaultClient,
     assistConfig as unknown as AssistConfigService,
     dataSource as unknown as DataSource,
+    events as unknown as KFEventEmitterV2,
   );
 
-  return { svc, repo, repoRead, secretRefRepo, secretRefRepoRead, vault, assistConfig, emSave, dataSource };
+  return { svc, repo, repoRead, secretRefRepo, secretRefRepoRead, vault, assistConfig, emSave, dataSource, events };
 }
 
 describe('AssistUserConfigService.resolveForUser', () => {
@@ -318,6 +321,18 @@ describe('AssistUserConfigService.upsertMyConfig', () => {
 
     expect(repoRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: orgId, userId }) }));
   });
+
+  it('emits USER_CONFIG_UPDATED with the correct payload after the transaction', async () => {
+    const { svc, events } = buildSvc({ userConfig: null });
+
+    await svc.upsertMyConfig(orgId, userId, {
+      provider: AssistProviderENUM.ANTHROPIC,
+      modelId: 'claude-opus-4-7',
+      apiKey: 'sk-ant-1',
+    });
+
+    expect(events.emit).toHaveBeenCalledWith('assist.user_config.updated', expect.objectContaining({ organizationId: orgId, userId, provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', rotatedKey: true }));
+  });
 });
 
 describe('AssistUserConfigService.deleteMyConfig', () => {
@@ -337,25 +352,59 @@ describe('AssistUserConfigService.deleteMyConfig', () => {
     expect(repo.delete).not.toHaveBeenCalled();
   });
 
-  it('revokes vault key and deletes SecretRef when apiKeySecretRefId is set', async () => {
+  it('revokes vault key and deletes SecretRef BEFORE deleting the config row', async () => {
     const userConfig = makeConfig({ apiKeySecretRefId: 'ref-1' });
     const existingSecretRef = { secretRefId: 'ref-1', vaultPath: 'assist/user/org/user/some-uuid', organizationId: orgId, isActive: true };
-    const { svc, vault, secretRefRepo } = buildSvc({ userConfig, secretRef: existingSecretRef });
+    const callOrder: string[] = [];
+    const vaultDelete = jest.fn().mockImplementation(() => { callOrder.push('vault.delete'); return Promise.resolve(); });
+    const secretRefRepo: { delete: jest.Mock; save: jest.Mock } = {
+      delete: jest.fn().mockImplementation(() => { callOrder.push('secretRefRepo.delete'); return Promise.resolve({ affected: 1 }); }),
+      save: jest.fn(),
+    };
+    const repo: { delete: jest.Mock; save: jest.Mock } = {
+      delete: jest.fn().mockImplementation(() => { callOrder.push('repo.delete'); return Promise.resolve({ affected: 1 }); }),
+      save: jest.fn(),
+    };
+    // Build manually to inject the order-tracking mocks
+    const repoRead: { findOne: jest.Mock } = { findOne: jest.fn().mockResolvedValue(userConfig) };
+    const secretRefRepoRead: { findOne: jest.Mock } = { findOne: jest.fn().mockResolvedValue(existingSecretRef) };
+    const vault: Partial<VaultClient> = { read: jest.fn(), write: jest.fn(), delete: vaultDelete };
+    const events: { emit: jest.Mock } = { emit: jest.fn() };
+    const svc = new AssistUserConfigService(
+      repo as unknown as Repository<AssistUserConfig>,
+      repoRead as unknown as Repository<AssistUserConfig>,
+      secretRefRepo as unknown as Repository<SecretRef>,
+      secretRefRepoRead as unknown as Repository<SecretRef>,
+      vault as unknown as VaultClient,
+      { resolveForOrg: jest.fn() } as unknown as AssistConfigService,
+      { transaction: jest.fn() } as unknown as DataSource,
+      events as unknown as KFEventEmitterV2,
+    );
 
     await svc.deleteMyConfig(orgId, userId);
 
+    expect(callOrder).toEqual(['vault.delete', 'secretRefRepo.delete', 'repo.delete']);
     expect(vault.delete).toHaveBeenCalledWith('assist/user/org/user/some-uuid', expect.objectContaining({ organizationId: orgId, actorId: userId }));
     expect(secretRefRepo.delete).toHaveBeenCalledWith({ secretRefId: 'ref-1', organizationId: orgId });
   });
 
-  it('swallows vault.delete errors and still resolves (delete must not fail due to revoke failure)', async () => {
+  it('swallows vault.delete errors and still deletes the config row (delete must not fail due to revoke failure)', async () => {
     const userConfig = makeConfig({ apiKeySecretRefId: 'ref-1' });
     const existingSecretRef = { secretRefId: 'ref-1', vaultPath: 'assist/user/org/user/some-uuid', organizationId: orgId, isActive: true };
     const vaultDelete = jest.fn().mockRejectedValue(new Error('Vault unavailable'));
     const { svc, repo } = buildSvc({ userConfig, secretRef: existingSecretRef, vaultDelete });
 
     await expect(svc.deleteMyConfig(orgId, userId)).resolves.toBeUndefined();
-    // Config row was still deleted
+    // Config row is still deleted even though vault revoke failed
     expect(repo.delete).toHaveBeenCalledWith({ organizationId: orgId, userId });
+  });
+
+  it('emits USER_CONFIG_DELETED after the config row is deleted', async () => {
+    const userConfig = makeConfig({ apiKeySecretRefId: null });
+    const { svc, events } = buildSvc({ userConfig });
+
+    await svc.deleteMyConfig(orgId, userId);
+
+    expect(events.emit).toHaveBeenCalledWith('assist.user_config.deleted', { organizationId: orgId, userId });
   });
 });

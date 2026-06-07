@@ -14,7 +14,9 @@ import type { AssistUserConfigViewDTO, UpdateAssistUserConfigDTO } from '@kineti
 import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
 import { AssistUserConfig } from '../entities/assist-user-config.entity.js';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
-import { AssistConfigService, ResolvedAssistConfig } from './assist-config.service.js';
+import { AssistConfigService, type ResolvedAssistConfig } from './assist-config.service.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { ASSIST_CONFIG_EVENTS } from '../events/assist-config.events.js';
 
 @Injectable()
 export class AssistUserConfigService {
@@ -28,6 +30,7 @@ export class AssistUserConfigService {
     private readonly vault: VaultClient,
     private readonly assistConfig: AssistConfigService,
     @InjectDataSource() private readonly dataSource: DataSource,
+    private readonly events: KFEventEmitterV2,
   ) {}
 
   async resolveForUser(orgId: string, userId: string): Promise<ResolvedAssistConfig> {
@@ -153,6 +156,8 @@ export class AssistUserConfigService {
       } as AssistUserConfig);
     });
 
+    this.events.emit(ASSIST_CONFIG_EVENTS.USER_CONFIG_UPDATED, { organizationId: orgId, userId, provider, modelId, rotatedKey: Boolean(body.apiKey) });
+
     return this.getMyConfigView(orgId, userId);
   }
 
@@ -160,8 +165,8 @@ export class AssistUserConfigService {
     const existing = await this.repoRead.findOne({ where: { organizationId: orgId, userId } });
     if (!existing) return;
 
-    await this.repo.delete({ organizationId: orgId, userId });
-
+    // Best-effort revoke children (vault + SecretRef) BEFORE deleting the config
+    // row, so a vault failure doesn't leave an orphan config with no children to clean.
     if (existing.apiKeySecretRefId) {
       try {
         const ref = await this.secretRefRepoRead.findOne({ where: { secretRefId: existing.apiKeySecretRefId, organizationId: orgId } });
@@ -174,9 +179,15 @@ export class AssistUserConfigService {
           });
           await this.secretRefRepo.delete({ secretRefId: existing.apiKeySecretRefId, organizationId: orgId });
         }
-      } catch (err) {
-        this.logger.warn('Failed to revoke user assist key from vault during deleteMyConfig — continuing', { err, orgId, userId, secretRefId: existing.apiKeySecretRefId });
+      } catch {
+        this.logger.warn(
+          `Failed to revoke user assist key from vault during deleteMyConfig — continuing. orgId=${orgId} userId=${userId} secretRefId=${existing.apiKeySecretRefId}`,
+          AssistUserConfigService.name,
+        );
       }
     }
+
+    await this.repo.delete({ organizationId: orgId, userId });
+    this.events.emit(ASSIST_CONFIG_EVENTS.USER_CONFIG_DELETED, { organizationId: orgId, userId });
   }
 }
