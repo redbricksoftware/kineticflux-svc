@@ -76,6 +76,10 @@ export interface EnqueueRunInput {
   parentFlowRunId?: string;
   /** Which version to run. Defaults to 'prod'. */
   mode?: 'test' | 'prod';
+  /** Conversation session key — set by the Slack/chat ingress; null otherwise. */
+  sessionId?: string | null;
+  /** The principal (Slack user/bot) that initiated the run; null otherwise. */
+  principalId?: string | null;
 }
 
 /** Shared BullMQ job options. Exported so runsReconciler can reuse them without drift. */
@@ -122,6 +126,10 @@ export interface KickoffTransactionInput {
   flowSnapshot: object;
   flowVersionId?: string;
   executionTargetAgentId?: string | null;
+  /** Conversation session key — set by the Slack/chat ingress; null otherwise. */
+  sessionId?: string | null;
+  /** The principal (Slack user/bot) that initiated the run; null otherwise. */
+  principalId?: string | null;
   /** Partial-run fields — omit for full runs. */
   kind?: FlowRunKindENUM;
   targetVertexId?: string | null;
@@ -224,6 +232,8 @@ export class RunsEnqueueService {
         flowSnapshot: version.data, // frozen at enqueue time from resolved version
         flowVersionId: targetVersionId,
         executionTargetAgentId: flow.executionTargetAgentId,
+        sessionId: input.sessionId ?? null,
+        principalId: input.principalId ?? null,
       }),
     );
 
@@ -278,6 +288,8 @@ export class RunsEnqueueService {
         timeoutSeconds: input.timeoutSeconds ?? null,
         enqueueNonce,
         executionTargetAgentId: input.executionTargetAgentId ?? null,
+        sessionId: input.sessionId ?? null,
+        principalId: input.principalId ?? null,
         // Partial-run fields (only set when provided)
         ...(input.kind !== undefined ? { kind: input.kind } : {}),
         ...(input.targetVertexId !== undefined ? { targetVertexId: input.targetVertexId } : {}),
