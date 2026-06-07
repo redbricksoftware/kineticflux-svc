@@ -14,7 +14,7 @@ describe('ConversationService (unit)', () => {
       findOne: jest.fn().mockResolvedValue({ conversationId: 'c1', summarizedThroughSeq: 0 }),
       query: jest.fn().mockResolvedValue([{ max: 2 }]),
       create: jest.fn((_e: unknown, v: unknown) => v),
-      save: jest.fn(async (_e: unknown, v: unknown) => v),
+      save: jest.fn((_e: unknown, v: unknown) => Promise.resolve(v)),
       update: jest.fn().mockResolvedValue({}),
     };
     const fakeDs = {
@@ -42,10 +42,7 @@ describe('ConversationService (unit)', () => {
     });
     expect(res.conversationId).toBe('c1');
     expect(res.appendedSeqs).toEqual([3]);
-    expect(emit).toHaveBeenCalledWith(
-      'conversation.message.appended',
-      expect.objectContaining({ organizationId: 'o1' }),
-    );
+    expect(emit).toHaveBeenCalledWith('conversation.message.appended', expect.objectContaining({ organizationId: 'o1' }));
   });
 
   it('loadWindow returns empty result when conversation not found', async () => {
@@ -125,13 +122,7 @@ describe('ConversationService (unit)', () => {
     }).compile();
     const svc = mod.get(ConversationService);
     await svc.saveSummary({ organizationId: 'o1', conversationId: 'c1', summary: 'The summary', summarizedThroughSeq: 5 });
-    expect(update).toHaveBeenCalledWith(
-      { conversationId: 'c1', organizationId: 'o1' },
-      { summary: 'The summary', summarizedThroughSeq: 5 },
-    );
-    expect(emit).toHaveBeenCalledWith(
-      'conversation.summarized',
-      expect.objectContaining({ organizationId: 'o1', conversationId: 'c1', summarizedThroughSeq: 5 }),
-    );
+    expect(update).toHaveBeenCalledWith({ conversationId: 'c1', organizationId: 'o1' }, { summary: 'The summary', summarizedThroughSeq: 5 });
+    expect(emit).toHaveBeenCalledWith('conversation.summarized', expect.objectContaining({ organizationId: 'o1', conversationId: 'c1', summarizedThroughSeq: 5 }));
   });
 });

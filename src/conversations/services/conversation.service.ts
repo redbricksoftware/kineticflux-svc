@@ -70,10 +70,7 @@ export class ConversationService {
       if (!convo) throw new Error('conversation upsert failed — row not found after upsert');
 
       // Derive the current max seq; COALESCE so a brand-new conversation starts at 0.
-      const rows = (await m.query(
-        `SELECT COALESCE(MAX(seq), 0) AS max FROM conversation_messages WHERE "conversationId" = $1`,
-        [convo.conversationId],
-      )) as Array<{ max: number }>;
+      const rows = await m.query<Array<{ max: number }>>(`SELECT COALESCE(MAX(seq), 0) AS max FROM conversation_messages WHERE "conversationId" = $1`, [convo.conversationId]);
 
       let seq = Number(rows[0].max);
       const appendedSeqs: number[] = [];
@@ -96,8 +93,6 @@ export class ConversationService {
         await m.save(ConversationMessage, row);
       }
 
-      await m.update(Conversation, { conversationId: convo.conversationId }, { lastMessageAt: new Date() });
-
       return { conversationId: convo.conversationId, appendedSeqs };
     });
 
@@ -111,13 +106,7 @@ export class ConversationService {
     return result;
   }
 
-  async loadWindow(input: {
-    organizationId: string;
-    sessionId: string;
-    flowId: string;
-    n: number;
-    order: 'ASC' | 'DESC';
-  }): Promise<ConversationWindowResponseDTO> {
+  async loadWindow(input: { organizationId: string; sessionId: string; flowId: string; n: number; order: 'ASC' | 'DESC' }): Promise<ConversationWindowResponseDTO> {
     // All reads use the read replica.
     const convo = await this.convoRead.findOne({
       where: {
@@ -164,17 +153,9 @@ export class ConversationService {
     };
   }
 
-  async saveSummary(input: {
-    organizationId: string;
-    conversationId: string;
-    summary: string;
-    summarizedThroughSeq: number;
-  }): Promise<void> {
+  async saveSummary(input: { organizationId: string; conversationId: string; summary: string; summarizedThroughSeq: number }): Promise<void> {
     // Use the default (write) DataSource repo — this is a mutation.
-    await this.ds.getRepository(Conversation).update(
-      { conversationId: input.conversationId, organizationId: input.organizationId },
-      { summary: input.summary, summarizedThroughSeq: input.summarizedThroughSeq },
-    );
+    await this.ds.getRepository(Conversation).update({ conversationId: input.conversationId, organizationId: input.organizationId }, { summary: input.summary, summarizedThroughSeq: input.summarizedThroughSeq });
     this.events.emit('conversation.summarized', {
       organizationId: input.organizationId,
       conversationId: input.conversationId,
