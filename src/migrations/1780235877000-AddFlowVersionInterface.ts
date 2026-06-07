@@ -15,7 +15,7 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  *
  * Owned by the flows domain (typed Flow I/O contract slice).
  */
-export class AddFlowVersionInterface1780235876000 implements MigrationInterface {
+export class AddFlowVersionInterface1780235877000 implements MigrationInterface {
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(
       `ALTER TABLE "flow_versions" ADD COLUMN IF NOT EXISTS "interface" jsonb`,
