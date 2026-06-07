@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { Test, TestingModule } from '@nestjs/testing';
-import { getRepositoryToken } from '@nestjs/typeorm';
+import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { GoneException, InternalServerErrorException, UnauthorizedException } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import type { Request } from 'express';
@@ -85,11 +85,13 @@ describe('SlackEventsTriggerController', () => {
   let triggersRead: { findOne: jest.Mock };
   let secrets: { resolve: jest.Mock };
   let runs: { enqueue: jest.Mock<Promise<unknown>, [EnqueueRunInput]> };
+  let ds: { query: jest.Mock };
 
   beforeEach(async () => {
     triggersRead = { findOne: jest.fn() };
     secrets = { resolve: jest.fn() };
     runs = { enqueue: jest.fn() as jest.Mock<Promise<unknown>, [EnqueueRunInput]> };
+    ds = { query: jest.fn() };
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [SlackEventsTriggerController],
@@ -105,6 +107,10 @@ describe('SlackEventsTriggerController', () => {
         {
           provide: RunsEnqueueService,
           useValue: runs,
+        },
+        {
+          provide: getDataSourceToken(),
+          useValue: ds,
         },
       ],
     }).compile();
@@ -414,6 +420,134 @@ describe('SlackEventsTriggerController', () => {
   describe('controller bootstrap', () => {
     it('is defined', () => {
       expect(controller).toBeDefined();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Chat branch (SlackChatTrigger — config.sessionKeyStrategy present)
+  // -------------------------------------------------------------------------
+
+  describe('chat branch', () => {
+    /** A chat trigger: has both eventTypes (Slack guard) and sessionKeyStrategy (chat branch gate). */
+    function makeChatTriggerRow(overrides: Partial<Trigger> = {}): Trigger {
+      return makeTriggerRow({
+        config: {
+          sessionKeyStrategy: 'THREAD',
+          eventTypes: ['app_mention', 'message'],
+        },
+        ...overrides,
+      });
+    }
+
+    /** Slack event_callback envelope for an app_mention from a human user. */
+    function makeChatPayload(overrides: Record<string, unknown> = {}): string {
+      return JSON.stringify({
+        type: 'event_callback',
+        team_id: 'T_TEAM1',
+        event_id: 'Ev_CHAT_001',
+        authorizations: [{ user_id: 'U_BOT' }],
+        event: {
+          type: 'app_mention',
+          user: 'U_HUMAN',
+          channel: 'C_CHAN1',
+          ts: '1717000000.123456',
+          text: 'Hello bot!',
+          channel_type: 'channel',
+        },
+        ...overrides,
+      });
+    }
+
+    it('drops a message from the bot user (loop prevention) without enqueueing', async () => {
+      // event.user === authorizations[0].user_id → shouldDropSlackEvent returns true.
+      const ts = freshTimestamp();
+      const body = makeChatPayload({
+        event: {
+          type: 'message',
+          user: 'U_BOT', // same as authorizations[0].user_id
+          channel: 'C_CHAN1',
+          ts: '1717000000.000001',
+          text: 'I am the bot replying',
+          channel_type: 'channel',
+        },
+      });
+      const sig = makeSlackSignature(ts, body);
+
+      triggersRead.findOne.mockResolvedValue(makeChatTriggerRow());
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+
+      const req = makeRawBodyRequest(body);
+      const result = await controller.ingress(TRIGGER_ID, req, sig, ts);
+
+      expect(result).toBeUndefined();
+      expect(runs.enqueue).not.toHaveBeenCalled();
+      // Loop prevention fires before dedup — ds.query must NOT be called.
+      expect(ds.query).not.toHaveBeenCalled();
+    });
+
+    it('enqueues exactly once for duplicate event_id delivery', async () => {
+      // First call: ds.query returns a row → new event, enqueue.
+      // Second call: ds.query returns [] → already processed, skip.
+      ds.query.mockResolvedValueOnce([{ eventId: 'Ev_CHAT_001' }]).mockResolvedValueOnce([]);
+
+      const ts = freshTimestamp();
+      const body = makeChatPayload();
+      const sig = makeSlackSignature(ts, body);
+
+      triggersRead.findOne.mockResolvedValue(makeChatTriggerRow());
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+      runs.enqueue.mockResolvedValue({ flowRunId: 'run-chat-1' });
+
+      const req = makeRawBodyRequest(body);
+      await controller.ingress(TRIGGER_ID, req, sig, ts);
+
+      // Second call with the same body / event_id (Slack retry).
+      // We need a fresh valid timestamp+signature for the second HTTP request.
+      const ts2 = freshTimestamp();
+      const sig2 = makeSlackSignature(ts2, body);
+      const req2 = makeRawBodyRequest(body);
+      await controller.ingress(TRIGGER_ID, req2, sig2, ts2);
+
+      expect(runs.enqueue).toHaveBeenCalledTimes(1);
+      expect(ds.query).toHaveBeenCalledTimes(2);
+    });
+
+    it('enqueues with correct sessionId, principalId, and ChatInbound seed for a valid app_mention', async () => {
+      // ds.query returns a row → fresh event, proceed.
+      ds.query.mockResolvedValue([{ eventId: 'Ev_CHAT_001' }]);
+
+      const ts = freshTimestamp();
+      const body = makeChatPayload();
+      const sig = makeSlackSignature(ts, body);
+
+      triggersRead.findOne.mockResolvedValue(makeChatTriggerRow());
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+      runs.enqueue.mockResolvedValue({ flowRunId: 'run-chat-2' });
+
+      const req = makeRawBodyRequest(body);
+      await controller.ingress(TRIGGER_ID, req, sig, ts);
+
+      expect(runs.enqueue).toHaveBeenCalledTimes(1);
+      const arg = runs.enqueue.mock.calls[0][0] as EnqueueRunInput & Record<string, unknown>;
+
+      // sessionId: slack:<team>:<channel>:<ts>  (non-IM, no thread_ts)
+      expect(arg['sessionId']).toBe('slack:T_TEAM1:C_CHAN1:1717000000.123456');
+      // principalId: slack:<team>:<user>
+      expect(arg['principalId']).toBe('slack:T_TEAM1:U_HUMAN');
+      expect(arg.organizationId).toBe(ORG_ID);
+      expect(arg.flowId).toBe(FLOW_ID);
+      expect(arg.triggeredBy).toBe(RunTriggerENUM.WEBHOOK);
+
+      // Inspect the seeded input data for the vertex.
+      const inputs = arg.inputs as Record<string, { data: string }>;
+      expect(inputs[VERTEX_ID]).toBeDefined();
+      const data = JSON.parse(inputs[VERTEX_ID].data) as Record<string, unknown>;
+      expect(data['text']).toBe('Hello bot!');
+      const channelRef = data['channelRef'] as Record<string, unknown>;
+      expect(channelRef['channel']).toBe('C_CHAN1');
+      // sessionId + principalId echoed into the data payload.
+      expect(data['sessionId']).toBe('slack:T_TEAM1:C_CHAN1:1717000000.123456');
+      expect(data['principalId']).toBe('slack:T_TEAM1:U_HUMAN');
     });
   });
 });
