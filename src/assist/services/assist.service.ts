@@ -76,6 +76,8 @@ interface FlowsServiceLike {
   getById: (orgId: string, flowId: string) => Promise<{ id: string; data: unknown; basedOnTemplateId?: string | null }>;
   /** Persists mutated flow graph. `data` must conform to FlowGraph (nodes/edges/viewport). */
   updateData: (orgId: string, flowId: string, data: FlowGraph, actorUserId?: string) => Promise<void>;
+  /** Promotes draftVersionId → publishedVersionId. Used by the publish_flow tool. */
+  publish: (orgId: string, flowId: string, actorUserId: string) => Promise<{ publishedVersionId: string; publishedVersionNumber: number; publishedAt: Date }>;
 }
 
 interface TemplatesServiceLike {
