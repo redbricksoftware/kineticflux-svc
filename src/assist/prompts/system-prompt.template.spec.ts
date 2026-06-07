@@ -39,6 +39,30 @@ describe('buildSystemPrompt — operating a flow guidance', () => {
   });
 });
 
+describe('buildSystemPrompt — debugging-loop protocol', () => {
+  const base = {
+    canvasSummary: '',
+    flowTemplateContext: '',
+    availableTemplates: '',
+  };
+
+  it('includes the debugging-loop protocol mentioning the fix-loop tools', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/wait_for_run/);
+    expect(p).toMatch(/propose_flow_fix/);
+  });
+
+  it('includes the autonomy cap stop condition', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/autonomy_cap_reached/);
+  });
+
+  it('prohibits prod runs inside the fix loop', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/NEVER run_flow.*prod.*loop|NEVER run_flow\{mode:"prod"\}/);
+  });
+});
+
 describe('buildSystemPrompt — availableTemplates hardening (ASMISC-19)', () => {
   const base = {
     canvasSummary: '<canvas_data>empty</canvas_data>',
