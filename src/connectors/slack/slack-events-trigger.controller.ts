@@ -1,14 +1,15 @@
 import { Controller, GoneException, Headers, InternalServerErrorException, Logger, Param, ParseUUIDPipe, Post, Req, UnauthorizedException } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import { ApiHeader, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
-import { InjectRepository } from '@nestjs/typeorm';
+import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { Trigger, RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { Request } from 'express';
-import { Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { timingSafeEqual, createHmac } from 'node:crypto';
+import { deriveSlackChatSession, shouldDropSlackEvent } from './slack-chat-session.js';
 
 // ---------------------------------------------------------------------------
 // Signature verification — Slack Events API scheme
@@ -145,6 +146,7 @@ export class SlackEventsTriggerController {
     @InjectRepository(Trigger, 'read') private readonly triggersRead: Repository<Trigger>,
     private readonly secrets: SecretRefService,
     private readonly runs: RunsEnqueueService,
+    @InjectDataSource() private readonly ds: DataSource,
   ) {}
 
   @ApiOperation({
@@ -235,6 +237,58 @@ export class SlackEventsTriggerController {
     // Echo the challenge value back in a 200 JSON response.
     if (p?.['type'] === 'url_verification') {
       return { challenge: p['challenge'] };
+    }
+
+    // ---------------------------------------------------------------------------
+    // Chat branch: triggers with config.sessionKeyStrategy (SlackChatTrigger)
+    // ---------------------------------------------------------------------------
+    const cfgUnknown = trigger.config;
+    const isChat = typeof cfgUnknown['sessionKeyStrategy'] === 'string';
+
+    if (isChat) {
+      // Bot user id from the Slack envelope authorizations[].user_id — needed
+      // to drop the bot's own messages and prevent reply loops.
+      const auths = Array.isArray(p['authorizations']) ? (p['authorizations'] as Array<Record<string, unknown>>) : [];
+      const botUserId = typeof auths[0]?.['user_id'] === 'string' ? auths[0]['user_id'] : undefined;
+
+      // Loop / noise guard: drop the bot's own messages, bot_id messages,
+      // edit/delete subtypes, non-message types, empty text.
+      if (shouldDropSlackEvent(p, botUserId)) return undefined;
+
+      // Duplicate-delivery guard: Slack retries on timeout. Dedupe on event_id
+      // so we never post a second reply for the same delivery attempt.
+      const eventId = typeof p['event_id'] === 'string' ? p['event_id'] : undefined;
+      if (eventId) {
+        // DataSource.query() returns Promise<any>; cast explicitly to avoid
+        // no-unsafe-assignment / no-unsafe-member-access from ESLint.
+        const inserted = (await this.ds.query('INSERT INTO slack_processed_events ("eventId") VALUES ($1) ON CONFLICT ("eventId") DO NOTHING RETURNING "eventId"', [eventId])) as unknown as Array<{ eventId: string }>;
+        if (inserted.length === 0) return undefined; // already processed — duplicate delivery
+      }
+
+      const chat = deriveSlackChatSession(p);
+      await this.runs.enqueue({
+        organizationId: trigger.organizationId,
+        flowId: trigger.flowId,
+        triggeredBy: RunTriggerENUM.WEBHOOK,
+        triggerId: trigger.triggerId,
+        sessionId: chat.sessionId,
+        principalId: chat.principalId,
+        inputs: {
+          [trigger.vertexId]: {
+            data: JSON.stringify({
+              text: chat.text,
+              sender: { id: chat.senderId, name: chat.senderId },
+              sessionId: chat.sessionId,
+              principalId: chat.principalId,
+              principalType: chat.principalType,
+              channelKind: chat.channelKind,
+              channelRef: chat.channelRef,
+              raw: payload,
+            }),
+          },
+        },
+      });
+      return undefined;
     }
 
     // Extract the event type from the event_callback envelope.

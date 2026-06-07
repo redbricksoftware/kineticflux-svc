@@ -247,6 +247,7 @@ function fakeFlowsService() {
   return {
     getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, data: { nodes: [], edges: [] }, basedOnTemplateId: null }),
     updateData: (_orgId: string, _flowId: string, _data: unknown) => Promise.resolve(),
+    publish: (_orgId: string, _flowId: string, _actorUserId: string) => Promise.resolve({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
   };
 }
 
@@ -254,6 +255,7 @@ function fakeFlowsServiceThatThrows(error: Error) {
   return {
     getById: (_orgId: string, _flowId: string) => Promise.reject(error),
     updateData: (_orgId: string, _flowId: string, _data: unknown) => Promise.resolve(),
+    publish: (_orgId: string, _flowId: string, _actorUserId: string) => Promise.resolve({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
   };
 }
 
@@ -782,6 +784,7 @@ describe('AssistService — sendUserMessage', () => {
     const flowsService = {
       getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, data: { nodes: [], edges: [] }, basedOnTemplateId: null }),
       updateData: jest.fn().mockResolvedValue(undefined),
+      publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
     };
     const svc2 = new AssistService(
       repos.conv as unknown as Repository<AssistConversation>,

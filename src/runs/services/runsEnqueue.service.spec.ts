@@ -541,6 +541,51 @@ describe('RunsEnqueueService', () => {
     });
   });
 
+  describe('sessionId / principalId threading', () => {
+    it('persists sessionId and principalId onto the FlowRun row when provided', async () => {
+      const sessionId = 'session-abc-123';
+      const principalId = 'U0123456789';
+
+      await service.enqueue({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        triggeredBy: RunTriggerENUM.WEBHOOK,
+        sessionId,
+        principalId,
+      });
+
+      const saved = savedFlowRun();
+      expect(saved.sessionId).toBe(sessionId);
+      expect(saved.principalId).toBe(principalId);
+    });
+
+    it('defaults sessionId and principalId to null when omitted', async () => {
+      await service.enqueue({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        triggeredBy: RunTriggerENUM.MANUAL_UI,
+      });
+
+      const saved = savedFlowRun();
+      expect(saved.sessionId).toBeNull();
+      expect(saved.principalId).toBeNull();
+    });
+
+    it('does NOT set conversationId on the FlowRun row (runtime sets it lazily)', async () => {
+      await service.enqueue({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        triggeredBy: RunTriggerENUM.WEBHOOK,
+        sessionId: 'session-xyz',
+        principalId: 'U999',
+      });
+
+      const saved = savedFlowRun();
+      // conversationId must NOT be set at enqueue time — the runner sets it lazily
+      expect(saved).not.toHaveProperty('conversationId');
+    });
+  });
+
   describe('triggerId threading', () => {
     it('persists the optional triggerId onto the FlowRun row', async () => {
       const triggerId = '019e1c26-0259-7f5e-95ea-a9e0f60960bc';

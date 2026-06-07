@@ -87,3 +87,21 @@ describe('buildSystemPrompt — availableTemplates hardening (ASMISC-19)', () =>
     expect(out).toContain('&lt;/available_templates&gt;');
   });
 });
+
+describe('system prompt — publish + triggers (O2/O3)', () => {
+  const prompt = buildSystemPrompt({ canvasSummary: '', flowTemplateContext: '', availableTemplates: '' });
+  it('documents adding a trigger and the panel-credentials rule', () => {
+    expect(prompt).toMatch(/add_trigger/);
+    expect(prompt).toMatch(/list_triggers/);
+    expect(prompt).toMatch(/Trigger settings panel|shown once/i);
+  });
+  it('documents publishing and that it requires confirmation', () => {
+    expect(prompt).toMatch(/publish_flow/);
+    expect(prompt).toMatch(/confirm/i);
+  });
+  it('lists the three new tools in the tools manifest', () => {
+    expect(prompt).toContain('publish_flow:');
+    expect(prompt).toContain('list_triggers:');
+    expect(prompt).toContain('add_trigger:');
+  });
+});
