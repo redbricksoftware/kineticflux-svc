@@ -44,6 +44,7 @@ import { RunsRerunService } from '../../runs/services/runsRerun.service.js';
 import { RunsCancelService } from '../../runs/services/runsCancel.service.js';
 import { RunInspectorService } from '../../runs/services/runInspector.service.js';
 import { resolveAutonomyCaps, assessSelfDrivenRuns, isOverAutonomyCap } from './assist-autonomy-caps.js';
+import { MUTATION_TOOL_NAMES } from './mutation-tool-names.js';
 
 /**
  * Normalize the optional `requiredPermissions` field on a tool definition
@@ -54,12 +55,6 @@ function normalizePerms(p?: PermissionENUM | PermissionENUM[]): PermissionENUM[]
 }
 
 const MAX_DISPATCH_LOOPS = 12; // safety cap on tool-call back-and-forth per turn
-
-// Tools whose successful execution mutates `workingFlowData`. After each one
-// returns, AssistService emits a `flow-snapshot` SSE event so the canvas
-// reflects the change immediately — without waiting for end-of-turn
-// persistence + a useFlow refetch.
-const MUTATION_TOOL_NAMES: ReadonlySet<AssistToolNameENUM> = new Set([AssistToolNameENUM.ADD_NODE, AssistToolNameENUM.ADD_EDGE, AssistToolNameENUM.SET_FIELD_VALUE, AssistToolNameENUM.APPLY_TEMPLATE, AssistToolNameENUM.PROPOSE_FLOW_FIX]);
 
 // Phase 1 conversation history hard cap.
 // Rationale: Claude's context window is large (200K tokens) but long
