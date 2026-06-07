@@ -194,19 +194,18 @@ describe('Assist compaction (e2e) — auto-compaction fires on a long conversati
    *
    * Total: 34 rows (> COMPACT_TRIGGER=30).
    *
-   * KEEP_RECENT=16 means the raw boundary starts at index 34-16=18.
-   * The boundary snaps forward to the next USER row. Rows 18,19 are
-   * ASSISTANT/USER (pattern alternates: even=USER, odd=ASSISTANT in 0..21),
-   * wait — let's be precise:
-   *   rows 0..21:  row i → USER if i%2===0, ASSISTANT if i%2===1
-   *   so index 18 = USER, snap lands at 18 immediately.
-   *
-   * Folded: rows 0..17 (18 rows). Kept: rows 18..33 (16 rows).
+   * NOTE: AssistService persists the new POST user message into the verbatim
+   * window BEFORE maybeCompact runs (assist.service.ts), so the window the
+   * boundary sees is 35 rows (the 34 seeded + the new user message at the end),
+   * NOT 34. KEEP_RECENT=16 → raw boundary index = 35-16 = 19. Seeded rows
+   * alternate even=USER/odd=ASSISTANT in 0..21, so index 19 is ASSISTANT; the
+   * boundary snaps FORWARD to the next USER row at index 20. Folded: rows 0..19
+   * (20 rows); kept: rows 20..34 (the new user message is the last kept row).
    * The tool-call row (22) and tool-result row (23) are both in the kept window
-   * (index 22 >= 18), so the pair is NOT split.
+   * (>= 20), so the pair is NOT split, and the first kept row (20) is USER.
    *
-   * summarizedThroughMessageId = id of row 17 (last in toFold).
-   * The first kept row (row 18) is a USER row → invariant holds.
+   * The assertions below derive everything from the persisted pointer — they do
+   * NOT hardcode these indices — so they stay correct regardless of this arithmetic.
    */
   it('compaction fires, persists summary + pointer, and does not split the tool-call/tool-result pair', async () => {
     const MSG_COUNT = 34; // > COMPACT_TRIGGER (30)
