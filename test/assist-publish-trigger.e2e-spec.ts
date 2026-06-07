@@ -238,15 +238,20 @@ describe('Assist publish + trigger tools (e2e)', () => {
       // What actually happens in this turn:
       //   1. publish_flow handler: updateData(workingFlowData) → mints v2;
       //      publish() reads flow.draftVersionId (v2) → sets publishedVersionId = v2.
-      //   2. Pre-step persistWorkingFlow (line 456, mutation tool) → mints v3;
-      //      draftVersionId = v3. publishedVersionId remains v2.
+      //   2. The confirm-resume persist (assist.service.ts line 456) is GATED on
+      //      MUTATION_TOOL_NAMES, which deliberately EXCLUDES publish_flow — so it
+      //      does NOT fire here (publish does not mutate the graph).
       //   3. LLM follow-up stream runs (textDelta + stop).
-      //   4. End-of-turn persistWorkingFlow (line 669) → mints v4;
-      //      draftVersionId = v4. publishedVersionId remains v2.
+      //   4. End-of-turn persistWorkingFlow (line 669, unconditional) → mints v3;
+      //      draftVersionId = v3. publishedVersionId remains v2.
       //
-      // Result: publishedVersionId ≠ draftVersionId (v2 vs v4), but both differ
-      // from the seeded original (v1). The key invariant is that the flow WAS
-      // published (publishedVersionId is non-null AND advanced past the seed).
+      // Result: publishedVersionId (v2) ≠ draftVersionId (v3) by ONE version — the
+      // unconditional end-of-turn persist mints a content-identical draft after
+      // publish. KNOWN LIMITATION: an Assist publish leaves the draft one version
+      // ahead of published (the normal publish button leaves them at parity);
+      // tracked as a follow-up — the proper fix is a content-aware dirty-check in
+      // persistWorkingFlow. The key invariant asserted here: the flow WAS published
+      // (publishedVersionId is non-null AND advanced past the seeded original v1).
       const flowAfter = await ds
         .getRepository(Flow)
         .findOneOrFail({ where: { flowId, organizationId: orgId } });
