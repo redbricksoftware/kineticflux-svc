@@ -169,5 +169,3 @@ export function applySetField(workingFlowData: AssistToolWorkingFlowData, compon
   data[args.fieldName] = reconciled;
   return { applied: true };
 }
-
-export { isVarRef, reconcileToManifest };

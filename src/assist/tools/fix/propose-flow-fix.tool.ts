@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
-import type { AssistToolDefinition } from '../types.js';
+import type { FixChange } from '@kineticflux/shared-dto';
+import type { AssistToolDefinition, AssistToolWorkingFlowData } from '../types.js';
 import { applySetField } from '../mutation/apply-set-field.js';
 
 const SetFieldChange = z.object({
@@ -18,7 +19,9 @@ const inputSchema = z.object({
 });
 const outputSchema = z.object({ applied: z.number().int() });
 
-function describeChange(c: z.infer<typeof SetFieldChange>): string {
+// Param typed as the shared-dto contract (not the local zod inference) so the wire
+// contract and the runtime schema can't silently drift — a mismatch fails the build here.
+function describeChange(c: FixChange): string {
   const v = typeof c.value === 'object' && c.value !== null && 'variableName' in c.value ? `{${(c.value as { variableName: string }).variableName}}` : JSON.stringify(c.value);
   return `Set ${c.fieldName} on ${c.vertexId} to ${v}`;
 }
@@ -39,11 +42,16 @@ export const proposeFlowFixTool: AssistToolDefinition<z.infer<typeof inputSchema
   }),
   handler: (args, ctx) =>
     Promise.resolve().then(() => {
-      let applied = 0;
+      // Apply atomically: validate + apply every change against a deep clone first, so a
+      // mid-batch failure (unknown vertex/field, type mismatch, secret-shaped value) can't
+      // leave a partial, unapproved mutation on the working flow. Commit the validated
+      // graph back only when ALL changes succeed.
+      const draft = JSON.parse(JSON.stringify(ctx.workingFlowData)) as AssistToolWorkingFlowData;
       for (const c of args.changes) {
-        applySetField(ctx.workingFlowData, ctx.services.components, { vertexId: c.vertexId, fieldName: c.fieldName, value: c.value });
-        applied++;
+        applySetField(draft, ctx.services.components, { vertexId: c.vertexId, fieldName: c.fieldName, value: c.value });
       }
-      return { applied };
+      ctx.workingFlowData.nodes = draft.nodes;
+      ctx.workingFlowData.edges = draft.edges;
+      return { applied: args.changes.length };
     }),
 };

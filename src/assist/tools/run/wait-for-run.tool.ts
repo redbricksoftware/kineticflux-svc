@@ -7,9 +7,9 @@ import type { AssistToolDefinition } from '../types.js';
 const TERMINAL: ReadonlySet<RunStatusENUM> = new Set([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED]);
 const POLL_INTERVAL_MS = 1_500;
 const DEFAULT_TIMEOUT_MS = 60_000;
-// Hard ceiling kept under the dispatch loop's per-iteration SDK timeout (90s) so a wait
-// never wedges the SSE stream.
-const MAX_TIMEOUT_MS = 90_000;
+// Hard ceiling kept strictly UNDER the dispatch loop's per-iteration SDK timeout (90s)
+// so a wait never wedges the SSE stream (5s margin).
+const MAX_TIMEOUT_MS = 85_000;
 
 const inputSchema = z.object({
   flowRunId: z.string().uuid(),
