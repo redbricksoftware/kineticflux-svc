@@ -9,8 +9,10 @@
  * Test 2 — publish_flow → confirm → publishedVersionId advances:
  *   The LLM emits publish_flow (consequence:'confirm'); the service suspends and
  *   emits SSE event "confirmation-required". On the follow-up formSubmission turn
- *   the handler calls FlowService.publish. After the turn, flow.publishedVersionId
- *   must equal the draftVersionId that existed before the call.
+ *   the handler flushes the working flow (updateData) then calls FlowService.publish.
+ *   After the turn, flow.publishedVersionId must be non-null and have advanced past
+ *   the originally-seeded version (the flush mints a new draft, which publish then
+ *   promotes — so it never equals the pre-call version).
  *
  * PUBLISHABLE_TRIGGER_ID selection (Step-1 probe result):
  *   generic.manual_trigger has [] inputs — no required non-secret fields.
@@ -140,29 +142,16 @@ describe('Assist publish + trigger tools (e2e)', () => {
       const flowId = fixture.flow.flowId;
       seededOrgs.push(orgId);
 
-      const actor = await bootstrapTestUser(
-        ds,
-        orgId,
-        jwt,
-        [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ],
-        RoleENUM.ADMIN,
-      );
+      const actor = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ], RoleENUM.ADMIN);
       seededUsers.push(actor);
 
       // LLM emits add_trigger with generic.webhook_trigger; tool appends a node
       // to workingFlowData. At end-of-turn, persistWorkingFlow calls
       // FlowService.updateData → TriggerSyncService.rebuildForFlow which
       // inserts a Trigger row for the new webhook vertex.
-      anthropic.enqueue([
-        toolUse('toolu_addtrigger_01', 'add_trigger', { componentId: WEBHOOK_ID }),
-        textDelta('Added a webhook trigger.'),
-        stop(80, 8),
-      ]);
+      anthropic.enqueue([toolUse('toolu_addtrigger_01', 'add_trigger', { componentId: WEBHOOK_ID }), textDelta('Added a webhook trigger.'), stop(80, 8)]);
 
-      const turn = await request(httpServer(app))
-        .post(`/organizations/${orgId}/flows/${flowId}/assist/messages`)
-        .set('Authorization', `Bearer ${actor.accessToken}`)
-        .send({ text: 'make this a webhook flow' });
+      const turn = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${actor.accessToken}`).send({ text: 'make this a webhook flow' });
 
       expect(turn.status).toBe(201);
       expect(turn.text).toContain('event: done');
@@ -184,22 +173,14 @@ describe('Assist publish + trigger tools (e2e)', () => {
       const flowId = fixture.flow.flowId;
       seededOrgs.push(orgId);
 
-      const actor = await bootstrapTestUser(
-        ds,
-        orgId,
-        jwt,
-        [PermissionENUM.FLOW_PUBLISH, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT],
-        RoleENUM.ADMIN,
-      );
+      const actor = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_PUBLISH, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT], RoleENUM.ADMIN);
       seededUsers.push(actor);
 
       // Capture the seeded publishedVersionId before the publish call.
       // seedOrgAndFlow sets publishedVersionId = draftVersionId = v1.
       // publish_flow handler calls updateData (mints a new draft v2) then
       // publish (promotes v2). So after the call, publishedVersionId = v2 ≠ v1.
-      const flowBefore = await ds
-        .getRepository(Flow)
-        .findOneOrFail({ where: { flowId, organizationId: orgId } });
+      const flowBefore = await ds.getRepository(Flow).findOneOrFail({ where: { flowId, organizationId: orgId } });
       const originalPublishedId = flowBefore.publishedVersionId;
       expect(originalPublishedId).toBeTruthy();
 
@@ -207,10 +188,7 @@ describe('Assist publish + trigger tools (e2e)', () => {
       // and emits SSE event "confirmation-required".
       anthropic.enqueue([toolUse('toolu_publish_01', 'publish_flow', {}), stop(60, 5)]);
 
-      const turn1 = await request(httpServer(app))
-        .post(`/organizations/${orgId}/flows/${flowId}/assist/messages`)
-        .set('Authorization', `Bearer ${actor.accessToken}`)
-        .send({ text: 'publish it' });
+      const turn1 = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${actor.accessToken}`).send({ text: 'publish it' });
 
       expect(turn1.status).toBe(201);
       expect(turn1.text).toContain('event: confirmation-required');
@@ -252,9 +230,7 @@ describe('Assist publish + trigger tools (e2e)', () => {
       // tracked as a follow-up — the proper fix is a content-aware dirty-check in
       // persistWorkingFlow. The key invariant asserted here: the flow WAS published
       // (publishedVersionId is non-null AND advanced past the seeded original v1).
-      const flowAfter = await ds
-        .getRepository(Flow)
-        .findOneOrFail({ where: { flowId, organizationId: orgId } });
+      const flowAfter = await ds.getRepository(Flow).findOneOrFail({ where: { flowId, organizationId: orgId } });
       expect(flowAfter.publishedVersionId).toBeTruthy();
       expect(flowAfter.publishedVersionId).not.toBe(originalPublishedId);
     });

@@ -4,7 +4,11 @@ import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
 
 function buildCtx(flows: { updateData: jest.Mock; publish: jest.Mock }): AssistToolContext {
   return {
-    organizationId: 'org', actorUserId: 'u', flowId: 'f', conversationId: 'c', messageId: 'm',
+    organizationId: 'org',
+    actorUserId: 'u',
+    flowId: 'f',
+    conversationId: 'c',
+    messageId: 'm',
     workingFlowData: { nodes: [], edges: [] },
     emit: jest.fn(),
     services: { flows } as never,

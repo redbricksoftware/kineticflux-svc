@@ -4,7 +4,11 @@ import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
 
 function ctxWith(manifests: unknown[]): AssistToolContext {
   return {
-    organizationId: 'org', actorUserId: 'u', flowId: 'f', conversationId: 'c', messageId: 'm',
+    organizationId: 'org',
+    actorUserId: 'u',
+    flowId: 'f',
+    conversationId: 'c',
+    messageId: 'm',
     workingFlowData: { nodes: [], edges: [] },
     emit: jest.fn(),
     services: { components: { listManifests: () => manifests } } as never,
@@ -12,9 +16,13 @@ function ctxWith(manifests: unknown[]): AssistToolContext {
 }
 
 const MANIFESTS = [
-  { componentId: 'generic.webhook_trigger', displayName: 'Webhook', aiSummary: 'Receive HTTP calls', inputs: [
-    { name: 'endpoint', readOnly: true }, { name: 'apiKey', readOnly: true }, { name: 'requireSignature' }, { name: 'samplePayload' },
-  ], outputs: [] },
+  {
+    componentId: 'generic.webhook_trigger',
+    displayName: 'Webhook',
+    aiSummary: 'Receive HTTP calls',
+    inputs: [{ name: 'endpoint', readOnly: true }, { name: 'apiKey', readOnly: true }, { name: 'requireSignature' }, { name: 'samplePayload' }],
+    outputs: [],
+  },
   { componentId: 'generic.manual_trigger', displayName: 'Manual', inputs: [], outputs: [] },
   { componentId: 'kineticflux.http_request', displayName: 'HTTP Request', inputs: [{ name: 'url' }], outputs: [] },
 ];

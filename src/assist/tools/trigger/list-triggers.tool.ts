@@ -18,7 +18,7 @@ interface ManifestLike {
 
 export const listTriggersTool: AssistToolDefinition<z.infer<typeof inputSchema>, z.infer<typeof outputSchema>> = {
   name: AssistToolNameENUM.LIST_TRIGGERS,
-  description: 'List the trigger types that can start this flow (webhook, manual, connector triggers). Returns each trigger\'s componentId, kind, and the fields you can configure with set_field_value. Use add_trigger to add one.',
+  description: "List the trigger types that can start this flow (webhook, manual, connector triggers). Returns each trigger's componentId, kind, and the fields you can configure with set_field_value. Use add_trigger to add one.",
   inputSchema,
   outputSchema,
   surface: 'flow',

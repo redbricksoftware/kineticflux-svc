@@ -19,7 +19,7 @@ const NO_CRED_HINT = 'This trigger needs no credentials.';
 export const addTriggerTool: AssistToolDefinition<z.infer<typeof inputSchema>, z.infer<typeof outputSchema>> = {
   name: AssistToolNameENUM.ADD_TRIGGER,
   description:
-    'Add a trigger that starts this flow. Pass a trigger componentId from list_triggers (e.g. generic.webhook_trigger). For webhooks, set requireSignature to require a signed body. The webhook URL + signing key appear in the flow\'s Trigger settings panel after save — never put a secret in the chat. Returns the new vertexId.',
+    "Add a trigger that starts this flow. Pass a trigger componentId from list_triggers (e.g. generic.webhook_trigger). For webhooks, set requireSignature to require a signed body. The webhook URL + signing key appear in the flow's Trigger settings panel after save — never put a secret in the chat. Returns the new vertexId.",
   inputSchema,
   outputSchema,
   surface: 'flow',
