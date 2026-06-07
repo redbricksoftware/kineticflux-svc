@@ -1,0 +1,361 @@
+import { jest as jestEsm } from '@jest/globals';
+import { BadRequestException } from '@nestjs/common';
+import { AssistProviderENUM, SecretRef } from '@kineticflux/shared-dto';
+import { DataSource, Repository } from 'typeorm';
+import type { AssistUserConfigService as AssistUserConfigServiceType } from './assist-user-config.service.js';
+import type { AssistConfigService } from './assist-config.service.js';
+import type { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { AssistUserConfig } from '../entities/assist-user-config.entity.js';
+
+// ── ESM mock: assertPublicUrlAsync from shared-dto/network ───────────────────
+// Must be declared BEFORE the dynamic import of the SUT.
+const assertPublicUrlAsync = jest.fn().mockResolvedValue(undefined);
+jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
+  assertPublicUrlAsync,
+}));
+
+const { AssistUserConfigService } = await import('./assist-user-config.service.js');
+
+const orgId = 'org-00000001';
+const userId = 'user-00000001';
+
+function makeConfig(overrides: Partial<AssistUserConfig> = {}): AssistUserConfig {
+  return {
+    id: 'id-1',
+    organizationId: orgId,
+    userId,
+    provider: AssistProviderENUM.ANTHROPIC,
+    modelId: 'claude-opus-4-7',
+    apiKeySecretRefId: 'ref-1',
+    baseUrl: null,
+    createdAt: new Date('2026-01-01'),
+    updatedAt: new Date('2026-01-01'),
+    ...overrides,
+  } as AssistUserConfig;
+}
+
+function buildSvc({
+  userConfig = null as AssistUserConfig | null,
+  secretRef = null as { secretRefId: string; vaultPath: string; organizationId: string; isActive: boolean } | null,
+  vaultRead = jest.fn().mockResolvedValue('user-plaintext-key'),
+  vaultWrite = jest.fn().mockResolvedValue(undefined),
+  vaultDelete = jest.fn().mockResolvedValue(undefined),
+  assistConfigResolveForOrg = jest.fn().mockResolvedValue({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-3', apiKey: 'org-key', baseUrl: null, source: 'org' }),
+}: {
+  userConfig?: AssistUserConfig | null;
+  secretRef?: { secretRefId: string; vaultPath: string; organizationId: string; isActive: boolean } | null;
+  vaultRead?: jest.Mock;
+  vaultWrite?: jest.Mock;
+  vaultDelete?: jest.Mock;
+  assistConfigResolveForOrg?: jest.Mock;
+} = {}) {
+  const repoRead: { findOne: jest.Mock } = { findOne: jest.fn().mockResolvedValue(userConfig) };
+  const repo: { delete: jest.Mock; save: jest.Mock } = {
+    delete: jest.fn().mockResolvedValue({ affected: 1 }),
+    save: jest.fn().mockImplementation((e: unknown) => Promise.resolve(e)),
+  };
+  const secretRefRepoRead: { findOne: jest.Mock } = { findOne: jest.fn().mockResolvedValue(secretRef) };
+  const secretRefRepo: { delete: jest.Mock; save: jest.Mock } = {
+    delete: jest.fn().mockResolvedValue({ affected: 1 }),
+    save: jest.fn().mockImplementation((e: unknown) => Promise.resolve(e)),
+  };
+  const vault: Partial<VaultClient> = {
+    read: vaultRead,
+    write: vaultWrite,
+    delete: vaultDelete,
+  };
+  const assistConfig: Partial<AssistConfigService> = {
+    resolveForOrg: assistConfigResolveForOrg,
+  };
+  const emSave = jest.fn().mockImplementation((_Entity: unknown, entity: unknown) => Promise.resolve(entity));
+  const dataSource = {
+    transaction: jest.fn().mockImplementation((fn: (em: { save: jest.Mock }) => Promise<unknown>) => fn({ save: emSave })),
+  };
+
+  const svc = new AssistUserConfigService(
+    repo as unknown as Repository<AssistUserConfig>,
+    repoRead as unknown as Repository<AssistUserConfig>,
+    secretRefRepo as unknown as Repository<SecretRef>,
+    secretRefRepoRead as unknown as Repository<SecretRef>,
+    vault as unknown as VaultClient,
+    assistConfig as unknown as AssistConfigService,
+    dataSource as unknown as DataSource,
+  );
+
+  return { svc, repo, repoRead, secretRefRepo, secretRefRepoRead, vault, assistConfig, emSave, dataSource };
+}
+
+describe('AssistUserConfigService.resolveForUser', () => {
+  beforeEach(() => {
+    assertPublicUrlAsync.mockReset();
+    assertPublicUrlAsync.mockResolvedValue(undefined);
+  });
+
+  it('returns source:user with the user key when a complete non-Ollama config exists', async () => {
+    const userConfig = makeConfig({ apiKeySecretRefId: 'ref-1' });
+    const secretRef = { secretRefId: 'ref-1', vaultPath: 'assist/user/org/user/some-uuid', organizationId: orgId, isActive: true };
+    const { svc, assistConfig } = buildSvc({ userConfig, secretRef });
+
+    const result = await svc.resolveForUser(orgId, userId);
+
+    expect(result).toEqual({
+      status: 'OK',
+      provider: AssistProviderENUM.ANTHROPIC,
+      modelId: 'claude-opus-4-7',
+      apiKey: 'user-plaintext-key',
+      baseUrl: null,
+      source: 'user',
+    });
+    // Must NOT fall through to org config
+    expect(assistConfig.resolveForOrg).not.toHaveBeenCalled();
+  });
+
+  it('returns source:user for a complete Ollama user config and calls assertPublicUrlAsync', async () => {
+    const userConfig = makeConfig({
+      provider: AssistProviderENUM.OLLAMA,
+      modelId: 'gemma4:latest',
+      apiKeySecretRefId: null,
+      baseUrl: 'http://ollama.local:11434',
+    });
+    const { svc, assistConfig } = buildSvc({ userConfig });
+
+    const result = await svc.resolveForUser(orgId, userId);
+
+    expect(result).toEqual({
+      status: 'OK',
+      provider: AssistProviderENUM.OLLAMA,
+      modelId: 'gemma4:latest',
+      apiKey: 'ollama',
+      baseUrl: 'http://ollama.local:11434',
+      source: 'user',
+    });
+    expect(assertPublicUrlAsync).toHaveBeenCalledWith('http://ollama.local:11434', 'baseUrl');
+    expect(assistConfig.resolveForOrg).not.toHaveBeenCalled();
+  });
+
+  it('propagates rejection from assertPublicUrlAsync for Ollama user config', async () => {
+    const userConfig = makeConfig({
+      provider: AssistProviderENUM.OLLAMA,
+      modelId: 'gemma4:latest',
+      apiKeySecretRefId: null,
+      baseUrl: 'http://169.254.169.254',
+    });
+    assertPublicUrlAsync.mockRejectedValueOnce(new Error('baseUrl: host not allowed'));
+    const { svc } = buildSvc({ userConfig });
+
+    await expect(svc.resolveForUser(orgId, userId)).rejects.toThrow(/host not allowed/i);
+  });
+
+  it('falls back to resolveForOrg when no user config row exists', async () => {
+    const { svc, assistConfig } = buildSvc({ userConfig: null });
+    const sentinel = { status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-3', apiKey: 'org-key', baseUrl: null, source: 'org' };
+    (assistConfig.resolveForOrg as jest.Mock).mockResolvedValue(sentinel);
+
+    const result = await svc.resolveForUser(orgId, userId);
+
+    expect(assistConfig.resolveForOrg).toHaveBeenCalledWith(orgId);
+    expect(result).toEqual(sentinel);
+  });
+
+  it('falls back to resolveForOrg when non-Ollama config missing apiKeySecretRefId', async () => {
+    const userConfig = makeConfig({ apiKeySecretRefId: null });
+    const { svc, assistConfig } = buildSvc({ userConfig });
+    const sentinel = { status: 'NOT_CONFIGURED', reason: 'org_key_not_set' };
+    (assistConfig.resolveForOrg as jest.Mock).mockResolvedValue(sentinel);
+
+    const result = await svc.resolveForUser(orgId, userId);
+
+    expect(assistConfig.resolveForOrg).toHaveBeenCalledWith(orgId);
+    expect(result).toEqual(sentinel);
+  });
+
+  it('falls back to resolveForOrg when secretRef row not found on replica (key unresolvable)', async () => {
+    const userConfig = makeConfig({ apiKeySecretRefId: 'ref-missing' });
+    const { svc, assistConfig } = buildSvc({ userConfig, secretRef: null });
+    const sentinel = { status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-3', apiKey: 'org-key', baseUrl: null, source: 'org' };
+    (assistConfig.resolveForOrg as jest.Mock).mockResolvedValue(sentinel);
+
+    const result = await svc.resolveForUser(orgId, userId);
+
+    expect(assistConfig.resolveForOrg).toHaveBeenCalledWith(orgId);
+    expect(result).toEqual(sentinel);
+  });
+
+  it('uses Ollama default baseUrl when baseUrl is null', async () => {
+    const userConfig = makeConfig({
+      provider: AssistProviderENUM.OLLAMA,
+      modelId: 'gemma4:latest',
+      apiKeySecretRefId: null,
+      baseUrl: null,
+    });
+    const { svc } = buildSvc({ userConfig });
+
+    const result = await svc.resolveForUser(orgId, userId);
+
+    expect(result).toMatchObject({ status: 'OK', baseUrl: 'http://localhost:11434' });
+    expect(assertPublicUrlAsync).toHaveBeenCalledWith('http://localhost:11434', 'baseUrl');
+  });
+});
+
+describe('AssistUserConfigService.getMyConfigView', () => {
+  it('returns the view DTO without exposing the key', async () => {
+    const userConfig = makeConfig({ apiKeySecretRefId: 'ref-1', baseUrl: null });
+    const { svc } = buildSvc({ userConfig });
+
+    const view = await svc.getMyConfigView(orgId, userId);
+
+    expect(view).toEqual({
+      provider: AssistProviderENUM.ANTHROPIC,
+      modelId: 'claude-opus-4-7',
+      hasApiKey: true,
+      baseUrl: null,
+      updatedAt: expect.any(String),
+    });
+    expect((view as unknown as Record<string, unknown>)['apiKey']).toBeUndefined();
+    expect((view as unknown as Record<string, unknown>)['apiKeySecretRefId']).toBeUndefined();
+  });
+
+  it('hasApiKey is false when apiKeySecretRefId is null', async () => {
+    const userConfig = makeConfig({ apiKeySecretRefId: null });
+    const { svc } = buildSvc({ userConfig });
+
+    const view = await svc.getMyConfigView(orgId, userId);
+
+    expect(view.hasApiKey).toBe(false);
+  });
+
+  it('returns empty-state when no row exists', async () => {
+    const { svc } = buildSvc({ userConfig: null });
+
+    const view = await svc.getMyConfigView(orgId, userId);
+
+    expect(view).toEqual({ provider: null, modelId: null, hasApiKey: false, baseUrl: null, updatedAt: null });
+  });
+
+  it('returns org-scoped query on the read replica', async () => {
+    const { svc, repoRead } = buildSvc({ userConfig: null });
+
+    await svc.getMyConfigView(orgId, userId);
+
+    expect(repoRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: orgId, userId }) }));
+  });
+});
+
+describe('AssistUserConfigService.upsertMyConfig', () => {
+  it('writes to vault BEFORE db write and saves a SecretRef with the new apiKeySecretRefId', async () => {
+    const { svc, vault, emSave, dataSource } = buildSvc({ userConfig: null });
+
+    await svc.upsertMyConfig(orgId, userId, {
+      provider: AssistProviderENUM.ANTHROPIC,
+      modelId: 'claude-opus-4-7',
+      apiKey: 'sk-ant-1',
+    });
+
+    // vault.write called before the transaction
+    expect(vault.write).toHaveBeenCalledWith(
+      expect.stringContaining(`assist/user/${orgId}/${userId}/`),
+      'sk-ant-1',
+      expect.objectContaining({ actorType: 'USER', actorId: userId }),
+    );
+    expect(dataSource.transaction).toHaveBeenCalled();
+
+    // SecretRef and AssistUserConfig both saved inside the tx
+    expect(emSave).toHaveBeenCalledTimes(2);
+    const secretRefCall = emSave.mock.calls[0];
+    // Second arg should have the SecretRef shape
+    const savedSecretRef = secretRefCall[1] as Record<string, unknown>;
+    expect(savedSecretRef).toMatchObject({ name: '__assist_user_key__', organizationId: orgId });
+
+    const configCall = emSave.mock.calls[1];
+    const savedConfig = configCall[1] as Record<string, unknown>;
+    expect(savedConfig).toMatchObject({ organizationId: orgId, userId, provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' });
+    expect(savedConfig['apiKeySecretRefId']).toBeTruthy();
+  });
+
+  it('throws BadRequestException when first-time config lacks provider', async () => {
+    const { svc } = buildSvc({ userConfig: null });
+
+    await expect(svc.upsertMyConfig(orgId, userId, { modelId: 'claude-opus-4-7', apiKey: 'sk-ant-1' })).rejects.toThrow(BadRequestException);
+  });
+
+  it('throws BadRequestException when first-time config lacks modelId', async () => {
+    const { svc } = buildSvc({ userConfig: null });
+
+    await expect(svc.upsertMyConfig(orgId, userId, { provider: AssistProviderENUM.ANTHROPIC, apiKey: 'sk-ant-1' })).rejects.toThrow(BadRequestException);
+  });
+
+  it('rotates: writes new value at existing vault path, no new SecretRef row', async () => {
+    const existingConfig = makeConfig({ apiKeySecretRefId: 'ref-existing' });
+    const existingSecretRef = { secretRefId: 'ref-existing', vaultPath: 'assist/user/org/user/old-uuid', organizationId: orgId, isActive: true };
+    const { svc, vault, emSave } = buildSvc({ userConfig: existingConfig, secretRef: existingSecretRef });
+
+    await svc.upsertMyConfig(orgId, userId, { apiKey: 'sk-ant-rotated' });
+
+    expect(vault.write).toHaveBeenCalledWith('assist/user/org/user/old-uuid', 'sk-ant-rotated', expect.any(Object));
+    // Only AssistUserConfig saved inside the tx (no new SecretRef)
+    expect(emSave).toHaveBeenCalledTimes(1);
+    const savedConfig = emSave.mock.calls[0][1] as Record<string, unknown>;
+    expect(savedConfig['apiKeySecretRefId']).toBe('ref-existing');
+  });
+
+  it('does not write to vault for Ollama (keyless)', async () => {
+    const { svc, vault, emSave } = buildSvc({ userConfig: null });
+
+    await svc.upsertMyConfig(orgId, userId, {
+      provider: AssistProviderENUM.OLLAMA,
+      modelId: 'gemma4:latest',
+      baseUrl: 'http://localhost:11434',
+    });
+
+    expect(vault.write).not.toHaveBeenCalled();
+    expect(emSave).toHaveBeenCalledTimes(1); // only AssistUserConfig
+  });
+
+  it('queries the read replica, not the write repo, for the pre-write existence read', async () => {
+    const { svc, repoRead } = buildSvc({ userConfig: null });
+
+    await svc.upsertMyConfig(orgId, userId, { provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-ant-1' });
+
+    expect(repoRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: orgId, userId }) }));
+  });
+});
+
+describe('AssistUserConfigService.deleteMyConfig', () => {
+  it('deletes the (orgId, userId) row', async () => {
+    const userConfig = makeConfig({ apiKeySecretRefId: null });
+    const { svc, repo } = buildSvc({ userConfig });
+
+    await svc.deleteMyConfig(orgId, userId);
+
+    expect(repo.delete).toHaveBeenCalledWith({ organizationId: orgId, userId });
+  });
+
+  it('is idempotent: no error when no config row exists', async () => {
+    const { svc, repo } = buildSvc({ userConfig: null });
+
+    await expect(svc.deleteMyConfig(orgId, userId)).resolves.toBeUndefined();
+    expect(repo.delete).not.toHaveBeenCalled();
+  });
+
+  it('revokes vault key and deletes SecretRef when apiKeySecretRefId is set', async () => {
+    const userConfig = makeConfig({ apiKeySecretRefId: 'ref-1' });
+    const existingSecretRef = { secretRefId: 'ref-1', vaultPath: 'assist/user/org/user/some-uuid', organizationId: orgId, isActive: true };
+    const { svc, vault, secretRefRepo } = buildSvc({ userConfig, secretRef: existingSecretRef });
+
+    await svc.deleteMyConfig(orgId, userId);
+
+    expect(vault.delete).toHaveBeenCalledWith('assist/user/org/user/some-uuid', expect.objectContaining({ organizationId: orgId, actorId: userId }));
+    expect(secretRefRepo.delete).toHaveBeenCalledWith({ secretRefId: 'ref-1', organizationId: orgId });
+  });
+
+  it('swallows vault.delete errors and still resolves (delete must not fail due to revoke failure)', async () => {
+    const userConfig = makeConfig({ apiKeySecretRefId: 'ref-1' });
+    const existingSecretRef = { secretRefId: 'ref-1', vaultPath: 'assist/user/org/user/some-uuid', organizationId: orgId, isActive: true };
+    const vaultDelete = jest.fn().mockRejectedValue(new Error('Vault unavailable'));
+    const { svc, repo } = buildSvc({ userConfig, secretRef: existingSecretRef, vaultDelete });
+
+    await expect(svc.deleteMyConfig(orgId, userId)).resolves.toBeUndefined();
+    // Config row was still deleted
+    expect(repo.delete).toHaveBeenCalledWith({ organizationId: orgId, userId });
+  });
+});

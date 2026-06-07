@@ -9,11 +9,12 @@ import { AssistOrgConfigController } from './controllers/assist-org-config.contr
 import { AssistPlatformConfigController } from './controllers/assist-platform-config.controller.js';
 import { AssistConfigService } from './services/assist-config.service.js';
 import { AssistModelRegistryService } from './services/assist-model-registry.service.js';
+import { AssistUserConfigService } from './services/assist-user-config.service.js';
 
 @Module({
   imports: [TypeOrmModule.forFeature([AssistPlatformConfig, AssistOrgConfig, AssistUserConfig, Organization, SecretRef]), TypeOrmModule.forFeature([AssistPlatformConfig, AssistOrgConfig, AssistUserConfig, Organization, SecretRef], 'read'), SecretRefsModule, CostModule],
-  providers: [AssistConfigService, AssistModelRegistryService, KFEventEmitterV2],
+  providers: [AssistConfigService, AssistModelRegistryService, AssistUserConfigService, KFEventEmitterV2],
   controllers: [AssistPlatformConfigController, AssistOrgConfigController],
-  exports: [AssistConfigService],
+  exports: [AssistConfigService, AssistUserConfigService],
 })
 export class AssistConfigModule {}

@@ -1,0 +1,182 @@
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
+import { DataSource, Repository } from 'typeorm';
+import { randomUUID } from 'node:crypto';
+import {
+  AssistProviderENUM,
+  SecretAccessActorTypeENUM,
+  SecretAccessSourceENUM,
+  SecretKindENUM,
+  SecretRef,
+  uuidv7,
+} from '@kineticflux/shared-dto';
+import type { AssistUserConfigViewDTO, UpdateAssistUserConfigDTO } from '@kineticflux/shared-dto/assist/assistUserConfig.dto';
+import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
+import { AssistUserConfig } from '../entities/assist-user-config.entity.js';
+import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { AssistConfigService, ResolvedAssistConfig } from './assist-config.service.js';
+
+@Injectable()
+export class AssistUserConfigService {
+  private readonly logger = new Logger(AssistUserConfigService.name);
+
+  constructor(
+    @InjectRepository(AssistUserConfig) private readonly repo: Repository<AssistUserConfig>,
+    @InjectRepository(AssistUserConfig, 'read') private readonly repoRead: Repository<AssistUserConfig>,
+    @InjectRepository(SecretRef) private readonly secretRefRepo: Repository<SecretRef>,
+    @InjectRepository(SecretRef, 'read') private readonly secretRefRepoRead: Repository<SecretRef>,
+    private readonly vault: VaultClient,
+    private readonly assistConfig: AssistConfigService,
+    @InjectDataSource() private readonly dataSource: DataSource,
+  ) {}
+
+  async resolveForUser(orgId: string, userId: string): Promise<ResolvedAssistConfig> {
+    const cfg = await this.repoRead.findOne({ where: { organizationId: orgId, userId } });
+
+    if (cfg && this.isComplete(cfg)) {
+      if (cfg.provider === AssistProviderENUM.OLLAMA) {
+        const baseUrl = cfg.baseUrl ?? 'http://localhost:11434';
+        await assertPublicUrlAsync(baseUrl, 'baseUrl');
+        return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey: 'ollama', baseUrl, source: 'user' };
+      }
+
+      const apiKey = await this.readUserKey(cfg, orgId);
+      if (apiKey !== null) {
+        return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey, baseUrl: null, source: 'user' };
+      }
+    }
+
+    return this.assistConfig.resolveForOrg(orgId);
+  }
+
+  private isComplete(cfg: AssistUserConfig): boolean {
+    if (!cfg.provider || !cfg.modelId) return false;
+    if (cfg.provider === AssistProviderENUM.OLLAMA) return true;
+    return Boolean(cfg.apiKeySecretRefId);
+  }
+
+  private async readUserKey(cfg: AssistUserConfig, orgId: string): Promise<string | null> {
+    if (!cfg.apiKeySecretRefId) return null;
+    const ref = await this.secretRefRepoRead.findOne({ where: { secretRefId: cfg.apiKeySecretRefId, organizationId: orgId } });
+    if (!ref) return null;
+    return this.vault.read(ref.vaultPath, {
+      organizationId: orgId,
+      secretRefId: cfg.apiKeySecretRefId,
+      actorType: SecretAccessActorTypeENUM.SYSTEM,
+      actorId: 'assist-user-config-resolver',
+      source: SecretAccessSourceENUM.SVC,
+    });
+  }
+
+  async getMyConfigView(orgId: string, userId: string): Promise<AssistUserConfigViewDTO> {
+    const cfg = await this.repoRead.findOne({ where: { organizationId: orgId, userId } });
+    if (!cfg) return { provider: null, modelId: null, hasApiKey: false, baseUrl: null, updatedAt: null };
+    return {
+      provider: cfg.provider,
+      modelId: cfg.modelId,
+      hasApiKey: Boolean(cfg.apiKeySecretRefId),
+      baseUrl: cfg.baseUrl ?? null,
+      updatedAt: cfg.updatedAt instanceof Date ? cfg.updatedAt.toISOString() : null,
+    };
+  }
+
+  async upsertMyConfig(orgId: string, userId: string, body: UpdateAssistUserConfigDTO): Promise<AssistUserConfigViewDTO> {
+    const existing = await this.repoRead.findOne({ where: { organizationId: orgId, userId } });
+
+    const provider = body.provider ?? existing?.provider;
+    const modelId = body.modelId ?? existing?.modelId;
+
+    if (!provider || !modelId) {
+      throw new BadRequestException('provider and modelId required');
+    }
+
+    // Determine new apiKeySecretRefId. We only write/update the vault key when
+    // body.apiKey is supplied AND provider is not Ollama (Ollama is keyless).
+    let apiKeySecretRefId = existing?.apiKeySecretRefId ?? null;
+    let secretRef: SecretRef | null = null;
+    let secretRefIsNew = false;
+
+    if (body.apiKey && provider !== AssistProviderENUM.OLLAMA) {
+      // Look up existing SecretRef (org-scoped) if we have an existing ref id.
+      const existingSecretRef = existing?.apiKeySecretRefId
+        ? await this.secretRefRepoRead.findOne({ where: { secretRefId: existing.apiKeySecretRefId, organizationId: orgId } })
+        : null;
+
+      if (existingSecretRef) {
+        // Rotate: write the new key value at the same vault path.
+        await this.vault.write(existingSecretRef.vaultPath, body.apiKey, {
+          organizationId: orgId,
+          actorType: SecretAccessActorTypeENUM.USER,
+          actorId: userId,
+          source: SecretAccessSourceENUM.SVC,
+        });
+        apiKeySecretRefId = existingSecretRef.secretRefId;
+        secretRef = existingSecretRef;
+      } else {
+        // New key: create a new vault path and SecretRef row.
+        const vaultPath = `assist/user/${orgId}/${userId}/${randomUUID()}`;
+        await this.vault.write(vaultPath, body.apiKey, {
+          organizationId: orgId,
+          actorType: SecretAccessActorTypeENUM.USER,
+          actorId: userId,
+          source: SecretAccessSourceENUM.SVC,
+        });
+        secretRef = {
+          secretRefId: uuidv7(),
+          organizationId: orgId,
+          name: '__assist_user_key__',
+          kind: SecretKindENUM.API_KEY,
+          vaultPath,
+          isActive: true,
+        } as SecretRef;
+        secretRefIsNew = true;
+        apiKeySecretRefId = secretRef.secretRefId;
+      }
+    }
+
+    const pendingSecretRef = secretRef;
+    const pendingSecretRefIsNew = secretRefIsNew;
+    const pendingExisting = existing;
+
+    await this.dataSource.transaction(async (em) => {
+      if (pendingSecretRefIsNew && pendingSecretRef) {
+        await em.save(SecretRef, pendingSecretRef);
+      }
+      await em.save(AssistUserConfig, {
+        ...(pendingExisting ?? {}),
+        organizationId: orgId,
+        userId,
+        provider,
+        modelId,
+        apiKeySecretRefId,
+        baseUrl: body.baseUrl !== undefined ? body.baseUrl : (pendingExisting?.baseUrl ?? null),
+      } as AssistUserConfig);
+    });
+
+    return this.getMyConfigView(orgId, userId);
+  }
+
+  async deleteMyConfig(orgId: string, userId: string): Promise<void> {
+    const existing = await this.repoRead.findOne({ where: { organizationId: orgId, userId } });
+    if (!existing) return;
+
+    await this.repo.delete({ organizationId: orgId, userId });
+
+    if (existing.apiKeySecretRefId) {
+      try {
+        const ref = await this.secretRefRepoRead.findOne({ where: { secretRefId: existing.apiKeySecretRefId, organizationId: orgId } });
+        if (ref) {
+          await this.vault.delete(ref.vaultPath, {
+            organizationId: orgId,
+            actorType: SecretAccessActorTypeENUM.USER,
+            actorId: userId,
+            source: SecretAccessSourceENUM.SVC,
+          });
+          await this.secretRefRepo.delete({ secretRefId: existing.apiKeySecretRefId, organizationId: orgId });
+        }
+      } catch (err) {
+        this.logger.warn('Failed to revoke user assist key from vault during deleteMyConfig — continuing', { err, orgId, userId, secretRefId: existing.apiKeySecretRefId });
+      }
+    }
+  }
+}
