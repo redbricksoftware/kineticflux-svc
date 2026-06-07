@@ -30,9 +30,8 @@ export function buildSystemPrompt(inputs: SystemPromptInputs): string {
 - Request structured input from the user via request_user_input (use this for secrets, IDs, and any deterministic value you need from the user)
 
 ## Template context (only when fullscreen entry from a template)
-<template_context>${inputs.flowTemplateContext ? xmlEscape(inputs.flowTemplateContext) : '(no template context)'}</template_context>
-${inputs.priorConversationSummary
-  ? `\nSummary of earlier parts of this conversation that are no longer shown verbatim:\n<conversation_summary>${xmlEscape(inputs.priorConversationSummary)}</conversation_summary>`
+<template_context>${inputs.flowTemplateContext ? xmlEscape(inputs.flowTemplateContext) : '(no template context)'}</template_context>${inputs.priorConversationSummary
+  ? `\n\nSummary of earlier parts of this conversation that are no longer shown verbatim:\n<conversation_summary>${xmlEscape(inputs.priorConversationSummary)}</conversation_summary>`
   : ''}
 
 ## Unknown components — stop retrying

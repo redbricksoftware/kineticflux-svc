@@ -100,9 +100,13 @@ describe('buildSystemPrompt — <conversation_summary> section (T3)', () => {
     expect(out).toContain('<conversation_summary>we built an HTTP node</conversation_summary>');
   });
 
-  it('omits <conversation_summary> when priorConversationSummary is absent', () => {
+  it('omits <conversation_summary> when priorConversationSummary is absent (no stray blank line)', () => {
     const out = buildSystemPrompt(base);
     expect(out).not.toContain('<conversation_summary>');
+    // Byte-identical join: the absent path must not introduce an extra blank line
+    // between </template_context> and the next section.
+    expect(out).toContain('</template_context>\n\n## Unknown components');
+    expect(out).not.toContain('</template_context>\n\n\n');
   });
 
   it('XML-escapes injection attempts in priorConversationSummary', () => {
