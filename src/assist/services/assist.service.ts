@@ -33,6 +33,7 @@ import { AssistToolContext, AssistToolDefinition, AssistToolWorkingFlowData, isD
 import { looksLikeSecret, redactSecretsDeep, SECRET_REDACTION_SENTINEL } from '../tools/mutation/secret-pattern-detector.js';
 import { buildSystemPrompt } from '../prompts/system-prompt.template.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
+import { AssistUserConfigService } from '../../assist-config/services/assist-user-config.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
 import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
@@ -149,6 +150,7 @@ export class AssistService {
     @Inject('ComponentAIMetadataService') private readonly componentAiMetadataService: ComponentAIMetadataServiceLike,
     @Inject('ConnectorInstanceService') private readonly connectorInstanceService: ConnectorInstanceServiceLike,
     private readonly assistConfig: AssistConfigService,
+    private readonly assistUserConfig: AssistUserConfigService,
     @Inject('ConnectorRegistryService') private readonly connectorRegistry: ConnectorRegistryServiceLike,
     private readonly budgetGate: BudgetGate,
     private readonly userService: UserService,
@@ -183,7 +185,7 @@ export class AssistService {
   }
 
   async greet(orgId: string, flowId: string, actorUserId: string): Promise<AssistMessageDTO> {
-    await this.resolveOrThrow(orgId);
+    await this.resolveOrThrow(orgId, actorUserId);
     const conv = await this.getOrCreateActive(orgId, flowId, actorUserId);
     const existing = await this.msgRepoRead.find({
       where: {
@@ -355,8 +357,9 @@ export class AssistService {
     let allMsgs = dbMessages.some((m) => m.id === persistedUserMessage.id) ? dbMessages : [...dbMessages, persistedUserMessage];
 
     this.logger.log(`sendUserMessage: resolving assist config for org=${orgId}`);
-    const resolved = await this.resolveOrThrow(orgId);
-    this.logger.log(`sendUserMessage: resolved provider=${resolved.provider} model=${resolved.modelId} apiKeyPresent=${Boolean(resolved.apiKey)}`);
+    const resolved = await this.resolveOrThrow(orgId, actorUserId);
+    const userFunded = resolved.source === 'user';
+    this.logger.log(`sendUserMessage: resolved provider=${resolved.provider} model=${resolved.modelId} apiKeyPresent=${Boolean(resolved.apiKey)} source=${resolved.source}`);
     const anthropic = await this.buildClient(resolved.apiKey, resolved.baseUrl ?? undefined);
 
     // Persist a placeholder ASSISTANT message we'll fill as the dispatch loop runs.
@@ -372,27 +375,30 @@ export class AssistService {
     // token-svc to a single 2s wait per turn rather than 12×2s. The reservation
     // is released on abort/stream-error before usage is recorded; on success the
     // actual spend is reconciled via the usage-recording pipeline downstream.
-    let budgetReservationId: string | null;
-    try {
-      const reservation = await this.budgetGate.reserve(orgId, this.estimateTurnCostCents(resolved.modelId));
-      budgetReservationId = reservation.reservationId;
-      if (reservation.warningTriggered) {
-        this.stream.emitWarning(sink, assistantMsg.id, 'BUDGET_WARNING', 'Approaching your LLM budget cap.');
+    // T4: a user-funded turn (BYO-key) bypasses the org budget cap — no reserve/release. Usage is still recorded; tagged source=user.
+    let budgetReservationId: string | null = null;
+    if (!userFunded) {
+      try {
+        const reservation = await this.budgetGate.reserve(orgId, this.estimateTurnCostCents(resolved.modelId));
+        budgetReservationId = reservation.reservationId;
+        if (reservation.warningTriggered) {
+          this.stream.emitWarning(sink, assistantMsg.id, 'BUDGET_WARNING', 'Approaching your LLM budget cap.');
+        }
+      } catch (e) {
+        if (e instanceof BudgetExceededException) {
+          // Graceful in-stream budget block (preserves the prior SSE UX): emit the
+          // error, persist an error block + finalize so the placeholder assistant
+          // message isn't left empty/orphaned. No reservation was held. (F7)
+          const errBody = e.getResponse() as { blockedBy?: string };
+          const budgetMsg = `${errBody.blockedBy ?? 'Budget'} cap reached — assistant paused.`;
+          this.stream.emitError(sink, assistantMsg.id, 'BUDGET_EXCEEDED', budgetMsg);
+          blocks.push({ kind: 'error', code: 'BUDGET_EXCEEDED', message: budgetMsg });
+          // Budget-exceeded path: token counters are 0 at this point (no compaction ran).
+          await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, 0, 0, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
+          return;
+        }
+        throw e;
       }
-    } catch (e) {
-      if (e instanceof BudgetExceededException) {
-        // Graceful in-stream budget block (preserves the prior SSE UX): emit the
-        // error, persist an error block + finalize so the placeholder assistant
-        // message isn't left empty/orphaned. No reservation was held. (F7)
-        const errBody = e.getResponse() as { blockedBy?: string };
-        const budgetMsg = `${errBody.blockedBy ?? 'Budget'} cap reached — assistant paused.`;
-        this.stream.emitError(sink, assistantMsg.id, 'BUDGET_EXCEEDED', budgetMsg);
-        blocks.push({ kind: 'error', code: 'BUDGET_EXCEEDED', message: budgetMsg });
-        // Budget-exceeded path: token counters are 0 at this point (no compaction ran).
-        await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, 0, 0, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, sink);
-        return;
-      }
-      throw e;
     }
 
     // T3: auto-compaction — roll older turns into a rolling summary when the
@@ -571,7 +577,7 @@ export class AssistService {
             // the client is gone and the sink is already closed (emits are no-ops).
             if (currentText) blocks.push({ kind: 'text', text: currentText });
             if (blocks.length > 0) {
-              await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, sink);
+              await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
             } else {
               await this.msgRepo.delete({ id: assistantMsg.id, organizationId: orgId });
             }
@@ -625,7 +631,7 @@ export class AssistService {
             // is hidden until the next completed turn. Do not "fix" this into a
             // capture call: it would offer undo for a half-finished turn.
             await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id);
-            await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, sink);
+            await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
             return;
           }
           toolResults.push({ tool_use_id: tu.id, content: outcome.content });
@@ -681,7 +687,7 @@ export class AssistService {
       // T2: snapshot the pre-turn graph for one-click undo (no-op when the turn
       // didn't change the graph — captureIfChanged hash-compares pre vs post).
       await this.assistUndo.captureIfChanged(orgId, flowId, conv.id, assistantMsg.id, preTurnGraph, workingFlowData as FlowGraph);
-      await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, sink);
+      await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
     } finally {
       // ASMISC-2-GAP2: free the pre-turn reservation now that the turn has
       // reached a terminal state. The real spend was recorded by
@@ -1024,8 +1030,9 @@ export class AssistService {
 
   // ─── sendUserMessage helpers ─────────────────────────────────────────────────
 
-  private async finalizeAssistantMessage(messageId: string, orgId: string, blocks: AssistMessageBlock[], inputTokens: number, outputTokens: number, cacheCreationTokens: number, cacheReadTokens: number, modelId: string, sink: SseSink): Promise<void> {
+  private async finalizeAssistantMessage(messageId: string, orgId: string, blocks: AssistMessageBlock[], inputTokens: number, outputTokens: number, cacheCreationTokens: number, cacheReadTokens: number, modelId: string, source: 'user' | 'org' | 'platform', sink: SseSink): Promise<void> {
     const cost = this.cost.isKnownModel(modelId) ? this.cost.calculate({ modelId, inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens }) : { costUsd: '0.000000' };
+    this.logger.log(`finalizeAssistantMessage: messageId=${messageId} source=${source} inputTokens=${inputTokens} outputTokens=${outputTokens} costUsd=${cost.costUsd}`);
     // Org-scope the predicate so the dev-only MissingOrgFilterGuard accepts
     // the UPDATE. Direct UpdateQueryBuilder calls (unlike `save()`) bypass
     // the EntityPersistExecutor exemption in the guard.
@@ -1341,8 +1348,8 @@ export class AssistService {
     return this.testClient ?? new Anthropic({ apiKey, ...(baseUrl ? { baseURL: baseUrl } : {}) });
   }
 
-  private async resolveOrThrow(orgId: string): Promise<{ provider: AssistProviderENUM; modelId: string; apiKey: string; baseUrl: string | null }> {
-    const r = await this.assistConfig.resolveForOrg(orgId);
+  private async resolveOrThrow(orgId: string, userId: string): Promise<{ provider: AssistProviderENUM; modelId: string; apiKey: string; baseUrl: string | null; source: 'user' | 'org' | 'platform' }> {
+    const r = await this.assistUserConfig.resolveForUser(orgId, userId);
     if (r.status === 'DISABLED') {
       this.logger.warn(`resolveOrThrow: org=${orgId} DISABLED`);
       throw new ForbiddenException({ code: 'assist_disabled', message: 'Assist is disabled for this organization.' });
@@ -1352,12 +1359,17 @@ export class AssistService {
       this.logger.warn(`resolveOrThrow: org=${orgId} NOT_CONFIGURED reason=${r.reason}`);
       throw new ServiceUnavailableException({ code, message: 'Assist is not configured.' });
     }
-    return { provider: r.provider, modelId: r.modelId, apiKey: r.apiKey, baseUrl: r.baseUrl ?? null };
+    return { provider: r.provider, modelId: r.modelId, apiKey: r.apiKey, baseUrl: r.baseUrl ?? null, source: r.source };
   }
 
   /** Test seam — inject a fake AssistConfigService. NEVER call from production paths. */
   public setAssistConfigForTest(svc: AssistConfigService): void {
     (this as unknown as { assistConfig: AssistConfigService }).assistConfig = svc;
+  }
+
+  /** Test seam — inject a fake AssistUserConfigService. NEVER call from production paths. */
+  public setAssistUserConfigForTest(svc: AssistUserConfigService): void {
+    (this as unknown as { assistUserConfig: AssistUserConfigService }).assistUserConfig = svc;
   }
 }
 
