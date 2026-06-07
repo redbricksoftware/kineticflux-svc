@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import Anthropic from '@anthropic-ai/sdk';
+import type Anthropic from '@anthropic-ai/sdk'; // type-only (the turn builds the client)
 import { AssistConversation } from '../entities/assist-conversation.entity.js';
 import type { AssistMessage } from '../entities/assist-message.entity.js';
 import type { AssistMessageBlock } from '@kineticflux/shared-dto';
