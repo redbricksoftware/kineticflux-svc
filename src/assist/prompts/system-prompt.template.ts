@@ -9,6 +9,8 @@ export interface SystemPromptInputs {
   availableTemplates: string;
   /** Optional one-line note appended to the system prompt (e.g., context-cap hint). */
   extraNote?: string;
+  /** T3: rolling summary of earlier (now-compacted) turns, rendered as <conversation_summary>. */
+  priorConversationSummary?: string;
 }
 
 function renderToolsManifest(): string {
@@ -29,6 +31,9 @@ export function buildSystemPrompt(inputs: SystemPromptInputs): string {
 
 ## Template context (only when fullscreen entry from a template)
 <template_context>${inputs.flowTemplateContext ? xmlEscape(inputs.flowTemplateContext) : '(no template context)'}</template_context>
+${inputs.priorConversationSummary
+  ? `\nSummary of earlier parts of this conversation that are no longer shown verbatim:\n<conversation_summary>${xmlEscape(inputs.priorConversationSummary)}</conversation_summary>`
+  : ''}
 
 ## Unknown components — stop retrying
 If add_node returns "unknown componentId" with a list of suggestions, pick one of the suggestions on the NEXT call. Do NOT retry add_node with the same invented id, and do NOT invent variations of the same id (e.g. "manual.trigger" → "manual_trigger" → "manualtrigger"). If none of the suggestions fits, stop calling add_node and tell the user plainly that the requested component doesn't exist and what alternatives are available.
