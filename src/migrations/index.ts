@@ -19,6 +19,7 @@ import { AddAssistRunTrigger1780235875000 } from './1780235875000-AddAssistRunTr
 import { Conversations1780235876000 } from './1780235876000-Conversations.js';
 import { AddFlowVersionInterface1780235877000 } from './1780235877000-AddFlowVersionInterface.js';
 import { AddAssistUndoSnapshots1780235878000 } from './1780235878000-AddAssistUndoSnapshots.js';
+import { AddAssistConversationSummary1780235879000 } from './1780235879000-AddAssistConversationSummary.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -48,4 +49,5 @@ export const MIGRATIONS = [
   Conversations1780235876000,
   AddFlowVersionInterface1780235877000,
   AddAssistUndoSnapshots1780235878000,
+  AddAssistConversationSummary1780235879000,
 ];

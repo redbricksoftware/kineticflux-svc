@@ -14,6 +14,13 @@ export class AssistConversation {
   @Column({ type: 'boolean', default: false }) greeted!: boolean;
   @Column({ type: 'boolean', default: false }) archived!: boolean;
 
+  /** T3 rolling-compaction summary of all turns folded in so far (null until first compaction). */
+  @Column({ type: 'text', nullable: true }) summary!: string | null;
+  /** Boundary: messages at/before this id are represented by `summary`; later messages are verbatim. Soft pointer, not a FK. */
+  @Column({ type: 'uuid', nullable: true }) summarizedThroughMessageId!: string | null;
+  /** When the summary was last regenerated (diagnostics). */
+  @Column({ type: 'timestamp with time zone', nullable: true }) summaryUpdatedAt!: Date | null;
+
   @CreateDateColumn({ type: 'timestamp with time zone' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamp with time zone' }) updatedAt!: Date;
 
