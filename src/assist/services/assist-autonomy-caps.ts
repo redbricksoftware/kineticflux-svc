@@ -7,9 +7,67 @@ export interface AssistAutonomyCaps {
   maxLoopWallClockMs: number;
 }
 export const DEFAULT_AUTONOMY_CAPS: AssistAutonomyCaps = { maxSelfDrivenRuns: 3, maxLoopWallClockMs: 120_000 };
-/** Org-config override deferred (B1). Returns the resolved default for now. */
-export function resolveAutonomyCaps(): AssistAutonomyCaps {
-  return { ...DEFAULT_AUTONOMY_CAPS };
+
+export interface AssistAutonomyOverrides {
+  maxSelfDrivenRuns?: number | null;
+  maxLoopWallClockMs?: number | null;
+}
+
+/** Resolve org overrides over the platform default, clamping each field to its safe bound. */
+export function resolveAutonomyCaps(overrides?: AssistAutonomyOverrides): AssistAutonomyCaps {
+  const runs = overrides?.maxSelfDrivenRuns;
+  const ms = overrides?.maxLoopWallClockMs;
+  return {
+    maxSelfDrivenRuns:
+      typeof runs === 'number'
+        ? Math.min(10, Math.max(1, Math.trunc(runs)))
+        : DEFAULT_AUTONOMY_CAPS.maxSelfDrivenRuns,
+    maxLoopWallClockMs:
+      typeof ms === 'number'
+        ? Math.min(300_000, Math.max(30_000, Math.trunc(ms)))
+        : DEFAULT_AUTONOMY_CAPS.maxLoopWallClockMs,
+  };
+}
+
+/**
+ * True when an autonomous-fix session is active: a SUCCESSFUL begin_autonomous_fix
+ * result (`{ started: true }`) exists in the current turn-chain (since the most
+ * recent fresh USER text message). Confirmation/form submissions are TOOL-role
+ * messages and do NOT reset the window, so the session survives the consent
+ * suspend/resume and mid-loop secret prompts. A fresh USER message ends it.
+ * Mirrors assessSelfDrivenRuns' window semantics exactly.
+ */
+export function isAutonomousFixConsentActive(history: AssistMessage[], currentBlocks: AssistMessageBlock[]): boolean {
+  const windowBlocks: AssistMessageBlock[] = [];
+  for (let i = history.length - 1; i >= 0; i--) {
+    const m = history[i];
+    if (m.role === AssistMessageRoleENUM.USER) break; // fresh-instruction boundary
+    if (m.role !== AssistMessageRoleENUM.ASSISTANT) continue; // TOOL/SYSTEM hold no tool-call/result blocks
+    windowBlocks.push(...m.blocks);
+  }
+  windowBlocks.push(...currentBlocks);
+
+  const consentCallIds = new Set<string>();
+  for (const b of windowBlocks) {
+    if (b.kind === 'tool-call' && b.toolName === AssistToolNameENUM.BEGIN_AUTONOMOUS_FIX) {
+      consentCallIds.add(b.callId);
+    }
+  }
+  if (consentCallIds.size === 0) return false;
+
+  for (const b of windowBlocks) {
+    if (b.kind === 'tool-result' && consentCallIds.has(b.callId)) {
+      const r = b.result as { started?: unknown; declined?: unknown } | null;
+      if (r !== null && typeof r === 'object' && r.started === true && r.declined !== true) return true;
+    }
+  }
+  return false;
+}
+
+/** A propose_flow_fix payload is safe to auto-apply only when every change is a set_field. */
+export function isSafeAutoApplyFix(args: unknown): boolean {
+  const changes = (args as { changes?: Array<{ kind?: unknown }> } | null)?.changes;
+  return Array.isArray(changes) && changes.length > 0 && changes.every((c) => c?.kind === 'set_field');
 }
 
 export interface SelfDrivenRunAssessment {
