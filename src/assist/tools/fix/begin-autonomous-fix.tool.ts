@@ -1,0 +1,24 @@
+import { z } from 'zod';
+import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
+import type { AssistToolDefinition } from '../types.js';
+import { DEFAULT_AUTONOMY_CAPS } from '../../services/assist-autonomy-caps.js';
+
+const inputSchema = z.object({ goal: z.string().min(1).max(500).optional() }).strict();
+const outputSchema = z.object({ started: z.literal(true) }).strict();
+
+export const beginAutonomousFixTool: AssistToolDefinition<z.infer<typeof inputSchema>, z.infer<typeof outputSchema>> = {
+  name: AssistToolNameENUM.BEGIN_AUTONOMOUS_FIX,
+  description:
+    "Start an autonomous fix session. With the user's up-front approval, run sandboxed test runs and apply SAFE config fixes (set_field on non-secret fields) on your own, WITHOUT asking before each fix, until the flow passes or you hit the automatic limit. Call this FIRST when the user asks you to fix the flow autonomously / by yourself / keep trying until it works. Secrets, connectors, structural/graph changes, production runs and publishing ALWAYS still require the user.",
+  inputSchema,
+  outputSchema,
+  surface: 'flow',
+  mcpReadOnly: false,
+  requiredPermissions: [PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_EDIT],
+  consequence: 'confirm',
+  confirmationSummary: (a) => ({
+    title: 'Fix this flow autonomously?',
+    detail: `I'll run sandboxed test runs and apply safe configuration fixes on my own${a.goal ? ` (goal: ${a.goal})` : ''}, up to ${DEFAULT_AUTONOMY_CAPS.maxSelfDrivenRuns} attempts, without asking before each change. I'll still ask you for any missing credentials, and I won't run in production or publish. You can undo all of it afterward.`,
+  }),
+  handler: () => Promise.resolve({ started: true as const }),
+};
