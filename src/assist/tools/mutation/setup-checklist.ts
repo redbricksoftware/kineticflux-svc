@@ -1,12 +1,14 @@
+import { z } from 'zod';
 import { FlowNode, InputTypeENUM } from '@kineticflux/shared-dto';
 
-export interface SetupChecklistItem {
-  vertexId: string;
-  componentId: string;
-  displayName: string;
-  missingSecrets: Array<{ name: string; label: string }>;
-  missingConnector?: { vendor: string };
-}
+export const SetupChecklistItemSchema = z.object({
+  vertexId: z.string(),
+  componentId: z.string(),
+  displayName: z.string(),
+  missingSecrets: z.array(z.object({ name: z.string(), label: z.string() })),
+  missingConnector: z.object({ vendor: z.string() }).optional(),
+});
+export type SetupChecklistItem = z.infer<typeof SetupChecklistItemSchema>;
 
 interface ScanInput {
   name: string;

@@ -8,6 +8,7 @@ const manifests = [
       { name: 'connection', type: InputTypeENUM.CONNECTOR_INSTANCE, vendor: 'slack', required: true, displayName: 'Slack connection' },
       { name: 'text', type: InputTypeENUM.STRING, required: true, displayName: 'Text', accepts: 'json' },
     ], outputs: [{ name: 'ok', type: 'DATA' }] },
+  { componentId: 'generic.schedule_trigger', displayName: 'Schedule', inputs: [], outputs: [{ name: 'tick', type: 'DATA' }] },
 ];
 
 function ctx(nodes: unknown[] = []): AssistToolContext {
@@ -86,6 +87,38 @@ describe('generate_flow', () => {
     const c = ctx();
     const nodes = [{ ref: 't', componentId: 'generic.webhook_trigger' }, ...Array.from({ length: 41 }, (_, i) => ({ ref: `n${i}`, componentId: 'slack.post', config: { text: 'x' } }))];
     await expect(generateFlowTool.handler({ nodes, edges: [] }, c)).rejects.toThrow(/smaller|too large|40/i);
+    expect(c.workingFlowData.nodes).toHaveLength(0);
+  });
+
+  it('rejects a duplicate node ref atomically', async () => {
+    const c = ctx();
+    await expect(generateFlowTool.handler({
+      nodes: [{ ref: 't', componentId: 'generic.webhook_trigger' }, { ref: 't', componentId: 'slack.post', config: { text: 'x' } }],
+      edges: [],
+    }, c)).rejects.toThrow(/duplicate node ref "t"/);
+    expect(c.workingFlowData.nodes).toHaveLength(0);
+  });
+
+  it('rejects a bad field value atomically (nothing applied)', async () => {
+    const c = ctx();
+    // A { variableName } object on a non-secret STRING field is rejected by applySetField with
+    // 'expects type STRING; got a { variableName } reference (only valid for SECRET / SECRET_FILE inputs)'
+    await expect(generateFlowTool.handler({
+      nodes: [
+        { ref: 'trigger', componentId: 'generic.webhook_trigger' },
+        { ref: 'slack', componentId: 'slack.post', config: { text: { variableName: 'KF_VAR_x' } } },
+      ],
+      edges: [],
+    }, c)).rejects.toThrow(/node "slack" \(slack\.post\).*expects type/i);
+    expect(c.workingFlowData.nodes).toHaveLength(0);
+  });
+
+  it('rejects an unsupported (schedule) trigger — not counted as a trigger', async () => {
+    const c = ctx();
+    await expect(generateFlowTool.handler({
+      nodes: [{ ref: 's', componentId: 'generic.schedule_trigger' }],
+      edges: [],
+    }, c)).rejects.toThrow(/exactly one trigger/i);
     expect(c.workingFlowData.nodes).toHaveLength(0);
   });
 });

@@ -6,7 +6,7 @@ import { unknownComponentError } from './add-node.tool.js';
 import { validateHandleConnection, ManifestForHandleCheck } from './handle-compat.js';
 import { applySetField } from './apply-set-field.js';
 import { layoutFlow } from './auto-layout.js';
-import { buildSetupChecklist, SetupChecklistItem } from './setup-checklist.js';
+import { buildSetupChecklist, SetupChecklistItemSchema } from './setup-checklist.js';
 import { isTriggerComponentId, TRIGGER_COMPONENT_IDS } from '../trigger/trigger-catalog.js';
 
 const MAX_NODES = 40;
@@ -29,10 +29,10 @@ const Input = z.object({
 const Output = z.object({
   appliedVertexCount: z.number(),
   appliedEdgeCount: z.number(),
-  setupChecklist: z.array(z.custom<SetupChecklistItem>()),
+  setupChecklist: z.array(SetupChecklistItemSchema),
 });
 type InputT = z.infer<typeof Input>;
-interface OutputT { appliedVertexCount: number; appliedEdgeCount: number; setupChecklist: SetupChecklistItem[] }
+type OutputT = z.infer<typeof Output>;
 
 interface ComponentsLike { listManifests: () => Array<ManifestForHandleCheck & { componentId: string }> }
 
