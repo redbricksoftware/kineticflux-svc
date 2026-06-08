@@ -45,6 +45,7 @@ describe('ASSIST_TOOLS registry', () => {
       AssistToolNameENUM.ADD_EDGE,
       AssistToolNameENUM.SET_FIELD_VALUE,
       AssistToolNameENUM.APPLY_TEMPLATE,
+      AssistToolNameENUM.GENERATE_FLOW,
       AssistToolNameENUM.REQUEST_USER_INPUT,
       AssistToolNameENUM.LIST_USER_VARIABLES,
       AssistToolNameENUM.PROPOSE_CONFIG_UPDATE,
