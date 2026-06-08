@@ -1,0 +1,54 @@
+import { FlowNode, InputTypeENUM } from '@kineticflux/shared-dto';
+
+export interface SetupChecklistItem {
+  vertexId: string;
+  componentId: string;
+  displayName: string;
+  missingSecrets: Array<{ name: string; label: string }>;
+  missingConnector?: { vendor: string };
+}
+
+interface ScanInput {
+  name: string;
+  type: InputTypeENUM;
+  required?: boolean;
+  displayName?: string;
+  vendor?: string;
+}
+interface ScanManifest { componentId: string; displayName: string; inputs: ScanInput[] }
+interface ComponentsLike { listManifests: () => ScanManifest[] }
+
+function isUnset(v: unknown): boolean {
+  return v === undefined || v === null || v === '';
+}
+
+/**
+ * For each generated node, report required secret/connector inputs that are unset
+ * in its config (config values live on node.data alongside componentId). Drives the
+ * guided credential pass. Pure — no mutation.
+ */
+export function buildSetupChecklist(nodes: FlowNode[], components: unknown): SetupChecklistItem[] {
+  const manifests = (components as ComponentsLike).listManifests();
+  const out: SetupChecklistItem[] = [];
+  for (const node of nodes) {
+    const data = node.data as Record<string, unknown>;
+    const componentId = typeof data.componentId === 'string' ? data.componentId : undefined;
+    const manifest = manifests.find((m) => m.componentId === componentId);
+    if (!manifest || componentId === undefined) continue;
+    const missingSecrets: Array<{ name: string; label: string }> = [];
+    let missingConnector: { vendor: string } | undefined;
+    for (const input of manifest.inputs) {
+      if (input.required !== true) continue;
+      if (!isUnset(data[input.name])) continue;
+      if (input.type === InputTypeENUM.SECRET || input.type === InputTypeENUM.SECRET_FILE) {
+        missingSecrets.push({ name: input.name, label: input.displayName ?? input.name });
+      } else if (input.type === InputTypeENUM.CONNECTOR_INSTANCE && input.vendor) {
+        missingConnector = { vendor: input.vendor };
+      }
+    }
+    if (missingSecrets.length > 0 || missingConnector) {
+      out.push({ vertexId: node.id, componentId, displayName: manifest.displayName, missingSecrets, ...(missingConnector ? { missingConnector } : {}) });
+    }
+  }
+  return out;
+}
