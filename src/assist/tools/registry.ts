@@ -6,7 +6,7 @@ import { requestUserInputTool } from './inline-form/index.js';
 import { listUserVariablesTool } from './secrets/index.js';
 import { proposeConfigUpdateTool } from '../../component-assist/tools/propose-config-update.tool.js';
 import { suggestProServiceQuoteTool } from './pro-service-quote/suggest-pro-service-quote.tool.js';
-import { runFlowTool, getRunErrorTool, getRunStatusTool, listRunsTool, getVertexOutputTool, rerunRunTool, cancelRunTool, waitForRunTool } from './run/index.js';
+import { runFlowTool, getRunErrorTool, getRunStatusTool, listRunsTool, getVertexOutputTool, rerunRunTool, cancelRunTool, waitForRunTool, checkFlowReadinessTool } from './run/index.js';
 import { proposeFlowFixTool } from './fix/index.js';
 import { listTriggersTool, addTriggerTool } from './trigger/index.js';
 
@@ -45,6 +45,7 @@ export const ASSIST_TOOLS: ReadonlyArray<AssistToolDefinition<unknown, unknown>>
   rerunRunTool,
   cancelRunTool,
   waitForRunTool,
+  checkFlowReadinessTool,
   proposeFlowFixTool,
   publishFlowTool,
   listTriggersTool,

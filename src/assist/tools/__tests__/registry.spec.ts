@@ -5,7 +5,20 @@ describe('ASSIST_TOOLS registry', () => {
   it('registers all run and fix tools on the flow surface, each with requiredPermissions', () => {
     const flow = ASSIST_TOOLS.filter((t) => t.surface === 'flow');
     const names = flow.map((t) => t.name);
-    for (const n of [AssistToolNameENUM.RUN_FLOW, AssistToolNameENUM.GET_RUN_STATUS, AssistToolNameENUM.LIST_RUNS, AssistToolNameENUM.GET_RUN_ERROR, AssistToolNameENUM.GET_VERTEX_OUTPUT, AssistToolNameENUM.RERUN_RUN, AssistToolNameENUM.CANCEL_RUN, AssistToolNameENUM.WAIT_FOR_RUN, AssistToolNameENUM.PROPOSE_FLOW_FIX, AssistToolNameENUM.PUBLISH_FLOW, AssistToolNameENUM.LIST_TRIGGERS, AssistToolNameENUM.ADD_TRIGGER]) {
+    for (const n of [
+      AssistToolNameENUM.RUN_FLOW,
+      AssistToolNameENUM.GET_RUN_STATUS,
+      AssistToolNameENUM.LIST_RUNS,
+      AssistToolNameENUM.GET_RUN_ERROR,
+      AssistToolNameENUM.GET_VERTEX_OUTPUT,
+      AssistToolNameENUM.RERUN_RUN,
+      AssistToolNameENUM.CANCEL_RUN,
+      AssistToolNameENUM.WAIT_FOR_RUN,
+      AssistToolNameENUM.PROPOSE_FLOW_FIX,
+      AssistToolNameENUM.PUBLISH_FLOW,
+      AssistToolNameENUM.LIST_TRIGGERS,
+      AssistToolNameENUM.ADD_TRIGGER,
+    ]) {
       expect(names).toContain(n);
     }
     for (const t of flow) {
@@ -68,6 +81,7 @@ describe('ASSIST_TOOLS registry', () => {
       AssistToolNameENUM.PUBLISH_FLOW,
       AssistToolNameENUM.LIST_TRIGGERS,
       AssistToolNameENUM.ADD_TRIGGER,
+      AssistToolNameENUM.CHECK_FLOW_READINESS,
     ];
     for (const n of expectedNames) {
       expect(names).toContain(n);

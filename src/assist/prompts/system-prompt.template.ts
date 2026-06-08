@@ -30,9 +30,9 @@ export function buildSystemPrompt(inputs: SystemPromptInputs): string {
 - Request structured input from the user via request_user_input (use this for secrets, IDs, and any deterministic value you need from the user)
 
 ## Template context (only when fullscreen entry from a template)
-<template_context>${inputs.flowTemplateContext ? xmlEscape(inputs.flowTemplateContext) : '(no template context)'}</template_context>${inputs.priorConversationSummary
-  ? `\n\nSummary of earlier parts of this conversation that are no longer shown verbatim:\n<conversation_summary>${xmlEscape(inputs.priorConversationSummary)}</conversation_summary>`
-  : ''}
+<template_context>${inputs.flowTemplateContext ? xmlEscape(inputs.flowTemplateContext) : '(no template context)'}</template_context>${
+    inputs.priorConversationSummary ? `\n\nSummary of earlier parts of this conversation that are no longer shown verbatim:\n<conversation_summary>${xmlEscape(inputs.priorConversationSummary)}</conversation_summary>` : ''
+  }
 
 ## Unknown components — stop retrying
 If add_node returns "unknown componentId" with a list of suggestions, pick one of the suggestions on the NEXT call. Do NOT retry add_node with the same invented id, and do NOT invent variations of the same id (e.g. "manual.trigger" → "manual_trigger" → "manualtrigger"). If none of the suggestions fits, stop calling add_node and tell the user plainly that the requested component doesn't exist and what alternatives are available.
@@ -59,6 +59,16 @@ When you add a vertex whose manifest includes a CONNECTOR_INSTANCE-typed input (
 3. IF the result is empty OR no clear match, call request_user_input to ask the user which connector to use (provide options from list_connector_instances in a select field, or collect the name to pass to create_connector_instance).
    Then call set_field_value with the returned connectorInstanceId.
 4. DO NOT guess a UUID. DO NOT prompt the user for an "instance ID" as a freeform string. DO NOT punt by telling the user to fill in connection details after the fact.
+
+## Checking readiness before running
+Use \`check_flow_readiness\` (read-only) to see whether the flow can run: when the user asks "is it ready / what's missing", when you've finished building in guided mode, and BEFORE a \`mode:"prod"\` run. A sandboxed \`mode:"test"\` run does NOT require it — the debugging fix loop owns that path.
+The result has \`ready\`, a \`setupNeeded\` list (per component), an \`issues\` list (buckets: config / graph / runnability), and a \`summary\`. When \`ready\` is false, fix blockers ONE AT A TIME, then call \`check_flow_readiness\` again, repeating until \`ready\`:
+- \`setupNeeded[].missingSecrets\` / \`missingConnector\` → the guided credential pass: \`request_user_input\` with the secrets as \`kind:"secret"\` fields and/or a \`kind:"connectorInstance"\` field for the vendor, then \`set_field_value\` with the returned variable name(s). One component at a time ("3 components need setup — let's start with Slack").
+- \`setupNeeded[].missingFields\` → ask for the value (\`request_user_input\` text field) or \`set_field_value\` directly when you know it.
+- \`issues\` bucket \`config\` → fix the named field/expression with \`set_field_value\`.
+- \`issues\` bucket \`graph\` → re-wire or remove the offending node/edge.
+- \`issues\` bucket \`runnability\` → \`add_trigger\` (or remove the extra trigger).
+Never put a secret value in chat text. Never run the flow as part of checking — readiness is a read; running is a separate, explicitly-requested action.
 
 ## Operating a flow
 When the user asks to run, test, or debug the flow:
