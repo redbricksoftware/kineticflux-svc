@@ -1,6 +1,21 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException, PayloadTooLargeException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { type ComponentManifestDTO, type ComponentNodeData, COMPONENT_NODE_TYPE, CreateFlowDTO, Flow, FlowVersion, type FlowGraph, FlowRowDTO, FlowSecretBinding, InputTypeENUM, SecretRef, UpdateFlowDTO, type FlowInterfaceDTO } from '@kineticflux/shared-dto';
+import {
+  type ComponentManifestDTO,
+  type ComponentNodeData,
+  COMPONENT_NODE_TYPE,
+  CreateFlowDTO,
+  Flow,
+  FlowVersion,
+  type FlowGraph,
+  FlowRowDTO,
+  FlowSecretBinding,
+  InputTypeENUM,
+  SecretRef,
+  UpdateFlowDTO,
+  type FlowInterfaceDTO,
+  type ValidationError,
+} from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { DataSource, EntityManager, Repository, In } from 'typeorm';
 import { getFlowSizeLimits } from '../dto/sizeLimits.js';
@@ -500,6 +515,17 @@ export class FlowService {
       throw new UnprocessableEntityException({ code: 'FLOW_NOT_CALLABLE', message: 'Flow has no typed interface' });
     }
     return iface;
+  }
+
+  /**
+   * Read-only readiness pass for the Assist pre-run check (B3). Returns the full
+   * structural + completeness + template + secret-binding error set WITHOUT throwing
+   * (unlike the private save/publish validators). Required-but-unset SECRETS are
+   * intentionally NOT reported here — the validator treats them as run-time-only; the
+   * Assist tool layers those in via buildSetupChecklist. Uses the read replica.
+   */
+  async collectReadiness(organizationId: string, graph: FlowGraph): Promise<ValidationError[]> {
+    return this.validator.validate(graph, organizationId, this.flowReadRepo.manager);
   }
 
   private async validateGraphStructure(data: FlowGraph, _organizationId: string, _em: EntityManager): Promise<void> {

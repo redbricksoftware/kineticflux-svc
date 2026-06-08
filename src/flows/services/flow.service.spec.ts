@@ -1128,6 +1128,24 @@ describe('getVersionInterface', () => {
   });
 });
 
+// ─── FlowService.collectReadiness ────────────────────────────────────────────
+
+describe('FlowService.collectReadiness', () => {
+  it('delegates to the validator on the read replica and returns its errors without throwing', async () => {
+    const { sut, validator, flowReadRepo } = build(buildFlow());
+    const MANAGER = { __isManager: true } as unknown as EntityManager;
+    (flowReadRepo as unknown as { manager: EntityManager }).manager = MANAGER;
+    const errors = [{ code: 'MISSING_REQUIRED_INPUT', nodeId: 'n1', inputName: 'channel' }];
+    validator.validate.mockResolvedValueOnce(errors);
+
+    const graph = { nodes: [], edges: [] } as unknown as FlowGraph;
+    const result = await sut.collectReadiness(ORG, graph);
+
+    expect(validator.validate).toHaveBeenCalledWith(graph, ORG, MANAGER);
+    expect(result).toBe(errors);
+  });
+});
+
 // ─── FlowService.rebuildBindings — event emission ────────────────────────────
 
 const SECRET_REF_ID = '11111111-1111-1111-1111-111111111111';
