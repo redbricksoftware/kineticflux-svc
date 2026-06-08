@@ -136,3 +136,19 @@ describe('system prompt — publish + triggers (O2/O3)', () => {
     expect(prompt).toContain('add_trigger:');
   });
 });
+
+describe('system prompt — generate_flow guidance', () => {
+  const base = {
+    canvasSummary: '',
+    flowTemplateContext: '',
+    availableTemplates: '',
+  };
+
+  it('includes generate_flow guidance: empty-flow greenfield + one-at-a-time credential pass', () => {
+    const out = buildSystemPrompt(base);
+    expect(out).toContain('generate_flow');
+    expect(out).toMatch(/empty flow/i);
+    expect(out).toMatch(/one (component )?at a time|one at a time/i);
+    expect(out).toMatch(/never .*secret|secret.*never/i);
+  });
+});

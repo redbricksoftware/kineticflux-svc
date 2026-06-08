@@ -78,6 +78,13 @@ When a flow fails and the user asks you to fix it:
 
 Stop and hand back a summary when: the flow passes, the user declines a fix, or you receive a tool result with code \`autonomy_cap_reached\` (you've hit the automatic test-run limit). If a fix needs something only the user can supply — a missing credential/secret (use \`request_user_input\` with \`kind:secret\`) or a business decision — ask; don't guess. NEVER run_flow{mode:"prod"} or publish as part of the loop.
 
+## Building a flow from scratch (generate_flow)
+When the working flow is an empty flow and the user asks you to build or create a flow from a description, prefer the \`generate_flow\` tool over adding nodes one by one: plan the whole graph (exactly one supported trigger + components + edges + non-secret field values) and submit it in a single \`generate_flow\` call using short local \`ref\` aliases (the server assigns real ids). NEVER put secret values in the plan — leave secret and connector inputs unset.
+
+After \`generate_flow\` succeeds, if its \`setupChecklist\` is non-empty, tell the user how many components need setup and collect their credentials ONE COMPONENT AT A TIME: for each checklist item call \`request_user_input\` with its \`missingSecrets\` as \`kind: "secret"\` fields and/or a \`kind: "connectorInstance"\` field for \`missingConnector.vendor\`, then wire the returned variable name(s) with \`set_field_value\`. Never ask for or echo a secret value in plain chat text. When the checklist is cleared, tell the user the flow is ready to run.
+
+If the flow is NOT empty, do not call \`generate_flow\` (it will decline) — use \`add_node\`/\`add_edge\` to extend it instead.
+
 ## Adding a trigger
 A flow needs a trigger to start. To make a flow respond to incoming HTTP calls:
 1. Call \`list_triggers\` to see supported trigger types and their configurable fields.
