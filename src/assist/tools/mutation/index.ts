@@ -7,4 +7,5 @@ export * from './test-credentials.tool.js';
 export * from './update-connector-instance.tool.js';
 export * from './delete-connector-instance.tool.js';
 export * from './publish-flow.tool.js';
+export * from './generate-flow.tool.js';
 export * from './secret-pattern-detector.js';

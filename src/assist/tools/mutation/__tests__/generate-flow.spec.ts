@@ -1,0 +1,91 @@
+import { InputTypeENUM } from '@kineticflux/shared-dto';
+import { generateFlowTool } from '../generate-flow.tool.js';
+import type { AssistToolContext } from '../../types.js';
+
+const manifests = [
+  { componentId: 'generic.webhook_trigger', displayName: 'Webhook', inputs: [], outputs: [{ name: 'body', type: 'DATA' }] },
+  { componentId: 'slack.post', displayName: 'Slack: Post', inputs: [
+      { name: 'connection', type: InputTypeENUM.CONNECTOR_INSTANCE, vendor: 'slack', required: true, displayName: 'Slack connection' },
+      { name: 'text', type: InputTypeENUM.STRING, required: true, displayName: 'Text', accepts: 'json' },
+    ], outputs: [{ name: 'ok', type: 'DATA' }] },
+];
+
+function ctx(nodes: unknown[] = []): AssistToolContext {
+  return {
+    organizationId: 'org-1', actorUserId: 'u1', flowId: 'f1', conversationId: 'c1', messageId: 'm1',
+    workingFlowData: { nodes: nodes as never, edges: [] },
+    emit: () => {},
+    services: { components: { listManifests: () => manifests } } as never,
+  } as AssistToolContext;
+}
+
+describe('generate_flow', () => {
+  it('applies a valid plan: mints ids, wires edges, lays out, returns checklist', async () => {
+    const c = ctx();
+    const out = (await generateFlowTool.handler({
+      nodes: [
+        { ref: 'trigger', componentId: 'generic.webhook_trigger' },
+        { ref: 'slack', componentId: 'slack.post', config: { text: 'hi' } },
+      ],
+      edges: [{ sourceRef: 'trigger', sourceOutput: 'body', targetRef: 'slack', targetInput: 'text' }],
+    }, c)) as { appliedVertexCount: number; appliedEdgeCount: number; setupChecklist: unknown[] };
+    expect(out.appliedVertexCount).toBe(2);
+    expect(out.appliedEdgeCount).toBe(1);
+    expect(c.workingFlowData.nodes).toHaveLength(2);
+    expect(c.workingFlowData.edges).toHaveLength(1);
+    expect(c.workingFlowData.edges[0].source).not.toBe('trigger');
+    expect(c.workingFlowData.edges[0].source).toBe(c.workingFlowData.nodes[0].id);
+    expect(c.workingFlowData.nodes[0].position.x).not.toBe(c.workingFlowData.nodes[1].position.x);
+    expect(out.setupChecklist).toEqual([
+      expect.objectContaining({ componentId: 'slack.post', missingConnector: { vendor: 'slack' } }),
+    ]);
+  });
+
+  it('declines on a non-empty flow without mutating', async () => {
+    const c = ctx([{ id: 'x', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'slack.post' } }]);
+    await expect(generateFlowTool.handler({ nodes: [{ ref: 't', componentId: 'generic.webhook_trigger' }], edges: [] }, c)).rejects.toThrow(/already has components/i);
+    expect(c.workingFlowData.nodes).toHaveLength(1);
+  });
+
+  it('rejects atomically on an unknown component (nothing applied)', async () => {
+    const c = ctx();
+    await expect(generateFlowTool.handler({
+      nodes: [{ ref: 't', componentId: 'generic.webhook_trigger' }, { ref: 'x', componentId: 'made.up' }],
+      edges: [],
+    }, c)).rejects.toThrow(/unknown componentId: made\.up/);
+    expect(c.workingFlowData.nodes).toHaveLength(0);
+    expect(c.workingFlowData.edges).toHaveLength(0);
+  });
+
+  it('rejects 0 triggers and >1 triggers', async () => {
+    const c = ctx();
+    await expect(generateFlowTool.handler({ nodes: [{ ref: 's', componentId: 'slack.post', config: { text: 'x' } }], edges: [] }, c)).rejects.toThrow(/exactly one trigger/i);
+    await expect(generateFlowTool.handler({ nodes: [{ ref: 't1', componentId: 'generic.webhook_trigger' }, { ref: 't2', componentId: 'generic.webhook_trigger' }], edges: [] }, c)).rejects.toThrow(/exactly one trigger|more than one/i);
+    expect(c.workingFlowData.nodes).toHaveLength(0);
+  });
+
+  it('rejects a bad edge handle atomically', async () => {
+    const c = ctx();
+    await expect(generateFlowTool.handler({
+      nodes: [{ ref: 't', componentId: 'generic.webhook_trigger' }, { ref: 's', componentId: 'slack.post', config: { text: 'x' } }],
+      edges: [{ sourceRef: 't', sourceOutput: 'nope', targetRef: 's', targetInput: 'text' }],
+    }, c)).rejects.toThrow(/unknown output handle "nope"/);
+    expect(c.workingFlowData.nodes).toHaveLength(0);
+  });
+
+  it('rejects a dangling edge ref', async () => {
+    const c = ctx();
+    await expect(generateFlowTool.handler({
+      nodes: [{ ref: 't', componentId: 'generic.webhook_trigger' }],
+      edges: [{ sourceRef: 't', sourceOutput: 'body', targetRef: 'ghost', targetInput: 'x' }],
+    }, c)).rejects.toThrow(/ghost/);
+    expect(c.workingFlowData.nodes).toHaveLength(0);
+  });
+
+  it('rejects an oversized plan (>40 nodes)', async () => {
+    const c = ctx();
+    const nodes = [{ ref: 't', componentId: 'generic.webhook_trigger' }, ...Array.from({ length: 41 }, (_, i) => ({ ref: `n${i}`, componentId: 'slack.post', config: { text: 'x' } }))];
+    await expect(generateFlowTool.handler({ nodes, edges: [] }, c)).rejects.toThrow(/smaller|too large|40/i);
+    expect(c.workingFlowData.nodes).toHaveLength(0);
+  });
+});
