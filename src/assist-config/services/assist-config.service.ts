@@ -125,6 +125,8 @@ export class AssistConfigService {
       hasApiKey: Boolean(cfg?.apiKeySecretRefId),
       updatedAt: cfg?.standardFields?.updatedDate instanceof Date ? cfg.standardFields.updatedDate.toISOString() : null,
       baseUrl: cfg?.baseUrl ?? null,
+      autonomyMaxSelfDrivenRuns: cfg?.autonomyMaxSelfDrivenRuns ?? null,
+      autonomyMaxLoopWallClockMs: cfg?.autonomyMaxLoopWallClockMs ?? null,
     };
   }
 
