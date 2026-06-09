@@ -903,6 +903,62 @@ describe('AssistService — sendUserMessage', () => {
     expect(events.find((e) => e.name === ASSIST_EVENTS.FLOW_MUTATED)).toBeTruthy();
   });
 
+  it('does NOT persist (no new version, no FLOW_MUTATED) when the turn leaves the graph unchanged (FU-8)', async () => {
+    // FU-8: a no-op turn (pure Q&A, or a publish that does not touch the graph)
+    // must not mint a throwaway flow_versions row or emit FLOW_MUTATED. The
+    // end-of-turn persist is content-aware: it skips updateData when the working
+    // graph is byte-identical (by stable hash) to what is already persisted.
+    // Uses a NON-empty seed graph to prove an unchanged real graph also skips.
+    anthropicMock.messages.stream.mockReturnValueOnce(
+      asyncIterable([
+        { type: 'content_block_delta', delta: { type: 'text_delta', text: 'The flow looks good.' } },
+        { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 4 } },
+      ]),
+    );
+    const flowsService = {
+      getById: (_orgId: string, flowId: string) =>
+        Promise.resolve({ id: flowId, data: { nodes: [{ id: 'n1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'x' } }], edges: [] }, basedOnTemplateId: null }),
+      updateData: jest.fn().mockResolvedValue(undefined),
+      publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
+    };
+    const svc2 = new AssistService(
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      eventEmitter as unknown as KFEventEmitterV2,
+      new CostCalculatorService(makeCache()),
+      new CanvasSummaryService(),
+      fakeFlowTemplateContext(),
+      new AssistStreamService(),
+      flowsService,
+      fakeTemplatesService(),
+      {} as unknown as SecretRefsServiceP,
+      {} as unknown as ComponentsServiceP,
+      {} as unknown as ComponentAIMetadataServiceP,
+      {} as unknown as ConnectorInstanceServiceP,
+      defaultOkUserResolver,
+      {} as unknown as ConnectorRegistryServiceP,
+      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      fakeUserService(AUTHORIZED_ASSIST_PERMS),
+      null as unknown as RunsEnqueueService,
+      null as unknown as RunsQueryService,
+      null as unknown as RunsRerunService,
+      null as unknown as RunsCancelService,
+      null as unknown as RunInspectorService,
+      fakeAssistUndoService(),
+      fakeAssistCompaction(),
+      nullOrgConfigRead,
+    );
+    spyBuildClient(svc2, anthropicMock);
+    const sink = fakeSink();
+    const before = events.length;
+    await svc2.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'how does this flow look?' }, sink);
+    // No graph change → no version mint, no mutation event.
+    expect(flowsService.updateData).not.toHaveBeenCalled();
+    expect(events.slice(before).find((e) => e.name === ASSIST_EVENTS.FLOW_MUTATED)).toBeFalsy();
+  });
+
   it('suspends on request_user_input (deferred result)', async () => {
     anthropicMock.messages.stream.mockReturnValueOnce(
       asyncIterable([

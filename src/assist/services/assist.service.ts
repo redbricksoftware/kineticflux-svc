@@ -46,6 +46,7 @@ import { RunsCancelService } from '../../runs/services/runsCancel.service.js';
 import { RunInspectorService } from '../../runs/services/runInspector.service.js';
 import { resolveAutonomyCaps, assessSelfDrivenRuns, isOverAutonomyCap, isAutonomousFixConsentActive, isSafeAutoApplyFix, type AssistAutonomyOverrides } from './assist-autonomy-caps.js';
 import { MUTATION_TOOL_NAMES } from './mutation-tool-names.js';
+import { stableGraphHash } from './stable-graph-hash.js';
 import { AssistUndoService } from './assist-undo.service.js';
 import { AssistCompactionService } from './assist-compaction.service.js';
 
@@ -289,6 +290,14 @@ export class AssistService {
     const workingFlowData = JSON.parse(JSON.stringify(flow.data ?? { nodes: [], edges: [] })) as AssistToolWorkingFlowData;
     // T2: untouched pre-turn graph for the undo snapshot (mutation tools never touch this clone).
     const preTurnGraph = JSON.parse(JSON.stringify(flow.data ?? { nodes: [], edges: [] })) as FlowGraph;
+    // FU-8: tracks the stable hash of what is CURRENTLY persisted to the draft, so
+    // the end-of-turn persist can skip a redundant updateData (no throwaway
+    // flow_versions row, no spurious FLOW_MUTATED) when the turn left the graph
+    // unchanged. Seeded from the pre-turn draft; advanced by every persist that
+    // actually writes (suspend persists below). A confirm-resume turn writes via
+    // the suspend path AND reaches the end-of-turn persist, so this must reflect
+    // the latest write — not just the pre-turn baseline.
+    let lastPersistedHash = stableGraphHash(preTurnGraph);
 
     // Compute the actor's permissions ONCE per turn (not per tool call). This is
     // the RBAC spine: tool handlers call svc services directly, bypassing the
@@ -467,7 +476,10 @@ export class AssistService {
             // workingFlowData; persist it so the loop's end-of-turn save and the
             // canvas reflect it. (No-op for non-mutating run tools.)
             if (MUTATION_TOOL_NAMES.has(suspended.name as AssistToolNameENUM)) {
-              await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id);
+              // Suspend persist: always write (preserve the confirmed mutation),
+              // but advance the tracker so the end-of-turn persist below can skip
+              // a redundant write if nothing changed after this point (FU-8).
+              lastPersistedHash = await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id);
             }
             pendingMessages = [
               ...pendingMessages,
@@ -633,6 +645,9 @@ export class AssistService {
             // draft, so getAvailability fail-closes to { available:false } and undo
             // is hidden until the next completed turn. Do not "fix" this into a
             // capture call: it would offer undo for a half-finished turn.
+            // Suspend persist before a form-prompt pause: always write so the
+            // resumed turn re-reads any mid-turn mutations (FU-8: no baseline →
+            // unconditional). Tracker advance is moot here (we return next line).
             await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id);
             await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
             return;
@@ -685,8 +700,12 @@ export class AssistService {
         });
       }
 
-      // Loop ended without deferral. Persist mutated flow if changed.
-      await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id);
+      // Loop ended without deferral. Persist mutated flow ONLY if changed
+      // (FU-8): pass the last-persisted hash as the baseline so a no-op turn
+      // (pure Q&A, or a publish that didn't touch the graph) skips the write —
+      // no throwaway flow_versions row, no spurious FLOW_MUTATED, draft stays at
+      // parity with published.
+      await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id, lastPersistedHash);
       // T2: snapshot the pre-turn graph for one-click undo (no-op when the turn
       // didn't change the graph — captureIfChanged hash-compares pre vs post).
       await this.assistUndo.captureIfChanged(orgId, flowId, conv.id, assistantMsg.id, preTurnGraph, workingFlowData as FlowGraph);
@@ -717,7 +736,20 @@ export class AssistService {
   // FLOW_MUTATED. Called both at end-of-turn AND immediately before a
   // form-prompt suspend so the next turn's reload of flow.data preserves any
   // mutations the model has already made.
-  private async persistWorkingFlow(orgId: string, flowId: string, workingFlowData: AssistToolWorkingFlowData, actorUserId: string, conversationId: string): Promise<void> {
+  private async persistWorkingFlow(orgId: string, flowId: string, workingFlowData: AssistToolWorkingFlowData, actorUserId: string, conversationId: string, baselineHash?: string): Promise<string> {
+    // FU-8: content-aware skip. When the caller passes the hash of what is
+    // already persisted (baselineHash) and the working graph is byte-identical
+    // (stable hash, viewport-excluded), do nothing — no new flow_versions row,
+    // no FLOW_MUTATED. This kills the version bloat from every no-op assist turn
+    // (incl. pure Q&A) and the one-version draft/published drift after a publish.
+    // Callers without a baseline (the suspend persists, which preserve mid-turn
+    // mutations before pausing) always write. Returns the now-persisted hash so
+    // the caller can advance its lastPersistedHash tracker.
+    const nextHash = stableGraphHash(workingFlowData as FlowGraph);
+    if (baselineHash !== undefined && nextHash === baselineHash) {
+      this.logger.log(`sendUserMessage: persistWorkingFlow skipped — working graph unchanged vs persisted draft (no new version, no FLOW_MUTATED)`);
+      return baselineHash;
+    }
     this.logger.log(
       `sendUserMessage: persisting workingFlowData nodes=${workingFlowData.nodes.length} edges=${workingFlowData.edges.length}` +
         ` nodeIds=[${workingFlowData.nodes.map((n) => n.id).join(',')}]` +
@@ -744,6 +776,7 @@ export class AssistService {
       vertexCount: workingFlowData.nodes.length,
       edgeCount: workingFlowData.edges.length,
     });
+    return nextHash;
   }
 
   /**

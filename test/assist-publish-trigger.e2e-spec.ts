@@ -210,29 +210,28 @@ describe('Assist publish + trigger tools (e2e)', () => {
       expect(turn2.status).toBe(201);
       expect(turn2.text).toContain('event: done');
 
-      // Primary assertion: publishedVersionId must have advanced beyond the
-      // originally-seeded version.
-      //
-      // What actually happens in this turn:
+      // What actually happens in this turn (FU-8 fixed):
       //   1. publish_flow handler: updateData(workingFlowData) → mints v2;
       //      publish() reads flow.draftVersionId (v2) → sets publishedVersionId = v2.
-      //   2. The confirm-resume persist (assist.service.ts line 456) is GATED on
+      //   2. The confirm-resume persist (assist.service.ts) is GATED on
       //      MUTATION_TOOL_NAMES, which deliberately EXCLUDES publish_flow — so it
       //      does NOT fire here (publish does not mutate the graph).
       //   3. LLM follow-up stream runs (textDelta + stop).
-      //   4. End-of-turn persistWorkingFlow (line 669, unconditional) → mints v3;
-      //      draftVersionId = v3. publishedVersionId remains v2.
+      //   4. End-of-turn persistWorkingFlow is now CONTENT-AWARE (FU-8): the
+      //      working graph is byte-identical to what publish_flow flushed (v2), so
+      //      it SKIPS updateData — no v3 minted, no spurious FLOW_MUTATED.
       //
-      // Result: publishedVersionId (v2) ≠ draftVersionId (v3) by ONE version — the
-      // unconditional end-of-turn persist mints a content-identical draft after
-      // publish. KNOWN LIMITATION: an Assist publish leaves the draft one version
-      // ahead of published (the normal publish button leaves them at parity);
-      // tracked as a follow-up — the proper fix is a content-aware dirty-check in
-      // persistWorkingFlow. The key invariant asserted here: the flow WAS published
-      // (publishedVersionId is non-null AND advanced past the seeded original v1).
+      // Result: publishedVersionId === draftVersionId === v2. FU-8 restores the
+      // draft/published PARITY that the normal publish button already had, so the
+      // version-id-based "unpublished changes" indicator no longer false-positives
+      // right after an Assist publish.
       const flowAfter = await ds.getRepository(Flow).findOneOrFail({ where: { flowId, organizationId: orgId } });
+      // The flow WAS published (advanced past the seeded original v1).
       expect(flowAfter.publishedVersionId).toBeTruthy();
       expect(flowAfter.publishedVersionId).not.toBe(originalPublishedId);
+      // FU-8: draft and published are at parity (no one-version drift, no false
+      // "unpublished changes" indicator).
+      expect(flowAfter.draftVersionId).toBe(flowAfter.publishedVersionId);
     });
   });
 });
