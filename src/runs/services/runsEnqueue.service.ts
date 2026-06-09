@@ -576,6 +576,74 @@ export class RunsEnqueueService {
     };
   }
 
+  /**
+   * Read-only resolution for the scheduler: resolve the PUBLISHED version, gate on
+   * isActive + budget + interface, and build the KickoffTransactionInput. Returns a
+   * skip reason for every EXPECTED non-fire — it never throws on those, so a
+   * misconfigured flow does not roll back the poller's claim transaction.
+   *
+   * The poller calls this inside its own claim transaction, then calls
+   * kickoffWithinTransaction(em, input) itself after confirming fire===true.
+   */
+  async resolveScheduledKickoffInput(
+    em: EntityManager,
+    organizationId: string,
+    flowId: string,
+    triggerId: string,
+    tierOverride: RunPriorityTierENUM | undefined,
+    scheduledFor: Date,
+    timezone: string,
+    vertexId: string,
+  ): Promise<{ fire: true; input: KickoffTransactionInput } | { fire: false; reason: string }> {
+    const org = await em.getRepository(Organization).findOne({ where: { organizationId } });
+    if (!org) return { fire: false, reason: 'ORG_NOT_FOUND' };
+
+    const flow = await em.getRepository(Flow).findOne({ where: { flowId, organizationId } });
+    if (!flow) return { fire: false, reason: 'FLOW_NOT_FOUND' };
+
+    if (!flow.isActive) return { fire: false, reason: 'FLOW_DISABLED' };
+
+    if (!flow.publishedVersionId) return { fire: false, reason: 'FLOW_NOT_PUBLISHED' };
+
+    const version = await em.getRepository(FlowVersion).findOne({ where: { flowVersionId: flow.publishedVersionId, organizationId } });
+    if (!version) return { fire: false, reason: 'FLOW_VERSION_MISSING' };
+
+    // If the flow declares a typed I/O contract, verify that a schedule-triggered
+    // run (which carries no caller-supplied inputs) can satisfy it with defaults only.
+    if (version.flowInterface?.callable) {
+      try {
+        const schema = flowInterfaceInputsToZod(version.flowInterface.inputs);
+        if (!schema.safeParse({}).success) return { fire: false, reason: 'INTERFACE_REQUIRES_INPUTS' };
+      } catch {
+        return { fire: false, reason: 'FLOW_INTERFACE_SCHEMA_ERROR' };
+      }
+    }
+
+    // Budget gate: only enforce for flows that actually incur LLM/AI cost.
+    if (graphHasCostIncurringComponent(version.data)) {
+      try {
+        await this.budgetGate.assertCanProceed(organizationId);
+      } catch {
+        return { fire: false, reason: 'OVER_BUDGET' };
+      }
+    }
+
+    const tier = tierOverride ?? org.runsPriorityTier;
+    const input: KickoffTransactionInput = {
+      organizationId,
+      flowId,
+      triggeredBy: RunTriggerENUM.SCHEDULE,
+      triggerId,
+      inputs: { [vertexId]: { scheduledFor: scheduledFor.toISOString(), timezone } },
+      priorityTier: tier,
+      maxRetries: 3,
+      flowSnapshot: version.data,
+      flowVersionId: flow.publishedVersionId,
+      executionTargetAgentId: flow.executionTargetAgentId ?? null,
+    };
+    return { fire: true, input };
+  }
+
   private queueForTier(tier: RunPriorityTierENUM): Queue {
     switch (tier) {
       case RunPriorityTierENUM.HIGH:

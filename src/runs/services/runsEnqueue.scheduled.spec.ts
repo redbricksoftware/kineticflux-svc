@@ -1,0 +1,293 @@
+/**
+ * Unit tests for RunsEnqueueService.resolveScheduledKickoffInput —
+ * the read-only resolution path the scheduler poller uses before firing.
+ *
+ * Mocking strategy: the method receives an EntityManager (em) and calls
+ * em.getRepository(X).findOne(...) rather than the injected read repos, so we
+ * mock those on a per-call em stub rather than the NestJS provider tokens.
+ * BudgetGate is still injected and mocked via the module builder.
+ */
+import { getQueueToken } from '@nestjs/bullmq';
+import { Test, TestingModule } from '@nestjs/testing';
+import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
+import { Flow, FlowRun, FlowVersion, Organization, RunPriorityTierENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import type { StandardFields } from '@kineticflux/shared-dto/shared/models/standardField.entity';
+import { EntityManager } from 'typeorm';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { RunsEnqueueService } from './runsEnqueue.service.js';
+import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
+import { BudgetGate } from '../../budget/services/budgetGate.service.js';
+import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
+
+// ---------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------
+
+const ORG_ID = 'org-sched-1';
+const FLOW_ID = 'flow-sched-1';
+const TRIGGER_ID = 'trigger-sched-1';
+const PUB_VERSION_ID = 'pub-version-sched-1';
+const VERTEX_ID = 'vertex-trigger-sched';
+const SCHEDULED_FOR = new Date('2026-06-10T12:00:00Z');
+const TIMEZONE = 'America/Chicago';
+
+const PLAIN_FLOW_DATA = {
+  nodes: [{ id: 'n1', type: 'echo', position: { x: 0, y: 0 }, data: {} }],
+  edges: [],
+  viewport: { x: 0, y: 0, zoom: 1 },
+};
+
+/** A graph that contains an LLM node — triggers the budget gate. */
+const LLM_FLOW_DATA = {
+  nodes: [{ id: 'n-llm', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm' } }],
+  edges: [],
+  viewport: { x: 0, y: 0, zoom: 1 },
+};
+
+function buildOrg(overrides: Partial<Organization> = {}): Organization {
+  return {
+    organizationId: ORG_ID,
+    runsPriorityTier: RunPriorityTierENUM.DEFAULT,
+    ...overrides,
+  } as unknown as Organization;
+}
+
+function buildFlow(overrides: Partial<Flow> = {}): Flow {
+  return {
+    flowId: FLOW_ID,
+    organizationId: ORG_ID,
+    isActive: true,
+    publishedVersionId: PUB_VERSION_ID,
+    draftVersionId: 'draft-v-1',
+    isLocked: false,
+    lockedByUserId: null,
+    lockedAt: null,
+    deletedAt: null,
+    deletedByUserId: null,
+    executionTargetAgentId: null,
+    ...overrides,
+  } as unknown as Flow;
+}
+
+function buildVersion(overrides: Partial<FlowVersion> = {}): FlowVersion {
+  return {
+    flowVersionId: PUB_VERSION_ID,
+    organizationId: ORG_ID,
+    flowId: FLOW_ID,
+    versionNumber: 1,
+    data: PLAIN_FLOW_DATA,
+    publishedAt: new Date(),
+    createdByUserId: 'user-1',
+    standardFields: {} as unknown as StandardFields,
+    flowInterface: null,
+    ...overrides,
+  } as unknown as FlowVersion;
+}
+
+/**
+ * Build a minimal EntityManager mock whose getRepository() returns
+ * per-entity findOne mocks driven by the provided map.
+ */
+function buildEmMock(entityResults: { org?: Organization | null; flow?: Flow | null; version?: FlowVersion | null }): EntityManager {
+  const repoMock = (entity: unknown) => {
+    if (entity === Organization) {
+      return { findOne: jest.fn().mockResolvedValue(entityResults.org ?? null) };
+    }
+    if (entity === Flow) {
+      return { findOne: jest.fn().mockResolvedValue(entityResults.flow ?? null) };
+    }
+    if (entity === FlowVersion) {
+      return { findOne: jest.fn().mockResolvedValue(entityResults.version ?? null) };
+    }
+    return { findOne: jest.fn().mockResolvedValue(null) };
+  };
+  return { getRepository: jest.fn(repoMock) } as unknown as EntityManager;
+}
+
+// ---------------------------------------------------------------------------
+// Suite
+// ---------------------------------------------------------------------------
+
+describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
+  let service: RunsEnqueueService;
+  const budgetGateMock = { assertCanProceed: jest.fn() };
+
+  const queues = {
+    'runs-default': { add: jest.fn() },
+    'runs-high': { add: jest.fn() },
+    'runs-low': { add: jest.fn() },
+  };
+  const events = { sendMessage: jest.fn() };
+  const mockDataSource = { transaction: jest.fn(), query: jest.fn() };
+
+  // Stub read repos (not used by resolveScheduledKickoffInput, but NestJS DI needs them)
+  const stubRepo = { findOne: jest.fn(), createQueryBuilder: jest.fn() };
+
+  beforeEach(async () => {
+    budgetGateMock.assertCanProceed.mockReset();
+    budgetGateMock.assertCanProceed.mockResolvedValue(undefined);
+
+    const moduleRef: TestingModule = await Test.createTestingModule({
+      providers: [
+        RunsEnqueueService,
+        { provide: getRepositoryToken(FlowRun), useValue: stubRepo },
+        { provide: getRepositoryToken(FlowRun, 'read'), useValue: stubRepo },
+        { provide: getRepositoryToken(Organization, 'read'), useValue: stubRepo },
+        { provide: getRepositoryToken(Flow, 'read'), useValue: stubRepo },
+        { provide: getRepositoryToken(FlowVersion, 'read'), useValue: stubRepo },
+        { provide: getQueueToken('runs-default'), useValue: queues['runs-default'] },
+        { provide: getQueueToken('runs-high'), useValue: queues['runs-high'] },
+        { provide: getQueueToken('runs-low'), useValue: queues['runs-low'] },
+        { provide: KFEventEmitterV2, useValue: events },
+        { provide: BudgetGate, useValue: budgetGateMock },
+        {
+          provide: ArtifactValidationService,
+          useValue: {
+            validateForSave: jest.fn().mockResolvedValue({ errors: [], warnings: [] }),
+            validateForEnqueue: jest.fn().mockResolvedValue({ errors: [] }),
+          },
+        },
+        { provide: getDataSourceToken(), useValue: mockDataSource },
+        { provide: PayloadOffloadService, useValue: { maybeOffload: jest.fn((_, __, ___, payload: unknown) => Promise.resolve(payload)) } },
+      ],
+    }).compile();
+
+    service = moduleRef.get(RunsEnqueueService);
+  });
+
+  // -------------------------------------------------------------------------
+  // Skip branches
+  // -------------------------------------------------------------------------
+
+  it('returns FLOW_NOT_PUBLISHED when the flow has no publishedVersionId', async () => {
+    const em = buildEmMock({ org: buildOrg(), flow: buildFlow({ publishedVersionId: null }) });
+
+    const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+
+    expect(result).toEqual({ fire: false, reason: 'FLOW_NOT_PUBLISHED' });
+    expect(budgetGateMock.assertCanProceed).not.toHaveBeenCalled();
+  });
+
+  it('returns FLOW_DISABLED when flow.isActive is false', async () => {
+    const em = buildEmMock({ org: buildOrg(), flow: buildFlow({ isActive: false }) });
+
+    const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+
+    expect(result).toEqual({ fire: false, reason: 'FLOW_DISABLED' });
+    expect(budgetGateMock.assertCanProceed).not.toHaveBeenCalled();
+  });
+
+  it('returns OVER_BUDGET when budgetGate.assertCanProceed rejects on a cost-incurring flow', async () => {
+    budgetGateMock.assertCanProceed.mockRejectedValueOnce(new Error('Budget exceeded'));
+    const em = buildEmMock({ org: buildOrg(), flow: buildFlow(), version: buildVersion({ data: LLM_FLOW_DATA }) });
+
+    const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+
+    expect(result).toEqual({ fire: false, reason: 'OVER_BUDGET' });
+  });
+
+  it('returns ORG_NOT_FOUND when the org is missing', async () => {
+    const em = buildEmMock({ org: null });
+
+    const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+
+    expect(result).toEqual({ fire: false, reason: 'ORG_NOT_FOUND' });
+  });
+
+  it('returns FLOW_NOT_FOUND when the flow is missing', async () => {
+    const em = buildEmMock({ org: buildOrg(), flow: null });
+
+    const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+
+    expect(result).toEqual({ fire: false, reason: 'FLOW_NOT_FOUND' });
+  });
+
+  // -------------------------------------------------------------------------
+  // Fire branch — happy path
+  // -------------------------------------------------------------------------
+
+  it('returns fire=true with triggeredBy=SCHEDULE and resolved tier for a healthy flow', async () => {
+    const em = buildEmMock({ org: buildOrg(), flow: buildFlow(), version: buildVersion() });
+
+    const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+
+    expect(result.fire).toBe(true);
+    if (result.fire) {
+      expect(result.input.triggeredBy).toBe(RunTriggerENUM.SCHEDULE);
+      expect(result.input.organizationId).toBe(ORG_ID);
+      expect(result.input.flowId).toBe(FLOW_ID);
+      expect(result.input.triggerId).toBe(TRIGGER_ID);
+      expect(result.input.priorityTier).toBe(RunPriorityTierENUM.DEFAULT);
+      expect(result.input.flowVersionId).toBe(PUB_VERSION_ID);
+      expect(result.input.flowSnapshot).toEqual(PLAIN_FLOW_DATA);
+      expect(result.input.maxRetries).toBe(3);
+    }
+  });
+
+  it('respects an explicit tierOverride', async () => {
+    const em = buildEmMock({ org: buildOrg(), flow: buildFlow(), version: buildVersion() });
+
+    const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, RunPriorityTierENUM.HIGH, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+
+    expect(result.fire).toBe(true);
+    if (result.fire) {
+      expect(result.input.priorityTier).toBe(RunPriorityTierENUM.HIGH);
+    }
+  });
+
+  it('falls back to org.runsPriorityTier when tierOverride is undefined', async () => {
+    const em = buildEmMock({ org: buildOrg({ runsPriorityTier: RunPriorityTierENUM.LOW }), flow: buildFlow(), version: buildVersion() });
+
+    const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+
+    expect(result.fire).toBe(true);
+    if (result.fire) {
+      expect(result.input.priorityTier).toBe(RunPriorityTierENUM.LOW);
+    }
+  });
+
+  it('does NOT call budgetGate for a non-cost-incurring flow', async () => {
+    const em = buildEmMock({ org: buildOrg(), flow: buildFlow(), version: buildVersion() }); // PLAIN_FLOW_DATA has no LLM node
+
+    await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+
+    expect(budgetGateMock.assertCanProceed).not.toHaveBeenCalled();
+  });
+
+  it('calls budgetGate for a cost-incurring flow on the fire path', async () => {
+    const em = buildEmMock({ org: buildOrg(), flow: buildFlow(), version: buildVersion({ data: LLM_FLOW_DATA }) });
+
+    const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+
+    expect(result.fire).toBe(true);
+    expect(budgetGateMock.assertCanProceed).toHaveBeenCalledWith(ORG_ID);
+  });
+
+  it('includes scheduledFor and timezone in the inputs payload', async () => {
+    const em = buildEmMock({ org: buildOrg(), flow: buildFlow(), version: buildVersion() });
+
+    const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+
+    expect(result.fire).toBe(true);
+    if (result.fire) {
+      expect(result.input.inputs).toMatchObject({
+        [VERTEX_ID]: {
+          scheduledFor: SCHEDULED_FOR.toISOString(),
+          timezone: TIMEZONE,
+        },
+      });
+    }
+  });
+
+  it('includes executionTargetAgentId from the flow', async () => {
+    const agentId = 'agent-abc';
+    const em = buildEmMock({ org: buildOrg(), flow: buildFlow({ executionTargetAgentId: agentId }), version: buildVersion() });
+
+    const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+
+    expect(result.fire).toBe(true);
+    if (result.fire) {
+      expect(result.input.executionTargetAgentId).toBe(agentId);
+    }
+  });
+});
