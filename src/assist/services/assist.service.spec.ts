@@ -133,6 +133,12 @@ function newStubSvc(): SvcWithSpies {
   return new AssistService(...nulls) as unknown as SvcWithSpies;
 }
 
+// The AssistOrgConfig 'read' repo injected into AssistService. Production never sees
+// undefined (DI fails at boot otherwise), so loadAutonomyOverrides reads it without a
+// guard — the test harness therefore injects a real mock whose findOne returns null
+// (→ resolveAutonomyCaps falls back to the conservative platform defaults).
+const nullOrgConfigRead = { findOne: () => Promise.resolve(null) } as unknown as Repository<AssistOrgConfig>;
+
 function fakeAssistUndoService(): AssistUndoService {
   return {
     captureIfChanged: jest.fn().mockResolvedValue(undefined),
@@ -355,7 +361,7 @@ describe('AssistService — greet/load/reset', () => {
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
-          null as unknown as Repository<AssistOrgConfig>,
+          nullOrgConfigRead,
     );
   });
 
@@ -426,7 +432,7 @@ describe('AssistService — greet/load/reset', () => {
         null as unknown as RunInspectorService,
         fakeAssistUndoService(),
         fakeAssistCompaction(),
-            null as unknown as Repository<AssistOrgConfig>,
+            nullOrgConfigRead,
       );
 
       // First greet creates the conversation.
@@ -490,7 +496,7 @@ describe('AssistService — greet/load/reset', () => {
         null as unknown as RunInspectorService,
         fakeAssistUndoService(),
         fakeAssistCompaction(),
-            null as unknown as Repository<AssistOrgConfig>,
+            nullOrgConfigRead,
       );
       await expect(svcWithReject.loadConversation('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
     });
@@ -526,7 +532,7 @@ describe('AssistService — greet/load/reset', () => {
         null as unknown as RunInspectorService,
         fakeAssistUndoService(),
         fakeAssistCompaction(),
-            null as unknown as Repository<AssistOrgConfig>,
+            nullOrgConfigRead,
       );
       await expect(svcWithReject.loadConversation('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
       expect(localRepos.conversations).toHaveLength(0);
@@ -570,7 +576,7 @@ describe('AssistService — greet/load/reset', () => {
         null as unknown as RunInspectorService,
         fakeAssistUndoService(),
         fakeAssistCompaction(),
-            null as unknown as Repository<AssistOrgConfig>,
+            nullOrgConfigRead,
       );
       await expect(svcWithReject.reset('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
     });
@@ -606,7 +612,7 @@ describe('AssistService — greet/load/reset', () => {
         null as unknown as RunInspectorService,
         fakeAssistUndoService(),
         fakeAssistCompaction(),
-            null as unknown as Repository<AssistOrgConfig>,
+            nullOrgConfigRead,
       );
       await expect(svcWithReject.reset('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
       expect(localRepos.conversations).toHaveLength(0);
@@ -731,7 +737,7 @@ describe('AssistService — sendUserMessage', () => {
       null as unknown as RunInspectorService,
       assistUndoMock,
       assistCompactionMock,
-      null as unknown as Repository<AssistOrgConfig>,
+      nullOrgConfigRead,
     );
     // Stub buildClient so tests control the Anthropic SDK mock without network.
     spyBuildClient(svc, anthropicMock);
@@ -884,7 +890,7 @@ describe('AssistService — sendUserMessage', () => {
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
-          null as unknown as Repository<AssistOrgConfig>,
+          nullOrgConfigRead,
     );
     spyBuildClient(svc2, anthropicMock);
     const sink = fakeSink();
@@ -1394,7 +1400,7 @@ describe('AssistService — outputSchema dispatch validation', () => {
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
-          null as unknown as Repository<AssistOrgConfig>,
+          nullOrgConfigRead,
     );
 
     const anthropicMock2 = {
@@ -1517,7 +1523,7 @@ describe('AssistService — tool-result redaction (P0.1 Phase 2)', () => {
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
-          null as unknown as Repository<AssistOrgConfig>,
+          nullOrgConfigRead,
     );
 
     const anthropicMockResult = {
@@ -1625,7 +1631,7 @@ describe('AssistService — config resolver gates', () => {
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
-          null as unknown as Repository<AssistOrgConfig>,
+          nullOrgConfigRead,
     );
   });
 
@@ -1743,7 +1749,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
-          null as unknown as Repository<AssistOrgConfig>,
+          nullOrgConfigRead,
     );
     spyBuildClient(svc, anthropicMock);
     return svc;
@@ -2087,7 +2093,7 @@ describe('AssistService — per-turn permission cache (Task 5)', () => {
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
-          null as unknown as Repository<AssistOrgConfig>,
+          nullOrgConfigRead,
     );
 
     const anthropicMockPerms = {
@@ -2188,7 +2194,7 @@ describe('AssistService — per-tool RBAC gate (Task 6)', () => {
         null as unknown as RunInspectorService,
         fakeAssistUndoService(),
         fakeAssistCompaction(),
-            null as unknown as Repository<AssistOrgConfig>,
+            nullOrgConfigRead,
       );
       return { localSvc, repos };
     });
@@ -2321,7 +2327,7 @@ describe('AssistService — getOrCreateActive uses the writer (ASMISC-3)', () =>
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
-          null as unknown as Repository<AssistOrgConfig>,
+          nullOrgConfigRead,
     );
 
     // greet() → getOrCreateActive() → findOne on the WRITER
@@ -2412,7 +2418,7 @@ describe('AssistService — consequence confirmation gate (U4)', () => {
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
-          null as unknown as Repository<AssistOrgConfig>,
+          nullOrgConfigRead,
     );
     return { localSvc, repos };
   }
@@ -2666,7 +2672,7 @@ describe('AssistService — autonomy backstop gate (B1)', () => {
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
-          null as unknown as Repository<AssistOrgConfig>,
+          nullOrgConfigRead,
     );
 
     // Fake LLM: emits run_flow{mode:'test'} 4 times (one per loop iteration).
@@ -2826,7 +2832,7 @@ describe('AssistService — B1 auto-apply bypass (Task 5)', () => {
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
-      null as unknown as Repository<AssistOrgConfig>,
+      nullOrgConfigRead,
     );
     return { localSvc, repos };
   }

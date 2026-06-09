@@ -86,6 +86,15 @@ describe('isAutonomousFixConsentActive', () => {
     ];
     expect(isAutonomousFixConsentActive(history, [])).toBe(false);
   });
+  it('false for an orphan started:true result whose callId matches no begin_autonomous_fix tool-call (no fabricated consent)', () => {
+    const history = [
+      userMsg2('hi'),
+      // a started:true tool-result with a callId that has NO corresponding
+      // begin_autonomous_fix tool-call in the window must NOT grant consent.
+      asstMsg([result2('orphan-call', { started: true })]),
+    ];
+    expect(isAutonomousFixConsentActive(history, [])).toBe(false);
+  });
 });
 
 describe('isSafeAutoApplyFix', () => {

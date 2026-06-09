@@ -1378,7 +1378,7 @@ export class AssistService {
 
   /** Per-org autonomy-cap overrides for the current turn (B1). Undefined fields fall back to platform defaults in resolveAutonomyCaps. */
   private async loadAutonomyOverrides(orgId: string): Promise<AssistAutonomyOverrides> {
-    const row = await this.orgConfigRead?.findOne({ where: { organizationId: orgId } });
+    const row = await this.orgConfigRead.findOne({ where: { organizationId: orgId } });
     return {
       maxSelfDrivenRuns: row?.autonomyMaxSelfDrivenRuns ?? undefined,
       maxLoopWallClockMs: row?.autonomyMaxLoopWallClockMs ?? undefined,
