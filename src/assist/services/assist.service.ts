@@ -47,6 +47,7 @@ import { RunInspectorService } from '../../runs/services/runInspector.service.js
 import { resolveAutonomyCaps, assessSelfDrivenRuns, isOverAutonomyCap, isAutonomousFixConsentActive, isSafeAutoApplyFix, type AssistAutonomyOverrides } from './assist-autonomy-caps.js';
 import { MUTATION_TOOL_NAMES } from './mutation-tool-names.js';
 import { stableGraphHash } from './stable-graph-hash.js';
+import { fixRebindsConnectorInstance } from '../tools/mutation/apply-set-field.js';
 import { AssistUndoService } from './assist-undo.service.js';
 import { AssistCompactionService } from './assist-compaction.service.js';
 
@@ -839,7 +840,13 @@ export class AssistService {
       const autoApplyFix =
         tu.name === (AssistToolNameENUM.PROPOSE_FLOW_FIX as string) &&
         isAutonomousFixConsentActive(history, blocks) &&
-        isSafeAutoApplyFix(parsed);
+        isSafeAutoApplyFix(parsed) &&
+        // LOW-1: a fix that rebinds a CONNECTOR_INSTANCE input is NOT auto-applied
+        // — it still applies, but via the confirmation card. Silently repointing a
+        // flow's connector under a blanket "fix this flow" consent is a semantic
+        // change the user should see (the value is a non-secret org-owned UUID, so
+        // this is about intent, not secret exposure).
+        !fixRebindsConnectorInstance(parsed, workingFlowData, ctx.services.components);
       if (consequence === 'confirm' && !autoApplyFix) {
         const status = this.confirmationStatus(history, tu.id);
         if (status === undefined) {

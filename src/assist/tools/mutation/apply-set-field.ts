@@ -169,3 +169,41 @@ export function applySetField(workingFlowData: AssistToolWorkingFlowData, compon
   data[args.fieldName] = reconciled;
   return { applied: true };
 }
+
+/**
+ * LOW-1: returns true if ANY of a propose_flow_fix's set_field changes targets a
+ * CONNECTOR_INSTANCE-typed input — i.e. the fix would REBIND the flow to a
+ * different connector instance. Such a rebind is deliberately EXCLUDED from the
+ * autonomous auto-apply bypass (it still applies via the normal confirmation
+ * card): even though the value is a non-secret, org-owned UUID, silently
+ * repointing a flow's connector under a blanket "fix this flow" consent is a
+ * semantic change the user should see. Resolution mirrors applySetField
+ * (vertex → componentId → manifest input). Fail-safe: a malformed change, an
+ * unknown vertex/component/field, or a components service without a usable
+ * manifest returns false here — it is NOT classified as a connector rebind
+ * (applySetField will reject a truly-bad change on apply). Accepts the raw tool
+ * args (like isSafeAutoApplyFix) so the gate can call both off the same value.
+ */
+export function fixRebindsConnectorInstance(args: unknown, workingFlowData: AssistToolWorkingFlowData, components: unknown): boolean {
+  const changes = (args as { changes?: Array<{ vertexId?: unknown; fieldName?: unknown }> } | null)?.changes;
+  if (!Array.isArray(changes) || changes.length === 0) return false;
+  let manifests: ManifestEntry[];
+  try {
+    manifests = (components as ComponentsLike).listManifests();
+  } catch {
+    return false;
+  }
+  if (!Array.isArray(manifests)) return false;
+  return changes.some((c) => {
+    const vertexId = typeof c?.vertexId === 'string' ? c.vertexId : undefined;
+    const fieldName = typeof c?.fieldName === 'string' ? c.fieldName : undefined;
+    if (!vertexId || !fieldName) return false;
+    const node = workingFlowData.nodes.find((n: FlowNode) => n.id === vertexId);
+    if (!node) return false;
+    const data = node.data as Record<string, unknown>;
+    const componentId = typeof data.componentId === 'string' ? data.componentId : undefined;
+    const manifest = manifests.find((m) => m.componentId === componentId);
+    const inputDef = manifest?.inputs.find((i) => i.name === fieldName);
+    return inputDef?.type === InputTypeENUM.CONNECTOR_INSTANCE;
+  });
+}

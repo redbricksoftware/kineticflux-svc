@@ -2,7 +2,7 @@ import { jest as jestEsm } from '@jest/globals';
 import { ConflictException, ForbiddenException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { z } from 'zod';
 import type Anthropic from '@anthropic-ai/sdk';
-import { AssistMessageRoleENUM, AssistProviderENUM, AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
+import { AssistMessageRoleENUM, AssistProviderENUM, AssistToolNameENUM, InputTypeENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import type { AssistOrgConfig, UserPermissionEntryDTO } from '@kineticflux/shared-dto';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 import type { Repository } from 'typeorm';
@@ -916,8 +916,7 @@ describe('AssistService — sendUserMessage', () => {
       ]),
     );
     const flowsService = {
-      getById: (_orgId: string, flowId: string) =>
-        Promise.resolve({ id: flowId, data: { nodes: [{ id: 'n1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'x' } }], edges: [] }, basedOnTemplateId: null }),
+      getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, data: { nodes: [{ id: 'n1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'x' } }], edges: [] }, basedOnTemplateId: null }),
       updateData: jest.fn().mockResolvedValue(undefined),
       publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
     };
@@ -2851,7 +2850,7 @@ describe('AssistService — B1 auto-apply bypass (Task 5)', () => {
     jest.resetModules();
   });
 
-  async function buildBypassSvc() {
+  async function buildBypassSvc(opts?: { components?: unknown; flowsService?: ReturnType<typeof fakeFlowsService> }) {
     const { AssistService: LocalAssistService } = await import('./assist.service.js');
     const repos = fakeRepoFactory();
     const eventEmitter = { emit: jest.fn() };
@@ -2871,10 +2870,10 @@ describe('AssistService — B1 auto-apply bypass (Task 5)', () => {
       new CanvasSummaryService(),
       fakeFlowTemplateContext(),
       new AssistStreamService(),
-      fakeFlowsService(),
+      opts?.flowsService ?? fakeFlowsService(),
       fakeTemplatesService(),
       {} as unknown as SecretRefsServiceP,
-      {} as unknown as ComponentsServiceP,
+      (opts?.components ?? {}) as unknown as ComponentsServiceP,
       {} as unknown as ComponentAIMetadataServiceP,
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
@@ -3051,5 +3050,54 @@ describe('AssistService — B1 auto-apply bypass (Task 5)', () => {
 
     // (3) Turn ends with done (suspend path still finalizes cleanly).
     expect(sinkEvents.at(-1)?.type).toBe('done');
+  });
+
+  it('(c) propose_flow_fix that REBINDS a CONNECTOR_INSTANCE input + active consent → NOT auto-applied; confirmation-required gate runs (LOW-1)', async () => {
+    jest.resetModules();
+    // A components manifest with a CONNECTOR_INSTANCE input, and a flow whose v1
+    // node uses that component — so the fix's set_field on `connection` is a
+    // connector rebind, which is excluded from the autonomous auto-apply bypass.
+    const components = {
+      listManifests: () => [{ componentId: 'slack.post_message', displayName: 'Slack', inputs: [{ name: 'connection', type: InputTypeENUM.CONNECTOR_INSTANCE }], outputs: [] }],
+    };
+    const flowsService = {
+      getById: (_o: string, flowId: string) => Promise.resolve({ id: flowId, data: { nodes: [{ id: 'v1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'slack.post_message' } }], edges: [] }, basedOnTemplateId: null }),
+      updateData: () => Promise.resolve(),
+      publish: () => Promise.resolve({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
+    };
+    // The default fakeFlowsService infers data.nodes as never[]; this test
+    // deliberately seeds a populated graph, so assert the richer shape.
+    const { localSvc, repos } = await buildBypassSvc({ components, flowsService: flowsService as unknown as ReturnType<typeof fakeFlowsService> });
+
+    const conv = await repos.conv.save({ id: 'conv-bypass-conn', organizationId: 'org-bypass', flowId: 'flow-bypass', createdByUserId: 'user-bypass', greeted: false, archived: false });
+    const consentCallId = seedConsentHistory(repos, conv.id, 'org-bypass');
+
+    const connFixStream = asyncIterable([
+      {
+        type: 'content_block_start',
+        index: 0,
+        content_block: {
+          type: 'tool_use',
+          id: 'call-fix-conn',
+          name: AssistToolNameENUM.PROPOSE_FLOW_FIX,
+          input: { rationale: 'rebind the connector', changes: [{ kind: 'set_field', vertexId: 'v1', fieldName: 'connection', value: 'new-conn-uuid' }] },
+        },
+      },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+    ]);
+    const anthropicBypass = { messages: { stream: jest.fn().mockReturnValueOnce(connFixStream) } };
+    spyBuildClient(localSvc, anthropicBypass);
+
+    proposeHandlerSpy.mockClear();
+    const sinkEvents: Array<{ type: string; [k: string]: unknown }> = [];
+    const sink = { events: sinkEvents, emit: (e: { type: string; [k: string]: unknown }) => sinkEvents.push(e), close: jest.fn() };
+
+    await localSvc.sendUserMessage('org-bypass', 'flow-bypass', 'user-bypass', { formSubmission: { callId: consentCallId, values: { __confirmation: true, confirmed: true } as unknown as Record<string, never> } }, sink);
+
+    // Connector rebind → excluded from auto-apply → the normal confirmation gate
+    // runs (suspend) and the handler is NOT invoked this turn.
+    expect(sinkEvents.find((e) => e.type === 'confirmation-required')).toBeDefined();
+    expect(proposeHandlerSpy).not.toHaveBeenCalled();
   });
 });
