@@ -6,6 +6,10 @@ export const ASSIST_EVENTS = {
   MESSAGE_CREATED: 'assist.message.created',
   MESSAGE_COMPLETED: 'assist.message.completed',
   FLOW_MUTATED: 'assist.flow.mutated',
+  // FU-9: undo emits this INSTEAD of FLOW_MUTATED so the audit log / consumers can
+  // tell a one-click revert apart from a forward Assist mutation (both change the
+  // graph, but only one is the user undoing the prior turn).
+  FLOW_REVERTED: 'assist.flow.reverted',
   SECRET_CREATED_FROM_FORM: 'assist.secret.created_from_form',
 } as const;
 

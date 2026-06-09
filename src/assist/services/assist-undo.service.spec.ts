@@ -1,5 +1,6 @@
 import { ConflictException } from '@nestjs/common';
 import { AssistUndoService } from './assist-undo.service.js';
+import { ASSIST_EVENTS } from '../events/assist.events.js';
 import { stableGraphHash } from './stable-graph-hash.js';
 import type { FlowGraph } from '@kineticflux/shared-dto';
 
@@ -62,14 +63,17 @@ describe('AssistUndoService', () => {
     expect(await h.svc.getAvailability(ORG, FLOW)).toEqual({ available: false });
   });
 
-  it('undoLastChange writes preGraph, deletes the snapshot, emits FLOW_MUTATED', async () => {
+  it('undoLastChange writes preGraph, deletes the snapshot, emits FLOW_REVERTED (FU-9)', async () => {
     const h = build();
     await h.svc.captureIfChanged(ORG, FLOW, CONV, MSG, pre, post);
     const r = await h.svc.undoLastChange(ORG, FLOW, 'user-1');
     expect(r).toEqual({ revertedGraph: pre });
     expect(h.flows.updateData).toHaveBeenCalledWith(ORG, FLOW, pre, 'user-1');
     expect(h.snapRows.get(CONV)).toBeUndefined();
-    expect(h.events.emit).toHaveBeenCalled();
+    // FU-9: a one-click undo emits the distinct FLOW_REVERTED event (not FLOW_MUTATED)
+    // so the audit log can tell a revert apart from a forward Assist mutation.
+    expect(h.events.emit).toHaveBeenCalledWith(ASSIST_EVENTS.FLOW_REVERTED, expect.objectContaining({ flowId: FLOW, organizationId: ORG, conversationId: CONV }));
+    expect(h.events.emit).not.toHaveBeenCalledWith(ASSIST_EVENTS.FLOW_MUTATED, expect.anything());
   });
 
   it('undoLastChange 409s + deletes the snapshot when the draft changed since', async () => {

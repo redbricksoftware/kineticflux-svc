@@ -576,6 +576,18 @@ describe('MutationAuditConsumer', () => {
     });
   });
 
+  describe('assist.flow.reverted (FU-9)', () => {
+    it('records a distinct revert action (not assist.flow.mutated)', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onAssistFlowReverted({ organizationId: ORG_A, flowId: FLOW_ID, conversationId: 'cv1', vertexCount: 0, edgeCount: 0 });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('assist.flow.reverted');
+      expect(row.targetResourceType).toBe('flow');
+      expect(row.targetResourceId).toBe(FLOW_ID);
+      expect(row.metadata).toMatchObject({ conversationId: 'cv1', vertexCount: 0, edgeCount: 0 });
+    });
+  });
+
   describe('assist.secret.created_from_form', () => {
     it('maps secretRefId + flowId', async () => {
       const { consumer, auditWrite } = build();

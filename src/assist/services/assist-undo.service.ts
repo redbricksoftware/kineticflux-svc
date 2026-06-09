@@ -78,7 +78,10 @@ export class AssistUndoService {
     }
     await this.flowsService.updateData(orgId, flowId, snap.preGraph, actorUserId);
     await this.snapRepo.delete({ conversationId: snap.conversationId, organizationId: orgId });
-    this.events.emit(ASSIST_EVENTS.FLOW_MUTATED, {
+    // FU-9: emit FLOW_REVERTED (not FLOW_MUTATED) so the audit log records a
+    // one-click undo distinctly from a forward Assist mutation. The graph did
+    // change (to the pre-turn snapshot), but this is a revert, not new authoring.
+    this.events.emit(ASSIST_EVENTS.FLOW_REVERTED, {
       conversationId: snap.conversationId,
       flowId,
       organizationId: orgId,

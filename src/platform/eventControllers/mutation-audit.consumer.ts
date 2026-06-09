@@ -900,6 +900,21 @@ export class MutationAuditConsumer {
     });
   }
 
+  // FU-9: a one-click Assist undo is audited distinctly from a forward mutation.
+  @OnEvent('assist.flow.reverted')
+  async onAssistFlowReverted(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'assist.flow.reverted',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'flow',
+      targetResourceId: asStringOrNull(p['flowId']),
+      metadata: { conversationId: p['conversationId'] ?? null, vertexCount: p['vertexCount'] ?? null, edgeCount: p['edgeCount'] ?? null },
+    });
+  }
+
   @OnEvent('assist.secret.created_from_form')
   async onAssistSecretCreatedFromForm(p: Record<string, unknown>): Promise<void> {
     const { actorUserId, actorRole } = this.actor(p);
