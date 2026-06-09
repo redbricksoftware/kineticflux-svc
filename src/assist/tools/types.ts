@@ -6,6 +6,7 @@ import type { RunsQueryService } from '../../runs/services/runsQuery.service.js'
 import type { RunsRerunService } from '../../runs/services/runsRerun.service.js';
 import type { RunsCancelService } from '../../runs/services/runsCancel.service.js';
 import type { RunInspectorService } from '../../runs/services/runInspector.service.js';
+import type { AssistAutonomyCaps } from '../services/assist-autonomy-caps.js';
 
 export interface AssistToolDeferredResult {
   __deferred: true;
@@ -41,6 +42,15 @@ export interface AssistToolContext {
   workingFlowData: AssistToolWorkingFlowData;
   emit(event: AssistStreamEvent): void;
   services: AssistToolServices;
+  /**
+   * The org-RESOLVED autonomy caps for this turn (LOW-3): the per-org
+   * AssistOrgConfig overrides clamped onto the platform defaults. Tools that
+   * surface a cap to the user (e.g. the begin_autonomous_fix consent card) read
+   * this so the number matches what the loop will actually enforce — not the
+   * platform default. Optional only so lightweight test ctx builders need not
+   * set it; the real buildToolContext always populates it.
+   */
+  autonomyCaps?: AssistAutonomyCaps;
 }
 
 // Forward-declared via `unknown` to keep the registry decoupled from concrete service classes.

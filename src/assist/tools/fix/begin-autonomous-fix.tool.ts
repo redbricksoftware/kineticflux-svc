@@ -16,9 +16,12 @@ export const beginAutonomousFixTool: AssistToolDefinition<z.infer<typeof inputSc
   mcpReadOnly: false,
   requiredPermissions: [PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_EDIT],
   consequence: 'confirm',
-  confirmationSummary: (a) => ({
+  confirmationSummary: (a, ctx) => ({
     title: 'Fix this flow autonomously?',
-    detail: `I'll run sandboxed test runs and apply safe configuration fixes on my own${a.goal ? ` (goal: ${a.goal})` : ''}, up to ${DEFAULT_AUTONOMY_CAPS.maxSelfDrivenRuns} attempts, without asking before each change. I'll still ask you for any missing credentials, and I won't run in production or publish. You can undo all of it afterward.`,
+    // LOW-3: quote the ORG-resolved cap (falls back to the platform default only
+    // when ctx carries no resolved caps, e.g. a lightweight test ctx) so the
+    // number matches what the loop will actually enforce for this org.
+    detail: `I'll run sandboxed test runs and apply safe configuration fixes on my own${a.goal ? ` (goal: ${a.goal})` : ''}, up to ${ctx.autonomyCaps?.maxSelfDrivenRuns ?? DEFAULT_AUTONOMY_CAPS.maxSelfDrivenRuns} attempts, without asking before each change. I'll still ask you for any missing credentials, and I won't run in production or publish. You can undo all of it afterward.`,
   }),
   handler: () => Promise.resolve({ started: true as const }),
 };

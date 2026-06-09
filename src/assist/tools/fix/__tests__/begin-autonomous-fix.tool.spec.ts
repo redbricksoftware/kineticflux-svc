@@ -17,6 +17,17 @@ describe('beginAutonomousFixTool', () => {
     expect(s.detail).toContain('make the webhook pass');
   });
 
+  it('confirmationSummary quotes the ORG-resolved cap from ctx.autonomyCaps (LOW-3)', () => {
+    const ctx = { autonomyCaps: { maxSelfDrivenRuns: 7, maxLoopWallClockMs: 200_000 } } as never;
+    const s = beginAutonomousFixTool.confirmationSummary!({}, ctx);
+    expect(s.detail).toContain('up to 7 attempts');
+  });
+
+  it('confirmationSummary falls back to the platform default cap when ctx has no resolved caps', () => {
+    const s = beginAutonomousFixTool.confirmationSummary!({}, {} as never);
+    expect(s.detail).toContain('up to 3 attempts');
+  });
+
   it('inputSchema rejects unknown keys and over-long goal', () => {
     expect(beginAutonomousFixTool.inputSchema.safeParse({ goal: 'x', extra: 1 }).success).toBe(false);
     expect(beginAutonomousFixTool.inputSchema.safeParse({ goal: 'a'.repeat(501) }).success).toBe(false);

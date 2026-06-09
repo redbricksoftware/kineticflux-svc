@@ -44,7 +44,7 @@ import { RunsQueryService } from '../../runs/services/runsQuery.service.js';
 import { RunsRerunService } from '../../runs/services/runsRerun.service.js';
 import { RunsCancelService } from '../../runs/services/runsCancel.service.js';
 import { RunInspectorService } from '../../runs/services/runInspector.service.js';
-import { resolveAutonomyCaps, assessSelfDrivenRuns, isOverAutonomyCap, isAutonomousFixConsentActive, isSafeAutoApplyFix, type AssistAutonomyOverrides } from './assist-autonomy-caps.js';
+import { resolveAutonomyCaps, assessSelfDrivenRuns, isOverAutonomyCap, isAutonomousFixConsentActive, isSafeAutoApplyFix, type AssistAutonomyOverrides, type AssistAutonomyCaps } from './assist-autonomy-caps.js';
 import { MUTATION_TOOL_NAMES } from './mutation-tool-names.js';
 import { stableGraphHash } from './stable-graph-hash.js';
 import { fixRebindsConnectorInstance } from '../tools/mutation/apply-set-field.js';
@@ -826,7 +826,12 @@ export class AssistService {
       const parsed = tool.inputSchema.parse(tu.input);
       // Build the tool context ONCE — it's passed both to confirmationSummary
       // (below) and to the handler (on invoke).
-      const ctx = this.buildToolContext(orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink);
+      // LOW-3: resolve the org's autonomy caps ONCE for this dispatch and thread
+      // them into the tool context, so a consent card (begin_autonomous_fix)
+      // quotes the org-resolved cap, not the platform default. Reused by the
+      // self-driven-run backstop below.
+      const autonomyCaps = resolveAutonomyCaps(autonomyOverrides);
+      const ctx = this.buildToolContext(orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, autonomyCaps);
 
       // ─── Consequence confirmation gate ──────────────────────────────────────
       // Placed AFTER input parse (so consequenceFor/confirmationSummary see the
@@ -881,7 +886,7 @@ export class AssistService {
       // dispatch), so the assessment count includes the attempt. The cap is per-org
       // configurable (autonomyOverrides), clamped to safe bounds in resolveAutonomyCaps.
       if (tu.name === (AssistToolNameENUM.RUN_FLOW as string) && (parsed as { mode?: string }).mode !== 'prod') {
-        const caps = resolveAutonomyCaps(autonomyOverrides);
+        const caps = autonomyCaps;
         const assessment = assessSelfDrivenRuns(history, blocks, Date.now());
         if (isOverAutonomyCap(assessment, caps)) {
           const message = `Reached the automatic test-run limit (${caps.maxSelfDrivenRuns}) for this debugging loop without a passing run. Stop here: summarize what you changed, what still fails, and ask the user how to proceed.`;
@@ -1289,7 +1294,7 @@ export class AssistService {
     }
   }
 
-  private buildToolContext(orgId: string, actorUserId: string, flowId: string, conversationId: string, messageId: string, workingFlowData: AssistToolWorkingFlowData, sink: SseSink): AssistToolContext {
+  private buildToolContext(orgId: string, actorUserId: string, flowId: string, conversationId: string, messageId: string, workingFlowData: AssistToolWorkingFlowData, sink: SseSink, autonomyCaps: AssistAutonomyCaps): AssistToolContext {
     return {
       organizationId: orgId,
       actorUserId,
@@ -1297,6 +1302,7 @@ export class AssistService {
       conversationId,
       messageId,
       workingFlowData,
+      autonomyCaps,
       emit: (e: AssistStreamEvent) => sink.emit(e),
       services: {
         components: this.componentsService,
