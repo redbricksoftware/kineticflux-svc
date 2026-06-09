@@ -85,6 +85,8 @@ export class AssistUndoService {
       conversationId: snap.conversationId,
       flowId,
       organizationId: orgId,
+      // LOW-2: attribute the revert to the real actor (not the SYSTEM sentinel).
+      actorUserId,
       vertexCount: (snap.preGraph.nodes as unknown[])?.length ?? 0,
       edgeCount: (snap.preGraph.edges as unknown[])?.length ?? 0,
     });

@@ -577,11 +577,12 @@ describe('MutationAuditConsumer', () => {
   });
 
   describe('assist.flow.reverted (FU-9)', () => {
-    it('records a distinct revert action (not assist.flow.mutated)', async () => {
+    it('records a distinct revert action attributed to the real actor (not assist.flow.mutated, not the SYSTEM sentinel)', async () => {
       const { consumer, auditWrite } = build();
-      await consumer.onAssistFlowReverted({ organizationId: ORG_A, flowId: FLOW_ID, conversationId: 'cv1', vertexCount: 0, edgeCount: 0 });
+      await consumer.onAssistFlowReverted({ organizationId: ORG_A, flowId: FLOW_ID, conversationId: 'cv1', actorUserId: ACTOR_ID, vertexCount: 0, edgeCount: 0 });
       const row = saved(auditWrite);
       expect(row.action).toBe('assist.flow.reverted');
+      expect(row.actorUserId).toBe(ACTOR_ID);
       expect(row.targetResourceType).toBe('flow');
       expect(row.targetResourceId).toBe(FLOW_ID);
       expect(row.metadata).toMatchObject({ conversationId: 'cv1', vertexCount: 0, edgeCount: 0 });

@@ -774,6 +774,9 @@ export class AssistService {
       conversationId,
       flowId,
       organizationId: orgId,
+      // LOW-2: include the real actor so the mutation-audit row attributes the
+      // change to the user, not the SYSTEM sentinel.
+      actorUserId,
       vertexCount: workingFlowData.nodes.length,
       edgeCount: workingFlowData.edges.length,
     });

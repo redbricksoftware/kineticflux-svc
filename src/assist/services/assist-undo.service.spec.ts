@@ -72,7 +72,7 @@ describe('AssistUndoService', () => {
     expect(h.snapRows.get(CONV)).toBeUndefined();
     // FU-9: a one-click undo emits the distinct FLOW_REVERTED event (not FLOW_MUTATED)
     // so the audit log can tell a revert apart from a forward Assist mutation.
-    expect(h.events.emit).toHaveBeenCalledWith(ASSIST_EVENTS.FLOW_REVERTED, expect.objectContaining({ flowId: FLOW, organizationId: ORG, conversationId: CONV }));
+    expect(h.events.emit).toHaveBeenCalledWith(ASSIST_EVENTS.FLOW_REVERTED, expect.objectContaining({ flowId: FLOW, organizationId: ORG, conversationId: CONV, actorUserId: 'user-1' }));
     expect(h.events.emit).not.toHaveBeenCalledWith(ASSIST_EVENTS.FLOW_MUTATED, expect.anything());
   });
 
