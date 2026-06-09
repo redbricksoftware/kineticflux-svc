@@ -1,0 +1,275 @@
+import { BadRequestException } from '@nestjs/common';
+import { DataSource, EntityManager, Repository } from 'typeorm';
+import {
+  DEFAULT_SCHEDULE_TRIGGER_CONFIG,
+  Flow,
+  Organization,
+  Trigger,
+  TriggerKindENUM,
+  type ScheduleTriggerConfig,
+} from '@kineticflux/shared-dto';
+import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { TriggerCrudService } from './triggerCrud.service.js';
+
+const ORG_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+const FLOW_ID = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+const TRIGGER_ID = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+const VERTEX_ID = 'v-schedule-1';
+const ACTOR_ID = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
+
+const VALID_SCHEDULE_CONFIG = {
+  mode: 'structured' as const,
+  spec: { frequency: 'daily' as const, atTime: '09:00' },
+  timezone: 'UTC',
+  overlapPolicy: 'SKIP' as const,
+};
+
+function makeScheduleRow(overrides: Partial<Trigger> = {}): Trigger {
+  return {
+    triggerId: TRIGGER_ID,
+    organizationId: ORG_ID,
+    flowId: FLOW_ID,
+    vertexId: VERTEX_ID,
+    kind: TriggerKindENUM.SCHEDULE,
+    name: null,
+    enabled: true,
+    config: { ...DEFAULT_SCHEDULE_TRIGGER_CONFIG } as unknown as Record<string, unknown>,
+    signingSecretRefId: null,
+    pollingSecretRefId: null,
+    nextFireAt: new Date(),
+    ...overrides,
+  } as unknown as Trigger;
+}
+
+type RepoMock<T extends object> = {
+  findOne: jest.Mock<Promise<T | null>, unknown[]>;
+  find: jest.Mock<Promise<T[]>, unknown[]>;
+  save: jest.Mock<Promise<T>, unknown[]>;
+};
+type EmMock = { save: jest.Mock<Promise<Trigger>, unknown[]> };
+type SecretRefsMock = {
+  create: jest.Mock<Promise<{ secretRefId: string }>, unknown[]>;
+  softDelete: jest.Mock<Promise<{ hardDeleted: boolean }>, unknown[]>;
+};
+type EventsMock = { sendMessage: jest.Mock<Promise<void>, unknown[]> };
+type DataSourceMock = { transaction: jest.Mock };
+
+describe('TriggerCrudService — SCHEDULE create', () => {
+  let service: TriggerCrudService;
+  let triggers: RepoMock<Trigger>;
+  let triggersRead: RepoMock<Trigger>;
+  let flowsRead: RepoMock<Flow>;
+  let orgRead: RepoMock<Organization>;
+  let secretRefsService: SecretRefsMock;
+  let events: EventsMock;
+  let dataSource: DataSourceMock;
+  let em: EmMock;
+
+  beforeEach(() => {
+    em = {
+      save: jest.fn<Promise<Trigger>, unknown[]>((_cls: unknown, data: unknown) => {
+        const base = makeScheduleRow();
+        return Promise.resolve({ ...base, ...(data as Partial<Trigger>) });
+      }),
+    };
+
+    triggers = {
+      findOne: jest.fn<Promise<Trigger | null>, unknown[]>().mockResolvedValue(null),
+      find: jest.fn<Promise<Trigger[]>, unknown[]>().mockResolvedValue([]),
+      save: jest.fn<Promise<Trigger>, unknown[]>((row: unknown) => Promise.resolve(row as Trigger)),
+    };
+
+    triggersRead = {
+      findOne: jest.fn<Promise<Trigger | null>, unknown[]>().mockResolvedValue(null),
+      find: jest.fn<Promise<Trigger[]>, unknown[]>().mockResolvedValue([]),
+      save: jest.fn<Promise<Trigger>, unknown[]>(),
+    };
+
+    flowsRead = {
+      findOne: jest.fn<Promise<Flow | null>, unknown[]>().mockResolvedValue({ flowId: FLOW_ID, organizationId: ORG_ID } as Flow),
+      find: jest.fn<Promise<Flow[]>, unknown[]>().mockResolvedValue([]),
+      save: jest.fn<Promise<Flow>, unknown[]>(),
+    };
+
+    orgRead = {
+      findOne: jest.fn<Promise<Organization | null>, unknown[]>().mockResolvedValue({
+        organizationId: ORG_ID,
+        runsMinScheduleIntervalSeconds: 900,
+      } as unknown as Organization),
+      find: jest.fn<Promise<Organization[]>, unknown[]>().mockResolvedValue([]),
+      save: jest.fn<Promise<Organization>, unknown[]>(),
+    };
+
+    secretRefsService = {
+      create: jest.fn<Promise<{ secretRefId: string }>, unknown[]>().mockResolvedValue({ secretRefId: 'new-ref-1' }),
+      softDelete: jest.fn<Promise<{ hardDeleted: boolean }>, unknown[]>().mockResolvedValue({ hardDeleted: false }),
+    };
+
+    events = { sendMessage: jest.fn<Promise<void>, unknown[]>().mockResolvedValue(undefined) };
+
+    dataSource = {
+      transaction: jest.fn((cb: (em: EntityManager) => Promise<unknown>) => cb(em as unknown as EntityManager)),
+    };
+
+    service = new TriggerCrudService(
+      triggers as unknown as Repository<Trigger>,
+      triggersRead as unknown as Repository<Trigger>,
+      flowsRead as unknown as Repository<Flow>,
+      secretRefsService as unknown as SecretRefService,
+      events as unknown as KFEventEmitterV2,
+      dataSource as unknown as DataSource,
+      null, // pollScheduler
+      orgRead as unknown as Repository<Organization>,
+    );
+  });
+
+  describe('create() — happy path', () => {
+    it('compiles cron "0 9 * * *" from a structured daily spec', async () => {
+      const result = await service.create(ORG_ID, FLOW_ID, { vertexId: VERTEX_ID, kind: TriggerKindENUM.SCHEDULE, scheduleConfig: VALID_SCHEDULE_CONFIG }, ACTOR_ID);
+
+      const savedConfig = em.save.mock.calls[0]?.[1] as { config: ScheduleTriggerConfig };
+      expect(savedConfig.config.cron).toBe('0 9 * * *');
+    });
+
+    it('seeds nextFireAt in the future', async () => {
+      const before = new Date();
+      await service.create(ORG_ID, FLOW_ID, { vertexId: VERTEX_ID, kind: TriggerKindENUM.SCHEDULE, scheduleConfig: VALID_SCHEDULE_CONFIG }, ACTOR_ID);
+
+      const savedData = em.save.mock.calls[0]?.[1] as { nextFireAt: Date };
+      expect(savedData.nextFireAt).toBeDefined();
+      expect(savedData.nextFireAt.getTime()).toBeGreaterThan(before.getTime());
+    });
+
+    it('stores the schedule config on the row', async () => {
+      await service.create(ORG_ID, FLOW_ID, { vertexId: VERTEX_ID, kind: TriggerKindENUM.SCHEDULE, scheduleConfig: VALID_SCHEDULE_CONFIG }, ACTOR_ID);
+
+      const savedData = em.save.mock.calls[0]?.[1] as { config: ScheduleTriggerConfig };
+      expect(savedData.config).toMatchObject({ mode: 'structured', timezone: 'UTC', overlapPolicy: 'SKIP' });
+    });
+
+    it('creates NO signing or polling secrets', async () => {
+      await service.create(ORG_ID, FLOW_ID, { vertexId: VERTEX_ID, kind: TriggerKindENUM.SCHEDULE, scheduleConfig: VALID_SCHEDULE_CONFIG }, ACTOR_ID);
+
+      expect(secretRefsService.create).not.toHaveBeenCalled();
+
+      const savedData = em.save.mock.calls[0]?.[1] as { signingSecretRefId: string | null; pollingSecretRefId: string | null };
+      expect(savedData.signingSecretRefId).toBeNull();
+      expect(savedData.pollingSecretRefId).toBeNull();
+    });
+
+    it('returns signingSecret=null and pollingSecret=null in response', async () => {
+      const result = await service.create(ORG_ID, FLOW_ID, { vertexId: VERTEX_ID, kind: TriggerKindENUM.SCHEDULE, scheduleConfig: VALID_SCHEDULE_CONFIG }, ACTOR_ID);
+
+      expect(result.signingSecret).toBeNull();
+      expect(result.pollingSecret).toBeNull();
+    });
+
+    it('emits trigger.created with correct payload', async () => {
+      await service.create(ORG_ID, FLOW_ID, { vertexId: VERTEX_ID, kind: TriggerKindENUM.SCHEDULE, scheduleConfig: VALID_SCHEDULE_CONFIG }, ACTOR_ID);
+
+      expect(events.sendMessage).toHaveBeenCalledWith(
+        'trigger.created',
+        expect.objectContaining({ organizationId: ORG_ID, flowId: FLOW_ID, actorUserId: ACTOR_ID }),
+      );
+    });
+  });
+
+  describe('create() — validation failures', () => {
+    it('rejects a */5-minute schedule when org floor is 900s with SCHEDULE_INTERVAL_BELOW_FLOOR', async () => {
+      orgRead.findOne.mockResolvedValue({
+        organizationId: ORG_ID,
+        runsMinScheduleIntervalSeconds: 900,
+      } as unknown as Organization);
+
+      await expect(
+        service.create(
+          ORG_ID,
+          FLOW_ID,
+          {
+            vertexId: VERTEX_ID,
+            kind: TriggerKindENUM.SCHEDULE,
+            scheduleConfig: { mode: 'cron', cron: '*/5 * * * *', timezone: 'UTC', overlapPolicy: 'SKIP' },
+          },
+          ACTOR_ID,
+        ),
+      ).rejects.toMatchObject({ response: { code: 'SCHEDULE_INTERVAL_BELOW_FLOOR' } });
+    });
+
+    it('rejects kind=SCHEDULE with neither spec nor cron with SCHEDULE_CONFIG_INVALID', async () => {
+      await expect(
+        service.create(
+          ORG_ID,
+          FLOW_ID,
+          {
+            vertexId: VERTEX_ID,
+            kind: TriggerKindENUM.SCHEDULE,
+            scheduleConfig: { mode: 'structured', timezone: 'UTC', overlapPolicy: 'SKIP' } as never,
+          },
+          ACTOR_ID,
+        ),
+      ).rejects.toMatchObject({ response: { code: 'SCHEDULE_CONFIG_INVALID' } });
+    });
+
+    it('rejects kind=SCHEDULE with mode=cron but no cron string with SCHEDULE_CONFIG_INVALID', async () => {
+      await expect(
+        service.create(
+          ORG_ID,
+          FLOW_ID,
+          {
+            vertexId: VERTEX_ID,
+            kind: TriggerKindENUM.SCHEDULE,
+            scheduleConfig: { mode: 'cron', timezone: 'UTC', overlapPolicy: 'SKIP' } as never,
+          },
+          ACTOR_ID,
+        ),
+      ).rejects.toMatchObject({ response: { code: 'SCHEDULE_CONFIG_INVALID' } });
+    });
+  });
+
+  describe('compileAndSeedSchedule() — unit', () => {
+    it('compiles structured daily spec to cron 0 9 * * *', () => {
+      const { config, nextFireAt } = service.compileAndSeedSchedule(VALID_SCHEDULE_CONFIG as unknown as Record<string, unknown>, 60);
+      expect(config.cron).toBe('0 9 * * *');
+      expect(nextFireAt.getTime()).toBeGreaterThan(Date.now());
+    });
+
+    it('accepts raw cron in cron mode', () => {
+      const { config } = service.compileAndSeedSchedule({ mode: 'cron', cron: '0 0 * * 1', timezone: 'UTC', overlapPolicy: 'SKIP' }, 60);
+      expect(config.cron).toBe('0 0 * * 1');
+    });
+
+    it('throws SCHEDULE_CONFIG_INVALID when mode=structured and no spec', () => {
+      expect(() =>
+        service.compileAndSeedSchedule({ mode: 'structured', timezone: 'UTC', overlapPolicy: 'SKIP' }, 60),
+      ).toThrow(BadRequestException);
+    });
+
+    it('throws SCHEDULE_INTERVAL_BELOW_FLOOR for a 5-minute cron against a 900s floor', () => {
+      expect(() =>
+        service.compileAndSeedSchedule({ mode: 'cron', cron: '*/5 * * * *', timezone: 'UTC', overlapPolicy: 'SKIP' }, 900),
+      ).toThrow(BadRequestException);
+    });
+  });
+
+  describe('createScheduleForVertex() — unit', () => {
+    it('saves a SCHEDULE row with no secrets and emits trigger.created', async () => {
+      const config: ScheduleTriggerConfig = { ...DEFAULT_SCHEDULE_TRIGGER_CONFIG };
+      const nextFireAt = new Date(Date.now() + 3600_000);
+
+      const row = await service.createScheduleForVertex(em as unknown as EntityManager, ORG_ID, FLOW_ID, VERTEX_ID, ACTOR_ID, config, nextFireAt);
+
+      expect(em.save).toHaveBeenCalled();
+      const savedData = em.save.mock.calls[0]?.[1] as Partial<Trigger>;
+      expect(savedData.kind).toBe(TriggerKindENUM.SCHEDULE);
+      expect(savedData.signingSecretRefId).toBeNull();
+      expect(savedData.pollingSecretRefId).toBeNull();
+      expect(savedData.nextFireAt).toBe(nextFireAt);
+
+      expect(events.sendMessage).toHaveBeenCalledWith(
+        'trigger.created',
+        expect.objectContaining({ triggerId: row.triggerId, organizationId: ORG_ID }),
+      );
+    });
+  });
+});

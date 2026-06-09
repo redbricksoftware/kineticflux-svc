@@ -2,7 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { BullModule } from '@nestjs/bullmq';
 import { Redis } from 'ioredis';
-import { Flow, FlowRun, FlowVersion, SecretRef, Trigger, TriggerPollCursor, WebhookDelivery } from '@kineticflux/shared-dto';
+import { Flow, FlowRun, FlowVersion, Organization, SecretRef, Trigger, TriggerPollCursor, WebhookDelivery } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module.js';
 import { ConnectorsModule } from '../connectors/connectors.module.js';
 import { RunsModule } from '../runs/runs.module.js';
@@ -30,7 +30,7 @@ import { FlowDeletedTriggerConsumer } from './eventControllers/flow-deleted.cons
 import { TriggerPollProcessor } from './processors/triggerPoll.processor.js';
 import { SchedulePollerService } from './services/schedulePoller.service.js';
 
-const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion, FlowRun, SecretRef];
+const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion, FlowRun, SecretRef, Organization];
 
 @Module({
   imports: [

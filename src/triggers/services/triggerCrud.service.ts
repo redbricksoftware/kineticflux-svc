@@ -1,11 +1,12 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { CreateTriggerDTO, DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, SecretKindENUM, SignatureStrategyENUM, Trigger, TriggerKindENUM, TriggerWithSecretDTO, UpdateTriggerDTO, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
+import { compileScheduleSpec, CreateTriggerDTO, DEFAULT_SCHEDULE_TRIGGER_CONFIG, DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, Organization, SecretKindENUM, SignatureStrategyENUM, Trigger, TriggerKindENUM, TriggerWithSecretDTO, UpdateTriggerDTO, type ScheduleTriggerConfig, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { randomBytes } from 'node:crypto';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { TriggerPollScheduler } from './triggerPollScheduler.service.js';
+import { cronNext, validateScheduleFloor } from './scheduleCron.util.js';
 
 const SECRET_BYTES = 32;
 
@@ -32,6 +33,7 @@ export class TriggerCrudService {
     private readonly events: KFEventEmitterV2,
     private readonly dataSource: DataSource,
     @Optional() private readonly pollScheduler: TriggerPollScheduler | null = null,
+    @Optional() @InjectRepository(Organization, 'read') private readonly orgRead: Repository<Organization> | null = null,
   ) {}
 
   /**
@@ -109,11 +111,107 @@ export class TriggerCrudService {
     return { row: saved, signingSecret: signingPlaintext, pollingSecret: pollingPlaintext };
   }
 
+  /**
+   * Compile a raw scheduleConfig blob into a validated ScheduleTriggerConfig and seed
+   * `nextFireAt`. Throws BadRequestException with code SCHEDULE_CONFIG_INVALID or
+   * SCHEDULE_INTERVAL_BELOW_FLOOR on invalid input. Public so TriggerSyncService can reuse it.
+   */
+  compileAndSeedSchedule(raw: Record<string, unknown> | undefined, floorSeconds: number): { config: ScheduleTriggerConfig; nextFireAt: Date } {
+    const r = raw ?? {};
+    const timezone = typeof r.timezone === 'string' && r.timezone.trim() ? r.timezone.trim() : 'UTC';
+    const overlapPolicy = r.overlapPolicy === 'ALLOW' ? 'ALLOW' : 'SKIP';
+    const priorityTier = r.priorityTier === 'HIGH' || r.priorityTier === 'LOW' ? r.priorityTier : undefined;
+    const mode = r.mode === 'cron' ? 'cron' : 'structured';
+
+    let cron: string;
+    let spec: ScheduleTriggerConfig['spec'];
+    if (mode === 'cron') {
+      if (typeof r.cron !== 'string' || !r.cron.trim()) {
+        throw new BadRequestException({ code: 'SCHEDULE_CONFIG_INVALID', message: 'mode=cron requires a cron expression.' });
+      }
+      cron = r.cron.trim();
+    } else {
+      if (typeof r.spec !== 'object' || r.spec === null) {
+        throw new BadRequestException({ code: 'SCHEDULE_CONFIG_INVALID', message: 'mode=structured requires a spec.' });
+      }
+      try {
+        cron = compileScheduleSpec(r.spec as never).cron;
+        spec = r.spec as ScheduleTriggerConfig['spec'];
+      } catch (e) {
+        throw new BadRequestException({ code: 'SCHEDULE_CONFIG_INVALID', message: (e as Error).message });
+      }
+    }
+
+    let nextFireAt: Date;
+    try {
+      const floor = validateScheduleFloor(cron, timezone, floorSeconds);
+      if (!floor.ok) {
+        throw new BadRequestException({
+          code: 'SCHEDULE_INTERVAL_BELOW_FLOOR',
+          message: `This schedule fires every ${floor.minGapSeconds}s but your organization's minimum is ${floorSeconds}s. A platform admin can lower the minimum.`,
+        });
+      }
+      nextFireAt = cronNext(cron, timezone, new Date());
+    } catch (e) {
+      if (e instanceof BadRequestException) throw e;
+      throw new BadRequestException({ code: 'SCHEDULE_CONFIG_INVALID', message: `Invalid cron/timezone: ${(e as Error).message}` });
+    }
+
+    const config: ScheduleTriggerConfig = {
+      ...DEFAULT_SCHEDULE_TRIGGER_CONFIG,
+      mode,
+      ...(spec ? { spec } : {}),
+      cron,
+      timezone,
+      overlapPolicy,
+      ...(priorityTier ? { priorityTier } : {}),
+    };
+    return { config, nextFireAt };
+  }
+
+  /**
+   * Insert a SCHEDULE Trigger row inside the supplied EntityManager transaction.
+   * No SecretRef is created — schedule triggers carry no signing/polling secrets.
+   * Public so TriggerSyncService can call this from its own transaction. Callers
+   * must guarantee (flowId, vertexId) is not already taken before calling.
+   */
+  async createScheduleForVertex(
+    em: EntityManager,
+    organizationId: string,
+    flowId: string,
+    vertexId: string,
+    actorUserId: string,
+    config: ScheduleTriggerConfig,
+    nextFireAt: Date,
+  ): Promise<Trigger> {
+    const saved = await em.save(Trigger, {
+      organizationId,
+      flowId,
+      vertexId,
+      kind: TriggerKindENUM.SCHEDULE,
+      name: null,
+      enabled: true,
+      config: config as unknown as Record<string, unknown>,
+      signingSecretRefId: null,
+      pollingSecretRefId: null,
+      nextFireAt,
+    });
+
+    await this.events.sendMessage('trigger.created', {
+      triggerId: saved.triggerId,
+      organizationId,
+      flowId,
+      actorUserId,
+    });
+
+    return saved;
+  }
+
   async create(organizationId: string, flowId: string, dto: CreateTriggerDTO, actorUserId: string): Promise<TriggerWithSecretDTO> {
-    if (dto.kind !== TriggerKindENUM.WEBHOOK) {
+    if (dto.kind !== TriggerKindENUM.WEBHOOK && dto.kind !== TriggerKindENUM.SCHEDULE) {
       throw new BadRequestException({
         code: 'UNSUPPORTED_TRIGGER_KIND',
-        message: `Phase 1 only supports kind=${TriggerKindENUM.WEBHOOK}.`,
+        message: `Phase 1 only supports kind=${TriggerKindENUM.WEBHOOK} or kind=${TriggerKindENUM.SCHEDULE}.`,
       });
     }
 
@@ -133,6 +231,24 @@ export class TriggerCrudService {
         message: `Vertex ${dto.vertexId} already has a trigger.`,
       });
     }
+
+    // ── SCHEDULE branch ──────────────────────────────────────────────────────
+    if (dto.kind === TriggerKindENUM.SCHEDULE) {
+      const org = await this.orgRead?.findOne({ where: { organizationId } });
+      const floor = org?.runsMinScheduleIntervalSeconds ?? 900;
+      const { config: schedConfig, nextFireAt } = this.compileAndSeedSchedule(
+        dto.scheduleConfig as unknown as Record<string, unknown>,
+        floor,
+      );
+      const row = await this.dataSource.transaction((em) =>
+        this.createScheduleForVertex(em, organizationId, flowId, dto.vertexId, actorUserId, schedConfig, nextFireAt),
+      );
+      if (dto.name !== undefined) { row.name = dto.name; }
+      if (dto.enabled === false) { row.enabled = false; }
+      if (dto.name !== undefined || dto.enabled === false) { await this.triggers.save(row); }
+      return this.toResponse(row, null, null);
+    }
+    // ── end SCHEDULE branch ──────────────────────────────────────────────────
 
     const config: WebhookTriggerConfig = {
       ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
