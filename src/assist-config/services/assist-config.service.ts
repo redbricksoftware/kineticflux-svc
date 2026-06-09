@@ -324,6 +324,19 @@ export class AssistConfigService {
       });
     }
 
+    // B1: persist per-org autonomy overrides (mode-independent). Only when an org
+    // config row exists (provider/modelId are NOT NULL, so we cannot create a bare
+    // row for PLATFORM_KEY orgs — documented v1 limitation).
+    if (body.autonomyMaxSelfDrivenRuns !== undefined || body.autonomyMaxLoopWallClockMs !== undefined) {
+      const existingRow = await this.orgRepoRead.findOne({ where: { organizationId } });
+      if (existingRow) {
+        const patch: { autonomyMaxSelfDrivenRuns?: number | null; autonomyMaxLoopWallClockMs?: number | null } = {};
+        if (body.autonomyMaxSelfDrivenRuns !== undefined) patch.autonomyMaxSelfDrivenRuns = body.autonomyMaxSelfDrivenRuns;
+        if (body.autonomyMaxLoopWallClockMs !== undefined) patch.autonomyMaxLoopWallClockMs = body.autonomyMaxLoopWallClockMs;
+        await this.orgConfigRepo.update({ organizationId }, patch as Parameters<typeof this.orgConfigRepo.update>[1]);
+      }
+    }
+
     return { org, orgConfig };
   }
 

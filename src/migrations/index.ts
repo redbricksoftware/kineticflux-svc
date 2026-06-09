@@ -21,6 +21,7 @@ import { AddFlowVersionInterface1780235877000 } from './1780235877000-AddFlowVer
 import { AddAssistUndoSnapshots1780235878000 } from './1780235878000-AddAssistUndoSnapshots.js';
 import { AddAssistConversationSummary1780235879000 } from './1780235879000-AddAssistConversationSummary.js';
 import { AddAssistUserConfig1780235880000 } from './1780235880000-AddAssistUserConfig.js';
+import { AddAssistOrgAutonomyCaps1780235881000 } from './1780235881000-AddAssistOrgAutonomyCaps.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -52,4 +53,5 @@ export const MIGRATIONS = [
   AddAssistUndoSnapshots1780235878000,
   AddAssistConversationSummary1780235879000,
   AddAssistUserConfig1780235880000,
+  AddAssistOrgAutonomyCaps1780235881000,
 ];

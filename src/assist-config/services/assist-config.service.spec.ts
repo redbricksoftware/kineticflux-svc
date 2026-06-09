@@ -358,6 +358,119 @@ describe('AssistConfigService.updateOrgConfig', () => {
   });
 });
 
+describe('AssistConfigService.updateOrgConfig — autonomy overrides (B1)', () => {
+  const orgId = 'org-b1';
+  const actorUserId = 'user-b1';
+
+  // Builds a service instance wired up for autonomy-cap tests.
+  // existingOrgConfig is what orgRepoRead returns for the pre-write read.
+  // orgConfigRepo.update is the write path for the autonomy patch.
+  function buildSvc({ existingOrgConfig }: { existingOrgConfig: AssistOrgConfig | null }) {
+    const organizationRepo: { findOne: jest.Mock; save: jest.Mock } = {
+      findOne: jest.fn().mockResolvedValue({ organizationId: orgId, assistMode: AssistModeENUM.ORG_KEY }),
+      save: jest.fn().mockImplementation((e: unknown) => Promise.resolve(e)),
+    };
+    const orgRepoRead: { findOne: jest.Mock } = {
+      findOne: jest.fn().mockResolvedValue(existingOrgConfig),
+    };
+    const secretRefRepoRead: { findOne: jest.Mock } = {
+      findOne: jest.fn().mockResolvedValue(null),
+    };
+    const orgConfigRepo: { update: jest.Mock } = {
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
+    };
+    const events: { emit: jest.Mock } = { emit: jest.fn() };
+    const vault: { write: jest.Mock } = { write: jest.fn().mockResolvedValue(undefined) };
+    const emSave = jest.fn().mockImplementation((_Entity: unknown, entity: { secretRefId?: string }) =>
+      Promise.resolve({ ...entity, secretRefId: entity.secretRefId ?? 'new-ref' }),
+    );
+    const dataSource = {
+      transaction: jest.fn().mockImplementation((fn: (em: { save: jest.Mock }) => Promise<unknown>) => fn({ save: emSave })),
+    };
+    const svc = new AssistConfigService(
+      null as unknown as Repository<AssistPlatformConfig>,
+      null as unknown as Repository<AssistPlatformConfig>,
+      orgConfigRepo as unknown as Repository<AssistOrgConfig>,
+      orgRepoRead as unknown as Repository<AssistOrgConfig>,
+      null as unknown as Repository<Organization>,
+      events as unknown as KFEventEmitterV2,
+      vault as unknown as VaultClient,
+      secretRefRepoRead as unknown as Repository<SecretRef>,
+      null as unknown as Repository<SecretRef>,
+      null as unknown as Repository<Organization>,
+      dataSource as unknown as import('typeorm').DataSource,
+    );
+    (svc as unknown as { organizationRepo: unknown }).organizationRepo = organizationRepo;
+    return { svc, orgConfigRepo, orgRepoRead, events };
+  }
+
+  it('persists both autonomy fields when org-config row exists', async () => {
+    const existingOrgConfig = {
+      organizationId: orgId,
+      provider: AssistProviderENUM.ANTHROPIC,
+      modelId: 'claude-opus-4-7',
+      apiKeySecretRefId: 'ref-1',
+      autonomyMaxSelfDrivenRuns: null,
+      autonomyMaxLoopWallClockMs: null,
+    } as AssistOrgConfig;
+    const { svc, orgConfigRepo } = buildSvc({ existingOrgConfig });
+
+    await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {
+      autonomyMaxSelfDrivenRuns: 5,
+      autonomyMaxLoopWallClockMs: 180000,
+    });
+
+    expect(orgConfigRepo.update).toHaveBeenCalledWith(
+      { organizationId: orgId },
+      expect.objectContaining({
+        autonomyMaxSelfDrivenRuns: 5,
+        autonomyMaxLoopWallClockMs: 180000,
+      }),
+    );
+  });
+
+  it('persists null to clear autonomy fields back to platform defaults', async () => {
+    const existingOrgConfig = {
+      organizationId: orgId,
+      provider: AssistProviderENUM.ANTHROPIC,
+      modelId: 'claude-opus-4-7',
+      apiKeySecretRefId: 'ref-1',
+      autonomyMaxSelfDrivenRuns: 5,
+      autonomyMaxLoopWallClockMs: 180000,
+    } as AssistOrgConfig;
+    const { svc, orgConfigRepo } = buildSvc({ existingOrgConfig });
+
+    await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {
+      autonomyMaxSelfDrivenRuns: null,
+      autonomyMaxLoopWallClockMs: null,
+    });
+
+    expect(orgConfigRepo.update).toHaveBeenCalledWith(
+      { organizationId: orgId },
+      expect.objectContaining({
+        autonomyMaxSelfDrivenRuns: null,
+        autonomyMaxLoopWallClockMs: null,
+      }),
+    );
+  });
+
+  it('does NOT call orgConfigRepo.update when neither autonomy field is present in body', async () => {
+    const existingOrgConfig = {
+      organizationId: orgId,
+      provider: AssistProviderENUM.ANTHROPIC,
+      modelId: 'claude-opus-4-7',
+      apiKeySecretRefId: 'ref-1',
+    } as AssistOrgConfig;
+    const { svc, orgConfigRepo } = buildSvc({ existingOrgConfig });
+
+    await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {
+      modelId: 'claude-sonnet-4-6',
+    });
+
+    expect(orgConfigRepo.update).not.toHaveBeenCalled();
+  });
+});
+
 describe('AssistConfigService.resolveForOrg — Ollama', () => {
   const orgId = '00000000-0000-0000-0000-000000000001';
 
