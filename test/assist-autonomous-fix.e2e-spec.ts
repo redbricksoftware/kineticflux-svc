@@ -37,7 +37,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { Flow, FlowVersion, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
+import { AssistOrgConfig, Flow, FlowRun, FlowVersion, PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import type { FlowGraph } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { AssistConversation } from '../src/assist/entities/assist-conversation.entity.js';
