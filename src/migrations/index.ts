@@ -22,6 +22,8 @@ import { AddAssistUndoSnapshots1780235878000 } from './1780235878000-AddAssistUn
 import { AddAssistConversationSummary1780235879000 } from './1780235879000-AddAssistConversationSummary.js';
 import { AddAssistUserConfig1780235880000 } from './1780235880000-AddAssistUserConfig.js';
 import { AddAssistOrgAutonomyCaps1780235881000 } from './1780235881000-AddAssistOrgAutonomyCaps.js';
+import { AddTriggerNextFireAt1780235882000 } from './1780235882000-AddTriggerNextFireAt.js';
+import { AddOrgMinScheduleInterval1780235883000 } from './1780235883000-AddOrgMinScheduleInterval.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -54,4 +56,6 @@ export const MIGRATIONS = [
   AddAssistConversationSummary1780235879000,
   AddAssistUserConfig1780235880000,
   AddAssistOrgAutonomyCaps1780235881000,
+  AddTriggerNextFireAt1780235882000,
+  AddOrgMinScheduleInterval1780235883000,
 ];
