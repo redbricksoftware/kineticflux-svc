@@ -21,6 +21,7 @@ import { RunsModule } from '../runs/runs.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { AssistController } from './controllers/assist.controller.js';
 import { SecretsFromFormController } from './controllers/secrets-from-form.controller.js';
+import { AssistOrgConfig } from '@kineticflux/shared-dto';
 import { AssistConversation } from './entities/assist-conversation.entity.js';
 import { AssistMessage } from './entities/assist-message.entity.js';
 import { AssistUndoSnapshot } from './entities/assist-undo-snapshot.entity.js';
@@ -42,7 +43,7 @@ import { AssistCompactionService } from './services/assist-compaction.service.js
     TemplatesModule,
     SecretRefsModule,
     TypeOrmModule.forFeature([AssistConversation, AssistMessage, AssistUndoSnapshot]),
-    TypeOrmModule.forFeature([AssistConversation, AssistMessage, AssistUndoSnapshot], 'read'),
+    TypeOrmModule.forFeature([AssistConversation, AssistMessage, AssistUndoSnapshot, AssistOrgConfig], 'read'),
     forwardRef(() => AssistConfigModule),
     ConnectorsModule,
     CostModule,

@@ -10,6 +10,7 @@ import {
   AssistMessageBlock,
   AssistMessageDTO,
   AssistMessageRoleENUM,
+  AssistOrgConfig,
   AssistProviderENUM,
   AssistStreamEvent,
   AssistToolNameENUM,
@@ -43,7 +44,7 @@ import { RunsQueryService } from '../../runs/services/runsQuery.service.js';
 import { RunsRerunService } from '../../runs/services/runsRerun.service.js';
 import { RunsCancelService } from '../../runs/services/runsCancel.service.js';
 import { RunInspectorService } from '../../runs/services/runInspector.service.js';
-import { resolveAutonomyCaps, assessSelfDrivenRuns, isOverAutonomyCap } from './assist-autonomy-caps.js';
+import { resolveAutonomyCaps, assessSelfDrivenRuns, isOverAutonomyCap, isAutonomousFixConsentActive, isSafeAutoApplyFix, type AssistAutonomyOverrides } from './assist-autonomy-caps.js';
 import { MUTATION_TOOL_NAMES } from './mutation-tool-names.js';
 import { AssistUndoService } from './assist-undo.service.js';
 import { AssistCompactionService } from './assist-compaction.service.js';
@@ -56,7 +57,7 @@ function normalizePerms(p?: PermissionENUM | PermissionENUM[]): PermissionENUM[]
   return p == null ? [] : Array.isArray(p) ? p : [p];
 }
 
-const MAX_DISPATCH_LOOPS = 12; // safety cap on tool-call back-and-forth per turn
+const MAX_DISPATCH_LOOPS = 16; // safety cap on tool-call back-and-forth per turn (16 lets an autonomous fix loop run its full run-cap; the F0 cap + token budget remain the real bounds)
 
 // Conversation history length is now managed by AssistCompactionService (rolling
 // summarization at the COMPACT_TRIGGER threshold) — the old hard-cap slice +
@@ -119,6 +120,8 @@ interface DispatchContext {
   blocks: AssistMessageBlock[];
   /** Loaded conversation history — scanned for prior confirmation submissions. */
   history: AssistMessage[];
+  /** Per-org autonomy-cap overrides for this turn (loaded once per turn). */
+  autonomyOverrides: AssistAutonomyOverrides;
 }
 
 // Outcome of dispatching a single tool call.
@@ -159,6 +162,7 @@ export class AssistService {
     private readonly runInspector: RunInspectorService,
     private readonly assistUndo: AssistUndoService,
     private readonly assistCompaction: AssistCompactionService,
+    @InjectRepository(AssistOrgConfig, 'read') private readonly orgConfigRead: Repository<AssistOrgConfig>,
   ) {}
 
   // ─── public API: greet / loadConversation / reset ────────────────────────────
@@ -449,10 +453,11 @@ export class AssistService {
       // `tool_result` user turn (the `tool_use` already exists), satisfying
       // Anthropic's pairing rule with exactly one of each. The loop below then
       // streams the model with the result in hand.
+      const autonomyOverrides = await this.loadAutonomyOverrides(orgId);
       if (body.formSubmission && this.isConfirmationSubmission(body.formSubmission.values)) {
         const suspended = this.findSuspendedToolCall(allMsgs, body.formSubmission.callId);
         if (suspended) {
-          const dctx: DispatchContext = { turnPerms, orgId, actorUserId, flowId, conversationId: conv.id, assistantMessageId: assistantMsg.id, workingFlowData, sink, blocks, history: allMsgs };
+          const dctx: DispatchContext = { turnPerms, orgId, actorUserId, flowId, conversationId: conv.id, assistantMessageId: assistantMsg.id, workingFlowData, sink, blocks, history: allMsgs, autonomyOverrides };
           const outcome = await this.dispatchOneTool(suspended, dctx);
           // outcome.kind is always 'result' here: confirmationStatus is
           // confirmed/declined (never undefined) so the gate can't re-suspend.
@@ -612,7 +617,7 @@ export class AssistService {
         }
 
         // Dispatch each tool call.
-        const dctx: DispatchContext = { turnPerms, orgId, actorUserId, flowId, conversationId: conv.id, assistantMessageId: assistantMsg.id, workingFlowData, sink, blocks, history: allMsgs };
+        const dctx: DispatchContext = { turnPerms, orgId, actorUserId, flowId, conversationId: conv.id, assistantMessageId: assistantMsg.id, workingFlowData, sink, blocks, history: allMsgs, autonomyOverrides };
         const toolResults: Array<{ tool_use_id: string; content: unknown }> = [];
         for (const tu of toolUsesThisLoop) {
           const outcome = await this.dispatchOneTool(tu, dctx);
@@ -754,7 +759,7 @@ export class AssistService {
    * the persist-working-flow + finalize + return teardown.
    */
   private async dispatchOneTool(tu: { id: string; name: string; input: unknown }, dctx: DispatchContext): Promise<DispatchOutcome> {
-    const { orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, blocks, history, turnPerms } = dctx;
+    const { orgId, actorUserId, flowId, conversationId, assistantMessageId, workingFlowData, sink, blocks, history, turnPerms, autonomyOverrides } = dctx;
     // tu.name is an LLM-provided string; compare against the enum's string value.
     const tool = ASSIST_TOOLS.find((t) => (t.name as string) === tu.name);
     if (!tool) {
@@ -794,7 +799,15 @@ export class AssistService {
       // typed args) and BEFORE invoke. A tool is consequential when
       // consequenceFor(args) (or the static `consequence`) resolves to 'confirm'.
       const consequence = tool.consequenceFor ? tool.consequenceFor(parsed) : tool.consequence;
-      if (consequence === 'confirm') {
+      // B1: under an active autonomous-fix consent, a propose_flow_fix whose changes
+      // are all safe `set_field` edits skips the per-fix confirmation card and applies
+      // directly. Any other tool, any non-set_field change, or no active consent →
+      // the normal confirmation gate still runs.
+      const autoApplyFix =
+        tu.name === (AssistToolNameENUM.PROPOSE_FLOW_FIX as string) &&
+        isAutonomousFixConsentActive(history, blocks) &&
+        isSafeAutoApplyFix(parsed);
+      if (consequence === 'confirm' && !autoApplyFix) {
         const status = this.confirmationStatus(history, tu.id);
         if (status === undefined) {
           // First time we see this consequential call this conversation: suspend
@@ -820,13 +833,15 @@ export class AssistService {
       // ─── Autonomy backstop (B1 fix-loop) ─────────────────────────────────────
       // Bound runaway self-driven test re-runs. A test-mode run_flow initiated as
       // part of an ongoing run→fix→run loop (no fresh user instruction since the
-      // last USER message) counts toward the cap. The user still approves every
-      // fix via propose_flow_fix's confirmation gate; this only stops a model that
-      // loops without converging. Prod runs are gated by the confirmation block
-      // above, not here. `blocks` already contains this run's tool-call block
-      // (pushed before dispatch), so the assessment count includes the attempt.
+      // last USER message) counts toward the cap. Outside an autonomous session the
+      // user approves every fix via propose_flow_fix's confirmation gate; inside one
+      // (begin_autonomous_fix consented) safe set_field fixes auto-apply and THIS cap
+      // is the primary bound. Prod runs are gated by the confirmation block above, not
+      // here. `blocks` already contains this run's tool-call block (pushed before
+      // dispatch), so the assessment count includes the attempt. The cap is per-org
+      // configurable (autonomyOverrides), clamped to safe bounds in resolveAutonomyCaps.
       if (tu.name === (AssistToolNameENUM.RUN_FLOW as string) && (parsed as { mode?: string }).mode !== 'prod') {
-        const caps = resolveAutonomyCaps();
+        const caps = resolveAutonomyCaps(autonomyOverrides);
         const assessment = assessSelfDrivenRuns(history, blocks, Date.now());
         if (isOverAutonomyCap(assessment, caps)) {
           const message = `Reached the automatic test-run limit (${caps.maxSelfDrivenRuns}) for this debugging loop without a passing run. Stop here: summarize what you changed, what still fails, and ask the user how to proceed.`;
@@ -1359,6 +1374,15 @@ export class AssistService {
       throw new ServiceUnavailableException({ code, message: 'Assist is not configured.' });
     }
     return { provider: r.provider, modelId: r.modelId, apiKey: r.apiKey, baseUrl: r.baseUrl ?? null, source: r.source };
+  }
+
+  /** Per-org autonomy-cap overrides for the current turn (B1). Undefined fields fall back to platform defaults in resolveAutonomyCaps. */
+  private async loadAutonomyOverrides(orgId: string): Promise<AssistAutonomyOverrides> {
+    const row = await this.orgConfigRead?.findOne({ where: { organizationId: orgId } });
+    return {
+      maxSelfDrivenRuns: row?.autonomyMaxSelfDrivenRuns ?? undefined,
+      maxLoopWallClockMs: row?.autonomyMaxLoopWallClockMs ?? undefined,
+    };
   }
 
   /** Test seam — inject a fake AssistUserConfigService. NEVER call from production paths. */

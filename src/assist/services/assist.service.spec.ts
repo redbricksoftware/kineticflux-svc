@@ -3,7 +3,7 @@ import { ConflictException, ForbiddenException, NotFoundException, ServiceUnavai
 import { z } from 'zod';
 import type Anthropic from '@anthropic-ai/sdk';
 import { AssistMessageRoleENUM, AssistProviderENUM, AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
-import type { UserPermissionEntryDTO } from '@kineticflux/shared-dto';
+import type { AssistOrgConfig, UserPermissionEntryDTO } from '@kineticflux/shared-dto';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 import type { Repository } from 'typeorm';
 import type { AssistService as AssistServiceType } from './assist.service.js';
@@ -129,7 +129,7 @@ type ConnectorRegistryServiceP = P[16];
 // Constructs a fully-stubbed AssistService (all 26 deps null) for tests that only
 // exercise buildClient / resolveOrThrow with a per-test injected config.
 function newStubSvc(): SvcWithSpies {
-  const nulls = Array.from({ length: 26 }, () => null) as unknown as ConstructorParameters<typeof AssistService>;
+  const nulls = Array.from({ length: 27 }, () => null) as unknown as ConstructorParameters<typeof AssistService>;
   return new AssistService(...nulls) as unknown as SvcWithSpies;
 }
 
@@ -355,6 +355,7 @@ describe('AssistService — greet/load/reset', () => {
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
+          null as unknown as Repository<AssistOrgConfig>,
     );
   });
 
@@ -425,6 +426,7 @@ describe('AssistService — greet/load/reset', () => {
         null as unknown as RunInspectorService,
         fakeAssistUndoService(),
         fakeAssistCompaction(),
+            null as unknown as Repository<AssistOrgConfig>,
       );
 
       // First greet creates the conversation.
@@ -488,6 +490,7 @@ describe('AssistService — greet/load/reset', () => {
         null as unknown as RunInspectorService,
         fakeAssistUndoService(),
         fakeAssistCompaction(),
+            null as unknown as Repository<AssistOrgConfig>,
       );
       await expect(svcWithReject.loadConversation('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
     });
@@ -523,6 +526,7 @@ describe('AssistService — greet/load/reset', () => {
         null as unknown as RunInspectorService,
         fakeAssistUndoService(),
         fakeAssistCompaction(),
+            null as unknown as Repository<AssistOrgConfig>,
       );
       await expect(svcWithReject.loadConversation('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
       expect(localRepos.conversations).toHaveLength(0);
@@ -566,6 +570,7 @@ describe('AssistService — greet/load/reset', () => {
         null as unknown as RunInspectorService,
         fakeAssistUndoService(),
         fakeAssistCompaction(),
+            null as unknown as Repository<AssistOrgConfig>,
       );
       await expect(svcWithReject.reset('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
     });
@@ -601,6 +606,7 @@ describe('AssistService — greet/load/reset', () => {
         null as unknown as RunInspectorService,
         fakeAssistUndoService(),
         fakeAssistCompaction(),
+            null as unknown as Repository<AssistOrgConfig>,
       );
       await expect(svcWithReject.reset('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
       expect(localRepos.conversations).toHaveLength(0);
@@ -725,6 +731,7 @@ describe('AssistService — sendUserMessage', () => {
       null as unknown as RunInspectorService,
       assistUndoMock,
       assistCompactionMock,
+      null as unknown as Repository<AssistOrgConfig>,
     );
     // Stub buildClient so tests control the Anthropic SDK mock without network.
     spyBuildClient(svc, anthropicMock);
@@ -877,6 +884,7 @@ describe('AssistService — sendUserMessage', () => {
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
+          null as unknown as Repository<AssistOrgConfig>,
     );
     spyBuildClient(svc2, anthropicMock);
     const sink = fakeSink();
@@ -1255,11 +1263,11 @@ describe('AssistService — sendUserMessage', () => {
     expect(sink.events.at(-1)?.type).toBe('done');
   });
 
-  it('exits gracefully and warns when dispatch loop hits MAX_DISPATCH_LOOPS cap', async () => {
+  it('(c) exits gracefully and warns when dispatch loop hits MAX_DISPATCH_LOOPS cap (16 after B1 raise)', async () => {
     // Mock Anthropic to ALWAYS return a tool_use with no final text. The loop
-    // cap (12 iterations) should terminate the turn cleanly rather than looping
-    // forever. The last-iteration check emits a WARN log and finalizeAssistantMessage
-    // closes with done. We also verify no crash occurs.
+    // cap (16 after B1 raise from 12) should terminate the turn cleanly rather than
+    // looping forever. The last-iteration check emits a WARN log and
+    // finalizeAssistantMessage closes with done. We also verify no crash occurs.
     const toolCallEvent = asyncIterable([
       {
         type: 'content_block_start',
@@ -1272,8 +1280,8 @@ describe('AssistService — sendUserMessage', () => {
       },
       { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
     ]);
-    // Mock 12 iterations all returning a tool call
-    for (let i = 0; i < 12; i++) {
+    // Mock 16 iterations all returning a tool call (B1: raised from 12 to 16)
+    for (let i = 0; i < 16; i++) {
       anthropicMock.messages.stream.mockReturnValueOnce(toolCallEvent);
     }
 
@@ -1282,7 +1290,8 @@ describe('AssistService — sendUserMessage', () => {
     const sink = fakeSink();
     await expect(svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'loop forever' }, sink)).resolves.toBeUndefined();
 
-    expect(anthropicMock.messages.stream).toHaveBeenCalledTimes(12);
+    // 16 Anthropic calls, not 12 — B1 raises the ceiling.
+    expect(anthropicMock.messages.stream).toHaveBeenCalledTimes(16);
     expect(loggerWarnSpy).toHaveBeenCalledWith(expect.stringContaining('dispatch loop cap hit'), expect.any(Object));
     expect(sink.events.at(-1)?.type).toBe('done');
     loggerWarnSpy.mockRestore();
@@ -1385,6 +1394,7 @@ describe('AssistService — outputSchema dispatch validation', () => {
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
+          null as unknown as Repository<AssistOrgConfig>,
     );
 
     const anthropicMock2 = {
@@ -1507,6 +1517,7 @@ describe('AssistService — tool-result redaction (P0.1 Phase 2)', () => {
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
+          null as unknown as Repository<AssistOrgConfig>,
     );
 
     const anthropicMockResult = {
@@ -1614,6 +1625,7 @@ describe('AssistService — config resolver gates', () => {
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
+          null as unknown as Repository<AssistOrgConfig>,
     );
   });
 
@@ -1731,6 +1743,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
+          null as unknown as Repository<AssistOrgConfig>,
     );
     spyBuildClient(svc, anthropicMock);
     return svc;
@@ -2074,6 +2087,7 @@ describe('AssistService — per-turn permission cache (Task 5)', () => {
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
+          null as unknown as Repository<AssistOrgConfig>,
     );
 
     const anthropicMockPerms = {
@@ -2174,6 +2188,7 @@ describe('AssistService — per-tool RBAC gate (Task 6)', () => {
         null as unknown as RunInspectorService,
         fakeAssistUndoService(),
         fakeAssistCompaction(),
+            null as unknown as Repository<AssistOrgConfig>,
       );
       return { localSvc, repos };
     });
@@ -2306,6 +2321,7 @@ describe('AssistService — getOrCreateActive uses the writer (ASMISC-3)', () =>
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
+          null as unknown as Repository<AssistOrgConfig>,
     );
 
     // greet() → getOrCreateActive() → findOne on the WRITER
@@ -2396,6 +2412,7 @@ describe('AssistService — consequence confirmation gate (U4)', () => {
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
+          null as unknown as Repository<AssistOrgConfig>,
     );
     return { localSvc, repos };
   }
@@ -2649,6 +2666,7 @@ describe('AssistService — autonomy backstop gate (B1)', () => {
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
+          null as unknown as Repository<AssistOrgConfig>,
     );
 
     // Fake LLM: emits run_flow{mode:'test'} 4 times (one per loop iteration).
@@ -2710,6 +2728,266 @@ describe('AssistService — autonomy backstop gate (B1)', () => {
     expect(blocksWithCapResult[0]!.result?.error?.code).toBe('autonomy_cap_reached');
 
     // (4) Turn completed cleanly.
+    expect(sinkEvents.at(-1)?.type).toBe('done');
+  });
+});
+
+// ─── B1: auto-apply bypass for propose_flow_fix under consent (Task 5) ─────────
+//
+// (a) When an active begin_autonomous_fix consent is present in the turn-chain AND
+//     propose_flow_fix contains only set_field changes, the confirmation-required
+//     gate MUST be skipped and the handler runs directly.
+// (b) When there is no active consent, the same propose_flow_fix MUST still suspend
+//     with a confirmation-required block (the old gate is unchanged).
+//
+// Harness: uses assistToolsOverride to inject two fake tools —
+//   BEGIN_AUTONOMOUS_FIX (returns { started: true } so consent is active), and
+//   PROPOSE_FLOW_FIX with consequence:'confirm' and a spy handler.
+// The consent is seeded as a persisted ASSISTANT message (tool-call block) +
+// TOOL message (tool-result block with { started: true }) so
+// isAutonomousFixConsentActive(history, []) returns true when the session loads it.
+
+describe('AssistService — B1 auto-apply bypass (Task 5)', () => {
+  const proposeHandlerSpy = jest.fn().mockResolvedValue({ applied: 1 });
+  const fakeBeginAutonomousFix: RegistryTools[number] & { consequence: 'confirm' } = {
+    name: AssistToolNameENUM.BEGIN_AUTONOMOUS_FIX,
+    description: 'begin autonomous fix session',
+    inputSchema: z.object({ rationale: z.string().min(1) }),
+    outputSchema: null as unknown as z.ZodTypeAny,
+    mcpReadOnly: false,
+    surface: 'flow' as const,
+    requiredPermissions: PermissionENUM.FLOW_EDIT,
+    // consequence is 'confirm', handler returns { started: true }
+    consequence: 'confirm' as const,
+    handler: jest.fn().mockResolvedValue({ started: true }),
+  };
+  const fakeProposeFlowFix: RegistryTools[number] & {
+    consequence: 'confirm';
+    confirmationSummary: (a: unknown) => { title: string; detail: string };
+  } = {
+    name: AssistToolNameENUM.PROPOSE_FLOW_FIX,
+    description: 'propose a fix',
+    inputSchema: z.object({
+      rationale: z.string().min(1),
+      changes: z.array(z.object({ kind: z.literal('set_field'), vertexId: z.string(), fieldName: z.string(), value: z.unknown() })).min(1),
+    }),
+    outputSchema: null as unknown as z.ZodTypeAny,
+    mcpReadOnly: false,
+    surface: 'flow' as const,
+    requiredPermissions: PermissionENUM.FLOW_EDIT,
+    consequence: 'confirm',
+    confirmationSummary: (_a: unknown) => ({ title: 'Apply fix', detail: 'fix detail' }),
+    handler: proposeHandlerSpy,
+  };
+
+  beforeAll(() => {
+    assistToolsOverride = [fakeBeginAutonomousFix, fakeProposeFlowFix];
+  });
+
+  afterAll(() => {
+    assistToolsOverride = null;
+    jest.resetModules();
+  });
+
+  async function buildBypassSvc() {
+    const { AssistService: LocalAssistService } = await import('./assist.service.js');
+    const repos = fakeRepoFactory();
+    const eventEmitter = { emit: jest.fn() };
+    const msg = repos.msg as unknown as { update: (where: { id: string }, partial: Record<string, unknown>) => Promise<unknown> };
+    msg.update = (where, partial) => {
+      const row = repos.messages.find((m) => m.id === where.id);
+      if (row) Object.assign(row, partial);
+      return Promise.resolve({ affected: row ? 1 : 0 });
+    };
+    const localSvc = new LocalAssistService(
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      eventEmitter as unknown as KFEventEmitterV2,
+      new CostCalculatorService(makeCache()),
+      new CanvasSummaryService(),
+      fakeFlowTemplateContext(),
+      new AssistStreamService(),
+      fakeFlowsService(),
+      fakeTemplatesService(),
+      {} as unknown as SecretRefsServiceP,
+      {} as unknown as ComponentsServiceP,
+      {} as unknown as ComponentAIMetadataServiceP,
+      {} as unknown as ConnectorInstanceServiceP,
+      defaultOkUserResolver,
+      {} as unknown as ConnectorRegistryServiceP,
+      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      fakeUserService([{ organizationId: 'org-bypass', permissions: [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE] }]),
+      null as unknown as RunsEnqueueService,
+      null as unknown as RunsQueryService,
+      null as unknown as RunsRerunService,
+      null as unknown as RunsCancelService,
+      null as unknown as RunInspectorService,
+      fakeAssistUndoService(),
+      fakeAssistCompaction(),
+      null as unknown as Repository<AssistOrgConfig>,
+    );
+    return { localSvc, repos };
+  }
+
+  // Seed the SUSPENDED turn-1 state of a begin_autonomous_fix consent: a USER ask
+  // and an ASSISTANT message carrying the tool-call + confirmation-required block.
+  // The test then drives the REAL resume by submitting the confirmation (a TOOL-role
+  // form-submission, which does NOT break the consent window), so the dispatch
+  // pre-step re-invokes begin_autonomous_fix and pushes its { started: true } result
+  // onto the resume turn's blocks — exactly as production does (tool-results live on
+  // ASSISTANT messages / currentBlocks, never TOOL). Returns the consent callId so the
+  // test can confirm that exact pending call. Mirrors the run_flow{prod} confirm test.
+  function seedConsentHistory(repos: ReturnType<typeof fakeRepoFactory>, convId: string, orgId: string): string {
+    const consentCallId = 'call-consent-1';
+    repos.messages.push({
+      id: 'msg-consent-user',
+      conversationId: convId,
+      organizationId: orgId,
+      role: AssistMessageRoleENUM.USER,
+      blocks: [{ kind: 'text', text: 'fix the flow autonomously' }],
+      createdAt: new Date(Date.now() - 5000),
+      inputTokens: null,
+      outputTokens: null,
+      costUsd: null,
+      modelId: null,
+    });
+    repos.messages.push({
+      id: 'msg-consent-assistant',
+      conversationId: convId,
+      organizationId: orgId,
+      role: AssistMessageRoleENUM.ASSISTANT,
+      blocks: [
+        { kind: 'tool-call', callId: consentCallId, toolName: AssistToolNameENUM.BEGIN_AUTONOMOUS_FIX, args: { rationale: 'fix the failing node' } },
+        { kind: 'confirmation-required', callId: consentCallId, toolName: AssistToolNameENUM.BEGIN_AUTONOMOUS_FIX, summary: { title: 'Fix this flow autonomously?', detail: '' } },
+      ],
+      createdAt: new Date(Date.now() - 4000),
+      inputTokens: null,
+      outputTokens: null,
+      costUsd: null,
+      modelId: null,
+    });
+    return consentCallId;
+  }
+
+  // Stream that emits a propose_flow_fix with one set_field change
+  function proposeFixStream(callId: string) {
+    return asyncIterable([
+      {
+        type: 'content_block_start',
+        index: 0,
+        content_block: {
+          type: 'tool_use',
+          id: callId,
+          name: AssistToolNameENUM.PROPOSE_FLOW_FIX,
+          input: { rationale: 'fix it', changes: [{ kind: 'set_field', vertexId: 'v1', fieldName: 'url', value: 'https://example.com' }] },
+        },
+      },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+    ]);
+  }
+
+  it('(a) propose_flow_fix with set_field + active consent → auto-applies (no confirmation-required, handler called)', async () => {
+    jest.resetModules();
+    const { localSvc, repos } = await buildBypassSvc();
+
+    // Seed a conversation with active consent in history.
+    const conv = await repos.conv.save({
+      id: 'conv-bypass',
+      organizationId: 'org-bypass',
+      flowId: 'flow-bypass',
+      createdByUserId: 'user-bypass',
+      greeted: false,
+      archived: false,
+    });
+    const consentCallId = seedConsentHistory(repos, conv.id, 'org-bypass');
+
+    const anthropicBypass = {
+      messages: {
+        stream: jest.fn()
+          // First iteration: propose_flow_fix with set_field changes (should auto-apply)
+          .mockReturnValueOnce(proposeFixStream('call-fix-1'))
+          // Second iteration: model gets the result and sends final text
+          .mockReturnValueOnce(
+            asyncIterable([
+              { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Fix applied.' } },
+              { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 3 } },
+            ]),
+          ),
+      },
+    };
+    spyBuildClient(localSvc, anthropicBypass);
+
+    proposeHandlerSpy.mockClear();
+    const sinkEvents: Array<{ type: string; [k: string]: unknown }> = [];
+    const sink = { events: sinkEvents, emit: (e: { type: string; [k: string]: unknown }) => sinkEvents.push(e), close: jest.fn() };
+
+    // Resume by CONFIRMING begin_autonomous_fix (a TOOL-role form-submission — does not
+    // break the consent window). The pre-step re-invokes begin_autonomous_fix (→ started:true
+    // on this turn's blocks); the model then emits propose_flow_fix, which must auto-apply.
+    await localSvc.sendUserMessage('org-bypass', 'flow-bypass', 'user-bypass', { formSubmission: { callId: consentCallId, values: { __confirmation: true, confirmed: true } as unknown as Record<string, never> } }, sink);
+
+    // (1) NO confirmation-required block for the FIX (begin_autonomous_fix was already
+    // confirmed via the resume; propose_flow_fix auto-applied → no new card).
+    expect(sinkEvents.find((e) => e.type === 'confirmation-required')).toBeUndefined();
+
+    // (2) Handler WAS called (fix applied directly, no gate suspension).
+    expect(proposeHandlerSpy).toHaveBeenCalledTimes(1);
+
+    // (3) Turn completed cleanly.
+    expect(sinkEvents.at(-1)?.type).toBe('done');
+  });
+
+  it('(b) propose_flow_fix with set_field + NO consent → confirmation-required gate runs (suspend)', async () => {
+    jest.resetModules();
+    const { localSvc, repos } = await buildBypassSvc();
+
+    // Seed a conversation with a USER message but NO consent — a fresh question.
+    const conv = await repos.conv.save({
+      id: 'conv-no-consent',
+      organizationId: 'org-bypass',
+      flowId: 'flow-bypass',
+      createdByUserId: 'user-bypass',
+      greeted: false,
+      archived: false,
+    });
+    repos.messages.push({
+      id: 'msg-user-fresh',
+      conversationId: conv.id,
+      organizationId: 'org-bypass',
+      role: AssistMessageRoleENUM.USER,
+      blocks: [{ kind: 'text', text: 'please fix my flow' }],
+      createdAt: new Date(Date.now() - 2000),
+      inputTokens: null,
+      outputTokens: null,
+      costUsd: null,
+      modelId: null,
+    });
+
+    const anthropicNoConsent = {
+      messages: {
+        stream: jest.fn()
+          // Single iteration: propose_flow_fix without any prior consent
+          .mockReturnValueOnce(proposeFixStream('call-fix-nc')),
+      },
+    };
+    spyBuildClient(localSvc, anthropicNoConsent);
+
+    proposeHandlerSpy.mockClear();
+    const sinkEvents: Array<{ type: string; [k: string]: unknown }> = [];
+    const sink = { events: sinkEvents, emit: (e: { type: string; [k: string]: unknown }) => sinkEvents.push(e), close: jest.fn() };
+
+    await localSvc.sendUserMessage('org-bypass', 'flow-bypass', 'user-bypass', { text: 'please fix my flow' }, sink);
+
+    // (1) A confirmation-required event MUST have been emitted (gate ran).
+    expect(sinkEvents.find((e) => e.type === 'confirmation-required')).toBeDefined();
+
+    // (2) Handler was NOT called — the turn suspended before invoking.
+    expect(proposeHandlerSpy).not.toHaveBeenCalled();
+
+    // (3) Turn ends with done (suspend path still finalizes cleanly).
     expect(sinkEvents.at(-1)?.type).toBe('done');
   });
 });
