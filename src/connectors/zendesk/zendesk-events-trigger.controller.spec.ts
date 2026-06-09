@@ -42,6 +42,7 @@ function makeTriggerRow(overrides: Partial<Trigger> = {}): Trigger {
     signingSecretRefId: SECRET_REF_ID,
     pollingSecretRefId: null,
     lastTriggeredAt: null,
+    nextFireAt: null,
     standardFields: {} as unknown as StandardFields,
     organization: {} as unknown as Relation<Organization>,
     flow: {} as unknown as Relation<Flow>,
