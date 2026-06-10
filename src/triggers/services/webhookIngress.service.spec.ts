@@ -3,6 +3,7 @@ import { Flow, FlowVersion, SecretRef, Trigger, WebhookDelivery, WebhookDelivery
 import type { Repository } from 'typeorm';
 import { WebhookIngressService, WebhookIngressArgs } from './webhookIngress.service.js';
 import type { VaultClient } from '../../secretRefs/services/vault.client.js';
+import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import type { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import type { TriggerSignatureService } from './triggerSignature.service.js';
 import type { WebhookDeliveryService } from './webhookDelivery.service.js';
@@ -26,6 +27,7 @@ function makeSvc(
     flowsRead: unknown;
     flowVersionsRead: unknown;
     vault: unknown;
+    secretRefService: unknown;
     enqueue: unknown;
     signatures: unknown;
     delivery: unknown;
@@ -45,6 +47,7 @@ function makeSvc(
     findOne: jest.fn().mockResolvedValue({ flowVersionId: 'fv-1', data: { nodes: [{ id: 'v-1' }] } }),
   };
   const vault = overrides.vault ?? { read: jest.fn() };
+  const secretRefService = overrides.secretRefService ?? { resolve: jest.fn() };
   const enqueue = overrides.enqueue ?? { enqueue: jest.fn().mockResolvedValue({ flowRunId: 'run-1' }) };
   const signatures = overrides.signatures ?? { verify: jest.fn().mockReturnValue({ ok: true }) };
   const delivery = overrides.delivery ?? { record: jest.fn().mockResolvedValue(undefined) };
@@ -60,6 +63,7 @@ function makeSvc(
       flowsRead as unknown as Repository<Flow>,
       flowVersionsRead as unknown as Repository<FlowVersion>,
       vault as unknown as VaultClient,
+      secretRefService as unknown as SecretRefService,
       enqueue as unknown as RunsEnqueueService,
       signatures as unknown as TriggerSignatureService,
       delivery as unknown as WebhookDeliveryService,
@@ -358,7 +362,7 @@ describe('WebhookIngressService — non-NONE strategy requires a secret (H7)', (
     const { svc } = makeSvc({
       triggersRead: { findOne: jest.fn().mockResolvedValue(nonNoneTrigger('sr-empty')) },
       secretRefsRead: { findOne: jest.fn().mockResolvedValue({ secretRefId: 'sr-empty', vaultPath: 'kf/data/x' }) },
-      vault: { read: jest.fn().mockResolvedValue('') },
+      secretRefService: { resolve: jest.fn().mockResolvedValue('') },
       signatures: { verify: verifyMock },
     });
     const err = await svc.ingress(baseArgs).catch((e: unknown) => e);
@@ -372,7 +376,7 @@ describe('WebhookIngressService — non-NONE strategy requires a secret (H7)', (
     const { svc } = makeSvc({
       triggersRead: { findOne: jest.fn().mockResolvedValue(nonNoneTrigger('sr-ok')) },
       secretRefsRead: { findOne: jest.fn().mockResolvedValue({ secretRefId: 'sr-ok', vaultPath: 'kf/data/x' }) },
-      vault: { read: jest.fn().mockResolvedValue('real-secret') },
+      secretRefService: { resolve: jest.fn().mockResolvedValue('real-secret') },
       signatures: { verify: verifyMock },
       enqueue: { enqueue: enqueueMock },
     });
@@ -541,7 +545,7 @@ describe('WebhookIngressService — disabled trigger enumeration prevention (W10
     const { svc } = makeSvc({
       triggersRead: { findOne: jest.fn().mockResolvedValue(trigger) },
       secretRefsRead: { findOne: jest.fn().mockResolvedValue({ secretRefId: 'sr-ok', vaultPath: 'kf/data/x', organizationId: 'org-1' }) },
-      vault: { read: jest.fn().mockResolvedValue('real-secret') },
+      secretRefService: { resolve: jest.fn().mockResolvedValue('real-secret') },
       signatures: { verify: verifyMock },
       delivery,
       events,

@@ -3,8 +3,9 @@ import * as http from 'node:http';
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { ConnectorAuthTypeENUM, ConnectorInstance, CredentialSchemaDTO, FlowRun, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
+import { ConnectorAuthTypeENUM, ConnectorInstance, CredentialSchemaDTO, FlowRun, SecretRef } from '@kineticflux/shared-dto';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
 import { isVaultField } from '../utils/vaultField.util.js';
 import { AdpProxyRequestDTO } from './adpProxy.request.dto.js';
@@ -285,6 +286,7 @@ export class AdpProxyService {
     @InjectRepository(SecretRef, 'read')
     private readonly secretRefRead: Repository<SecretRef>,
     private readonly vault: VaultClient,
+    private readonly secretRefService: SecretRefService,
     private readonly connectorRegistry: ConnectorRegistryService,
   ) {}
 
@@ -443,15 +445,12 @@ export class AdpProxyService {
       throw new NotFoundException(`SecretRef ${instance.secretRefId} for ConnectorInstance ${connectorInstanceId} not found`);
     }
 
+    // Decrypt via Phase-aware resolve — handles Phase 1 (plaintext KV) and
+    // Phase 2 (Transit-wrapped DEK + AES-GCM) so Phase-2 orgs' ADP credentials
+    // are not returned as raw ciphertext (XC-secrets-F1).
     let rawValue: string;
     try {
-      rawValue = await this.vault.read(secretRef.vaultPath, {
-        organizationId: instance.organizationId,
-        secretRefId: secretRef.secretRefId,
-        actorType: SecretAccessActorTypeENUM.SYSTEM,
-        actorId: 'adp-proxy',
-        source: SecretAccessSourceENUM.RUNNER,
-      });
+      rawValue = await this.secretRefService.resolve(instance.organizationId, instance.secretRefId!);
     } catch (err) {
       // Do NOT include the vault path or any credential material in the message.
       this.logger.error(`ADP proxy: failed to read Vault secret for ConnectorInstance ${connectorInstanceId}: ${(err as Error).message}`);

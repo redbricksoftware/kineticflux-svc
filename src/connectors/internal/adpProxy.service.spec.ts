@@ -160,6 +160,7 @@ type ServiceDeps = {
   instanceRead: { findOne: jest.Mock };
   secretRefRead: { findOne: jest.Mock };
   vault: { read: jest.Mock };
+  secretRefService: { resolve: jest.Mock };
   connectorRegistry: { getSchema: jest.Mock };
 };
 
@@ -169,6 +170,9 @@ function buildDeps(overrides: Partial<ServiceDeps> = {}): ServiceDeps {
     instanceRead: { findOne: jest.fn().mockResolvedValue(buildInstance()) },
     secretRefRead: { findOne: jest.fn().mockResolvedValue(buildSecretRef()) },
     vault: { read: jest.fn().mockResolvedValue(ADP_VAULT_PAYLOAD) },
+    // Phase-aware cred resolution (XC-secrets-F1 fix). vault.read is kept as
+    // a no-op because AdpProxyService no longer calls it for credentials.
+    secretRefService: { resolve: jest.fn().mockResolvedValue(ADP_VAULT_PAYLOAD) },
     connectorRegistry: { getSchema: jest.fn().mockReturnValue(MOCK_ADP_SCHEMA) },
     ...overrides,
   };
@@ -199,8 +203,10 @@ const { AdpProxyRequestDTO } = await import('./adpProxy.request.dto.js');
 
 function buildService(deps: ServiceDeps): InstanceType<typeof AdpProxyService> {
   // Construct without NestJS DI (the decorators only attach metadata; they
-  // don't change the constructor behaviour).
-  return new (AdpProxyService as new (...args: unknown[]) => InstanceType<typeof AdpProxyService>)(deps.flowRunRead, deps.instanceRead, deps.secretRefRead, deps.vault, deps.connectorRegistry);
+  // don't change the constructor behaviour). Constructor arg order must match
+  // AdpProxyService constructor: flowRunRead, instanceRead, secretRefRead,
+  // vault, secretRefService, connectorRegistry.
+  return new (AdpProxyService as new (...args: unknown[]) => InstanceType<typeof AdpProxyService>)(deps.flowRunRead, deps.instanceRead, deps.secretRefRead, deps.vault, deps.secretRefService, deps.connectorRegistry);
 }
 
 /** Build a valid AdpProxyRequestDTO spec. */
@@ -424,9 +430,9 @@ describe('AdpProxyService', () => {
   // ── No secret in error messages ─────────────────────────────────────────────
 
   describe('no secret in thrown errors', () => {
-    it('does not include clientSecret in the error when vault read fails', async () => {
+    it('does not include clientSecret in the error when secret resolution fails', async () => {
       const deps = buildDeps({
-        vault: { read: jest.fn().mockRejectedValue(new Error('Vault connection refused')) },
+        secretRefService: { resolve: jest.fn().mockRejectedValue(new Error('Vault connection refused')) },
       });
       const svc = buildService(deps);
 

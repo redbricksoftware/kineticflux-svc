@@ -3,8 +3,8 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import type { Request } from 'express';
 import { constantTimeStringEqual } from '@kineticflux/runner';
-import { SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretRef, Trigger } from '@kineticflux/shared-dto';
-import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { SecretRef, Trigger } from '@kineticflux/shared-dto';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 
 /** Request augmented by this guard with the resolved trigger + org id. */
 interface PollingRequest extends Request {
@@ -52,7 +52,7 @@ export class WebhookPollApiKeyGuard implements CanActivate {
   constructor(
     @InjectRepository(Trigger, 'read') private readonly triggers: Repository<Trigger>,
     @InjectRepository(SecretRef, 'read') private readonly secretRefs: Repository<SecretRef>,
-    private readonly vault: VaultClient,
+    private readonly secretRefService: SecretRefService,
   ) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
@@ -83,15 +83,12 @@ export class WebhookPollApiKeyGuard implements CanActivate {
       throw new UnauthorizedException({ error: 'polling_not_enabled' });
     }
 
+    // Phase-aware resolve: handles Phase 1 (plaintext) and Phase 2
+    // (Transit-wrapped DEK + AES-GCM) so Phase-2 orgs' polling API keys are
+    // not returned as raw ciphertext (XC-secrets-F1).
     let expected: string;
     try {
-      expected = await this.vault.read(ref.vaultPath, {
-        organizationId: trigger.organizationId,
-        secretRefId: ref.secretRefId,
-        actorType: SecretAccessActorTypeENUM.SYSTEM,
-        actorId: 'webhook-poll',
-        source: SecretAccessSourceENUM.SVC,
-      });
+      expected = await this.secretRefService.resolve(trigger.organizationId, ref.secretRefId);
     } catch (err) {
       this.logger.error(`Vault resolve failed for polling auth (trigger=${triggerId}): ${(err as Error).message}`);
       throw new InternalServerErrorException({ error: 'secret_resolve_failed' });

@@ -6,8 +6,6 @@ import {
   FlowVersion,
   RunStatusENUM,
   RunTriggerENUM,
-  SecretAccessActorTypeENUM,
-  SecretAccessSourceENUM,
   SecretRef,
   SignatureStrategyENUM,
   Trigger,
@@ -20,6 +18,7 @@ import { MoreThan, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { redactSignatureHeader } from '../../shared/webhook.util.js';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { TriggerSignatureService } from './triggerSignature.service.js';
 import { WebhookDeliveryService } from './webhookDelivery.service.js';
@@ -87,6 +86,7 @@ export class WebhookIngressService {
     @InjectRepository(Flow, 'read') private readonly flowsRead: Repository<Flow>,
     @InjectRepository(FlowVersion, 'read') private readonly flowVersionsRead: Repository<FlowVersion>,
     private readonly vault: VaultClient,
+    private readonly secretRefService: SecretRefService,
     private readonly enqueue: RunsEnqueueService,
     private readonly signatures: TriggerSignatureService,
     private readonly delivery: WebhookDeliveryService,
@@ -255,13 +255,10 @@ export class WebhookIngressService {
         });
         if (ref) {
           try {
-            secret = await this.vault.read(ref.vaultPath, {
-              organizationId: trigger.organizationId,
-              secretRefId: ref.secretRefId,
-              actorType: SecretAccessActorTypeENUM.SYSTEM,
-              actorId: 'webhook-ingress',
-              source: SecretAccessSourceENUM.SVC,
-            });
+            // Phase-aware resolve: handles Phase 1 (plaintext) and Phase 2
+            // (Transit-wrapped DEK + AES-GCM) so Phase-2 orgs' signing secrets
+            // are not returned as raw ciphertext (XC-secrets-F1).
+            secret = await this.secretRefService.resolve(trigger.organizationId, ref.secretRefId);
           } catch (err) {
             this.logger.error(`Failed to resolve trigger secret: ${(err as Error).message}`);
             await this.recordReject({

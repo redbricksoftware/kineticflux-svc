@@ -23,7 +23,7 @@ jestEsm.unstable_mockModule('@aws-sdk/client-s3', () => ({
   DeleteObjectCommand: jest.fn().mockImplementation((params: unknown) => ({ params })),
 }));
 
-const { VaultClient: VaultClientCls } = await import('../../secretRefs/services/vault.client.js');
+const { SecretRefService: SecretRefServiceCls } = await import('../../secretRefs/services/secretRef.service.js');
 const { SignedUrlService } = await import('./signed-url.service.js');
 
 const ORG_ID = 'aaaa0000-0000-0000-0000-000000000001';
@@ -62,15 +62,16 @@ describe('SignedUrlService', () => {
   let service: SignedUrlServiceType;
   let connectorInstanceRead: { findOne: jest.Mock };
   let secretRefRead: { findOne: jest.Mock };
-  let vault: { read: jest.Mock };
+  let secretRefService: { resolve: jest.Mock };
 
   beforeEach(async () => {
     connectorInstanceRead = { findOne: jest.fn() };
     secretRefRead = { findOne: jest.fn() };
-    vault = { read: jest.fn() };
+    // Phase-aware resolve mock — replaces the old vault.read mock (XC-secrets-F1).
+    secretRefService = { resolve: jest.fn() };
 
     const module = await Test.createTestingModule({
-      providers: [SignedUrlService, { provide: getRepositoryToken(ConnectorInstance, 'read'), useValue: connectorInstanceRead }, { provide: getRepositoryToken(SecretRef, 'read'), useValue: secretRefRead }, { provide: VaultClientCls, useValue: vault }],
+      providers: [SignedUrlService, { provide: getRepositoryToken(ConnectorInstance, 'read'), useValue: connectorInstanceRead }, { provide: getRepositoryToken(SecretRef, 'read'), useValue: secretRefRead }, { provide: SecretRefServiceCls, useValue: secretRefService }],
     }).compile();
 
     service = module.get<SignedUrlServiceType>(SignedUrlService);
@@ -88,7 +89,7 @@ describe('SignedUrlService', () => {
       vaultPath: 'kv/org/ci-0001/s3',
     });
 
-    vault.read.mockResolvedValue(JSON.stringify({ accessKeyId: 'AKIA123', secretAccessKey: 'secret456' }));
+    secretRefService.resolve.mockResolvedValue(JSON.stringify({ accessKeyId: 'AKIA123', secretAccessKey: 'secret456' }));
 
     getSignedUrl.mockClear();
   });
@@ -157,8 +158,8 @@ describe('SignedUrlService', () => {
       expect(result).toBeNull();
     });
 
-    it('returns null when vault read fails', async () => {
-      vault.read.mockRejectedValue(new Error('vault unavailable'));
+    it('returns null when Phase-aware resolve fails (XC-secrets-F1)', async () => {
+      secretRefService.resolve.mockRejectedValue(new Error('vault unavailable'));
       const result = await service.mint(ORG_ID, makeS3Artifact());
       expect(result).toBeNull();
     });

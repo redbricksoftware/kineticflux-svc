@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { ConnectorAuthTypeENUM, ConnectorInstance, CredentialSchemaDTO, FlowRun, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { isTransientMintError } from './mintErrorClassifier.js';
 import { isVaultField } from '../utils/vaultField.util.js';
 import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
@@ -1447,6 +1448,7 @@ export class ConnectorInstanceInternalService {
     @InjectRepository(SecretRef, 'read')
     private readonly secretRefRead: Repository<SecretRef>,
     private readonly vault: VaultClient,
+    private readonly secretRefService: SecretRefService,
     private readonly connectorRegistry: ConnectorRegistryService,
     private readonly marketoToken: MarketoTokenService,
     private readonly paypalToken: PaypalTokenService,
@@ -1581,16 +1583,13 @@ export class ConnectorInstanceInternalService {
       throw new NotFoundException(`SecretRef ${instance.secretRefId} for ConnectorInstance ${connectorInstanceId} not found`);
     }
 
-    // Decrypt from Vault (same flow for every auth-type)
+    // Decrypt from Vault — Phase-aware: routes through SecretRefService.resolve()
+    // which handles both Phase 1 (plaintext KV read) and Phase 2 (Transit-wrapped
+    // DEK + AES-GCM). Calling vault.read() directly would return ciphertext for
+    // Phase-2 orgs, causing JSON.parse to throw "is not valid JSON" (XC-secrets-F1).
     let rawValue: string;
     try {
-      rawValue = await this.vault.read(secretRef.vaultPath, {
-        organizationId: instance.organizationId,
-        secretRefId: secretRef.secretRefId,
-        actorType: SecretAccessActorTypeENUM.SYSTEM,
-        actorId: 'runner-credential-resolver',
-        source: SecretAccessSourceENUM.RUNNER,
-      });
+      rawValue = await this.secretRefService.resolve(instance.organizationId, instance.secretRefId!);
     } catch (err) {
       this.logger.error(`Failed to read Vault secret for ConnectorInstance ${connectorInstanceId}: ${(err as Error).message}`);
       throw err;

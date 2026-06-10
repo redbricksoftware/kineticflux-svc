@@ -2,8 +2,7 @@ import { NotFoundException, UnauthorizedException, InternalServerErrorException 
 import type { ExecutionContext } from '@nestjs/common';
 import type { Repository } from 'typeorm';
 import type { Trigger, SecretRef } from '@kineticflux/shared-dto';
-import { SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
-import type { VaultClient } from '../../secretRefs/services/vault.client.js';
+import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { WebhookPollApiKeyGuard } from './webhook-poll-api-key.guard.js';
 
 const FLOW_ID = '019e1711-ef2a-7935-9374-bb1d0389b913';
@@ -24,31 +23,27 @@ function mockCtx(headers: Record<string, string>, params: { flowId?: string; tri
   return { switchToHttp: () => ({ getRequest: (): GuardRequest => req }) } as unknown as ExecutionContext;
 }
 
-function buildGuard({ trigger, secretRef, vaultValue, vaultThrows }: { trigger: Partial<Trigger> | null; secretRef?: Partial<SecretRef> | null; vaultValue?: string; vaultThrows?: Error }) {
+function buildGuard({ trigger, secretRef, resolveValue, resolveThrows }: { trigger: Partial<Trigger> | null; secretRef?: Partial<SecretRef> | null; resolveValue?: string; resolveThrows?: Error }) {
   const triggers = { findOne: jest.fn().mockResolvedValue(trigger) } as unknown as Repository<Trigger>;
   const secretRefs = { findOne: jest.fn().mockResolvedValue(secretRef ?? null) } as unknown as Repository<SecretRef>;
-  const vault = { read: jest.fn(vaultThrows ? () => Promise.reject(vaultThrows) : () => Promise.resolve(vaultValue ?? '')) };
-  return { guard: new WebhookPollApiKeyGuard(triggers, secretRefs, vault as unknown as VaultClient), triggers, secretRefs, vault };
+  // Phase-aware resolve mock — replaces the old vault.read mock (XC-secrets-F1).
+  const secretRefService = {
+    resolve: jest.fn(resolveThrows ? () => Promise.reject(resolveThrows) : () => Promise.resolve(resolveValue ?? '')),
+  } as unknown as SecretRefService;
+  return { guard: new WebhookPollApiKeyGuard(triggers, secretRefs, secretRefService), triggers, secretRefs, secretRefService };
 }
 
 describe('WebhookPollApiKeyGuard', () => {
-  it('passes when X-Api-Key matches the vault plaintext (polling ref)', async () => {
-    const { guard, vault } = buildGuard({
+  it('passes when X-Api-Key matches the Phase-aware resolved secret (polling ref) — XC-secrets-F1', async () => {
+    const { guard, secretRefService } = buildGuard({
       trigger: { triggerId: TRIGGER_ID, flowId: FLOW_ID, organizationId: ORG_ID, pollingSecretRefId: 'poll-ref-1', signingSecretRefId: 'sign-ref-1' },
       secretRef: { secretRefId: 'poll-ref-1', organizationId: ORG_ID, vaultPath: 'vault/path' },
-      vaultValue: SECRET,
+      resolveValue: SECRET,
     });
     const ctx = mockCtx({ 'x-api-key': SECRET });
     await expect(guard.canActivate(ctx)).resolves.toBe(true);
-    expect(vault.read).toHaveBeenCalledWith(
-      'vault/path',
-      expect.objectContaining({
-        organizationId: ORG_ID,
-        actorType: SecretAccessActorTypeENUM.SYSTEM,
-        actorId: 'webhook-poll',
-        source: SecretAccessSourceENUM.SVC,
-      }),
-    );
+    // Phase-aware resolve must be called with (organizationId, secretRefId) — NOT vault.read.
+    expect(secretRefService.resolve).toHaveBeenCalledWith(ORG_ID, 'poll-ref-1');
     const req = ctx.switchToHttp().getRequest<GuardRequest>();
     expect(req.organizationId).toBe(ORG_ID);
     expect(req.trigger?.triggerId).toBe(TRIGGER_ID);
@@ -82,11 +77,11 @@ describe('WebhookPollApiKeyGuard', () => {
     await expect(guard.canActivate(mockCtx({ 'x-api-key': SECRET }))).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
-  it('throws 500 secret_resolve_failed when vault read rejects', async () => {
+  it('throws 500 secret_resolve_failed when Phase-aware resolve rejects', async () => {
     const { guard } = buildGuard({
       trigger: { triggerId: TRIGGER_ID, flowId: FLOW_ID, organizationId: ORG_ID, pollingSecretRefId: 'poll-ref-1' },
       secretRef: { secretRefId: 'poll-ref-1', organizationId: ORG_ID, vaultPath: 'vault/path' },
-      vaultThrows: new Error('vault unreachable'),
+      resolveThrows: new Error('vault unreachable'),
     });
     await expect(guard.canActivate(mockCtx({ 'x-api-key': SECRET }))).rejects.toBeInstanceOf(InternalServerErrorException);
   });
@@ -95,7 +90,7 @@ describe('WebhookPollApiKeyGuard', () => {
     const { guard } = buildGuard({
       trigger: { triggerId: TRIGGER_ID, flowId: FLOW_ID, organizationId: ORG_ID, pollingSecretRefId: 'poll-ref-1' },
       secretRef: { secretRefId: 'poll-ref-1', organizationId: ORG_ID, vaultPath: 'vault/path' },
-      vaultValue: SECRET,
+      resolveValue: SECRET,
     });
     await expect(guard.canActivate(mockCtx({}))).rejects.toMatchObject({ response: { error: 'missing_api_key' } });
   });
@@ -104,7 +99,7 @@ describe('WebhookPollApiKeyGuard', () => {
     const { guard } = buildGuard({
       trigger: { triggerId: TRIGGER_ID, flowId: FLOW_ID, organizationId: ORG_ID, pollingSecretRefId: 'poll-ref-1' },
       secretRef: { secretRefId: 'poll-ref-1', organizationId: ORG_ID, vaultPath: 'vault/path' },
-      vaultValue: SECRET,
+      resolveValue: SECRET,
     });
     await expect(guard.canActivate(mockCtx({ 'x-api-key': 'wrong' }))).rejects.toMatchObject({ response: { error: 'invalid_api_key' } });
   });
@@ -121,7 +116,7 @@ describe('WebhookPollApiKeyGuard', () => {
         config: { signatureHeader: 'X-Kf-Signature' },
       },
       secretRef: { secretRefId: 'poll-ref-1', organizationId: ORG_ID, vaultPath: 'vault/path' },
-      vaultValue: SECRET,
+      resolveValue: SECRET,
     });
     await expect(guard.canActivate(mockCtx({ 'x-kf-signature': SECRET }))).rejects.toMatchObject({
       response: { error: 'missing_api_key' },
@@ -141,7 +136,7 @@ describe('WebhookPollApiKeyGuard', () => {
         pollingSecretRefId: 'poll-ref',
       },
       secretRef: { secretRefId: 'poll-ref', organizationId: ORG_ID, vaultPath: 'vault/polling' },
-      vaultValue: POLLING, // vault returns the POLLING plaintext for poll-ref
+      resolveValue: POLLING, // resolve returns the POLLING plaintext for poll-ref
     });
     // Caller still has only the signing secret — must fail.
     await expect(guard.canActivate(mockCtx({ 'x-api-key': SIGNING }))).rejects.toMatchObject({

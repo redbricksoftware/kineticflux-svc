@@ -1,8 +1,9 @@
 import type { Repository } from 'typeorm';
 import { BadRequestException, Logger, NotFoundException } from '@nestjs/common';
-import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, FlowRun, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM, StandardFields } from '@kineticflux/shared-dto';
+import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, FlowRun, SecretRef, StandardFields } from '@kineticflux/shared-dto';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { ConnectorInstanceInternalService, SUPPORTED_AUTH_TYPES } from './connectorInstanceInternal.service.js';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
 import { MarketoTokenService } from '../services/marketoToken.service.js';
 import { PaypalTokenService } from '../services/paypalToken.service.js';
@@ -224,7 +225,15 @@ function build(
   const secretRefFindOne = jest.fn().mockResolvedValue(secretRef);
   const secretRefRead = { findOne: secretRefFindOne } as unknown as Repository<SecretRef>;
 
-  const vaultReadFn = vaultError ? jest.fn().mockRejectedValue(vaultError) : jest.fn().mockResolvedValue(vaultValue);
+  // SecretRefService.resolve() is now the canonical Phase-aware decrypt path
+  // (XC-secrets-F1 fix). Mock it at the service boundary; vault.read is no
+  // longer called for cred resolution.
+  const secretRefResolveFn = vaultError ? jest.fn().mockRejectedValue(vaultError) : jest.fn().mockResolvedValue(vaultValue);
+  const secretRefService = { resolve: secretRefResolveFn } as unknown as SecretRefService;
+
+  // VaultClient is still needed for token-refresh write-back paths (OAuth2
+  // refresh — vault.write called by materialise*OAuth2 methods).
+  const vaultReadFn = jest.fn().mockResolvedValue(vaultValue);
   const vaultWriteFn = jest.fn().mockResolvedValue(undefined);
   const vault = { read: vaultReadFn, write: vaultWriteFn } as unknown as VaultClient;
 
@@ -275,6 +284,7 @@ function build(
     instanceRead,
     secretRefRead,
     vault,
+    secretRefService,
     registry,
     marketoToken,
     paypalToken,
@@ -303,6 +313,7 @@ function build(
     vault,
     instanceFindOne,
     secretRefFindOne,
+    secretRefResolveFn,
     vaultReadFn,
     vaultWriteFn,
     microsoftRefreshFn,
@@ -380,25 +391,20 @@ describe('ConnectorInstanceInternalService', () => {
       // The instance still points at the ref, but the ref is inactive — the
       // isActive:true filter makes findOne return null, so resolve must 404
       // rather than decrypt a retired secret.
-      const { svc, secretRefFindOne, vaultReadFn } = build({ secretRef: null });
+      const { svc, secretRefFindOne, secretRefResolveFn } = build({ secretRef: null });
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(NotFoundException);
       expect(secretRefFindOne).toHaveBeenCalledWith(expect.objectContaining({ where: { secretRefId: SECRET_REF_ID, organizationId: ORG_ID, isActive: true } }));
-      expect(vaultReadFn).not.toHaveBeenCalled();
+      expect(secretRefResolveFn).not.toHaveBeenCalled();
     });
 
-    it('calls vault.read with RUNNER source and SYSTEM actor', async () => {
-      const { svc, vaultReadFn } = build();
+    it('routes cred resolution through SecretRefService.resolve (Phase-aware) — XC-secrets-F1', async () => {
+      // After the fix, credential reads go through secretRefService.resolve()
+      // which handles both Phase 1 (plaintext KV) and Phase 2 (AES-GCM ciphertext).
+      // Calling vault.read() directly bypassed Phase 2 and returned ciphertext.
+      const { svc, secretRefResolveFn } = build();
       await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
-      expect(vaultReadFn).toHaveBeenCalledWith(
-        VAULT_PATH,
-        expect.objectContaining({
-          actorType: SecretAccessActorTypeENUM.SYSTEM,
-          source: SecretAccessSourceENUM.RUNNER,
-          organizationId: ORG_ID,
-          secretRefId: SECRET_REF_ID,
-        }),
-      );
+      expect(secretRefResolveFn).toHaveBeenCalledWith(ORG_ID, SECRET_REF_ID);
     });
 
     // --- not found / disabled ---
@@ -726,12 +732,12 @@ describe('ConnectorInstanceInternalService', () => {
 
     it('rejects on authType BEFORE any Vault read — the cert/key/secret are never even fetched on the resolve path', async () => {
       const instance = buildAdpInstance();
-      const { svc, vaultReadFn } = build({ instance, vaultValue: ADP_VAULT_OK });
+      const { svc, secretRefResolveFn } = build({ instance, vaultValue: ADP_VAULT_OK });
 
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toThrow(/not supported for connector authType='MTLS_OAUTH2'/);
       // The SUPPORTED_AUTH_TYPES gate throws before the SecretRef/Vault lookup,
-      // so the ADP secrets are never read out of Vault on this path.
-      expect(vaultReadFn).not.toHaveBeenCalled();
+      // so the ADP secrets are never resolved on this path.
+      expect(secretRefResolveFn).not.toHaveBeenCalled();
     });
   });
 
@@ -755,7 +761,7 @@ describe('ConnectorInstanceInternalService', () => {
 
     it('returns a generic_http NONE envelope WITHOUT touching Vault (secretRefId=null path)', async () => {
       const instance = buildHttpInstance(ConnectorAuthTypeENUM.NONE, { secretRefId: null });
-      const { svc, vaultReadFn } = build({ instance, secretRef: null });
+      const { svc, secretRefResolveFn } = build({ instance, secretRef: null });
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(result).toMatchObject({
@@ -763,7 +769,7 @@ describe('ConnectorInstanceInternalService', () => {
         authType: ConnectorAuthTypeENUM.NONE,
         creds: {},
       });
-      expect(vaultReadFn).not.toHaveBeenCalled();
+      expect(secretRefResolveFn).not.toHaveBeenCalled();
     });
 
     it('returns a generic_http BEARER envelope with {token}', async () => {
@@ -1127,14 +1133,14 @@ describe('ConnectorInstanceInternalService', () => {
 
     it('returns an OLLAMA_CONNECTION envelope WITHOUT touching Vault (secretRefId=null path)', async () => {
       const instance = buildOllamaInstance();
-      const { svc, vaultReadFn, secretRefFindOne } = build({ instance, secretRef: null });
+      const { svc, secretRefResolveFn, secretRefFindOne } = build({ instance, secretRef: null });
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(result).toMatchObject({
         authType: ConnectorAuthTypeENUM.OLLAMA_CONNECTION,
         creds: { baseUrl: 'http://localhost:11434' },
       });
-      expect(vaultReadFn).not.toHaveBeenCalled();
+      expect(secretRefResolveFn).not.toHaveBeenCalled();
       expect(secretRefFindOne).not.toHaveBeenCalled();
     });
 

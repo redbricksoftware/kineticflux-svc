@@ -4,10 +4,10 @@ import { Repository } from 'typeorm';
 import { DeleteObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { GetObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { ConnectorInstance, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
+import { ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
 import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
-import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { PLATFORM_S3_SENTINEL } from '../artifact.constants.js';
 
 /**
@@ -53,7 +53,7 @@ export class SignedUrlService implements OnModuleDestroy {
     private readonly connectorInstanceRead: Repository<ConnectorInstance>,
     @InjectRepository(SecretRef, 'read')
     private readonly secretRefRead: Repository<SecretRef>,
-    private readonly vault: VaultClient,
+    private readonly secretRefService: SecretRefService,
   ) {}
 
   onModuleDestroy(): void {
@@ -204,13 +204,10 @@ export class SignedUrlService implements OnModuleDestroy {
     }
 
     try {
-      const rawValue = await this.vault.read(secretRef.vaultPath, {
-        organizationId: orgId,
-        secretRefId: secretRef.secretRefId,
-        actorType: SecretAccessActorTypeENUM.SYSTEM,
-        actorId: 'artifact-signed-url',
-        source: SecretAccessSourceENUM.SVC,
-      });
+      // Phase-aware resolve: handles Phase 1 (plaintext) and Phase 2
+      // (Transit-wrapped DEK + AES-GCM) so Phase-2 orgs' S3 credentials are
+      // not returned as raw ciphertext (XC-secrets-F1).
+      const rawValue = await this.secretRefService.resolve(orgId, secretRef.secretRefId);
 
       // Expect JSON string: { "accessKeyId": "...", "secretAccessKey": "..." }
       const parsed = JSON.parse(rawValue) as Record<string, unknown>;
