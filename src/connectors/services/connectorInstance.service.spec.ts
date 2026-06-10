@@ -105,6 +105,17 @@ jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
   parseWebhookTimestamp: jest.fn().mockReturnValue(Date.now()),
 }));
 
+// Mock node:dns/promises so enforceMongoConnectionStringSsrfGuard's SRV resolution
+// path (mongodb+srv://) can be exercised in unit tests without real DNS queries.
+// Default: resolveSrv resolves to an empty array (no SRV targets) so existing
+// tests that don't care about SRV are unaffected.
+// Tests that verify the SRV SSRF guard must override with mockResolvedValueOnce.
+const mockResolveSrv = jest.fn().mockResolvedValue([]);
+jestEsm.unstable_mockModule('node:dns/promises', () => ({
+  resolveSrv: mockResolveSrv,
+  default: { resolveSrv: mockResolveSrv },
+}));
+
 const { ConnectorInstanceService, parseHostPort, parseMongoConnectionHosts } = await import('./connectorInstance.service.js');
 
 const SFTP_CONNECTOR_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
@@ -3353,6 +3364,10 @@ describe('schema-registered host/URL SSRF guards (svc validate gate)', () => {
     assertPublicUrlAsync.mockReset();
     // enforceUrlSsrfGuard uses assertPublicUrlSync in non-production. Reset both.
     assertPublicUrlSync.mockReset();
+    // Reset the SRV mock: default to empty array (no SRV targets) so existing
+    // tests that use mongodb:// (not mongodb+srv://) are unaffected.
+    mockResolveSrv.mockReset();
+    mockResolveSrv.mockResolvedValue([]);
   });
 
   it('rejects a mongodb connectionString whose host resolves to a private/metadata address', async () => {
@@ -3485,6 +3500,118 @@ describe('schema-registered host/URL SSRF guards (svc validate gate)', () => {
       environment: ConnectorEnvironmentENUM.PRODUCTION,
     };
     await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  // ─── mongodb+srv:// SRV-target SSRF guard (runner-26-F1 / H27) ──────────────
+  // The seed host in a mongodb+srv:// URI may be public while SRV records for
+  // _mongodb._tcp.<seed> resolve to internal/metadata targets. The guard MUST
+  // resolve the SRV records and reject if any target resolves to a blocked address.
+
+  it('rejects mongodb+srv:// when the SRV target host resolves to a private address (link-local)', async () => {
+    // Seed host check passes (public), but the SRV target is an internal host
+    // that assertPublicUrlAsync will reject.
+    mockResolveSrv.mockResolvedValueOnce([
+      { name: 'internal.corp.example.com', port: 27017, priority: 0, weight: 0 },
+    ]);
+    assertPublicUrlAsync.mockImplementation((url: string) =>
+      url.includes('internal.corp.example.com') ? Promise.reject(new Error('host not allowed')) : Promise.resolve(undefined),
+    );
+    const connector = buildConnector({
+      connectorId: 'b1b1b1b1-srv1-srv1-srv1-b1b1b1b1b1b1',
+      vendor: 'mongodb',
+      authType: ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING],
+    });
+    const { svc, instanceWrite } = build([], [connector]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: connector.connectorId,
+      name: 'Mongo SRV',
+      credsJson: { connectionString: 'mongodb+srv://seed.example.com/db' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('rejects mongodb+srv:// when ANY SRV target is private (not just the first)', async () => {
+    // Two SRV targets; the second is private.
+    mockResolveSrv.mockResolvedValueOnce([
+      { name: 'public-node.example.com', port: 27017, priority: 0, weight: 10 },
+      { name: '169.254.169.254.evil.com', port: 27017, priority: 0, weight: 10 },
+    ]);
+    assertPublicUrlAsync.mockImplementation((url: string) =>
+      url.includes('169.254.169.254.evil.com') ? Promise.reject(new Error('host not allowed')) : Promise.resolve(undefined),
+    );
+    const connector = buildConnector({
+      connectorId: 'b2b2b2b2-srv2-srv2-srv2-b2b2b2b2b2b2',
+      vendor: 'mongodb',
+      authType: ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING],
+    });
+    const { svc, instanceWrite } = build([], [connector]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: connector.connectorId,
+      name: 'Mongo SRV multi',
+      credsJson: { connectionString: 'mongodb+srv://cluster.example.com/db' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('rejects mongodb+srv:// when resolveSrv itself fails (fail closed — SRV lookup error)', async () => {
+    // If DNS SRV lookup fails entirely, the guard must reject rather than pass
+    // (fail-closed). A network error / SERVFAIL is treated as a blocked host.
+    mockResolveSrv.mockRejectedValueOnce(new Error('ENOTFOUND'));
+    assertPublicUrlAsync.mockResolvedValue(undefined); // seed host check passes
+    const connector = buildConnector({
+      connectorId: 'b3b3b3b3-srv3-srv3-srv3-b3b3b3b3b3b3',
+      vendor: 'mongodb',
+      authType: ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING],
+    });
+    const { svc, instanceWrite } = build([], [connector]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: connector.connectorId,
+      name: 'Mongo SRV fail',
+      credsJson: { connectionString: 'mongodb+srv://unresolvable.example.com/db' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('allows mongodb+srv:// when seed and all SRV targets are public', async () => {
+    // Happy path: both seed check and SRV target checks pass.
+    mockResolveSrv.mockResolvedValueOnce([
+      { name: 'rs0-0.example.com', port: 27017, priority: 0, weight: 0 },
+      { name: 'rs0-1.example.com', port: 27017, priority: 0, weight: 0 },
+    ]);
+    assertPublicUrlAsync.mockResolvedValue(undefined); // all pass
+    const connector = buildConnector({
+      connectorId: 'b4b4b4b4-srv4-srv4-srv4-b4b4b4b4b4b4',
+      vendor: 'mongodb',
+      authType: ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING],
+    });
+    const { svc, instanceWrite, secretRefService } = build([], [connector]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    instanceWrite.create.mockImplementation((v: Partial<ConnectorInstance>) => v as ConnectorInstance);
+    instanceWrite.save.mockResolvedValue({
+      connectorInstanceId: INSTANCE_ID,
+      organizationId: ORG_A,
+      name: 'Mongo SRV ok',
+      connectorId: connector.connectorId,
+      secretRefId: SECRET_REF_ID,
+    } as ConnectorInstance);
+    (secretRefService.create as jest.Mock).mockResolvedValue({ secretRefId: SECRET_REF_ID });
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: connector.connectorId,
+      name: 'Mongo SRV ok',
+      credsJson: { connectionString: 'mongodb+srv://cluster.atlas.example.com/db' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    await expect(svc.create(ORG_A, dto, ACTOR)).resolves.toBeDefined();
   });
 
   it('rejects a kafka broker entry containing "@" (no userinfo allowed; fails closed)', async () => {

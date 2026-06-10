@@ -1,4 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { resolveSrv } from 'node:dns/promises';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import {
   AdpMTLSOAuth2CredentialsDTO,
@@ -2469,6 +2470,13 @@ export class ConnectorInstanceService {
    * URI (standard `mongodb://` allows a comma-separated replica-set host list;
    * `mongodb+srv://` a single host), so they must be parsed out before guarding.
    * An unparseable connection string is rejected rather than failing open.
+   *
+   * `mongodb+srv://` gap (runner-26-F1 / H27): for SRV URIs the seed host may be
+   * a public DNS name while the _mongodb._tcp.<seed> SRV records point to private
+   * or internal targets that the driver will actually dial. The guard MUST resolve
+   * the SRV record and validate EACH target hostname independently. Fail closed:
+   * if the SRV lookup itself fails (ENOTFOUND, SERVFAIL, timeout) the URI is
+   * rejected — an unresolvable SRV name cannot be trusted.
    */
   private async enforceMongoConnectionStringSsrfGuard(connectionString: unknown): Promise<void> {
     if (typeof connectionString !== 'string' || !connectionString) return;
@@ -2479,8 +2487,36 @@ export class ConnectorInstanceService {
         errors: [{ property: 'connectionString', constraints: { format: 'connectionString is not a valid MongoDB URI' } }],
       });
     }
+    // Guard every seed host (standard mongodb:// replica-set list, or the single
+    // mongodb+srv:// seed).
     for (const host of hosts) {
       await this.enforceHostSsrfGuard(host, 'MongoDB');
+    }
+
+    // SRV-target guard: mongodb+srv:// URIs nominate a seed host whose
+    // _mongodb._tcp SRV record carries the real target hosts. The seed may be a
+    // public cloud DNS name while the SRV targets resolve to private/internal
+    // addresses — guarding only the seed is insufficient (H27 / runner-26-F1).
+    const isSrv = /^mongodb\+srv:\/\//i.test(connectionString);
+    if (!isSrv) return;
+
+    // hosts[0] is the single seed host for mongodb+srv:// (parseMongoConnectionHosts
+    // returns a 1-element array for +srv URIs — no comma-separated list).
+    const seed = hosts[0];
+    const srvName = `_mongodb._tcp.${seed}`;
+    let srvRecords: Array<{ name: string; port: number; priority: number; weight: number }>;
+    try {
+      srvRecords = await resolveSrv(srvName);
+    } catch {
+      // Fail closed: an unresolvable SRV record is treated like a blocked host.
+      // Do NOT log the seed hostname — SSRF oracle risk.
+      throw new BadRequestException({
+        message: 'Invalid MongoDB credentials',
+        errors: [{ property: 'connectionString', constraints: { ssrf: 'connectionString SRV record could not be resolved; host not allowed' } }],
+      });
+    }
+    for (const record of srvRecords) {
+      await this.enforceHostSsrfGuard(record.name, 'MongoDB');
     }
   }
 
