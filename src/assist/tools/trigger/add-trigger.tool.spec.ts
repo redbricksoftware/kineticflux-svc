@@ -72,7 +72,11 @@ describe('add_trigger tool', () => {
     };
     expect(ctx.workingFlowData.nodes).toHaveLength(1);
     const data = ctx.workingFlowData.nodes[0].data as Record<string, unknown>;
-    expect(data).toMatchObject({ componentId: 'generic.schedule_trigger', mode: 'structured', frequency: 'weekly', atTime: '09:00', timezone: 'America/New_York' });
+    // FLAT schedule fields = the component's declared inputs only. NO `mode`
+    // key — it is not a declared input (would trip UNKNOWN_INPUT on save) and
+    // TriggerSyncService defaults absent mode to 'structured'.
+    expect(data).toMatchObject({ componentId: 'generic.schedule_trigger', frequency: 'weekly', atTime: '09:00', timezone: 'America/New_York' });
+    expect(data.mode).toBeUndefined();
     expect(data.daysOfWeek).toEqual(['MON', 'TUE', 'WED', 'THU', 'FRI']);
     expect(out.credentialsHint).toMatch(/publish/i);
     expect(out.credentialsHint).not.toMatch(/sk_|secret-value|[0-9a-f]{32}/i);

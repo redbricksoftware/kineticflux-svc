@@ -75,8 +75,12 @@ export const addTriggerTool: AssistToolDefinition<z.infer<typeof inputSchema>, z
         if (!args.schedule) {
           throw new Error('Schedule triggers require a `schedule` object (at least { frequency }).');
         }
-        // FLAT fields on node.data — TriggerSyncService normalizes these to nested config.
-        Object.assign(data, { mode: 'structured', ...args.schedule });
+        // FLAT fields on node.data — these are the schedule component's declared
+        // inputs (frequency/interval/atTime/daysOfWeek/dayOfMonth/timezone/
+        // overlapPolicy/priorityTier), so they pass FlowGraphValidator.validateStructure.
+        // Do NOT write `mode`: it is not a declared input (would trip UNKNOWN_INPUT
+        // on save/publish), and TriggerSyncService defaults absent mode to 'structured'.
+        Object.assign(data, { ...args.schedule });
       }
       const node: FlowNode = {
         id,
