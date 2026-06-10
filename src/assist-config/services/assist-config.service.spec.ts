@@ -270,6 +270,16 @@ describe('AssistConfigService.updateOrgConfig', () => {
     const dataSource = {
       transaction: jest.fn().mockImplementation((fn: (em: { save: jest.Mock }) => Promise<unknown>) => fn({ save: emSave })),
     };
+    // W0.12: SecretRefService mocks for Phase-aware create + update paths.
+    // create() simulates inserting the row outside the transaction (as the real impl does).
+    const secretRefCreateFn = jest.fn().mockImplementation((_orgId: string, dto: { name: string; kind: string; value: string }) =>
+      Promise.resolve({ secretRefId: 'new-ref', organizationId: orgId, name: dto.name, kind: dto.kind, vaultPath: `orgs/${orgId}/new-ref`, migrationState: 'PHASE2', wrappedDek: 'wrapped', isActive: true }),
+    );
+    const secretRefUpdateFn = jest.fn().mockResolvedValue(undefined);
+    const secretRefService: Partial<SecretRefService> = {
+      create: secretRefCreateFn as unknown as SecretRefService['create'],
+      update: secretRefUpdateFn as unknown as SecretRefService['update'],
+    };
     const svc = new AssistConfigService(
       null as unknown as Repository<AssistPlatformConfig>,
       null as unknown as Repository<AssistPlatformConfig>,
@@ -282,10 +292,10 @@ describe('AssistConfigService.updateOrgConfig', () => {
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
       dataSource as unknown as import('typeorm').DataSource,
-      null as unknown as SecretRefService,
+      secretRefService as unknown as SecretRefService,
     );
     (svc as unknown as { organizationRepo: unknown }).organizationRepo = organizationRepo;
-    return { svc, events, vault, orgRepoRead, secretRefRepoRead, organizationRepo, emSave, dataSource };
+    return { svc, events, vault, orgRepoRead, secretRefRepoRead, organizationRepo, emSave, dataSource, secretRefCreateFn, secretRefUpdateFn };
   }
 
   it('descent transition (PLATFORM_KEY → DISABLED) is allowed for org admin and emits mode.changed', async () => {
@@ -305,19 +315,22 @@ describe('AssistConfigService.updateOrgConfig', () => {
     await expect(svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { mode: AssistModeENUM.DISABLED, apiKey: 'sk-ant-1' })).rejects.toThrow(BadRequestException);
   });
 
-  it('first-time ORG_KEY: vault write + org mode + SecretRef + AssistOrgConfig all inside transaction', async () => {
-    const { svc, vault, emSave, dataSource } = buildSvc({ currentMode: AssistModeENUM.PLATFORM_KEY, existingOrgConfig: null, existingSecretRef: null });
+  it('first-time ORG_KEY: Phase-aware create (secretRefService.create) + org mode + AssistOrgConfig in transaction (W0.12)', async () => {
+    const { svc, vault, secretRefCreateFn, emSave, dataSource } = buildSvc({ currentMode: AssistModeENUM.PLATFORM_KEY, existingOrgConfig: null, existingSecretRef: null });
     await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {
       mode: AssistModeENUM.ORG_KEY,
       provider: AssistProviderENUM.ANTHROPIC,
       modelId: 'claude-opus-4-7',
       apiKey: 'sk-ant-1',
     });
-    expect(vault.write).toHaveBeenCalledWith(expect.stringContaining('assist/org/'), 'sk-ant-1', expect.any(Object));
+    // W0.12: vault.write is NO LONGER called directly — secretRefService.create() handles it Phase-aware.
+    expect(vault.write).not.toHaveBeenCalled();
+    expect(secretRefCreateFn).toHaveBeenCalledWith(orgId, expect.objectContaining({ value: 'sk-ant-1' }), actorUserId);
     // All DB writes happen inside the transaction (AS1 atomicity + Fix 7).
     expect(dataSource.transaction).toHaveBeenCalled();
-    // Organization (mode) + SecretRef + AssistOrgConfig = 3 saves inside the tx.
-    expect(emSave).toHaveBeenCalledTimes(3);
+    // Organization (mode) + AssistOrgConfig = 2 saves inside the tx.
+    // SecretRef row is created OUTSIDE the tx by secretRefService.create() — no em.save for it.
+    expect(emSave).toHaveBeenCalledTimes(2);
   });
 
   it('first-time ORG_KEY: pre-write reads use read replicas, not write repos (AS1 W10)', async () => {
@@ -333,12 +346,14 @@ describe('AssistConfigService.updateOrgConfig', () => {
     expect(secretRefRepoRead.findOne).not.toHaveBeenCalled();
   });
 
-  it('rotation: writes new value at existing SecretRef.vaultPath, no new SecretRef row', async () => {
+  it('rotation: Phase-aware update (secretRefService.update) — no new SecretRef row (W0.12)', async () => {
     const existingOrgConfig = { organizationId: orgId, apiKeySecretRefId: 'ref-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' } as AssistOrgConfig;
     const existingSecretRef = { secretRefId: 'ref-1', vaultPath: 'assist/org/orig' };
-    const { svc, vault, secretRefRepoRead, emSave } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig, existingSecretRef });
+    const { svc, vault, secretRefUpdateFn, secretRefRepoRead, emSave } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig, existingSecretRef });
     await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { apiKey: 'sk-ant-2' });
-    expect(vault.write).toHaveBeenCalledWith('assist/org/orig', 'sk-ant-2', expect.any(Object));
+    // W0.12: vault.write is NO LONGER called directly — secretRefService.update() handles it Phase-aware.
+    expect(vault.write).not.toHaveBeenCalled();
+    expect(secretRefUpdateFn).toHaveBeenCalledWith(orgId, 'ref-1', { value: 'sk-ant-2' }, actorUserId);
     // Read replica was queried for the existing SecretRef (rotation path).
     expect(secretRefRepoRead.findOne).toHaveBeenCalled();
     // No new SecretRef row — only the OrgConfig is saved inside the transaction.
@@ -346,20 +361,20 @@ describe('AssistConfigService.updateOrgConfig', () => {
     expect(emSave).toHaveBeenCalledTimes(1); // AssistOrgConfig only
   });
 
-  it('Fix 2: existing.apiKeySecretRefId set but SecretRef row missing (replica lag) — still INSERTs a new SecretRef', async () => {
+  it('Fix 2: existing.apiKeySecretRefId set but SecretRef row missing (replica lag) — creates new SecretRef via secretRefService.create (W0.12)', async () => {
     // OrgConfig says apiKeySecretRefId='ref-stale' but the SecretRef row is not
-    // found on the read replica. Without the secretRefIsNew flag, the old code
-    // gated INSERT on !existing.apiKeySecretRefId, which is false here, so it
-    // skipped the INSERT and saved an OrgConfig pointing at a never-persisted
-    // secretRefId (dangling FK). With the fix, secretRefIsNew=true drives the INSERT.
+    // found on the read replica. secretRefService.create() inserts the new row
+    // outside the transaction; secretRefIsNew=false so the tx saves only OrgConfig.
     const existingOrgConfig = { organizationId: orgId, apiKeySecretRefId: 'ref-stale', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' } as AssistOrgConfig;
     // SecretRef row is missing (null) — simulates replica lag.
-    const { svc, vault, emSave } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig, existingSecretRef: null });
+    const { svc, vault, secretRefCreateFn, emSave } = buildSvc({ currentMode: AssistModeENUM.ORG_KEY, existingOrgConfig, existingSecretRef: null });
     await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], { apiKey: 'sk-ant-new' });
-    expect(vault.write).toHaveBeenCalled();
-    // A new SecretRef must be INSERTed (Fix 2: secretRefIsNew flag).
-    // Plus the AssistOrgConfig update = 2 total em.save calls (no mode change).
-    expect(emSave).toHaveBeenCalledTimes(2);
+    // W0.12: vault.write is NO LONGER called directly.
+    expect(vault.write).not.toHaveBeenCalled();
+    expect(secretRefCreateFn).toHaveBeenCalled();
+    // secretRefService.create() inserts the SecretRef OUTSIDE the tx.
+    // The transaction only saves AssistOrgConfig update = 1 em.save call (no mode change).
+    expect(emSave).toHaveBeenCalledTimes(1);
   });
 
   it('Fix 7: non-ORG_KEY mode change (PLATFORM_KEY → DISABLED) saves org via organizationRepo, not transaction', async () => {

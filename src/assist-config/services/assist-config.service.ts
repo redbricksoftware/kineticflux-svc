@@ -212,35 +212,32 @@ export class AssistConfigService {
       const existing = await this.orgRepoRead.findOne({ where: { organizationId } });
       let secretRef = existing?.apiKeySecretRefId ? await this.secretRefRepoRead.findOne({ where: { secretRefId: existing.apiKeySecretRefId, organizationId } }) : null;
 
-      // Vault write is external (cannot participate in the DB transaction) and
+      // Secret write is external (cannot participate in the DB transaction) and
       // must happen before the DB writes so the secretRef row always points to
       // a valid vault path. Failure here aborts before any DB mutation.
       //
-      // Track secretRefIsNew separately from "existing.apiKeySecretRefId is null"
-      // so that a replica-lagged miss (existing row present but SecretRef row not
-      // found) still gates the INSERT correctly: we only INSERT when secretRef was
-      // CONSTRUCTED HERE (brand new), not when it was fetched from the DB.
+      // W0.12: route through SecretRefService (Phase-aware) instead of calling
+      // vault.write() directly so a Phase-2 org stores AES-GCM ciphertext and the
+      // row's migrationState/wrappedDek stay consistent.
+      //
+      // Track secretRefIsNew = false always for the NEW path because
+      // secretRefService.create() already inserts the SecretRef row — we must NOT
+      // re-insert it inside the transaction below.
       let secretRefIsNew = false;
       if (body.apiKey && (body.provider ?? existing?.provider) !== AssistProviderENUM.OLLAMA) {
         if (!secretRef) {
-          // Suffix-only path under the `secret/` KV mount.
-          const vaultPath = `assist/org/${organizationId}/${randomUUID()}`;
-          await this.vault.write(vaultPath, body.apiKey, {
+          // New SecretRef: secretRefService.create() handles both the Vault write
+          // and the row INSERT (Phase-aware). secretRefIsNew stays false because
+          // the row is already persisted by the time we enter the transaction.
+          secretRef = await this.secretRefService.create(
             organizationId,
-            actorType: SecretAccessActorTypeENUM.USER,
-            actorId: actorUserId,
-            source: SecretAccessSourceENUM.SVC,
-          });
-          // Capture the new path for use inside the transaction below.
-          secretRef = { secretRefId: uuidv7(), organizationId, name: '__assist_org_key__', kind: SecretKindENUM.API_KEY, vaultPath, isActive: true } as SecretRef;
-          secretRefIsNew = true;
+            { name: '__assist_org_key__', kind: SecretKindENUM.API_KEY, value: body.apiKey },
+            actorUserId,
+          );
+          // secretRefIsNew = false (intentional) — row already saved by create().
         } else {
-          await this.vault.write(secretRef.vaultPath, body.apiKey, {
-            organizationId,
-            actorType: SecretAccessActorTypeENUM.USER,
-            actorId: actorUserId,
-            source: SecretAccessSourceENUM.SVC,
-          });
+          // Existing SecretRef: Phase-aware value update (W0.12).
+          await this.secretRefService.update(organizationId, secretRef.secretRefId, { value: body.apiKey }, actorUserId);
         }
       }
 

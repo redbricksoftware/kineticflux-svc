@@ -44,6 +44,11 @@ function buildSvc({
   vaultDelete = jest.fn().mockResolvedValue(undefined),
   // Phase-aware resolve mock — replaces vault.read in the readUserKey path (XC-secrets-F1).
   secretRefResolve = jest.fn().mockResolvedValue('user-plaintext-key'),
+  // W0.12: Phase-aware create/update mocks — replace vault.write in upsertMyConfig.
+  secretRefCreate = jest.fn().mockImplementation((_orgId: string, dto: { name: string; kind: string; value: string }) =>
+    Promise.resolve({ secretRefId: 'new-ref', organizationId: orgId, name: dto.name, kind: dto.kind, vaultPath: `orgs/${orgId}/new-ref`, migrationState: 'PHASE2', wrappedDek: 'wrapped', isActive: true }),
+  ),
+  secretRefUpdate = jest.fn().mockResolvedValue(undefined),
   assistConfigResolveForOrg = jest.fn().mockResolvedValue({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-3', apiKey: 'org-key', baseUrl: null, source: 'org' }),
   orgAssistMode = AssistModeENUM.ORG_KEY as AssistModeENUM | null,
 }: {
@@ -53,6 +58,8 @@ function buildSvc({
   vaultWrite?: jest.Mock;
   vaultDelete?: jest.Mock;
   secretRefResolve?: jest.Mock;
+  secretRefCreate?: jest.Mock;
+  secretRefUpdate?: jest.Mock;
   assistConfigResolveForOrg?: jest.Mock;
   orgAssistMode?: AssistModeENUM | null;
 } = {}) {
@@ -71,8 +78,12 @@ function buildSvc({
     write: vaultWrite,
     delete: vaultDelete,
   };
-  // Phase-aware resolve service mock (XC-secrets-F1 — readUserKey now routes through this).
-  const secretRefService: Partial<SecretRefService> = { resolve: secretRefResolve };
+  // Phase-aware service mocks (XC-secrets-F1 resolve, W0.12 create+update).
+  const secretRefService: Partial<SecretRefService> = {
+    resolve: secretRefResolve,
+    create: secretRefCreate as unknown as SecretRefService['create'],
+    update: secretRefUpdate as unknown as SecretRefService['update'],
+  };
   const assistConfig: Partial<AssistConfigService> = {
     resolveForOrg: assistConfigResolveForOrg,
   };
@@ -98,7 +109,7 @@ function buildSvc({
     events as unknown as KFEventEmitterV2,
   );
 
-  return { svc, repo, repoRead, secretRefRepo, secretRefRepoRead, vault, secretRefService, assistConfig, emSave, dataSource, organizationRepoRead, events };
+  return { svc, repo, repoRead, secretRefRepo, secretRefRepoRead, vault, secretRefService, secretRefCreate, secretRefUpdate, assistConfig, emSave, dataSource, organizationRepoRead, events };
 }
 
 describe('AssistUserConfigService.resolveForUser', () => {
@@ -276,8 +287,8 @@ describe('AssistUserConfigService.getMyConfigView', () => {
 });
 
 describe('AssistUserConfigService.upsertMyConfig', () => {
-  it('writes to vault BEFORE db write and saves a SecretRef with the new apiKeySecretRefId', async () => {
-    const { svc, vault, emSave, dataSource } = buildSvc({ userConfig: null });
+  it('Phase-aware create (secretRefService.create) BEFORE db write, AssistUserConfig saved inside tx (W0.12)', async () => {
+    const { svc, vault, secretRefCreate, emSave, dataSource } = buildSvc({ userConfig: null });
 
     await svc.upsertMyConfig(orgId, userId, {
       provider: AssistProviderENUM.ANTHROPIC,
@@ -285,22 +296,15 @@ describe('AssistUserConfigService.upsertMyConfig', () => {
       apiKey: 'sk-ant-1',
     });
 
-    // vault.write called before the transaction
-    expect(vault.write).toHaveBeenCalledWith(
-      expect.stringContaining(`assist/user/${orgId}/${userId}/`),
-      'sk-ant-1',
-      expect.objectContaining({ actorType: 'USER', actorId: userId }),
-    );
+    // W0.12: vault.write is NO LONGER called directly — secretRefService.create() handles it Phase-aware.
+    expect(vault.write).not.toHaveBeenCalled();
+    expect(secretRefCreate).toHaveBeenCalledWith(orgId, expect.objectContaining({ value: 'sk-ant-1', name: '__assist_user_key__' }), userId);
     expect(dataSource.transaction).toHaveBeenCalled();
 
-    // SecretRef and AssistUserConfig both saved inside the tx
-    expect(emSave).toHaveBeenCalledTimes(2);
-    const secretRefCall = emSave.mock.calls[0];
-    // Second arg should have the SecretRef shape
-    const savedSecretRef = secretRefCall[1] as Record<string, unknown>;
-    expect(savedSecretRef).toMatchObject({ name: '__assist_user_key__', organizationId: orgId });
-
-    const configCall = emSave.mock.calls[1];
+    // W0.12: SecretRef is created OUTSIDE the tx by secretRefService.create() — no em.save for it.
+    // Only AssistUserConfig saved inside the tx = 1 em.save call.
+    expect(emSave).toHaveBeenCalledTimes(1);
+    const configCall = emSave.mock.calls[0];
     const savedConfig = configCall[1] as Record<string, unknown>;
     expect(savedConfig).toMatchObject({ organizationId: orgId, userId, provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' });
     expect(savedConfig['apiKeySecretRefId']).toBeTruthy();
@@ -318,22 +322,24 @@ describe('AssistUserConfigService.upsertMyConfig', () => {
     await expect(svc.upsertMyConfig(orgId, userId, { provider: AssistProviderENUM.ANTHROPIC, apiKey: 'sk-ant-1' })).rejects.toThrow(BadRequestException);
   });
 
-  it('rotates: writes new value at existing vault path, no new SecretRef row', async () => {
+  it('rotation: Phase-aware update (secretRefService.update), no new SecretRef row (W0.12)', async () => {
     const existingConfig = makeConfig({ apiKeySecretRefId: 'ref-existing' });
     const existingSecretRef = { secretRefId: 'ref-existing', vaultPath: 'assist/user/org/user/old-uuid', organizationId: orgId, isActive: true };
-    const { svc, vault, emSave } = buildSvc({ userConfig: existingConfig, secretRef: existingSecretRef });
+    const { svc, vault, secretRefUpdate, emSave } = buildSvc({ userConfig: existingConfig, secretRef: existingSecretRef });
 
     await svc.upsertMyConfig(orgId, userId, { apiKey: 'sk-ant-rotated' });
 
-    expect(vault.write).toHaveBeenCalledWith('assist/user/org/user/old-uuid', 'sk-ant-rotated', expect.any(Object));
+    // W0.12: vault.write is NO LONGER called directly — secretRefService.update() handles it Phase-aware.
+    expect(vault.write).not.toHaveBeenCalled();
+    expect(secretRefUpdate).toHaveBeenCalledWith(orgId, 'ref-existing', { value: 'sk-ant-rotated' }, userId);
     // Only AssistUserConfig saved inside the tx (no new SecretRef)
     expect(emSave).toHaveBeenCalledTimes(1);
     const savedConfig = emSave.mock.calls[0][1] as Record<string, unknown>;
     expect(savedConfig['apiKeySecretRefId']).toBe('ref-existing');
   });
 
-  it('does not write to vault for Ollama (keyless)', async () => {
-    const { svc, vault, emSave } = buildSvc({ userConfig: null });
+  it('does not write to vault or secretRefService for Ollama (keyless)', async () => {
+    const { svc, vault, secretRefCreate, secretRefUpdate, emSave } = buildSvc({ userConfig: null });
 
     await svc.upsertMyConfig(orgId, userId, {
       provider: AssistProviderENUM.OLLAMA,
@@ -342,6 +348,8 @@ describe('AssistUserConfigService.upsertMyConfig', () => {
     });
 
     expect(vault.write).not.toHaveBeenCalled();
+    expect(secretRefCreate).not.toHaveBeenCalled();
+    expect(secretRefUpdate).not.toHaveBeenCalled();
     expect(emSave).toHaveBeenCalledTimes(1); // only AssistUserConfig
   });
 

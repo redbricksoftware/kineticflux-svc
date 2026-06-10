@@ -228,11 +228,14 @@ function build(
   // SecretRefService.resolve() is now the canonical Phase-aware decrypt path
   // (XC-secrets-F1 fix). Mock it at the service boundary; vault.read is no
   // longer called for cred resolution.
+  // SecretRefService.update() is now the canonical Phase-aware write-back path
+  // (W0.12 fix). materialise*OAuth2 methods call it instead of vault.write.
   const secretRefResolveFn = vaultError ? jest.fn().mockRejectedValue(vaultError) : jest.fn().mockResolvedValue(vaultValue);
-  const secretRefService = { resolve: secretRefResolveFn } as unknown as SecretRefService;
+  const secretRefUpdateFn = jest.fn().mockResolvedValue(undefined);
+  const secretRefService = { resolve: secretRefResolveFn, update: secretRefUpdateFn } as unknown as SecretRefService;
 
-  // VaultClient is still needed for token-refresh write-back paths (OAuth2
-  // refresh — vault.write called by materialise*OAuth2 methods).
+  // VaultClient read is still needed for non-SecretRef paths (e.g., platform config).
+  // write is no longer called from materialise*OAuth2 methods after W0.12.
   const vaultReadFn = jest.fn().mockResolvedValue(vaultValue);
   const vaultWriteFn = jest.fn().mockResolvedValue(undefined);
   const vault = { read: vaultReadFn, write: vaultWriteFn } as unknown as VaultClient;
@@ -311,9 +314,11 @@ function build(
     instanceRead,
     secretRefRead,
     vault,
+    secretRefService,
     instanceFindOne,
     secretRefFindOne,
     secretRefResolveFn,
+    secretRefUpdateFn,
     vaultReadFn,
     vaultWriteFn,
     microsoftRefreshFn,
@@ -903,7 +908,7 @@ describe('ConnectorInstanceInternalService', () => {
 
     it('refreshes in svc and returns ONLY accessToken + non-secret ids (no clientSecret/refreshToken)', async () => {
       const instance = buildMicrosoftInstance('m365');
-      const { svc, microsoftRefreshFn, vaultWriteFn } = build({ instance, vaultValue: MS_VAULT });
+      const { svc, microsoftRefreshFn, secretRefUpdateFn } = build({ instance, vaultValue: MS_VAULT });
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       // svc performed the refresh with the Graph scope (m365 vendor).
@@ -922,9 +927,9 @@ describe('ConnectorInstanceInternalService', () => {
       expect(creds.clientSecret).toBeUndefined();
       expect(creds.refreshToken).toBeUndefined();
 
-      // Q2: the refreshed token + rotated refresh token + expiry were persisted.
-      expect(vaultWriteFn).toHaveBeenCalledTimes(1);
-      const writtenPayload = JSON.parse((vaultWriteFn.mock.calls[0] as unknown[])[1] as string) as Record<string, unknown>;
+      // Q2 (W0.12): write-back goes through secretRefService.update() (Phase-aware).
+      expect(secretRefUpdateFn).toHaveBeenCalledTimes(1);
+      const writtenPayload = JSON.parse(((secretRefUpdateFn.mock.calls[0] as unknown[])[2] as { value: string }).value) as Record<string, unknown>;
       expect(writtenPayload).toMatchObject({
         clientSecret: 'ms-secret',
         accessToken: 'fresh-ms-token',
@@ -942,11 +947,11 @@ describe('ConnectorInstanceInternalService', () => {
         refreshToken: 'rt-original',
         accessTokenExpiresAt: farFuture,
       });
-      const { svc, microsoftRefreshFn, vaultWriteFn } = build({ instance, vaultValue });
+      const { svc, microsoftRefreshFn, secretRefUpdateFn } = build({ instance, vaultValue });
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(microsoftRefreshFn).not.toHaveBeenCalled();
-      expect(vaultWriteFn).not.toHaveBeenCalled();
+      expect(secretRefUpdateFn).not.toHaveBeenCalled();
       expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('cached-valid-access');
     });
 
@@ -987,8 +992,9 @@ describe('ConnectorInstanceInternalService', () => {
 
     it('still resolves (does not throw) when the persist-write fails — in-memory token is returned', async () => {
       const instance = buildMicrosoftInstance('m365');
-      const { svc, vault } = build({ instance, vaultValue: MS_VAULT });
-      (vault.write as jest.Mock).mockRejectedValueOnce(new Error('vault_write_unavailable'));
+      const { svc, secretRefService } = build({ instance, vaultValue: MS_VAULT });
+      // W0.12: write-back now goes through secretRefService.update() not vault.write().
+      (secretRefService.update as jest.Mock).mockRejectedValueOnce(new Error('vault_write_unavailable'));
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
       expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('fresh-ms-token');
     });
@@ -1004,14 +1010,14 @@ describe('ConnectorInstanceInternalService', () => {
   describe('resolveCredentialsEnvelope (Google OAUTH2 — platform vs BYO)', () => {
     const SCOPES = ['https://www.googleapis.com/auth/gmail.readonly'];
 
-    it('platform-OAuth (no clientSecret stored): forwards refreshToken unchanged, no refresh, no Vault write', async () => {
+    it('platform-OAuth (no clientSecret stored): forwards refreshToken unchanged, no refresh, no write', async () => {
       const instance = buildGoogleInstance(); // metadata has grantedScopes, NO clientId
       const vaultValue = JSON.stringify({ refreshToken: 'rt-platform' });
-      const { svc, googleRefreshFn, vaultWriteFn } = build({ instance, vaultValue });
+      const { svc, googleRefreshFn, secretRefUpdateFn } = build({ instance, vaultValue });
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(googleRefreshFn).not.toHaveBeenCalled();
-      expect(vaultWriteFn).not.toHaveBeenCalled();
+      expect(secretRefUpdateFn).not.toHaveBeenCalled();
       expect(result).toMatchObject({
         authType: ConnectorAuthTypeENUM.GOOGLE_OAUTH2,
         creds: { refreshToken: 'rt-platform', grantedScopes: SCOPES },
@@ -1026,7 +1032,7 @@ describe('ConnectorInstanceInternalService', () => {
         metadata: { clientId: 'byo-client', grantedScopes: SCOPES },
       });
       const vaultValue = JSON.stringify({ refreshToken: 'rt-byo', clientSecret: 'g-secret' });
-      const { svc, googleRefreshFn, vaultWriteFn } = build({ instance, vaultValue });
+      const { svc, googleRefreshFn, secretRefUpdateFn } = build({ instance, vaultValue });
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       // svc performed the refresh with the user's client_id/secret + refresh token.
@@ -1043,10 +1049,10 @@ describe('ConnectorInstanceInternalService', () => {
       expect(creds.clientSecret).toBeUndefined();
       expect(creds.refreshToken).toBeUndefined();
 
-      // Persisted: clientSecret + refreshToken preserved untouched (Google does
-      // not rotate the refresh token), accessToken + expiry written.
-      expect(vaultWriteFn).toHaveBeenCalledTimes(1);
-      const writtenPayload = JSON.parse((vaultWriteFn.mock.calls[0] as unknown[])[1] as string) as Record<string, unknown>;
+      // Persisted (W0.12): clientSecret + refreshToken preserved untouched (Google does
+      // not rotate the refresh token), accessToken + expiry written via secretRefService.update().
+      expect(secretRefUpdateFn).toHaveBeenCalledTimes(1);
+      const writtenPayload = JSON.parse(((secretRefUpdateFn.mock.calls[0] as unknown[])[2] as { value: string }).value) as Record<string, unknown>;
       expect(writtenPayload).toMatchObject({
         clientSecret: 'g-secret',
         refreshToken: 'rt-byo',
@@ -1066,11 +1072,11 @@ describe('ConnectorInstanceInternalService', () => {
         accessToken: 'cached-valid-google',
         accessTokenExpiresAt: farFuture,
       });
-      const { svc, googleRefreshFn, vaultWriteFn } = build({ instance, vaultValue });
+      const { svc, googleRefreshFn, secretRefUpdateFn } = build({ instance, vaultValue });
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(googleRefreshFn).not.toHaveBeenCalled();
-      expect(vaultWriteFn).not.toHaveBeenCalled();
+      expect(secretRefUpdateFn).not.toHaveBeenCalled();
       expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('cached-valid-google');
     });
 
@@ -1106,8 +1112,9 @@ describe('ConnectorInstanceInternalService', () => {
         metadata: { clientId: 'byo-client', grantedScopes: SCOPES },
       });
       const vaultValue = JSON.stringify({ refreshToken: 'rt-byo', clientSecret: 'g-secret' });
-      const { svc, vault } = build({ instance, vaultValue });
-      (vault.write as jest.Mock).mockRejectedValueOnce(new Error('vault_write_unavailable'));
+      const { svc, secretRefService } = build({ instance, vaultValue });
+      // W0.12: write-back now goes through secretRefService.update() not vault.write().
+      (secretRefService.update as jest.Mock).mockRejectedValueOnce(new Error('vault_write_unavailable'));
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
       expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('fresh-google-token');
     });
@@ -1430,9 +1437,9 @@ describe('ConnectorInstanceInternalService', () => {
       }
     });
 
-    it('refreshes and writes the rotated refreshToken back to Vault', async () => {
+    it('refreshes and writes the rotated refreshToken back via secretRefService.update (W0.12)', async () => {
       const instance = buildJiraInstance();
-      const { svc, jiraRefreshFn, vaultWriteFn } = build({ instance, vaultValue: JIRA_VAULT });
+      const { svc, jiraRefreshFn, secretRefUpdateFn } = build({ instance, vaultValue: JIRA_VAULT });
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(jiraRefreshFn).toHaveBeenCalledWith({
@@ -1445,17 +1452,18 @@ describe('ConnectorInstanceInternalService', () => {
         creds: { cloudId: CLOUD_ID, accessToken: 'fresh-jira-token', refreshToken: 'rotated-jira-rt' },
       });
 
-      // Vault writeback: new accessToken + rotated refreshToken + expiry persisted.
-      expect(vaultWriteFn).toHaveBeenCalledTimes(1);
-      const writtenPayload = JSON.parse((vaultWriteFn.mock.calls[0] as unknown[])[1] as string) as Record<string, unknown>;
+      // Phase-aware writeback (W0.12): new tokens + expiry persisted via secretRefService.update().
+      expect(secretRefUpdateFn).toHaveBeenCalledTimes(1);
+      const writtenPayload = JSON.parse(((secretRefUpdateFn.mock.calls[0] as unknown[])[2] as { value: string }).value) as Record<string, unknown>;
       expect(writtenPayload).toMatchObject({ accessToken: 'fresh-jira-token', refreshToken: 'rotated-jira-rt' });
       expect(typeof writtenPayload.accessTokenExpiresAt).toBe('number');
     });
 
-    it('still resolves when the Vault persist-write fails (best-effort writeback)', async () => {
+    it('still resolves when the persist-write fails (best-effort writeback)', async () => {
       const instance = buildJiraInstance();
-      const { svc, vault } = build({ instance, vaultValue: JIRA_VAULT });
-      (vault.write as jest.Mock).mockRejectedValueOnce(new Error('vault_unavailable'));
+      const { svc, secretRefService } = build({ instance, vaultValue: JIRA_VAULT });
+      // W0.12: write-back now goes through secretRefService.update() not vault.write().
+      (secretRefService.update as jest.Mock).mockRejectedValueOnce(new Error('vault_unavailable'));
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
       expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('fresh-jira-token');
     });
@@ -1464,11 +1472,11 @@ describe('ConnectorInstanceInternalService', () => {
       delete process.env['JIRA_OAUTH_CLIENT_ID'];
       delete process.env['JIRA_OAUTH_CLIENT_SECRET'];
       const instance = buildJiraInstance();
-      const { svc, jiraRefreshFn, vaultWriteFn } = build({ instance, vaultValue: JIRA_VAULT });
+      const { svc, jiraRefreshFn, secretRefUpdateFn } = build({ instance, vaultValue: JIRA_VAULT });
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(jiraRefreshFn).not.toHaveBeenCalled();
-      expect(vaultWriteFn).not.toHaveBeenCalled();
+      expect(secretRefUpdateFn).not.toHaveBeenCalled();
       expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('old-jira-access');
       // A misconfigured deployment serving stale tokens must be visible in logs.
       expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(INSTANCE_ID));
@@ -1530,9 +1538,9 @@ describe('ConnectorInstanceInternalService', () => {
       }
     });
 
-    it('refreshes and writes the rotated refreshToken back to Vault', async () => {
+    it('refreshes and writes the rotated refreshToken back via secretRefService.update (W0.12)', async () => {
       const instance = buildQboInstance();
-      const { svc, quickbooksRefreshFn, vaultWriteFn } = build({ instance, vaultValue: QBO_VAULT });
+      const { svc, quickbooksRefreshFn, secretRefUpdateFn } = build({ instance, vaultValue: QBO_VAULT });
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(quickbooksRefreshFn).toHaveBeenCalledWith({
@@ -1545,16 +1553,17 @@ describe('ConnectorInstanceInternalService', () => {
         creds: { realmId: REALM_ID, accessToken: 'fresh-qbo-token', refreshToken: 'rotated-qbo-rt' },
       });
 
-      expect(vaultWriteFn).toHaveBeenCalledTimes(1);
-      const writtenPayload = JSON.parse((vaultWriteFn.mock.calls[0] as unknown[])[1] as string) as Record<string, unknown>;
+      expect(secretRefUpdateFn).toHaveBeenCalledTimes(1);
+      const writtenPayload = JSON.parse(((secretRefUpdateFn.mock.calls[0] as unknown[])[2] as { value: string }).value) as Record<string, unknown>;
       expect(writtenPayload).toMatchObject({ accessToken: 'fresh-qbo-token', refreshToken: 'rotated-qbo-rt' });
       expect(typeof writtenPayload.accessTokenExpiresAt).toBe('number');
     });
 
-    it('still resolves when Vault persist-write fails', async () => {
+    it('still resolves when persist-write fails', async () => {
       const instance = buildQboInstance();
-      const { svc, vault } = build({ instance, vaultValue: QBO_VAULT });
-      (vault.write as jest.Mock).mockRejectedValueOnce(new Error('vault_unavailable'));
+      const { svc, secretRefService } = build({ instance, vaultValue: QBO_VAULT });
+      // W0.12: write-back now goes through secretRefService.update() not vault.write().
+      (secretRefService.update as jest.Mock).mockRejectedValueOnce(new Error('vault_unavailable'));
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
       expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('fresh-qbo-token');
     });
@@ -1563,11 +1572,11 @@ describe('ConnectorInstanceInternalService', () => {
       delete process.env['QUICKBOOKS_OAUTH_CLIENT_ID'];
       delete process.env['QUICKBOOKS_OAUTH_CLIENT_SECRET'];
       const instance = buildQboInstance();
-      const { svc, quickbooksRefreshFn, vaultWriteFn } = build({ instance, vaultValue: QBO_VAULT });
+      const { svc, quickbooksRefreshFn, secretRefUpdateFn } = build({ instance, vaultValue: QBO_VAULT });
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(quickbooksRefreshFn).not.toHaveBeenCalled();
-      expect(vaultWriteFn).not.toHaveBeenCalled();
+      expect(secretRefUpdateFn).not.toHaveBeenCalled();
       expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('old-qbo-access');
       expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(INSTANCE_ID));
     });
@@ -1617,9 +1626,9 @@ describe('ConnectorInstanceInternalService', () => {
       }
     });
 
-    it('refreshes and writes the rotated refreshToken back to Vault', async () => {
+    it('refreshes and writes the rotated refreshToken back via secretRefService.update (W0.12)', async () => {
       const instance = buildZoomInstance();
-      const { svc, zoomRefreshFn, vaultWriteFn } = build({ instance, vaultValue: ZOOM_VAULT });
+      const { svc, zoomRefreshFn, secretRefUpdateFn } = build({ instance, vaultValue: ZOOM_VAULT });
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(zoomRefreshFn).toHaveBeenCalledWith({
@@ -1632,16 +1641,17 @@ describe('ConnectorInstanceInternalService', () => {
         creds: { userId: ZOOM_USER_ID, accountId: ZOOM_ACCOUNT_ID, accessToken: 'fresh-zoom-token', refreshToken: 'rotated-zoom-rt' },
       });
 
-      expect(vaultWriteFn).toHaveBeenCalledTimes(1);
-      const writtenPayload = JSON.parse((vaultWriteFn.mock.calls[0] as unknown[])[1] as string) as Record<string, unknown>;
+      expect(secretRefUpdateFn).toHaveBeenCalledTimes(1);
+      const writtenPayload = JSON.parse(((secretRefUpdateFn.mock.calls[0] as unknown[])[2] as { value: string }).value) as Record<string, unknown>;
       expect(writtenPayload).toMatchObject({ accessToken: 'fresh-zoom-token', refreshToken: 'rotated-zoom-rt' });
       expect(typeof writtenPayload.accessTokenExpiresAt).toBe('number');
     });
 
-    it('still resolves when Vault persist-write fails', async () => {
+    it('still resolves when persist-write fails', async () => {
       const instance = buildZoomInstance();
-      const { svc, vault } = build({ instance, vaultValue: ZOOM_VAULT });
-      (vault.write as jest.Mock).mockRejectedValueOnce(new Error('vault_unavailable'));
+      const { svc, secretRefService } = build({ instance, vaultValue: ZOOM_VAULT });
+      // W0.12: write-back now goes through secretRefService.update() not vault.write().
+      (secretRefService.update as jest.Mock).mockRejectedValueOnce(new Error('vault_unavailable'));
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
       expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('fresh-zoom-token');
     });
@@ -1650,11 +1660,11 @@ describe('ConnectorInstanceInternalService', () => {
       delete process.env['ZOOM_OAUTH_CLIENT_ID'];
       delete process.env['ZOOM_OAUTH_CLIENT_SECRET'];
       const instance = buildZoomInstance();
-      const { svc, zoomRefreshFn, vaultWriteFn } = build({ instance, vaultValue: ZOOM_VAULT });
+      const { svc, zoomRefreshFn, secretRefUpdateFn } = build({ instance, vaultValue: ZOOM_VAULT });
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(zoomRefreshFn).not.toHaveBeenCalled();
-      expect(vaultWriteFn).not.toHaveBeenCalled();
+      expect(secretRefUpdateFn).not.toHaveBeenCalled();
       expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('old-zoom-access');
       expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(INSTANCE_ID));
     });
@@ -1703,9 +1713,9 @@ describe('ConnectorInstanceInternalService', () => {
       }
     });
 
-    it('refreshes and writes the rotated refreshToken back to Vault', async () => {
+    it('refreshes and writes the rotated refreshToken back via secretRefService.update (W0.12)', async () => {
       const instance = buildXeroInstance();
-      const { svc, xeroRefreshFn, vaultWriteFn } = build({ instance, vaultValue: XERO_VAULT });
+      const { svc, xeroRefreshFn, secretRefUpdateFn } = build({ instance, vaultValue: XERO_VAULT });
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(xeroRefreshFn).toHaveBeenCalledWith({
@@ -1718,16 +1728,17 @@ describe('ConnectorInstanceInternalService', () => {
         creds: { tenantId: XERO_TENANT_ID, accessToken: 'fresh-xero-token', refreshToken: 'rotated-xero-rt' },
       });
 
-      expect(vaultWriteFn).toHaveBeenCalledTimes(1);
-      const writtenPayload = JSON.parse((vaultWriteFn.mock.calls[0] as unknown[])[1] as string) as Record<string, unknown>;
+      expect(secretRefUpdateFn).toHaveBeenCalledTimes(1);
+      const writtenPayload = JSON.parse(((secretRefUpdateFn.mock.calls[0] as unknown[])[2] as { value: string }).value) as Record<string, unknown>;
       expect(writtenPayload).toMatchObject({ accessToken: 'fresh-xero-token', refreshToken: 'rotated-xero-rt' });
       expect(typeof writtenPayload.accessTokenExpiresAt).toBe('number');
     });
 
-    it('still resolves when Vault persist-write fails', async () => {
+    it('still resolves when persist-write fails', async () => {
       const instance = buildXeroInstance();
-      const { svc, vault } = build({ instance, vaultValue: XERO_VAULT });
-      (vault.write as jest.Mock).mockRejectedValueOnce(new Error('vault_unavailable'));
+      const { svc, secretRefService } = build({ instance, vaultValue: XERO_VAULT });
+      // W0.12: write-back now goes through secretRefService.update() not vault.write().
+      (secretRefService.update as jest.Mock).mockRejectedValueOnce(new Error('vault_unavailable'));
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
       expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('fresh-xero-token');
     });
@@ -1736,11 +1747,11 @@ describe('ConnectorInstanceInternalService', () => {
       delete process.env['XERO_OAUTH_CLIENT_ID'];
       delete process.env['XERO_OAUTH_CLIENT_SECRET'];
       const instance = buildXeroInstance();
-      const { svc, xeroRefreshFn, vaultWriteFn } = build({ instance, vaultValue: XERO_VAULT });
+      const { svc, xeroRefreshFn, secretRefUpdateFn } = build({ instance, vaultValue: XERO_VAULT });
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
       expect(xeroRefreshFn).not.toHaveBeenCalled();
-      expect(vaultWriteFn).not.toHaveBeenCalled();
+      expect(secretRefUpdateFn).not.toHaveBeenCalled();
       expect((result as { creds: { accessToken: string } }).creds.accessToken).toBe('old-xero-access');
       expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(INSTANCE_ID));
     });

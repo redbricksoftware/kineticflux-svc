@@ -2142,13 +2142,10 @@ export class ConnectorInstanceInternalService {
       accessTokenExpiresAt,
     };
     try {
-      await this.vault.write(secretRef.vaultPath, JSON.stringify(updatedSecret), {
-        organizationId: instance.organizationId,
-        secretRefId: secretRef.secretRefId,
-        actorType: SecretAccessActorTypeENUM.SYSTEM,
-        actorId: 'runner-credential-resolver',
-        source: SecretAccessSourceENUM.RUNNER,
-      });
+      // Phase-aware write-back: routes through SecretRefService.update() so a
+      // Phase-2 org re-encrypts under the DEK+KEK chain instead of writing
+      // plaintext (W0.12 — write-side mirror of XC-secrets-F1).
+      await this.secretRefService.update(instance.organizationId, secretRef.secretRefId, { value: JSON.stringify(updatedSecret) }, 'system-oauth-refresh');
     } catch (err) {
       this.logger.warn(`Jira token refresh persisted-write failed for ConnectorInstance ${connectorInstanceId} (continuing with in-memory token): ${(err as Error).message}`);
     }
@@ -2199,13 +2196,8 @@ export class ConnectorInstanceInternalService {
       accessTokenExpiresAt,
     };
     try {
-      await this.vault.write(secretRef.vaultPath, JSON.stringify(updatedSecret), {
-        organizationId: instance.organizationId,
-        secretRefId: secretRef.secretRefId,
-        actorType: SecretAccessActorTypeENUM.SYSTEM,
-        actorId: 'runner-credential-resolver',
-        source: SecretAccessSourceENUM.RUNNER,
-      });
+      // Phase-aware write-back (W0.12).
+      await this.secretRefService.update(instance.organizationId, secretRef.secretRefId, { value: JSON.stringify(updatedSecret) }, 'system-oauth-refresh');
     } catch (err) {
       this.logger.warn(`Xero token refresh persisted-write failed for ConnectorInstance ${connectorInstanceId} (continuing with in-memory token): ${(err as Error).message}`);
     }
@@ -2257,13 +2249,8 @@ export class ConnectorInstanceInternalService {
       accessTokenExpiresAt,
     };
     try {
-      await this.vault.write(secretRef.vaultPath, JSON.stringify(updatedSecret), {
-        organizationId: instance.organizationId,
-        secretRefId: secretRef.secretRefId,
-        actorType: SecretAccessActorTypeENUM.SYSTEM,
-        actorId: 'runner-credential-resolver',
-        source: SecretAccessSourceENUM.RUNNER,
-      });
+      // Phase-aware write-back (W0.12).
+      await this.secretRefService.update(instance.organizationId, secretRef.secretRefId, { value: JSON.stringify(updatedSecret) }, 'system-oauth-refresh');
     } catch (err) {
       this.logger.warn(`QuickBooks token refresh persisted-write failed for ConnectorInstance ${connectorInstanceId} (continuing with in-memory token): ${(err as Error).message}`);
     }
@@ -2347,13 +2334,8 @@ export class ConnectorInstanceInternalService {
       accessTokenExpiresAt,
     };
     try {
-      await this.vault.write(secretRef.vaultPath, JSON.stringify(updatedSecret), {
-        organizationId: instance.organizationId,
-        secretRefId: secretRef.secretRefId,
-        actorType: SecretAccessActorTypeENUM.SYSTEM,
-        actorId: 'runner-credential-resolver',
-        source: SecretAccessSourceENUM.RUNNER,
-      });
+      // Phase-aware write-back (W0.12).
+      await this.secretRefService.update(instance.organizationId, secretRef.secretRefId, { value: JSON.stringify(updatedSecret) }, 'system-oauth-refresh');
     } catch (err) {
       this.logger.warn(`Zoom token refresh persisted-write failed for ConnectorInstance ${connectorInstanceId} (continuing with in-memory token): ${(err as Error).message}`);
     }
@@ -2672,13 +2654,8 @@ export class ConnectorInstanceInternalService {
       accessTokenExpiresAt,
     };
     try {
-      await this.vault.write(secretRef.vaultPath, JSON.stringify(updatedSecret), {
-        organizationId: instance.organizationId,
-        secretRefId: secretRef.secretRefId,
-        actorType: SecretAccessActorTypeENUM.SYSTEM,
-        actorId: 'runner-credential-resolver',
-        source: SecretAccessSourceENUM.RUNNER,
-      });
+      // Phase-aware write-back (W0.12).
+      await this.secretRefService.update(instance.organizationId, secretRef.secretRefId, { value: JSON.stringify(updatedSecret) }, 'system-oauth-refresh');
     } catch (err) {
       this.logger.warn(`Google BYO token refresh persisted-write failed for ConnectorInstance ${connectorInstanceId} (continuing with in-memory token): ${(err as Error).message}`);
     }
@@ -2992,13 +2969,8 @@ export class ConnectorInstanceInternalService {
       accessTokenExpiresAt,
     };
     try {
-      await this.vault.write(secretRef.vaultPath, JSON.stringify(updatedSecret), {
-        organizationId: instance.organizationId,
-        secretRefId: secretRef.secretRefId,
-        actorType: SecretAccessActorTypeENUM.SYSTEM,
-        actorId: 'runner-credential-resolver',
-        source: SecretAccessSourceENUM.RUNNER,
-      });
+      // Phase-aware write-back (W0.12).
+      await this.secretRefService.update(instance.organizationId, secretRef.secretRefId, { value: JSON.stringify(updatedSecret) }, 'system-oauth-refresh');
     } catch (err) {
       this.logger.warn(`Microsoft token refresh persisted-write failed for ConnectorInstance ${connectorInstanceId} (continuing with in-memory token): ${(err as Error).message}`);
     }

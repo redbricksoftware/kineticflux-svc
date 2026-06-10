@@ -1,7 +1,6 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
-import { randomUUID } from 'node:crypto';
 import {
   AssistModeENUM,
   AssistProviderENUM,
@@ -10,7 +9,6 @@ import {
   SecretAccessSourceENUM,
   SecretKindENUM,
   SecretRef,
-  uuidv7,
 } from '@kineticflux/shared-dto';
 import type { AssistUserConfigViewDTO, UpdateAssistUserConfigDTO } from '@kineticflux/shared-dto/assist/assistUserConfig.dto';
 import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
@@ -116,34 +114,25 @@ export class AssistUserConfigService {
         : null;
 
       if (existingSecretRef) {
-        // Rotate: write the new key value at the same vault path.
-        await this.vault.write(existingSecretRef.vaultPath, body.apiKey, {
-          organizationId: orgId,
-          actorType: SecretAccessActorTypeENUM.USER,
-          actorId: userId,
-          source: SecretAccessSourceENUM.SVC,
-        });
+        // Rotate: Phase-aware value update — W0.12 fix. Routes through
+        // SecretRefService.update() so a Phase-2 org re-encrypts under the
+        // DEK+KEK chain instead of writing plaintext.
+        await this.secretRefService.update(orgId, existingSecretRef.secretRefId, { value: body.apiKey }, userId);
         apiKeySecretRefId = existingSecretRef.secretRefId;
         secretRef = existingSecretRef;
       } else {
-        // New key: create a new vault path and SecretRef row.
-        const vaultPath = `assist/user/${orgId}/${userId}/${randomUUID()}`;
-        await this.vault.write(vaultPath, body.apiKey, {
-          organizationId: orgId,
-          actorType: SecretAccessActorTypeENUM.USER,
-          actorId: userId,
-          source: SecretAccessSourceENUM.SVC,
-        });
-        secretRef = {
-          secretRefId: uuidv7(),
-          organizationId: orgId,
-          name: '__assist_user_key__',
-          kind: SecretKindENUM.API_KEY,
-          vaultPath,
-          isActive: true,
-        } as SecretRef;
-        secretRefIsNew = true;
-        apiKeySecretRefId = secretRef.secretRefId;
+        // New key: Phase-aware create — W0.12 fix. Routes through
+        // SecretRefService.create() which handles both the Vault write and the
+        // row INSERT (Phase-aware). secretRefIsNew stays false because the row
+        // is already persisted by create() — must NOT re-insert in the tx below.
+        const created = await this.secretRefService.create(
+          orgId,
+          { name: '__assist_user_key__', kind: SecretKindENUM.API_KEY, value: body.apiKey },
+          userId,
+        );
+        secretRef = created;
+        // secretRefIsNew = false (intentional) — row already saved by create().
+        apiKeySecretRefId = created.secretRefId;
       }
     }
 

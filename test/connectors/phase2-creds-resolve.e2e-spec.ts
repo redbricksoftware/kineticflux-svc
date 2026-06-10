@@ -305,15 +305,17 @@ describeVault('XC-secrets-F1 Suite B: Assist org-key Phase-2 resolve (e2e)', () 
     expect(res.status).toBe(200);
 
     // Verify the AssistOrgConfig row was created with a SecretRef.
-    // Note: the assist-config PATCH write path uses vault.write (Phase-1 plain KV write)
-    // which is tracked separately as W0.12. The SecretRef starts as PHASE1 here.
-    // When the migration sweep runs (production), it will be promoted to PHASE2, and
-    // that is when the XC-secrets-F1 bug would surface on the read side.
+    // W0.12 fix: the assist-config PATCH write path now calls secretRefService.create()
+    // (Phase-aware) so the SecretRef is stored as PHASE2 ciphertext from the first write.
     const orgCfg = await ds.getRepository(AssistOrgConfig).findOne({
       where: { organizationId: fixture.org.organizationId },
     });
     expect(orgCfg?.apiKeySecretRefId).toBeTruthy();
     expect(orgCfg?.provider).toBe(AssistProviderENUM.ANTHROPIC);
+    // Assert the row is already PHASE2 (not PHASE1 as it was pre-W0.12 fix).
+    const ref = await ds.getRepository(SecretRef).findOneOrFail({ where: { secretRefId: orgCfg!.apiKeySecretRefId!, organizationId: fixture.org.organizationId } });
+    expect(ref.migrationState).toBe('PHASE2');
+    expect(ref.wrappedDek).toBeTruthy();
   });
 
   it('B3: resolveForOrg — returns decrypted plaintext LLM API key (Phase-2 vault) — XC-secrets-F1', async () => {
@@ -333,6 +335,218 @@ describeVault('XC-secrets-F1 Suite B: Assist org-key Phase-2 resolve (e2e)', () 
       expect(result.provider).toBe(AssistProviderENUM.ANTHROPIC);
       // The decrypted value must match the original plaintext, not ciphertext.
       expect(result.apiKey).toBe(ASSIST_API_KEY);
+    }
+  });
+});
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Suite C — W0.12 Phase-2 write-back regression (write side of XC-secrets-F1)
+//
+// Verifies that the TWO categories of raw vault.write() call sites that were
+// bypassing SecretRefService now produce correctly-decryptable Phase-2 ciphertext.
+//
+// C(a) — OAuth token-refresh write-back round-trip
+//   Simulates the connector OAuth token-refresh write-back path by calling
+//   SecretRefService.update() directly (which is now what every materialise*
+//   method calls instead of vault.write). Before the fix, vault.write() wrote
+//   plaintext to KV; a subsequent secretRefService.resolve() on the Phase-2 row
+//   would try to AES-GCM decrypt the plaintext → "wrong tag" error → credential
+//   corrupted. After the fix, update() re-encrypts under the org's DEK+KEK chain
+//   and resolve() decrypts cleanly.
+//
+// C(b) — Assist key update round-trip
+//   Verifies that PATCH assist org config for an already-existing ORG_KEY
+//   SecretRef updates it via secretRefService.update() (Phase-aware). Before
+//   the fix the update path called vault.write() directly, leaving the row in
+//   PHASE2 state while KV held plaintext → next resolve() decrypt failure.
+//   After the fix the PATCH writes ciphertext and resolve() returns the updated
+//   plaintext key.
+// ──────────────────────────────────────────────────────────────────────────────
+
+import { SecretRefService } from '../../src/secretRefs/services/secretRef.service.js';
+import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
+
+const INITIAL_OAUTH_SECRET = JSON.stringify({ accessToken: 'initial-access-token', refreshToken: 'initial-refresh-token', accessTokenExpiresAt: 0 });
+const REFRESHED_OAUTH_SECRET = JSON.stringify({ accessToken: 'refreshed-access-token', refreshToken: 'rotated-refresh-token', accessTokenExpiresAt: Date.now() + 3600_000 });
+
+const INITIAL_ASSIST_KEY = 'sk-ant-w012-initial-1234';
+const UPDATED_ASSIST_KEY = 'sk-ant-w012-updated-5678';
+
+describeVault('W0.12 Suite C: Phase-2 SecretRef write-back round-trips (e2e)', () => {
+  let app: INestApplication;
+  let ds: DataSource;
+  let jwt: JwtService;
+  let fixture: SeededFixture;
+  let admin: BootstrappedUser;
+
+  beforeAll(async () => {
+    process.env.SVC_INTERNAL_TOKEN = INTERNAL_TOKEN;
+
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    app = moduleRef.createNestApplication({ bodyParser: false });
+    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    const captureRawBody = (req: IncomingMessage & { rawBody?: Buffer }, _res: ServerResponse, buf: Buffer): void => {
+      req.rawBody = Buffer.from(buf);
+    };
+    app.use(express.json({ verify: captureRawBody }));
+    await app.init();
+
+    ds = moduleRef.get(DataSource);
+    jwt = moduleRef.get(JwtService);
+
+    fixture = await seedOrgAndFlow(ds);
+    admin = await bootstrapTestUser(
+      ds,
+      fixture.org.organizationId,
+      jwt,
+      [
+        PermissionENUM.MANAGE_ORG_VAULT,
+        PermissionENUM.VIEW_ORG_VAULT_STATUS,
+        PermissionENUM.SECRET_MANAGE,
+        PermissionENUM.ASSIST_ORG_CONFIGURE,
+      ],
+      RoleENUM.ADMIN,
+    );
+  }, 90_000);
+
+  afterAll(async () => {
+    const orgId = fixture?.org?.organizationId;
+    if (orgId) {
+      await ds.query(`DELETE FROM secret_access_logs WHERE "organizationId" = $1`, [orgId]);
+      await ds.getRepository(OrgVaultRecoveryShare).delete({ organizationId: orgId });
+      await ds.getRepository(AssistOrgConfig).delete({ organizationId: orgId });
+      await ds.getRepository(OrganizationVault).delete({ organizationId: orgId });
+      await ds.getRepository(SecretRef).delete({ organizationId: orgId });
+    }
+    if (orgId) {
+      await ds.query(`DELETE FROM secret_access_logs WHERE "organizationId" = $1`, [orgId]);
+    }
+    if (fixture) await deleteSeededOrg(ds, fixture.org.organizationId);
+    if (admin) await deleteBootstrappedUser(ds, admin);
+    await app.close();
+  });
+
+  it('C1: initialize org vault → Phase-2 ACTIVE', async () => {
+    const res = await request(httpServer(app))
+      .post(`/organizations/${fixture.org.organizationId}/vault/initialize`)
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .send({ recovery: { totalShares: 3, threshold: 2 } });
+    expect(res.status).toBe(201);
+    expect(jsonBody<{ status: string }>(res).status).toBe('ACTIVE');
+  });
+
+  // ── C(a): OAuth token-refresh write-back ──────────────────────────────────
+
+  it('C2(a): secretRefService.create() stores Phase-2 ciphertext for initial OAuth secret', async () => {
+    // Simulate connector instance creation in a Phase-2 org.
+    const secretRefSvc = app.get(SecretRefService);
+    const created = await secretRefSvc.create(
+      fixture.org.organizationId,
+      { name: 'c-suite-oauth-creds', kind: SecretKindENUM.GENERIC, value: INITIAL_OAUTH_SECRET },
+      admin.user.userId,
+    );
+
+    // Row must be PHASE2 ciphertext, not plaintext.
+    expect(created.migrationState).toBe('PHASE2');
+    expect(created.wrappedDek).toBeTruthy();
+
+    // Resolve immediately to verify initial value round-trips.
+    const resolved = await secretRefSvc.resolve(fixture.org.organizationId, created.secretRefId, 'e2e-test');
+    expect(resolved).toBe(INITIAL_OAUTH_SECRET);
+
+    // Stash the secretRefId for the update step.
+    (fixture as unknown as Record<string, unknown>)['c2aSecretRefId'] = created.secretRefId;
+  });
+
+  it('C2(b): secretRefService.update() re-encrypts under Phase-2 DEK (simulates OAuth refresh write-back)', async () => {
+    // This is the exact call path that all six materialise*OAuth2 methods now use
+    // instead of the raw vault.write() they had before W0.12.
+    //
+    // BEFORE the fix: vault.write() wrote plaintext to KV while the row still had
+    // migrationState=PHASE2 + wrappedDek. The next resolve() tried to AES-GCM
+    // decrypt the plaintext → "wrong tag" error.
+    //
+    // AFTER the fix: update() calls createPhase2() crypto path, writes ciphertext
+    // to KV, updates wrappedDek + kekVersion on the row. resolve() decrypts cleanly
+    // and returns the new token JSON.
+    const secretRefSvc = app.get(SecretRefService);
+    const secretRefId = (fixture as unknown as Record<string, unknown>)['c2aSecretRefId'] as string;
+
+    await secretRefSvc.update(
+      fixture.org.organizationId,
+      secretRefId,
+      { value: REFRESHED_OAUTH_SECRET },
+      'system-oauth-refresh',
+    );
+
+    // resolve() MUST return the UPDATED token — not the initial one, and not a
+    // decrypt failure (the pre-W0.12 bug was a ConflictException / wrong-tag error).
+    const resolved = await secretRefSvc.resolve(fixture.org.organizationId, secretRefId, 'e2e-test');
+    expect(resolved).toBe(REFRESHED_OAUTH_SECRET);
+
+    // The row must still be PHASE2 with a valid wrappedDek.
+    const ref = await ds.getRepository(SecretRef).findOneOrFail({ where: { secretRefId, organizationId: fixture.org.organizationId } });
+    expect(ref.migrationState).toBe('PHASE2');
+    expect(ref.wrappedDek).toBeTruthy();
+  });
+
+  // ── C(b): Assist key update write-back ────────────────────────────────────
+
+  it('C3(a): PATCH assist org config — initial ORG_KEY stores Phase-2 ciphertext (W0.12 create path)', async () => {
+    const res = await request(httpServer(app))
+      .patch(`/organizations/${fixture.org.organizationId}/assist-config`)
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .send({
+        mode: AssistModeENUM.ORG_KEY,
+        provider: AssistProviderENUM.ANTHROPIC,
+        modelId: 'claude-sonnet-4-6',
+        apiKey: INITIAL_ASSIST_KEY,
+      });
+    expect(res.status).toBe(200);
+
+    // W0.12 fix: secretRefService.create() is now used — row must be PHASE2.
+    const orgCfg = await ds.getRepository(AssistOrgConfig).findOneOrFail({ where: { organizationId: fixture.org.organizationId } });
+    expect(orgCfg.apiKeySecretRefId).toBeTruthy();
+    const ref = await ds.getRepository(SecretRef).findOneOrFail({ where: { secretRefId: orgCfg.apiKeySecretRefId!, organizationId: fixture.org.organizationId } });
+    expect(ref.migrationState).toBe('PHASE2');
+    expect(ref.wrappedDek).toBeTruthy();
+
+    // resolveForOrg must return the initial key cleanly.
+    const assistSvc = app.get(AssistConfigService);
+    const result = await assistSvc.resolveForOrg(fixture.org.organizationId);
+    expect(result.status).toBe('OK');
+    if (result.status === 'OK') {
+      expect(result.apiKey).toBe(INITIAL_ASSIST_KEY);
+    }
+  });
+
+  it('C3(b): PATCH assist org config again — update path re-encrypts under Phase-2 DEK (W0.12 update path)', async () => {
+    // BEFORE the fix: the update path (secretRef already exists) called vault.write()
+    // directly, writing plaintext to KV. The row migrationState=PHASE2 + wrappedDek
+    // remained unchanged. The next resolveForOrg() tried to AES-GCM decrypt the
+    // plaintext → wrong-tag decrypt failure → assist completely broken for the org.
+    //
+    // AFTER the fix: secretRefService.update() is called, which takes the Phase-2
+    // branch, re-encrypts the new key under a fresh DEK, updates wrappedDek.
+    const res = await request(httpServer(app))
+      .patch(`/organizations/${fixture.org.organizationId}/assist-config`)
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .send({ apiKey: UPDATED_ASSIST_KEY });
+    expect(res.status).toBe(200);
+
+    // Row must still be PHASE2.
+    const orgCfg = await ds.getRepository(AssistOrgConfig).findOneOrFail({ where: { organizationId: fixture.org.organizationId } });
+    const ref = await ds.getRepository(SecretRef).findOneOrFail({ where: { secretRefId: orgCfg.apiKeySecretRefId!, organizationId: fixture.org.organizationId } });
+    expect(ref.migrationState).toBe('PHASE2');
+    expect(ref.wrappedDek).toBeTruthy();
+
+    // resolveForOrg MUST return the UPDATED key, not the initial key, and not a
+    // decrypt error (the pre-W0.12 symptom was a ConflictException / wrong-tag error).
+    const assistSvc = app.get(AssistConfigService);
+    const result = await assistSvc.resolveForOrg(fixture.org.organizationId);
+    expect(result.status).toBe('OK');
+    if (result.status === 'OK') {
+      expect(result.apiKey).toBe(UPDATED_ASSIST_KEY);
     }
   });
 });
