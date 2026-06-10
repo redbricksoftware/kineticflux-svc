@@ -1,13 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { DataSource, EntityManager, Repository } from 'typeorm';
-import {
-  DEFAULT_SCHEDULE_TRIGGER_CONFIG,
-  Flow,
-  Organization,
-  Trigger,
-  TriggerKindENUM,
-  type ScheduleTriggerConfig,
-} from '@kineticflux/shared-dto';
+import { DEFAULT_SCHEDULE_TRIGGER_CONFIG, Flow, Organization, Trigger, TriggerKindENUM, type ScheduleTriggerConfig } from '@kineticflux/shared-dto';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { TriggerCrudService } from './triggerCrud.service.js';
@@ -126,7 +119,7 @@ describe('TriggerCrudService — SCHEDULE create', () => {
 
   describe('create() — happy path', () => {
     it('compiles cron "0 9 * * *" from a structured daily spec', async () => {
-      const result = await service.create(ORG_ID, FLOW_ID, { vertexId: VERTEX_ID, kind: TriggerKindENUM.SCHEDULE, scheduleConfig: VALID_SCHEDULE_CONFIG }, ACTOR_ID);
+      await service.create(ORG_ID, FLOW_ID, { vertexId: VERTEX_ID, kind: TriggerKindENUM.SCHEDULE, scheduleConfig: VALID_SCHEDULE_CONFIG }, ACTOR_ID);
 
       const savedConfig = em.save.mock.calls[0]?.[1] as { config: ScheduleTriggerConfig };
       expect(savedConfig.config.cron).toBe('0 9 * * *');
@@ -168,10 +161,7 @@ describe('TriggerCrudService — SCHEDULE create', () => {
     it('emits trigger.created with correct payload', async () => {
       await service.create(ORG_ID, FLOW_ID, { vertexId: VERTEX_ID, kind: TriggerKindENUM.SCHEDULE, scheduleConfig: VALID_SCHEDULE_CONFIG }, ACTOR_ID);
 
-      expect(events.sendMessage).toHaveBeenCalledWith(
-        'trigger.created',
-        expect.objectContaining({ organizationId: ORG_ID, flowId: FLOW_ID, actorUserId: ACTOR_ID }),
-      );
+      expect(events.sendMessage).toHaveBeenCalledWith('trigger.created', expect.objectContaining({ organizationId: ORG_ID, flowId: FLOW_ID, actorUserId: ACTOR_ID }));
     });
   });
 
@@ -229,7 +219,7 @@ describe('TriggerCrudService — SCHEDULE create', () => {
 
   describe('compileAndSeedSchedule() — unit', () => {
     it('compiles structured daily spec to cron 0 9 * * *', () => {
-      const { config, nextFireAt } = service.compileAndSeedSchedule(VALID_SCHEDULE_CONFIG as unknown as Record<string, unknown>, 60);
+      const { config, nextFireAt } = service.compileAndSeedSchedule(VALID_SCHEDULE_CONFIG, 60);
       expect(config.cron).toBe('0 9 * * *');
       expect(nextFireAt.getTime()).toBeGreaterThan(Date.now());
     });
@@ -240,15 +230,49 @@ describe('TriggerCrudService — SCHEDULE create', () => {
     });
 
     it('throws SCHEDULE_CONFIG_INVALID when mode=structured and no spec', () => {
-      expect(() =>
-        service.compileAndSeedSchedule({ mode: 'structured', timezone: 'UTC', overlapPolicy: 'SKIP' }, 60),
-      ).toThrow(BadRequestException);
+      expect(() => service.compileAndSeedSchedule({ mode: 'structured', timezone: 'UTC', overlapPolicy: 'SKIP' }, 60)).toThrow(BadRequestException);
     });
 
     it('throws SCHEDULE_INTERVAL_BELOW_FLOOR for a 5-minute cron against a 900s floor', () => {
-      expect(() =>
-        service.compileAndSeedSchedule({ mode: 'cron', cron: '*/5 * * * *', timezone: 'UTC', overlapPolicy: 'SKIP' }, 900),
-      ).toThrow(BadRequestException);
+      expect(() => service.compileAndSeedSchedule({ mode: 'cron', cron: '*/5 * * * *', timezone: 'UTC', overlapPolicy: 'SKIP' }, 900)).toThrow(BadRequestException);
+    });
+  });
+
+  describe('update() — SCHEDULE guards (E2 P1)', () => {
+    const SCHEDULE_CONFIG_ON_ROW = {
+      mode: 'structured' as const,
+      spec: { frequency: 'daily' as const, atTime: '09:00' },
+      timezone: 'America/New_York',
+      overlapPolicy: 'SKIP' as const,
+      cron: '0 9 * * *',
+    };
+
+    it('ignores a webhook-shaped dto.config patch on a SCHEDULE trigger (no config corruption)', async () => {
+      triggers.findOne.mockResolvedValue(makeScheduleRow({ config: { ...SCHEDULE_CONFIG_ON_ROW } as unknown as Record<string, unknown> }));
+
+      // A FLOW_EDIT user POSTs a webhook config blob at a SCHEDULE trigger.
+      await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { config: { signatureStrategy: 'NONE' } } as never, ACTOR_ID);
+
+      const savedRow = triggers.save.mock.calls[0]?.[0] as Trigger;
+      const savedConfig = savedRow.config;
+      // The schedule config is untouched — cron/timezone survive, no webhook keys leaked in.
+      expect(savedConfig).toMatchObject({ mode: 'structured', timezone: 'America/New_York', cron: '0 9 * * *' });
+      expect(savedConfig.signatureStrategy).toBeUndefined();
+    });
+
+    it('rejects rotateSecret on a SCHEDULE trigger (no orphaned secret minted)', async () => {
+      triggers.findOne.mockResolvedValue(makeScheduleRow({ config: { ...SCHEDULE_CONFIG_ON_ROW } as unknown as Record<string, unknown> }));
+
+      await expect(service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { rotateSecret: true }, ACTOR_ID)).rejects.toMatchObject({ response: { error: 'cannot_rotate_schedule_trigger' } });
+      expect(secretRefsService.create).not.toHaveBeenCalled();
+      expect(triggers.save).not.toHaveBeenCalled();
+    });
+
+    it('rejects rotatePollingSecret on a SCHEDULE trigger (no orphaned secret minted)', async () => {
+      triggers.findOne.mockResolvedValue(makeScheduleRow({ config: { ...SCHEDULE_CONFIG_ON_ROW } as unknown as Record<string, unknown> }));
+
+      await expect(service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { rotatePollingSecret: true }, ACTOR_ID)).rejects.toMatchObject({ response: { error: 'cannot_rotate_schedule_trigger' } });
+      expect(secretRefsService.create).not.toHaveBeenCalled();
     });
   });
 
@@ -266,10 +290,7 @@ describe('TriggerCrudService — SCHEDULE create', () => {
       expect(savedData.pollingSecretRefId).toBeNull();
       expect(savedData.nextFireAt).toBe(nextFireAt);
 
-      expect(events.sendMessage).toHaveBeenCalledWith(
-        'trigger.created',
-        expect.objectContaining({ triggerId: row.triggerId, organizationId: ORG_ID }),
-      );
+      expect(events.sendMessage).toHaveBeenCalledWith('trigger.created', expect.objectContaining({ triggerId: row.triggerId, organizationId: ORG_ID }));
     });
   });
 });

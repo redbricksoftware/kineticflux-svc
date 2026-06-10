@@ -1,6 +1,21 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { compileScheduleSpec, CreateTriggerDTO, DEFAULT_SCHEDULE_TRIGGER_CONFIG, DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, Organization, SecretKindENUM, SignatureStrategyENUM, Trigger, TriggerKindENUM, TriggerWithSecretDTO, UpdateTriggerDTO, type ScheduleTriggerConfig, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
+import {
+  compileScheduleSpec,
+  CreateTriggerDTO,
+  DEFAULT_SCHEDULE_TRIGGER_CONFIG,
+  DEFAULT_WEBHOOK_TRIGGER_CONFIG,
+  Flow,
+  Organization,
+  SecretKindENUM,
+  SignatureStrategyENUM,
+  Trigger,
+  TriggerKindENUM,
+  TriggerWithSecretDTO,
+  UpdateTriggerDTO,
+  type ScheduleTriggerConfig,
+  type WebhookTriggerConfig,
+} from '@kineticflux/shared-dto';
 import { randomBytes } from 'node:crypto';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -175,15 +190,7 @@ export class TriggerCrudService {
    * Public so TriggerSyncService can call this from its own transaction. Callers
    * must guarantee (flowId, vertexId) is not already taken before calling.
    */
-  async createScheduleForVertex(
-    em: EntityManager,
-    organizationId: string,
-    flowId: string,
-    vertexId: string,
-    actorUserId: string,
-    config: ScheduleTriggerConfig,
-    nextFireAt: Date,
-  ): Promise<Trigger> {
+  async createScheduleForVertex(em: EntityManager, organizationId: string, flowId: string, vertexId: string, actorUserId: string, config: ScheduleTriggerConfig, nextFireAt: Date): Promise<Trigger> {
     const saved = await em.save(Trigger, {
       organizationId,
       flowId,
@@ -236,16 +243,17 @@ export class TriggerCrudService {
     if (dto.kind === TriggerKindENUM.SCHEDULE) {
       const org = await this.orgRead?.findOne({ where: { organizationId } });
       const floor = org?.runsMinScheduleIntervalSeconds ?? 900;
-      const { config: schedConfig, nextFireAt } = this.compileAndSeedSchedule(
-        dto.scheduleConfig as unknown as Record<string, unknown>,
-        floor,
-      );
-      const row = await this.dataSource.transaction((em) =>
-        this.createScheduleForVertex(em, organizationId, flowId, dto.vertexId, actorUserId, schedConfig, nextFireAt),
-      );
-      if (dto.name !== undefined) { row.name = dto.name; }
-      if (dto.enabled === false) { row.enabled = false; }
-      if (dto.name !== undefined || dto.enabled === false) { await this.triggers.save(row); }
+      const { config: schedConfig, nextFireAt } = this.compileAndSeedSchedule(dto.scheduleConfig as unknown as Record<string, unknown>, floor);
+      const row = await this.dataSource.transaction((em) => this.createScheduleForVertex(em, organizationId, flowId, dto.vertexId, actorUserId, schedConfig, nextFireAt));
+      if (dto.name !== undefined) {
+        row.name = dto.name;
+      }
+      if (dto.enabled === false) {
+        row.enabled = false;
+      }
+      if (dto.name !== undefined || dto.enabled === false) {
+        await this.triggers.save(row);
+      }
       return this.toResponse(row, null, null);
     }
     // ── end SCHEDULE branch ──────────────────────────────────────────────────
@@ -328,12 +336,25 @@ export class TriggerCrudService {
 
     if (dto.name !== undefined) row.name = dto.name;
     if (dto.enabled !== undefined) row.enabled = dto.enabled;
-    if (dto.config) {
+    // SECURITY (E2 P1): `dto.config` is a WEBHOOK-shaped config blob. Applying it
+    // to a SCHEDULE trigger would overwrite the stored ScheduleTriggerConfig
+    // (cron/timezone) with webhook defaults, wedging the poller. SCHEDULE config
+    // edits flow through the graph re-save (TriggerSyncService reconcile), never
+    // this webhook-config patch — so ignore dto.config for SCHEDULE rows.
+    if (dto.config && row.kind !== TriggerKindENUM.SCHEDULE) {
       row.config = {
         ...DEFAULT_WEBHOOK_TRIGGER_CONFIG,
         ...row.config,
         ...dto.config,
       };
+    }
+
+    // SECURITY (E2 P1): SCHEDULE triggers carry no secret. A SCHEDULE config has
+    // no `signatureStrategy`, so the `=== NONE` rotate guards below never fire for
+    // it — without this, a rotate request would mint an orphaned Vault SecretRef
+    // and leak a signingSecret in the response. Reject rotation outright.
+    if ((dto.rotateSecret === true || dto.rotatePollingSecret === true) && row.kind === TriggerKindENUM.SCHEDULE) {
+      throw new BadRequestException({ error: 'cannot_rotate_schedule_trigger' });
     }
 
     let signingPlaintextOut: string | null = null;
