@@ -1,12 +1,13 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
-import { COMPONENT_NODE_TYPE, type ComponentNodeData, DEFAULT_WEBHOOK_TRIGGER_CONFIG, type FlowGraph, SignatureStrategyENUM, Trigger, TriggerKindENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
+import { COMPONENT_NODE_TYPE, type ComponentNodeData, DEFAULT_WEBHOOK_TRIGGER_CONFIG, type FlowGraph, Organization, SignatureStrategyENUM, Trigger, TriggerKindENUM, type ScheduleTriggerConfig, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TriggerCrudService } from './triggerCrud.service.js';
 
 const WEBHOOK_TRIGGER_COMPONENT_ID = 'generic.webhook_trigger';
 const MANUAL_TRIGGER_COMPONENT_ID = 'generic.manual_trigger';
+const SCHEDULE_TRIGGER_COMPONENT_ID = 'generic.schedule_trigger';
 
 /**
  * Component IDs for connector-specific triggers that require a Trigger row
@@ -125,10 +126,38 @@ export class TriggerSyncService {
       // eventTypes — those are changed via a dedicated update path).
     }
 
+    // For each generic schedule_trigger vertex: insert a new row if missing, or
+    // reconcile the existing row's config + recompute nextFireAt when cron/timezone changed.
+    // A malformed config is logged and skipped — a bad schedule must never abort the flow save.
+    const scheduleVertices = this.extractScheduleVertices(graph);
+    let scheduleFloor = 900;
+    if (scheduleVertices.length) {
+      const org = await em.getRepository(Organization).findOne({ where: { organizationId } });
+      scheduleFloor = org?.runsMinScheduleIntervalSeconds ?? 900;
+    }
+    for (const { vertexId, rawConfig } of scheduleVertices) {
+      try {
+        const { config, nextFireAt } = this.crud.compileAndSeedSchedule(rawConfig, scheduleFloor);
+        const existing = existingByVertex.get(vertexId);
+        if (existing) {
+          const prev = existing.config as unknown as { cron?: string; timezone?: string };
+          const cronChanged = prev?.cron !== config.cron || prev?.timezone !== config.timezone;
+          existing.config = config as unknown as Record<string, unknown>;
+          if (cronChanged || existing.nextFireAt == null) existing.nextFireAt = nextFireAt;
+          await em.save(Trigger, existing);
+        } else {
+          await this.crud.createScheduleForVertex(em, organizationId, flowId, vertexId, actorUserId, config, nextFireAt);
+        }
+      } catch (err) {
+        this.logger.warn(`Skipping malformed schedule trigger on vertex ${vertexId}: ${(err as Error).message}`);
+        // do NOT rethrow — a bad schedule config must not abort the flow save; leave any existing row intact
+      }
+    }
+
     // Soft-delete rows whose vertex is gone from the graph.
     // W14: emit `trigger.disabled` so listeners (audit, metrics) can react to
     // orphan teardowns triggered by graph edits, not just flow deletes.
-    const presentVertexIds = new Set([...webhookVertices.map((v) => v.vertexId), ...manualVertexIds, ...connectorWebhookVertices.map((v) => v.vertexId)]);
+    const presentVertexIds = new Set([...webhookVertices.map((v) => v.vertexId), ...manualVertexIds, ...connectorWebhookVertices.map((v) => v.vertexId), ...scheduleVertices.map((v) => v.vertexId)]);
     for (const row of existingRows) {
       if (presentVertexIds.has(row.vertexId)) continue;
       if (row.enabled) {
@@ -182,6 +211,47 @@ export class TriggerSyncService {
       vertices.push({ vertexId: node.id, requireSignature: raw === true });
     }
     return vertices;
+  }
+
+  /**
+   * Extract schedule trigger vertices from the graph, normalizing the FLAT node.data
+   * fields (frequency, interval, atTime, daysOfWeek, dayOfMonth, timezone,
+   * overlapPolicy, priorityTier, mode, cron) into the NESTED rawConfig shape that
+   * compileAndSeedSchedule expects: { mode, spec: { frequency, ... }, timezone, ... }.
+   * Without this normalization, structured schedules throw SCHEDULE_CONFIG_INVALID.
+   */
+  private extractScheduleVertices(graph: FlowGraph): Array<{ vertexId: string; rawConfig: Record<string, unknown> }> {
+    const out: Array<{ vertexId: string; rawConfig: Record<string, unknown> }> = [];
+    for (const node of graph.nodes ?? []) {
+      if (node.type !== COMPONENT_NODE_TYPE) continue;
+      const data = (node.data ?? {}) as Record<string, unknown>;
+      if (data['componentId'] !== SCHEDULE_TRIGGER_COMPONENT_ID) continue;
+      const mode = data['mode'] === 'cron' ? 'cron' : 'structured';
+      const rawConfig: Record<string, unknown> =
+        mode === 'cron'
+          ? {
+              mode,
+              cron: data['cron'],
+              timezone: data['timezone'],
+              overlapPolicy: data['overlapPolicy'],
+              priorityTier: data['priorityTier'],
+            }
+          : {
+              mode,
+              spec: {
+                frequency: data['frequency'],
+                interval: data['interval'],
+                atTime: data['atTime'],
+                daysOfWeek: data['daysOfWeek'],
+                dayOfMonth: data['dayOfMonth'],
+              },
+              timezone: data['timezone'],
+              overlapPolicy: data['overlapPolicy'],
+              priorityTier: data['priorityTier'],
+            };
+      out.push({ vertexId: node.id, rawConfig });
+    }
+    return out;
   }
 
   /**
