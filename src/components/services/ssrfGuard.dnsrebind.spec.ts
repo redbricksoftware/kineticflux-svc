@@ -6,7 +6,7 @@
  * under test, and the ESM mock interception is file-scoped.
  *
  * The attack scenario:
- *   1. `ssrfFetch` resolves `rebind.attacker.test` → 203.0.113.10 (public) — passes guard.
+ *   1. `ssrfFetch` resolves `rebind.attacker.test` → 8.8.8.8 (public) — passes guard.
  *   2. The attacker flips the short-TTL A record to 169.254.169.254 (cloud metadata).
  *   3. The un-patched code calls `fetchImpl(originalUrl)`, which performs its OWN
  *      DNS resolution and dials the PRIVATE IP, bypassing the guard.
@@ -38,7 +38,7 @@ const { ssrfFetch, BlockedIpError } = await import('./ssrfGuard.js');
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-const PUBLIC_IP = '203.0.113.10'; // TEST-NET-3 (RFC 5737) — documentation range, publicly routable
+const PUBLIC_IP = '8.8.8.8'; // public unicast (Google DNS), not in any blocked range
 const METADATA_IP = '169.254.169.254'; // AWS/GCP instance metadata — always blocked
 
 /**

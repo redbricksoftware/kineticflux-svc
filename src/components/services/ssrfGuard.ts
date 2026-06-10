@@ -50,6 +50,7 @@
 import { isIP } from 'node:net';
 import { lookup } from 'node:dns/promises';
 import { Agent } from 'undici';
+import { isBlockedIp as isBlockedIpSharedDto } from '@kineticflux/shared-dto/network';
 
 // ---------------------------------------------------------------------------
 // Error types
@@ -117,52 +118,29 @@ const ALWAYS_BLOCKED_HOSTNAMES = new Set([
 /**
  * Returns true when `ip` should be blocked for the given `allowedHosts`.
  *
- * For loopback (127.x.x.x / ::1):
- *   - `::1` is ALWAYS blocked (we only support v4 loopback for Ollama).
- *   - `127.x.x.x` is blocked UNLESS `127.0.0.1` or `localhost` is in `allowedHosts`.
+ * Delegates to the canonical shared-dto `isBlockedIp` (ipaddr.js-backed CIDR
+ * ranges) which correctly handles IPv4-mapped IPv6 (e.g. `::ffff:169.254.169.254`),
+ * decimal/hex/octal numeric IPv4 forms, and the full RFC 1918 / link-local /
+ * ULA / loopback / RFC 6598 range set.
  *
- * For all other private / reserved ranges: always blocked.
+ * The one ssrfFetch-local exception not present in the shared-dto version:
+ * `127.0.0.0/8` is conditionally ALLOWED when `127.0.0.1` or `localhost` is
+ * explicitly in `allowedHosts` — necessary for local Ollama (`localhost:11434`).
+ * `::1` (IPv6 loopback) is never allowed even when listed (we only support v4
+ * loopback; the shared-dto version blocks it unconditionally anyway).
  */
 function isBlockedIp(ip: string, allowedHosts: string[]): boolean {
-  // Cloud metadata — belt-and-suspenders (hostname is already caught above)
-  if (ip === '169.254.169.254') return true;
-
-  // IPv6 loopback — never allowed (we don't support ::1 loopback for loadOptions)
-  if (ip === '::1' || ip === '0:0:0:0:0:0:0:1') return true;
-
-  // IPv6 ULA (fc00::/7): fc__ and fd__
-  if (/^f[cd][0-9a-f]{2}:/i.test(ip)) return true;
-
-  // IPv6 link-local (fe80::/10)
-  if (/^fe[89ab][0-9a-f]:/i.test(ip)) return true;
-
-  // Loopback 127.0.0.0/8 — allowed only when explicitly in the allowlist
+  // Loopback exception for local Ollama: 127.x.x.x is allowed only when
+  // '127.0.0.1' or 'localhost' is explicitly listed. This must be checked
+  // BEFORE delegating to shared-dto, which always blocks 127.0.0.0/8.
   if (ip.startsWith('127.')) {
     const loopbackAllowed = allowedHosts.includes('127.0.0.1') || allowedHosts.includes('localhost');
     return !loopbackAllowed;
   }
 
-  // Link-local 169.254.0.0/16
-  if (ip.startsWith('169.254.')) return true;
-
-  // RFC 1918 private ranges
-  if (ip.startsWith('10.')) return true;
-  if (ip.startsWith('192.168.')) return true;
-  const r172 = /^172\.(\d+)\./.exec(ip);
-  if (r172) {
-    const octet = parseInt(r172[1], 10);
-    if (octet >= 16 && octet <= 31) return true;
-  }
-
-  // RFC 6598 shared address space 100.64.0.0/10 (used by AWS NAT hairpin,
-  // Tailscale, and carrier-grade NAT — reachable from svc but not public internet)
-  const r100 = /^100\.(\d+)\./.exec(ip);
-  if (r100) {
-    const octet = parseInt(r100[1], 10);
-    if (octet >= 64 && octet <= 127) return true;
-  }
-
-  return false;
+  // Delegate all other checks (including IPv4-mapped IPv6 normalisation) to
+  // the shared canonical implementation.
+  return isBlockedIpSharedDto(ip);
 }
 
 /**

@@ -13,7 +13,7 @@ describe('ssrfGuard', () => {
       await ssrfFetch('https://api.example.com/x', {
         allowedHosts: ['api.example.com'],
         fetchImpl: fakeFetch,
-        resolveFn: () => Promise.resolve('203.0.113.10'), // TEST-NET-3, RFC 5737 — documentation range
+        resolveFn: () => Promise.resolve('8.8.8.8'), // 8.8.8.8 — public unicast (Google DNS), not in any blocked range
       });
       expect(fakeFetch).toHaveBeenCalled();
     });
@@ -28,7 +28,7 @@ describe('ssrfGuard', () => {
       await ssrfFetch('https://api.example.com/x', {
         allowedHosts: ['*.example.com'],
         fetchImpl: fakeFetch,
-        resolveFn: () => Promise.resolve('203.0.113.10'),
+        resolveFn: () => Promise.resolve('8.8.8.8'),
       });
       expect(fakeFetch).toHaveBeenCalled();
     });
@@ -136,7 +136,7 @@ describe('ssrfGuard', () => {
       const res = await ssrfFetch('https://api.example.com/', {
         allowedHosts: ['api.example.com'],
         fetchImpl: redirectFetch,
-        resolveFn: () => Promise.resolve('203.0.113.10'),
+        resolveFn: () => Promise.resolve('8.8.8.8'),
       });
       expect(res.status).toBe(302);
       expect(redirectFetch).toHaveBeenCalledTimes(1);
@@ -148,6 +148,47 @@ describe('ssrfGuard', () => {
       await expect(
         ssrfFetch('http://metadata.google.internal/', {
           allowedHosts: ['metadata.google.internal'],
+        }),
+      ).rejects.toThrow(BlockedIpError);
+    });
+  });
+
+  describe('IPv4-mapped IPv6 denylist (svc-10-F1 follow-up)', () => {
+    // The URL API normalizes IPv4-mapped IPv6 literals to compressed hex form:
+    //   ::ffff:169.254.169.254 → ::ffff:a9fe:a9fe
+    //   ::ffff:10.0.0.1        → ::ffff:a00:1
+    //   ::ffff:127.0.0.1       → ::ffff:7f00:1
+    // Before the shared-dto isBlockedIp swap, the local regex-based checker missed
+    // these because it only matched plain string patterns, not IPv4-mapped addresses.
+    // The allowlist entries below use the URL-normalized forms so the test correctly
+    // exercises the IP denylist rather than failing at the allowlist check.
+    it('rejects ::ffff:169.254.169.254 (IPv4-mapped cloud metadata) even when allowlisted', async () => {
+      await expect(
+        ssrfFetch('https://[::ffff:169.254.169.254]/', {
+          // URL normalizes to ::ffff:a9fe:a9fe — must be allowlisted to reach the IP check
+          allowedHosts: ['::ffff:a9fe:a9fe'],
+          fetchImpl: jest.fn(),
+        }),
+      ).rejects.toThrow(BlockedIpError);
+    });
+
+    it('rejects ::ffff:10.0.0.1 (IPv4-mapped RFC-1918) even when allowlisted', async () => {
+      await expect(
+        ssrfFetch('https://[::ffff:10.0.0.1]/', {
+          // URL normalizes to ::ffff:a00:1
+          allowedHosts: ['::ffff:a00:1'],
+          fetchImpl: jest.fn(),
+        }),
+      ).rejects.toThrow(BlockedIpError);
+    });
+
+    it('rejects ::ffff:127.0.0.1 (IPv4-mapped loopback) even when localhost is allowlisted', async () => {
+      await expect(
+        ssrfFetch('https://[::ffff:127.0.0.1]/', {
+          // URL normalizes to ::ffff:7f00:1; loopback allowlist ('127.0.0.1','localhost')
+          // must NOT be bypassed by the IPv4-mapped form
+          allowedHosts: ['::ffff:7f00:1', '127.0.0.1', 'localhost'],
+          fetchImpl: jest.fn(),
         }),
       ).rejects.toThrow(BlockedIpError);
     });
