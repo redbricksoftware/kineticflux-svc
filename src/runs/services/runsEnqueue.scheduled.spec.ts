@@ -10,7 +10,7 @@
 import { getQueueToken } from '@nestjs/bullmq';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
-import { Flow, FlowRun, FlowVersion, Organization, RunPriorityTierENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { Flow, FlowIoTypeENUM, FlowRun, FlowVersion, Organization, RunPriorityTierENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { StandardFields } from '@kineticflux/shared-dto/shared/models/standardField.entity';
 import { EntityManager } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -200,6 +200,41 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
     const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
 
     expect(result).toEqual({ fire: false, reason: 'FLOW_NOT_FOUND' });
+  });
+
+  it('returns INTERFACE_REQUIRES_INPUTS when the callable interface has a required input a scheduled run cannot supply', async () => {
+    // A scheduled run carries no caller inputs, so a callable flow whose typed
+    // interface declares a required (no-default) input can never satisfy it.
+    const version = buildVersion({
+      flowInterface: {
+        callable: true,
+        inputs: [{ name: 'customerId', type: FlowIoTypeENUM.STRING, required: true }],
+        outputs: [],
+        signatureHash: 'hash',
+      },
+    } as unknown as Partial<FlowVersion>);
+    const em = buildEmMock({ org: buildOrg(), flow: buildFlow(), version });
+
+    const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+
+    expect(result).toEqual({ fire: false, reason: 'INTERFACE_REQUIRES_INPUTS' });
+    expect(budgetGateMock.assertCanProceed).not.toHaveBeenCalled();
+  });
+
+  it('fires when the callable interface has only optional inputs (defaults satisfy it)', async () => {
+    const version = buildVersion({
+      flowInterface: {
+        callable: true,
+        inputs: [{ name: 'note', type: FlowIoTypeENUM.STRING, required: false }],
+        outputs: [],
+        signatureHash: 'hash',
+      },
+    } as unknown as Partial<FlowVersion>);
+    const em = buildEmMock({ org: buildOrg(), flow: buildFlow(), version });
+
+    const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+
+    expect(result.fire).toBe(true);
   });
 
   // -------------------------------------------------------------------------
