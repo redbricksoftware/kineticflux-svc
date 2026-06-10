@@ -31,8 +31,19 @@ import type { ScheduleTriggerConfig } from '@kineticflux/shared-dto';
 import { RunsEnqueueService, type QueueDescriptor } from '../../runs/services/runsEnqueue.service.js';
 import { cronNext } from './scheduleCron.util.js';
 
-const CANDIDATE_LIMIT = Number(process.env.SCHEDULE_CANDIDATE_LIMIT ?? 200);
-const OVERLAP_LOOKBACK_MS = Number(process.env.SCHEDULE_OVERLAP_LOOKBACK_MS ?? 24 * 60 * 60 * 1000);
+/**
+ * Parse a positive-integer env var, falling back to `fallback` on
+ * missing / non-numeric / sub-`min` values. Without this, a misconfigured
+ * `SCHEDULE_CANDIDATE_LIMIT=abc` yields `NaN`, which TypeORM passes through to
+ * the SQL `LIMIT` clause and throws on every poller tick (E2 INFO follow-up).
+ */
+export function posIntEnv(raw: string | undefined, fallback: number, min = 1): number {
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= min ? Math.floor(n) : fallback;
+}
+
+const CANDIDATE_LIMIT = posIntEnv(process.env.SCHEDULE_CANDIDATE_LIMIT, 200);
+const OVERLAP_LOOKBACK_MS = posIntEnv(process.env.SCHEDULE_OVERLAP_LOOKBACK_MS, 24 * 60 * 60 * 1000);
 
 @Injectable()
 export class SchedulePollerService {

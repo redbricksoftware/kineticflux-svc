@@ -1,7 +1,29 @@
 import { Flow, Trigger, TriggerKindENUM } from '@kineticflux/shared-dto';
 import { DataSource, Repository } from 'typeorm';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
-import { SchedulePollerService } from './schedulePoller.service.js';
+import { SchedulePollerService, posIntEnv } from './schedulePoller.service.js';
+
+describe('posIntEnv (env clamping for poller limits)', () => {
+  it('parses a valid positive integer', () => {
+    expect(posIntEnv('50', 200)).toBe(50);
+  });
+  it('floors a fractional value', () => {
+    expect(posIntEnv('50.9', 200)).toBe(50);
+  });
+  it('falls back on undefined', () => {
+    expect(posIntEnv(undefined, 200)).toBe(200);
+  });
+  it('falls back on a non-numeric value (NaN guard — the bug this closes)', () => {
+    expect(posIntEnv('abc', 200)).toBe(200);
+  });
+  it('falls back on empty string', () => {
+    expect(posIntEnv('', 200)).toBe(200);
+  });
+  it('falls back on zero / negative (below min)', () => {
+    expect(posIntEnv('0', 200)).toBe(200);
+    expect(posIntEnv('-5', 200)).toBe(200);
+  });
+});
 
 /**
  * Unit tests for SchedulePollerService.pickDueScheduleTriggers — the cheap
