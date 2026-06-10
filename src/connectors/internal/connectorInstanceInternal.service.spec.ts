@@ -409,7 +409,7 @@ describe('ConnectorInstanceInternalService', () => {
       const { svc, secretRefResolveFn } = build();
       await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
-      expect(secretRefResolveFn).toHaveBeenCalledWith(ORG_ID, SECRET_REF_ID);
+      expect(secretRefResolveFn).toHaveBeenCalledWith(ORG_ID, SECRET_REF_ID, 'runner-credential-resolver');
     });
 
     // --- not found / disabled ---
