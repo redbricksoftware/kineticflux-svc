@@ -1,24 +1,24 @@
 import { Flow, Trigger, TriggerKindENUM } from '@kineticflux/shared-dto';
-import { Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
+import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { SchedulePollerService } from './schedulePoller.service.js';
 
 /**
- * Tests for SchedulePollerService — the SCHEDULE-kind pick query.
+ * Unit tests for SchedulePollerService.pickDueScheduleTriggers — the cheap
+ * UNLOCKED candidate read. Verifies the query-builder predicate shape:
+ *   - Only SCHEDULE-kind, enabled triggers are selected.
+ *   - The join filters `flow.deletedDate IS NULL` (soft-delete spec §5) AND
+ *     `flow.publishedVersionId IS NOT NULL` (only published flows fire).
+ *   - Due filter: `nextFireAt IS NOT NULL` + `nextFireAt <= now`, ordered + limited.
+ *   - Returns `{ triggerId }` rows.
  *
- * The full scheduling infrastructure (nextFireAt column, BullMQ repeatable
- * jobs) has not been built yet. These tests verify the shape of the
- * pickDueScheduleTriggers query builder call, specifically:
- *   - Only SCHEDULE-kind triggers are selected.
- *   - The query joins flows with `flow.deletedDate IS NULL` so soft-deleted
- *     flows never fire (spec §5).
- *   - Only enabled triggers are selected.
+ * The claim/fire transaction path is covered by the real-PG integration spec
+ * (schedulePoller.int-spec.ts).
  */
 
-const ORG_A = '11111111-1111-1111-1111-111111111111';
-const FLOW_ID = '33333333-3333-3333-3333-333333333333';
 const TRIGGER_ID = 'tr-44444444-4444-4444-4444-444444444444';
 
-describe('SchedulePollerService', () => {
+describe('SchedulePollerService.pickDueScheduleTriggers', () => {
   let service: SchedulePollerService;
 
   // Capture the QueryBuilder call chain so we can assert on the predicate args.
@@ -36,6 +36,8 @@ describe('SchedulePollerService', () => {
       return mockQb;
     }),
     andWhere: jest.fn().mockReturnThis(),
+    orderBy: jest.fn().mockReturnThis(),
+    limit: jest.fn().mockReturnThis(),
     select: jest.fn().mockReturnThis(),
     getRawMany: jest.fn().mockImplementation(() => Promise.resolve(capturedRawResult)),
   };
@@ -43,6 +45,9 @@ describe('SchedulePollerService', () => {
   const triggersRead = {
     createQueryBuilder: jest.fn().mockReturnValue(mockQb),
   } as unknown as jest.Mocked<Repository<Trigger>>;
+
+  const dataSource = {} as unknown as DataSource;
+  const enqueue = {} as unknown as RunsEnqueueService;
 
   beforeEach(() => {
     capturedJoinCondition = '';
@@ -60,13 +65,19 @@ describe('SchedulePollerService', () => {
     });
     mockQb.getRawMany.mockImplementation(() => Promise.resolve(capturedRawResult));
 
-    service = new SchedulePollerService(triggersRead);
+    service = new SchedulePollerService(triggersRead, dataSource, enqueue);
   });
 
   it('joins flows with deletedDate IS NULL so soft-deleted flows are excluded', async () => {
     await service.pickDueScheduleTriggers();
 
     expect(capturedJoinCondition).toContain('deletedDate IS NULL');
+  });
+
+  it('joins flows with publishedVersionId IS NOT NULL so unpublished flows never fire', async () => {
+    await service.pickDueScheduleTriggers();
+
+    expect(capturedJoinCondition).toContain('publishedVersionId IS NOT NULL');
   });
 
   it('inner-joins the Flow entity (not outer join) so orphan triggers are excluded', async () => {
@@ -87,18 +98,26 @@ describe('SchedulePollerService', () => {
     expect(mockQb.andWhere).toHaveBeenCalledWith('trigger.enabled = true');
   });
 
-  it('returns mapped DueTriggerRow objects from raw query results', async () => {
-    capturedRawResult = [
-      {
-        trigger_triggerId: TRIGGER_ID,
-        trigger_flowId: FLOW_ID,
-        trigger_organizationId: ORG_A,
-      },
-    ];
+  it('filters by nextFireAt due-ness (not null + <= now) and bounds the read', async () => {
+    await service.pickDueScheduleTriggers();
+
+    expect(mockQb.andWhere).toHaveBeenCalledWith('trigger.nextFireAt IS NOT NULL');
+    expect(mockQb.orderBy).toHaveBeenCalledWith('trigger.nextFireAt', 'ASC');
+    expect(mockQb.limit).toHaveBeenCalled();
+
+    // The due-time predicate binds a Date `now` parameter.
+    const calls = mockQb.andWhere.mock.calls as Array<[string, { now?: unknown }?]>;
+    const dueCall = calls.find((call) => call[0] === 'trigger.nextFireAt <= :now');
+    expect(dueCall).toBeDefined();
+    expect(dueCall?.[1]?.now).toBeInstanceOf(Date);
+  });
+
+  it('returns mapped { triggerId } rows from raw query results', async () => {
+    capturedRawResult = [{ trigger_triggerId: TRIGGER_ID }];
 
     const result = await service.pickDueScheduleTriggers();
 
-    expect(result).toEqual([{ triggerId: TRIGGER_ID, flowId: FLOW_ID, organizationId: ORG_A }]);
+    expect(result).toEqual([{ triggerId: TRIGGER_ID }]);
   });
 
   it('returns empty array when no due triggers exist', async () => {

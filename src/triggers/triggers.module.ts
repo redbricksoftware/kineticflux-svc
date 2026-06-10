@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { BullModule } from '@nestjs/bullmq';
 import { Redis } from 'ioredis';
@@ -38,6 +39,9 @@ const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion
     ConnectorsModule,
     RunsModule,
     SecretRefsModule,
+    // SCHEDULE-trigger poller cron (SchedulePollerService.tick @Cron). forRoot()
+    // registers the scheduler; calling it again here is idempotent across modules.
+    ScheduleModule.forRoot(),
     TypeOrmModule.forFeature(ENTITIES),
     TypeOrmModule.forFeature(ENTITIES, 'read'),
     BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }, { name: TRIGGER_POLL_QUEUE }),
@@ -61,8 +65,7 @@ const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion
     WebhookPollRateLimitGuard,
     WebhookRunsService,
     FlowDeletedTriggerConsumer,
-    // Pre-wire placeholder — no callers today; registered so the shape is
-    // visible to the DI container and contributors can extend it in place.
+    // SCHEDULE-trigger poller: @Cron tick + per-trigger atomic claim/fire.
     SchedulePollerService,
     {
       provide: IB_REDIS_CLIENT,

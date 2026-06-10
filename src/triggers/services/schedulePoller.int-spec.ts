@@ -1,0 +1,274 @@
+/**
+ * SchedulePollerService — real-PG integration tests (Task C7).
+ *
+ * Exercises the exactly-once core: per-trigger atomic claim (FOR UPDATE SKIP
+ * LOCKED + re-check), nextFireAt advance + FlowRun insert in one transaction,
+ * BullMQ enqueue post-commit, overlapPolicy=SKIP, publish gate, and missed-tick
+ * no-backfill semantics.
+ *
+ * Boots a LEAN TestingModule (NOT the full AppModule, NOT ScheduleModule.forRoot
+ * — so the real @Cron never auto-fires; we call runOnce() manually). Wires the
+ * real RunsEnqueueService + its lightweight collaborators against the configured
+ * kineticflux_svc_test Postgres + the dev Redis. The test flow is cost-free (a
+ * single no-op component node, no costContract) so the budget gate never runs.
+ *
+ * Run via: npm run test:int  (sets NODE_ENV=test + the *_test DB).
+ */
+import { config as loadEnv } from 'dotenv';
+loadEnv();
+
+import { EventEmitterModule } from '@nestjs/event-emitter';
+import { BullModule } from '@nestjs/bullmq';
+import { Test, TestingModule } from '@nestjs/testing';
+import { TypeOrmModule, getRepositoryToken } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { Flow, FlowRun, FlowVersion, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, Trigger, TriggerKindENUM, User } from '@kineticflux/shared-dto';
+import { ENTITIES } from '../../app.module.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
+import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
+import { BudgetGate } from '../../budget/services/budgetGate.service.js';
+import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
+import { SchedulePollerService } from './schedulePoller.service.js';
+
+// A budget gate that must never be consulted: the test flow has no
+// cost-incurring component, so graphHasCostIncurringComponent() is false and
+// assertCanProceed() is never called. Throw loudly if it ever is.
+const budgetGateStub = {
+  assertCanProceed: jest.fn(() => {
+    throw new Error('BudgetGate.assertCanProceed should not be called for a cost-free flow');
+  }),
+};
+
+// A cost-free single-node graph (no manifest -> no costContract).
+const COST_FREE_GRAPH = {
+  nodes: [{ id: 'sched-trigger', type: 'trigger', position: { x: 0, y: 0 }, data: {} }],
+  edges: [],
+  viewport: { x: 0, y: 0, zoom: 1 },
+};
+
+const dbCfg = {
+  type: 'postgres' as const,
+  host: process.env.DB_HOST ?? 'localhost',
+  port: Number(process.env.DB_PORT ?? 5432),
+  username: process.env.DB_USER ?? 'postgres',
+  password: process.env.DB_PASSWORD ?? 'postgres',
+  database: process.env.DB_NAME ?? 'kineticflux',
+  entities: ENTITIES,
+  synchronize: false,
+  logging: false,
+};
+
+describe('SchedulePollerService — exactly-once integration', () => {
+  let moduleRef: TestingModule;
+  let poller: SchedulePollerService;
+  let orgRepo: Repository<Organization>;
+  let userRepo: Repository<User>;
+  let flowRepo: Repository<Flow>;
+  let versionRepo: Repository<FlowVersion>;
+  let triggerRepo: Repository<Trigger>;
+  let runRepo: Repository<FlowRun>;
+
+  // Per-test bookkeeping for cleanup.
+  let orgId: string;
+  let userId: string;
+  let flowId: string;
+  let triggerId: string;
+
+  beforeAll(async () => {
+    process.env.REDIS_URL ??= 'redis://localhost:6379';
+    moduleRef = await Test.createTestingModule({
+      imports: [
+        TypeOrmModule.forRoot(dbCfg),
+        TypeOrmModule.forRoot({ ...dbCfg, name: 'read' }),
+        TypeOrmModule.forFeature(ENTITIES),
+        TypeOrmModule.forFeature(ENTITIES, 'read'),
+        EventEmitterModule.forRoot(),
+        BullModule.forRootAsync({
+          useFactory: () => ({
+            connection: { url: process.env.REDIS_URL ?? 'redis://localhost:6379', maxRetriesPerRequest: null },
+          }),
+        }),
+        BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }),
+      ],
+      providers: [KFEventEmitterV2, ArtifactValidationService, PayloadOffloadService, { provide: BudgetGate, useValue: budgetGateStub }, RunsEnqueueService, SchedulePollerService],
+    }).compile();
+
+    poller = moduleRef.get(SchedulePollerService);
+    orgRepo = moduleRef.get(getRepositoryToken(Organization));
+    userRepo = moduleRef.get(getRepositoryToken(User));
+    flowRepo = moduleRef.get(getRepositoryToken(Flow));
+    versionRepo = moduleRef.get(getRepositoryToken(FlowVersion));
+    triggerRepo = moduleRef.get(getRepositoryToken(Trigger));
+    runRepo = moduleRef.get(getRepositoryToken(FlowRun));
+  }, 60000);
+
+  afterAll(async () => {
+    await moduleRef?.close();
+  });
+
+  afterEach(async () => {
+    // Tear down in FK order: runs -> trigger -> version -> flow -> user -> org.
+    if (flowId) await runRepo.delete({ flowId });
+    if (triggerId) await triggerRepo.delete({ triggerId });
+    if (flowId) {
+      // Detach version pointers before deleting versions (FK from flow -> version is SET via column).
+      await flowRepo.update({ flowId }, { publishedVersionId: null, draftVersionId: null });
+      await versionRepo.delete({ flowId });
+      await flowRepo.delete({ flowId });
+    }
+    if (userId) await userRepo.delete({ userId });
+    if (orgId) await orgRepo.delete({ organizationId: orgId });
+    orgId = userId = flowId = triggerId = '';
+  });
+
+  /**
+   * Stage an org + user + flow + published version + one SCHEDULE trigger.
+   * `nextFireAt` and `published`/`overlapPolicy` are caller-controlled.
+   */
+  async function stage(opts: { nextFireAt: Date; published?: boolean; overlapPolicy?: 'SKIP' | 'ALLOW'; cron?: string }): Promise<void> {
+    const published = opts.published ?? true;
+    const overlapPolicy = opts.overlapPolicy ?? 'SKIP';
+    const cron = opts.cron ?? '*/5 * * * *'; // every 5 minutes
+
+    const org = await orgRepo.save(orgRepo.create({ name: 'sched-org', slug: `sched-${Date.now()}-${Math.random().toString(36).slice(2, 8)}` }));
+    orgId = org.organizationId;
+
+    const user = await userRepo.save(
+      userRepo.create({
+        // verificationCode is @Generated('uuid') — let the DB fill it.
+        emailOrUserName: `sched-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@example.test`,
+        name: 'Sched Tester',
+        userVerified: true,
+      }),
+    );
+    userId = user.userId;
+
+    const flow = await flowRepo.save(flowRepo.create({ organizationId: orgId, name: 'sched-flow', isActive: true }));
+    flowId = flow.flowId;
+
+    const version = await versionRepo.save(
+      versionRepo.create({
+        organizationId: orgId,
+        flowId: flow.flowId,
+        versionNumber: 1,
+        data: COST_FREE_GRAPH,
+        createdByUserId: userId,
+        publishedAt: new Date(),
+      }),
+    );
+
+    await flowRepo.update({ flowId: flow.flowId }, { publishedVersionId: published ? version.flowVersionId : null, draftVersionId: version.flowVersionId });
+
+    const trigger = await triggerRepo.save(
+      triggerRepo.create({
+        organizationId: orgId,
+        flowId: flow.flowId,
+        vertexId: 'sched-trigger',
+        kind: TriggerKindENUM.SCHEDULE,
+        enabled: true,
+        config: { mode: 'cron', cron, timezone: 'UTC', overlapPolicy },
+        nextFireAt: opts.nextFireAt,
+      }),
+    );
+    triggerId = trigger.triggerId;
+  }
+
+  function countRuns(): Promise<number> {
+    return runRepo.count({ where: { triggerId } });
+  }
+
+  async function freshNextFireAt(): Promise<Date> {
+    const t = await triggerRepo.findOneOrFail({ where: { triggerId } });
+    return t.nextFireAt!;
+  }
+
+  it('case 1: a single due SCHEDULE trigger fires exactly one run + advances nextFireAt to the future', async () => {
+    const now = new Date();
+    const due = new Date(now.getTime() - 1000); // 1s ago -> due
+    await stage({ nextFireAt: due });
+
+    await poller.runOnce(now);
+
+    expect(await countRuns()).toBe(1);
+    const run = await runRepo.findOneOrFail({ where: { triggerId } });
+    expect(run.triggeredBy).toBe(RunTriggerENUM.SCHEDULE);
+    expect(run.status).toBe(RunStatusENUM.QUEUED);
+
+    const advanced = await freshNextFireAt();
+    expect(advanced.getTime()).toBeGreaterThan(now.getTime());
+  });
+
+  it('case 2: two concurrent runOnce() on the same due trigger create EXACTLY ONE run', async () => {
+    const now = new Date();
+    await stage({ nextFireAt: new Date(now.getTime() - 1000) });
+
+    await Promise.all([poller.runOnce(now), poller.runOnce(now)]);
+
+    expect(await countRuns()).toBe(1);
+    const advanced = await freshNextFireAt();
+    expect(advanced.getTime()).toBeGreaterThan(now.getTime());
+  });
+
+  it('case 3: overlapPolicy=SKIP with an existing RUNNING run -> no new run, but nextFireAt STILL advances', async () => {
+    const now = new Date();
+    const due = new Date(now.getTime() - 1000);
+    await stage({ nextFireAt: due, overlapPolicy: 'SKIP' });
+
+    // Direct-INSERT an in-flight RUNNING run for this trigger (don't rely on the worker).
+    await runRepo.save(
+      runRepo.create({
+        organizationId: orgId,
+        flowId,
+        triggerId,
+        status: RunStatusENUM.RUNNING,
+        triggeredBy: RunTriggerENUM.SCHEDULE,
+        priorityTier: RunPriorityTierENUM.DEFAULT,
+        attempt: 1,
+        maxRetries: 3,
+        autoRetry: true,
+        inputs: {},
+        flowSnapshot: COST_FREE_GRAPH,
+      }),
+    );
+
+    await poller.runOnce(now);
+
+    // Still exactly the one pre-existing RUNNING run — no new QUEUED run created.
+    expect(await countRuns()).toBe(1);
+    const onlyRun = await runRepo.findOneOrFail({ where: { triggerId } });
+    expect(onlyRun.status).toBe(RunStatusENUM.RUNNING);
+
+    // nextFireAt advanced anyway (the lease commits; we don't re-fire next tick).
+    const advanced = await freshNextFireAt();
+    expect(advanced.getTime()).toBeGreaterThan(now.getTime());
+  });
+
+  it('case 4: an unpublished flow (publishedVersionId null) is not fired', async () => {
+    const now = new Date();
+    await stage({ nextFireAt: new Date(now.getTime() - 1000), published: false });
+
+    // Not a candidate (the pick query requires flow.publishedVersionId IS NOT NULL),
+    // so runOnce() does nothing and nextFireAt is untouched.
+    await poller.runOnce(now);
+
+    expect(await countRuns()).toBe(0);
+  });
+
+  it('case 5: a missed tick (nextFireAt far in the past) fires ONCE and jumps to the next FUTURE cron instant (no backfill)', async () => {
+    const now = new Date();
+    const longAgo = new Date(now.getTime() - 6 * 60 * 60 * 1000); // 6h ago (~72 missed 5-min ticks)
+    await stage({ nextFireAt: longAgo, cron: '*/5 * * * *' });
+
+    await poller.runOnce(now);
+
+    // Exactly one run — NOT one per missed tick.
+    expect(await countRuns()).toBe(1);
+
+    // nextFireAt jumped to the next future instant, within one cron interval of now
+    // (not 6h of accumulated backfill).
+    const advanced = await freshNextFireAt();
+    expect(advanced.getTime()).toBeGreaterThan(now.getTime());
+    expect(advanced.getTime()).toBeLessThanOrEqual(now.getTime() + 5 * 60 * 1000 + 1000);
+  });
+});
