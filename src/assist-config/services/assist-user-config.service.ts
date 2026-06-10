@@ -16,6 +16,7 @@ import type { AssistUserConfigViewDTO, UpdateAssistUserConfigDTO } from '@kineti
 import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
 import { AssistUserConfig } from '../entities/assist-user-config.entity.js';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { AssistConfigService, type ResolvedAssistConfig } from './assist-config.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { ASSIST_CONFIG_EVENTS } from '../events/assist-config.events.js';
@@ -30,6 +31,7 @@ export class AssistUserConfigService {
     @InjectRepository(SecretRef) private readonly secretRefRepo: Repository<SecretRef>,
     @InjectRepository(SecretRef, 'read') private readonly secretRefRepoRead: Repository<SecretRef>,
     private readonly vault: VaultClient,
+    private readonly secretRefService: SecretRefService,
     private readonly assistConfig: AssistConfigService,
     @InjectDataSource() private readonly dataSource: DataSource,
     @InjectRepository(Organization, 'read') private readonly organizationRepoRead: Repository<Organization>,
@@ -73,13 +75,10 @@ export class AssistUserConfigService {
     if (!cfg.apiKeySecretRefId) return null;
     const ref = await this.secretRefRepoRead.findOne({ where: { secretRefId: cfg.apiKeySecretRefId, organizationId: orgId } });
     if (!ref) return null;
-    return this.vault.read(ref.vaultPath, {
-      organizationId: orgId,
-      secretRefId: cfg.apiKeySecretRefId,
-      actorType: SecretAccessActorTypeENUM.SYSTEM,
-      actorId: 'assist-user-config-resolver',
-      source: SecretAccessSourceENUM.SVC,
-    });
+    // Phase-aware resolve — handles Phase 1 (plaintext KV) and Phase 2 (Transit-wrapped
+    // DEK + AES-GCM). Calling vault.read() directly returned ciphertext for Phase-2 orgs
+    // whose migration sweep promoted this SecretRef to PHASE2 (XC-secrets-F1).
+    return this.secretRefService.resolve(orgId, cfg.apiKeySecretRefId, 'assist-user-key');
   }
 
   async getMyConfigView(orgId: string, userId: string): Promise<AssistUserConfigViewDTO> {

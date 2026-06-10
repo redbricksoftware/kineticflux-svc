@@ -207,7 +207,7 @@ export class SignedUrlService implements OnModuleDestroy {
       // Phase-aware resolve: handles Phase 1 (plaintext) and Phase 2
       // (Transit-wrapped DEK + AES-GCM) so Phase-2 orgs' S3 credentials are
       // not returned as raw ciphertext (XC-secrets-F1).
-      const rawValue = await this.secretRefService.resolve(orgId, secretRef.secretRefId);
+      const rawValue = await this.secretRefService.resolve(orgId, secretRef.secretRefId, 's3-signed-url');
 
       // Expect JSON string: { "accessKeyId": "...", "secretAccessKey": "..." }
       const parsed = JSON.parse(rawValue) as Record<string, unknown>;

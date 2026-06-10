@@ -1589,7 +1589,7 @@ export class ConnectorInstanceInternalService {
     // Phase-2 orgs, causing JSON.parse to throw "is not valid JSON" (XC-secrets-F1).
     let rawValue: string;
     try {
-      rawValue = await this.secretRefService.resolve(instance.organizationId, instance.secretRefId!);
+      rawValue = await this.secretRefService.resolve(instance.organizationId, instance.secretRefId!, 'runner-credential-resolver');
     } catch (err) {
       this.logger.error(`Failed to read Vault secret for ConnectorInstance ${connectorInstanceId}: ${(err as Error).message}`);
       throw err;

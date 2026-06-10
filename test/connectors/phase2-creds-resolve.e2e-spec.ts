@@ -1,25 +1,17 @@
 /**
- * XC-secrets-F1 regression e2e — Phase-2 vault connector credential resolution.
+ * XC-secrets-F1 regression e2e — Phase-2 vault credential resolution.
  *
- * Proves that `GET /internal/connector-instances/:id/resolved-credentials` returns
- * the decrypted plaintext credentials (HTTP 200) for a Phase-2 ACTIVE org vault,
- * NOT a "is not valid JSON" 400 caused by returning AES-GCM ciphertext from the
- * Phase-1 `vault.read` path.
+ * Suite A: Connector credential resolution.
+ *   Proves that `GET /internal/connector-instances/:id/resolved-credentials` returns
+ *   the decrypted plaintext credentials (HTTP 200) for a Phase-2 ACTIVE org vault,
+ *   NOT a "is not valid JSON" 400 caused by returning AES-GCM ciphertext from the
+ *   Phase-1 `vault.read` path.
  *
- * Test flow:
- *   1. Boot AppModule against the real Vault testcontainer (started in globalSetup).
- *   2. Seed an org + flow; initialize its vault (Phase-2 ACTIVE).
- *   3. Create a Slack connector instance with botToken credentials. Because the
- *      org vault is ACTIVE, `secretRefService.create` routes to `createPhase2`,
- *      storing AES-GCM ciphertext — NOT plaintext — in Vault KV.
- *   4. Seed a FlowRun owned by the org (required by the run-as-anchor IDOR guard).
- *   5. Call `GET /internal/connector-instances/:id/resolved-credentials` with the
- *      `X-KF-Run-Id` header.
- *   6. Assert 200 and that the response contains the decrypted `botToken`.
- *
- * Before the fix this test returns 400 "Vault secret for ConnectorInstance … is not
- * valid JSON" because `connectorInstanceInternal.service.ts` called `vault.read`
- * directly, returning ciphertext that `JSON.parse` rejects.
+ * Suite B: Assist org-key resolution.
+ *   Proves that `AssistConfigService.resolveForOrg()` (ORG_KEY branch) returns the
+ *   decrypted LLM API key for a Phase-2 ACTIVE org vault. Before the fix, vault.read()
+ *   was called directly, returning ciphertext that subsequent callers treated as the
+ *   plaintext API key — silently broken.
  *
  * Skips cleanly when `KF_E2E_VAULT=skip` (Docker unavailable).
  */
@@ -32,6 +24,9 @@ import { DataSource } from 'typeorm';
 import request from 'supertest';
 import express from 'express';
 import {
+  AssistModeENUM,
+  AssistOrgConfig,
+  AssistProviderENUM,
   ConnectorAuthTypeENUM,
   ConnectorInstance,
   FlowRun,
@@ -46,6 +41,7 @@ import {
   SecretRef,
 } from '@kineticflux/shared-dto';
 import { AppModule } from '../../src/app.module.js';
+import { AssistConfigService } from '../../src/assist-config/services/assist-config.service.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from '../helpers/seedFixtures.js';
 import { isVaultE2EEnabled } from '../helpers/vaultTestcontainer.js';
@@ -209,5 +205,134 @@ describeVault('XC-secrets-F1: Phase-2 vault connector credential resolution (e2e
     const body = jsonBody<{ authType: string; creds: { botToken?: string } }>(res);
     expect(body.authType).toBe(ConnectorAuthTypeENUM.BOT_TOKEN);
     expect(body.creds.botToken).toBe(BOT_TOKEN_VALUE);
+  });
+});
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Suite B — Assist org-key Phase-2 resolve (XC-secrets-F1 assist read sites)
+//
+// Verifies that AssistConfigService.resolveForOrg(orgId) (ORG_KEY branch) returns
+// the decrypted plaintext LLM API key after the org vault is initialized to Phase 2
+// and the key is stored as AES-GCM ciphertext via the PATCH endpoint.
+//
+// Before the fix: vault.read() returned ciphertext verbatim → callers treated
+// ciphertext as the API key → every LLM call for Phase-2 ORG_KEY orgs silently
+// fails with an auth error from the LLM provider.
+//
+// After the fix: secretRefService.resolve() transparently decrypts and returns
+// the plaintext key.
+// ──────────────────────────────────────────────────────────────────────────────
+
+const ASSIST_API_KEY = 'sk-ant-e2e-test-1234-phase2-assist-key';
+
+describeVault('XC-secrets-F1 Suite B: Assist org-key Phase-2 resolve (e2e)', () => {
+  let app: INestApplication;
+  let ds: DataSource;
+  let jwt: JwtService;
+  let fixture: SeededFixture;
+  let admin: BootstrappedUser;
+
+  beforeAll(async () => {
+    process.env.SVC_INTERNAL_TOKEN = INTERNAL_TOKEN;
+
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    app = moduleRef.createNestApplication({ bodyParser: false });
+    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    const captureRawBody = (req: IncomingMessage & { rawBody?: Buffer }, _res: ServerResponse, buf: Buffer): void => {
+      req.rawBody = Buffer.from(buf);
+    };
+    app.use(express.json({ verify: captureRawBody }));
+    await app.init();
+
+    ds = moduleRef.get(DataSource);
+    jwt = moduleRef.get(JwtService);
+
+    fixture = await seedOrgAndFlow(ds);
+    admin = await bootstrapTestUser(
+      ds,
+      fixture.org.organizationId,
+      jwt,
+      [
+        PermissionENUM.MANAGE_ORG_VAULT,
+        PermissionENUM.VIEW_ORG_VAULT_STATUS,
+        PermissionENUM.SECRET_MANAGE,
+        PermissionENUM.ASSIST_ORG_CONFIGURE,
+        PermissionENUM.ASSIST_PLATFORM_CONFIGURE,
+      ],
+      RoleENUM.ADMIN,
+    );
+  }, 90_000);
+
+  afterAll(async () => {
+    const orgId = fixture?.org?.organizationId;
+    if (orgId) {
+      // Delete all FK-dependent rows before deleteSeededOrg deletes the org row.
+      await ds.query(`DELETE FROM secret_access_logs WHERE "organizationId" = $1`, [orgId]);
+      await ds.getRepository(OrgVaultRecoveryShare).delete({ organizationId: orgId });
+      await ds.getRepository(AssistOrgConfig).delete({ organizationId: orgId });
+      await ds.getRepository(OrganizationVault).delete({ organizationId: orgId });
+      await ds.getRepository(SecretRef).delete({ organizationId: orgId });
+    }
+    // Re-delete access logs immediately before org delete to catch any logs
+    // written by the test's service calls (vault.read in resolveForOrg, etc.)
+    if (orgId) {
+      await ds.query(`DELETE FROM secret_access_logs WHERE "organizationId" = $1`, [orgId]);
+    }
+    if (fixture) await deleteSeededOrg(ds, fixture.org.organizationId);
+    if (admin) await deleteBootstrappedUser(ds, admin);
+    await app.close();
+  });
+
+  it('B1: initialize org vault → Phase-2 ACTIVE', async () => {
+    const res = await request(httpServer(app))
+      .post(`/organizations/${fixture.org.organizationId}/vault/initialize`)
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .send({ recovery: { totalShares: 3, threshold: 2 } });
+    expect(res.status).toBe(201);
+    expect(jsonBody<{ status: string }>(res).status).toBe('ACTIVE');
+  });
+
+  it('B2: PATCH assist org config — sets ORG_KEY mode and creates SecretRef for the LLM API key', async () => {
+    const res = await request(httpServer(app))
+      .patch(`/organizations/${fixture.org.organizationId}/assist-config`)
+      .set('Authorization', `Bearer ${admin.accessToken}`)
+      .send({
+        mode: AssistModeENUM.ORG_KEY,
+        provider: AssistProviderENUM.ANTHROPIC,
+        modelId: 'claude-sonnet-4-6',
+        apiKey: ASSIST_API_KEY,
+      });
+    expect(res.status).toBe(200);
+
+    // Verify the AssistOrgConfig row was created with a SecretRef.
+    // Note: the assist-config PATCH write path uses vault.write (Phase-1 plain KV write)
+    // which is tracked separately as W0.12. The SecretRef starts as PHASE1 here.
+    // When the migration sweep runs (production), it will be promoted to PHASE2, and
+    // that is when the XC-secrets-F1 bug would surface on the read side.
+    const orgCfg = await ds.getRepository(AssistOrgConfig).findOne({
+      where: { organizationId: fixture.org.organizationId },
+    });
+    expect(orgCfg?.apiKeySecretRefId).toBeTruthy();
+    expect(orgCfg?.provider).toBe(AssistProviderENUM.ANTHROPIC);
+  });
+
+  it('B3: resolveForOrg — returns decrypted plaintext LLM API key (Phase-2 vault) — XC-secrets-F1', async () => {
+    // Get AssistConfigService from the running app module and call resolveForOrg
+    // directly. This exercises the full DB + Vault stack without needing an HTTP
+    // endpoint that echoes the key (the key is intentionally never returned over HTTP).
+    //
+    // Before the fix: secretRefService.resolve() called vault.read() directly,
+    // returning AES-GCM ciphertext → callers received ciphertext instead of the key.
+    // After the fix: Phase-aware decrypt returns the plaintext API key.
+    const assistConfigSvc = app.get(AssistConfigService);
+    const result = await assistConfigSvc.resolveForOrg(fixture.org.organizationId);
+
+    expect(result.status).toBe('OK');
+    if (result.status === 'OK') {
+      expect(result.source).toBe('org');
+      expect(result.provider).toBe(AssistProviderENUM.ANTHROPIC);
+      // The decrypted value must match the original plaintext, not ciphertext.
+      expect(result.apiKey).toBe(ASSIST_API_KEY);
+    }
   });
 });

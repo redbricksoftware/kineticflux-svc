@@ -425,17 +425,19 @@ export class SecretRefService {
    * Reads and decrypts the raw string value of a SecretRef owned by the given org.
    *
    * Handles both Phase 1 (plaintext KV read) and Phase 2 (DEK inner-wrap + AES-GCM
-   * decrypt). Used by `ConnectorInstanceService.update` to reconstruct the current
-   * credsJson before applying a `credsJsonPatch`.
+   * decrypt). Called from connector credential resolvers, ADP proxy, webhook ingress,
+   * webhook-poll guard, S3 signed-URL service, Assist org-key resolver, and Assist
+   * user-key resolver.
    *
-   * Throws `NotFoundException` when the SecretRef does not exist or belongs to a
-   * different org. Throws `ConflictException` when the org is Phase 2 ACTIVE but
-   * K_derived is not in cache (admin must run /verify-token first).
+   * @param callerContext - Optional caller identifier written to the Phase-1 access
+   *   log as `actorId`. Defaults to `'secret-ref-resolver'`. Pass a caller-specific
+   *   string (e.g. `'runner-credential-resolver'`) so access logs are attributable.
+   *   Non-breaking — existing callers that omit it get the default.
    *
    * @throws NotFoundException when no SecretRef matches the id (including soft-deleted/inactive rows — see isActive: true filter).
    * @throws ConflictException when the org's vault is Phase 2 ACTIVE but K_derived is not in cache.
    */
-  async resolve(organizationId: string, secretRefId: string): Promise<string> {
+  async resolve(organizationId: string, secretRefId: string, callerContext = 'secret-ref-resolver'): Promise<string> {
     // Filter `isActive: true` at the access layer so soft-deleted refs (rotated-out
     // credentials marked inactive but retained for audit) cannot be decrypted. If
     // an instance row is somehow pointed at a soft-deleted ref (race during rotation,
@@ -478,12 +480,13 @@ export class SecretRefService {
       return plainBuf.toString('utf8');
     }
 
-    // Phase 1: plaintext KV read.
+    // Phase 1: plaintext KV read. actorId is the caller-supplied context so each
+    // call site is attributable in the secret_access_logs table (XC-secrets-F1).
     return this.vault.read(ref.vaultPath, {
       organizationId,
       secretRefId,
       actorType: SecretAccessActorTypeENUM.SYSTEM,
-      actorId: 'connector-instance-patch',
+      actorId: callerContext,
       source: SecretAccessSourceENUM.SVC,
     });
   }

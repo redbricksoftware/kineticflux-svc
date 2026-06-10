@@ -21,6 +21,7 @@ import {
 } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
 import { ASSIST_CONFIG_EVENTS } from '../events/assist-config.events.js';
 
@@ -46,6 +47,7 @@ export class AssistConfigService {
     @InjectRepository(SecretRef) private secretRefRepo: Repository<SecretRef>,
     @InjectRepository(Organization) private organizationRepo: Repository<Organization>,
     @InjectDataSource() private readonly dataSource: DataSource,
+    private readonly secretRefService: SecretRefService,
   ) {}
 
   validateModeTransition(actorPermissions: PermissionENUM[], from: AssistModeENUM, to: AssistModeENUM): void {
@@ -173,13 +175,10 @@ export class AssistConfigService {
     if (!cfg.apiKeySecretRefId) return { status: 'NOT_CONFIGURED', reason: 'org_key_not_set' };
     const ref = await this.secretRefRepoRead.findOne({ where: { secretRefId: cfg.apiKeySecretRefId, organizationId } });
     if (!ref) return { status: 'NOT_CONFIGURED', reason: 'org_key_not_set' };
-    const apiKey = await this.vault.read(ref.vaultPath, {
-      organizationId,
-      secretRefId: cfg.apiKeySecretRefId,
-      actorType: SecretAccessActorTypeENUM.SYSTEM,
-      actorId: 'assist-config-resolver',
-      source: SecretAccessSourceENUM.SVC,
-    });
+    // Phase-aware resolve — handles Phase 1 (plaintext KV) and Phase 2 (Transit-wrapped
+    // DEK + AES-GCM). Calling vault.read() directly returned ciphertext for Phase-2 orgs
+    // whose migration sweep promoted this SecretRef to PHASE2 (XC-secrets-F1).
+    const apiKey = await this.secretRefService.resolve(organizationId, cfg.apiKeySecretRefId, 'assist-org-key');
     return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey, baseUrl: null, source: 'org' };
   }
 

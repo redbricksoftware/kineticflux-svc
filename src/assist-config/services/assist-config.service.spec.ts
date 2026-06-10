@@ -5,6 +5,7 @@ import { DataSource, Repository } from 'typeorm';
 import type { AssistConfigService as AssistConfigServiceType } from './assist-config.service.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { VaultClient } from '../../secretRefs/services/vault.client.js';
+import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 
 // ── ESM mock: assertPublicUrlAsync from shared-dto/network ───────────────────
 // Must be declared BEFORE the dynamic import of the SUT (listOllamaModels uses it).
@@ -32,6 +33,7 @@ describe('AssistConfigService.validateModeTransition', () => {
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
       null as unknown as DataSource,
+      null as unknown as SecretRefService,
     );
   });
 
@@ -79,12 +81,17 @@ describe('AssistConfigService.resolveForOrg', () => {
     platform,
     org,
     vaultRead = jest.fn().mockResolvedValue('plaintext-key'),
+    // Phase-aware resolve mock for the ORG_KEY path (XC-secrets-F1). The
+    // PLATFORM_KEY path still calls vault.read() directly (apiKeyVaultPath,
+    // not a SecretRef row), so vaultRead is still needed for that branch.
+    secretRefResolve = jest.fn().mockResolvedValue('plaintext-key'),
     secretRefById = jest.fn().mockResolvedValue({ vaultPath: 'foo' }),
   }: {
     mode: AssistModeENUM;
     platform: { apiKeyVaultPath: string | null; provider: AssistProviderENUM; modelId: string } | null;
     org: { apiKeySecretRefId: string | null; provider: AssistProviderENUM; modelId: string } | null;
     vaultRead?: jest.Mock;
+    secretRefResolve?: jest.Mock;
     secretRefById?: jest.Mock;
   }) {
     const orgRepoRead = { findOne: jest.fn().mockResolvedValue({ assistMode: mode }) } as unknown as Repository<Organization>;
@@ -92,6 +99,7 @@ describe('AssistConfigService.resolveForOrg', () => {
     const orgConfigRepoRead = { findOne: jest.fn().mockResolvedValue(org) } as unknown as Repository<AssistOrgConfig>;
     const secretRepoRead = { findOne: secretRefById } as unknown as Repository<SecretRef>;
     const vault = { read: vaultRead } as unknown as VaultClient;
+    const secretRefService = { resolve: secretRefResolve } as unknown as SecretRefService;
     const svc = new AssistConfigService(
       null as unknown as Repository<AssistPlatformConfig>,
       platformRepoRead,
@@ -104,6 +112,7 @@ describe('AssistConfigService.resolveForOrg', () => {
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
       null as unknown as DataSource,
+      secretRefService,
     );
     (svc as unknown as { secretRefRepoRead: unknown }).secretRefRepoRead = secretRepoRead;
     return svc;
@@ -134,13 +143,17 @@ describe('AssistConfigService.resolveForOrg', () => {
     await expect(svc.resolveForOrg(orgId)).resolves.toEqual({ status: 'NOT_CONFIGURED', reason: 'org_key_not_set' });
   });
 
-  it('returns OK when ORG_KEY and key set', async () => {
+  it('returns OK when ORG_KEY and key set — routes through SecretRefService.resolve (XC-secrets-F1)', async () => {
+    const secretRefResolve = jest.fn().mockResolvedValue('plaintext-key');
     const svc = build({
       mode: AssistModeENUM.ORG_KEY,
       platform: null,
       org: { apiKeySecretRefId: 'sec-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' },
+      secretRefResolve,
     });
     await expect(svc.resolveForOrg(orgId)).resolves.toEqual({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'plaintext-key', baseUrl: null, source: 'org' });
+    // Phase-aware resolve must be called with (orgId, secretRefId, callerContext).
+    expect(secretRefResolve).toHaveBeenCalledWith(orgId, 'sec-1', 'assist-org-key');
   });
 });
 
@@ -173,6 +186,7 @@ describe('AssistConfigService.updatePlatformConfig', () => {
         null as unknown as Repository<SecretRef>,
         null as unknown as Repository<Organization>,
         null as unknown as DataSource,
+        null as unknown as SecretRefService,
       ),
       events,
       vault,
@@ -268,6 +282,7 @@ describe('AssistConfigService.updateOrgConfig', () => {
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
       dataSource as unknown as import('typeorm').DataSource,
+      null as unknown as SecretRefService,
     );
     (svc as unknown as { organizationRepo: unknown }).organizationRepo = organizationRepo;
     return { svc, events, vault, orgRepoRead, secretRefRepoRead, organizationRepo, emSave, dataSource };
@@ -399,6 +414,7 @@ describe('AssistConfigService.updateOrgConfig — autonomy overrides (B1)', () =
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
       dataSource as unknown as import('typeorm').DataSource,
+      null as unknown as SecretRefService,
     );
     (svc as unknown as { organizationRepo: unknown }).organizationRepo = organizationRepo;
     return { svc, orgConfigRepo, orgRepoRead, events };
@@ -493,6 +509,7 @@ describe('AssistConfigService.resolveForOrg — Ollama', () => {
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
       null as unknown as DataSource,
+      null as unknown as SecretRefService,
     );
     (svc as unknown as { secretRefRepoRead: unknown }).secretRefRepoRead = { findOne: jest.fn() };
     return { svc, vault };
@@ -533,6 +550,7 @@ describe('AssistConfigService.resolveForOrg — Ollama', () => {
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
       null as unknown as DataSource,
+      null as unknown as SecretRefService,
     );
     await expect(svc.resolveForOrg(orgId)).rejects.toThrow(/host not allowed/i);
     expect(assertPublicUrlAsync).toHaveBeenCalledWith('http://169.254.169.254', 'baseUrl');
@@ -553,6 +571,7 @@ describe('AssistConfigService.resolveForOrg — Ollama', () => {
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
       null as unknown as DataSource,
+      null as unknown as SecretRefService,
     );
     const result = await svc.resolveForOrg(orgId);
     expect(result).toMatchObject({ status: 'OK', baseUrl: 'http://localhost:11434' });
@@ -588,6 +607,7 @@ describe('AssistConfigService.resolveForOrg — Ollama', () => {
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
       null as unknown as DataSource,
+      null as unknown as SecretRefService,
     );
     const result = await svc.resolveForOrg('00000000-0000-0000-0000-000000000001');
     expect(result).toMatchObject({ status: 'OK', provider: AssistProviderENUM.OLLAMA, apiKey: 'ollama' });
@@ -621,6 +641,7 @@ describe('AssistConfigService.updatePlatformConfig — Ollama skips vault', () =
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
       null as unknown as DataSource,
+      null as unknown as SecretRefService,
     );
     await svc.updatePlatformConfig(actorUserId, actorPerms, {
       provider: AssistProviderENUM.OLLAMA,
@@ -656,6 +677,7 @@ describe('AssistConfigService.listOllamaModels — SSRF validation (DNS-resolvin
       null as unknown as Repository<SecretRef>,
       null as unknown as Repository<Organization>,
       null as unknown as DataSource,
+      null as unknown as SecretRefService,
     );
   }
 

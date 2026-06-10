@@ -88,7 +88,7 @@ export class WebhookPollApiKeyGuard implements CanActivate {
     // not returned as raw ciphertext (XC-secrets-F1).
     let expected: string;
     try {
-      expected = await this.secretRefService.resolve(trigger.organizationId, ref.secretRefId);
+      expected = await this.secretRefService.resolve(trigger.organizationId, ref.secretRefId, 'webhook-poll-guard');
     } catch (err) {
       this.logger.error(`Vault resolve failed for polling auth (trigger=${triggerId}): ${(err as Error).message}`);
       throw new InternalServerErrorException({ error: 'secret_resolve_failed' });

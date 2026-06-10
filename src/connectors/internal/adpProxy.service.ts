@@ -450,7 +450,7 @@ export class AdpProxyService {
     // are not returned as raw ciphertext (XC-secrets-F1).
     let rawValue: string;
     try {
-      rawValue = await this.secretRefService.resolve(instance.organizationId, instance.secretRefId!);
+      rawValue = await this.secretRefService.resolve(instance.organizationId, instance.secretRefId!, 'adp-proxy');
     } catch (err) {
       // Do NOT include the vault path or any credential material in the message.
       this.logger.error(`ADP proxy: failed to read Vault secret for ConnectorInstance ${connectorInstanceId}: ${(err as Error).message}`);

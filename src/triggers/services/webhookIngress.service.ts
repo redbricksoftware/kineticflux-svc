@@ -258,7 +258,7 @@ export class WebhookIngressService {
             // Phase-aware resolve: handles Phase 1 (plaintext) and Phase 2
             // (Transit-wrapped DEK + AES-GCM) so Phase-2 orgs' signing secrets
             // are not returned as raw ciphertext (XC-secrets-F1).
-            secret = await this.secretRefService.resolve(trigger.organizationId, ref.secretRefId);
+            secret = await this.secretRefService.resolve(trigger.organizationId, ref.secretRefId, 'webhook-ingress');
           } catch (err) {
             this.logger.error(`Failed to resolve trigger secret: ${(err as Error).message}`);
             await this.recordReject({

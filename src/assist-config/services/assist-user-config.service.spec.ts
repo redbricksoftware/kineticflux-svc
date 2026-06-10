@@ -5,6 +5,7 @@ import { DataSource, Repository } from 'typeorm';
 import type { AssistUserConfigService as AssistUserConfigServiceType } from './assist-user-config.service.js';
 import type { AssistConfigService } from './assist-config.service.js';
 import type { VaultClient } from '../../secretRefs/services/vault.client.js';
+import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { AssistUserConfig } from '../entities/assist-user-config.entity.js';
 
@@ -41,6 +42,8 @@ function buildSvc({
   vaultRead = jest.fn().mockResolvedValue('user-plaintext-key'),
   vaultWrite = jest.fn().mockResolvedValue(undefined),
   vaultDelete = jest.fn().mockResolvedValue(undefined),
+  // Phase-aware resolve mock — replaces vault.read in the readUserKey path (XC-secrets-F1).
+  secretRefResolve = jest.fn().mockResolvedValue('user-plaintext-key'),
   assistConfigResolveForOrg = jest.fn().mockResolvedValue({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-3', apiKey: 'org-key', baseUrl: null, source: 'org' }),
   orgAssistMode = AssistModeENUM.ORG_KEY as AssistModeENUM | null,
 }: {
@@ -49,6 +52,7 @@ function buildSvc({
   vaultRead?: jest.Mock;
   vaultWrite?: jest.Mock;
   vaultDelete?: jest.Mock;
+  secretRefResolve?: jest.Mock;
   assistConfigResolveForOrg?: jest.Mock;
   orgAssistMode?: AssistModeENUM | null;
 } = {}) {
@@ -67,6 +71,8 @@ function buildSvc({
     write: vaultWrite,
     delete: vaultDelete,
   };
+  // Phase-aware resolve service mock (XC-secrets-F1 — readUserKey now routes through this).
+  const secretRefService: Partial<SecretRefService> = { resolve: secretRefResolve };
   const assistConfig: Partial<AssistConfigService> = {
     resolveForOrg: assistConfigResolveForOrg,
   };
@@ -85,13 +91,14 @@ function buildSvc({
     secretRefRepo as unknown as Repository<SecretRef>,
     secretRefRepoRead as unknown as Repository<SecretRef>,
     vault as unknown as VaultClient,
+    secretRefService as unknown as SecretRefService,
     assistConfig as unknown as AssistConfigService,
     dataSource as unknown as DataSource,
     organizationRepoRead as unknown as Repository<Organization>,
     events as unknown as KFEventEmitterV2,
   );
 
-  return { svc, repo, repoRead, secretRefRepo, secretRefRepoRead, vault, assistConfig, emSave, dataSource, organizationRepoRead, events };
+  return { svc, repo, repoRead, secretRefRepo, secretRefRepoRead, vault, secretRefService, assistConfig, emSave, dataSource, organizationRepoRead, events };
 }
 
 describe('AssistUserConfigService.resolveForUser', () => {
@@ -100,10 +107,11 @@ describe('AssistUserConfigService.resolveForUser', () => {
     assertPublicUrlAsync.mockResolvedValue(undefined);
   });
 
-  it('returns source:user with the user key when a complete non-Ollama config exists', async () => {
+  it('returns source:user with the user key — routes through SecretRefService.resolve (XC-secrets-F1)', async () => {
     const userConfig = makeConfig({ apiKeySecretRefId: 'ref-1' });
     const secretRef = { secretRefId: 'ref-1', vaultPath: 'assist/user/org/user/some-uuid', organizationId: orgId, isActive: true };
-    const { svc, assistConfig } = buildSvc({ userConfig, secretRef });
+    const secretRefResolve = jest.fn().mockResolvedValue('user-plaintext-key');
+    const { svc, assistConfig } = buildSvc({ userConfig, secretRef, secretRefResolve });
 
     const result = await svc.resolveForUser(orgId, userId);
 
@@ -115,6 +123,8 @@ describe('AssistUserConfigService.resolveForUser', () => {
       baseUrl: null,
       source: 'user',
     });
+    // Phase-aware resolve must be called with (orgId, secretRefId, callerContext).
+    expect(secretRefResolve).toHaveBeenCalledWith(orgId, 'ref-1', 'assist-user-key');
     // Must NOT fall through to org config
     expect(assistConfig.resolveForOrg).not.toHaveBeenCalled();
   });
@@ -210,14 +220,14 @@ describe('AssistUserConfigService.resolveForUser', () => {
     // return source:'user' and the org kill-switch would be silently bypassed.
     const userConfig = makeConfig({ apiKeySecretRefId: 'ref-1' });
     const secretRef = { secretRefId: 'ref-1', vaultPath: 'assist/user/org/user/some-uuid', organizationId: orgId, isActive: true };
-    const vaultRead = jest.fn().mockResolvedValue('user-plaintext-key');
-    const { svc } = buildSvc({ userConfig, secretRef, vaultRead, orgAssistMode: AssistModeENUM.DISABLED });
+    const secretRefResolve = jest.fn().mockResolvedValue('user-plaintext-key');
+    const { svc } = buildSvc({ userConfig, secretRef, secretRefResolve, orgAssistMode: AssistModeENUM.DISABLED });
 
     const result = await svc.resolveForUser(orgId, userId);
 
     expect(result).toEqual({ status: 'DISABLED' });
-    // vault.read must NOT be called — the key must never be read when the org is DISABLED
-    expect(vaultRead).not.toHaveBeenCalled();
+    // SecretRefService.resolve must NOT be called — the key must never be read when the org is DISABLED
+    expect(secretRefResolve).not.toHaveBeenCalled();
   });
 });
 
@@ -397,6 +407,7 @@ describe('AssistUserConfigService.deleteMyConfig', () => {
       secretRefRepo as unknown as Repository<SecretRef>,
       secretRefRepoRead as unknown as Repository<SecretRef>,
       vault as unknown as VaultClient,
+      null as unknown as SecretRefService,
       { resolveForOrg: jest.fn() } as unknown as AssistConfigService,
       { transaction: jest.fn() } as unknown as DataSource,
       { findOne: jest.fn().mockResolvedValue({ assistMode: AssistModeENUM.ORG_KEY }) } as unknown as Repository<Organization>,
