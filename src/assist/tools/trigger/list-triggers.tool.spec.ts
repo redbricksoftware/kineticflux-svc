@@ -44,8 +44,14 @@ describe('list_triggers tool', () => {
     expect(webhook.kind).toBe('WEBHOOK');
     expect(webhook.configurableFields.sort()).toEqual(['requireSignature', 'samplePayload']);
   });
-  it('excludes schedule/queue/polling (absent from manifests) naturally', async () => {
-    const out = (await listTriggersTool.handler({}, ctxWith([{ componentId: 'generic.schedule_trigger', displayName: 'Schedule', inputs: [], outputs: [] }]))) as { triggers: unknown[] };
+  it('includes schedule trigger when present in manifests', async () => {
+    const out = (await listTriggersTool.handler({}, ctxWith([{ componentId: 'generic.schedule_trigger', displayName: 'Schedule', inputs: [], outputs: [] }]))) as { triggers: Array<{ componentId: string; kind: string }> };
+    expect(out.triggers).toHaveLength(1);
+    expect(out.triggers[0].componentId).toBe('generic.schedule_trigger');
+    expect(out.triggers[0].kind).toBe('SCHEDULE');
+  });
+  it('excludes queue/polling triggers (absent from catalog) naturally', async () => {
+    const out = (await listTriggersTool.handler({}, ctxWith([{ componentId: 'generic.queue_trigger', displayName: 'Queue', inputs: [], outputs: [] }]))) as { triggers: unknown[] };
     expect(out.triggers).toHaveLength(0);
   });
 });

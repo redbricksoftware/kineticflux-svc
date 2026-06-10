@@ -16,6 +16,7 @@ function buildCtx(): AssistToolContext {
         listManifests: () => [
           { componentId: 'generic.webhook_trigger', displayName: 'Webhook', inputs: [], outputs: [] },
           { componentId: 'generic.manual_trigger', displayName: 'Manual', inputs: [], outputs: [] },
+          { componentId: 'generic.schedule_trigger', displayName: 'Schedule', inputs: [], outputs: [] },
           { componentId: 'kineticflux.http_request', displayName: 'HTTP', inputs: [], outputs: [] },
         ],
       },
@@ -55,11 +56,30 @@ describe('add_trigger tool', () => {
     await expect(addTriggerTool.handler({ componentId: 'kineticflux.http_request' }, buildCtx())).rejects.toThrow(/not a trigger/i);
   });
   it('rejects an unsupported/unknown trigger kind', async () => {
-    await expect(addTriggerTool.handler({ componentId: 'generic.schedule_trigger' }, buildCtx())).rejects.toThrow(/not a trigger|not supported/i);
+    await expect(addTriggerTool.handler({ componentId: 'generic.queue_trigger' }, buildCtx())).rejects.toThrow(/not a trigger|not supported/i);
   });
   it('defaults position when omitted', async () => {
     const ctx = buildCtx();
     await addTriggerTool.handler({ componentId: 'generic.webhook_trigger' }, ctx);
     expect(ctx.workingFlowData.nodes[0].position).toEqual({ x: 80, y: 80 });
+  });
+  it('adds a structured schedule trigger with flat data + publish hint + echo', async () => {
+    const ctx = buildCtx();
+    const out = (await addTriggerTool.handler({ componentId: 'generic.schedule_trigger', schedule: { frequency: 'weekly', atTime: '09:00', daysOfWeek: ['MON', 'TUE', 'WED', 'THU', 'FRI'], timezone: 'America/New_York' } }, ctx)) as {
+      vertexId: string;
+      credentialsHint: string;
+      scheduleEcho?: string;
+    };
+    expect(ctx.workingFlowData.nodes).toHaveLength(1);
+    const data = ctx.workingFlowData.nodes[0].data as Record<string, unknown>;
+    expect(data).toMatchObject({ componentId: 'generic.schedule_trigger', mode: 'structured', frequency: 'weekly', atTime: '09:00', timezone: 'America/New_York' });
+    expect(data.daysOfWeek).toEqual(['MON', 'TUE', 'WED', 'THU', 'FRI']);
+    expect(out.credentialsHint).toMatch(/publish/i);
+    expect(out.credentialsHint).not.toMatch(/sk_|secret-value|[0-9a-f]{32}/i);
+    expect(out.scheduleEcho).toMatch(/weekly/i);
+    expect(out.scheduleEcho).toMatch(/America\/New_York/);
+  });
+  it('rejects a schedule trigger with no schedule object', async () => {
+    await expect(addTriggerTool.handler({ componentId: 'generic.schedule_trigger' }, buildCtx())).rejects.toThrow(/schedule/i);
   });
 });

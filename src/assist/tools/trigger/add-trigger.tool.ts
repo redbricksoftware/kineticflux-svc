@@ -1,25 +1,57 @@
 import { z } from 'zod';
-import { AssistToolNameENUM, FlowNode, PermissionENUM, uuidv7 } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, FlowNode, PermissionENUM, TriggerKindENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto/components/component-node.dto';
 import type { AssistToolDefinition } from '../types.js';
-import { TRIGGER_COMPONENT_IDS, TRIGGER_KIND_BY_COMPONENT_ID, WEBHOOK_TRIGGER_COMPONENT_ID, isTriggerComponentId } from './trigger-catalog.js';
+import { SCHEDULE_TRIGGER_COMPONENT_ID, TRIGGER_COMPONENT_IDS, TRIGGER_KIND_BY_COMPONENT_ID, WEBHOOK_TRIGGER_COMPONENT_ID, isTriggerComponentId } from './trigger-catalog.js';
 
 const inputSchema = z
   .object({
     componentId: z.string().min(1),
     position: z.object({ x: z.number(), y: z.number() }).optional(),
     requireSignature: z.boolean().optional(),
+    schedule: z
+      .object({
+        frequency: z.enum(['minutes', 'hourly', 'daily', 'weekly', 'monthly']),
+        interval: z.number().int().positive().optional(),
+        atTime: z
+          .string()
+          .regex(/^\d{1,2}:\d{2}$/, 'atTime must be "HH:MM" (24-hour), e.g. "09:00"')
+          .optional(),
+        daysOfWeek: z.array(z.enum(['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'])).optional(),
+        dayOfMonth: z.number().int().min(1).max(31).optional(),
+        timezone: z.string().optional(),
+        overlapPolicy: z.enum(['SKIP', 'ALLOW']).optional(),
+        priorityTier: z.enum(['HIGH', 'DEFAULT', 'LOW']).optional(),
+      })
+      .optional(),
   })
   .strict();
-const outputSchema = z.object({ vertexId: z.string(), credentialsHint: z.string() });
+const outputSchema = z.object({ vertexId: z.string(), credentialsHint: z.string(), scheduleEcho: z.string().optional() });
 
 const WEBHOOK_HINT = "The webhook URL and signing key are generated when the flow is saved/published. Open the flow's Trigger settings panel to copy them — they are shown once. Never ask the user to paste a secret into the chat.";
 const NO_CRED_HINT = 'This trigger needs no credentials.';
 
+function formatScheduleEcho(s: NonNullable<z.infer<typeof inputSchema>['schedule']>): string {
+  const tz = s.timezone ?? 'UTC';
+  const at = s.atTime ?? '00:00';
+  switch (s.frequency) {
+    case 'minutes':
+      return `Runs every ${s.interval ?? 1} minute(s) (${tz}).`;
+    case 'hourly':
+      return `Runs hourly${s.interval && s.interval > 1 ? ` (every ${s.interval} hours)` : ''} at minute ${at.split(':')[1] ?? '00'} (${tz}).`;
+    case 'daily':
+      return `Runs daily at ${at} (${tz}).`;
+    case 'weekly':
+      return `Runs weekly on ${(s.daysOfWeek ?? []).join(', ') || 'the selected day(s)'} at ${at} (${tz}).`;
+    case 'monthly':
+      return `Runs monthly on day ${s.dayOfMonth ?? 1} at ${at} (${tz}).`;
+  }
+}
+
 export const addTriggerTool: AssistToolDefinition<z.infer<typeof inputSchema>, z.infer<typeof outputSchema>> = {
   name: AssistToolNameENUM.ADD_TRIGGER,
   description:
-    "Add a trigger that starts this flow. Pass a trigger componentId from list_triggers (e.g. generic.webhook_trigger). For webhooks, set requireSignature to require a signed body. The webhook URL + signing key appear in the flow's Trigger settings panel after save — never put a secret in the chat. Returns the new vertexId.",
+    "Add a trigger that starts this flow. Pass a trigger componentId from list_triggers (e.g. generic.webhook_trigger). For webhooks, set requireSignature to require a signed body. The webhook URL + signing key appear in the flow's Trigger settings panel after save — never put a secret in the chat. Returns the new vertexId. For a scheduled trigger, pass componentId generic.schedule_trigger and a schedule object (frequency + time + timezone) — schedules need no secret and start firing only after the flow is PUBLISHED.",
   inputSchema,
   outputSchema,
   surface: 'flow',
@@ -28,7 +60,7 @@ export const addTriggerTool: AssistToolDefinition<z.infer<typeof inputSchema>, z
   handler: (args, ctx) =>
     Promise.resolve().then(() => {
       if (!isTriggerComponentId(args.componentId)) {
-        throw new Error(`"${args.componentId}" is not a trigger we can add yet. Supported triggers: [${TRIGGER_COMPONENT_IDS.join(', ')}]. (Schedule/queue/polling triggers are not supported yet.)`);
+        throw new Error(`"${args.componentId}" is not a trigger we can add yet. Supported triggers: [${TRIGGER_COMPONENT_IDS.join(', ')}]. (Queue/polling triggers are not supported yet.)`);
       }
       const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string }> }).listManifests();
       if (!manifests.find((m) => m.componentId === args.componentId)) {
@@ -39,6 +71,13 @@ export const addTriggerTool: AssistToolDefinition<z.infer<typeof inputSchema>, z
       if (args.componentId === WEBHOOK_TRIGGER_COMPONENT_ID) {
         data.requireSignature = args.requireSignature ?? false;
       }
+      if (args.componentId === SCHEDULE_TRIGGER_COMPONENT_ID) {
+        if (!args.schedule) {
+          throw new Error('Schedule triggers require a `schedule` object (at least { frequency }).');
+        }
+        // FLAT fields on node.data — TriggerSyncService normalizes these to nested config.
+        Object.assign(data, { mode: 'structured', ...args.schedule });
+      }
       const node: FlowNode = {
         id,
         type: COMPONENT_NODE_TYPE,
@@ -46,7 +85,11 @@ export const addTriggerTool: AssistToolDefinition<z.infer<typeof inputSchema>, z
         data,
       };
       ctx.workingFlowData.nodes.push(node);
-      const credentialsHint = TRIGGER_KIND_BY_COMPONENT_ID[args.componentId] === 'WEBHOOK' ? WEBHOOK_HINT : NO_CRED_HINT;
+      if (args.componentId === SCHEDULE_TRIGGER_COMPONENT_ID && args.schedule) {
+        const credentialsHint = NO_CRED_HINT + ' The flow must be PUBLISHED for the schedule to start firing; your org may enforce a minimum interval (15 min by default).';
+        return { vertexId: id, credentialsHint, scheduleEcho: formatScheduleEcho(args.schedule) };
+      }
+      const credentialsHint = TRIGGER_KIND_BY_COMPONENT_ID[args.componentId] === TriggerKindENUM.WEBHOOK ? WEBHOOK_HINT : NO_CRED_HINT;
       return { vertexId: id, credentialsHint };
     }),
 };

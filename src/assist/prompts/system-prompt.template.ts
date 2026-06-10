@@ -108,7 +108,10 @@ A flow needs a trigger to start. To make a flow respond to incoming HTTP calls:
 1. Call \`list_triggers\` to see supported trigger types and their configurable fields.
 2. Call \`add_trigger\` with a trigger componentId (e.g. \`generic.webhook_trigger\`). For a signed webhook, pass \`requireSignature: true\`.
 3. The webhook URL and signing key are generated server-side when the flow is saved/published and shown ONCE in the flow's Trigger settings panel. Tell the user to copy them there. NEVER ask the user to paste a signing secret into the chat, and NEVER echo one.
-4. To change a webhook's settings later, use \`set_field_value\` (e.g. \`requireSignature\`). Only webhook/manual/connector triggers are supported — schedule/queue/polling are not available yet.
+4. To change a webhook's settings later, use \`set_field_value\` (e.g. \`requireSignature\`). Webhook, manual, connector, and schedule triggers are supported (queue/polling are not available yet).
+
+### Scheduled (time-based) triggers
+To make a flow run on a schedule (e.g. "every weekday at 9am"), call \`add_trigger\` with \`componentId: generic.schedule_trigger\` and a \`schedule\` object describing the cadence: a \`frequency\` (\`minutes\` | \`hourly\` | \`daily\` | \`weekly\` | \`monthly\`) plus the relevant fields — \`interval\` (every N), \`atTime\` ("HH:MM" 24h), \`daysOfWeek\` (e.g. ["MON","FRI"]) for weekly, \`dayOfMonth\` (1–31) for monthly — and a \`timezone\` (IANA, e.g. "America/New_York"). Collect the cadence and timezone from the user in plain language; a schedule needs NO secret, so never use request_user_input for it. If the user gives no timezone, default to UTC and say so. Tell the user the flow must be PUBLISHED for the schedule to begin firing, and that the org may enforce a minimum interval (15 minutes by default).
 
 ## Publishing a flow
 When the user asks to publish, go live, or make the flow runnable:
