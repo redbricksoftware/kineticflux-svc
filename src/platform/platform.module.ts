@@ -14,6 +14,7 @@ import { PlatformDeletedFlowsController } from './controllers/platformDeletedFlo
 import { PlatformDriftController } from './controllers/platformDrift.controller.js';
 import { PlatformEventLogController } from './controllers/platformEventLog.controller.js';
 import { PlatformFlowRestoreController } from './controllers/platformFlowRestore.controller.js';
+import { PlatformOrgRunSettingsController } from './controllers/platformOrgRunSettings.controller.js';
 import { PlatformFlowsController } from './controllers/platformFlows.controller.js';
 import { PlatformImpersonationController } from './controllers/platformImpersonation.controller.js';
 import { PlatformRunsController } from './controllers/platformRuns.controller.js';
@@ -81,6 +82,7 @@ const ENTITIES = [PlatformAuditLog, PlatformEventLog, RoleMembership, Flow, Flow
     PlatformEventLogController,
     PlatformFlowRestoreController,
     PlatformFlowsController,
+    PlatformOrgRunSettingsController,
     PlatformLookupController,
     PlatformRunsController, // literal /platform/runs/failed — must register BEFORE param route
     PlatformRunDetailController, // param /platform/runs/:flowRunId — registered after literal
