@@ -29,15 +29,27 @@
  *           through `ssrfFetch` again, at which point all rules re-apply.
  * Rule 8 – 5-second timeout (configurable for tests) + 1 MB response body cap.
  *
- * ## Why rule 5 supersedes rule 4 for non-loopback ranges
+ * ## DNS-rebinding mitigation (svc-10-F1)
  *
- * DNS rebinding: an attacker can register `attacker.example.com` in the allowlist,
- * then serve a short-TTL DNS record pointing at `169.254.169.254`. The lookup at
- * request time sees the private IP and blocks it, even though the allowlist passed.
+ * The old pattern — validate resolved IP then call `fetch(originalUrl)` — suffered a
+ * classic TOCTOU: `fetch` / undici performs its OWN second DNS resolution on the
+ * original hostname, which a short-TTL attacker record can flip between the guard
+ * lookup and the connection attempt.
+ *
+ * The fix pins the connection to the validated IP(s) via an undici `Agent` with a
+ * custom `connect.lookup` that returns ONLY the pre-validated addresses, bypassing
+ * the system resolver entirely for that connection. The `Host` header and TLS SNI
+ * are preserved because we only override address resolution, not the URL itself.
+ *
+ * When `opts.fetchImpl` is supplied (test injection), callers control the connection,
+ * so pinning is their responsibility. In that case we fall back to the old single-IP
+ * `resolveFn`-compatible path: validate the single returned IP and call `fetchImpl`
+ * directly (no undici Agent, no second resolution, because the injected impl is a mock).
  */
 
 import { isIP } from 'node:net';
 import { lookup } from 'node:dns/promises';
+import { Agent } from 'undici';
 
 // ---------------------------------------------------------------------------
 // Error types
@@ -216,27 +228,59 @@ export async function ssrfFetch(url: string, opts: SsrfFetchOptions): Promise<Re
     throw new AllowedHostsViolationError(hostname);
   }
 
-  // Rule 5/6: Resolve to IP (v4 only via family:4) and check denylist.
+  // Rule 5/6: Resolve IP(s) and check denylist.
   // Literal IPs skip DNS but still go through isBlockedIp.
-  // The `resolveFn` option lets tests inject a stub so no real DNS queries fire.
-  let resolvedIp: string;
+  //
+  // TWO paths keyed on whether `opts.fetchImpl` is supplied:
+  //
+  // A. Production path (no fetchImpl): resolve ALL addresses via `lookup({all:true})`
+  //    ONCE, check every address against the denylist (block if ANY is private), then
+  //    pin the undici Agent's `connect.lookup` to those validated addresses. undici
+  //    therefore never performs a second resolution — the address it connects to is
+  //    provably the address we validated (closes the DNS-rebinding TOCTOU, svc-10-F1).
+  //
+  // B. Test-injection path (fetchImpl supplied): callers control the connection so
+  //    they own pinning. We validate a single IP returned by `resolveFn` (or a
+  //    single-record v4 lookup) and call fetchImpl directly without an undici Agent.
+  //    This is safe because the injected impl is a mock that does not perform real DNS.
+
+  const isTestInjectionPath = !!opts.fetchImpl;
+  let resolvedAddresses: Array<{ address: string; family: number }>;
+
   if (isIP(hostname) !== 0) {
     // Hostname is already a numeric IP literal (v4 or v6, bracket-free).
-    resolvedIp = hostname;
-  } else {
-    // Rule 7-DNS: Resolve to IPv4 only. If the server only has an AAAA record
-    // it will fail here rather than silently reaching an IPv6 address we didn't
-    // validate. Callers that need IPv6 must ship a future guard revision.
+    // Pin to itself; no DNS resolution needed.
+    const family = isIP(hostname) as 4 | 6;
+    resolvedAddresses = [{ address: hostname, family }];
+  } else if (isTestInjectionPath) {
+    // Path B: test injection. Use resolveFn if provided, otherwise single-record v4 lookup.
+    let singleIp: string;
     if (opts.resolveFn) {
-      resolvedIp = await opts.resolveFn(hostname);
+      singleIp = await opts.resolveFn(hostname);
     } else {
       const record = await lookup(hostname, { family: 4 });
-      resolvedIp = record.address;
+      singleIp = record.address;
     }
+    resolvedAddresses = [{ address: singleIp, family: (isIP(singleIp) || 4) as 4 | 6 }];
+  } else {
+    // Production path (A): resolve ALL records once, validate all.
+    let records: Array<{ address: string; family: number }>;
+    try {
+      records = await lookup(hostname, { all: true });
+    } catch {
+      // Fail closed — unresolvable host is treated the same as a blocked IP.
+      throw new BlockedIpError(hostname);
+    }
+    if (records.length === 0) throw new BlockedIpError(hostname);
+    resolvedAddresses = records;
   }
 
-  if (isBlockedIp(resolvedIp, opts.allowedHosts)) {
-    throw new BlockedIpError(resolvedIp);
+  // Check every resolved address against the denylist. Block if ANY is private
+  // (mixed-record rebinding: even one private address in the set is dangerous).
+  for (const { address } of resolvedAddresses) {
+    if (isBlockedIp(address, opts.allowedHosts)) {
+      throw new BlockedIpError(address);
+    }
   }
 
   // Rule 8: Timeout + response body cap.
@@ -246,15 +290,39 @@ export async function ssrfFetch(url: string, opts: SsrfFetchOptions): Promise<Re
   // response; Node's undici returns a real Response with the 3xx status.
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-  const fetchImpl = opts.fetchImpl ?? fetch;
+
+  // Production path (A): build a pinned undici Agent whose connect.lookup returns
+  // ONLY the pre-validated addresses. This prevents undici from performing its own
+  // second DNS resolution (the TOCTOU window that DNS rebinding exploits).
+  // Test-injection path (B): use the caller-supplied fetchImpl directly.
+  const pinnedAddresses = resolvedAddresses; // captured for the Agent closure
+  let fetchImpl: typeof fetch;
+  let pinnedAgent: Agent | undefined;
+
+  if (opts.fetchImpl) {
+    // Path B: test-injected mock, no undici Agent needed.
+    fetchImpl = opts.fetchImpl;
+  } else {
+    // Path A: pin the connection via a custom undici Agent.
+    pinnedAgent = new Agent({
+      connect: {
+        lookup(_hostname, _options, cb) {
+          // Return the already-validated set, ignoring the system resolver entirely.
+          cb(null, pinnedAddresses as Array<{ address: string; family: number }>);
+        },
+      },
+    });
+    fetchImpl = fetch;
+  }
 
   try {
-    const res = await fetchImpl(url, {
+    const res = await (fetchImpl as typeof fetch & { (url: string, init?: RequestInit & { dispatcher?: Agent }): Promise<Response> })(url, {
       method: opts.method ?? 'GET',
       headers: opts.headers,
       body: opts.body,
       signal: controller.signal,
       redirect: 'manual', // Rule 7: never follow redirects automatically
+      ...(pinnedAgent ? { dispatcher: pinnedAgent } : {}),
     });
 
     // Stream the body with a size cap.
@@ -291,5 +359,8 @@ export async function ssrfFetch(url: string, opts: SsrfFetchOptions): Promise<Re
     });
   } finally {
     clearTimeout(timeout);
+    // Best-effort close the pinned Agent after the body has been consumed.
+    // Do not let a teardown error mask the real result/throw.
+    if (pinnedAgent) void pinnedAgent.close().catch(() => undefined);
   }
 }
