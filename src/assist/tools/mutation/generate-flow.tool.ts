@@ -11,21 +11,27 @@ import { isTriggerComponentId, TRIGGER_COMPONENT_IDS } from '../trigger/trigger-
 
 const MAX_NODES = 40;
 
-const PlanNode = z.object({
-  ref: z.string().min(1),
-  componentId: z.string().min(1),
-  config: z.record(z.string(), z.unknown()).optional(),
-}).strict();
-const PlanEdge = z.object({
-  sourceRef: z.string().min(1),
-  sourceOutput: z.string().min(1),
-  targetRef: z.string().min(1),
-  targetInput: z.string().min(1),
-}).strict();
-const Input = z.object({
-  nodes: z.array(PlanNode).min(1),
-  edges: z.array(PlanEdge),
-}).strict();
+const PlanNode = z
+  .object({
+    ref: z.string().min(1),
+    componentId: z.string().min(1),
+    config: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict();
+const PlanEdge = z
+  .object({
+    sourceRef: z.string().min(1),
+    sourceOutput: z.string().min(1),
+    targetRef: z.string().min(1),
+    targetInput: z.string().min(1),
+  })
+  .strict();
+const Input = z
+  .object({
+    nodes: z.array(PlanNode).min(1),
+    edges: z.array(PlanEdge),
+  })
+  .strict();
 const Output = z.object({
   appliedVertexCount: z.number(),
   appliedEdgeCount: z.number(),
@@ -34,13 +40,16 @@ const Output = z.object({
 type InputT = z.infer<typeof Input>;
 type OutputT = z.infer<typeof Output>;
 
-interface ComponentsLike { listManifests: () => Array<ManifestForHandleCheck & { componentId: string }> }
+interface ComponentsLike {
+  listManifests: () => Array<ManifestForHandleCheck & { componentId: string }>;
+}
 
 export const generateFlowTool: AssistToolDefinition<InputT, OutputT> = {
   name: AssistToolNameENUM.GENERATE_FLOW,
   description:
     'Build an ENTIRE flow in one call from a plan: nodes (each with a local `ref` alias, a componentId, and optional non-secret config) plus edges (by ref + handle). ' +
     'ONLY valid on an EMPTY flow. The plan MUST include exactly one supported trigger. Use local `ref`s (e.g. "trigger","n1") — the server assigns real ids. ' +
+    'For a recurring/scheduled flow, use generic.schedule_trigger and put its cadence in `config` (frequency, atTime "HH:MM", timezone IANA, plus daysOfWeek/dayOfMonth/interval as relevant) — no secret needed; the schedule fires only after the flow is published. ' +
     'NEVER put secret values in config — leave secret/connector inputs unset; the returned setupChecklist tells you which components still need credentials, which you then collect ONE AT A TIME via request_user_input (kind: secret / connectorInstance) and wire with set_field_value. ' +
     'On any validation error the whole plan is rejected and nothing is applied — fix the reported issues and call again. Prefer this over add_node/add_edge when building a new flow from a description.',
   inputSchema: Input,
@@ -87,7 +96,9 @@ export const generateFlowTool: AssistToolDefinition<InputT, OutputT> = {
       // 4b. Trigger rule — exactly one supported trigger.
       const triggerCount = args.nodes.filter((n) => isTriggerComponentId(n.componentId)).length;
       if (triggerCount === 0) {
-        errors.push(`a flow needs exactly one trigger. Supported triggers: [${TRIGGER_COMPONENT_IDS.join(', ')}]. (Schedule/cron triggers are not supported yet — use a webhook trigger or tell the user the flow can't be auto-scheduled.)`);
+        errors.push(
+          `a flow needs exactly one trigger. Supported triggers: [${TRIGGER_COMPONENT_IDS.join(', ')}]. For a recurring/scheduled flow use generic.schedule_trigger with config like { frequency, atTime, timezone } (no secret; fires after publish).`,
+        );
       } else if (triggerCount > 1) {
         errors.push(`a flow must have exactly one trigger, but the plan has ${triggerCount}. Remove the extras.`);
       }
