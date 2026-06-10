@@ -74,6 +74,11 @@ export class SchedulePollerService {
   async pickDueScheduleTriggers(now: Date = new Date()): Promise<Array<{ triggerId: string }>> {
     const rows = await this.triggersRead
       .createQueryBuilder('trigger')
+      // System poller intentionally scans ALL orgs for due triggers — no
+      // organizationId predicate. Mark it cross-org so installMissingOrgFilterGuard
+      // (dev/CI/staging) doesn't reject the tenant-scoped `flows` join. Matches the
+      // runsReconciler pattern; the guard's CROSS_ORG_MARKER_RX matches `@cross-org:`.
+      .comment('@cross-org: system schedule poller scans due SCHEDULE triggers across all orgs')
       .innerJoin(Flow, 'flow', 'flow.flowId = trigger.flowId AND flow.deletedDate IS NULL AND flow.publishedVersionId IS NOT NULL')
       .where('trigger.kind = :kind', { kind: TriggerKindENUM.SCHEDULE })
       .andWhere('trigger.enabled = true')

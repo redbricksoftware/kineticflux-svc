@@ -20,8 +20,8 @@ loadEnv();
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import { BullModule } from '@nestjs/bullmq';
 import { Test, TestingModule } from '@nestjs/testing';
-import { TypeOrmModule, getRepositoryToken } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { TypeOrmModule, getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { Flow, FlowRun, FlowVersion, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, Trigger, TriggerKindENUM, User } from '@kineticflux/shared-dto';
 import { ENTITIES } from '../../app.module.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -29,6 +29,7 @@ import { ArtifactValidationService } from '../../artifacts/services/artifact-val
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
+import { installMissingOrgFilterGuard } from '../../assist/guards/missing-org-filter.guard.js';
 import { SchedulePollerService } from './schedulePoller.service.js';
 
 // A budget gate that must never be consulted: the test flow has no
@@ -101,6 +102,15 @@ describe('SchedulePollerService — exactly-once integration', () => {
     versionRepo = moduleRef.get(getRepositoryToken(FlowVersion));
     triggerRepo = moduleRef.get(getRepositoryToken(Trigger));
     runRepo = moduleRef.get(getRepositoryToken(FlowRun));
+
+    // Install the dev-only org-filter guard on BOTH DataSources — exactly what
+    // app boot does in dev/CI/staging. The poller's candidate read runs on the
+    // 'read' connection; its claim/fire transaction runs on the default one. With
+    // the guard active, the test would have CAUGHT the missing @cross-org marker:
+    // a green here proves (a) the marker correctly exempts pickDueScheduleTriggers
+    // and (b) hasActiveRun's org-scoped FlowRun query is clean.
+    installMissingOrgFilterGuard(moduleRef.get<DataSource>(getDataSourceToken()));
+    installMissingOrgFilterGuard(moduleRef.get<DataSource>(getDataSourceToken('read')));
   }, 60000);
 
   afterAll(async () => {
@@ -109,13 +119,16 @@ describe('SchedulePollerService — exactly-once integration', () => {
 
   afterEach(async () => {
     // Tear down in FK order: runs -> trigger -> version -> flow -> user -> org.
-    if (flowId) await runRepo.delete({ flowId });
+    // Tenant-scoped tables (flows, flow_runs) are deleted WITH organizationId so
+    // these teardown queries pass the org-filter guard too — only the poller's
+    // intentional cross-org scan relies on the @cross-org marker.
+    if (flowId && orgId) await runRepo.delete({ flowId, organizationId: orgId });
     if (triggerId) await triggerRepo.delete({ triggerId });
-    if (flowId) {
+    if (flowId && orgId) {
       // Detach version pointers before deleting versions (FK from flow -> version is SET via column).
-      await flowRepo.update({ flowId }, { publishedVersionId: null, draftVersionId: null });
-      await versionRepo.delete({ flowId });
-      await flowRepo.delete({ flowId });
+      await flowRepo.update({ flowId, organizationId: orgId }, { publishedVersionId: null, draftVersionId: null });
+      await versionRepo.delete({ flowId }); // flow_versions is NOT a tenant-scoped table
+      await flowRepo.delete({ flowId, organizationId: orgId });
     }
     if (userId) await userRepo.delete({ userId });
     if (orgId) await orgRepo.delete({ organizationId: orgId });
@@ -158,7 +171,7 @@ describe('SchedulePollerService — exactly-once integration', () => {
       }),
     );
 
-    await flowRepo.update({ flowId: flow.flowId }, { publishedVersionId: published ? version.flowVersionId : null, draftVersionId: version.flowVersionId });
+    await flowRepo.update({ flowId: flow.flowId, organizationId: orgId }, { publishedVersionId: published ? version.flowVersionId : null, draftVersionId: version.flowVersionId });
 
     const trigger = await triggerRepo.save(
       triggerRepo.create({
@@ -175,7 +188,8 @@ describe('SchedulePollerService — exactly-once integration', () => {
   }
 
   function countRuns(): Promise<number> {
-    return runRepo.count({ where: { triggerId } });
+    // org-scoped so the guard accepts this flow_runs SELECT.
+    return runRepo.count({ where: { triggerId, organizationId: orgId } });
   }
 
   async function freshNextFireAt(): Promise<Date> {
@@ -191,7 +205,7 @@ describe('SchedulePollerService — exactly-once integration', () => {
     await poller.runOnce(now);
 
     expect(await countRuns()).toBe(1);
-    const run = await runRepo.findOneOrFail({ where: { triggerId } });
+    const run = await runRepo.findOneOrFail({ where: { triggerId, organizationId: orgId } });
     expect(run.triggeredBy).toBe(RunTriggerENUM.SCHEDULE);
     expect(run.status).toBe(RunStatusENUM.QUEUED);
 
@@ -236,7 +250,7 @@ describe('SchedulePollerService — exactly-once integration', () => {
 
     // Still exactly the one pre-existing RUNNING run — no new QUEUED run created.
     expect(await countRuns()).toBe(1);
-    const onlyRun = await runRepo.findOneOrFail({ where: { triggerId } });
+    const onlyRun = await runRepo.findOneOrFail({ where: { triggerId, organizationId: orgId } });
     expect(onlyRun.status).toBe(RunStatusENUM.RUNNING);
 
     // nextFireAt advanced anyway (the lease commits; we don't re-fire next tick).

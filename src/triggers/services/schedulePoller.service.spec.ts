@@ -27,6 +27,7 @@ describe('SchedulePollerService.pickDueScheduleTriggers', () => {
   let capturedRawResult: object[];
 
   const mockQb = {
+    comment: jest.fn().mockReturnThis(),
     innerJoin: jest.fn().mockImplementation((_entity: unknown, _alias: string, condition: string) => {
       capturedJoinCondition = condition;
       return mockQb;
@@ -66,6 +67,13 @@ describe('SchedulePollerService.pickDueScheduleTriggers', () => {
     mockQb.getRawMany.mockImplementation(() => Promise.resolve(capturedRawResult));
 
     service = new SchedulePollerService(triggersRead, dataSource, enqueue);
+  });
+
+  it('marks the candidate read @cross-org so the org-filter guard exempts the tenant-scoped flows join', async () => {
+    await service.pickDueScheduleTriggers();
+
+    // The guard's CROSS_ORG_MARKER_RX matches `@cross-org:` in the .comment(...).
+    expect(mockQb.comment).toHaveBeenCalledWith(expect.stringContaining('@cross-org:'));
   });
 
   it('joins flows with deletedDate IS NULL so soft-deleted flows are excluded', async () => {
