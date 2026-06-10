@@ -469,6 +469,39 @@ export class WebhookIngressService {
       };
     }
 
+    // runner-43-F1: Strip auth-bearing headers from the seed before persisting
+    // or enqueuing. In API_KEY auth mode the trigger secret IS the x-api-key
+    // header value, so forwarding args.headers verbatim embeds the secret in
+    // flow_runs.inputs, re-publishes it to every downstream vertex via the
+    // trigger's `headers` output, and makes it visible to any org user with
+    // run-view permission.
+    //
+    // Denylist rationale: an allowlist would break existing flows that rely on
+    // vendor delivery headers (Stripe-Signature, X-Hub-Signature-256, etc.)
+    // that we cannot enumerate without breaking third-party webhooks. The
+    // denylist precisely targets KF-owned auth headers plus standard HTTP auth.
+    //
+    // Additionally strip the trigger-specific signature/timestamp headers (from
+    // cfg) in case the trigger is configured with a non-default header name
+    // (e.g. 'X-Adp-Signature'). These are lowercased for comparison because
+    // the controller normalises all incoming header keys to lowercase before
+    // calling ingress().
+    const AUTH_HEADER_DENYLIST = new Set([
+      'x-api-key',
+      'authorization',
+      'x-kf-signature',
+      'x-kf-timestamp',
+      cfg.signatureHeader.toLowerCase(),
+      cfg.timestampHeader ? cfg.timestampHeader.toLowerCase() : null,
+    ].filter((h): h is string => h !== null));
+
+    const safeHeaders: Record<string, string> = {};
+    for (const [k, v] of Object.entries(args.headers)) {
+      if (!AUTH_HEADER_DENYLIST.has(k.toLowerCase())) {
+        safeHeaders[k] = v;
+      }
+    }
+
     // Enqueue.
     let runId!: string;
     let enqueuedRun!: { status: RunStatusENUM; enqueuedAt: Date; flowRunId: string };
@@ -481,7 +514,7 @@ export class WebhookIngressService {
         inputs: {
           [trigger.vertexId]: {
             body,
-            headers: args.headers,
+            headers: safeHeaders,
             query: args.query,
           },
         },

@@ -623,3 +623,147 @@ describe('WebhookIngressService — non-object body rejection (W16)', () => {
     expect(enqueueMock).toHaveBeenCalledTimes(1);
   });
 });
+
+/**
+ * runner-43-F1: Auth-bearing headers must NOT be forwarded into the enqueue
+ * seed. The trigger's own API key (x-api-key in API_KEY auth mode) and
+ * authorization credentials are persisted in flow_runs.inputs and re-emitted
+ * to every downstream vertex when the full incoming header map is forwarded.
+ *
+ * These tests verify that the strip happens BEFORE the seed is built, so
+ * neither flow_runs.inputs nor the trigger's `headers` output ever contains
+ * the secret. Safe, non-auth headers (content-type, user-agent, x-request-id,
+ * x-custom-app-header) must still be forwarded.
+ */
+describe('WebhookIngressService — auth header strip (runner-43-F1)', () => {
+  const NONE_TRIGGER = {
+    triggerId: 'trigger-1',
+    flowId: 'flow-1',
+    organizationId: 'org-1',
+    enabled: true,
+    vertexId: 'v-1',
+    config: { signatureStrategy: SignatureStrategyENUM.NONE },
+    signingSecretRefId: null,
+  };
+
+  it('strips x-api-key from the enqueue seed headers (API_KEY auth mode sends secret in this header)', async () => {
+    const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(NONE_TRIGGER) },
+      enqueue: { enqueue: enqueueMock },
+    });
+    const args = {
+      ...baseArgs,
+      headers: { 'x-api-key': 'SUPERSECRET', 'content-type': 'application/json' },
+    };
+    await svc.ingress(args);
+
+    const [seedArg] = enqueueMock.mock.calls[0] as [{ inputs: Record<string, { headers?: Record<string, string> }> }];
+    const forwardedHeaders = seedArg.inputs['v-1']?.headers ?? {};
+    expect(forwardedHeaders).not.toHaveProperty('x-api-key');
+  });
+
+  it('strips authorization from the enqueue seed headers', async () => {
+    const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(NONE_TRIGGER) },
+      enqueue: { enqueue: enqueueMock },
+    });
+    const args = {
+      ...baseArgs,
+      headers: { authorization: 'Bearer TOKEN_SECRET', 'content-type': 'application/json' },
+    };
+    await svc.ingress(args);
+
+    const [seedArg] = enqueueMock.mock.calls[0] as [{ inputs: Record<string, { headers?: Record<string, string> }> }];
+    const forwardedHeaders = seedArg.inputs['v-1']?.headers ?? {};
+    expect(forwardedHeaders).not.toHaveProperty('authorization');
+  });
+
+  it('strips x-kf-signature from the enqueue seed headers', async () => {
+    const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(NONE_TRIGGER) },
+      enqueue: { enqueue: enqueueMock },
+    });
+    const args = {
+      ...baseArgs,
+      headers: { 'x-kf-signature': 'sha256=abc123', 'content-type': 'application/json' },
+    };
+    await svc.ingress(args);
+
+    const [seedArg] = enqueueMock.mock.calls[0] as [{ inputs: Record<string, { headers?: Record<string, string> }> }];
+    const forwardedHeaders = seedArg.inputs['v-1']?.headers ?? {};
+    expect(forwardedHeaders).not.toHaveProperty('x-kf-signature');
+  });
+
+  it('strips x-kf-timestamp from the enqueue seed headers', async () => {
+    const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(NONE_TRIGGER) },
+      enqueue: { enqueue: enqueueMock },
+    });
+    const args = {
+      ...baseArgs,
+      headers: { 'x-kf-timestamp': '1717689600', 'content-type': 'application/json' },
+    };
+    await svc.ingress(args);
+
+    const [seedArg] = enqueueMock.mock.calls[0] as [{ inputs: Record<string, { headers?: Record<string, string> }> }];
+    const forwardedHeaders = seedArg.inputs['v-1']?.headers ?? {};
+    expect(forwardedHeaders).not.toHaveProperty('x-kf-timestamp');
+  });
+
+  it('strips all four auth-bearing headers together when present simultaneously', async () => {
+    const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(NONE_TRIGGER) },
+      enqueue: { enqueue: enqueueMock },
+    });
+    const args = {
+      ...baseArgs,
+      headers: {
+        'x-api-key': 'SUPERSECRET',
+        authorization: 'Bearer TOKEN_SECRET',
+        'x-kf-signature': 'sha256=abc123',
+        'x-kf-timestamp': '1717689600',
+        'content-type': 'application/json',
+        'user-agent': 'webhookbot/1.0',
+      },
+    };
+    await svc.ingress(args);
+
+    const [seedArg] = enqueueMock.mock.calls[0] as [{ inputs: Record<string, { headers?: Record<string, string> }> }];
+    const forwardedHeaders = seedArg.inputs['v-1']?.headers ?? {};
+    expect(forwardedHeaders).not.toHaveProperty('x-api-key');
+    expect(forwardedHeaders).not.toHaveProperty('authorization');
+    expect(forwardedHeaders).not.toHaveProperty('x-kf-signature');
+    expect(forwardedHeaders).not.toHaveProperty('x-kf-timestamp');
+  });
+
+  it('preserves safe non-auth headers (content-type, user-agent, x-request-id, custom app headers)', async () => {
+    const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(NONE_TRIGGER) },
+      enqueue: { enqueue: enqueueMock },
+    });
+    const args = {
+      ...baseArgs,
+      headers: {
+        'x-api-key': 'SUPERSECRET',
+        'content-type': 'application/json',
+        'user-agent': 'webhookbot/1.0',
+        'x-request-id': 'req-abc123',
+        'x-custom-app-header': 'some-value',
+      },
+    };
+    await svc.ingress(args);
+
+    const [seedArg] = enqueueMock.mock.calls[0] as [{ inputs: Record<string, { headers?: Record<string, string> }> }];
+    const forwardedHeaders = seedArg.inputs['v-1']?.headers ?? {};
+    expect(forwardedHeaders).toHaveProperty('content-type', 'application/json');
+    expect(forwardedHeaders).toHaveProperty('user-agent', 'webhookbot/1.0');
+    expect(forwardedHeaders).toHaveProperty('x-request-id', 'req-abc123');
+    expect(forwardedHeaders).toHaveProperty('x-custom-app-header', 'some-value');
+  });
+});
