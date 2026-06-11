@@ -24,7 +24,9 @@ const SECRET_REF_ID = 'sref-uuid-0000-0000-0000-000000000001';
 const NOW_ISO = '2026-05-22T12:00:00.000Z';
 
 function makeSignature(timestamp: string, body: string, secret = SIGNING_SECRET): string {
-  return createHmac('sha256', secret).update(`${timestamp}:${body}`).digest('base64');
+  // Zendesk signing string: timestamp + rawBody (direct concatenation, no separator).
+  // Reference: https://developer.zendesk.com/documentation/webhooks/verifying/
+  return createHmac('sha256', secret).update(`${timestamp}${body}`).digest('base64');
 }
 
 function makeTriggerRow(overrides: Partial<Trigger> = {}): Trigger {
@@ -312,7 +314,8 @@ describe('ZendeskEventsTriggerController', () => {
       jest.setSystemTime(new Date(NOW_ISO));
 
       const body = ticketCreatedBody();
-      const badSignature = createHmac('sha256', 'wrong-secret').update(`${NOW_ISO}:${body}`).digest('base64');
+      // Bad signature: correct signing string format but wrong secret — must be rejected.
+      const badSignature = createHmac('sha256', 'wrong-secret').update(`${NOW_ISO}${body}`).digest('base64');
 
       triggersRead.findOne.mockResolvedValue(makeTriggerRow({ enabled: false }));
       secrets.resolve.mockResolvedValue(SIGNING_SECRET);
