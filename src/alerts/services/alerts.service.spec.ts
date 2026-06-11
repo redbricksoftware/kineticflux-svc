@@ -193,6 +193,52 @@ describe('AlertService.create', () => {
   });
 
   describe('recovery linking', () => {
+    it('recovery path runs inside ds.transaction with pessimistic_write lock on incident lookup (svc-02-F4)', async () => {
+      // The entire recovery path (findIncidentForRecovery + insertRecovery +
+      // resolveIncident) must run in a single ds.transaction() call with a
+      // pessimistic_write lock on the incident lookup so that concurrent
+      // recoveries serialize and only one can resolve the same incident.
+      const { svc, writeRepo, dsMock } = build();
+      const incident = makeAlert({ alertId: 'incident-tx', kind: AlertKindENUM.RUN_FAILED });
+      writeRepo.findOne.mockResolvedValueOnce(incident);
+
+      await svc.create({
+        organizationId: ORG_A,
+        kind: AlertKindENUM.RUN_RECOVERED,
+        severity: AlertSeverityENUM.SUCCESS,
+        title: 'Flow X recovered',
+        source: AlertSourceENUM.FLOW,
+        sourceId: FLOW_ID,
+        recoversKind: AlertKindENUM.RUN_FAILED,
+      });
+
+      // ds.transaction must be called once for the recovery path
+      expect(dsMock.transaction).toHaveBeenCalledTimes(1);
+      // The incident lookup uses em.getRepository(Alert).findOne with the lock
+      const findCallArg = writeRepo.findOne.mock.calls[0][0] as { lock: { mode: string } };
+      expect(findCallArg.lock).toEqual({ mode: 'pessimistic_write' });
+    });
+
+    it('recovery path: no-incident case still uses ds.transaction (returns null inside tx)', async () => {
+      // Even when no incident is found, the transaction was still opened (the
+      // null short-circuit happens inside the tx callback).
+      const { svc, writeRepo, dsMock } = build();
+      writeRepo.findOne.mockResolvedValueOnce(null);
+
+      const result = await svc.create({
+        organizationId: ORG_A,
+        kind: AlertKindENUM.RUN_RECOVERED,
+        severity: AlertSeverityENUM.SUCCESS,
+        title: 'Flow X recovered',
+        source: AlertSourceENUM.FLOW,
+        sourceId: FLOW_ID,
+        recoversKind: AlertKindENUM.RUN_FAILED,
+      });
+
+      expect(result).toBeNull();
+      expect(dsMock.transaction).toHaveBeenCalledTimes(1);
+    });
+
     it('with matching unresolved incident: inserts recovery with relatedAlertId, sets incident.resolvedAt, emits both events', async () => {
       const { svc, writeRepo, events } = build();
       const incident = makeAlert({ alertId: 'incident-1', kind: AlertKindENUM.RUN_FAILED });
@@ -237,9 +283,12 @@ describe('AlertService.create', () => {
       });
 
       expect(result).toBeNull();
+      // save/update are NOT called (incident lookup returned null)
       expect(writeRepo.save).not.toHaveBeenCalled();
       expect(writeRepo.update).not.toHaveBeenCalled();
       expect(events.sendMessage).not.toHaveBeenCalled();
+      // But the transaction WAS still opened (null short-circuit is inside the tx)
+      // — covered by the dedicated svc-02-F4 test above
     });
 
     it('with multiple matching incidents: links to the most recent (DESC order)', async () => {

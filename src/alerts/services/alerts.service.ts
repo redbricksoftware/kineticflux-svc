@@ -54,15 +54,19 @@ export class AlertService {
    * uneventful and we don't want a "recovered" alert for nothing.
    */
   async create(input: CreateAlertInput): Promise<Alert | null> {
-    // Recovery short-circuit: if there's no matching unresolved incident,
-    // skip the insert entirely (per §11 Q4).
+    // Recovery path: look up the unresolved incident and link it atomically
+    // inside a transaction with SELECT … FOR UPDATE so that two concurrent
+    // recovery inserts for the same incident serialize and only one can resolve
+    // it (svc-02-F4 — mirrors the non-recovery merge path hardened in M25).
     if (input.recoversKind) {
-      const incident = await this.findIncidentForRecovery(input.organizationId, input.recoversKind, input.sourceId ?? null);
-      if (!incident) {
-        this.log.debug(`recovery alert with no matching incident — kind=${input.kind} sourceId=${input.sourceId ?? 'null'}; skipping insert`);
-        return null;
-      }
-      return this.insertRecoveryAndResolveIncident(input, incident);
+      return this.ds.transaction(async (em) => {
+        const incident = await this.findIncidentForRecovery(em, input.organizationId, input.recoversKind!, input.sourceId ?? null);
+        if (!incident) {
+          this.log.debug(`recovery alert with no matching incident — kind=${input.kind} sourceId=${input.sourceId ?? 'null'}; skipping insert`);
+          return null;
+        }
+        return this.insertRecoveryAndResolveIncident(em, input, incident);
+      });
     }
 
     // Non-recovery path: maybe merge into a recent matching row.
@@ -113,8 +117,11 @@ export class AlertService {
     });
   }
 
-  private async findIncidentForRecovery(organizationId: string, incidentKind: AlertKindENUM, sourceId: string | null): Promise<Alert | null> {
-    return this.alertsRepo.findOne({
+  private async findIncidentForRecovery(em: EntityManager, organizationId: string, incidentKind: AlertKindENUM, sourceId: string | null): Promise<Alert | null> {
+    // svc-02-F4: run inside the caller's transaction with pessimistic_write lock
+    // so that concurrent recovery inserts for the same incident serialize on the
+    // row lock; only one transaction can resolve the incident.
+    return em.getRepository(Alert).findOne({
       where: {
         organizationId,
         kind: incidentKind,
@@ -122,6 +129,7 @@ export class AlertService {
         resolvedAt: IsNull(),
       },
       order: { createdAt: 'DESC' },
+      lock: { mode: 'pessimistic_write' },
     });
   }
 
@@ -215,7 +223,12 @@ export class AlertService {
     return this.mergeIntoWithEm(this.ds.manager, existing, input);
   }
 
-  private async insertRecoveryAndResolveIncident(input: CreateAlertInput, incident: Alert): Promise<Alert> {
+  private async insertRecoveryAndResolveIncident(em: EntityManager, input: CreateAlertInput, incident: Alert): Promise<Alert> {
+    // svc-02-F4: runs inside the caller's transaction (em) so that the recovery
+    // insert and incident-resolve are atomic; the pessimistic_write lock on the
+    // findIncidentForRecovery prevents a concurrent recovery from resolving the
+    // same incident twice.
+    const repo = em.getRepository(Alert);
     const now = new Date();
     const incomingImpact = input.impact ?? {};
     const impact: Record<string, unknown> = {
@@ -225,8 +238,8 @@ export class AlertService {
       lastSeenAt: now.toISOString(),
     };
 
-    const recovery = await this.alertsRepo.save(
-      this.alertsRepo.create({
+    const recovery = await repo.save(
+      repo.create({
         organizationId: input.organizationId,
         kind: input.kind,
         severity: input.severity,
@@ -244,7 +257,7 @@ export class AlertService {
 
     // Resolve the incident; ackAt deliberately untouched (resolution and
     // acknowledgement are independent — spec §4.4).
-    await this.alertsRepo.update({ alertId: incident.alertId }, { resolvedAt: recovery.createdAt });
+    await repo.update({ alertId: incident.alertId }, { resolvedAt: recovery.createdAt });
 
     await this.events.sendMessage('alert.created', {
       alertId: recovery.alertId,
