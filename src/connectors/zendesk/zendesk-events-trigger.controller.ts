@@ -147,6 +147,15 @@ export class ZendeskEventsTriggerController {
       throw new InternalServerErrorException({ error: 'internal_error' });
     }
 
+    // SECURITY (XC-webhooks-ingress-F2): reject an empty signing secret BEFORE
+    // computing the HMAC.  HMAC with an empty key is publicly computable — any
+    // caller can forge a valid signature.  The generic ingress enforces this at
+    // webhookIngress.service.ts:285-306; vendor controllers must match it.
+    if (!signingSecret) {
+      this.logger.error(`Zendesk trigger ${triggerId} resolved an empty signing secret — rejecting as 401`);
+      throw new UnauthorizedException({ error: 'unauthorized' });
+    }
+
     // Verify HMAC signature + replay window.
     const ok = verifyZendeskWebhook({ rawBody, timestamp, signature, signingSecret, now: new Date() });
     if (!ok) {

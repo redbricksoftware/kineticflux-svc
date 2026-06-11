@@ -487,9 +487,16 @@ describe('SlackEventsTriggerController', () => {
     });
 
     it('enqueues exactly once for duplicate event_id delivery', async () => {
-      // First call: ds.query returns a row → new event, enqueue.
-      // Second call: ds.query returns [] → already processed, skip.
-      ds.query.mockResolvedValueOnce([{ eventId: 'Ev_CHAT_001' }]).mockResolvedValueOnce([]);
+      // New SELECT-first dedup ordering (svc-15-F1):
+      // First ingress:
+      //   call 1: SELECT returns [] (fresh event, not yet in dedup table) → enqueue
+      //   call 2: INSERT after enqueue succeeds
+      // Second ingress (Slack retry with same event_id):
+      //   call 3: SELECT returns [row] (already processed) → skip, no enqueue
+      ds.query
+        .mockResolvedValueOnce([]) // first ingress: SELECT → fresh
+        .mockResolvedValueOnce([]) // first ingress: INSERT after enqueue
+        .mockResolvedValueOnce([{ 1: 1 }]); // second ingress: SELECT → already processed
 
       const ts = freshTimestamp();
       const body = makeChatPayload();
@@ -509,13 +516,14 @@ describe('SlackEventsTriggerController', () => {
       const req2 = makeRawBodyRequest(body);
       await controller.ingress(TRIGGER_ID, req2, sig2, ts2);
 
-      expect(runs.enqueue).toHaveBeenCalledTimes(1);
-      expect(ds.query).toHaveBeenCalledTimes(2);
+      expect(runs.enqueue).toHaveBeenCalledTimes(1); // only the first ingress enqueued
+      expect(ds.query).toHaveBeenCalledTimes(3); // SELECT + INSERT + SELECT
     });
 
     it('enqueues with correct sessionId, principalId, and ChatInbound seed for a valid app_mention', async () => {
-      // ds.query returns a row → fresh event, proceed.
-      ds.query.mockResolvedValue([{ eventId: 'Ev_CHAT_001' }]);
+      // New SELECT-first dedup (svc-15-F1): SELECT returns [] → fresh event → enqueue → INSERT.
+      // Use mockResolvedValue (not Once) so both the SELECT and the INSERT call return [].
+      ds.query.mockResolvedValue([]);
 
       const ts = freshTimestamp();
       const body = makeChatPayload();

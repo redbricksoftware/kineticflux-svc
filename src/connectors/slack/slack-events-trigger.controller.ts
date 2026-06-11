@@ -206,6 +206,15 @@ export class SlackEventsTriggerController {
       throw new InternalServerErrorException({ error: 'internal_error' });
     }
 
+    // SECURITY (XC-webhooks-ingress-F2): reject an empty signing secret BEFORE
+    // computing the HMAC.  HMAC with an empty key is publicly computable — any
+    // caller can forge a valid signature.  The generic ingress enforces this at
+    // webhookIngress.service.ts:285-306; vendor controllers must match it.
+    if (!signingSecret) {
+      this.logger.error(`Slack trigger ${triggerId} resolved an empty signing secret — rejecting as 401`);
+      throw new UnauthorizedException({ error: 'unauthorized' });
+    }
+
     // Verify HMAC-SHA256 signature + replay window.
     // SECURITY: constant-time comparison via verifySlackSignature.
     const ok = verifySlackSignature(rawBody, timestamp, signature, signingSecret);
@@ -257,12 +266,24 @@ export class SlackEventsTriggerController {
 
       // Duplicate-delivery guard: Slack retries on timeout. Dedupe on event_id
       // so we never post a second reply for the same delivery attempt.
+      //
+      // ORDERING (svc-15-F1): the dedup INSERT must happen AFTER a successful
+      // enqueue, not before. Inserting first and then failing inside enqueue()
+      // (budget-gate, flow disabled, transient infra blip) commits the dedup row
+      // while the run is never created — Slack retries see ON CONFLICT and return
+      // undefined, permanently losing the chat message with no recovery.
+      // Performing the INSERT only after enqueue() succeeds means a failed enqueue
+      // leaves the eventId un-committed so Slack's retry re-attempts correctly.
       const eventId = typeof p['event_id'] === 'string' ? p['event_id'] : undefined;
       if (eventId) {
+        // First pass: check whether this (trigger, event) was already successfully
+        // processed.  The PK is now (triggerId, eventId) so each trigger dedupes
+        // its own deliveries independently — two triggers in the same workspace
+        // receiving the same Slack event_id no longer block each other (svc-15-F2).
         // DataSource.query() returns Promise<any>; cast explicitly to avoid
         // no-unsafe-assignment / no-unsafe-member-access from ESLint.
-        const inserted = (await this.ds.query('INSERT INTO slack_processed_events ("eventId") VALUES ($1) ON CONFLICT ("eventId") DO NOTHING RETURNING "eventId"', [eventId])) as unknown as Array<{ eventId: string }>;
-        if (inserted.length === 0) return undefined; // already processed — duplicate delivery
+        const existing = (await this.ds.query('SELECT 1 FROM slack_processed_events WHERE "triggerId" = $1 AND "eventId" = $2', [triggerId, eventId])) as unknown as Array<unknown>;
+        if (existing.length > 0) return undefined; // already processed — duplicate delivery
       }
 
       const chat = deriveSlackChatSession(p);
@@ -288,6 +309,14 @@ export class SlackEventsTriggerController {
           },
         },
       });
+
+      // Commit dedup AFTER enqueue succeeds so a failed enqueue (budget gate,
+      // flow disabled, transient DB/Redis error) leaves the eventId available
+      // for Slack's retry rather than silently swallowing the message.
+      if (eventId) {
+        await this.ds.query('INSERT INTO slack_processed_events ("triggerId", "eventId") VALUES ($1, $2) ON CONFLICT ("triggerId", "eventId") DO NOTHING', [triggerId, eventId]);
+      }
+
       return undefined;
     }
 
@@ -304,6 +333,18 @@ export class SlackEventsTriggerController {
       return undefined;
     }
 
+    // Duplicate-delivery guard for the non-chat event branch (XC-webhooks-ingress-F3).
+    // GitHub and the generic path both dedup; the Slack event-trigger branch was
+    // the outlier.  Slack retries up to 3× on slow (>3s) or non-2xx responses,
+    // re-sending the same event_id — without dedup a successful-but-slow enqueue
+    // fires a second run.  Apply the same (triggerId, eventId) dedup as the chat
+    // branch (svc-15-F2 composite key).
+    const eventBranchEventId = typeof p['event_id'] === 'string' ? p['event_id'] : undefined;
+    if (eventBranchEventId) {
+      const dupCheck = (await this.ds.query('SELECT 1 FROM slack_processed_events WHERE "triggerId" = $1 AND "eventId" = $2', [triggerId, eventBranchEventId])) as unknown as Array<unknown>;
+      if (dupCheck.length > 0) return undefined; // already processed — duplicate delivery
+    }
+
     // Normalise the payload into the typed trigger output shape.
     const normalized = normalizeSlackPayload(payload);
 
@@ -316,6 +357,11 @@ export class SlackEventsTriggerController {
         [trigger.vertexId]: { data: JSON.stringify(normalized) },
       },
     });
+
+    // Commit dedup AFTER enqueue succeeds (same ordering discipline as chat branch).
+    if (eventBranchEventId) {
+      await this.ds.query('INSERT INTO slack_processed_events ("triggerId", "eventId") VALUES ($1, $2) ON CONFLICT ("triggerId", "eventId") DO NOTHING', [triggerId, eventBranchEventId]);
+    }
 
     // Return undefined — NestJS sends 200 with empty body by default.
     // The @HttpCode decorator is intentionally omitted here so url_verification
