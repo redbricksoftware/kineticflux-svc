@@ -17,7 +17,10 @@ export function verifyZendeskWebhook(args: VerifyZendeskWebhookArgs): boolean {
   const ageSec = Math.abs(args.now.getTime() - ts) / 1000;
   if (ageSec > MAX_AGE_SEC) return false;
 
-  const expected = createHmac('sha256', args.signingSecret).update(`${args.timestamp}:${args.rawBody}`).digest();
+  // Zendesk's documented signing string is the timestamp concatenated directly
+  // with the raw request body — NO separator character between them.
+  // Reference: https://developer.zendesk.com/documentation/webhooks/verifying/
+  const expected = createHmac('sha256', args.signingSecret).update(`${args.timestamp}${args.rawBody}`).digest();
 
   let provided: Buffer;
   try {

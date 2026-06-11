@@ -66,8 +66,8 @@ function normalizeZendeskPayload(args: { eventType: string; raw: unknown }): {
  *
  * Route: POST /triggers/zendesk/events/:triggerId
  *
- * Zendesk signs with: HMAC-SHA256(key=signingSecret, data="<timestamp>:<rawBody>")
- * encoded as base64.
+ * Zendesk signs with: HMAC-SHA256(key=signingSecret, data=timestamp+rawBody)
+ * (direct concatenation, no separator) encoded as base64.
  *
  * On valid signature + matching eventType: enqueues a FlowRun via
  * RunsEnqueueService and returns 204.
@@ -96,7 +96,7 @@ export class ZendeskEventsTriggerController {
       '',
       'Zendesk sends `x-zendesk-webhook-signature` (base64) and `x-zendesk-webhook-signature-timestamp` (ISO 8601).',
       '',
-      'The signing string is `<timestamp>:<rawBody>`. A 60-second replay window is enforced.',
+      'The signing string is `timestamp + rawBody` (direct concatenation, no separator). A 60-second replay window is enforced.',
       '',
       'If the event type in the payload does not match the trigger config, the delivery is accepted (204) but no run is enqueued.',
     ].join('\n'),
