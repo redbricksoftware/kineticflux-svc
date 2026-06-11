@@ -181,11 +181,10 @@ export interface ResolvedConnectwiseCredentials {
 }
 
 /**
- * Credential shape for a Contentful ConnectorInstance (stored as
- * authType=API_KEY in svc; runner dispatch narrows on authType='BEARER_TOKEN').
- * accessToken is password-typed (Vault); spaceId is text-typed (non-secret,
- * instance.metadata). The runner uses the accessToken as a Bearer Authorization
- * header against the Contentful Content Delivery API.
+ * Credential shape for a Contentful ConnectorInstance (authType=API_KEY,
+ * vendor='contentful'). accessToken is password-typed (Vault); spaceId is
+ * text-typed (non-secret, instance.metadata). The runner uses the accessToken
+ * as a Bearer Authorization header against the Contentful Content Delivery API.
  */
 export interface ResolvedContentfulCredentials {
   readonly accessToken: string;
@@ -1140,10 +1139,10 @@ export type ResolvedConnectorCredentialsEnvelope =
   // companyId/siteUrl from metadata). Generic arm drops all metadata fields.
   // siteUrl is a bare hostname (e.g. api-na.myconnectwise.net), not a full URL.
   | { vendor: 'connectwise'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedConnectwiseCredentials }
-  // Contentful: two-field (accessToken from Vault + spaceId from metadata). Stored
-  // in svc as API_KEY but runner dispatch narrows on authType='BEARER_TOKEN' —
-  // the intercept returns that literal so the component guard passes.
-  | { vendor: 'contentful'; authType: 'BEARER_TOKEN'; creds: ResolvedContentfulCredentials }
+  // Contentful: two-field API_KEY (accessToken from Vault + spaceId from metadata).
+  // Vendor arm intercepts before the generic API_KEY fallthrough so spaceId is not
+  // silently dropped. authType is the real API_KEY enum value.
+  | { vendor: 'contentful'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedContentfulCredentials }
   // Phase 6 last-mile: vendor-specific multi-field arms for the final two
   // legacy connectors (Azure Blob Storage, Salesforce).
   | { authType: ConnectorAuthTypeENUM.AZURE_BLOB_KEY; creds: ResolvedAzureBlobCredentials }
@@ -1769,10 +1768,9 @@ export class ConnectorInstanceInternalService {
           return { vendor: 'connectwise', authType: ConnectorAuthTypeENUM.API_KEY, creds: this.materialiseConnectwise(connectorInstanceId, instance, parsed) };
         }
         // Contentful stores accessToken in Vault; spaceId is non-secret metadata.
-        // Runner dispatch narrows on authType='BEARER_TOKEN' — return that literal
-        // so the component's authType guard passes without changing how svc stores it.
+        // Generic arm drops spaceId; intercept before fallthrough.
         if (vendor === 'contentful') {
-          return { vendor: 'contentful', authType: 'BEARER_TOKEN' as const, creds: this.materialiseContentful(connectorInstanceId, instance, parsed) };
+          return { vendor: 'contentful', authType: ConnectorAuthTypeENUM.API_KEY, creds: this.materialiseContentful(connectorInstanceId, instance, parsed) };
         }
         // Generic vendor-arm dispatch — generic_http already returned above.
         return { authType: ConnectorAuthTypeENUM.API_KEY, creds: this.materialiseApiKey(connectorInstanceId, parsed) };

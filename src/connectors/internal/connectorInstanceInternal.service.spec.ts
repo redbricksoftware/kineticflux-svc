@@ -1877,7 +1877,7 @@ describe('ConnectorInstanceInternalService', () => {
     });
   });
 
-  // ─── B2: Contentful — accessToken (Vault) + spaceId (metadata), authType='BEARER_TOKEN' ──
+  // ─── B2: Contentful — accessToken (Vault) + spaceId (metadata), authType=API_KEY ──
   describe('resolveCredentialsEnvelope (Contentful — vendor-arm API_KEY intercept)', () => {
     function buildContentfulInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
       return {
@@ -1897,29 +1897,30 @@ describe('ConnectorInstanceInternalService', () => {
       } as ConnectorInstance;
     }
 
-    it('returns a BEARER_TOKEN envelope with accessToken from Vault and spaceId from metadata', async () => {
+    it('returns an API_KEY envelope with accessToken from Vault and spaceId from metadata', async () => {
       const instance = buildContentfulInstance();
       const vaultValue = JSON.stringify({ accessToken: 'cda-tok-abc123' });
       const { svc } = build({ instance, vaultValue });
 
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
-      expect(result.authType).toBe('BEARER_TOKEN');
+      expect(result.authType).toBe(ConnectorAuthTypeENUM.API_KEY);
       const creds = result.creds as { accessToken: string; spaceId: string };
       expect(creds.accessToken).toBe('cda-tok-abc123');
       expect(creds.spaceId).toBe('abc123spaceId');
     });
 
     it('does NOT fall through to the generic API_KEY arm (regression guard)', async () => {
-      // Before the fix, the generic arm would return { apiKey: undefined } or throw "missing apiKey".
+      // Before the fix, the generic arm would throw "missing apiKey" because the vault
+      // payload contains accessToken, not apiKey.
       const instance = buildContentfulInstance();
       const vaultValue = JSON.stringify({ accessToken: 'cda-tok-abc123' });
       const { svc } = build({ instance, vaultValue });
 
       const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
 
-      // authType must be 'BEARER_TOKEN', not 'API_KEY'
-      expect(result.authType).toBe('BEARER_TOKEN');
+      // authType is API_KEY (the real enum value); spaceId is present; no apiKey field.
+      expect(result.authType).toBe(ConnectorAuthTypeENUM.API_KEY);
       expect((result.creds as Record<string, unknown>)['apiKey']).toBeUndefined();
     });
 
