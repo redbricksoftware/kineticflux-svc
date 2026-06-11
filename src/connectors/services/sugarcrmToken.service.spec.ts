@@ -116,6 +116,20 @@ describe('SugarcrmTokenService', () => {
 
       await expect(service.mintToken(MOCK_INSTANCE_URL, MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow(BadRequestException);
     });
+
+    it('uses redirect:manual so a 3xx redirect to an internal host is never followed (svc-14-F2)', async () => {
+      // A 302 redirect to an internal target (e.g. 169.254.169.254) must be
+      // treated as a failure, not silently followed — assertPublicUrlAsync guards
+      // the original URL but cannot cover redirect targets (TOCTOU + redirect-follow
+      // bypass). With redirect:'manual' fetch returns the 3xx directly and never
+      // connects to the redirect location.
+      fetchSpy.mockResolvedValueOnce(fetchJson(302, {}));
+
+      await expect(service.mintToken(MOCK_INSTANCE_URL, MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow(BadRequestException);
+
+      const [, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+      expect((init as { redirect?: string }).redirect).toBe('manual');
+    });
   });
 
   describe('testCredentials', () => {

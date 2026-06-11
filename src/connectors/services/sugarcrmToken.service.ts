@@ -58,6 +58,14 @@ export class SugarcrmTokenService {
     try {
       resp = await fetch(tokenUrl, {
         method: 'POST',
+        redirect: 'manual', // SECURITY (svc-14-F2): never follow redirects.
+        // An operator-supplied instanceUrl pointing at an attacker-controlled host
+        // can 30x-redirect to an internal target (metadata service, admin API).
+        // With redirect:'follow' (the default) fetch would silently follow that
+        // redirect — bypassing the assertPublicUrlAsync guard that ran on the
+        // original URL.  redirect:'manual' means any 3xx is returned as-is and
+        // treated as an auth failure below (resp.ok is false), so no redirect
+        // destination is ever contacted.
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json',
