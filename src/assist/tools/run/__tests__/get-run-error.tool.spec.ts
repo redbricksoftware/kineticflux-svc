@@ -44,7 +44,9 @@ describe('get_run_error tool', () => {
     const ctx = buildCtx(getError);
     await getRunErrorTool.handler({ flowRunId: VALID_UUID }, ctx);
 
-    expect(getError).toHaveBeenCalledWith('org-abc', VALID_UUID);
+    // svc-07-F1: flowId is now passed as the third arg so the DB query is scoped
+    // to the flow the dispatcher validated.
+    expect(getError).toHaveBeenCalledWith('org-abc', VALID_UUID, { flowId: 'flow-123' });
   });
 
   it('returns the error payload from getError', async () => {

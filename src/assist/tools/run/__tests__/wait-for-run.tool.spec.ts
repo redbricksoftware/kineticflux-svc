@@ -39,7 +39,8 @@ describe('wait_for_run tool', () => {
   it('returns finished:true immediately when already terminal', async () => {
     const get = jest.fn().mockResolvedValue({ flowRunId: 'r1', status: RunStatusENUM.FAILED, error: { message: 'boom' } });
     const out = await waitForRunTool.handler({ flowRunId: 'r1' }, buildCtx(get));
-    expect(get).toHaveBeenCalledWith('org-abc', 'r1');
+    // svc-07-F1: flowId is now passed as third arg.
+    expect(get).toHaveBeenCalledWith('org-abc', 'r1', { flowId: 'flow-1' });
     expect(out).toEqual({ flowRunId: 'r1', status: RunStatusENUM.FAILED, finished: true, hasError: true, timedOut: false });
   });
   it('polls until terminal', async () => {

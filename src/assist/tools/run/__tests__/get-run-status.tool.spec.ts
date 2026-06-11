@@ -59,7 +59,8 @@ describe('get_run_status tool', () => {
     });
     const ctx = buildCtx(get);
     await getRunStatusTool.handler({ flowRunId: VALID_UUID }, ctx);
-    expect(get).toHaveBeenCalledWith('org-abc', VALID_UUID);
+    // svc-07-F1: flowId is now passed as the third arg for flow-scoped run lookups.
+    expect(get).toHaveBeenCalledWith('org-abc', VALID_UUID, { flowId: 'flow-123' });
   });
 
   it('returns projected fields only (no flowSnapshot/result/inputs)', async () => {

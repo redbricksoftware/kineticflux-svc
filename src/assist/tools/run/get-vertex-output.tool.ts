@@ -17,5 +17,6 @@ export const getVertexOutputTool: AssistToolDefinition<z.infer<typeof inputSchem
   mcpPermissions: PermissionENUM.FLOW_READ,
   mcpExtraInputSchema: z.object({ organizationId: z.string().uuid(), flowId: z.string().uuid() }),
   requiredPermissions: PermissionENUM.FLOW_READ,
-  handler: async (args, ctx) => capResult(await ctx.services.runInspector.getVertexOutput(ctx.organizationId, args.flowRunId, args.vertexId)),
+  // svc-07-F1: pass flowId so the lookup is constrained to the declared flow.
+  handler: async (args, ctx) => capResult(await ctx.services.runInspector.getVertexOutput(ctx.organizationId, args.flowRunId, args.vertexId, { flowId: ctx.flowId })),
 };

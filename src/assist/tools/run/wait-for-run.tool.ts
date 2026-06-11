@@ -34,7 +34,8 @@ export const waitForRunTool: AssistToolDefinition<z.infer<typeof inputSchema>, O
     const timeoutMs = args.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const deadline = Date.now() + timeoutMs;
     for (;;) {
-      const r = await ctx.services.runsQuery.get(ctx.organizationId, args.flowRunId);
+      // svc-07-F1: pass flowId so each poll is constrained to the declared flow.
+      const r = await ctx.services.runsQuery.get(ctx.organizationId, args.flowRunId, { flowId: ctx.flowId });
       const status = r.status;
       if (TERMINAL.has(status)) {
         return { flowRunId: r.flowRunId, status: r.status, finished: true, hasError: !!r.error, timedOut: false };

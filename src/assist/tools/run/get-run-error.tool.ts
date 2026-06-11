@@ -14,5 +14,7 @@ export const getRunErrorTool: AssistToolDefinition<z.infer<typeof inputSchema>, 
   mcpPermissions: PermissionENUM.FLOW_READ,
   mcpExtraInputSchema: z.object({ organizationId: z.string().uuid(), flowId: z.string().uuid() }),
   requiredPermissions: PermissionENUM.FLOW_READ,
-  handler: async (args, ctx) => capResult(await ctx.services.runInspector.getError(ctx.organizationId, args.flowRunId)),
+  // svc-07-F1: pass flowId so the lookup is constrained to the declared flow —
+  // the MCP dispatcher's flow→org ownership check is otherwise decorative here.
+  handler: async (args, ctx) => capResult(await ctx.services.runInspector.getError(ctx.organizationId, args.flowRunId, { flowId: ctx.flowId })),
 };

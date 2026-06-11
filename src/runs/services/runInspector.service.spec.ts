@@ -164,28 +164,42 @@ describe('RunInspectorService', () => {
   describe('getError', () => {
     it('returns the terminal error JSON when present', async () => {
       const err = { type: 'ComponentExecutionError', message: 'boom', stack: '...', details: { vertexId: 'v-2', componentType: 'http_request' } };
-      runsReadRepo.findOne.mockResolvedValueOnce({
+      // getError now uses createQueryBuilder (svc-07-F1); mock qb.getOne, not findOne.
+      qb.getOne.mockResolvedValueOnce({
         flowRunId: 'fr-1',
         organizationId: 'org-1',
         error: err,
-      } as unknown as FlowRun);
+      });
       const out = await service.getError('org-1', 'fr-1');
       expect(out).toEqual({ error: err });
     });
 
     it('returns { error: null } when the column is null', async () => {
-      runsReadRepo.findOne.mockResolvedValueOnce({
+      qb.getOne.mockResolvedValueOnce({
         flowRunId: 'fr-1',
         organizationId: 'org-1',
         error: null,
-      } as unknown as FlowRun);
+      });
       const out = await service.getError('org-1', 'fr-1');
       expect(out).toEqual({ error: null });
     });
 
     it('throws NotFoundException for org-mismatch / missing row', async () => {
-      runsReadRepo.findOne.mockResolvedValueOnce(null);
+      qb.getOne.mockResolvedValueOnce(null);
       await expect(service.getError('org-x', 'fr-1')).rejects.toThrow(NotFoundException);
+    });
+
+    it('svc-07-F1: passes flowId andWhere when opts.flowId is provided', async () => {
+      qb.getOne.mockResolvedValueOnce({ flowRunId: 'fr-1', organizationId: 'org-1', error: null });
+      await service.getError('org-1', 'fr-1', { flowId: 'flow-abc' });
+      expect(qb.andWhere).toHaveBeenCalledWith('run.flowId = :flowId', { flowId: 'flow-abc' });
+    });
+
+    it('svc-07-F1: does not add flowId andWhere when opts.flowId is absent', async () => {
+      qb.getOne.mockResolvedValueOnce({ flowRunId: 'fr-1', organizationId: 'org-1', error: null });
+      await service.getError('org-1', 'fr-1');
+      const flowIdCalls = qb.andWhere.mock.calls.filter((c: unknown[]) => (c[0] as string).includes('flowId'));
+      expect(flowIdCalls).toHaveLength(0);
     });
   });
 

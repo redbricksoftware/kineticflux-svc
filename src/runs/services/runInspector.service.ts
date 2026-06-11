@@ -21,9 +21,12 @@ export class RunInspectorService {
     private readonly runsRead: Repository<FlowRun>,
   ) {}
 
-  async getVertexOutput(organizationId: string, flowRunId: string, vertexId: string): Promise<RunVertexOutputDTO> {
+  async getVertexOutput(organizationId: string, flowRunId: string, vertexId: string, opts?: { flowId?: string }): Promise<RunVertexOutputDTO> {
     // `result` is select:false (H5); addSelect it back for this output read.
-    const row = await this.runsRead.createQueryBuilder('run').where('run.flowRunId = :flowRunId', { flowRunId }).andWhere('run.organizationId = :organizationId', { organizationId }).addSelect('run.result').getOne();
+    // svc-07-F1: optional flowId constraint so MCP callers bind to the declared flow.
+    const qb = this.runsRead.createQueryBuilder('run').where('run.flowRunId = :flowRunId', { flowRunId }).andWhere('run.organizationId = :organizationId', { organizationId }).addSelect('run.result');
+    if (opts?.flowId) qb.andWhere('run.flowId = :flowId', { flowId: opts.flowId });
+    const row = await qb.getOne();
     if (!row) throw new NotFoundException(`FlowRun not found: ${flowRunId}`);
     const outputs = (row.result as RunResult | null)?.outputs;
     const output = outputs && Object.prototype.hasOwnProperty.call(outputs, vertexId) ? outputs[vertexId] : null;
@@ -72,10 +75,11 @@ export class RunInspectorService {
     return { input };
   }
 
-  async getError(organizationId: string, flowRunId: string): Promise<RunErrorDTO> {
-    const row = await this.runsRead.findOne({
-      where: { flowRunId, organizationId },
-    });
+  async getError(organizationId: string, flowRunId: string, opts?: { flowId?: string }): Promise<RunErrorDTO> {
+    // svc-07-F1: optional flowId constraint so MCP callers bind to the declared flow.
+    const qb = this.runsRead.createQueryBuilder('run').where('run.flowRunId = :flowRunId', { flowRunId }).andWhere('run.organizationId = :organizationId', { organizationId });
+    if (opts?.flowId) qb.andWhere('run.flowId = :flowId', { flowId: opts.flowId });
+    const row = await qb.getOne();
     if (!row) throw new NotFoundException(`FlowRun not found: ${flowRunId}`);
     return { error: row.error ?? null };
   }

@@ -53,7 +53,8 @@ describe('get_vertex_output tool', () => {
     const getVertexOutput = jest.fn().mockResolvedValue({ output: { body: 'hello' } });
     const ctx = buildCtx(getVertexOutput);
     await getVertexOutputTool.handler({ flowRunId: VALID_RUN_UUID, vertexId: VALID_VERTEX_ID }, ctx);
-    expect(getVertexOutput).toHaveBeenCalledWith('org-abc', VALID_RUN_UUID, VALID_VERTEX_ID);
+    // svc-07-F1: flowId is now passed as opts to scope the query to the declared flow.
+    expect(getVertexOutput).toHaveBeenCalledWith('org-abc', VALID_RUN_UUID, VALID_VERTEX_ID, { flowId: 'flow-123' });
   });
 
   it('returns the output from getVertexOutput when within size limit', async () => {

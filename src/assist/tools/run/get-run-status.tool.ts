@@ -14,7 +14,8 @@ export const getRunStatusTool: AssistToolDefinition<z.infer<typeof inputSchema>,
   mcpExtraInputSchema: z.object({ organizationId: z.string().uuid(), flowId: z.string().uuid() }),
   requiredPermissions: PermissionENUM.FLOW_READ,
   handler: async (args, ctx) => {
-    const r = await ctx.services.runsQuery.get(ctx.organizationId, args.flowRunId);
+    // svc-07-F1: pass flowId so the lookup is constrained to the declared flow.
+    const r = await ctx.services.runsQuery.get(ctx.organizationId, args.flowRunId, { flowId: ctx.flowId });
     return {
       flowRunId: r.flowRunId,
       status: r.status,
