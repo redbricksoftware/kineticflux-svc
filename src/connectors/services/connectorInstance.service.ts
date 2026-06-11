@@ -2306,12 +2306,9 @@ export class ConnectorInstanceService {
       case 'sugarcrm':
         await this.enforceUrlSsrfGuard(credsJson.instanceUrl, 'instanceUrl', 'SugarCRM');
         break;
-      case 'zoho-crm':
-        await this.enforceUrlSsrfGuard(credsJson.baseUrl, 'baseUrl', 'Zoho CRM');
-        break;
-      case 'zoho-desk':
-        await this.enforceUrlSsrfGuard(credsJson.baseUrl, 'baseUrl', 'Zoho Desk');
-        break;
+      // zoho-crm / zoho-books / zoho-desk: no user-supplied URL fields in the new
+      // Self-Client refresh-token schema. The accounts.zoho.{dc} token URL is derived
+      // from a closed dataCenter enum — no SSRF guard needed here.
       case 'tableau':
         await this.enforceUrlSsrfGuard(credsJson.serverUrl, 'serverUrl', 'Tableau');
         break;

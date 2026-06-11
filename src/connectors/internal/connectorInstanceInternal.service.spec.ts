@@ -23,6 +23,7 @@ import { JiraTokenService } from '../services/jiraToken.service.js';
 import { QuickbooksTokenService } from '../services/quickbooksToken.service.js';
 import { ZoomTokenService } from '../services/zoomToken.service.js';
 import { XeroTokenService } from '../services/xeroToken.service.js';
+import { ZohoTokenService } from '../services/zohoToken.service.js';
 
 // Minimal stubs for the embedded relation (`connector`) and embedded value
 // (`standardFields`) fields. The service only reads `connector.vendor` /
@@ -281,6 +282,9 @@ function build(
   const zoomToken = { refresh: zoomRefreshFn } as unknown as ZoomTokenService;
   const xeroRefreshFn = jest.fn().mockResolvedValue({ accessToken: 'fresh-xero-token', refreshToken: 'rotated-xero-rt', expiresInSec: 1800 });
   const xeroToken = { refresh: xeroRefreshFn } as unknown as XeroTokenService;
+  // ZohoTokenService.mintAndCache is exercised by the zoho-crm/books/desk API_KEY arms.
+  const zohoMintFn = jest.fn().mockResolvedValue({ accessToken: 'fresh-zoho-token', apiDomain: 'https://www.zohoapis.com' });
+  const zohoToken = { mintAndCache: zohoMintFn } as unknown as ZohoTokenService;
   const flowRunRead = {} as unknown as Repository<FlowRun>;
 
   const svc = new ConnectorInstanceInternalService(
@@ -307,6 +311,7 @@ function build(
     quickbooksToken,
     zoomToken,
     xeroToken,
+    zohoToken,
     flowRunRead,
   );
   return {

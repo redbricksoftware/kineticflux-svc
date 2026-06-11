@@ -25,6 +25,7 @@ import { JiraTokenService } from '../services/jiraToken.service.js';
 import { QuickbooksTokenService } from '../services/quickbooksToken.service.js';
 import { ZoomTokenService } from '../services/zoomToken.service.js';
 import { XeroTokenService } from '../services/xeroToken.service.js';
+import { ZohoTokenService } from '../services/zohoToken.service.js';
 
 /**
  * Read a string field off a ConnectorInstance.metadata record without an unsafe
@@ -211,6 +212,35 @@ export interface ResolvedSentryCredentials {
 export interface ResolvedSplunkCredentials {
   readonly token: string;
   readonly baseUrl: string;
+}
+
+/**
+ * Credential shape for Zoho CRM / Books / Desk ConnectorInstances
+ * (authType=API_KEY, vendor='zoho-crm'|'zoho-books'|'zoho-desk').
+ *
+ * `accessToken`  — short-lived bearer token minted JIT by svc via the
+ *                  Self-Client refresh-token grant. Valid ~1h; cached in Redis.
+ *                  The runner uses it directly — it never sees the refresh token.
+ * `apiDomain`    — optional per-account Zoho API base domain returned by the
+ *                  token endpoint (e.g. "https://www.zohoapis.com"). When present
+ *                  the runner's client factory uses it instead of the default host.
+ *
+ * Additional context fields per vendor:
+ *   zoho-books:  `organizationId` — Zoho Books org ID, sent as `organization_id`
+ *                query param on every API call (non-secret, from metadata).
+ *   zoho-desk:   `orgId`     — Zoho Desk org ID, sent as `orgId` header (non-secret).
+ *                `baseUrl`   — full Desk API URL (desk.zoho.{dc}/api/v1), derived
+ *                              from the closed dataCenter enum; svc builds it.
+ */
+export interface ResolvedZohoCredentials {
+  readonly accessToken: string;
+  readonly apiDomain?: string;
+  /** zoho-books only */
+  readonly organizationId?: string;
+  /** zoho-desk only */
+  readonly orgId?: string;
+  /** zoho-desk only — desk.zoho.{dc}/api/v1, derived by svc from dataCenter enum */
+  readonly baseUrl?: string;
 }
 
 /**
@@ -1172,6 +1202,15 @@ export type ResolvedConnectorCredentialsEnvelope =
   // baseUrl is SSRF-validated at svc validate time (enforceSchemaRegisteredUrlSsrfGuard).
   // Generic arm drops baseUrl; vendor arm intercepts before fallthrough.
   | { vendor: 'splunk'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedSplunkCredentials }
+  // Zoho CRM / Books / Desk: Self-Client refresh-token flow. refreshToken and clientSecret
+  // live in Vault; clientId and dataCenter are non-secret (metadata). svc mints a short-lived
+  // accessToken JIT (Redis-cached, TTL ~3540s) and forwards only the accessToken + optional
+  // apiDomain to the runner. Vendor-specific arms so organizationId (Books) and orgId/baseUrl
+  // (Desk) are not silently dropped by the generic API_KEY arm.
+  // The accounts.zoho.{dc} URL is derived from a closed dataCenter enum — NOT user-supplied.
+  | { vendor: 'zoho-crm'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedZohoCredentials }
+  | { vendor: 'zoho-books'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedZohoCredentials }
+  | { vendor: 'zoho-desk'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedZohoCredentials }
   // Phase 6 last-mile: vendor-specific multi-field arms for the final two
   // legacy connectors (Azure Blob Storage, Salesforce).
   | { authType: ConnectorAuthTypeENUM.AZURE_BLOB_KEY; creds: ResolvedAzureBlobCredentials }
@@ -1569,6 +1608,7 @@ export class ConnectorInstanceInternalService {
     private readonly quickbooksToken: QuickbooksTokenService,
     private readonly zoomToken: ZoomTokenService,
     private readonly xeroToken: XeroTokenService,
+    private readonly zohoToken: ZohoTokenService,
     @InjectRepository(FlowRun, 'read')
     private readonly flowRunRead: Repository<FlowRun>,
   ) {}
@@ -1811,6 +1851,12 @@ export class ConnectorInstanceInternalService {
         // Generic arm drops baseUrl; intercept before fallthrough.
         if (vendor === 'splunk') {
           return { vendor: 'splunk', authType: ConnectorAuthTypeENUM.API_KEY, creds: this.materialiseSplunk(connectorInstanceId, instance, parsed) };
+        }
+        // Zoho CRM / Books / Desk: Self-Client refresh-token. refreshToken + clientSecret
+        // in Vault; clientId + dataCenter in metadata. svc mints the accessToken JIT.
+        // Intercept before the generic arm so apiDomain + org context are not dropped.
+        if (vendor === 'zoho-crm' || vendor === 'zoho-books' || vendor === 'zoho-desk') {
+          return { vendor, authType: ConnectorAuthTypeENUM.API_KEY, creds: await this.materialiseZoho(vendor, connectorInstanceId, instance, parsed) };
         }
         // Generic vendor-arm dispatch — generic_http already returned above.
         return { authType: ConnectorAuthTypeENUM.API_KEY, creds: this.materialiseApiKey(connectorInstanceId, parsed) };
@@ -2622,6 +2668,79 @@ export class ConnectorInstanceInternalService {
       throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.baseUrl is missing or not a string`);
     }
     return { token, baseUrl };
+  }
+
+  /**
+   * Materialise Zoho CRM / Books / Desk credentials (authType=API_KEY).
+   *
+   * Schema split:
+   *   Vault (password-typed): refreshToken, clientSecret
+   *   Metadata (text-typed):  clientId, dataCenter, organizationId (Books),
+   *                            orgId (Desk)
+   *
+   * svc mints (or returns a cached) short-lived accessToken via the Self-Client
+   * refresh-token grant. The accessToken + optional apiDomain are returned to
+   * the runner; refreshToken and clientSecret stay in Vault forever.
+   *
+   * For zoho-desk: `baseUrl` is derived from the closed dataCenter enum
+   * (desk.zoho.{dc}/api/v1) so the runner never needs to know the DC — it just
+   * uses the pre-computed URL.
+   */
+  private async materialiseZoho(
+    vendor: 'zoho-crm' | 'zoho-books' | 'zoho-desk',
+    connectorInstanceId: string,
+    instance: ConnectorInstance,
+    parsed: Record<string, unknown>,
+  ): Promise<ResolvedZohoCredentials> {
+    const schema = this.connectorRegistry.tryGetSchema(vendor);
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+
+    const clientId = requireFieldFromMerged(connectorInstanceId, schema ?? { vendor, testable: false, fields: [] }, merged, 'clientId');
+    const clientSecret = requireFieldFromMerged(connectorInstanceId, schema ?? { vendor, testable: false, fields: [] }, merged, 'clientSecret');
+    const refreshToken = requireFieldFromMerged(connectorInstanceId, schema ?? { vendor, testable: false, fields: [] }, merged, 'refreshToken');
+    const dataCenter = requireFieldFromMerged(connectorInstanceId, schema ?? { vendor, testable: false, fields: [] }, merged, 'dataCenter');
+
+    // Mint (or retrieve cached) short-lived Zoho access token.
+    let accessToken: string;
+    let apiDomain: string | undefined;
+    try {
+      ({ accessToken, apiDomain } = await this.zohoToken.mintAndCache(
+        connectorInstanceId,
+        clientId,
+        clientSecret,
+        refreshToken,
+        dataCenter,
+      ));
+    } catch (err) {
+      this.throwClassifiedMintError('Zoho', connectorInstanceId, err);
+    }
+
+    // Vendor-specific non-secret context fields (from metadata).
+    if (vendor === 'zoho-books') {
+      const organizationId = readMetadataString(instance.metadata, 'organizationId');
+      if (!organizationId) {
+        throw new BadRequestException(`Zoho Books ConnectorInstance ${connectorInstanceId} is missing organizationId on metadata`);
+      }
+      return { accessToken, ...(apiDomain !== undefined ? { apiDomain } : {}), organizationId };
+    }
+
+    if (vendor === 'zoho-desk') {
+      const orgId = readMetadataString(instance.metadata, 'orgId');
+      if (!orgId) {
+        throw new BadRequestException(`Zoho Desk ConnectorInstance ${connectorInstanceId} is missing orgId on metadata`);
+      }
+      // Derive baseUrl from the closed dataCenter enum — NOT from user-supplied text.
+      const dcHosts: Readonly<Record<string, string>> = ZohoTokenService.DATA_CENTER_HOSTS;
+      const dcHost = dcHosts[dataCenter];
+      const baseUrl = dcHost ? `https://desk.zoho.${dataCenter}/api/v1` : undefined;
+      if (!baseUrl) {
+        throw new BadRequestException(`Zoho Desk ConnectorInstance ${connectorInstanceId}: unknown dataCenter "${dataCenter}"`);
+      }
+      return { accessToken, ...(apiDomain !== undefined ? { apiDomain } : {}), orgId, baseUrl };
+    }
+
+    // zoho-crm: no additional context fields.
+    return { accessToken, ...(apiDomain !== undefined ? { apiDomain } : {}) };
   }
 
   /**

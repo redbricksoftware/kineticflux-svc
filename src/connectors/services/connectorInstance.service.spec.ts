@@ -3988,8 +3988,8 @@ describe('SSRF guarded on every surface for URL/host vendors (Task 1.1)', () => 
     { vendor: 'azure-openai', field: 'endpoint', priv: 'https://10.0.0.1/', pub: 'https://aoai.public.example' },
     { vendor: 'docusign', field: 'baseUrl', priv: 'https://10.0.0.1/', pub: 'https://ds.public.example' },
     { vendor: 'sugarcrm', field: 'instanceUrl', priv: 'https://10.0.0.1/', pub: 'https://sugar.public.example' },
-    { vendor: 'zoho-crm', field: 'baseUrl', priv: 'https://10.0.0.1/', pub: 'https://zoho.public.example' },
-    { vendor: 'zoho-desk', field: 'baseUrl', priv: 'https://10.0.0.1/', pub: 'https://zohodesk.public.example' },
+    // zoho-crm / zoho-books / zoho-desk: no user-supplied URL fields in the new
+    // Self-Client refresh-token schema. SSRF guard removed (2026-06-11, token-refresh migration).
     { vendor: 'tableau', field: 'serverUrl', priv: 'https://10.0.0.1/', pub: 'https://tableau.public.example' },
     { vendor: 'ortto', field: 'apiHost', priv: 'https://10.0.0.1/', pub: 'https://ortto.public.example' },
     { vendor: 'dynamics365', field: 'dataverseUrl', priv: 'https://10.0.0.1/', pub: 'https://contoso.crm.dynamics.com' },
@@ -4129,8 +4129,7 @@ const SSRF_DISPATCHED_VENDORS = new Set([
   'azure-openai',
   'docusign',
   'sugarcrm',
-  'zoho-crm',
-  'zoho-desk',
+  // zoho-crm / zoho-books / zoho-desk: no user-supplied URL fields — removed from SSRF dispatch set
   'tableau',
   'ortto',
   'dynamics365',
