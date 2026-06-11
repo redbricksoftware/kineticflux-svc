@@ -161,30 +161,26 @@ export class ZoomOauthService extends AuthCodeOauthBaseService {
       payload.userId,
     );
 
-    // 2) ConnectorInstance bound to the SecretRef.
-    // userId and accountId are non-sensitive and stored on metadata so the resolver can
-    // route /users/me-pattern endpoints correctly without re-fetching.
-    const instance = this.instanceWrite.create({
-      organizationId: payload.organizationId,
-      connectorId: connector.connectorId,
-      name: `Zoom — ${userId}`,
-      secretRefId: secret.secretRefId,
-      authType: ConnectorAuthTypeENUM.ZOOM_OAUTH2,
-      enabled: true,
-      metadata: {
-        userId,
-        accountId,
-        grantedScopes: (tokens.scope ?? '').split(/\s+/).filter(Boolean),
-      },
-    });
-    const saved = await this.instanceWrite.save(instance);
+    // 2) Upsert ConnectorInstance: detect an existing instance for (org, userId)
+    // and update in place to avoid colliding on UQ_connector_instances_org_name when
+    // reconnecting the same Zoom account (svc-14-F1).
+    const instanceName = `Zoom — ${userId}`;
+    const newMetadata = { userId, accountId, grantedScopes: (tokens.scope ?? '').split(/\s+/).filter(Boolean) };
 
-    this.events.emit('connectorInstance.created', {
-      organizationId: payload.organizationId,
-      connectorInstanceId: saved.connectorInstanceId,
-      actorUserId: payload.userId,
-      source: 'zoom-oauth',
-    });
+    const existing = await this.instanceWrite.findOne({ where: { organizationId: payload.organizationId, connectorId: connector.connectorId, name: instanceName } });
+
+    let saved: ConnectorInstance;
+    if (existing) {
+      existing.secretRefId = secret.secretRefId;
+      existing.enabled = true;
+      existing.metadata = newMetadata;
+      saved = await this.instanceWrite.save(existing);
+      this.events.emit('connectorInstance.updated', { organizationId: payload.organizationId, connectorInstanceId: saved.connectorInstanceId, actorUserId: payload.userId, source: 'zoom-oauth' });
+    } else {
+      const instance = this.instanceWrite.create({ organizationId: payload.organizationId, connectorId: connector.connectorId, name: instanceName, secretRefId: secret.secretRefId, authType: ConnectorAuthTypeENUM.ZOOM_OAUTH2, enabled: true, metadata: newMetadata });
+      saved = await this.instanceWrite.save(instance);
+      this.events.emit('connectorInstance.created', { organizationId: payload.organizationId, connectorInstanceId: saved.connectorInstanceId, actorUserId: payload.userId, source: 'zoom-oauth' });
+    }
 
     return { connectorInstanceId: saved.connectorInstanceId };
   }

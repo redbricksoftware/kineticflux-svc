@@ -54,6 +54,8 @@ function build() {
   const instanceWrite = {
     create: jest.fn().mockImplementation((d: Partial<ConnectorInstance>) => ({ ...d, connectorInstanceId: 'new-instance-id' })),
     save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' })),
+    // Default: no existing instance (new connection path).  Override in upsert tests.
+    findOne: jest.fn().mockResolvedValue(null),
   };
 
   const secretRefRead = {};
@@ -228,10 +230,12 @@ describe('SlackOauthService', () => {
       const nameMatcher: unknown = expect.stringContaining('Slack OAuth — Acme Inc');
       expect(secretRefService.create).toHaveBeenCalledWith(ORG, expect.objectContaining({ value: 'xoxb-real-bot-token-1234', name: nameMatcher }), USER);
       const metadataMatcher: unknown = expect.objectContaining({ workspaceId: 'T123', workspaceName: 'Acme Inc', botUserId: 'U-BOT' });
+      // Instance name now includes workspaceId suffix to avoid collision on reconnect (svc-14-F1).
       expect(instanceWrite.create).toHaveBeenCalledWith(
         expect.objectContaining({
           organizationId: ORG,
           connectorId: CONNECTOR_ID,
+          name: 'Slack — Acme Inc (T123)',
           authType: ConnectorAuthTypeENUM.OAUTH2,
           secretRefId: 'new-secret-id',
           enabled: true,
@@ -265,6 +269,38 @@ describe('SlackOauthService', () => {
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
       const state = url.searchParams.get('state')!;
       await expect(svc.completeCallback('code', state)).rejects.toMatchObject({ response: { code: 'SLACK_OAUTH_EXCHANGE_FAILED' } });
+    });
+
+    it('updates in place (upsert) when reconnecting the same Slack workspace — emits connectorInstance.updated (svc-14-F1)', async () => {
+      const { svc, instanceWrite, events } = build();
+      // Simulate an existing instance for this workspace.
+      const existingInstance: Partial<ConnectorInstance> = { connectorInstanceId: 'existing-id', secretRefId: 'old-secret-id', enabled: true };
+      instanceWrite.findOne.mockResolvedValueOnce(existingInstance);
+
+      jest.spyOn(global, 'fetch').mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: () =>
+          Promise.resolve({
+            ok: true,
+            access_token: 'xoxb-new-rotated-token',
+            team: { id: 'T123', name: 'Acme Inc' },
+            bot_user_id: 'U-BOT',
+            scope: 'chat:write',
+          }),
+      } as unknown as Response);
+
+      const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
+      const state = url.searchParams.get('state')!;
+      const result = await svc.completeCallback('auth-code', state);
+
+      // Existing instance should be saved (not created again).
+      expect(instanceWrite.create).not.toHaveBeenCalled();
+      expect(instanceWrite.save).toHaveBeenCalledWith(expect.objectContaining({ connectorInstanceId: 'existing-id' }));
+      // Event must be connectorInstance.updated, NOT .created.
+      expect(events.emit).toHaveBeenCalledWith('connectorInstance.updated', expect.objectContaining({ source: 'slack-oauth' }));
+      expect(events.emit).not.toHaveBeenCalledWith('connectorInstance.created', expect.anything());
+      expect(result.connectorInstanceId).toBe('existing-id');
     });
   });
 });

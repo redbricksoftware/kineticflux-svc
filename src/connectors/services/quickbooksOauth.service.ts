@@ -169,28 +169,26 @@ export class QuickbooksOauthService extends AuthCodeOauthBaseService {
       payload.userId,
     );
 
-    // 2) ConnectorInstance bound to the SecretRef.
-    // realmId is non-sensitive and stored on metadata so the resolver can build
-    // the per-company API URL without re-fetching it from Intuit.
-    const instance = this.instanceWrite.create({
-      organizationId: payload.organizationId,
-      connectorId: connector.connectorId,
-      name: `QuickBooks Online — ${realmId}`,
-      secretRefId: secret.secretRefId,
-      authType: ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2,
-      enabled: true,
-      metadata: {
-        realmId,
-      },
-    });
-    const saved = await this.instanceWrite.save(instance);
+    // 2) Upsert ConnectorInstance: detect an existing instance for (org, realmId)
+    // and update in place to avoid colliding on UQ_connector_instances_org_name when
+    // reconnecting the same QuickBooks company (svc-14-F1).
+    const instanceName = `QuickBooks Online — ${realmId}`;
+    const newMetadata = { realmId };
 
-    this.events.emit('connectorInstance.created', {
-      organizationId: payload.organizationId,
-      connectorInstanceId: saved.connectorInstanceId,
-      actorUserId: payload.userId,
-      source: 'quickbooks-oauth',
-    });
+    const existing = await this.instanceWrite.findOne({ where: { organizationId: payload.organizationId, connectorId: connector.connectorId, name: instanceName } });
+
+    let saved: ConnectorInstance;
+    if (existing) {
+      existing.secretRefId = secret.secretRefId;
+      existing.enabled = true;
+      existing.metadata = newMetadata;
+      saved = await this.instanceWrite.save(existing);
+      this.events.emit('connectorInstance.updated', { organizationId: payload.organizationId, connectorInstanceId: saved.connectorInstanceId, actorUserId: payload.userId, source: 'quickbooks-oauth' });
+    } else {
+      const instance = this.instanceWrite.create({ organizationId: payload.organizationId, connectorId: connector.connectorId, name: instanceName, secretRefId: secret.secretRefId, authType: ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2, enabled: true, metadata: newMetadata });
+      saved = await this.instanceWrite.save(instance);
+      this.events.emit('connectorInstance.created', { organizationId: payload.organizationId, connectorInstanceId: saved.connectorInstanceId, actorUserId: payload.userId, source: 'quickbooks-oauth' });
+    }
 
     return { connectorInstanceId: saved.connectorInstanceId };
   }

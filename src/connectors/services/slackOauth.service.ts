@@ -102,38 +102,75 @@ export class SlackOauthService extends AuthCodeOauthBaseService {
       throw new BadRequestException({ code: 'SLACK_CONNECTOR_NOT_SEEDED' });
     }
 
-    // 1) SecretRef carrying the bot access token. Name uniqueness is
-    // (organizationId, name) so we suffix with workspaceId to avoid clashes
-    // when the same workspace is reconnected.
+    // Instance name includes the workspaceId suffix to make it unique per
+    // workspace within an org (svc-14-F1: the old name `Slack — ${teamName}` had
+    // no such suffix, so reconnecting the same workspace collided on the
+    // UQ_connector_instances_org_name (organizationId, name) constraint).
+    const instanceName = `Slack — ${exchange.team.name} (${exchange.team.id})`;
+
+    // 1) SecretRef carrying the bot access token.
     const secretName = `Slack OAuth — ${exchange.team.name} (${exchange.team.id})`;
     const secret = await this.secretRefService.create(payload.organizationId, { name: secretName, kind: SecretKindENUM.GENERIC, value: exchange.access_token }, payload.userId);
 
-    // 2) ConnectorInstance bound to the SecretRef + metadata.
-    const instance = this.instanceWrite.create({
-      organizationId: payload.organizationId,
-      connectorId: connector.connectorId,
-      name: `Slack — ${exchange.team.name}`,
-      secretRefId: secret.secretRefId,
-      authType: ConnectorAuthTypeENUM.OAUTH2,
-      enabled: true,
-      metadata: {
+    // 2a) Detect an existing ConnectorInstance for this (org, workspace) so that
+    // re-authorizing an already-connected workspace (the documented recovery path
+    // when a token is revoked) updates in place instead of colliding on the
+    // unique constraint and returning an opaque 'OAuth failed.' (svc-14-F1).
+    const existing = await this.instanceWrite.findOne({
+      where: {
+        organizationId: payload.organizationId,
+        connectorId: connector.connectorId,
+        name: instanceName,
+      },
+    });
+
+    let saved: ConnectorInstance;
+    if (existing) {
+      // Update: rotate the secret ref and refresh metadata on the existing row.
+      existing.secretRefId = secret.secretRefId;
+      existing.enabled = true;
+      existing.metadata = {
         workspaceId: exchange.team.id,
         workspaceName: exchange.team.name,
         botUserId: exchange.bot_user_id ?? null,
         scopes: exchange.scope ?? null,
-        // Don't persist authed_user.access_token in metadata — it's another
-        // secret. Phase 2 (user-context components) will move it to a
-        // companion SecretRef.
-      },
-    });
-    const saved = await this.instanceWrite.save(instance);
+      };
+      saved = await this.instanceWrite.save(existing);
 
-    this.events.emit('connectorInstance.created', {
-      organizationId: payload.organizationId,
-      connectorInstanceId: saved.connectorInstanceId,
-      actorUserId: payload.userId,
-      source: 'slack-oauth',
-    });
+      this.events.emit('connectorInstance.updated', {
+        organizationId: payload.organizationId,
+        connectorInstanceId: saved.connectorInstanceId,
+        actorUserId: payload.userId,
+        source: 'slack-oauth',
+      });
+    } else {
+      // 2b) Create a new ConnectorInstance.
+      const instance = this.instanceWrite.create({
+        organizationId: payload.organizationId,
+        connectorId: connector.connectorId,
+        name: instanceName,
+        secretRefId: secret.secretRefId,
+        authType: ConnectorAuthTypeENUM.OAUTH2,
+        enabled: true,
+        metadata: {
+          workspaceId: exchange.team.id,
+          workspaceName: exchange.team.name,
+          botUserId: exchange.bot_user_id ?? null,
+          scopes: exchange.scope ?? null,
+          // Don't persist authed_user.access_token in metadata — it's another
+          // secret. Phase 2 (user-context components) will move it to a
+          // companion SecretRef.
+        },
+      });
+      saved = await this.instanceWrite.save(instance);
+
+      this.events.emit('connectorInstance.created', {
+        organizationId: payload.organizationId,
+        connectorInstanceId: saved.connectorInstanceId,
+        actorUserId: payload.userId,
+        source: 'slack-oauth',
+      });
+    }
 
     return { connectorInstanceId: saved.connectorInstanceId, workspaceName: exchange.team.name };
   }

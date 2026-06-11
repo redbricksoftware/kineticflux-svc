@@ -160,29 +160,26 @@ export class XeroOauthService extends AuthCodeOauthBaseService {
       payload.userId,
     );
 
-    // 2) ConnectorInstance bound to the SecretRef.
-    // tenantId is non-sensitive (UUID) and stored on metadata so the resolver can
-    // set the Xero-tenant-id header without re-fetching /connections.
-    const instance = this.instanceWrite.create({
-      organizationId: payload.organizationId,
-      connectorId: connector.connectorId,
-      name: `Xero — ${tenantId}`,
-      secretRefId: secret.secretRefId,
-      authType: ConnectorAuthTypeENUM.XERO_OAUTH2,
-      enabled: true,
-      metadata: {
-        tenantId,
-        grantedScopes: (tokens.scope ?? '').split(/\s+/).filter(Boolean),
-      },
-    });
-    const saved = await this.instanceWrite.save(instance);
+    // 2) Upsert ConnectorInstance: detect an existing instance for (org, tenantId)
+    // and update in place to avoid colliding on UQ_connector_instances_org_name when
+    // reconnecting the same Xero tenant (svc-14-F1).
+    const instanceName = `Xero — ${tenantId}`;
+    const newMetadata = { tenantId, grantedScopes: (tokens.scope ?? '').split(/\s+/).filter(Boolean) };
 
-    this.events.emit('connectorInstance.created', {
-      organizationId: payload.organizationId,
-      connectorInstanceId: saved.connectorInstanceId,
-      actorUserId: payload.userId,
-      source: 'xero-oauth',
-    });
+    const existing = await this.instanceWrite.findOne({ where: { organizationId: payload.organizationId, connectorId: connector.connectorId, name: instanceName } });
+
+    let saved: ConnectorInstance;
+    if (existing) {
+      existing.secretRefId = secret.secretRefId;
+      existing.enabled = true;
+      existing.metadata = newMetadata;
+      saved = await this.instanceWrite.save(existing);
+      this.events.emit('connectorInstance.updated', { organizationId: payload.organizationId, connectorInstanceId: saved.connectorInstanceId, actorUserId: payload.userId, source: 'xero-oauth' });
+    } else {
+      const instance = this.instanceWrite.create({ organizationId: payload.organizationId, connectorId: connector.connectorId, name: instanceName, secretRefId: secret.secretRefId, authType: ConnectorAuthTypeENUM.XERO_OAUTH2, enabled: true, metadata: newMetadata });
+      saved = await this.instanceWrite.save(instance);
+      this.events.emit('connectorInstance.created', { organizationId: payload.organizationId, connectorInstanceId: saved.connectorInstanceId, actorUserId: payload.userId, source: 'xero-oauth' });
+    }
 
     return { connectorInstanceId: saved.connectorInstanceId };
   }

@@ -40,6 +40,7 @@ function build() {
   };
 
   const instanceWrite = {
+    findOne: jest.fn().mockResolvedValue(null), // default: no existing instance (create path)
     create: jest.fn().mockImplementation((d: Partial<ConnectorInstance>) => ({
       ...d,
       connectorInstanceId: 'new-instance-id',
