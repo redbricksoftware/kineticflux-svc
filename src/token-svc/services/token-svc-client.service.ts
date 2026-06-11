@@ -136,8 +136,11 @@ export class TokenSvcClientService implements OnModuleDestroy {
     return this.adminPost('/v1/admin/connector-usage', body);
   }
 
-  adminGetCrossOrgCostSummary(asOf?: Date): Promise<CrossOrgCostSummaryDTO> {
-    return this.adminGet<CrossOrgCostSummaryDTO>('/v1/admin/cost/cross-org-summary', { asOf: asOf?.toISOString() });
+  adminGetCrossOrgCostSummary(asOf?: Date, cursor?: string): Promise<CrossOrgCostSummaryDTO> {
+    return this.adminGet<CrossOrgCostSummaryDTO>('/v1/admin/cost/cross-org-summary', {
+      asOf: asOf?.toISOString(),
+      ...(cursor ? { cursor } : {}),
+    });
   }
 
   orgGet<T = unknown>(path: string, orgKey: string, params?: Record<string, unknown>): Promise<T> {
