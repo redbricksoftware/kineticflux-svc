@@ -1,7 +1,7 @@
-import { NotFoundException } from '@nestjs/common';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
-import { ProServiceQuote, Flow, FlowVersion, Organization, User } from '@kineticflux/shared-dto';
+import { ProServiceQuote, Flow, FlowVersion, Organization, QuoteStatusENUM, User } from '@kineticflux/shared-dto';
 import { ProServiceQuoteService } from './pro-service-quote.service.js';
 import { ActiveRequestError } from '../errors.js';
 import { EstimateService } from './estimate.service.js';
@@ -226,5 +226,91 @@ describe('ProServiceQuoteService.submit — webhook failure observability (ASMIS
 
     expect(deliver).toHaveBeenCalledTimes(1);
     expect(events.emit).not.toHaveBeenCalledWith('pro_service_quote.webhook_failed', expect.anything());
+  });
+});
+
+// ─── svc-30-F1: org-scoped flow flag updates ─────────────────────────────────
+// Both patchOrg (org-surface close) and patchAdmin (admin close) must include
+// organizationId in the flowWriteRepo.update criteria so every tenant-scoped
+// UPDATE carries the convention-mandated org predicate.
+describe('ProServiceQuoteService — flow flag update includes organizationId (svc-30-F1)', () => {
+  const ORG_ID = 'org-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const FLOW_ID = 'flow-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+  const QUOTE_ID = 'q-cccccccc-cccc-cccc-cccc-cccccccccccc';
+  const ACTOR_ID = 'user-dddddddd-dddd-dddd-dddd-dddddddddddd';
+
+  function buildOpenQuote(): ProServiceQuote {
+    return {
+      id: QUOTE_ID,
+      organizationId: ORG_ID,
+      flowId: FLOW_ID,
+      status: QuoteStatusENUM.OPEN,
+      requesterUserId: ACTOR_ID,
+      closedAt: null,
+      closedByUserId: null,
+    } as unknown as ProServiceQuote;
+  }
+
+  async function buildSvc(writeRepo: ReturnType<typeof repoMock>, flowWriteRepo: ReturnType<typeof repoMock>) {
+    process.env.PRO_SERVICE_WEBHOOK_KEY = 'a'.repeat(64);
+    const txEm = {
+      create: jest.fn((_: unknown, row: Record<string, unknown>) => row),
+      save: jest.fn((_cls: unknown, row: Record<string, unknown>) => Promise.resolve({ ...row, id: QUOTE_ID })),
+      createQueryBuilder: jest.fn().mockReturnValue({ update: jest.fn().mockReturnThis(), set: jest.fn().mockReturnThis(), where: jest.fn().mockReturnThis(), execute: jest.fn().mockResolvedValue({}) }),
+    };
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        ProServiceQuoteService,
+        { provide: getRepositoryToken(ProServiceQuote), useValue: writeRepo },
+        { provide: getRepositoryToken(ProServiceQuote, 'read'), useValue: writeRepo },
+        { provide: getRepositoryToken(Flow), useValue: flowWriteRepo },
+        { provide: getRepositoryToken(Flow, 'read'), useValue: flowWriteRepo },
+        { provide: getRepositoryToken(FlowVersion, 'read'), useValue: repoMock() },
+        { provide: getRepositoryToken(Organization, 'read'), useValue: repoMock() },
+        { provide: getRepositoryToken(User, 'read'), useValue: repoMock() },
+        { provide: getDataSourceToken(), useValue: { transaction: jest.fn((cb: (em: typeof txEm) => Promise<unknown>) => cb(txEm)) } },
+        { provide: EstimateService, useValue: { aggregateMinutes: jest.fn().mockReturnValue({ low: 10, high: 20, breakdown: [] }), computeCost: jest.fn().mockReturnValue('5.00') } },
+        { provide: QuoteTextService, useValue: { generate: jest.fn().mockResolvedValue({ headlineSummary: 'h', narrative: 'n', conversationSummary: null }) } },
+        { provide: ProServiceQuoteSettingsService, useValue: { readSingleton: jest.fn().mockResolvedValue({ webhookUrl: null, webhookSecretEncrypted: null }), readOrgConfig: jest.fn().mockResolvedValue(null), readMinutesMap: jest.fn().mockResolvedValue(new Map()), resolveRateBand: jest.fn().mockReturnValue({ low: '10.00', high: '20.00' }) } },
+        { provide: WebhookService, useValue: { deliver: jest.fn().mockResolvedValue({ ok: true }) } },
+        { provide: KFEventEmitterV2, useValue: { emit: jest.fn() } },
+      ],
+    }).compile();
+    return moduleRef.get(ProServiceQuoteService);
+  }
+
+  afterEach(() => {
+    delete process.env.PRO_SERVICE_WEBHOOK_KEY;
+  });
+
+  it('patchOrg close: flowWriteRepo.update includes organizationId in criteria (svc-30-F1)', async () => {
+    const writeRepo = repoMock() as ReturnType<typeof repoMock> & { save: jest.Mock };
+    const flowWriteRepo = repoMock();
+    const quote = buildOpenQuote();
+    writeRepo.findOne.mockResolvedValue(quote);
+    (writeRepo.save as jest.Mock).mockResolvedValue({ ...quote, status: QuoteStatusENUM.CLOSED, closedAt: new Date(), closedByUserId: ACTOR_ID } as unknown);
+
+    const svc2 = await buildSvc(writeRepo, flowWriteRepo);
+    // patchOrg signature: { quoteId, organizationId, actorUserId, actorIsRequester, isAdmin, body }
+    await (svc2 as unknown as { patchOrg: (args: Record<string, unknown>) => Promise<unknown> }).patchOrg({ quoteId: QUOTE_ID, organizationId: ORG_ID, actorUserId: ACTOR_ID, actorIsRequester: true, isAdmin: false, body: { status: QuoteStatusENUM.CLOSED } });
+
+    // The update criteria MUST include organizationId so the tenant-scoped UPDATE
+    // convention is honoured (svc-30-F1 regression guard).
+    expect(flowWriteRepo.update).toHaveBeenCalledWith(expect.objectContaining({ flowId: FLOW_ID, organizationId: ORG_ID }), expect.objectContaining({ proServiceQuoteActive: false }));
+  });
+
+  it('patchAdmin close: flowWriteRepo.update includes organizationId in criteria (svc-30-F1)', async () => {
+    const writeRepo = repoMock() as ReturnType<typeof repoMock> & { createQueryBuilder: jest.Mock; save: jest.Mock };
+    const flowWriteRepo = repoMock();
+    const quote = buildOpenQuote();
+    // patchAdmin uses createQueryBuilder, so mock that for the quote lookup
+    const qb = { comment: jest.fn().mockReturnThis(), where: jest.fn().mockReturnThis(), getOne: jest.fn().mockResolvedValue(quote) };
+    (writeRepo as unknown as { createQueryBuilder: jest.Mock }).createQueryBuilder = jest.fn().mockReturnValue(qb);
+    (writeRepo.save as jest.Mock).mockResolvedValue({ ...quote, status: QuoteStatusENUM.CLOSED, closedAt: new Date(), closedByUserId: ACTOR_ID } as unknown);
+
+    const svc2 = await buildSvc(writeRepo, flowWriteRepo);
+    await (svc2 as unknown as { patchAdmin: (args: Record<string, unknown>) => Promise<unknown> }).patchAdmin({ quoteId: QUOTE_ID, actorUserId: ACTOR_ID, body: { status: QuoteStatusENUM.CLOSED } });
+
+    expect(flowWriteRepo.update).toHaveBeenCalledWith(expect.objectContaining({ flowId: FLOW_ID, organizationId: ORG_ID }), expect.objectContaining({ proServiceQuoteActive: false }));
   });
 });

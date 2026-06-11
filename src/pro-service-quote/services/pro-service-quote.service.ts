@@ -233,7 +233,9 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
 
     if (touchedStatus && saved.status === QuoteStatusENUM.CLOSED) {
       if (saved.flowId) {
-        await this.flowWriteRepo.update({ flowId: saved.flowId }, { proServiceQuoteActive: false });
+        // svc-30-F1: include organizationId in every tenant-scoped UPDATE so the
+        // dev/CI MissingOrgFilterGuard is satisfied and defense-in-depth is held.
+        await this.flowWriteRepo.update({ flowId: saved.flowId, organizationId: saved.organizationId }, { proServiceQuoteActive: false });
       }
       this.events.emit('pro_service_quote.closed', {
         organizationId: saved.organizationId,
@@ -331,7 +333,10 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
     if (statusTo === QuoteStatusENUM.CLOSED) {
       if (saved.flowId) {
         // Flow PK is flowId — use { flowId: ... } not { id: ... }
-        await this.flowWriteRepo.update({ flowId: saved.flowId }, { proServiceQuoteActive: false });
+        // svc-30-F1: include organizationId so patchAdmin also satisfies the
+        // tenant-scoped UPDATE convention (quote is loaded by admin but
+        // organizationId is still available and correct for the target org).
+        await this.flowWriteRepo.update({ flowId: saved.flowId, organizationId: saved.organizationId }, { proServiceQuoteActive: false });
       }
       this.events.emit('pro_service_quote.closed', {
         organizationId: saved.organizationId,
