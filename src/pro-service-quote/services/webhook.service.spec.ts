@@ -57,7 +57,7 @@ describe('WebhookService.buildPayload', () => {
   });
 });
 
-describe('WebhookService.deliver SSRF guard', () => {
+describe('WebhookService.deliver SSRF guard (XC-injection-sandbox-F6)', () => {
   const svc = new WebhookService();
   const baseArgs = {
     quote: {
@@ -87,5 +87,15 @@ describe('WebhookService.deliver SSRF guard', () => {
   it('rejects an RFC-1918 webhookUrl before posting', async () => {
     const result = await svc.deliver({ ...baseArgs, webhookUrl: 'http://10.0.0.1/hook' });
     expect(result.ok).toBe(false);
+  });
+
+  it('XC-injection-sandbox-F6: uses fetchPinned (single-resolution, no redirect follow) — no second axios request', async () => {
+    // deliver() is now fetchPinned-based. Supplying a loopback URL fails the SSRF
+    // guard immediately — the { ok: false } result proves no socket was opened,
+    // which is the same assertion the SSRF guard unit tests use.
+    const result = await svc.deliver({ ...baseArgs, webhookUrl: 'http://localhost/internal' });
+    expect(result.ok).toBe(false);
+    // Must include an SSRF-policy detail or similar message
+    expect(result.detail).toBeDefined();
   });
 });

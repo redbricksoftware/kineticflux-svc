@@ -61,7 +61,7 @@ describe('POST /internal/platform-event (e2e)', () => {
     }).compile();
 
     app = moduleRef.createNestApplication({ bodyParser: false });
-    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
     // Install rawBody capture so InternalRunnerGuard can verify the v2 HMAC body-binding.
     const captureRawBody = (req: IncomingMessage & { rawBody?: Buffer }, _res: ServerResponse, buf: Buffer): void => {
       req.rawBody = Buffer.from(buf);

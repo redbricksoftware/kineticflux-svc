@@ -55,10 +55,24 @@ function defaultConversation() {
   return { id: CONV_ID, organizationId: ORG_ID, flowId: FLOW_ID };
 }
 
+function makeMsgRepoWrite() {
+  return {
+    // svc-37-F1: msgRepoWrite.update appends the form-submission block
+    update: jest.fn().mockResolvedValue({ affected: 1 }),
+  };
+}
+
 function makeService(message: unknown, conversation: unknown, secretRefs = makeSecretRefs()) {
   const events = makeEvents();
-  const svc = new SecretFromFormService(secretRefs, events as unknown as KFEventEmitterV2, makeMsgRepoRead(message) as unknown as Repository<AssistMessage>, makeConvRepoRead(conversation) as unknown as Repository<AssistConversation>);
-  return { svc, events, secretRefs };
+  const msgWrite = makeMsgRepoWrite();
+  const svc = new SecretFromFormService(
+    secretRefs,
+    events as unknown as KFEventEmitterV2,
+    makeMsgRepoRead(message) as unknown as Repository<AssistMessage>,
+    makeConvRepoRead(conversation) as unknown as Repository<AssistConversation>,
+    msgWrite as unknown as Repository<AssistMessage>,
+  );
+  return { svc, events, secretRefs, msgWrite };
 }
 
 const validBody = {
@@ -115,6 +129,25 @@ describe('SecretFromFormService', () => {
       const msg = defaultMessage([makeFormPromptBlock(CALL_ID, [{ name: 'apiKey', kind: 'secret' }]), makeFormSubmissionBlock(CALL_ID)]);
       const { svc } = makeService(msg, defaultConversation());
       await expect(svc.create(ORG_ID, FLOW_ID, 'user-1', validBody)).rejects.toThrow(ConflictException);
+    });
+
+    // svc-37-F1: after a successful submission, a form-submission block is
+    // persisted to the message row so a second call finds it and returns 409.
+    it('svc-37-F1: persists form-submission block after successful secret creation (makes replay guard durable)', async () => {
+      const { svc, msgWrite } = makeService(defaultMessage(), defaultConversation());
+      await svc.create(ORG_ID, FLOW_ID, 'user-1', validBody);
+      // The write repo's update() MUST have been called to append the block.
+      expect(msgWrite.update).toHaveBeenCalledWith(
+        expect.objectContaining({ id: MSG_ID }),
+        expect.objectContaining({ blocks: expect.any(Function) }),
+      );
+    });
+
+    it('svc-37-F1: does NOT call secretRefs.createFromForm when replay block already present', async () => {
+      const msg = defaultMessage([makeFormPromptBlock(CALL_ID, [{ name: 'apiKey', kind: 'secret' }]), makeFormSubmissionBlock(CALL_ID)]);
+      const { svc, secretRefs } = makeService(msg, defaultConversation());
+      await expect(svc.create(ORG_ID, FLOW_ID, 'user-1', validBody)).rejects.toThrow(ConflictException);
+      expect(secretRefs.createFromForm).not.toHaveBeenCalled();
     });
   });
 

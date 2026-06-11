@@ -45,7 +45,7 @@ describe('Platform event-log SSE (e2e)', () => {
     const mod = await Test.createTestingModule({ imports: [AppModule] }).compile();
 
     app = mod.createNestApplication();
-    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
 
     // Bind to an ephemeral port so we can read it after listen().
     await app.listen(0);

@@ -26,6 +26,12 @@ export class SecretAccessLogService {
   ) {}
 
   record(entry: SecretAccessLogEntry): void {
+    // svc-32-F1 (direction): the audit write is intentionally async / fire-and-
+    // forget so it does not block the originating Vault operation.  A DB failure
+    // is logged at ERROR level (not warn) so it is visible in alerting pipelines.
+    // A future improvement should retry failed entries or push them to a durable
+    // buffer; for now we surface the failure clearly rather than silently swallowing
+    // it.
     void this.repo
       .insert({
         // null = platform-level operation; coerce to undefined so TypeORM omits
@@ -42,7 +48,15 @@ export class SecretAccessLogService {
         createdAt: entry.ts,
       })
       .catch((err) => {
-        this.logger.warn(`SecretAccessLog insert failed: ${(err as Error).message}`);
+        // Elevated from warn → error: audit-trail loss is a compliance gap worth
+        // alerting on (svc-32-F1).  Include structured fields so log aggregators
+        // can alert on repeated failures.
+        this.logger.error('SecretAccessLog insert failed — audit entry dropped', {
+          message: (err as Error).message,
+          action: entry.action,
+          actorType: entry.actorType,
+          succeeded: entry.succeeded,
+        });
       });
   }
 

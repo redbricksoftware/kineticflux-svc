@@ -50,7 +50,7 @@ describe('Platform event-log (e2e)', () => {
 
     app = module.createNestApplication();
     // ValidationPipe mirrors production setup so DTO decorators enforce @Min/@Max etc.
-    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
     await app.init();
 
     ds = module.get(DataSource);

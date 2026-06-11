@@ -87,7 +87,7 @@ describe('GET /platform/queue-health (e2e)', () => {
     module = await Test.createTestingModule({ imports: [AppModule] }).compile();
 
     app = module.createNestApplication();
-    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
     await app.init();
 
     ds = module.get(DataSource);
@@ -116,8 +116,10 @@ describe('GET /platform/queue-health (e2e)', () => {
     // State setup
     // -----------------------------------------------------------------------
 
-    // Clean Redis to avoid leftover heartbeat keys from prior runs.
-    await redis.flushdb();
+    // svc-39-F1: delete only this suite's known keys (NOT flushdb — that wipes
+    // the entire shared Redis logical DB, destroying BullMQ queues, cron-leader
+    // locks, and run-event streams owned by other suites running concurrently).
+    await redis.del(HB_KEY_A, HB_KEY_B);
 
     // Drain any leftover jobs from prior runs.
     await queue.drain();

@@ -25,7 +25,7 @@ describe('Token-svc proxy — org-self routes (e2e)', () => {
     disableUpstreamNet();
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = moduleRef.createNestApplication();
-    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
     app.useGlobalFilters(new GlobalExceptionFilter());
     await app.init();
     ds = moduleRef.get(DataSource);

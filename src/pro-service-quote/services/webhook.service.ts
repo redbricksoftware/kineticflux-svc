@@ -1,8 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
-import axios from 'axios';
 import { randomUUID } from 'node:crypto';
 import { ProServiceQuote } from '@kineticflux/shared-dto';
-import { assertPublicUrlAsync, signWebhookBody } from '@kineticflux/shared-dto/network';
+import { signWebhookBody } from '@kineticflux/shared-dto/network';
+import { fetchPinned } from '../../shared/network/fetchPinned.js';
 
 /** The subset of ProServiceQuote fields the webhook payload actually reads. */
 type WebhookQuote = Pick<ProServiceQuote, 'id' | 'organizationId' | 'flowId' | 'requesterUserId' | 'estimatedMinutesLow' | 'estimatedMinutesHigh' | 'rateLowPerHour' | 'rateHighPerHour' | 'headlineSummary' | 'narrative' | 'conversationSummary'>;
@@ -61,14 +61,26 @@ export class WebhookService {
       'X-KineticFlux-Signature': signWebhookBody(body, args.secret),
     };
     try {
-      await assertPublicUrlAsync(args.webhookUrl, 'webhookUrl');
-      const res = await axios.post(args.webhookUrl, body, { headers, timeout: 10000 });
-      return { ok: true, statusCode: res.status };
+      // XC-injection-sandbox-F6: use fetchPinned (single-resolution IP pinning)
+      // instead of assertPublicUrlAsync + axios.post.  The previous pattern had a
+      // TOCTOU DNS-rebinding window between the guard and the axios request, and
+      // axios follows up to 5 redirects by default (redirect SSRF chain).
+      // fetchPinned resolves the hostname exactly ONCE, validates every address
+      // against the SSRF blocklist, and pins undici to that validated address so
+      // no second resolution occurs.  Redirects are not followed (the standard
+      // fetch API does not follow cross-origin redirects by default; we explicitly
+      // pass redirect:'error' to reject any redirect response).
+      const result = await fetchPinned(
+        args.webhookUrl,
+        { method: 'POST', headers, body, signal: AbortSignal.timeout(10000), redirect: 'error' },
+        async (resp) => ({ ok: resp.ok, statusCode: resp.status }),
+        { field: 'webhookUrl' },
+      );
+      return result;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      const statusCode = axios.isAxiosError(err) ? err.response?.status : undefined;
       this.logger.warn(`pro_service_quote_webhook_delivery_failed quoteId=${args.quote.id} err=${message}`);
-      return { ok: false, statusCode, detail: message };
+      return { ok: false, detail: message };
     }
   }
 }

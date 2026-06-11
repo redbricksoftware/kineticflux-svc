@@ -27,6 +27,7 @@ export class SecretFromFormService {
     private readonly events: KFEventEmitterV2,
     @InjectRepository(AssistMessage, 'read') private readonly msgRepoRead: Repository<AssistMessage>,
     @InjectRepository(AssistConversation, 'read') private readonly convRepoRead: Repository<AssistConversation>,
+    @InjectRepository(AssistMessage) private readonly msgRepoWrite: Repository<AssistMessage>,
   ) {}
 
   async create(orgId: string, flowId: string, actorUserId: string, body: SecretFromFormDTO): Promise<{ variableName: string }> {
@@ -55,6 +56,12 @@ export class SecretFromFormService {
     }
 
     // 4. Replay guard — reject if a form-submission with the same callId already exists.
+    //
+    // svc-37-F1: the guard reads the blocks from the same row we just loaded.
+    // To make this guard durable against concurrent double-submits, step 5 below
+    // appends a form-submission block to the message atomically after the secret
+    // is created, so a second call will find the block and 409.  Without that
+    // write the guard is only in-memory (two concurrent requests both pass it).
     const alreadySubmitted = message.blocks.some((b) => b.kind === 'form-submission' && (b as { kind: 'form-submission'; callId: string }).callId === body.callId);
     if (alreadySubmitted) {
       throw new ConflictException('form has already been submitted for this callId');
@@ -70,6 +77,20 @@ export class SecretFromFormService {
     }
 
     const { variableName, secretRefId } = await this.secretRefs.createFromForm(orgId, flowId, actorUserId, body.secretValue, body.displayName);
+
+    // 6. svc-37-F1: persist a form-submission block so the replay guard is
+    //    durable — a second POST with the same (messageId, callId) will find
+    //    this block and 409.  Without this write two sequential real requests
+    //    both pass the in-memory check in step 4 above and mint two SecretRefs.
+    //    We append inside an atomic update expression to minimise race risk.
+    await this.msgRepoWrite.update(
+      { id: message.id },
+      {
+        blocks: () =>
+          `blocks || jsonb_build_array(jsonb_build_object('kind', 'form-submission', 'callId', '${body.callId}', 'values', jsonb_build_object('${body.fieldName}', '[redacted]')))`,
+      },
+    );
+
     this.events.emit(ASSIST_EVENTS.SECRET_CREATED_FROM_FORM, {
       secretRefId,
       organizationId: orgId,

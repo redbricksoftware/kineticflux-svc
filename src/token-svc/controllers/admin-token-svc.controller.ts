@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Put, Query, Res, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, HttpCode, HttpStatus, Logger, Param, ParseUUIDPipe, Patch, Post, Put, Query, Res, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { ConfigService } from '@nestjs/config';
 import { PermissionENUM } from '@kineticflux/shared-dto';
@@ -42,6 +42,8 @@ import {
 @Controller('admin/token-svc')
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 export class AdminTokenSvcController {
+  private readonly logger = new Logger(AdminTokenSvcController.name);
+
   constructor(
     protected readonly client: TokenSvcClientService,
     protected readonly events: KFEventEmitterV2,
@@ -301,6 +303,30 @@ export class AdminTokenSvcController {
     const disposition = (upstream.headers['content-disposition'] as string | undefined) ?? `attachment; filename="${exportId}.csv"`;
     res.setHeader('Content-Type', contentType);
     res.setHeader('Content-Disposition', disposition);
+
+    // svc-34-F1: wire error handling and client-disconnect teardown so upstream
+    // sockets are not leaked when the token-svc stream errors mid-transfer or
+    // the client disconnects.
+    //
+    // — upstream 'error': destroy both streams; if headers haven't been flushed
+    //   yet we'd send a 502, but by this point Content-Type is already set so we
+    //   can only terminate the response cleanly.
+    // — res 'close': client disconnected — destroy the upstream Readable so its
+    //   socket is released immediately rather than draining into /dev/null.
+    upstream.data.on('error', (err: Error) => {
+      this.logger.warn(`exportCsv upstream stream error exportId=${exportId}: ${err.message}`);
+      if (!res.headersSent) {
+        res.status(502).end('upstream error');
+      } else {
+        res.destroy();
+      }
+      upstream.data.destroy();
+    });
+
+    res.on('close', () => {
+      upstream.data.destroy();
+    });
+
     // Node Readable (axios responseType: 'stream') → express response.
     upstream.data.pipe(res);
   }

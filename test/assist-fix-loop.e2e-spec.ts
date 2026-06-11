@@ -133,7 +133,7 @@ describe('Assist fix-loop — propose_flow_fix confirm→apply + decline (e2e)',
       .compile();
 
     app = module.createNestApplication();
-    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
     await app.init();
 
     ds = module.get(DataSource);
