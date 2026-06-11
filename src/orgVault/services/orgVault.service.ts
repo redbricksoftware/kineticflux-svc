@@ -1288,6 +1288,19 @@ export class OrgVaultService {
    * Phase 6.6.
    */
   async recover(orgId: string, dto: RecoverOrgVaultDTO, userId: string): Promise<RecoverOrgVaultResult> {
+    // SECURITY (svc-21-F1): @Throttle on the route provides per-IP rate
+    // limiting (5/min). recover() is deliberately NOT gated on the per-org
+    // lockout because doing so would create a DoS: an attacker who spams
+    // verify-token failures could lock the org out of its own last-resort
+    // recovery path. The lockout guard on recover would be a fail-closed
+    // vault that the org can never reopen without platform intervention.
+    //
+    // Instead: failures on this path DO count toward the shared counter so
+    // bad-share attempts accelerate lockout on the token-verify oracles (which
+    // are the actual brute-force targets). Recovery succeeds even when locked
+    // out, preserving the escape hatch. This is the nuanced fix: recordFailure
+    // on error paths + recordSuccess on the success path, but no isLockedOut gate.
+
     // Step 1 — Load OrganizationVault.
     const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
     if (!orgVault || !orgVault.canaryCiphertext) {
@@ -1312,6 +1325,10 @@ export class OrgVaultService {
         const reconstructed = await combine(shareBufs);
         kDerivedOld = Buffer.from(reconstructed);
       } catch {
+        // SECURITY (svc-21-F1): SSS failure is a bad-share submission — count
+        // it toward the per-org lockout so repeated bad-share brute-forcing is
+        // bounded the same way bad T_org guesses on verify-token are bounded.
+        this.unlockAttemptTracker.recordFailure(orgId);
         await this.secretAccessLogWrite.save({
           organizationId: orgId,
           secretRefId: undefined,
@@ -1327,6 +1344,9 @@ export class OrgVaultService {
 
       // Step 4 — Verify reconstructed K_derived against canary.
       if (!verifyCanary(orgVault.canaryCiphertext, orgVault.canaryExpected, kDerivedOld)) {
+        // SECURITY (svc-21-F1): canary mismatch counts as a failed unlock
+        // attempt — share brute-forcing is bounded by the same per-org lockout.
+        this.unlockAttemptTracker.recordFailure(orgId);
         await this.secretAccessLogWrite.save({
           organizationId: orgId,
           secretRefId: undefined,
@@ -1339,6 +1359,10 @@ export class OrgVaultService {
         });
         throw new UnprocessableEntityException('CANARY_MISMATCH');
       }
+
+      // SECURITY (svc-21-F1): successful canary verification resets the
+      // per-org consecutive-failure counter.
+      this.unlockAttemptTracker.recordSuccess(orgId);
 
       // Step 5 — Append KEK_RECOVER success audit log FIRST.
       await this.secretAccessLogWrite.save({

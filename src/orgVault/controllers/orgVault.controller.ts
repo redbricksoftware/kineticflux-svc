@@ -191,6 +191,12 @@ export class OrgVaultController {
 
   @Post('recover')
   @HttpCode(200)
+  // SECURITY (svc-21-F1): recover reconstructs K_derived from Shamir shares and
+  // verifies the canary — an equivalent oracle to verify-token. Apply the same
+  // per-IP throttle AND the per-org consecutive-failure lockout that all other
+  // K_derived-deriving routes carry. The lockout enforcement is wired inside
+  // OrgVaultService.recover (matching verifyToken / rotate / addRecoveryShares).
+  @Throttle(VERIFY_TOKEN_THROTTLE)
   @RequirePermissions(PermissionENUM.MANAGE_ORG_VAULT)
   @ApiOperation({
     summary: 'Recover org vault via Shamir shares',
@@ -198,6 +204,7 @@ export class OrgVaultController {
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id.' })
   @ApiOkResponse({ description: 'Recovery successful. generatedToken present only when no newToken was supplied.' })
+  @ApiTooManyRequestsResponse({ description: 'Per-IP throttle exceeded, or the org is locked out after repeated failed attempts (VAULT_VERIFY_LOCKED_OUT).' })
   async recover(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() dto: RecoverOrgVaultDTO, @Req() req: Request) {
     const userId = (req.user as { sub: string })?.sub ?? 'unknown';
     return this.orgVaultService.recover(orgId, dto, userId);

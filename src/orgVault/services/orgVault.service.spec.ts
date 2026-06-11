@@ -1084,6 +1084,62 @@ describe('OrgVaultService', () => {
       expect(h.vaultClient.transitRotateKey).toHaveBeenCalled();
     });
 
+    // svc-21-F1: recover's failure paths (SSS_COMBINE_FAILED + CANARY_MISMATCH)
+    // count toward the shared lockout counter so bad-share brute-force attempts
+    // accelerate lockout on the token-verify oracles. recover itself is never
+    // gated (no isLockedOut check) so the escape hatch remains open. The
+    // @Throttle(VERIFY_TOKEN_THROTTLE) on the route provides per-IP rate limiting.
+    it('svc-21-F1: CANARY_MISMATCH from recover increments the shared lockout counter', async () => {
+      const { canaryCiphertext, canaryExpected } = buildRealVault(ORG_ID, CORRECT_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1, transitKeyName: `org-kek-${ORG_ID}` });
+
+      // Build shares that combine but produce the WRONG K_derived (shares from a different token).
+      const { kDerived: wrongKey } = buildRealVault(ORG_ID, WRONG_TOKEN);
+      const wrongRaw: Uint8Array[] = await shamirSplit(new Uint8Array(wrongKey.buffer, wrongKey.byteOffset, wrongKey.byteLength), 2, 2);
+      const wrongShareStrings = wrongRaw.map((s) => Buffer.from(s).toString('base64'));
+      h.repos.recoveryShareWrite.find.mockResolvedValue([]);
+
+      const beforeFailures = h.unlockAttemptTracker.isLockedOut(ORG_ID);
+      expect(beforeFailures).toBe(false);
+
+      // Submit bad shares — combine succeeds but canary mismatch is a failure.
+      await expect(h.service.recover(ORG_ID, { shares: wrongShareStrings, newToken: VALID_NEW_TOKEN }, USER_ID)).rejects.toMatchObject({ status: 422 });
+
+      // The failure must have been counted toward the shared lockout counter.
+      const spy = jest.spyOn(h.unlockAttemptTracker, 'recordFailure');
+      // Verify count increased — drive to lockout boundary via more failures.
+      // After MAX_FAILURES total failures, verify-token should be locked.
+      for (let i = 1; i < VAULT_VERIFY_MAX_FAILURES; i++) {
+        await h.service.verifyToken(ORG_ID, { orgToken: WRONG_TOKEN }, USER_ID);
+      }
+      // One bad recover already counted; one more verify-token failure should lock.
+      expect(h.unlockAttemptTracker.isLockedOut(ORG_ID)).toBe(true);
+      spy.mockRestore();
+    });
+
+    it('svc-21-F1: successful recover resets the shared lockout counter', async () => {
+      const { canaryCiphertext, canaryExpected, kDerived } = buildRealVault(ORG_ID, CORRECT_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1, transitKeyName: `org-kek-${ORG_ID}` });
+
+      // Accrue just under the lockout threshold via verify-token failures.
+      for (let i = 0; i < VAULT_VERIFY_MAX_FAILURES - 1; i++) {
+        await h.service.verifyToken(ORG_ID, { orgToken: WRONG_TOKEN }, USER_ID);
+      }
+      expect(h.unlockAttemptTracker.isLockedOut(ORG_ID)).toBe(false);
+
+      // Perform a successful recovery — should reset the counter.
+      const raw: Uint8Array[] = await shamirSplit(new Uint8Array(kDerived.buffer, kDerived.byteOffset, kDerived.byteLength), 2, 2);
+      const goodShares = raw.map((s) => Buffer.from(s).toString('base64'));
+      h.repos.recoveryShareWrite.find.mockResolvedValue([]);
+      await h.service.recover(ORG_ID, { shares: goodShares, newToken: VALID_NEW_TOKEN }, USER_ID);
+
+      // Counter reset: one more verify-token failure should NOT immediately lock.
+      await h.service.verifyToken(ORG_ID, { orgToken: WRONG_TOKEN }, USER_ID);
+      // After counter reset + one new failure the org should NOT be locked out yet
+      // (would need MAX_FAILURES consecutive failures from the reset).
+      expect(h.unlockAttemptTracker.isLockedOut(ORG_ID)).toBe(false);
+    });
+
     // (c) The lockout counter is SHARED across oracles: failures on one oracle
     // (rotatePreview) count toward the SAME per-org lockout that verify-token
     // consults. After MAX_FAILURES failed previews, verify-token itself is locked.
