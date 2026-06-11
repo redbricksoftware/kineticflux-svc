@@ -34,4 +34,14 @@ export const KFMetrics = {
   webhookIpRlRedisError: meter.createCounter('kf.webhook_rate_limit.ip_redis_error_total', {
     description: 'Webhook per-IP rate-limit Redis errors (fail-closed → 429); a sustained rate means Redis is down for the ingress guard',
   }),
+  // Per-source-IP cap on the run-status polling endpoint (svc-35-F4). Same
+  // fail-CLOSED semantics as the inbound webhook IP layer: an unauthenticated
+  // caller doing a DB/Vault work-amplification attack is stopped here before
+  // WebhookPollApiKeyGuard runs.
+  webhookPollIpRlExceeded: meter.createCounter('kf.webhook_poll_rate_limit.ip_exceeded_total', {
+    description: 'Webhook-poll requests rejected (429) for exceeding the per-source-IP cap before auth',
+  }),
+  webhookPollIpRlRedisError: meter.createCounter('kf.webhook_poll_rate_limit.ip_redis_error_total', {
+    description: 'Webhook-poll per-IP rate-limit Redis errors (fail-closed → 429)',
+  }),
 };

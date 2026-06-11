@@ -2,6 +2,7 @@ import { Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Req, Res, 
 import { ApiHeader, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse, ApiNotFoundResponse, ApiTooManyRequestsResponse, ApiInternalServerErrorResponse } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { RunStatusENUM, WebhookRunStatusResponseDTO } from '@kineticflux/shared-dto';
+import { WebhookPollIpRateLimitGuard } from '../guards/webhook-poll-ip-rate-limit.guard.js';
 import { WebhookPollApiKeyGuard } from '../guards/webhook-poll-api-key.guard.js';
 import { WebhookPollRateLimitGuard } from '../guards/webhook-poll-rate-limit.guard.js';
 import { WebhookRunsService } from '../services/webhook-runs.service.js';
@@ -31,7 +32,10 @@ export class WebhookRunsController {
   constructor(private readonly runs: WebhookRunsService) {}
 
   @Get(':flowId/:triggerId/runs/:flowRunId')
-  @UseGuards(WebhookPollApiKeyGuard, WebhookPollRateLimitGuard)
+  // SECURITY (svc-35-F4): WebhookPollIpRateLimitGuard runs FIRST (fail-closed)
+  // to cap unauthenticated amplification before WebhookPollApiKeyGuard does its
+  // DB/Vault work. WebhookPollRateLimitGuard runs LAST (fail-open, post-auth).
+  @UseGuards(WebhookPollIpRateLimitGuard, WebhookPollApiKeyGuard, WebhookPollRateLimitGuard)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Poll run status (public, X-Api-Key authed)',

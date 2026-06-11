@@ -13,6 +13,7 @@ import { IB_REDIS_CLIENT } from '../runEvents/services/runEvents.service.js';
 import { TriggersAdminController } from './controllers/triggersAdmin.controller.js';
 import { WebhooksController } from './controllers/webhooks.controller.js';
 import { WebhookRunsController } from './controllers/webhook-runs.controller.js';
+import { WebhookPollIpRateLimitGuard } from './guards/webhook-poll-ip-rate-limit.guard.js';
 import { WebhookPollApiKeyGuard } from './guards/webhook-poll-api-key.guard.js';
 import { WebhookPollRateLimitGuard } from './guards/webhook-poll-rate-limit.guard.js';
 import { WebhookRunsService } from './services/webhook-runs.service.js';
@@ -61,6 +62,7 @@ const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion
     TriggerSyncService,
     KFEventEmitterV2,
     WebhookRateLimitGuard,
+    WebhookPollIpRateLimitGuard,
     WebhookPollApiKeyGuard,
     WebhookPollRateLimitGuard,
     WebhookRunsService,
