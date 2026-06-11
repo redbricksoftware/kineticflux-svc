@@ -38,7 +38,17 @@ export class FlowRetentionService {
 
     // withDeleted() so the soft-deleted rows are visible (deletedDate is a
     // @DeleteDateColumn — N3); the explicit IS NOT NULL narrows to deleted flows.
-    const expiredFlows = await this.flowRead.createQueryBuilder('f').withDeleted().select(['f.flowId', 'f.organizationId', 'f.standardFields.deletedDate']).where('f.deletedDate IS NOT NULL').andWhere('f.deletedDate < :cutoff', { cutoff }).getMany();
+    // @cross-org: TTL retention sweep — intentionally scans all orgs. This is a
+    // platform-maintenance cron (not user-facing) and the MissingOrgFilterGuard
+    // allowlist explicitly exempts queries carrying this marker.
+    const expiredFlows = await this.flowRead
+      .createQueryBuilder('f')
+      .comment('@cross-org: TTL retention sweep across all orgs')
+      .withDeleted()
+      .select(['f.flowId', 'f.organizationId', 'f.standardFields.deletedDate'])
+      .where('f.deletedDate IS NOT NULL')
+      .andWhere('f.deletedDate < :cutoff', { cutoff })
+      .getMany();
 
     const eligible = expiredFlows.filter((f) => f.standardFields?.deletedDate != null && f.standardFields.deletedDate < cutoff);
 

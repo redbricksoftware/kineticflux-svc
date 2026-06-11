@@ -26,6 +26,8 @@ function buildFlow(overrides: { flowId?: string; organizationId?: string; delete
 
 function buildSut(readRows: Flow[]) {
   const qb = {
+    // svc-19-F1: .comment() added to allow the @cross-org sentinel to chain.
+    comment: jest.fn().mockReturnThis(),
     withDeleted: jest.fn().mockReturnThis(),
     select: jest.fn().mockReturnThis(),
     where: jest.fn().mockReturnThis(),
