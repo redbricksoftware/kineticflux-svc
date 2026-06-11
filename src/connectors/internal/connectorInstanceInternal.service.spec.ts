@@ -1854,6 +1854,27 @@ describe('ConnectorInstanceInternalService', () => {
 
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });
+
+    it('aws-kinesis: throws BadRequestException when secretAccessKey is absent', async () => {
+      const instance = buildAwsInstance('aws-kinesis', {
+        accessKeyId: 'AKIAKINESIS',
+        region: 'us-east-1',
+        // secretAccessKey deliberately omitted from vault payload
+      });
+      const { svc } = build({ instance, vaultValue: JSON.stringify({}) });
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('aws-lambda: throws BadRequestException when region is absent', async () => {
+      const instance = buildAwsInstance('aws-lambda', {
+        accessKeyId: 'AKIALAMBDA',
+        // region deliberately omitted
+      });
+      const { svc } = build({ instance, vaultValue: AWS_VAULT });
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
   });
 
   // ─── Task 1.1 / W12: resolve switch handles EVERY SUPPORTED_AUTH_TYPES member ──
