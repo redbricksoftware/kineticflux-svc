@@ -418,4 +418,243 @@ describe('McpToolDispatcher', () => {
     expect(res.isError).toBe(false);
     expect(audit.calls[0]).toMatchObject({ outcome: 'success' });
   });
+
+  // H47 / svc-20-F1: schema/descriptor output with property named `key` or `fieldKey`
+  // must NOT be blocked by the MCP output gate. These are field-identifier strings
+  // (e.g. "apiKey", "spaceId"), not secret values.
+
+  it('H47(a): get_credential_schema-shaped output with field descriptor key names is NOT blocked', async () => {
+    // Representative output of get_credential_schema — each field object has a `key`
+    // property that holds the field identifier (e.g. "apiKey", "spaceId"), NOT a secret.
+    const credentialSchemaOutput = {
+      vendor: 'contentful',
+      testable: true,
+      fields: [
+        { key: 'apiKey', displayName: 'API Key', type: 'text', required: true },
+        { key: 'spaceId', displayName: 'Space ID', type: 'text', required: true },
+        { key: 'environment', displayName: 'Environment', type: 'text', required: false },
+      ],
+    };
+    const audit = fakeAudit();
+    const schemaTool = okTool({ handler: () => Promise.resolve(credentialSchemaOutput) });
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [schemaTool] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
+    expect(res.isError).toBe(false);
+    expect(res.content?.[0]).toMatchObject({ type: 'text' });
+    expect(audit.calls[0]).toMatchObject({ outcome: 'success' });
+  });
+
+  it('H47(a): get_component_schema-shaped output with inputs/outputs containing key fields is NOT blocked', async () => {
+    // Representative output of get_component_schema — inputs/outputs from component manifests
+    // carry a `key` property (the input/output field name identifier).
+    const componentSchemaOutput = {
+      componentId: 'http_request',
+      displayName: 'HTTP Request',
+      category: 'HTTP',
+      inputs: [
+        { key: 'url', displayName: 'URL', type: 'string', required: true },
+        { key: 'method', displayName: 'Method', type: 'string', required: true },
+        { key: 'headers', displayName: 'Headers', type: 'object', required: false },
+        { key: 'apiKey', displayName: 'API Key header value', type: 'string', required: false },
+      ],
+      outputs: [
+        { key: 'response', displayName: 'Response', type: 'object' },
+        { key: 'statusCode', displayName: 'Status Code', type: 'number' },
+      ],
+      aiSummary: 'Makes an HTTP request',
+      aiSystemPromptNotes: null,
+    };
+    const audit = fakeAudit();
+    const schemaTool = okTool({ handler: () => Promise.resolve(componentSchemaOutput) });
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [schemaTool] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
+    expect(res.isError).toBe(false);
+    expect(res.content?.[0]).toMatchObject({ type: 'text' });
+    expect(audit.calls[0]).toMatchObject({ outcome: 'success' });
+  });
+
+  it('H47(a): field descriptor with fieldKey property (requiredWhen shape) is NOT blocked', async () => {
+    // Connector credential schema with requiredWhen.fieldKey — this is a field REFERENCE
+    // (which other field's value controls conditional requirement), not a secret.
+    const schemaWithFieldKey = {
+      vendor: 'sftp',
+      testable: true,
+      fields: [
+        { key: 'host', displayName: 'Host', type: 'text', required: true },
+        { key: 'authMode', displayName: 'Auth Mode', type: 'select', required: true },
+        {
+          key: 'privateKey',
+          displayName: 'Private Key (PEM)',
+          type: 'pem',
+          required: false,
+          requiredWhen: { fieldKey: 'authMode', equals: 'key' },
+        },
+      ],
+    };
+    const audit = fakeAudit();
+    const schemaTool = okTool({ handler: () => Promise.resolve(schemaWithFieldKey) });
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [schemaTool] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
+    expect(res.isError).toBe(false);
+    expect(res.content?.[0]).toMatchObject({ type: 'text' });
+    expect(audit.calls[0]).toMatchObject({ outcome: 'success' });
+  });
+
+  // H47(b): GUARD tests — real secret VALUES must still be blocked even after the fix.
+  // These must remain green after the fix to prove the gate was not weakened.
+
+  it('H47(b) guard: output with a key literally named "secret" carrying a real-looking value → internal_error (key-name block)', async () => {
+    // The key NAME is "secret" — a member of FORBIDDEN_OUTPUT_KEYS.
+    const audit = fakeAudit();
+    const leakyTool = okTool({ handler: () => Promise.resolve({ secret: 'not-a-pattern-but-named-secret' }) });
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [leakyTool] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
+    expect(res.error?.code).toBe(-32000);
+    expect(res.error?.data).toMatchObject({ kind: 'internal' });
+    expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
+  });
+
+  it('H47(b) guard: output with a key named "apiKey" carrying any value → internal_error (key-name block)', async () => {
+    // `apiKey` is in FORBIDDEN_OUTPUT_KEYS — this must remain blocked regardless of value.
+    const audit = fakeAudit();
+    const leakyTool = okTool({ handler: () => Promise.resolve({ apiKey: 'some-api-key-value-here' }) });
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [leakyTool] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
+    expect(res.error?.code).toBe(-32000);
+    expect(res.error?.data).toMatchObject({ kind: 'internal' });
+    expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
+  });
+
+  it('H47(b) guard: output with a field named "key" but containing a Stripe secret-key-shaped value → internal_error (value-pattern block)', async () => {
+    // The key NAME is `key` (now allowed by the fix) BUT the VALUE is a real Stripe
+    // secret key pattern. The value-level looksLikeSecret scan must still catch it.
+    const audit = fakeAudit();
+    const leakyTool = okTool({ handler: () => Promise.resolve({ fields: [{ key: 'sk_live_abcdefghijklmnopqrstuvwx', displayName: 'should not matter' }] }) });
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [leakyTool] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
+    expect(res.error?.code).toBe(-32000);
+    expect(res.error?.data).toMatchObject({ kind: 'internal' });
+    expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
+  });
+
+  it('H47(b) guard: output with a field named "key" but containing a Slack-token-shaped value → internal_error (value-pattern block)', async () => {
+    const audit = fakeAudit();
+    const leakyTool = okTool({ handler: () => Promise.resolve({ data: { key: 'xoxb-1234567890-abcdefghijklmnop' } }) });
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [leakyTool] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
+    expect(res.error?.code).toBe(-32000);
+    expect(res.error?.data).toMatchObject({ kind: 'internal' });
+    expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
+  });
+
+  it('H47(b) guard: output with a "token" key → still blocked (FORBIDDEN_OUTPUT_KEYS)', async () => {
+    // `token` is in FORBIDDEN_OUTPUT_KEYS — must stay blocked.
+    const audit = fakeAudit();
+    const leakyTool = okTool({ handler: () => Promise.resolve({ token: 'some-token-value' }) });
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [leakyTool] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
+    expect(res.error?.code).toBe(-32000);
+    expect(res.error?.data).toMatchObject({ kind: 'internal' });
+    expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
+  });
+
+  it('H47(b) guard: output with "accessToken" key → still blocked (FORBIDDEN_OUTPUT_KEYS)', async () => {
+    const audit = fakeAudit();
+    const leakyTool = okTool({ handler: () => Promise.resolve({ accessToken: 'some-access-token' }) });
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [leakyTool] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
+    expect(res.error?.code).toBe(-32000);
+    expect(res.error?.data).toMatchObject({ kind: 'internal' });
+    expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
+  });
 });

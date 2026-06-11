@@ -4,7 +4,7 @@ import { z, ZodObject, ZodType } from 'zod';
 import type { Request } from 'express';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import type { AssistToolDefinition, AssistToolContext, AssistToolServices } from '../../assist/tools/types.js';
-import { isSensitiveKey, looksLikeSecret } from '../../assist/tools/mutation/secret-pattern-detector.js';
+import { looksLikeSecret } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
 import { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { McpAuditService } from './mcp-audit.service.js';
@@ -38,7 +38,13 @@ export interface McpCallResult {
  *
  * Conservative set — we intentionally omit `key` and `authorization`:
  *   - `key`           — too generic; catalog tools return component input
- *                       descriptors where `key` means "input field name".
+ *                       descriptors where `key` means "input field name"
+ *                       (e.g. the `key` property on get_credential_schema /
+ *                       get_component_schema field descriptors holds an
+ *                       identifier string like "apiKey" or "spaceId", NOT
+ *                       the secret value itself). H47/svc-20-F1: blocking on
+ *                       `key` via isSensitiveKey caused every schema-returning
+ *                       tool to return internal_error (over-blocking).
  *   - `authorization` — too generic; headers/policies can surface this
  *                       innocuously (e.g. OAuth scope names).
  * If future tools are added that carry these fields with sensitive meaning,
@@ -47,6 +53,11 @@ export interface McpCallResult {
  * `bearer` and `accessToken` added (AS1 W10): bearer-token patterns and
  * camelCase access-token fields are a common credential shape in OAuth tool
  * responses.
+ *
+ * IMPORTANT: Real secret VALUES are caught by the looksLikeSecret check on
+ * every string leaf inside deepScanForbiddenKeys, independent of key name.
+ * A property named `key` whose value is a Stripe `sk_live_…` string will
+ * still be blocked by that value-level scan.
  */
 const FORBIDDEN_OUTPUT_KEYS = new Set(['value', 'secret', 'plaintext', 'password', 'token', 'apiKey', 'credential', 'bearer', 'accessToken']);
 
@@ -67,12 +78,22 @@ function deepScanForbiddenKeys(value: unknown, seen: WeakSet<object> = new WeakS
     return null;
   }
   for (const k of Object.keys(value)) {
-    // Primary: exact-case membership in the known-bad set.
-    // Secondary: camelCase/UPPER/snake segment matching via isSensitiveKey
-    //   catches variants the Set misses: access_token, refreshToken,
-    //   refresh_token, id_token, client_secret, clientSecret, Token (title-case),
-    //   APIKey, ACCESSTOKEN, oauth2Token, etc.
-    if (FORBIDDEN_OUTPUT_KEYS.has(k) || isSensitiveKey(k)) return k;
+    // Key-name check: use only the explicit FORBIDDEN_OUTPUT_KEYS set.
+    //
+    // We deliberately do NOT call isSensitiveKey(k) here (H47 / svc-20-F1).
+    // isSensitiveKey segments on camelCase/snake boundaries and flags any key
+    // whose segments include 'key', 'token', 'secret', etc. — which correctly
+    // catches `refreshToken`, `clientSecret`, `access_token`, etc. for input
+    // redaction. But MCP catalog tools (get_credential_schema,
+    // get_component_schema) return DESCRIPTOR objects whose property is
+    // literally named `key` or `fieldKey` to hold a field IDENTIFIER (e.g.
+    // "apiKey", "spaceId") — not a secret value. isSensitiveKey('key') = true
+    // caused those tools to always trip the gate with internal_error.
+    //
+    // The FORBIDDEN_OUTPUT_KEYS set is the deliberate explicit allowlist for
+    // key-name blocking. Real secret VALUES are still blocked by looksLikeSecret
+    // on every string leaf, regardless of the key name.
+    if (FORBIDDEN_OUTPUT_KEYS.has(k)) return k;
     const hit = deepScanForbiddenKeys((value as Record<string, unknown>)[k], seen);
     if (hit) return hit;
   }
