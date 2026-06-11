@@ -1,10 +1,11 @@
 // svc/src/platform/queue-health/queueMetricsExporter.service.ts
-import { Injectable, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { Gauge, Registry } from 'prom-client';
 import { QueueMetricsService } from './queueMetrics.service.js';
 
 @Injectable()
 export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(QueueMetricsExporterService.name);
   readonly registry = new Registry();
   private interval: NodeJS.Timeout | null = null;
 
@@ -58,8 +59,11 @@ export class QueueMetricsExporterService implements OnModuleInit, OnModuleDestro
         this.delayedGauge.set({ queue: m.queue }, m.delayed);
         this.failedGauge.set({ queue: m.queue }, m.failed);
       }
-    } catch {
-      // Swallow — next interval will retry
+    } catch (err) {
+      // Log so the failure is observable in dashboards / alerts (svc-27-F2).
+      // Gauges retain their last-set values — a kf_queue_scrape_healthy gauge
+      // or timestamp-based staleness check can detect the frozen-value case.
+      this.logger.warn('queue_metrics_refresh_failed — gauges may be stale', { err: (err as Error).message });
     }
   }
 

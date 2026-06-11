@@ -58,6 +58,22 @@ describe('QueueMetricsExporterService', () => {
       getMetrics.mockRejectedValueOnce(new Error('BullMQ down'));
       await expect(service.refresh()).resolves.toBeUndefined();
     });
+
+    it('logs a warning when getMetrics rejects (svc-27-F2)', async () => {
+      // The warn must be observable — silent swallow defeats the observability
+      // contract: dashboards / alerts fire on the log, not on a thrown rejection.
+      // Spy on the private NestJS Logger instance's warn method directly so we
+      // don't depend on which console.* NestJS routes to in test mode.
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const loggerWarnSpy = jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
+      getMetrics.mockRejectedValueOnce(new Error('Redis ECONNREFUSED'));
+      await service.refresh();
+      expect(loggerWarnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('queue_metrics_refresh_failed'),
+        expect.anything(),
+      );
+      loggerWarnSpy.mockRestore();
+    });
   });
 
   describe('getMetricsText', () => {

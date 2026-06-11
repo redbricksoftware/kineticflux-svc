@@ -30,9 +30,10 @@ export class QueueHealthPollerService {
   }
 
   async runOnce(): Promise<void> {
-    // Multi-pod safe: only the leader builds/broadcasts the snapshot this tick;
-    // the lock auto-expires after LOCK_TTL_MS so a crashed leader self-heals.
-    const acquired = await this.leaderLock.acquire(LOCK_NAME, LOCK_TTL_MS);
+    // Multi-pod safe: only the leader builds/broadcasts the snapshot this tick.
+    // Treat a Redis rejection the same as "not acquired" — skip this tick without
+    // throwing an unhandled rejection (mirrors healthPoller pattern, svc-26-F1).
+    const acquired = await this.leaderLock.acquire(LOCK_NAME, LOCK_TTL_MS).catch(() => false);
     if (!acquired) return;
 
     let snapshot: QueueHealthSnapshotDTO;
@@ -40,6 +41,8 @@ export class QueueHealthPollerService {
       snapshot = await this.snapshotSvc.build();
     } catch (err) {
       this.log.error('queue_health_snapshot_failed', err as Error);
+      // Release the lock on failure so the next 5s tick can re-acquire and retry.
+      await this.leaderLock.release(LOCK_NAME).catch(() => undefined);
       return;
     }
 
@@ -48,6 +51,9 @@ export class QueueHealthPollerService {
 
     if (isCold) {
       this.sse.push({ type: 'snapshot', at: snapshot.generatedAt, snapshot });
+      // Release so the next tick can re-acquire — snapshots should refresh at ~5s
+      // cadence, not be blocked by the 12s TTL (svc-27-F1).
+      await this.leaderLock.release(LOCK_NAME).catch(() => undefined);
       return;
     }
 
@@ -78,5 +84,10 @@ export class QueueHealthPollerService {
       const payload: PlatformWorkerTransitionPayload = { workerId: id, prev: 'online', next: 'offline', queue: null, version: 'unknown', at: snapshot.generatedAt };
       this.events.emit('platform.worker.transition', payload);
     }
+
+    // Release the lock so the next 5s tick can re-acquire. Without this, the
+    // 12s TTL means snapshots only refresh every ~12s instead of every ~5s
+    // (svc-27-F1: poller cron fires every 5s but never releases the 12s lock).
+    await this.leaderLock.release(LOCK_NAME).catch(() => undefined);
   }
 }

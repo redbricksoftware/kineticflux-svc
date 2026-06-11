@@ -76,4 +76,36 @@ describe('QueueHealthPollerService', () => {
     expect(offlineCall).toBeDefined();
     expect(offlineCall![1].workerId).toBe('b');
   });
+
+  it('releases the leader lock after a successful snapshot build (svc-27-F1)', async () => {
+    // Without release() the 12s TTL blocks re-acquisition for the next two 5s ticks.
+    // Each runOnce() MUST call release() so the snapshot refreshes at ~5s cadence.
+    const snapshotSvc: jest.Mocked<Partial<QueueHealthSnapshotService>> = {
+      build: jest.fn().mockResolvedValue(snap([w('a')])),
+    };
+    const state = new QueueHealthStateService();
+    const sse = new QueueHealthSseBroadcasterService();
+    const events: jest.Mocked<Partial<KFEventEmitterV2>> = { emit: jest.fn().mockReturnValue(true) };
+    const lock = makeLeaderLock([true]);
+    const poller = new QueueHealthPollerService(snapshotSvc as QueueHealthSnapshotService, state, sse, events as KFEventEmitterV2, lock);
+
+    await poller.runOnce();
+
+    expect((lock as unknown as { release: jest.Mock }).release).toHaveBeenCalled();
+  });
+
+  it('skips without throwing when the leader lock rejects (Redis outage)', async () => {
+    const snapshotSvc: jest.Mocked<Partial<QueueHealthSnapshotService>> = { build: jest.fn() };
+    const state = new QueueHealthStateService();
+    const sse = new QueueHealthSseBroadcasterService();
+    const events: jest.Mocked<Partial<KFEventEmitterV2>> = { emit: jest.fn().mockReturnValue(true) };
+    const lock: RedisLeaderLockService = {
+      acquire: jest.fn().mockRejectedValue(new Error('Redis down')),
+      release: jest.fn().mockResolvedValue(undefined),
+    } as unknown as RedisLeaderLockService;
+    const poller = new QueueHealthPollerService(snapshotSvc as QueueHealthSnapshotService, state, sse, events as KFEventEmitterV2, lock);
+
+    await expect(poller.runOnce()).resolves.toBeUndefined();
+    expect(snapshotSvc.build).not.toHaveBeenCalled();
+  });
 });
