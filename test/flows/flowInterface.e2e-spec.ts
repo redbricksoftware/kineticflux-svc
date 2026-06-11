@@ -48,15 +48,8 @@ const CALLABLE_FLOW_GRAPH = {
  * through PATCH+publish (which would require additional bootstrapped users and
  * add noise to the fixture setup).
  */
-async function stampCallableInterface(
-  ds: DataSource,
-  publishedVersionId: string,
-  iface: FlowInterfaceDTO,
-): Promise<void> {
-  await ds.query(
-    `UPDATE "flow_versions" SET "interface" = $1::jsonb WHERE "flowVersionId" = $2`,
-    [JSON.stringify(iface), publishedVersionId],
-  );
+async function stampCallableInterface(ds: DataSource, publishedVersionId: string, iface: FlowInterfaceDTO): Promise<void> {
+  await ds.query(`UPDATE "flow_versions" SET "interface" = $1::jsonb WHERE "flowVersionId" = $2`, [JSON.stringify(iface), publishedVersionId]);
 }
 
 /** Pre-built callable interface matching CALLABLE_FLOW_GRAPH. */
@@ -125,21 +118,9 @@ describe('GET /interface compute-on-save live path (R-C4) (e2e)', () => {
 
     fixture = await seedOrgAndFlow(ds);
 
-    userEditor = await bootstrapTestUser(
-      ds,
-      fixture.org.organizationId,
-      jwt,
-      [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_PUBLISH],
-      RoleENUM.ADMIN,
-    );
+    userEditor = await bootstrapTestUser(ds, fixture.org.organizationId, jwt, [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_PUBLISH], RoleENUM.ADMIN);
 
-    userReader = await bootstrapTestUser(
-      ds,
-      fixture.org.organizationId,
-      jwt,
-      [PermissionENUM.FLOW_READ],
-      RoleENUM.OPERATOR,
-    );
+    userReader = await bootstrapTestUser(ds, fixture.org.organizationId, jwt, [PermissionENUM.FLOW_READ], RoleENUM.OPERATOR);
   });
 
   afterAll(async () => {
@@ -157,26 +138,18 @@ describe('GET /interface compute-on-save live path (R-C4) (e2e)', () => {
     //    generic.flow_input_trigger and core.flow_return are now in ALL_MANIFESTS
     //    (runner 0.0.171+) so validateStructure accepts them. Both components have
     //    only noHandle DATA inputs and no required fields, so completeness passes too.
-    const patchRes = await request(httpServer(app))
-      .patch(`/organizations/${orgId}/flows/${flowId}`)
-      .set('Authorization', `Bearer ${userEditor.accessToken}`)
-      .send({ data: RC4_GRAPH });
+    const patchRes = await request(httpServer(app)).patch(`/organizations/${orgId}/flows/${flowId}`).set('Authorization', `Bearer ${userEditor.accessToken}`).send({ data: RC4_GRAPH });
     expect(patchRes.status).toBe(200);
 
     // 2. POST /publish — validateGraphFull passes, promotes draft to published.
     //    FlowVersionService.createNewVersion (called by FlowService.update on PATCH)
     //    has already run computeFlowInterface and stored the interface on the draft row.
     //    Publish just promotes the draftVersionId → publishedVersionId pointer.
-    const publishRes = await request(httpServer(app))
-      .post(`/organizations/${orgId}/flows/${flowId}/publish`)
-      .set('Authorization', `Bearer ${userEditor.accessToken}`)
-      .send();
+    const publishRes = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/publish`).set('Authorization', `Bearer ${userEditor.accessToken}`).send();
     expect(publishRes.status).toBe(200);
 
     // 3. GET /interface — reads from the published version's flowInterface column.
-    const ifaceRes = await request(httpServer(app))
-      .get(`/organizations/${orgId}/flows/${flowId}/interface`)
-      .set('Authorization', `Bearer ${userReader.accessToken}`);
+    const ifaceRes = await request(httpServer(app)).get(`/organizations/${orgId}/flows/${flowId}/interface`).set('Authorization', `Bearer ${userReader.accessToken}`);
     expect(ifaceRes.status).toBe(200);
 
     const body = jsonBody<FlowInterfaceDTO>(ifaceRes);
@@ -198,11 +171,11 @@ describe('GET /organizations/:orgId/flows/:flowId/interface (e2e)', () => {
   let app: INestApplication;
   let ds: DataSource;
   let jwt: JwtService;
-  let callableOrg: SeededFixture;   // org with a callable flow (interface stamped)
-  let normalOrg: SeededFixture;     // org with a non-callable (plain echo) flow
-  let orgBFixture: SeededFixture;   // org B for cross-org isolation
-  let userFlowRead: BootstrappedUser;   // FLOW_READ only → can call the endpoint
-  let userNoPerms: BootstrappedUser;    // no permissions → 403
+  let callableOrg: SeededFixture; // org with a callable flow (interface stamped)
+  let normalOrg: SeededFixture; // org with a non-callable (plain echo) flow
+  let orgBFixture: SeededFixture; // org B for cross-org isolation
+  let userFlowRead: BootstrappedUser; // FLOW_READ only → can call the endpoint
+  let userNoPerms: BootstrappedUser; // no permissions → 403
 
   beforeAll(async () => {
     disableUpstreamNet();
@@ -228,21 +201,9 @@ describe('GET /organizations/:orgId/flows/:flowId/interface (e2e)', () => {
     // — the project's direct-INSERT e2e convention for bypassing the save path).
     await stampCallableInterface(ds, callableOrg.flow.publishedVersionId!, CALLABLE_IFACE);
 
-    userFlowRead = await bootstrapTestUser(
-      ds,
-      callableOrg.org.organizationId,
-      jwt,
-      [PermissionENUM.FLOW_READ],
-      RoleENUM.OPERATOR,
-    );
+    userFlowRead = await bootstrapTestUser(ds, callableOrg.org.organizationId, jwt, [PermissionENUM.FLOW_READ], RoleENUM.OPERATOR);
 
-    userNoPerms = await bootstrapTestUser(
-      ds,
-      callableOrg.org.organizationId,
-      jwt,
-      [],
-      RoleENUM.OPERATOR,
-    );
+    userNoPerms = await bootstrapTestUser(ds, callableOrg.org.organizationId, jwt, [], RoleENUM.OPERATOR);
   });
 
   afterAll(async () => {
@@ -255,9 +216,7 @@ describe('GET /organizations/:orgId/flows/:flowId/interface (e2e)', () => {
   });
 
   it('callable flow — GET /interface returns 200 with callable:true, expected inputs and outputs', async () => {
-    const res = await request(httpServer(app))
-      .get(`/organizations/${callableOrg.org.organizationId}/flows/${callableOrg.flow.flowId}/interface`)
-      .set('Authorization', `Bearer ${userFlowRead.accessToken}`);
+    const res = await request(httpServer(app)).get(`/organizations/${callableOrg.org.organizationId}/flows/${callableOrg.flow.flowId}/interface`).set('Authorization', `Bearer ${userFlowRead.accessToken}`);
 
     expect(res.status).toBe(200);
     const body = jsonBody<FlowInterfaceDTO>(res);
@@ -280,18 +239,10 @@ describe('GET /organizations/:orgId/flows/:flowId/interface (e2e)', () => {
     // normalOrg's flow has no flow_input_trigger and no stamped interface —
     // flowInterface is null / callable:false, so the service throws 422.
     // Create a dedicated reader scoped to normalOrg to avoid a 403 scope mismatch.
-    const normalReader = await bootstrapTestUser(
-      ds,
-      normalOrg.org.organizationId,
-      jwt,
-      [PermissionENUM.FLOW_READ],
-      RoleENUM.OPERATOR,
-    );
+    const normalReader = await bootstrapTestUser(ds, normalOrg.org.organizationId, jwt, [PermissionENUM.FLOW_READ], RoleENUM.OPERATOR);
 
     try {
-      const res = await request(httpServer(app))
-        .get(`/organizations/${normalOrg.org.organizationId}/flows/${normalOrg.flow.flowId}/interface`)
-        .set('Authorization', `Bearer ${normalReader.accessToken}`);
+      const res = await request(httpServer(app)).get(`/organizations/${normalOrg.org.organizationId}/flows/${normalOrg.flow.flowId}/interface`).set('Authorization', `Bearer ${normalReader.accessToken}`);
 
       expect(res.status).toBe(422);
       // GlobalExceptionFilter spreads the HttpException response: { statusCode, error, code, message }.
@@ -305,17 +256,13 @@ describe('GET /organizations/:orgId/flows/:flowId/interface (e2e)', () => {
   it('cross-org flowId — GET /interface for org A user on org B flowId returns 404', async () => {
     // userFlowRead is scoped to callableOrg (org A). orgBFixture.flow lives in org B.
     // The service gates by organizationId: not found → 404 (never 403 for org-scope).
-    const res = await request(httpServer(app))
-      .get(`/organizations/${callableOrg.org.organizationId}/flows/${orgBFixture.flow.flowId}/interface`)
-      .set('Authorization', `Bearer ${userFlowRead.accessToken}`);
+    const res = await request(httpServer(app)).get(`/organizations/${callableOrg.org.organizationId}/flows/${orgBFixture.flow.flowId}/interface`).set('Authorization', `Bearer ${userFlowRead.accessToken}`);
 
     expect(res.status).toBe(404);
   });
 
   it('token without FLOW_READ — GET /interface returns 403', async () => {
-    const res = await request(httpServer(app))
-      .get(`/organizations/${callableOrg.org.organizationId}/flows/${callableOrg.flow.flowId}/interface`)
-      .set('Authorization', `Bearer ${userNoPerms.accessToken}`);
+    const res = await request(httpServer(app)).get(`/organizations/${callableOrg.org.organizationId}/flows/${callableOrg.flow.flowId}/interface`).set('Authorization', `Bearer ${userNoPerms.accessToken}`);
 
     expect(res.status).toBe(403);
   });

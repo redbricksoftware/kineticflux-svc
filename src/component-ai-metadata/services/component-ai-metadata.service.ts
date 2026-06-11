@@ -75,8 +75,18 @@ export class ComponentAIMetadataService {
     const existing = await this.readRepo.findOne({ where: { componentId } });
     if (!manifest && !existing) throw new NotFoundException(`Unknown componentId: ${componentId}`);
 
-    const aiSummary = normalize(body.aiSummary);
-    const aiSystemPromptNotes = normalize(body.aiSystemPromptNotes);
+    // svc-09-F1: partial-update semantics — `undefined` means "keep existing";
+    // only `null` (explicit clear) or a non-empty string replaces the stored value.
+    // normalize() converts both undefined and empty-string to null, so we
+    // distinguish them BEFORE normalizing: undefined → preserve, else → normalize.
+    const aiSummary: string | null =
+      body.aiSummary === undefined
+        ? (existing?.aiSummary ?? null) // preserve
+        : normalize(body.aiSummary); // explicit set or explicit null clear
+    const aiSystemPromptNotes: string | null =
+      body.aiSystemPromptNotes === undefined
+        ? (existing?.aiSystemPromptNotes ?? null) // preserve
+        : normalize(body.aiSystemPromptNotes); // explicit set or explicit null clear
 
     await this.writeRepo.save({ componentId, aiSummary, aiSystemPromptNotes });
 
@@ -84,8 +94,6 @@ export class ComponentAIMetadataService {
     // a post-save replica read. A read from the replica immediately after a
     // write risks returning stale data under replica lag, falsely showing the
     // old value (AS1). We know exactly what we wrote — use it directly.
-    // `normalize()` converts undefined/empty-string → null, so `aiSummary`
-    // and `aiSystemPromptNotes` here are the canonical saved values.
     const savedDb = { componentId, aiSummary, aiSystemPromptNotes } as ComponentAIMetadata;
     const row = buildRow(componentId, manifest, savedDb);
 

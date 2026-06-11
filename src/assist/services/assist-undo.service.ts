@@ -38,10 +38,7 @@ export class AssistUndoService {
     try {
       const postGraphHash = stableGraphHash(postGraph);
       if (stableGraphHash(preGraph) === postGraphHash) return; // read-only / all-failed turn
-      await this.snapRepo.upsert(
-        { conversationId, organizationId: orgId, flowId, messageId, preGraph, postGraphHash } as unknown as QueryDeepPartialEntity<AssistUndoSnapshot>,
-        ['conversationId'],
-      );
+      await this.snapRepo.upsert({ conversationId, organizationId: orgId, flowId, messageId, preGraph, postGraphHash } as unknown as QueryDeepPartialEntity<AssistUndoSnapshot>, ['conversationId']);
     } catch (e) {
       this.logger.warn(`captureIfChanged failed conv=${conversationId}: ${String(e)} — undo unavailable for this turn`);
     }

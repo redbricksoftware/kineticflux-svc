@@ -170,17 +170,7 @@ describe('Wave-1 credential-contract gate (e2e)', () => {
     jwt = moduleRef.get(JwtService);
 
     fixture = await seedOrgAndFlow(ds);
-    admin = await bootstrapTestUser(
-      ds,
-      fixture.org.organizationId,
-      jwt,
-      [
-        PermissionENUM.FLOW_READ,
-        PermissionENUM.FLOW_EDIT,
-        PermissionENUM.CONNECTOR_MANAGE,
-      ],
-      RoleENUM.ADMIN,
-    );
+    admin = await bootstrapTestUser(ds, fixture.org.organizationId, jwt, [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.CONNECTOR_MANAGE], RoleENUM.ADMIN);
 
     // Seed one FlowRun to satisfy the run-as-anchor IDOR guard on every
     // /internal/connector-instances/:id/resolved-credentials call.

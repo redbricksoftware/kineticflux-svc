@@ -17,8 +17,14 @@ interface ScanInput {
   displayName?: string;
   vendor?: string;
 }
-interface ScanManifest { componentId: string; displayName: string; inputs: ScanInput[] }
-interface ComponentsLike { listManifests: () => ScanManifest[] }
+interface ScanManifest {
+  componentId: string;
+  displayName: string;
+  inputs: ScanInput[];
+}
+interface ComponentsLike {
+  listManifests: () => ScanManifest[];
+}
 
 function isUnset(v: unknown): boolean {
   return v === undefined || v === null || v === '';

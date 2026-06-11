@@ -1,18 +1,6 @@
 import { BadRequestException, HttpException, Injectable, InternalServerErrorException, Logger, PayloadTooLargeException, UnauthorizedException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import {
-  DEFAULT_WEBHOOK_TRIGGER_CONFIG,
-  Flow,
-  FlowVersion,
-  RunStatusENUM,
-  RunTriggerENUM,
-  SecretRef,
-  SignatureStrategyENUM,
-  Trigger,
-  WebhookDelivery,
-  WebhookDeliveryResultENUM,
-  type WebhookTriggerConfig,
-} from '@kineticflux/shared-dto';
+import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, FlowVersion, RunStatusENUM, RunTriggerENUM, SecretRef, SignatureStrategyENUM, Trigger, WebhookDelivery, WebhookDeliveryResultENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { createHash } from 'node:crypto';
 import { MoreThan, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -486,14 +474,7 @@ export class WebhookIngressService {
     // (e.g. 'X-Adp-Signature'). These are lowercased for comparison because
     // the controller normalises all incoming header keys to lowercase before
     // calling ingress().
-    const AUTH_HEADER_DENYLIST = new Set([
-      'x-api-key',
-      'authorization',
-      'x-kf-signature',
-      'x-kf-timestamp',
-      cfg.signatureHeader.toLowerCase(),
-      cfg.timestampHeader ? cfg.timestampHeader.toLowerCase() : null,
-    ].filter((h): h is string => h !== null));
+    const AUTH_HEADER_DENYLIST = new Set(['x-api-key', 'authorization', 'x-kf-signature', 'x-kf-timestamp', cfg.signatureHeader.toLowerCase(), cfg.timestampHeader ? cfg.timestampHeader.toLowerCase() : null].filter((h): h is string => h !== null));
 
     const safeHeaders: Record<string, string> = {};
     for (const [k, v] of Object.entries(args.headers)) {

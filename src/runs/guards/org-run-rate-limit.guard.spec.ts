@@ -9,7 +9,7 @@
  *  4. Keys on orgId (kf:run:org:<orgId>:rl), not on IP.
  *  5. 400s when orgId is missing from path params.
  */
-import { HttpException, HttpStatus } from '@nestjs/common';
+import { HttpStatus } from '@nestjs/common';
 import type { ExecutionContext } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import { OrgRunRateLimitGuard, ORG_RUN_RATE_LIMIT_PER_MIN } from './org-run-rate-limit.guard.js';
@@ -24,11 +24,7 @@ function mockCtx(orgId: string | undefined): ExecutionContext {
 
 function buildGuard(evalResult: number | Error) {
   const redis = {
-    eval: jest.fn(
-      typeof evalResult === 'number'
-        ? () => Promise.resolve(evalResult)
-        : () => Promise.reject(evalResult),
-    ),
+    eval: jest.fn(typeof evalResult === 'number' ? () => Promise.resolve(evalResult) : () => Promise.reject(evalResult)),
   } as unknown as Redis;
   return { guard: new OrgRunRateLimitGuard(redis), redis };
 }
@@ -70,7 +66,8 @@ describe('OrgRunRateLimitGuard (XC-dos-limits-F3)', () => {
     const redis = { eval: jest.fn().mockResolvedValue(1) } as unknown as Redis;
     const guard = new OrgRunRateLimitGuard(redis);
     await guard.canActivate(mockCtx(ORG_ID));
-    expect((redis.eval as jest.Mock).mock.calls[0][2]).toBe(`kf:run:org:${ORG_ID}:rl`);
+    const callArgs = (redis.eval as jest.Mock).mock.calls[0] as unknown[];
+    expect(callArgs[2]).toBe(`kf:run:org:${ORG_ID}:rl`);
   });
 
   it('uses a different Redis key for a different orgId (tenant isolation)', async () => {

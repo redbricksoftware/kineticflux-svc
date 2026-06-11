@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { ConnectorAuthTypeENUM, ConnectorInstance, CredentialSchemaDTO, FlowRun, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
+import { ConnectorAuthTypeENUM, ConnectorInstance, CredentialSchemaDTO, FlowRun, SecretRef } from '@kineticflux/shared-dto';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { isTransientMintError } from './mintErrorClassifier.js';
@@ -1661,7 +1661,7 @@ export class ConnectorInstanceInternalService {
     // Phase-2 orgs, causing JSON.parse to throw "is not valid JSON" (XC-secrets-F1).
     let rawValue: string;
     try {
-      rawValue = await this.secretRefService.resolve(instance.organizationId, instance.secretRefId!, 'runner-credential-resolver');
+      rawValue = await this.secretRefService.resolve(instance.organizationId, instance.secretRefId, 'runner-credential-resolver');
     } catch (err) {
       this.logger.error(`Failed to read Vault secret for ConnectorInstance ${connectorInstanceId}: ${(err as Error).message}`);
       throw err;

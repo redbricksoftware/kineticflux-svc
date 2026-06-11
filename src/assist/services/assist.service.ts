@@ -418,9 +418,7 @@ export class AssistService {
     // the prior summary + a safe verbatim slice and never throws (see
     // AssistCompactionService.maybeCompact). Runs AFTER the budget reserve so
     // an over-budget org never pays a summary-call cost.
-    const { summary: priorSummary, verbatimMessages, summaryUsage } = await this.assistCompaction.maybeCompact(
-      conv, allMsgs, anthropic, resolved.modelId, orgId, flowId,
-    );
+    const { summary: priorSummary, verbatimMessages, summaryUsage } = await this.assistCompaction.maybeCompact(conv, allMsgs, anthropic, resolved.modelId, orgId, flowId);
     allMsgs = verbatimMessages;
 
     // Seed the token totals with the compaction summary call's usage so the
@@ -709,7 +707,7 @@ export class AssistService {
       await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id, lastPersistedHash);
       // T2: snapshot the pre-turn graph for one-click undo (no-op when the turn
       // didn't change the graph — captureIfChanged hash-compares pre vs post).
-      await this.assistUndo.captureIfChanged(orgId, flowId, conv.id, assistantMsg.id, preTurnGraph, workingFlowData as FlowGraph);
+      await this.assistUndo.captureIfChanged(orgId, flowId, conv.id, assistantMsg.id, preTurnGraph, workingFlowData);
       await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
     } finally {
       // ASMISC-2-GAP2: free the pre-turn reservation now that the turn has
@@ -746,7 +744,7 @@ export class AssistService {
     // Callers without a baseline (the suspend persists, which preserve mid-turn
     // mutations before pausing) always write. Returns the now-persisted hash so
     // the caller can advance its lastPersistedHash tracker.
-    const nextHash = stableGraphHash(workingFlowData as FlowGraph);
+    const nextHash = stableGraphHash(workingFlowData);
     if (baselineHash !== undefined && nextHash === baselineHash) {
       this.logger.log(`sendUserMessage: persistWorkingFlow skipped — working graph unchanged vs persisted draft (no new version, no FLOW_MUTATED)`);
       return baselineHash;
@@ -1091,7 +1089,18 @@ export class AssistService {
 
   // ─── sendUserMessage helpers ─────────────────────────────────────────────────
 
-  private async finalizeAssistantMessage(messageId: string, orgId: string, blocks: AssistMessageBlock[], inputTokens: number, outputTokens: number, cacheCreationTokens: number, cacheReadTokens: number, modelId: string, source: 'user' | 'org' | 'platform', sink: SseSink): Promise<void> {
+  private async finalizeAssistantMessage(
+    messageId: string,
+    orgId: string,
+    blocks: AssistMessageBlock[],
+    inputTokens: number,
+    outputTokens: number,
+    cacheCreationTokens: number,
+    cacheReadTokens: number,
+    modelId: string,
+    source: 'user' | 'org' | 'platform',
+    sink: SseSink,
+  ): Promise<void> {
     const cost = this.cost.isKnownModel(modelId) ? this.cost.calculate({ modelId, inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens }) : { costUsd: '0.000000' };
     this.logger.log(`finalizeAssistantMessage: messageId=${messageId} source=${source} inputTokens=${inputTokens} outputTokens=${outputTokens} costUsd=${cost.costUsd}`);
     // Org-scope the predicate so the dev-only MissingOrgFilterGuard accepts

@@ -2,7 +2,6 @@ import { jest as jestEsm } from '@jest/globals';
 import { BadRequestException } from '@nestjs/common';
 import { AssistModeENUM, AssistProviderENUM, Organization, SecretRef } from '@kineticflux/shared-dto';
 import { DataSource, Repository } from 'typeorm';
-import type { AssistUserConfigService as AssistUserConfigServiceType } from './assist-user-config.service.js';
 import type { AssistConfigService } from './assist-config.service.js';
 import type { VaultClient } from '../../secretRefs/services/vault.client.js';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
@@ -10,10 +9,14 @@ import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.serv
 import { AssistUserConfig } from '../entities/assist-user-config.entity.js';
 
 // ── ESM mock: assertPublicUrlAsync from shared-dto/network ───────────────────
-// Must be declared BEFORE the dynamic import of the SUT.
+// Must be declared BEFORE the dynamic import of the SUT. The mock must include
+// ALL exports consumed by transitive imports (e.g. fetchPinned uses isBlockedIp).
 const assertPublicUrlAsync = jest.fn().mockResolvedValue(undefined);
 jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
   assertPublicUrlAsync,
+  assertPublicUrlSync: jest.fn().mockReturnValue(undefined),
+  isBlockedIp: jest.fn().mockReturnValue(false),
+  normalizeNumericHost: jest.fn((h: string) => h),
 }));
 
 const { AssistUserConfigService } = await import('./assist-user-config.service.js');
@@ -33,7 +36,7 @@ function makeConfig(overrides: Partial<AssistUserConfig> = {}): AssistUserConfig
     createdAt: new Date('2026-01-01'),
     updatedAt: new Date('2026-01-01'),
     ...overrides,
-  } as AssistUserConfig;
+  };
 }
 
 function buildSvc({
@@ -45,12 +48,14 @@ function buildSvc({
   // Phase-aware resolve mock — replaces vault.read in the readUserKey path (XC-secrets-F1).
   secretRefResolve = jest.fn().mockResolvedValue('user-plaintext-key'),
   // W0.12: Phase-aware create/update mocks — replace vault.write in upsertMyConfig.
-  secretRefCreate = jest.fn().mockImplementation((_orgId: string, dto: { name: string; kind: string; value: string }) =>
-    Promise.resolve({ secretRefId: 'new-ref', organizationId: orgId, name: dto.name, kind: dto.kind, vaultPath: `orgs/${orgId}/new-ref`, migrationState: 'PHASE2', wrappedDek: 'wrapped', isActive: true }),
-  ),
+  secretRefCreate = jest
+    .fn()
+    .mockImplementation((_orgId: string, dto: { name: string; kind: string; value: string }) =>
+      Promise.resolve({ secretRefId: 'new-ref', organizationId: orgId, name: dto.name, kind: dto.kind, vaultPath: `orgs/${orgId}/new-ref`, migrationState: 'PHASE2', wrappedDek: 'wrapped', isActive: true }),
+    ),
   secretRefUpdate = jest.fn().mockResolvedValue(undefined),
   assistConfigResolveForOrg = jest.fn().mockResolvedValue({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-3', apiKey: 'org-key', baseUrl: null, source: 'org' }),
-  orgAssistMode = AssistModeENUM.ORG_KEY as AssistModeENUM | null,
+  orgAssistMode = AssistModeENUM.ORG_KEY,
 }: {
   userConfig?: AssistUserConfig | null;
   secretRef?: { secretRefId: string; vaultPath: string; organizationId: string; isActive: boolean } | null;
@@ -81,8 +86,8 @@ function buildSvc({
   // Phase-aware service mocks (XC-secrets-F1 resolve, W0.12 create+update).
   const secretRefService: Partial<SecretRefService> = {
     resolve: secretRefResolve,
-    create: secretRefCreate as unknown as SecretRefService['create'],
-    update: secretRefUpdate as unknown as SecretRefService['update'],
+    create: secretRefCreate,
+    update: secretRefUpdate,
   };
   const assistConfig: Partial<AssistConfigService> = {
     resolveForOrg: assistConfigResolveForOrg,
@@ -92,7 +97,7 @@ function buildSvc({
     transaction: jest.fn().mockImplementation((fn: (em: { save: jest.Mock }) => Promise<unknown>) => fn({ save: emSave })),
   };
   const organizationRepoRead: { findOne: jest.Mock } = {
-    findOne: jest.fn().mockResolvedValue(orgAssistMode !== null ? { assistMode: orgAssistMode } as Partial<Organization> : null),
+    findOne: jest.fn().mockResolvedValue(orgAssistMode !== null ? ({ assistMode: orgAssistMode } as Partial<Organization>) : null),
   };
   const events: { emit: jest.Mock } = { emit: jest.fn() };
 
@@ -254,7 +259,7 @@ describe('AssistUserConfigService.getMyConfigView', () => {
       modelId: 'claude-opus-4-7',
       hasApiKey: true,
       baseUrl: null,
-      updatedAt: expect.any(String),
+      updatedAt: expect.any(String) as unknown,
     });
     expect((view as unknown as Record<string, unknown>)['apiKey']).toBeUndefined();
     expect((view as unknown as Record<string, unknown>)['apiKeySecretRefId']).toBeUndefined();
@@ -282,7 +287,8 @@ describe('AssistUserConfigService.getMyConfigView', () => {
 
     await svc.getMyConfigView(orgId, userId);
 
-    expect(repoRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: orgId, userId }) }));
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
+    expect(repoRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: orgId, userId }) }) as unknown);
   });
 });
 
@@ -304,7 +310,8 @@ describe('AssistUserConfigService.upsertMyConfig', () => {
     // W0.12: SecretRef is created OUTSIDE the tx by secretRefService.create() — no em.save for it.
     // Only AssistUserConfig saved inside the tx = 1 em.save call.
     expect(emSave).toHaveBeenCalledTimes(1);
-    const configCall = emSave.mock.calls[0];
+
+    const configCall = emSave.mock.calls[0] as unknown[];
     const savedConfig = configCall[1] as Record<string, unknown>;
     expect(savedConfig).toMatchObject({ organizationId: orgId, userId, provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' });
     expect(savedConfig['apiKeySecretRefId']).toBeTruthy();
@@ -334,7 +341,9 @@ describe('AssistUserConfigService.upsertMyConfig', () => {
     expect(secretRefUpdate).toHaveBeenCalledWith(orgId, 'ref-existing', { value: 'sk-ant-rotated' }, userId);
     // Only AssistUserConfig saved inside the tx (no new SecretRef)
     expect(emSave).toHaveBeenCalledTimes(1);
-    const savedConfig = emSave.mock.calls[0][1] as Record<string, unknown>;
+
+    const rotationCall = emSave.mock.calls[0] as unknown[];
+    const savedConfig = rotationCall[1] as Record<string, unknown>;
     expect(savedConfig['apiKeySecretRefId']).toBe('ref-existing');
   });
 
@@ -358,7 +367,8 @@ describe('AssistUserConfigService.upsertMyConfig', () => {
 
     await svc.upsertMyConfig(orgId, userId, { provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-ant-1' });
 
-    expect(repoRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: orgId, userId }) }));
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
+    expect(repoRead.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: orgId, userId }) }) as unknown);
   });
 
   it('emits USER_CONFIG_UPDATED with the correct payload after the transaction', async () => {
@@ -395,13 +405,22 @@ describe('AssistUserConfigService.deleteMyConfig', () => {
     const userConfig = makeConfig({ apiKeySecretRefId: 'ref-1' });
     const existingSecretRef = { secretRefId: 'ref-1', vaultPath: 'assist/user/org/user/some-uuid', organizationId: orgId, isActive: true };
     const callOrder: string[] = [];
-    const vaultDelete = jest.fn().mockImplementation(() => { callOrder.push('vault.delete'); return Promise.resolve(); });
+    const vaultDelete = jest.fn().mockImplementation(() => {
+      callOrder.push('vault.delete');
+      return Promise.resolve();
+    });
     const secretRefRepo: { delete: jest.Mock; save: jest.Mock } = {
-      delete: jest.fn().mockImplementation(() => { callOrder.push('secretRefRepo.delete'); return Promise.resolve({ affected: 1 }); }),
+      delete: jest.fn().mockImplementation(() => {
+        callOrder.push('secretRefRepo.delete');
+        return Promise.resolve({ affected: 1 });
+      }),
       save: jest.fn(),
     };
     const repo: { delete: jest.Mock; save: jest.Mock } = {
-      delete: jest.fn().mockImplementation(() => { callOrder.push('repo.delete'); return Promise.resolve({ affected: 1 }); }),
+      delete: jest.fn().mockImplementation(() => {
+        callOrder.push('repo.delete');
+        return Promise.resolve({ affected: 1 });
+      }),
       save: jest.fn(),
     };
     // Build manually to inject the order-tracking mocks

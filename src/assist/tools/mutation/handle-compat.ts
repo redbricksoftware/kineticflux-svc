@@ -1,6 +1,18 @@
-export interface ManifestOutputForHandle { name: string; type?: string; handleType?: string }
-export interface ManifestInputForHandle { name: string; type?: string; accepts?: string | string[] }
-export interface ManifestForHandleCheck { componentId: string; inputs: ManifestInputForHandle[]; outputs: ManifestOutputForHandle[] }
+export interface ManifestOutputForHandle {
+  name: string;
+  type?: string;
+  handleType?: string;
+}
+export interface ManifestInputForHandle {
+  name: string;
+  type?: string;
+  accepts?: string | string[];
+}
+export interface ManifestForHandleCheck {
+  componentId: string;
+  inputs: ManifestInputForHandle[];
+  outputs: ManifestOutputForHandle[];
+}
 
 /**
  * Validate that `sourceOutput` exists on the source component, `targetInput` on
@@ -8,13 +20,7 @@ export interface ManifestForHandleCheck { componentId: string; inputs: ManifestI
  * Error on a mismatch; no-ops when either manifest is missing (lenient, matching
  * the original add_edge behavior). Shared by add_edge and generate_flow.
  */
-export function validateHandleConnection(
-  manifests: ManifestForHandleCheck[],
-  sourceComponentId: string | undefined,
-  sourceOutput: string,
-  targetComponentId: string | undefined,
-  targetInput: string,
-): void {
+export function validateHandleConnection(manifests: ManifestForHandleCheck[], sourceComponentId: string | undefined, sourceOutput: string, targetComponentId: string | undefined, targetInput: string): void {
   const sourceManifest = manifests.find((m) => m.componentId === sourceComponentId);
   const targetManifest = manifests.find((m) => m.componentId === targetComponentId);
   let sourceOutputDef: ManifestOutputForHandle | undefined;
@@ -40,9 +46,13 @@ export function validateHandleConnection(
     if (sourceType && acceptsList.length > 0 && !acceptsList.includes(sourceType)) {
       const acceptsStr = acceptsList.join(', ');
       if (sourceType === 'json' && acceptsList.includes('file')) {
-        throw new Error(`handle-type mismatch: source "${sourceComponentId}.${sourceOutput}" emits "json" but target "${targetComponentId}.${targetInput}" accepts [${acceptsStr}]. Insert a "kineticflux.create_file" vertex between them — it consumes "json" on its "data" input and emits "file" on its "file" output.`);
+        throw new Error(
+          `handle-type mismatch: source "${sourceComponentId}.${sourceOutput}" emits "json" but target "${targetComponentId}.${targetInput}" accepts [${acceptsStr}]. Insert a "kineticflux.create_file" vertex between them — it consumes "json" on its "data" input and emits "file" on its "file" output.`,
+        );
       }
-      throw new Error(`handle-type mismatch: source "${sourceComponentId}.${sourceOutput}" emits "${sourceType}" but target "${targetComponentId}.${targetInput}" accepts [${acceptsStr}]. Pick an output whose handleType is in [${acceptsStr}], or insert an adapter component.`);
+      throw new Error(
+        `handle-type mismatch: source "${sourceComponentId}.${sourceOutput}" emits "${sourceType}" but target "${targetComponentId}.${targetInput}" accepts [${acceptsStr}]. Pick an output whose handleType is in [${acceptsStr}], or insert an adapter component.`,
+      );
     }
   }
 }

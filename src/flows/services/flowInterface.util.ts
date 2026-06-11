@@ -7,11 +7,7 @@ const FLOW_INPUT_TRIGGER_ID = 'generic.flow_input_trigger';
 const FLOW_RETURN_ID = 'core.flow_return';
 const NAME_RE = /^[A-Za-z][A-Za-z0-9_]*$/;
 
-const RESERVED_NAMES = new Set([
-  'constructor', 'prototype', '__proto__', 'toString', 'valueOf', 'hasOwnProperty',
-  'isPrototypeOf', '__defineGetter__', '__defineSetter__', '__lookupGetter__',
-  '__lookupSetter__', 'toLocaleString', 'propertyIsEnumerable',
-]);
+const RESERVED_NAMES = new Set(['constructor', 'prototype', '__proto__', 'toString', 'valueOf', 'hasOwnProperty', 'isPrototypeOf', '__defineGetter__', '__defineSetter__', '__lookupGetter__', '__lookupSetter__', 'toLocaleString', 'propertyIsEnumerable']);
 
 type InterfaceValidationError = {
   code: 'FLOW_INTERFACE_INVALID_FIELD_NAME' | 'FLOW_INTERFACE_DUPLICATE_FIELD' | 'FLOW_INTERFACE_ENUM_MISSING_VALUES';
@@ -20,7 +16,8 @@ type InterfaceValidationError = {
 };
 
 function componentId(node: FlowNode): string {
-  return String((node.data as Record<string, unknown>)?.componentId ?? '');
+  const raw = (node.data as Record<string, unknown>)?.componentId;
+  return typeof raw === 'string' ? raw : '';
 }
 
 function normalizeFields(raw: unknown, nodeId: string): FlowIoFieldDTO[] {
@@ -34,12 +31,7 @@ function normalizeFields(raw: unknown, nodeId: string): FlowIoFieldDTO[] {
       errors.push({ code: 'FLOW_INTERFACE_INVALID_FIELD_NAME', nodeId, fieldName: String(f?.name) });
     } else if (seen.has(f.name)) {
       errors.push({ code: 'FLOW_INTERFACE_DUPLICATE_FIELD', nodeId, fieldName: f.name });
-    } else if (
-      f.type === FlowIoTypeENUM.ENUM &&
-      (!Array.isArray(f.enumValues) ||
-        f.enumValues.length === 0 ||
-        !f.enumValues.every((v) => typeof v === 'string' && v.length > 0))
-    ) {
+    } else if (f.type === FlowIoTypeENUM.ENUM && (!Array.isArray(f.enumValues) || f.enumValues.length === 0 || !f.enumValues.every((v) => typeof v === 'string' && v.length > 0))) {
       errors.push({ code: 'FLOW_INTERFACE_ENUM_MISSING_VALUES', nodeId, fieldName: f.name });
     } else {
       seen.add(f.name);
@@ -96,16 +88,12 @@ export function computeFlowInterface(graph: FlowGraph): { interface: FlowInterfa
     outputs,
     hash: hashInterface(inputs, outputs),
     callable: true,
-  } as FlowInterfaceDTO;
+  };
 
   // Stamp the read-only __fields mirror onto every FlowReturn node.
   // This gives the runtime (and svc) a single source of truth for the
   // declared outputs without re-scanning the trigger node on every access.
-  const nodes = graph.nodes.map((n) =>
-    componentId(n) === FLOW_RETURN_ID
-      ? { ...n, data: { ...(n.data as Record<string, unknown>), __fields: outputs } }
-      : n,
-  );
+  const nodes = graph.nodes.map((n) => (componentId(n) === FLOW_RETURN_ID ? { ...n, data: { ...(n.data as Record<string, unknown>), __fields: outputs } } : n));
 
   return { interface: iface, normalizedData: { ...graph, nodes } };
 }

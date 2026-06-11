@@ -7,9 +7,7 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
 export class AddTriggerNextFireAt1780235882000 implements MigrationInterface {
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(`ALTER TABLE "triggers" ADD COLUMN IF NOT EXISTS "nextFireAt" timestamptz`);
-    await queryRunner.query(
-      `CREATE INDEX IF NOT EXISTS "IX_triggers_kind_enabled_nextfire" ON "triggers" ("kind", "enabled", "nextFireAt") WHERE "kind" = 'SCHEDULE'`,
-    );
+    await queryRunner.query(`CREATE INDEX IF NOT EXISTS "IX_triggers_kind_enabled_nextfire" ON "triggers" ("kind", "enabled", "nextFireAt") WHERE "kind" = 'SCHEDULE'`);
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {

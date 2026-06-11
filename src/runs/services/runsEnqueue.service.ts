@@ -218,7 +218,7 @@ export class RunsEnqueueService {
           errors: parsed.error.issues.map((i) => ({ field: i.path.join('.') || '(root)', message: i.message })),
         });
       }
-      effectiveInputs = parsed.data as Record<string, unknown>;
+      effectiveInputs = parsed.data;
     }
 
     // Budget gate: only enforce for flows that actually incur LLM/AI cost.

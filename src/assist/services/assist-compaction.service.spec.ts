@@ -9,8 +9,7 @@ const ORG = '00000000-0000-0000-0000-0000000000aa';
 const FLOW = '00000000-0000-0000-0000-0000000000bb';
 const CONV = '00000000-0000-0000-0000-0000000000cc';
 
-const textMsg = (id: string, role: AssistMessageRoleENUM, text: string): AssistMessage =>
-  ({ id, role, blocks: [{ kind: 'text', text }] }) as unknown as AssistMessage;
+const textMsg = (id: string, role: AssistMessageRoleENUM, text: string): AssistMessage => ({ id, role, blocks: [{ kind: 'text', text }] }) as unknown as AssistMessage;
 
 // 32 alternating U/A rows → a USER row sits at every even index (so the boundary at i=16 is a USER row).
 function gen(n: number): AssistMessage[] {
@@ -19,8 +18,8 @@ function gen(n: number): AssistMessage[] {
 
 function build(convPatch: Partial<AssistConversation> = {}) {
   const conv = { id: CONV, organizationId: ORG, flowId: FLOW, summary: null, summarizedThroughMessageId: null, ...convPatch } as AssistConversation;
-  const convRepo = { update: jest.fn(async () => undefined) };
-  const create = jest.fn(async () => ({ content: [{ type: 'text', text: 'NEW SUMMARY' }], usage: { input_tokens: 100, output_tokens: 20 } }));
+  const convRepo = { update: jest.fn(() => Promise.resolve(undefined)) };
+  const create = jest.fn(() => Promise.resolve({ content: [{ type: 'text', text: 'NEW SUMMARY' }], usage: { input_tokens: 100, output_tokens: 20 } }));
   const client = { messages: { create } } as never;
   const svc = new AssistCompactionService(convRepo as never);
   return { svc, conv, convRepo, create, client };
@@ -44,17 +43,14 @@ describe('AssistCompactionService.maybeCompact', () => {
     expect(r.summary).toBe('NEW SUMMARY');
     expect(r.verbatimMessages.map((m) => m.id)).toEqual(window.slice(16).map((m) => m.id));
     expect(r.summaryUsage).toEqual({ inputTokens: 100, outputTokens: 20 });
-    expect(h.convRepo.update).toHaveBeenCalledWith(
-      { id: CONV, organizationId: ORG },
-      expect.objectContaining({ summary: 'NEW SUMMARY', summarizedThroughMessageId: 'm15' }),
-    );
+    expect(h.convRepo.update).toHaveBeenCalledWith({ id: CONV, organizationId: ORG }, expect.objectContaining({ summary: 'NEW SUMMARY', summarizedThroughMessageId: 'm15' }));
   });
 
   it('folds the prior summary into the summarizer input', async () => {
     const h = build({ summary: 'PRIOR-XYZ' });
     await h.svc.maybeCompact(h.conv, gen(32), h.client, 'model-x', ORG, FLOW);
     const calls = h.create.mock.calls as unknown as Array<[{ messages: Array<{ content: string }> }]>;
-    const body = calls[0]![0]!;
+    const body = calls[0][0];
     expect(body.messages[0]?.content).toContain('PRIOR-XYZ');
   });
 
@@ -82,7 +78,14 @@ describe('serializeForSummary', () => {
   it('renders role-tagged text and one-line tool shapes, skipping form/error blocks', () => {
     const rows = [
       { id: 'a', role: U, blocks: [{ kind: 'text', text: 'hello' }] },
-      { id: 'b', role: A, blocks: [{ kind: 'tool-call', callId: 'c1', toolName: 'add_node', args: { x: 1 } }, { kind: 'tool-result', callId: 'c1', result: { ok: true } }] },
+      {
+        id: 'b',
+        role: A,
+        blocks: [
+          { kind: 'tool-call', callId: 'c1', toolName: 'add_node', args: { x: 1 } },
+          { kind: 'tool-result', callId: 'c1', result: { ok: true } },
+        ],
+      },
       { id: 'c', role: A, blocks: [{ kind: 'error', message: 'boom' }] },
     ] as unknown as AssistMessage[];
     const out = serializeForSummary(rows);

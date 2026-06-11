@@ -64,7 +64,10 @@ const HTTP_REQUEST_FLOW_GRAPH: FlowGraph = {
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 /** Seed org + flow + FLOW_EDIT actor in one shot. */
-async function seedScenario(ds: DataSource, jwt: JwtService): Promise<{
+async function seedScenario(
+  ds: DataSource,
+  jwt: JwtService,
+): Promise<{
   orgId: string;
   flowId: string;
   token: string;
@@ -193,10 +196,7 @@ describe('Assist fix-loop — propose_flow_fix confirm→apply + decline (e2e)',
         stop(100, 5),
       ]);
 
-      const turn1 = await request(httpServer(app))
-        .post(`/organizations/${orgId}/flows/${flowId}/assist/messages`)
-        .set('Authorization', `Bearer ${token}`)
-        .send({ text: 'fix the url' });
+      const turn1 = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${token}`).send({ text: 'fix the url' });
 
       expect(turn1.status).toBe(201);
 
@@ -262,10 +262,7 @@ describe('Assist fix-loop — propose_flow_fix confirm→apply + decline (e2e)',
         stop(100, 5),
       ]);
 
-      const turn1 = await request(httpServer(app))
-        .post(`/organizations/${orgId}/flows/${flowId}/assist/messages`)
-        .set('Authorization', `Bearer ${token}`)
-        .send({ text: 'fix the url please' });
+      const turn1 = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${token}`).send({ text: 'fix the url please' });
 
       expect(turn1.status).toBe(201);
       expect(turn1.text).toContain('event: confirmation-required');

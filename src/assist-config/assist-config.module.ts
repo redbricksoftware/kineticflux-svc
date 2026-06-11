@@ -13,7 +13,12 @@ import { AssistModelRegistryService } from './services/assist-model-registry.ser
 import { AssistUserConfigService } from './services/assist-user-config.service.js';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([AssistPlatformConfig, AssistOrgConfig, AssistUserConfig, Organization, SecretRef]), TypeOrmModule.forFeature([AssistPlatformConfig, AssistOrgConfig, AssistUserConfig, Organization, SecretRef], 'read'), SecretRefsModule, CostModule],
+  imports: [
+    TypeOrmModule.forFeature([AssistPlatformConfig, AssistOrgConfig, AssistUserConfig, Organization, SecretRef]),
+    TypeOrmModule.forFeature([AssistPlatformConfig, AssistOrgConfig, AssistUserConfig, Organization, SecretRef], 'read'),
+    SecretRefsModule,
+    CostModule,
+  ],
   providers: [AssistConfigService, AssistModelRegistryService, AssistUserConfigService, KFEventEmitterV2],
   controllers: [AssistPlatformConfigController, AssistOrgConfigController, AssistUserConfigController],
   exports: [AssistConfigService, AssistUserConfigService],

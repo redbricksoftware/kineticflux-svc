@@ -25,12 +25,7 @@ describe('DependencyGraphReconcilerSchedule', () => {
     orgRepo = { find: jest.fn().mockResolvedValue([{ organizationId: 'org-1' }, { organizationId: 'org-2' }]) };
     leaderLock = mockLeaderLock(true);
     const m = await Test.createTestingModule({
-      providers: [
-        DependencyGraphReconcilerSchedule,
-        { provide: DependencyGraphService, useValue: graph },
-        { provide: getRepositoryToken(Organization, 'read'), useValue: orgRepo },
-        { provide: RedisLeaderLockService, useValue: leaderLock },
-      ],
+      providers: [DependencyGraphReconcilerSchedule, { provide: DependencyGraphService, useValue: graph }, { provide: getRepositoryToken(Organization, 'read'), useValue: orgRepo }, { provide: RedisLeaderLockService, useValue: leaderLock }],
     }).compile();
     schedule = m.get(DependencyGraphReconcilerSchedule);
   });
@@ -62,12 +57,7 @@ describe('DependencyGraphReconcilerSchedule', () => {
     const repo = { find };
     const lock = mockLeaderLock(true);
     const m = await Test.createTestingModule({
-      providers: [
-        DependencyGraphReconcilerSchedule,
-        { provide: DependencyGraphService, useValue: local },
-        { provide: getRepositoryToken(Organization, 'read'), useValue: repo },
-        { provide: RedisLeaderLockService, useValue: lock },
-      ],
+      providers: [DependencyGraphReconcilerSchedule, { provide: DependencyGraphService, useValue: local }, { provide: getRepositoryToken(Organization, 'read'), useValue: repo }, { provide: RedisLeaderLockService, useValue: lock }],
     }).compile();
     const sched = m.get(DependencyGraphReconcilerSchedule);
 

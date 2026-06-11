@@ -155,12 +155,12 @@ describe('Assist check_flow_readiness tool (e2e)', () => {
   });
 
   /** Read the current draft FlowVersion graph from the DB for the given flow. */
-  async function getDraftGraph(flowId: string, organizationId: string): Promise<FlowGraph> {
+  async function _getDraftGraph(flowId: string, organizationId: string): Promise<FlowGraph> {
     const flow = await ds.getRepository(Flow).findOneOrFail({ where: { flowId, organizationId } });
     const draftId = flow.draftVersionId;
     if (!draftId) throw new Error(`Flow ${flowId} has no draftVersionId`);
     const version = await ds.getRepository(FlowVersion).findOneOrFail({ where: { flowVersionId: draftId } });
-    return version.data as FlowGraph;
+    return version.data;
   }
 
   // ─── Case 1: Empty flow → not ready, NO_TRIGGER ─────────────────────────────
@@ -176,16 +176,9 @@ describe('Assist check_flow_readiness tool (e2e)', () => {
       seededUsers.push(actor);
 
       // The LLM emits check_flow_readiness (no args — inputSchema is {}).
-      anthropic.enqueue([
-        toolUse('toolu_readiness_01', 'check_flow_readiness', {}),
-        textDelta('The flow is not ready: no trigger is configured.'),
-        stop(80, 12),
-      ]);
+      anthropic.enqueue([toolUse('toolu_readiness_01', 'check_flow_readiness', {}), textDelta('The flow is not ready: no trigger is configured.'), stop(80, 12)]);
 
-      const turn = await request(httpServer(app))
-        .post(`/organizations/${orgId}/flows/${flowId}/assist/messages`)
-        .set('Authorization', `Bearer ${actor.accessToken}`)
-        .send({ text: 'is this flow ready to run?' });
+      const turn = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${actor.accessToken}`).send({ text: 'is this flow ready to run?' });
 
       expect(turn.status).toBe(201);
       expect(turn.text).toContain('event: done');
@@ -244,16 +237,9 @@ describe('Assist check_flow_readiness tool (e2e)', () => {
       const actor = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT], RoleENUM.ADMIN);
       seededUsers.push(actor);
 
-      anthropic.enqueue([
-        toolUse('toolu_readiness_02', 'check_flow_readiness', {}),
-        textDelta('The trigger is in place; no trigger issue found.'),
-        stop(80, 12),
-      ]);
+      anthropic.enqueue([toolUse('toolu_readiness_02', 'check_flow_readiness', {}), textDelta('The trigger is in place; no trigger issue found.'), stop(80, 12)]);
 
-      const turn = await request(httpServer(app))
-        .post(`/organizations/${orgId}/flows/${flowId}/assist/messages`)
-        .set('Authorization', `Bearer ${actor.accessToken}`)
-        .send({ text: 'check if the flow is ready' });
+      const turn = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${actor.accessToken}`).send({ text: 'check if the flow is ready' });
 
       expect(turn.status).toBe(201);
       expect(turn.text).toContain('event: done');
@@ -305,16 +291,9 @@ describe('Assist check_flow_readiness tool (e2e)', () => {
       const actor = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT], RoleENUM.ADMIN);
       seededUsers.push(actor);
 
-      anthropic.enqueue([
-        toolUse('toolu_readiness_03', 'check_flow_readiness', {}),
-        textDelta('The flow is fully configured and ready to run.'),
-        stop(80, 12),
-      ]);
+      anthropic.enqueue([toolUse('toolu_readiness_03', 'check_flow_readiness', {}), textDelta('The flow is fully configured and ready to run.'), stop(80, 12)]);
 
-      const turn = await request(httpServer(app))
-        .post(`/organizations/${orgId}/flows/${flowId}/assist/messages`)
-        .set('Authorization', `Bearer ${actor.accessToken}`)
-        .send({ text: 'is the flow ready to run?' });
+      const turn = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${actor.accessToken}`).send({ text: 'is the flow ready to run?' });
 
       expect(turn.status).toBe(201);
       expect(turn.text).toContain('event: done');

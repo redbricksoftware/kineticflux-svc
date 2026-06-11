@@ -20,7 +20,7 @@ function makeUser(sub: string): RequestUser {
     username: 'test@test.com',
     tokenVersion: 1,
     userPermissions: [],
-  } as unknown as RequestUser;
+  };
 }
 
 const ORG_ID = '11111111-1111-1111-1111-111111111111';
@@ -97,7 +97,7 @@ describe('AssistUserConfigController', () => {
       svc.upsertMyConfig.mockResolvedValue(populatedView);
       const body: UpdateAssistUserConfigDTO = { provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' };
       await controller.patchMine(ORG_ID, user, body);
-      const [, calledUserId] = svc.upsertMyConfig.mock.calls[0] as [string, string, UpdateAssistUserConfigDTO];
+      const [, calledUserId] = svc.upsertMyConfig.mock.calls[0];
       expect(calledUserId).toBe(USER_ID);
     });
   });
@@ -114,7 +114,7 @@ describe('AssistUserConfigController', () => {
     it('uses user.sub from token, not any param', async () => {
       svc.deleteMyConfig.mockResolvedValue(undefined);
       await controller.deleteMine(ORG_ID, user);
-      const [, calledUserId] = svc.deleteMyConfig.mock.calls[0] as [string, string];
+      const [, calledUserId] = svc.deleteMyConfig.mock.calls[0];
       expect(calledUserId).toBe(USER_ID);
     });
 

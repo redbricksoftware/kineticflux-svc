@@ -3510,12 +3510,8 @@ describe('schema-registered host/URL SSRF guards (svc validate gate)', () => {
   it('rejects mongodb+srv:// when the SRV target host resolves to a private address (link-local)', async () => {
     // Seed host check passes (public), but the SRV target is an internal host
     // that assertPublicUrlAsync will reject.
-    mockResolveSrv.mockResolvedValueOnce([
-      { name: 'internal.corp.example.com', port: 27017, priority: 0, weight: 0 },
-    ]);
-    assertPublicUrlAsync.mockImplementation((url: string) =>
-      url.includes('internal.corp.example.com') ? Promise.reject(new Error('host not allowed')) : Promise.resolve(undefined),
-    );
+    mockResolveSrv.mockResolvedValueOnce([{ name: 'internal.corp.example.com', port: 27017, priority: 0, weight: 0 }]);
+    assertPublicUrlAsync.mockImplementation((url: string) => (url.includes('internal.corp.example.com') ? Promise.reject(new Error('host not allowed')) : Promise.resolve(undefined)));
     const connector = buildConnector({
       connectorId: 'b1b1b1b1-srv1-srv1-srv1-b1b1b1b1b1b1',
       vendor: 'mongodb',
@@ -3539,9 +3535,7 @@ describe('schema-registered host/URL SSRF guards (svc validate gate)', () => {
       { name: 'public-node.example.com', port: 27017, priority: 0, weight: 10 },
       { name: '169.254.169.254.evil.com', port: 27017, priority: 0, weight: 10 },
     ]);
-    assertPublicUrlAsync.mockImplementation((url: string) =>
-      url.includes('169.254.169.254.evil.com') ? Promise.reject(new Error('host not allowed')) : Promise.resolve(undefined),
-    );
+    assertPublicUrlAsync.mockImplementation((url: string) => (url.includes('169.254.169.254.evil.com') ? Promise.reject(new Error('host not allowed')) : Promise.resolve(undefined)));
     const connector = buildConnector({
       connectorId: 'b2b2b2b2-srv2-srv2-srv2-b2b2b2b2b2b2',
       vendor: 'mongodb',
@@ -3603,7 +3597,7 @@ describe('schema-registered host/URL SSRF guards (svc validate gate)', () => {
       name: 'Mongo SRV ok',
       connectorId: connector.connectorId,
       secretRefId: SECRET_REF_ID,
-    } as ConnectorInstance);
+    });
     (secretRefService.create as jest.Mock).mockResolvedValue({ secretRefId: SECRET_REF_ID });
     const dto: CreateConnectorInstanceDTO = {
       connectorId: connector.connectorId,

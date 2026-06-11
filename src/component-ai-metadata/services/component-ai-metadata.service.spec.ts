@@ -131,6 +131,43 @@ describe('ComponentAIMetadataService', () => {
       await service.upsert('test.removed_component', { aiSummary: 'new' }, ACTOR_ID);
       expect(repo.save).toHaveBeenCalled();
     });
+
+    // svc-09-F1: partial-update — omitting a field must preserve the existing DB value,
+    // not silently wipe it. Previously normalize(undefined)===null overwrote both columns.
+    it('svc-09-F1: omitting aiSystemPromptNotes preserves the existing value (partial-update contract)', async () => {
+      readRepo.findOne.mockResolvedValue({
+        componentId: 'test.with_default',
+        aiSummary: 'old-summary',
+        aiSystemPromptNotes: 'existing-notes',
+      });
+      repo.save.mockResolvedValue({});
+      // PUT with only aiSummary — aiSystemPromptNotes is omitted (undefined)
+      await service.upsert('test.with_default', { aiSummary: 'new-summary' }, ACTOR_ID);
+      expect(repo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          componentId: 'test.with_default',
+          aiSummary: 'new-summary',
+          aiSystemPromptNotes: 'existing-notes', // preserved, NOT null
+        }),
+      );
+    });
+
+    it('svc-09-F1: explicit null clears the existing value (null means "clear")', async () => {
+      readRepo.findOne.mockResolvedValue({
+        componentId: 'test.with_default',
+        aiSummary: 'old-summary',
+        aiSystemPromptNotes: 'existing-notes',
+      });
+      repo.save.mockResolvedValue({});
+      // PUT with null — explicit clear
+      await service.upsert('test.with_default', { aiSystemPromptNotes: null }, ACTOR_ID);
+      expect(repo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          aiSystemPromptNotes: null,
+          aiSummary: 'old-summary', // preserved
+        }),
+      );
+    });
   });
 
   describe('remove()', () => {

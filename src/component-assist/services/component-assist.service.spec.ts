@@ -11,6 +11,11 @@ import type { BudgetGate } from '../../budget/services/budgetGate.service.js';
 const assertPublicUrlAsyncMock = jestEsm.fn<(url: string, field: string) => Promise<void>>().mockResolvedValue(undefined);
 jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
   assertPublicUrlAsync: assertPublicUrlAsyncMock,
+  assertPublicUrlSync: jest.fn().mockReturnValue(undefined),
+  // fetchPinned (via shared/network/fetchPinned.ts) imports isBlockedIp +
+  // normalizeNumericHost; include them so the ESM mock doesn't reject.
+  isBlockedIp: jest.fn().mockReturnValue(false),
+  normalizeNumericHost: jest.fn((h: string) => h),
 }));
 
 // SUT imported dynamically after the mock so it picks up the intercepted guard.
@@ -390,7 +395,9 @@ describe('ComponentAssistService', () => {
     };
     svc.setAnthropicClientForTest(anth);
     await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
-    expect(budgetMock.assertCanProceed).toHaveBeenCalledWith('org-1');
+    // eslint-disable-next-line @typescript-eslint/unbound-method
+    const assertCanProceedMock = budgetMock.assertCanProceed as jest.Mock;
+    expect(assertCanProceedMock).toHaveBeenCalledWith('org-1');
   });
 
   it('XC-dos-limits-F1: calls budgetGate.assertCanProceed for platform-funded source', async () => {
@@ -403,9 +410,9 @@ describe('ComponentAssistService', () => {
         source: 'platform',
       }),
     } as unknown as AssistConfigService;
-    const budgetMock = { assertCanProceed: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
+    const budgetMock2 = { assertCanProceed: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, platformFundedConfig, budgetMock);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, platformFundedConfig, budgetMock2);
     const anth = {
       messages: {
         stream: jest.fn().mockReturnValue(
@@ -420,7 +427,9 @@ describe('ComponentAssistService', () => {
     };
     svc.setAnthropicClientForTest(anth);
     await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
-    expect(budgetMock.assertCanProceed).toHaveBeenCalledWith('org-1');
+    // eslint-disable-next-line @typescript-eslint/unbound-method
+    const assertCanProceedPlatform = budgetMock2.assertCanProceed as jest.Mock;
+    expect(assertCanProceedPlatform).toHaveBeenCalledWith('org-1');
   });
 
   it('XC-dos-limits-F1: skips budgetGate.assertCanProceed for user-funded (BYO-key) source', async () => {
@@ -433,9 +442,9 @@ describe('ComponentAssistService', () => {
         source: 'user',
       }),
     } as unknown as AssistConfigService;
-    const budgetMock = { assertCanProceed: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
+    const budgetMock3 = { assertCanProceed: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, userFundedConfig, budgetMock);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, userFundedConfig, budgetMock3);
     const anth = {
       messages: {
         stream: jest.fn().mockReturnValue(
@@ -451,7 +460,9 @@ describe('ComponentAssistService', () => {
     svc.setAnthropicClientForTest(anth);
     await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
     // User-funded: budget gate must NOT be consulted (T4 policy).
-    expect(budgetMock.assertCanProceed).not.toHaveBeenCalled();
+    // eslint-disable-next-line @typescript-eslint/unbound-method
+    const assertCanProceedUser = budgetMock3.assertCanProceed as jest.Mock;
+    expect(assertCanProceedUser).not.toHaveBeenCalled();
   });
 
   it('XC-dos-limits-F1: propagates BudgetExceededException from assertCanProceed before LLM call', async () => {

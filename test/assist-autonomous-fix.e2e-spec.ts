@@ -93,13 +93,7 @@ async function seedScenario(
   const fixture = await seedOrgAndFlow(ds, { flowGraph: HTTP_REQUEST_FLOW_GRAPH });
   const orgId = fixture.org.organizationId;
   seededOrgs.push(orgId);
-  const actor = await bootstrapTestUser(
-    ds,
-    orgId,
-    jwt,
-    [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE],
-    RoleENUM.ADMIN,
-  );
+  const actor = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE], RoleENUM.ADMIN);
   seededUsers.push(actor);
   return { orgId, flowId: fixture.flow.flowId, token: actor.accessToken, fixture, actor };
 }
@@ -254,15 +248,9 @@ describe('Assist autonomous-fix loop (e2e)', () => {
 
       // Turn 1: model emits begin_autonomous_fix (a consequence:'confirm' tool) →
       // turn must SUSPEND with confirmation-required and NOT run the tool.
-      anthropic.enqueue([
-        toolUse(consentCallId, 'begin_autonomous_fix', { goal: 'fix the url field' }),
-        stop(100, 5),
-      ]);
+      anthropic.enqueue([toolUse(consentCallId, 'begin_autonomous_fix', { goal: 'fix the url field' }), stop(100, 5)]);
 
-      const turn1 = await request(httpServer(app))
-        .post(`/organizations/${orgId}/flows/${flowId}/assist/messages`)
-        .set('Authorization', `Bearer ${token}`)
-        .send({ text: 'fix the flow autonomously' });
+      const turn1 = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${token}`).send({ text: 'fix the flow autonomously' });
 
       expect(turn1.status).toBe(201);
 
@@ -334,10 +322,7 @@ describe('Assist autonomous-fix loop (e2e)', () => {
         stop(100, 5),
       ]);
 
-      const turn1 = await request(httpServer(app))
-        .post(`/organizations/${orgId}/flows/${flowId}/assist/messages`)
-        .set('Authorization', `Bearer ${token}`)
-        .send({ text: 'fix the url for me' });
+      const turn1 = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${token}`).send({ text: 'fix the url for me' });
 
       expect(turn1.status).toBe(201);
 
@@ -391,15 +376,9 @@ describe('Assist autonomous-fix loop (e2e)', () => {
       const consentCallId = 'toolu_begin_auto_fix_cap_01';
 
       // Turn 1: model emits begin_autonomous_fix → suspend.
-      anthropic.enqueue([
-        toolUse(consentCallId, 'begin_autonomous_fix', { goal: 'fix by running tests' }),
-        stop(100, 5),
-      ]);
+      anthropic.enqueue([toolUse(consentCallId, 'begin_autonomous_fix', { goal: 'fix by running tests' }), stop(100, 5)]);
 
-      const turn1 = await request(httpServer(app))
-        .post(`/organizations/${orgId}/flows/${flowId}/assist/messages`)
-        .set('Authorization', `Bearer ${token}`)
-        .send({ text: 'autonomously fix by running test runs' });
+      const turn1 = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${token}`).send({ text: 'autonomously fix by running test runs' });
 
       expect(turn1.status).toBe(201);
       const confBlock = extractConfirmationRequired(turn1.text);
@@ -412,14 +391,8 @@ describe('Assist autonomous-fix loop (e2e)', () => {
       // Stream B — run #2 (count will be 2; > cap=1 → blocked).
       const run2CallId = 'toolu_run_flow_2';
 
-      anthropic.enqueue([
-        toolUse(run1CallId, 'run_flow', { mode: 'test' }),
-        stop(60, 5),
-      ]);
-      anthropic.enqueue([
-        toolUse(run2CallId, 'run_flow', { mode: 'test' }),
-        stop(60, 5),
-      ]);
+      anthropic.enqueue([toolUse(run1CallId, 'run_flow', { mode: 'test' }), stop(60, 5)]);
+      anthropic.enqueue([toolUse(run2CallId, 'run_flow', { mode: 'test' }), stop(60, 5)]);
       anthropic.enqueue([textDelta('Autonomy cap reached — summarizing.'), stop(40, 4)]);
 
       const turn2 = await request(httpServer(app))
@@ -462,15 +435,9 @@ describe('Assist autonomous-fix loop (e2e)', () => {
       const consentCallId = 'toolu_begin_auto_fix_undo_01';
 
       // Turn 1: model emits begin_autonomous_fix → suspend.
-      anthropic.enqueue([
-        toolUse(consentCallId, 'begin_autonomous_fix', { goal: 'fix and check undo' }),
-        stop(100, 5),
-      ]);
+      anthropic.enqueue([toolUse(consentCallId, 'begin_autonomous_fix', { goal: 'fix and check undo' }), stop(100, 5)]);
 
-      const turn1 = await request(httpServer(app))
-        .post(`/organizations/${orgId}/flows/${flowId}/assist/messages`)
-        .set('Authorization', `Bearer ${token}`)
-        .send({ text: 'fix the flow and then I want to be able to undo' });
+      const turn1 = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${token}`).send({ text: 'fix the flow and then I want to be able to undo' });
 
       expect(turn1.status).toBe(201);
       const confBlock = extractConfirmationRequired(turn1.text);
@@ -502,9 +469,7 @@ describe('Assist autonomous-fix loop (e2e)', () => {
       expect(readVertexField(graphAfterFix, VERTEX_ID, FIELD_NAME)).toBe(NEW_URL);
 
       // GET /assist/undo — must be available, preGraph must be the pre-loop graph.
-      const getUndoRes = await request(httpServer(app))
-        .get(`/organizations/${orgId}/flows/${flowId}/assist/undo`)
-        .set('Authorization', `Bearer ${token}`);
+      const getUndoRes = await request(httpServer(app)).get(`/organizations/${orgId}/flows/${flowId}/assist/undo`).set('Authorization', `Bearer ${token}`);
 
       expect(getUndoRes.status).toBe(200);
       const undoAvailBody = jsonBody<UndoAvailabilityBody>(getUndoRes);
@@ -518,9 +483,7 @@ describe('Assist autonomous-fix loop (e2e)', () => {
       expect((snapNode!.data as Record<string, unknown>)[FIELD_NAME]).toBe(INITIAL_URL);
 
       // POST /assist/undo — must revert the draft to INITIAL_URL.
-      const postUndoRes = await request(httpServer(app))
-        .post(`/organizations/${orgId}/flows/${flowId}/assist/undo`)
-        .set('Authorization', `Bearer ${token}`);
+      const postUndoRes = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/undo`).set('Authorization', `Bearer ${token}`);
 
       expect(postUndoRes.status).toBe(201);
       const undoResultBody = jsonBody<UndoResultBody>(postUndoRes);
@@ -531,9 +494,7 @@ describe('Assist autonomous-fix loop (e2e)', () => {
       expect(readVertexField(graphAfterUndo, VERTEX_ID, FIELD_NAME)).toBe(INITIAL_URL);
 
       // After a successful undo, GET undo should return available:false.
-      const getUndoAfterRes = await request(httpServer(app))
-        .get(`/organizations/${orgId}/flows/${flowId}/assist/undo`)
-        .set('Authorization', `Bearer ${token}`);
+      const getUndoAfterRes = await request(httpServer(app)).get(`/organizations/${orgId}/flows/${flowId}/assist/undo`).set('Authorization', `Bearer ${token}`);
 
       expect(getUndoAfterRes.status).toBe(200);
       const undoAfterBody = jsonBody<UndoAvailabilityBody>(getUndoAfterRes);

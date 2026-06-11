@@ -34,15 +34,8 @@ const CALLABLE_IFACE: FlowInterfaceDTO = {
  * Per the project's direct-INSERT e2e convention, we UPDATE the column in-place
  * so runsEnqueue.service reads a real `callable: true` interface at enqueue time.
  */
-async function stampCallableInterface(
-  ds: DataSource,
-  publishedVersionId: string,
-  iface: FlowInterfaceDTO,
-): Promise<void> {
-  await ds.query(
-    `UPDATE "flow_versions" SET "interface" = $1::jsonb WHERE "flowVersionId" = $2`,
-    [JSON.stringify(iface), publishedVersionId],
-  );
+async function stampCallableInterface(ds: DataSource, publishedVersionId: string, iface: FlowInterfaceDTO): Promise<void> {
+  await ds.query(`UPDATE "flow_versions" SET "interface" = $1::jsonb WHERE "flowVersionId" = $2`, [JSON.stringify(iface), publishedVersionId]);
 }
 
 /** POST /runs created-run response. */
@@ -80,13 +73,7 @@ describe('POST /organizations/:orgId/flows/:flowId/runs — coercive interface v
     await stampCallableInterface(ds, fixture.flow.publishedVersionId!, CALLABLE_IFACE);
 
     // Owner: FLOW_EXECUTE + FLOW_READ (matches the enqueue.e2e-spec.ts default perms).
-    owner = await bootstrapTestUser(
-      ds,
-      fixture.org.organizationId,
-      jwt,
-      [PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_READ],
-      RoleENUM.ADMIN,
-    );
+    owner = await bootstrapTestUser(ds, fixture.org.organizationId, jwt, [PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_READ], RoleENUM.ADMIN);
   });
 
   afterAll(async () => {

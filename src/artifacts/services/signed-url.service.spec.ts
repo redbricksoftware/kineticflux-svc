@@ -71,7 +71,12 @@ describe('SignedUrlService', () => {
     secretRefService = { resolve: jest.fn() };
 
     const module = await Test.createTestingModule({
-      providers: [SignedUrlService, { provide: getRepositoryToken(ConnectorInstance, 'read'), useValue: connectorInstanceRead }, { provide: getRepositoryToken(SecretRef, 'read'), useValue: secretRefRead }, { provide: SecretRefServiceCls, useValue: secretRefService }],
+      providers: [
+        SignedUrlService,
+        { provide: getRepositoryToken(ConnectorInstance, 'read'), useValue: connectorInstanceRead },
+        { provide: getRepositoryToken(SecretRef, 'read'), useValue: secretRefRead },
+        { provide: SecretRefServiceCls, useValue: secretRefService },
+      ],
     }).compile();
 
     service = module.get<SignedUrlServiceType>(SignedUrlService);

@@ -227,7 +227,7 @@ describe('TriggerCrudService', () => {
       // dataSource.transaction should have been called (rotation path).
       expect(dataSource.transaction).toHaveBeenCalledTimes(1);
       // secretRefs.create is called inside the tx callback (with em as the last arg).
-      const createCall = secretRefsService.create.mock.calls[0] as unknown[];
+      const createCall = secretRefsService.create.mock.calls[0];
       // The last argument passed to secretRefs.create is the EntityManager from the tx.
       const emArg = createCall[createCall.length - 1];
       expect(emArg).toBe(em);

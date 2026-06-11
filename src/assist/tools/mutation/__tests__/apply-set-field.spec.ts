@@ -6,7 +6,15 @@ function wf(value?: unknown): AssistToolWorkingFlowData {
   return { nodes: [{ id: 'v1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'http_request', ...(value !== undefined ? { url: value } : {}) } }] as never, edges: [] };
 }
 const components = {
-  listManifests: () => [{ componentId: 'http_request', inputs: [{ name: 'url', type: InputTypeENUM.STRING }, { name: 'retries', type: InputTypeENUM.INTEGER }] }],
+  listManifests: () => [
+    {
+      componentId: 'http_request',
+      inputs: [
+        { name: 'url', type: InputTypeENUM.STRING },
+        { name: 'retries', type: InputTypeENUM.INTEGER },
+      ],
+    },
+  ],
 };
 
 describe('applySetField', () => {

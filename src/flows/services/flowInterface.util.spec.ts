@@ -14,11 +14,7 @@ describe('computeFlowInterface', () => {
   });
 
   it('extracts inputs/outputs from the FlowInputTrigger and marks callable', () => {
-    const r = computeFlowInterface(graph([
-      { id: 't', data: { componentId: 'generic.flow_input_trigger',
-        __inputs: [{ name: 'name', type: 'STRING', required: true }],
-        __outputs: [{ name: 'greeting', type: 'STRING', required: true }] } },
-    ]));
+    const r = computeFlowInterface(graph([{ id: 't', data: { componentId: 'generic.flow_input_trigger', __inputs: [{ name: 'name', type: 'STRING', required: true }], __outputs: [{ name: 'greeting', type: 'STRING', required: true }] } }]));
     expect(r.interface.callable).toBe(true);
     expect(r.interface.inputs[0].name).toBe('name');
     expect(r.interface.outputs[0].name).toBe('greeting');
@@ -26,28 +22,40 @@ describe('computeFlowInterface', () => {
   });
 
   it('stamps __fields onto FlowReturn nodes from the declared outputs', () => {
-    const r = computeFlowInterface(graph([
-      { id: 't', data: { componentId: 'generic.flow_input_trigger', __inputs: [], __outputs: [{ name: 'greeting', type: 'STRING', required: true }] } },
-      { id: 'ret', data: { componentId: 'core.flow_return' } },
-    ]));
+    const r = computeFlowInterface(
+      graph([
+        { id: 't', data: { componentId: 'generic.flow_input_trigger', __inputs: [], __outputs: [{ name: 'greeting', type: 'STRING', required: true }] } },
+        { id: 'ret', data: { componentId: 'core.flow_return' } },
+      ]),
+    );
     const ret = r.normalizedData.nodes.find((n) => n.id === 'ret')!;
     expect((ret.data as Record<string, unknown>).__fields).toEqual([{ name: 'greeting', type: 'STRING', required: true }]);
   });
 
   it('throws UnprocessableEntity on duplicate field names', () => {
-    expect(() => computeFlowInterface(graph([
-      { id: 't', data: { componentId: 'generic.flow_input_trigger',
-        __inputs: [{ name: 'a', type: 'STRING', required: true }, { name: 'a', type: 'NUMBER', required: true }], __outputs: [] } },
-    ]))).toThrow();
+    expect(() =>
+      computeFlowInterface(
+        graph([
+          {
+            id: 't',
+            data: {
+              componentId: 'generic.flow_input_trigger',
+              __inputs: [
+                { name: 'a', type: 'STRING', required: true },
+                { name: 'a', type: 'NUMBER', required: true },
+              ],
+              __outputs: [],
+            },
+          },
+        ]),
+      ),
+    ).toThrow();
   });
 
   it('throws UnprocessableEntity with FLOW_INTERFACE_INVALID_FIELD_NAME for reserved JS name "constructor"', () => {
     let caught: unknown;
     try {
-      computeFlowInterface(graph([
-        { id: 't', data: { componentId: 'generic.flow_input_trigger',
-          __inputs: [{ name: 'constructor', type: 'STRING', required: true }], __outputs: [] } },
-      ]));
+      computeFlowInterface(graph([{ id: 't', data: { componentId: 'generic.flow_input_trigger', __inputs: [{ name: 'constructor', type: 'STRING', required: true }], __outputs: [] } }]));
     } catch (e) {
       caught = e;
     }
@@ -59,10 +67,7 @@ describe('computeFlowInterface', () => {
   it('throws UnprocessableEntity with FLOW_INTERFACE_ENUM_MISSING_VALUES for enum field with non-string elements', () => {
     let caught: unknown;
     try {
-      computeFlowInterface(graph([
-        { id: 't', data: { componentId: 'generic.flow_input_trigger',
-          __inputs: [{ name: 'e', type: 'ENUM', required: true, enumValues: [null, 42, ''] }], __outputs: [] } },
-      ]));
+      computeFlowInterface(graph([{ id: 't', data: { componentId: 'generic.flow_input_trigger', __inputs: [{ name: 'e', type: 'ENUM', required: true, enumValues: [null, 42, ''] }], __outputs: [] } }]));
     } catch (e) {
       caught = e;
     }
@@ -74,10 +79,12 @@ describe('computeFlowInterface', () => {
   it('throws UnprocessableEntity with FLOW_INTERFACE_MULTIPLE_TRIGGERS when graph has two FlowInputTrigger nodes', () => {
     let caught: unknown;
     try {
-      computeFlowInterface(graph([
-        { id: 't1', data: { componentId: 'generic.flow_input_trigger', __inputs: [], __outputs: [] } },
-        { id: 't2', data: { componentId: 'generic.flow_input_trigger', __inputs: [], __outputs: [] } },
-      ]));
+      computeFlowInterface(
+        graph([
+          { id: 't1', data: { componentId: 'generic.flow_input_trigger', __inputs: [], __outputs: [] } },
+          { id: 't2', data: { componentId: 'generic.flow_input_trigger', __inputs: [], __outputs: [] } },
+        ]),
+      );
     } catch (e) {
       caught = e;
     }

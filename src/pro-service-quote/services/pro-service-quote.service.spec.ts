@@ -1,4 +1,4 @@
-import { ForbiddenException, NotFoundException } from '@nestjs/common';
+import { NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { ProServiceQuote, Flow, FlowVersion, Organization, QuoteStatusENUM, User } from '@kineticflux/shared-dto';
@@ -271,7 +271,15 @@ describe('ProServiceQuoteService — flow flag update includes organizationId (s
         { provide: getDataSourceToken(), useValue: { transaction: jest.fn((cb: (em: typeof txEm) => Promise<unknown>) => cb(txEm)) } },
         { provide: EstimateService, useValue: { aggregateMinutes: jest.fn().mockReturnValue({ low: 10, high: 20, breakdown: [] }), computeCost: jest.fn().mockReturnValue('5.00') } },
         { provide: QuoteTextService, useValue: { generate: jest.fn().mockResolvedValue({ headlineSummary: 'h', narrative: 'n', conversationSummary: null }) } },
-        { provide: ProServiceQuoteSettingsService, useValue: { readSingleton: jest.fn().mockResolvedValue({ webhookUrl: null, webhookSecretEncrypted: null }), readOrgConfig: jest.fn().mockResolvedValue(null), readMinutesMap: jest.fn().mockResolvedValue(new Map()), resolveRateBand: jest.fn().mockReturnValue({ low: '10.00', high: '20.00' }) } },
+        {
+          provide: ProServiceQuoteSettingsService,
+          useValue: {
+            readSingleton: jest.fn().mockResolvedValue({ webhookUrl: null, webhookSecretEncrypted: null }),
+            readOrgConfig: jest.fn().mockResolvedValue(null),
+            readMinutesMap: jest.fn().mockResolvedValue(new Map()),
+            resolveRateBand: jest.fn().mockReturnValue({ low: '10.00', high: '20.00' }),
+          },
+        },
         { provide: WebhookService, useValue: { deliver: jest.fn().mockResolvedValue({ ok: true }) } },
         { provide: KFEventEmitterV2, useValue: { emit: jest.fn() } },
       ],
@@ -288,11 +296,18 @@ describe('ProServiceQuoteService — flow flag update includes organizationId (s
     const flowWriteRepo = repoMock();
     const quote = buildOpenQuote();
     writeRepo.findOne.mockResolvedValue(quote);
-    (writeRepo.save as jest.Mock).mockResolvedValue({ ...quote, status: QuoteStatusENUM.CLOSED, closedAt: new Date(), closedByUserId: ACTOR_ID } as unknown);
+    (writeRepo.save as jest.Mock).mockResolvedValue({ ...quote, status: QuoteStatusENUM.CLOSED, closedAt: new Date(), closedByUserId: ACTOR_ID });
 
     const svc2 = await buildSvc(writeRepo, flowWriteRepo);
     // patchOrg signature: { quoteId, organizationId, actorUserId, actorIsRequester, isAdmin, body }
-    await (svc2 as unknown as { patchOrg: (args: Record<string, unknown>) => Promise<unknown> }).patchOrg({ quoteId: QUOTE_ID, organizationId: ORG_ID, actorUserId: ACTOR_ID, actorIsRequester: true, isAdmin: false, body: { status: QuoteStatusENUM.CLOSED } });
+    await (svc2 as unknown as { patchOrg: (args: Record<string, unknown>) => Promise<unknown> }).patchOrg({
+      quoteId: QUOTE_ID,
+      organizationId: ORG_ID,
+      actorUserId: ACTOR_ID,
+      actorIsRequester: true,
+      isAdmin: false,
+      body: { status: QuoteStatusENUM.CLOSED },
+    });
 
     // The update criteria MUST include organizationId so the tenant-scoped UPDATE
     // convention is honoured (svc-30-F1 regression guard).
@@ -306,7 +321,7 @@ describe('ProServiceQuoteService — flow flag update includes organizationId (s
     // patchAdmin uses createQueryBuilder, so mock that for the quote lookup
     const qb = { comment: jest.fn().mockReturnThis(), where: jest.fn().mockReturnThis(), getOne: jest.fn().mockResolvedValue(quote) };
     (writeRepo as unknown as { createQueryBuilder: jest.Mock }).createQueryBuilder = jest.fn().mockReturnValue(qb);
-    (writeRepo.save as jest.Mock).mockResolvedValue({ ...quote, status: QuoteStatusENUM.CLOSED, closedAt: new Date(), closedByUserId: ACTOR_ID } as unknown);
+    (writeRepo.save as jest.Mock).mockResolvedValue({ ...quote, status: QuoteStatusENUM.CLOSED, closedAt: new Date(), closedByUserId: ACTOR_ID });
 
     const svc2 = await buildSvc(writeRepo, flowWriteRepo);
     await (svc2 as unknown as { patchAdmin: (args: Record<string, unknown>) => Promise<unknown> }).patchAdmin({ quoteId: QUOTE_ID, actorUserId: ACTOR_ID, body: { status: QuoteStatusENUM.CLOSED } });

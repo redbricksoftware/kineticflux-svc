@@ -1,13 +1,24 @@
 import { stableGraphHash } from './stable-graph-hash.js';
 import type { FlowGraph } from '@kineticflux/shared-dto';
 
-const g = (nodes: unknown[], edges: unknown[], viewport?: unknown): FlowGraph =>
-  ({ nodes, edges, ...(viewport ? { viewport } : {}) }) as unknown as FlowGraph;
+const g = (nodes: unknown[], edges: unknown[], viewport?: unknown): FlowGraph => ({ nodes, edges, ...(viewport ? { viewport } : {}) }) as unknown as FlowGraph;
 
 describe('stableGraphHash', () => {
   it('is stable across node/edge array ORDER', () => {
-    const a = g([{ id: 'n1', data: { x: 1 } }, { id: 'n2', data: { x: 2 } }], [{ id: 'e1' }, { id: 'e2' }]);
-    const b = g([{ id: 'n2', data: { x: 2 } }, { id: 'n1', data: { x: 1 } }], [{ id: 'e2' }, { id: 'e1' }]);
+    const a = g(
+      [
+        { id: 'n1', data: { x: 1 } },
+        { id: 'n2', data: { x: 2 } },
+      ],
+      [{ id: 'e1' }, { id: 'e2' }],
+    );
+    const b = g(
+      [
+        { id: 'n2', data: { x: 2 } },
+        { id: 'n1', data: { x: 1 } },
+      ],
+      [{ id: 'e2' }, { id: 'e1' }],
+    );
     expect(stableGraphHash(a)).toBe(stableGraphHash(b));
   });
 
@@ -36,8 +47,6 @@ describe('stableGraphHash', () => {
   });
 
   it('treats null/missing nodes+edges as an empty graph', () => {
-    expect(stableGraphHash({ nodes: [], edges: [] } as unknown as FlowGraph)).toBe(
-      stableGraphHash(null as unknown as FlowGraph),
-    );
+    expect(stableGraphHash({ nodes: [], edges: [] })).toBe(stableGraphHash(null));
   });
 });

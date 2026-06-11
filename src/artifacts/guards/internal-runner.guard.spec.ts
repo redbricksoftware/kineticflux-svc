@@ -103,9 +103,7 @@ describe('InternalRunnerGuard', () => {
   it('rejects wrong bearer token', () => {
     const ts = String(Math.floor(Date.now() / 1000));
     const sig = signHmacV2('wrong-token', 'POST', DEFAULT_PATH, ts, NONCE);
-    expect(() => guard.canActivate(buildContext('wrong-token', { sig, ts, nonce: NONCE, sigVersion: '2' }))).toThrow(
-      UnauthorizedException,
-    );
+    expect(() => guard.canActivate(buildContext('wrong-token', { sig, ts, nonce: NONCE, sigVersion: '2' }))).toThrow(UnauthorizedException);
   });
 
   it('rejects when SVC_INTERNAL_TOKEN is not set', () => {

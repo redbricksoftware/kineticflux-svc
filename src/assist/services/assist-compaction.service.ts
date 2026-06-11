@@ -4,7 +4,6 @@ import { Repository } from 'typeorm';
 import type Anthropic from '@anthropic-ai/sdk'; // type-only (the turn builds the client)
 import { AssistConversation } from '../entities/assist-conversation.entity.js';
 import type { AssistMessage } from '../entities/assist-message.entity.js';
-import type { AssistMessageBlock } from '@kineticflux/shared-dto';
 import { computeCompactionBoundary } from './compaction-boundary.js';
 
 /** Verbatim-window size at/above which a turn compacts. Below the old 40-cap so summaries stay cheap. */
@@ -30,9 +29,7 @@ const ZERO_USAGE = { inputTokens: 0, outputTokens: 0 };
 export class AssistCompactionService {
   private readonly logger = new Logger(AssistCompactionService.name);
 
-  constructor(
-    @InjectRepository(AssistConversation) private readonly convRepo: Repository<AssistConversation>,
-  ) {}
+  constructor(@InjectRepository(AssistConversation) private readonly convRepo: Repository<AssistConversation>) {}
 
   /**
    * Roll older turns into conv.summary when the post-pointer verbatim window crosses
@@ -42,14 +39,7 @@ export class AssistCompactionService {
    * before calling this). Best-effort: any failure returns the prior summary + a
    * tool-pair-safe slice and never throws.
    */
-  async maybeCompact(
-    conv: AssistConversation,
-    allMessages: AssistMessage[],
-    client: Anthropic,
-    modelId: string,
-    orgId: string,
-    flowId: string,
-  ): Promise<CompactionResult> {
+  async maybeCompact(conv: AssistConversation, allMessages: AssistMessage[], client: Anthropic, modelId: string, orgId: string, flowId: string): Promise<CompactionResult> {
     const window = this.verbatimWindow(allMessages, conv.summarizedThroughMessageId);
     if (window.length < COMPACT_TRIGGER) {
       return { summary: conv.summary ?? null, verbatimMessages: window, summaryUsage: ZERO_USAGE };
@@ -61,15 +51,10 @@ export class AssistCompactionService {
     try {
       const transcript = serializeForSummary(toFold);
       const { summary, usage } = await this.summarize(client, modelId, conv.summary ?? null, transcript);
-      await this.convRepo.update(
-        { id: conv.id, organizationId: orgId },
-        { summary, summarizedThroughMessageId: toFold[toFold.length - 1].id, summaryUpdatedAt: new Date() },
-      );
+      await this.convRepo.update({ id: conv.id, organizationId: orgId }, { summary, summarizedThroughMessageId: toFold[toFold.length - 1].id, summaryUpdatedAt: new Date() });
       return { summary, verbatimMessages: kept, summaryUsage: usage };
     } catch (e) {
-      this.logger.warn(
-        `maybeCompact failed conv=${conv.id} flow=${flowId}: ${String(e)} — prior summary + safe slice this turn`,
-      );
+      this.logger.warn(`maybeCompact failed conv=${conv.id} flow=${flowId}: ${String(e)} — prior summary + safe slice this turn`);
       return { summary: conv.summary ?? null, verbatimMessages: kept, summaryUsage: ZERO_USAGE };
     }
   }
@@ -81,14 +66,8 @@ export class AssistCompactionService {
     return idx >= 0 ? all.slice(idx + 1) : all;
   }
 
-  private async summarize(
-    client: Anthropic,
-    modelId: string,
-    priorSummary: string | null,
-    transcript: string,
-  ): Promise<{ summary: string; usage: { inputTokens: number; outputTokens: number } }> {
-    const userContent =
-      `${priorSummary ? `PRIOR SUMMARY:\n${priorSummary}\n\n` : ''}CONVERSATION TO FOLD IN:\n${transcript}`;
+  private async summarize(client: Anthropic, modelId: string, priorSummary: string | null, transcript: string): Promise<{ summary: string; usage: { inputTokens: number; outputTokens: number } }> {
+    const userContent = `${priorSummary ? `PRIOR SUMMARY:\n${priorSummary}\n\n` : ''}CONVERSATION TO FOLD IN:\n${transcript}`;
     const res = await client.messages.create({
       model: modelId,
       max_tokens: MAX_SUMMARY_TOKENS,
@@ -112,7 +91,7 @@ export function serializeForSummary(rows: AssistMessage[]): string {
   const cap = (s: string, n = 500): string => (s.length > n ? `${s.slice(0, n)}…` : s);
   const lines: string[] = [];
   for (const r of rows) {
-    for (const b of r.blocks as AssistMessageBlock[]) {
+    for (const b of r.blocks) {
       if (b.kind === 'text') {
         lines.push(`${r.role}: ${cap(b.text)}`);
       } else if (b.kind === 'tool-call') {

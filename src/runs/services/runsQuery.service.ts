@@ -12,19 +12,25 @@ export class RunsQueryService {
     private readonly runsReadRepo: Repository<FlowRun>,
   ) {}
 
-  async get(organizationId: string, flowRunId: string): Promise<FlowRun> {
+  async get(organizationId: string, flowRunId: string, opts?: { flowId?: string }): Promise<FlowRun> {
     // Detail endpoint: return the full row INCLUDING the heavy `select: false`
     // jsonb (flowSnapshot/result/seedOutputs/vertexConfigHashes) so the response
     // contract is unchanged from before H5. This is a single-row fetch, so the
     // TOAST read is fine here — the bulk `list()` path (LIST_COLUMNS) is what H5
     // protects. addSelect augments the default projection (all select:true cols).
-    const row = await this.runsReadRepo
+    //
+    // svc-07-F1: when a flowId is supplied (MCP/Assist path) constrain to that flow
+    // so the MCP dispatcher's flow→org ownership check actually binds the row returned.
+    const qb = this.runsReadRepo
       .createQueryBuilder('run')
       .where('run.flowRunId = :flowRunId', { flowRunId })
       .andWhere('run.organizationId = :organizationId', { organizationId })
       .leftJoinAndSelect('run.flowVersion', 'flowVersion')
-      .addSelect(['run.flowSnapshot', 'run.result', 'run.seedOutputs', 'run.vertexConfigHashes'])
-      .getOne();
+      .addSelect(['run.flowSnapshot', 'run.result', 'run.seedOutputs', 'run.vertexConfigHashes']);
+    if (opts?.flowId) {
+      qb.andWhere('run.flowId = :flowId', { flowId: opts.flowId });
+    }
+    const row = await qb.getOne();
     if (!row) throw new NotFoundException(`FlowRun not found: ${flowRunId}`);
 
     if (row.flowVersion) {

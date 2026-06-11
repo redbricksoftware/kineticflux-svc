@@ -156,14 +156,14 @@ describe('MicrosoftOauthController (svc-12-F1)', () => {
       const { ctrl, svc } = build();
       // If the error message contains U+2028/U+2029 they must be escaped.
       // Since non-HttpException messages are hidden, test via a controlled HttpException.
-      const dangerous = `bad value here`;
+      const dangerous = `bad\u2028value\u2029here`;
       svc.completeCallback.mockRejectedValue(new BadRequestException(dangerous));
       const res = mockRes();
       await ctrl.callback('c', 's', asRes(res));
       const sent = res.send.mock.calls[0][0];
       // The raw codepoints must not appear verbatim in the HTML.
-      expect(sent).not.toContain(' ');
-      expect(sent).not.toContain(' ');
+      expect(sent).not.toContain('\u2028');
+      expect(sent).not.toContain('\u2029');
     });
 
     // svc-12-F1 core: escapeJsonForScript escapes bare `<` and `>` in values

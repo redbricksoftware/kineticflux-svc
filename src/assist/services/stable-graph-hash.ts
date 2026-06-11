@@ -11,8 +11,11 @@ function stableStringify(value: unknown): string {
 }
 
 const byId = (a: { id?: unknown }, b: { id?: unknown }): number => {
-  const ai = String(a.id ?? '');
-  const bi = String(b.id ?? '');
+  // Cast to string explicitly to satisfy no-base-to-string: unknown may be an
+  // object, and String(obj) produces '[object Object]'. We want the id as a
+  // stable sort key regardless of shape — JSON.stringify degrades gracefully.
+  const ai = typeof a.id === 'string' ? a.id : (JSON.stringify(a.id) ?? '');
+  const bi = typeof b.id === 'string' ? b.id : (JSON.stringify(b.id) ?? '');
   return ai < bi ? -1 : ai > bi ? 1 : 0;
 };
 
@@ -24,7 +27,7 @@ const byId = (a: { id?: unknown }, b: { id?: unknown }): number => {
  * the same as `{ nodes: [], edges: [] }`.
  */
 export function stableGraphHash(graph: FlowGraph | null | undefined): string {
-  const g = graph ?? ({ nodes: [], edges: [] } as unknown as FlowGraph);
+  const g = graph ?? { nodes: [], edges: [] };
   const nodes = [...((g.nodes as Array<{ id?: unknown }>) ?? [])].sort(byId);
   const edges = [...((g.edges as Array<{ id?: unknown }>) ?? [])].sort(byId);
   const canonical = stableStringify({ nodes, edges });

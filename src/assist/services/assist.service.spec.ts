@@ -80,6 +80,11 @@ let assistToolsOverride: RegistryTools | null = null;
 const assertPublicUrlAsyncMock = jestEsm.fn<(url: string, field: string) => Promise<void>>().mockResolvedValue(undefined);
 jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
   assertPublicUrlAsync: assertPublicUrlAsyncMock,
+  assertPublicUrlSync: jest.fn().mockReturnValue(undefined),
+  // fetchPinned (via shared/network/fetchPinned.ts) imports isBlockedIp +
+  // normalizeNumericHost; include them so the ESM mock doesn't reject.
+  isBlockedIp: jest.fn().mockReturnValue(false),
+  normalizeNumericHost: jest.fn((h: string) => h),
 }));
 
 // ── ESM mock: @kineticflux/runner ─────────────────────────────────────────────
@@ -148,7 +153,7 @@ function fakeAssistUndoService(): AssistUndoService {
 
 function fakeAssistCompaction(): AssistCompactionService {
   return {
-    maybeCompact: jest.fn(async (_conv: unknown, msgs: unknown[]) => ({ summary: null, verbatimMessages: msgs, summaryUsage: { inputTokens: 0, outputTokens: 0 } })),
+    maybeCompact: jest.fn((_conv: unknown, msgs: unknown[]) => Promise.resolve({ summary: null, verbatimMessages: msgs, summaryUsage: { inputTokens: 0, outputTokens: 0 } })),
   } as unknown as AssistCompactionService;
 }
 
@@ -361,7 +366,7 @@ describe('AssistService — greet/load/reset', () => {
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
-          nullOrgConfigRead,
+      nullOrgConfigRead,
     );
   });
 
@@ -432,7 +437,7 @@ describe('AssistService — greet/load/reset', () => {
         null as unknown as RunInspectorService,
         fakeAssistUndoService(),
         fakeAssistCompaction(),
-            nullOrgConfigRead,
+        nullOrgConfigRead,
       );
 
       // First greet creates the conversation.
@@ -496,7 +501,7 @@ describe('AssistService — greet/load/reset', () => {
         null as unknown as RunInspectorService,
         fakeAssistUndoService(),
         fakeAssistCompaction(),
-            nullOrgConfigRead,
+        nullOrgConfigRead,
       );
       await expect(svcWithReject.loadConversation('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
     });
@@ -532,7 +537,7 @@ describe('AssistService — greet/load/reset', () => {
         null as unknown as RunInspectorService,
         fakeAssistUndoService(),
         fakeAssistCompaction(),
-            nullOrgConfigRead,
+        nullOrgConfigRead,
       );
       await expect(svcWithReject.loadConversation('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
       expect(localRepos.conversations).toHaveLength(0);
@@ -576,7 +581,7 @@ describe('AssistService — greet/load/reset', () => {
         null as unknown as RunInspectorService,
         fakeAssistUndoService(),
         fakeAssistCompaction(),
-            nullOrgConfigRead,
+        nullOrgConfigRead,
       );
       await expect(svcWithReject.reset('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
     });
@@ -612,7 +617,7 @@ describe('AssistService — greet/load/reset', () => {
         null as unknown as RunInspectorService,
         fakeAssistUndoService(),
         fakeAssistCompaction(),
-            nullOrgConfigRead,
+        nullOrgConfigRead,
       );
       await expect(svcWithReject.reset('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
       expect(localRepos.conversations).toHaveLength(0);
@@ -760,7 +765,9 @@ describe('AssistService — sendUserMessage', () => {
     expect(assistantMsg).toMatchObject({ inputTokens: 100, outputTokens: 5, cacheCreationTokens: 12, cacheReadTokens: 80 });
     expect(sink.events.at(-1)?.type).toBe('done');
     // T3: maybeCompact is called exactly once on the normal success path.
-    expect((assistCompactionMock.maybeCompact as jest.Mock)).toHaveBeenCalledTimes(1);
+    // eslint-disable-next-line @typescript-eslint/unbound-method
+    const maybeCompact = assistCompactionMock.maybeCompact as jest.Mock;
+    expect(maybeCompact).toHaveBeenCalledTimes(1);
   });
 
   // T2: undo snapshot captured on every normal-completion turn (the no-mutation
@@ -776,14 +783,16 @@ describe('AssistService — sendUserMessage', () => {
     await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'add a node' }, sink);
     expect(sink.events.at(-1)?.type).toBe('done');
     // captureIfChanged is called exactly once after the normal-completion persistWorkingFlow.
-    expect(assistUndoMock.captureIfChanged).toHaveBeenCalledTimes(1);
-    expect(assistUndoMock.captureIfChanged).toHaveBeenCalledWith(
+    // eslint-disable-next-line @typescript-eslint/unbound-method
+    const captureIfChanged = assistUndoMock.captureIfChanged as jest.Mock;
+    expect(captureIfChanged).toHaveBeenCalledTimes(1);
+    expect(captureIfChanged).toHaveBeenCalledWith(
       'org-1',
       'flow-1',
       expect.any(String), // conv.id
       expect.any(String), // assistantMsg.id
-      expect.anything(),  // preTurnGraph
-      expect.anything(),  // workingFlowData (post-turn graph)
+      expect.anything(), // preTurnGraph
+      expect.anything(), // workingFlowData (post-turn graph)
     );
   });
 
@@ -890,7 +899,7 @@ describe('AssistService — sendUserMessage', () => {
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
-          nullOrgConfigRead,
+      nullOrgConfigRead,
     );
     spyBuildClient(svc2, anthropicMock);
     const sink = fakeSink();
@@ -1320,7 +1329,9 @@ describe('AssistService — sendUserMessage', () => {
     await svc.sendUserMessage('org-cap', 'flow-cap', 'user-1', { text: 'hi' }, sink);
 
     // maybeCompact was called exactly once (the mock returns msgs unchanged).
-    expect((assistCompactionMock.maybeCompact as jest.Mock)).toHaveBeenCalledTimes(1);
+    // eslint-disable-next-line @typescript-eslint/unbound-method
+    const maybeCompactMock = assistCompactionMock.maybeCompact as jest.Mock;
+    expect(maybeCompactMock).toHaveBeenCalledTimes(1);
     expect(sink.events.at(-1)?.type).toBe('done');
   });
 
@@ -1455,7 +1466,7 @@ describe('AssistService — outputSchema dispatch validation', () => {
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
-          nullOrgConfigRead,
+      nullOrgConfigRead,
     );
 
     const anthropicMock2 = {
@@ -1578,7 +1589,7 @@ describe('AssistService — tool-result redaction (P0.1 Phase 2)', () => {
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
-          nullOrgConfigRead,
+      nullOrgConfigRead,
     );
 
     const anthropicMockResult = {
@@ -1686,7 +1697,7 @@ describe('AssistService — config resolver gates', () => {
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
-          nullOrgConfigRead,
+      nullOrgConfigRead,
     );
   });
 
@@ -1804,7 +1815,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
-          nullOrgConfigRead,
+      nullOrgConfigRead,
     );
     spyBuildClient(svc, anthropicMock);
     return svc;
@@ -1968,9 +1979,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
     const budgetGate = { reserve, release };
     const svc = buildSvc(budgetGate);
     // Override the user resolver to return source:'user'
-    svc.setAssistUserConfigForTest(
-      fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-usr-test', baseUrl: null, source: 'user' }),
-    );
+    svc.setAssistUserConfigForTest(fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-usr-test', baseUrl: null, source: 'user' }));
     anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
     const sink = fakeSink();
     await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'user funded hi' }, sink);
@@ -2148,7 +2157,7 @@ describe('AssistService — per-turn permission cache (Task 5)', () => {
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
-          nullOrgConfigRead,
+      nullOrgConfigRead,
     );
 
     const anthropicMockPerms = {
@@ -2249,7 +2258,7 @@ describe('AssistService — per-tool RBAC gate (Task 6)', () => {
         null as unknown as RunInspectorService,
         fakeAssistUndoService(),
         fakeAssistCompaction(),
-            nullOrgConfigRead,
+        nullOrgConfigRead,
       );
       return { localSvc, repos };
     });
@@ -2382,7 +2391,7 @@ describe('AssistService — getOrCreateActive uses the writer (ASMISC-3)', () =>
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
-          nullOrgConfigRead,
+      nullOrgConfigRead,
     );
 
     // greet() → getOrCreateActive() → findOne on the WRITER
@@ -2473,7 +2482,7 @@ describe('AssistService — consequence confirmation gate (U4)', () => {
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
-          nullOrgConfigRead,
+      nullOrgConfigRead,
     );
     return { localSvc, repos };
   }
@@ -2727,7 +2736,7 @@ describe('AssistService — autonomy backstop gate (B1)', () => {
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
       fakeAssistCompaction(),
-          nullOrgConfigRead,
+      nullOrgConfigRead,
     );
 
     // Fake LLM: emits run_flow{mode:'test'} 4 times (one per loop iteration).
@@ -2745,10 +2754,10 @@ describe('AssistService — autonomy backstop gate (B1)', () => {
       messages: {
         stream: jest
           .fn()
-          .mockReturnValueOnce(runFlowIterStream('tu-run-1'))  // iter 0 → run 1 (allowed)
-          .mockReturnValueOnce(runFlowIterStream('tu-run-2'))  // iter 1 → run 2 (allowed)
-          .mockReturnValueOnce(runFlowIterStream('tu-run-3'))  // iter 2 → run 3 (allowed)
-          .mockReturnValueOnce(runFlowIterStream('tu-run-4'))  // iter 3 → run 4 (BLOCKED)
+          .mockReturnValueOnce(runFlowIterStream('tu-run-1')) // iter 0 → run 1 (allowed)
+          .mockReturnValueOnce(runFlowIterStream('tu-run-2')) // iter 1 → run 2 (allowed)
+          .mockReturnValueOnce(runFlowIterStream('tu-run-3')) // iter 2 → run 3 (allowed)
+          .mockReturnValueOnce(runFlowIterStream('tu-run-4')) // iter 3 → run 4 (BLOCKED)
           .mockReturnValueOnce(
             // model acknowledges the cap and summarizes
             asyncIterable([
@@ -2774,19 +2783,15 @@ describe('AssistService — autonomy backstop gate (B1)', () => {
     expect(handlerSpyB1).toHaveBeenCalledTimes(3);
 
     // (2) The tool-result SSE event for tu-run-4 must carry autonomy_cap_reached.
-    const toolResultEvent = sinkEvents.find(
-      (e) => e.type === 'tool-result' && (e as { callId?: string }).callId === 'tu-run-4',
-    ) as { result?: { error?: { code?: string } } } | undefined;
+    const toolResultEvent = sinkEvents.find((e) => e.type === 'tool-result' && (e as { callId?: string }).callId === 'tu-run-4') as { result?: { error?: { code?: string } } } | undefined;
     expect(toolResultEvent).toBeDefined();
     expect(toolResultEvent!.result?.error?.code).toBe('autonomy_cap_reached');
 
     // (3) The persisted assistant message carries the autonomy_cap_reached tool-result block.
     const assistantMsgs = repos.messages.filter((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
-    const blocksWithCapResult = assistantMsgs
-      .flatMap((m) => m.blocks as Array<{ kind: string; callId?: string; result?: { error?: { code?: string } } }>)
-      .filter((b) => b.kind === 'tool-result' && b.callId === 'tu-run-4');
+    const blocksWithCapResult = assistantMsgs.flatMap((m) => m.blocks as Array<{ kind: string; callId?: string; result?: { error?: { code?: string } } }>).filter((b) => b.kind === 'tool-result' && b.callId === 'tu-run-4');
     expect(blocksWithCapResult).toHaveLength(1);
-    expect(blocksWithCapResult[0]!.result?.error?.code).toBe('autonomy_cap_reached');
+    expect(blocksWithCapResult[0].result?.error?.code).toBe('autonomy_cap_reached');
 
     // (4) Turn completed cleanly.
     expect(sinkEvents.at(-1)?.type).toBe('done');
@@ -2967,7 +2972,8 @@ describe('AssistService — B1 auto-apply bypass (Task 5)', () => {
 
     const anthropicBypass = {
       messages: {
-        stream: jest.fn()
+        stream: jest
+          .fn()
           // First iteration: propose_flow_fix with set_field changes (should auto-apply)
           .mockReturnValueOnce(proposeFixStream('call-fix-1'))
           // Second iteration: model gets the result and sends final text
@@ -3029,7 +3035,8 @@ describe('AssistService — B1 auto-apply bypass (Task 5)', () => {
 
     const anthropicNoConsent = {
       messages: {
-        stream: jest.fn()
+        stream: jest
+          .fn()
           // Single iteration: propose_flow_fix without any prior consent
           .mockReturnValueOnce(proposeFixStream('call-fix-nc')),
       },

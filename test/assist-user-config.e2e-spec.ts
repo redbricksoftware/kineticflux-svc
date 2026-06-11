@@ -19,7 +19,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { AssistProviderENUM, Permission, PermissionENUM, Role, RoleENUM, RoleMembership, RolePermission, SecretRef, User } from '@kineticflux/shared-dto';
+import { AssistProviderENUM, PermissionENUM, RoleENUM, SecretRef } from '@kineticflux/shared-dto';
 import type { AssistUserConfigViewDTO } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { VaultClient } from '../src/secretRefs/services/vault.client.js';
@@ -123,10 +123,7 @@ describe('Assist User Config — /me endpoints (e2e)', () => {
 
   describe('GET /me — userA sees their config', () => {
     it('returns 200 with hasApiKey:true and no apiKey in body', async () => {
-      const res = await request(httpServer(app))
-        .get(`/organizations/${orgId}/assist-config/me`)
-        .set('Authorization', `Bearer ${userA.accessToken}`)
-        .expect(200);
+      const res = await request(httpServer(app)).get(`/organizations/${orgId}/assist-config/me`).set('Authorization', `Bearer ${userA.accessToken}`).expect(200);
 
       const body = jsonBody<AssistUserConfigViewDTO>(res);
       expect(body.hasApiKey).toBe(true);
@@ -139,10 +136,7 @@ describe('Assist User Config — /me endpoints (e2e)', () => {
 
   describe('GET /me — userB sees their OWN (empty) config', () => {
     it('returns 200 with hasApiKey:false (userB has no config yet)', async () => {
-      const res = await request(httpServer(app))
-        .get(`/organizations/${orgId}/assist-config/me`)
-        .set('Authorization', `Bearer ${userB.accessToken}`)
-        .expect(200);
+      const res = await request(httpServer(app)).get(`/organizations/${orgId}/assist-config/me`).set('Authorization', `Bearer ${userB.accessToken}`).expect(200);
 
       const body = jsonBody<AssistUserConfigViewDTO>(res);
       // userB hasn't set up a config — should see empty state
@@ -155,19 +149,13 @@ describe('Assist User Config — /me endpoints (e2e)', () => {
 
   describe('DELETE /me → GET /me shows empty state (userA)', () => {
     it('DELETE returns 204 and subsequent GET shows hasApiKey:false', async () => {
-      await request(httpServer(app))
-        .delete(`/organizations/${orgId}/assist-config/me`)
-        .set('Authorization', `Bearer ${userA.accessToken}`)
-        .expect(204);
+      await request(httpServer(app)).delete(`/organizations/${orgId}/assist-config/me`).set('Authorization', `Bearer ${userA.accessToken}`).expect(204);
 
       // vault.delete should have been called to revoke the key
       expect(vaultMock.delete).toHaveBeenCalledTimes(1);
 
       // Subsequent GET shows empty state
-      const getRes = await request(httpServer(app))
-        .get(`/organizations/${orgId}/assist-config/me`)
-        .set('Authorization', `Bearer ${userA.accessToken}`)
-        .expect(200);
+      const getRes = await request(httpServer(app)).get(`/organizations/${orgId}/assist-config/me`).set('Authorization', `Bearer ${userA.accessToken}`).expect(200);
 
       const body = jsonBody<AssistUserConfigViewDTO>(getRes);
       expect(body.hasApiKey).toBe(false);
@@ -179,25 +167,15 @@ describe('Assist User Config — /me endpoints (e2e)', () => {
 
   describe('permission gating', () => {
     it('GET /me returns 403 for user without FLOW_EDIT', async () => {
-      await request(httpServer(app))
-        .get(`/organizations/${orgId}/assist-config/me`)
-        .set('Authorization', `Bearer ${userNoPerms.accessToken}`)
-        .expect(403);
+      await request(httpServer(app)).get(`/organizations/${orgId}/assist-config/me`).set('Authorization', `Bearer ${userNoPerms.accessToken}`).expect(403);
     });
 
     it('PATCH /me returns 403 for user without FLOW_EDIT', async () => {
-      await request(httpServer(app))
-        .patch(`/organizations/${orgId}/assist-config/me`)
-        .set('Authorization', `Bearer ${userNoPerms.accessToken}`)
-        .send({ provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' })
-        .expect(403);
+      await request(httpServer(app)).patch(`/organizations/${orgId}/assist-config/me`).set('Authorization', `Bearer ${userNoPerms.accessToken}`).send({ provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' }).expect(403);
     });
 
     it('DELETE /me returns 403 for user without FLOW_EDIT', async () => {
-      await request(httpServer(app))
-        .delete(`/organizations/${orgId}/assist-config/me`)
-        .set('Authorization', `Bearer ${userNoPerms.accessToken}`)
-        .expect(403);
+      await request(httpServer(app)).delete(`/organizations/${orgId}/assist-config/me`).set('Authorization', `Bearer ${userNoPerms.accessToken}`).expect(403);
     });
   });
 });

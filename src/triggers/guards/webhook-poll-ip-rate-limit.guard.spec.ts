@@ -9,7 +9,7 @@
  *  4. Increments the correct Redis key (kf:whpoll:ip:<ip>:rl).
  *  5. Guard resolves before any DB/Vault work runs (it has no auth deps).
  */
-import { HttpException, HttpStatus } from '@nestjs/common';
+import { HttpStatus } from '@nestjs/common';
 import type { ExecutionContext } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import { WebhookPollIpRateLimitGuard, WEBHOOK_POLL_IP_RATE_LIMIT_PER_MIN } from './webhook-poll-ip-rate-limit.guard.js';
@@ -22,11 +22,7 @@ function mockCtx(ip: string): ExecutionContext {
 
 function buildGuard(evalResult: number | Error) {
   const redis = {
-    eval: jest.fn(
-      typeof evalResult === 'number'
-        ? () => Promise.resolve(evalResult)
-        : () => Promise.reject(evalResult),
-    ),
+    eval: jest.fn(typeof evalResult === 'number' ? () => Promise.resolve(evalResult) : () => Promise.reject(evalResult)),
   } as unknown as Redis;
   return { guard: new WebhookPollIpRateLimitGuard(redis), redis };
 }
@@ -61,14 +57,16 @@ describe('WebhookPollIpRateLimitGuard (svc-35-F4)', () => {
     const guard = new WebhookPollIpRateLimitGuard(redis);
     const ctx = { switchToHttp: () => ({ getRequest: () => ({ ip: undefined }) }) } as unknown as ExecutionContext;
     await expect(guard.canActivate(ctx)).resolves.toBe(true);
-    expect((redis.eval as jest.Mock).mock.calls[0][2]).toBe('kf:whpoll:ip:unknown:rl');
+    const unknownCallArgs = (redis.eval as jest.Mock).mock.calls[0] as unknown[];
+    expect(unknownCallArgs[2]).toBe('kf:whpoll:ip:unknown:rl');
   });
 
   it('keys by the source IP (kf:whpoll:ip:<ip>:rl)', async () => {
     const redis = { eval: jest.fn().mockResolvedValue(1) } as unknown as Redis;
     const guard = new WebhookPollIpRateLimitGuard(redis);
     await guard.canActivate(mockCtx('10.0.0.5'));
-    expect((redis.eval as jest.Mock).mock.calls[0][2]).toBe('kf:whpoll:ip:10.0.0.5:rl');
+    const ipCallArgs = (redis.eval as jest.Mock).mock.calls[0] as unknown[];
+    expect(ipCallArgs[2]).toBe('kf:whpoll:ip:10.0.0.5:rl');
   });
 
   it('confirms the guard has no auth/DB/Vault dependencies (pure Redis) so it can run FIRST', () => {

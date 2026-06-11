@@ -25,13 +25,8 @@ jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
   // ADP proxy-signing path (worker/hmacSigner) since the SEC-ADP mTLS work.
   // The registry tests never assert on these (adp testCredentials is mocked),
   // so plausible passthroughs are enough to satisfy the ESM named-export link.
-  internalHmacCanonicalString: jest.fn(
-    (method: string, path: string, ts: string) => `${method}\n${path}\n${ts}`,
-  ),
-  internalHmacCanonicalStringV2: jest.fn(
-    (method: string, path: string, ts: string, nonce: string, bodyHash: string) =>
-      `${method}\n${path}\n${ts}\n${nonce}\n${bodyHash}`,
-  ),
+  internalHmacCanonicalString: jest.fn((method: string, path: string, ts: string) => `${method}\n${path}\n${ts}`),
+  internalHmacCanonicalStringV2: jest.fn((method: string, path: string, ts: string, nonce: string, bodyHash: string) => `${method}\n${path}\n${ts}\n${nonce}\n${bodyHash}`),
   INTERNAL_HMAC_MAX_AGE_SEC: 300,
   INTERNAL_HMAC_MAX_FUTURE_SEC: 60,
 }));

@@ -18,14 +18,8 @@ export function resolveAutonomyCaps(overrides?: AssistAutonomyOverrides): Assist
   const runs = overrides?.maxSelfDrivenRuns;
   const ms = overrides?.maxLoopWallClockMs;
   return {
-    maxSelfDrivenRuns:
-      typeof runs === 'number'
-        ? Math.min(10, Math.max(1, Math.trunc(runs)))
-        : DEFAULT_AUTONOMY_CAPS.maxSelfDrivenRuns,
-    maxLoopWallClockMs:
-      typeof ms === 'number'
-        ? Math.min(300_000, Math.max(30_000, Math.trunc(ms)))
-        : DEFAULT_AUTONOMY_CAPS.maxLoopWallClockMs,
+    maxSelfDrivenRuns: typeof runs === 'number' ? Math.min(10, Math.max(1, Math.trunc(runs))) : DEFAULT_AUTONOMY_CAPS.maxSelfDrivenRuns,
+    maxLoopWallClockMs: typeof ms === 'number' ? Math.min(300_000, Math.max(30_000, Math.trunc(ms))) : DEFAULT_AUTONOMY_CAPS.maxLoopWallClockMs,
   };
 }
 

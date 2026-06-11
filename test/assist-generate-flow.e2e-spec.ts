@@ -140,7 +140,7 @@ describe('Assist generate_flow tool (e2e)', () => {
     const draftId = flow.draftVersionId;
     if (!draftId) throw new Error(`Flow ${flowId} has no draftVersionId`);
     const version = await ds.getRepository(FlowVersion).findOneOrFail({ where: { flowVersionId: draftId } });
-    return version.data as FlowGraph;
+    return version.data;
   }
 
   // ─── Case 1: Apply on empty flow ────────────────────────────────────────────
@@ -156,16 +156,9 @@ describe('Assist generate_flow tool (e2e)', () => {
       seededUsers.push(actor);
 
       // LLM emits generate_flow with the two-node plan.
-      anthropic.enqueue([
-        toolUse('toolu_gen_01', 'generate_flow', TWO_NODE_PLAN),
-        textDelta('Done! I built your webhook+logger flow.'),
-        stop(100, 12),
-      ]);
+      anthropic.enqueue([toolUse('toolu_gen_01', 'generate_flow', TWO_NODE_PLAN), textDelta('Done! I built your webhook+logger flow.'), stop(100, 12)]);
 
-      const turn = await request(httpServer(app))
-        .post(`/organizations/${orgId}/flows/${flowId}/assist/messages`)
-        .set('Authorization', `Bearer ${actor.accessToken}`)
-        .send({ text: 'build me a webhook flow that logs the body' });
+      const turn = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${actor.accessToken}`).send({ text: 'build me a webhook flow that logs the body' });
 
       expect(turn.status).toBe(201);
       expect(turn.text).toContain('event: done');
@@ -234,16 +227,9 @@ describe('Assist generate_flow tool (e2e)', () => {
 
       // Attempt generate_flow on a flow that already has a node.
       // The handler throws "already has components" before any validation or apply.
-      anthropic.enqueue([
-        toolUse('toolu_gen_decline', 'generate_flow', TWO_NODE_PLAN),
-        textDelta('Sorry, this flow already has components.'),
-        stop(80, 8),
-      ]);
+      anthropic.enqueue([toolUse('toolu_gen_decline', 'generate_flow', TWO_NODE_PLAN), textDelta('Sorry, this flow already has components.'), stop(80, 8)]);
 
-      const turn = await request(httpServer(app))
-        .post(`/organizations/${orgId}/flows/${flowId}/assist/messages`)
-        .set('Authorization', `Bearer ${actor.accessToken}`)
-        .send({ text: 'regenerate the whole flow from scratch' });
+      const turn = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${actor.accessToken}`).send({ text: 'regenerate the whole flow from scratch' });
 
       expect(turn.status).toBe(201);
       expect(turn.text).toContain('event: done');
@@ -273,16 +259,9 @@ describe('Assist generate_flow tool (e2e)', () => {
 
       // Plan has webhook trigger (valid) + made.up.nonexistent (invalid).
       // The tool collects ALL errors and throws one combined message; nothing is applied.
-      anthropic.enqueue([
-        toolUse('toolu_gen_bad', 'generate_flow', INVALID_PLAN),
-        textDelta("I tried building the flow but couldn't recognize one of the components."),
-        stop(80, 8),
-      ]);
+      anthropic.enqueue([toolUse('toolu_gen_bad', 'generate_flow', INVALID_PLAN), textDelta("I tried building the flow but couldn't recognize one of the components."), stop(80, 8)]);
 
-      const turn = await request(httpServer(app))
-        .post(`/organizations/${orgId}/flows/${flowId}/assist/messages`)
-        .set('Authorization', `Bearer ${actor.accessToken}`)
-        .send({ text: 'build me a flow with a made.up.nonexistent component' });
+      const turn = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${actor.accessToken}`).send({ text: 'build me a flow with a made.up.nonexistent component' });
 
       expect(turn.status).toBe(201);
       expect(turn.text).toContain('event: done');

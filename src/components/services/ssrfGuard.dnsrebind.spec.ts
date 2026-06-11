@@ -135,11 +135,7 @@ describe('ssrfFetch — DNS-rebinding TOCTOU (svc-10-F1)', () => {
     // (c) The pinned Agent's connect.lookup returns only the validated IP —
     //     the rebind flip to METADATA_IP has no effect.
     expect(agentInstances).toHaveLength(1);
-    const pinnedLookup = agentInstances[0].connect.lookup as (
-      hostname: string,
-      options: unknown,
-      cb: (err: unknown, addrs: Array<{ address: string; family: number }>) => void,
-    ) => void;
+    const pinnedLookup = agentInstances[0].connect.lookup as (hostname: string, options: unknown, cb: (err: unknown, addrs: Array<{ address: string; family: number }>) => void) => void;
     const returnedAddrs: Array<{ address: string; family: number }> = [];
     pinnedLookup('rebind.attacker.test', { all: true }, (_err, addrs) => {
       returnedAddrs.push(...addrs);

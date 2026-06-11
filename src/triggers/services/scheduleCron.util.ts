@@ -11,11 +11,7 @@ export function cronNext(cron: string, timezone: string, from: Date): Date {
  * consecutive fires is below `floorSeconds`. Works for both structured-compiled
  * and raw crons. K=10 covers weekday-adjacency cases (e.g. MON+TUE => 1-day gap).
  */
-export function validateScheduleFloor(
-  cron: string,
-  timezone: string,
-  floorSeconds: number,
-): { ok: boolean; minGapSeconds: number } {
+export function validateScheduleFloor(cron: string, timezone: string, floorSeconds: number): { ok: boolean; minGapSeconds: number } {
   const interval = CronExpressionParser.parse(cron, { currentDate: new Date(), tz: timezone || 'UTC' });
   let prev = interval.next().toDate();
   let minGap = Number.POSITIVE_INFINITY;

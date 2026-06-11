@@ -18,8 +18,7 @@ export class AssistUserConfigController {
 
   @ApiOperation({
     summary: 'Get my personal Assist config.',
-    description:
-      "Returns the caller's own per-user Assist config view (provider, modelId, hasApiKey, baseUrl, updatedAt). The API key is NEVER echoed. Self-scoped: the user id is taken from the access token, never from a parameter.",
+    description: "Returns the caller's own per-user Assist config view (provider, modelId, hasApiKey, baseUrl, updatedAt). The API key is NEVER echoed. Self-scoped: the user id is taken from the access token, never from a parameter.",
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiOkResponse({ type: AssistUserConfigViewDTO })
@@ -31,7 +30,7 @@ export class AssistUserConfigController {
 
   @ApiOperation({
     summary: 'Create/update my personal Assist config (BYO-key).',
-    description: 'Sets the caller\'s personal provider/model/key/baseUrl. Send apiKey only when setting/rotating. Self-scoped by access-token user id.',
+    description: "Sets the caller's personal provider/model/key/baseUrl. Send apiKey only when setting/rotating. Self-scoped by access-token user id.",
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
   @ApiBody({ type: UpdateAssistUserConfigDTO })

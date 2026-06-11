@@ -43,9 +43,7 @@ const VECTOR = {
 } as const;
 
 // Signature produced by the OLD (wrong) colon-separated scheme — must be REJECTED.
-const OLD_COLON_SIG = createHmac('sha256', VECTOR.secret)
-  .update(`${VECTOR.ts}:${VECTOR.body}`)
-  .digest('base64');
+const OLD_COLON_SIG = createHmac('sha256', VECTOR.secret).update(`${VECTOR.ts}:${VECTOR.body}`).digest('base64');
 
 describe('verifyZendeskWebhook — correct (no-colon) signing string', () => {
   it('accepts a signature computed as timestamp+body (no colon)', () => {

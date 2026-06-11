@@ -17,14 +17,10 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  */
 export class AddFlowVersionInterface1780235877000 implements MigrationInterface {
   public async up(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(
-      `ALTER TABLE "flow_versions" ADD COLUMN IF NOT EXISTS "interface" jsonb`,
-    );
+    await queryRunner.query(`ALTER TABLE "flow_versions" ADD COLUMN IF NOT EXISTS "interface" jsonb`);
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(
-      `ALTER TABLE "flow_versions" DROP COLUMN IF EXISTS "interface"`,
-    );
+    await queryRunner.query(`ALTER TABLE "flow_versions" DROP COLUMN IF EXISTS "interface"`);
   }
 }

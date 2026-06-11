@@ -10,7 +10,7 @@ import { AssistMessage } from '../src/assist/entities/assist-message.entity.js';
 import { AssistService } from '../src/assist/services/assist.service.js';
 import { AssistConfigService } from '../src/assist-config/services/assist-config.service.js';
 import { VaultClient } from '../src/secretRefs/services/vault.client.js';
-import { COMPACT_TRIGGER, KEEP_RECENT } from '../src/assist/services/assist-compaction.service.js';
+import { KEEP_RECENT } from '../src/assist/services/assist-compaction.service.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg, EMPTY_FLOW_GRAPH, type SeededFixture } from './helpers/seedFixtures.js';
@@ -53,19 +53,19 @@ class FakeAnthropicWithCreate extends FakeAnthropic {
   constructor() {
     super();
     const parentStream = this.messages.stream as jest.Mock;
-    const self = this;
 
     // Replace messages with a new object that has both stream (capturing args)
-    // and create (fixed summarizer response).
+    // and create (fixed summarizer response). Arrow functions capture `this`
+    // lexically, so no `const self = this` alias is needed.
     this.messages = {
       stream: jest.fn((...args: unknown[]): AsyncIterable<{ type: string; [k: string]: unknown }> => {
-        self.streamCallArgs.push(args[0] as StreamArgs);
+        this.streamCallArgs.push(args[0] as StreamArgs);
         // Delegate to the parent's original stream implementation.
         return (parentStream as (...a: unknown[]) => AsyncIterable<{ type: string; [k: string]: unknown }>)(...args);
       }),
 
       create: jest.fn((...args: unknown[]) => {
-        self.createCalls.push(args[0] as CreateArgs);
+        this.createCalls.push(args[0] as CreateArgs);
         return Promise.resolve({
           content: [{ type: 'text', text: FakeAnthropicWithCreate.SUMMARY_TEXT }],
           usage: { input_tokens: 200, output_tokens: 50 },
@@ -279,10 +279,7 @@ describe('Assist compaction (e2e) — auto-compaction fires on a long conversati
     anthropic.enqueue([textDelta('Compaction acknowledged'), stop(80, 20)]);
 
     // Send one user message — this drives the full compaction + main-turn path.
-    const res = await request(httpServer(app))
-      .post(`/organizations/${orgId}/flows/${flowId}/assist/messages`)
-      .set('Authorization', `Bearer ${token}`)
-      .send({ text: 'trigger compaction' });
+    const res = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/assist/messages`).set('Authorization', `Bearer ${token}`).send({ text: 'trigger compaction' });
 
     expect(res.status).toBe(201);
     expect(res.text).toContain('event: done');
@@ -321,11 +318,11 @@ describe('Assist compaction (e2e) — auto-compaction fires on a long conversati
     // Belt-and-suspenders: confirm the tool-call row and tool-result row are
     // on the SAME side of the boundary (both kept, since indices 22/23 > pointerIdx).
     const toolCallRow = allMessages.find((m) => {
-      const b = (m.blocks as AssistMessage['blocks']).find((b) => b.kind === 'tool-call' && b.callId === TOOL_CALL_ID);
+      const b = m.blocks.find((b) => b.kind === 'tool-call' && b.callId === TOOL_CALL_ID);
       return b !== undefined;
     });
     const toolResultRow = allMessages.find((m) => {
-      const b = (m.blocks as AssistMessage['blocks']).find((b) => b.kind === 'tool-result' && b.callId === TOOL_CALL_ID);
+      const b = m.blocks.find((b) => b.kind === 'tool-result' && b.callId === TOOL_CALL_ID);
       return b !== undefined;
     });
 

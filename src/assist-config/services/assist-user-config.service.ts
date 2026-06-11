@@ -1,15 +1,7 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
-import {
-  AssistModeENUM,
-  AssistProviderENUM,
-  Organization,
-  SecretAccessActorTypeENUM,
-  SecretAccessSourceENUM,
-  SecretKindENUM,
-  SecretRef,
-} from '@kineticflux/shared-dto';
+import { AssistModeENUM, AssistProviderENUM, Organization, SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
 import type { AssistUserConfigViewDTO, UpdateAssistUserConfigDTO } from '@kineticflux/shared-dto/assist/assistUserConfig.dto';
 import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
 import { AssistUserConfig } from '../entities/assist-user-config.entity.js';
@@ -105,13 +97,11 @@ export class AssistUserConfigService {
     // body.apiKey is supplied AND provider is not Ollama (Ollama is keyless).
     let apiKeySecretRefId = existing?.apiKeySecretRefId ?? null;
     let secretRef: SecretRef | null = null;
-    let secretRefIsNew = false;
+    const secretRefIsNew = false;
 
     if (body.apiKey && provider !== AssistProviderENUM.OLLAMA) {
       // Look up existing SecretRef (org-scoped) if we have an existing ref id.
-      const existingSecretRef = existing?.apiKeySecretRefId
-        ? await this.secretRefRepoRead.findOne({ where: { secretRefId: existing.apiKeySecretRefId, organizationId: orgId } })
-        : null;
+      const existingSecretRef = existing?.apiKeySecretRefId ? await this.secretRefRepoRead.findOne({ where: { secretRefId: existing.apiKeySecretRefId, organizationId: orgId } }) : null;
 
       if (existingSecretRef) {
         // Rotate: Phase-aware value update — W0.12 fix. Routes through
@@ -125,11 +115,7 @@ export class AssistUserConfigService {
         // SecretRefService.create() which handles both the Vault write and the
         // row INSERT (Phase-aware). secretRefIsNew stays false because the row
         // is already persisted by create() — must NOT re-insert in the tx below.
-        const created = await this.secretRefService.create(
-          orgId,
-          { name: '__assist_user_key__', kind: SecretKindENUM.API_KEY, value: body.apiKey },
-          userId,
-        );
+        const created = await this.secretRefService.create(orgId, { name: '__assist_user_key__', kind: SecretKindENUM.API_KEY, value: body.apiKey }, userId);
         secretRef = created;
         // secretRefIsNew = false (intentional) — row already saved by create().
         apiKeySecretRefId = created.secretRefId;
@@ -179,10 +165,7 @@ export class AssistUserConfigService {
           await this.secretRefRepo.delete({ secretRefId: existing.apiKeySecretRefId, organizationId: orgId });
         }
       } catch {
-        this.logger.warn(
-          `Failed to revoke user assist key from vault during deleteMyConfig — continuing. orgId=${orgId} userId=${userId} secretRefId=${existing.apiKeySecretRefId}`,
-          AssistUserConfigService.name,
-        );
+        this.logger.warn(`Failed to revoke user assist key from vault during deleteMyConfig — continuing. orgId=${orgId} userId=${userId} secretRefId=${existing.apiKeySecretRefId}`, AssistUserConfigService.name);
       }
     }
 

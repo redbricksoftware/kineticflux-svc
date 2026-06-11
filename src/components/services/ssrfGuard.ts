@@ -239,7 +239,7 @@ export async function ssrfFetch(url: string, opts: SsrfFetchOptions): Promise<Re
       const record = await lookup(hostname, { family: 4 });
       singleIp = record.address;
     }
-    resolvedAddresses = [{ address: singleIp, family: (isIP(singleIp) || 4) as 4 | 6 }];
+    resolvedAddresses = [{ address: singleIp, family: isIP(singleIp) || 4 }];
   } else {
     // Production path (A): resolve ALL records once, validate all.
     let records: Array<{ address: string; family: number }>;
@@ -286,7 +286,7 @@ export async function ssrfFetch(url: string, opts: SsrfFetchOptions): Promise<Re
       connect: {
         lookup(_hostname, _options, cb) {
           // Return the already-validated set, ignoring the system resolver entirely.
-          cb(null, pinnedAddresses as Array<{ address: string; family: number }>);
+          cb(null, pinnedAddresses);
         },
       },
     });

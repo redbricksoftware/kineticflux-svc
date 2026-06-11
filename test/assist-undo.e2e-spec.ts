@@ -69,13 +69,7 @@ describe('Assist Undo (e2e)', () => {
    *
    * Returns the inserted conversationId and messageId for use in assertions.
    */
-  async function seedConversationAndSnapshot(opts: {
-    orgId: string;
-    flowId: string;
-    actorUserId: string;
-    preGraph: typeof EMPTY_FLOW_GRAPH;
-    postGraph: typeof EMPTY_FLOW_GRAPH;
-  }): Promise<{ conversationId: string; messageId: string }> {
+  async function seedConversationAndSnapshot(opts: { orgId: string; flowId: string; actorUserId: string; preGraph: typeof EMPTY_FLOW_GRAPH; postGraph: typeof EMPTY_FLOW_GRAPH }): Promise<{ conversationId: string; messageId: string }> {
     const convRepo = ds.getRepository(AssistConversation);
     const snapRepo = ds.getRepository(AssistUndoSnapshot);
 
@@ -194,7 +188,7 @@ describe('Assist Undo (e2e)', () => {
       ],
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
-    } as unknown as typeof EMPTY_FLOW_GRAPH;
+    };
 
     // Seed the flow with postGraph as its current draft (simulates Assist having
     // already mutated the flow). seedOrgAndFlow sets the draft version data.
@@ -232,7 +226,7 @@ describe('Assist Undo (e2e)', () => {
       nodes: [{ id: 'assist-wrote-this', type: 'component', position: { x: 100, y: 0 }, data: { componentId: 'http-request' } }],
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
-    } as unknown as typeof EMPTY_FLOW_GRAPH;
+    };
 
     const { orgId, flowId, token, fixture } = await seedScenario({ flowGraph: postGraph });
     await seedConversationAndSnapshot({
@@ -266,7 +260,7 @@ describe('Assist Undo (e2e)', () => {
       nodes: [{ id: 'pre', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'echo' } }],
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
-    } as unknown as typeof EMPTY_FLOW_GRAPH;
+    };
 
     // postGraph is different from what we actually seed on the flow (which is EMPTY_FLOW_GRAPH).
     // This simulates the user having made a manual edit after the Assist turn.
@@ -277,7 +271,7 @@ describe('Assist Undo (e2e)', () => {
       ],
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
-    } as unknown as typeof EMPTY_FLOW_GRAPH;
+    };
 
     // Seed the flow with EMPTY_FLOW_GRAPH as the current draft — deliberately
     // different from postGraphForSnapshot so the hash comparison fails.
@@ -301,7 +295,7 @@ describe('Assist Undo (e2e)', () => {
       nodes: [{ id: 'pre2', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'echo' } }],
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
-    } as unknown as typeof EMPTY_FLOW_GRAPH;
+    };
 
     const postGraphForSnapshot: typeof EMPTY_FLOW_GRAPH = {
       nodes: [
@@ -310,7 +304,7 @@ describe('Assist Undo (e2e)', () => {
       ],
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
-    } as unknown as typeof EMPTY_FLOW_GRAPH;
+    };
 
     // Seed flow with a graph that differs from postGraphForSnapshot.
     const { orgId, flowId, token, fixture } = await seedScenario({ flowGraph: EMPTY_FLOW_GRAPH });
@@ -334,7 +328,7 @@ describe('Assist Undo (e2e)', () => {
       nodes: [{ id: 'orgA-node', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'webhook' } }],
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
-    } as unknown as typeof EMPTY_FLOW_GRAPH;
+    };
 
     // preGraph = EMPTY (valid, passes validateGraphStructure if undo is attempted).
     const preGraph: typeof EMPTY_FLOW_GRAPH = EMPTY_FLOW_GRAPH;
@@ -353,23 +347,17 @@ describe('Assist Undo (e2e)', () => {
     const orgB = await seedScenario();
 
     // Actor from org B tries to GET org A's undo route.
-    const getRes = await request(httpServer(app))
-      .get(`/organizations/${orgA.orgId}/flows/${orgA.flowId}/assist/undo`)
-      .set('Authorization', `Bearer ${orgB.token}`);
+    const getRes = await request(httpServer(app)).get(`/organizations/${orgA.orgId}/flows/${orgA.flowId}/assist/undo`).set('Authorization', `Bearer ${orgB.token}`);
     // The PermissionsRESTGuard evaluates the token's userPermissions for orgA —
     // org B's actor has no grant in org A, so this must be 403.
     expect([403, 404]).toContain(getRes.status);
 
     // Actor from org B tries to POST org A's undo route.
-    const postRes = await request(httpServer(app))
-      .post(`/organizations/${orgA.orgId}/flows/${orgA.flowId}/assist/undo`)
-      .set('Authorization', `Bearer ${orgB.token}`);
+    const postRes = await request(httpServer(app)).post(`/organizations/${orgA.orgId}/flows/${orgA.flowId}/assist/undo`).set('Authorization', `Bearer ${orgB.token}`);
     expect([403, 404]).toContain(postRes.status);
 
     // Verify org A's snapshot was NOT touched — GET with org A token still works.
-    const orgAGetRes = await request(httpServer(app))
-      .get(`/organizations/${orgA.orgId}/flows/${orgA.flowId}/assist/undo`)
-      .set('Authorization', `Bearer ${orgA.token}`);
+    const orgAGetRes = await request(httpServer(app)).get(`/organizations/${orgA.orgId}/flows/${orgA.flowId}/assist/undo`).set('Authorization', `Bearer ${orgA.token}`);
     expect(orgAGetRes.status).toBe(200);
     const orgABody = jsonBody<UndoAvailabilityBody>(orgAGetRes);
     expect(orgABody.available).toBe(true);

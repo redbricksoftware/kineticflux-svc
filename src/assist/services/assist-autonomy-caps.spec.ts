@@ -52,9 +52,9 @@ describe('isOverAutonomyCap', () => {
   });
 });
 
-const asstMsg = (blocks: unknown[]) => ({ role: AssistMessageRoleENUM.ASSISTANT, blocks, createdAt: new Date() } as never);
-const userMsg2 = (text: string) => ({ role: AssistMessageRoleENUM.USER, blocks: [{ kind: 'text', text }], createdAt: new Date() } as never);
-const toolMsg = (blocks: unknown[]) => ({ role: AssistMessageRoleENUM.TOOL, blocks, createdAt: new Date() } as never);
+const asstMsg = (blocks: unknown[]) => ({ role: AssistMessageRoleENUM.ASSISTANT, blocks, createdAt: new Date() }) as never;
+const userMsg2 = (text: string) => ({ role: AssistMessageRoleENUM.USER, blocks: [{ kind: 'text', text }], createdAt: new Date() }) as never;
+const toolMsg = (blocks: unknown[]) => ({ role: AssistMessageRoleENUM.TOOL, blocks, createdAt: new Date() }) as never;
 const call = (id: string, toolName: AssistToolNameENUM) => ({ kind: 'tool-call' as const, callId: id, toolName, args: {} });
 const result2 = (id: string, res: unknown) => ({ kind: 'tool-result' as const, callId: id, result: res });
 
@@ -80,10 +80,7 @@ describe('isAutonomousFixConsentActive', () => {
     expect(isAutonomousFixConsentActive(history, [])).toBe(false);
   });
   it('resets on a fresh USER message after consent', () => {
-    const history = [
-      asstMsg([call('c1', AssistToolNameENUM.BEGIN_AUTONOMOUS_FIX), result2('c1', { started: true })]),
-      userMsg2('actually, stop'),
-    ];
+    const history = [asstMsg([call('c1', AssistToolNameENUM.BEGIN_AUTONOMOUS_FIX), result2('c1', { started: true })]), userMsg2('actually, stop')];
     expect(isAutonomousFixConsentActive(history, [])).toBe(false);
   });
   it('false for an orphan started:true result whose callId matches no begin_autonomous_fix tool-call (no fabricated consent)', () => {

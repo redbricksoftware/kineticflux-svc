@@ -14,19 +14,38 @@ const post = { nodes: [{ id: 'n1' }, { id: 'n2' }], edges: [] } as unknown as Fl
 function build() {
   const snapRows = new Map<string, Record<string, unknown>>();
   const snapRepo = {
-    upsert: jest.fn(async (row: Record<string, unknown>) => { snapRows.set(String(row.conversationId), row); }),
-    findOne: jest.fn(async ({ where }: { where: { conversationId: string } }) => snapRows.get(where.conversationId) ?? null),
-    delete: jest.fn(async ({ conversationId }: { conversationId: string }) => { snapRows.delete(conversationId); }),
+    upsert: jest.fn((row: Record<string, unknown>) => {
+      snapRows.set(String(row.conversationId), row);
+      return Promise.resolve();
+    }),
+    findOne: jest.fn(({ where }: { where: { conversationId: string } }) => Promise.resolve(snapRows.get(where.conversationId) ?? null)),
+    delete: jest.fn(({ conversationId }: { conversationId: string }) => {
+      snapRows.delete(conversationId);
+      return Promise.resolve();
+    }),
   };
-  const convRepoRead = { findOne: jest.fn(async () => ({ id: CONV, organizationId: ORG, flowId: FLOW, archived: false })) };
+  const convRepoRead = { findOne: jest.fn(() => Promise.resolve({ id: CONV, organizationId: ORG, flowId: FLOW, archived: false })) };
   let draft: FlowGraph = post;
   const flows = {
-    getById: jest.fn(async () => ({ id: FLOW, data: draft, basedOnTemplateId: null })),
-    updateData: jest.fn(async (_o: string, _f: string, data: FlowGraph) => { draft = data; }),
+    getById: jest.fn(() => Promise.resolve({ id: FLOW, data: draft, basedOnTemplateId: null })),
+    updateData: jest.fn((_o: string, _f: string, data: FlowGraph) => {
+      draft = data;
+      return Promise.resolve();
+    }),
   };
   const events = { emit: jest.fn() };
-  const svc = new AssistUndoService(snapRepo as never, convRepoRead as never, flows as never, events as never);
-  return { svc, snapRepo, convRepoRead, flows, events, setDraft: (g: FlowGraph) => { draft = g; }, snapRows };
+  const svc = new AssistUndoService(snapRepo as never, convRepoRead as never, flows, events as never);
+  return {
+    svc,
+    snapRepo,
+    convRepoRead,
+    flows,
+    events,
+    setDraft: (g: FlowGraph) => {
+      draft = g;
+    },
+    snapRows,
+  };
 }
 
 describe('AssistUndoService', () => {

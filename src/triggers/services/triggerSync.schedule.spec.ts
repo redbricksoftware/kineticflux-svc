@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { Organization, Trigger, TriggerKindENUM, type FlowGraph, type ScheduleTriggerConfig } from '@kineticflux/shared-dto';
+import { Trigger, TriggerKindENUM, type FlowGraph, type ScheduleTriggerConfig } from '@kineticflux/shared-dto';
 import { EntityManager, Repository } from 'typeorm';
 import { TriggerCrudService } from './triggerCrud.service.js';
 import { TriggerSyncService } from './triggerSync.service.js';
@@ -89,7 +89,7 @@ describe('TriggerSyncService — schedule trigger', () => {
         return { config: CONFIG_9AM, nextFireAt: FIRE_AT_9AM };
       }),
       createScheduleForVertex: jest.fn((_em, _org, _flow, vertexId, _actor, config, nextFireAt) => {
-        const row = makeScheduleRow(vertexId, config as Partial<ScheduleTriggerConfig>, nextFireAt);
+        const row = makeScheduleRow(vertexId, config, nextFireAt);
         existingRows.push(row);
         return Promise.resolve(row);
       }),
@@ -108,25 +108,19 @@ describe('TriggerSyncService — schedule trigger', () => {
         findOne: jest.fn().mockResolvedValue({
           organizationId: ORG_A,
           runsMinScheduleIntervalSeconds: 900,
-        } as unknown as Organization),
+        }),
       })),
     };
     em = emMock as unknown as EntityManager;
 
     eventsMock = { sendMessage: jest.fn().mockResolvedValue(undefined) };
-    sync = new TriggerSyncService(
-      {} as unknown as Repository<Trigger>,
-      crud as unknown as TriggerCrudService,
-      eventsMock as unknown as import('../../shared/events/kfEventEmitterV2.service.js').KFEventEmitterV2,
-    );
+    sync = new TriggerSyncService({} as unknown as Repository<Trigger>, crud as unknown as TriggerCrudService, eventsMock as unknown as import('../../shared/events/kfEventEmitterV2.service.js').KFEventEmitterV2);
   });
 
   // ── Case 1: Create new schedule row ───────────────────────────────────────
 
   it('case 1: creates a SCHEDULE trigger row with compiled cron + future nextFireAt', async () => {
-    const graph = makeScheduleGraph([
-      { id: 'sched1', data: { frequency: 'daily', atTime: '09:00', timezone: 'UTC', overlapPolicy: 'SKIP' } },
-    ]);
+    const graph = makeScheduleGraph([{ id: 'sched1', data: { frequency: 'daily', atTime: '09:00', timezone: 'UTC', overlapPolicy: 'SKIP' } }]);
 
     await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
 
@@ -134,10 +128,10 @@ describe('TriggerSyncService — schedule trigger', () => {
     expect(crud.compileAndSeedSchedule).toHaveBeenCalledWith(
       expect.objectContaining({
         mode: 'structured',
-        spec: expect.objectContaining({ frequency: 'daily', atTime: '09:00' }),
+        spec: expect.objectContaining({ frequency: 'daily', atTime: '09:00' }) as unknown,
         timezone: 'UTC',
         overlapPolicy: 'SKIP',
-      }),
+      }) as unknown,
       900,
     );
 
@@ -157,14 +151,12 @@ describe('TriggerSyncService — schedule trigger', () => {
 
   it('case 2: reconcile — updates config and recomputes nextFireAt when cron changes', async () => {
     // Pre-existing row with 9am cron and old nextFireAt
-    existingRows.push(makeScheduleRow('sched1', { cron: '0 9 * * *', timezone: 'UTC' } as Partial<ScheduleTriggerConfig>, OLD_FIRE_AT));
+    existingRows.push(makeScheduleRow('sched1', { cron: '0 9 * * *', timezone: 'UTC' }, OLD_FIRE_AT));
 
     // Graph now has atTime: '10:00' → compile returns 10am config
     crud.compileAndSeedSchedule.mockReturnValueOnce({ config: CONFIG_10AM, nextFireAt: FIRE_AT_10AM });
 
-    const graph = makeScheduleGraph([
-      { id: 'sched1', data: { frequency: 'daily', atTime: '10:00', timezone: 'UTC', overlapPolicy: 'SKIP' } },
-    ]);
+    const graph = makeScheduleGraph([{ id: 'sched1', data: { frequency: 'daily', atTime: '10:00', timezone: 'UTC', overlapPolicy: 'SKIP' } }]);
 
     await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
 
@@ -184,14 +176,12 @@ describe('TriggerSyncService — schedule trigger', () => {
   it('case 3: reconcile — preserves nextFireAt when cron + timezone are unchanged', async () => {
     const preservedFireAt = new Date('2030-01-05T09:00:00.000Z');
     // Pre-existing row with 9am cron and a future nextFireAt we want to keep
-    existingRows.push(makeScheduleRow('sched1', { cron: '0 9 * * *', timezone: 'UTC' } as Partial<ScheduleTriggerConfig>, preservedFireAt));
+    existingRows.push(makeScheduleRow('sched1', { cron: '0 9 * * *', timezone: 'UTC' }, preservedFireAt));
 
     // compile returns the same cron + timezone as existing
     crud.compileAndSeedSchedule.mockReturnValueOnce({ config: CONFIG_9AM, nextFireAt: FIRE_AT_9AM });
 
-    const graph = makeScheduleGraph([
-      { id: 'sched1', data: { frequency: 'daily', atTime: '09:00', timezone: 'UTC', overlapPolicy: 'SKIP' } },
-    ]);
+    const graph = makeScheduleGraph([{ id: 'sched1', data: { frequency: 'daily', atTime: '09:00', timezone: 'UTC', overlapPolicy: 'SKIP' } }]);
 
     await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
 
@@ -210,7 +200,7 @@ describe('TriggerSyncService — schedule trigger', () => {
 
   it('case 4: soft-deletes a schedule row when its vertex is removed from the graph', async () => {
     // Pre-existing row for a schedule vertex
-    existingRows.push(makeScheduleRow('sched-orphan', { cron: '0 9 * * *', timezone: 'UTC' } as Partial<ScheduleTriggerConfig>, FIRE_AT_9AM));
+    existingRows.push(makeScheduleRow('sched-orphan', { cron: '0 9 * * *', timezone: 'UTC' }, FIRE_AT_9AM));
 
     // Graph no longer contains that vertex
     await sync.rebuildForFlow(em, ORG_A, FLOW_ID, makeScheduleGraph([]), ACTOR_ID);
@@ -232,9 +222,7 @@ describe('TriggerSyncService — schedule trigger', () => {
       throw new BadRequestException({ code: 'SCHEDULE_CONFIG_INVALID', message: 'Invalid spec' });
     });
 
-    const graph = makeScheduleGraph([
-      { id: 'sched1', data: { frequency: 'BAD_FREQ', atTime: 'not-a-time', timezone: 'UTC' } },
-    ]);
+    const graph = makeScheduleGraph([{ id: 'sched1', data: { frequency: 'BAD_FREQ', atTime: 'not-a-time', timezone: 'UTC' } }]);
 
     // Must NOT throw — graph save proceeds
     await expect(sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID)).resolves.not.toThrow();

@@ -130,9 +130,9 @@ describeVault('XC-secrets-F1: Phase-2 vault connector credential resolution (e2e
   // ---------------------------------------------------------------------------
   it('step 2: create Slack connector instance — SecretRef written as Phase-2 ciphertext', async () => {
     // Slack is seeded at boot; look it up by vendor.
-    const slackConnector = await ds.query(`SELECT "connectorId" FROM connectors WHERE vendor = 'slack' LIMIT 1`);
+    const slackConnector: Array<{ connectorId: string }> = await ds.query(`SELECT "connectorId" FROM connectors WHERE vendor = 'slack' LIMIT 1`);
     expect(slackConnector).toHaveLength(1);
-    const connectorId = slackConnector[0].connectorId as string;
+    const connectorId = slackConnector[0].connectorId;
 
     const res = await request(httpServer(app))
       .post(`/organizations/${fixture.org.organizationId}/connectors`)
@@ -252,13 +252,7 @@ describeVault('XC-secrets-F1 Suite B: Assist org-key Phase-2 resolve (e2e)', () 
       ds,
       fixture.org.organizationId,
       jwt,
-      [
-        PermissionENUM.MANAGE_ORG_VAULT,
-        PermissionENUM.VIEW_ORG_VAULT_STATUS,
-        PermissionENUM.SECRET_MANAGE,
-        PermissionENUM.ASSIST_ORG_CONFIGURE,
-        PermissionENUM.ASSIST_PLATFORM_CONFIGURE,
-      ],
+      [PermissionENUM.MANAGE_ORG_VAULT, PermissionENUM.VIEW_ORG_VAULT_STATUS, PermissionENUM.SECRET_MANAGE, PermissionENUM.ASSIST_ORG_CONFIGURE, PermissionENUM.ASSIST_PLATFORM_CONFIGURE],
       RoleENUM.ADMIN,
     );
   }, 90_000);
@@ -293,15 +287,12 @@ describeVault('XC-secrets-F1 Suite B: Assist org-key Phase-2 resolve (e2e)', () 
   });
 
   it('B2: PATCH assist org config — sets ORG_KEY mode and creates SecretRef for the LLM API key', async () => {
-    const res = await request(httpServer(app))
-      .patch(`/organizations/${fixture.org.organizationId}/assist-config`)
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .send({
-        mode: AssistModeENUM.ORG_KEY,
-        provider: AssistProviderENUM.ANTHROPIC,
-        modelId: 'claude-sonnet-4-6',
-        apiKey: ASSIST_API_KEY,
-      });
+    const res = await request(httpServer(app)).patch(`/organizations/${fixture.org.organizationId}/assist-config`).set('Authorization', `Bearer ${admin.accessToken}`).send({
+      mode: AssistModeENUM.ORG_KEY,
+      provider: AssistProviderENUM.ANTHROPIC,
+      modelId: 'claude-sonnet-4-6',
+      apiKey: ASSIST_API_KEY,
+    });
     expect(res.status).toBe(200);
 
     // Verify the AssistOrgConfig row was created with a SecretRef.
@@ -395,18 +386,7 @@ describeVault('W0.12 Suite C: Phase-2 SecretRef write-back round-trips (e2e)', (
     jwt = moduleRef.get(JwtService);
 
     fixture = await seedOrgAndFlow(ds);
-    admin = await bootstrapTestUser(
-      ds,
-      fixture.org.organizationId,
-      jwt,
-      [
-        PermissionENUM.MANAGE_ORG_VAULT,
-        PermissionENUM.VIEW_ORG_VAULT_STATUS,
-        PermissionENUM.SECRET_MANAGE,
-        PermissionENUM.ASSIST_ORG_CONFIGURE,
-      ],
-      RoleENUM.ADMIN,
-    );
+    admin = await bootstrapTestUser(ds, fixture.org.organizationId, jwt, [PermissionENUM.MANAGE_ORG_VAULT, PermissionENUM.VIEW_ORG_VAULT_STATUS, PermissionENUM.SECRET_MANAGE, PermissionENUM.ASSIST_ORG_CONFIGURE], RoleENUM.ADMIN);
   }, 90_000);
 
   afterAll(async () => {
@@ -440,11 +420,7 @@ describeVault('W0.12 Suite C: Phase-2 SecretRef write-back round-trips (e2e)', (
   it('C2(a): secretRefService.create() stores Phase-2 ciphertext for initial OAuth secret', async () => {
     // Simulate connector instance creation in a Phase-2 org.
     const secretRefSvc = app.get(SecretRefService);
-    const created = await secretRefSvc.create(
-      fixture.org.organizationId,
-      { name: 'c-suite-oauth-creds', kind: SecretKindENUM.GENERIC, value: INITIAL_OAUTH_SECRET },
-      admin.user.userId,
-    );
+    const created = await secretRefSvc.create(fixture.org.organizationId, { name: 'c-suite-oauth-creds', kind: SecretKindENUM.GENERIC, value: INITIAL_OAUTH_SECRET }, admin.user.userId);
 
     // Row must be PHASE2 ciphertext, not plaintext.
     expect(created.migrationState).toBe('PHASE2');
@@ -472,12 +448,7 @@ describeVault('W0.12 Suite C: Phase-2 SecretRef write-back round-trips (e2e)', (
     const secretRefSvc = app.get(SecretRefService);
     const secretRefId = (fixture as unknown as Record<string, unknown>)['c2aSecretRefId'] as string;
 
-    await secretRefSvc.update(
-      fixture.org.organizationId,
-      secretRefId,
-      { value: REFRESHED_OAUTH_SECRET },
-      'system-oauth-refresh',
-    );
+    await secretRefSvc.update(fixture.org.organizationId, secretRefId, { value: REFRESHED_OAUTH_SECRET }, 'system-oauth-refresh');
 
     // resolve() MUST return the UPDATED token — not the initial one, and not a
     // decrypt failure (the pre-W0.12 bug was a ConflictException / wrong-tag error).
@@ -493,15 +464,12 @@ describeVault('W0.12 Suite C: Phase-2 SecretRef write-back round-trips (e2e)', (
   // ── C(b): Assist key update write-back ────────────────────────────────────
 
   it('C3(a): PATCH assist org config — initial ORG_KEY stores Phase-2 ciphertext (W0.12 create path)', async () => {
-    const res = await request(httpServer(app))
-      .patch(`/organizations/${fixture.org.organizationId}/assist-config`)
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .send({
-        mode: AssistModeENUM.ORG_KEY,
-        provider: AssistProviderENUM.ANTHROPIC,
-        modelId: 'claude-sonnet-4-6',
-        apiKey: INITIAL_ASSIST_KEY,
-      });
+    const res = await request(httpServer(app)).patch(`/organizations/${fixture.org.organizationId}/assist-config`).set('Authorization', `Bearer ${admin.accessToken}`).send({
+      mode: AssistModeENUM.ORG_KEY,
+      provider: AssistProviderENUM.ANTHROPIC,
+      modelId: 'claude-sonnet-4-6',
+      apiKey: INITIAL_ASSIST_KEY,
+    });
     expect(res.status).toBe(200);
 
     // W0.12 fix: secretRefService.create() is now used — row must be PHASE2.
@@ -528,10 +496,7 @@ describeVault('W0.12 Suite C: Phase-2 SecretRef write-back round-trips (e2e)', (
     //
     // AFTER the fix: secretRefService.update() is called, which takes the Phase-2
     // branch, re-encrypts the new key under a fresh DEK, updates wrappedDek.
-    const res = await request(httpServer(app))
-      .patch(`/organizations/${fixture.org.organizationId}/assist-config`)
-      .set('Authorization', `Bearer ${admin.accessToken}`)
-      .send({ apiKey: UPDATED_ASSIST_KEY });
+    const res = await request(httpServer(app)).patch(`/organizations/${fixture.org.organizationId}/assist-config`).set('Authorization', `Bearer ${admin.accessToken}`).send({ apiKey: UPDATED_ASSIST_KEY });
     expect(res.status).toBe(200);
 
     // Row must still be PHASE2.
