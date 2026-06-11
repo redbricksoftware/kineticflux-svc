@@ -94,6 +94,7 @@ export class DashboardConnectorHealthService {
         AND v."organizationId" = f."organizationId"
        CROSS JOIN LATERAL jsonb_array_elements(COALESCE(v."data"->'nodes', '[]'::jsonb)) AS n
        WHERE f."organizationId" = $1
+         AND f."deletedDate" IS NULL
          ${activeOnly ? 'AND f."isActive" = true' : ''}
          AND n->'data'->>'componentId' IS NOT NULL
          AND length(split_part(n->'data'->>'componentId', '.', 1)) > 0`,

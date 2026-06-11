@@ -97,4 +97,14 @@ describe('DashboardKpisService', () => {
     expect(out.windowEnd).toBe('2026-05-09T12:00:00.000Z');
     expect(out.windowStart).toBe('2026-05-08T12:00:00.000Z');
   });
+
+  it('countActiveConnectors SQL includes deletedDate IS NULL predicate (svc-17-F2)', async () => {
+    // Verify soft-deleted flows are excluded: the SQL passed to the query must
+    // contain the deletedDate IS NULL guard so TypeORM's auto-filter (which
+    // raw SQL bypasses) is replicated manually.
+    const { svc, flowsRepo } = build([[{ succeeded: '0', failed: '0', total: '0', avg_latency_ms: null }], []], [[], []]);
+    await svc.get(ORG, TimeRangeENUM.LAST_24H, NOW);
+    const sql: string = (flowsRepo.query.mock.calls[0] as [string, unknown[]])[0];
+    expect(sql).toContain('"deletedDate" IS NULL');
+  });
 });

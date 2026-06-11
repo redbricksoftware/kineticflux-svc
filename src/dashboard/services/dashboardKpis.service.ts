@@ -122,6 +122,7 @@ export class DashboardKpisService {
        CROSS JOIN LATERAL jsonb_array_elements(COALESCE(v."data"->'nodes', '[]'::jsonb)) AS n
        WHERE f."organizationId" = $1
          AND f."isActive" = true
+         AND f."deletedDate" IS NULL
          AND n->'data'->>'componentId' IS NOT NULL
          AND EXISTS (
            SELECT 1 FROM "flow_runs" r

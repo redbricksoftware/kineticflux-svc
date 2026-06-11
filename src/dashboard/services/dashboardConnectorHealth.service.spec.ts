@@ -54,4 +54,14 @@ describe('DashboardConnectorHealthService', () => {
     const out = await svc.get(ORG, TimeRangeENUM.LAST_24H, NOW);
     expect(out).toEqual({ healthy: 0, degraded: 0, error: 0, paused: 0, total: 0 });
   });
+
+  it('configuredVendors SQL includes deletedDate IS NULL predicate (svc-17-F2)', async () => {
+    // Verify soft-deleted flows are excluded from the PAUSED vendor count:
+    // raw SQL bypasses TypeORM's automatic WHERE deletedDate IS NULL, so the
+    // predicate must be in the query string explicitly.
+    const { svc, flows } = build([], []);
+    await svc.get(ORG, TimeRangeENUM.LAST_24H, NOW);
+    const sql: string = (flows.query.mock.calls[0] as [string, unknown[]])[0];
+    expect(sql).toContain('"deletedDate" IS NULL');
+  });
 });
