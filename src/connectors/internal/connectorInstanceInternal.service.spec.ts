@@ -1877,6 +1877,312 @@ describe('ConnectorInstanceInternalService', () => {
     });
   });
 
+  // ─── B2: Contentful — accessToken (Vault) + spaceId (metadata), authType='BEARER_TOKEN' ──
+  describe('resolveCredentialsEnvelope (Contentful — vendor-arm API_KEY intercept)', () => {
+    function buildContentfulInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+      return {
+        connectorInstanceId: INSTANCE_ID,
+        organizationId: ORG_ID,
+        connectorId: 'contentful-connector-id',
+        name: 'My Contentful Space',
+        secretRefId: SECRET_REF_ID,
+        enabled: true,
+        lastUsedAt: null,
+        metadata: {
+          spaceId: 'abc123spaceId',
+        },
+        connector: connectorStub('contentful', ConnectorAuthTypeENUM.API_KEY),
+        standardFields: EMPTY_STANDARD_FIELDS,
+        ...overrides,
+      } as ConnectorInstance;
+    }
+
+    it('returns a BEARER_TOKEN envelope with accessToken from Vault and spaceId from metadata', async () => {
+      const instance = buildContentfulInstance();
+      const vaultValue = JSON.stringify({ accessToken: 'cda-tok-abc123' });
+      const { svc } = build({ instance, vaultValue });
+
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(result.authType).toBe('BEARER_TOKEN');
+      const creds = result.creds as { accessToken: string; spaceId: string };
+      expect(creds.accessToken).toBe('cda-tok-abc123');
+      expect(creds.spaceId).toBe('abc123spaceId');
+    });
+
+    it('does NOT fall through to the generic API_KEY arm (regression guard)', async () => {
+      // Before the fix, the generic arm would return { apiKey: undefined } or throw "missing apiKey".
+      const instance = buildContentfulInstance();
+      const vaultValue = JSON.stringify({ accessToken: 'cda-tok-abc123' });
+      const { svc } = build({ instance, vaultValue });
+
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      // authType must be 'BEARER_TOKEN', not 'API_KEY'
+      expect(result.authType).toBe('BEARER_TOKEN');
+      expect((result.creds as Record<string, unknown>)['apiKey']).toBeUndefined();
+    });
+
+    it('throws BadRequestException when accessToken is missing from Vault', async () => {
+      const instance = buildContentfulInstance();
+      const vaultValue = JSON.stringify({ spaceId: 'abc123spaceId' });
+      const { svc } = build({ instance, vaultValue });
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('throws BadRequestException when accessToken is empty', async () => {
+      const instance = buildContentfulInstance();
+      const vaultValue = JSON.stringify({ accessToken: '' });
+      const { svc } = build({ instance, vaultValue });
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('throws BadRequestException when spaceId is missing from metadata', async () => {
+      const instance = buildContentfulInstance({ metadata: {} });
+      const vaultValue = JSON.stringify({ accessToken: 'cda-tok-abc123' });
+      const { svc } = build({ instance, vaultValue });
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('throws BadRequestException when spaceId is empty string', async () => {
+      const instance = buildContentfulInstance({ metadata: { spaceId: '' } });
+      const vaultValue = JSON.stringify({ accessToken: 'cda-tok-abc123' });
+      const { svc } = build({ instance, vaultValue });
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+
+  // ─── D1: Trello — apiKey + token (both Vault password-typed) ────────────────
+  describe('resolveCredentialsEnvelope (Trello — vendor-arm API_KEY intercept)', () => {
+    function buildTrelloInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+      return {
+        connectorInstanceId: INSTANCE_ID,
+        organizationId: ORG_ID,
+        connectorId: 'trello-connector-id',
+        name: 'My Trello Workspace',
+        secretRefId: SECRET_REF_ID,
+        enabled: true,
+        lastUsedAt: null,
+        metadata: {},
+        connector: connectorStub('trello', ConnectorAuthTypeENUM.API_KEY),
+        standardFields: EMPTY_STANDARD_FIELDS,
+        ...overrides,
+      } as ConnectorInstance;
+    }
+
+    it('returns an API_KEY envelope with both apiKey and token from Vault', async () => {
+      const instance = buildTrelloInstance();
+      const vaultValue = JSON.stringify({ apiKey: 'trello-api-key', token: 'trello-token-abc' });
+      const { svc } = build({ instance, vaultValue });
+
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(result.authType).toBe('API_KEY');
+      const creds = result.creds as { apiKey: string; token: string };
+      expect(creds.apiKey).toBe('trello-api-key');
+      expect(creds.token).toBe('trello-token-abc');
+    });
+
+    it('does NOT fall through to the generic API_KEY arm — token is present in creds', async () => {
+      // Before the fix the generic arm returned only { apiKey }, dropping token.
+      const instance = buildTrelloInstance();
+      const vaultValue = JSON.stringify({ apiKey: 'trello-api-key', token: 'trello-token-abc' });
+      const { svc } = build({ instance, vaultValue });
+
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect((result.creds as Record<string, unknown>)['token']).toBe('trello-token-abc');
+    });
+
+    it('throws BadRequestException when apiKey is missing from Vault', async () => {
+      const instance = buildTrelloInstance();
+      const vaultValue = JSON.stringify({ token: 'trello-token-abc' });
+      const { svc } = build({ instance, vaultValue });
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('throws BadRequestException when token is missing from Vault', async () => {
+      const instance = buildTrelloInstance();
+      const vaultValue = JSON.stringify({ apiKey: 'trello-api-key' });
+      const { svc } = build({ instance, vaultValue });
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('throws BadRequestException when token is empty', async () => {
+      const instance = buildTrelloInstance();
+      const vaultValue = JSON.stringify({ apiKey: 'trello-api-key', token: '' });
+      const { svc } = build({ instance, vaultValue });
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+
+  // ─── D2: Copper — apiKey (Vault) + email (metadata) ─────────────────────────
+  describe('resolveCredentialsEnvelope (Copper — vendor-arm API_KEY intercept)', () => {
+    function buildCopperInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+      return {
+        connectorInstanceId: INSTANCE_ID,
+        organizationId: ORG_ID,
+        connectorId: 'copper-connector-id',
+        name: 'My Copper CRM',
+        secretRefId: SECRET_REF_ID,
+        enabled: true,
+        lastUsedAt: null,
+        metadata: {
+          email: 'user@example.com',
+        },
+        connector: connectorStub('copper', ConnectorAuthTypeENUM.API_KEY),
+        standardFields: EMPTY_STANDARD_FIELDS,
+        ...overrides,
+      } as ConnectorInstance;
+    }
+
+    it('returns an API_KEY envelope with apiKey from Vault and email from metadata', async () => {
+      const instance = buildCopperInstance();
+      const vaultValue = JSON.stringify({ apiKey: 'copper-api-key-xyz' });
+      const { svc } = build({ instance, vaultValue });
+
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(result.authType).toBe('API_KEY');
+      const creds = result.creds as { apiKey: string; email: string };
+      expect(creds.apiKey).toBe('copper-api-key-xyz');
+      expect(creds.email).toBe('user@example.com');
+    });
+
+    it('does NOT fall through to the generic API_KEY arm — email is present in creds', async () => {
+      // Before the fix the generic arm returned only { apiKey }, dropping email.
+      const instance = buildCopperInstance();
+      const vaultValue = JSON.stringify({ apiKey: 'copper-api-key-xyz' });
+      const { svc } = build({ instance, vaultValue });
+
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect((result.creds as Record<string, unknown>)['email']).toBe('user@example.com');
+    });
+
+    it('throws BadRequestException when apiKey is missing from Vault', async () => {
+      const instance = buildCopperInstance();
+      const vaultValue = JSON.stringify({});
+      const { svc } = build({ instance, vaultValue });
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('throws BadRequestException when email is missing from metadata', async () => {
+      const instance = buildCopperInstance({ metadata: {} });
+      const vaultValue = JSON.stringify({ apiKey: 'copper-api-key-xyz' });
+      const { svc } = build({ instance, vaultValue });
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('throws BadRequestException when email is empty string', async () => {
+      const instance = buildCopperInstance({ metadata: { email: '' } });
+      const vaultValue = JSON.stringify({ apiKey: 'copper-api-key-xyz' });
+      const { svc } = build({ instance, vaultValue });
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+
+  // ─── D3: ConnectWise — clientId/publicKey/privateKey (Vault) + companyId/siteUrl (metadata) ──
+  describe('resolveCredentialsEnvelope (ConnectWise — vendor-arm API_KEY intercept)', () => {
+    function buildConnectwiseInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+      return {
+        connectorInstanceId: INSTANCE_ID,
+        organizationId: ORG_ID,
+        connectorId: 'connectwise-connector-id',
+        name: 'My ConnectWise Manage',
+        secretRefId: SECRET_REF_ID,
+        enabled: true,
+        lastUsedAt: null,
+        metadata: {
+          companyId: 'mycompany',
+          siteUrl: 'api-na.myconnectwise.net',
+        },
+        connector: connectorStub('connectwise', ConnectorAuthTypeENUM.API_KEY),
+        standardFields: EMPTY_STANDARD_FIELDS,
+        ...overrides,
+      } as ConnectorInstance;
+    }
+
+    it('returns a full five-field envelope: clientId/publicKey/privateKey from Vault, companyId/siteUrl from metadata', async () => {
+      const instance = buildConnectwiseInstance();
+      const vaultValue = JSON.stringify({ clientId: 'cw-client-id', publicKey: 'cw-pub', privateKey: 'cw-priv' });
+      const { svc } = build({ instance, vaultValue });
+
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(result.authType).toBe('API_KEY');
+      const creds = result.creds as { clientId: string; companyId: string; publicKey: string; privateKey: string; siteUrl: string };
+      expect(creds.clientId).toBe('cw-client-id');
+      expect(creds.companyId).toBe('mycompany');
+      expect(creds.publicKey).toBe('cw-pub');
+      expect(creds.privateKey).toBe('cw-priv');
+      expect(creds.siteUrl).toBe('api-na.myconnectwise.net');
+    });
+
+    it('does NOT fall through to the generic API_KEY arm — all five fields present', async () => {
+      // Before the fix the generic arm would throw "missing apiKey" because the vault
+      // payload does NOT contain an apiKey field.
+      const instance = buildConnectwiseInstance();
+      const vaultValue = JSON.stringify({ clientId: 'cw-client-id', publicKey: 'cw-pub', privateKey: 'cw-priv' });
+      const { svc } = build({ instance, vaultValue });
+
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect((result.creds as Record<string, unknown>)['companyId']).toBe('mycompany');
+      expect((result.creds as Record<string, unknown>)['siteUrl']).toBe('api-na.myconnectwise.net');
+    });
+
+    it('throws BadRequestException when clientId is missing from Vault', async () => {
+      const instance = buildConnectwiseInstance();
+      const vaultValue = JSON.stringify({ publicKey: 'cw-pub', privateKey: 'cw-priv' });
+      const { svc } = build({ instance, vaultValue });
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('throws BadRequestException when publicKey is missing from Vault', async () => {
+      const instance = buildConnectwiseInstance();
+      const vaultValue = JSON.stringify({ clientId: 'cw-client-id', privateKey: 'cw-priv' });
+      const { svc } = build({ instance, vaultValue });
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('throws BadRequestException when privateKey is missing from Vault', async () => {
+      const instance = buildConnectwiseInstance();
+      const vaultValue = JSON.stringify({ clientId: 'cw-client-id', publicKey: 'cw-pub' });
+      const { svc } = build({ instance, vaultValue });
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('throws BadRequestException when companyId is missing from metadata', async () => {
+      const instance = buildConnectwiseInstance({ metadata: { siteUrl: 'api-na.myconnectwise.net' } });
+      const vaultValue = JSON.stringify({ clientId: 'cw-client-id', publicKey: 'cw-pub', privateKey: 'cw-priv' });
+      const { svc } = build({ instance, vaultValue });
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('throws BadRequestException when siteUrl is missing from metadata', async () => {
+      const instance = buildConnectwiseInstance({ metadata: { companyId: 'mycompany' } });
+      const vaultValue = JSON.stringify({ clientId: 'cw-client-id', publicKey: 'cw-pub', privateKey: 'cw-priv' });
+      const { svc } = build({ instance, vaultValue });
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+
   // ─── Task 1.1 / W12: resolve switch handles EVERY SUPPORTED_AUTH_TYPES member ──
   // After collapsing the ~70-arm if-ladder to a switch, a newly-added authType
   // that's listed in SUPPORTED_AUTH_TYPES but NOT wired into the switch would

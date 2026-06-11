@@ -3983,7 +3983,8 @@ describe('SSRF guarded on every surface for URL/host vendors (Task 1.1)', () => 
   // assertPublicUrlAsync mock decides pass/fail.
   const GUARDED: ReadonlyArray<{ vendor: string; field: string; priv: string; pub: string }> = [
     { vendor: 'elasticsearch', field: 'baseUrl', priv: 'https://10.0.0.1/', pub: 'https://es.public.example' },
-    { vendor: 'connectwise', field: 'siteUrl', priv: 'https://10.0.0.1/', pub: 'https://cw.public.example' },
+    // siteUrl is a bare hostname (D3 SSRF swap: enforceHostSsrfGuard, not enforceUrlSsrfGuard)
+    { vendor: 'connectwise', field: 'siteUrl', priv: '10.0.0.1', pub: 'api-na.myconnectwise.net' },
     { vendor: 'woocommerce', field: 'storeUrl', priv: 'https://10.0.0.1/', pub: 'https://store.public.example' },
     { vendor: 'splunk', field: 'baseUrl', priv: 'https://10.0.0.1/', pub: 'https://splunk.public.example' },
     { vendor: 'gitlab', field: 'baseUrl', priv: 'https://10.0.0.1/', pub: 'https://gitlab.public.example' },

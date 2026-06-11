@@ -2230,7 +2230,10 @@ export class ConnectorInstanceService {
         await this.enforceUrlSsrfGuard(credsJson.baseUrl, 'baseUrl', 'Elasticsearch');
         break;
       case 'connectwise':
-        await this.enforceUrlSsrfGuard(credsJson.siteUrl, 'siteUrl', 'ConnectWise');
+        // siteUrl is a bare hostname (e.g. api-na.myconnectwise.net), not a full URL.
+        // enforceHostSsrfGuard prepends https:// internally to resolve the host.
+        // Mirrors the Magento/Okta pattern.
+        await this.enforceHostSsrfGuard(credsJson.siteUrl, 'ConnectWise');
         break;
       case 'magento':
         await this.enforceHostSsrfGuard(credsJson.domain, 'Magento');

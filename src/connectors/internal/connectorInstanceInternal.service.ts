@@ -146,6 +146,53 @@ export interface ResolvedJobviteCredentials {
 }
 
 /**
+ * Credential shape for a Trello ConnectorInstance (authType=API_KEY,
+ * vendor='trello'). Both apiKey and token are password-typed fields and live
+ * in the Vault payload. The generic materialiseApiKey arm drops token;
+ * materialiseTrello reads both.
+ */
+export interface ResolvedTrelloCredentials {
+  readonly apiKey: string;
+  readonly token: string;
+}
+
+/**
+ * Credential shape for a Copper ConnectorInstance (authType=API_KEY,
+ * vendor='copper'). apiKey is password-typed (Vault); email is text-typed
+ * (non-secret, instance.metadata). Used as X-PW-UserEmail header by runner.
+ */
+export interface ResolvedCopperCredentials {
+  readonly apiKey: string;
+  readonly email: string;
+}
+
+/**
+ * Credential shape for a ConnectWise ConnectorInstance (authType=API_KEY,
+ * vendor='connectwise'). clientId / publicKey / privateKey are password-typed
+ * (Vault); companyId and siteUrl are text-typed (non-secret, instance.metadata).
+ * siteUrl is a bare hostname (e.g. api-na.myconnectwise.net), not a full URL.
+ */
+export interface ResolvedConnectwiseCredentials {
+  readonly clientId: string;
+  readonly companyId: string;
+  readonly publicKey: string;
+  readonly privateKey: string;
+  readonly siteUrl: string;
+}
+
+/**
+ * Credential shape for a Contentful ConnectorInstance (stored as
+ * authType=API_KEY in svc; runner dispatch narrows on authType='BEARER_TOKEN').
+ * accessToken is password-typed (Vault); spaceId is text-typed (non-secret,
+ * instance.metadata). The runner uses the accessToken as a Bearer Authorization
+ * header against the Contentful Content Delivery API.
+ */
+export interface ResolvedContentfulCredentials {
+  readonly accessToken: string;
+  readonly spaceId: string;
+}
+
+/**
  * Credential shape for an Azure Blob Storage ConnectorInstance
  * (authType=AZURE_BLOB_KEY). accountName comes from metadata; accountKey
  * comes from Vault. Mirrors ResolvedS3Credentials.
@@ -1083,6 +1130,20 @@ export type ResolvedConnectorCredentialsEnvelope =
   // both stored in Vault. Vendor-specific arm intercepts before the generic
   // API_KEY arm so apiSecret is not silently dropped.
   | { vendor: 'jobvite'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedJobviteCredentials }
+  // Trello: two-field API_KEY (apiKey + token) — both password-typed, both stored
+  // in Vault. Generic arm drops token; vendor arm intercepts before fallthrough.
+  | { vendor: 'trello'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedTrelloCredentials }
+  // Copper: two-field API_KEY (apiKey from Vault + email from metadata). Runner uses
+  // email as the X-PW-UserEmail header on every request. Generic arm drops email.
+  | { vendor: 'copper'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedCopperCredentials }
+  // ConnectWise: five-field API_KEY (clientId/publicKey/privateKey from Vault +
+  // companyId/siteUrl from metadata). Generic arm drops all metadata fields.
+  // siteUrl is a bare hostname (e.g. api-na.myconnectwise.net), not a full URL.
+  | { vendor: 'connectwise'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedConnectwiseCredentials }
+  // Contentful: two-field (accessToken from Vault + spaceId from metadata). Stored
+  // in svc as API_KEY but runner dispatch narrows on authType='BEARER_TOKEN' —
+  // the intercept returns that literal so the component guard passes.
+  | { vendor: 'contentful'; authType: 'BEARER_TOKEN'; creds: ResolvedContentfulCredentials }
   // Phase 6 last-mile: vendor-specific multi-field arms for the final two
   // legacy connectors (Azure Blob Storage, Salesforce).
   | { authType: ConnectorAuthTypeENUM.AZURE_BLOB_KEY; creds: ResolvedAzureBlobCredentials }
@@ -1691,6 +1752,27 @@ export class ConnectorInstanceInternalService {
         // the generic API_KEY arm so apiSecret is not silently dropped.
         if (vendor === 'jobvite') {
           return { vendor: 'jobvite', authType: ConnectorAuthTypeENUM.API_KEY, creds: this.materialiseJobvite(connectorInstanceId, parsed) };
+        }
+        // Trello stores apiKey + token in Vault (both password-typed).
+        // The generic arm drops token; intercept before fallthrough.
+        if (vendor === 'trello') {
+          return { vendor: 'trello', authType: ConnectorAuthTypeENUM.API_KEY, creds: this.materialiseTrello(connectorInstanceId, parsed) };
+        }
+        // Copper stores apiKey in Vault; email is non-secret metadata.
+        // Generic arm drops email, which is required for X-PW-UserEmail header.
+        if (vendor === 'copper') {
+          return { vendor: 'copper', authType: ConnectorAuthTypeENUM.API_KEY, creds: this.materialiseCopper(connectorInstanceId, instance, parsed) };
+        }
+        // ConnectWise stores clientId/publicKey/privateKey in Vault; companyId
+        // and siteUrl are non-secret metadata. Generic arm drops all metadata fields.
+        if (vendor === 'connectwise') {
+          return { vendor: 'connectwise', authType: ConnectorAuthTypeENUM.API_KEY, creds: this.materialiseConnectwise(connectorInstanceId, instance, parsed) };
+        }
+        // Contentful stores accessToken in Vault; spaceId is non-secret metadata.
+        // Runner dispatch narrows on authType='BEARER_TOKEN' — return that literal
+        // so the component's authType guard passes without changing how svc stores it.
+        if (vendor === 'contentful') {
+          return { vendor: 'contentful', authType: 'BEARER_TOKEN' as const, creds: this.materialiseContentful(connectorInstanceId, instance, parsed) };
         }
         // Generic vendor-arm dispatch — generic_http already returned above.
         return { authType: ConnectorAuthTypeENUM.API_KEY, creds: this.materialiseApiKey(connectorInstanceId, parsed) };
@@ -2400,6 +2482,77 @@ export class ConnectorInstanceInternalService {
       throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing apiSecret`);
     }
     return { apiKey, apiSecret };
+  }
+
+  private materialiseTrello(connectorInstanceId: string, parsed: Record<string, unknown>): ResolvedTrelloCredentials {
+    // Both apiKey and token are password-typed (Vault). Generic arm drops token.
+    const apiKey = parsed.apiKey;
+    const token = parsed.token;
+    if (typeof apiKey !== 'string' || !apiKey) {
+      throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing apiKey`);
+    }
+    if (typeof token !== 'string' || !token) {
+      throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing token`);
+    }
+    return { apiKey, token };
+  }
+
+  private materialiseCopper(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedCopperCredentials {
+    // apiKey is password-typed (Vault); email is text-typed (non-secret, metadata).
+    // Merge defensively; Vault wins on any collision.
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+    const apiKey = merged.apiKey;
+    const email = merged.email;
+    if (typeof apiKey !== 'string' || !apiKey) {
+      throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing apiKey`);
+    }
+    if (typeof email !== 'string' || !email) {
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.email is missing or not a string`);
+    }
+    return { apiKey, email };
+  }
+
+  private materialiseConnectwise(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedConnectwiseCredentials {
+    // clientId, publicKey, privateKey are password-typed (Vault).
+    // companyId and siteUrl are text-typed (non-secret, metadata).
+    // Merge defensively; Vault wins on any collision.
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+    const clientId = merged.clientId;
+    const companyId = merged.companyId;
+    const publicKey = merged.publicKey;
+    const privateKey = merged.privateKey;
+    const siteUrl = merged.siteUrl;
+    if (typeof clientId !== 'string' || !clientId) {
+      throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing clientId`);
+    }
+    if (typeof companyId !== 'string' || !companyId) {
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.companyId is missing or not a string`);
+    }
+    if (typeof publicKey !== 'string' || !publicKey) {
+      throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing publicKey`);
+    }
+    if (typeof privateKey !== 'string' || !privateKey) {
+      throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing privateKey`);
+    }
+    if (typeof siteUrl !== 'string' || !siteUrl) {
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.siteUrl is missing or not a string`);
+    }
+    return { clientId, companyId, publicKey, privateKey, siteUrl };
+  }
+
+  private materialiseContentful(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedContentfulCredentials {
+    // accessToken is password-typed (Vault); spaceId is text-typed (non-secret, metadata).
+    // Merge defensively; Vault wins on any collision.
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+    const accessToken = merged.accessToken;
+    const spaceId = merged.spaceId;
+    if (typeof accessToken !== 'string' || !accessToken) {
+      throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing accessToken`);
+    }
+    if (typeof spaceId !== 'string' || !spaceId) {
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.spaceId is missing or not a string`);
+    }
+    return { accessToken, spaceId };
   }
 
   /**
