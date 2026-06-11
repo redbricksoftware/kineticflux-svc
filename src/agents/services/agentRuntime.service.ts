@@ -488,15 +488,33 @@ export class AgentRuntimeService {
     const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const ids = new Set<string>();
 
+    // svc-01-F2: recurse into nested objects/arrays so a component that stores
+    // its connector reference under data.config.connectorInstanceId (or any
+    // depth) is still detected. False positives (non-connector UUIDs) are
+    // acceptable — the gate is an allow-list and the check in resolveCredentials
+    // verifies org ownership of each id before use.
+    function collectUuids(value: unknown, depth: number): void {
+      if (depth > 8) return; // guard against pathological graph shapes
+      if (typeof value === 'string' && uuidPattern.test(value)) {
+        ids.add(value);
+      } else if (Array.isArray(value)) {
+        for (const item of value) collectUuids(item, depth + 1);
+      } else if (value !== null && typeof value === 'object') {
+        for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+          // Skip componentId — that is the component type identifier, not a
+          // connector instance reference.
+          if (key === 'componentId') continue;
+          collectUuids(child, depth + 1);
+        }
+      }
+    }
+
     for (const node of graphData.nodes) {
       const data = node?.data;
       if (!data || typeof data !== 'object') continue;
       for (const [key, value] of Object.entries(data)) {
-        // Skip the componentId field — that's the component type, not a connector reference
         if (key === 'componentId') continue;
-        if (typeof value === 'string' && uuidPattern.test(value)) {
-          ids.add(value);
-        }
+        collectUuids(value, 0);
       }
     }
 

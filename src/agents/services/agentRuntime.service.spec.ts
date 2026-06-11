@@ -586,6 +586,49 @@ describe('AgentRuntimeService', () => {
       dsManager.findOne.mockResolvedValue({ data: makeGraphWithConnectorIds(CONNECTOR_ID) });
       await expect(svc.resolveCredentials('run-1', agentCtx, foreignId)).rejects.toBeInstanceOf(ForbiddenException);
     });
+
+    it('svc-01-F2: detects a connectorInstanceId nested inside node.data (e.g. data.config.connectorInstanceId)', async () => {
+      // A component that stores its connector reference one level deeper than
+      // the direct node.data properties. The old code only scanned top-level
+      // entries and would have 403'd this as "not in the graph".
+      dsManager.findOne.mockResolvedValue({
+        data: {
+          nodes: [
+            {
+              id: 'node-0',
+              type: 'component',
+              data: {
+                componentId: 'some.component',
+                config: { connectorInstanceId: CONNECTOR_ID },
+              },
+            },
+          ],
+          edges: [],
+        },
+      });
+      const result = await svc.resolveCredentials('run-1', agentCtx, CONNECTOR_ID);
+      expect(result.authType).toBe('S3_ACCESS_KEY');
+    });
+
+    it('svc-01-F2: detects a connectorInstanceId nested inside an array in node.data', async () => {
+      dsManager.findOne.mockResolvedValue({
+        data: {
+          nodes: [
+            {
+              id: 'node-0',
+              type: 'component',
+              data: {
+                componentId: 'some.component',
+                connectorIds: [CONNECTOR_ID],
+              },
+            },
+          ],
+          edges: [],
+        },
+      });
+      const result = await svc.resolveCredentials('run-1', agentCtx, CONNECTOR_ID);
+      expect(result.authType).toBe('S3_ACCESS_KEY');
+    });
   });
 
   // -------------------------------------------------------------------------
