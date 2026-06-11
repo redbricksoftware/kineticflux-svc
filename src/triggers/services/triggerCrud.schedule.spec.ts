@@ -253,7 +253,10 @@ describe('TriggerCrudService — SCHEDULE create', () => {
       // A FLOW_EDIT user POSTs a webhook config blob at a SCHEDULE trigger.
       await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { config: { signatureStrategy: 'NONE' } } as never, ACTOR_ID);
 
-      const savedRow = triggers.save.mock.calls[0]?.[0] as Trigger;
+      // svc-35-F1: trigger save now goes through em.save() inside the transaction,
+      // not triggers.save(). Check em.save (arg index 1 = the trigger row object).
+      expect(triggers.save).not.toHaveBeenCalled();
+      const savedRow = em.save.mock.calls[0]?.[1] as Trigger;
       const savedConfig = savedRow.config;
       // The schedule config is untouched — cron/timezone survive, no webhook keys leaked in.
       expect(savedConfig).toMatchObject({ mode: 'structured', timezone: 'America/New_York', cron: '0 9 * * *' });

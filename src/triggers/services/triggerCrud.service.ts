@@ -362,67 +362,90 @@ export class TriggerCrudService {
     let oldSigningRefId: string | null = null;
     let oldPollingRefId: string | null = null;
 
+    // Validate rotation guards BEFORE any Vault writes so we never mint an
+    // orphaned Vault secret only to reject the request afterwards.
     if (dto.rotateSecret === true) {
       const cfg = row.config as unknown as WebhookTriggerConfig;
       if (cfg.signatureStrategy === SignatureStrategyENUM.NONE) {
         throw new BadRequestException({ error: 'cannot_rotate_none_strategy' });
       }
-      const newPlaintext = randomBytes(SECRET_BYTES).toString('hex');
-      const newRef = await this.secretRefs.create(
-        organizationId,
-        {
-          name: `webhook-signing-${flowId}-${row.vertexId}-rot-${Date.now()}`,
-          kind: SecretKindENUM.WEBHOOK_SECRET,
-          value: newPlaintext,
-        },
-        actorUserId,
-      );
-      oldSigningRefId = row.signingSecretRefId;
-      row.signingSecretRefId = newRef.secretRefId;
-      signingPlaintextOut = newPlaintext;
     }
-
     if (dto.rotatePollingSecret === true) {
       const cfg = row.config as unknown as WebhookTriggerConfig;
       if (cfg.signatureStrategy === SignatureStrategyENUM.NONE) {
         throw new BadRequestException({ error: 'cannot_rotate_none_strategy' });
       }
-      const newPlaintext = randomBytes(SECRET_BYTES).toString('hex');
-      const newRef = await this.secretRefs.create(
-        organizationId,
-        {
-          name: `webhook-polling-${flowId}-${row.vertexId}-rot-${Date.now()}`,
-          kind: SecretKindENUM.POLLING_SECRET,
-          value: newPlaintext,
-        },
-        actorUserId,
-      );
-      oldPollingRefId = row.pollingSecretRefId;
-      row.pollingSecretRefId = newRef.secretRefId;
-      pollingPlaintextOut = newPlaintext;
     }
 
-    // Persist the trigger row BEFORE soft-deleting old SecretRefs. SecretRef
-    // softDelete hard-DELETEs when bindingCount === 0; if the trigger row's
-    // FK still points at the old ref, that DELETE trips FK RESTRICT
-    // ("update or delete on table secret_refs violates RESTRICT setting of
-    // foreign key constraint on table triggers"). Save first so the FK
-    // points at the new ref, then archive the orphaned old refs. See bug #2.
-    const saved = await this.triggers.save(row);
+    // svc-35-F1: wrap the new SecretRef DB row inserts + trigger row save in a
+    // single transaction so a DB failure during save cannot leave a committed
+    // SecretRef row that points to live Vault material with no owning trigger
+    // row (orphan). Vault writes happen OUTSIDE the transaction (external
+    // service; cannot roll back) — the Vault entry is accepted as a minor
+    // residual on a failure, but the DB will always be consistent.
+    //
+    // SecretRefService.create's optional `em` param routes the DB write through
+    // the caller's EntityManager, making it part of this transaction.
+    const { saved, oldSigning, oldPolling } = await this.dataSource.transaction(async (em) => {
+      if (dto.rotateSecret === true) {
+        const newPlaintext = randomBytes(SECRET_BYTES).toString('hex');
+        const newRef = await this.secretRefs.create(
+          organizationId,
+          {
+            name: `webhook-signing-${flowId}-${row.vertexId}-rot-${Date.now()}`,
+            kind: SecretKindENUM.WEBHOOK_SECRET,
+            value: newPlaintext,
+          },
+          actorUserId,
+          undefined, // ipAddress
+          em,
+        );
+        oldSigningRefId = row.signingSecretRefId;
+        row.signingSecretRefId = newRef.secretRefId;
+        signingPlaintextOut = newPlaintext;
+      }
 
-    if (oldSigningRefId) {
+      if (dto.rotatePollingSecret === true) {
+        const newPlaintext = randomBytes(SECRET_BYTES).toString('hex');
+        const newRef = await this.secretRefs.create(
+          organizationId,
+          {
+            name: `webhook-polling-${flowId}-${row.vertexId}-rot-${Date.now()}`,
+            kind: SecretKindENUM.POLLING_SECRET,
+            value: newPlaintext,
+          },
+          actorUserId,
+          undefined, // ipAddress
+          em,
+        );
+        oldPollingRefId = row.pollingSecretRefId;
+        row.pollingSecretRefId = newRef.secretRefId;
+        pollingPlaintextOut = newPlaintext;
+      }
+
+      // Persist the trigger row BEFORE soft-deleting old SecretRefs. SecretRef
+      // softDelete hard-DELETEs when bindingCount === 0; if the trigger row's
+      // FK still points at the old ref, that DELETE trips FK RESTRICT
+      // ("update or delete on table secret_refs violates RESTRICT setting of
+      // foreign key constraint on table triggers"). Save first so the FK
+      // points at the new ref, then archive the orphaned old refs. See bug #2.
+      const txSaved = await em.save(Trigger, row);
+      return { saved: txSaved, oldSigning: oldSigningRefId, oldPolling: oldPollingRefId };
+    });
+
+    if (oldSigning) {
       try {
-        await this.secretRefs.softDelete(organizationId, oldSigningRefId, actorUserId);
+        await this.secretRefs.softDelete(organizationId, oldSigning, actorUserId);
       } catch (err) {
-        this.logger.warn(`Failed to soft-delete rotated signing SecretRef ${oldSigningRefId}: ${(err as Error).message}`);
+        this.logger.warn(`Failed to soft-delete rotated signing SecretRef ${oldSigning}: ${(err as Error).message}`);
       }
     }
 
-    if (oldPollingRefId) {
+    if (oldPolling) {
       try {
-        await this.secretRefs.softDelete(organizationId, oldPollingRefId, actorUserId);
+        await this.secretRefs.softDelete(organizationId, oldPolling, actorUserId);
       } catch (err) {
-        this.logger.warn(`Failed to soft-delete rotated polling SecretRef ${oldPollingRefId}: ${(err as Error).message}`);
+        this.logger.warn(`Failed to soft-delete rotated polling SecretRef ${oldPolling}: ${(err as Error).message}`);
       }
     }
 

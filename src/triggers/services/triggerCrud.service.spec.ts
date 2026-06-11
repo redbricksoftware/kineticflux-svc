@@ -192,24 +192,57 @@ describe('TriggerCrudService', () => {
       expect(result.pollingSecret).toBeTruthy();
     });
 
-    it('persists the trigger row BEFORE soft-deleting the old SecretRef (bug #2 regression)', async () => {
-      // Pre-fix order was: create new ref → softDelete OLD ref → save row.
-      // softDelete hard-DELETEs when bindingCount === 0, which tripped FK
-      // RESTRICT because triggers.signingSecretRefId still pointed at OLD.
-      // Post-fix: save row → softDelete. This test pins the order via
-      // mock.invocationCallOrder.
+    it('persists the trigger row BEFORE soft-deleting the old SecretRef (bug #2 regression) — via transaction em.save', async () => {
+      // svc-35-F1: rotation now runs inside a dataSource.transaction so the new
+      // SecretRef DB row inserts + trigger save are atomic. The em.save() happens
+      // INSIDE the transaction callback, and softDeletes happen AFTER the
+      // transaction commits. We pin the order via invocationCallOrder:
+      // em.save < softDelete.
       triggers.findOne.mockResolvedValue(makeRow({ signingSecretRefId: 'sig-old', pollingSecretRefId: 'poll-old' }));
       secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'sig-new' }).mockResolvedValueOnce({ secretRefId: 'poll-new' });
 
       await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { rotateSecret: true, rotatePollingSecret: true }, ACTOR_ID);
 
-      const saveOrder = triggers.save.mock.invocationCallOrder[0];
+      // em.save is called inside the transaction (not triggers.save directly).
+      const emSaveOrder = em.save.mock.invocationCallOrder[0];
       const softDeleteOrders = secretRefsService.softDelete.mock.invocationCallOrder;
-      expect(saveOrder).toBeDefined();
+      expect(emSaveOrder).toBeDefined();
       expect(softDeleteOrders.length).toBe(2);
       for (const order of softDeleteOrders) {
-        expect(order).toBeGreaterThan(saveOrder);
+        expect(order).toBeGreaterThan(emSaveOrder);
       }
+      // triggers.save is NOT called directly; em.save is used instead.
+      expect(triggers.save).not.toHaveBeenCalled();
+    });
+
+    it('rotation: new SecretRef creates and trigger save run inside the same transaction (svc-35-F1)', async () => {
+      // Verifies that dataSource.transaction is called during a rotation so a DB
+      // failure in triggers.save cannot leave a committed SecretRef row with no
+      // owning trigger row (orphan).
+      triggers.findOne.mockResolvedValue(makeRow({ signingSecretRefId: 'sig-old', pollingSecretRefId: null }));
+      secretRefsService.create.mockResolvedValueOnce({ secretRefId: 'sig-new' });
+
+      await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { rotateSecret: true }, ACTOR_ID);
+
+      // dataSource.transaction should have been called (rotation path).
+      expect(dataSource.transaction).toHaveBeenCalledTimes(1);
+      // secretRefs.create is called inside the tx callback (with em as the last arg).
+      const createCall = secretRefsService.create.mock.calls[0] as unknown[];
+      // The last argument passed to secretRefs.create is the EntityManager from the tx.
+      const emArg = createCall[createCall.length - 1];
+      expect(emArg).toBe(em);
+    });
+
+    it('non-rotation scalar updates still use the transaction (trigger save is always inside it)', async () => {
+      triggers.findOne.mockResolvedValue(makeRow());
+
+      await service.update(ORG_ID, FLOW_ID, TRIGGER_ID, { name: 'renamed' }, ACTOR_ID);
+
+      // Even non-rotation updates run the trigger save inside the dataSource.transaction
+      // callback via em.save(), so triggers.save is never called directly.
+      expect(dataSource.transaction).toHaveBeenCalledTimes(1);
+      expect(triggers.save).not.toHaveBeenCalled();
+      expect(em.save).toHaveBeenCalled();
     });
 
     it('throws cannot_rotate_none_strategy when rotating either flag on a NONE trigger', async () => {
