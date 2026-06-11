@@ -21,16 +21,17 @@ import { assertAuthProductionConfig } from './auth/services/authStartupAssertion
 import { assertPostgresVersion } from './db/assertPostgresVersion.js';
 import { assertDbProductionConfig } from './db/dbStartupAssertions.js';
 import { assertMailProductionConfig } from './mail/mailStartupAssertions.js';
+import { isProductionLike } from '@kineticflux/shared-dto/env/isProductionLike';
 import { assertVaultProductionConfig, logVaultAuthMethod } from './secretRefs/services/vaultStartupAssertions.js';
 
 /**
- * Refuse to boot in production if REDIS_URL appears to be publicly bound.
- * This is a defensive sanity check — the deeper deployment-level concern
- * (is the Redis instance reachable from the public internet?) is documented
- * in meta/processes/conventions/security.md.
+ * Refuse to boot in production OR staging if REDIS_URL appears to be
+ * publicly bound. Matches the auth-secret gate (isProductionLike) so
+ * staging exercises the same fail-fast controls as production.
+ * (XC-jwt-cors-cookies-F2)
  */
 function assertRedisNotPublic(redisUrl: string): void {
-  if (process.env.NODE_ENV !== 'production') return;
+  if (!isProductionLike()) return;
   const url = new URL(redisUrl);
   if (url.hostname === '0.0.0.0' || url.hostname === '*') {
     throw new Error('FATAL: REDIS_URL appears to be publicly bound (hostname is 0.0.0.0 or *). Refusing to boot.');
@@ -47,8 +48,11 @@ assertMailProductionConfig();
 assertDbProductionConfig();
 
 // Browser origins allowed to call this API. Comma-separated; in dev the
-// default lets the Vite dev server in, in prod CORS_ALLOWED_ORIGINS must be
-// set explicitly (refusing to default to a wildcard since credentials are on).
+// default lets the Vite dev server in, in production/staging
+// CORS_ALLOWED_ORIGINS must be set explicitly (refusing to default to a
+// wildcard since credentials are on).
+// SECURITY (XC-jwt-cors-cookies-F2): gated on isProductionLike() so staging
+// enforces the same CORS controls as production.
 function resolveCorsOrigins(): string[] {
   const raw = process.env.CORS_ALLOWED_ORIGINS;
   if (raw)
@@ -56,8 +60,8 @@ function resolveCorsOrigins(): string[] {
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-  if (process.env.NODE_ENV === 'production') {
-    throw new Error('FATAL: CORS_ALLOWED_ORIGINS must be set in production (e.g. https://kineticflux.ai).');
+  if (isProductionLike()) {
+    throw new Error('FATAL: CORS_ALLOWED_ORIGINS must be set in production/staging (e.g. https://kineticflux.ai).');
   }
   return ['http://localhost:5173'];
 }
@@ -88,8 +92,10 @@ async function bootstrap() {
   // nested-LB topologies and mask the misconfig. Refuse to boot instead. In dev
   // the value stays undefined and resolveTrustProxy() defaults to 1 hop.
   const trustProxyRaw = process.env.TRUST_PROXY;
-  if (process.env.NODE_ENV === 'production' && trustProxyRaw === undefined) {
-    throw new Error('FATAL: NODE_ENV=production but TRUST_PROXY is unset. Set it explicitly (e.g. 1 for a single LB, 2 for nested LBs, or false to disable). Refusing to boot.');
+  // SECURITY (XC-jwt-cors-cookies-F2): use isProductionLike() so staging also
+  // enforces this fail-closed check, consistent with the auth-secret gate.
+  if (isProductionLike() && trustProxyRaw === undefined) {
+    throw new Error('FATAL: NODE_ENV=production/staging but TRUST_PROXY is unset. Set it explicitly (e.g. 1 for a single LB, 2 for nested LBs, or false to disable). Refusing to boot.');
   }
   const expressApp = app.getHttpAdapter().getInstance() as express.Application;
   expressApp.set('trust proxy', resolveTrustProxy(trustProxyRaw));
