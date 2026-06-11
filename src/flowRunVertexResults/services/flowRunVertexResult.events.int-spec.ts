@@ -81,8 +81,9 @@ const CREATE_SCHEMA_SQL = `
     "createdAt"             timestamptz NOT NULL DEFAULT NOW(),
     "updatedAt"             timestamptz NOT NULL DEFAULT NOW()
   );
-  CREATE UNIQUE INDEX "uq_flow_run_vertex_result_run_vertex_iter"
-    ON "flow_run_vertex_results" ("flowRunId", "vertexId", "iterationIndex") NULLS NOT DISTINCT;
+  -- svc-18-F3: plain btree only — no unique constraint (matches production partitioned table).
+  CREATE INDEX "ix_flow_run_vertex_result_run_vertex_iter"
+    ON "flow_run_vertex_results" ("flowRunId", "vertexId", "iterationIndex");
 `;
 
 // ---------------------------------------------------------------------------

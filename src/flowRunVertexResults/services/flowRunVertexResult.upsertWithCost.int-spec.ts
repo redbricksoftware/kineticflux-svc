@@ -79,8 +79,14 @@ const CREATE_SCHEMA_SQL = `
     "createdAt"             timestamptz NOT NULL DEFAULT NOW(),
     "updatedAt"             timestamptz NOT NULL DEFAULT NOW()
   );
-  CREATE UNIQUE INDEX "uq_flow_run_vertex_result_run_vertex_iter"
-    ON "flow_run_vertex_results" ("flowRunId", "vertexId", "iterationIndex") NULLS NOT DISTINCT;
+  -- svc-18-F3: Do NOT create a UNIQUE index here.  Production has only a plain
+  -- btree on this triple (no unique constraint) because the table is partitioned
+  -- and a unique constraint would need the partition key.  A test-only unique
+  -- index would make the FOR-UPDATE double-count regression test pass for the
+  -- wrong reason (unique constraint blocks concurrent INSERTs even without the
+  -- FOR-UPDATE, so it does not exercise the actual production locking semantics).
+  CREATE INDEX "ix_flow_run_vertex_result_run_vertex_iter"
+    ON "flow_run_vertex_results" ("flowRunId", "vertexId", "iterationIndex");
 `;
 
 // ---------------------------------------------------------------------------

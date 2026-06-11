@@ -80,7 +80,14 @@ export class UsageEventRetrySchedule {
         return (t / BigInt(n)).toString();
       };
 
+      // svc-18-F2: Track per-seq success independently.  The old code tracked only
+      // lastEventId (the last SUCCESSFUL call's response id) and wrote that back if
+      // any seq succeeded.  This silently dropped un-recorded seqs: if seq-1 and
+      // seq-2 succeed but seq-3 fails, the row was marked complete (usageEventId set
+      // from seq-2's response) and seq-3 was never retried — silent, unrecoverable
+      // billing data loss.  The fix: only mark the row complete when ALL seqs succeed.
       let lastEventId: string | null = null;
+      let allSeqsSucceeded = true;
 
       for (const seq of seqs) {
         try {
@@ -100,10 +107,15 @@ export class UsageEventRetrySchedule {
           lastEventId = resp.id;
         } catch (err) {
           this.log.warn(`retry POST failed for row ${row.flowRunVertexResultId} seq ${seq}: ${(err as Error).message}`);
+          allSeqsSucceeded = false;
         }
       }
 
-      if (lastEventId) {
+      // Only mark the row as recorded when ALL seqs succeed.  If any seq failed
+      // leave usageEventId NULL so the next sweep retries the whole row.  Each seq
+      // uses a stable idempotencyKey so token-svc dedupes already-recorded seqs on
+      // the next attempt — only the failed seqs incur real work.
+      if (allSeqsSucceeded && lastEventId) {
         // Org-scope the writeback (flow_run_vertex_results is tenant-scoped). A bare
         // PK-only update is the anti-pattern the MissingOrgFilter guard flags; we
         // already carry the row's organizationId from the SELECT, so include it.

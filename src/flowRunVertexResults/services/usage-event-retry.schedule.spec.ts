@@ -164,6 +164,32 @@ describe('UsageEventRetrySchedule', () => {
     expect(repo.update).not.toHaveBeenCalled();
   });
 
+  it('does NOT write back usageEventId when only some seqs succeed (svc-18-F2 partial-success fix)', async () => {
+    // seq-1 succeeds, seq-2 fails. The old code set usageEventId from seq-1's
+    // response and marked the row complete — silently abandoning seq-2 forever.
+    // The fix: only mark complete when ALL seqs succeed; a partial failure must
+    // leave usageEventId NULL so the next sweep retries the remaining seqs.
+    const row = makeRow({ appliedEventSeqs: ['seq-1', 'seq-2'] });
+    let callN = 0;
+    const tokenSvc: TokenSvcMock = {
+      recordUsageAdmin: (jest.fn() as TokenSvcMock['recordUsageAdmin']).mockImplementation(() => {
+        callN++;
+        if (callN === 1) return Promise.resolve({ id: 'event-ok', replayed: false, costCents: '5', costUsd: '0.00005' });
+        return Promise.reject(new Error('intermittent token-svc failure'));
+      }),
+    };
+    const repo: RepoMock = {
+      query: jest.fn().mockResolvedValue([row]),
+      update: (jest.fn() as RepoMock['update']).mockResolvedValue({ affected: 1 }),
+    };
+    const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc));
+    await sched.sweep();
+    // Both seqs were attempted.
+    expect(tokenSvc.recordUsageAdmin).toHaveBeenCalledTimes(2);
+    // Row must NOT be marked complete — one seq still unrecorded.
+    expect(repo.update).not.toHaveBeenCalled();
+  });
+
   it('falls back to createdAt when usageOccurredAt is null', async () => {
     const row = makeRow({ usageOccurredAt: null, createdAt: new Date('2026-05-21T09:00:00Z') });
     const { sched, tokenSvc } = makeSchedule([row]);
