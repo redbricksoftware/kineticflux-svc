@@ -5,6 +5,7 @@ import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
 import { AssistStreamService, SseSink } from '../../assist/services/assist-stream.service.js';
 import { xmlEscape } from '../../assist/services/canvas-summary.service.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
+import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { proposeConfigUpdateTool } from '../tools/propose-config-update.tool.js';
 import { buildComponentSystemPrompt } from '../prompts/component-system-prompt.template.js';
 
@@ -88,6 +89,7 @@ export class ComponentAssistService {
     @Inject('ComponentAIMetadataService')
     private readonly componentAiMetadataService: ComponentAIMetadataServiceLike,
     private readonly assistConfig: AssistConfigService,
+    private readonly budgetGate: BudgetGate,
   ) {}
 
   /** Test seam — inject a mocked client. NEVER call from production paths. */
@@ -109,7 +111,7 @@ export class ComponentAssistService {
     return this.testClient ?? new Anthropic({ apiKey, ...(baseUrl ? { baseURL: baseUrl } : {}) });
   }
 
-  private async resolveOrThrow(orgId: string): Promise<{ modelId: string; apiKey: string; baseUrl: string | null }> {
+  private async resolveOrThrow(orgId: string): Promise<{ modelId: string; apiKey: string; baseUrl: string | null; source: 'user' | 'org' | 'platform' }> {
     const r = await this.assistConfig.resolveForOrg(orgId);
     if (r.status === 'DISABLED') {
       throw new ForbiddenException({ code: 'assist_disabled', message: 'Assist is disabled for this organization.' });
@@ -118,7 +120,7 @@ export class ComponentAssistService {
       const code = r.reason === 'platform_key_not_set' ? 'assist_platform_not_configured' : 'assist_org_not_configured';
       throw new ServiceUnavailableException({ code, message: 'Assist is not configured.' });
     }
-    return { modelId: r.modelId, apiKey: r.apiKey, baseUrl: r.baseUrl ?? null };
+    return { modelId: r.modelId, apiKey: r.apiKey, baseUrl: r.baseUrl ?? null, source: r.source };
   }
 
   async stream$(orgId: string, flowId: string, vertexId: string, userPrompt: string, sink: SseSink): Promise<void> {
@@ -181,8 +183,18 @@ export class ComponentAssistService {
     // before headers are flushed so the controller surfaces a proper HTTP
     // status, matching the panel surface).
     const resolved = await this.resolveOrThrow(orgId);
+
+    // SECURITY (XC-dos-limits-F1): apply the same per-org budget gate as the
+    // panel Assist path. User-funded (BYO-key) turns bypass the cap because the
+    // org is paying the provider directly — same policy as assist.service.ts T4.
+    // Platform/org-funded turns must not bypass the org budget cap via the
+    // popover (defeating the cost-control guarantee for non-AI flows).
+    if (resolved.source !== 'user') {
+      await this.budgetGate.assertCanProceed(orgId);
+    }
+
     const anthropic = await this.buildClient(resolved.apiKey, resolved.baseUrl);
-    this.logger.debug(`stream$ org=${orgId} flow=${flowId} vertex=${vertexId} component=${componentId} model=${resolved.modelId} prompt="${userPrompt.slice(0, 200)}"`);
+    this.logger.debug(`stream$ org=${orgId} flow=${flowId} vertex=${vertexId} component=${componentId} model=${resolved.modelId} source=${resolved.source} prompt="${userPrompt.slice(0, 200)}"`);
 
     const messageId = uuidv7();
     const validFieldNames = manifest.inputs.map((i) => i.name);

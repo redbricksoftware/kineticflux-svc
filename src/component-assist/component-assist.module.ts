@@ -8,11 +8,14 @@ import { FlowsModule } from '../flows/flows.module.js';
 import { FlowService } from '../flows/services/flow.service.js';
 import { AssistModule } from '../assist/assist.module.js';
 import { AssistConfigModule } from '../assist-config/assist-config.module.js';
+import { BudgetModule } from '../budget/budget.module.js';
 import { ComponentAssistController } from './controllers/component-assist.controller.js';
 import { ComponentAssistService } from './services/component-assist.service.js';
 
 @Module({
-  imports: [AuthModule, ComponentsModule, ComponentAIMetadataModule, FlowsModule, AssistModule, AssistConfigModule],
+  // SECURITY (XC-dos-limits-F1): BudgetModule added so ComponentAssistService
+  // can enforce the per-org LLM budget cap on platform/org-funded popover calls.
+  imports: [AuthModule, ComponentsModule, ComponentAIMetadataModule, FlowsModule, AssistModule, AssistConfigModule, BudgetModule],
   controllers: [ComponentAssistController],
   // String-token bindings re-declared locally so this module is self-sufficient.
   // AssistModule has identical bindings for AssistService, but Nest doesn't

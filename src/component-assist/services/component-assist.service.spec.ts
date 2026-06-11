@@ -2,6 +2,7 @@ import { jest as jestEsm } from '@jest/globals';
 import { ForbiddenException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { AssistStreamService } from '../../assist/services/assist-stream.service.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
+import type { BudgetGate } from '../../budget/services/budgetGate.service.js';
 
 // ── ESM mock: assertPublicUrlAsync from shared-dto/network ───────────────────
 // buildClient awaits this guard before constructing the Anthropic client so an
@@ -77,8 +78,16 @@ describe('ComponentAssistService', () => {
       provider: 'ANTHROPIC',
       modelId: 'claude-opus-4-7',
       apiKey: 'sk-test',
+      // XC-dos-limits-F1: source field required by the budget-gate check.
+      // Default to 'org' so tests exercise the budget gate path.
+      source: 'org',
     }),
   } as unknown as AssistConfigService;
+
+  // XC-dos-limits-F1: default budget gate mock that passes (assertCanProceed resolves).
+  const passingBudget = {
+    assertCanProceed: jest.fn().mockResolvedValue(undefined),
+  } as unknown as BudgetGate;
 
   function fakeSink() {
     const events: Array<{ type: string; [k: string]: unknown }> = [];
@@ -98,7 +107,7 @@ describe('ComponentAssistService', () => {
 
   it('emits a valid proposal on first attempt when patch fields match manifest', async () => {
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget);
 
     const anth = {
       messages: {
@@ -136,7 +145,7 @@ describe('ComponentAssistService', () => {
     // content_block_delta. The dispatcher must accumulate and parse those
     // chunks at content_block_stop.
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget);
 
     const fullJson = JSON.stringify({ patch: { url: 'https://example.com' }, rationale: 'docs' });
     const half = Math.floor(fullJson.length / 2);
@@ -174,7 +183,7 @@ describe('ComponentAssistService', () => {
 
   it('retries once on invalid field name and surfaces error on second failure', async () => {
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget);
 
     const anth = {
       messages: {
@@ -233,7 +242,7 @@ describe('ComponentAssistService', () => {
     // MAX_VALIDATION_RETRIES times. After exhausting retries, an error event
     // is emitted (code: 'invalid_proposal').
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget);
 
     const anth = {
       messages: {
@@ -266,7 +275,7 @@ describe('ComponentAssistService', () => {
     const disabledManifest = { ...enabledManifest, assistEnabled: false };
     const componentsDisabled = { listManifests: () => [disabledManifest] };
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsDisabled, ai, okConfig);
+    const svc = new ComponentAssistService(stream, flows, componentsDisabled, ai, okConfig, passingBudget);
 
     const sink = fakeSink();
     await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'x', sink)).rejects.toThrow(NotFoundException);
@@ -277,7 +286,7 @@ describe('ComponentAssistService', () => {
       resolveForOrg: jest.fn().mockResolvedValue({ status: 'DISABLED' }),
     } as unknown as AssistConfigService;
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, disabledConfig);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, disabledConfig, passingBudget);
 
     const sink = fakeSink();
     await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', sink)).rejects.toThrow(ForbiddenException);
@@ -288,7 +297,7 @@ describe('ComponentAssistService', () => {
       resolveForOrg: jest.fn().mockResolvedValue({ status: 'NOT_CONFIGURED', reason: 'platform_key_not_set' }),
     } as unknown as AssistConfigService;
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, unconfigured);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, unconfigured, passingBudget);
 
     const sink = fakeSink();
     await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', sink)).rejects.toThrow(ServiceUnavailableException);
@@ -302,10 +311,11 @@ describe('ComponentAssistService', () => {
         modelId: 'llama3',
         apiKey: 'sk-test',
         baseUrl: 'http://ollama.example.com:11434',
+        source: 'platform',
       }),
     } as unknown as AssistConfigService;
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, ollamaConfig);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, ollamaConfig, passingBudget);
 
     const anth = {
       messages: {
@@ -336,10 +346,11 @@ describe('ComponentAssistService', () => {
         modelId: 'llama3',
         apiKey: 'sk-test',
         baseUrl: 'http://169.254.169.254/',
+        source: 'platform',
       }),
     } as unknown as AssistConfigService;
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, metadataConfig);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, metadataConfig, passingBudget);
 
     const anth = { messages: { stream: jest.fn() } };
     svc.setAnthropicClientForTest(anth);
@@ -347,6 +358,123 @@ describe('ComponentAssistService', () => {
     const sink = fakeSink();
     await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', sink)).rejects.toThrow('host not allowed');
     // The guard threw before the LLM stream was ever invoked.
+    expect(anth.messages.stream).not.toHaveBeenCalled();
+  });
+
+  // ── XC-dos-limits-F1: budget gate coverage ────────────────────────────────
+
+  it('XC-dos-limits-F1: calls budgetGate.assertCanProceed for org-funded source before LLM call', async () => {
+    const orgFundedConfig = {
+      resolveForOrg: jest.fn().mockResolvedValue({
+        status: 'OK',
+        provider: 'ANTHROPIC',
+        modelId: 'claude-opus-4-7',
+        apiKey: 'sk-test',
+        source: 'org',
+      }),
+    } as unknown as AssistConfigService;
+    const budgetMock = { assertCanProceed: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
+    const stream = new AssistStreamService();
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, orgFundedConfig, budgetMock);
+    const anth = {
+      messages: {
+        stream: jest.fn().mockReturnValue(
+          asyncIter([
+            {
+              type: 'content_block_start',
+              content_block: { type: 'tool_use', id: 'tu-1', name: 'propose_config_update', input: { patch: { url: 'x' }, rationale: 'r' } },
+            },
+          ]),
+        ),
+      },
+    };
+    svc.setAnthropicClientForTest(anth);
+    await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
+    expect(budgetMock.assertCanProceed).toHaveBeenCalledWith('org-1');
+  });
+
+  it('XC-dos-limits-F1: calls budgetGate.assertCanProceed for platform-funded source', async () => {
+    const platformFundedConfig = {
+      resolveForOrg: jest.fn().mockResolvedValue({
+        status: 'OK',
+        provider: 'ANTHROPIC',
+        modelId: 'claude-opus-4-7',
+        apiKey: 'sk-test',
+        source: 'platform',
+      }),
+    } as unknown as AssistConfigService;
+    const budgetMock = { assertCanProceed: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
+    const stream = new AssistStreamService();
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, platformFundedConfig, budgetMock);
+    const anth = {
+      messages: {
+        stream: jest.fn().mockReturnValue(
+          asyncIter([
+            {
+              type: 'content_block_start',
+              content_block: { type: 'tool_use', id: 'tu-1', name: 'propose_config_update', input: { patch: { url: 'x' }, rationale: 'r' } },
+            },
+          ]),
+        ),
+      },
+    };
+    svc.setAnthropicClientForTest(anth);
+    await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
+    expect(budgetMock.assertCanProceed).toHaveBeenCalledWith('org-1');
+  });
+
+  it('XC-dos-limits-F1: skips budgetGate.assertCanProceed for user-funded (BYO-key) source', async () => {
+    const userFundedConfig = {
+      resolveForOrg: jest.fn().mockResolvedValue({
+        status: 'OK',
+        provider: 'ANTHROPIC',
+        modelId: 'claude-opus-4-7',
+        apiKey: 'sk-byo',
+        source: 'user',
+      }),
+    } as unknown as AssistConfigService;
+    const budgetMock = { assertCanProceed: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
+    const stream = new AssistStreamService();
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, userFundedConfig, budgetMock);
+    const anth = {
+      messages: {
+        stream: jest.fn().mockReturnValue(
+          asyncIter([
+            {
+              type: 'content_block_start',
+              content_block: { type: 'tool_use', id: 'tu-1', name: 'propose_config_update', input: { patch: { url: 'x' }, rationale: 'r' } },
+            },
+          ]),
+        ),
+      },
+    };
+    svc.setAnthropicClientForTest(anth);
+    await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
+    // User-funded: budget gate must NOT be consulted (T4 policy).
+    expect(budgetMock.assertCanProceed).not.toHaveBeenCalled();
+  });
+
+  it('XC-dos-limits-F1: propagates BudgetExceededException from assertCanProceed before LLM call', async () => {
+    const { BudgetExceededException } = await import('../../budget/exceptions/budgetExceeded.exception.js');
+    const { TokenBudgetBlockerENUM } = await import('@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum');
+    const blockedBudget = {
+      assertCanProceed: jest.fn().mockRejectedValue(
+        new BudgetExceededException({
+          code: 'BUDGET_EXCEEDED',
+          blockedBy: TokenBudgetBlockerENUM.MONTH,
+          remaining: { day: null, week: null, month: '0', year: null },
+          cap: { day: null, week: null, month: '10000', year: null },
+          currency: 'USD',
+          message: 'Budget cap reached',
+        }),
+      ),
+    } as unknown as BudgetGate;
+    const stream = new AssistStreamService();
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, blockedBudget);
+    const anth = { messages: { stream: jest.fn() } };
+    svc.setAnthropicClientForTest(anth);
+    await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink())).rejects.toBeInstanceOf(BudgetExceededException);
+    // LLM stream must never be invoked when the org is over budget.
     expect(anth.messages.stream).not.toHaveBeenCalled();
   });
 });
