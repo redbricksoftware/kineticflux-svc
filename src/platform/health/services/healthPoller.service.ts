@@ -43,7 +43,10 @@ export class HealthPollerService {
   async runOnce(): Promise<void> {
     // Multi-pod safe: only the leader runs the probes this tick; the lock
     // auto-expires after LOCK_TTL_MS so a crashed leader doesn't wedge polling.
-    const acquired = await this.leaderLock.acquire(LOCK_NAME, LOCK_TTL_MS);
+    // Treat a Redis rejection the same as "not acquired" — skip this tick.
+    // RedisLeaderLockService docs: callers MUST .catch(() => false) so a Redis
+    // outage doesn't flood the process with unhandled rejections (svc-26-F1).
+    const acquired = await this.leaderLock.acquire(LOCK_NAME, LOCK_TTL_MS).catch(() => false);
     if (!acquired) return;
     const probes = this.registry.all();
     const results = await Promise.all(

@@ -88,4 +88,20 @@ describe('HealthPollerService', () => {
 
     jest.useRealTimers();
   });
+
+  it('skips the cycle without throwing when the leader lock rejects (Redis outage — svc-26-F1)', async () => {
+    // acquire() rejects — must be caught and treated as "not leader" (skip tick),
+    // not as an unhandled rejection that could crash the process.
+    const lock: LeaderLockMock = {
+      acquire: jest.fn().mockRejectedValue(new Error('Redis ECONNREFUSED')),
+      release: jest.fn(),
+    };
+    const probe = fakeProbe('a', 'up');
+    const registry = new HealthProbeRegistry([probe]);
+    const svc = new HealthPollerService(registry, state as unknown as HealthStateService, writer as unknown as HealthTransitionWriterService, lock as unknown as RedisLeaderLockService);
+
+    // Must not throw — a Redis outage during the cron tick must be silent.
+    await expect(svc.runOnce()).resolves.toBeUndefined();
+    expect((probe as unknown as { probe: jest.Mock }).probe).not.toHaveBeenCalled();
+  });
 });
