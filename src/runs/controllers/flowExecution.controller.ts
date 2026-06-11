@@ -1,5 +1,5 @@
 import { Body, Controller, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
-import { ApiBadRequestResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNotFoundResponse, ApiOperation, ApiParam, ApiProperty, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { ApiBadRequestResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNotFoundResponse, ApiOperation, ApiParam, ApiProperty, ApiTags, ApiTooManyRequestsResponse, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { FlowRun, PermissionENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { VertexRunResult } from '@kineticflux/runner';
 import { CurrentUser } from '../../auth/decorators/user.decorator.js';
@@ -7,6 +7,7 @@ import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { OrgRunRateLimitGuard } from '../guards/org-run-rate-limit.guard.js';
 import { EnqueueRunRequestDTO } from '../dto/enqueueRun.dto.js';
 import { RunVertexRequestDTO } from '../dto/runVertex.dto.js';
 import { RunsEnqueueService } from '../services/runsEnqueue.service.js';
@@ -39,6 +40,11 @@ export class FlowExecutionController {
   ) {}
 
   @Post('runs')
+  // SECURITY (XC-dos-limits-F3): per-org Redis token-bucket guard runs before
+  // any DB or queue work. Caps run enqueue depth at ORG_RUN_RATE_LIMIT_PER_MIN
+  // (default 60/min) regardless of AI/non-AI content, closing the queue-flood
+  // DoS vector for authenticated FLOW_EXECUTE holders.
+  @UseGuards(OrgRunRateLimitGuard)
   @ApiOperation({
     summary: 'Enqueue a flow run',
     description: 'Snapshots the flow graph and enqueues a new run. Returns immediately with the new flowRunId; subscribe to GET /runs/:id/events for status. Emits run.enqueued. Requires FLOW_EXECUTE.',
@@ -48,6 +54,7 @@ export class FlowExecutionController {
   @ApiCreatedResponse({ type: EnqueuedRunResponseDTO, description: 'The newly-enqueued flow run.' })
   @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
   @ApiNotFoundResponse({ description: 'Flow not found in this organization or no published version when mode=prod.' })
+  @ApiTooManyRequestsResponse({ description: 'Per-org enqueue rate limit exceeded (ORG_RUN_RATE_LIMIT_EXCEEDED).' })
   async runFlow(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: EnqueueRunRequestDTO, @CurrentUser() user: RequestUser): Promise<{ flowRunId: string }> {
     const run: FlowRun = await this.enqueue.enqueue({
       organizationId: orgId,

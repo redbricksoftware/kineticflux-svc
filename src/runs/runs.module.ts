@@ -1,12 +1,15 @@
 import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { Redis } from 'ioredis';
 import { Flow, FlowRun, FlowVersion, Organization } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { ArtifactsModule } from '../artifacts/artifacts.module.js';
 import { BudgetModule } from '../budget/budget.module.js';
 import { InternalRunnerGuard } from '../artifacts/guards/internal-runner.guard.js';
+import { IB_REDIS_CLIENT } from '../runEvents/services/runEvents.service.js';
+import { OrgRunRateLimitGuard } from './guards/org-run-rate-limit.guard.js';
 import { FlowExecutionController } from './controllers/flowExecution.controller.js';
 import { FlowLatestVertexOutputController } from './controllers/flowLatestVertexOutput.controller.js';
 import { FlowPartialRunController } from './controllers/flowPartialRun.controller.js';
@@ -27,7 +30,28 @@ const ENTITIES = [Flow, FlowRun, FlowVersion, Organization];
 
 @Module({
   imports: [AuthModule, ArtifactsModule, BudgetModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' })],
-  providers: [KFEventEmitterV2, InternalRunnerGuard, RunsEnqueueService, RunsRerunService, RunsBulkRerunService, RunsCancelService, RunsQueryService, RunsReconcilerService, VertexRunService, RunInspectorService],
+  providers: [
+    KFEventEmitterV2,
+    InternalRunnerGuard,
+    OrgRunRateLimitGuard,
+    RunsEnqueueService,
+    RunsRerunService,
+    RunsBulkRerunService,
+    RunsCancelService,
+    RunsQueryService,
+    RunsReconcilerService,
+    VertexRunService,
+    RunInspectorService,
+    // Redis client for OrgRunRateLimitGuard (XC-dos-limits-F3).
+    {
+      provide: IB_REDIS_CLIENT,
+      useFactory: () =>
+        new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379', {
+          maxRetriesPerRequest: null,
+          enableReadyCheck: false,
+        }),
+    },
+  ],
   exports: [RunsEnqueueService, RunsRerunService, RunsBulkRerunService, RunsCancelService, RunsQueryService, VertexRunService, RunInspectorService],
   controllers: [FlowExecutionController, FlowPartialRunController, InternalRunOwnerController, InternalRunTerminalController, RunsController, RunInspectorController, FlowLatestVertexOutputController],
 })

@@ -3,6 +3,7 @@ import { RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { VertexRunResult } from '@kineticflux/runner';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { OrgRunRateLimitGuard } from '../guards/org-run-rate-limit.guard.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { RunsEnqueueService } from '../services/runsEnqueue.service.js';
 import { VertexRunService } from '../services/vertexRun.service.js';
@@ -29,6 +30,8 @@ describe('FlowExecutionController', () => {
       .overrideGuard(AccessTokenGuard)
       .useValue({ canActivate: () => true })
       .overrideGuard(PermissionsRESTGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(OrgRunRateLimitGuard)
       .useValue({ canActivate: () => true })
       .compile();
 
