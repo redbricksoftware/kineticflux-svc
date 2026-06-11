@@ -70,18 +70,31 @@ describe('MarketoTokenService', () => {
   });
 
   describe('testCredentials redaction', () => {
-    it('fully redacts a secret appearing multiple times in the failure reason', async () => {
-      const repeated = 'sec-REPEAT-1';
-      // Mint fails with a message echoing the secret twice — the safeMsg branch
-      // must redact EVERY occurrence (split/join, not replace).
-      fetchSpy.mockResolvedValueOnce(fetchJson(400, { error: `bad ${repeated} and ${repeated} again`, error_description: '' }));
+    it('XC-secrets-F2: error_description is NOT included in the user-facing failure reason', async () => {
+      const sensitiveVendorText = 'client_secret=sec-REPEAT-1 is invalid for this account';
+      fetchSpy.mockResolvedValueOnce(fetchJson(400, { error: 'invalid_client', error_description: sensitiveVendorText }));
 
-      const result = await service.testCredentials(MUNCHKIN, CLIENT_ID, repeated);
+      const result = await service.testCredentials(MUNCHKIN, CLIENT_ID, 'sec-REPEAT-1');
 
       expect(result.ok).toBe(false);
       if (!result.ok) {
-        expect(result.reason).not.toContain(repeated);
-        expect(result.reason.match(/\[REDACTED\]/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+        // The vendor's error_description must NOT reach the user-facing reason.
+        expect(result.reason).not.toContain(sensitiveVendorText);
+        expect(result.reason).not.toContain('sec-REPEAT-1');
+        // The message is a safe, actionable string.
+        expect(result.reason).toMatch(/HTTP 400/i);
+      }
+    });
+
+    it('returns a non-ok result with a safe reason when token mint fails', async () => {
+      fetchSpy.mockResolvedValueOnce(fetchJson(401, { error: 'unauthorized', error_description: 'internal_id=12345' }));
+
+      const result = await service.testCredentials(MUNCHKIN, CLIENT_ID, CLIENT_SECRET);
+
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.reason).not.toContain('internal_id');
+        expect(result.reason).toMatch(/HTTP 401/i);
       }
     });
   });

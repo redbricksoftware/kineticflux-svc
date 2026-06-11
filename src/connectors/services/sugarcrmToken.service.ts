@@ -85,21 +85,25 @@ export class SugarcrmTokenService {
     }
 
     if (!resp.ok) {
+      // Log vendor error_description server-side only (XC-secrets-F2: never
+      // interpolate attacker-influenceable provider text into user-facing errors).
       const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const error = typeof body.error === 'string' ? body.error : undefined;
       const errorMsg = typeof body.error_message === 'string' ? body.error_message : undefined;
+      this.logger.warn(`SugarcrmTokenService: HTTP ${resp.status}${error ? ` (${error})` : ''}${errorDesc ? `: ${errorDesc}` : ''}${errorMsg ? `: ${errorMsg}` : ''}`);
 
       if (resp.status === 401 || (resp.status === 400 && (error === 'invalid_grant' || error === 'invalid_client' || error === 'need_login'))) {
-        throw new BadRequestException(`SugarCRM credentials are invalid — verify the instance URL, username, and password.` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : '') + (errorMsg ? `: ${errorMsg}` : ''));
+        throw new BadRequestException(`SugarCRM credentials are invalid — verify the instance URL, username, and password.`);
       }
 
-      throw new BadRequestException(`SugarCRM token endpoint returned HTTP ${resp.status}` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : '') + (errorMsg ? `: ${errorMsg}` : ''));
+      throw new BadRequestException(`SugarCRM token endpoint returned HTTP ${resp.status} — verify your credentials and try again.`);
     }
 
     if (typeof body.access_token !== 'string' || !body.access_token) {
       const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const error = typeof body.error === 'string' ? body.error : undefined;
-      throw new BadRequestException(`SugarCRM token response missing access_token` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
+      this.logger.warn(`SugarcrmTokenService: token response missing access_token${error ? ` (${error})` : ''}${errorDesc ? `: ${errorDesc}` : ''}`);
+      throw new BadRequestException(`SugarCRM token response missing access_token`);
     }
 
     return body.access_token;

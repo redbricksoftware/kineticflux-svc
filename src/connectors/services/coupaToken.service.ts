@@ -83,24 +83,28 @@ export class CoupaTokenService {
     }
 
     if (!resp.ok) {
+      // Log vendor error_description server-side only (XC-secrets-F2: never
+      // interpolate attacker-influenceable provider text into user-facing errors).
       const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const error = typeof body.error === 'string' ? body.error : undefined;
+      this.logger.warn(`CoupaTokenService: HTTP ${resp.status}${error ? ` (${error})` : ''}${errorDesc ? `: ${errorDesc}` : ''} for instance="${instanceName}"`);
 
       if (resp.status === 401 || resp.status === 403) {
-        throw new Error(`Coupa credentials are invalid — verify the Instance Name, Client ID, and Client Secret are correct.` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
+        throw new Error(`Coupa credentials are invalid — verify the Instance Name, Client ID, and Client Secret are correct.`);
       }
 
       if (resp.status >= 500) {
-        throw new Error(`Cannot reach Coupa at instance "${instanceName}" — verify the instance subdomain and try again.` + (error ? ` (${error})` : ''));
+        throw new Error(`Cannot reach Coupa at instance "${instanceName}" — verify the instance subdomain and try again.`);
       }
 
-      throw new Error(`Coupa token endpoint returned HTTP ${resp.status}` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
+      throw new Error(`Coupa token endpoint returned HTTP ${resp.status} — verify your credentials and try again.`);
     }
 
     if (typeof body.access_token !== 'string' || !body.access_token) {
       const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const error = typeof body.error === 'string' ? body.error : undefined;
-      throw new Error(`Coupa token response missing access_token` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
+      this.logger.warn(`CoupaTokenService: token response missing access_token${error ? ` (${error})` : ''}${errorDesc ? `: ${errorDesc}` : ''}`);
+      throw new Error(`Coupa token response missing access_token`);
     }
 
     return body.access_token;

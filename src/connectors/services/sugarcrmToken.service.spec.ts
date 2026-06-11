@@ -139,20 +139,21 @@ describe('SugarcrmTokenService', () => {
       }
     });
 
-    it('fully redacts a secret that appears multiple times in the error message', async () => {
-      const repeatedSecret = 'pw-REPEAT-xyz';
-      // Force a non-"invalid" message that echoes the password twice so the
-      // reason falls through to the raw safeMsg branch (not the canned
-      // "authentication failed" string) — proving full multi-occurrence redaction.
-      fetchSpy.mockResolvedValueOnce(fetchJson(500, { error_message: `boom ${repeatedSecret} mid ${repeatedSecret} end` }));
+    it('XC-secrets-F2: vendor error_message is NOT included in the user-facing reason', async () => {
+      const sensitiveVendorText = 'pw-REPEAT-xyz is invalid for tenant sugarcrm-xyz.example.com';
+      // The vendor echoes sensitive text in error_message — after our fix this
+      // must never reach the user-facing reason string.
+      fetchSpy.mockResolvedValueOnce(fetchJson(500, { error_message: sensitiveVendorText }));
 
-      const result = await service.testCredentials(MOCK_INSTANCE_URL, MOCK_USERNAME, repeatedSecret, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET);
+      const result = await service.testCredentials(MOCK_INSTANCE_URL, MOCK_USERNAME, MOCK_PASSWORD, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET);
 
       expect(result.ok).toBe(false);
       if (!result.ok) {
-        expect(result.reason).not.toContain(repeatedSecret);
-        // Both occurrences replaced, not just the first.
-        expect(result.reason.match(/\[REDACTED\]/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+        // Vendor error_message must NOT appear in the reason.
+        expect(result.reason).not.toContain(sensitiveVendorText);
+        expect(result.reason).not.toContain('pw-REPEAT-xyz');
+        // The reason should be a safe, actionable string.
+        expect(result.reason).toMatch(/HTTP 500/i);
       }
     });
   });

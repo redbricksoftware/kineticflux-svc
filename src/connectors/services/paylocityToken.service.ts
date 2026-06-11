@@ -62,20 +62,24 @@ export class PaylocityTokenService {
     }
 
     if (!resp.ok) {
+      // Log vendor error_description server-side only (XC-secrets-F2: never
+      // interpolate attacker-influenceable provider text into user-facing errors).
       const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const error = typeof body.error === 'string' ? body.error : undefined;
+      this.logger.warn(`PaylocityTokenService: HTTP ${resp.status}${error ? ` (${error})` : ''}${errorDesc ? `: ${errorDesc}` : ''}`);
 
       if (resp.status === 401) {
-        throw new Error(`Paylocity credentials are invalid — verify that the Client ID and Client Secret are correct and that the WebLinkAPI scope is enabled.` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
+        throw new Error(`Paylocity credentials are invalid — verify that the Client ID and Client Secret are correct and that the WebLinkAPI scope is enabled.`);
       }
 
-      throw new Error(`Paylocity token endpoint returned HTTP ${resp.status}` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
+      throw new Error(`Paylocity token endpoint returned HTTP ${resp.status} — verify your credentials and try again.`);
     }
 
     if (typeof body.access_token !== 'string' || !body.access_token) {
       const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const error = typeof body.error === 'string' ? body.error : undefined;
-      throw new Error(`Paylocity token response missing access_token` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
+      this.logger.warn(`PaylocityTokenService: token response missing access_token${error ? ` (${error})` : ''}${errorDesc ? `: ${errorDesc}` : ''}`);
+      throw new Error(`Paylocity token response missing access_token`);
     }
 
     return body.access_token;

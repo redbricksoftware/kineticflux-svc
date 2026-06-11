@@ -106,25 +106,29 @@ export class OneloginTokenService {
     }
 
     if (!resp.ok) {
+      // Log vendor error_description server-side only (XC-secrets-F2: never
+      // interpolate attacker-influenceable provider text into user-facing errors).
       const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const error = typeof body.error === 'string' ? body.error : undefined;
       const name = typeof body.name === 'string' ? body.name : undefined;
+      this.logger.warn(`OneloginTokenService: HTTP ${resp.status}${name ? ` (${name})` : ''}${error ? ` (${error})` : ''}${errorDesc ? `: ${errorDesc}` : ''}`);
 
       if (resp.status === 401 || resp.status === 403) {
-        throw new Error(`OneLogin credentials are invalid — verify the Subdomain, Client ID, and Client Secret are correct.` + (name ? ` (${name})` : '') + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
+        throw new Error(`OneLogin credentials are invalid — verify the Subdomain, Client ID, and Client Secret are correct.`);
       }
 
       if (resp.status >= 500) {
-        throw new Error(`Cannot reach OneLogin at subdomain "${subdomain}" — verify the subdomain and try again.` + (error ? ` (${error})` : ''));
+        throw new Error(`Cannot reach OneLogin at subdomain "${subdomain}" — verify the subdomain and try again.`);
       }
 
-      throw new Error(`OneLogin token endpoint returned HTTP ${resp.status}` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
+      throw new Error(`OneLogin token endpoint returned HTTP ${resp.status} — verify your credentials and try again.`);
     }
 
     if (typeof body.access_token !== 'string' || !body.access_token) {
       const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const error = typeof body.error === 'string' ? body.error : undefined;
-      throw new Error(`OneLogin token response missing access_token` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
+      this.logger.warn(`OneloginTokenService: token response missing access_token${error ? ` (${error})` : ''}${errorDesc ? `: ${errorDesc}` : ''}`);
+      throw new Error(`OneLogin token response missing access_token`);
     }
 
     return body.access_token;

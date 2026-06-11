@@ -61,20 +61,24 @@ export class CventTokenService {
     }
 
     if (!resp.ok) {
+      // Log vendor error_description server-side only (XC-secrets-F2: never
+      // interpolate attacker-influenceable provider text into user-facing errors).
       const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const error = typeof body.error === 'string' ? body.error : undefined;
+      this.logger.warn(`CventTokenService: HTTP ${resp.status}${error ? ` (${error})` : ''}${errorDesc ? `: ${errorDesc}` : ''}`);
 
       if (resp.status === 401 || (resp.status === 400 && error === 'invalid_grant')) {
-        throw new Error(`Cvent credentials are invalid — verify that the Client ID and Client Secret are correct.` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
+        throw new Error(`Cvent credentials are invalid — verify that the Client ID and Client Secret are correct.`);
       }
 
-      throw new Error(`Cvent token endpoint returned HTTP ${resp.status}` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
+      throw new Error(`Cvent token endpoint returned HTTP ${resp.status} — verify your credentials and try again.`);
     }
 
     if (typeof body.access_token !== 'string' || !body.access_token) {
       const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const error = typeof body.error === 'string' ? body.error : undefined;
-      throw new Error(`Cvent token response missing access_token` + (error ? ` (${error})` : '') + (errorDesc ? `: ${errorDesc}` : ''));
+      this.logger.warn(`CventTokenService: token response missing access_token${error ? ` (${error})` : ''}${errorDesc ? `: ${errorDesc}` : ''}`);
+      throw new Error(`Cvent token response missing access_token`);
     }
 
     return body.access_token;

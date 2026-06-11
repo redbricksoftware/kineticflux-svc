@@ -63,14 +63,17 @@ export class PaypalTokenService {
     }
 
     if (!resp.ok) {
-      // Extract user-facing error message from PayPal OAuth2 error response.
-      // { error: 'invalid_client', error_description: '...' }
-      const errorDesc = body != null && typeof body === 'object' && 'error_description' in (body as Record<string, unknown>) ? String((body as Record<string, unknown>).error_description) : `HTTP ${resp.status}`;
+      // Log vendor error_description server-side only (XC-secrets-F2: never
+      // interpolate attacker-influenceable provider text into user-facing errors).
+      const bodyObj = body != null && typeof body === 'object' ? (body as Record<string, unknown>) : {};
+      const errorDesc = typeof bodyObj.error_description === 'string' ? bodyObj.error_description : undefined;
+      const errorCode = typeof bodyObj.error === 'string' ? bodyObj.error : undefined;
+      this.logger.warn(`PaypalTokenService: HTTP ${resp.status}${errorCode ? ` (${errorCode})` : ''}${errorDesc ? `: ${errorDesc}` : ''} for environment=${environment}`);
 
       if (resp.status === 401) {
-        throw new BadRequestException(`PayPal credentials are invalid — verify that the client ID and client secret match the "${environment}" environment. PayPal error: ${errorDesc}`);
+        throw new BadRequestException(`PayPal credentials are invalid — verify that the client ID and client secret match the "${environment}" environment.`);
       }
-      throw new BadRequestException(`PayPal token endpoint returned an error (${resp.status}): ${errorDesc}`);
+      throw new BadRequestException(`PayPal token endpoint returned an error (${resp.status}) — check your credentials and try again.`);
     }
 
     const tokenBody = body as Record<string, unknown>;
