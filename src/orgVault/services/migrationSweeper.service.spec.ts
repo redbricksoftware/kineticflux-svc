@@ -177,17 +177,24 @@ describe('MigrationSweeperService', () => {
     expect(vaultClient.kvReadVersion).toHaveBeenCalledWith(ref.vaultPath);
     expect(vaultClient.kvRollback).toHaveBeenCalledWith(ref.vaultPath, 2); // prevVersion = 3 - 1
 
-    // DB row set to PHASE1 with cleared wrappedDek and kekVersion. The recovery
-    // UPDATE is org-scoped (PATTERN-ORGSCOPE) so it can never touch another
-    // org's row — the predicate carries organizationId, not just the PK.
+    // DB row set to PHASE1 with wrappedDek and kekVersion explicitly NULLed via
+    // the raw-SQL () => 'NULL' form. TypeORM's update() SKIPS undefined values
+    // (no SET clause emitted), so `undefined` would silently leave the stale
+    // MIGRATING-era values on the row — only the raw-SQL form actually clears
+    // them (svc-22-F1). The predicate carries organizationId for org-scoping.
     expect(secretRefWrite.update).toHaveBeenCalledWith(
       { secretRefId: ref.secretRefId, organizationId: ref.organizationId },
-      {
+      expect.objectContaining({
         migrationState: SecretRefMigrationStateENUM.PHASE1,
-        wrappedDek: undefined,
-        kekVersion: undefined,
-      },
+        // Verify the raw-SQL NULL forms are used, not `undefined`.
+        wrappedDek: expect.any(Function),
+        kekVersion: expect.any(Function),
+      }),
     );
+    // Additionally verify the functions actually produce the NULL literal.
+    const updateCall = (secretRefWrite.update as jest.Mock).mock.calls[0] as [unknown, { wrappedDek: () => string; kekVersion: () => string }];
+    expect(updateCall[1].wrappedDek()).toBe('NULL');
+    expect(updateCall[1].kekVersion()).toBe('NULL');
 
     // Audit log written with MIGRATION_ROLLBACK, SYSTEM actor, succeeded=true
     expect(secretAccessLogWrite.save).toHaveBeenCalledWith(
@@ -249,15 +256,22 @@ describe('MigrationSweeperService', () => {
     // kvRollback must NOT be called when prevVersion would be 0
     expect(vaultClient.kvRollback).not.toHaveBeenCalled();
 
-    // But the DB row is still reset to PHASE1 (org-scoped predicate).
+    // But the DB row is still reset to PHASE1 with wrappedDek/kekVersion cleared.
+    // TypeORM skips `undefined` values in update(), so the fix uses raw-SQL functions
+    // (svc-22-F1: () => 'NULL') which actually NULL the columns instead of skipping them.
     expect(secretRefWrite.update).toHaveBeenCalledWith(
       { secretRefId: ref.secretRefId, organizationId: ref.organizationId },
       expect.objectContaining({
         migrationState: SecretRefMigrationStateENUM.PHASE1,
-        wrappedDek: undefined,
-        kekVersion: undefined,
+        wrappedDek: expect.any(Function),
+        kekVersion: expect.any(Function),
       }),
     );
+    // Verify the raw-SQL functions evaluate to NULL so the columns are actually cleared.
+    const updatePayload = (secretRefWrite.update as jest.Mock).mock.calls[0][1] as Record<string, unknown>;
+    expect(typeof updatePayload.wrappedDek).toBe('function');
+    expect((updatePayload.wrappedDek as () => string)()).toBe('NULL');
+    expect((updatePayload.kekVersion as () => string)()).toBe('NULL');
   });
 
   // -------------------------------------------------------------------------

@@ -106,12 +106,18 @@ export class MigrationSweeperService {
         // secretRefId is a unique PK, a tenant-scoped mutation must carry the
         // organizationId predicate so it can never touch another org's row, and
         // the missing-org-filter guard rejects PK-only writes on tenant tables.
+        // Use the raw-SQL NULL form, not `undefined`.  TypeORM's update()
+        // SKIPS properties whose value is undefined — they are not emitted into
+        // the SET clause — so the columns would stay populated with stale
+        // MIGRATING-era values even after the state is reset to PHASE1.
+        // The orgVault.service.ts migrate-path rollback (orgVault.service.ts
+        // ~1619-1621) uses the same pattern as the correct reference (svc-22-F1).
         await this.secretRefWrite.update(
           { secretRefId: ref.secretRefId, organizationId: ref.organizationId },
           {
             migrationState: SecretRefMigrationStateENUM.PHASE1,
-            wrappedDek: undefined,
-            kekVersion: undefined,
+            wrappedDek: () => 'NULL',
+            kekVersion: () => 'NULL',
           },
         );
 
