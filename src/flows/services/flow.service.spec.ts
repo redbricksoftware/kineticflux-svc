@@ -775,7 +775,7 @@ describe('FlowService.listForOrg', () => {
       triggerSync as unknown as TriggerSyncService,
     );
 
-    const rows = await sut.listForOrg(ORG);
+    const result = await sut.listForOrg(ORG);
 
     // The `select` clause MUST include draftVersionId — otherwise TypeORM
     // returns it as undefined at runtime and componentIds is always [].
@@ -789,8 +789,11 @@ describe('FlowService.listForOrg', () => {
     // XC-org-scoping-F1: the FlowVersion FK-follow MUST include organizationId so
     // the dev/CI MissingOrgFilterGuard doesn't trip and defense-in-depth is held.
     expect(versionRead.findBy).toHaveBeenCalledWith({ flowVersionId: In([DRAFT_VERSION_ID]), organizationId: ORG });
-    expect(rows).toHaveLength(2);
+    // XC-dos-limits-F2: result is now a {items, nextCursor} envelope.
+    expect(result.items).toHaveLength(2);
+    expect(result.nextCursor).toBeNull();
 
+    const rows = result.items;
     const a = rows.find((r) => r.name === 'A')!;
     expect(a.description).toBeNull();
     expect(a.isActive).toBe(true);
@@ -1364,5 +1367,78 @@ describe('FlowService.rebuildBindings event emission', () => {
     expect(where.organizationId).toBe(ORG);
     expect(where.isActive).toBe(true);
     expect(where.secretRefId).toEqual(In([SECRET_REF_ID]));
+  });
+});
+
+// ─── FlowService.listForOrg — pagination (XC-dos-limits-F2) ──────────────────
+
+describe('FlowService.listForOrg pagination (XC-dos-limits-F2)', () => {
+  function makeListBuild(flowRows: Flow[], versions: FlowVersion[] = []) {
+    // Override flowReadRepo.find to return the supplied rows, and
+    // versionRead.findBy to return the supplied versions.
+    const flow = buildFlow();
+    const { sut, flowReadRepo, versionRead } = build(flow);
+    (flowReadRepo.find as jest.Mock).mockResolvedValue(flowRows);
+    (versionRead.findBy as jest.Mock).mockResolvedValue(versions);
+    return { sut, flowReadRepo, versionRead };
+  }
+
+  it('passes take+1 and skip=0 to the repo when no cursor/limit supplied', async () => {
+    const { sut, flowReadRepo } = makeListBuild([]);
+    await sut.listForOrg(ORG);
+    const call = (flowReadRepo.find as jest.Mock).mock.calls[0][0] as { take?: number; skip?: number };
+    expect(call.take).toBe(201); // 200 + 1 (hasMore probe)
+    expect(call.skip).toBe(0);
+  });
+
+  it('caps take at 200 even when caller requests more', async () => {
+    const { sut, flowReadRepo } = makeListBuild([]);
+    await sut.listForOrg(ORG, 9999);
+    const call = (flowReadRepo.find as jest.Mock).mock.calls[0][0] as { take?: number };
+    expect(call.take).toBe(201); // cap=200 + 1
+  });
+
+  it('returns nextCursor=null when result fits in one page', async () => {
+    const row = buildFlow();
+    const { sut } = makeListBuild([row]); // 1 row < take=200+1
+    const result = await sut.listForOrg(ORG);
+    expect(result.nextCursor).toBeNull();
+    expect(result.items).toHaveLength(1);
+  });
+
+  it('returns a nextCursor and trims items when a full page+1 is returned', async () => {
+    // Simulate 3 rows returned when take=3 (limit=2 → take=3 for hasMore probe).
+    const rows = [buildFlow({ flowId: 'id-1' }), buildFlow({ flowId: 'id-2' }), buildFlow({ flowId: 'id-3' })];
+    const { sut } = makeListBuild(rows);
+    const result = await sut.listForOrg(ORG, 2);
+    expect(result.items).toHaveLength(2); // sliced
+    expect(result.nextCursor).not.toBeNull();
+    // The cursor should decode to offset=2 (next page starts at item 2).
+    const decodedOffset = parseInt(Buffer.from(result.nextCursor!, 'base64').toString('utf8'), 10);
+    expect(decodedOffset).toBe(2);
+  });
+
+  it('decodes a supplied cursor into skip offset', async () => {
+    const cursor = Buffer.from('50', 'utf8').toString('base64'); // offset=50
+    const { sut, flowReadRepo } = makeListBuild([]);
+    await sut.listForOrg(ORG, 10, cursor);
+    const call = (flowReadRepo.find as jest.Mock).mock.calls[0][0] as { skip?: number };
+    expect(call.skip).toBe(50);
+  });
+
+  it('org-scopes the FlowVersion findBy call (XC-org-scoping-F1)', async () => {
+    const row = buildFlow();
+    const version = buildVersion();
+    const { sut, versionRead } = makeListBuild([row], [version]);
+    await sut.listForOrg(ORG);
+    const call = (versionRead.findBy as jest.Mock).mock.calls[0][0] as Record<string, unknown>;
+    expect(call.organizationId).toBe(ORG);
+  });
+
+  it('returns empty items and null nextCursor for an org with no flows', async () => {
+    const { sut } = makeListBuild([]);
+    const result = await sut.listForOrg(ORG);
+    expect(result.items).toEqual([]);
+    expect(result.nextCursor).toBeNull();
   });
 });

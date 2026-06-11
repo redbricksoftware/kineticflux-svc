@@ -64,14 +64,21 @@ describe('FlowController', () => {
   });
 
   describe('GET / (list)', () => {
-    it('returns FlowRowDTO[] for the org via FlowService.listForOrg', async () => {
-      const rows = [{ flowId: FLOW_ID, name: 'Test Flow', organizationId: ORG }];
-      service.listForOrg.mockResolvedValueOnce(rows);
+    it('returns {items, nextCursor} envelope for the org via FlowService.listForOrg (XC-dos-limits-F2)', async () => {
+      const envelope = { items: [{ flowId: FLOW_ID, name: 'Test Flow', organizationId: ORG }], nextCursor: null };
+      service.listForOrg.mockResolvedValueOnce(envelope);
 
       const result = await controller.list(ORG);
 
-      expect(service.listForOrg).toHaveBeenCalledWith(ORG);
-      expect(result).toBe(rows);
+      // Default call — no limit or cursor supplied.
+      expect(service.listForOrg).toHaveBeenCalledWith(ORG, undefined, undefined);
+      expect(result).toBe(envelope);
+    });
+
+    it('passes parsed limit and cursor to FlowService.listForOrg', async () => {
+      service.listForOrg.mockResolvedValueOnce({ items: [], nextCursor: null });
+      await controller.list(ORG, '50', 'abc123cursor');
+      expect(service.listForOrg).toHaveBeenCalledWith(ORG, 50, 'abc123cursor');
     });
   });
 

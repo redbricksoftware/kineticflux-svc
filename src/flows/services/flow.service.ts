@@ -163,7 +163,21 @@ export class FlowService {
     await this.update(organizationId, flowId, { data }, actorUserId ?? 'system');
   }
 
-  async listForOrg(organizationId: string): Promise<FlowRowDTO[]> {
+  /**
+   * Lists flows for an org with cursor-based pagination (XC-dos-limits-F2).
+   *
+   * `limit` is capped at MAX_LIST_FLOWS (200) server-side so a large org cannot
+   * force svc to hydrate unbounded rows + FlowVersion JSON blobs in one shot.
+   * `cursor` is a base64-encoded offset (stringified integer) for stable paging;
+   * callers advance by passing the returned `nextCursor` on the next request.
+   * Returns `{ items, nextCursor }` — the same envelope as the runs list.
+   */
+  async listForOrg(organizationId: string, limit?: number, cursor?: string): Promise<{ items: FlowRowDTO[]; nextCursor: string | null }> {
+    const MAX_LIST_FLOWS = 200;
+    const take = Math.min(typeof limit === 'number' && limit > 0 ? limit : MAX_LIST_FLOWS, MAX_LIST_FLOWS);
+    const offset = cursor ? parseInt(Buffer.from(cursor, 'base64').toString('utf8'), 10) : 0;
+    const safeOffset = Number.isFinite(offset) && offset >= 0 ? offset : 0;
+
     const rows = await this.flowReadRepo.find({
       where: { organizationId },
       select: {
@@ -183,10 +197,16 @@ export class FlowService {
         },
       },
       order: { standardFields: { updatedDate: 'DESC' } },
+      take: take + 1, // fetch one extra to detect whether a next page exists
+      skip: safeOffset,
     });
 
-    // Gather draft version IDs to fetch component data
-    const draftVersionIds = rows.map((f) => f.draftVersionId).filter((id): id is string => id != null);
+    const hasMore = rows.length > take;
+    const pageRows = hasMore ? rows.slice(0, take) : rows;
+    const nextCursor = hasMore ? Buffer.from(String(safeOffset + take), 'utf8').toString('base64') : null;
+
+    // Gather draft version IDs to fetch component data (bounded by `take`)
+    const draftVersionIds = pageRows.map((f) => f.draftVersionId).filter((id): id is string => id != null);
 
     const versionMap = new Map<string, FlowVersion>();
     if (draftVersionIds.length > 0) {
@@ -202,7 +222,7 @@ export class FlowService {
       }
     }
 
-    return rows.map((f) => {
+    const items = pageRows.map((f) => {
       const draftVersion = f.draftVersionId ? versionMap.get(f.draftVersionId) : undefined;
       return {
         flowId: f.flowId,
@@ -219,6 +239,8 @@ export class FlowService {
         flowFailureContact: f.flowFailureContact,
       };
     });
+
+    return { items, nextCursor };
   }
 
   /**
