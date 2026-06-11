@@ -3,6 +3,7 @@ import { OnEvent } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { PlatformAuditLog, type PlatformAuditActorRole } from '@kineticflux/shared-dto';
+import { getImpersonationContext } from '../helpers/impersonationContext.als.js';
 
 /**
  * Typed string-or-null extractor. Returns the value only when it is actually a
@@ -103,7 +104,12 @@ export class MutationAuditConsumer {
 
   private async write(row: Omit<Partial<PlatformAuditLog>, 'id' | 'createdAt'>): Promise<void> {
     try {
-      await this.auditWrite.save(row);
+      // Capture the impersonation session from the ALS context if this mutation
+      // was performed by a platform admin impersonating an org user.  KFEventEmitterV2
+      // emits synchronously within the request's call stack, so the ALS store is
+      // still active here.  Mirrors PlatformEventLogService.record() (svc-25-F1).
+      const impersonationSessionId = getImpersonationContext()?.sessionId ?? null;
+      await this.auditWrite.save({ ...row, impersonationSessionId });
     } catch (err) {
       this.log.error('mutation_audit write failed', { action: row.action, err: (err as Error).message });
     }

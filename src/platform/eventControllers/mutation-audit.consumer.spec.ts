@@ -1,6 +1,7 @@
 import { Repository } from 'typeorm';
 import { PlatformAuditLog } from '@kineticflux/shared-dto';
 import { MutationAuditConsumer } from './mutation-audit.consumer.js';
+import { withImpersonationContext } from '../helpers/impersonationContext.als.js';
 
 const SYSTEM_USER = '00000000-0000-0000-0000-000000000000';
 const ORG_A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
@@ -696,6 +697,28 @@ describe('MutationAuditConsumer', () => {
       const { consumer, auditWrite } = build();
       auditWrite.save.mockRejectedValueOnce(new Error('constraint violation'));
       await expect(consumer.onConnectorInstanceCreated({ organizationId: ORG_A, connectorInstanceId: CONNECTOR_ID, actorUserId: ACTOR_ID })).resolves.toBeUndefined();
+    });
+  });
+
+  // ─── impersonation session threading (svc-25-F1) ────────────────────────────
+
+  describe('impersonationSessionId', () => {
+    it('writes impersonationSessionId from the ALS context when a platform admin is impersonating', async () => {
+      const { consumer, auditWrite } = build();
+      const ctx = { sessionId: 'sess-xyz', adminUserId: 'admin-1', effectiveUserId: ACTOR_ID, effectiveOrgId: ORG_A };
+
+      await withImpersonationContext(ctx, () => consumer.onFlowCreated({ organizationId: ORG_A, flowId: FLOW_ID, actorUserId: ACTOR_ID }));
+
+      const row = saved(auditWrite);
+      expect(row.impersonationSessionId).toBe('sess-xyz');
+    });
+
+    it('writes impersonationSessionId = null when no impersonation is active', async () => {
+      const { consumer, auditWrite } = build();
+      // Called outside any ALS scope — no impersonation.
+      await consumer.onFlowCreated({ organizationId: ORG_A, flowId: FLOW_ID, actorUserId: ACTOR_ID });
+      const row = saved(auditWrite);
+      expect(row.impersonationSessionId).toBeNull();
     });
   });
 });
