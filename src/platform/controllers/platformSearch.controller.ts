@@ -38,7 +38,10 @@ export class PlatformSearchController {
     try {
       await this.audit.auditPlatformAction({
         actorUserId: req.user.sub,
-        actorRole: 'PLATFORM_ADMIN',
+        // Use the real platform role populated by PlatformAdminGuard — not a
+        // hard-coded literal. SUPER_ADMIN can reach this handler and must be
+        // recorded accurately for forensic integrity (svc-24-F1).
+        actorRole: req.platformRole,
         action: 'platform.search.executed',
         targetOrgId: null,
         metadata: { q, interpretedAs: out.interpretedAs, resultCount: out.items.length },

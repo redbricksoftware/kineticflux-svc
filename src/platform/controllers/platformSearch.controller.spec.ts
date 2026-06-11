@@ -32,12 +32,20 @@ describe('PlatformSearchController', () => {
   });
 
   it('writes an audit row on every search', async () => {
-    await ctrl.search('acme', undefined, { user: { sub: 'u1' } } as unknown as Parameters<PlatformSearchController['search']>[2]);
+    await ctrl.search('acme', undefined, { user: { sub: 'u1' }, platformRole: 'PLATFORM_ADMIN' } as unknown as Parameters<PlatformSearchController['search']>[2]);
     expect(audit.auditPlatformAction).toHaveBeenCalledWith(expect.objectContaining({ action: 'platform.search.executed' }));
   });
 
   it('degrades quietly if audit-write fails', async () => {
     audit.auditPlatformAction.mockRejectedValueOnce(new Error('audit down'));
-    await expect(ctrl.search('acme', undefined, { user: { sub: 'u1' } } as unknown as Parameters<PlatformSearchController['search']>[2])).resolves.toBeDefined();
+    await expect(ctrl.search('acme', undefined, { user: { sub: 'u1' }, platformRole: 'PLATFORM_ADMIN' } as unknown as Parameters<PlatformSearchController['search']>[2])).resolves.toBeDefined();
+  });
+
+  it('threads req.platformRole into the audit row instead of hard-coded PLATFORM_ADMIN (svc-24-F1)', async () => {
+    // A SUPER_ADMIN performing a cross-org search must be recorded accurately.
+    await ctrl.search('acme', undefined, { user: { sub: 'u2' }, platformRole: 'SUPER_ADMIN' } as unknown as Parameters<PlatformSearchController['search']>[2]);
+    expect(audit.auditPlatformAction).toHaveBeenCalledWith(
+      expect.objectContaining({ actorRole: 'SUPER_ADMIN', actorUserId: 'u2' }),
+    );
   });
 });
