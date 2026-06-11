@@ -386,6 +386,33 @@ describe('AssistConfigService.updateOrgConfig', () => {
     // No ORG_KEY tx for this path.
     expect(dataSource.transaction).not.toHaveBeenCalled();
   });
+
+  it('svc-03-F2: ORG_KEY first-time creation does NOT re-read from read replica for autonomy patch', async () => {
+    // When ORG_KEY creates a brand-new AssistOrgConfig row inside the transaction,
+    // the autonomy patch (if any) must use the just-saved `orgConfig` value rather
+    // than issuing a second orgRepoRead.findOne() — that second read would race
+    // replica lag and could return null for the newly-committed row.
+    const { svc, orgRepoRead } = buildSvc({ currentMode: AssistModeENUM.PLATFORM_KEY, existingOrgConfig: null, existingSecretRef: null });
+
+    // Inject a stub orgConfigRepo.update so the autonomy patch doesn't throw when
+    // it tries to call update() on the null-initialized orgConfigRepo.
+    (svc as unknown as { orgConfigRepo: { update: jest.Mock } }).orgConfigRepo = {
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
+    };
+
+    await svc.updateOrgConfig(orgId, actorUserId, [PermissionENUM.ASSIST_ORG_CONFIGURE], {
+      mode: AssistModeENUM.ORG_KEY,
+      provider: AssistProviderENUM.ANTHROPIC,
+      modelId: 'claude-opus-4-7',
+      apiKey: 'sk-ant-1',
+      autonomyMaxSelfDrivenRuns: 5,
+    });
+
+    // orgRepoRead.findOne should be called only ONCE — for the pre-write "does an
+    // AssistOrgConfig row already exist?" read (before the transaction). It must
+    // NOT be called a second time for the autonomy-patch row-lookup (svc-03-F2).
+    expect(orgRepoRead.findOne).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('AssistConfigService.updateOrgConfig — autonomy overrides (B1)', () => {

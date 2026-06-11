@@ -323,9 +323,18 @@ export class AssistConfigService {
     // B1: persist per-org autonomy overrides (mode-independent). Only when an org
     // config row exists (provider/modelId are NOT NULL, so we cannot create a bare
     // row for PLATFORM_KEY orgs — documented v1 limitation).
+    //
+    // svc-03-F2: do NOT re-read from the read replica here — the ORG_KEY
+    // transaction may have just committed a brand-new AssistOrgConfig row that has
+    // not yet propagated to the replica (replica-lag read-after-write). Instead,
+    // use the `orgConfig` value that is already in scope:
+    //   - If we're in the ORG_KEY branch, `orgConfig` is the just-saved row.
+    //   - If we're in any other mode, `orgConfig` may be null (PLATFORM_KEY orgs
+    //     have no AssistOrgConfig row), in which case we cannot persist autonomy
+    //     caps (documented v1 limitation — same guard as before).
     if (body.autonomyMaxSelfDrivenRuns !== undefined || body.autonomyMaxLoopWallClockMs !== undefined) {
-      const existingRow = await this.orgRepoRead.findOne({ where: { organizationId } });
-      if (existingRow) {
+      const rowForAutonomy = orgConfig ?? (await this.orgRepoRead.findOne({ where: { organizationId } }));
+      if (rowForAutonomy) {
         const patch: { autonomyMaxSelfDrivenRuns?: number | null; autonomyMaxLoopWallClockMs?: number | null } = {};
         if (body.autonomyMaxSelfDrivenRuns !== undefined) patch.autonomyMaxSelfDrivenRuns = body.autonomyMaxSelfDrivenRuns;
         if (body.autonomyMaxLoopWallClockMs !== undefined) patch.autonomyMaxLoopWallClockMs = body.autonomyMaxLoopWallClockMs;
