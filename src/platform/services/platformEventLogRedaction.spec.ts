@@ -51,6 +51,24 @@ describe('defaultRedact', () => {
     expect(SENSITIVE_KEY.test('bearer')).toBe(true);
     expect(SENSITIVE_KEY.test('username')).toBe(false);
   });
+
+  // svc-28-F2: broader coverage for common secret-bearing field names
+  it('SENSITIVE_KEY svc-28-F2: covers privateKey, passphrase, credential, accessKey, pem, cert, mnemonic, clientSecret', () => {
+    const hits = ['privateKey', 'private_key', 'passphrase', 'credential', 'credentials', 'accessKey', 'accessKeyId', 'access_key', 'pem', 'cert', 'certificate', 'mnemonic', 'clientSecret', 'client_secret', 'secretKey', 'secret_key'];
+    for (const key of hits) {
+      expect(SENSITIVE_KEY.test(key)).toBe(true);
+    }
+    // Safe keys that must NOT be redacted
+    const safe = ['username', 'email', 'name', 'status', 'id', 'userId'];
+    for (const key of safe) {
+      expect(SENSITIVE_KEY.test(key)).toBe(false);
+    }
+  });
+
+  it('defaultRedact svc-28-F2: redacts privateKey and passphrase fields', () => {
+    const out = defaultRedact({ privateKey: '-----BEGIN RSA...', passphrase: 'hunter2', name: 'ok' });
+    expect(out).toEqual({ privateKey: '[redacted]', passphrase: '[redacted]', name: 'ok' });
+  });
 });
 
 describe('applySizeCap', () => {

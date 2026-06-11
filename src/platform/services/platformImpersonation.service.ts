@@ -49,13 +49,21 @@ export class PlatformImpersonationService {
 
     // Reject impersonating other platform admins. Only ACTIVE platform memberships
     // count — a deactivated membership row must not affect the decision (G14).
-    const platformMembership = await this.memberships.findOne({
-      where: { userId: input.targetUserId, organizationId: IsNull(), isActive: true },
-      relations: {
-        role: true,
-      },
-    });
-    if (platformMembership && platformMembership.role && platformMembership.role.roleENUM !== null && PLATFORM_ROLES.has(platformMembership.role.roleENUM)) {
+    //
+    // svc-28-F1: use count() instead of findOne() to ask the right question:
+    // does the target have ANY active platform-level membership whose role is
+    // PLATFORM_ADMIN or SUPER_ADMIN?  findOne() returns an arbitrary single row
+    // which, in the presence of multiple platform-level memberships for the same
+    // user, could return a non-platform role and incorrectly allow impersonation.
+    const platformAdminMembershipCount = await this.memberships
+      .createQueryBuilder('m')
+      .innerJoin('m.role', 'r')
+      .where('m.userId = :userId', { userId: input.targetUserId })
+      .andWhere('m.organizationId IS NULL')
+      .andWhere('m.isActive = true')
+      .andWhere('r.roleENUM IN (:...roles)', { roles: [...PLATFORM_ROLES] })
+      .getCount();
+    if (platformAdminMembershipCount > 0) {
       throw new ForbiddenException({ code: 'TARGET_IS_PLATFORM_ADMIN' });
     }
 

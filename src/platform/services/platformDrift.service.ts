@@ -104,7 +104,15 @@ export class PlatformDriftService {
           continue;
         }
 
-        for (const d of perFlow.drift) {
+        // svc-28-F3: sort by vertexId ASC so the localeCompare resume cursor
+        // is deterministic regardless of graph-node insertion order.  Without
+        // this sort the cursor position (org|flow|vertexId) could compare
+        // incorrectly against vertices that appear later in the array but have
+        // lexically smaller ids — silently dropping or duplicating them across
+        // page boundaries.
+        const sortedDrift = [...perFlow.drift].sort((a, b) => a.vertexId.localeCompare(b.vertexId));
+
+        for (const d of sortedDrift) {
           const versionsBehind = d.liveVersion - d.stampedVersion;
 
           if (versionsBehind < minBehind) continue;

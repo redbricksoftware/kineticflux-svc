@@ -157,4 +157,46 @@ describe('PlatformDriftService', () => {
     expect(drift.computeDrift.mock.calls.length).toBeLessThanOrEqual(3);
     expect(result.nextCursor).toBe('o|f2|v');
   });
+
+  // svc-28-F3: cursor resume is deterministic because drift rows are sorted by
+  // vertexId ASC before iteration regardless of graph-node insertion order.
+  it('svc-28-F3: resume cursor skips vertices correctly when drift is in non-lexical order', async () => {
+    // One flow whose drift array is intentionally OUT of lexical order:
+    // 'z-vertex' appears first in the array but 'a-vertex' < 'z-vertex' lexically.
+    // The page-1 cursor lands on 'a-vertex' (1 item, limit=1).  Without the sort
+    // the resume would miss 'z-vertex' (it appeared before 'a-vertex' in the
+    // array) or emit duplicates.
+    const flowRow = { flowId: 'f1', flowName: 'F1', organizationId: 'o1', organizationName: 'N', externalOrgId: null };
+
+    flows.createQueryBuilder.mockReturnValue(
+      asQb(
+        makeQb([flowRow, flowRow]), // second call for page 2 (same flow, boundary-inclusive)
+      ),
+    );
+
+    // Graph node order: z-vertex first, then a-vertex (intentional non-lexical order)
+    drift.computeDrift.mockResolvedValue({
+      flowVersionId: 'v',
+      computedAt: '',
+      drift: [
+        { vertexId: 'z-vertex', componentId: 'c', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] },
+        { vertexId: 'a-vertex', componentId: 'c', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] },
+      ],
+    });
+
+    // Page 1 — limit=1 — should emit 'a-vertex' (lexically smallest)
+    const page1 = await svc.listDrift({ limit: 1, cursor: null, minVersionsBehind: 1 });
+    expect(page1.items).toHaveLength(1);
+    expect(page1.items[0].vertexId).toBe('a-vertex');
+    expect(page1.nextCursor).toBe('o1|f1|a-vertex');
+
+    // Reset the QB mock for the page-2 call
+    flows.createQueryBuilder.mockReturnValue(asQb(makeQb([flowRow])));
+
+    // Page 2 — resume from cursor — should emit only 'z-vertex', no duplicates
+    const page2 = await svc.listDrift({ limit: 1, cursor: page1.nextCursor!, minVersionsBehind: 1 });
+    expect(page2.items).toHaveLength(1);
+    expect(page2.items[0].vertexId).toBe('z-vertex');
+    expect(page2.nextCursor).toBeNull();
+  });
 });

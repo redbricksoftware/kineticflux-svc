@@ -1,4 +1,4 @@
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { ProServiceQuote, Flow, FlowVersion, Organization, QuoteStatusENUM, User } from '@kineticflux/shared-dto';
@@ -327,5 +327,119 @@ describe('ProServiceQuoteService — flow flag update includes organizationId (s
     await (svc2 as unknown as { patchAdmin: (args: Record<string, unknown>) => Promise<unknown> }).patchAdmin({ quoteId: QUOTE_ID, actorUserId: ACTOR_ID, body: { status: QuoteStatusENUM.CLOSED } });
 
     expect(flowWriteRepo.update).toHaveBeenCalledWith(expect.objectContaining({ flowId: FLOW_ID, organizationId: ORG_ID }), expect.objectContaining({ proServiceQuoteActive: false }));
+  });
+});
+
+// ─── svc-29-F1: authorization-critical patchOrg / getOwn / list / patchAdmin ─
+describe('ProServiceQuoteService — patchOrg / getOwn / list / patchAdmin (svc-29-F1)', () => {
+  const ORG = 'org-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const FLOW = 'flow-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+  const QUOTE = 'q-cccccccc-cccc-cccc-cccc-cccccccccccc';
+  const ACTOR = 'user-dddddddd-dddd-dddd-dddd-dddddddddddd';
+  const OTHER = 'user-eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee';
+
+  function openQuote(overrides: Partial<ProServiceQuote> = {}): ProServiceQuote {
+    return { id: QUOTE, organizationId: ORG, flowId: FLOW, status: QuoteStatusENUM.OPEN, requesterUserId: ACTOR, closedAt: null, closedByUserId: null, ...overrides } as unknown as ProServiceQuote;
+  }
+
+  async function buildSvcWithQuote(quote: ProServiceQuote | null): Promise<{ svc: ProServiceQuoteService; writeRepo: ReturnType<typeof repoMock>; readRepo: ReturnType<typeof repoMock>; flowWriteRepo: ReturnType<typeof repoMock>; events: { emit: jest.Mock } }> {
+    process.env.PRO_SERVICE_WEBHOOK_KEY = 'a'.repeat(64);
+    const writeRepo = repoMock();
+    const readRepo = repoMock();
+    const flowWriteRepo = repoMock();
+    const events = { emit: jest.fn() };
+    // patchAdmin uses createQueryBuilder; writeRepo mock needs it
+    const qb = { comment: jest.fn().mockReturnThis(), where: jest.fn().mockReturnThis(), getOne: jest.fn().mockResolvedValue(quote) };
+    (writeRepo as unknown as Record<string, unknown>).createQueryBuilder = jest.fn().mockReturnValue(qb);
+    writeRepo.findOne.mockResolvedValue(quote);
+    writeRepo.save.mockResolvedValue({ ...quote, status: QuoteStatusENUM.CLOSED, closedAt: new Date(), closedByUserId: ACTOR } as unknown as ProServiceQuote);
+    readRepo.findOne.mockResolvedValue(quote);
+    readRepo.find.mockResolvedValue(quote ? [quote] : []);
+    const txEm = {
+      create: jest.fn((_: unknown, row: Record<string, unknown>) => row),
+      save: jest.fn((_cls: unknown, row: Record<string, unknown>) => Promise.resolve({ ...row, id: QUOTE })),
+      createQueryBuilder: jest.fn().mockReturnValue({ update: jest.fn().mockReturnThis(), set: jest.fn().mockReturnThis(), where: jest.fn().mockReturnThis(), execute: jest.fn().mockResolvedValue({}) }),
+    };
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        ProServiceQuoteService,
+        { provide: getRepositoryToken(ProServiceQuote), useValue: writeRepo },
+        { provide: getRepositoryToken(ProServiceQuote, 'read'), useValue: readRepo },
+        { provide: getRepositoryToken(Flow), useValue: flowWriteRepo },
+        { provide: getRepositoryToken(Flow, 'read'), useValue: repoMock() },
+        { provide: getRepositoryToken(FlowVersion, 'read'), useValue: repoMock() },
+        { provide: getRepositoryToken(Organization, 'read'), useValue: repoMock() },
+        { provide: getRepositoryToken(User, 'read'), useValue: repoMock() },
+        { provide: getDataSourceToken(), useValue: { transaction: jest.fn((cb: (em: typeof txEm) => Promise<unknown>) => cb(txEm)) } },
+        { provide: EstimateService, useValue: { aggregateMinutes: jest.fn().mockReturnValue({ low: 10, high: 20, breakdown: [] }), computeCost: jest.fn().mockReturnValue('5.00') } },
+        { provide: QuoteTextService, useValue: { generate: jest.fn().mockResolvedValue({ headlineSummary: 'h', narrative: 'n', conversationSummary: null }) } },
+        { provide: ProServiceQuoteSettingsService, useValue: { readSingleton: jest.fn().mockResolvedValue({ webhookUrl: null, webhookSecretEncrypted: null }), readOrgConfig: jest.fn().mockResolvedValue(null), readMinutesMap: jest.fn().mockResolvedValue(new Map()), resolveRateBand: jest.fn().mockReturnValue({ low: '10.00', high: '20.00' }) } },
+        { provide: WebhookService, useValue: { deliver: jest.fn().mockResolvedValue({ ok: true }) } },
+        { provide: KFEventEmitterV2, useValue: events },
+      ],
+    }).compile();
+    return { svc: moduleRef.get(ProServiceQuoteService), writeRepo, readRepo, flowWriteRepo, events };
+  }
+
+  afterEach(() => { delete process.env.PRO_SERVICE_WEBHOOK_KEY; });
+
+  // ── patchOrg ──────────────────────────────────────────────────────────────
+
+  it('patchOrg: org-scoped — not-found quote throws NotFoundException', async () => {
+    const { svc } = await buildSvcWithQuote(null);
+    await expect((svc as unknown as { patchOrg: (a: Record<string, unknown>) => Promise<unknown> }).patchOrg({ quoteId: QUOTE, organizationId: ORG, actorUserId: ACTOR, actorIsRequester: true, isAdmin: false, body: {} })).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('patchOrg: only_close_allowed_on_org_surface — non-CLOSED status throws BadRequestException', async () => {
+    const { svc } = await buildSvcWithQuote(openQuote());
+    await expect(
+      (svc as unknown as { patchOrg: (a: Record<string, unknown>) => Promise<unknown> }).patchOrg({ quoteId: QUOTE, organizationId: ORG, actorUserId: ACTOR, actorIsRequester: true, isAdmin: false, body: { status: QuoteStatusENUM.IN_PROGRESS } }),
+    ).rejects.toMatchObject({ response: expect.objectContaining({ message: 'only_close_allowed_on_org_surface' }) as Record<string, unknown> });
+  });
+
+  it('patchOrg: cannot_close — non-requester cannot close OPEN quote (ForbiddenException)', async () => {
+    const { svc } = await buildSvcWithQuote(openQuote());
+    await expect(
+      (svc as unknown as { patchOrg: (a: Record<string, unknown>) => Promise<unknown> }).patchOrg({ quoteId: QUOTE, organizationId: ORG, actorUserId: OTHER, actorIsRequester: false, isAdmin: false, body: { status: QuoteStatusENUM.CLOSED } }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('patchOrg: cannot_close — requester cannot close a non-OPEN quote (ForbiddenException)', async () => {
+    const { svc } = await buildSvcWithQuote(openQuote({ status: QuoteStatusENUM.IN_PROGRESS }));
+    await expect(
+      (svc as unknown as { patchOrg: (a: Record<string, unknown>) => Promise<unknown> }).patchOrg({ quoteId: QUOTE, organizationId: ORG, actorUserId: ACTOR, actorIsRequester: true, isAdmin: false, body: { status: QuoteStatusENUM.CLOSED } }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('patchOrg: requester can close OPEN quote — emits pro_service_quote.closed', async () => {
+    const { svc, events } = await buildSvcWithQuote(openQuote());
+    await (svc as unknown as { patchOrg: (a: Record<string, unknown>) => Promise<unknown> }).patchOrg({ quoteId: QUOTE, organizationId: ORG, actorUserId: ACTOR, actorIsRequester: true, isAdmin: false, body: { status: QuoteStatusENUM.CLOSED } });
+    expect(events.emit).toHaveBeenCalledWith('pro_service_quote.closed', expect.objectContaining({ organizationId: ORG, actorUserId: ACTOR, quoteId: QUOTE }));
+  });
+
+  // ── getOwn / list org-scoping ─────────────────────────────────────────────
+
+  it('getOwn: returns NotFoundException for quote belonging to wrong org (org-scoped via readRepo)', async () => {
+    const { svc, readRepo } = await buildSvcWithQuote(null);
+    // readRepo already mocks findOne to return null for wrong org
+    readRepo.findOne.mockResolvedValue(null);
+    await expect((svc as unknown as { getOwn: (a: Record<string, unknown>) => Promise<unknown> }).getOwn({ organizationId: 'other-org', quoteId: QUOTE })).rejects.toBeInstanceOf(NotFoundException);
+    // The findOne call MUST include organizationId (org-scoping invariant)
+    expect(readRepo.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: 'other-org' }) as Record<string, unknown> }));
+  });
+
+  it('list: passes organizationId to readRepo.find (org-scoping in every query)', async () => {
+    const { svc, readRepo } = await buildSvcWithQuote(openQuote());
+    await (svc as unknown as { list: (a: Record<string, unknown>) => Promise<unknown> }).list({ organizationId: ORG, limit: 10 });
+    expect(readRepo.find).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: ORG }) as Record<string, unknown> }));
+  });
+
+  // ── patchAdmin transition ─────────────────────────────────────────────────
+
+  it('patchAdmin: OPEN→IN_PROGRESS transition emits pro_service_quote.in_progress', async () => {
+    const { svc, writeRepo, events } = await buildSvcWithQuote(openQuote());
+    writeRepo.save.mockResolvedValue({ ...openQuote(), status: QuoteStatusENUM.IN_PROGRESS, inProgressAt: new Date(), assignedAdminUserId: ACTOR } as unknown as ProServiceQuote);
+    await (svc as unknown as { patchAdmin: (a: Record<string, unknown>) => Promise<unknown> }).patchAdmin({ quoteId: QUOTE, actorUserId: ACTOR, body: { status: QuoteStatusENUM.IN_PROGRESS } });
+    expect(events.emit).toHaveBeenCalledWith('pro_service_quote.in_progress', expect.objectContaining({ organizationId: ORG, actorUserId: ACTOR }));
   });
 });
