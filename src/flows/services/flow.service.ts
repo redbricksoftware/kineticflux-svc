@@ -190,8 +190,12 @@ export class FlowService {
 
     const versionMap = new Map<string, FlowVersion>();
     if (draftVersionIds.length > 0) {
+      // Org-scope the FK-follow so the dev/CI MissingOrgFilterGuard is satisfied
+      // and defense-in-depth is maintained if the parent flow filter ever
+      // weakens (XC-org-scoping-F1).
       const versions = await this.versionRead.findBy({
         flowVersionId: In(draftVersionIds),
+        organizationId,
       });
       for (const v of versions) {
         versionMap.set(v.flowVersionId, v);

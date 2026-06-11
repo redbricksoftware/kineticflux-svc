@@ -786,7 +786,9 @@ describe('FlowService.listForOrg', () => {
     expect(findArg.where).toMatchObject({ organizationId: ORG });
     expect(findArg.where).not.toHaveProperty('deletedAt');
     expect(findArg.select).toMatchObject({ draftVersionId: true });
-    expect(versionRead.findBy).toHaveBeenCalledWith({ flowVersionId: In([DRAFT_VERSION_ID]) });
+    // XC-org-scoping-F1: the FlowVersion FK-follow MUST include organizationId so
+    // the dev/CI MissingOrgFilterGuard doesn't trip and defense-in-depth is held.
+    expect(versionRead.findBy).toHaveBeenCalledWith({ flowVersionId: In([DRAFT_VERSION_ID]), organizationId: ORG });
     expect(rows).toHaveLength(2);
 
     const a = rows.find((r) => r.name === 'A')!;
