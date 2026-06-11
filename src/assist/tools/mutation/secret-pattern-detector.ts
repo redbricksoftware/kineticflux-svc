@@ -1,13 +1,32 @@
+// svc-04-F1 / svc-05-F1 / svc-06-F2: extended with modern provider prefixes and
+// a Shannon-entropy heuristic so high-entropy credentials that do not carry a
+// recognizable prefix are also rejected. This list is best-effort — key-based
+// detection (isSensitiveKey) remains the primary gate. Review when new LLM
+// connector types are added.
 const PATTERNS: RegExp[] = [
+  // --- Stripe ---
   /^sk_(test|live)_[A-Za-z0-9]{16,}$/,
+  /^pk_(test|live)_[A-Za-z0-9]{16,}$/, // publishable key (still secret-shaped)
+  // --- Bearer / JWT ---
   /^Bearer\s+\S{8,}$/i,
-  /^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}$/, // JWT-ish three-part
-  /^pk_(test|live)_[A-Za-z0-9]{16,}$/, // Stripe publishable
-  /^xox[baprs]-[A-Za-z0-9-]{10,}$/, // Slack tokens
-  /^ghp_[A-Za-z0-9]{36,}$/, // GitHub classic PAT
-  /^AKIA[A-Z0-9]{16}$/, // AWS access key ID
-  /^AIzaSy[A-Za-z0-9_-]{33}$/, // Google API key
-  /^github_pat_[A-Za-z0-9_]{82}$/, // GitHub fine-grained PAT
+  /^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}$/, // JWT three-part
+  // --- Slack ---
+  /^xox[baprs]-[A-Za-z0-9-]{10,}$/,
+  // --- GitHub ---
+  /^ghp_[A-Za-z0-9]{36,}$/,
+  /^github_pat_[A-Za-z0-9_]{82}$/,
+  // --- AWS ---
+  /^AKIA[A-Z0-9]{16}$/, // access key ID
+  // --- Google ---
+  /^AIzaSy[A-Za-z0-9_-]{33}$/,
+  // --- Anthropic (svc-04-F1 / svc-05-F1) ---
+  /^sk-ant-[A-Za-z0-9_-]{20,}$/,
+  // --- OpenAI ---
+  /^sk-[A-Za-z0-9]{32,}$/, // legacy + sk-proj-* prefix
+  // Note: generic 32+ char hex strings are intentionally omitted here — they
+  // produce too many false positives (all-same-char hex values like 'A'.repeat(32)
+  // are valid hex but clearly not secrets). High-entropy hex secrets are caught by
+  // the Shannon-entropy heuristic below (which requires >3.5 bits/char).
 ];
 
 /**
@@ -64,16 +83,51 @@ export function isSensitiveKey(key: string): boolean {
 }
 
 /**
+ * Shannon entropy of a string (bits per character).
+ * Used as a fallback heuristic for high-entropy credentials that carry no
+ * recognizable vendor prefix.
+ */
+function shannonEntropy(s: string): number {
+  const freq = new Map<string, number>();
+  for (const c of s) freq.set(c, (freq.get(c) ?? 0) + 1);
+  let h = 0;
+  for (const count of freq.values()) {
+    const p = count / s.length;
+    h -= p * Math.log2(p);
+  }
+  return h;
+}
+
+// High-entropy heuristic thresholds (svc-06-F2):
+// A string is suspicious when it is 32+ chars drawn entirely from a
+// base64/hex/alphanumeric charset AND has high Shannon entropy.
+// Threshold 3.5 bits/char catches well-distributed secrets while
+// staying well clear of natural-language text (~2–3 bits/char).
+const ENTROPY_MIN_LENGTH = 32;
+const ENTROPY_THRESHOLD = 3.5;
+const ENTROPY_CHARSET_RX = /^[A-Za-z0-9+/=_\-~]+$/;
+
+/**
  * Returns true when `value` matches a pattern that strongly suggests it is a
  * raw secret. Used by set_field_value to reject LLM-proposed values that
  * smell like secrets — the LLM should use request_user_input instead.
+ *
+ * Detection layers (best-effort — key-based isSensitiveKey is the primary gate):
+ *  1. Vendor-prefix regex patterns (Anthropic, OpenAI, Stripe, Slack, GitHub, …)
+ *  2. High-entropy heuristic: 32+ char alphanumeric/base64 string above 3.5 bits/char
  *
  * Input is trimmed before matching so leading/trailing whitespace does not
  * defeat the anchored regexes.
  */
 export function looksLikeSecret(value: string): boolean {
   if (typeof value !== 'string') return false;
-  return PATTERNS.some((rx) => rx.test(value.trim()));
+  const trimmed = value.trim();
+  if (PATTERNS.some((rx) => rx.test(trimmed))) return true;
+  // High-entropy fallback: flag long, charset-narrow, high-entropy strings.
+  if (trimmed.length >= ENTROPY_MIN_LENGTH && ENTROPY_CHARSET_RX.test(trimmed) && shannonEntropy(trimmed) >= ENTROPY_THRESHOLD) {
+    return true;
+  }
+  return false;
 }
 
 /** Sentinel substituted for any secret-shaped leaf value found by deepScanForSecret. */

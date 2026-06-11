@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { AssistToolNameENUM, FlowNode, PermissionENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto/components/component-node.dto';
 import { AssistToolDefinition } from '../types.js';
+import { deepScanForSecret } from './secret-pattern-detector.js';
 
 const Input = z
   .object({
@@ -27,6 +28,13 @@ export const addNodeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<ty
       const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string; displayName?: string }> }).listManifests();
       if (!manifests.find((m) => m.componentId === args.componentId)) {
         throw new Error(unknownComponentError(args.componentId, manifests));
+      }
+      // svc-06-F1: scan initialConfig for secret-shaped values before spreading
+      // them onto node.data — matches the defense-in-depth guard applied by
+      // create/update_connector_instance (deepScanForSecret) and set_field_value
+      // (looksLikeSecret). The model must use request_user_input for secrets.
+      if (args.initialConfig !== undefined && deepScanForSecret(args.initialConfig)) {
+        throw new Error('initialConfig contains a secret-shaped value. Use request_user_input to obtain secrets from the user instead of placing them directly in the flow graph.');
       }
       const id = uuidv7();
       const node: FlowNode = {
