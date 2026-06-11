@@ -1,10 +1,50 @@
 import { Test } from '@nestjs/testing';
+import type { Request, Response } from 'express';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
 import { PlatformEventLogController } from './platformEventLog.controller.js';
 import { PlatformEventLogService } from '../services/platformEventLog.service.js';
-import { PlatformEventLogStream } from '../services/platformEventLogStream.js';
+import { PlatformEventLogStream, PlatformEventLogSseLimitError } from '../services/platformEventLogStream.js';
+import type { PlatformRequest } from '../helpers/platformRequest.js';
+
+// ── Fake HTTP helpers ──────────────────────────────────────────────────────────
+
+function fakeResponse(): jest.Mocked<Pick<Response, 'status' | 'end' | 'setHeader' | 'flushHeaders' | 'write'>> & { _statusCode: number } {
+  const res = {
+    _statusCode: 200,
+    status: jest.fn().mockReturnThis(),
+    end: jest.fn().mockReturnThis(),
+    setHeader: jest.fn().mockReturnThis(),
+    flushHeaders: jest.fn().mockReturnThis(),
+    write: jest.fn().mockReturnThis(),
+  };
+  // Capture the status code set by res.status(n).
+  (res.status as jest.Mock).mockImplementation((code: number) => { res._statusCode = code; return res; });
+  return res;
+}
+
+type CloseListener = () => void;
+function fakeRequest(): { on: jest.Mock; _fireClose: () => void; user: { sub: string }; platformRole: string } {
+  let closeListener: CloseListener | undefined;
+  const req = {
+    user: { sub: 'user-1' },
+    platformRole: 'PLATFORM_ADMIN',
+    on: jest.fn((event: string, cb: CloseListener) => { if (event === 'close') closeListener = cb; }),
+    _fireClose: () => closeListener?.(),
+  };
+  return req;
+}
+
+function fakeConn(onLog?: (fn: (row: unknown) => void) => void, onGap?: (fn: (g: unknown) => void) => void): { onLog: jest.Mock; onGap: jest.Mock; unsubscribe: jest.Mock } {
+  return {
+    onLog: jest.fn((fn) => { onLog?.(fn); }),
+    onGap: jest.fn((fn) => { onGap?.(fn); }),
+    unsubscribe: jest.fn(),
+  };
+}
+
+// ── Tests ──────────────────────────────────────────────────────────────────────
 
 describe('PlatformEventLogController', () => {
   let ctrl: PlatformEventLogController;
@@ -46,5 +86,135 @@ describe('PlatformEventLogController', () => {
   it('list passes undefined limit when not provided', async () => {
     await ctrl.list({});
     expect(svc.listEvents).toHaveBeenCalledWith(expect.objectContaining({ limit: undefined }), expect.any(Date));
+  });
+
+  // ── streamEvents (svc-24-F4) ────────────────────────────────────────────────
+
+  describe('streamEvents', () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    it('returns 429 without flushing headers when the per-user SSE cap is exceeded', () => {
+      // Subscribe BEFORE flushHeaders so a PlatformEventLogSseLimitError can be
+      // returned as a real HTTP 429 response, not as an error after headers committed.
+      stream.subscribe = jest.fn().mockImplementation(() => { throw new PlatformEventLogSseLimitError(); });
+
+      const res = fakeResponse();
+      const req = fakeRequest();
+
+      ctrl.streamEvents({}, req as unknown as PlatformRequest, res as unknown as Response);
+
+      expect(res._statusCode).toBe(429);
+      expect(res.end).toHaveBeenCalled();
+      // Headers must NOT have been flushed — doing so commits 200 status.
+      expect(res.flushHeaders).not.toHaveBeenCalled();
+    });
+
+    it('clears the heartbeat interval and calls conn.unsubscribe() on req close', () => {
+      const conn = fakeConn();
+      stream.subscribe = jest.fn().mockReturnValue(conn);
+
+      const res = fakeResponse();
+      const req = fakeRequest();
+
+      ctrl.streamEvents({}, req as unknown as PlatformRequest, res as unknown as Response);
+
+      const clearIntervalSpy = jest.spyOn(global, 'clearInterval');
+
+      req._fireClose();
+
+      expect(conn.unsubscribe).toHaveBeenCalled();
+      expect(clearIntervalSpy).toHaveBeenCalled();
+    });
+
+    it('writes SSE events to the response via onLog', () => {
+      let logWriter: ((row: unknown) => void) | undefined;
+      const conn = fakeConn((fn) => { logWriter = fn; });
+      stream.subscribe = jest.fn().mockReturnValue(conn);
+
+      const res = fakeResponse();
+      const req = fakeRequest();
+
+      ctrl.streamEvents({}, req as unknown as PlatformRequest, res as unknown as Response);
+
+      const fakeRow = { eventName: 'flow.created', organizationId: 'org-x', actorUserId: 'u1' };
+      logWriter?.(fakeRow);
+
+      expect(res.write).toHaveBeenCalledWith(expect.stringContaining('event: log'));
+      expect(res.write).toHaveBeenCalledWith(expect.stringContaining(JSON.stringify(fakeRow)));
+    });
+
+    it('writes a heartbeat every 25s', async () => {
+      const conn = fakeConn();
+      stream.subscribe = jest.fn().mockReturnValue(conn);
+
+      const res = fakeResponse();
+      const req = fakeRequest();
+
+      ctrl.streamEvents({}, req as unknown as PlatformRequest, res as unknown as Response);
+      res.write.mockClear();
+
+      await jest.advanceTimersByTimeAsync(25_000);
+
+      expect(res.write).toHaveBeenCalledWith(': keepalive\n\n');
+    });
+  });
+
+  // ── buildPredicate (svc-24-F4) ───────────────────────────────────────────────
+
+  describe('buildPredicate (via streamEvents)', () => {
+    it('filters by exact eventName', () => {
+      let subscribedPredicate: ((row: unknown) => boolean) | undefined;
+      stream.subscribe = jest.fn().mockImplementation((_connId: string, predicate: (r: unknown) => boolean) => {
+        subscribedPredicate = predicate;
+        return fakeConn();
+      });
+
+      const res = fakeResponse();
+      const req = fakeRequest();
+      ctrl.streamEvents({ eventName: 'flow.created' }, req as unknown as PlatformRequest, res as unknown as Response);
+
+      const matchRow = { eventName: 'flow.created', organizationId: 'o1', actorUserId: 'u1', redactionStatus: 'clean' };
+      const otherRow = { eventName: 'flow.deleted', organizationId: 'o1', actorUserId: 'u1', redactionStatus: 'clean' };
+      expect(subscribedPredicate?.(matchRow)).toBe(true);
+      expect(subscribedPredicate?.(otherRow)).toBe(false);
+    });
+
+    it('filters by trailing wildcard eventName', () => {
+      let pred: ((row: unknown) => boolean) | undefined;
+      stream.subscribe = jest.fn().mockImplementation((_: string, p: (r: unknown) => boolean) => { pred = p; return fakeConn(); });
+
+      const res = fakeResponse();
+      const req = fakeRequest();
+      ctrl.streamEvents({ eventName: 'flow.*' }, req as unknown as PlatformRequest, res as unknown as Response);
+
+      expect(pred?.({ eventName: 'flow.created', organizationId: 'o', actorUserId: 'u', redactionStatus: 'clean' })).toBe(true);
+      expect(pred?.({ eventName: 'run.completed', organizationId: 'o', actorUserId: 'u', redactionStatus: 'clean' })).toBe(false);
+    });
+
+    it('filters by redactionStatus CSV', () => {
+      let pred: ((row: unknown) => boolean) | undefined;
+      stream.subscribe = jest.fn().mockImplementation((_: string, p: (r: unknown) => boolean) => { pred = p; return fakeConn(); });
+
+      const res = fakeResponse();
+      const req = fakeRequest();
+      ctrl.streamEvents({ redactionStatus: 'clean,partial' }, req as unknown as PlatformRequest, res as unknown as Response);
+
+      expect(pred?.({ eventName: 'flow.created', organizationId: 'o', actorUserId: 'u', redactionStatus: 'clean' })).toBe(true);
+      expect(pred?.({ eventName: 'flow.created', organizationId: 'o', actorUserId: 'u', redactionStatus: 'partial' })).toBe(true);
+      expect(pred?.({ eventName: 'flow.created', organizationId: 'o', actorUserId: 'u', redactionStatus: 'redacted' })).toBe(false);
+    });
+
+    it('filters by organizationId', () => {
+      let pred: ((row: unknown) => boolean) | undefined;
+      stream.subscribe = jest.fn().mockImplementation((_: string, p: (r: unknown) => boolean) => { pred = p; return fakeConn(); });
+
+      const res = fakeResponse();
+      const req = fakeRequest();
+      ctrl.streamEvents({ organizationId: 'org-target' }, req as unknown as PlatformRequest, res as unknown as Response);
+
+      expect(pred?.({ eventName: 'f', organizationId: 'org-target', actorUserId: 'u', redactionStatus: 'clean' })).toBe(true);
+      expect(pred?.({ eventName: 'f', organizationId: 'org-other', actorUserId: 'u', redactionStatus: 'clean' })).toBe(false);
+    });
   });
 });
