@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
-import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
+import { fetchPinned, SsrfPolicyError } from '../../shared/network/fetchPinned.js';
 
 interface ClientCredentialsResponse {
   access_token?: string;
@@ -33,9 +33,6 @@ export class GenericHttpTokenService {
   async mintClientCredentials(opts: { clientId: string; clientSecret: string; tokenUrl: string; scopes?: string }): Promise<string> {
     const { clientId, clientSecret, tokenUrl, scopes } = opts;
 
-    // SSRF guard the user-supplied token endpoint before any network egress.
-    await assertPublicUrlAsync(tokenUrl, 'tokenUrl');
-
     const bodyParams = new URLSearchParams({
       grant_type: 'client_credentials',
       client_id: clientId,
@@ -45,38 +42,62 @@ export class GenericHttpTokenService {
 
     this.logger.debug(`Minting generic_http client_credentials token (clientId=${clientId})`);
 
-    let resp: Response;
+    // XC-injection-sandbox-F2: route through fetchPinned — single DNS resolution +
+    // IP pinning closes the TOCTOU window between validation and connect.
+    // redirect:'manual' ensures a 3xx never forwards the client_secret to an
+    // attacker-controlled redirect target. OAuth2 token endpoints never legitimately
+    // redirect; fail closed on any 3xx.
+    let body: unknown;
+    let status: number;
     try {
-      resp = await fetch(tokenUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          Accept: 'application/json',
+      [body, status] = await fetchPinned(
+        tokenUrl,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Accept: 'application/json',
+          },
+          body: bodyParams.toString(),
+          redirect: 'manual',
         },
-        body: bodyParams.toString(),
-      });
+        async (resp) => {
+          if (resp.status >= 300 && resp.status < 400) {
+            // Reject 3xx — token endpoints do not redirect; a redirect here is
+            // suspicious and must not follow, as it could carry client_secret to
+            // an unexpected host.
+            throw new BadRequestException(`OAuth2 token endpoint returned a redirect (${resp.status.toString()}) — token endpoints must not redirect.`);
+          }
+          let parsed: unknown;
+          try {
+            parsed = await resp.json();
+          } catch {
+            parsed = null;
+          }
+          return [parsed, resp.status] as [unknown, number];
+        },
+        { field: 'tokenUrl' },
+      );
     } catch (err) {
+      if (err instanceof SsrfPolicyError) {
+        throw new BadRequestException(`OAuth2 token endpoint URL is not allowed: ${err.message}`);
+      }
+      if (err instanceof BadRequestException) throw err;
       const msg = err instanceof Error ? err.message : String(err);
       throw new BadRequestException(`Unable to reach the OAuth2 token endpoint: ${msg}`);
     }
 
-    let body: unknown;
-    try {
-      body = await resp.json();
-    } catch {
-      body = null;
-    }
+    if (status !== undefined && status >= 400) {
+      // XC-secrets-F2: log vendor error_description server-side; never forward to user.
+      const bodyObj = body != null && typeof body === 'object' ? (body as Record<string, unknown>) : {};
+      const errorDesc = typeof bodyObj.error_description === 'string' ? bodyObj.error_description : undefined;
+      const errorCode = typeof bodyObj.error === 'string' ? bodyObj.error : undefined;
+      this.logger.warn(`GenericHttpTokenService: HTTP ${status.toString()}${errorCode ? ` (${errorCode})` : ''}${errorDesc ? `: ${errorDesc}` : ''}`);
 
-    if (!resp.ok) {
-      const rawDesc = body != null && typeof body === 'object' && 'error_description' in (body as Record<string, unknown>) ? String((body as Record<string, unknown>).error_description) : `HTTP ${resp.status}`;
-      // Redact the submitted clientSecret in case a misconfigured/hostile IdP
-      // echoes it back in error_description (secrev SEV-L). The message is
-      // returned to the runner-facing resolve call.
-      const errorDesc = clientSecret ? rawDesc.split(clientSecret).join('[redacted]') : rawDesc;
-      if (resp.status === 401 || resp.status === 400) {
-        throw new BadRequestException(`OAuth2 client_credentials grant was rejected — verify the client ID, client secret, and scopes. Error: ${errorDesc}`);
+      if (status === 401 || status === 400) {
+        throw new BadRequestException(`OAuth2 client_credentials grant was rejected — verify the client ID, client secret, and scopes.`);
       }
-      throw new BadRequestException(`OAuth2 token endpoint returned an error (${resp.status}): ${errorDesc}`);
+      throw new BadRequestException(`OAuth2 token endpoint returned an error (${status.toString()}) — check your token URL and credentials.`);
     }
 
     const tokenBody = body as ClientCredentialsResponse;
