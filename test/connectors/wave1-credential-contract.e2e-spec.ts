@@ -510,4 +510,176 @@ describe('Wave-1 credential-contract gate (e2e)', () => {
       });
     });
   });
+
+  // ---------------------------------------------------------------------------
+  // Pattern W3.zz-F1 — bitly (API_KEY, single-field generic arm, apiKey)
+  //
+  // bitly uses the generic materialiseApiKey arm — the single password-typed
+  // field is stored in Vault under `apiKey`. The generic arm reads `parsed.apiKey`
+  // directly. This test locks the field key so a future rename doesn't silently
+  // drop access to the field.
+  // ---------------------------------------------------------------------------
+  describe('Pattern W3.zz-F1 — bitly: single-field API_KEY { apiKey }', () => {
+    it('resolves { authType: API_KEY, creds: { apiKey } }', async () => {
+      const connectorId = await connectorIdByVendor(ds, 'bitly');
+
+      const instanceId = await createInstance(app, fixture.org.organizationId, admin.accessToken, {
+        connectorId,
+        name: 'E2E Bitly W3.zz',
+        credsJson: {
+          apiKey: 'e2e-w3zz-bitly-access-token',
+        },
+      });
+
+      const res = await resolveCredentials(app, instanceId, flowRunId);
+      expect(res.status).toBe(200);
+
+      const body = jsonBody<{ authType: string; creds: Record<string, unknown> }>(res);
+      expect(body.authType).toBe(ConnectorAuthTypeENUM.API_KEY);
+      expect(body.creds).toEqual({ apiKey: 'e2e-w3zz-bitly-access-token' });
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Pattern W3.zz-F2 — digitalocean (API_KEY, single-field generic arm, apiKey)
+  //
+  // digitalocean uses the generic materialiseApiKey arm. Field key is `apiKey`
+  // (the personal access token). Single password-typed field → Vault.
+  // ---------------------------------------------------------------------------
+  describe('Pattern W3.zz-F2 — digitalocean: single-field API_KEY { apiKey }', () => {
+    it('resolves { authType: API_KEY, creds: { apiKey } }', async () => {
+      const connectorId = await connectorIdByVendor(ds, 'digitalocean');
+
+      const instanceId = await createInstance(app, fixture.org.organizationId, admin.accessToken, {
+        connectorId,
+        name: 'E2E DigitalOcean W3.zz',
+        credsJson: {
+          apiKey: 'e2e-w3zz-digitalocean-pat',
+        },
+      });
+
+      const res = await resolveCredentials(app, instanceId, flowRunId);
+      expect(res.status).toBe(200);
+
+      const body = jsonBody<{ authType: string; creds: Record<string, unknown> }>(res);
+      expect(body.authType).toBe(ConnectorAuthTypeENUM.API_KEY);
+      expect(body.creds).toEqual({ apiKey: 'e2e-w3zz-digitalocean-pat' });
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Pattern W3.zz-F3 — front (API_KEY, single-field generic arm, apiKey)
+  //
+  // front uses the generic materialiseApiKey arm. Field key is `apiKey`
+  // (the API token). Single password-typed field → Vault.
+  // ---------------------------------------------------------------------------
+  describe('Pattern W3.zz-F3 — front: single-field API_KEY { apiKey }', () => {
+    it('resolves { authType: API_KEY, creds: { apiKey } }', async () => {
+      const connectorId = await connectorIdByVendor(ds, 'front');
+
+      const instanceId = await createInstance(app, fixture.org.organizationId, admin.accessToken, {
+        connectorId,
+        name: 'E2E Front W3.zz',
+        credsJson: {
+          apiKey: 'e2e-w3zz-front-api-token',
+        },
+      });
+
+      const res = await resolveCredentials(app, instanceId, flowRunId);
+      expect(res.status).toBe(200);
+
+      const body = jsonBody<{ authType: string; creds: Record<string, unknown> }>(res);
+      expect(body.authType).toBe(ConnectorAuthTypeENUM.API_KEY);
+      expect(body.creds).toEqual({ apiKey: 'e2e-w3zz-front-api-token' });
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Pattern W3.zz-S1 — sentry (API_KEY, dedicated materialise arm, multi-field)
+  //
+  // authToken is password-typed (→ Vault); organization is text-typed (→ metadata).
+  // The generic materialiseApiKey arm reads only `parsed.apiKey` — it would
+  // throw "missing apiKey" for sentry because the field key is `authToken`.
+  // The dedicated materialiseSentry arm merges both fields correctly.
+  //
+  // This was previously dead-on-arrival: the runner guard checked for
+  // phantom literal 'BEARER_TOKEN' which never matches the svc-seeded 'API_KEY'.
+  // Assert `organization` IS present and `authToken` (not `apiKey`) is the key.
+  // ---------------------------------------------------------------------------
+  describe('Pattern W3.zz-S1 — sentry: dedicated arm authToken + organization', () => {
+    it('resolves { authType: API_KEY, creds: { authToken, organization } } — organization must not be dropped', async () => {
+      const connectorId = await connectorIdByVendor(ds, 'sentry');
+
+      const instanceId = await createInstance(app, fixture.org.organizationId, admin.accessToken, {
+        connectorId,
+        name: 'E2E Sentry W3.zz',
+        credsJson: {
+          // type=password → Vault
+          authToken: 'sntrys_e2e-w3zz-sentry-auth-token',
+          // type=text → metadata
+          organization: 'e2e-acme-org',
+        },
+      });
+
+      const res = await resolveCredentials(app, instanceId, flowRunId);
+      expect(res.status).toBe(200);
+
+      const body = jsonBody<{ authType: string; creds: Record<string, unknown> }>(res);
+      expect(body.authType).toBe(ConnectorAuthTypeENUM.API_KEY);
+      // `organization` MUST be present — if the generic arm is used, it would
+      // throw "missing apiKey" (wrong field key) and never reach resolution.
+      // If organization is absent, the runner can't scope Sentry API calls.
+      expect(body.creds).toEqual({
+        authToken: 'sntrys_e2e-w3zz-sentry-auth-token',
+        organization: 'e2e-acme-org',
+      });
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Pattern W3.zz-S2 — splunk (API_KEY, dedicated materialise arm, multi-field)
+  //
+  // token is password-typed (→ Vault); baseUrl is text-typed (→ metadata).
+  // baseUrl is SSRF-validated at svc validate time (enforceSchemaRegisteredUrlSsrfGuard
+  // case 'splunk' already exists). The generic materialiseApiKey arm reads only
+  // `parsed.apiKey` — it would throw "missing apiKey" for splunk because the
+  // field key is `token`. The dedicated materialiseSplunk arm merges both.
+  //
+  // This was previously dead-on-arrival: the runner guard checked for
+  // phantom literal 'BEARER_TOKEN' which never matches the svc-seeded 'API_KEY'.
+  // Assert `baseUrl` IS present and `token` (not `apiKey`) is the key.
+  // ---------------------------------------------------------------------------
+  describe('Pattern W3.zz-S2 — splunk: dedicated arm token + baseUrl', () => {
+    it('resolves { authType: API_KEY, creds: { token, baseUrl } } — baseUrl must not be dropped', async () => {
+      const connectorId = await connectorIdByVendor(ds, 'splunk');
+
+      const instanceId = await createInstance(app, fixture.org.organizationId, admin.accessToken, {
+        connectorId,
+        name: 'E2E Splunk W3.zz',
+        credsJson: {
+          // type=password → Vault
+          token: 'e2e-w3zz-splunk-bearer-token',
+          // type=text → metadata
+          // splunk SSRF guard (enforceSchemaRegisteredUrlSsrfGuard case 'splunk') validates
+          // this at create-time via DNS-resolving assertPublicUrlAsync (every env).
+          // Use splunkcloud.com — a real Splunk-owned public hostname that resolves to
+          // a public Splunk IP (same pattern as connectwise uses api-na.myconnectwise.net).
+          baseUrl: 'https://splunkcloud.com:8089',
+        },
+      });
+
+      const res = await resolveCredentials(app, instanceId, flowRunId);
+      expect(res.status).toBe(200);
+
+      const body = jsonBody<{ authType: string; creds: Record<string, unknown> }>(res);
+      expect(body.authType).toBe(ConnectorAuthTypeENUM.API_KEY);
+      // `baseUrl` MUST be present — without it the runner cannot construct
+      // any Splunk API request URL.
+      // `token` MUST be present under key `token` (not `apiKey`).
+      expect(body.creds).toEqual({
+        token: 'e2e-w3zz-splunk-bearer-token',
+        baseUrl: 'https://splunkcloud.com:8089',
+      });
+    });
+  });
 });

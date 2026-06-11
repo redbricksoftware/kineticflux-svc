@@ -192,6 +192,28 @@ export interface ResolvedContentfulCredentials {
 }
 
 /**
+ * Credential shape for a Sentry ConnectorInstance (authType=API_KEY,
+ * vendor='sentry'). authToken is password-typed (Vault); organization is
+ * text-typed (non-secret, instance.metadata). The runner uses authToken as
+ * a Bearer Authorization header; organization scopes all API calls.
+ */
+export interface ResolvedSentryCredentials {
+  readonly authToken: string;
+  readonly organization: string;
+}
+
+/**
+ * Credential shape for a Splunk ConnectorInstance (authType=API_KEY,
+ * vendor='splunk'). token is password-typed (Vault); baseUrl is text-typed
+ * (non-secret, instance.metadata). baseUrl is a full URL incl. port
+ * (e.g. https://x.splunkcloud.com:8089). SSRF-validated at svc validate time.
+ */
+export interface ResolvedSplunkCredentials {
+  readonly token: string;
+  readonly baseUrl: string;
+}
+
+/**
  * Credential shape for an Azure Blob Storage ConnectorInstance
  * (authType=AZURE_BLOB_KEY). accountName comes from metadata; accountKey
  * comes from Vault. Mirrors ResolvedS3Credentials.
@@ -1143,6 +1165,13 @@ export type ResolvedConnectorCredentialsEnvelope =
   // Vendor arm intercepts before the generic API_KEY fallthrough so spaceId is not
   // silently dropped. authType is the real API_KEY enum value.
   | { vendor: 'contentful'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedContentfulCredentials }
+  // Sentry: two-field API_KEY (authToken from Vault + organization from metadata).
+  // Generic arm drops organization; vendor arm intercepts before fallthrough.
+  | { vendor: 'sentry'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedSentryCredentials }
+  // Splunk: two-field API_KEY (token from Vault + baseUrl from metadata).
+  // baseUrl is SSRF-validated at svc validate time (enforceSchemaRegisteredUrlSsrfGuard).
+  // Generic arm drops baseUrl; vendor arm intercepts before fallthrough.
+  | { vendor: 'splunk'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedSplunkCredentials }
   // Phase 6 last-mile: vendor-specific multi-field arms for the final two
   // legacy connectors (Azure Blob Storage, Salesforce).
   | { authType: ConnectorAuthTypeENUM.AZURE_BLOB_KEY; creds: ResolvedAzureBlobCredentials }
@@ -1771,6 +1800,17 @@ export class ConnectorInstanceInternalService {
         // Generic arm drops spaceId; intercept before fallthrough.
         if (vendor === 'contentful') {
           return { vendor: 'contentful', authType: ConnectorAuthTypeENUM.API_KEY, creds: this.materialiseContentful(connectorInstanceId, instance, parsed) };
+        }
+        // Sentry stores authToken in Vault; organization is non-secret metadata.
+        // Generic arm drops organization; intercept before fallthrough.
+        if (vendor === 'sentry') {
+          return { vendor: 'sentry', authType: ConnectorAuthTypeENUM.API_KEY, creds: this.materialiseSentry(connectorInstanceId, instance, parsed) };
+        }
+        // Splunk stores token in Vault; baseUrl is non-secret metadata.
+        // baseUrl is SSRF-validated at validate time (enforceSchemaRegisteredUrlSsrfGuard).
+        // Generic arm drops baseUrl; intercept before fallthrough.
+        if (vendor === 'splunk') {
+          return { vendor: 'splunk', authType: ConnectorAuthTypeENUM.API_KEY, creds: this.materialiseSplunk(connectorInstanceId, instance, parsed) };
         }
         // Generic vendor-arm dispatch — generic_http already returned above.
         return { authType: ConnectorAuthTypeENUM.API_KEY, creds: this.materialiseApiKey(connectorInstanceId, parsed) };
@@ -2551,6 +2591,37 @@ export class ConnectorInstanceInternalService {
       throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.spaceId is missing or not a string`);
     }
     return { accessToken, spaceId };
+  }
+
+  private materialiseSentry(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedSentryCredentials {
+    // authToken is password-typed (Vault); organization is text-typed (non-secret, metadata).
+    // Merge defensively; Vault wins on any collision.
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+    const authToken = merged.authToken;
+    const organization = merged.organization;
+    if (typeof authToken !== 'string' || !authToken) {
+      throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing authToken`);
+    }
+    if (typeof organization !== 'string' || !organization) {
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.organization is missing or not a string`);
+    }
+    return { authToken, organization };
+  }
+
+  private materialiseSplunk(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedSplunkCredentials {
+    // token is password-typed (Vault); baseUrl is text-typed (non-secret, metadata).
+    // baseUrl SSRF is validated at svc validate time (enforceSchemaRegisteredUrlSsrfGuard).
+    // Merge defensively; Vault wins on any collision.
+    const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
+    const token = merged.token;
+    const baseUrl = merged.baseUrl;
+    if (typeof token !== 'string' || !token) {
+      throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is missing token`);
+    }
+    if (typeof baseUrl !== 'string' || !baseUrl) {
+      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.baseUrl is missing or not a string`);
+    }
+    return { token, baseUrl };
   }
 
   /**
