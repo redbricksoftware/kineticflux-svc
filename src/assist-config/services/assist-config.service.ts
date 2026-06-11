@@ -23,9 +23,13 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
+import { fetchPinned } from '../../shared/network/fetchPinned.js';
 import { ASSIST_CONFIG_EVENTS } from '../events/assist-config.events.js';
 
-export type ResolvedAssistConfig = { status: 'DISABLED' } | { status: 'NOT_CONFIGURED'; reason: 'platform_key_not_set' | 'org_key_not_set' } | { status: 'OK'; provider: AssistProviderENUM; modelId: string; apiKey: string; baseUrl: string | null; source: 'user' | 'org' | 'platform' };
+export type ResolvedAssistConfig =
+  | { status: 'DISABLED' }
+  | { status: 'NOT_CONFIGURED'; reason: 'platform_key_not_set' | 'org_key_not_set' }
+  | { status: 'OK'; provider: AssistProviderENUM; modelId: string; apiKey: string; baseUrl: string | null; source: 'user' | 'org' | 'platform' };
 
 const MODE_RANK: Record<AssistModeENUM, number> = {
   [AssistModeENUM.DISABLED]: 0,
@@ -223,17 +227,13 @@ export class AssistConfigService {
       // Track secretRefIsNew = false always for the NEW path because
       // secretRefService.create() already inserts the SecretRef row — we must NOT
       // re-insert it inside the transaction below.
-      let secretRefIsNew = false;
+      const secretRefIsNew = false;
       if (body.apiKey && (body.provider ?? existing?.provider) !== AssistProviderENUM.OLLAMA) {
         if (!secretRef) {
           // New SecretRef: secretRefService.create() handles both the Vault write
           // and the row INSERT (Phase-aware). secretRefIsNew stays false because
           // the row is already persisted by the time we enter the transaction.
-          secretRef = await this.secretRefService.create(
-            organizationId,
-            { name: '__assist_org_key__', kind: SecretKindENUM.API_KEY, value: body.apiKey },
-            actorUserId,
-          );
+          secretRef = await this.secretRefService.create(organizationId, { name: '__assist_org_key__', kind: SecretKindENUM.API_KEY, value: body.apiKey }, actorUserId);
           // secretRefIsNew = false (intentional) — row already saved by create().
         } else {
           // Existing SecretRef: Phase-aware value update (W0.12).
@@ -338,7 +338,7 @@ export class AssistConfigService {
         const patch: { autonomyMaxSelfDrivenRuns?: number | null; autonomyMaxLoopWallClockMs?: number | null } = {};
         if (body.autonomyMaxSelfDrivenRuns !== undefined) patch.autonomyMaxSelfDrivenRuns = body.autonomyMaxSelfDrivenRuns;
         if (body.autonomyMaxLoopWallClockMs !== undefined) patch.autonomyMaxLoopWallClockMs = body.autonomyMaxLoopWallClockMs;
-        await this.orgConfigRepo.update({ organizationId }, patch as Parameters<typeof this.orgConfigRepo.update>[1]);
+        await this.orgConfigRepo.update({ organizationId }, patch);
       }
     }
 
@@ -349,26 +349,30 @@ export class AssistConfigService {
     // Treat an empty/blank baseUrl as "not configured" and return silently.
     if (!baseUrl.trim()) return { models: [] };
 
-    // SSRF guard: DNS-resolving, every environment (replaces the legacy
-    // prod-only string-only isBlockedSsrfHostname check). Returns { models: [] }
-    // silently on a blocked host so the admin UI degrades gracefully rather
-    // than surfacing a 500. Sec G6.
-    try {
-      await assertPublicUrlAsync(baseUrl, 'baseUrl');
-    } catch {
-      return { models: [] };
-    }
-
+    // XC-injection-sandbox-F7 / svc-03-F1: validate the EXACT url that will be
+    // fetched (after the /api/tags join, not a separate baseUrl string) and use
+    // fetchPinned — single DNS resolution + IP pinning — to close the TOCTOU
+    // window between assertPublicUrlAsync and the subsequent fetch.
     try {
       const url = new URL('/api/tags', baseUrl).toString();
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 5000);
-      const res = await fetch(url, { signal: controller.signal });
-      clearTimeout(timeoutId);
-      if (!res.ok) return { models: [] };
-      const data = (await res.json()) as { models?: Array<{ name: string }> };
+      const data = await fetchPinned(
+        url,
+        { redirect: 'manual' },
+        async (res) => {
+          if (!res.ok) return null;
+          try {
+            return (await res.json()) as { models?: Array<{ name: string }> };
+          } catch {
+            return null;
+          }
+        },
+        { field: 'baseUrl' },
+      );
+      if (data === null) return { models: [] };
       return { models: (data.models ?? []).map((m) => m.name) };
     } catch {
+      // Silently degrade — SSRF block, network error, non-JSON — return empty
+      // model list so the admin UI remains functional.
       return { models: [] };
     }
   }

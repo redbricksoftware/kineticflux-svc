@@ -7,11 +7,38 @@ import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.serv
 import type { VaultClient } from '../../secretRefs/services/vault.client.js';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 
-// ── ESM mock: assertPublicUrlAsync from shared-dto/network ───────────────────
-// Must be declared BEFORE the dynamic import of the SUT (listOllamaModels uses it).
+// ── ESM mock: @kineticflux/shared-dto/network ────────────────────────────────
+// Must be declared BEFORE the dynamic import of the SUT. The mock must include
+// ALL exports that the module (and its transitive dependents such as fetchPinned)
+// consume; otherwise jest's module graph throws "does not provide an export".
 const assertPublicUrlAsync = jest.fn().mockResolvedValue(undefined);
 jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
   assertPublicUrlAsync,
+  assertPublicUrlSync: jest.fn().mockReturnValue(undefined),
+  isBlockedIp: jest.fn().mockReturnValue(false),
+  normalizeNumericHost: jest.fn((h: string) => h),
+}));
+
+// ── ESM mock: fetchPinned ─────────────────────────────────────────────────────
+// listOllamaModels now uses fetchPinned (single-resolution SSRF-safe fetch) instead
+// of assertPublicUrlAsync + fetch. The mock defaults to a pass-through that calls
+// the consume callback with a 200 JSON response. Tests override it to simulate
+// SSRF-blocked hosts (SsrfPolicyError) or non-JSON/error responses.
+const fetchPinnedMock: jest.MockedFunction<typeof import('../../shared/network/fetchPinned.js').fetchPinned> = jest.fn();
+class MockSsrfPolicyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SsrfPolicyError';
+  }
+}
+// Default: successful fetch with empty models list
+fetchPinnedMock.mockImplementation(async (_url, _init, consume) => {
+  const fakeResp = new Response(JSON.stringify({ models: [] }), { status: 200 });
+  return consume(fakeResp);
+});
+jestEsm.unstable_mockModule('../../shared/network/fetchPinned.js', () => ({
+  fetchPinned: fetchPinnedMock,
+  SsrfPolicyError: MockSsrfPolicyError,
 }));
 
 const { AssistConfigService } = await import('./assist-config.service.js');
@@ -272,13 +299,15 @@ describe('AssistConfigService.updateOrgConfig', () => {
     };
     // W0.12: SecretRefService mocks for Phase-aware create + update paths.
     // create() simulates inserting the row outside the transaction (as the real impl does).
-    const secretRefCreateFn = jest.fn().mockImplementation((_orgId: string, dto: { name: string; kind: string; value: string }) =>
-      Promise.resolve({ secretRefId: 'new-ref', organizationId: orgId, name: dto.name, kind: dto.kind, vaultPath: `orgs/${orgId}/new-ref`, migrationState: 'PHASE2', wrappedDek: 'wrapped', isActive: true }),
-    );
+    const secretRefCreateFn = jest
+      .fn()
+      .mockImplementation((_orgId: string, dto: { name: string; kind: string; value: string }) =>
+        Promise.resolve({ secretRefId: 'new-ref', organizationId: orgId, name: dto.name, kind: dto.kind, vaultPath: `orgs/${orgId}/new-ref`, migrationState: 'PHASE2', wrappedDek: 'wrapped', isActive: true }),
+      );
     const secretRefUpdateFn = jest.fn().mockResolvedValue(undefined);
     const secretRefService: Partial<SecretRefService> = {
-      create: secretRefCreateFn as unknown as SecretRefService['create'],
-      update: secretRefUpdateFn as unknown as SecretRefService['update'],
+      create: secretRefCreateFn,
+      update: secretRefUpdateFn,
     };
     const svc = new AssistConfigService(
       null as unknown as Repository<AssistPlatformConfig>,
@@ -438,9 +467,7 @@ describe('AssistConfigService.updateOrgConfig — autonomy overrides (B1)', () =
     };
     const events: { emit: jest.Mock } = { emit: jest.fn() };
     const vault: { write: jest.Mock } = { write: jest.fn().mockResolvedValue(undefined) };
-    const emSave = jest.fn().mockImplementation((_Entity: unknown, entity: { secretRefId?: string }) =>
-      Promise.resolve({ ...entity, secretRefId: entity.secretRefId ?? 'new-ref' }),
-    );
+    const emSave = jest.fn().mockImplementation((_Entity: unknown, entity: { secretRefId?: string }) => Promise.resolve({ ...entity, secretRefId: entity.secretRefId ?? 'new-ref' }));
     const dataSource = {
       transaction: jest.fn().mockImplementation((fn: (em: { save: jest.Mock }) => Promise<unknown>) => fn({ save: emSave })),
     };
@@ -696,14 +723,17 @@ describe('AssistConfigService.updatePlatformConfig — Ollama skips vault', () =
 });
 
 describe('AssistConfigService.listOllamaModels — SSRF validation (DNS-resolving, every env — sec G6)', () => {
-  // These tests verify that listOllamaModels uses assertPublicUrlAsync (DNS-resolving,
-  // all environments) rather than the legacy prod-only isBlockedSsrfHostname.
-  // When assertPublicUrlAsync rejects, listOllamaModels must return { models: [] }
-  // silently (no 500 to the admin UI).
+  // listOllamaModels now uses fetchPinned (XC-injection-sandbox-F7 / svc-03-F1):
+  // single DNS resolution + IP pinning to close the TOCTOU window between validation
+  // and connect. fetchPinnedMock controls the behavior for each test.
 
   beforeEach(() => {
     jest.clearAllMocks();
-    assertPublicUrlAsync.mockResolvedValue(undefined); // default: public host
+    // Default: successful fetch with empty models list
+    fetchPinnedMock.mockImplementation(async (_url, _init, consume) => {
+      const fakeResp = new Response(JSON.stringify({ models: [] }), { status: 200 });
+      return consume(fakeResp);
+    });
   });
 
   function buildSvc(): AssistConfigServiceType {
@@ -723,54 +753,48 @@ describe('AssistConfigService.listOllamaModels — SSRF validation (DNS-resolvin
     );
   }
 
-  it('returns { models: [] } silently when assertPublicUrlAsync rejects (private host)', async () => {
-    assertPublicUrlAsync.mockRejectedValueOnce(new Error('baseUrl: host not allowed'));
-    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+  it('returns { models: [] } silently when fetchPinned rejects with SsrfPolicyError (private host)', async () => {
+    // XC-injection-sandbox-F7: fetchPinned rejects on SSRF-blocked host — must
+    // return { models: [] } without surfacing a 500 to the admin UI.
+    fetchPinnedMock.mockRejectedValueOnce(new MockSsrfPolicyError('baseUrl: host not allowed'));
     const svc = buildSvc();
     const result = await svc.listOllamaModels('http://169.254.169.254:11434');
     expect(result).toEqual({ models: [] });
-    // Must NOT call fetch when the SSRF guard rejects
-    expect(fetchSpy).not.toHaveBeenCalled();
-    fetchSpy.mockRestore();
+    expect(fetchPinnedMock).toHaveBeenCalledTimes(1);
   });
 
-  it('calls assertPublicUrlAsync with the raw baseUrl', async () => {
-    assertPublicUrlAsync.mockRejectedValueOnce(new Error('host not allowed'));
+  it('calls fetchPinned with the joined /api/tags URL (not the raw baseUrl)', async () => {
+    // Verify the exact URL that will be fetched is validated — not a separate baseUrl
+    // string (XC-injection-sandbox-F7 TOCTOU fix).
+    fetchPinnedMock.mockRejectedValueOnce(new MockSsrfPolicyError('host not allowed'));
     const svc = buildSvc();
     await svc.listOllamaModels('http://10.0.0.1:11434');
-    expect(assertPublicUrlAsync).toHaveBeenCalledWith('http://10.0.0.1:11434', 'baseUrl');
+    expect(fetchPinnedMock).toHaveBeenCalledWith('http://10.0.0.1:11434/api/tags', expect.objectContaining({ redirect: 'manual' }), expect.any(Function), expect.objectContaining({ field: 'baseUrl' }));
   });
 
-  it('fetches from Ollama when assertPublicUrlAsync resolves (public host)', async () => {
-    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ models: [{ name: 'gemma4:latest' }] }), { status: 200 }));
+  it('fetches from Ollama when fetchPinned resolves (public host)', async () => {
+    fetchPinnedMock.mockImplementationOnce(async (_url, _init, consume) => {
+      const resp = new Response(JSON.stringify({ models: [{ name: 'gemma4:latest' }] }), { status: 200 });
+      return consume(resp);
+    });
     const svc = buildSvc();
     const result = await svc.listOllamaModels('https://ollama.example.com');
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-    const [url, init] = fetchSpy.mock.calls[0];
-    expect(url).toBe('https://ollama.example.com/api/tags');
-    expect(init?.signal).toBeInstanceOf(AbortSignal);
     expect(result).toEqual({ models: ['gemma4:latest'] });
-    fetchSpy.mockRestore();
+    expect(fetchPinnedMock).toHaveBeenCalledTimes(1);
   });
 
-  // AS1 Step 3: empty/blank baseUrl must return silently without SSRF guard or fetch.
+  // AS1 Step 3: empty/blank baseUrl must return silently without fetchPinned call.
   it('returns { models: [] } immediately when baseUrl is empty string (no guard, no fetch)', async () => {
-    const fetchSpy = jest.spyOn(globalThis, 'fetch');
     const svc = buildSvc();
     const result = await svc.listOllamaModels('');
     expect(result).toEqual({ models: [] });
-    expect(assertPublicUrlAsync).not.toHaveBeenCalled();
-    expect(fetchSpy).not.toHaveBeenCalled();
-    fetchSpy.mockRestore();
+    expect(fetchPinnedMock).not.toHaveBeenCalled();
   });
 
   it('returns { models: [] } immediately when baseUrl is whitespace only', async () => {
-    const fetchSpy = jest.spyOn(globalThis, 'fetch');
     const svc = buildSvc();
     const result = await svc.listOllamaModels('   ');
     expect(result).toEqual({ models: [] });
-    expect(assertPublicUrlAsync).not.toHaveBeenCalled();
-    expect(fetchSpy).not.toHaveBeenCalled();
-    fetchSpy.mockRestore();
+    expect(fetchPinnedMock).not.toHaveBeenCalled();
   });
 });
