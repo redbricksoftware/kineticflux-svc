@@ -443,3 +443,82 @@ describe('ProServiceQuoteService — patchOrg / getOwn / list / patchAdmin (svc-
     expect(events.emit).toHaveBeenCalledWith('pro_service_quote.in_progress', expect.objectContaining({ organizationId: ORG, actorUserId: ACTOR }));
   });
 });
+
+// ── loadFlowNodes org-predicate (tenant-iso) ─────────────────────────────────
+// The private loadFlowNodes helper must include organizationId in the where
+// clause of its versionReadRepo.findOne call, otherwise it performs a cross-org
+// read that trips MissingOrgFilterGuard in dev/CI and violates tenant isolation.
+describe('ProServiceQuoteService.loadFlowNodes — includes organizationId in findOne (loadFlowNodes-org-predicate)', () => {
+  const ORG_ID = 'org-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const FLOW_ID = 'flow-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+  const VERSION_ID = 'ver-cccccccc-cccc-cccc-cccc-cccccccccccc';
+
+  async function buildSvcWithVersion(versionRepo: ReturnType<typeof repoMock>) {
+    process.env.PRO_SERVICE_WEBHOOK_KEY = 'a'.repeat(64);
+    const flowRepo = repoMock();
+    const txEm = {
+      create: jest.fn((_: unknown, row: Record<string, unknown>) => row),
+      save: jest.fn((_cls: unknown, row: Record<string, unknown>) => Promise.resolve({ ...row, id: 'q1' })),
+      createQueryBuilder: jest.fn().mockReturnValue({ update: jest.fn().mockReturnThis(), set: jest.fn().mockReturnThis(), where: jest.fn().mockReturnThis(), execute: jest.fn().mockResolvedValue({}) }),
+    };
+    // Flow with a publishedVersionId so loadFlowNodes proceeds to the findOne
+    flowRepo.findOne.mockResolvedValue({
+      flowId: FLOW_ID,
+      organizationId: ORG_ID,
+      proServiceQuoteActive: false,
+      name: 'Test Flow',
+      publishedVersionId: VERSION_ID,
+      draftVersionId: null,
+    });
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        ProServiceQuoteService,
+        { provide: getRepositoryToken(ProServiceQuote), useValue: repoMock() },
+        { provide: getRepositoryToken(ProServiceQuote, 'read'), useValue: repoMock() },
+        { provide: getRepositoryToken(Flow), useValue: flowRepo },
+        { provide: getRepositoryToken(Flow, 'read'), useValue: flowRepo },
+        { provide: getRepositoryToken(FlowVersion, 'read'), useValue: versionRepo },
+        { provide: getRepositoryToken(Organization, 'read'), useValue: repoMock() },
+        { provide: getRepositoryToken(User, 'read'), useValue: repoMock() },
+        { provide: getDataSourceToken(), useValue: { transaction: jest.fn((cb: (em: typeof txEm) => Promise<unknown>) => cb(txEm)) } },
+        {
+          provide: EstimateService,
+          useValue: { aggregateMinutes: jest.fn().mockReturnValue({ low: 10, high: 20, breakdown: [] }), computeCost: jest.fn().mockReturnValue('5.00') },
+        },
+        { provide: QuoteTextService, useValue: { generate: jest.fn().mockResolvedValue({ headlineSummary: 'h', narrative: 'n', conversationSummary: null }) } },
+        {
+          provide: ProServiceQuoteSettingsService,
+          useValue: {
+            readSingleton: jest.fn().mockResolvedValue({ webhookUrl: null, webhookSecretEncrypted: null }),
+            readOrgConfig: jest.fn().mockResolvedValue(null),
+            readMinutesMap: jest.fn().mockResolvedValue(new Map()),
+            resolveRateBand: jest.fn().mockReturnValue({ low: '10.00', high: '20.00' }),
+          },
+        },
+        { provide: WebhookService, useValue: { deliver: jest.fn().mockResolvedValue({ ok: true }) } },
+        { provide: KFEventEmitterV2, useValue: { emit: jest.fn() } },
+      ],
+    }).compile();
+    return moduleRef.get(ProServiceQuoteService);
+  }
+
+  afterEach(() => {
+    delete process.env.PRO_SERVICE_WEBHOOK_KEY;
+  });
+
+  it('versionReadRepo.findOne is called with organizationId in the where clause (loadFlowNodes-org-predicate)', async () => {
+    const versionRepo = repoMock();
+    // Return a minimal FlowVersion so the preview path completes
+    versionRepo.findOne.mockResolvedValue({ flowVersionId: VERSION_ID, data: { nodes: [], edges: [] } });
+
+    const svc = await buildSvcWithVersion(versionRepo);
+    await (svc as unknown as { preview: (a: Record<string, unknown>) => Promise<unknown> }).preview({ organizationId: ORG_ID, flowId: FLOW_ID });
+
+    // The findOne on FlowVersion MUST include organizationId to satisfy org-scoping
+    expect(versionRepo.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ organizationId: ORG_ID }) as Record<string, unknown>,
+      }),
+    );
+  });
+});

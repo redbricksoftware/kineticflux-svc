@@ -399,13 +399,17 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
    * Reads the FlowVersion row pointed to by the flow's publishedVersionId (preferred)
    * or draftVersionId (fallback), then returns its `nodes` array.
    *
+   * organizationId is always included in the where clause (tenant-isolation:
+   * loadFlowNodes-org-predicate) so the read is scoped to the owning org and
+   * satisfies the dev/CI MissingOrgFilterGuard.
+   *
    * If neither pointer exists (e.g. a brand-new flow not yet saved), returns [].
    */
   private async loadFlowNodes(flow: Flow): Promise<unknown[]> {
     const versionId = flow.publishedVersionId ?? flow.draftVersionId;
     if (!versionId) return [];
     const version = await this.versionReadRepo.findOne({
-      where: { flowVersionId: versionId },
+      where: { flowVersionId: versionId, organizationId: flow.organizationId },
     });
     if (!version) return [];
     const data = version.data;
