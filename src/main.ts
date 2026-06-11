@@ -15,7 +15,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { DataSource } from 'typeorm';
 import { AppModule } from './app.module.js';
 import { GlobalExceptionFilter } from './exception.filter.js';
-import { GLOBAL_JSON_BODY_LIMIT, WEBHOOK_INGRESS_PREFIXES, WEBHOOK_JSON_BODY_LIMIT, resolveTrustProxy } from './httpHardening.js';
+import { CORS_ALLOWED_HEADERS, GLOBAL_JSON_BODY_LIMIT, WEBHOOK_INGRESS_PREFIXES, WEBHOOK_JSON_BODY_LIMIT, resolveTrustProxy } from './httpHardening.js';
 import { installMissingOrgFilterGuard } from './assist/guards/missing-org-filter.guard.js';
 import { assertAuthProductionConfig } from './auth/services/authStartupAssertions.js';
 import { assertPostgresVersion } from './db/assertPostgresVersion.js';
@@ -158,11 +158,24 @@ async function bootstrap() {
     app.use(prefix, express.json({ limit: WEBHOOK_JSON_BODY_LIMIT, verify: captureRawBody }));
   }
   app.use(express.json({ limit: GLOBAL_JSON_BODY_LIMIT, verify: captureRawBody }));
+  // SECURITY (XC-jwt-cors-cookies-F1): allowedHeaders must include every custom
+  // request header the web client sends on CORS preflight. Missing headers cause
+  // the browser to block the request before it reaches svc — silently breaking
+  // the entire impersonation write path on cross-origin (sibling-subdomain)
+  // deployments, which is a documented supported topology.
+  //
+  // X-Impersonation-Elevate / X-Impersonation-Reason: sent by the web axios
+  //   interceptor on every non-GET mutating request while a platform admin is
+  //   impersonating (web/src/api/client.ts:67-68, 80-81). Required by
+  //   PlatformImpersonationReadOnlyGuard (platform/guards/platformImpersonationReadOnly.guard.ts).
+  // X-Request-Id: propagated by the client and the sse-gateway for distributed tracing.
+  //
+  // Keep this list in sync with every custom header the web client and gateway send.
   app.enableCors({
     origin: resolveCorsOrigins(),
     credentials: true,
     methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Authorization', 'Content-Type'],
+    allowedHeaders: [...CORS_ALLOWED_HEADERS],
   });
   app.useGlobalPipes(
     new ValidationPipe({

@@ -68,3 +68,23 @@ export const GLOBAL_JSON_BODY_LIMIT = '1mb';
 
 /** Webhook-ingress JSON body cap — the documented hard ceiling for vendor payloads. */
 export const WEBHOOK_JSON_BODY_LIMIT = '2mb';
+
+/**
+ * CORS custom request headers allowed on cross-origin requests.
+ *
+ * SECURITY (XC-jwt-cors-cookies-F1): on a cross-origin (sibling-subdomain)
+ * deployment the browser BLOCKS any preflight whose request headers are not
+ * listed here. This breaks authenticated writes silently in cross-origin
+ * topologies (unit/e2e tests run same-origin and miss it).
+ *
+ * Keep this list in sync with every custom header the web client and gateway
+ * send to svc:
+ *   - X-Impersonation-Elevate / X-Impersonation-Reason — sent by web/src/api/client.ts
+ *     on every non-GET mutating request during platform-admin impersonation;
+ *     required by PlatformImpersonationReadOnlyGuard.
+ *   - X-Request-Id — propagated by the web client and sse-gateway for tracing.
+ *
+ * Standard headers (Authorization, Content-Type) are intentionally listed
+ * explicitly rather than via a wildcard to maintain a closed allowlist.
+ */
+export const CORS_ALLOWED_HEADERS = ['Authorization', 'Content-Type', 'X-Impersonation-Elevate', 'X-Impersonation-Reason', 'X-Request-Id'] as const;
