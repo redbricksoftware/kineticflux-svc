@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Alert, AlertSeverityENUM } from '@kineticflux/shared-dto';
-import { LessThan, Not, Repository } from 'typeorm';
+import { Repository } from 'typeorm';
 
 /**
  * Daily retention cron for `alerts`.
@@ -53,14 +53,22 @@ export class AlertsRetentionService {
     // Two-step: select the candidate ids (so we can enforce per-run cap +
     // CRITICAL guard simply), then delete by id. Postgres LIMIT on DELETE
     // requires a subquery anyway.
-    const candidates = await this.alertsRepo.find({
-      where: [
-        { severity: Not(AlertSeverityENUM.CRITICAL), ackAt: Not(null as never), createdAt: LessThan(cutoff) },
-        { severity: Not(AlertSeverityENUM.CRITICAL), resolvedAt: Not(null as never), createdAt: LessThan(cutoff) },
-      ],
-      take: PER_RUN_LIMIT,
-      select: { alertId: true },
-    });
+    //
+    // The `@cross-org:` comment opts this query out of the MissingOrgFilter guard —
+    // retention intentionally sweeps across all orgs (no organization predicate).
+    // The guard is production-disabled anyway; the comment documents the intent.
+    const candidates = await this.alertsRepo
+      .createQueryBuilder('a')
+      .comment('@cross-org: retention sweep — prunes acknowledged/resolved alerts older than retention window across all orgs')
+      .select(['a.alertId'])
+      .where(
+        `a.severity != :critical
+         AND a."createdAt" < :cutoff
+         AND (a."ackAt" IS NOT NULL OR a."resolvedAt" IS NOT NULL)`,
+        { critical: AlertSeverityENUM.CRITICAL, cutoff },
+      )
+      .limit(PER_RUN_LIMIT)
+      .getMany();
     if (candidates.length === 0) return 0;
     const ids = candidates.map((c) => c.alertId);
     const result = await this.alertsRepo.createQueryBuilder().delete().from(Alert).where('alertId IN (:...ids)', { ids }).execute();

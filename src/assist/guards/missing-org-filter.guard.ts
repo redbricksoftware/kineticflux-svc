@@ -19,6 +19,7 @@ export class MissingOrgFilterError extends Error {
  * reads.
  */
 export const TENANT_SCOPED_TABLES = [
+  'alerts',
   'assist_conversations',
   'assist_messages',
   'assist_undo_snapshots',
@@ -27,6 +28,7 @@ export const TENANT_SCOPED_TABLES = [
   'flow_secret_bindings',
   // Note: organizationId is nullable for platform admins; queries that filter by `organizationId IS NULL` are legitimate.
   'role_memberships',
+  'run_artifacts',
   'secret_access_logs',
   'secret_refs',
 ] as const;
