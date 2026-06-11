@@ -55,10 +55,38 @@ function defaultConversation() {
   return { id: CONV_ID, organizationId: ORG_ID, flowId: FLOW_ID };
 }
 
+// SB-6: the service now uses createQueryBuilder instead of .update() so that
+// callId and fieldName are bound as query parameters rather than interpolated.
+function makeQb() {
+  // Build a fluent mock that captures the parameters passed to setParameters().
+  const qb: {
+    update: jest.Mock;
+    set: jest.Mock;
+    where: jest.Mock;
+    setParameters: jest.Mock;
+    execute: jest.Mock;
+    _params: Record<string, unknown>;
+  } = {
+    _params: {},
+    update: jest.fn().mockReturnThis(),
+    set: jest.fn().mockReturnThis(),
+    where: jest.fn().mockReturnThis(),
+    setParameters: jest.fn().mockImplementation(function (params: Record<string, unknown>) {
+      Object.assign(qb._params, params);
+      return qb;
+    }),
+    execute: jest.fn().mockResolvedValue({ affected: 1 }),
+  };
+  return qb;
+}
+
 function makeMsgRepoWrite() {
+  const qb = makeQb();
   return {
-    // svc-37-F1: msgRepoWrite.update appends the form-submission block
-    update: jest.fn().mockResolvedValue({ affected: 1 }),
+    // SB-6: createQueryBuilder is now used for the durability write so that
+    // callId and fieldName are parameterized rather than interpolated into SQL.
+    createQueryBuilder: jest.fn().mockReturnValue(qb),
+    _qb: qb,
   };
 }
 
@@ -136,11 +164,36 @@ describe('SecretFromFormService', () => {
     it('svc-37-F1: persists form-submission block after successful secret creation (makes replay guard durable)', async () => {
       const { svc, msgWrite } = makeService(defaultMessage(), defaultConversation());
       await svc.create(ORG_ID, FLOW_ID, 'user-1', validBody);
-      // The write repo's update() MUST have been called to append the block.
-      expect(msgWrite.update).toHaveBeenCalledWith(
-        expect.objectContaining({ id: MSG_ID }),
-        expect.objectContaining({ blocks: expect.any(Function) }),
-      );
+      // SB-6: the write goes through createQueryBuilder (parameterized), not .update().
+      expect(msgWrite.createQueryBuilder).toHaveBeenCalled();
+      expect(msgWrite._qb.execute).toHaveBeenCalled();
+    });
+
+    // SB-6: SQL injection via a prompt-injected field name.
+    // The field name is passed as a query parameter, so a value containing SQL
+    // metacharacters must be stored verbatim — not interpreted as SQL.
+    it('SB-6: a field name containing SQL metacharacters is bound as a parameter, not interpolated', async () => {
+      const maliciousFieldName = "x', 'injected'); --";
+      const msg = defaultMessage([
+        makeFormPromptBlock(CALL_ID, [{ name: maliciousFieldName, kind: 'secret' }]),
+      ]);
+      const { svc, msgWrite } = makeService(msg, defaultConversation());
+
+      await svc.create(ORG_ID, FLOW_ID, 'user-1', {
+        ...validBody,
+        fieldName: maliciousFieldName,
+      });
+
+      // The field name must appear as a bound parameter value, not in any raw SQL string.
+      expect(msgWrite._qb._params).toMatchObject({ fieldName: maliciousFieldName });
+      // execute() must have been called (the write completed without SQL error).
+      expect(msgWrite._qb.execute).toHaveBeenCalled();
+      // The set() call must use a parameterized expression (:fieldName), never
+      // the raw malicious string concatenated into SQL.
+      const setArg = msgWrite._qb.set.mock.calls[0][0] as Record<string, unknown>;
+      const blocksExpr = (setArg['blocks'] as () => string)();
+      expect(blocksExpr).toContain(':fieldName');
+      expect(blocksExpr).not.toContain(maliciousFieldName);
     });
 
     it('svc-37-F1: does NOT call secretRefs.createFromForm when replay block already present', async () => {

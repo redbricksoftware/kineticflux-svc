@@ -11,23 +11,30 @@ const Output = z.object({
   reason: z.literal('awaiting-form-submission'),
 });
 
+// SB-6: field names are used as JSONB object keys in a parameterized SQL
+// expression and as lookup keys in the descriptor.  Constrain to a safe
+// identifier charset that excludes SQL/JSON metacharacters (' " \ ; ( )).
+// Alphanumerics, space, underscore, and hyphen cover all legitimate LLM-
+// generated field names (e.g. "apiKey", "client_id", "API Secret").
+const FIELD_NAME_SCHEMA = z.string().regex(/^[A-Za-z0-9 _-]{1,64}$/, 'field name must be 1–64 characters: letters, digits, space, underscore, or hyphen');
+
 const Field = z.discriminatedUnion('kind', [
   z.object({
-    name: z.string().min(1),
+    name: FIELD_NAME_SCHEMA,
     label: z.string().min(1),
     description: z.string().optional(),
     kind: z.literal('text'),
     required: z.boolean().optional(),
   }),
   z.object({
-    name: z.string().min(1),
+    name: FIELD_NAME_SCHEMA,
     label: z.string().min(1),
     description: z.string().optional(),
     kind: z.literal('secret'),
     required: z.boolean().optional(),
   }),
   z.object({
-    name: z.string().min(1),
+    name: FIELD_NAME_SCHEMA,
     label: z.string().min(1),
     description: z.string().optional(),
     kind: z.literal('select'),
@@ -35,7 +42,7 @@ const Field = z.discriminatedUnion('kind', [
     options: z.array(z.object({ value: z.string(), label: z.string() })).min(1),
   }),
   z.object({
-    name: z.string().min(1),
+    name: FIELD_NAME_SCHEMA,
     label: z.string().min(1),
     description: z.string().optional(),
     kind: z.literal('connectorInstance'),

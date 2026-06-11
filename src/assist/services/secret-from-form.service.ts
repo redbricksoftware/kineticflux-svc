@@ -83,13 +83,19 @@ export class SecretFromFormService {
     //    this block and 409.  Without this write two sequential real requests
     //    both pass the in-memory check in step 4 above and mint two SecretRefs.
     //    We append inside an atomic update expression to minimise race risk.
-    await this.msgRepoWrite.update(
-      { id: message.id },
-      {
+    //
+    //    SB-6: callId and fieldName are bound as query parameters, never
+    //    interpolated, to prevent SQL injection via a prompt-injected field name.
+    await this.msgRepoWrite
+      .createQueryBuilder()
+      .update(AssistMessage)
+      .set({
         blocks: () =>
-          `blocks || jsonb_build_array(jsonb_build_object('kind', 'form-submission', 'callId', '${body.callId}', 'values', jsonb_build_object('${body.fieldName}', '[redacted]')))`,
-      },
-    );
+          `blocks || jsonb_build_array(jsonb_build_object('kind', 'form-submission', 'callId', :callId::text, 'values', jsonb_build_object(:fieldName::text, '[redacted]')))`,
+      })
+      .where('id = :id', { id: message.id })
+      .setParameters({ callId: body.callId, fieldName: body.fieldName })
+      .execute();
 
     this.events.emit(ASSIST_EVENTS.SECRET_CREATED_FROM_FORM, {
       secretRefId,
