@@ -75,9 +75,13 @@ export class AgentStreamController {
 
     // Cleanup on disconnect. The 'close' handler must return void, so the
     // best-effort DB write is fired-and-forgotten with its own catch.
+    //
+    // H45: pass `res` as `expectedRes` so the dispatcher performs a
+    // compare-and-delete.  If the agent reconnected between this close event
+    // and the map write, the new connection entry is left intact.
     req.on('close', () => {
       clearInterval(pingTimer);
-      this.dispatcher.unregisterConnection(agentCtx.agentId);
+      this.dispatcher.unregisterConnection(agentCtx.agentId, res);
       this.agents.update({ agentId: agentCtx.agentId, organizationId: agentCtx.organizationId }, { lastDisconnectedAt: new Date() }).catch(() => {
         // best-effort
       });

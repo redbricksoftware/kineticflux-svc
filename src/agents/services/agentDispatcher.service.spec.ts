@@ -457,4 +457,62 @@ describe('AgentDispatcherService', () => {
       await expect(svc.onRunTerminal({ flowRunId: 'run-a', organizationId: 'org-1' })).resolves.toBeUndefined();
     });
   });
+
+  // ---------------------------------------------------------------------------
+  // H45 / svc-01-F1 — reconnect close-handler compare-and-delete
+  // ---------------------------------------------------------------------------
+
+  describe('reconnect: stale close handler must not evict the new connection (H45)', () => {
+    it('connection B survives when connection A close handler fires after reconnect', () => {
+      const resA = makeRes();
+      const resB = makeRes();
+
+      // Connection A registers first.
+      svc.registerConnection('agent-x', 3, resA as unknown as Response);
+      expect(svc.hasConnection('agent-x')).toBe(true);
+
+      // Connection B reconnects — overwrites A in the map.
+      svc.registerConnection('agent-x', 3, resB as unknown as Response);
+      expect(svc.hasConnection('agent-x')).toBe(true);
+
+      // A's close handler fires LATE (simulates the race: TCP close arrives
+      // after B has already registered). This must NOT evict B.
+      svc.unregisterConnection('agent-x', resA as unknown as Response);
+
+      // B's connection must still be live.
+      expect(svc.hasConnection('agent-x')).toBe(true);
+
+      // And B must be dispatchable.
+      const dispatched = svc.dispatchToAgent('agent-x', 'run-reconnect');
+      expect(dispatched).toBe(true);
+      expect(resB.write).toHaveBeenCalledTimes(1);
+    });
+
+    it('connection A is cleanly ended when B overwrites it (no leaked response)', () => {
+      const resA = makeRes();
+      const resB = makeRes();
+
+      svc.registerConnection('agent-x', 3, resA as unknown as Response);
+      // Registering B must end A's response to avoid a leaked open socket.
+      svc.registerConnection('agent-x', 3, resB as unknown as Response);
+
+      expect(resA.end).toHaveBeenCalledTimes(1);
+    });
+
+    it('unregisterConnection with the current connection reference removes the entry', () => {
+      const res = makeRes();
+      svc.registerConnection('agent-y', 2, res as unknown as Response);
+      // Normal disconnect path: close handler fires with the correct reference.
+      svc.unregisterConnection('agent-y', res as unknown as Response);
+      expect(svc.hasConnection('agent-y')).toBe(false);
+    });
+
+    it('unregisterConnection without a reference removes the entry (backwards compat / revoke path)', () => {
+      const res = makeRes();
+      svc.registerConnection('agent-z', 2, res as unknown as Response);
+      // revokeAgentConnection calls unregisterConnection without a res reference.
+      svc.unregisterConnection('agent-z');
+      expect(svc.hasConnection('agent-z')).toBe(false);
+    });
+  });
 });

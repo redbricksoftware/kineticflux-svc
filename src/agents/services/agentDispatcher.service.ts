@@ -55,12 +55,50 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
   // ---------------------------------------------------------------------------
 
   registerConnection(agentId: string, runsMaxConcurrent: number, res: Response): void {
+    // H45: if a prior connection exists for this agentId (i.e. the agent
+    // reconnected before the old TCP close fired) proactively end the displaced
+    // response so its socket is not leaked.  The old close handler will still
+    // fire but compare-and-delete in unregisterConnection will detect that the
+    // map entry no longer points at it and will leave the new entry intact.
+    const prior = this.connections.get(agentId);
+    if (prior && prior !== res) {
+      try {
+        prior.end();
+      } catch {
+        // socket may already be gone
+      }
+    }
     this.connections.set(agentId, res);
     this.slots.set(agentId, { max: runsMaxConcurrent, inFlight: 0 });
     this.logger.log(`Agent ${agentId} connected (maxConcurrent=${runsMaxConcurrent})`);
   }
 
-  unregisterConnection(agentId: string): void {
+  /**
+   * Remove the connection for `agentId` from the dispatch map.
+   *
+   * When called from the SSE `close` handler, pass `expectedRes` (the
+   * `Response` object that just closed).  The entry is only removed when the
+   * stored reference is STILL the same object — a compare-and-delete that
+   * prevents a late-firing close handler from evicting a newer connection that
+   * reconnected and already replaced the stale entry (H45 / svc-01-F1).
+   *
+   * When called without `expectedRes` (e.g. from `revokeAgentConnection`) the
+   * entry is removed unconditionally — the caller already holds the current
+   * reference and the intent is a forced eviction.
+   */
+  unregisterConnection(agentId: string, expectedRes?: Response): void {
+    // Compare-and-delete: only remove the entry if it still points at the
+    // connection that is being closed.  Without this guard a late-arriving
+    // TCP 'close' event from connection A would silently delete connection B
+    // (the live reconnect), making the agent permanently un-dispatchable.
+    if (expectedRes !== undefined) {
+      const current = this.connections.get(agentId);
+      if (current !== expectedRes) {
+        // The entry was already replaced by a newer connection — do nothing.
+        this.logger.debug(`unregisterConnection: skipped stale close for agent ${agentId} (entry already replaced)`);
+        return;
+      }
+    }
     this.connections.delete(agentId);
     this.slots.delete(agentId);
     this.logger.log(`Agent ${agentId} disconnected`);
