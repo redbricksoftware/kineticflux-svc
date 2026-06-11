@@ -657,4 +657,105 @@ describe('McpToolDispatcher', () => {
     expect(res.error?.data).toMatchObject({ kind: 'internal' });
     expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
   });
+
+  // W2.12 regression guard tests — these were RED at ddc0536 because removing
+  // isSensitiveKey entirely left credential key NAMES that are NOT in
+  // FORBIDDEN_OUTPUT_KEYS and whose VALUES looksLikeSecret does NOT match
+  // (opaque/PEM tokens have no prefix pattern).
+  // They must be GREEN after Option A (DESCRIPTOR_KEY_EXEMPTIONS surgical fix).
+
+  it('W2.12 regression: refreshToken with opaque value → internal_error (isSensitiveKey key-name block)', async () => {
+    // `refreshToken` is not in FORBIDDEN_OUTPUT_KEYS and its value '1//04...' has
+    // no prefix pattern that looksLikeSecret catches — only isSensitiveKey('refreshToken')
+    // (segments: ['refresh','token']) blocks it. Regression introduced by ddc0536.
+    const audit = fakeAudit();
+    const leakyTool = okTool({ handler: () => Promise.resolve({ refreshToken: '1//04opaque-refresh-token-value' }) });
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [leakyTool] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
+    expect(res.error?.code).toBe(-32000);
+    expect(res.error?.data).toMatchObject({ kind: 'internal' });
+    expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
+  });
+
+  it('W2.12 regression: clientSecret with opaque value → internal_error (isSensitiveKey key-name block)', async () => {
+    // `clientSecret` segments: ['client','secret']. Value is opaque — looksLikeSecret misses it.
+    const audit = fakeAudit();
+    const leakyTool = okTool({ handler: () => Promise.resolve({ clientSecret: 'opaque-client-secret-not-a-pattern' }) });
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [leakyTool] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
+    expect(res.error?.code).toBe(-32000);
+    expect(res.error?.data).toMatchObject({ kind: 'internal' });
+    expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
+  });
+
+  it('W2.12 regression: private_key (snake) with PEM block → internal_error (isSensitiveKey key-name block)', async () => {
+    // `private_key` segments: ['private','key']. PEM blocks have no prefix — looksLikeSecret misses them.
+    // Scenario: get_vertex_output from an SSH keygen component returning a generated key pair.
+    const audit = fakeAudit();
+    const leakyTool = okTool({
+      handler: () =>
+        Promise.resolve({
+          private_key: '-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xHn/ygWep4PAtesNFoiTNpBxBLMoG7oMGcWL\n-----END RSA PRIVATE KEY-----',
+        }),
+    });
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [leakyTool] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
+    expect(res.error?.code).toBe(-32000);
+    expect(res.error?.data).toMatchObject({ kind: 'internal' });
+    expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
+  });
+
+  it('W2.12 regression: access_token (snake) with opaque Google OAuth value → internal_error (isSensitiveKey key-name block)', async () => {
+    // camelCase `accessToken` is in FORBIDDEN_OUTPUT_KEYS but snake `access_token` is NOT.
+    // `access_token` segments: ['access','token']. Value 'ya29.A0...' looksLikeSecret = false
+    // (no prefix pattern). Regression scenario: get_vertex_output from an HTTP Request
+    // component hitting an OAuth token endpoint returns { access_token: 'ya29...', ... }.
+    const audit = fakeAudit();
+    const leakyTool = okTool({ handler: () => Promise.resolve({ access_token: 'ya29.A0opaque-google-oauth-token-no-pattern' }) });
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [leakyTool] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
+    expect(res.error?.code).toBe(-32000);
+    expect(res.error?.data).toMatchObject({ kind: 'internal' });
+    expect(audit.calls[0]).toMatchObject({ outcome: 'internal_error' });
+  });
 });

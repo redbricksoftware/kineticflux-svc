@@ -4,7 +4,7 @@ import { z, ZodObject, ZodType } from 'zod';
 import type { Request } from 'express';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import type { AssistToolDefinition, AssistToolContext, AssistToolServices } from '../../assist/tools/types.js';
-import { looksLikeSecret } from '../../assist/tools/mutation/secret-pattern-detector.js';
+import { isSensitiveKey, looksLikeSecret } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
 import { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { McpAuditService } from './mcp-audit.service.js';
@@ -42,9 +42,9 @@ export interface McpCallResult {
  *                       (e.g. the `key` property on get_credential_schema /
  *                       get_component_schema field descriptors holds an
  *                       identifier string like "apiKey" or "spaceId", NOT
- *                       the secret value itself). H47/svc-20-F1: blocking on
- *                       `key` via isSensitiveKey caused every schema-returning
- *                       tool to return internal_error (over-blocking).
+ *                       the secret value itself). These descriptor-structural
+ *                       key names are carved out via DESCRIPTOR_KEY_EXEMPTIONS
+ *                       rather than defeating the full isSensitiveKey net.
  *   - `authorization` — too generic; headers/policies can surface this
  *                       innocuously (e.g. OAuth scope names).
  * If future tools are added that carry these fields with sensitive meaning,
@@ -53,13 +53,30 @@ export interface McpCallResult {
  * `bearer` and `accessToken` added (AS1 W10): bearer-token patterns and
  * camelCase access-token fields are a common credential shape in OAuth tool
  * responses.
- *
- * IMPORTANT: Real secret VALUES are caught by the looksLikeSecret check on
- * every string leaf inside deepScanForbiddenKeys, independent of key name.
- * A property named `key` whose value is a Stripe `sk_live_…` string will
- * still be blocked by that value-level scan.
  */
 const FORBIDDEN_OUTPUT_KEYS = new Set(['value', 'secret', 'plaintext', 'password', 'token', 'apiKey', 'credential', 'bearer', 'accessToken']);
+
+/**
+ * Descriptor-structural property names exempted from the isSensitiveKey check.
+ *
+ * These two names are the ONLY ones that caused H47/svc-20-F1 over-blocking:
+ *   - `key`      — every field descriptor in get_credential_schema /
+ *                  get_component_schema output has a property literally named
+ *                  `key` that holds a field IDENTIFIER (e.g. "apiKey",
+ *                  "spaceId"), not a secret value.
+ *   - `fieldKey` — requiredWhen descriptor (e.g. `{ fieldKey: 'authMode' }`)
+ *                  names the controlling field, not a credential.
+ *
+ * isSensitiveKey segments both on camelCase/snake boundaries and flags them
+ * because their segments include 'key'. The exemption is deliberately minimal:
+ * ONLY these two structural descriptor names. Any other sensitive-named key
+ * in tool output (refreshToken, clientSecret, access_token, private_key, …)
+ * is still caught by isSensitiveKey.
+ *
+ * To extend: add a name here ONLY if it is a schema/descriptor structural
+ * property (never carries a credential value) AND isSensitiveKey trips on it.
+ */
+const DESCRIPTOR_KEY_EXEMPTIONS = new Set(['key', 'fieldKey']);
 
 function deepScanForbiddenKeys(value: unknown, seen: WeakSet<object> = new WeakSet()): string | null {
   // ASMISC-10: also flag secret-SHAPED string LEAF VALUES, not just key names.
@@ -78,22 +95,15 @@ function deepScanForbiddenKeys(value: unknown, seen: WeakSet<object> = new WeakS
     return null;
   }
   for (const k of Object.keys(value)) {
-    // Key-name check: use only the explicit FORBIDDEN_OUTPUT_KEYS set.
-    //
-    // We deliberately do NOT call isSensitiveKey(k) here (H47 / svc-20-F1).
-    // isSensitiveKey segments on camelCase/snake boundaries and flags any key
-    // whose segments include 'key', 'token', 'secret', etc. — which correctly
-    // catches `refreshToken`, `clientSecret`, `access_token`, etc. for input
-    // redaction. But MCP catalog tools (get_credential_schema,
-    // get_component_schema) return DESCRIPTOR objects whose property is
-    // literally named `key` or `fieldKey` to hold a field IDENTIFIER (e.g.
-    // "apiKey", "spaceId") — not a secret value. isSensitiveKey('key') = true
-    // caused those tools to always trip the gate with internal_error.
-    //
-    // The FORBIDDEN_OUTPUT_KEYS set is the deliberate explicit allowlist for
-    // key-name blocking. Real secret VALUES are still blocked by looksLikeSecret
-    // on every string leaf, regardless of the key name.
-    if (FORBIDDEN_OUTPUT_KEYS.has(k)) return k;
+    // Primary: exact-case membership in the known-bad set.
+    // Secondary: camelCase/UPPER/snake segment matching via isSensitiveKey
+    //   catches variants the Set misses: access_token, refreshToken,
+    //   refresh_token, id_token, client_secret, clientSecret, Token (title-case),
+    //   APIKey, ACCESSTOKEN, oauth2Token, private_key, secretKey, etc.
+    //   DESCRIPTOR_KEY_EXEMPTIONS carves out structural schema property names
+    //   (`key`, `fieldKey`) that isSensitiveKey would otherwise flag but that
+    //   hold field IDENTIFIERS, not credential values (H47 / svc-20-F1).
+    if (FORBIDDEN_OUTPUT_KEYS.has(k) || (!DESCRIPTOR_KEY_EXEMPTIONS.has(k) && isSensitiveKey(k))) return k;
     const hit = deepScanForbiddenKeys((value as Record<string, unknown>)[k], seen);
     if (hit) return hit;
   }
