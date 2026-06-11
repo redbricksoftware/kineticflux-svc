@@ -305,16 +305,25 @@ export interface ResolvedKafkaSaslCredentials {
 }
 
 /**
- * AWS SQS (general AWS_ACCESS_KEY) credentials. accessKeyId, region, and
- * queueUrl are non-sensitive (live on instance.metadata); secretAccessKey
- * lives in Vault. Distinct from ResolvedAwsSnsCredentials because SQS
- * is queue-scoped (carries queueUrl) whereas SNS is topic-scoped.
+ * AWS_ACCESS_KEY credentials. The 3-field base shape (accessKeyId,
+ * secretAccessKey, region) is shared by all AWS vendors that use this authType:
+ * aws-dynamodb, aws-kinesis, aws-lambda, aws-comprehend, aws-redshift,
+ * aws-bedrock, and SQS (vendor='sqs').
+ *
+ * queueUrl is OPTIONAL here so the type correctly describes all callers.
+ * At resolve time, the SQS arm (vendor === 'sqs') REQUIRES queueUrl and always
+ * returns it; all other AWS vendors receive a 3-field envelope without it.
+ *
+ * Runner-side note: the SQS connector's _shared.ts interface (SqsAwsCreds)
+ * must guard `queueUrl` with a runtime assertion or keep it as a required
+ * field on its OWN local type — only the shared resolved type is relaxed here.
+ * See cross-repo follow-up in Wave 1 gate.
  */
 export interface ResolvedAwsAccessKeyCredentials {
   readonly accessKeyId: string;
   readonly secretAccessKey: string;
   readonly region: string;
-  readonly queueUrl: string;
+  readonly queueUrl?: string;
 }
 
 /**
@@ -1153,8 +1162,11 @@ export type ResolvedConnectorCredentialsEnvelope =
   // Databricks PAT: three-field envelope. host and httpPath are non-sensitive
   // (live on instance.metadata); token is type=password and lives in Vault.
   | { authType: ConnectorAuthTypeENUM.DATABRICKS_PAT; creds: ResolvedDatabricksCredentials }
-  // AWS_ACCESS_KEY: four-field envelope for SQS. accessKeyId + region + queueUrl
-  // are non-sensitive (metadata); secretAccessKey is type=password (Vault).
+  // AWS_ACCESS_KEY: 3-field base envelope shared by all AWS vendors using this authType.
+  // SQS (vendor='sqs') additionally returns queueUrl (present in creds); all other
+  // AWS vendors (dynamodb, kinesis, lambda, comprehend, redshift, bedrock, etc.) omit it.
+  // accessKeyId + region (+ optionally queueUrl for SQS) are non-sensitive (metadata);
+  // secretAccessKey is type=password (Vault).
   | { authType: ConnectorAuthTypeENUM.AWS_ACCESS_KEY; creds: ResolvedAwsAccessKeyCredentials }
   // KAFKA_SASL: six-field envelope. brokers, saslMechanism, username, ssl are
   // non-sensitive (metadata); password and caCert are type=password/pem (Vault).
@@ -1767,7 +1779,7 @@ export class ConnectorInstanceInternalService {
         return { authType: ConnectorAuthTypeENUM.DATABRICKS_PAT, creds: this.materialiseDatabricks(connectorInstanceId, instance, parsed) };
 
       case ConnectorAuthTypeENUM.AWS_ACCESS_KEY:
-        return { authType: ConnectorAuthTypeENUM.AWS_ACCESS_KEY, creds: this.materialiseAwsAccessKey(connectorInstanceId, instance, parsed) };
+        return { authType: ConnectorAuthTypeENUM.AWS_ACCESS_KEY, creds: this.materialiseAwsAccessKey(connectorInstanceId, instance, parsed, vendor) };
 
       case ConnectorAuthTypeENUM.KAFKA_SASL:
         return { authType: ConnectorAuthTypeENUM.KAFKA_SASL, creds: this.materialiseKafkaSasl(connectorInstanceId, instance, parsed) };
@@ -2467,11 +2479,18 @@ export class ConnectorInstanceInternalService {
     return { accessKeyId: merged.accessKeyId, secretAccessKey: merged.secretAccessKey, region: merged.region };
   }
 
-  private materialiseAwsAccessKey(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedAwsAccessKeyCredentials {
-    // accessKeyId + region + queueUrl are type=text (instance.metadata);
+  private materialiseAwsAccessKey(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>, vendor: string | undefined): ResolvedAwsAccessKeyCredentials {
+    // accessKeyId + region are type=text (instance.metadata);
     // secretAccessKey is type=password (Vault). Merge defensively; Vault wins
     // on any collision so a regression that double-stores the secret can't leak
     // the metadata copy.
+    //
+    // queueUrl is ONLY meaningful for the SQS vendor (vendor === 'sqs'): it is
+    // required and returned for SQS, and absent for all other AWS vendors that
+    // share this authType (aws-dynamodb, aws-kinesis, aws-lambda, aws-comprehend,
+    // aws-redshift, aws-bedrock). Using the vendor discriminator here mirrors the
+    // existing generic_http / mcp / jobvite pattern in this method and is
+    // future-proof for any new AWS vendor added with a 3-field schema.
     const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
     if (typeof merged.accessKeyId !== 'string' || !merged.accessKeyId) {
       throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.accessKeyId is missing or not a string`);
@@ -2482,10 +2501,16 @@ export class ConnectorInstanceInternalService {
     if (typeof merged.region !== 'string' || !merged.region) {
       throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.region is missing or not a string`);
     }
-    if (typeof merged.queueUrl !== 'string' || !merged.queueUrl) {
-      throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.queueUrl is missing or not a string`);
+    if (vendor === 'sqs') {
+      // SQS is queue-scoped: queueUrl is a required part of the credential envelope.
+      if (typeof merged.queueUrl !== 'string' || !merged.queueUrl) {
+        throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.queueUrl is missing or not a string`);
+      }
+      return { accessKeyId: merged.accessKeyId, secretAccessKey: merged.secretAccessKey, region: merged.region, queueUrl: merged.queueUrl };
     }
-    return { accessKeyId: merged.accessKeyId, secretAccessKey: merged.secretAccessKey, region: merged.region, queueUrl: merged.queueUrl };
+    // All other AWS vendors (dynamodb, kinesis, lambda, comprehend, redshift, bedrock, etc.)
+    // use a 3-field envelope — they are not queue-scoped and have no queueUrl in their schema.
+    return { accessKeyId: merged.accessKeyId, secretAccessKey: merged.secretAccessKey, region: merged.region };
   }
 
   private materialiseKafkaSasl(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedKafkaSaslCredentials {

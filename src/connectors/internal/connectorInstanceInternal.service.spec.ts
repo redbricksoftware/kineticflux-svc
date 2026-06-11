@@ -1757,6 +1757,105 @@ describe('ConnectorInstanceInternalService', () => {
     });
   });
 
+  // ─── Pattern-E fix: AWS_ACCESS_KEY queueUrl is SQS-only ──────────────────────
+  // The resolve arm previously required queueUrl unconditionally, which caused
+  // a BadRequestException for every non-SQS AWS vendor that shares this authType
+  // (aws-dynamodb, aws-kinesis, aws-lambda, aws-comprehend, aws-redshift,
+  // aws-bedrock).  Fix: queueUrl is required only when vendor === 'sqs';
+  // other vendors get a 3-field {accessKeyId, secretAccessKey, region} envelope.
+  describe('resolveCredentialsEnvelope (AWS_ACCESS_KEY)', () => {
+    const AWS_VAULT = JSON.stringify({ secretAccessKey: 'aws-secret-key-abc' });
+
+    function buildAwsInstance(vendor: string, metadata: Record<string, unknown>, overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+      return {
+        connectorInstanceId: INSTANCE_ID,
+        organizationId: ORG_ID,
+        connectorId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+        name: `AWS ${vendor} instance`,
+        secretRefId: SECRET_REF_ID,
+        enabled: true,
+        lastUsedAt: null,
+        metadata,
+        connector: connectorStub(vendor, ConnectorAuthTypeENUM.AWS_ACCESS_KEY),
+        authType: null,
+        standardFields: EMPTY_STANDARD_FIELDS,
+        ...overrides,
+      } as unknown as ConnectorInstance;
+    }
+
+    // ── SQS: 4-field shape (includes queueUrl) ───────────────────────────────
+
+    it('sqs: returns a 4-field envelope including queueUrl', async () => {
+      const instance = buildAwsInstance('sqs', {
+        accessKeyId: 'AKIASQSEXAMPLE',
+        region: 'us-east-1',
+        queueUrl: 'https://sqs.us-east-1.amazonaws.com/123456789012/my-queue',
+      });
+      const { svc } = build({ instance, vaultValue: AWS_VAULT });
+
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(result.authType).toBe('AWS_ACCESS_KEY');
+      expect(result.creds).toEqual({
+        accessKeyId: 'AKIASQSEXAMPLE',
+        secretAccessKey: 'aws-secret-key-abc',
+        region: 'us-east-1',
+        queueUrl: 'https://sqs.us-east-1.amazonaws.com/123456789012/my-queue',
+      });
+    });
+
+    it('sqs: throws BadRequestException when queueUrl is missing', async () => {
+      const instance = buildAwsInstance('sqs', {
+        accessKeyId: 'AKIASQSEXAMPLE',
+        region: 'us-east-1',
+        // queueUrl deliberately omitted
+      });
+      const { svc } = build({ instance, vaultValue: AWS_VAULT });
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    // ── Non-SQS vendors: 3-field shape (no queueUrl) ─────────────────────────
+
+    it.each([
+      ['aws-dynamodb', 'AKIADYNAMODB'],
+      ['aws-kinesis', 'AKIAKINESIS'],
+      ['aws-lambda', 'AKIALAMBDA'],
+      ['aws-comprehend', 'AKIACOMPREHEND'],
+      ['aws-redshift', 'AKIAREDSHIFT'],
+      ['aws-bedrock', 'AKIABEDROCK'],
+    ])('%s: returns a 3-field envelope (no queueUrl) and does NOT throw', async (vendor, accessKeyId) => {
+      const instance = buildAwsInstance(vendor, {
+        accessKeyId,
+        region: 'us-east-1',
+        // no queueUrl
+      });
+      const { svc } = build({ instance, vaultValue: AWS_VAULT });
+
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(result.authType).toBe('AWS_ACCESS_KEY');
+      expect(result.creds).toEqual({
+        accessKeyId,
+        secretAccessKey: 'aws-secret-key-abc',
+        region: 'us-east-1',
+      });
+      // queueUrl must be absent — the runner component must not receive a
+      // stale undefined that could mask a missing field guard.
+      expect((result.creds as Record<string, unknown>)['queueUrl']).toBeUndefined();
+    });
+
+    it('aws-dynamodb: still throws BadRequestException when a required base field (accessKeyId) is missing', async () => {
+      const instance = buildAwsInstance('aws-dynamodb', {
+        // accessKeyId deliberately omitted
+        region: 'us-east-1',
+      });
+      const { svc } = build({ instance, vaultValue: AWS_VAULT });
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+
   // ─── Task 1.1 / W12: resolve switch handles EVERY SUPPORTED_AUTH_TYPES member ──
   // After collapsing the ~70-arm if-ladder to a switch, a newly-added authType
   // that's listed in SUPPORTED_AUTH_TYPES but NOT wired into the switch would
