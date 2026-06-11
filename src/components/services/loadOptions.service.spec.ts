@@ -122,11 +122,7 @@ describe('LoadOptionsService', () => {
     const svc = new LoadOptionsService(opts);
     const out = await svc.invoke('org-1', 'kineticflux.llm', 'model', { provider: 'ollama', baseUrl: 'http://localhost:11434' });
     expect(out.options).toEqual([{ value: 'llama3.2:latest' }, { value: 'qwen2.5-coder:7b' }]);
-    expect(FakeLlmComponentClass.loadOptions).toHaveBeenCalledWith(
-      'model',
-      { provider: 'ollama', baseUrl: 'http://localhost:11434' },
-      expect.objectContaining({ organizationId: 'org-1', fetch: expect.any(Function) as () => unknown }),
-    );
+    expect(FakeLlmComponentClass.loadOptions).toHaveBeenCalledWith('model', { provider: 'ollama', baseUrl: 'http://localhost:11434' }, expect.objectContaining({ organizationId: 'org-1', fetch: expect.any(Function) as () => unknown }));
   });
 
   it('throws a 4xx BadRequestException (activeWhen mismatch), not a 500', async () => {

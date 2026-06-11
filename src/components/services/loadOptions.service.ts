@@ -80,20 +80,16 @@ export class LoadOptionsService {
         // Build full URL. Resolve path relative to baseUrl so trailing slashes are handled correctly.
         const fullUrl = new URL(path, baseUrl.endsWith('/') ? baseUrl : baseUrl + '/').toString();
 
-        // In dev (NODE_ENV !== 'production') allow localhost/127.x so the local
-        // Ollama workflow is preserved. In production, loopback/private IPs are
-        // blocked by ssrfFetch's IP denylist (same policy as listOllamaModels in
-        // assist-config.service.ts).
+        // XC-injection-sandbox-F4: do NOT auto-add the request hostname to the
+        // allowedHosts — that would tautologically defeat the allowlist, since
+        // every user-supplied URL would pass regardless of its resolved IP.
+        // ssrfFetch's IP denylist (isBlockedIp) already handles the dev exception
+        // (localhost/127.x allowed via the allowedHosts option from the caller's
+        // own dev-aware list — here we pass nothing and let the IP guard do its job).
+        // In dev the NODE_ENV gate in the component's own resolver allows localhost;
+        // loopback is always blocked in prod by the denylist.
         const isDev = process.env.NODE_ENV !== 'production';
-        const allowedHosts = isDev ? ['localhost', '127.0.0.1'] : [];
-
-        // Extract hostname and add it to allowedHosts so the SSRF allowlist
-        // check passes for user-configured remote Ollama servers.
-        const parsed = new URL(fullUrl);
-        const hostname = parsed.hostname.startsWith('[') && parsed.hostname.endsWith(']') ? parsed.hostname.slice(1, -1) : parsed.hostname;
-        if (!allowedHosts.includes(hostname)) {
-          allowedHosts.push(hostname);
-        }
+        const allowedHosts = isDev ? ['localhost', '127.0.0.1', '::1'] : [];
 
         return await ssrfFetch(fullUrl, { allowedHosts, method: 'GET' });
       } catch (err) {
