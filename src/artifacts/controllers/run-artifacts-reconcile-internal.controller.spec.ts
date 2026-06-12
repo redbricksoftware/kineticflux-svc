@@ -124,6 +124,22 @@ describe('RunArtifactsReconcileInternalController', () => {
       expect(errors.some((e) => e.property === 'substitutions')).toBe(true);
     });
 
+    it('rejects a substitutions array over the @ArrayMaxSize(200) bound (security LOW)', () => {
+      // Bound mirrors MAX_LIST_FOR_RUN (the per-run artifact ceiling). A runner
+      // can't ship an unbounded substitutions array to the reconcile endpoint.
+      const overMax = Array.from({ length: 201 }, () => ({ placeholderId: PLACEHOLDER, runArtifactId: REAL_ID }));
+      const errors = validateSync(plainToInstance(ReconcileArtifactsDTO, { substitutions: overMax }), VALIDATION_OPTS);
+      const flat = JSON.stringify(errors);
+      expect(errors.some((e) => e.property === 'substitutions')).toBe(true);
+      expect(flat).toMatch(/arrayMaxSize/i);
+    });
+
+    it('accepts a substitutions array exactly at the 200 bound', () => {
+      const atMax = Array.from({ length: 200 }, () => ({ placeholderId: PLACEHOLDER, runArtifactId: REAL_ID }));
+      const errors = validateSync(plainToInstance(ReconcileArtifactsDTO, { substitutions: atMax }), VALIDATION_OPTS);
+      expect(errors).toHaveLength(0);
+    });
+
     it('rejects a non-UUID placeholderId', () => {
       const dto = plainToInstance(ReconcileArtifactsDTO, { substitutions: [{ placeholderId: 'not-a-uuid', runArtifactId: REAL_ID }] });
       const errors = validateSync(dto, VALIDATION_OPTS);

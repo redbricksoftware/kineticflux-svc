@@ -226,6 +226,12 @@ export class RunArtifactService {
     const after = JSON.stringify(reconciled);
 
     // Idempotent: if no placeholder was present, skip the write + the event.
+    // This string comparison is reliable ONLY because substituteArtifactPlaceholders
+    // reinserts object keys in Object.entries (insertion) order, so a no-op
+    // re-serializes to a byte-identical string. A future refactor of that helper
+    // that reorders keys would silently break this no-op detection (and force a
+    // spurious write + event every reconcile) — keep its key reinsertion order
+    // stable, or switch this to a structural diff.
     if (before === after) {
       return { changed: false };
     }
