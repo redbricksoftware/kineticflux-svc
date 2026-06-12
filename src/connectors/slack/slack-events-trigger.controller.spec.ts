@@ -9,6 +9,8 @@ import type { Relation } from 'typeorm';
 import { SlackEventsTriggerController } from './slack-events-trigger.controller.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { RunsEnqueueService, type EnqueueRunInput } from '../../runs/services/runsEnqueue.service.js';
+import { WebhookRateLimitGuard } from '../../triggers/guards/webhook-rate-limit.guard.js';
+import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -112,6 +114,17 @@ describe('SlackEventsTriggerController', () => {
         {
           provide: getDataSourceToken(),
           useValue: ds,
+        },
+        // WebhookRateLimitGuard is now a class-level guard on this controller
+        // (XC-webhooks-ingress-F4). Provide IB_REDIS_CLIENT so NestJS can
+        // instantiate it; the guard itself is not under test here so the mock
+        // redis always returns a safe "allow" result.
+        WebhookRateLimitGuard,
+        {
+          provide: IB_REDIS_CLIENT,
+          useValue: {
+            eval: jest.fn().mockResolvedValue(1),
+          },
         },
       ],
     }).compile();
