@@ -35,6 +35,12 @@ export class McpController {
   async post(@Req() req: Request, @Res() res: Response): Promise<void> {
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     const server = this.mcp.buildServer(req);
+    // svc-20-F2: free Server+transport when the client disconnects so we don't
+    // accumulate instances under sustained load (mirrors the SDK stateless example).
+    res.on('close', () => {
+      void transport.close().catch(() => undefined);
+      void server.close().catch(() => undefined);
+    });
     await server.connect(transport);
     await transport.handleRequest(req, res, req.body);
   }
@@ -47,6 +53,11 @@ export class McpController {
   async get(@Req() req: Request, @Res() res: Response): Promise<void> {
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     const server = this.mcp.buildServer(req);
+    // svc-20-F2: same cleanup on close as post().
+    res.on('close', () => {
+      void transport.close().catch(() => undefined);
+      void server.close().catch(() => undefined);
+    });
     await server.connect(transport);
     await transport.handleRequest(req, res);
   }
