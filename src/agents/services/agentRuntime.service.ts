@@ -314,7 +314,7 @@ export class AgentRuntimeService {
     // depth/key-count/size bounds (svc-01-F7: an agent can POST arbitrary payloads).
     const rawResult = dto.result && typeof dto.result === 'object' && !Array.isArray(dto.result) ? (dto.result as Record<string, unknown>) : null;
     const normalizedResult = rawResult ? normalizeMeta(rawResult, MAX_RESULT_DEPTH, MAX_RESULT_KEYS, MAX_RESULT_BYTES) : ((dto.result as object) ?? null);
-    const rawError = dto.error && typeof dto.error === 'object' && !Array.isArray(dto.error) ? (dto.error as Record<string, unknown>) : null;
+    const rawError = dto.error && typeof dto.error === 'object' && !Array.isArray(dto.error) ? (dto.error as unknown as Record<string, unknown>) : null;
     const normalizedError = rawError ? normalizeMeta(rawError, MAX_RESULT_DEPTH, MAX_RESULT_KEYS, MAX_RESULT_BYTES) : (dto.error ?? null);
     await this.flowRuns.update(
       { flowRunId, organizationId: agentCtx.organizationId },
