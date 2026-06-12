@@ -213,10 +213,13 @@ describeVault('OrgVault recovery drill — SSS reconstruction (e2e)', () => {
     const twoShares = capturedShares.slice(0, 2);
     const res = await request(httpServer(app)).post(`/organizations/${fixture.org.organizationId}/vault/recover`).set('Authorization', `Bearer ${admin.accessToken}`).send({ shares: twoShares });
 
-    // Should fail — canary will not verify with wrong reconstructed token
-    expect(res.status).toBeGreaterThanOrEqual(400);
-    // 422 is returned when canary mismatch (TOKEN_INVALID) or 400 for DTO validation
-    // The response should not be 200
-    expect(res.status).not.toBe(200);
+    // 422 is the specific status for canary mismatch / TOKEN_INVALID when the
+    // Shamir threshold is not met (wrong reconstructed token fails canary verify).
+    // Asserting exactly 422 (rather than any 4xx) pins the threshold-enforcement
+    // semantic: a bypass that still returns 4xx for an unrelated reason would not
+    // pass this assertion. 400 would indicate DTO validation failure before the
+    // threshold check, which is a test-setup error — two valid shares satisfy DTO
+    // shape requirements (shares: string[]).
+    expect(res.status).toBe(422);
   });
 });
