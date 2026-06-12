@@ -47,7 +47,7 @@ import { RunInspectorService } from '../../runs/services/runInspector.service.js
 import { resolveAutonomyCaps, assessSelfDrivenRuns, isOverAutonomyCap, isAutonomousFixConsentActive, isSafeAutoApplyFix, type AssistAutonomyOverrides, type AssistAutonomyCaps } from './assist-autonomy-caps.js';
 import { MUTATION_TOOL_NAMES } from './mutation-tool-names.js';
 import { stableGraphHash } from './stable-graph-hash.js';
-import { fixRebindsConnectorInstance } from '../tools/mutation/apply-set-field.js';
+import { fixRebindsConnectorInstance, fixTargetsSecretField } from '../tools/mutation/apply-set-field.js';
 import { AssistUndoService } from './assist-undo.service.js';
 import { AssistCompactionService } from './assist-compaction.service.js';
 
@@ -852,7 +852,11 @@ export class AssistService {
         // flow's connector under a blanket "fix this flow" consent is a semantic
         // change the user should see (the value is a non-secret org-owned UUID, so
         // this is about intent, not secret exposure).
-        !fixRebindsConnectorInstance(parsed, workingFlowData, ctx.services.components);
+        !fixRebindsConnectorInstance(parsed, workingFlowData, ctx.services.components) &&
+        // svc-05-F2: also exclude auto-apply for changes targeting SECRET /
+        // SECRET_FILE inputs so the stated 'non-secret fields only' contract
+        // actually matches what the code enforces.
+        !fixTargetsSecretField(parsed, workingFlowData, ctx.services.components);
       if (consequence === 'confirm' && !autoApplyFix) {
         const status = this.confirmationStatus(history, tu.id);
         if (status === undefined) {
@@ -1190,8 +1194,15 @@ export class AssistService {
     const out: Array<{ role: string; content: unknown }> = [];
     for (const r of rows) {
       if (r.role === AssistMessageRoleENUM.USER) {
-        const text = r.blocks.find((b) => b.kind === 'text') as { text: string } | undefined;
-        out.push({ role: 'user', content: text?.text ?? '' });
+        // svc-04-F8: concatenate ALL text blocks rather than taking only the
+        // first. Persisted USER rows currently carry a single text block, but
+        // future multi-block user messages would be silently truncated under the
+        // prior find(). Mirror the ASSISTANT-row logic which joins all blocks.
+        const textContent = r.blocks
+          .filter((b) => b.kind === 'text')
+          .map((b) => (b as { text: string }).text)
+          .join('\n');
+        out.push({ role: 'user', content: textContent });
         continue;
       }
       if (r.role === AssistMessageRoleENUM.ASSISTANT) {
@@ -1356,7 +1367,13 @@ export class AssistService {
   private redactSecretValues(values: AssistFormSubmissionValues, secretFieldNames: ReadonlySet<string>): AssistFormSubmissionValues {
     const out: AssistFormSubmissionValues = {};
     for (const [k, v] of Object.entries(values)) {
-      if (typeof v === 'string' && (secretFieldNames.has(k) || looksLikeSecret(v))) {
+      // svc-04-F2: redact the ENTIRE value (regardless of type) when the field
+      // is declared secret-kind by the form descriptor. An out-of-spec client
+      // could submit a nested object instead of a plain string for a secret
+      // field; passing it through unredacted would persist/echo the plaintext.
+      if (secretFieldNames.has(k)) {
+        out[k] = SECRET_REDACTION_SENTINEL;
+      } else if (typeof v === 'string' && looksLikeSecret(v)) {
         out[k] = SECRET_REDACTION_SENTINEL;
       } else {
         out[k] = v;
