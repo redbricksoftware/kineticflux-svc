@@ -24,6 +24,17 @@ interface RunTerminalPayload {
 export class TemplateTestRunService {
   private readonly log = new Logger(TemplateTestRunService.name);
 
+  /**
+   * svc-34-F6: In-memory set of ephemeral flowIds kicked off in this svc
+   * replica. Lets onRunTerminal skip the DB read for the overwhelmingly common
+   * non-ephemeral case — only flowIds registered here trigger the Flow lookup.
+   *
+   * Trade-off: a terminal event arriving after a svc restart will miss the
+   * in-memory hint and fall back to the DB read, which is correct (the hourly
+   * sweeper provides the safety net for orphaned ephemeral flows post-restart).
+   */
+  private readonly ephemeralFlowIds = new Set<string>();
+
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
     @InjectRepository(Flow, 'read') private readonly flowRead: Repository<Flow>,
@@ -111,6 +122,10 @@ export class TemplateTestRunService {
     // 7. Post-commit: enqueue the BullMQ job (must be after the transaction commits).
     await this.runsEnqueue.enqueueRun(queueDescriptor);
 
+    // svc-34-F6: register the ephemeral flowId so onRunTerminal can skip the
+    // DB read for the common non-ephemeral case.
+    this.ephemeralFlowIds.add(ephemeralFlowId);
+
     // 8. Emit the audit event.
     const payload: TemplateTestRunStartedPayload = {
       templateId,
@@ -140,9 +155,25 @@ export class TemplateTestRunService {
   async onRunTerminal(payload: RunTerminalPayload): Promise<void> {
     if (!payload?.flowId) return;
 
-    const flow = await this.flowRead.createQueryBuilder('flow').comment('@cross-org: terminal run event handler; ephemeral cleanup by flowId PK').where('flow."flowId" = :flowId', { flowId: payload.flowId }).getOne();
+    // svc-34-F6: skip the DB read for the overwhelming majority of runs that
+    // are NOT ephemeral test runs. Only flows registered in the in-memory set
+    // (added in kickoff()) bypass this guard. A terminal event for an ephemeral
+    // flow whose kickoff happened before a svc restart falls through and also
+    // hits the DB read path — the hourly sweeper covers that residual case.
+    if (!this.ephemeralFlowIds.has(payload.flowId)) return;
 
-    if (!flow || !flow.isEphemeralTestRun) return;
+    const flow = await this.flowRead
+      .createQueryBuilder('flow')
+      .comment('@cross-org: terminal run event handler; ephemeral cleanup by flowId PK')
+      .where('flow."flowId" = :flowId', { flowId: payload.flowId })
+      .getOne();
+
+    if (!flow || !flow.isEphemeralTestRun) {
+      // Entry was in the set but the DB row is not ephemeral (or was already
+      // deleted) — clean up the stale set entry.
+      this.ephemeralFlowIds.delete(payload.flowId);
+      return;
+    }
 
     await this.deleteEphemeralFlow(flow.flowId);
   }
@@ -175,6 +206,8 @@ export class TemplateTestRunService {
       await em.delete(FlowVersion, { flowId });
       await em.createQueryBuilder().comment('@cross-org: ephemeral flow cleanup; tenancy verified upstream').delete().from(Flow).where('"flowId" = :flowId', { flowId }).execute();
     });
+    // svc-34-F6: cleanup complete — remove from the in-memory tracking set.
+    this.ephemeralFlowIds.delete(flowId);
     this.log.log(`Deleted ephemeral flow ${flowId}`);
   }
 

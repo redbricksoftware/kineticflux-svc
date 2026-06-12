@@ -213,6 +213,10 @@ describe('TemplateTestRunService', () => {
 
   describe('onRunTerminal()', () => {
     it('deletes ephemeral Flow/FlowVersion/FlowRun when flow is ephemeral', async () => {
+      // svc-34-F6: seed the in-memory set so onRunTerminal does not short-circuit.
+      // In production kickoff() adds the id; tests call the handler directly.
+      (service as unknown as { ephemeralFlowIds: Set<string> }).ephemeralFlowIds.add(FAKE_FLOW_ID);
+
       const ephemeralFlow: Partial<Flow> = {
         flowId: FAKE_FLOW_ID,
         organizationId: ORG_ID,
@@ -249,6 +253,9 @@ describe('TemplateTestRunService', () => {
     });
 
     it('cleans up ephemeral flow on run.timedOut (same path as run.failed)', async () => {
+      // svc-34-F6: seed the set so the handler does not short-circuit.
+      (service as unknown as { ephemeralFlowIds: Set<string> }).ephemeralFlowIds.add(FAKE_FLOW_ID);
+
       // run.timedOut must trigger the same cleanup as run.failed — the ephemeral
       // flow must not be orphaned on timeout.
       const ephemeralFlow: Partial<Flow> = {
