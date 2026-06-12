@@ -177,6 +177,30 @@ describe('RingcentralOauthService — completeCallback — token exchange failur
 
     await expect(svc.completeCallback('auth-code', state)).rejects.toThrow(BadRequestException);
   });
+
+  it('throws a fixed safe message — never relays error_description to the browser (XC-oauth-F2)', async () => {
+    // IdP returns HTTP 200 with error + error_description in the JSON body.
+    // The thrown exception message must be the fixed safe literal, not the
+    // IdP-supplied error_description, so it cannot appear in the postMessage
+    // payload rendered in the OAuth close page.
+    jest.restoreAllMocks();
+    jest.spyOn(global, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ error: 'access_denied', error_description: 'internal-idp-detail: secret=shpss_test' }), { status: 200 }),
+    );
+
+    const { svc } = build();
+    const url = svc.buildAuthorizeUrl(ORG, USER, 'production');
+    const state = new URL(url).searchParams.get('state')!;
+
+    const err = await svc.completeCallback('code', state).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(BadRequestException);
+    const resp = (err as BadRequestException).getResponse() as Record<string, unknown>;
+    expect(resp.code).toBe('RINGCENTRAL_OAUTH_EXCHANGE_FAILED');
+    // Safe literal — must NOT contain the IdP's error_description.
+    expect(resp.message).toBe('RingCentral OAuth failed. Ensure you granted all requested permissions and try again.');
+    expect(resp.message).not.toContain('internal-idp-detail');
+    expect(resp.message).not.toContain('secret=');
+  });
 });
 
 describe('RingcentralOauthService — completeCallback — identity discovery', () => {

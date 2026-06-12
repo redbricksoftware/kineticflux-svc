@@ -476,7 +476,7 @@ describe('ConnectorInstanceService', () => {
       expect(result.connectorInstanceId).toBeDefined();
     });
 
-    it('emits connectorInstance.created with correct payload', async () => {
+    it('emits connector_instance.created with correct payload', async () => {
       const { svc, instanceWrite, events } = build([], [buildConnector()]);
       instanceWrite.findOne.mockResolvedValue(null);
       const dto: CreateConnectorInstanceDTO = { connectorId: CONNECTOR_ID, name: 'New Instance', environment: ConnectorEnvironmentENUM.PRODUCTION };
@@ -933,7 +933,7 @@ describe('ConnectorInstanceService', () => {
       expect(result).toBeDefined();
     });
 
-    it('emits connectorInstance.updated on success', async () => {
+    it('emits connector_instance.updated on success', async () => {
       const { svc, instanceRead, events } = build();
       instanceRead.findOne.mockResolvedValue(null); // no name conflict
       const dto: UpdateConnectorInstanceDTO = { enabled: false };
@@ -2526,7 +2526,7 @@ describe('ConnectorInstanceService', () => {
       expect(instanceWrite.remove).toHaveBeenCalled();
     });
 
-    it('emits connectorInstance.deleted with correct payload', async () => {
+    it('emits connector_instance.deleted with correct payload', async () => {
       const { svc, events } = build();
       await svc.delete(ORG_A, INSTANCE_ID, ACTOR);
       expect(events.emit).toHaveBeenCalledWith('connector_instance.deleted', expect.objectContaining({ connectorInstanceId: INSTANCE_ID, organizationId: ORG_A, actorUserId: ACTOR }));

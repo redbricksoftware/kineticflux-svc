@@ -130,9 +130,11 @@ export class PinterestOauthService extends AuthCodeOauthBaseService {
     const tokens = await this.exchangeCode(code);
 
     if (tokens.error || !tokens.access_token) {
+      // Log the full IdP response server-side; never relay error_description to the browser (XC-oauth-F2).
+      this.logger.warn('Pinterest OAuth token exchange failed', { error: tokens.error });
       throw new BadRequestException({
         code: 'PINTEREST_OAUTH_EXCHANGE_FAILED',
-        message: tokens.error_description ?? tokens.error ?? 'Pinterest rejected the OAuth code.',
+        message: 'Pinterest OAuth failed. Ensure you granted all requested permissions and try again.',
       });
     }
 

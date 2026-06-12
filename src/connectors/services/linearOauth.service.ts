@@ -107,9 +107,11 @@ export class LinearOauthService extends AuthCodeOauthBaseService {
     const tokens = await this.exchangeCode(code);
 
     if (tokens.error || !tokens.access_token) {
+      // Log the full IdP response server-side; never relay error_description to the browser (XC-oauth-F2).
+      this.logger.warn('Linear OAuth token exchange failed', { error: tokens.error });
       throw new BadRequestException({
         code: 'LINEAR_OAUTH_EXCHANGE_FAILED',
-        message: tokens.error_description ?? tokens.error ?? 'Linear rejected the OAuth code.',
+        message: 'Linear OAuth failed. Ensure you granted all requested permissions and try again.',
       });
     }
 
