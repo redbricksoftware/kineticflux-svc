@@ -66,23 +66,17 @@ describe('PlatformRunDetailController', () => {
   });
 
   /**
-   * ROUTE-COLLISION ASSERTION:
+   * ROUTE-COLLISION DESIGN NOTE (svc-24-F5):
    * `PlatformRunsController` is registered BEFORE `PlatformRunDetailController` in
    * platform.module.ts controllers array. NestJS resolves routes in registration
    * order, so the literal `/platform/runs/failed` (from `PlatformRunsController`)
    * takes priority over the param route `/platform/runs/:flowRunId` defined here.
    * Additionally, ParseUUIDPipe on `:flowRunId` rejects the string "failed" (not a
-   * valid UUID v4/v5/etc.) with a 400 before `getRunDetail` is ever called, making
-   * the two routes structurally non-overlapping even if order were reversed.
+   * valid UUID v4/v5/etc.) with a 400 before `getRunDetail` is ever called.
    *
-   * This test confirms the detail controller never sees the literal "failed" token
-   * reach getRunDetail — the ParseUUIDPipe would throw first.
+   * The prior unit-test assertion was vacuously true (it never invoked the
+   * controller, so the mock was never called). Real coverage of this route-priority
+   * concern requires a full request pipeline (e2e). Removed the tautological case;
+   * the design note is preserved here for future e2e authoring.
    */
-  it('does not call service for non-UUID param values (ParseUUIDPipe belt-and-suspenders)', () => {
-    // ParseUUIDPipe operates at the NestJS pipe layer before the handler body.
-    // In unit test scope (no full request pipeline), we assert the controller
-    // itself has NO special logic handling "failed" — getRunDetail would receive
-    // whatever the pipe passes through. This is a documentation/design assertion.
-    expect(svc.getRunDetail).not.toHaveBeenCalled();
-  });
 });
