@@ -191,4 +191,53 @@ describe('create_connector_instance', () => {
       }),
     ).rejects.toThrow();
   });
+
+  // svc-04-F6: the primary security control — deepScanForSecret guard must reject
+  // raw secret-shaped values in credsJson and NEVER call service.create.
+  it('rejects an AWS access key (AKIA…) in credsJson and does not call service.create', async () => {
+    const createMock = jest.fn();
+    const ctx = buildCtx(createMock);
+    await expect(
+      createConnectorInstanceTool.handler(
+        {
+          connectorId: CONNECTOR_ID,
+          name: 'Bad Creds',
+          credsJson: { accessKeyId: 'AKIAIOSFODNN7EXAMPLE' },
+        },
+        ctx,
+      ),
+    ).rejects.toThrow(/raw secret/i);
+    expect(createMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects a Stripe live key in credsJson and does not call service.create', async () => {
+    const createMock = jest.fn();
+    const ctx = buildCtx(createMock);
+    await expect(
+      createConnectorInstanceTool.handler(
+        {
+          connectorId: CONNECTOR_ID,
+          name: 'Bad Stripe',
+          credsJson: { apiKey: 'sk_live_abcdefghijklmnopqrstuvwxyz0123456789' },
+        },
+        ctx,
+      ),
+    ).rejects.toThrow(/raw secret/i);
+    expect(createMock).not.toHaveBeenCalled();
+  });
+
+  // svc-05-F5: note that cross-org isolation is enforced at the ConnectorInstanceService
+  // layer (scoped by organizationId from ctx) and tested at the service layer.
+  // The tool-level invariant is that ctx.organizationId is always forwarded to the service.
+  it('always forwards ctx.organizationId so service-layer org-scoping applies', async () => {
+    const createMock = jest.fn().mockResolvedValue({
+      connectorInstanceId: 'ci-org-1',
+      name: 'Test',
+      connector: { vendor: 's3' },
+    });
+    const ctx = buildCtx(createMock, 'org-A', 'user-A');
+    await createConnectorInstanceTool.handler({ connectorId: CONNECTOR_ID, name: 'Test' }, ctx);
+    // The service receives org-A, never an org supplied by the LLM in args.
+    expect(createMock.mock.calls[0][0]).toBe('org-A');
+  });
 });
