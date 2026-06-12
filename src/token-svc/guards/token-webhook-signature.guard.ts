@@ -2,6 +2,7 @@ import { CanActivate, ExecutionContext, Injectable, Logger, SetMetadata, BadRequ
 import { Reflector } from '@nestjs/core';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { TokenWebhookConfig } from '../entities/token-webhook-config.entity.js';
 import { verifyWebhookSignature } from '../services/token-webhook-verifier.js';
 
@@ -36,6 +37,8 @@ export class TokenWebhookSignatureGuard implements CanActivate {
     @InjectRepository(TokenWebhookConfig, 'read')
     private readonly configReadRepo: Repository<TokenWebhookConfig>,
     private readonly reflector: Reflector,
+    // svc-20-F3: resolve webhook secrets from Vault rather than plaintext columns.
+    private readonly secretRefService: SecretRefService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -69,7 +72,22 @@ export class TokenWebhookSignatureGuard implements CanActivate {
       throw new UnauthorizedException('Unknown organization');
     }
 
-    const secret = kind === 'alert' ? config.alertWebhookSecret : config.billingWebhookSecret;
+    // svc-20-F3: resolve the webhook HMAC secret from Vault (preferred) or
+    // fall back to the legacy plaintext column for rows predating migration
+    // 1780235887000.  Fail closed if neither path can produce a non-empty secret.
+    const secretRefId = kind === 'alert' ? config.alertWebhookSecretRefId : config.billingWebhookSecretRefId;
+    const legacyPlaintext = kind === 'alert' ? config.alertWebhookSecret : config.billingWebhookSecret;
+
+    let secret: string;
+    if (secretRefId) {
+      secret = await this.secretRefService.resolve(orgId, secretRefId, 'token-webhook-guard');
+    } else if (legacyPlaintext) {
+      secret = legacyPlaintext;
+    } else {
+      this.log.warn(`TokenWebhookSignatureGuard: no secret available for org=${orgId} kind=${kind}; reject`);
+      throw new UnauthorizedException('Webhook secret unavailable');
+    }
+
     const rawBodyStr = req.rawBody.toString('utf8');
     const valid = verifyWebhookSignature(secret, rawBodyStr, signature);
 

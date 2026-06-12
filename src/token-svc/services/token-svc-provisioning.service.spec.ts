@@ -4,6 +4,8 @@ import { TokenSvcProvisioningService } from './token-svc-provisioning.service.js
 import { Repository } from 'typeorm';
 import { TokenWebhookConfig } from '../entities/token-webhook-config.entity.js';
 import { Organization } from '@kineticflux/shared-dto';
+import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import type { SecretRef } from '@kineticflux/shared-dto';
 
 jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
 jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
@@ -11,6 +13,8 @@ const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => 
 
 const ORG_ID = '11111111-1111-1111-1111-111111111111';
 const ORG_NAME = 'Test Org';
+const ALERT_REF_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+const BILLING_REF_ID = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 
 // Shapes of the JSON request bodies token-svc receives (asserted in tests).
 interface CreateOrgBody {
@@ -28,10 +32,27 @@ function makeOrg(): Organization {
   return { organizationId: ORG_ID, name: ORG_NAME } as Organization;
 }
 
+/** Build a mock SecretRefService with create() and resolve() stubs. */
+function makeSecretRefSvc(alertSecret = 'alert-secret-hex', billingSecret = 'billing-secret-hex'): jest.Mocked<Pick<SecretRefService, 'create' | 'resolve'>> {
+  let callCount = 0;
+  return {
+    create: jest.fn().mockImplementation(() => {
+      callCount++;
+      // First call → alert ref, second call → billing ref.
+      const id = callCount === 1 ? ALERT_REF_ID : BILLING_REF_ID;
+      return Promise.resolve({ secretRefId: id } as SecretRef);
+    }),
+    resolve: jest.fn().mockImplementation((_orgId: string, refId: string) => {
+      return Promise.resolve(refId === ALERT_REF_ID ? alertSecret : billingSecret);
+    }),
+  };
+}
+
 describe('TokenSvcProvisioningService', () => {
   let service: TokenSvcProvisioningService;
   let configRepo: jest.Mocked<Pick<Repository<TokenWebhookConfig>, 'findOneBy' | 'create' | 'save'>>;
   let orgReadRepo: jest.Mocked<Pick<Repository<Organization>, 'findOne'>>;
+  let secretRefSvc: ReturnType<typeof makeSecretRefSvc>;
   let fetchMock: jest.SpyInstance;
 
   let configSvc: ConfigService;
@@ -53,7 +74,13 @@ describe('TokenSvcProvisioningService', () => {
         return undefined;
       }),
     } as unknown as ConfigService;
-    service = new TokenSvcProvisioningService(configRepo as unknown as Repository<TokenWebhookConfig>, orgReadRepo as unknown as Repository<Organization>, configSvc);
+    secretRefSvc = makeSecretRefSvc();
+    service = new TokenSvcProvisioningService(
+      configRepo as unknown as Repository<TokenWebhookConfig>,
+      orgReadRepo as unknown as Repository<Organization>,
+      configSvc,
+      secretRefSvc as unknown as SecretRefService,
+    );
     fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue(new Response(JSON.stringify({}), { status: 200 }));
   });
 
@@ -61,24 +88,67 @@ describe('TokenSvcProvisioningService', () => {
     fetchMock.mockRestore();
   });
 
-  it('persists a TokenWebhookConfig row on provisionOrg (new org)', async () => {
+  // svc-20-F3: new rows store vault-backed secretRefIds, NOT plaintext.
+  it('persists a TokenWebhookConfig row on provisionOrg (new org) with secretRefIds, not plaintext', async () => {
     await service.provisionOrg(makeOrg());
     expect(configRepo.save).toHaveBeenCalledTimes(1);
-    const saved = configRepo.save.mock.calls[0][0];
+    const saved = configRepo.save.mock.calls[0][0] as TokenWebhookConfig;
     expect(saved.organizationId).toBe(ORG_ID);
-    expect(saved.alertWebhookSecret).toMatch(/^[0-9a-f]{64}$/);
-    expect(saved.billingWebhookSecret).toMatch(/^[0-9a-f]{64}$/);
-    expect(saved.alertWebhookSecret).not.toBe(saved.billingWebhookSecret);
+    // Must store secretRefIds
+    expect(saved.alertWebhookSecretRefId).toBe(ALERT_REF_ID);
+    expect(saved.billingWebhookSecretRefId).toBe(BILLING_REF_ID);
+    // Plaintext columns must be null on new rows
+    expect(saved.alertWebhookSecret).toBeNull();
+    expect(saved.billingWebhookSecret).toBeNull();
   });
 
-  it('reuses existing secrets when org already has a TokenWebhookConfig', async () => {
+  it('calls secretRefService.create twice to vault the two secrets', async () => {
+    await service.provisionOrg(makeOrg());
+    expect(secretRefSvc.create).toHaveBeenCalledTimes(2);
+    const [, alertDto] = secretRefSvc.create.mock.calls[0] as unknown as [string, { kind: string; value: string }, string];
+    const [, billingDto] = secretRefSvc.create.mock.calls[1] as unknown as [string, { kind: string; value: string }, string];
+    expect(alertDto.kind).toBe('WEBHOOK_SECRET');
+    expect(billingDto.kind).toBe('WEBHOOK_SECRET');
+    // The plaintext value must be a 64-char hex string (32 random bytes)
+    expect(alertDto.value).toMatch(/^[0-9a-f]{64}$/);
+    expect(billingDto.value).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('reuses existing vault-backed secrets when org already has a TokenWebhookConfig with secretRefIds', async () => {
     const existing = {
       organizationId: ORG_ID,
       tokenSvcOrgId: ORG_ID,
+      alertWebhookSecretRefId: ALERT_REF_ID,
+      billingWebhookSecretRefId: BILLING_REF_ID,
+      alertWebhookSecret: null,
+      billingWebhookSecret: null,
+    };
+    (configRepo.findOneBy as jest.Mock).mockResolvedValue(existing);
+    secretRefSvc = makeSecretRefSvc('resolved-alert', 'resolved-billing');
+    service = new TokenSvcProvisioningService(
+      configRepo as unknown as Repository<TokenWebhookConfig>,
+      orgReadRepo as unknown as Repository<Organization>,
+      configSvc,
+      secretRefSvc as unknown as SecretRefService,
+    );
+    await service.provisionOrg(makeOrg());
+    expect(configRepo.save).not.toHaveBeenCalled();
+    const [, webhookInit] = fetchMock.mock.calls[1] as [string, RequestInit];
+    const body = JSON.parse(webhookInit.body as string) as WebhookBody;
+    expect(body.alertWebhookSecret).toBe('resolved-alert');
+    expect(body.billingWebhookSecret).toBe('resolved-billing');
+  });
+
+  it('falls back to legacy plaintext when secretRefIds are absent (pre-migration rows)', async () => {
+    const legacyRow = {
+      organizationId: ORG_ID,
+      tokenSvcOrgId: ORG_ID,
+      alertWebhookSecretRefId: null,
+      billingWebhookSecretRefId: null,
       alertWebhookSecret: 'aa'.repeat(32),
       billingWebhookSecret: 'bb'.repeat(32),
     };
-    (configRepo.findOneBy as jest.Mock).mockResolvedValue(existing);
+    (configRepo.findOneBy as jest.Mock).mockResolvedValue(legacyRow);
     await service.provisionOrg(makeOrg());
     expect(configRepo.save).not.toHaveBeenCalled();
     const [, webhookInit] = fetchMock.mock.calls[1] as [string, RequestInit];
@@ -105,8 +175,9 @@ describe('TokenSvcProvisioningService', () => {
     const webhookBody = JSON.parse(webhookInit.body as string) as WebhookBody;
     expect(webhookBody.alertWebhookUrl).toBe(`https://svc.example.com/webhooks/token-svc/${ORG_ID}/alert`);
     expect(webhookBody.billingWebhookUrl).toBe(`https://svc.example.com/webhooks/token-svc/${ORG_ID}/billing`);
-    expect(webhookBody.alertWebhookSecret).toMatch(/^[0-9a-f]{64}$/);
-    expect(webhookBody.billingWebhookSecret).toMatch(/^[0-9a-f]{64}$/);
+    // Secrets passed to token-svc are the resolved plaintext values
+    expect(typeof webhookBody.alertWebhookSecret).toBe('string');
+    expect(typeof webhookBody.billingWebhookSecret).toBe('string');
     expect((webhookInit.headers as Record<string, string>)['X-Admin-Key']).toBe('tok_admin_testkey');
   });
 

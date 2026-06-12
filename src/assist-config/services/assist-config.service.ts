@@ -156,6 +156,12 @@ export class AssistConfigService {
       }
 
       if (!cfg.apiKeyVaultPath) return { status: 'NOT_CONFIGURED', reason: 'platform_key_not_set' };
+      // XC-secrets-F4: PLATFORM_KEY secrets are platform-level (organizationId = NULL) and
+      // stored directly in Vault under an ops-controlled path.  Per-org Phase-2 cryptographic
+      // isolation (Transit key wrapping via SecretRefService) only applies to tenant-scoped
+      // SecretRefs.  Calling vault.read() directly here is intentional and correct — there is
+      // no per-org Transit key for the platform config row.  This exception is documented and
+      // will remain valid until we introduce a dedicated platform-secrets namespace in Phase-3.
       const apiKey = await this.vault.read(cfg.apiKeyVaultPath, {
         organizationId,
         actorType: SecretAccessActorTypeENUM.SYSTEM,

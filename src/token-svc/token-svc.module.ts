@@ -4,6 +4,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { Flow, FlowRun, Organization } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module.js';
 import { AlertsModule } from '../alerts/alerts.module.js';
+import { SecretRefsModule } from '../secretRefs/secretRefs.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { TokenWebhookConfig } from './entities/token-webhook-config.entity.js';
 import { TokenSvcProvisioningService } from './services/token-svc-provisioning.service.js';
@@ -19,7 +20,7 @@ import { PublicCatalogController } from './controllers/public-catalog.controller
 const ENTITIES = [TokenWebhookConfig];
 
 @Module({
-  imports: [AuthModule, AlertsModule, ConfigModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), TypeOrmModule.forFeature([Organization], 'read'), TypeOrmModule.forFeature([FlowRun, Flow], 'read')],
+  imports: [AuthModule, AlertsModule, SecretRefsModule, ConfigModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), TypeOrmModule.forFeature([Organization], 'read'), TypeOrmModule.forFeature([FlowRun, Flow], 'read')],
   controllers: [TokenWebhookController, AdminTokenSvcController, OrgTokenSvcController, PublicCatalogController],
   providers: [KFEventEmitterV2, TokenSvcProvisioningService, TokenSvcClientService, OrgKeyResolverService, TokenWebhookSignatureGuard, TopFlowsEnrichmentService],
   exports: [TokenSvcProvisioningService, TokenSvcClientService, OrgKeyResolverService],

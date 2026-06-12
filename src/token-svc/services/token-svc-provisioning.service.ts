@@ -4,6 +4,8 @@ import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
 import { Repository } from 'typeorm';
 import { Organization } from '@kineticflux/shared-dto';
+import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
+import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { TokenWebhookConfig } from '../entities/token-webhook-config.entity.js';
 
 export type ProvisionByOrgIdResult = 'provisioned' | 'org_not_found';
@@ -31,6 +33,9 @@ export class TokenSvcProvisioningService {
     // W13 (PATTERN-CONFIG): use ConfigService so env reads participate in
     // NestJS config validation and fail-fast on missing vars.
     private readonly config: ConfigService,
+    // svc-20-F3: store webhook signing secrets in Vault via SecretRefService
+    // rather than as plaintext text columns.
+    private readonly secretRefService: SecretRefService,
   ) {}
 
   /**
@@ -57,12 +62,36 @@ export class TokenSvcProvisioningService {
     try {
       // Reuse existing secrets if already provisioned; only generate new ones on first provision.
       let config = await this.configRepo.findOneBy({ organizationId: orgId });
+      let alertWebhookSecret: string;
+      let billingWebhookSecret: string;
       if (!config) {
+        // svc-20-F3: store webhook signing secrets in Vault rather than as
+        // plaintext text columns.  Generate two 32-byte random HMAC secrets,
+        // write each to Vault via SecretRefService, then persist only the
+        // secretRefId on the TokenWebhookConfig row.
+        const alertPlaintext = randomBytes(32).toString('hex');
+        const billingPlaintext = randomBytes(32).toString('hex');
+        const SYSTEM_ACTOR = 'token-svc-provisioner';
+
+        const alertRef = await this.secretRefService.create(
+          orgId,
+          { name: `token-svc/alert-webhook-secret/${orgId}`, kind: SecretKindENUM.WEBHOOK_SECRET, value: alertPlaintext },
+          SYSTEM_ACTOR,
+        );
+        const billingRef = await this.secretRefService.create(
+          orgId,
+          { name: `token-svc/billing-webhook-secret/${orgId}`, kind: SecretKindENUM.WEBHOOK_SECRET, value: billingPlaintext },
+          SYSTEM_ACTOR,
+        );
+
         config = this.configRepo.create({
           organizationId: orgId,
           tokenSvcOrgId: orgId,
-          alertWebhookSecret: randomBytes(32).toString('hex'),
-          billingWebhookSecret: randomBytes(32).toString('hex'),
+          alertWebhookSecretRefId: alertRef.secretRefId,
+          billingWebhookSecretRefId: billingRef.secretRefId,
+          // Legacy plaintext columns intentionally left null on new rows.
+          alertWebhookSecret: null,
+          billingWebhookSecret: null,
         });
         try {
           await this.configRepo.save(config);
@@ -73,8 +102,24 @@ export class TokenSvcProvisioningService {
           this.log.error(`provisionOrg: failed to persist TokenWebhookConfig for org=${orgId}`, { error: (dbErr as Error).message });
           throw dbErr;
         }
+
+        alertWebhookSecret = alertPlaintext;
+        billingWebhookSecret = billingPlaintext;
+      } else {
+        // Existing row: resolve from vault if secretRefIds are set, otherwise
+        // fall back to legacy plaintext columns (rows predating migration
+        // 1780235887000).
+        if (config.alertWebhookSecretRefId && config.billingWebhookSecretRefId) {
+          alertWebhookSecret = await this.secretRefService.resolve(orgId, config.alertWebhookSecretRefId, 'token-svc-provisioner');
+          billingWebhookSecret = await this.secretRefService.resolve(orgId, config.billingWebhookSecretRefId, 'token-svc-provisioner');
+        } else if (config.alertWebhookSecret && config.billingWebhookSecret) {
+          alertWebhookSecret = config.alertWebhookSecret;
+          billingWebhookSecret = config.billingWebhookSecret;
+        } else {
+          this.log.error(`provisionOrg: TokenWebhookConfig for org=${orgId} has no secrets — row may be corrupted`);
+          return;
+        }
       }
-      const { alertWebhookSecret, billingWebhookSecret } = config;
 
       const adminKey = this.config.get<string>('TOKEN_SVC_ADMIN_KEY');
       if (!adminKey) {
