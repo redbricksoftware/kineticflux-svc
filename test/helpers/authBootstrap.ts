@@ -67,7 +67,10 @@ export async function bootstrapTestUser(ds: DataSource, organizationId: string, 
   });
 
   // JwtModule is registered without a default secret; pass it explicitly.
-  // JWT_ACCESS_SECRET is set in test/setup-env.ts (mirrors auth.module.ts).
+  // JWT_ACCESS_SECRET is set in test/setup-env-vars.ts (mirrors auth.module.ts).
+  // The setup file guarantees this is populated before any suite boots — no
+  // fallback literal here so a missing env fails loudly instead of signing
+  // with a stale hardcoded secret that diverges from the app's AccessTokenGuard.
   const accessToken = jwt.sign(
     {
       sub: user.userId,
@@ -76,7 +79,7 @@ export async function bootstrapTestUser(ds: DataSource, organizationId: string, 
       userPermissions: [{ organizationId, permissions: granted }],
     },
     {
-      secret: process.env.JWT_ACCESS_SECRET ?? 'e2e-access-secret-with-enough-entropy-for-prod-check',
+      secret: process.env.JWT_ACCESS_SECRET,
       expiresIn: '15m',
     },
   );
@@ -124,7 +127,7 @@ export async function bootstrapPlatformUser(ds: DataSource, jwt: JwtService, per
       userPermissions: [{ organizationId: null, permissions: perms }],
     },
     {
-      secret: process.env.JWT_ACCESS_SECRET ?? 'e2e-access-secret-with-enough-entropy-for-prod-check',
+      secret: process.env.JWT_ACCESS_SECRET,
       expiresIn: '15m',
     },
   );
