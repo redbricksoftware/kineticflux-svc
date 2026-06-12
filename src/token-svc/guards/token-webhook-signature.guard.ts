@@ -72,21 +72,17 @@ export class TokenWebhookSignatureGuard implements CanActivate {
       throw new UnauthorizedException('Unknown organization');
     }
 
-    // svc-20-F3: resolve the webhook HMAC secret from Vault (preferred) or
-    // fall back to the legacy plaintext column for rows predating migration
-    // 1780235887000.  Fail closed if neither path can produce a non-empty secret.
+    // svc-20-F3 + 1780235888000: plaintext columns dropped; secrets MUST be
+    // resolved via Vault.  Fail closed if the secretRefId is absent — this
+    // covers a row from a partially-failed provisioning run.
     const secretRefId = kind === 'alert' ? config.alertWebhookSecretRefId : config.billingWebhookSecretRefId;
-    const legacyPlaintext = kind === 'alert' ? config.alertWebhookSecret : config.billingWebhookSecret;
 
-    let secret: string;
-    if (secretRefId) {
-      secret = await this.secretRefService.resolve(orgId, secretRefId, 'token-webhook-guard');
-    } else if (legacyPlaintext) {
-      secret = legacyPlaintext;
-    } else {
-      this.log.warn(`TokenWebhookSignatureGuard: no secret available for org=${orgId} kind=${kind}; reject`);
+    if (!secretRefId) {
+      this.log.warn(`TokenWebhookSignatureGuard: no secretRefId for org=${orgId} kind=${kind}; reject`);
       throw new UnauthorizedException('Webhook secret unavailable');
     }
+
+    const secret = await this.secretRefService.resolve(orgId, secretRefId, 'token-webhook-guard');
 
     const rawBodyStr = req.rawBody.toString('utf8');
     const valid = verifyWebhookSignature(secret, rawBodyStr, signature);

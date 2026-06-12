@@ -88,18 +88,17 @@ describe('TokenSvcProvisioningService', () => {
     fetchMock.mockRestore();
   });
 
-  // svc-20-F3: new rows store vault-backed secretRefIds, NOT plaintext.
-  it('persists a TokenWebhookConfig row on provisionOrg (new org) with secretRefIds, not plaintext', async () => {
+  // svc-20-F3 + 1780235888000: new rows store vault-backed secretRefIds only.
+  it('persists a TokenWebhookConfig row on provisionOrg (new org) with secretRefIds only', async () => {
     await service.provisionOrg(makeOrg());
     expect(configRepo.save).toHaveBeenCalledTimes(1);
     const saved = configRepo.save.mock.calls[0][0] as TokenWebhookConfig;
     expect(saved.organizationId).toBe(ORG_ID);
-    // Must store secretRefIds
     expect(saved.alertWebhookSecretRefId).toBe(ALERT_REF_ID);
     expect(saved.billingWebhookSecretRefId).toBe(BILLING_REF_ID);
-    // Plaintext columns must be null on new rows
-    expect(saved.alertWebhookSecret).toBeNull();
-    expect(saved.billingWebhookSecret).toBeNull();
+    // Plaintext columns no longer exist on the entity or the saved object.
+    expect(saved).not.toHaveProperty('alertWebhookSecret');
+    expect(saved).not.toHaveProperty('billingWebhookSecret');
   });
 
   it('calls secretRefService.create twice to vault the two secrets', async () => {
@@ -120,8 +119,6 @@ describe('TokenSvcProvisioningService', () => {
       tokenSvcOrgId: ORG_ID,
       alertWebhookSecretRefId: ALERT_REF_ID,
       billingWebhookSecretRefId: BILLING_REF_ID,
-      alertWebhookSecret: null,
-      billingWebhookSecret: null,
     };
     (configRepo.findOneBy as jest.Mock).mockResolvedValue(existing);
     secretRefSvc = makeSecretRefSvc('resolved-alert', 'resolved-billing');
@@ -139,22 +136,21 @@ describe('TokenSvcProvisioningService', () => {
     expect(body.billingWebhookSecret).toBe('resolved-billing');
   });
 
-  it('falls back to legacy plaintext when secretRefIds are absent (pre-migration rows)', async () => {
-    const legacyRow = {
+  it('logs error and returns early when an existing row has null secretRefIds (corrupted/partial provision row)', async () => {
+    // Plaintext columns dropped (1780235888000) — there is no fallback.
+    // A row with null secretRefIds is from a failed provisioning run.
+    const corruptRow = {
       organizationId: ORG_ID,
       tokenSvcOrgId: ORG_ID,
       alertWebhookSecretRefId: null,
       billingWebhookSecretRefId: null,
-      alertWebhookSecret: 'aa'.repeat(32),
-      billingWebhookSecret: 'bb'.repeat(32),
     };
-    (configRepo.findOneBy as jest.Mock).mockResolvedValue(legacyRow);
+    (configRepo.findOneBy as jest.Mock).mockResolvedValue(corruptRow);
     await service.provisionOrg(makeOrg());
-    expect(configRepo.save).not.toHaveBeenCalled();
-    const [, webhookInit] = fetchMock.mock.calls[1] as [string, RequestInit];
-    const body = JSON.parse(webhookInit.body as string) as WebhookBody;
-    expect(body.alertWebhookSecret).toBe('aa'.repeat(32));
-    expect(body.billingWebhookSecret).toBe('bb'.repeat(32));
+    // Must not call vault or token-svc — early return after error log.
+    expect(secretRefSvc.resolve).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('no secretRefIds'));
   });
 
   it('calls token-svc POST /organizations first, then PUT /webhooks', async () => {

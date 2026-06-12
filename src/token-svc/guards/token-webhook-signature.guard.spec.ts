@@ -17,29 +17,25 @@ function sign(secret: string, body: string): string {
   return 'sha256=' + createHmac('sha256', secret).update(body).digest('hex');
 }
 
-/** Config row that uses vault-backed secretRefIds (new path, post svc-20-F3). */
+/** Config row with vault-backed secretRefIds (the only valid shape post-1780235888000). */
 function makeVaultConfig(): TokenWebhookConfig {
   return {
     organizationId: ORG_UUID,
     tokenSvcOrgId: null,
     alertWebhookSecretRefId: ALERT_REF_ID,
     billingWebhookSecretRefId: BILLING_REF_ID,
-    alertWebhookSecret: null,
-    billingWebhookSecret: null,
     createdAt: new Date(),
     updatedAt: new Date(),
   };
 }
 
-/** Config row that uses legacy plaintext columns (pre-migration fallback path). */
-function makeLegacyConfig(): TokenWebhookConfig {
+/** Config row with null secretRefIds — simulates a partially-failed provisioning run. */
+function makeMissingRefConfig(): TokenWebhookConfig {
   return {
     organizationId: ORG_UUID,
     tokenSvcOrgId: null,
     alertWebhookSecretRefId: null,
     billingWebhookSecretRefId: null,
-    alertWebhookSecret: ALERT_SECRET,
-    billingWebhookSecret: BILLING_SECRET,
     createdAt: new Date(),
     updatedAt: new Date(),
   };
@@ -107,36 +103,24 @@ describe('TokenWebhookSignatureGuard', () => {
     expect(secretRefSvc.resolve).toHaveBeenCalledWith(ORG_UUID, BILLING_REF_ID, 'token-webhook-guard');
   });
 
-  // ─── Legacy plaintext fallback path ──────────────────────────────────────────
+  // ─── Fail-closed: secretRefId missing (partially-failed provisioning) ────────
 
-  it('passes for a valid alert signature using legacy plaintext fallback', async () => {
+  it('throws UnauthorizedException when alert secretRefId is null (fail-closed, no plaintext path)', async () => {
+    // Plaintext columns are dropped (migration 1780235888000). The guard MUST
+    // reject immediately when the secretRefId is absent — no fallback exists.
     reflector.get.mockReturnValue('alert');
-    readRepo.findOne.mockResolvedValue(makeLegacyConfig());
-    const ctx = makeContext(ORG_UUID, sign(ALERT_SECRET, BODY), 'alert');
-    await expect(guard.canActivate(ctx)).resolves.toBe(true);
-    // Vault resolver must NOT be called when secretRefId is null.
-    expect(secretRefSvc.resolve).not.toHaveBeenCalled();
-  });
-
-  it('passes for a valid billing signature using legacy plaintext fallback', async () => {
-    reflector.get.mockReturnValue('billing');
-    readRepo.findOne.mockResolvedValue(makeLegacyConfig());
-    const ctx = makeContext(ORG_UUID, sign(BILLING_SECRET, BODY), 'billing');
-    await expect(guard.canActivate(ctx)).resolves.toBe(true);
-    expect(secretRefSvc.resolve).not.toHaveBeenCalled();
-  });
-
-  // ─── Fail-closed: no secret available ────────────────────────────────────────
-
-  it('throws UnauthorizedException when both secretRefId and plaintext are null', async () => {
-    reflector.get.mockReturnValue('alert');
-    readRepo.findOne.mockResolvedValue({
-      ...makeVaultConfig(),
-      alertWebhookSecretRefId: null,
-      billingWebhookSecretRefId: null,
-    });
+    readRepo.findOne.mockResolvedValue(makeMissingRefConfig());
     const ctx = makeContext(ORG_UUID, sign(ALERT_SECRET, BODY), 'alert');
     await expect(guard.canActivate(ctx)).rejects.toThrow(UnauthorizedException);
+    expect(secretRefSvc.resolve).not.toHaveBeenCalled();
+  });
+
+  it('throws UnauthorizedException when billing secretRefId is null (fail-closed)', async () => {
+    reflector.get.mockReturnValue('billing');
+    readRepo.findOne.mockResolvedValue(makeMissingRefConfig());
+    const ctx = makeContext(ORG_UUID, sign(BILLING_SECRET, BODY), 'billing');
+    await expect(guard.canActivate(ctx)).rejects.toThrow(UnauthorizedException);
+    expect(secretRefSvc.resolve).not.toHaveBeenCalled();
   });
 
   // ─── Existing error paths ─────────────────────────────────────────────────────

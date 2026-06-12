@@ -89,9 +89,6 @@ export class TokenSvcProvisioningService {
           tokenSvcOrgId: orgId,
           alertWebhookSecretRefId: alertRef.secretRefId,
           billingWebhookSecretRefId: billingRef.secretRefId,
-          // Legacy plaintext columns intentionally left null on new rows.
-          alertWebhookSecret: null,
-          billingWebhookSecret: null,
         });
         try {
           await this.configRepo.save(config);
@@ -106,19 +103,14 @@ export class TokenSvcProvisioningService {
         alertWebhookSecret = alertPlaintext;
         billingWebhookSecret = billingPlaintext;
       } else {
-        // Existing row: resolve from vault if secretRefIds are set, otherwise
-        // fall back to legacy plaintext columns (rows predating migration
-        // 1780235887000).
-        if (config.alertWebhookSecretRefId && config.billingWebhookSecretRefId) {
-          alertWebhookSecret = await this.secretRefService.resolve(orgId, config.alertWebhookSecretRefId, 'token-svc-provisioner');
-          billingWebhookSecret = await this.secretRefService.resolve(orgId, config.billingWebhookSecretRefId, 'token-svc-provisioner');
-        } else if (config.alertWebhookSecret && config.billingWebhookSecret) {
-          alertWebhookSecret = config.alertWebhookSecret;
-          billingWebhookSecret = config.billingWebhookSecret;
-        } else {
-          this.log.error(`provisionOrg: TokenWebhookConfig for org=${orgId} has no secrets — row may be corrupted`);
+        // Existing row: resolve secrets from Vault via secretRefIds.
+        // Plaintext columns were dropped by migration 1780235888000.
+        if (!config.alertWebhookSecretRefId || !config.billingWebhookSecretRefId) {
+          this.log.error(`provisionOrg: TokenWebhookConfig for org=${orgId} has no secretRefIds — row may be from a failed provisioning; re-provision to create vault-backed secrets`);
           return;
         }
+        alertWebhookSecret = await this.secretRefService.resolve(orgId, config.alertWebhookSecretRefId, 'token-svc-provisioner');
+        billingWebhookSecret = await this.secretRefService.resolve(orgId, config.billingWebhookSecretRefId, 'token-svc-provisioner');
       }
 
       const adminKey = this.config.get<string>('TOKEN_SVC_ADMIN_KEY');

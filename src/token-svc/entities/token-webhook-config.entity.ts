@@ -7,13 +7,10 @@ import { Column, CreateDateColumn, Entity, PrimaryColumn, UpdateDateColumn } fro
  * One row per svc Organization. Created (or upserted) by
  * TokenSvcProvisioningService when a new org is saved.
  *
- * svc-20-F3: webhook signing secrets are now stored in Vault via SecretRefs.
- * New rows populate `alertWebhookSecretRefId` / `billingWebhookSecretRefId`
- * (vault-backed).  The legacy plaintext columns (`alertWebhookSecret` /
- * `billingWebhookSecret`) are nullable and retained for fallback on rows
- * predating migration 1780235887000; they will be dropped once all rows are
- * migrated.  New code MUST write the secretRefId and leave the plaintext
- * columns null.
+ * svc-20-F3: webhook signing secrets are stored in Vault via SecretRefs
+ * (migration 1780235887000).  The legacy plaintext columns were dropped by
+ * migration 1780235888000.  Secrets MUST be resolved via SecretRefService
+ * using `alertWebhookSecretRefId` / `billingWebhookSecretRefId`.
  */
 @Entity('token_webhook_configs')
 export class TokenWebhookConfig {
@@ -31,35 +28,17 @@ export class TokenWebhookConfig {
 
   /**
    * SecretRef ID for the alert webhook HMAC secret (vault-backed).
-   * Set on rows written after migration 1780235887000.
-   * Null on legacy rows (use `alertWebhookSecret` fallback).
+   * Null if provisioning has not completed yet.
    */
   @Column({ type: 'uuid', nullable: true })
   alertWebhookSecretRefId!: string | null;
 
   /**
    * SecretRef ID for the billing webhook HMAC secret (vault-backed).
-   * Set on rows written after migration 1780235887000.
-   * Null on legacy rows (use `billingWebhookSecret` fallback).
+   * Null if provisioning has not completed yet.
    */
   @Column({ type: 'uuid', nullable: true })
   billingWebhookSecretRefId!: string | null;
-
-  /**
-   * Legacy plaintext alert webhook secret (nullable post-migration).
-   * Only populated on rows predating 1780235887000. New writes leave this null.
-   * @deprecated Use alertWebhookSecretRefId instead.
-   */
-  @Column({ type: 'text', nullable: true })
-  alertWebhookSecret!: string | null;
-
-  /**
-   * Legacy plaintext billing webhook secret (nullable post-migration).
-   * Only populated on rows predating 1780235887000. New writes leave this null.
-   * @deprecated Use billingWebhookSecretRefId instead.
-   */
-  @Column({ type: 'text', nullable: true })
-  billingWebhookSecret!: string | null;
 
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt!: Date;
