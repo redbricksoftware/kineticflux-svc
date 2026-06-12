@@ -150,6 +150,14 @@ export class VaultEventBusService {
 
   /**
    * Remove `res` from the subscriber set and clear its heartbeat timer.
+   *
+   * svc-22-F3: once a slot's subscriber set is empty and its buffer holds no
+   * recent events (counter > 0 means the org has been active but the buffer is
+   * a fixed-capacity ring, so residual memory is bounded), reap the slot entry
+   * to prevent monotonic Map growth across the service lifetime.  The reap is
+   * intentionally deferred one tick via setImmediate to avoid deleting the slot
+   * mid-publish if the caller's SSE 'close' fires while publish() is iterating
+   * subscribers.
    */
   unsubscribe(orgId: string, res: Response): void {
     const slot = this.slots.get(orgId);
@@ -161,6 +169,17 @@ export class VaultEventBusService {
     if (timer !== undefined) {
       clearInterval(timer);
       slot.heartbeats.delete(res);
+    }
+
+    // Reap empty slot — deferred to avoid iterator invalidation in publish().
+    if (slot.subscribers.size === 0) {
+      setImmediate(() => {
+        const current = this.slots.get(orgId);
+        // Re-check: a subscribe() could have raced in between.
+        if (current && current.subscribers.size === 0) {
+          this.slots.delete(orgId);
+        }
+      });
     }
   }
 

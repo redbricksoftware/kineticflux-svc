@@ -1415,10 +1415,42 @@ export class OrgVaultService {
       // Step 6d — Rewrap PHASE2 refs using extracted helper.
       // Re-read vault row to have the latest persisted state (pendingCanaryCiphertext written above).
       const refreshed = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
-      await this.rewrapPhase2Refs(orgId, refreshed ?? orgVault, kDerivedOld, kDerivedNew, newKekVersion);
+      try {
+        await this.rewrapPhase2Refs(orgId, refreshed ?? orgVault, kDerivedOld, kDerivedNew, newKekVersion);
 
-      // Step 6e — Finalize rotation (promotes pending canary, bumps kekVersion, drops previous cache).
-      await this.finalizeRotation(orgId, refreshed ?? orgVault, newKekVersion);
+        // Step 6e — Finalize rotation (promotes pending canary, bumps kekVersion, drops previous cache).
+        await this.finalizeRotation(orgId, refreshed ?? orgVault, newKekVersion);
+      } catch (rewrapErr) {
+        // svc-22-F5: if rewrap or finalize fails, pendingKekVersion remains set in
+        // the DB, leaving the vault in a pending-rotation state.  The operator's
+        // only recovery action is to invoke recover() again (the shares are still
+        // valid because T_org_old can still be reconstructed from the same shares;
+        // the pending canary is for T_org_new so the existing canary still matches
+        // T_org_old).  Emit a rotation.failed SSE event and write a failed audit
+        // row so the condition is observable rather than silent.
+        const reason = rewrapErr instanceof Error ? rewrapErr.message : 'unknown';
+        this.logger.error('recover: rewrap/finalize failed — vault left in pending-rotation state; re-invoke recover() to resume', { orgId, reason });
+        try {
+          await this.secretAccessLogWrite.save({
+            organizationId: orgId,
+            secretRefId: undefined,
+            actorType: SecretAccessActorTypeENUM.USER,
+            actorId: userId,
+            action: SecretAccessActionENUM.KEK_ROTATE,
+            source: SecretAccessSourceENUM.SVC,
+            succeeded: false,
+            errorReason: `recover-rewrap-failed: ${reason}`,
+          });
+        } catch (auditErr) {
+          this.logger.error('recover: failed to write KEK_ROTATE failure audit row', { orgId, auditErr });
+        }
+        this.vaultEventBus.publish(orgId, 'rotation.failed', {
+          operationId: `recover-${orgId}`,
+          error: reason,
+          hint: 'Re-invoke /recover with the same Shamir shares to resume the rewrap loop.',
+        });
+        throw rewrapErr;
+      }
 
       // Step 7 — Append KEK_ROTATE with recovery-initiated reason.
       await this.secretAccessLogWrite.save({

@@ -16,8 +16,19 @@ zxcvbnOptions.setOptions({
 const ERROR_MESSAGE = 'Organization vault token must be at least 32 characters and pass entropy check (zxcvbn score >= 4).';
 
 /**
+ * Maximum token length scored by this utility.
+ *
+ * svc-22-F7: zxcvbn's runtime is superlinear in input length.  Every public
+ * caller already enforces `@MaxLength(512)` on the DTO, but this primitive
+ * adds its own guard so it is self-defending regardless of the call site.
+ * Tokens longer than this cap are rejected (belt-and-braces; platform-generated
+ * tokens are ~44 chars and never approach the limit).
+ */
+const MAX_TOKEN_LENGTH = 512;
+
+/**
  * Asserts that `token` meets the minimum entropy requirements for a T_org value per spec §11.2:
- * - Length >= 32 characters.
+ * - Length >= 32 characters and <= MAX_TOKEN_LENGTH.
  * - zxcvbn score >= 4 (only evaluated when length passes).
  *
  * Throws `BadRequestException` if either check fails.
@@ -25,7 +36,7 @@ const ERROR_MESSAGE = 'Organization vault token must be at least 32 characters a
  * platform-generated tokens (base58 of 32 random bytes) always pass both checks.
  */
 export function assertOrgTokenEntropy(token: string): void {
-  if (token.length < 32) {
+  if (token.length < 32 || token.length > MAX_TOKEN_LENGTH) {
     throw new BadRequestException(ERROR_MESSAGE);
   }
 
