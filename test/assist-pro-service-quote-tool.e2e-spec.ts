@@ -1,16 +1,16 @@
 /**
- * E2E-style spec: Assist suggest_pro_service_quote tool runtime behaviour.
+ * Unit spec: Assist suggest_pro_service_quote tool handler behaviour.
  *
- * Full LLM round-trip e2e is not viable without standing up the complete
- * NestJS app + DB — the AssistService's buildClient method requires a live
- * Anthropic key and the SSE streaming path is not easily stubs in an e2e
- * harness. Instead this spec exercises:
- *   1. The tool is registered in ASSIST_TOOLS.
- *   2. The handler executes and returns the expected shape.
+ * This file is intentionally NOT an e2e test: no NestJS app or DB is booted,
+ * and the tool handler is called directly with a hand-built AssistToolContext.
+ * It provides coverage of:
+ *   1. Tool registration in ASSIST_TOOLS.
+ *   2. Handler return shape.
  *   3. No DB writes occur (the handler is a read-only pass-through).
  *
- * The full Anthropic round-trip is exercised in integration at deploy time
- * with a real API key via the smoke-test playbook.
+ * HTTP/RBAC/org-scoping coverage for this tool must come from a full SSE-driven
+ * e2e test using the FakeAnthropic + AppModule harness (not yet written; tracked
+ * as a follow-up in the remediation plan).
  */
 import { ASSIST_TOOLS } from '../src/assist/tools/registry.js';
 import { suggestProServiceQuoteTool } from '../src/assist/tools/pro-service-quote/suggest-pro-service-quote.tool.js';
@@ -44,7 +44,7 @@ function buildCtx(overrides?: Partial<AssistToolContext>): AssistToolContext {
   };
 }
 
-describe('Assist suggest_pro_service_quote — runtime e2e (handler-direct)', () => {
+describe('Assist suggest_pro_service_quote — handler unit tests', () => {
   it('tool is registered in ASSIST_TOOLS registry', () => {
     const found = ASSIST_TOOLS.find((t) => t.name === AssistToolNameENUM.SUGGEST_PRO_SERVICE_QUOTE);
     expect(found).toBeDefined();

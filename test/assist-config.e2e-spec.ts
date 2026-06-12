@@ -21,7 +21,7 @@ import { httpServer, jsonBody } from './helpers/http.js';
  *  4. Org OWNER: PLATFORM_KEY → ORG_KEY transition then ORG_KEY → DISABLED
  *  5. Org OWNER: 403 on DISABLED → ORG_KEY and DISABLED → PLATFORM_KEY (upward blocked)
  *  6. PLATFORM_ADMIN: succeeds at DISABLED → PLATFORM_KEY (upward allowed)
- *  7. Org OWNER of org A gets 404 reading org B's assist-config (cross-org leak guard)
+ *  7. Org OWNER of org A gets 403 reading org B's assist-config (PermissionsRESTGuard rejects before service)
  *  8. Org MEMBER gets 403 reading own org's assist-config (lacks ASSIST_ORG_CONFIGURE)
  *  9. Org OWNER gets 400 when sending apiKey with mode: DISABLED
  */
