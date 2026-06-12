@@ -36,6 +36,11 @@ export class ProServiceQuoteAdminController {
     if (!Number.isFinite(limitNum) || limitNum !== Math.trunc(limitNum)) {
       throw new BadRequestException('limit must be a finite integer');
     }
+    // svc-30-F5: cursor is compared against a uuid column — validate shape to
+    // return 400 instead of a Postgres 22P02 500.
+    if (cursor !== undefined && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cursor)) {
+      throw new BadRequestException('cursor must be a valid UUID');
+    }
     return this.svc.listAll({ status, orgId, limit: limitNum, cursor });
   }
 

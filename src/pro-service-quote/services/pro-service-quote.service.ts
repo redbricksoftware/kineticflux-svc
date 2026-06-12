@@ -260,17 +260,16 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
   // Admin surface
   // ---------------------------------------------------------------------------
 
+  // svc-30-F2: listAll is an intentional cross-org admin read (PLATFORM_ADMIN).
+  // Use a QueryBuilder with the @cross-org marker so the dev/CI MissingOrgFilterGuard
+  // is satisfied when no orgId is provided.
   async listAll(args: { status?: QuoteStatusENUM; orgId?: string; limit: number; cursor?: string }) {
-    const where: FindOptionsWhere<ProServiceQuote> = {};
-    if (args.status) where.status = args.status;
-    if (args.orgId) where.organizationId = args.orgId;
-    if (args.cursor) where.id = LessThan(args.cursor);
     const limit = Math.min(Math.max(args.limit, 1), 200);
-    const items = await this.readRepo.find({
-      where,
-      order: { id: 'DESC' },
-      take: limit + 1,
-    });
+    const qb = this.readRepo.createQueryBuilder('q').comment('@cross-org: PLATFORM_ADMIN list all quotes').orderBy('q.id', 'DESC').take(limit + 1);
+    if (args.status) qb.andWhere('q.status = :status', { status: args.status });
+    if (args.orgId) qb.andWhere('q.organizationId = :orgId', { orgId: args.orgId });
+    if (args.cursor) qb.andWhere('q.id < :cursor', { cursor: args.cursor });
+    const items = await qb.getMany();
     const hasMore = items.length > limit;
     const trimmed = hasMore ? items.slice(0, limit) : items;
     const nextCursor = hasMore ? trimmed[trimmed.length - 1].id : null;
