@@ -72,7 +72,7 @@ describe('UsageEventRetrySchedule', () => {
     const [sql, params] = repo.query.mock.calls[0] as [string, unknown[]];
     expect(sql).toContain('"usageEventId" IS NULL');
     expect(sql).toContain('("inputTokens" + "outputTokens") > 0');
-    expect(params).toEqual([200]); // BATCH constant
+    expect(params).toEqual([200, 24]); // BATCH, MAX_AGE_HOURS (svc-18-F8: parameterized)
   });
 
   it('reconstructs PostAdminUsageDTO from row + calls recordUsageAdmin per appliedEventSeq', async () => {
@@ -128,12 +128,15 @@ describe('UsageEventRetrySchedule', () => {
   });
 
   it('skips rows older than 24h (caps retries)', async () => {
-    // The SQL WHERE clause itself handles the 24h cap — verify the query includes it.
+    // The SQL WHERE clause handles the 24h cap via a bound parameter ($2 bound
+    // to MAX_AGE_HOURS=24) so the value never reaches SQL as raw text (svc-18-F8).
     const { sched, repo } = makeSchedule([]);
     await sched.sweep();
 
-    const [sql] = repo.query.mock.calls[0] as [string, unknown[]];
-    expect(sql).toContain("INTERVAL '24 hours'");
+    const [sql, params] = repo.query.mock.calls[0] as [string, unknown[]];
+    expect(sql).toContain('make_interval(hours => $2)');
+    // $1 = BATCH, $2 = MAX_AGE_HOURS
+    expect(params).toEqual(expect.arrayContaining([24]));
   });
 
   it('skips row entirely when modelSlug or providerSlug is missing', async () => {
