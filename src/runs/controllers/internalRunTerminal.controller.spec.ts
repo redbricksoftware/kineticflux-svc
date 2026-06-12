@@ -105,17 +105,27 @@ describe('InternalRunTerminalController', () => {
     expect(emitter.sendMessage).not.toHaveBeenCalled();
   });
 
-  it('returns 404 when the FlowRun row exists but belongs to another org (cross-org check folded into the find)', async () => {
-    // The controller now queries findOne({where: {flowRunId, organizationId}}), so a
-    // mismatched org becomes "no match" and surfaces as 404 — same observable behavior
-    // (no event emitted) as the previous 400 path. See bridge spec §5 step 4 for the
-    // contract change rationale and meta task #22 for the dev-only org-filter-guard
-    // crash that motivated it.
-    runsRepo.findOne.mockResolvedValueOnce(null);
-    await expect(controller.postTerminal(flowRunId, body())).rejects.toMatchObject({
-      status: 404,
-    });
+  it('returns 404 when body.organizationId does not match the row org (XC-org-scoping-F2)', async () => {
+    // XC-org-scoping-F2: the controller now looks up the row by flowRunId ALONE,
+    // then cross-checks body.organizationId against row.organizationId.
+    // A mismatch surfaces as 404 so a compromised runner cannot use a wrong
+    // body org to affect which run is found (previously body org was the predicate).
+    const wrongOrgId = 'ffffffff-ffff-ffff-ffff-ffffffffffff';
+    runsRepo.findOne.mockResolvedValueOnce(row()); // returns the row (different org)
+    await expect(
+      controller.postTerminal(flowRunId, {
+        ...body(),
+        organizationId: wrongOrgId,
+      }),
+    ).rejects.toMatchObject({ status: 404 });
     expect(emitter.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('proceeds normally when body.organizationId matches the row org', async () => {
+    // The correct org → lookup succeeds, event fires.
+    runsRepo.findOne.mockResolvedValueOnce(row());
+    await controller.postTerminal(flowRunId, body('FAILED'));
+    expect(emitter.sendMessage).toHaveBeenCalledWith('run.failed', expect.any(Object));
   });
 
   it('forwards optional fields as null when omitted', async () => {
@@ -166,7 +176,9 @@ describe('InternalRunTerminalController', () => {
     runsRepo.findOne.mockResolvedValueOnce(row());
     await controller.postTerminal(flowRunId, body('FAILED'));
     const findOneArg = runsRepo.findOne.mock.calls[0][0];
-    expect(findOneArg.where).toMatchObject({ flowRunId, organizationId });
+    // XC-org-scoping-F2: lookup is by flowRunId ONLY (not organizationId predicate).
+    expect(findOneArg.where).toMatchObject({ flowRunId });
+    expect((findOneArg.where as Record<string, unknown>)['organizationId']).toBeUndefined();
     expect(findOneArg.relations).toMatchObject({ flow: true });
   });
 

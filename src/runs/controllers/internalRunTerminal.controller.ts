@@ -46,16 +46,36 @@ export class InternalRunTerminalController {
   @HttpCode(204)
   @ApiOperation({ summary: 'Runner posts a terminal status; svc emits the event.' })
   async postTerminal(@Param('flowRunId', new ParseUUIDPipe()) flowRunId: string, @Body() body: PostRunTerminalDTO): Promise<void> {
-    // SECURITY (audit 2026-05-21 svc-Vuln-3): resolve flowId and flowName from
-    // the joined Flow row, not from the request body. A compromised runner /
-    // leaked SVC_INTERNAL_TOKEN must not be able to ship attacker-controlled
-    // flowName values (e.g. `<script>alert(1)</script>`) into the event
-    // payload, which downstream consumers may render. Same DB-row-of-truth
-    // pattern that artifacts H2 uses (run-artifacts-internal.controller.ts).
+    // SECURITY (audit 2026-05-21 svc-Vuln-3 + XC-org-scoping-F2):
+    // Resolve the FlowRun by flowRunId ALONE — do NOT use body.organizationId
+    // as a lookup predicate. A compromised runner / leaked SVC_INTERNAL_TOKEN
+    // must not be able to cross-org by passing a different org's id in the
+    // body (XC-org-scoping-F2). Using body.organizationId as the WHERE clause
+    // means a mismatched body org silently 404s instead of finding the real run
+    // and validating, which could swallow legitimate terminal events.
+    //
+    // If a body.organizationId is present, we cross-check it against the row
+    // after the fetch so a runner bug sending the wrong org fails loudly rather
+    // than silently dropping the event (consistent with the DTO doc comment).
+    //
+    // Resolve flowId and flowName from the DB row (not from the request body)
+    // to prevent attacker-controlled values from reaching the event payload
+    // (same DB-row-of-truth pattern as run-artifacts-internal.controller.ts).
     const row = await this.runsRepo.findOne({
-      where: { flowRunId, organizationId: body.organizationId },
+      where: { flowRunId },
       relations: { flow: true },
     });
+    if (row && body.organizationId && row.organizationId !== body.organizationId) {
+      // Log the mismatch server-side for diagnosability, but return 404 to the
+      // caller — same "merge cross-org and not-found into a single opaque error"
+      // posture used by the REST cancel endpoint (runsCancel.service.ts).
+      this.log.warn('terminal POST organizationId mismatch', {
+        flowRunId,
+        rowOrgId: row.organizationId,
+        bodyOrgId: body.organizationId,
+      });
+      throw new NotFoundException(`FlowRun ${flowRunId} not found`);
+    }
     if (!row) {
       throw new NotFoundException(`FlowRun ${flowRunId} not found`);
     }
