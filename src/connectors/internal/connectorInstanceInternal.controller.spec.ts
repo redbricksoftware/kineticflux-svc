@@ -5,6 +5,7 @@ import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guar
 import { ConnectorInstanceInternalController } from './connectorInstanceInternal.controller.js';
 import { ConnectorInstanceInternalService, type ResolvedConnectorCredentialsEnvelope } from './connectorInstanceInternal.service.js';
 import { AdpProxyService } from './adpProxy.service.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 
 /** Minimal stub for AdpProxyService — the controller just delegates to it. */
 const ADP_PROXY_STUB = {
@@ -54,6 +55,9 @@ function buildModule(resolveResult: unknown) {
           provide: AdpProxyService,
           useValue: ADP_PROXY_STUB,
         },
+        // InternalRunnerGuard requires Redis for nonce replay protection.
+        // Unit tests stub it out — replay protection is tested in the guard's own spec.
+        { provide: SHARED_REDIS_CLIENT, useValue: { set: jest.fn().mockResolvedValue('OK') } },
       ],
     }).compile(),
   };
@@ -136,6 +140,7 @@ describe('ConnectorInstanceInternalController', () => {
           },
         },
         { provide: AdpProxyService, useValue: ADP_PROXY_STUB },
+        { provide: SHARED_REDIS_CLIENT, useValue: { set: jest.fn().mockResolvedValue('OK') } },
       ],
     }).compile();
 
@@ -154,6 +159,7 @@ describe('ConnectorInstanceInternalController', () => {
           },
         },
         { provide: AdpProxyService, useValue: ADP_PROXY_STUB },
+        { provide: SHARED_REDIS_CLIENT, useValue: { set: jest.fn().mockResolvedValue('OK') } },
       ],
     }).compile();
 

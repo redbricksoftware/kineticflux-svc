@@ -1,6 +1,9 @@
-import { CanActivate, ExecutionContext, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import { CanActivate, ExecutionContext, Inject, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import { timingSafeEqual } from 'node:crypto';
+import type { Redis } from 'ioredis';
+import { INTERNAL_HMAC_MAX_AGE_SEC } from '@kineticflux/shared-dto/network';
 import { StringUtil } from '../../utils/string.util.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { verifyInternalHmac, HmacVerifyResult } from './hmac-verifier.js';
 
 /**
@@ -12,6 +15,15 @@ import { verifyInternalHmac, HmacVerifyResult } from './hmac-verifier.js';
  * Also verifies the HMAC signature (`X-Internal-Signature` +
  * `X-Internal-Timestamp` headers). Both headers are required on every request.
  *
+ * Replay protection (XC-internal-channel-F2 / XC-jwt-cors-cookies-F3):
+ * After the timestamp window and HMAC signature are validated, the guard
+ * records the nonce in Redis with TTL = INTERNAL_HMAC_MAX_AGE_SEC.  A second
+ * request carrying an identical nonce within that window is rejected, preventing
+ * same-payload replay attacks against non-idempotent endpoints (e.g. artifact
+ * POST, terminal-status write).  Redis outages fail-OPEN for this defence
+ * layer only (the shared-secret + timestamp window remain in force), consistent
+ * with the throttler fallback posture and the internal-channel trust model.
+ *
  * Only cloud workers use this guard — on-prem agents authenticate via their
  * session bearer (Phase 3). For now any valid bearer token that matches
  * SVC_INTERNAL_TOKEN is accepted.
@@ -22,7 +34,9 @@ import { verifyInternalHmac, HmacVerifyResult } from './hmac-verifier.js';
 export class InternalRunnerGuard implements CanActivate {
   private readonly logger = new Logger(InternalRunnerGuard.name);
 
-  canActivate(context: ExecutionContext): boolean {
+  constructor(@Inject(SHARED_REDIS_CLIENT) private readonly redis: Redis) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest<{
       headers: Record<string, string | string[] | undefined>;
       method?: string;
@@ -91,6 +105,27 @@ export class InternalRunnerGuard implements CanActivate {
       // window vs the signature was wrong). The detail stays in the WARN log
       // above for ops. (F5-FU1)
       throw new UnauthorizedException('HMAC verification failed');
+    }
+
+    // Replay protection: record the nonce in Redis so that an identical
+    // (nonce, body, timestamp) triple cannot be replayed within the skew window.
+    // NX semantics: if the key already exists (duplicate nonce), reject.
+    // TTL = max-age window so the entry is automatically evicted after the
+    // window closes.  Redis outages fail-open: we log a warn but still allow the
+    // request, because the shared-secret + timestamp window remain in force as
+    // the primary replay bound.  (XC-internal-channel-F2 / XC-jwt-cors-cookies-F3)
+    const nonceKey = `kf:hmac-nonce:${nonce}`;
+    try {
+      const set = await this.redis.set(nonceKey, '1', 'EX', INTERNAL_HMAC_MAX_AGE_SEC, 'NX');
+      if (set === null) {
+        // NX returned null → key already existed → duplicate nonce within window
+        this.logger.warn(`InternalRunnerGuard: replayed nonce from ${request.ip ?? 'unknown'} — ${request.method ?? '?'} ${request.url ?? '?'}`);
+        throw new UnauthorizedException('HMAC verification failed');
+      }
+    } catch (err) {
+      if (err instanceof UnauthorizedException) throw err;
+      // Redis unavailable — fail-open (log and continue)
+      this.logger.warn('InternalRunnerGuard: nonce-store unavailable, skipping replay check', { message: (err as Error).message });
     }
 
     this.logger.log(`${request.method ?? '?'} ${request.url ?? '?'} from ${request.ip ?? 'unknown'}`);

@@ -9,6 +9,7 @@ import { ReconcileArtifactsDTO } from '@kineticflux/shared-dto/run-artifact/dto/
 import { RunArtifactsReconcileInternalController } from './run-artifacts-reconcile-internal.controller.js';
 import { RunArtifactService } from '../services/run-artifact.service.js';
 import { InternalRunnerGuard } from '../guards/internal-runner.guard.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 
 const PLACEHOLDER = '019e4c58-96b3-7104-baf5-ce998faaa507';
 const REAL_ID = '6f2c7e1a-7b1d-4e1d-9f2e-2a8b1c4d6e10';
@@ -27,6 +28,9 @@ describe('RunArtifactsReconcileInternalController', () => {
       providers: [
         Reflector,
         { provide: RunArtifactService, useValue: service },
+        // InternalRunnerGuard requires Redis for nonce replay protection.
+        // Unit tests stub it out — replay protection is tested in the guard's own spec.
+        { provide: SHARED_REDIS_CLIENT, useValue: { set: jest.fn().mockResolvedValue('OK') } },
         {
           // Read replica injected for server-side org-id resolution (audit svc-H2).
           provide: getRepositoryToken(FlowRun, 'read'),

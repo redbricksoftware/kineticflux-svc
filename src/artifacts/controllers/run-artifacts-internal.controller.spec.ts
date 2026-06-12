@@ -5,6 +5,7 @@ import { RunArtifactsInternalController } from './run-artifacts-internal.control
 import { RunArtifactService } from '../services/run-artifact.service.js';
 import { InternalRunnerGuard } from '../guards/internal-runner.guard.js';
 import { Reflector } from '@nestjs/core';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/dto/create-run-artifact.dto';
@@ -23,6 +24,9 @@ describe('RunArtifactsInternalController — guard wiring', () => {
             createBatch: jest.fn().mockResolvedValue([]),
           },
         },
+        // InternalRunnerGuard requires Redis for nonce replay protection.
+        // Unit tests stub it out — replay protection is tested in the guard's own spec.
+        { provide: SHARED_REDIS_CLIENT, useValue: { set: jest.fn().mockResolvedValue('OK') } },
         {
           // Read replica injected for org-id resolution (audit svc-H2).
           provide: getRepositoryToken(FlowRun, 'read'),

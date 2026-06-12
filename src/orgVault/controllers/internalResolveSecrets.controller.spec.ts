@@ -13,6 +13,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
 import { InternalResolveSecretsController } from './internalResolveSecrets.controller.js';
 import { OrgVaultService } from '../services/orgVault.service.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 import type { Request } from 'express';
 
 describe('InternalResolveSecretsController', () => {
@@ -26,7 +27,12 @@ describe('InternalResolveSecretsController', () => {
 
     const mod: TestingModule = await Test.createTestingModule({
       controllers: [InternalResolveSecretsController],
-      providers: [{ provide: OrgVaultService, useValue: orgVaultService }],
+      providers: [
+        { provide: OrgVaultService, useValue: orgVaultService },
+        // InternalRunnerGuard now requires Redis for nonce replay protection.
+        // Unit tests stub it out — replay protection is tested in the guard's own spec.
+        { provide: SHARED_REDIS_CLIENT, useValue: { set: jest.fn().mockResolvedValue('OK') } },
+      ],
     }).compile();
 
     controller = mod.get(InternalResolveSecretsController);

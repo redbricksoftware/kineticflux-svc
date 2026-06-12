@@ -12,6 +12,7 @@ import { NotFoundException } from '@nestjs/common';
 import type { CreateVertexPayloadDTO } from '@kineticflux/shared-dto';
 import { VertexPayloadsInternalController } from './vertexPayloads-internal.controller.js';
 import { FlowRunVertexResultService } from '../services/flowRunVertexResult.service.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 
 describe('VertexPayloadsInternalController', () => {
   let controller: VertexPayloadsInternalController;
@@ -27,7 +28,12 @@ describe('VertexPayloadsInternalController', () => {
 
     const mod: TestingModule = await Test.createTestingModule({
       controllers: [VertexPayloadsInternalController],
-      providers: [{ provide: FlowRunVertexResultService, useValue: svc }],
+      providers: [
+        { provide: FlowRunVertexResultService, useValue: svc },
+        // InternalRunnerGuard requires Redis for nonce replay protection.
+        // Unit tests stub it out — replay protection is tested in the guard's own spec.
+        { provide: SHARED_REDIS_CLIENT, useValue: { set: jest.fn().mockResolvedValue('OK') } },
+      ],
     }).compile();
 
     controller = mod.get(VertexPayloadsInternalController);

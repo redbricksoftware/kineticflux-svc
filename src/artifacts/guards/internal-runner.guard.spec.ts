@@ -5,10 +5,13 @@ import { createHash, createHmac } from 'node:crypto';
 
 const REAL_TOKEN = 'test-internal-token-abc123';
 const DEFAULT_PATH = '/internal/runs/abc/resolve-secrets';
-// Fixed 128-bit hex nonce keeps the signed material deterministic. The svc
-// verifier does not track used nonces (replay is bounded by the v2 body hash +
-// the timestamp window), so reusing one across cases is safe.
+// Fixed 128-bit hex nonce keeps the signed material deterministic.  Tests that
+// need replay-rejection use distinct nonces via makeNonce().
 const NONCE = '0123456789abcdef0123456789abcdef';
+
+function makeNonce(): string {
+  return Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+}
 
 function sha256Hex(body: string): string {
   return createHash('sha256').update(body).digest('hex');
@@ -61,21 +64,41 @@ function buildContext(token: string | undefined, overrides: ContextOverrides = {
 }
 
 /** A fully valid v2 request: real token + fresh timestamp + nonce + sig-version 2. */
-function buildValidContext(overrides: { method?: string; url?: string; ip?: string } = {}): ExecutionContext {
+function buildValidContext(overrides: { method?: string; url?: string; ip?: string; nonce?: string } = {}): ExecutionContext {
   const method = overrides.method ?? 'POST';
   const url = overrides.url ?? DEFAULT_PATH;
   const ts = String(Math.floor(Date.now() / 1000));
-  const sig = signHmacV2(REAL_TOKEN, method, url, ts, NONCE);
-  return buildContext(REAL_TOKEN, { method, url, ip: overrides.ip, sig, ts, nonce: NONCE, sigVersion: '2' });
+  const nonce = overrides.nonce ?? NONCE;
+  const sig = signHmacV2(REAL_TOKEN, method, url, ts, nonce);
+  return buildContext(REAL_TOKEN, { method, url, ip: overrides.ip, sig, ts, nonce, sigVersion: '2' });
+}
+
+/** Build a Redis mock with SET NX behaviour. */
+function makeRedisMock(): { set: jest.Mock; _seen: Set<string> } {
+  const seen = new Set<string>();
+  const mock = {
+    set: jest.fn(async (key: string, _val: string, _ex: string, _ttl: number, nx: string) => {
+      if (nx === 'NX') {
+        if (seen.has(key)) return null; // already seen — NX returns null
+        seen.add(key);
+        return 'OK';
+      }
+      return 'OK';
+    }),
+    _seen: seen,
+  };
+  return mock;
 }
 
 describe('InternalRunnerGuard', () => {
   let guard: InternalRunnerGuard;
+  let redisMock: ReturnType<typeof makeRedisMock>;
   let logSpy: jest.SpyInstance;
 
   beforeEach(() => {
     process.env.SVC_INTERNAL_TOKEN = REAL_TOKEN;
-    guard = new InternalRunnerGuard();
+    redisMock = makeRedisMock();
+    guard = new InternalRunnerGuard(redisMock as never);
     logSpy = jest.spyOn((guard as unknown as { logger: Logger }).logger, 'log').mockImplementation(() => {});
   });
 
@@ -84,103 +107,134 @@ describe('InternalRunnerGuard', () => {
     jest.restoreAllMocks();
   });
 
-  it('allows a valid token + v2 HMAC and logs the call', () => {
+  it('allows a valid token + v2 HMAC and logs the call', async () => {
     const ctx = buildValidContext({ method: 'POST', url: DEFAULT_PATH, ip: '10.0.0.5' });
-    expect(guard.canActivate(ctx)).toBe(true);
+    await expect(guard.canActivate(ctx)).resolves.toBe(true);
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('POST /internal/runs/abc/resolve-secrets'));
   });
 
-  it('includes IP in the success audit log', () => {
+  it('includes IP in the success audit log', async () => {
     const ctx = buildValidContext({ ip: '192.168.1.100' });
-    guard.canActivate(ctx);
+    await guard.canActivate(ctx);
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('192.168.1.100'));
   });
 
-  it('rejects missing bearer token', () => {
-    expect(() => guard.canActivate(buildContext(undefined))).toThrow(UnauthorizedException);
+  it('rejects missing bearer token', async () => {
+    await expect(guard.canActivate(buildContext(undefined))).rejects.toThrow(UnauthorizedException);
   });
 
-  it('rejects wrong bearer token', () => {
+  it('rejects wrong bearer token', async () => {
     const ts = String(Math.floor(Date.now() / 1000));
     const sig = signHmacV2('wrong-token', 'POST', DEFAULT_PATH, ts, NONCE);
-    expect(() => guard.canActivate(buildContext('wrong-token', { sig, ts, nonce: NONCE, sigVersion: '2' }))).toThrow(UnauthorizedException);
+    await expect(guard.canActivate(buildContext('wrong-token', { sig, ts, nonce: NONCE, sigVersion: '2' }))).rejects.toThrow(UnauthorizedException);
   });
 
-  it('rejects when SVC_INTERNAL_TOKEN is not set', () => {
+  it('rejects when SVC_INTERNAL_TOKEN is not set', async () => {
     delete process.env.SVC_INTERNAL_TOKEN;
-    expect(() => guard.canActivate(buildValidContext())).toThrow(UnauthorizedException);
+    await expect(guard.canActivate(buildValidContext())).rejects.toThrow(UnauthorizedException);
   });
 
-  it('rejects when all HMAC headers are missing', () => {
-    const ctx = buildContext(REAL_TOKEN);
-    expect(() => guard.canActivate(ctx)).toThrow(UnauthorizedException);
+  it('rejects when all HMAC headers are missing', async () => {
+    await expect(guard.canActivate(buildContext(REAL_TOKEN))).rejects.toThrow(UnauthorizedException);
   });
 
-  it('rejects a v1 signature (no X-Internal-Sig-Version header)', () => {
+  it('rejects a v1 signature (no X-Internal-Sig-Version header)', async () => {
     // RE-1: a request carrying sig + ts + nonce but no `sig-version: 2` is the
     // legacy replayable v1 form and must be rejected outright, before verifying.
     const ts = String(Math.floor(Date.now() / 1000));
     const sig = signHmacV2(REAL_TOKEN, 'POST', DEFAULT_PATH, ts, NONCE);
     const ctx = buildContext(REAL_TOKEN, { ts, sig, nonce: NONCE }); // sigVersion omitted
-    expect(() => guard.canActivate(ctx)).toThrow(UnauthorizedException);
+    await expect(guard.canActivate(ctx)).rejects.toThrow(UnauthorizedException);
   });
 
-  it('rejects when the nonce is missing', () => {
+  it('rejects when the nonce is missing', async () => {
     // v2 requires a non-empty nonce; sig + ts + version=2 but no nonce ⇒ rejected.
     const ts = String(Math.floor(Date.now() / 1000));
     const sig = signHmacV2(REAL_TOKEN, 'POST', DEFAULT_PATH, ts, NONCE);
     const ctx = buildContext(REAL_TOKEN, { ts, sig, sigVersion: '2' }); // nonce omitted
-    expect(() => guard.canActivate(ctx)).toThrow(UnauthorizedException);
+    await expect(guard.canActivate(ctx)).rejects.toThrow(UnauthorizedException);
   });
 
-  it('rejects when the HMAC signature is wrong', () => {
+  it('rejects when the HMAC signature is wrong', async () => {
     const ts = String(Math.floor(Date.now() / 1000));
     const ctx = buildContext(REAL_TOKEN, { ts, sig: 'badbadbadbad', nonce: NONCE, sigVersion: '2' });
-    expect(() => guard.canActivate(ctx)).toThrow(UnauthorizedException);
+    await expect(guard.canActivate(ctx)).rejects.toThrow(UnauthorizedException);
   });
 
-  it('rejects when the timestamp is expired', () => {
+  it('rejects when the timestamp is expired', async () => {
     const ts = String(Math.floor(Date.now() / 1000) - 60); // > 30s past the max age
     const sig = signHmacV2(REAL_TOKEN, 'POST', DEFAULT_PATH, ts, NONCE);
     const ctx = buildContext(REAL_TOKEN, { ts, sig, nonce: NONCE, sigVersion: '2' });
-    expect(() => guard.canActivate(ctx)).toThrow(UnauthorizedException);
+    await expect(guard.canActivate(ctx)).rejects.toThrow(UnauthorizedException);
   });
 
-  it('accepts a matching v2 body-bound signature', () => {
+  it('accepts a matching v2 body-bound signature', async () => {
     const ts = String(Math.floor(Date.now() / 1000));
     const body = '{"runId":"abc"}';
-    const sig = signHmacV2(REAL_TOKEN, 'POST', DEFAULT_PATH, ts, NONCE, body);
-    const ctx = buildContext(REAL_TOKEN, { ts, sig, nonce: NONCE, sigVersion: '2', body });
-    expect(guard.canActivate(ctx)).toBe(true);
+    const nonce = makeNonce();
+    const sig = signHmacV2(REAL_TOKEN, 'POST', DEFAULT_PATH, ts, nonce, body);
+    const ctx = buildContext(REAL_TOKEN, { ts, sig, nonce, sigVersion: '2', body });
+    await expect(guard.canActivate(ctx)).resolves.toBe(true);
   });
 
-  it('rejects when the body does not match the signed body hash (v2 body binding)', () => {
+  it('rejects when the body does not match the signed body hash (v2 body binding)', async () => {
     // The signature commits to sha256('') but the request carries a different
     // body ⇒ the recomputed hash differs ⇒ INVALID. This is the replay-on-a-
     // different-payload protection v2 adds over v1.
     const ts = String(Math.floor(Date.now() / 1000));
     const sig = signHmacV2(REAL_TOKEN, 'POST', DEFAULT_PATH, ts, NONCE, '');
     const ctx = buildContext(REAL_TOKEN, { ts, sig, nonce: NONCE, sigVersion: '2', body: '{"tampered":true}' });
-    expect(() => guard.canActivate(ctx)).toThrow(UnauthorizedException);
+    await expect(guard.canActivate(ctx)).rejects.toThrow(UnauthorizedException);
   });
 
   // M19: the runner signs over the pathname only. svc must verify against the
   // pathname, stripping any query string from request.url so the canonical
   // signed value matches the runner's.
-  it('accepts a request whose URL has a query string when the signature is over the pathname only', () => {
+  it('accepts a request whose URL has a query string when the signature is over the pathname only', async () => {
     const ts = String(Math.floor(Date.now() / 1000));
-    const sig = signHmacV2(REAL_TOKEN, 'POST', DEFAULT_PATH, ts, NONCE); // signed over the clean pathname
-    const ctx = buildContext(REAL_TOKEN, { ts, sig, nonce: NONCE, sigVersion: '2', url: `${DEFAULT_PATH}?cacheBust=123&x=y` });
-    expect(guard.canActivate(ctx)).toBe(true);
+    const nonce = makeNonce();
+    const sig = signHmacV2(REAL_TOKEN, 'POST', DEFAULT_PATH, ts, nonce); // signed over the clean pathname
+    const ctx = buildContext(REAL_TOKEN, { ts, sig, nonce, sigVersion: '2', url: `${DEFAULT_PATH}?cacheBust=123&x=y` });
+    await expect(guard.canActivate(ctx)).resolves.toBe(true);
   });
 
-  it('does not let an attacker alter the signed material by appending a query string', () => {
+  it('does not let an attacker alter the signed material by appending a query string', async () => {
     // Signature computed over pathname+query would NOT match the guard's
     // pathname-only canonicalization, proving the guard strips the query rather
     // than trusting the raw URL.
     const ts = String(Math.floor(Date.now() / 1000));
     const sigOverFullUrl = signHmacV2(REAL_TOKEN, 'POST', `${DEFAULT_PATH}?evil=1`, ts, NONCE);
     const ctx = buildContext(REAL_TOKEN, { ts, sig: sigOverFullUrl, nonce: NONCE, sigVersion: '2', url: `${DEFAULT_PATH}?evil=1` });
-    expect(() => guard.canActivate(ctx)).toThrow(UnauthorizedException);
+    await expect(guard.canActivate(ctx)).rejects.toThrow(UnauthorizedException);
+  });
+
+  // XC-internal-channel-F2 / XC-jwt-cors-cookies-F3: nonce replay protection
+  it('rejects a request whose nonce was already consumed within the window', async () => {
+    const nonce = makeNonce();
+    const ctx1 = buildValidContext({ nonce });
+    const ctx2 = buildValidContext({ nonce }); // same nonce, different request
+    await expect(guard.canActivate(ctx1)).resolves.toBe(true);
+    await expect(guard.canActivate(ctx2)).rejects.toThrow(UnauthorizedException);
+  });
+
+  it('stores the nonce in Redis with NX and TTL', async () => {
+    const nonce = makeNonce();
+    const ctx = buildValidContext({ nonce });
+    await guard.canActivate(ctx);
+    expect(redisMock.set).toHaveBeenCalledWith(
+      `kf:hmac-nonce:${nonce}`,
+      '1',
+      'EX',
+      expect.any(Number),
+      'NX',
+    );
+  });
+
+  it('fails open (allows request) when Redis is unavailable', async () => {
+    redisMock.set.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+    const ctx = buildValidContext({ nonce: makeNonce() });
+    // Should not throw — replay check is best-effort; the primary defences
+    // (shared secret + timestamp window) remain in force.
+    await expect(guard.canActivate(ctx)).resolves.toBe(true);
   });
 });
