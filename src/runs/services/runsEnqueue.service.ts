@@ -265,12 +265,23 @@ export class RunsEnqueueService {
 
     await this.enqueueRun(queueDescriptor);
 
-    await this.events.sendMessage('run.enqueued', {
-      flowRunId: run.flowRunId,
-      organizationId: run.organizationId,
-      flowVersionId: targetVersionId,
-      mode,
-    });
+    // svc-32-F2: treat the post-commit event emit as best-effort.  The BullMQ job
+    // has already been enqueued and the FlowRun row committed — both are durable.
+    // Surfacing an event-bus failure as an enqueue 5xx at this point would make the
+    // caller think the run failed, while the job is already executing.  A naive
+    // client retry could double-run the flow.  Wrap in try/catch + log so the
+    // caller sees 2xx and the run executes; the missing audit event is acceptable
+    // vs a double-run or a spurious error.
+    try {
+      await this.events.sendMessage('run.enqueued', {
+        flowRunId: run.flowRunId,
+        organizationId: run.organizationId,
+        flowVersionId: targetVersionId,
+        mode,
+      });
+    } catch (err) {
+      this.log.warn(`run.enqueued event failed (run already queued — best-effort) flowRunId=${run.flowRunId}: ${(err as Error).message}`);
+    }
 
     KFMetrics.runEnqueued.add(1, { org_id: input.organizationId, trigger_type: input.triggeredBy });
 
@@ -442,11 +453,16 @@ export class RunsEnqueueService {
     await this.enqueueRun(queueDescriptor);
     this.log.log(`enqueuePartial queued flowRun=${run.flowRunId} queue=${tier} target=${input.targetVertexId} seedVertices=${seedOutputs ? Object.keys(seedOutputs).length : 0}`);
 
-    await this.events.sendMessage('run.partial_enqueued', {
-      flowRunId: run.flowRunId,
-      organizationId: run.organizationId,
-      targetVertexId: input.targetVertexId,
-    });
+    // svc-32-F2 (same pattern): best-effort emit after the job is durably queued.
+    try {
+      await this.events.sendMessage('run.partial_enqueued', {
+        flowRunId: run.flowRunId,
+        organizationId: run.organizationId,
+        targetVertexId: input.targetVertexId,
+      });
+    } catch (err) {
+      this.log.warn(`run.partial_enqueued event failed (run already queued) flowRunId=${run.flowRunId}: ${(err as Error).message}`);
+    }
 
     return run;
   }
