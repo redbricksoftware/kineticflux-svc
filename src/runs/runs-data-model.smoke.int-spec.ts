@@ -22,7 +22,12 @@ describe('runs data model — smoke', () => {
           port: Number(process.env.DB_PORT ?? 5432),
           username: process.env.DB_USER ?? 'postgres',
           password: process.env.DB_PASSWORD ?? 'postgres',
-          database: process.env.DB_NAME ?? 'kineticflux',
+          // svc-31-F5: default to the test DB name rather than the live dev DB so
+          // a hand-run `jest <file>` without the npm test:int script does not
+          // accidentally round-trip rows through the developer's `kineticflux` DB.
+          // The assertTestDb backstop (setup-env-vars.ts) is still the primary guard,
+          // but belt-and-braces default eliminates the silent footgun.
+          database: process.env.DB_NAME ?? 'kineticflux_svc_test',
           entities: ENTITIES,
           synchronize: false,
           logging: false,
