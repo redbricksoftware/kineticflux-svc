@@ -1,7 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { Flow, FlowRun, FlowVersion, RunPriorityTierENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { Flow, FlowRun, FlowVersion, RunPriorityTierENUM, RunTriggerENUM, Template } from '@kineticflux/shared-dto';
 import { TemplateTestRunService } from './templateTestRun.service.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -103,6 +103,7 @@ describe('TemplateTestRunService', () => {
         { provide: RunsEnqueueService, useValue: runsEnqueueService },
         { provide: KFEventEmitterV2, useValue: events },
         { provide: getRepositoryToken(Flow, 'read'), useValue: flowRead },
+        { provide: getRepositoryToken(Template, 'read'), useValue: { findOne: jest.fn().mockResolvedValue({ templateId: TEMPLATE_ID }) } },
       ],
     }).compile();
 
