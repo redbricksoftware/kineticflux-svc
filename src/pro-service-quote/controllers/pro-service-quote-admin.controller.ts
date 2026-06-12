@@ -5,6 +5,7 @@ import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decora
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { PlatformAdminGuard } from '../../platform/guards/platformAdmin.guard.js';
 import { ProServiceQuoteService } from '../services/pro-service-quote.service.js';
 import { ProServiceQuoteSettingsService } from '../services/pro-service-quote-settings.service.js';
 import { WebhookService } from '../services/webhook.service.js';
@@ -12,7 +13,14 @@ import { decryptSecret } from '../utils/encrypt-secret.js';
 
 @ApiTags('Pro-Service Quotes (admin)')
 @ApiBearerAuth()
-@UseGuards(AccessTokenGuard, PermissionsRESTGuard)
+// svc-29-F5: PlatformAdminGuard is defense-in-depth for this cross-org admin
+// surface. Isolation was previously sound only because PermissionsRESTGuard
+// relies on null-org semantics for PRO_SERVICE_QUOTE_ADMIN, but that's a
+// single subtle invariant. The explicit guard enforces a platform-scoped role
+// membership at the guard layer, matching all other platform/* controllers.
+// NOTE: RoleMembership must be registered in pro-service-quote.module.ts's
+// forFeature arms — PlatformAdminGuard injects the read replica.
+@UseGuards(AccessTokenGuard, PermissionsRESTGuard, PlatformAdminGuard)
 @Controller('admin/pro-service-quotes')
 export class ProServiceQuoteAdminController {
   constructor(

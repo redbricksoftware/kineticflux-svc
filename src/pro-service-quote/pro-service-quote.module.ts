@@ -1,7 +1,8 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { ProServiceQuote, ProServiceQuoteSettings, OrgProServiceConfig, ComponentIntegrationMinutes, Flow, FlowVersion, Organization, User } from '@kineticflux/shared-dto';
+import { ProServiceQuote, ProServiceQuoteSettings, OrgProServiceConfig, ComponentIntegrationMinutes, Flow, FlowVersion, Organization, RoleMembership, User } from '@kineticflux/shared-dto';
 import { AssistConfigModule } from '../assist-config/assist-config.module.js';
+import { PlatformAdminGuard } from '../platform/guards/platformAdmin.guard.js';
 import { ProServiceQuoteSettingsService } from './services/pro-service-quote-settings.service.js';
 import { EstimateService } from './services/estimate.service.js';
 import { StubProServiceLLMProvider } from './services/stub-pro-service-llm.provider.js';
@@ -14,14 +15,20 @@ import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { ProServiceQuoteController } from './controllers/pro-service-quote.controller.js';
 import { ProServiceQuoteAdminController } from './controllers/pro-service-quote-admin.controller.js';
 
+// svc-29-F5: RoleMembership must be in BOTH forFeature arms because
+// PlatformAdminGuard (@InjectRepository(RoleMembership,'read')) is now
+// used by ProServiceQuoteAdminController (see feedback_platform-admin-modules-need-rolemembership-entity).
+const ENTITIES = [ProServiceQuote, ProServiceQuoteSettings, OrgProServiceConfig, ComponentIntegrationMinutes, Flow, FlowVersion, Organization, RoleMembership, User];
+
 @Module({
   imports: [
-    TypeOrmModule.forFeature([ProServiceQuote, ProServiceQuoteSettings, OrgProServiceConfig, ComponentIntegrationMinutes, Flow, FlowVersion, Organization, User]),
-    TypeOrmModule.forFeature([ProServiceQuote, ProServiceQuoteSettings, OrgProServiceConfig, ComponentIntegrationMinutes, Flow, FlowVersion, Organization, User], 'read'),
+    TypeOrmModule.forFeature(ENTITIES),
+    TypeOrmModule.forFeature(ENTITIES, 'read'),
     AssistConfigModule,
   ],
   providers: [
     KFEventEmitterV2,
+    PlatformAdminGuard,
     ProServiceQuoteSettingsService,
     EstimateService,
     StubProServiceLLMProvider,
