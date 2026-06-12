@@ -102,7 +102,18 @@ export class StreamToPubSubBridge implements OnModuleInit, OnModuleDestroy {
       }
       const rawPayload = fields[eventIdx + 1];
       try {
-        const parsed = JSON.parse(rawPayload) as { runId: string };
+        const parsed = JSON.parse(rawPayload) as { runId?: string };
+        // svc-31-F2 / svc-30-F7: guard against a missing or non-string runId.
+        // Without this check, a parseable event that omits runId would publish to
+        // runEventsChannel(undefined) === 'kf:run:undefined' — a bogus channel that
+        // silently discards the event and, under a flood of such events, could be
+        // used to enqueue many ACKed-but-misrouted entries.  Warn-and-ACK instead
+        // so the entry is removed from the pending list without fan-out.
+        if (typeof parsed.runId !== 'string' || parsed.runId.length === 0) {
+          this.logger.warn(`Bridge: entry ${id} missing or empty runId — ACKing without publishing`);
+          ackIds.push(id);
+          continue;
+        }
         // §9.3 layer 3: defense-in-depth secret redaction backstop before publishing.
         // Pattern-only backstop; the runner's emit-path redaction (with the run's
         // resolved secretValues) is the PRIMARY gate. A custom non-prefixed secret

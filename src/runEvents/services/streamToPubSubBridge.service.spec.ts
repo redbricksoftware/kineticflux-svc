@@ -224,5 +224,51 @@ describe('StreamToPubSubBridge', () => {
       expect(publishRedis.publish).toHaveBeenCalled();
       expect((publishRedis as unknown as { xreadgroup?: jest.Mock }).xreadgroup).toBeUndefined();
     });
+
+    // svc-31-F2 / svc-30-F7: missing runId guard
+    it('ACKs and warns without publishing when event is parseable but runId is absent (svc-31-F2)', async () => {
+      // A valid-JSON event that omits runId must NOT publish to 'kf:run:undefined'.
+      const noRunIdPayload = JSON.stringify({ type: 'vertex-built', vertexId: 'v-1' });
+      const xreadgroupResult: Array<[string, Array<[string, string[]]>]> = [['kf:run-events', [['1-0', ['event', noRunIdPayload]]]]];
+      streamRedis.xreadgroup.mockResolvedValueOnce(xreadgroupResult);
+
+      await bridge.poll();
+
+      expect(publishRedis.publish).not.toHaveBeenCalled();
+      // Must still ACK so the entry is removed from the pending list
+      expect(streamRedis.xack).toHaveBeenCalledWith('kf:run-events', 'sse-bridge', '1-0');
+    });
+
+    it('ACKs and warns without publishing when runId is an empty string (svc-30-F7)', async () => {
+      const emptyRunIdPayload = JSON.stringify({ runId: '', type: 'vertex-built' });
+      const xreadgroupResult: Array<[string, Array<[string, string[]]>]> = [['kf:run-events', [['1-0', ['event', emptyRunIdPayload]]]]];
+      streamRedis.xreadgroup.mockResolvedValueOnce(xreadgroupResult);
+
+      await bridge.poll();
+
+      expect(publishRedis.publish).not.toHaveBeenCalled();
+      expect(streamRedis.xack).toHaveBeenCalledWith('kf:run-events', 'sse-bridge', '1-0');
+    });
+
+    it('still publishes the good entry when a missing-runId entry precedes it', async () => {
+      const noRunIdPayload = JSON.stringify({ type: 'vertex-built' });
+      const goodPayload = JSON.stringify({ runId: 'run-good', type: 'vertex-built' });
+      const xreadgroupResult: Array<[string, Array<[string, string[]]>]> = [
+        [
+          'kf:run-events',
+          [
+            ['1-0', ['event', noRunIdPayload]],
+            ['2-0', ['event', goodPayload]],
+          ],
+        ],
+      ];
+      streamRedis.xreadgroup.mockResolvedValueOnce(xreadgroupResult);
+
+      await bridge.poll();
+
+      expect(publishRedis.publish).toHaveBeenCalledTimes(1);
+      expect(publishRedis.publish).toHaveBeenCalledWith('kf:run:run-good', goodPayload);
+      expect(streamRedis.xack).toHaveBeenCalledWith('kf:run-events', 'sse-bridge', '1-0', '2-0');
+    });
   });
 });
