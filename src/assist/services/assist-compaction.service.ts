@@ -5,6 +5,7 @@ import type Anthropic from '@anthropic-ai/sdk'; // type-only (the turn builds th
 import { AssistConversation } from '../entities/assist-conversation.entity.js';
 import type { AssistMessage } from '../entities/assist-message.entity.js';
 import { computeCompactionBoundary } from './compaction-boundary.js';
+import { redactSecretsDeep } from '../tools/mutation/secret-pattern-detector.js';
 
 /** Verbatim-window size at/above which a turn compacts. Below the old 40-cap so summaries stay cheap. */
 export const COMPACT_TRIGGER = 30;
@@ -95,9 +96,12 @@ export function serializeForSummary(rows: AssistMessage[]): string {
       if (b.kind === 'text') {
         lines.push(`${r.role}: ${cap(b.text)}`);
       } else if (b.kind === 'tool-call') {
-        lines.push(`${r.role} called ${b.toolName}(${cap(JSON.stringify(b.args), 200)})`);
+        // svc-04-F5: redact before serializing so any secret that slipped the
+        // persist-time redactor is not sent to the summarizer model.
+        lines.push(`${r.role} called ${b.toolName}(${cap(JSON.stringify(redactSecretsDeep(b.args)), 200)})`);
       } else if (b.kind === 'tool-result') {
-        lines.push(`tool ${b.callId} → ${cap(JSON.stringify(b.result), 200)}`);
+        // svc-04-F5: same defense-in-depth for tool results.
+        lines.push(`tool ${b.callId} → ${cap(JSON.stringify(redactSecretsDeep(b.result)), 200)}`);
       }
       // form-prompt / form-submission / confirmation-required / error: skipped — not useful summary signal
     }
