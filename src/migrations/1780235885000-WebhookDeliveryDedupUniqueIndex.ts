@@ -42,6 +42,8 @@ export class WebhookDeliveryDedupUniqueIndex1780235885000 implements MigrationIn
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`DROP INDEX CONCURRENTLY IF EXISTS "UQ_webhook_deliveries_trigger_bodyHash_accepted"`);
+    // Plain DROP INDEX (no CONCURRENTLY): migration:revert wraps down() in a
+    // transaction, and Postgres rejects CONCURRENTLY inside a transaction (25001).
+    await queryRunner.query(`DROP INDEX IF EXISTS "UQ_webhook_deliveries_trigger_bodyHash_accepted"`);
   }
 }

@@ -28,6 +28,8 @@ export class SlackProcessedEventsRetentionIndex1780235886000 implements Migratio
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`DROP INDEX CONCURRENTLY IF EXISTS "ix_slack_processed_events_processedAt"`);
+    // Plain DROP INDEX (no CONCURRENTLY): migration:revert wraps down() in a
+    // transaction, and Postgres rejects CONCURRENTLY inside a transaction (25001).
+    await queryRunner.query(`DROP INDEX IF EXISTS "ix_slack_processed_events_processedAt"`);
   }
 }
