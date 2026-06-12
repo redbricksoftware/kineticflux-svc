@@ -1,13 +1,11 @@
-import { Body, Controller, Delete, HttpCode, Param, ParseUUIDPipe, Patch, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, HttpCode, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiBody, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { CategoryRowDTO, CreateCategoryDTO, PermissionENUM, UpdateCategoryDTO } from '@kineticflux/shared-dto';
-import type { Request } from 'express';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { CategoryService } from '../services/category.service.js';
-
-type AuthedRequest = Request & { user: { sub: string } };
 
 @ApiTags('Categories')
 @ApiBearerAuth()
@@ -27,8 +25,9 @@ export class CategoryController {
   @ApiBody({ type: CreateCategoryDTO })
   @ApiCreatedResponse({ type: CategoryRowDTO, description: 'Category created.' })
   @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
-  async create(@Body() body: CreateCategoryDTO, @Req() req: AuthedRequest): Promise<CategoryRowDTO> {
-    return (await this.service.create(body, req.user.sub)) as unknown as CategoryRowDTO;
+  // svc-09-F5: use @CurrentUser() per rbac-and-roles.md convention instead of @Req() req.user.sub.
+  async create(@Body() body: CreateCategoryDTO, @CurrentUser() user: RequestUser): Promise<CategoryRowDTO> {
+    return (await this.service.create(body, user.sub)) as unknown as CategoryRowDTO;
   }
 
   @Patch(':categoryId')
@@ -42,8 +41,8 @@ export class CategoryController {
   @ApiOkResponse({ type: CategoryRowDTO, description: 'Updated Category.' })
   @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
   @ApiNotFoundResponse({ description: 'Category not found.' })
-  async update(@Param('categoryId', ParseUUIDPipe) categoryId: string, @Body() body: UpdateCategoryDTO, @Req() req: AuthedRequest): Promise<CategoryRowDTO> {
-    return (await this.service.update(categoryId, body, req.user.sub)) as unknown as CategoryRowDTO;
+  async update(@Param('categoryId', ParseUUIDPipe) categoryId: string, @Body() body: UpdateCategoryDTO, @CurrentUser() user: RequestUser): Promise<CategoryRowDTO> {
+    return (await this.service.update(categoryId, body, user.sub)) as unknown as CategoryRowDTO;
   }
 
   @Delete(':categoryId')
@@ -56,7 +55,7 @@ export class CategoryController {
   @ApiParam({ name: 'categoryId', type: String, format: 'uuid', description: 'Category id.' })
   @ApiNoContentResponse({ description: 'Category deleted.' })
   @ApiNotFoundResponse({ description: 'Category not found.' })
-  async delete(@Param('categoryId', ParseUUIDPipe) categoryId: string, @Req() req: AuthedRequest): Promise<void> {
-    await this.service.delete(categoryId, req.user.sub);
+  async delete(@Param('categoryId', ParseUUIDPipe) categoryId: string, @CurrentUser() user: RequestUser): Promise<void> {
+    await this.service.delete(categoryId, user.sub);
   }
 }

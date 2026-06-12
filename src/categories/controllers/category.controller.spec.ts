@@ -2,8 +2,8 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { Reflector } from '@nestjs/core';
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { Category, CategoryRowDTO, PermissionENUM } from '@kineticflux/shared-dto';
-import type { Request as ExpressRequest } from 'express';
 import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator.js';
+import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { CategoryService } from '../services/category.service.js';
 import { CategoryController } from './category.controller.js';
 import { CategoryReadController } from './category-read.controller.js';
@@ -25,10 +25,9 @@ function makeCategory(overrides: Partial<Category> = {}): Category {
   };
 }
 
-type AuthedRequest = ExpressRequest & { user: { sub: string } };
-
-function makeAuthedReq(userId = ACTOR_ID): AuthedRequest {
-  return { user: { sub: userId } } as unknown as AuthedRequest;
+// svc-09-F5: controller now receives a RequestUser from the @CurrentUser() decorator.
+function makeUser(userId = ACTOR_ID): RequestUser {
+  return { sub: userId, username: 'test', tokenVersion: 1, userPermissions: [] };
 }
 
 interface CategoryServiceMock {
@@ -82,12 +81,12 @@ describe('CategoryController (write routes)', () => {
   });
 
   describe('create()', () => {
-    it('delegates to service.create with body and actorUserId from req.user.sub', async () => {
+    it('delegates to service.create with body and actorUserId from @CurrentUser()', async () => {
       const dto = { name: 'Automation', icon: 'zap', color: 'BLUE' as const };
       const saved = makeCategory();
       service.create.mockResolvedValue(saved);
 
-      const result = await controller.create(dto, makeAuthedReq());
+      const result = await controller.create(dto, makeUser());
 
       expect(service.create).toHaveBeenCalledWith(dto, ACTOR_ID);
       expect(result).toEqual(saved);
@@ -96,7 +95,7 @@ describe('CategoryController (write routes)', () => {
     it('propagates ConflictException from service', async () => {
       service.create.mockRejectedValue(new ConflictException('A category with that name already exists'));
 
-      await expect(controller.create({ name: 'X', icon: 'x', color: 'BLUE' }, makeAuthedReq())).rejects.toThrow(ConflictException);
+      await expect(controller.create({ name: 'X', icon: 'x', color: 'BLUE' }, makeUser())).rejects.toThrow(ConflictException);
     });
   });
 
@@ -105,7 +104,7 @@ describe('CategoryController (write routes)', () => {
       const saved = makeCategory({ name: 'New Name' });
       service.update.mockResolvedValue(saved);
 
-      const result = await controller.update(CAT_ID, { name: 'New Name' }, makeAuthedReq());
+      const result = await controller.update(CAT_ID, { name: 'New Name' }, makeUser());
 
       expect(service.update).toHaveBeenCalledWith(CAT_ID, { name: 'New Name' }, ACTOR_ID);
       expect(result).toEqual(saved);
@@ -114,7 +113,7 @@ describe('CategoryController (write routes)', () => {
     it('propagates NotFoundException from service', async () => {
       service.update.mockRejectedValue(new NotFoundException());
 
-      await expect(controller.update(CAT_ID, {}, makeAuthedReq())).rejects.toThrow(NotFoundException);
+      await expect(controller.update(CAT_ID, {}, makeUser())).rejects.toThrow(NotFoundException);
     });
   });
 
@@ -122,7 +121,7 @@ describe('CategoryController (write routes)', () => {
     it('delegates to service.delete with categoryId and actorUserId, returns void', async () => {
       service.delete.mockResolvedValue(undefined);
 
-      const result = await controller.delete(CAT_ID, makeAuthedReq());
+      const result = await controller.delete(CAT_ID, makeUser());
 
       expect(service.delete).toHaveBeenCalledWith(CAT_ID, ACTOR_ID);
       expect(result).toBeUndefined();
@@ -131,7 +130,7 @@ describe('CategoryController (write routes)', () => {
     it('propagates NotFoundException from service', async () => {
       service.delete.mockRejectedValue(new NotFoundException());
 
-      await expect(controller.delete(CAT_ID, makeAuthedReq())).rejects.toThrow(NotFoundException);
+      await expect(controller.delete(CAT_ID, makeUser())).rejects.toThrow(NotFoundException);
     });
   });
 });
