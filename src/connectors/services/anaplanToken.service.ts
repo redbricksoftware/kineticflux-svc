@@ -51,6 +51,7 @@ export class AnaplanTokenService {
           'Content-Type': 'application/json',
           Accept: 'application/json',
         },
+        signal: AbortSignal.timeout(30_000),
       });
     } catch (err) {
       // Network error — log the URL without credentials

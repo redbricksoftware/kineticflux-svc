@@ -221,6 +221,7 @@ export class AdrollOauthService extends AuthCodeOauthBaseService {
         Accept: 'application/json',
       },
       body: body.toString(),
+      signal: AbortSignal.timeout(30_000),
     });
 
     if (!resp.ok) {
@@ -254,6 +255,7 @@ export class AdrollOauthService extends AuthCodeOauthBaseService {
         Authorization: `Bearer ${accessToken}`,
         Accept: 'application/json',
       },
+      signal: AbortSignal.timeout(30_000),
     });
 
     if (!resp.ok) {

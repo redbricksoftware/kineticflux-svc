@@ -239,6 +239,7 @@ export class AirtableOauthService extends AuthCodeOauthBaseService {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: body.toString(),
+      signal: AbortSignal.timeout(30_000),
     });
 
     if (!resp.ok) {
