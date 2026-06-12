@@ -179,15 +179,15 @@ describe('SecretRef CRUD (e2e)', () => {
     const secretRefId = jsonBody<SecretRef>(res).secretRefId;
     expect(secretRefId).toEqual(expect.any(String));
 
-    // Await fire-and-forget audit insert (DB I/O needs a moment after the request)
-    await new Promise((r) => setTimeout(r, 500));
-
-    // Allow time for fire-and-forget audit log insert (DB I/O + setImmediate deferral)
-    await new Promise((r) => setTimeout(r, 500));
-
-    const logs = await ds.getRepository(SecretAccessLog).find({
-      where: { secretRefId, action: SecretAccessActionENUM.WRITE },
-    });
+    // Poll for the fire-and-forget audit insert rather than a fixed sleep.
+    let logs: SecretAccessLog[] = [];
+    for (let i = 0; i < 20; i++) {
+      logs = await ds.getRepository(SecretAccessLog).find({
+        where: { secretRefId, action: SecretAccessActionENUM.WRITE },
+      });
+      if (logs.length > 0) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
     expect(logs.length).toBeGreaterThanOrEqual(1);
     expect(logs[0].succeeded).toBe(true);
     expect(logs[0].actorId).toBe(userEdit.user.userId);
@@ -236,15 +236,22 @@ describe('SecretRef CRUD (e2e)', () => {
 
     // Await fire-and-forget audit insert and verify audit log for DELETE.
     // The hard-deleted SecretRef row is removed, so we query by org + action.
-    await new Promise((r) => setTimeout(r, 500));
-    const deleteLogs = await ds.getRepository(SecretAccessLog).find({
-      where: {
-        organizationId: org.org.organizationId,
-        action: SecretAccessActionENUM.DELETE,
-      },
-    });
+    // Poll instead of a fixed sleep so flakiness on slow CI is avoided.
+    let deleteLogs: SecretAccessLog[] = [];
+    for (let i = 0; i < 20; i++) {
+      deleteLogs = await ds.getRepository(SecretAccessLog).find({
+        where: {
+          organizationId: org.org.organizationId,
+          action: SecretAccessActionENUM.DELETE,
+        },
+        order: { createdAt: 'DESC' },
+      });
+      if (deleteLogs.length > 0) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    // Assert every DELETE audit row for this org succeeded (order-independent).
     expect(deleteLogs.length).toBeGreaterThanOrEqual(1);
-    expect(deleteLogs[0].succeeded).toBe(true);
+    expect(deleteLogs.every((l) => l.succeeded)).toBe(true);
 
     // Create a SecretRef bound by a Flow → soft delete only
     const refUsed = await ds.getRepository(SecretRef).save({
@@ -273,5 +280,50 @@ describe('SecretRef CRUD (e2e)', () => {
       where: { secretRefId: refUsed.secretRefId },
     });
     expect(stillThere.isActive).toBe(false);
+  });
+
+  it('cross-org isolation: org B token cannot list or delete a secret-ref that belongs to org A', async () => {
+    // Seed a SecretRef in org A.
+    const orgARef = await ds.getRepository(SecretRef).save({
+      organizationId: org.org.organizationId,
+      name: `cross-org-test-${Date.now()}`,
+      kind: SecretKindENUM.GENERIC,
+      vaultPath: `secret/data/orgs/${org.org.organizationId}/cross-org-test`,
+      isActive: true,
+    });
+
+    // Seed org B with a user that has full secret management.
+    const orgBFixture = await seedOrgAndFlow(ds);
+    const orgBId = orgBFixture.org.organizationId;
+    const orgBUser = await bootstrapTestUser(ds, orgBId, jwt, [PermissionENUM.FLOW_EDIT, PermissionENUM.SECRET_MANAGE]);
+
+    try {
+      // GET list under org B's path must not include org A's ref.
+      const listRes = await request(httpServer(app))
+        .get(`/organizations/${orgBId}/secret-refs`)
+        .set('Authorization', `Bearer ${orgBUser.accessToken}`);
+      expect(listRes.status).toBe(200);
+      const listed = jsonBody<SecretRef[]>(listRes);
+      expect(listed.find((r) => r.secretRefId === orgARef.secretRefId)).toBeUndefined();
+
+      // DELETE org A's ref via org B's URL path: org-scoped where clause means
+      // the row is not found → 404 (not 200 or 403).
+      const delRes = await request(httpServer(app))
+        .delete(`/organizations/${orgBId}/secret-refs/${orgARef.secretRefId}`)
+        .set('Authorization', `Bearer ${orgBUser.accessToken}`);
+      expect(delRes.status).toBe(404);
+
+      // Confirm org A's ref is untouched (not deleted by the cross-org attempt).
+      const stillExists = await ds.getRepository(SecretRef).findOne({
+        where: { secretRefId: orgARef.secretRefId, isActive: true },
+      });
+      expect(stillExists).not.toBeNull();
+    } finally {
+      await deleteBootstrappedUser(ds, orgBUser);
+      await ds.getRepository(SecretAccessLog).delete({ organizationId: orgBId });
+      await deleteSeededOrg(ds, orgBId).catch(() => { /* best-effort */ });
+      // Clean up the org A ref (hard-delete).
+      await ds.getRepository(SecretRef).delete({ secretRefId: orgARef.secretRefId });
+    }
   });
 });

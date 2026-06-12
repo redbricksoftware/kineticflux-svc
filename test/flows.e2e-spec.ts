@@ -346,9 +346,11 @@ describe('Flows CRUD (e2e)', () => {
         .set('Authorization', `Bearer ${editorA.accessToken}`)
         .send({ inputs: {} });
 
-      // Route must be registered. Actual response may be 200/201 on success
-      // or 422/500 if the vertex fails — what it must NOT be is 404.
-      expect(res.status).not.toBe(404);
+      // Route is registered and the handler is alive (not 404). Accept 200/201
+      // on enqueue success, 400/422 on validation/business-rule rejection, or
+      // 503 when the queue is unavailable in test — but NOT 404 (unregistered
+      // route) or 500 (unhandled exception, i.e. handler crash).
+      expect([200, 201, 400, 422, 503]).toContain(res.status);
     });
   });
 

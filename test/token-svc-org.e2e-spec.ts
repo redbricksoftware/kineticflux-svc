@@ -128,4 +128,25 @@ describe('Token-svc proxy — org-self routes (e2e)', () => {
     tokenSvcAdminNock().get(`/v1/admin/organizations/${orgAId}`).reply(404, { code: 'ORG_NOT_FOUND' });
     await request(httpServer(app)).post(`/organizations/${orgAId}/token-svc/budget/check`).set('Authorization', `Bearer ${memberA.accessToken}`).send({ llm: 'anthropic', model: 'claude-sonnet-4-6' }).expect(403);
   });
+
+  it('cross-org isolation: org B member cannot call /organizations/:orgAId/token-svc/* routes', async () => {
+    // Bootstrap org B + a member whose JWT is scoped to org B.
+    const orgBFixture = await seedOrgAndFlow(ds);
+    const orgBId = orgBFixture.org.organizationId;
+    const memberB = await bootstrapTestUser(ds, orgBId, jwt, [PermissionENUM.FLOW_READ], RoleENUM.MEMBER);
+
+    try {
+      // Member B uses org A's path — the PermissionsRESTGuard evaluates
+      // :orgId in the route against the user's org-scoped permissions and must
+      // reject with 403.
+      await request(httpServer(app))
+        .post(`/organizations/${orgAId}/token-svc/budget/check`)
+        .set('Authorization', `Bearer ${memberB.accessToken}`)
+        .send({ llm: 'anthropic', model: 'claude-sonnet-4-6' })
+        .expect(403);
+    } finally {
+      await deleteBootstrappedUser(ds, memberB);
+      await deleteSeededOrg(ds, orgBId).catch(() => { /* best-effort */ });
+    }
+  });
 });

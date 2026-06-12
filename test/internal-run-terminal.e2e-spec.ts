@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { Alert, FlowRun, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { Alert, AlertKindENUM, AlertSeverityENUM, AlertSourceENUM, FlowRun, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import express from 'express';
@@ -152,26 +152,75 @@ describe('POST /internal/runs/:flowRunId/terminal (e2e)', () => {
   });
 
   it('SUCCEEDED resolves the prior RUN_FAILED incident (bug #13 regression)', async () => {
-    // The previous test left a RUN_FAILED alert with resolvedAt=null. A
-    // SUCCEEDED terminal for the same flow should trip the recovery flow:
+    // Self-contained: seed a fresh org/flow/run + directly insert a RUN_FAILED
+    // incident so this test does not depend on a sibling test's side effect.
+    // A SUCCEEDED terminal for the same flow should trip the recovery flow:
     // insert a RUN_RECOVERED row + UPDATE the incident's resolvedAt. Pre-fix,
     // a CHECK constraint blocked the UPDATE and the listener swallowed the
     // QueryFailedError — incident stayed unresolved and no recovery row.
-    const path = `/internal/runs/${flowRunId}/terminal`;
-    const reqBody = body({ status: 'SUCCEEDED', errorType: null, errorMessage: null });
+    const { org: recoveryOrg, flow: recoveryFlow } = await seedOrgAndFlow(ds);
+    const recoveryOrgId = recoveryOrg.organizationId;
+    const recoveryFlowId = recoveryFlow.flowId;
+
+    const runRepo = ds.getRepository(FlowRun);
+    const recoveryRun = await runRepo.save(
+      runRepo.create({
+        organizationId: recoveryOrgId,
+        flowId: recoveryFlowId,
+        status: RunStatusENUM.RUNNING,
+        triggeredBy: RunTriggerENUM.API,
+        priorityTier: RunPriorityTierENUM.DEFAULT,
+        attempt: 1,
+        maxRetries: 3,
+        autoRetry: false,
+        inputs: {},
+        flowSnapshot: recoveryFlow as unknown as FlowRun['flowSnapshot'],
+      }),
+    );
+    const recoveryRunId = recoveryRun.flowRunId;
+
+    // Directly insert the RUN_FAILED incident row so the recovery test doesn't
+    // depend on an earlier test having fired the FAILED terminal path.
+    const alertRepo = ds.getRepository(Alert);
+    await alertRepo.save(
+      alertRepo.create({
+        organizationId: recoveryOrgId,
+        kind: AlertKindENUM.RUN_FAILED,
+        severity: AlertSeverityENUM.ERROR,
+        title: 'Flow failed (e2e seed)',
+        body: null,
+        source: AlertSourceENUM.FLOW,
+        sourceId: recoveryFlowId,
+        impact: { count: 1, runsAffected: 1, errorType: 'COMPONENT_ERROR' },
+        ackBy: null,
+        ackAt: null,
+        resolvedAt: null,
+        relatedAlertId: null,
+      }),
+    );
+
+    const recoveryBody = {
+      organizationId: recoveryOrgId,
+      flowId: recoveryFlowId,
+      flowName: 'Recovery Test Flow',
+      status: 'SUCCEEDED',
+      errorType: null,
+      errorMessage: null,
+      finishedAt: new Date().toISOString(),
+    };
+    const path = `/internal/runs/${recoveryRunId}/terminal`;
     await request(httpServer(app))
       .post(path)
       .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
-      .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path, reqBody))
-      .send(reqBody)
+      .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path, recoveryBody))
+      .send(recoveryBody)
       .expect(204);
 
-    const alertRepo = ds.getRepository(Alert);
     let incident: Alert | null = null;
     let recovery: Alert | null = null;
     for (let i = 0; i < 20; i++) {
-      incident = await alertRepo.findOne({ where: { organizationId: orgId, sourceId: flowId, kind: 'RUN_FAILED' as Alert['kind'] } });
-      recovery = await alertRepo.findOne({ where: { organizationId: orgId, sourceId: flowId, kind: 'RUN_RECOVERED' as Alert['kind'] } });
+      incident = await alertRepo.findOne({ where: { organizationId: recoveryOrgId, sourceId: recoveryFlowId, kind: AlertKindENUM.RUN_FAILED } });
+      recovery = await alertRepo.findOne({ where: { organizationId: recoveryOrgId, sourceId: recoveryFlowId, kind: AlertKindENUM.RUN_RECOVERED } });
       if (incident?.resolvedAt && recovery) break;
       await new Promise((r) => setTimeout(r, 50));
     }
@@ -179,5 +228,9 @@ describe('POST /internal/runs/:flowRunId/terminal (e2e)', () => {
     expect(incident?.resolvedAt).toBeTruthy();
     expect(recovery).not.toBeNull();
     expect(recovery?.relatedAlertId).toBe(incident?.alertId);
+
+    // Teardown: clean up the recovery org fixture.
+    await alertRepo.delete({ organizationId: recoveryOrgId });
+    await deleteSeededOrg(ds, recoveryOrgId).catch(() => { /* best-effort */ });
   });
 });

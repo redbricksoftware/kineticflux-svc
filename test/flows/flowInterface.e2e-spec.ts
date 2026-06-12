@@ -52,7 +52,18 @@ async function stampCallableInterface(ds: DataSource, publishedVersionId: string
   await ds.query(`UPDATE "flow_versions" SET "interface" = $1::jsonb WHERE "flowVersionId" = $2`, [JSON.stringify(iface), publishedVersionId]);
 }
 
-/** Pre-built callable interface matching CALLABLE_FLOW_GRAPH. */
+/**
+ * Pre-built callable interface matching CALLABLE_FLOW_GRAPH.
+ *
+ * NOTE (svc-38-F5): this constant uses a sentinel hash ('e2e-test-hash') rather
+ * than a real SHA-256, because stampCallableInterface() bypasses
+ * FlowVersionService.computeFlowInterface(). The GET-endpoint suite below
+ * validates the read-path shape against this stamp but does NOT verify that
+ * the production compute path produces a correct hash. That coverage lives
+ * exclusively in the R-C4 test (describe 'PATCH .../publish triggers
+ * computeFlowInterface') in this same file — treat R-C4 as the authoritative
+ * compute-path regression guard.
+ */
 const CALLABLE_IFACE: FlowInterfaceDTO = {
   callable: true,
   inputs: [

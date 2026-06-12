@@ -194,6 +194,9 @@ describe('StepTraceFlushService e2e', () => {
     } finally {
       await ds.getRepository(FlowRun).delete({ flowRunId: run.flowRunId });
       await deleteSeededOrg(ds, org.organizationId);
+      // Symmetry with the S3-gated test: clear the shared stream key so
+      // leftover entries do not bleed into subsequent suites.
+      await redis.del(RUN_EVENTS_STREAM_KEY).catch(() => {});
     }
   });
 });
