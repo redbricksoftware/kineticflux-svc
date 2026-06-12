@@ -84,9 +84,12 @@ export class TokenSvcProvisioningService {
           SYSTEM_ACTOR,
         );
 
+        // svc-34-F4: set tokenSvcOrgId to null here (provisioning not yet
+        // complete); we will write the confirmed id after a successful
+        // PUT /webhooks, aligning the column with its doc comment.
         config = this.configRepo.create({
           organizationId: orgId,
-          tokenSvcOrgId: orgId,
+          tokenSvcOrgId: null,
           alertWebhookSecretRefId: alertRef.secretRefId,
           billingWebhookSecretRefId: billingRef.secretRefId,
         });
@@ -157,6 +160,9 @@ export class TokenSvcProvisioningService {
         const body = await webhookRes.text().catch(() => '');
         this.log.error(`provisionOrg: token-svc PUT /webhooks returned ${webhookRes.status} for org=${orgId}: ${body}`);
       } else {
+        // svc-34-F4: provisioning confirmed — write back tokenSvcOrgId so the
+        // column reflects "provisioning complete" per the entity doc comment.
+        await this.configRepo.update({ organizationId: orgId }, { tokenSvcOrgId: orgId });
         this.log.log(`provisionOrg: successfully provisioned token-svc for org=${orgId}`);
       }
     } catch (err) {
