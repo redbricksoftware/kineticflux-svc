@@ -165,8 +165,8 @@ describe('LoadOptionsService', () => {
   });
 
   it('strips manifest-declared secret values even when the key name does not match the regex (svc-10-F4)', async () => {
-    // 'apiBase' does NOT match SECRET_KEY_REGEX but the manifest declares it secret.
-    // The credential should still be redacted.
+    // 'apiBase' does NOT match SECRET_KEY_REGEX, but the manifest declares it as
+    // type=SECRET (the shared-dto way to mark an input as secret). It should be redacted.
     const manifestWithSecret: ComponentManifestDTO = {
       ...llmManifest,
       componentId: 'kineticflux.llm-secret',
@@ -174,10 +174,9 @@ describe('LoadOptionsService', () => {
       inputs: [
         ...llmManifest.inputs,
         {
-          type: InputTypeENUM.TEXT,
+          type: InputTypeENUM.SECRET,
           name: 'apiBase',
           displayName: 'API Base URL',
-          secret: true, // manifest-declared secret
         },
       ],
     };

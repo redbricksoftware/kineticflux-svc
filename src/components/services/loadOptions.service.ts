@@ -177,9 +177,12 @@ export class LoadOptionsService {
     // redaction (svc-10-F4): prefer scrubbing by manifest declaration over
     // key-name regex alone, so non-matching names like 'apiBase' or
     // 'credential' are also caught when the manifest marks them secret.
+    // In the shared-dto type system, a "secret" input has type=SECRET or
+    // type=SECRET_FILE (vs. STRING/DROPDOWN etc.). We treat those as
+    // manifest-declared secrets in addition to key-regex matches.
     const manifestSecretInputNames = new Set<string>(
       manifest.inputs
-        .filter((i) => i.secret === true)
+        .filter((i) => i.type === InputTypeENUM.SECRET || i.type === InputTypeENUM.SECRET_FILE)
         .map((i) => i.name),
     );
 
