@@ -234,11 +234,39 @@ describe('ComponentAssistService', () => {
     expect(errorEvent!.message).toContain('Invalid field names');
     expect(sink.events.find((e) => e.type === 'done')).toBeTruthy();
 
-    // Second turn must include the previous-attempt error so the model can
-    // course-correct (this is the whole point of the retry).
-    const streamCalls = anth.messages.stream.mock.calls as Array<[{ messages: Array<{ content: string }> }]>;
+    // svc-10-F3: the second turn must be a proper multi-turn conversation:
+    // [user] → [assistant tool_use] → [user tool_result is_error]
+    // so the model sees its own prior call and a structured error.
+    const streamCalls = anth.messages.stream.mock.calls as Array<[{
+      messages: Array<{
+        role: string;
+        content: string | Array<{ type: string; id?: string; name?: string; tool_use_id?: string; is_error?: boolean; content?: string }>;
+      }>
+    }]>;
     const secondCallArgs = streamCalls[1][0];
-    expect(secondCallArgs.messages[0].content).toContain('Previous attempt failed');
+    expect(secondCallArgs.messages).toHaveLength(3);
+
+    // Turn 0: original user prompt
+    expect(secondCallArgs.messages[0].role).toBe('user');
+
+    // Turn 1: prior assistant tool_use block
+    const assistantTurn = secondCallArgs.messages[1];
+    expect(assistantTurn.role).toBe('assistant');
+    expect(Array.isArray(assistantTurn.content)).toBe(true);
+    const toolUseBlock = (assistantTurn.content as Array<{ type: string; id: string; name: string }>)[0];
+    expect(toolUseBlock.type).toBe('tool_use');
+    expect(toolUseBlock.id).toBe('tu-1');
+    expect(toolUseBlock.name).toBe('propose_config_update');
+
+    // Turn 2: user tool_result with is_error
+    const userToolResultTurn = secondCallArgs.messages[2];
+    expect(userToolResultTurn.role).toBe('user');
+    expect(Array.isArray(userToolResultTurn.content)).toBe(true);
+    const toolResultBlock = (userToolResultTurn.content as Array<{ type: string; tool_use_id: string; is_error: boolean; content: string }>)[0];
+    expect(toolResultBlock.type).toBe('tool_result');
+    expect(toolResultBlock.tool_use_id).toBe('tu-1');
+    expect(toolResultBlock.is_error).toBe(true);
+    expect(toolResultBlock.content).toContain('Invalid field names');
   });
 
   it('surfaces error when LLM emits text only with no tool_use', async () => {
