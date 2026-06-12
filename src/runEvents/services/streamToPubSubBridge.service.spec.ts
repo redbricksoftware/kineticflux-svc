@@ -160,6 +160,24 @@ describe('StreamToPubSubBridge', () => {
       expect(publishRedis.publish).not.toHaveBeenCalled();
     });
 
+    it('self-heal NOGROUP swallows BUSYGROUP on the recreate (svc-31-F3 — concurrent replica race)', async () => {
+      // Two replicas both hit NOGROUP; the second replica's xgroup CREATE receives
+      // BUSYGROUP (group already recreated by the first).  Must NOT propagate to
+      // pollLoop — just return cleanly from poll().
+      streamRedis.xreadgroup.mockRejectedValueOnce(new Error("NOGROUP No such consumer group 'sse-bridge'"));
+      streamRedis.xgroup.mockRejectedValueOnce(new Error('BUSYGROUP Consumer Group name already exists'));
+
+      await expect(bridge.poll()).resolves.not.toThrow();
+      expect(publishRedis.publish).not.toHaveBeenCalled();
+    });
+
+    it('self-heal NOGROUP re-throws non-BUSYGROUP errors from the CREATE step', async () => {
+      streamRedis.xreadgroup.mockRejectedValueOnce(new Error("NOGROUP No such consumer group 'sse-bridge'"));
+      streamRedis.xgroup.mockRejectedValueOnce(new Error('OOM command not allowed'));
+
+      await expect(bridge.poll()).rejects.toThrow('OOM');
+    });
+
     it('re-throws non-NOGROUP errors so pollLoop can backoff', async () => {
       const redisError = new Error('LOADING Redis is loading the dataset in memory');
       streamRedis.xreadgroup.mockRejectedValueOnce(redisError);

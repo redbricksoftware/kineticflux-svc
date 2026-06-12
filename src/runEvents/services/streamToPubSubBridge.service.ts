@@ -82,13 +82,23 @@ export class StreamToPubSubBridge implements OnModuleInit, OnModuleDestroy {
       result = await xreadgroup(this.streamRedis, this.groupName, this.consumerName, this.streamKey, 100, 5000);
     } catch (err) {
       if ((err as Error).message?.includes('NOGROUP')) {
-        await this.streamRedis.xgroup('CREATE', this.streamKey, this.groupName, '$', 'MKSTREAM');
+        // svc-31-F3: wrap the self-heal xgroup CREATE in the same BUSYGROUP-swallowing
+        // try/catch used in onModuleInit.  Without it, two bridge replicas racing to
+        // recreate the group after a stream/group deletion could both hit NOGROUP,
+        // then the second one would receive BUSYGROUP from the CREATE, which would
+        // propagate up to pollLoop's catch and stall that replica for 1 s.
+        try {
+          await this.streamRedis.xgroup('CREATE', this.streamKey, this.groupName, '$', 'MKSTREAM');
+        } catch (groupErr) {
+          if (!(groupErr instanceof Error) || !groupErr.message.includes('BUSYGROUP')) throw groupErr;
+          // BUSYGROUP means the group was already recreated by a sibling — safe to ignore.
+        }
         return;
       }
       throw err;
     }
 
-    if (!result) return;
+    if (!result) return; // BLOCK timeout — nothing to process
 
     const entries = result[0][1];
     const ackIds: string[] = [];
