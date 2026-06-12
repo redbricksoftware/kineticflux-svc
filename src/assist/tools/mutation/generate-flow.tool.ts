@@ -10,6 +10,10 @@ import { buildSetupChecklist, SetupChecklistItemSchema } from './setup-checklist
 import { isTriggerComponentId, TRIGGER_COMPONENT_IDS } from '../trigger/trigger-catalog.js';
 
 const MAX_NODES = 40;
+// svc-06-F5: cap edge count to prevent a pathological plan from spending
+// disproportionate CPU on validateHandleConnection. A fully-connected DAG of
+// MAX_NODES nodes has at most N*(N-1)/2 edges; cap at a round multiple of that.
+const MAX_EDGES = MAX_NODES * MAX_NODES;
 
 const PlanNode = z
   .object({
@@ -66,6 +70,11 @@ export const generateFlowTool: AssistToolDefinition<InputT, OutputT> = {
       // 2. Size guard.
       if (args.nodes.length > MAX_NODES) {
         throw new Error(`generate_flow plan has ${args.nodes.length} nodes (max ${MAX_NODES}). That's a large flow — build it in smaller pieces.`);
+      }
+      // svc-06-F5: cap edge count as well — an unbounded edge list (with bounded
+      // nodes) is an asymmetric DoS vector since each edge runs validateHandleConnection.
+      if (args.edges.length > MAX_EDGES) {
+        throw new Error(`generate_flow plan has ${args.edges.length} edges (max ${MAX_EDGES}). Reduce the edge count.`);
       }
 
       const components = ctx.services.components as ComponentsLike;
