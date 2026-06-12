@@ -297,7 +297,7 @@ export class AdminUserService {
     // Only emit on a genuine new grant — an idempotent race no-op must not
     // re-fire the audit event.
     if (!racedIntoExisting) {
-      this.events.emit('user.platformRole.granted', { userId, roleENUM, roleMembershipId: savedMembership.roleMembershipId });
+      this.events.emit('user.platform_role.granted', { userId, roleENUM, roleMembershipId: savedMembership.roleMembershipId });
     }
     return savedMembership;
   }
@@ -319,6 +319,6 @@ export class AdminUserService {
     // Refresh tokens carry a per-user tokenVersion check too, so the user is not
     // logged out — they just lose the privileged claims (H1).
     await this.userRepo.increment({ userId }, 'tokenVersion', 1);
-    this.events.emit('user.platformRole.revoked', { userId, roleMembershipId, roleId: m.roleId });
+    this.events.emit('user.platform_role.revoked', { userId, roleMembershipId, roleId: m.roleId });
   }
 }

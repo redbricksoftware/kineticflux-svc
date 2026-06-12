@@ -49,7 +49,7 @@ export class PlatformOrgRunSettingsController {
 
     await this.orgWrite.update({ organizationId: orgId }, patch);
 
-    this.events.emit('organization.runSettingsUpdated', {
+    this.events.emit('organization.run_settings_updated', {
       organizationId: orgId,
       runsMinScheduleIntervalSeconds: dto.runsMinScheduleIntervalSeconds,
       updatedByUserId: req.user.sub,

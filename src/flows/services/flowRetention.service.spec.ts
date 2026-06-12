@@ -65,7 +65,7 @@ describe('FlowRetentionService', () => {
 
     expect(result.deleted).toBe(1);
     expect(flowWrite.delete).toHaveBeenCalledWith({ flowId: FLOW_A, organizationId: ORG });
-    expect(events.emit).toHaveBeenCalledWith('flow.hardDeleted', expect.objectContaining({ flowId: FLOW_A, organizationId: ORG }));
+    expect(events.emit).toHaveBeenCalledWith('flow.hard_deleted', expect.objectContaining({ flowId: FLOW_A, organizationId: ORG }));
   });
 
   it('skips flows still within the retention window', async () => {
@@ -113,6 +113,6 @@ describe('FlowRetentionService', () => {
 
     expect(result.deleted).toBe(1);
     expect(events.emit).toHaveBeenCalledTimes(1);
-    expect(events.emit).toHaveBeenCalledWith('flow.hardDeleted', expect.objectContaining({ flowId: FLOW_B }));
+    expect(events.emit).toHaveBeenCalledWith('flow.hard_deleted', expect.objectContaining({ flowId: FLOW_B }));
   });
 });

@@ -591,24 +591,24 @@ describe('AdminUserService', () => {
     expect(events.emit as jest.Mock).toHaveBeenCalledWith('user.updated', expect.objectContaining({ userId: 'u1' }));
   });
 
-  it('grantPlatformRole emits user.platformRole.granted', async () => {
+  it('grantPlatformRole emits user.platform_role.granted', async () => {
     const u: User = { userId: 'u1' } as User;
     const { sut, membershipRepo, events } = build([u], []);
     (membershipRepo as { save: jest.Mock }).save = jest.fn((e: Partial<RoleMembership>) => Promise.resolve({ ...e, roleMembershipId: 'rm-new' }));
 
     await sut.grantPlatformRole('u1', RoleENUM.PLATFORM_ADMIN);
 
-    expect(events.emit as jest.Mock).toHaveBeenCalledWith('user.platformRole.granted', expect.objectContaining({ userId: 'u1', roleENUM: RoleENUM.PLATFORM_ADMIN, roleMembershipId: 'rm-new' }));
+    expect(events.emit as jest.Mock).toHaveBeenCalledWith('user.platform_role.granted', expect.objectContaining({ userId: 'u1', roleENUM: RoleENUM.PLATFORM_ADMIN, roleMembershipId: 'rm-new' }));
   });
 
-  it('revokePlatformRole emits user.platformRole.revoked', async () => {
+  it('revokePlatformRole emits user.platform_role.revoked', async () => {
     const u: User = { userId: 'u1' } as User;
     const m = { roleMembershipId: 'rm1', userId: 'u1', roleId: 'r-platform', organizationId: undefined, isActive: true } as unknown as RoleMembership;
     const { sut, events } = build([u], [m]);
 
     await sut.revokePlatformRole('u1', 'rm1');
 
-    expect(events.emit as jest.Mock).toHaveBeenCalledWith('user.platformRole.revoked', expect.objectContaining({ userId: 'u1', roleMembershipId: 'rm1', roleId: 'r-platform' }));
+    expect(events.emit as jest.Mock).toHaveBeenCalledWith('user.platform_role.revoked', expect.objectContaining({ userId: 'u1', roleMembershipId: 'rm1', roleId: 'r-platform' }));
   });
 
   // ── Response projections must never leak sensitive User columns ──────────────

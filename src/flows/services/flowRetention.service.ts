@@ -57,14 +57,14 @@ export class FlowRetentionService {
       try {
         await this.flowWrite.delete({ flowId: flow.flowId, organizationId: flow.organizationId });
         this.logger.log(
-          `flow.hardDeleted: ${JSON.stringify({
+          `flow.hard_deleted: ${JSON.stringify({
             flowId: flow.flowId,
             organizationId: flow.organizationId,
             deletedAt: flow.standardFields?.deletedDate ?? null,
             retentionDays,
           })}`,
         );
-        this.events.emit('flow.hardDeleted', {
+        this.events.emit('flow.hard_deleted', {
           flowId: flow.flowId,
           organizationId: flow.organizationId,
           deletedAt: flow.standardFields?.deletedDate ?? null,

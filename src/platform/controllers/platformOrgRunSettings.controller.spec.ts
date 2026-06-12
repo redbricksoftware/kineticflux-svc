@@ -69,7 +69,7 @@ describe('PlatformOrgRunSettingsController', () => {
     const result = await ctrl.updateRunSettings(ORG, dto, fakeReq);
 
     expect(orgWriteRepo.update).toHaveBeenCalledWith({ organizationId: ORG }, expect.objectContaining({ runsMinScheduleIntervalSeconds: 300 }));
-    expect(events.emit).toHaveBeenCalledWith('organization.runSettingsUpdated', expect.objectContaining({ organizationId: ORG, runsMinScheduleIntervalSeconds: 300, updatedByUserId: ACTOR }));
+    expect(events.emit).toHaveBeenCalledWith('organization.run_settings_updated', expect.objectContaining({ organizationId: ORG, runsMinScheduleIntervalSeconds: 300, updatedByUserId: ACTOR }));
     expect(result.runsMinScheduleIntervalSeconds).toBe(300);
   });
 
