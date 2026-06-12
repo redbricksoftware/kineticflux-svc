@@ -31,16 +31,24 @@ describe('add_trigger tool', () => {
     expect(addTriggerTool.consequence).toBeUndefined();
     expect(addTriggerTool.mcpReadOnly).toBe(false);
   });
-  it('appends a webhook trigger node with requireSignature and returns a credentials hint (no secret)', async () => {
+  it('appends a webhook trigger node with requireSignature:true by default (svc-07-F5 safer default) and returns a credentials hint', async () => {
     const ctx = buildCtx();
     const out = (await addTriggerTool.handler({ componentId: 'generic.webhook_trigger' }, ctx)) as { vertexId: string; credentialsHint: string };
     expect(ctx.workingFlowData.nodes).toHaveLength(1);
     const node = ctx.workingFlowData.nodes[0];
     expect(node.id).toBe(out.vertexId);
     expect(node.type).toBe('component');
-    expect(node.data).toMatchObject({ componentId: 'generic.webhook_trigger', requireSignature: false });
+    // svc-07-F5: Assist-created webhooks default to requireSignature:true (signed body).
+    // This is intentionally DIFFERENT from the manual-editor platform default (false).
+    expect(node.data).toMatchObject({ componentId: 'generic.webhook_trigger', requireSignature: true });
     expect(out.credentialsHint).toMatch(/Trigger settings panel/i);
     expect(out.credentialsHint).not.toMatch(/sk_|secret-value|[0-9a-f]{32}/i);
+  });
+
+  it('honors explicit requireSignature:false (opt-out of signed body)', async () => {
+    const ctx = buildCtx();
+    await addTriggerTool.handler({ componentId: 'generic.webhook_trigger', requireSignature: false }, ctx);
+    expect((ctx.workingFlowData.nodes[0].data as Record<string, unknown>).requireSignature).toBe(false);
   });
   it('honors requireSignature:true', async () => {
     const ctx = buildCtx();
