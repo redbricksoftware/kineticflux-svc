@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, type EntityManager, Repository } from 'typeorm';
 import { ConnectorInstance, EdgeKindENUM, Flow, FlowDependencyEdge, FlowSecretBinding, NodeTypeENUM, SecretRef } from '@kineticflux/shared-dto';
@@ -14,6 +14,8 @@ const RECONCILE_CONCURRENCY = Number(process.env['DEPGRAPH_RECONCILE_CONCURRENCY
 
 @Injectable()
 export class DependencyGraphService {
+  private readonly logger = new Logger(DependencyGraphService.name);
+
   constructor(
     @InjectRepository(FlowDependencyEdge) private readonly edgeWrite: Repository<FlowDependencyEdge>,
     @InjectRepository(FlowDependencyEdge, 'read') private readonly edgeRead: Repository<FlowDependencyEdge>,
@@ -211,18 +213,39 @@ export class DependencyGraphService {
     // per flow (4×K → 2×K). Run the per-flow extract through a bounded
     // concurrency pool so one slow flow can't serialize the whole org; each
     // extract is already idempotent under its own per-flow advisory lock.
+    //
+    // svc-18-F6: wrap each flow in try/catch so a single bad flow (corrupt
+    // publishedVersion data, advisory-lock timeout) doesn't abort the entire org
+    // reconcile and suppress the summary event for all remaining flows.
+    let flowErrors = 0;
     await this.mapWithConcurrency(flows, RECONCILE_CONCURRENCY, async (flow) => {
       flowsScanned++;
-      const { edgesAdded: added, edgesRemoved: removed } = await this.extractEdgesForFlow(flow.flowId, organizationId);
-      if (added > 0 || removed > 0) {
-        driftDetected = true;
-        this.events.emit('dependency_graph.drift_detected', { organizationId, flowId: flow.flowId, edgesAdded: added, edgesRemoved: removed });
+      try {
+        const { edgesAdded: added, edgesRemoved: removed } = await this.extractEdgesForFlow(flow.flowId, organizationId);
+        if (added > 0 || removed > 0) {
+          driftDetected = true;
+          this.events.emit('dependency_graph.drift_detected', { organizationId, flowId: flow.flowId, edgesAdded: added, edgesRemoved: removed });
+        }
+        edgesAdded += added;
+        edgesRemoved += removed;
+      } catch (err) {
+        flowErrors++;
+        this.logger.warn('reconcileOrg: failed to extract edges for flow — continuing', {
+          organizationId,
+          flowId: flow.flowId,
+          message: err instanceof Error ? err.message : String(err),
+        });
       }
-      edgesAdded += added;
-      edgesRemoved += removed;
     });
 
-    this.events.emit('dependency_graph.reconciled', { organizationId, flowsScanned, edgesAdded, edgesRemoved, driftDetected });
+    this.events.emit('dependency_graph.reconciled', {
+      organizationId,
+      flowsScanned,
+      edgesAdded,
+      edgesRemoved,
+      driftDetected,
+      ...(flowErrors > 0 ? { flowErrors } : {}),
+    });
     return { flowsScanned, edgesAdded, edgesRemoved, driftDetected };
   }
 

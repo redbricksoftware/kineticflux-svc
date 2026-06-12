@@ -1,3 +1,4 @@
+import { NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { CreateFlowDTO, Flow } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
@@ -39,6 +40,7 @@ describe('FlowController', () => {
     disable: jest.fn(),
     enable: jest.fn(),
     deleteFlow: jest.fn(),
+    getVersionInterface: jest.fn(),
   };
 
   beforeEach(async () => {
@@ -49,6 +51,7 @@ describe('FlowController', () => {
     service.disable.mockReset();
     service.enable.mockReset();
     service.deleteFlow.mockReset();
+    service.getVersionInterface.mockReset();
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       controllers: [FlowController],
@@ -197,6 +200,33 @@ describe('FlowController', () => {
 
       expect(service.deleteFlow).toHaveBeenCalledWith(ORG, FLOW_ID, ACTOR);
       expect(result).toBeUndefined();
+    });
+  });
+
+  // svc-18-F10: GET /:flowId/interface was missing controller-level coverage.
+  describe('GET /:flowId/interface (getInterface)', () => {
+    it('delegates to FlowService.getVersionInterface and returns the DTO', async () => {
+      const dto = { inputs: [], outputs: [] };
+      service.getVersionInterface.mockResolvedValueOnce(dto);
+
+      const result = await controller.getInterface(ORG, FLOW_ID);
+
+      expect(service.getVersionInterface).toHaveBeenCalledWith(ORG, FLOW_ID);
+      expect(result).toBe(dto);
+    });
+
+    it('propagates NotFoundException when the flow or version is not found', async () => {
+      service.getVersionInterface.mockRejectedValueOnce(new NotFoundException('Flow not found'));
+
+      await expect(controller.getInterface(ORG, FLOW_ID)).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('propagates UnprocessableEntityException (FLOW_NOT_CALLABLE) when the flow has no typed interface', async () => {
+      service.getVersionInterface.mockRejectedValueOnce(
+        new UnprocessableEntityException({ code: 'FLOW_NOT_CALLABLE', message: 'Flow has no typed interface' }),
+      );
+
+      await expect(controller.getInterface(ORG, FLOW_ID)).rejects.toBeInstanceOf(UnprocessableEntityException);
     });
   });
 });

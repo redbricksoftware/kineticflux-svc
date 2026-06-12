@@ -43,6 +43,7 @@ export class DashboardHeatmapService {
              / NULLIF(COUNT(*), 0)                                                    AS success_pct
          FROM "flow_runs" r
          JOIN "flows" f ON f."flowId" = r."flowId"
+           AND f."deletedDate" IS NULL
          WHERE r."organizationId" = $1
            AND r."enqueuedAt" >= $2
            AND r."enqueuedAt" < $3

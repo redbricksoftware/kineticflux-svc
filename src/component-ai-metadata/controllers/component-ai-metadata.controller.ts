@@ -46,7 +46,7 @@ export class ComponentAIMetadataController {
   @ApiOperation({
     summary: 'Upsert AI metadata override for a component',
     description:
-      'Writes (or updates) the DB row that overrides the manifest defaults for `aiSummary` and `aiSystemPromptNotes`. Pass a field as `null` to clear it; omit a field to leave the existing override unchanged. Requires PLATFORM_ADMIN. Emits `componentAIMetadata.upserted`.',
+      'Writes (or updates) the DB row that overrides the manifest defaults for `aiSummary` and `aiSystemPromptNotes`. Pass a field as `null` to clear it; omit a field to leave the existing override unchanged. Requires PLATFORM_ADMIN. Emits `componentaimetadata.upserted`.',
   })
   @ApiParam({ name: 'componentId', type: String, description: 'Manifest component id.' })
   @ApiBody({ type: UpsertComponentAIMetadataDTO })
@@ -61,7 +61,7 @@ export class ComponentAIMetadataController {
   @HttpCode(204)
   @ApiOperation({
     summary: 'Remove the AI metadata override for a component',
-    description: 'Deletes the DB row, falling back to manifest values for both fields. Requires PLATFORM_ADMIN. Emits `componentAIMetadata.removed`.',
+    description: 'Deletes the DB row, falling back to manifest values for both fields. Requires PLATFORM_ADMIN. Emits `componentaimetadata.removed`.',
   })
   @ApiParam({ name: 'componentId', type: String, description: 'Manifest component id.' })
   @ApiNoContentResponse({ description: 'Override row removed (or never existed).' })

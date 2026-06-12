@@ -48,7 +48,7 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
    * A per-call timeout (EVAL_SVC_TIMEOUT_MS, default 15 s) is applied here.
    * It is NOT set on axios.create() because that would close SSE streams.
    */
-  async forward<T = unknown>(opts: { method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; path: string; params?: Record<string, string>; body?: unknown; userId?: string }): Promise<{ status: number; data: T; headers: Record<string, string> }> {
+  async forward<T = unknown>(opts: { method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; path: string; params?: Record<string, string | string[]>; body?: unknown; userId?: string }): Promise<{ status: number; data: T; headers: Record<string, string> }> {
     const { method, path, params, body, userId } = opts;
     try {
       const res = await this.client.request<T>({
@@ -70,7 +70,7 @@ export class EvalSvcProxyService implements OnModuleInit, OnModuleDestroy {
    * Caller is responsible for piping `axiosResponse.data` (Node Readable) to
    * the Express response.
    */
-  async forwardStream(opts: { method: 'GET' | 'POST'; path: string; params?: Record<string, string>; body?: unknown; userId?: string }): Promise<AxiosResponse<IncomingMessage>> {
+  async forwardStream(opts: { method: 'GET' | 'POST'; path: string; params?: Record<string, string | string[]>; body?: unknown; userId?: string }): Promise<AxiosResponse<IncomingMessage>> {
     const { method, path, params, body, userId } = opts;
     try {
       return await this.client.request<IncomingMessage>({

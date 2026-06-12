@@ -104,7 +104,11 @@ export class EvalSvcProxyController {
     }
 
     // Build query-string params to forward.
-    const params = req.query as Record<string, string>;
+    // svc-18-F9: normalize req.query to Record<string, string | string[]> — Express
+    // yields string[] for repeated keys and nested objects for bracket syntax, so an
+    // `as Record<string,string>` cast silently lies about the type.  Downstream axios
+    // serialises arrays correctly when the param is typed honestly.
+    const params = req.query as Record<string, string | string[]>;
 
     const isSSE = SSE_PATH_PATTERN.test(stripped);
 
@@ -117,7 +121,7 @@ export class EvalSvcProxyController {
 
   // ─── JSON/standard pass-through ─────────────────────────────────────
 
-  private async handleJson(req: Request, res: Response, path: string, params: Record<string, string>): Promise<void> {
+  private async handleJson(req: Request, res: Response, path: string, params: Record<string, string | string[]>): Promise<void> {
     const method = req.method.toUpperCase() as 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
     const body: unknown = ['POST', 'PUT', 'PATCH'].includes(method) ? req.body : undefined;
 
@@ -150,7 +154,7 @@ export class EvalSvcProxyController {
 
   // ─── SSE stream pass-through ─────────────────────────────────────────
 
-  private async handleSse(req: Request, res: Response, path: string, params: Record<string, string>): Promise<void> {
+  private async handleSse(req: Request, res: Response, path: string, params: Record<string, string | string[]>): Promise<void> {
     this.logger.debug(`[SSE] proxy handler start path=${path}`);
 
     // M2 + ASMISC-6: distributed connection cap. INCR first to atomically claim
@@ -159,13 +163,18 @@ export class EvalSvcProxyController {
     // an actively-streaming fleet keeps the watchdog alive while a crashed pod's
     // phantom slot still expires. Fail-OPEN on a Redis error: never block a
     // PLATFORM_ADMIN's stream because the counter backend hiccuped.
+    // svc-18-F4: track whether we actually claimed a slot via a successful INCR.
+    // The fail-open path never increments, so cleanup must not decrement either —
+    // an unclaimed DECR drives the counter negative and weakens the cap.
     let active: number;
+    let slotClaimed = false;
     try {
       active = await this.redis.incr(EVAL_SVC_SSE_ACTIVE_KEY);
+      slotClaimed = true;
       await this.redis.expire(EVAL_SVC_SSE_ACTIVE_KEY, EVAL_SVC_SSE_ACTIVE_TTL_S);
     } catch (err) {
       this.logger.warn('eval-svc SSE counter INCR failed — allowing (fail-open)', { message: err instanceof Error ? err.message : String(err) });
-      active = 0; // treat as "claimed, but don't gate on a degraded counter"
+      active = 0; // treat as "within cap" so the fail-open stream proceeds
     }
 
     if (active > this.sseMaxConnections) {
@@ -204,10 +213,9 @@ export class EvalSvcProxyController {
     try {
       upstream = await this.proxy.forwardStream({ method, path, params, userId });
     } catch (err) {
-      // forwardStream threw (e.g. ECONNREFUSED) after we already claimed a slot.
-      // Release it now — cleanup has not been registered yet so this is the only
-      // place that can do it.
-      await this.releaseSlot();
+      // forwardStream threw (e.g. ECONNREFUSED) after we may have claimed a slot.
+      // Release it now only if INCR succeeded — cleanup is not registered yet.
+      if (slotClaimed) await this.releaseSlot();
       throw err;
     }
 
@@ -218,7 +226,7 @@ export class EvalSvcProxyController {
       this.logger.warn(`eval-svc SSE connect failed: ${upstream.status} ${path}`);
       res.write(`event: error\ndata: ${JSON.stringify({ status: upstream.status })}\n\n`);
       res.end();
-      await this.releaseSlot();
+      if (slotClaimed) await this.releaseSlot();
       return;
     }
 
@@ -235,6 +243,8 @@ export class EvalSvcProxyController {
     // of how many of the three event paths (req.close, stream.error, stream.end)
     // arrive. Without this, a natural stream completion triggers stream.on('end')
     // AND subsequently req.on('close'), driving the counter to −1.
+    // svc-18-F4: only release the slot if we actually claimed one — a fail-open
+    // INCR error means no slot was taken and DECR would drive the counter negative.
     let cleaned = false;
     const cleanup = () => {
       if (cleaned) return;
@@ -242,7 +252,7 @@ export class EvalSvcProxyController {
       clearTimeout(maxDurationTimer);
       // Fire-and-forget DECR; a failed release is reaped by the key TTL and must
       // not throw out of an event-listener callback.
-      void this.releaseSlot();
+      if (slotClaimed) void this.releaseSlot();
     };
 
     // Pipe the Node Readable (eval-svc SSE body) directly into the Express Response.

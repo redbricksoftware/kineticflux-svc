@@ -32,7 +32,10 @@ export function estimateAgentCost(input: AgentHandlerInput): CostRangeStringifie
   const safeCacheable = Number.isFinite(input.cacheableTokens) && input.cacheableTokens >= 0 ? input.cacheableTokens : 0;
   const safeFresh = Number.isFinite(input.freshTokens) && input.freshTokens >= 0 ? input.freshTokens : 0;
   const safeMaxOutTokens = Number.isFinite(input.maxOutTokens) && input.maxOutTokens >= 0 ? input.maxOutTokens : 0;
-  const safeMaxIterations = Number.isFinite(input.maxIterations) && input.maxIterations >= 0 ? input.maxIterations : 0;
+  // svc-16-F1: clamp to ≥ 1 so the invariant low <= expected <= high holds.
+  // An agent always runs at least one iteration; 0 (or a missing value) means
+  // "use the default 1 iteration" for cost estimation purposes.
+  const safeMaxIterations = Number.isFinite(input.maxIterations) && input.maxIterations >= 1 ? input.maxIterations : 1;
   const safeExpectedIters = Number.isFinite(input.contract.expectedIterations) && input.contract.expectedIterations >= 0 ? input.contract.expectedIterations : 0;
   const safeGrowth = Number.isFinite(input.contract.toolGrowthFactor) && input.contract.toolGrowthFactor >= 0 ? input.contract.toolGrowthFactor : 0;
 

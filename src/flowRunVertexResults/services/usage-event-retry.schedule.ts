@@ -75,10 +75,20 @@ export class UsageEventRetrySchedule {
       if (seqs.length === 0) continue;
 
       const n = seqs.length;
-      const divInt = (total: string): string => {
+      // svc-18-F1: distribute the remainder rather than discarding it.
+      // Integer division drops up to (n-1) tokens per field, biasing billing
+      // downward when the aggregate isn't evenly divisible by n.  Instead, give
+      // the first `remainder` seqs one extra token so total is preserved exactly.
+      const splitTokens = (total: string): string[] => {
         const t = BigInt(total);
-        return (t / BigInt(n)).toString();
+        const base = t / BigInt(n);
+        const rem = t % BigInt(n);
+        return seqs.map((_, idx) => (BigInt(idx) < rem ? (base + 1n).toString() : base.toString()));
       };
+      const inputSplit = splitTokens(row.inputTokens);
+      const outputSplit = splitTokens(row.outputTokens);
+      const cacheCreationSplit = splitTokens(row.cacheCreationTokens);
+      const cacheReadSplit = splitTokens(row.cacheReadTokens);
 
       // svc-18-F2: Track per-seq success independently.  The old code tracked only
       // lastEventId (the last SUCCESSFUL call's response id) and wrote that back if
@@ -89,7 +99,7 @@ export class UsageEventRetrySchedule {
       let lastEventId: string | null = null;
       let allSeqsSucceeded = true;
 
-      for (const seq of seqs) {
+      for (const [seqIdx, seq] of seqs.entries()) {
         try {
           const resp = await this.tokenSvc.recordUsageAdmin({
             orgId: row.organizationId,
@@ -97,10 +107,10 @@ export class UsageEventRetrySchedule {
             occurredAt: (row.usageOccurredAt ?? row.createdAt).toISOString(),
             llm: row.providerSlug,
             model: row.modelSlug,
-            inputTokens: divInt(row.inputTokens),
-            outputTokens: divInt(row.outputTokens),
-            cacheWriteTokens: divInt(row.cacheCreationTokens),
-            cacheReadTokens: divInt(row.cacheReadTokens),
+            inputTokens: inputSplit[seqIdx],
+            outputTokens: outputSplit[seqIdx],
+            cacheWriteTokens: cacheCreationSplit[seqIdx],
+            cacheReadTokens: cacheReadSplit[seqIdx],
             idempotencyKey: `${row.flowRunId}:${row.vertexId}:${seq}`,
             metadata: { flowRunId: row.flowRunId, vertexId: row.vertexId, retried: true },
           });

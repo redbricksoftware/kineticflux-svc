@@ -450,7 +450,7 @@ describe('FlowRunVertexResultService', () => {
       await expect(svc.findByRunId('org-1', 'run-1')).rejects.toBeInstanceOf(NotFoundException);
     });
 
-    it('queries the read replica with org+run scope and returns DTOs ordered by eventSeq ASC', async () => {
+    it('queries the read replica with org+run scope and returns DTOs ordered by eventSeq ASC (svc-18-F7: excludes empty-componentId stub rows)', async () => {
       readRuns.findOne.mockResolvedValue({ flowRunId: 'run-1' });
       const sample: Partial<FlowRunVertexResult> = {
         flowRunVertexResultId: 'rv-1',
@@ -471,12 +471,22 @@ describe('FlowRunVertexResultService', () => {
         eventSeq: '12345',
         createdAt: new Date('2026-05-08T12:00:01.500Z'),
       };
-      readRepo.find.mockResolvedValue([sample]);
+      // svc-18-F7: findByRunId now uses createQueryBuilder to filter out stub rows
+      // (eventSeq='0', componentId='') so they never appear in the snapshot viewer.
+      const getMany = jest.fn().mockResolvedValue([sample]);
+      const orderBy = jest.fn().mockReturnValue({ getMany });
+      const andWhere2 = jest.fn().mockReturnValue({ orderBy });
+      const andWhere1 = jest.fn().mockReturnValue({ andWhere: andWhere2 });
+      const where = jest.fn().mockReturnValue({ andWhere: andWhere1 });
+      readRepo.createQueryBuilder = jest.fn().mockReturnValue({ where });
       const dtos = await svc.findByRunId('org-1', 'run-1');
-      expect(readRepo.find).toHaveBeenCalledWith({
-        where: { flowRunId: 'run-1', organizationId: 'org-1' },
-        order: { eventSeq: 'ASC' },
-      });
+      // Verify the QB is rooted on the read repo, not find().
+      expect(readRepo.createQueryBuilder).toHaveBeenCalledWith('r');
+      expect(where).toHaveBeenCalledWith('r.flowRunId = :flowRunId', { flowRunId: 'run-1' });
+      expect(andWhere1).toHaveBeenCalledWith('r.organizationId = :organizationId', { organizationId: 'org-1' });
+      // The stub-exclusion predicate must be present.
+      expect(andWhere2).toHaveBeenCalledWith(expect.stringContaining('eventSeq'));
+      expect(orderBy).toHaveBeenCalledWith('r.eventSeq', 'ASC');
       expect(dtos).toHaveLength(1);
       expect(dtos[0].flowRunVertexResultId).toBe('rv-1');
       expect(dtos[0].outputSummary).toEqual({ keys: ['ok'], size: 4 });

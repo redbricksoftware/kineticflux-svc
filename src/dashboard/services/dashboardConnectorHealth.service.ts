@@ -68,19 +68,22 @@ export class DashboardConnectorHealthService {
 
   /** Exposed so the connector-status table can reuse the aggregate. */
   async aggregateByVendor(organizationId: string, start: Date, end: Date): Promise<VendorAggregateRow[]> {
+    // svc-17-F4: include FAILED_HANDLED in both numerator and denominator so
+    // connectors that fail but are handled by an error-branch still surface
+    // their true error rate.  Mirrors the dashboardConnectorStatus query.
     return this.frvrReadRepo.query(
       `SELECT
          v."vendor"                                                 AS vendor,
          COUNT(*) FILTER (WHERE v."status" = 'BUILT')               AS succeeded,
-         COUNT(*) FILTER (WHERE v."status" IN ('FAILED','TIMED_OUT')) AS failed,
-         COUNT(*) FILTER (WHERE v."status" IN ('BUILT','FAILED','TIMED_OUT')) AS total
+         COUNT(*) FILTER (WHERE v."status" IN ('FAILED','TIMED_OUT','FAILED_HANDLED')) AS failed,
+         COUNT(*) FILTER (WHERE v."status" IN ('BUILT','FAILED','TIMED_OUT','FAILED_HANDLED')) AS total
        FROM "flow_run_vertex_results" v
        WHERE v."organizationId" = $1
          AND v."vendor" IS NOT NULL
          AND v."createdAt" >= $2
          AND v."createdAt" < $3
        GROUP BY v."vendor"
-       HAVING COUNT(*) FILTER (WHERE v."status" IN ('BUILT','FAILED','TIMED_OUT')) > 0`,
+       HAVING COUNT(*) FILTER (WHERE v."status" IN ('BUILT','FAILED','TIMED_OUT','FAILED_HANDLED')) > 0`,
       [organizationId, start, end],
     );
   }

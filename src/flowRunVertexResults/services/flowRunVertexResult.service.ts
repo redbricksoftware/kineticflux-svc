@@ -476,7 +476,14 @@ export class FlowRunVertexResultService {
         await mgr.query(
           `
           UPDATE "flow_run_vertex_results" SET
-            "status"          = $9,
+            -- svc-18-F5: guard status write against out-of-order cost-bearing events.
+            -- When costMicros > 0 causes a later cost event to match an older eventSeq,
+            -- we must NOT regress the already-advanced status; only advance it when the
+            -- incoming eventSeq is >= the stored one (the normal, in-order path).
+            "status"          = CASE
+              WHEN $17::bigint >= "eventSeq" THEN $9
+              ELSE "status"
+            END,
             "startedAt"       = COALESCE("startedAt", $10),
             "finishedAt"      = COALESCE($11, "finishedAt"),
             "inputSummary"    = COALESCE($12, "inputSummary"),
@@ -666,10 +673,18 @@ export class FlowRunVertexResultService {
       throw new NotFoundException('flow run not found');
     }
 
-    const rows = await this.readRepo.find({
-      where: { flowRunId, organizationId: orgId },
-      order: { eventSeq: 'ASC' },
-    });
+    // svc-18-F7: exclude stub rows (eventSeq='0', componentId='') inserted by
+    // upsertPayload when the vertex-started Redis event hasn't arrived yet.
+    // They self-heal once the event consumer writes the real row, but until then
+    // they expose a blank componentId to the snapshot viewer.  The Not(IsNull)
+    // import is not available here — use a raw comparison instead.
+    const rows = await this.readRepo
+      .createQueryBuilder('r')
+      .where('r.flowRunId = :flowRunId', { flowRunId })
+      .andWhere('r.organizationId = :organizationId', { organizationId: orgId })
+      .andWhere('(r.eventSeq > 0 OR r.componentId != \'\')')
+      .orderBy('r.eventSeq', 'ASC')
+      .getMany();
     return rows.map(toDTO);
   }
 
