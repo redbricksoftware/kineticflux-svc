@@ -59,6 +59,20 @@ function normalizePerms(p?: PermissionENUM | PermissionENUM[]): PermissionENUM[]
   return p == null ? [] : Array.isArray(p) ? p : [p];
 }
 
+/**
+ * svc-04-F2: returns true when `v` is a `{variableName:'KF_VAR_...'}` or
+ * `{variableName:'...'}` reference object — the canonical form the frontend
+ * uses when a user picks an existing secret variable for a credential field.
+ * This shape is the ONLY legitimate non-string value for a secret-kind field;
+ * everything else must be treated as a potential raw credential and redacted.
+ */
+function isVariableNameRef(v: unknown): boolean {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
+  const obj = v as Record<string, unknown>;
+  const keys = Object.keys(obj);
+  return keys.length === 1 && keys[0] === 'variableName' && typeof obj.variableName === 'string';
+}
+
 const MAX_DISPATCH_LOOPS = 16; // safety cap on tool-call back-and-forth per turn (16 lets an autonomous fix loop run its full run-cap; the F0 cap + token budget remain the real bounds)
 
 // Conversation history length is now managed by AssistCompactionService (rolling
@@ -1367,12 +1381,23 @@ export class AssistService {
   private redactSecretValues(values: AssistFormSubmissionValues, secretFieldNames: ReadonlySet<string>): AssistFormSubmissionValues {
     const out: AssistFormSubmissionValues = {};
     for (const [k, v] of Object.entries(values)) {
-      // svc-04-F2: redact the ENTIRE value (regardless of type) when the field
-      // is declared secret-kind by the form descriptor. An out-of-spec client
-      // could submit a nested object instead of a plain string for a secret
-      // field; passing it through unredacted would persist/echo the plaintext.
       if (secretFieldNames.has(k)) {
-        out[k] = SECRET_REDACTION_SENTINEL;
+        // svc-04-F2: for secret-kind fields, the ONLY legitimate non-string value
+        // is a `{variableName: 'KF_VAR_...'}` reference — the canonical form
+        // the frontend uses when a user selects an existing variable.
+        // Everything else must be redacted:
+        //   - any string value (raw or not — the field is declared secret so always redact)
+        //   - any non-variableName-ref object (potential raw nested credential)
+        if (isVariableNameRef(v)) {
+          out[k] = v; // legitimate variable reference — preserve
+        } else if (typeof v === 'object' && v !== null) {
+          // Non-variableName-ref object under a secret key: deep-scan and redact.
+          // An out-of-spec client submitting `{raw:'sk_live_...'}` lands here.
+          out[k] = redactSecretsDeep(v);
+        } else {
+          // String or other primitive under a secret key: always redact.
+          out[k] = SECRET_REDACTION_SENTINEL;
+        }
       } else if (typeof v === 'string' && looksLikeSecret(v)) {
         out[k] = SECRET_REDACTION_SENTINEL;
       } else {
