@@ -58,6 +58,24 @@ function makeTokenSvcMock() {
   };
 }
 
+// svc-30-F6: the consumer has 6 constructor args; the previous makeConsumer only
+// passed 4 (omitting stepTraceFlush and usageRetryQueue).  On a token-svc 5xx
+// the consumer calls enqueueRetry → this.usageRetryQueue.add.  With usageRetryQueue
+// undefined, add() throws inside enqueueRetry's own try/catch → the test could
+// never assert the retry was enqueued (the enqueue silently no-op'd).
+function makeStepTraceFlushMock() {
+  return {
+    resolveFlowId: jest.fn().mockResolvedValue(null),
+    flushIfPresent: jest.fn().mockResolvedValue(undefined),
+  };
+}
+
+function makeUsageRetryQueueMock() {
+  return {
+    add: jest.fn().mockResolvedValue(undefined),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Test suite
 // ---------------------------------------------------------------------------
@@ -67,15 +85,27 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
   let pricingCache: ReturnType<typeof makePricingCacheMock>;
   let tokenSvcClient: ReturnType<typeof makeTokenSvcMock>;
   let redis: ReturnType<typeof makeRedisMock>;
+  let stepTraceFlush: ReturnType<typeof makeStepTraceFlushMock>;
+  let usageRetryQueue: ReturnType<typeof makeUsageRetryQueueMock>;
 
   beforeEach(() => {
     redis = makeRedisMock();
     results = makeResultsServiceMock();
     pricingCache = makePricingCacheMock();
     tokenSvcClient = makeTokenSvcMock();
+    stepTraceFlush = makeStepTraceFlushMock();
+    usageRetryQueue = makeUsageRetryQueueMock();
 
     // Use Reflect to bypass NestJS DI and construct directly with our mocks.
-    consumer = new (RunEventsConsumerService as unknown as new (redis: unknown, results: unknown, pricingCache: unknown, tokenSvc: unknown) => RunEventsConsumerService)(redis, results, pricingCache, tokenSvcClient);
+    // Pass all 6 constructor args so usageRetryQueue.add is reachable from enqueueRetry.
+    consumer = new (RunEventsConsumerService as unknown as new (
+      redis: unknown,
+      results: unknown,
+      pricingCache: unknown,
+      tokenSvc: unknown,
+      stepTraceFlush: unknown,
+      usageRetryQueue: unknown,
+    ) => RunEventsConsumerService)(redis, results, pricingCache, tokenSvcClient, stepTraceFlush, usageRetryQueue);
   });
 
   afterEach(() => {
@@ -155,6 +185,19 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
     expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.anything(), EVENT_SEQ, expect.objectContaining({ costMicros: 300n, usageEventId: null }));
     // Entry should still ACK (upsert succeeded, only token-svc failed)
     expect(redis.xack).toHaveBeenCalled();
+    // svc-30-F6: the retry MUST be enqueued so billing recovery can happen later.
+    // Previously usageRetryQueue was missing from the constructor → add() threw
+    // inside enqueueRetry's catch → retry silently never happened.
+    expect(usageRetryQueue.add).toHaveBeenCalledWith(
+      'usage-retry',
+      expect.objectContaining({
+        type: 'llm',
+        flowRunId: 'fr-1',
+        vertexId: 'v-abc',
+        eventSeq: String(EVENT_SEQ),
+      }),
+      expect.any(Object),
+    );
   });
 
   it('on event without usage (vertex-started), passes usage=undefined to upsertFromEvent', async () => {

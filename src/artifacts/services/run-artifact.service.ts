@@ -501,7 +501,43 @@ export class RunArtifactService {
       expiresAt: null,
     };
 
-    const saved = await this.artifactWrite.save(row as RunArtifact);
+    // svc-30-F3: the existsStepTrace check-then-act in StepTraceFlushService is not
+    // atomic across replicas.  A concurrent re-process of the same run-finished event
+    // (e.g. a startup-reconciler retry after a pod crash) can pass the existsStepTrace
+    // guard simultaneously and both reach this INSERT.  To make the INSERT idempotent
+    // at the application layer, we catch the unique-constraint violation that results
+    // from the duplicate and return the existing row instead of rethrowing.
+    //
+    // NOTE: a full DB-layer fix (ON CONFLICT DO NOTHING with a proper unique index on
+    // the partitioned run_artifacts table) requires a migration that includes the
+    // partition key (createdAt) in the index definition.  That migration is deferred;
+    // the duplicate-catch here closes the data-quality gap in the interim.
+    let saved: RunArtifact;
+    try {
+      saved = await this.artifactWrite.save(row as RunArtifact);
+    } catch (err) {
+      // Postgres unique violation code 23505.  TypeORM wraps it in a QueryFailedError
+      // whose `code` property carries the Postgres error code.
+      const pgCode = (err as { code?: string }).code;
+      if (pgCode === '23505') {
+        // Race: the row was already inserted by a concurrent flush.  Re-fetch and
+        // return the winner's row so the caller gets a stable runArtifactId.
+        const existing = await this.artifactWrite.findOne({
+          where: {
+            organizationId: input.organizationId,
+            flowRunId: input.flowRunId,
+            vertexId: input.vertexId,
+            checksum: input.checksum,
+            filename: input.filename,
+          },
+        });
+        if (existing) {
+          this.logger.warn(`createInternal: duplicate step-trace row for run ${input.flowRunId} — returning existing row (svc-30-F3)`);
+          return existing;
+        }
+      }
+      throw err;
+    }
 
     this.events.emit('artifact.created', {
       runArtifactId: saved.runArtifactId,
