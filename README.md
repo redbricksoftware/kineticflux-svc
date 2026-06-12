@@ -71,7 +71,7 @@ The middleware adds one indexed read per authenticated request (partial index on
 
 Active impersonation sessions can be terminated immediately via `POST /platform/impersonate/end` (admin-self) or by the sweeper. Idle / hard-cap end is single-transaction per session, so partial sweeper failure is safe.
 
-**Note on env parsing:** the four numeric env vars above are parsed via `Number(...)` with a fallback default. An unparseable non-numeric value (e.g., `IMPERSONATION_INITIAL_DURATION_MIN=abc`) yields `NaN`, which propagates to an invalid `expiresAt` Date. Always set these to numeric values in deployment configs. Validation hardening is tracked as a follow-up.
+**Note on env parsing:** the four numeric env vars above are parsed via a `parseImpersonationEnvInt` helper that throws at use-time if the value is non-numeric (NaN), e.g. `IMPERSONATION_INITIAL_DURATION_MIN=abc` → `Error: Env var … must be a finite number`. The error surfaces on the first impersonation request rather than at boot, so misconfiguration is visible immediately. Always set these to numeric values in deployment configs.
 
 ### Platform Admin — System Health
 

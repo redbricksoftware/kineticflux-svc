@@ -5,6 +5,21 @@ import { IsNull, LessThan, Repository } from 'typeorm';
 import { ImpersonationSession, RoleENUM, RoleMembership } from '@kineticflux/shared-dto';
 import { PlatformImpersonationService } from './platformImpersonation.service.js';
 
+/**
+ * Parse a numeric impersonation env var. Throws if the raw value is set but
+ * non-numeric (NaN) so a typo in deployment config fails loudly rather than
+ * silently producing Invalid Date / NaN-minute cutoffs.
+ */
+function parseImpersonationEnvInt(key: string, defaultValue: number): number {
+  const raw = process.env[key];
+  if (raw === undefined || raw === '') return defaultValue;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) {
+    throw new Error(`Env var ${key} must be a finite number; got: "${raw}"`);
+  }
+  return parsed;
+}
+
 @Injectable()
 export class PlatformImpersonationSweeperService {
   private readonly logger = new Logger(PlatformImpersonationSweeperService.name);
@@ -18,8 +33,8 @@ export class PlatformImpersonationSweeperService {
   @Cron(CronExpression.EVERY_5_MINUTES)
   async sweep(): Promise<void> {
     const start = Date.now();
-    const idleMin = Number(process.env['IMPERSONATION_IDLE_TIMEOUT_MIN'] ?? 15);
-    const hardCapH = Number(process.env['IMPERSONATION_HARD_CAP_HOURS'] ?? 4);
+    const idleMin = parseImpersonationEnvInt('IMPERSONATION_IDLE_TIMEOUT_MIN', 15);
+    const hardCapH = parseImpersonationEnvInt('IMPERSONATION_HARD_CAP_HOURS', 4);
     const now = Date.now();
 
     const idleCutoff = new Date(now - idleMin * 60_000);

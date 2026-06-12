@@ -25,6 +25,21 @@ export interface RequestWithImpersonation extends Request {
 // Routes that must always run as the original admin, never under impersonation.
 const IMPERSONATION_EXEMPT_ROUTES: ReadonlySet<string> = new Set(['POST /platform/impersonate/end', 'GET /platform/impersonate/current', 'POST /auth/refresh_token', 'POST /auth/logout']);
 
+/**
+ * Parse a numeric impersonation env var. Throws if the raw value is set but
+ * non-numeric (NaN) so a typo in deployment config fails loudly rather than
+ * silently producing Invalid Date expiries.
+ */
+function parseImpersonationEnvInt(key: string, defaultValue: number): number {
+  const raw = process.env[key];
+  if (raw === undefined || raw === '') return defaultValue;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) {
+    throw new Error(`Env var ${key} must be a finite number; got: "${raw}"`);
+  }
+  return parsed;
+}
+
 function extractAndVerifyJwtSub(req: Request, secret: string): string | null {
   const header = req.headers?.authorization;
   if (typeof header !== 'string' || !header.startsWith('Bearer ')) return null;
@@ -86,8 +101,8 @@ export class ImpersonationContextMiddleware implements NestMiddleware {
 
     const effectiveUserPermissions = await this.userService.computeUserPermissions(active.targetUserId);
 
-    const initialMs = Number(process.env['IMPERSONATION_INITIAL_DURATION_MIN'] ?? 60) * 60_000;
-    const hardCapMs = Number(process.env['IMPERSONATION_HARD_CAP_HOURS'] ?? 4) * 3_600_000;
+    const initialMs = parseImpersonationEnvInt('IMPERSONATION_INITIAL_DURATION_MIN', 60) * 60_000;
+    const hardCapMs = parseImpersonationEnvInt('IMPERSONATION_HARD_CAP_HOURS', 4) * 3_600_000;
     const newExpiresAt = new Date(Math.min(Date.now() + initialMs, active.startedAt.getTime() + hardCapMs));
 
     // Fire-and-forget activity bump — must not block or break the request.

@@ -30,6 +30,21 @@ export interface ListHistoryInput {
 
 const PLATFORM_ROLES: ReadonlySet<RoleENUM> = new Set([RoleENUM.PLATFORM_ADMIN, RoleENUM.SUPER_ADMIN]);
 
+/**
+ * Parse a numeric impersonation env var. Throws if the raw value is set but
+ * non-numeric (NaN) so a typo in deployment config fails loudly at the first
+ * impersonation attempt rather than silently producing Invalid Date expiries.
+ */
+function parseImpersonationEnvInt(key: string, defaultValue: number): number {
+  const raw = process.env[key];
+  if (raw === undefined || raw === '') return defaultValue;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) {
+    throw new Error(`Env var ${key} must be a finite number; got: "${raw}"`);
+  }
+  return parsed;
+}
+
 @Injectable()
 export class PlatformImpersonationService {
   constructor(
@@ -80,7 +95,7 @@ export class PlatformImpersonationService {
     // The partial unique index is a belt-and-suspenders DB-level guard; the
     // transaction ensures no partial state is visible if the second write fails.
     const now = new Date();
-    const initialMs = Number(process.env['IMPERSONATION_INITIAL_DURATION_MIN'] ?? 60) * 60_000;
+    const initialMs = parseImpersonationEnvInt('IMPERSONATION_INITIAL_DURATION_MIN', 60) * 60_000;
 
     // The audit write joins the same transaction so the forensic record is
     // always present if the session row commits — mirrors the end() pattern.
