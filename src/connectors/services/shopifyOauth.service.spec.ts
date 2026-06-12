@@ -243,12 +243,12 @@ describe('ShopifyOauthService.completeCallback', () => {
   it('rejects a replayed state (Redis NX returns null) — state is checked before Shopify HMAC', async () => {
     // verifyState() consumes the nonce BEFORE the Shopify HMAC check, so
     // OAUTH_STATE_REPLAYED fires even when the Shopify HMAC would be valid.
-    const { svc, redis } = buildSvc({ redisSetResult: null });
+    const { svc, redis } = buildSvc();
     const stateUrl = svc.buildAuthorizeUrl(ORG, USER, SHOP);
     const state = new URL(stateUrl).searchParams.get('state')!;
-    // Redis mock is already configured to return null for the newly built svc,
-    // but buildAuthorizeUrl doesn't touch Redis — only completeCallback does.
-    redis.set.mockResolvedValue(null);
+    // Configure the Redis mock to simulate a nonce already claimed (NX failed).
+    // buildAuthorizeUrl doesn't touch Redis — only completeCallback does.
+    (redis.set as jest.Mock).mockResolvedValue(null);
     const query = makeQuery('code', SHOP, state);
 
     await expect(svc.completeCallback('code', state, query)).rejects.toMatchObject({
