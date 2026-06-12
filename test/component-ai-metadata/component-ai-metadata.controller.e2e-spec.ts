@@ -86,7 +86,9 @@ async function bootstrapPlatformAdminUser(ds: DataSource, jwt: JwtService): Prom
       userPermissions: [{ organizationId: null, permissions: granted }],
     },
     {
-      secret: process.env.JWT_ACCESS_SECRET ?? 'e2e-access-secret-with-enough-entropy-for-prod-check',
+      // JWT_ACCESS_SECRET is guaranteed by test/setup-env-vars.ts — no fallback
+      // literal so a missing env fails loudly rather than diverging from the app.
+      secret: process.env.JWT_ACCESS_SECRET,
       expiresIn: '15m',
     },
   );
@@ -120,7 +122,14 @@ describe('/admin/component-ai-metadata (e2e)', () => {
   });
 
   afterEach(async () => {
-    await ds.getRepository(ComponentAIMetadata).clear();
+    // Scoped cleanup: delete only the rows this suite may have created.
+    // Previously this called repository.clear() which issued an unscoped TRUNCATE
+    // of the entire platform-global table, potentially wiping rows created by
+    // other suites if e2e tests are ever parallelized.
+    await ds.getRepository(ComponentAIMetadata).delete([
+      { componentId: ANY_KNOWN_COMPONENT_ID },
+      { componentId: FAKE_ORPHAN_ID },
+    ]);
   });
 
   afterAll(async () => {
