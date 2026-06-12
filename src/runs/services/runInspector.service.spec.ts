@@ -4,6 +4,7 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { RunInspectorService } from './runInspector.service.js';
+import { SECRET_REDACTION_SENTINEL } from '../../assist/tools/mutation/secret-pattern-detector.js';
 
 describe('RunInspectorService', () => {
   let service: RunInspectorService;
@@ -200,6 +201,47 @@ describe('RunInspectorService', () => {
       await service.getError('org-1', 'fr-1');
       const flowIdCalls = qb.andWhere.mock.calls.filter((c: unknown[]) => (c[0] as string).includes('flowId'));
       expect(flowIdCalls).toHaveLength(0);
+    });
+
+    // NEW-W4-svc-runerror-not-redacted: verify redactSecretsDeep is applied.
+    // If the `redactSecretsDeep(rawError)` call is removed from getError(), this
+    // test fails because the sensitive fields would be returned as-is.
+    it('redacts sensitive top-level keys (apiKey, token) while preserving non-sensitive ones (message)', async () => {
+      qb.getOne.mockResolvedValueOnce({
+        flowRunId: 'fr-1',
+        organizationId: 'org-1',
+        error: {
+          message: 'auth failure',
+          apiKey: 'sk_live_abc123',
+          type: 'ConnectorError',
+        },
+      });
+      const out = await service.getError('org-1', 'fr-1');
+      // non-sensitive field passes through unchanged
+      expect((out.error as Record<string, unknown>)['message']).toBe('auth failure');
+      expect((out.error as Record<string, unknown>)['type']).toBe('ConnectorError');
+      // sensitive key must be replaced with the redaction sentinel
+      expect((out.error as Record<string, unknown>)['apiKey']).toBe(SECRET_REDACTION_SENTINEL);
+    });
+
+    it('redacts sensitive keys nested inside the error object (e.g. details.token)', async () => {
+      qb.getOne.mockResolvedValueOnce({
+        flowRunId: 'fr-1',
+        organizationId: 'org-1',
+        error: {
+          message: 'connector error',
+          details: {
+            vertexId: 'v-slack',
+            token: 'xoxb-secret-value',
+          },
+        },
+      });
+      const out = await service.getError('org-1', 'fr-1');
+      const details = (out.error as Record<string, unknown>)['details'] as Record<string, unknown>;
+      // non-sensitive nested field is preserved
+      expect(details['vertexId']).toBe('v-slack');
+      // nested sensitive key is redacted
+      expect(details['token']).toBe(SECRET_REDACTION_SENTINEL);
     });
   });
 
