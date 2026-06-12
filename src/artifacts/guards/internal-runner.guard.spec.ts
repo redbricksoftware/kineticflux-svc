@@ -2,6 +2,7 @@ import { InternalRunnerGuard } from './internal-runner.guard.js';
 import { Logger, UnauthorizedException } from '@nestjs/common';
 import type { ExecutionContext } from '@nestjs/common';
 import { createHash, createHmac } from 'node:crypto';
+import { INTERNAL_HMAC_MAX_AGE_SEC } from '@kineticflux/shared-dto/network';
 
 const REAL_TOKEN = 'test-internal-token-abc123';
 const DEFAULT_PATH = '/internal/runs/abc/resolve-secrets';
@@ -217,7 +218,11 @@ describe('InternalRunnerGuard', () => {
     await expect(guard.canActivate(ctx2)).rejects.toThrow(UnauthorizedException);
   });
 
-  it('stores the nonce in Redis with NX and TTL', async () => {
+  it('stores the nonce in Redis with NX and TTL = INTERNAL_HMAC_MAX_AGE_SEC + 1', async () => {
+    // The nonce TTL must be one second longer than the timestamp window so the
+    // nonce key never expires while the corresponding timestamp is still valid.
+    // At exactly T+MAX_AGE the timestamp passes (> vs >=); without +1 the Redis
+    // key would have just evicted, opening a 1-second replay gap.
     const nonce = makeNonce();
     const ctx = buildValidContext({ nonce });
     await guard.canActivate(ctx);
@@ -225,7 +230,7 @@ describe('InternalRunnerGuard', () => {
       `kf:hmac-nonce:${nonce}`,
       '1',
       'EX',
-      expect.any(Number),
+      INTERNAL_HMAC_MAX_AGE_SEC + 1,
       'NX',
     );
   });

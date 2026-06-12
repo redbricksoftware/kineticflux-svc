@@ -110,13 +110,16 @@ export class InternalRunnerGuard implements CanActivate {
     // Replay protection: record the nonce in Redis so that an identical
     // (nonce, body, timestamp) triple cannot be replayed within the skew window.
     // NX semantics: if the key already exists (duplicate nonce), reject.
-    // TTL = max-age window so the entry is automatically evicted after the
-    // window closes.  Redis outages fail-open: we log a warn but still allow the
-    // request, because the shared-secret + timestamp window remain in force as
-    // the primary replay bound.  (XC-internal-channel-F2 / XC-jwt-cors-cookies-F3)
+    // TTL = max-age window + 1 second so the nonce key always outlives the
+    // timestamp window.  Without the +1, a request at exactly T+MAX_AGE would
+    // have a still-valid timestamp (>= check) while the nonce TTL may have just
+    // expired, creating a 1-second replay gap.  Redis outages fail-open: we log
+    // a warn but still allow the request, because the shared-secret + timestamp
+    // window remain in force as the primary replay bound.
+    // (XC-internal-channel-F2 / XC-jwt-cors-cookies-F3)
     const nonceKey = `kf:hmac-nonce:${nonce}`;
     try {
-      const set = await this.redis.set(nonceKey, '1', 'EX', INTERNAL_HMAC_MAX_AGE_SEC, 'NX');
+      const set = await this.redis.set(nonceKey, '1', 'EX', INTERNAL_HMAC_MAX_AGE_SEC + 1, 'NX');
       if (set === null) {
         // NX returned null → key already existed → duplicate nonce within window
         this.logger.warn(`InternalRunnerGuard: replayed nonce from ${request.ip ?? 'unknown'} — ${request.method ?? '?'} ${request.url ?? '?'}`);
