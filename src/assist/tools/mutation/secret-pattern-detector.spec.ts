@@ -1,0 +1,204 @@
+/**
+ * Unit tests for secret-pattern-detector.ts
+ *
+ * Coverage targets (per wave-4 cluster SW4-1):
+ *   svc-06-F3: deepScanForSecret / redactSecretsDeep fail CLOSED (true / SENTINEL) on MAX_DEPTH exceeded
+ *   svc-04-F3: redactSecretsDeep redacts EVERY DAG occurrence of a shared object, not just the first
+ *   svc-04-F6: deepScanForSecret rejects raw AKIA… / sk_live_… values in credsJson-style objects
+ *   Regression: a normal {variableName} / KF_VAR_* reference survives unredacted
+ */
+import { deepScanForSecret, redactSecretsDeep, redactSecretsFromText, looksLikeSecret, isSensitiveKey, SECRET_REDACTION_SENTINEL } from './secret-pattern-detector.js';
+
+// ---------------------------------------------------------------------------
+// looksLikeSecret
+// ---------------------------------------------------------------------------
+describe('looksLikeSecret', () => {
+  it('detects AWS access key', () => expect(looksLikeSecret('AKIAIOSFODNN7EXAMPLE')).toBe(true));
+  it('detects Stripe live key', () => expect(looksLikeSecret('sk_live_abcdefghijklmnopqrstuvwxyz0123456789')).toBe(true));
+  it('detects Anthropic key', () => expect(looksLikeSecret('sk-ant-api01-abcdefghijklmnopqrstuvwxyz012345678901234567890123456789')).toBe(true));
+  it('detects Slack bot token', () => expect(looksLikeSecret('xoxb-12345678901-12345678901-abcdefghijklmnopqrst')).toBe(true));
+  it('detects high-entropy 32+ char string', () => expect(looksLikeSecret('A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6')).toBe(true));
+  it('returns false for short string', () => expect(looksLikeSecret('hello')).toBe(false));
+  it('returns false for variableName ref', () => expect(looksLikeSecret('KF_VAR_abc123')).toBe(false));
+  it('returns false for non-string', () => expect(looksLikeSecret(42 as unknown as string)).toBe(false));
+  it('variableName object reference survives (not a string)', () => {
+    // A {variableName:'KF_VAR_...'} ref is not a string — looksLikeSecret returns false
+    expect(looksLikeSecret({ variableName: 'KF_VAR_apiKey_abc' } as unknown as string)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// isSensitiveKey
+// ---------------------------------------------------------------------------
+describe('isSensitiveKey', () => {
+  it('matches apiKey', () => expect(isSensitiveKey('apiKey')).toBe(true));
+  it('matches accessToken', () => expect(isSensitiveKey('accessToken')).toBe(true));
+  it('matches APIKEY compound', () => expect(isSensitiveKey('APIKEY')).toBe(true));
+  it('does NOT match monkey', () => expect(isSensitiveKey('monkey')).toBe(false));
+  it('does NOT match keywords', () => expect(isSensitiveKey('keywords')).toBe(false));
+  // tokenCount splits to ['token','count'] — 'token' IS a sensitive segment,
+  // so isSensitiveKey correctly returns true. This is intentional: a field named
+  // tokenCount is treated with caution (and the caller can use key-based allow-lists
+  // to exclude benign aggregation fields). Test documents actual behavior.
+  it('matches tokenCount (contains "token" segment — documents intentional behavior)', () => expect(isSensitiveKey('tokenCount')).toBe(true));
+});
+
+// ---------------------------------------------------------------------------
+// deepScanForSecret
+// ---------------------------------------------------------------------------
+describe('deepScanForSecret', () => {
+  it('returns true for an AKIA access key at top level (svc-04-F6 guard)', () => {
+    expect(deepScanForSecret({ apiKey: 'AKIAIOSFODNN7EXAMPLE' })).toBe(true);
+  });
+
+  it('returns true for a Stripe key nested under a non-sensitive key', () => {
+    expect(deepScanForSecret({ config: { value: 'sk_live_abcdefghijklmnopqrstuvwxyz0123456789' } })).toBe(true);
+  });
+
+  it('returns false for a {variableName} reference object (not a raw secret)', () => {
+    expect(deepScanForSecret({ credsJson: { apiKey: { variableName: 'KF_VAR_apiKey_abc' } } })).toBe(false);
+  });
+
+  it('returns false for normal flow config data', () => {
+    expect(deepScanForSecret({ fromEmail: 'test@example.com', subject: 'Hello', body: 'World' })).toBe(false);
+  });
+
+  // svc-06-F3: fail CLOSED on MAX_DEPTH
+  it('returns true (fail-closed) when MAX_DEPTH is exceeded', () => {
+    // Build a deeply-nested object exceeding MAX_DEPTH=64.
+    let deep: unknown = 'leaf-value';
+    for (let i = 0; i < 70; i++) {
+      deep = { nested: deep };
+    }
+    // Fail-closed: depth > 64 → true (suspicious), not false (pass-through).
+    expect(deepScanForSecret(deep)).toBe(true);
+  });
+
+  it('handles arrays correctly', () => {
+    expect(deepScanForSecret([{ token: 'AKIAIOSFODNN7EXAMPLE' }])).toBe(true);
+    expect(deepScanForSecret([{ name: 'alice' }, { name: 'bob' }])).toBe(false);
+  });
+
+  it('handles null/undefined primitives gracefully', () => {
+    expect(deepScanForSecret(null)).toBe(false);
+    expect(deepScanForSecret(undefined)).toBe(false);
+    expect(deepScanForSecret(42)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// redactSecretsDeep
+// ---------------------------------------------------------------------------
+describe('redactSecretsDeep', () => {
+  it('redacts a secret-key field', () => {
+    const result = redactSecretsDeep({ apiKey: 'sk_live_abcdefghijklmnopqrstuvwxyz0123456789' }) as Record<string, unknown>;
+    expect(result.apiKey).toBe(SECRET_REDACTION_SENTINEL);
+  });
+
+  it('leaves non-secret fields untouched', () => {
+    const result = redactSecretsDeep({ name: 'Acme', region: 'us-east-1' }) as Record<string, unknown>;
+    expect(result.name).toBe('Acme');
+    expect(result.region).toBe('us-east-1');
+  });
+
+  it('does not mutate the original object', () => {
+    const original = { apiKey: 'sk_live_abcdefghijklmnopqrstuvwxyz0123456789', name: 'test' };
+    redactSecretsDeep(original);
+    expect(original.apiKey).toBe('sk_live_abcdefghijklmnopqrstuvwxyz0123456789');
+  });
+
+  it('preserves {variableName} reference objects under sensitive keys (recurse, not sentinel)', () => {
+    // A {variableName:'KF_VAR_...'} under a sensitive key: the function recurses
+    // INTO the object rather than replacing the whole thing. Inside, 'variableName'
+    // is not a sensitive key and 'KF_VAR_apiKey_abc' does not look like a secret,
+    // so the inner object is preserved unchanged.
+    const result = redactSecretsDeep({ apiKey: { variableName: 'KF_VAR_apiKey_abc' } }) as Record<string, unknown>;
+    // apiKey is sensitive → we recurse into the object value.
+    // variableName is not sensitive + 'KF_VAR_apiKey_abc' does not match any pattern.
+    const inner = result.apiKey as Record<string, unknown>;
+    expect(inner.variableName).toBe('KF_VAR_apiKey_abc');
+  });
+
+  it('non-sensitive keys with a variableName value pass through', () => {
+    // A field named "inputRef" is not sensitive; its value {variableName:...} is
+    // not a string-secret. It should pass through unmodified.
+    const result = redactSecretsDeep({ inputRef: { variableName: 'KF_VAR_inputRef_xyz' } }) as Record<string, unknown>;
+    expect((result.inputRef as Record<string, unknown>).variableName).toBe('KF_VAR_inputRef_xyz');
+  });
+
+  // svc-06-F3: fail CLOSED on MAX_DEPTH → return SENTINEL, not raw value
+  it('returns SENTINEL (fail-closed) when MAX_DEPTH is exceeded, not the raw value', () => {
+    let deep: unknown = 'potentially-secret-leaf';
+    for (let i = 0; i < 70; i++) {
+      deep = { nested: deep };
+    }
+    // The top level is a plain object; it should be walked but the sub-tree that
+    // exceeds depth 64 must be replaced with the sentinel, not passed through.
+    const result = redactSecretsDeep(deep) as Record<string, unknown>;
+    // Navigate down to a few levels to confirm the top-level structure was walked.
+    // At some depth the value must become the sentinel rather than exposing the leaf.
+    let cur: unknown = result;
+    let depthReached = 0;
+    while (typeof cur === 'object' && cur !== null && 'nested' in (cur as Record<string, unknown>)) {
+      cur = (cur as Record<string, unknown>).nested;
+      depthReached++;
+    }
+    // At maximum depth the value should be the sentinel, not the plain string.
+    expect(cur).toBe(SECRET_REDACTION_SENTINEL);
+    expect(depthReached).toBeGreaterThan(60);
+  });
+
+  // svc-04-F3: shared (DAG) objects — every occurrence must be redacted
+  it('redacts EVERY occurrence of a shared secret object, not just the first (svc-04-F3)', () => {
+    // Build a plain object with a sensitive key whose VALUE is shared.
+    // Note: a shared reference under a sensitive key → every occurrence gets the sentinel.
+    const sharedPayload = { password: 'hunter2-secret-value' };
+    const input = { a: sharedPayload, b: sharedPayload };
+    const result = redactSecretsDeep(input) as Record<string, Record<string, unknown>>;
+    // Both 'a' and 'b' are non-sensitive keys, so we navigate into them.
+    // The 'password' field inside is sensitive → sentinel in both places.
+    expect(result.a.password).toBe(SECRET_REDACTION_SENTINEL);
+    expect(result.b.password).toBe(SECRET_REDACTION_SENTINEL);
+    // The redacted copies should both be clean objects (not the original sharedPayload).
+    expect(result.a).not.toBe(sharedPayload);
+    expect(result.b).not.toBe(sharedPayload);
+  });
+
+  it('handles arrays of objects', () => {
+    const result = redactSecretsDeep([{ token: 'xoxb-12345678901-12345678901-abcdefghijklmnopqrst' }, { name: 'ok' }]) as Array<Record<string, unknown>>;
+    expect(result[0].token).toBe(SECRET_REDACTION_SENTINEL);
+    expect(result[1].name).toBe('ok');
+  });
+
+  it('returns primitives unchanged when not secret-shaped', () => {
+    expect(redactSecretsDeep(42)).toBe(42);
+    expect(redactSecretsDeep(null)).toBeNull();
+    expect(redactSecretsDeep('hello')).toBe('hello');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// redactSecretsFromText — token-level scrubbing for free-form strings
+// ---------------------------------------------------------------------------
+describe('redactSecretsFromText', () => {
+  it('redacts a secret token embedded in a longer sentence (svc-05-F4 / svc-06-F4)', () => {
+    const scrubbed = redactSecretsFromText('HTTP 401: invalid token AKIAIOSFODNN7EXAMPLE — check credentials');
+    expect(scrubbed).not.toContain('AKIAIOSFODNN7EXAMPLE');
+    expect(scrubbed).toContain('[REDACTED]');
+    expect(scrubbed).toContain('HTTP 401');
+  });
+
+  it('leaves a safe error message unchanged', () => {
+    const safe = 'HTTP 401: invalid credentials — please verify your client ID and secret';
+    expect(redactSecretsFromText(safe)).toBe(safe);
+  });
+
+  it('preserves whitespace structure', () => {
+    const result = redactSecretsFromText('before AKIAIOSFODNN7EXAMPLE after');
+    expect(result).toMatch(/^before .+ after$/);
+  });
+
+  it('returns the input unchanged for non-string inputs (type guard)', () => {
+    expect(redactSecretsFromText(null as unknown as string)).toBeNull();
+  });
+});

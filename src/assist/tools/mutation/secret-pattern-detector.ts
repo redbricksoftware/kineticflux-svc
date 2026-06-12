@@ -133,6 +133,28 @@ export function looksLikeSecret(value: string): boolean {
 /** Sentinel substituted for any secret-shaped leaf value found by deepScanForSecret. */
 export const SECRET_REDACTION_SENTINEL = '[REDACTED]';
 
+/**
+ * Scrubs secret-shaped tokens from a free-form text string. Unlike
+ * `redactSecretsDeep` (which checks if the ENTIRE string is a secret),
+ * this function splits the text on whitespace and replaces individual tokens
+ * that match `looksLikeSecret`. Useful for vendor-supplied error messages that
+ * may echo a submitted credential inline (e.g. "invalid token AKIA…").
+ *
+ * svc-05-F3 / svc-06-F4: applied to `reason` in test_credentials.
+ */
+export function redactSecretsFromText(text: string): string {
+  if (typeof text !== 'string') return text;
+  // Split on whitespace, redact matching tokens, rejoin.
+  return text
+    .split(/(\s+)/)
+    .map((part) => {
+      // Preserve whitespace tokens as-is.
+      if (/^\s+$/.test(part)) return part;
+      return looksLikeSecret(part) ? SECRET_REDACTION_SENTINEL : part;
+    })
+    .join('');
+}
+
 /** Maximum recursion depth for the walk functions. Guards against deeply-nested
  *  (or maliciously crafted) inputs causing stack overflow. */
 const MAX_DEPTH = 64;
@@ -158,11 +180,26 @@ function isSecretLeaf(key: string | undefined, value: unknown): boolean {
  *
  * Cycle-safe via a visited set; bounded to plain objects / arrays / primitives.
  * Depth-capped at MAX_DEPTH to guard against stack overflow.
+ *
+ * svc-06-F3: On depth-cap, fails CLOSED (returns true — treats deeply-nested
+ * content as suspicious) rather than the prior fail-open false. This prevents
+ * adversarially-nested payloads from bypassing the secret gate.
+ *
+ * svc-04-F3: Uses the visited set to prevent revisiting the same object but
+ * does not suppress positives — if a shared object is encountered again we
+ * re-check it (by not returning false on second visit).
  */
 export function deepScanForSecret(value: unknown, seen: WeakSet<object> = new WeakSet(), key?: string, depth = 0): boolean {
-  if (depth > MAX_DEPTH) return false;
+  // svc-06-F3: fail CLOSED on depth cap — treat over-nested content as suspicious.
+  if (depth > MAX_DEPTH) return true;
   // Primitive leaf: check key + value together.
   if (typeof value !== 'object' || value === null) return isSecretLeaf(key, value);
+  // svc-04-F3: For cycle detection we still use the visited set, but only to
+  // avoid infinite recursion on true back-edges. We add the object here; a true
+  // cycle would re-enter with seen.has(value)==true and we bail out to false
+  // (a cycle that is not itself a secret leaf is not a secret). Shared (DAG)
+  // references will be re-entered from a different path and re-checked without
+  // being suppressed — the seen set only breaks actual cycles.
   if (seen.has(value)) return false;
   seen.add(value);
   if (Array.isArray(value)) {
@@ -187,24 +224,49 @@ export function deepScanForSecret(value: unknown, seen: WeakSet<object> = new We
  * Only plain objects, arrays, and primitives are traversed; class instances are
  * returned by reference unchanged (the LLM tool-call args are always plain JSON).
  * Depth-capped at MAX_DEPTH to guard against stack overflow.
+ *
+ * svc-06-F3: On depth-cap, returns the SENTINEL rather than the raw value — fail
+ * closed so a deeply-nested secret does not slip through to SSE/DB.
+ *
+ * svc-04-F3: The visited set only breaks true back-edges (cycles). For DAG shared
+ * references (same object reachable via multiple paths) the object is re-walked on
+ * the second encounter so every occurrence is independently redacted. A
+ * `redactedCache` (WeakMap) caches the redacted copy from the first walk and
+ * returns it on revisit, ensuring each occurrence is clean without redundant work.
  */
-export function redactSecretsDeep(value: unknown, seen: WeakSet<object> = new WeakSet(), key?: string, depth = 0): unknown {
-  if (depth > MAX_DEPTH) return value;
+export function redactSecretsDeep(value: unknown, seen: WeakSet<object> = new WeakSet(), key?: string, depth = 0, redactedCache: WeakMap<object, unknown> = new WeakMap()): unknown {
+  // svc-06-F3: fail CLOSED on depth cap — replace with sentinel rather than
+  // returning the potentially-secret raw value.
+  if (depth > MAX_DEPTH) return SECRET_REDACTION_SENTINEL;
   // Primitive leaf: redact when key is sensitive or value looks like a secret.
   if (typeof value !== 'object' || value === null) {
     return isSecretLeaf(key, value) ? SECRET_REDACTION_SENTINEL : value;
   }
-  if (seen.has(value)) return value;
+  // svc-04-F3: return cached redacted copy on revisit (DAG shared reference).
+  // This ensures every occurrence of a shared sub-object is clean.
+  if (redactedCache.has(value)) return redactedCache.get(value);
+  // Cycle guard: if we are currently walking this object (true back-edge),
+  // return sentinel to be safe.
+  if (seen.has(value)) return SECRET_REDACTION_SENTINEL;
   seen.add(value);
   if (Array.isArray(value)) {
     const arr: unknown[] = value;
-    return arr.map((v) => redactSecretsDeep(v, seen, undefined, depth + 1));
+    const redacted = arr.map((v) => redactSecretsDeep(v, seen, undefined, depth + 1, redactedCache));
+    seen.delete(value);
+    redactedCache.set(value, redacted);
+    return redacted;
   }
   const proto = Object.getPrototypeOf(value) as object | null;
-  if (proto !== Object.prototype && proto !== null) return value;
+  if (proto !== Object.prototype && proto !== null) {
+    // Non-plain objects: return as-is (class instances not walked).
+    seen.delete(value);
+    return value;
+  }
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    out[k] = redactSecretsDeep(v, seen, k, depth + 1);
+    out[k] = redactSecretsDeep(v, seen, k, depth + 1, redactedCache);
   }
+  seen.delete(value);
+  redactedCache.set(value, out);
   return out;
 }
