@@ -31,4 +31,51 @@ describe('KFEventEmitterV2', () => {
     await expect(sut.sendMessage('template.trailing_', {})).rejects.toThrow(/event name must match/);
     await expect(sut.sendMessage('template.double__under', {})).rejects.toThrow(/event name must match/);
   });
+
+  // svc-33-F6: emit() uses the permissive regex; verify it now rejects the same
+  // trailing/double-underscore shapes that sendMessage() rejects.
+  describe('emit()', () => {
+    it('accepts valid two-segment names', () => {
+      const emitter = new EventEmitter2();
+      const sut = new KFEventEmitterV2(emitter);
+      expect(() => sut.emit('flow.created', {})).not.toThrow();
+    });
+
+    it('accepts valid three-segment names', () => {
+      const emitter = new EventEmitter2();
+      const sut = new KFEventEmitterV2(emitter);
+      expect(() => sut.emit('assist.tool.invoked', {})).not.toThrow();
+    });
+
+    it('accepts snake_case segments', () => {
+      const emitter = new EventEmitter2();
+      const sut = new KFEventEmitterV2(emitter);
+      expect(() => sut.emit('flow.run_started', {})).not.toThrow();
+    });
+
+    it('rejects trailing underscore in any segment', () => {
+      const emitter = new EventEmitter2();
+      const sut = new KFEventEmitterV2(emitter);
+      expect(() => sut.emit('feature.trailing_', {})).toThrow(/event name must match/);
+      expect(() => sut.emit('trailing_.action', {})).toThrow(/event name must match/);
+    });
+
+    it('rejects double underscores', () => {
+      const emitter = new EventEmitter2();
+      const sut = new KFEventEmitterV2(emitter);
+      expect(() => sut.emit('feature.double__under', {})).toThrow(/event name must match/);
+    });
+
+    it('rejects leading underscore', () => {
+      const emitter = new EventEmitter2();
+      const sut = new KFEventEmitterV2(emitter);
+      expect(() => sut.emit('feature._leading', {})).toThrow(/event name must match/);
+    });
+
+    it('rejects names without a dot separator', () => {
+      const emitter = new EventEmitter2();
+      const sut = new KFEventEmitterV2(emitter);
+      expect(() => sut.emit('nocreated', {})).toThrow(/event name must match/);
+    });
+  });
 });

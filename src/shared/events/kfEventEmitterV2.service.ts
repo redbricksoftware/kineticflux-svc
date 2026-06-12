@@ -7,8 +7,14 @@ const EVENT_NAME_REGEX = /^[a-z]+\.[a-z]+(?:_[a-z]+)*$/;
 
 // Permissive form used by feature areas (e.g. assist) that adopt a
 // three-segment <feature>.<subject>.<action> vocabulary. Each segment is
-// lowercase letters optionally joined by underscores. 2 or 3 segments allowed.
-const EVENT_NAME_REGEX_PERMISSIVE = /^[a-z][a-z_]*(?:\.[a-z][a-z_]*){1,2}$/;
+// lowercase letters joined by single underscores (no leading/trailing/double
+// underscores). 2 or 3 segments allowed.
+//
+// svc-33-F6: tightened from /^[a-z][a-z_]*(?:\.[a-z][a-z_]*){1,2}$/ which
+// allowed trailing underscores (e.g. "feature.trailing_") and double underscores.
+// Now uses [a-z]+(?:_[a-z]+)* per segment, matching the strict EVENT_NAME_REGEX
+// semantics so the two validators agree on well-formed event names.
+const EVENT_NAME_REGEX_PERMISSIVE = /^[a-z]+(?:_[a-z]+)*(?:\.[a-z]+(?:_[a-z]+)*){1,2}$/;
 
 @Injectable()
 export class KFEventEmitterV2 {
