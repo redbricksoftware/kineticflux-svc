@@ -213,8 +213,17 @@ export function fixRebindsConnectorInstance(args: unknown, workingFlowData: Assi
  * targets a SECRET or SECRET_FILE-typed input. Such changes are EXCLUDED from
  * the autonomous auto-apply bypass so they still present a confirmation card
  * to the user — matching the tool's stated contract ("non-secret fields only"
- * auto-apply). Fail-safe: unknown vertex/component/field → false (applySetField
- * will catch a truly-bad change on apply; we don't deny here on uncertainty).
+ * auto-apply).
+ *
+ * Fail-CLOSED contract: if the vertex OR component cannot be resolved, returns
+ * true (blocks auto-apply). This is the safe default — a change whose target
+ * cannot be type-checked must not auto-apply silently. A known non-secret field
+ * (vertex found, component found, field found, type ≠ SECRET/SECRET_FILE)
+ * returns false so normal auto-apply is unaffected. The only remaining
+ * fail-open case is an unknown fieldName on an otherwise-known component:
+ * applySetField will reject that change anyway, so blocking here is redundant
+ * but returning false avoids a spurious confirmation card for a change that
+ * will error regardless.
  */
 export function fixTargetsSecretField(args: unknown, workingFlowData: AssistToolWorkingFlowData, components: unknown): boolean {
   const changes = (args as { changes?: Array<{ vertexId?: unknown; fieldName?: unknown }> } | null)?.changes;
@@ -223,19 +232,26 @@ export function fixTargetsSecretField(args: unknown, workingFlowData: AssistTool
   try {
     manifests = (components as ComponentsLike).listManifests();
   } catch {
-    return false;
+    // Cannot enumerate manifests — fail-closed: block auto-apply.
+    return true;
   }
-  if (!Array.isArray(manifests)) return false;
+  if (!Array.isArray(manifests)) return true;
   return changes.some((c) => {
     const vertexId = typeof c?.vertexId === 'string' ? c.vertexId : undefined;
     const fieldName = typeof c?.fieldName === 'string' ? c.fieldName : undefined;
     if (!vertexId || !fieldName) return false;
     const node = workingFlowData.nodes.find((n: FlowNode) => n.id === vertexId);
-    if (!node) return false;
+    // Vertex not found — fail-closed: block auto-apply.
+    if (!node) return true;
     const data = node.data as Record<string, unknown>;
     const componentId = typeof data.componentId === 'string' ? data.componentId : undefined;
     const manifest = manifests.find((m) => m.componentId === componentId);
-    const inputDef = manifest?.inputs.find((i) => i.name === fieldName);
-    return inputDef?.type === InputTypeENUM.SECRET || inputDef?.type === InputTypeENUM.SECRET_FILE;
+    // Component manifest not found — fail-closed: block auto-apply.
+    if (!manifest) return true;
+    const inputDef = manifest.inputs.find((i) => i.name === fieldName);
+    // Unknown field on a known component: applySetField will reject it anyway;
+    // return false here so we don't show a redundant confirmation card.
+    if (!inputDef) return false;
+    return inputDef.type === InputTypeENUM.SECRET || inputDef.type === InputTypeENUM.SECRET_FILE;
   });
 }
