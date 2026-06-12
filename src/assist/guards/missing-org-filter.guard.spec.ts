@@ -150,4 +150,36 @@ describe('installMissingOrgFilterGuard', () => {
       await expect(qr.query(sql, ['f1'])).rejects.toBeInstanceOf(MissingOrgFilterError);
     });
   });
+
+  // svc-03-F4: assist_user_configs must be in TENANT_SCOPED_TABLES so the guard
+  // catches an org-scoping regression on per-user BYO-key config rows.
+  it('throws for SELECT against assist_user_configs without organizationId predicate (svc-03-F4)', async () => {
+    const { ds } = makeFakeDataSource();
+    installMissingOrgFilterGuard(ds);
+    const qr = ds.createQueryRunner();
+    await expect(qr.query('SELECT * FROM "assist_user_configs" WHERE "userId" = $1', ['u1'])).rejects.toBeInstanceOf(MissingOrgFilterError);
+  });
+
+  it('passes for SELECT against assist_user_configs with organizationId predicate', async () => {
+    const { ds } = makeFakeDataSource();
+    installMissingOrgFilterGuard(ds);
+    const qr = ds.createQueryRunner();
+    await expect(qr.query('SELECT * FROM "assist_user_configs" WHERE "userId" = $1 AND "organizationId" = $2', ['u1', 'org-A'])).resolves.toEqual([]);
+  });
+
+  // svc-04-F4: document and test the known false-negative classes.
+  // The guard is a best-effort safety net; these cases are known limitations.
+  it('false-negative: an organizationId predicate in a subquery satisfies the guard even if the outer table is unscoped', async () => {
+    const { ds } = makeFakeDataSource();
+    installMissingOrgFilterGuard(ds);
+    const qr = ds.createQueryRunner();
+    // The organizationId predicate here belongs to a subquery, NOT to the flows
+    // table in the outer SELECT. The guard incorrectly passes this — known limitation.
+    const sql = 'SELECT * FROM "flows" WHERE "flowId" IN (SELECT "flowId" FROM "flow_runs" WHERE "organizationId" = $1)';
+    // This is a known false-negative: the guard passes when it should ideally check
+    // which table the predicate is scoped to. Document it with a non-throwing assertion.
+    await expect(qr.query(sql, ['org-A'])).resolves.toEqual([]);
+    // NOTE: this test CONFIRMS the known limitation, not correct behavior.
+    // The compensating control is service-layer org-scoping + unit tests there.
+  });
 });

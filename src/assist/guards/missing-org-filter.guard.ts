@@ -23,6 +23,9 @@ export const TENANT_SCOPED_TABLES = [
   'assist_conversations',
   'assist_messages',
   'assist_undo_snapshots',
+  // svc-03-F4: per-user Assist BYO-key config rows are tenant-scoped (point at
+  // secret material); include them so a future org-leak regression trips this guard.
+  'assist_user_configs',
   'flows',
   'flow_runs',
   'flow_secret_bindings',
@@ -37,6 +40,20 @@ export const TENANT_SCOPED_TABLES = [
 // The identifier may appear unquoted, double-quoted (`"organizationId"`), or
 // alias-prefixed (`f.organizationId`). The leading `\b` covers the alias case;
 // the optional quote characters cover the quoted case.
+//
+// svc-04-F4: KNOWN FALSE-NEGATIVE CLASSES — this is a whole-SQL string search,
+// not a parsed AST check. The following cases satisfy the regex but do NOT mean
+// the outer query's tenant table is properly org-scoped:
+//   1. organizationId predicate lives in a subquery that filters a DIFFERENT table
+//      (e.g. EXISTS (SELECT 1 FROM flows WHERE organizationId = $1)) while the
+//      outer query's tenant table has no such predicate.
+//   2. organizationId appears only inside a SQL comment body.
+//   3. A JOIN to a tenant table that uses `organizationId` as the join key but
+//      the outer SELECT's WHERE has no org filter.
+// These are dev/CI-only defence-in-depth gaps (the guard is a no-op in prod).
+// Compensating controls: org-scoping is independently enforced at the service layer
+// and covered by per-service unit tests. Adding a structural SQL parser here is
+// deferred — the guard's primary value is catching *obvious* missing-where oversights.
 const ORG_PREDICATE_RX = /["']?\borganizationId\b["']?\s*(=|IN|IS\s+NULL)/i;
 
 // Strips leading whitespace and SQL comments (`/* ... */` and `-- ... \n`) so
