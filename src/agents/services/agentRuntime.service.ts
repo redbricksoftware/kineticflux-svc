@@ -35,6 +35,14 @@ const MAX_LOG_META_BYTES = 4096;
 const MAX_META_DEPTH = 5;
 const MAX_META_KEYS = 50;
 
+// Caps on terminal result/error payloads (svc-01-F7): an agent can POST arbitrarily
+// large/deep objects; we normalize before persisting to prevent DB row bloat and
+// JSON column DoS. Allow deeper/wider structures than meta since result payloads
+// are legitimate flow outputs, but still bound them.
+const MAX_RESULT_DEPTH = 10;
+const MAX_RESULT_KEYS = 200;
+const MAX_RESULT_BYTES = 64 * 1024; // 64 KB
+
 // MAXLEN cap for XADD — matches the worker's stream config; best-effort stream
 // (no exact trimming, so actual length may be slightly above this value).
 const STREAM_MAXLEN = 100_000;
@@ -302,14 +310,19 @@ export class AgentRuntimeService {
       return;
     }
 
-    // Write terminal status
+    // Write terminal status. Normalize result/error before persisting to enforce
+    // depth/key-count/size bounds (svc-01-F7: an agent can POST arbitrary payloads).
+    const rawResult = dto.result && typeof dto.result === 'object' && !Array.isArray(dto.result) ? (dto.result as Record<string, unknown>) : null;
+    const normalizedResult = rawResult ? normalizeMeta(rawResult, MAX_RESULT_DEPTH, MAX_RESULT_KEYS, MAX_RESULT_BYTES) : ((dto.result as object) ?? null);
+    const rawError = dto.error && typeof dto.error === 'object' && !Array.isArray(dto.error) ? (dto.error as Record<string, unknown>) : null;
+    const normalizedError = rawError ? normalizeMeta(rawError, MAX_RESULT_DEPTH, MAX_RESULT_KEYS, MAX_RESULT_BYTES) : (dto.error ?? null);
     await this.flowRuns.update(
       { flowRunId, organizationId: agentCtx.organizationId },
       {
         status: dto.status,
         finishedAt: new Date(),
-        result: (dto.result as object) ?? null,
-        error: dto.error ?? null,
+        result: normalizedResult,
+        error: normalizedError,
       },
     );
 

@@ -5,6 +5,7 @@ import { Repository } from 'typeorm';
 import { RunErrorDTO } from '../dto/runError.dto.js';
 import { RunVertexInputDTO } from '../dto/runVertexInput.dto.js';
 import { RunVertexOutputDTO } from '../dto/runVertexOutput.dto.js';
+import { redactSecretsDeep } from '../../assist/tools/mutation/secret-pattern-detector.js';
 
 interface RunResult {
   outputs?: Record<string, unknown>;
@@ -81,7 +82,14 @@ export class RunInspectorService {
     if (opts?.flowId) qb.andWhere('run.flowId = :flowId', { flowId: opts.flowId });
     const row = await qb.getOne();
     if (!row) throw new NotFoundException(`FlowRun not found: ${flowRunId}`);
-    return { error: row.error ?? null };
+    // svc-NEW-W4-svc-runerror-not-redacted: apply key-based redaction before
+    // returning the error payload. A run error may contain a partial credential
+    // value if the agent or runner surfaces raw exception messages. Mirroring the
+    // W2.12 / secret-pattern-detector pattern ensures no sensitive field name
+    // (apiKey, token, password, etc.) leaks to the caller via this endpoint.
+    const rawError = row.error ?? null;
+    const redactedError = rawError !== null ? (redactSecretsDeep(rawError) as Record<string, unknown>) : null;
+    return { error: redactedError };
   }
 
   /**

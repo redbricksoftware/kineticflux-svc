@@ -126,6 +126,18 @@ export class RunArtifactService {
     //   3. Plain-insert the remainder.
     // The non-unique index ix_run_artifact_dedupe makes step 1 fast.
     //
+    // svc-02-F3 — RESIDUAL RACE (documented): two concurrent identical batch POSTs
+    // (e.g. two worker retries in rapid succession) can both pass the check-then-insert
+    // window and produce duplicate rows. The read-then-write is not atomic. Mitigations:
+    //   (a) The runner issues batch POSTs sequentially (no parallel retries for the same
+    //       flowRunId) so the window is narrow in practice.
+    //   (b) A full fix requires either a multi-column unique index on the partitioned table
+    //       (blocked until createdAt is included in the key, changing dedup semantics) or a
+    //       Postgres advisory lock keyed on flowRunId. The advisory-lock approach is deferred
+    //       because the runner's sequential retry pattern makes the race extremely unlikely and
+    //       the artifact query already de-dupes on read. This comment tracks the gap for
+    //       revisit when we introduce the partition-aware unique index migration.
+    //
     // Rows with vertexId='run' (step-trace sentinel) are always re-saved —
     // their idempotency is handled by existsStepTrace in StepTraceFlushService.
     const sentinelRows = rows.filter((r) => r.vertexId === 'run');
@@ -256,12 +268,12 @@ export class RunArtifactService {
     // without a second COUNT query.
     const rows = await this.artifactRead.find({
       where: { organizationId: orgId, flowRunId },
-      order: { createdAt: 'ASC' },
+      order: { createdAt: 'DESC' },
       take: MAX_LIST_FOR_RUN + 1,
     });
 
     if (rows.length > MAX_LIST_FOR_RUN) {
-      this.logger.warn(`listForRun for run ${flowRunId} hit the ${MAX_LIST_FOR_RUN}-row cap — returning the oldest ${MAX_LIST_FOR_RUN}`);
+      this.logger.warn(`listForRun for run ${flowRunId} hit the ${MAX_LIST_FOR_RUN}-row cap — returning the newest ${MAX_LIST_FOR_RUN}`);
       rows.length = MAX_LIST_FOR_RUN;
     }
 

@@ -36,8 +36,8 @@ function makeRun(overrides: Partial<FlowRun> = {}): FlowRun {
 
 describe('RunsCancelService', () => {
   let service: RunsCancelService;
-  let runsRepo: jest.Mocked<Pick<Repository<FlowRun>, 'update'>>;
-  let runsReadRepo: jest.Mocked<Pick<Repository<FlowRun>, 'findOne'>>;
+  let runsRepo: jest.Mocked<Pick<Repository<FlowRun>, 'update' | 'findOne'>>;
+  let runsReadRepo: jest.Mocked<Pick<Repository<FlowRun>, never>>;
   const redisClient = { publish: jest.fn() };
   const queues = {
     'runs-default': { client: Promise.resolve(redisClient), remove: jest.fn(), name: 'runs-default' },
@@ -53,8 +53,11 @@ describe('RunsCancelService', () => {
     queues['runs-low'].remove.mockReset();
     events.sendMessage.mockReset();
 
-    runsRepo = { update: jest.fn(() => Promise.resolve({ affected: 1 } as unknown as UpdateResult)) as unknown as jest.Mocked<Pick<Repository<FlowRun>, 'update'>>['update'] };
-    runsReadRepo = { findOne: jest.fn() };
+    runsRepo = {
+      update: jest.fn(() => Promise.resolve({ affected: 1 } as unknown as UpdateResult)) as unknown as jest.Mocked<Pick<Repository<FlowRun>, 'update'>>['update'],
+      findOne: jest.fn(),
+    };
+    runsReadRepo = {};
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       providers: [
@@ -72,7 +75,7 @@ describe('RunsCancelService', () => {
   });
 
   it('throws ForbiddenException when run is not in the org', async () => {
-    runsReadRepo.findOne.mockResolvedValueOnce(null);
+    runsRepo.findOne.mockResolvedValueOnce(null);
 
     await expect(service.cancel('org-1', 'fr-missing')).rejects.toThrow(ForbiddenException);
 
@@ -82,7 +85,7 @@ describe('RunsCancelService', () => {
   });
 
   it.each([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED])('throws ConflictException when run is in terminal status %s', async (status) => {
-    runsReadRepo.findOne.mockResolvedValueOnce(makeRun({ status }));
+    runsRepo.findOne.mockResolvedValueOnce(makeRun({ status }));
 
     await expect(service.cancel('org-1', 'fr-1')).rejects.toThrow(ConflictException);
 
@@ -92,7 +95,7 @@ describe('RunsCancelService', () => {
   });
 
   it('cancels a QUEUED run: writes CANCELLED + finishedAt, removes job, publishes, emits event', async () => {
-    runsReadRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.QUEUED }));
+    runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.QUEUED }));
 
     const result = await service.cancel('org-1', 'fr-1');
 
@@ -120,7 +123,7 @@ describe('RunsCancelService', () => {
   });
 
   it('cancels a RUNNING run: publishes + removes job, does NOT update DB, does NOT emit (worker owns terminal — M12)', async () => {
-    runsReadRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING }));
+    runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING }));
 
     const result = await service.cancel('org-1', 'fr-1');
 
@@ -137,7 +140,7 @@ describe('RunsCancelService', () => {
   });
 
   it('QUEUED run the worker just took to RUNNING (affected===0): no clobber, no emit (H2 TOCTOU)', async () => {
-    runsReadRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.QUEUED }));
+    runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.QUEUED }));
     // The guarded update matches zero rows because the worker advanced the row
     // to RUNNING between our read and write.
     runsRepo.update.mockResolvedValueOnce({ affected: 0 } as unknown as UpdateResult);
@@ -157,7 +160,7 @@ describe('RunsCancelService', () => {
     const flowRunId = 'fr-1';
     const organizationId = 'org-1';
     const flowId = 'flow-1';
-    runsReadRepo.findOne.mockResolvedValueOnce(
+    runsRepo.findOne.mockResolvedValueOnce(
       makeRun({
         flowRunId,
         organizationId,
@@ -181,7 +184,7 @@ describe('RunsCancelService', () => {
   });
 
   it('survives queue.remove rejecting (job already active, etc.)', async () => {
-    runsReadRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.QUEUED }));
+    runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.QUEUED }));
     queues['runs-default'].remove.mockRejectedValueOnce(new Error('job is active'));
 
     const result = await service.cancel('org-1', 'fr-1');
@@ -204,8 +207,8 @@ describe('RunsCancelService — tier-aware Redis publish (HIGH-2)', () => {
   };
 
   const events = { sendMessage: jest.fn() };
-  let runsRepo: { update: jest.Mock };
-  let runsReadRepo: { findOne: jest.Mock };
+  let runsRepo: { update: jest.Mock; findOne: jest.Mock };
+  let runsReadRepo: Record<string, never>;
   let service: RunsCancelService;
 
   beforeEach(async () => {
@@ -215,8 +218,8 @@ describe('RunsCancelService — tier-aware Redis publish (HIGH-2)', () => {
     for (const q of Object.values(queues)) q.remove.mockReset();
     events.sendMessage.mockReset();
 
-    runsRepo = { update: jest.fn().mockResolvedValue({ affected: 0 }) };
-    runsReadRepo = { findOne: jest.fn() };
+    runsRepo = { update: jest.fn().mockResolvedValue({ affected: 0 }), findOne: jest.fn() };
+    runsReadRepo = {};
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       providers: [
@@ -234,7 +237,7 @@ describe('RunsCancelService — tier-aware Redis publish (HIGH-2)', () => {
   });
 
   it('HIGH tier RUNNING run: publish goes to high-tier client, NOT default', async () => {
-    runsReadRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING, priorityTier: RunPriorityTierENUM.HIGH }));
+    runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING, priorityTier: RunPriorityTierENUM.HIGH }));
 
     await service.cancel('org-1', 'fr-1');
 
@@ -244,7 +247,7 @@ describe('RunsCancelService — tier-aware Redis publish (HIGH-2)', () => {
   });
 
   it('LOW tier RUNNING run: publish goes to low-tier client, NOT default', async () => {
-    runsReadRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING, priorityTier: RunPriorityTierENUM.LOW }));
+    runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING, priorityTier: RunPriorityTierENUM.LOW }));
 
     await service.cancel('org-1', 'fr-1');
 
@@ -254,7 +257,7 @@ describe('RunsCancelService — tier-aware Redis publish (HIGH-2)', () => {
   });
 
   it('DEFAULT tier RUNNING run: publish goes to default-tier client', async () => {
-    runsReadRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING, priorityTier: RunPriorityTierENUM.DEFAULT }));
+    runsRepo.findOne.mockResolvedValueOnce(makeRun({ status: RunStatusENUM.RUNNING, priorityTier: RunPriorityTierENUM.DEFAULT }));
 
     await service.cancel('org-1', 'fr-1');
 

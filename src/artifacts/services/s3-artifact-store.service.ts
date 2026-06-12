@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 
 /**
@@ -44,7 +44,7 @@ export interface S3UploadResult {
 }
 
 @Injectable()
-export class S3ArtifactStore {
+export class S3ArtifactStore implements OnModuleDestroy {
   private readonly logger = new Logger(S3ArtifactStore.name);
   private readonly client: S3Client | null;
   private readonly bucket: string | null;
@@ -75,6 +75,10 @@ export class S3ArtifactStore {
       ...(endpoint ? { endpoint, forcePathStyle: true } : {}),
       ...(accessKeyId && secretAccessKey ? { credentials: { accessKeyId, secretAccessKey } } : {}),
     });
+  }
+
+  onModuleDestroy(): void {
+    this.client?.destroy();
   }
 
   /** Returns true if this store is configured and ready. Used by e2e guards. */

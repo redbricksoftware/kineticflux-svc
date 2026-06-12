@@ -167,16 +167,27 @@ describe('RunsReconcilerService', () => {
   });
 
   it('query uses cross-org WHERE status=RUNNING AND heartbeatAt < threshold', async () => {
+    const beforeCall = Date.now();
     queryBuilder.getMany.mockResolvedValueOnce([]);
 
     await service.reconcileStaleRunningRuns();
+
+    const afterCall = Date.now();
 
     expect(queryBuilder.where).toHaveBeenCalledWith('run.status = :status', { status: RunStatusENUM.RUNNING });
     // jest's expect.any(Date) is typed `any`, so capture the call args and
     // narrow them instead of nesting matchers (avoids no-unsafe-assignment).
     const andWhereCall = queryBuilder.andWhere.mock.calls[0] as [string, { threshold: unknown }];
     expect(andWhereCall[0]).toContain('heartbeatAt');
-    expect(andWhereCall[1].threshold).toBeInstanceOf(Date);
+    const threshold = andWhereCall[1].threshold;
+    expect(threshold).toBeInstanceOf(Date);
+    // svc-32-F6: direction check — threshold must be in the past (i.e. the cut-off
+    // is before the call started, not after). An inverted sign would query for runs
+    // with heartbeatAt AFTER now, reconciling nothing.
+    expect((threshold as Date).getTime()).toBeLessThan(beforeCall);
+    // Upper bound: threshold is at most (STALE_RUNNING_THRESHOLD_MS) before the call
+    // ended, which is at least 5 minutes in the past.
+    expect((threshold as Date).getTime()).toBeLessThan(afterCall - 60_000); // > 1 min in past
   });
 
   it('onApplicationBootstrap calls reconcileStaleRunningRuns without throwing', async () => {
@@ -268,16 +279,24 @@ describe('RunsReconcilerService', () => {
     });
 
     it('query uses cross-org WHERE status=QUEUED AND enqueuedAt < threshold AND executionTargetAgentId IS NULL', async () => {
+      const beforeCall = Date.now();
       queryBuilder.getMany.mockResolvedValueOnce([]);
 
       await service.reconcileStaleQueuedRuns();
+
+      const afterCall = Date.now();
 
       expect(queryBuilder.where).toHaveBeenCalledWith('run.status = :status', { status: RunStatusENUM.QUEUED });
       // andWhere calls: [0]=enqueuedAt threshold, [1]=executionTargetAgentId IS NULL
       const andWhereCalls = queryBuilder.andWhere.mock.calls as [string, unknown?][];
       const enqueuedAtCall = andWhereCalls.find(([sql]) => sql.includes('enqueuedAt'));
       expect(enqueuedAtCall).toBeDefined();
-      expect((enqueuedAtCall as [string, { threshold: unknown }])[1].threshold).toBeInstanceOf(Date);
+      const enqueuedThreshold = (enqueuedAtCall as [string, { threshold: unknown }])[1].threshold;
+      expect(enqueuedThreshold).toBeInstanceOf(Date);
+      // svc-32-F6: direction check — threshold must be in the past. An inverted sign
+      // would pass future timestamps, reconciling nothing.
+      expect((enqueuedThreshold as Date).getTime()).toBeLessThan(beforeCall);
+      expect((enqueuedThreshold as Date).getTime()).toBeLessThan(afterCall - 60_000); // > 1 min in past
       // agent-dispatched runs are excluded — owned by agentDispatcher.sweep
       const agentExcludeCall = andWhereCalls.find(([sql]) => sql.includes('executionTargetAgentId') && sql.includes('IS NULL'));
       expect(agentExcludeCall).toBeDefined();

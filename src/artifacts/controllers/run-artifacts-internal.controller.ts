@@ -5,9 +5,14 @@ import { Repository } from 'typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
 import { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/dto/create-run-artifact.dto';
 import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
-import { IsArray, ValidateNested, ArrayMinSize } from 'class-validator';
+import { IsArray, ValidateNested, ArrayMinSize, ArrayMaxSize } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty } from '@nestjs/swagger';
+
+// Cap on a single batch-create request — mirrors the list cap so one runner retry
+// cannot POST more rows than the list endpoint can return. Prevents DoS via a
+// single over-sized batch flooding the run_artifacts table (svc-NEW-W4-artifact-create).
+const MAX_BATCH_ARTIFACTS = 200;
 import { InternalRunnerGuard } from '../guards/internal-runner.guard.js';
 import { RunArtifactService } from '../services/run-artifact.service.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
@@ -19,6 +24,7 @@ class BatchCreateArtifactsBody {
   })
   @IsArray()
   @ArrayMinSize(1)
+  @ArrayMaxSize(MAX_BATCH_ARTIFACTS)
   @ValidateNested({ each: true })
   @Type(() => CreateRunArtifactDTO)
   records!: CreateRunArtifactDTO[];

@@ -23,9 +23,18 @@ export class RunsCancelService {
   ) {}
 
   async cancel(organizationId: string, flowRunId: string): Promise<{ flowRunId: string; status: RunStatusENUM }> {
+    // svc-32-F4: use the PRIMARY (writer) repo for the cancel status read.
+    // The previous read-replica read widened the replication-lag window: a run
+    // that was already terminal on the writer but still QUEUED on the replica
+    // would pass the terminal-guard check, trigger a spurious cancel-channel
+    // publish + queue.remove, and return an inaccurate status to the caller.
+    // The guarded write (status=QUEUED predicate) still prevents clobbers, but
+    // reading from the writer ensures the cancel decision is made against
+    // authoritative state.
+    //
     // Merge "cross-org" and "missing" into a single 403 so we don't leak run
     // existence to a user without FLOW_EXECUTE in the run's actual org.
-    const run = await this.runsReadRepo.findOne({ where: { flowRunId, organizationId }, relations: { flow: true } });
+    const run = await this.runsRepo.findOne({ where: { flowRunId, organizationId }, relations: { flow: true } });
     if (!run) throw new ForbiddenException('flow run not found in org');
 
     if (TERMINAL_STATUSES.has(run.status)) {
