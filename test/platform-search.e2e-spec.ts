@@ -14,7 +14,7 @@
  *  - seedMultiOrg seeds the standard 3-org fixture + a platform admin JWT
  *    + the required platform-level RoleMembership row.
  */
-import { INestApplication } from '@nestjs/common';
+import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
@@ -44,6 +44,7 @@ describe('/platform/search (e2e)', () => {
     }).compile();
 
     app = module.createNestApplication();
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
     await app.init();
 
     ds = module.get(DataSource);
@@ -153,11 +154,6 @@ describe('/platform/search (e2e)', () => {
 
       // If the trigram threshold is too strict (no results), surface as a
       // diagnostic failure so the threshold can be tuned (Open Q #3 in spec).
-      if (!found) {
-        // Log the actual response to aid threshold tuning.
-        console.warn('[platform-search e2e] trigram free-text returned no Zxqfrob match. Full response:', JSON.stringify(body, null, 2));
-      }
-
       expect(found).toBe(true);
     });
   });
