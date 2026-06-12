@@ -65,12 +65,32 @@ import {
 } from '@kineticflux/shared-dto';
 import { AppModule } from '../../src/app.module.js';
 import { ConnectorRegistryService } from '../../src/connectors/services/connectorRegistry.service.js';
+import { ZohoTokenService } from '../../src/connectors/services/zohoToken.service.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from '../helpers/seedFixtures.js';
 import { jsonBody, httpServer, internalHmacHeaders } from '../helpers/http.js';
 
 // Unique token per suite — avoids cross-suite collisions when running all e2e tests.
 const INTERNAL_TOKEN = 'e2e-wave1-cred-contract-internal-token-long-enough';
+
+/**
+ * Fixed access token returned by the stub Zoho token service.
+ * Using a value that does NOT match the connector's stored refresh_token /
+ * client_secret so accidental pass-through of the wrong field is caught.
+ */
+const STUB_ZOHO_ACCESS_TOKEN = 'e2e-wave1-minted-zoho-access-token';
+
+/**
+ * Stub ZohoTokenService — replaces the real service so the e2e suite never
+ * makes outbound requests to accounts.zoho.com. Returns a fixed
+ * `{ accessToken, apiDomain: undefined }` so `materialiseZoho` can complete.
+ */
+class StubZohoTokenService {
+  // eslint-disable-next-line @typescript-eslint/require-await
+  async mintAndCache(_instanceId: string, _clientId: string, _clientSecret: string, _refreshToken: string, _dataCenter: string): Promise<{ accessToken: string; apiDomain?: string }> {
+    return { accessToken: STUB_ZOHO_ACCESS_TOKEN, apiDomain: undefined };
+  }
+}
 
 /**
  * Override `validateAndRun` so every credential-test returns VERIFIED without
@@ -154,6 +174,8 @@ describe('Wave-1 credential-contract gate (e2e)', () => {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(ConnectorRegistryService)
       .useClass(StubVerifiedConnectorRegistryService)
+      .overrideProvider(ZohoTokenService)
+      .useClass(StubZohoTokenService)
       .compile();
 
     // bodyParser: false + rawBody capture so InternalRunnerGuard can verify the
@@ -680,6 +702,149 @@ describe('Wave-1 credential-contract gate (e2e)', () => {
         token: 'e2e-w3zz-splunk-bearer-token',
         baseUrl: 'https://splunkcloud.com:8089',
       });
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Zoho CRM — resolve-credentials contract gate
+  //
+  // This is the guard that catches the Books dead-on-arrival mismatch:
+  // - Stores clientId/dataCenter as text (→ metadata) and
+  //   clientSecret/refreshToken as password (→ Vault).
+  // - ZohoTokenService.mintAndCache is stubbed to return STUB_ZOHO_ACCESS_TOKEN
+  //   so no real Zoho network call is made.
+  // - Asserts the envelope contains `accessToken` (not authToken, not undefined).
+  // - Asserts the envelope NEVER leaks clientSecret or refreshToken.
+  // ---------------------------------------------------------------------------
+  describe('Zoho CRM — resolved envelope { accessToken }', () => {
+    it('resolves { authType: API_KEY, vendor: zoho-crm, creds: { accessToken } } — never leaks secrets', async () => {
+      const connectorId = await connectorIdByVendor(ds, 'zoho-crm');
+
+      const instanceId = await createInstance(app, fixture.org.organizationId, admin.accessToken, {
+        connectorId,
+        name: 'E2E Zoho CRM Wave-1',
+        credsJson: {
+          // type=text → metadata (non-secret)
+          clientId: 'e2e-wave1-zoho-crm-client-id',
+          dataCenter: 'com',
+          // type=password → Vault
+          clientSecret: 'e2e-wave1-zoho-crm-client-secret-must-not-leak',
+          refreshToken: 'e2e-wave1-zoho-crm-refresh-token-must-not-leak',
+        },
+      });
+
+      const res = await resolveCredentials(app, instanceId, flowRunId);
+      expect(res.status).toBe(200);
+
+      const body = jsonBody<{ authType: string; vendor: string; creds: Record<string, unknown> }>(res);
+      expect(body.authType).toBe(ConnectorAuthTypeENUM.API_KEY);
+      expect(body.vendor).toBe('zoho-crm');
+
+      // accessToken MUST be present and equal to the stub value.
+      expect(body.creds.accessToken).toBe(STUB_ZOHO_ACCESS_TOKEN);
+
+      // MUST NOT contain secrets or the old wrong field name.
+      expect(JSON.stringify(body.creds)).not.toContain('client-secret-must-not-leak');
+      expect(JSON.stringify(body.creds)).not.toContain('refresh-token-must-not-leak');
+      expect(body.creds.authToken).toBeUndefined();
+
+      // CRM envelope: no org or base-URL context.
+      expect(body.creds.organizationId).toBeUndefined();
+      expect(body.creds.orgId).toBeUndefined();
+      expect(body.creds.baseUrl).toBeUndefined();
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Zoho Books — resolve-credentials contract gate (THE critical Books fix)
+  //
+  // Before the fix, materialiseZoho returned { accessToken, organizationId }
+  // WITHOUT baseUrl, and the runner components read creds.authToken (undefined)
+  // and creds.dataCenter (undefined). This test would have CAUGHT that:
+  //  - If `authToken` were present (old shape), the assertion fails.
+  //  - If `accessToken` is absent, the assertion fails.
+  //  - If `baseUrl` is absent, the assertion fails.
+  //  - If `organizationId` is absent, the assertion fails.
+  // ---------------------------------------------------------------------------
+  describe('Zoho Books — resolved envelope { accessToken, organizationId, baseUrl }', () => {
+    it('resolves Books creds with accessToken + organizationId + baseUrl — no authToken, no dataCenter', async () => {
+      const connectorId = await connectorIdByVendor(ds, 'zoho-books');
+
+      const instanceId = await createInstance(app, fixture.org.organizationId, admin.accessToken, {
+        connectorId,
+        name: 'E2E Zoho Books Wave-1',
+        credsJson: {
+          // type=text → metadata
+          clientId: 'e2e-wave1-zoho-books-client-id',
+          dataCenter: 'com',
+          organizationId: '60019999999',
+          // type=password → Vault
+          clientSecret: 'e2e-wave1-zoho-books-client-secret-must-not-leak',
+          refreshToken: 'e2e-wave1-zoho-books-refresh-token-must-not-leak',
+        },
+      });
+
+      const res = await resolveCredentials(app, instanceId, flowRunId);
+      expect(res.status).toBe(200);
+
+      const body = jsonBody<{ authType: string; vendor: string; creds: Record<string, unknown> }>(res);
+      expect(body.authType).toBe(ConnectorAuthTypeENUM.API_KEY);
+      expect(body.vendor).toBe('zoho-books');
+
+      // THE critical shape assertion — must match what the runner reads.
+      expect(body.creds.accessToken).toBe(STUB_ZOHO_ACCESS_TOKEN);
+      expect(body.creds.organizationId).toBe('60019999999');
+      expect(typeof body.creds.baseUrl).toBe('string');
+      expect(body.creds.baseUrl).toContain('zohoapis.com/books/v3');
+
+      // MUST NOT contain the old wrong field name or exposed secrets.
+      expect(body.creds.authToken).toBeUndefined();
+      expect(body.creds.dataCenter).toBeUndefined();
+      expect(JSON.stringify(body.creds)).not.toContain('client-secret-must-not-leak');
+      expect(JSON.stringify(body.creds)).not.toContain('refresh-token-must-not-leak');
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Zoho Desk — resolve-credentials contract gate
+  //
+  // Desk uses orgId (not organizationId) as the context field, and its baseUrl
+  // takes the form https://desk.zoho.{dc}/api/v1.
+  // ---------------------------------------------------------------------------
+  describe('Zoho Desk — resolved envelope { accessToken, orgId, baseUrl }', () => {
+    it('resolves Desk creds with accessToken + orgId + baseUrl — no authToken, no dataCenter', async () => {
+      const connectorId = await connectorIdByVendor(ds, 'zoho-desk');
+
+      const instanceId = await createInstance(app, fixture.org.organizationId, admin.accessToken, {
+        connectorId,
+        name: 'E2E Zoho Desk Wave-1',
+        credsJson: {
+          // type=text → metadata
+          clientId: 'e2e-wave1-zoho-desk-client-id',
+          dataCenter: 'com',
+          orgId: '700199999',
+          // type=password → Vault
+          clientSecret: 'e2e-wave1-zoho-desk-client-secret-must-not-leak',
+          refreshToken: 'e2e-wave1-zoho-desk-refresh-token-must-not-leak',
+        },
+      });
+
+      const res = await resolveCredentials(app, instanceId, flowRunId);
+      expect(res.status).toBe(200);
+
+      const body = jsonBody<{ authType: string; vendor: string; creds: Record<string, unknown> }>(res);
+      expect(body.authType).toBe(ConnectorAuthTypeENUM.API_KEY);
+      expect(body.vendor).toBe('zoho-desk');
+
+      expect(body.creds.accessToken).toBe(STUB_ZOHO_ACCESS_TOKEN);
+      expect(body.creds.orgId).toBe('700199999');
+      expect(typeof body.creds.baseUrl).toBe('string');
+      expect(body.creds.baseUrl).toContain('desk.zoho.com/api/v1');
+
+      expect(body.creds.authToken).toBeUndefined();
+      expect(body.creds.dataCenter).toBeUndefined();
+      expect(JSON.stringify(body.creds)).not.toContain('client-secret-must-not-leak');
+      expect(JSON.stringify(body.creds)).not.toContain('refresh-token-must-not-leak');
     });
   });
 });

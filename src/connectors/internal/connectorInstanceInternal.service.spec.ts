@@ -333,6 +333,7 @@ function build(
     quickbooksRefreshFn,
     zoomRefreshFn,
     xeroRefreshFn,
+    zohoMintFn,
   };
 }
 
@@ -2197,6 +2198,216 @@ describe('ConnectorInstanceInternalService', () => {
   // dispatch arm (materialiser / early-return), never the default. We spy on the
   // whole materialise* surface so the assertion is purely about DISPATCH, not the
   // per-vendor vault shape (which is covered by the per-authType tests above).
+  // ─── Zoho CRM / Books / Desk resolve arm ──────────────────────────────────
+  // Dedicated per-vendor tests that close the gap the exhaustiveness test above
+  // CANNOT close: `vendor='somevendor'` for API_KEY exercises the generic arm,
+  // NOT the zoho intercept. These tests confirm the correct vendor-arm is hit,
+  // the correct envelope shape is returned, secrets never leak, and missing
+  // metadata/unknown DC throws BadRequestException.
+  describe('resolveCredentialsEnvelope (Zoho CRM/Books/Desk)', () => {
+    // Zoho vault payload: clientSecret + refreshToken are password-typed (Vault);
+    // clientId + dataCenter are text-typed (metadata). We store all four in the
+    // vault payload here because the service merges metadata + vault — it reads
+    // them all from the merged map regardless of where they physically live.
+    const ZOHO_VAULT = JSON.stringify({
+      clientSecret: 'zoho-client-secret-vault',
+      refreshToken: 'zoho-refresh-token-vault',
+      clientId: 'zoho-client-id-1234',
+      dataCenter: 'com',
+    });
+
+    function buildZohoCrmInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+      return {
+        connectorInstanceId: INSTANCE_ID,
+        organizationId: ORG_ID,
+        connectorId: 'aa000000-0000-0000-0000-000000000001',
+        name: 'My Zoho CRM',
+        secretRefId: SECRET_REF_ID,
+        enabled: true,
+        lastUsedAt: null,
+        metadata: { clientId: 'zoho-client-id-1234', dataCenter: 'com' },
+        connector: connectorStub('zoho-crm', ConnectorAuthTypeENUM.API_KEY),
+        standardFields: EMPTY_STANDARD_FIELDS,
+        ...overrides,
+      } as ConnectorInstance;
+    }
+
+    function buildZohoBooksInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+      return {
+        connectorInstanceId: INSTANCE_ID,
+        organizationId: ORG_ID,
+        connectorId: 'aa000000-0000-0000-0000-000000000002',
+        name: 'My Zoho Books',
+        secretRefId: SECRET_REF_ID,
+        enabled: true,
+        lastUsedAt: null,
+        metadata: { clientId: 'zoho-client-id-1234', dataCenter: 'com', organizationId: '60012345678' },
+        connector: connectorStub('zoho-books', ConnectorAuthTypeENUM.API_KEY),
+        standardFields: EMPTY_STANDARD_FIELDS,
+        ...overrides,
+      } as ConnectorInstance;
+    }
+
+    function buildZohoDeskInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+      return {
+        connectorInstanceId: INSTANCE_ID,
+        organizationId: ORG_ID,
+        connectorId: 'aa000000-0000-0000-0000-000000000003',
+        name: 'My Zoho Desk',
+        secretRefId: SECRET_REF_ID,
+        enabled: true,
+        lastUsedAt: null,
+        metadata: { clientId: 'zoho-client-id-1234', dataCenter: 'com', orgId: '700123456' },
+        connector: connectorStub('zoho-desk', ConnectorAuthTypeENUM.API_KEY),
+        standardFields: EMPTY_STANDARD_FIELDS,
+        ...overrides,
+      } as ConnectorInstance;
+    }
+
+    // (a) CRM: correct vendor arm hit, envelope shape, no secrets.
+    it('zoho-crm: calls zohoToken.mintAndCache and returns { accessToken, no orgId/baseUrl }', async () => {
+      const instance = buildZohoCrmInstance();
+      const built = build({ instance, vaultValue: ZOHO_VAULT });
+      const result = await built.svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(result.authType).toBe(ConnectorAuthTypeENUM.API_KEY);
+      expect((result as { vendor?: string }).vendor).toBe('zoho-crm');
+      const creds = result.creds as Record<string, unknown>;
+      expect(typeof creds.accessToken).toBe('string');
+      // CRM returns only accessToken (+ optional apiDomain) — no org/base fields.
+      expect(creds.organizationId).toBeUndefined();
+      expect(creds.orgId).toBeUndefined();
+      // MUST NOT leak secrets.
+      expect(JSON.stringify(creds)).not.toContain('client-secret');
+      expect(JSON.stringify(creds)).not.toContain('refresh-token');
+      expect(built.zohoMintFn).toHaveBeenCalledTimes(1);
+    });
+
+    it('zoho-crm: mintAndCache is called with correct args from merged metadata+vault', async () => {
+      const instance = buildZohoCrmInstance();
+      const built = build({ instance, vaultValue: ZOHO_VAULT });
+      await built.svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(built.zohoMintFn).toHaveBeenCalledTimes(1);
+      const [callInstanceId, callClientId, callClientSecret, callRefreshToken, callDc] = built.zohoMintFn.mock.calls[0] as string[];
+      expect(callInstanceId).toBe(INSTANCE_ID);
+      expect(callClientId).toBe('zoho-client-id-1234');
+      expect(callClientSecret).toBe('zoho-client-secret-vault');
+      expect(callRefreshToken).toBe('zoho-refresh-token-vault');
+      expect(callDc).toBe('com');
+    });
+
+    // (a) Books: correct envelope shape.
+    it('zoho-books: returns { accessToken, organizationId, baseUrl } — no authToken, no dataCenter', async () => {
+      const instance = buildZohoBooksInstance();
+      const built = build({ instance, vaultValue: ZOHO_VAULT });
+      const result = await built.svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(result.authType).toBe(ConnectorAuthTypeENUM.API_KEY);
+      expect((result as { vendor?: string }).vendor).toBe('zoho-books');
+      const creds = result.creds as Record<string, unknown>;
+
+      // Required fields.
+      expect(typeof creds.accessToken).toBe('string');
+      expect(creds.organizationId).toBe('60012345678');
+      expect(typeof creds.baseUrl).toBe('string');
+      expect(creds.baseUrl).toContain('zohoapis.com/books/v3');
+
+      // MUST NOT contain authToken (old wrong field) or expose dataCenter.
+      expect(creds.authToken).toBeUndefined();
+      expect(creds.dataCenter).toBeUndefined();
+
+      // MUST NOT leak secrets.
+      expect(JSON.stringify(creds)).not.toContain('client-secret');
+      expect(JSON.stringify(creds)).not.toContain('refresh-token');
+    });
+
+    it('zoho-books: baseUrl reflects the eu dataCenter', async () => {
+      const instance = buildZohoBooksInstance({
+        metadata: { clientId: 'zoho-client-id-1234', dataCenter: 'eu', organizationId: '60012345678' },
+      });
+      const vaultValue = JSON.stringify({
+        clientSecret: 'zoho-client-secret-vault',
+        refreshToken: 'zoho-refresh-token-vault',
+        clientId: 'zoho-client-id-1234',
+        dataCenter: 'eu',
+      });
+      const built = build({ instance, vaultValue });
+      const result = await built.svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+      const creds = result.creds as Record<string, unknown>;
+      expect(creds.baseUrl).toBe('https://www.zohoapis.eu/books/v3');
+    });
+
+    // (b) Books missing organizationId → BadRequestException.
+    it('zoho-books: throws BadRequestException when organizationId is absent from metadata', async () => {
+      const instance = buildZohoBooksInstance({
+        metadata: { clientId: 'zoho-client-id-1234', dataCenter: 'com' }, // no organizationId
+      });
+      const built = build({ instance, vaultValue: ZOHO_VAULT });
+      await expect(built.svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    // (a) Desk: correct envelope shape.
+    it('zoho-desk: returns { accessToken, orgId, baseUrl } — no authToken, no dataCenter', async () => {
+      const instance = buildZohoDeskInstance();
+      const built = build({ instance, vaultValue: ZOHO_VAULT });
+      const result = await built.svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(result.authType).toBe(ConnectorAuthTypeENUM.API_KEY);
+      expect((result as { vendor?: string }).vendor).toBe('zoho-desk');
+      const creds = result.creds as Record<string, unknown>;
+
+      expect(typeof creds.accessToken).toBe('string');
+      expect(creds.orgId).toBe('700123456');
+      expect(typeof creds.baseUrl).toBe('string');
+      expect(creds.baseUrl).toContain('desk.zoho.com/api/v1');
+
+      expect(creds.authToken).toBeUndefined();
+      expect(creds.dataCenter).toBeUndefined();
+
+      expect(JSON.stringify(creds)).not.toContain('client-secret');
+      expect(JSON.stringify(creds)).not.toContain('refresh-token');
+    });
+
+    // (b) Desk missing orgId → BadRequestException.
+    it('zoho-desk: throws BadRequestException when orgId is absent from metadata', async () => {
+      const instance = buildZohoDeskInstance({
+        metadata: { clientId: 'zoho-client-id-1234', dataCenter: 'com' }, // no orgId
+      });
+      const built = build({ instance, vaultValue: ZOHO_VAULT });
+      await expect(built.svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    // (d) Unknown dataCenter → BadRequestException for books and desk.
+    it('zoho-books: throws BadRequestException for unknown dataCenter', async () => {
+      const instance = buildZohoBooksInstance({
+        metadata: { clientId: 'zoho-client-id-1234', dataCenter: 'xx', organizationId: '60012345678' },
+      });
+      const vaultValue = JSON.stringify({
+        clientSecret: 'zoho-client-secret-vault',
+        refreshToken: 'zoho-refresh-token-vault',
+        clientId: 'zoho-client-id-1234',
+        dataCenter: 'xx',
+      });
+      const built = build({ instance, vaultValue });
+      await expect(built.svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('zoho-desk: throws BadRequestException for unknown dataCenter', async () => {
+      const instance = buildZohoDeskInstance({
+        metadata: { clientId: 'zoho-client-id-1234', dataCenter: 'xx', orgId: '700123456' },
+      });
+      const vaultValue = JSON.stringify({
+        clientSecret: 'zoho-client-secret-vault',
+        refreshToken: 'zoho-refresh-token-vault',
+        clientId: 'zoho-client-id-1234',
+        dataCenter: 'xx',
+      });
+      const built = build({ instance, vaultValue });
+      await expect(built.svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+
   describe('resolve switch exhaustiveness over SUPPORTED_AUTH_TYPES', () => {
     // authType → vendor that carries it (most are vendor-agnostic; a few arms are
     // vendor-coupled and must be addressed with the matching vendor).

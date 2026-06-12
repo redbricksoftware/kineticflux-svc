@@ -237,10 +237,16 @@ export interface ResolvedZohoCredentials {
   readonly apiDomain?: string;
   /** zoho-books only */
   readonly organizationId?: string;
+  /**
+   * zoho-books: https://www.zohoapis.{dc}/books/v3, derived by svc from the
+   *   closed dataCenter enum. Runner client uses this as the API base URL
+   *   (overridden by apiDomain when present).
+   * zoho-desk:  https://desk.zoho.{dc}/api/v1, derived by svc from the closed
+   *   dataCenter enum.
+   */
+  readonly baseUrl?: string;
   /** zoho-desk only */
   readonly orgId?: string;
-  /** zoho-desk only — desk.zoho.{dc}/api/v1, derived by svc from dataCenter enum */
-  readonly baseUrl?: string;
 }
 
 /**
@@ -2715,13 +2721,24 @@ export class ConnectorInstanceInternalService {
       this.throwClassifiedMintError('Zoho', connectorInstanceId, err);
     }
 
+    // Closed dataCenter→TLD map — the same set used by ZohoTokenService.
+    // Keys are the valid `dataCenter` credential field values.
+    const DC_HOSTS: Readonly<Record<string, string>> = ZohoTokenService.DATA_CENTER_HOSTS;
+
     // Vendor-specific non-secret context fields (from metadata).
     if (vendor === 'zoho-books') {
       const organizationId = readMetadataString(instance.metadata, 'organizationId');
       if (!organizationId) {
         throw new BadRequestException(`Zoho Books ConnectorInstance ${connectorInstanceId} is missing organizationId on metadata`);
       }
-      return { accessToken, ...(apiDomain !== undefined ? { apiDomain } : {}), organizationId };
+      // Derive baseUrl from the closed dataCenter enum — NOT from user-supplied text.
+      // Runner uses baseUrl directly; apiDomain (if present) overrides it client-side.
+      const booksDcHost = DC_HOSTS[dataCenter];
+      if (!booksDcHost) {
+        throw new BadRequestException(`Zoho Books ConnectorInstance ${connectorInstanceId}: unknown dataCenter "${dataCenter}"`);
+      }
+      const baseUrl = `https://www.zohoapis.${dataCenter}/books/v3`;
+      return { accessToken, ...(apiDomain !== undefined ? { apiDomain } : {}), organizationId, baseUrl };
     }
 
     if (vendor === 'zoho-desk') {
@@ -2730,12 +2747,11 @@ export class ConnectorInstanceInternalService {
         throw new BadRequestException(`Zoho Desk ConnectorInstance ${connectorInstanceId} is missing orgId on metadata`);
       }
       // Derive baseUrl from the closed dataCenter enum — NOT from user-supplied text.
-      const dcHosts: Readonly<Record<string, string>> = ZohoTokenService.DATA_CENTER_HOSTS;
-      const dcHost = dcHosts[dataCenter];
-      const baseUrl = dcHost ? `https://desk.zoho.${dataCenter}/api/v1` : undefined;
-      if (!baseUrl) {
+      const deskDcHost = DC_HOSTS[dataCenter];
+      if (!deskDcHost) {
         throw new BadRequestException(`Zoho Desk ConnectorInstance ${connectorInstanceId}: unknown dataCenter "${dataCenter}"`);
       }
+      const baseUrl = `https://desk.zoho.${dataCenter}/api/v1`;
       return { accessToken, ...(apiDomain !== undefined ? { apiDomain } : {}), orgId, baseUrl };
     }
 
