@@ -1393,7 +1393,10 @@ export class AssistService {
         } else if (typeof v === 'object' && v !== null) {
           // Non-variableName-ref object under a secret key: deep-scan and redact.
           // An out-of-spec client submitting `{raw:'sk_live_...'}` lands here.
-          out[k] = redactSecretsDeep(v);
+          // redactSecretsDeep returns unknown; the result is a redacted structure
+          // but we unconditionally sentinel the whole thing for safety since
+          // AssistFormSubmissionValue only allows string | number | boolean | {variableName}.
+          out[k] = SECRET_REDACTION_SENTINEL;
         } else {
           // String or other primitive under a secret key: always redact.
           out[k] = SECRET_REDACTION_SENTINEL;
