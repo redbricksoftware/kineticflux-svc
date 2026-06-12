@@ -69,7 +69,20 @@ export const addTriggerTool: AssistToolDefinition<z.infer<typeof inputSchema>, z
       const id = uuidv7();
       const data: Record<string, unknown> = { componentId: args.componentId };
       if (args.componentId === WEBHOOK_TRIGGER_COMPONENT_ID) {
-        data.requireSignature = args.requireSignature ?? false;
+        // svc-07-F5: default to requireSignature=true for Assist-created webhooks.
+        // The platform default (manual editor) is false, but LLM-built flows
+        // tend to ship with open webhook ingress unless the user explicitly opts
+        // out. Safer default: require a signed body. A caller that explicitly
+        // passes requireSignature:false gets an unsigned webhook as requested.
+        //
+        // SECURITY POSTURE NOTE (for security-engineer review):
+        // This differs from the platform-wide default (triggerSync.service.ts
+        // raw===true gate). Assist-created webhooks will require signature by
+        // default; manual editor will not. This is an intentional asymmetry.
+        // Users who explicitly pass requireSignature:false still get unsigned
+        // webhooks. Rotate / distribute the signing key via the Trigger settings
+        // panel after flow save/publish.
+        data.requireSignature = args.requireSignature ?? true;
       }
       if (args.componentId === SCHEDULE_TRIGGER_COMPONENT_ID) {
         if (!args.schedule) {
