@@ -306,7 +306,7 @@ describe('ZendeskOauthService', () => {
         }),
       );
 
-      expect(events.emit).toHaveBeenCalledWith('connectorInstance.created', expect.objectContaining({ source: 'zendesk-oauth', organizationId: ORG }));
+      expect(events.emit).toHaveBeenCalledWith('connector_instance.created', expect.objectContaining({ source: 'zendesk-oauth', organizationId: ORG }));
 
       expect(result.connectorInstanceId).toBe('new-instance-id');
       expect(result.subdomain).toBe(SUBDOMAIN);

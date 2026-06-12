@@ -185,11 +185,11 @@ export class RingcentralOauthService extends AuthCodeOauthBaseService<Ringcentra
       existing.enabled = true;
       existing.metadata = newMetadata;
       saved = await this.instanceWrite.save(existing);
-      this.events.emit('connectorInstance.updated', { organizationId: payload.organizationId, connectorInstanceId: saved.connectorInstanceId, actorUserId: payload.userId, source: 'ringcentral-oauth' });
+      this.events.emit('connector_instance.updated', { organizationId: payload.organizationId, connectorInstanceId: saved.connectorInstanceId, actorUserId: payload.userId, source: 'ringcentral-oauth' });
     } else {
       const instance = this.instanceWrite.create({ organizationId: payload.organizationId, connectorId: connector.connectorId, name: instanceName, secretRefId: secret.secretRefId, authType: ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2, enabled: true, metadata: newMetadata });
       saved = await this.instanceWrite.save(instance);
-      this.events.emit('connectorInstance.created', { organizationId: payload.organizationId, connectorInstanceId: saved.connectorInstanceId, actorUserId: payload.userId, source: 'ringcentral-oauth' });
+      this.events.emit('connector_instance.created', { organizationId: payload.organizationId, connectorInstanceId: saved.connectorInstanceId, actorUserId: payload.userId, source: 'ringcentral-oauth' });
     }
 
     return { connectorInstanceId: saved.connectorInstanceId };

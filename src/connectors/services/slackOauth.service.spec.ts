@@ -239,7 +239,7 @@ describe('SlackOauthService', () => {
           metadata: metadataMatcher,
         }),
       );
-      expect(events.emit).toHaveBeenCalledWith('connectorInstance.created', expect.objectContaining({ source: 'slack-oauth' }));
+      expect(events.emit).toHaveBeenCalledWith('connector_instance.created', expect.objectContaining({ source: 'slack-oauth' }));
       expect(result.connectorInstanceId).toBe('new-instance-id');
       expect(result.workspaceName).toBe('Acme Inc');
     });
@@ -294,9 +294,9 @@ describe('SlackOauthService', () => {
       // Existing instance should be saved (not created again).
       expect(instanceWrite.create).not.toHaveBeenCalled();
       expect(instanceWrite.save).toHaveBeenCalledWith(expect.objectContaining({ connectorInstanceId: 'existing-id' }));
-      // Event must be connectorInstance.updated, NOT .created.
-      expect(events.emit).toHaveBeenCalledWith('connectorInstance.updated', expect.objectContaining({ source: 'slack-oauth' }));
-      expect(events.emit).not.toHaveBeenCalledWith('connectorInstance.created', expect.anything());
+      // Event must be connector_instance.updated, NOT .created.
+      expect(events.emit).toHaveBeenCalledWith('connector_instance.updated', expect.objectContaining({ source: 'slack-oauth' }));
+      expect(events.emit).not.toHaveBeenCalledWith('connector_instance.created', expect.anything());
       expect(result.connectorInstanceId).toBe('existing-id');
     });
   });

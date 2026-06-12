@@ -149,11 +149,11 @@ export class ZendeskOauthService extends AuthCodeOauthBaseService<ZendeskStatePa
       existing.enabled = true;
       existing.metadata = newMetadata;
       saved = await this.instanceWrite.save(existing);
-      this.events.emit('connectorInstance.updated', { organizationId: payload.organizationId, connectorInstanceId: saved.connectorInstanceId, actorUserId: payload.userId, source: 'zendesk-oauth' });
+      this.events.emit('connector_instance.updated', { organizationId: payload.organizationId, connectorInstanceId: saved.connectorInstanceId, actorUserId: payload.userId, source: 'zendesk-oauth' });
     } else {
       const instance = this.instanceWrite.create({ organizationId: payload.organizationId, connectorId: connector.connectorId, name: instanceName, secretRefId: secret.secretRefId, authType: ConnectorAuthTypeENUM.ZENDESK_OAUTH2, enabled: true, metadata: newMetadata });
       saved = await this.instanceWrite.save(instance);
-      this.events.emit('connectorInstance.created', { organizationId: payload.organizationId, connectorInstanceId: saved.connectorInstanceId, actorUserId: payload.userId, source: 'zendesk-oauth' });
+      this.events.emit('connector_instance.created', { organizationId: payload.organizationId, connectorInstanceId: saved.connectorInstanceId, actorUserId: payload.userId, source: 'zendesk-oauth' });
     }
 
     return { connectorInstanceId: saved.connectorInstanceId, subdomain: payload.subdomain };

@@ -21,5 +21,11 @@ export const GITHUB_DELIVERY_DEDUP_KEY_PREFIX = 'kf:gh:delivery:';
  * Dedup retention window in seconds. Defaults to 1 hour — comfortably covers
  * GitHub's automatic retry window while keeping Redis footprint bounded.
  * Override with `GITHUB_DELIVERY_DEDUP_TTL_SECONDS`.
+ *
+ * NaN guard (svc-12-F4): parseInt returns NaN for non-numeric values (e.g.
+ * '1h', 'true'). Without the guard, a misconfigured env var silently breaks
+ * every GitHub webhook delivery (ioredis rejects a NaN EX → 500 on every
+ * inbound delivery) rather than falling back to the default.
  */
-export const GITHUB_DELIVERY_DEDUP_TTL_SECONDS = parseInt(process.env.GITHUB_DELIVERY_DEDUP_TTL_SECONDS ?? String(60 * 60), 10);
+const _rawTtl = Number.parseInt(process.env.GITHUB_DELIVERY_DEDUP_TTL_SECONDS ?? String(60 * 60), 10);
+export const GITHUB_DELIVERY_DEDUP_TTL_SECONDS = Number.isInteger(_rawTtl) && _rawTtl > 0 ? _rawTtl : 3600;

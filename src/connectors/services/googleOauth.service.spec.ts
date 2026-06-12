@@ -294,7 +294,7 @@ describe('GoogleOauthService', () => {
           metadata: metadataMatcher,
         }),
       );
-      expect(events.emit).toHaveBeenCalledWith('connectorInstance.created', expect.objectContaining({ source: 'google-oauth' }));
+      expect(events.emit).toHaveBeenCalledWith('connector_instance.created', expect.objectContaining({ source: 'google-oauth' }));
       expect(result.connectorInstanceId).toBe('new-instance-id');
       expect(result.accountEmail).toBe('user@example.com');
     });

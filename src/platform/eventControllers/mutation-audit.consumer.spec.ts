@@ -153,16 +153,6 @@ describe('MutationAuditConsumer', () => {
     });
   });
 
-  describe('connectorInstance.created (OAuth alias)', () => {
-    it('writes action as connector_instance.created (normalized)', async () => {
-      const { consumer, auditWrite } = build();
-      await consumer.onConnectorInstanceCreatedOauth({ organizationId: ORG_A, connectorInstanceId: CONNECTOR_ID, actorUserId: ACTOR_ID, source: 'slack-oauth' });
-      const row = saved(auditWrite);
-      expect(row.action).toBe('connector_instance.created');
-      expect(row.metadata).toMatchObject({ source: 'slack-oauth' });
-    });
-  });
-
   describe('connector_instance.updated', () => {
     it('writes action and org', async () => {
       const { consumer, auditWrite } = build();

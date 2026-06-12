@@ -178,7 +178,7 @@ export class JiraOauthService extends AuthCodeOauthBaseService {
     });
     const saved = await this.instanceWrite.save(instance);
 
-    this.events.emit('connectorInstance.created', {
+    this.events.emit('connector_instance.created', {
       organizationId: payload.organizationId,
       connectorInstanceId: saved.connectorInstanceId,
       actorUserId: payload.userId,

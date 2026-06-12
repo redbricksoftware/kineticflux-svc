@@ -135,7 +135,7 @@ export class SlackOauthService extends AuthCodeOauthBaseService {
       };
       saved = await this.instanceWrite.save(existing);
 
-      this.events.emit('connectorInstance.updated', {
+      this.events.emit('connector_instance.updated', {
         organizationId: payload.organizationId,
         connectorInstanceId: saved.connectorInstanceId,
         actorUserId: payload.userId,
@@ -162,7 +162,7 @@ export class SlackOauthService extends AuthCodeOauthBaseService {
       });
       saved = await this.instanceWrite.save(instance);
 
-      this.events.emit('connectorInstance.created', {
+      this.events.emit('connector_instance.created', {
         organizationId: payload.organizationId,
         connectorInstanceId: saved.connectorInstanceId,
         actorUserId: payload.userId,

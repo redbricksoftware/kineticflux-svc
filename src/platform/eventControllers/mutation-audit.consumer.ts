@@ -79,8 +79,6 @@ const UNKNOWN_ACTOR_ROLE = 'UNKNOWN';
  *    Artifact lifecycle — consumed here.
  *  - run.cancelled, run.cost_rolled_up, run.vertex.usage_recorded,
  *    run.completed, run.failed: Run lifecycle extras — consumed here.
- *  - connectorInstance.created (slack/google/zendesk OAuth paths emit this
- *    alternate spelling): aliased to connector_instance.created logic.
  *  - alert.merged, alert.resolved: Consumed here.
  *  - trigger.disabled: Emitted by flow-deleted consumer. Consumed here.
  *  - webhook.accepted, webhook.rejected: Non-mutating ingress events — SKIPPED
@@ -292,25 +290,6 @@ export class MutationAuditConsumer {
       targetResourceType: 'connector_instance',
       targetResourceId: asStringOrNull(p['connectorInstanceId']),
       metadata: { connectorId: p['connectorId'] ?? null, name: p['name'] ?? null, source: p['source'] ?? null },
-    });
-  }
-
-  /**
-   * OAuth services (Slack, Google, Zendesk) emit 'connectorInstance.created'
-   * (camelCase, legacy spelling). Aliased here so all three paths produce an
-   * audit row with the canonical action name.
-   */
-  @OnEvent('connectorInstance.created')
-  async onConnectorInstanceCreatedOauth(p: Record<string, unknown>): Promise<void> {
-    const { actorUserId, actorRole } = this.actor(p);
-    await this.write({
-      actorUserId,
-      actorRole,
-      action: 'connector_instance.created',
-      targetOrgId: asStringOrNull(p['organizationId']),
-      targetResourceType: 'connector_instance',
-      targetResourceId: asStringOrNull(p['connectorInstanceId']),
-      metadata: { source: p['source'] ?? null },
     });
   }
 
