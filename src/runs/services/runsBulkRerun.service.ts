@@ -17,8 +17,14 @@ export class RunsBulkRerunService {
   ) {}
 
   async rerunBulk(organizationId: string, flowRunIds: string[], actorUserId?: string): Promise<{ accepted: string[]; rejected: Array<{ flowRunId: string; reason: string }> }> {
+    // svc-32-F3: de-duplicate the caller-supplied ids before any processing so
+    // a duplicate not-found id is only rejected once (not once per occurrence).
+    // The In() find already de-dupes on the DB side (SQL IN de-dupes), but the
+    // not-found loop iterated the raw array, producing duplicate rejected entries.
+    const uniqueFlowRunIds = [...new Set(flowRunIds)];
+
     const runs = await this.runsReadRepo.find({
-      where: { flowRunId: In(flowRunIds), organizationId },
+      where: { flowRunId: In(uniqueFlowRunIds), organizationId },
       select: {
         flowRunId: true,
         flowId: true,
@@ -31,7 +37,7 @@ export class RunsBulkRerunService {
     const accepted: string[] = [];
     const rejected: Array<{ flowRunId: string; reason: string }> = [];
 
-    for (const id of flowRunIds) {
+    for (const id of uniqueFlowRunIds) {
       if (!foundIds.has(id)) {
         rejected.push({ flowRunId: id, reason: 'not found in organization' });
       }
