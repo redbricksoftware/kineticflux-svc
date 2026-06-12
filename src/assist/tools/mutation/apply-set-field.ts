@@ -207,3 +207,35 @@ export function fixRebindsConnectorInstance(args: unknown, workingFlowData: Assi
     return inputDef?.type === InputTypeENUM.CONNECTOR_INSTANCE;
   });
 }
+
+/**
+ * svc-05-F2: returns true if ANY of a propose_flow_fix's set_field changes
+ * targets a SECRET or SECRET_FILE-typed input. Such changes are EXCLUDED from
+ * the autonomous auto-apply bypass so they still present a confirmation card
+ * to the user — matching the tool's stated contract ("non-secret fields only"
+ * auto-apply). Fail-safe: unknown vertex/component/field → false (applySetField
+ * will catch a truly-bad change on apply; we don't deny here on uncertainty).
+ */
+export function fixTargetsSecretField(args: unknown, workingFlowData: AssistToolWorkingFlowData, components: unknown): boolean {
+  const changes = (args as { changes?: Array<{ vertexId?: unknown; fieldName?: unknown }> } | null)?.changes;
+  if (!Array.isArray(changes) || changes.length === 0) return false;
+  let manifests: ManifestEntry[];
+  try {
+    manifests = (components as ComponentsLike).listManifests();
+  } catch {
+    return false;
+  }
+  if (!Array.isArray(manifests)) return false;
+  return changes.some((c) => {
+    const vertexId = typeof c?.vertexId === 'string' ? c.vertexId : undefined;
+    const fieldName = typeof c?.fieldName === 'string' ? c.fieldName : undefined;
+    if (!vertexId || !fieldName) return false;
+    const node = workingFlowData.nodes.find((n: FlowNode) => n.id === vertexId);
+    if (!node) return false;
+    const data = node.data as Record<string, unknown>;
+    const componentId = typeof data.componentId === 'string' ? data.componentId : undefined;
+    const manifest = manifests.find((m) => m.componentId === componentId);
+    const inputDef = manifest?.inputs.find((i) => i.name === fieldName);
+    return inputDef?.type === InputTypeENUM.SECRET || inputDef?.type === InputTypeENUM.SECRET_FILE;
+  });
+}
