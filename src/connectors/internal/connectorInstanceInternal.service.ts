@@ -1286,8 +1286,10 @@ export type ResolvedConnectorCredentialsEnvelope =
   | { authType: ConnectorAuthTypeENUM.GITHUB_APP; creds: ResolvedGitHubAppCredentials }
   // Microsoft 365: six-field envelope — tenantId/clientId/grantedScopes live on
   // metadata (non-sensitive text fields); clientSecret/accessToken/refreshToken
-  // live in Vault (password fields). The runner refreshes the access token
-  // transparently using the refresh token when it expires.
+  // live in Vault (password fields). svc refreshes the access token JIT at
+  // resolve-time via MicrosoftTokenService; ONLY the short-lived accessToken +
+  // non-secret tenantId/clientId cross to the runner. clientSecret and
+  // refreshToken stay in svc (Vault) and are never forwarded to the runner.
   | { authType: ConnectorAuthTypeENUM.MICROSOFT_OAUTH2; creds: ResolvedMicrosoftOAuth2Credentials }
   // Snowflake: two auth modes. Both split non-sensitive fields to metadata and
   // the single secret (privateKey or password) to Vault.
@@ -1738,7 +1740,11 @@ export class ConnectorInstanceInternalService {
     try {
       rawValue = await this.secretRefService.resolve(instance.organizationId, instance.secretRefId, 'runner-credential-resolver');
     } catch (err) {
-      this.logger.error(`Failed to read Vault secret for ConnectorInstance ${connectorInstanceId}: ${(err as Error).message}`);
+      // Log a category string + error class/status (never err.message — the Vault
+      // client may embed a response body or token in its message string and
+      // KFLogger key-redaction does NOT scrub message text; XC-secrets-F5).
+      const errClass = err instanceof Error ? err.constructor.name : 'UnknownError';
+      this.logger.error('Failed to read Vault secret for ConnectorInstance', { connectorInstanceId, errClass });
       throw err;
     }
 
@@ -1790,8 +1796,11 @@ export class ConnectorInstanceInternalService {
         throw new BadRequestException(`MCP ConnectorInstance ${connectorInstanceId} missing serverUrl in metadata`);
       }
       if (authType === ConnectorAuthTypeENUM.BEARER) {
-        const token = parsed.token as string;
-        if (!token) {
+        // Use typeof narrowing (not `as string`) — consistent with every other
+        // materialiser in this file; avoids forwarding a non-string truthy value
+        // (e.g. a JSON number) into the MCP envelope (svc-12-F5).
+        const token = parsed.token;
+        if (typeof token !== 'string' || !token) {
           throw new BadRequestException(`MCP ConnectorInstance ${connectorInstanceId}: Vault secret missing 'token' field`);
         }
         return { vendor: 'mcp', authType: ConnectorAuthTypeENUM.BEARER, creds: { serverUrl, token } };
