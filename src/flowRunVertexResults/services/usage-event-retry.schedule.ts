@@ -55,10 +55,10 @@ export class UsageEventRetrySchedule {
          FROM "flow_run_vertex_results"
         WHERE "usageEventId" IS NULL
           AND ("inputTokens" + "outputTokens") > 0
-          AND "createdAt" > NOW() - INTERVAL '${MAX_AGE_HOURS} hours'
+          AND "createdAt" > NOW() - make_interval(hours => $2)
         ORDER BY "createdAt" ASC
         LIMIT $1`,
-      [BATCH],
+      [BATCH, MAX_AGE_HOURS],
     );
 
     if (rows.length === 0) return;
