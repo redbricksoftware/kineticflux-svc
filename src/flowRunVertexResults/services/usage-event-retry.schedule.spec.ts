@@ -198,4 +198,91 @@ describe('UsageEventRetrySchedule', () => {
     const call = tokenSvc.recordUsageAdmin.mock.calls[0][0];
     expect(call.occurredAt).toBe('2026-05-21T09:00:00.000Z');
   });
+
+  // ─── svc-18-F1: billing-conservation invariant ────────────────────────────
+  //
+  // splitTokens must distribute the remainder so that SUM(per-seq) == total
+  // exactly for every combination of (total, n).  These tests exercise the
+  // closure indirectly via sweep() + recordUsageAdmin call args so no internal
+  // refactoring breaks the money-conservation property.
+
+  describe('svc-18-F1 billing conservation: sum(per-seq tokens) == total for all edge cases', () => {
+    /**
+     * Helper: run sweep() with a single row whose inputTokens=total and
+     * n=seqs.length, then return the per-seq inputTokens values that were
+     * forwarded to recordUsageAdmin.
+     */
+    async function collectInputSplits(total: string, seqs: string[]): Promise<string[]> {
+      const row = makeRow({
+        inputTokens: total,
+        outputTokens: '0',
+        cacheCreationTokens: '0',
+        cacheReadTokens: '0',
+        appliedEventSeqs: seqs,
+      });
+      const { sched, tokenSvc } = makeSchedule([row]);
+      await sched.sweep();
+      return (tokenSvc.recordUsageAdmin.mock.calls as [PostAdminUsageDTO][]).map((c) => c[0].inputTokens);
+    }
+
+    it('non-divisible split (10 / 3): first (10 % 3 = 1) seq gets +1 → [4,3,3], sum=10', async () => {
+      const splits = await collectInputSplits('10', ['s1', 's2', 's3']);
+      expect(splits).toEqual(['4', '3', '3']);
+      const sum = splits.reduce((acc, v) => acc + BigInt(v), 0n);
+      expect(sum).toBe(10n);
+    });
+
+    it('even split (600 / 2): no remainder → [300,300], sum=600', async () => {
+      const splits = await collectInputSplits('600', ['s1', 's2']);
+      expect(splits).toEqual(['300', '300']);
+      const sum = splits.reduce((acc, v) => acc + BigInt(v), 0n);
+      expect(sum).toBe(600n);
+    });
+
+    it('n=1: entire total goes to the single seq → [total], sum=total', async () => {
+      const splits = await collectInputSplits('999', ['only']);
+      expect(splits).toEqual(['999']);
+      expect(splits.reduce((acc, v) => acc + BigInt(v), 0n)).toBe(999n);
+    });
+
+    it('n > total (3 tokens / 5 seqs): first 3 seqs get 1 each, rest get 0 → [1,1,1,0,0], sum=3', async () => {
+      const splits = await collectInputSplits('3', ['s1', 's2', 's3', 's4', 's5']);
+      expect(splits).toEqual(['1', '1', '1', '0', '0']);
+      const sum = splits.reduce((acc, v) => acc + BigInt(v), 0n);
+      expect(sum).toBe(3n);
+    });
+
+    it('total=0: all seqs receive 0, sum=0', async () => {
+      // Row with 0 inputTokens + 0 outputTokens is filtered by the SQL
+      // WHERE clause in production, but the splitTokens logic must still
+      // produce all-zeros without throwing.  Use a row with outputTokens>0
+      // so the sweep doesn't short-circuit on the (input+output)>0 filter,
+      // but test inputTokens=0 split directly.
+      const row = makeRow({
+        inputTokens: '0',
+        outputTokens: '1',
+        cacheCreationTokens: '0',
+        cacheReadTokens: '0',
+        appliedEventSeqs: ['s1', 's2'],
+      });
+      const { sched, tokenSvc } = makeSchedule([row]);
+      await sched.sweep();
+      const inputSplits = (tokenSvc.recordUsageAdmin.mock.calls as [PostAdminUsageDTO][]).map((c) => c[0].inputTokens);
+      expect(inputSplits).toEqual(['0', '0']);
+      const sum = inputSplits.reduce((acc, v) => acc + BigInt(v), 0n);
+      expect(sum).toBe(0n);
+    });
+
+    it('large odd total (1_000_001 / 3): first (1_000_001 % 3 = 2) seqs get base+1, rest base; sum exact', async () => {
+      const total = 1_000_001n;
+      const n = 3;
+      const splits = await collectInputSplits(total.toString(), ['s1', 's2', 's3']);
+      const base = total / BigInt(n); // 333333n
+      const rem = total % BigInt(n);  // 2n
+      const expected = ['s1', 's2', 's3'].map((_, i) => (BigInt(i) < rem ? (base + 1n).toString() : base.toString()));
+      expect(splits).toEqual(expected);
+      const sum = splits.reduce((acc, v) => acc + BigInt(v), 0n);
+      expect(sum).toBe(total);
+    });
+  });
 });
