@@ -202,10 +202,52 @@ export class ComponentAssistService {
     const validFieldNames = manifest.inputs.map((i) => i.name);
 
     // 8. Validation-retry loop (max 2 attempts).
+    //
+    // svc-10-F3: on a retry we build a proper multi-turn conversation:
+    //   [user msg] → [assistant tool_use block] → [user tool_result with is_error]
+    // so the model sees its own prior tool call and the structured error, matching
+    // the Anthropic tool-use error-feedback protocol and improving self-correction.
+    //
+    // State carried across attempts:
     let lastError: string | null = null;
+    // Track the prior assistant turn's tool_use block (if any) for retry.
+    let priorAssistantToolUseBlock: { id: string; input: Record<string, unknown>; rationale: string } | null = null;
+
     for (let attempt = 0; attempt < MAX_VALIDATION_RETRIES; attempt++) {
-      const userTurnText = userPrompt + (lastError ? `\n\nPrevious attempt failed: ${lastError}` : '');
-      const messages = [{ role: 'user', content: userTurnText }];
+      // Build the messages array. On attempt 0 it is a plain user turn.
+      // On retry (attempt > 0, priorAssistantToolUseBlock != null) we extend
+      // the conversation with the prior assistant tool_use + a tool_result error.
+      let messages: unknown[];
+      if (attempt === 0 || !priorAssistantToolUseBlock) {
+        messages = [{ role: 'user', content: userPrompt }];
+      } else {
+        // Multi-turn retry: prior turn → assistant tool_use → user tool_result error.
+        messages = [
+          { role: 'user', content: userPrompt },
+          {
+            role: 'assistant',
+            content: [
+              {
+                type: 'tool_use',
+                id: priorAssistantToolUseBlock.id,
+                name: proposeConfigUpdateTool.name,
+                input: { patch: priorAssistantToolUseBlock.input, rationale: priorAssistantToolUseBlock.rationale },
+              },
+            ],
+          },
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: priorAssistantToolUseBlock.id,
+                is_error: true,
+                content: lastError ?? 'Validation failed',
+              },
+            ],
+          },
+        ];
+      }
       this.logger.debug(`attempt ${attempt + 1}/${MAX_VALIDATION_RETRIES} validFieldNames=${JSON.stringify(validFieldNames)}${lastError ? ` lastError="${lastError}"` : ''}`);
 
       const llmStream = anthropic.messages.stream(
@@ -303,8 +345,12 @@ export class ComponentAssistService {
       if (!proposedPatch) {
         lastError = 'No proposal returned. Call propose_config_update.';
         this.logger.debug(`no proposal captured this turn — retrying`);
+        priorAssistantToolUseBlock = null; // No tool_use to reference in retry
         continue;
       }
+
+      // Capture the tool-use block for a potential retry (svc-10-F3).
+      priorAssistantToolUseBlock = { id: toolUseId, input: proposedPatch, rationale: proposedRationale };
 
       // Validate every patch key against the manifest's input names.
       const invalid = Object.keys(proposedPatch).filter((k) => !validFieldNames.includes(k));

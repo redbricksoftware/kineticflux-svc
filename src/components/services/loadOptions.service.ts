@@ -29,7 +29,50 @@ export interface LoadOptionsServiceOptions {
   connectorInstanceInternalService?: ConnectorInstanceInternalService;
 }
 
+// Fallback key-regex when the manifest doesn't declare secret inputs.
+// Prefer manifest-declared-secret scrubbing (see scrubInputSecrets below).
 const SECRET_KEY_REGEX = /secret|key|token|password/i;
+
+/**
+ * Collects all string values that should be redacted from error output.
+ *
+ * Preference order (svc-10-F4):
+ * 1. Values of inputs explicitly marked secret in the manifest (`inputDef.secret === true`).
+ * 2. Values of inputs whose NAME matches SECRET_KEY_REGEX — same as before but
+ *    now recurses into nested object/array values so a secret nested inside a
+ *    config object is also caught.
+ *
+ * Returns an empty array when no inputs bear secret values.
+ */
+function collectSecretValues(
+  inputs: Record<string, unknown>,
+  manifestSecretInputNames: Set<string>,
+): string[] {
+  const secrets: string[] = [];
+
+  function recurse(value: unknown, nameHint?: string): void {
+    if (typeof value === 'string' && value.length > 0) {
+      secrets.push(value);
+    } else if (Array.isArray(value)) {
+      for (const item of value) recurse(item);
+    } else if (value !== null && typeof value === 'object') {
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        recurse(v, k);
+      }
+    }
+    void nameHint; // hint used only at the top level
+  }
+
+  for (const [k, v] of Object.entries(inputs)) {
+    const isManifestSecret = manifestSecretInputNames.has(k);
+    const isRegexMatch = SECRET_KEY_REGEX.test(k);
+    if (isManifestSecret || isRegexMatch) {
+      recurse(v, k);
+    }
+  }
+
+  return secrets;
+}
 
 @Injectable()
 export class LoadOptionsService {
@@ -130,23 +173,32 @@ export class LoadOptionsService {
     const fetchFn = (url: string, init?: { method?: 'GET' | 'POST'; headers?: Record<string, string>; body?: string | URLSearchParams }) => ssrfFetch(url, { allowedHosts: decl.allowedHosts, ...init });
     const fetchFromConnectorInstance = this.buildFetchFromConnectorInstance(organizationId);
 
+    // Build the set of manifest-declared secret input names for improved
+    // redaction (svc-10-F4): prefer scrubbing by manifest declaration over
+    // key-name regex alone, so non-matching names like 'apiBase' or
+    // 'credential' are also caught when the manifest marks them secret.
+    const manifestSecretInputNames = new Set<string>(
+      manifest.inputs
+        .filter((i) => i.secret === true)
+        .map((i) => i.name),
+    );
+
     try {
       const options = await klass.loadOptions(inputName, inputs, { organizationId, fetch: fetchFn, fetchFromConnectorInstance });
       if (!Array.isArray(options)) throw new Error('loadOptions returned non-array');
       return { options };
     } catch (e) {
       // Redact secret input values from the error before re-propagating, so a
-      // loadOptions failure can never leak a credential. We scrub the caught
-      // error's message (and stack) IN PLACE and rethrow the same object — this
-      // preserves the original error chain (no information lost beyond the
-      // redacted secrets) without re-introducing them via a fresh `cause`.
+      // loadOptions failure can never leak a credential (svc-10-F4).
+      // collectSecretValues combines manifest-declared-secret inputs AND key-regex
+      // matches, recursing into nested objects so non-string nested secrets are
+      // also caught. We scrub the caught error's message (and stack) IN PLACE.
       const err = e instanceof Error ? e : new Error(String(e));
+      const secretValues = collectSecretValues(inputs, manifestSecretInputNames);
       const redact = (text: string): string => {
         let out = text;
-        for (const [k, v] of Object.entries(inputs)) {
-          if (SECRET_KEY_REGEX.test(k) && typeof v === 'string') {
-            out = out.split(v).join('<redacted>');
-          }
+        for (const v of secretValues) {
+          out = out.split(v).join('<redacted>');
         }
         return out;
       };

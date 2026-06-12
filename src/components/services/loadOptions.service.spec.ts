@@ -143,7 +143,7 @@ describe('LoadOptionsService', () => {
     await expect(svc.invoke('org-1', 'core.does-not-exist', 'model', { provider: 'ollama' })).rejects.toThrow(/unknown component/i);
   });
 
-  it('strips secret-keyed values from error messages', async () => {
+  it('strips secret-keyed values from error messages (regex match)', async () => {
     class ThrowingComponent {
       static loadOptions = (_n: string, inputs: Record<string, unknown>): Promise<never> => {
         return Promise.reject(new Error(`bad inputs: ${JSON.stringify(inputs)}`));
@@ -161,6 +161,66 @@ describe('LoadOptionsService', () => {
       expect((e as Error).message).not.toContain('sk-shouldnotleak');
       expect((e as Error).message).toContain('<redacted>');
       expect((e as Error).message).toContain('apiKey');
+    }
+  });
+
+  it('strips manifest-declared secret values even when the key name does not match the regex (svc-10-F4)', async () => {
+    // 'apiBase' does NOT match SECRET_KEY_REGEX but the manifest declares it secret.
+    // The credential should still be redacted.
+    const manifestWithSecret: ComponentManifestDTO = {
+      ...llmManifest,
+      componentId: 'kineticflux.llm-secret',
+      name: 'llm-secret',
+      inputs: [
+        ...llmManifest.inputs,
+        {
+          type: InputTypeENUM.TEXT,
+          name: 'apiBase',
+          displayName: 'API Base URL',
+          secret: true, // manifest-declared secret
+        },
+      ],
+    };
+
+    class ThrowingComponent2 {
+      static loadOptions = (_n: string, inputs: Record<string, unknown>): Promise<never> => {
+        return Promise.reject(new Error(`bad inputs: ${JSON.stringify(inputs)}`));
+      };
+    }
+    const localOpts: LoadOptionsServiceOptions = {
+      manifestsById: new Map<string, ComponentManifestDTO>([['kineticflux.llm-secret', manifestWithSecret]]),
+      componentClassRegistry: new Map([['kineticflux.llm-secret', ThrowingComponent2]]),
+    };
+    const svc = new LoadOptionsService(localOpts);
+    try {
+      await svc.invoke('org-1', 'kineticflux.llm-secret', 'model', { provider: 'ollama', apiBase: 'https://secret-internal-host.internal' });
+      throw new Error('should have thrown');
+    } catch (e) {
+      expect((e as Error).message).not.toContain('secret-internal-host.internal');
+      expect((e as Error).message).toContain('<redacted>');
+    }
+  });
+
+  it('strips nested secret values inside an object input (svc-10-F4)', async () => {
+    class ThrowingComponent3 {
+      static loadOptions = (_n: string, inputs: Record<string, unknown>): Promise<never> => {
+        // Error includes both the outer inputs and the nested token value so the
+        // test can verify the nested leaf string is scrubbed.
+        return Promise.reject(new Error(`token=${JSON.stringify(inputs.token)}`));
+      };
+    }
+    const localOpts: LoadOptionsServiceOptions = {
+      manifestsById: new Map<string, ComponentManifestDTO>([['kineticflux.llm', llmManifest]]),
+      componentClassRegistry: new Map([['kineticflux.llm', ThrowingComponent3]]),
+    };
+    const svc = new LoadOptionsService(localOpts);
+    // 'token' matches SECRET_KEY_REGEX; the value is a nested object containing a leaf string.
+    try {
+      await svc.invoke('org-1', 'kineticflux.llm', 'model', { provider: 'ollama', token: { access: 'nested-secret-value' } });
+      throw new Error('should have thrown');
+    } catch (e) {
+      expect((e as Error).message).not.toContain('nested-secret-value');
+      expect((e as Error).message).toContain('<redacted>');
     }
   });
 
