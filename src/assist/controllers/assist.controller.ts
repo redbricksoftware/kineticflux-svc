@@ -16,6 +16,20 @@ import { createSseSink } from '../services/assist-stream.service.js';
 // an uncapped endpoint is a direct path to platform API-key exhaustion. Sec H1.
 const ASSIST_STREAM_THROTTLE = { default: { ttl: 60_000, limit: 20 } } as const;
 
+// Codes that are already part of the public Assist protocol and are safe to
+// forward to the browser verbatim. Everything else is mapped to 'dispatch_error'
+// so raw internal exception codes never leak to the client (svc-03-F6 / svc-04-F7).
+const CLIENT_SAFE_CODES = new Set([
+  'flow_graph_invalid',
+  'assist_disabled',
+  'assist_not_configured',
+  'autonomy_cap_reached',
+  'budget_exceeded',
+  'rate_limited',
+  'tool_permission_denied',
+  'dispatch_error',
+]);
+
 @ApiTags('Assist')
 @ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
@@ -169,17 +183,6 @@ export class AssistController {
       // svc-03-F6 / svc-04-F7: map errors to a stable allowlist of client-safe
       // codes and generic messages. Raw exception text (including upstream provider
       // messages and internal detail) stays in the server log only.
-      // Known safe codes that are already client-facing in the Assist protocol:
-      const CLIENT_SAFE_CODES = new Set([
-        'flow_graph_invalid',
-        'assist_disabled',
-        'assist_not_configured',
-        'autonomy_cap_reached',
-        'budget_exceeded',
-        'rate_limited',
-        'tool_permission_denied',
-        'dispatch_error',
-      ]);
       const clientCode = CLIENT_SAFE_CODES.has(rawCode) ? rawCode : 'dispatch_error';
       // Only surface a structured error list when the code is known-safe (graph
       // validation errors contain user-visible field names, which are benign).
