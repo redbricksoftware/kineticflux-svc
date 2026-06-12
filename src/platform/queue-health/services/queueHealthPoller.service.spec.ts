@@ -108,4 +108,34 @@ describe('QueueHealthPollerService', () => {
     await expect(poller.runOnce()).resolves.toBeUndefined();
     expect(snapshotSvc.build).not.toHaveBeenCalled();
   });
+
+  // svc-27-F7: snapshot build-failure path — when build() rejects, the poller
+  // must swallow the error (no unhandled rejection), emit nothing, and release
+  // the lock so the next tick can re-acquire and retry at the correct cadence.
+  it('releases the lock and does not push SSE when snapshotSvc.build rejects', async () => {
+    const snapshotSvc: jest.Mocked<Partial<QueueHealthSnapshotService>> = {
+      build: jest.fn().mockRejectedValue(new Error('build failed')),
+    };
+    const state = new QueueHealthStateService();
+    const sse = new QueueHealthSseBroadcasterService();
+    const sseSpy = jest.fn<void, [QueueHealthEventDTO]>();
+    sse.subject$.subscribe(sseSpy);
+    const events: jest.Mocked<Partial<KFEventEmitterV2>> = { emit: jest.fn().mockReturnValue(true) };
+    const lock = makeLeaderLock([true]);
+    const poller = new QueueHealthPollerService(snapshotSvc as QueueHealthSnapshotService, state, sse, events as KFEventEmitterV2, lock);
+
+    // Must resolve without throwing despite build() rejecting.
+    await expect(poller.runOnce()).resolves.toBeUndefined();
+
+    // No SSE event must have been pushed.
+    expect(sseSpy).not.toHaveBeenCalled();
+
+    // No platform event must have been emitted.
+    expect(events.emit).not.toHaveBeenCalled();
+
+    // The lock MUST be released so the next 5s tick can re-acquire and retry.
+    // Without release(), the 12s TTL blocks all subsequent snapshots for two ticks.
+    expect((lock as unknown as { release: jest.Mock }).release).toHaveBeenCalled();
+  });
 });
+
