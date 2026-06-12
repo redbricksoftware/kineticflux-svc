@@ -15,11 +15,10 @@ import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import nock from 'nock';
-import { FlowRun, FlowRunVertexResult, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, VertexResultStatusENUM } from '@kineticflux/shared-dto';
+import { FlowRun, FlowRunVertexResult, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { IB_REDIS_CLIENT } from '../src/runEvents/services/runEvents.service.js';
-import { RUN_EVENTS_STREAM_KEY, parseEventSeqFromStreamId } from '../src/runEvents/services/runEventsConsumer.service.js';
-import { FlowRunVertexResultService } from '../src/flowRunVertexResults/services/flowRunVertexResult.service.js';
+import { RUN_EVENTS_STREAM_KEY, parseEventSeqFromStreamId, RunEventsConsumerService } from '../src/runEvents/services/runEventsConsumer.service.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
 import { disableUpstreamNet, tokenSvcAdminNock } from './helpers/tokenSvcNock.js';
 import type { Redis } from 'ioredis';
@@ -281,48 +280,17 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
         },
       );
 
-      // Simulate a replay: to test TRUE idempotency (same seq), we call
-      // upsertWithCost with the SAME eventSeq directly via the service.
-      // The consumer path uses stream-id ms as seq; the re-deliver scenario
-      // is covered by the reaper sweep or by out-of-order entries with the
-      // same eventSeq.
-      const svc = app.get(FlowRunVertexResultService);
-
-      // parseEventSeqFromStreamId encodes ms * 1e5 + counter — must match exactly
-      // what the consumer stored for the dedup guard to recognize this as a replay.
-      const seq = parseEventSeqFromStreamId(firstStreamId);
-      // Call upsertWithCost with the SAME eventSeq again (simulate second delivery)
-      await svc.upsertWithCost({
-        organizationId: orgId,
-        flowRunId: replayRunId,
-        vertexId: 'v-idempotent',
-        loopVertexId: null,
-        iterationIndex: null,
-        iterationTotal: null,
-        componentId: COMPONENT_ID,
-        componentVersion: null,
-        vendor: null,
-        status: VertexResultStatusENUM.BUILT,
-        startedAt: null,
-        finishedAt: new Date(),
-        inputSummary: null,
-        outputSummary: null,
-        error: null,
-        skipReason: null,
-        reusedFromRunId: null,
-        eventSeq: seq,
-        usage: {
-          costMicros: EXPECTED_COST_MICROS,
-          usageEventId: EVT_IDEMPOTENT_01,
-          inputTokens: INPUT_TOKENS,
-          outputTokens: OUTPUT_TOKENS,
-          cacheCreationTokens: 0,
-          cacheReadTokens: 0,
-          modelSlug: MODEL,
-          providerSlug: PROVIDER,
-          usageOccurredAt: new Date(),
-        },
-      });
+      // Simulate a replay by calling processEntry with the SAME stream ID that was
+      // delivered in the first pass. This exercises the consumer's own dedup path
+      // end-to-end (rather than bypassing it by calling upsertWithCost directly),
+      // so a regression in the consumer's seq derivation or at-least-once
+      // redelivery handling (the realistic double-count vector) would be caught.
+      const consumer = app.get(RunEventsConsumerService);
+      // Re-read the raw fields from Redis so processEntry gets exactly what a
+      // XREADGROUP redelivery would provide.
+      const [[, entries]] = await redis.xrange(RUN_EVENTS_STREAM_KEY, firstStreamId, firstStreamId);
+      if (!entries) throw new Error(`Stream entry ${firstStreamId} not found for replay`);
+      await consumer.processEntry(firstStreamId, entries);
     });
 
     it('run.totalCostMicros is not double-counted after replay', async () => {
