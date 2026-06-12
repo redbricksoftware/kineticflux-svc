@@ -1,6 +1,6 @@
 import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Connector, ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
+import { Connector, ConnectorInstance } from '@kineticflux/shared-dto';
 import { createHmac } from 'node:crypto';
 import { Repository } from 'typeorm';
 import type { Redis } from 'ioredis';
@@ -48,8 +48,6 @@ function build() {
     save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' })),
   };
 
-  const secretRefRead = {};
-
   const secretRefService = {
     create: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id', name: `Zoom OAuth — ${ZOOM_USER_ID}` }),
   };
@@ -66,7 +64,6 @@ function build() {
   const svc = new ZoomOauthService(
     connectorRead as unknown as Repository<Connector>,
     instanceWrite as unknown as Repository<ConnectorInstance>,
-    secretRefRead as unknown as Repository<SecretRef>,
     secretRefService as unknown as SecretRefService,
     events as unknown as KFEventEmitterV2,
     redis as unknown as Redis,
@@ -74,7 +71,7 @@ function build() {
     // env vars set by setEnv() resolve through it exactly as before.
     new ConfigService(),
   );
-  return { svc, connectorRead, instanceWrite, secretRefRead, secretRefService, events, redis };
+  return { svc, connectorRead, instanceWrite, secretRefService, events, redis };
 }
 
 // ─── Helpers to mint a valid state token ──────────────────────────────────────

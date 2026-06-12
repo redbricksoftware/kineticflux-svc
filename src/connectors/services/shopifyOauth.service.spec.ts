@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { ShopifyOauthService } from './shopifyOauth.service.js';
 import type { Repository } from 'typeorm';
-import type { Connector, ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
+import type { Connector, ConnectorInstance } from '@kineticflux/shared-dto';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { Redis } from 'ioredis';
@@ -24,7 +24,7 @@ function shopifyHmacRef(params: Record<string, string>, secret = CLIENT_SECRET):
 }
 
 function makeService(): ShopifyOauthService {
-  return new ShopifyOauthService({} as unknown as Repository<Connector>, {} as unknown as Repository<ConnectorInstance>, {} as unknown as Repository<SecretRef>, {} as unknown as SecretRefService, {} as unknown as KFEventEmitterV2, {} as unknown as Redis);
+  return new ShopifyOauthService({} as unknown as Repository<Connector>, {} as unknown as Repository<ConnectorInstance>, {} as unknown as SecretRefService, {} as unknown as KFEventEmitterV2, {} as unknown as Redis);
 }
 
 describe('ShopifyOauthService.validateShopifyHmac', () => {

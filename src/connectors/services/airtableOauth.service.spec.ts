@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { Connector, ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
+import { Connector, ConnectorInstance } from '@kineticflux/shared-dto';
 import { createHmac } from 'node:crypto';
 import { Repository } from 'typeorm';
 import type { Redis } from 'ioredis';
@@ -47,7 +47,6 @@ function build() {
     save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' })),
   } as unknown as Repository<ConnectorInstance>;
 
-  const secretRefRead = {} as Repository<SecretRef>;
   const secretRefService = { create: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id' }) } as unknown as SecretRefService;
   const events = { emit: jest.fn().mockReturnValue(true) } as unknown as KFEventEmitterV2;
 
@@ -74,7 +73,7 @@ function build() {
     }),
   };
 
-  const svc = new AirtableOauthService(connectorRead, instanceWrite, secretRefRead, secretRefService, events, redis as unknown as Redis);
+  const svc = new AirtableOauthService(connectorRead, instanceWrite, secretRefService, events, redis as unknown as Redis);
   return { svc, connectorRead, instanceWrite, secretRefService, events, redis, store };
 }
 

@@ -1,5 +1,5 @@
 import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
-import { Connector, ConnectorInstance, SecretRef, ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
+import { Connector, ConnectorInstance, ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import { createHmac } from 'node:crypto';
 import { Repository } from 'typeorm';
 import type { Redis } from 'ioredis';
@@ -47,8 +47,6 @@ function build() {
     save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' })),
   };
 
-  const secretRefRead = {};
-
   const secretRefService = {
     create: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id', name: `Zendesk OAuth — ${SUBDOMAIN}` }),
   };
@@ -67,12 +65,11 @@ function build() {
   const svc = new ZendeskOauthService(
     connectorRead as unknown as Repository<Connector>,
     instanceWrite as unknown as Repository<ConnectorInstance>,
-    secretRefRead as unknown as Repository<SecretRef>,
     secretRefService as unknown as SecretRefService,
     events as unknown as KFEventEmitterV2,
     redis as unknown as Redis,
   );
-  return { svc, connectorRead, instanceWrite, secretRefRead, secretRefService, events, redis };
+  return { svc, connectorRead, instanceWrite, secretRefService, events, redis };
 }
 
 describe('ZendeskOauthService', () => {

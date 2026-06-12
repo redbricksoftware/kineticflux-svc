@@ -2,7 +2,7 @@ import { BadRequestException, Inject, Injectable, ServiceUnavailableException } 
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
-import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
+import { Connector, ConnectorAuthTypeENUM, ConnectorInstance } from '@kineticflux/shared-dto';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -71,8 +71,6 @@ export class ZoomOauthService extends AuthCodeOauthBaseService {
     private readonly connectorRead: Repository<Connector>,
     @InjectRepository(ConnectorInstance)
     private readonly instanceWrite: Repository<ConnectorInstance>,
-    @InjectRepository(SecretRef, 'read')
-    private readonly secretRefRead: Repository<SecretRef>,
     private readonly secretRefService: SecretRefService,
     private readonly events: KFEventEmitterV2,
     @Inject(IB_REDIS_CLIENT) private readonly redis: Redis,

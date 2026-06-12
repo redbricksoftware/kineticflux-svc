@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
-import { Connector, ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
+import { Connector, ConnectorInstance } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
@@ -46,12 +46,11 @@ export class MicrosoftOauthService extends MicrosoftOauthBaseService {
   constructor(
     @InjectRepository(Connector, 'read') connectorRead: Repository<Connector>,
     @InjectRepository(ConnectorInstance) instanceWrite: Repository<ConnectorInstance>,
-    @InjectRepository(SecretRef, 'read') secretRefRead: Repository<SecretRef>,
     secretRefService: SecretRefService,
     events: KFEventEmitterV2,
     @Inject(IB_REDIS_CLIENT) redis: Redis,
   ) {
-    super(connectorRead, instanceWrite, secretRefRead, secretRefService, events, redis);
+    super(connectorRead, instanceWrite, secretRefService, events, redis);
   }
 
   /**
