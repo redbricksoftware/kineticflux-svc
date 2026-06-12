@@ -1,4 +1,4 @@
-import { Controller, GoneException, Headers, HttpCode, HttpStatus, Inject, InternalServerErrorException, Logger, Param, ParseUUIDPipe, Post, Req, UnauthorizedException } from '@nestjs/common';
+import { Controller, GoneException, Headers, HttpCode, HttpStatus, Inject, InternalServerErrorException, Logger, Param, ParseUUIDPipe, Post, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import { ApiHeader, ApiNoContentResponse, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -12,6 +12,7 @@ import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { verifyGitHubWebhook } from './github-webhook-verifier.js';
 import { GITHUB_DELIVERY_DEDUP_KEY_PREFIX, GITHUB_DELIVERY_DEDUP_TTL_SECONDS } from './github-webhook.constants.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
+import { WebhookRateLimitGuard } from '../../triggers/guards/webhook-rate-limit.guard.js';
 
 interface GitHubTriggerConfig {
   eventType?: string;
@@ -96,6 +97,9 @@ function buildEventType(githubEvent: string, payload: unknown): string {
 @Controller('triggers/github/events')
 // Own auth (controller-scoped guard) or unauthenticated — exempt from the global auth pipeline.
 @Public()
+// SECURITY (XC-webhooks-ingress-F4): per-trigger + per-IP rate limiting before
+// any DB or Vault work (mirroring the generic webhooks path).
+@UseGuards(WebhookRateLimitGuard)
 export class GitHubWebhookTriggerController {
   private readonly logger = new Logger(GitHubWebhookTriggerController.name);
 

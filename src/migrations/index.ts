@@ -25,6 +25,8 @@ import { AddAssistOrgAutonomyCaps1780235881000 } from './1780235881000-AddAssist
 import { AddTriggerNextFireAt1780235882000 } from './1780235882000-AddTriggerNextFireAt.js';
 import { AddOrgMinScheduleInterval1780235883000 } from './1780235883000-AddOrgMinScheduleInterval.js';
 import { SlackProcessedEventsAddTriggerScope1780235884000 } from './1780235884000-SlackProcessedEventsAddTriggerScope.js';
+import { WebhookDeliveryDedupUniqueIndex1780235885000 } from './1780235885000-WebhookDeliveryDedupUniqueIndex.js';
+import { SlackProcessedEventsRetentionIndex1780235886000 } from './1780235886000-SlackProcessedEventsRetentionIndex.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -60,4 +62,6 @@ export const MIGRATIONS = [
   AddTriggerNextFireAt1780235882000,
   AddOrgMinScheduleInterval1780235883000,
   SlackProcessedEventsAddTriggerScope1780235884000,
+  WebhookDeliveryDedupUniqueIndex1780235885000,
+  SlackProcessedEventsRetentionIndex1780235886000,
 ];

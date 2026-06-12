@@ -1,4 +1,4 @@
-import { Controller, GoneException, Headers, InternalServerErrorException, Logger, Param, ParseUUIDPipe, Post, Req, UnauthorizedException } from '@nestjs/common';
+import { Controller, GoneException, Headers, InternalServerErrorException, Logger, Param, ParseUUIDPipe, Post, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import { ApiHeader, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
@@ -10,6 +10,7 @@ import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { timingSafeEqual, createHmac } from 'node:crypto';
 import { deriveSlackChatSession, shouldDropSlackEvent } from './slack-chat-session.js';
+import { WebhookRateLimitGuard } from '../../triggers/guards/webhook-rate-limit.guard.js';
 
 // ---------------------------------------------------------------------------
 // Signature verification — Slack Events API scheme
@@ -21,6 +22,20 @@ import { deriveSlackChatSession, shouldDropSlackEvent } from './slack-chat-sessi
  * replay attacks.
  */
 const MAX_TIMESTAMP_AGE_SECONDS = 5 * 60;
+
+/**
+ * SECURITY (svc-15-F4): Validate the Slack timestamp BEFORE any DB or Vault
+ * work.  The timestamp check requires no secret — it gates expensive work for
+ * zero auth bypass risk.  A valid timestamp with a wrong signature still fails
+ * after the Vault read; this only fast-rejects obviously-stale/spoofed requests.
+ *
+ * Returns false if the timestamp is missing, non-numeric, or outside the ±5min
+ * replay window.
+ */
+function isSlackTimestampFresh(timestamp: string, nowSeconds: number = Math.floor(Date.now() / 1000)): boolean {
+  const tsSeconds = parseInt(timestamp, 10);
+  return !isNaN(tsSeconds) && Math.abs(nowSeconds - tsSeconds) <= MAX_TIMESTAMP_AGE_SECONDS;
+}
 
 /**
  * Verify a Slack Events API webhook signature.
@@ -139,6 +154,12 @@ function normalizeSlackPayload(raw: unknown): {
 @ApiTags('Webhooks')
 @Controller('triggers/slack/events')
 @Public()
+// SECURITY (XC-webhooks-ingress-F4): apply per-trigger + per-IP rate limiting
+// before any DB or Vault work.  The generic webhooks path uses WebhookRateLimitGuard
+// (per-trigger fail-open + per-IP fail-closed).  Vendor controllers were missing
+// this guard and fell back only on the coarse global 300/min/IP ThrottlerGuard,
+// leaving the per-trigger flood cap entirely absent.
+@UseGuards(WebhookRateLimitGuard)
 export class SlackEventsTriggerController {
   private readonly logger = new Logger(SlackEventsTriggerController.name);
 
@@ -171,6 +192,15 @@ export class SlackEventsTriggerController {
   async ingress(@Param('triggerId', ParseUUIDPipe) triggerId: string, @Req() req: RawBodyRequest<Request>, @Headers('x-slack-signature') signature: string, @Headers('x-slack-request-timestamp') timestamp: string): Promise<unknown> {
     // Fail fast on missing auth headers — before any DB I/O.
     if (!signature || !timestamp) {
+      throw new UnauthorizedException({ error: 'unauthorized' });
+    }
+
+    // SECURITY (svc-15-F4): reject stale/malformed timestamps BEFORE the DB
+    // lookup and Vault read.  The timestamp check requires no secret, so it
+    // gates expensive work for zero auth bypass risk.  A fresh-but-wrong
+    // signature still fails after the Vault read — this only fast-rejects
+    // obviously-replayed/spoofed requests upfront.
+    if (!isSlackTimestampFresh(timestamp)) {
       throw new UnauthorizedException({ error: 'unauthorized' });
     }
 

@@ -1,9 +1,14 @@
 import { Module } from '@nestjs/common';
+import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { Redis } from 'ioredis';
 import { Trigger } from '@kineticflux/shared-dto';
 import { SecretRefsModule } from '../../secretRefs/secretRefs.module.js';
 import { RunsModule } from '../../runs/runs.module.js';
+import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
+import { WebhookRateLimitGuard } from '../../triggers/guards/webhook-rate-limit.guard.js';
 import { SlackEventsTriggerController } from './slack-events-trigger.controller.js';
+import { SlackProcessedEventsPruneScheduler } from './slack-processed-events-prune.scheduler.js';
 
 /**
  * Webhook-ingress module for the Slack Events trigger.
@@ -14,9 +19,30 @@ import { SlackEventsTriggerController } from './slack-events-trigger.controller.
  *
  * The controller is @Public() (unauthenticated at the JWT layer) because
  * signature verification using the stored signingSecretRef IS the auth.
+ *
+ * IB_REDIS_CLIENT is provided here so WebhookRateLimitGuard can perform per-
+ * trigger + per-IP rate limiting (XC-webhooks-ingress-F4).
  */
 @Module({
-  imports: [TypeOrmModule.forFeature([Trigger]), TypeOrmModule.forFeature([Trigger], 'read'), SecretRefsModule, RunsModule],
+  imports: [
+    ScheduleModule.forRoot(),
+    TypeOrmModule.forFeature([Trigger]),
+    TypeOrmModule.forFeature([Trigger], 'read'),
+    SecretRefsModule,
+    RunsModule,
+  ],
   controllers: [SlackEventsTriggerController],
+  providers: [
+    WebhookRateLimitGuard,
+    SlackProcessedEventsPruneScheduler,
+    {
+      provide: IB_REDIS_CLIENT,
+      useFactory: () =>
+        new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379', {
+          maxRetriesPerRequest: null,
+          enableReadyCheck: false,
+        }),
+    },
+  ],
 })
 export class SlackWebhookModule {}

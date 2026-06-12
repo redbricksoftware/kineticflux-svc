@@ -1,4 +1,4 @@
-import { Controller, GoneException, Headers, HttpCode, HttpStatus, InternalServerErrorException, Logger, Param, ParseUUIDPipe, Post, Req, UnauthorizedException } from '@nestjs/common';
+import { Controller, GoneException, Headers, HttpCode, HttpStatus, InternalServerErrorException, Logger, Param, ParseUUIDPipe, Post, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import { ApiHeader, ApiNoContentResponse, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -9,6 +9,24 @@ import { SecretRefService } from '../../secretRefs/services/secretRef.service.js
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { verifyZendeskWebhook } from './zendesk-webhook-verifier.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
+import { WebhookRateLimitGuard } from '../../triggers/guards/webhook-rate-limit.guard.js';
+
+/**
+ * SECURITY (svc-15-F4): Validate the Zendesk timestamp BEFORE any DB or Vault
+ * work.  Zendesk's 60-second replay window means a stale timestamp is an
+ * obvious sign of a spoofed or replayed delivery — there is no need to incur
+ * DB + Vault cost for it.  This check needs no secret and is cheap.
+ *
+ * Returns false if the timestamp is missing, unparseable, or outside the ±60s
+ * replay window.
+ */
+const ZENDESK_MAX_AGE_SEC = 60;
+
+function isZendeskTimestampFresh(timestamp: string, now: Date = new Date()): boolean {
+  const ts = new Date(timestamp).getTime();
+  if (Number.isNaN(ts)) return false;
+  return Math.abs(now.getTime() - ts) / 1000 <= ZENDESK_MAX_AGE_SEC;
+}
 
 interface ZendeskTriggerConfig {
   eventType?: string;
@@ -80,6 +98,9 @@ function normalizeZendeskPayload(args: { eventType: string; raw: unknown }): {
 @Controller('triggers/zendesk/events')
 // Own auth (controller-scoped guard) or unauthenticated — exempt from the global auth pipeline.
 @Public()
+// SECURITY (XC-webhooks-ingress-F4): per-trigger + per-IP rate limiting before
+// any DB or Vault work (mirroring the generic webhooks path).
+@UseGuards(WebhookRateLimitGuard)
 export class ZendeskEventsTriggerController {
   private readonly logger = new Logger(ZendeskEventsTriggerController.name);
 
@@ -110,6 +131,15 @@ export class ZendeskEventsTriggerController {
   async ingress(@Param('triggerId', ParseUUIDPipe) triggerId: string, @Req() req: RawBodyRequest<Request>, @Headers('x-zendesk-webhook-signature') signature: string, @Headers('x-zendesk-webhook-signature-timestamp') timestamp: string): Promise<void> {
     // Fail fast on missing auth headers — before any DB I/O.
     if (!signature || !timestamp) {
+      throw new UnauthorizedException({ error: 'unauthorized' });
+    }
+
+    // SECURITY (svc-15-F4): reject stale/unparseable timestamps BEFORE the DB
+    // lookup and Vault read.  The timestamp check requires no secret, so it
+    // gates expensive work for zero auth bypass risk.  A fresh-but-wrong
+    // signature still fails after the Vault read — this only fast-rejects
+    // obviously-replayed/spoofed requests upfront.
+    if (!isZendeskTimestampFresh(timestamp)) {
       throw new UnauthorizedException({ error: 'unauthorized' });
     }
 
@@ -192,6 +222,13 @@ export class ZendeskEventsTriggerController {
     // Normalize the payload into the typed trigger output shape.
     const normalized = normalizeZendeskPayload({ eventType: payloadEventType, raw: payload });
 
+    // svc-15-F5 at-least-once contract: Zendesk retries on timeout/non-2xx so
+    // duplicate FlowRuns are possible when a delivery is slow or drops the
+    // response.  The Zendesk payload carries a stable event_id (normalized.eventId)
+    // that could be used for per-(trigger,eventId) dedup (same pattern as the
+    // Slack chat branch).  Dedup is deferred to a follow-up migration so flow
+    // authors should treat Zendesk triggers as at-least-once; idempotent
+    // downstream flows are the recommended mitigation today.
     await this.runs.enqueue({
       organizationId: trigger.organizationId,
       flowId: trigger.flowId,

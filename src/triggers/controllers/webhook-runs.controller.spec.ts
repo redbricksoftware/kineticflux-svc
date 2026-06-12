@@ -1,4 +1,5 @@
 import type { Request, Response } from 'express';
+import { NotFoundException } from '@nestjs/common';
 import { RunStatusENUM } from '@kineticflux/shared-dto';
 import { WebhookRunsController } from './webhook-runs.controller.js';
 import type { WebhookRunsService } from '../services/webhook-runs.service.js';
@@ -90,5 +91,26 @@ describe('WebhookRunsController', () => {
       flowId: FLOW_ID,
       triggerId: TRIGGER_ID,
     });
+  });
+
+  // svc-35-F6: the controller must propagate NotFoundException from the service —
+  // a try/catch that swallows it would silently turn a 404 into a 200.
+  it('propagates NotFoundException from the service (uniform-404 contract)', async () => {
+    const svc: WebhookRunsServiceMock = {
+      getRunStatus: jest.fn().mockRejectedValue(new NotFoundException('not found')),
+    };
+    const ctrl = makeCtrl(svc);
+    await expect(ctrl.getRunStatus(FLOW_ID, TRIGGER_ID, RUN_ID, makeReq(), makeRes())).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  // svc-35-F6: Cache-Control must NOT be mutated when the service throws.
+  it('does not set any headers when the service throws', async () => {
+    const svc: WebhookRunsServiceMock = {
+      getRunStatus: jest.fn().mockRejectedValue(new NotFoundException()),
+    };
+    const ctrl = makeCtrl(svc);
+    const res = makeRes();
+    await ctrl.getRunStatus(FLOW_ID, TRIGGER_ID, RUN_ID, makeReq(), res).catch(() => undefined);
+    expect(res.setHeader).not.toHaveBeenCalled();
   });
 });

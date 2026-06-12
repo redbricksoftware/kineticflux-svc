@@ -1,8 +1,11 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { Redis } from 'ioredis';
 import { Trigger } from '@kineticflux/shared-dto';
 import { SecretRefsModule } from '../../secretRefs/secretRefs.module.js';
 import { RunsModule } from '../../runs/runs.module.js';
+import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
+import { WebhookRateLimitGuard } from '../../triggers/guards/webhook-rate-limit.guard.js';
 import { ZendeskEventsTriggerController } from './zendesk-events-trigger.controller.js';
 
 /**
@@ -10,9 +13,23 @@ import { ZendeskEventsTriggerController } from './zendesk-events-trigger.control
  *
  * Auth (ConnectorInstance) is now handled entirely by the generic
  * connectors module — this module owns ONLY the webhook ingress controller.
+ *
+ * IB_REDIS_CLIENT is provided here so WebhookRateLimitGuard can perform per-
+ * trigger + per-IP rate limiting (XC-webhooks-ingress-F4).
  */
 @Module({
   imports: [TypeOrmModule.forFeature([Trigger]), TypeOrmModule.forFeature([Trigger], 'read'), SecretRefsModule, RunsModule],
   controllers: [ZendeskEventsTriggerController],
+  providers: [
+    WebhookRateLimitGuard,
+    {
+      provide: IB_REDIS_CLIENT,
+      useFactory: () =>
+        new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379', {
+          maxRetriesPerRequest: null,
+          enableReadyCheck: false,
+        }),
+    },
+  ],
 })
 export class ZendeskModule {}

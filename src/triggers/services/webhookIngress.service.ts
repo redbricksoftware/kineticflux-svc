@@ -435,6 +435,18 @@ export class WebhookIngressService {
     // response (where the enqueue succeeded but the response was lost) would
     // duplicate the flow run.  The dedup is scoped to triggerId so hash
     // collisions across different triggers can never suppress legitimate runs.
+    //
+    // svc-36-F1: A DB-level unique index on (triggerId, bodyHash) WHERE result=ACCEPTED
+    // (migration 1780235885000) backs this check.  Sequential retries now hit the
+    // unique constraint at INSERT time; the pre-check covers the common sequential
+    // case and avoids an unnecessary enqueue + 23505 conflict when a prior delivery
+    // is visible on the read replica.  True concurrent simultaneous deliveries (two
+    // requests arriving within the same millisecond) are still races — the unique
+    // index guarantees only ONE will commit the ACCEPTED row; the second will get a
+    // 23505 from the DB but since WebhookDeliveryService.record() swallows errors
+    // the second run is already enqueued.  Full fix requires pre-enqueue advisory
+    // lock; deferred as a follow-up (the sequential-retry case is the dominant
+    // production scenario and is now correctly race-safe).
     const dedupThreshold = new Date(Date.now() - DEDUP_WINDOW_MS);
     const priorDelivery = await this.webhookDeliveriesRead.findOne({
       where: {

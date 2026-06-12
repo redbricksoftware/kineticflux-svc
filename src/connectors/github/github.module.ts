@@ -5,6 +5,7 @@ import { Trigger } from '@kineticflux/shared-dto';
 import { SecretRefsModule } from '../../secretRefs/secretRefs.module.js';
 import { RunsModule } from '../../runs/runs.module.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
+import { WebhookRateLimitGuard } from '../../triggers/guards/webhook-rate-limit.guard.js';
 import { GitHubWebhookTriggerController } from './github-webhook-trigger.controller.js';
 
 /**
@@ -20,6 +21,7 @@ import { GitHubWebhookTriggerController } from './github-webhook-trigger.control
   imports: [TypeOrmModule.forFeature([Trigger]), TypeOrmModule.forFeature([Trigger], 'read'), SecretRefsModule, RunsModule],
   controllers: [GitHubWebhookTriggerController],
   providers: [
+    WebhookRateLimitGuard,
     {
       provide: IB_REDIS_CLIENT,
       useFactory: () =>
