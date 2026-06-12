@@ -1,7 +1,7 @@
-import { ConflictException, ForbiddenException, Injectable, InternalServerErrorException, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, InternalServerErrorException, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { CreateOrganizationDTO, ListOrgsQueryDTO, ListOrgsResponseDTO, Organization, OrganizationSummaryDTO, PermissionENUM, RoleMembership, UpdateOrganizationDTO } from '@kineticflux/shared-dto';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, QueryFailedError, Repository } from 'typeorm';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { TokenSvcProvisioningService } from '../../token-svc/services/token-svc-provisioning.service.js';
@@ -31,6 +31,14 @@ function deriveSlug(name: string): string {
     .slice(0, 64);
 }
 
+/** svc-23-F3: translate a Postgres unique-violation (23505) into a 409 ConflictException. */
+function rethrowSlugConflict(err: unknown, slug: string): never {
+  if (err instanceof QueryFailedError && (err as QueryFailedError & { code?: string }).code === '23505') {
+    throw new ConflictException(`Organization slug already taken: ${slug}`);
+  }
+  throw err;
+}
+
 function deriveActorPlatformRole(actor: RequestUser): 'PLATFORM_ADMIN' | 'SUPER_ADMIN' | undefined {
   const platformEntry = (actor.userPermissions ?? []).find((e) => e.organizationId === null);
   if (!platformEntry) return undefined;
@@ -41,6 +49,8 @@ function deriveActorPlatformRole(actor: RequestUser): 'PLATFORM_ADMIN' | 'SUPER_
 
 @Injectable()
 export class OrganizationService {
+  private readonly logger = new Logger(OrganizationService.name);
+
   constructor(
     @InjectRepository(Organization)
     private readonly orgRepo: Repository<Organization>,
@@ -149,7 +159,13 @@ export class OrganizationService {
     const slug = dto.slug ?? deriveSlug(dto.name);
     const collision = await this.orgReadRepo.findOne({ where: { slug } });
     if (collision) throw new ConflictException(`Organization slug already taken: ${slug}`);
-    const org = await this.orgRepo.save(this.orgRepo.create({ name: dto.name, slug, isActive: true }));
+    // svc-23-F3: the read-replica check above is best-effort; a concurrent create
+    // with the same slug can still race past it and hit the unique index.  Catch
+    // the Postgres 23505 unique-violation and surface it as a clean 409 instead
+    // of an opaque 500.
+    const org = await this.orgRepo
+      .save(this.orgRepo.create({ name: dto.name, slug, isActive: true }))
+      .catch((err: unknown) => rethrowSlugConflict(err, slug));
     // Fire-and-forget — provisioning failure is logged but must not fail org creation.
     void this.tokenSvcProvisioning.provisionOrg(org);
     // SECURITY (audit svc-platform-proxies HIGH-3): emit creation event so downstream
@@ -200,37 +216,41 @@ export class OrganizationService {
 
     const changedFields = Object.keys(patch);
 
-    await this.dataSource.transaction(async (mgr) => {
-      await mgr.update(Organization, { organizationId }, patch);
+    // svc-23-F3: wrap the UPDATE inside a catch so a concurrent slug rename that
+    // races past the replica-lag read above surfaces as a 409, not a 500.
+    await this.dataSource
+      .transaction(async (mgr) => {
+        await mgr.update(Organization, { organizationId }, patch);
 
-      await this.platformAuditLog.auditPlatformAction(
-        {
-          actorUserId: actor.sub,
-          actorRole: auditRole,
-          action: 'organization.updated',
-          targetOrgId: organizationId,
-          targetResourceType: 'organization',
-          targetResourceId: organizationId,
-          metadata: { fields: changedFields, organizationId },
-        },
-        mgr,
-      );
-
-      if (externalOrgIdChanged) {
         await this.platformAuditLog.auditPlatformAction(
           {
             actorUserId: actor.sub,
-            actorRole: actorPlatformRole!,
-            action: 'platform.externalOrgId.updated',
+            actorRole: auditRole,
+            action: 'organization.updated',
             targetOrgId: organizationId,
             targetResourceType: 'organization',
             targetResourceId: organizationId,
-            metadata: { from: previousExternalOrgId, to: dto.externalOrgId ?? null },
+            metadata: { fields: changedFields, organizationId },
           },
           mgr,
         );
-      }
-    });
+
+        if (externalOrgIdChanged) {
+          await this.platformAuditLog.auditPlatformAction(
+            {
+              actorUserId: actor.sub,
+              actorRole: actorPlatformRole!,
+              action: 'platform.externalOrgId.updated',
+              targetOrgId: organizationId,
+              targetResourceType: 'organization',
+              targetResourceId: organizationId,
+              metadata: { from: previousExternalOrgId, to: dto.externalOrgId ?? null },
+            },
+            mgr,
+          );
+        }
+      })
+      .catch((err: unknown) => dto.slug ? rethrowSlugConflict(err, dto.slug) : Promise.reject(err));
 
     this.events.emit('organization.updated', {
       organizationId,
@@ -247,24 +267,30 @@ export class OrganizationService {
     // Guard: load org first so we throw 404 before writing any audit entry.
     await this.get(organizationId);
 
-    // Audit the deletion. We intentionally do NOT wrap in a DataSource transaction
-    // here — the audit log's `auditPlatformAction` uses its own write repo, and
-    // softDelete on the org repo auto-commits. A failure in auditPlatformAction
-    // after softDelete would be logged but must not resurrect the org. The priority
-    // is that the destructive operation never silently proceeds without an attempt
-    // to log it; a partial failure is surfaced through the auditPlatformAction error
-    // log rather than a silent no-op.
-    await this.platformAuditLog.auditPlatformAction({
-      actorUserId,
-      actorRole: 'PLATFORM_ADMIN',
-      action: 'organization.deleted',
-      targetOrgId: organizationId,
-      targetResourceType: 'organization',
-      targetResourceId: organizationId,
-      metadata: { organizationId },
-    });
-
+    // svc-23-F4: perform the soft-delete FIRST, then write the audit row.
+    // The original ordering wrote the audit entry before the delete; if the
+    // softDelete call threw, the audit trail would record a deletion that never
+    // happened (phantom audit row). "Do the destructive op, then log it" is the
+    // correct audit invariant — if the audit write fails the operation still
+    // succeeded and is surfaced through the auditPlatformAction error log.
     await this.orgRepo.softDelete({ organizationId });
+
+    // Audit on success. A failure here is logged but must not resurrect the org.
+    try {
+      await this.platformAuditLog.auditPlatformAction({
+        actorUserId,
+        actorRole: 'PLATFORM_ADMIN',
+        action: 'organization.deleted',
+        targetOrgId: organizationId,
+        targetResourceType: 'organization',
+        targetResourceId: organizationId,
+        metadata: { organizationId },
+      });
+    } catch (auditErr) {
+      // Log the audit failure but swallow it — the org is already deleted.
+      // A missing audit row is preferable to a confusing half-success 500.
+      this.logger.error('softDelete: audit write failed after successful soft-delete', { organizationId, actorUserId, err: auditErr });
+    }
 
     this.events.emit('organization.deleted', { organizationId, actorUserId });
   }
