@@ -4,15 +4,32 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { PlatformHealthTransition } from '@kineticflux/shared-dto/platform/platformHealthTransition.entity';
+import { RedisLeaderLockService } from '../../../shared/redisLeaderLock.js';
+
+// svc-26-F2: lock name and TTL for the daily leader-election gate.
+const LOCK_NAME = 'health:retention-prune-leader';
+// 25 hours — long enough to cover clock skew between pods for a daily job;
+// the lock auto-expires so a crashed leader never permanently wedges the cron.
+const LOCK_TTL_MS = 25 * 60 * 60 * 1000;
 
 @Injectable()
 export class HealthRetentionPruneCron {
   private readonly log = new Logger('HealthRetentionPrune');
 
-  constructor(@InjectRepository(PlatformHealthTransition) private readonly repo: Repository<PlatformHealthTransition>) {}
+  constructor(
+    @InjectRepository(PlatformHealthTransition) private readonly repo: Repository<PlatformHealthTransition>,
+    // svc-26-F2: leader lock so only one pod runs the daily bulk DELETE on a
+    // multi-replica deployment.  The poller uses the same pattern.
+    private readonly leaderLock: RedisLeaderLockService,
+  ) {}
 
   @Cron(CronExpression.EVERY_DAY_AT_3AM, { name: 'platform-health-retention-prune' })
   async run(): Promise<void> {
+    // svc-26-F2: gate behind the leader lock.  Treat a Redis rejection the same
+    // as "not acquired" (skip this tick) per RedisLeaderLockService contract.
+    const won = await this.leaderLock.acquire(LOCK_NAME, LOCK_TTL_MS).catch(() => false);
+    if (!won) return;
+
     const cutoff = new Date(Date.now() - 48 * 60 * 60 * 1000);
     // N2: column renamed snake_case -> camelCase (at_ts -> atTs).
     const r = await this.repo.createQueryBuilder().delete().where('"atTs" < :cutoff', { cutoff }).execute();
