@@ -110,4 +110,43 @@ describe('AssistController — messages client-disconnect', () => {
     // res.end() should be called at most once regardless of two close() calls
     expect(fakeRes.endCalled).toBeLessThanOrEqual(1);
   });
+
+  // svc-03-F6 / svc-04-F7: the catch-all must NOT echo raw exception messages to
+  // the SSE client; it must emit a stable, client-safe code + generic message.
+  it('emits a client-safe error code+message and does NOT echo raw exception detail to SSE (svc-03-F6 / svc-04-F7)', async () => {
+    const sensitiveMessage = 'Anthropic API key invalid: sk-ant-api01-super-secret-token-abc';
+    assistService.sendUserMessage.mockRejectedValue(new Error(sensitiveMessage));
+
+    const fakeReq = new EventEmitter() as NodeJS.EventEmitter & { on: (event: string, handler: () => void) => void };
+    const fakeRes = makeFakeRes();
+    const user = { sub: 'user-1', organizationId: 'org-1' } as unknown as RequestUser;
+
+    await controller.messages('org-id', 'flow-id', { text: 'hi' }, user, fakeReq as unknown as Request, fakeRes as unknown as Response);
+
+    const writtenPayload = fakeRes.written.join('');
+    // Must emit an error event.
+    expect(writtenPayload).toContain('"type":"error"');
+    // Must NOT echo the raw exception message containing the sensitive value.
+    expect(writtenPayload).not.toContain(sensitiveMessage);
+    expect(writtenPayload).not.toContain('sk-ant-api01');
+    // Should contain the generic client-safe message.
+    expect(writtenPayload).toContain('An error occurred');
+    // sink must be closed.
+    expect(fakeRes.endCalled).toBe(1);
+  });
+
+  it('emits a known-safe code (dispatch_error) when the exception has no specific code', async () => {
+    assistService.sendUserMessage.mockRejectedValue(new Error('some internal detail'));
+
+    const fakeReq = new EventEmitter() as NodeJS.EventEmitter & { on: (event: string, handler: () => void) => void };
+    const fakeRes = makeFakeRes();
+    const user = { sub: 'user-1', organizationId: 'org-1' } as unknown as RequestUser;
+
+    await controller.messages('org-id', 'flow-id', { text: 'hi' }, user, fakeReq as unknown as Request, fakeRes as unknown as Response);
+
+    const writtenPayload = fakeRes.written.join('');
+    expect(writtenPayload).toContain('"code":"dispatch_error"');
+    // Raw error detail must not appear.
+    expect(writtenPayload).not.toContain('some internal detail');
+  });
 });

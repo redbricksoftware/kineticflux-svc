@@ -156,21 +156,39 @@ export class AssistController {
       // fire before any assistant message is allocated use an empty string.
       const err = e instanceof Error ? e : new Error(String(e));
       const response = (e as { response?: { code?: string; errors?: unknown; message?: unknown } })?.response;
-      const code = response?.code ?? (e as { code?: string })?.code ?? 'dispatch_error';
+      const rawCode = response?.code ?? (e as { code?: string })?.code ?? 'dispatch_error';
       // UnprocessableEntityException from FlowGraphValidator attaches the
       // structured error list at response.errors. Surface it explicitly so
       // dispatch failures aren't reduced to a bare "Flow graph invalid".
       const responseErrors = response?.errors;
       if (responseErrors !== undefined) {
-        this.logger.error(`[${turnId}] messages: dispatch_error code=${code} msg=${err.message} errors=${JSON.stringify(responseErrors)}`, err.stack);
+        this.logger.error(`[${turnId}] messages: dispatch_error code=${rawCode} msg=${err.message} errors=${JSON.stringify(responseErrors)}`, err.stack);
       } else {
-        this.logger.error(`[${turnId}] messages: dispatch_error code=${code} msg=${err.message}`, err.stack);
+        this.logger.error(`[${turnId}] messages: dispatch_error code=${rawCode} msg=${err.message}`, err.stack);
       }
+      // svc-03-F6 / svc-04-F7: map errors to a stable allowlist of client-safe
+      // codes and generic messages. Raw exception text (including upstream provider
+      // messages and internal detail) stays in the server log only.
+      // Known safe codes that are already client-facing in the Assist protocol:
+      const CLIENT_SAFE_CODES = new Set([
+        'flow_graph_invalid',
+        'assist_disabled',
+        'assist_not_configured',
+        'autonomy_cap_reached',
+        'budget_exceeded',
+        'rate_limited',
+        'tool_permission_denied',
+        'dispatch_error',
+      ]);
+      const clientCode = CLIENT_SAFE_CODES.has(rawCode) ? rawCode : 'dispatch_error';
+      // Only surface a structured error list when the code is known-safe (graph
+      // validation errors contain user-visible field names, which are benign).
+      const clientMessage = rawCode === 'flow_graph_invalid' && responseErrors !== undefined ? 'Flow graph invalid: see errors.' : 'An error occurred. Please try again.';
       sink.emit({
         type: 'error',
         messageId: '',
-        code,
-        message: responseErrors !== undefined ? `${err.message}: ${JSON.stringify(responseErrors)}` : err.message,
+        code: clientCode,
+        message: clientMessage,
       });
       sink.close();
     }
