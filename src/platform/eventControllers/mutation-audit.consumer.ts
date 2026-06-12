@@ -114,13 +114,16 @@ export class MutationAuditConsumer {
   }
 
   private actor(payload: Record<string, unknown>): { actorUserId: string; actorRole: PlatformAuditActorRole } {
+    // svc-25-F2: route every candidate through asStringOrNull() so a non-string
+    // payload value (number, boolean, object) does not coerce into a column that
+    // expects a UUID string, which would cause a DB error and swallow the row.
     const uid =
-      (payload['actorUserId'] as string | undefined) ??
-      (payload['updatedByUserId'] as string | undefined) ??
-      (payload['userId'] as string | undefined) ??
-      (payload['deletedByUserId'] as string | undefined) ??
-      (payload['requesterUserId'] as string | undefined) ??
-      (payload['createdBy'] as string | undefined) ??
+      asStringOrNull(payload['actorUserId']) ??
+      asStringOrNull(payload['updatedByUserId']) ??
+      asStringOrNull(payload['userId']) ??
+      asStringOrNull(payload['deletedByUserId']) ??
+      asStringOrNull(payload['requesterUserId']) ??
+      asStringOrNull(payload['createdBy']) ??
       SYSTEM_ACTOR_USER_ID;
 
     // Role precedence:
@@ -129,7 +132,7 @@ export class MutationAuditConsumer {
     //  3. SYSTEM sentinel — fully automated event, no actor at all.
     // Cast at this single boundary: the column is varchar(32) with no DB CHECK,
     // so values outside the narrow PlatformAuditActorRole union persist fine.
-    const role = (payload['actorRole'] as string | undefined) ?? (uid !== SYSTEM_ACTOR_USER_ID ? UNKNOWN_ACTOR_ROLE : SYSTEM_ACTOR_ROLE);
+    const role = asStringOrNull(payload['actorRole']) ?? (uid !== SYSTEM_ACTOR_USER_ID ? UNKNOWN_ACTOR_ROLE : SYSTEM_ACTOR_ROLE);
 
     return { actorUserId: uid, actorRole: role as PlatformAuditActorRole };
   }

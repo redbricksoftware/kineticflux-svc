@@ -1,10 +1,15 @@
 import { CallHandler, ExecutionContext, Injectable, Logger, NestInterceptor } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
+import { InjectRepository } from '@nestjs/typeorm';
+import { IsNull, Repository } from 'typeorm';
 import { Observable } from 'rxjs';
 import { finalize } from 'rxjs/operators';
+import { RoleENUM, RoleMembership } from '@kineticflux/shared-dto';
 import { PlatformAuditLogService } from '../services/platformAuditLog.service.js';
 import { AUDIT_PLATFORM_ACCESS_KEY, AuditPlatformAccessOptions } from '../decorators/auditPlatformAccess.decorator.js';
 import type { RequestWithImpersonation } from '../middleware/impersonationContext.middleware.js';
+
+const PLATFORM_ROLE_SET: ReadonlySet<RoleENUM> = new Set([RoleENUM.PLATFORM_ADMIN, RoleENUM.SUPER_ADMIN]);
 
 @Injectable()
 export class AuditPlatformAccessInterceptor implements NestInterceptor {
@@ -13,6 +18,8 @@ export class AuditPlatformAccessInterceptor implements NestInterceptor {
   constructor(
     private readonly reflector: Reflector,
     private readonly audit: PlatformAuditLogService,
+    @InjectRepository(RoleMembership, 'read')
+    private readonly memberships: Repository<RoleMembership>,
   ) {}
 
   intercept(ctx: ExecutionContext, next: CallHandler): Observable<unknown> {
@@ -62,9 +69,15 @@ export class AuditPlatformAccessInterceptor implements NestInterceptor {
       const rawRoutePath = (req.route as { path?: unknown } | undefined)?.path;
       const routePath = typeof rawRoutePath === 'string' ? rawRoutePath : undefined;
 
+      // svc-26-F3: on non-platform routes PlatformAdminGuard never runs, so
+      // req.platformRole is absent. Resolve the real role from the admin's
+      // platform-scoped RoleMembership rather than defaulting to PLATFORM_ADMIN,
+      // which would mis-stamp SUPER_ADMIN impersonation sessions.
+      const actorRole = req.platformRole ?? (await this.resolveAdminRole(req.user.sub));
+
       await this.audit.auditPlatformAction({
         actorUserId: req.user.sub,
-        actorRole: req.platformRole ?? 'PLATFORM_ADMIN',
+        actorRole,
         action,
         targetOrgId,
         targetResourceType,
@@ -79,6 +92,28 @@ export class AuditPlatformAccessInterceptor implements NestInterceptor {
     } catch (err) {
       this.logger.error('AuditPlatformAccessInterceptor write failed', err as Error);
       // Swallow — observability, not auditability of writes (writes audit via service hooks).
+    }
+  }
+
+  /**
+   * Resolve the platform admin's real role from their null-org RoleMembership.
+   * Called only on non-platform routes where PlatformAdminGuard has not yet
+   * stamped req.platformRole (svc-26-F3). Returns 'PLATFORM_ADMIN' as a
+   * conservative fallback when the DB lookup fails or returns no row —
+   * better to under-attribute privilege than to attribute SUPER_ADMIN
+   * to an ordinary admin in an unexpected failure scenario.
+   */
+  private async resolveAdminRole(userId: string): Promise<'PLATFORM_ADMIN' | 'SUPER_ADMIN'> {
+    try {
+      const membership = await this.memberships.findOne({
+        where: { userId, organizationId: IsNull(), isActive: true },
+        relations: { role: true },
+      });
+      const roleENUM = membership?.role?.roleENUM;
+      if (roleENUM === RoleENUM.SUPER_ADMIN) return 'SUPER_ADMIN';
+      return 'PLATFORM_ADMIN';
+    } catch {
+      return 'PLATFORM_ADMIN';
     }
   }
 }
