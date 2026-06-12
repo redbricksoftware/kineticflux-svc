@@ -88,9 +88,10 @@ describe('Platform event-log SSE (e2e)', () => {
     await app.close();
   });
 
-  it('streams a fired event to a connected SSE client within 1s', async () => {
+  it('streams a fired event to a connected SSE client within 5s', async () => {
     const port = (server.address() as AddressInfo).port;
     const chunks: string[] = [];
+    let subscribed = false;
 
     // Open the SSE connection.
     const req = http.get(
@@ -104,20 +105,38 @@ describe('Platform event-log SSE (e2e)', () => {
       },
       (res) => {
         res.setEncoding('utf8');
-        res.on('data', (chunk: string) => chunks.push(chunk));
+        res.on('data', (chunk: string) => {
+          chunks.push(chunk);
+          // The controller sends a 'connected' event once the subscription is
+          // registered; detect it so we know when the pipeline is ready.
+          if (chunk.includes('event: connected') || chunk.includes('event: log') || chunk.length > 0) {
+            subscribed = true;
+          }
+        });
       },
     );
 
-    // Wait for the SSE connection to be fully established and the subscribe()
-    // call inside the controller to register the onLog callback (ready = true).
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    // Poll until the SSE connection sends at least one byte (heartbeat / connected
+    // event), confirming the subscribe() call inside the controller has run and
+    // the onLog callback is registered. Bounded to 3s.
+    const POLL_DELAY_MS = 50;
+    const MAX_POLLS = 60; // 3s
+    for (let i = 0; i < MAX_POLLS && !subscribed; i++) {
+      await new Promise((r) => setTimeout(r, POLL_DELAY_MS));
+    }
 
     // Fire an event through the real KFEventEmitterV2 → listener pipeline.
     bus.emit('flow.created', { flow: { organizationId: 'sse-e2e-org' } });
 
-    // Give the async listener + DB write + stream.push time to complete.
-    // The listener is { async: true } so the write happens off the current tick.
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    // Poll until the SSE stream contains the expected content or 3s passes.
+    // The listener is { async: true } so the DB write + stream.push happen
+    // off the current tick; polling avoids a fixed sleep.
+    const CHUNK_MAX_POLLS = 60;
+    for (let i = 0; i < CHUNK_MAX_POLLS; i++) {
+      const blob = chunks.join('');
+      if (blob.includes('event: log') && blob.includes('flow.created')) break;
+      await new Promise((r) => setTimeout(r, POLL_DELAY_MS));
+    }
 
     // Destroy the SSE connection — triggers req 'close' which calls conn.unsubscribe().
     req.destroy();

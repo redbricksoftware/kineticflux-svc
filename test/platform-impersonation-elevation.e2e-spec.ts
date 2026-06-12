@@ -19,6 +19,16 @@ import { bootstrapPlatformUser, bootstrapTestUser, type BootstrappedUser } from 
 import { seedMultiOrg, type SeededMultiOrg } from './helpers/seedMultiOrg.js';
 import { httpServer, jsonBody } from './helpers/http.js';
 
+/** Poll until predicate returns true, bounded by attempts × delayMs. */
+async function pollUntilTrue(predicate: () => Promise<boolean>, attempts = 60, delayMs = 50): Promise<void> {
+  for (let i = 0; i < attempts; i++) {
+    if (await predicate()) return;
+    await new Promise((r) => setTimeout(r, delayMs));
+  }
+  if (await predicate()) return;
+  throw new Error(`pollUntilTrue timed out after ${attempts * delayMs}ms`);
+}
+
 describe('Platform impersonation — elevation flow (e2e)', () => {
   let app: INestApplication;
   let ds: DataSource;
@@ -136,8 +146,11 @@ describe('Platform impersonation — elevation flow (e2e)', () => {
     expect(elev[0].reason).toBe('creating PoC flow for ticket SUP-9002');
 
     // 2. The event-log row for the flow.created event was tagged via ALS.
-    //    Let the wildcard async listener land before querying.
-    await new Promise((r) => setTimeout(r, 200));
+    //    Poll until the async wildcard listener has written the row.
+    await pollUntilTrue(async () => {
+      const rows = await ds.query<unknown[]>(`SELECT 1 FROM platform_event_logs WHERE "eventName" = 'flow.created' AND "impersonationSessionId" = $1`, [sessionId]);
+      return rows.length > 0;
+    });
     const eventRows = await ds.query<unknown[]>(`SELECT * FROM platform_event_logs WHERE "eventName" = 'flow.created' AND "impersonationSessionId" = $1`, [sessionId]);
     expect(eventRows.length).toBeGreaterThan(0);
 

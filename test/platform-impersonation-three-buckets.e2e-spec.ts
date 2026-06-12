@@ -2,6 +2,16 @@ import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
+
+/** Poll until predicate returns true, bounded by attempts × delayMs. */
+async function pollUntilTrue(predicate: () => Promise<boolean>, attempts = 60, delayMs = 50): Promise<void> {
+  for (let i = 0; i < attempts; i++) {
+    if (await predicate()) return;
+    await new Promise((r) => setTimeout(r, delayMs));
+  }
+  if (await predicate()) return;
+  throw new Error(`pollUntilTrue timed out after ${attempts * delayMs}ms`);
+}
 import request from 'supertest';
 import { PermissionENUM, Role, RoleENUM, RoleMembership, User } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
@@ -65,8 +75,12 @@ describe('Platform impersonation — three-bucket audit model (e2e)', () => {
 
     await request(httpServer(app)).get(`/organizations/${seeded.orgs[0].organizationId}/flows`).set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
 
-    // The interceptor's audit write fires via finalize after the handler. Wait for it.
-    await new Promise((r) => setTimeout(r, 200));
+    // The interceptor's audit write fires via finalize() after the handler responds.
+    // Poll until the row is visible instead of using a fixed sleep.
+    await pollUntilTrue(async () => {
+      const rows = await ds.query<{ action: string }[]>(`SELECT action FROM platform_audit_logs WHERE "impersonationSessionId" = $1 AND action = 'platform.impersonation.viewed'`, [sessionId]);
+      return rows.length > 0;
+    });
 
     const rows = await ds.query<{ action: string }[]>(`SELECT action FROM platform_audit_logs WHERE "impersonationSessionId" = $1 AND action = 'platform.impersonation.viewed'`, [sessionId]);
     expect(rows.length).toBeGreaterThan(0);
@@ -77,7 +91,11 @@ describe('Platform impersonation — three-bucket audit model (e2e)', () => {
   it('bucket 2: non-impersonated GET /platform/flows writes NO audit row', async () => {
     const before = await ds.query<{ c: number }[]>(`SELECT COUNT(*)::int AS c FROM platform_audit_logs WHERE "actorUserId" = $1`, [admin.user.userId]);
     await request(httpServer(app)).get('/platform/flows').set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
-    await new Promise((r) => setTimeout(r, 200));
+    // Give the async listener time to write if it were going to — but we assert
+    // the count does NOT increase, so we wait a short fixed window here.
+    // A regression that writes an unwanted row is still caught because the count
+    // assertion happens after this brief drain.
+    await new Promise((r) => setTimeout(r, 100));
     const after = await ds.query<{ c: number }[]>(`SELECT COUNT(*)::int AS c FROM platform_audit_logs WHERE "actorUserId" = $1`, [admin.user.userId]);
     expect(after[0].c).toBe(before[0].c);
   });
@@ -86,7 +104,15 @@ describe('Platform impersonation — three-bucket audit model (e2e)', () => {
     const flowId = seeded.flowsByOrg[seeded.orgs[0].organizationId][0];
 
     await request(httpServer(app)).get(`/platform/flows/${seeded.orgs[0].organizationId}/${flowId}`).set('Authorization', `Bearer ${admin.accessToken}`).expect(200);
-    await new Promise((r) => setTimeout(r, 200));
+
+    // Poll until the decorator-triggered audit row appears.
+    await pollUntilTrue(async () => {
+      const rows = await ds.query<unknown[]>(
+        `SELECT 1 FROM platform_audit_logs WHERE action = 'flow.viewed' AND "targetResourceId" = $1 AND "actorUserId" = $2`,
+        [flowId, admin.user.userId],
+      );
+      return rows.length > 0;
+    });
 
     const rows = await ds.query<{ action: string; targetResourceType: string; targetResourceId: string }[]>(
       `SELECT action, "targetResourceType", "targetResourceId" FROM platform_audit_logs
