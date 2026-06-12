@@ -61,7 +61,11 @@ export class CredentialTestController {
     // schema details for vendor enumeration). Tenant scoping is enforced
     // by AccessTokenGuard + PermissionsRESTGuard above; this line is for
     // correlating a rate-limit trip or a 400 to its org without parsing JWTs.
-    this.logger.debug(`credential-test org=${orgId} vendor=${vendor}`);
+    // Pass vendor as a structured pino field (NOT string-interpolated into the
+    // message). Interpolating raw @Param('vendor') into the message string lets
+    // an attacker embed newlines/control chars to forge log lines in
+    // line-oriented sinks. The value is data, not narrative (svc-11-F3).
+    this.logger.debug('credential-test', { orgId, vendor });
     // SSRF guard BEFORE dispatching to the adapter. The runner test adapter
     // opens a socket / HTTP request to the URL/host fields in `body.fields`, so
     // without this an attacker with CONNECTOR_MANAGE could use credential-test

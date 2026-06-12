@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Res, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, HttpCode, HttpStatus, Logger, Param, ParseUUIDPipe, Post, Query, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiBody, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiServiceUnavailableResponse, ApiTags } from '@nestjs/swagger';
@@ -18,6 +18,8 @@ const DYNAMICS365_OAUTH_START_THROTTLE = { default: { ttl: 60_000, limit: 5 } } 
 @ApiTags('Connectors — Dynamics 365 OAuth')
 @Controller()
 export class Dynamics365OauthController extends BaseOauthController {
+  private readonly logger = new Logger(Dynamics365OauthController.name);
+
   constructor(private readonly dynamics365Oauth: Dynamics365OauthService) {
     super();
   }
@@ -54,7 +56,14 @@ export class Dynamics365OauthController extends BaseOauthController {
     // FIRST so such a host is rejected before it can reach an internal target.
     try {
       await assertPublicUrlAsync(body.dataverseUrl, 'dataverseUrl');
-    } catch {
+    } catch (err) {
+      // Bind err so ops have a server-side breadcrumb (transient DNS failure vs.
+      // resolved-to-private-IP vs. malformed host) — the guard's rejection reason
+      // is operationally useful but must NOT reach the client (svc-11-F2).
+      this.logger.debug('Dynamics365 SSRF guard blocked dataverseUrl', {
+        orgId,
+        reason: err instanceof Error ? err.message : String(err),
+      });
       throw new BadRequestException({
         code: 'DYNAMICS365_DATAVERSE_URL_BLOCKED',
         message: 'dataverseUrl must not resolve to a loopback / private / link-local / metadata address',

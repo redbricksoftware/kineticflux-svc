@@ -8,8 +8,9 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { GoogleOauthService } from '../services/googleOauth.service.js';
-import { buildOauthCloseHtml, sanitizeOauthError } from './oauthTargetOrigin.js';
+import { buildOauthCloseHtml } from './oauthTargetOrigin.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
+import { BaseOauthController } from './baseOauth.controller.js';
 
 // Same throttle posture as Slack: 5 starts / minute / IP. /callback is
 // NOT throttled — Google chooses when to redirect back so throttling there
@@ -23,8 +24,13 @@ const GOOGLE_OAUTH_ERROR_CODES: ReadonlySet<string> = new Set(['access_denied', 
 
 @ApiTags('Connectors — Google OAuth')
 @Controller()
-export class GoogleOauthController {
-  constructor(private readonly googleOauth: GoogleOauthService) {}
+// svc-11-F1: extend BaseOauthController so every future hardening of the shared
+// renderOauthCallback path (escaping, header tweaks, error contract) automatically
+// applies to the Google connector — the most widely-used SSO provider.
+export class GoogleOauthController extends BaseOauthController {
+  constructor(private readonly googleOauth: GoogleOauthService) {
+    super();
+  }
 
   /**
    * Deployment-config probe. Polled by the web modal to decide whether to
@@ -87,41 +93,25 @@ export class GoogleOauthController {
   @ApiQuery({ name: 'state', type: String, required: true })
   @ApiQuery({ name: 'error', type: String, required: false })
   async callback(@Query('code') code: string | undefined, @Query('state') state: string | undefined, @Query('error') errorParam: string | undefined, @Res() res: Response): Promise<void> {
-    try {
-      // The user may click "Deny" at the consent screen — Google redirects
-      // with ?error=access_denied (no code). Surface that cleanly so the
-      // modal can show a "permission denied" message instead of a generic
-      // OAuth failure.
-      //
-      // R-10.5: never reflect an arbitrary `?error` string back into the close
-      // page. Map only the OAuth2 spec error codes Google actually sends to a
-      // fixed message; anything else collapses to 'unknown_error' so a crafted
-      // URL can't plant arbitrary text in the popup.
-      if (errorParam) {
-        const message = errorParam === 'access_denied' ? 'Permission denied at Google consent screen.' : GOOGLE_OAUTH_ERROR_CODES.has(errorParam) ? `Google OAuth error: ${errorParam}` : 'unknown_error';
-        res
-          .status(HttpStatus.OK)
-          .type('text/html')
-          .send(buildOauthCloseHtml('google-oauth', { ok: false, message }, undefined, 'Google'));
-        return;
-      }
-      if (!code || !state) {
-        res
-          .status(HttpStatus.BAD_REQUEST)
-          .type('text/html')
-          .send(buildOauthCloseHtml('google-oauth', { ok: false, message: 'Missing code or state.' }, undefined, 'Google'));
-        return;
-      }
-      const { connectorInstanceId, accountEmail } = await this.googleOauth.completeCallback(code, state);
-      res
-        .status(HttpStatus.OK)
-        .type('text/html')
-        .send(buildOauthCloseHtml('google-oauth', { ok: true, instanceId: connectorInstanceId }, { accountEmail }, 'Google'));
-    } catch (err: unknown) {
-      res
-        .status(HttpStatus.OK)
-        .type('text/html')
-        .send(buildOauthCloseHtml('google-oauth', { ok: false, message: sanitizeOauthError(err) }, undefined, 'Google'));
+    // The user may click "Deny" at the consent screen — Google redirects with
+    // ?error=access_denied (no code). Handle this BEFORE delegating to the
+    // shared renderOauthCallback helper.
+    //
+    // R-10.5: never reflect an arbitrary `?error` string back into the close
+    // page. Map only the OAuth2 spec error codes Google actually sends to a
+    // fixed message; anything else collapses to 'unknown_error' so a crafted
+    // URL can't plant arbitrary text in the popup.
+    if (errorParam) {
+      const message = errorParam === 'access_denied' ? 'Permission denied at Google consent screen.' : GOOGLE_OAUTH_ERROR_CODES.has(errorParam) ? `Google OAuth error: ${errorParam}` : 'unknown_error';
+      res.status(HttpStatus.OK).type('text/html').send(buildOauthCloseHtml('google-oauth', { ok: false, message }, undefined, 'Google'));
+      return;
     }
+    // Delegate to the shared helper for the normal path — missing-code/state
+    // guard, success/failure render, sanitizeOauthError translation — all
+    // handled in one audited place (svc-11-F1).
+    return this.renderOauthCallback(res, 'google-oauth', 'Google', code, state, async (c, s) => {
+      const { connectorInstanceId, accountEmail } = await this.googleOauth.completeCallback(c, s);
+      return { connectorInstanceId, accountEmail };
+    });
   }
 }
