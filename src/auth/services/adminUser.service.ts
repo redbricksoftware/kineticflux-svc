@@ -5,6 +5,7 @@ import * as bcrypt from 'bcrypt';
 import { DataSource, IsNull, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { assertPasswordStrength } from '../utils/passwordStrength.util.js';
+import { StringUtil } from '../../utils/string.util.js';
 
 /** Narrow an unknown thrown value to a Postgres unique-violation (SQLSTATE 23505). */
 function isPgUniqueViolation(err: unknown): boolean {
@@ -85,8 +86,11 @@ export class AdminUserService {
     const qb = this.userReadRepo.createQueryBuilder('u');
 
     if (query.search) {
-      qb.andWhere('(LOWER(u.name) LIKE :q OR LOWER(u.emailOrUserName) LIKE :q)', {
-        q: `%${query.search.toLowerCase()}%`,
+      // svc-08-F2: escape LIKE wildcards (%/_/\) so user-supplied characters
+      // are treated as literals, not metacharacters. ESCAPE '\' is required.
+      const escaped = StringUtil.escapeLikeWildcards(query.search.toLowerCase());
+      qb.andWhere("(LOWER(u.name) LIKE :q ESCAPE '\\' OR LOWER(u.emailOrUserName) LIKE :q ESCAPE '\\')", {
+        q: `%${escaped}%`,
       });
     }
 
