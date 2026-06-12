@@ -776,10 +776,12 @@ export class AssistService {
     try {
       await this.flowsService.updateData(orgId, flowId, workingFlowData, actorUserId);
     } catch (e) {
-      // Log the full graph payload on validation failure so the validator's
-      // per-node/per-edge error list can be matched against the offending data.
+      // Log node/edge digest (ids + componentIds only) to keep validation failures
+      // diagnosable without serializing input values or {variableName} refs into
+      // the log (log-hygiene: no secret-adjacent data in error logs).
       const response = (e as { response?: { errors?: unknown } })?.response;
-      this.logger.error(`sendUserMessage: updateData failed errors=${JSON.stringify(response?.errors)} graph=${JSON.stringify(workingFlowData).slice(0, 4000)}`);
+      const nodeDigest = workingFlowData.nodes.map((n) => ({ id: n.id, componentId: (n.data as Record<string, unknown>)?.componentId }));
+      this.logger.error(`sendUserMessage: updateData failed errors=${JSON.stringify(response?.errors)} nodeCount=${workingFlowData.nodes.length} edgeCount=${workingFlowData.edges.length} nodes=${JSON.stringify(nodeDigest)}`);
       throw e;
     }
     this.events.emit(ASSIST_EVENTS.FLOW_MUTATED, {
