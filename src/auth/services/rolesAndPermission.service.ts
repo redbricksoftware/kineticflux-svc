@@ -126,9 +126,9 @@ export class RolesAndPermissionService {
       }
     });
 
-    // Read replica may briefly lag the write; in dev both connections point at the
-    // same DB. If stronger consistency is needed, switch to this.roleRepo.
-    const reloaded = await this.roleReadRepo.findOne({
+    // svc-08-F5: reload from the WRITER repo so the response reflects the just-committed
+    // permissions rather than potentially-lagging read-replica data (read-your-write).
+    const reloaded = await this.roleRepo.findOne({
       where: { roleId },
       relations: {
         rolePermissions: true,

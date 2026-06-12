@@ -194,6 +194,10 @@ describe('AuthService.login', () => {
   });
 
   it('runs a dummy bcrypt.compare for unknown emails (M6 timing-leak fix)', async () => {
+    // svc-08-F4: the security invariant is that the unknown-user and wrong-password
+    // branches both invoke bcrypt.compare exactly once, so they are timing-equivalent.
+    // We can't assert wall-clock equivalence in a unit test, but we do assert the
+    // structural invariant: same call count and same cost factor on the dummy hash.
     const { sut, userSvc } = build();
     userSvc.user = null;
     fakeBcrypt.compare.mockClear();
@@ -202,6 +206,13 @@ describe('AuthService.login', () => {
     // wrong-password path (which also calls compare exactly once).
     expect(fakeBcrypt.compare).toHaveBeenCalledTimes(1);
     expect(fakeBcrypt.compare).toHaveBeenCalledWith('p', expect.stringMatching(/^\$2[aby]\$12\$/));
+
+    // Cross-check: the KNOWN-user wrong-password branch also calls compare exactly once.
+    const { sut: sut2, userSvc: userSvc2 } = build();
+    userSvc2.user = u;
+    fakeBcrypt.compare.mockClear();
+    await expect(sut2.login({ emailOrUserName: 'a@b', password: 'wrong' })).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(fakeBcrypt.compare).toHaveBeenCalledTimes(1);
   });
 
   it('runs a dummy bcrypt.compare when the user exists but has no password (OAuth-only account)', async () => {

@@ -398,7 +398,12 @@ export class RbacSeedService implements OnApplicationBootstrap {
 
       for (const permEnum of required) {
         const perm = permByEnum.get(permEnum);
-        if (!perm) continue;
+        if (!perm) {
+          // svc-08-F3: warn instead of silently skipping so a missing PERMISSION_DEFS
+          // entry is visible at startup rather than only caught by the count assertion.
+          this.logger.warn(`seedGrants: PermissionENUM.${permEnum} required by role ${role.roleENUM} has no seeded Permission row — grant skipped. Add it to PERMISSION_DEFS to fix.`);
+          continue;
+        }
 
         // Upsert on (roleId, permissionId) — matches the DB unique constraint
         // UQ_role_permissions_role_permission. DO NOTHING on conflict means

@@ -260,15 +260,15 @@ describe('RolesAndPermissionService.setRolePermissions', () => {
         { rolePermissionId: 'rp2', roleId: 'r1', permissionId: 'p2' },
       ] as RolePermission[],
     };
-    const { sut, roleReadRepo } = makeSut({
+    const { sut, roleRepo, roleReadRepo } = makeSut({
       roles: [customRole],
       permissions: perms,
       ds,
     });
-    // Override findOne so the *post-transaction* read returns the relation-populated row.
-    roleReadRepo.findOne
-      .mockResolvedValueOnce(customRole) // first call (in getRole at start)
-      .mockResolvedValueOnce(roleWithRels); // second call (the relations: ['rolePermissions'] reload)
+    // svc-08-F5: the pre-check read is via roleReadRepo; the post-transaction
+    // reload is now via roleRepo (writer) to get read-your-write consistency.
+    roleReadRepo.findOne.mockResolvedValueOnce(customRole); // first call: getRole pre-check
+    roleRepo.findOne.mockResolvedValueOnce(roleWithRels); // post-transaction reload (writer)
 
     const dto: BulkSetRolePermissionsDTO = { permissionIds: ['p1', 'p2'] };
     const out = await sut.setRolePermissions('r1', dto);
@@ -281,7 +281,8 @@ describe('RolesAndPermissionService.setRolePermissions', () => {
       { role: { roleId: 'r1' }, permission: { permissionId: 'p1' } },
       { role: { roleId: 'r1' }, permission: { permissionId: 'p2' } },
     ]);
-    expect((roleReadRepo.findOne.mock.calls as unknown[][]).at(-1)?.[0]).toEqual({
+    // Reload happens on the WRITER repo (read-your-write, svc-08-F5).
+    expect((roleRepo.findOne.mock.calls as unknown[][]).at(-1)?.[0]).toEqual({
       where: { roleId: 'r1' },
       relations: { rolePermissions: true },
     });
@@ -315,12 +316,14 @@ describe('RolesAndPermissionService.setRolePermissions', () => {
 
   it('empty permissionIds: runs only the delete (no insert), returns Role with empty rolePermissions', async () => {
     const { ds, manager, transaction } = dataSourceStub();
-    const { sut, roleReadRepo } = makeSut({
+    const { sut, roleRepo, roleReadRepo } = makeSut({
       roles: [customRole],
       permissions: perms,
       ds,
     });
-    roleReadRepo.findOne.mockResolvedValueOnce(customRole).mockResolvedValueOnce({ ...customRole, rolePermissions: [] });
+    // svc-08-F5: pre-check on read replica, reload on writer repo.
+    roleReadRepo.findOne.mockResolvedValueOnce(customRole);
+    roleRepo.findOne.mockResolvedValueOnce({ ...customRole, rolePermissions: [] });
 
     const out = await sut.setRolePermissions('r1', { permissionIds: [] });
 
@@ -334,12 +337,14 @@ describe('RolesAndPermissionService.setRolePermissions', () => {
 
   it('dedupes duplicate permissionIds before insert', async () => {
     const { ds, manager } = dataSourceStub();
-    const { sut, roleReadRepo } = makeSut({
+    const { sut, roleRepo, roleReadRepo } = makeSut({
       roles: [customRole],
       permissions: perms,
       ds,
     });
-    roleReadRepo.findOne.mockResolvedValueOnce(customRole).mockResolvedValueOnce({ ...customRole, rolePermissions: [] });
+    // svc-08-F5: pre-check on read replica, reload on writer repo.
+    roleReadRepo.findOne.mockResolvedValueOnce(customRole);
+    roleRepo.findOne.mockResolvedValueOnce({ ...customRole, rolePermissions: [] });
 
     await sut.setRolePermissions('r1', { permissionIds: ['p1', 'p1', 'p2'] });
 
