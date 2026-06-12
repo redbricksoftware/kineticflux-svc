@@ -16,6 +16,10 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
 export class SlackProcessedEventsRetentionIndex1780235886000 implements MigrationInterface {
   name = 'SlackProcessedEventsRetentionIndex1780235886000';
 
+  // CONCURRENTLY requires running outside a transaction (Postgres restriction).
+  // TypeORM respects this flag and runs the migration without BEGIN/COMMIT.
+  transaction = false;
+
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(`
       CREATE INDEX CONCURRENTLY IF NOT EXISTS "ix_slack_processed_events_processedAt"

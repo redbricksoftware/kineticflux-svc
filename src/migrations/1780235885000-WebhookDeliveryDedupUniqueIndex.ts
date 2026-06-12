@@ -27,6 +27,10 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
 export class WebhookDeliveryDedupUniqueIndex1780235885000 implements MigrationInterface {
   name = 'WebhookDeliveryDedupUniqueIndex1780235885000';
 
+  // CONCURRENTLY requires running outside a transaction (Postgres restriction).
+  // TypeORM respects this flag and runs the migration without BEGIN/COMMIT.
+  transaction = false;
+
   public async up(queryRunner: QueryRunner): Promise<void> {
     // Partial unique index: only ACCEPTED deliveries participate in the constraint
     // (REJECTED/ERROR rows do not block a subsequent retry of the same body).
