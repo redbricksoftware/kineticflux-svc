@@ -1,8 +1,10 @@
 import type { Repository } from 'typeorm';
 import type { Queue } from 'bullmq';
 import { FlowRunVertexResult } from '@kineticflux/shared-dto';
-import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { UsageRetryReconciler } from './usage-retry-reconciler.service.js';
+
+// svc-31-F4: TokenSvcClientService was unused in UsageRetryReconciler (the actual
+// token-svc POST happens in the processor, not here).  Removed from constructor.
 
 function makeRepo(rows: unknown[] = []) {
   return {
@@ -13,12 +15,6 @@ function makeRepo(rows: unknown[] = []) {
 function makeQueue() {
   return {
     add: jest.fn().mockResolvedValue(undefined),
-  };
-}
-
-function makeTokenSvc() {
-  return {
-    recordUsageAdmin: jest.fn().mockResolvedValue({ id: 'llm-event-id' }),
   };
 }
 
@@ -43,8 +39,7 @@ describe('UsageRetryReconciler', () => {
     ];
     const repo = makeRepo(orphanedRows);
     const queue = makeQueue();
-    const tokenSvc = makeTokenSvc();
-    const reconciler = new UsageRetryReconciler(repo as unknown as Repository<FlowRunVertexResult>, queue as unknown as Queue, tokenSvc as unknown as TokenSvcClientService);
+    const reconciler = new UsageRetryReconciler(repo as unknown as Repository<FlowRunVertexResult>, queue as unknown as Queue);
 
     await reconciler.onApplicationBootstrap();
 
@@ -56,8 +51,7 @@ describe('UsageRetryReconciler', () => {
   it('does nothing when no orphans exist', async () => {
     const repo = makeRepo([]);
     const queue = makeQueue();
-    const tokenSvc = makeTokenSvc();
-    const reconciler = new UsageRetryReconciler(repo as unknown as Repository<FlowRunVertexResult>, queue as unknown as Queue, tokenSvc as unknown as TokenSvcClientService);
+    const reconciler = new UsageRetryReconciler(repo as unknown as Repository<FlowRunVertexResult>, queue as unknown as Queue);
 
     await reconciler.onApplicationBootstrap();
 

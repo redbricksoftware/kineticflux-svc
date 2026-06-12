@@ -4,7 +4,6 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull, MoreThan, Repository } from 'typeorm';
 import { Queue } from 'bullmq';
 import { FlowRunVertexResult } from '@kineticflux/shared-dto';
-import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { UsageRetryJobData } from '../processors/usage-retry.processor.js';
 import { isRunEventsConsumerEnabled } from '../runEvents.constants.js';
 
@@ -24,7 +23,9 @@ export class UsageRetryReconciler implements OnApplicationBootstrap {
     @InjectRepository(FlowRunVertexResult, 'read')
     private readonly readRepo: Repository<FlowRunVertexResult>,
     @InjectQueue('usage-retry') private readonly usageRetryQueue: Queue,
-    private readonly tokenSvc: TokenSvcClientService,
+    // svc-31-F4: tokenSvc was injected here but never used — the reconciler only
+    // enqueues jobs; the actual token-svc POST happens in the processor.  Removed
+    // to eliminate the dead DI coupling (the module no longer needs to provide it).
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
