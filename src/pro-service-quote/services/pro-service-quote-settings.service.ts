@@ -11,12 +11,19 @@ export class ProServiceQuoteSettingsService implements OnApplicationBootstrap {
   private readonly logger = new Logger(ProServiceQuoteSettingsService.name);
 
   constructor(
+    // svc-29-F2: write repos for save() only; read repos for all findOne/find reads.
     @InjectRepository(ProServiceQuoteSettings)
     private readonly settingsRepo: Repository<ProServiceQuoteSettings>,
     @InjectRepository(OrgProServiceConfig)
     private readonly orgConfigRepo: Repository<OrgProServiceConfig>,
     @InjectRepository(ComponentIntegrationMinutes)
     private readonly minutesRepo: Repository<ComponentIntegrationMinutes>,
+    @InjectRepository(ProServiceQuoteSettings, 'read')
+    private readonly settingsReadRepo: Repository<ProServiceQuoteSettings>,
+    @InjectRepository(OrgProServiceConfig, 'read')
+    private readonly orgConfigReadRepo: Repository<OrgProServiceConfig>,
+    @InjectRepository(ComponentIntegrationMinutes, 'read')
+    private readonly minutesReadRepo: Repository<ComponentIntegrationMinutes>,
   ) {}
 
   onApplicationBootstrap(): void {
@@ -38,7 +45,8 @@ export class ProServiceQuoteSettingsService implements OnApplicationBootstrap {
   }
 
   async readOrgConfig(organizationId: string): Promise<OrgProServiceConfig | null> {
-    return this.orgConfigRepo.findOne({ where: { organizationId } });
+    // svc-29-F2: pure read → read replica.
+    return this.orgConfigReadRepo.findOne({ where: { organizationId } });
   }
 
   resolveRateBand(orgConfig: OrgProServiceConfig | null, settings: ProServiceQuoteSettings): { low: string | null; high: string | null } {
@@ -49,7 +57,8 @@ export class ProServiceQuoteSettingsService implements OnApplicationBootstrap {
   }
 
   async readMinutesMap(): Promise<Map<string, { low: number; high: number }>> {
-    const rows = await this.minutesRepo.find();
+    // svc-29-F2: pure read → read replica.
+    const rows = await this.minutesReadRepo.find();
     return new Map(rows.map((r) => [r.componentName, { low: r.minutesLow, high: r.minutesHigh }]));
   }
 
@@ -83,6 +92,7 @@ export class ProServiceQuoteSettingsService implements OnApplicationBootstrap {
   }
 
   async listComponentMinutes(): Promise<ComponentIntegrationMinutes[]> {
-    return this.minutesRepo.find({ order: { componentName: 'ASC' } });
+    // svc-29-F2: pure read → read replica.
+    return this.minutesReadRepo.find({ order: { componentName: 'ASC' } });
   }
 }

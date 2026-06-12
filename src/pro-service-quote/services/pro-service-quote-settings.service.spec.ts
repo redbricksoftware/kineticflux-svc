@@ -6,7 +6,17 @@ const orgConfig = (init: Partial<OrgProServiceConfig>): OrgProServiceConfig => i
 const settings = (init: Partial<ProServiceQuoteSettings>): ProServiceQuoteSettings => init as ProServiceQuoteSettings;
 
 describe('resolveRateBand', () => {
-  const svc = new ProServiceQuoteSettingsService(null as unknown as Repository<ProServiceQuoteSettings>, null as unknown as Repository<OrgProServiceConfig>, null as unknown as Repository<ComponentIntegrationMinutes>);
+  // svc-29-F2: service now takes 6 repo args (3 writer + 3 reader).
+  // resolveRateBand is pure (no repo I/O) so null repos are fine for this suite.
+  const nullRepo = null as unknown as Repository<never>;
+  const svc = new ProServiceQuoteSettingsService(
+    nullRepo as unknown as Repository<ProServiceQuoteSettings>,
+    nullRepo as unknown as Repository<OrgProServiceConfig>,
+    nullRepo as unknown as Repository<ComponentIntegrationMinutes>,
+    nullRepo as unknown as Repository<ProServiceQuoteSettings>,
+    nullRepo as unknown as Repository<OrgProServiceConfig>,
+    nullRepo as unknown as Repository<ComponentIntegrationMinutes>,
+  );
   it('uses org override when present', () => {
     const result = svc.resolveRateBand(orgConfig({ rateLowPerHour: '10.00', rateHighPerHour: '20.00' }), settings({ defaultRateLowPerHour: '5.00', defaultRateHighPerHour: '15.00' }));
     expect(result).toEqual({ low: '10.00', high: '20.00' });
