@@ -53,12 +53,14 @@ describeVault('OrgVault recovery drill — SSS reconstruction (e2e)', () => {
   let fixture: SeededFixture;
   let admin: BootstrappedUser;
   let internalToken: string;
+  let originalSvcInternalToken: string | undefined;
 
   let capturedShares: string[];
   let secretRefId: string;
   let flowRunId: string;
 
   beforeAll(async () => {
+    originalSvcInternalToken = process.env.SVC_INTERNAL_TOKEN;
     internalToken = 'e2e-recovery-internal-token-with-enough-length';
     process.env.SVC_INTERNAL_TOKEN = internalToken;
 
@@ -100,6 +102,12 @@ describeVault('OrgVault recovery drill — SSS reconstruction (e2e)', () => {
   }, 90_000);
 
   afterAll(async () => {
+    if (originalSvcInternalToken === undefined) {
+      delete process.env.SVC_INTERNAL_TOKEN;
+    } else {
+      process.env.SVC_INTERNAL_TOKEN = originalSvcInternalToken;
+    }
+
     const orgId = fixture?.org?.organizationId;
     if (orgId) {
       await ds.getRepository(SecretAccessLog).delete({ organizationId: orgId });

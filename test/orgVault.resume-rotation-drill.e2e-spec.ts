@@ -60,6 +60,7 @@ describeVault('OrgVault resume-rotation drill (e2e)', () => {
   let fixture: SeededFixture;
   let admin: BootstrappedUser;
   let internalToken: string;
+  let originalSvcInternalToken: string | undefined;
 
   let capturedOldToken: string;
   let capturedNewToken: string;
@@ -67,6 +68,7 @@ describeVault('OrgVault resume-rotation drill (e2e)', () => {
   let flowRunId: string;
 
   beforeAll(async () => {
+    originalSvcInternalToken = process.env.SVC_INTERNAL_TOKEN;
     internalToken = 'e2e-resume-rotation-internal-token-enough-length';
     process.env.SVC_INTERNAL_TOKEN = internalToken;
 
@@ -112,6 +114,12 @@ describeVault('OrgVault resume-rotation drill (e2e)', () => {
   }, 90_000);
 
   afterAll(async () => {
+    if (originalSvcInternalToken === undefined) {
+      delete process.env.SVC_INTERNAL_TOKEN;
+    } else {
+      process.env.SVC_INTERNAL_TOKEN = originalSvcInternalToken;
+    }
+
     const orgId = fixture?.org?.organizationId;
     if (orgId) {
       await ds.getRepository(SecretAccessLog).delete({ organizationId: orgId });

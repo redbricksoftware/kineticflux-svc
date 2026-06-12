@@ -53,6 +53,7 @@ interface ResolvedCredsBody {
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 const INTERNAL_TOKEN = 'e2e-mcp-connector-internal-token-32';
+let originalSvcInternalToken: string | undefined;
 
 // ─── Suite ────────────────────────────────────────────────────────────────────
 
@@ -79,6 +80,7 @@ describe('MCP Connector (e2e)', () => {
   let testFlowRunId: string;
 
   beforeAll(async () => {
+    originalSvcInternalToken = process.env.SVC_INTERNAL_TOKEN;
     process.env.SVC_INTERNAL_TOKEN = INTERNAL_TOKEN;
 
     const moduleRef: TestingModule = await Test.createTestingModule({
@@ -123,6 +125,13 @@ describe('MCP Connector (e2e)', () => {
   });
 
   afterAll(async () => {
+    // Restore SVC_INTERNAL_TOKEN to prevent leaking into sibling suites.
+    if (originalSvcInternalToken === undefined) {
+      delete process.env.SVC_INTERNAL_TOKEN;
+    } else {
+      process.env.SVC_INTERNAL_TOKEN = originalSvcInternalToken;
+    }
+
     const orgId = fixture?.org?.organizationId;
 
     // Delete the seeded FlowRun (seeded for X-KF-Run-Id binding).

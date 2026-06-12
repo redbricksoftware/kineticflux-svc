@@ -56,6 +56,7 @@ describeVault('OrgVault happy-path (e2e)', () => {
   let fixture: SeededFixture;
   let admin: BootstrappedUser;
   let internalToken: string;
+  let originalSvcInternalToken: string | undefined;
 
   // Captured across steps
   let capturedToken: string;
@@ -63,6 +64,10 @@ describeVault('OrgVault happy-path (e2e)', () => {
   let flowRunId: string;
 
   beforeAll(async () => {
+    // Capture the original value so afterAll can restore it, preventing this
+    // suite's token from leaking into sibling suites that run in the same worker
+    // and rely on the absence or a different value of SVC_INTERNAL_TOKEN.
+    originalSvcInternalToken = process.env.SVC_INTERNAL_TOKEN;
     internalToken = 'e2e-internal-token-with-sufficient-length-for-guard';
     process.env.SVC_INTERNAL_TOKEN = internalToken;
 
@@ -106,6 +111,14 @@ describeVault('OrgVault happy-path (e2e)', () => {
   }, 90_000);
 
   afterAll(async () => {
+    // Restore the original SVC_INTERNAL_TOKEN so sibling suites in the same worker
+    // are not affected by the value this suite set.
+    if (originalSvcInternalToken === undefined) {
+      delete process.env.SVC_INTERNAL_TOKEN;
+    } else {
+      process.env.SVC_INTERNAL_TOKEN = originalSvcInternalToken;
+    }
+
     // Cleanup in FK order: SecretAccessLog → OrgVaultRecoveryShare → OrganizationVault →
     // FlowRun → SecretRef → org (deleteSeededOrg handles the rest)
     const orgId = fixture?.org?.organizationId;
