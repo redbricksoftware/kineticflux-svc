@@ -14,7 +14,11 @@ import type { PlatformRequest } from '../helpers/platformRequest.js';
 @ApiUnauthorizedResponse({ description: 'Missing or invalid auth.' })
 @ApiForbiddenResponse({ description: 'Caller lacks platform-admin role or PLATFORM_IMPERSONATE.' })
 @Controller('platform/lookup')
-@UseGuards(AccessTokenGuard, PlatformAdminGuard, PermissionsRESTGuard)
+// svc-24-F8: canonical guard order is authn → authz → platform-admin, matching
+// the documented contract in the impersonation controller and every sibling.
+// PermissionsRESTGuard does not depend on req.platformRole so the reorder has
+// no functional impact, but the consistency matters for future auditors.
+@UseGuards(AccessTokenGuard, PermissionsRESTGuard, PlatformAdminGuard)
 @RequirePermissions(PermissionENUM.PLATFORM_IMPERSONATE)
 export class PlatformLookupController {
   private readonly logger = new Logger(PlatformLookupController.name);

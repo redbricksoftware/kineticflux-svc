@@ -17,7 +17,10 @@ class PlatformDriftQueryDTO {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(200) limit?: number;
   @IsOptional() @IsString() organizationId?: string;
   @IsOptional() @IsString() componentName?: string;
-  @IsOptional() @Type(() => Number) @IsInt() @Min(1) minVersionsBehind?: number;
+  // svc-24-F7: add @Max to match the two-sided-bound convention used by every
+  // other numeric query param in these platform DTOs. A very large value merely
+  // narrows results but is an unbounded numeric input on a platform endpoint.
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(1000) minVersionsBehind?: number;
 }
 
 @ApiTags('Platform — Drift')

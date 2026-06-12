@@ -21,7 +21,13 @@ export class InboundRollupProbe {
   async probe(): Promise<{ kpi: InboundKpiDTO; hourly: InboundRollupBucketDTO[] }> {
     const rows = await withPlatformContext({ actorUserId: '__webhook_deliverability__', actorRole: 'PLATFORM_ADMIN' }, () =>
       this.repo.query<RawRow[]>(
-        `SELECT date_trunc('hour', "receivedAt") AS hour,
+        // svc-29-F4: pin date_trunc to UTC via 'AT TIME ZONE UTC' so the SQL
+        // bucket boundaries always match the JS UTC keys built below, regardless
+        // of the DB session TimeZone setting.  Without this a non-UTC session TZ
+        // can shift hour edges and cause rows near the boundary to fall into a
+        // bucket key that does not exist in the JS map, silently dropping them
+        // from the hourly chart.
+        `SELECT date_trunc('hour', "receivedAt" AT TIME ZONE 'UTC') AS hour,
                   (result = 'ACCEPTED')             AS "isAccepted",
                   count(*)                          AS n
            FROM webhook_deliveries
