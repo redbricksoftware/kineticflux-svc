@@ -16,7 +16,10 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
  * @returns true if and only if the signature is valid.
  */
 export function verifyWebhookSignature(secret: string, rawBody: string, headerValue: string): boolean {
-  if (!headerValue) return false;
+  // svc-34-F2: fail-closed when the HMAC secret is empty/missing.  An empty
+  // key would accept any body whose HMAC-SHA256 matches the empty-keyed
+  // signature, so we reject outright rather than verify against a weak key.
+  if (!secret || !headerValue) return false;
   const expected = 'sha256=' + createHmac('sha256', secret).update(rawBody).digest('hex');
   const a = Buffer.from(expected);
   const b = Buffer.from(headerValue);

@@ -4,7 +4,7 @@ import { OnEvent } from '@nestjs/event-emitter';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { DataSource, Repository } from 'typeorm';
 import { randomUUID } from 'node:crypto';
-import { Flow, FlowRun, FlowVersion, RunPriorityTierENUM, RunTriggerENUM, type TestRunResponseDTO } from '@kineticflux/shared-dto';
+import { Flow, FlowRun, FlowVersion, RunPriorityTierENUM, RunTriggerENUM, Template, TemplateScopeENUM, type TestRunResponseDTO } from '@kineticflux/shared-dto';
 import { RunsEnqueueService, type KickoffTransactionInput } from '../../runs/services/runsEnqueue.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TEMPLATE_TEST_RUN_STARTED, type TemplateTestRunStartedPayload } from '../events/template.events.js';
@@ -38,6 +38,7 @@ export class TemplateTestRunService {
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
     @InjectRepository(Flow, 'read') private readonly flowRead: Repository<Flow>,
+    @InjectRepository(Template, 'read') private readonly templateRead: Repository<Template>,
     private readonly runsEnqueue: RunsEnqueueService,
     private readonly events: KFEventEmitterV2,
   ) {}
@@ -51,6 +52,20 @@ export class TemplateTestRunService {
    * terminal-event listener and hourly sweeper can clean it up.
    */
   async kickoff(orgId: string, templateId: string, graph: { nodes: unknown[]; edges: unknown[] }, caller: TemplateTestRunCaller): Promise<TestRunResponseDTO> {
+    // svc-34-F3: validate that the templateId belongs to this org (ORG scope)
+    // or is a PLATFORM-scoped template (visible to all orgs).  Without this
+    // check the documented 404 response is unreachable and ephemeral runs can be
+    // tagged with a foreign / non-existent templateId.
+    const template = await this.templateRead.findOne({
+      where: [
+        { templateId, organizationId: orgId },
+        { templateId, scope: TemplateScopeENUM.PLATFORM },
+      ],
+    });
+    if (!template) {
+      throw new NotFoundException(`Template not found: ${templateId}`);
+    }
+
     const { runId, ephemeralFlowId, queueDescriptor } = await this.dataSource.transaction(async (em) => {
       // 1. Create the ephemeral Flow row.
       const flowData = em.create(Flow, {

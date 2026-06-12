@@ -32,4 +32,13 @@ describe('verifyWebhookSignature', () => {
   it('returns false for an empty header', () => {
     expect(verifyWebhookSignature(SECRET, BODY, '')).toBe(false);
   });
+
+  // svc-34-F2: fail-closed on empty/falsy HMAC secret — an empty key would
+  // compute a deterministic HMAC an attacker can predict.
+  it('returns false when the secret is empty (fail-closed)', () => {
+    // Compute what the HMAC would be under an empty key so we can prove the
+    // function rejects it even when the header matches.
+    const signedWithEmpty = sign('', BODY);
+    expect(verifyWebhookSignature('', BODY, signedWithEmpty)).toBe(false);
+  });
 });
