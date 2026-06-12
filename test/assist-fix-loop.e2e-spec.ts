@@ -72,6 +72,7 @@ async function seedScenario(
   flowId: string;
   token: string;
   fixture: SeededFixture;
+  actor: BootstrappedUser;
 }> {
   const fixture = await seedOrgAndFlow(ds, { flowGraph: HTTP_REQUEST_FLOW_GRAPH });
   const actor = await bootstrapTestUser(ds, fixture.org.organizationId, jwt, [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ], RoleENUM.ADMIN);
@@ -80,6 +81,7 @@ async function seedScenario(
     flowId: fixture.flow.flowId,
     token: actor.accessToken,
     fixture,
+    actor,
   };
 }
 
@@ -171,14 +173,11 @@ describe('Assist fix-loop — propose_flow_fix confirm→apply + decline (e2e)',
 
   describe('confirm → apply → persist', () => {
     it('(confirmed) propose_flow_fix tool_use callId passes ValidationPipe; on confirm the vertex field is persisted to the draft', async () => {
-      const { orgId, flowId, token, fixture } = await seedScenario(ds, jwt);
+      const { orgId, flowId, token, fixture, actor } = await seedScenario(ds, jwt);
       seededOrgs.push(orgId);
-      // Collect the bootstrapped user for teardown.
-      // bootstrapTestUser is called inside seedScenario; we need to retrieve
-      // the actor from the DB by matching the org so we can clean up.
-      // We'll rely on deleteSeededOrg to cascade and skip explicit user tracking.
-      // (The user's RoleMembership FK is in the same org — deleteSeededOrg
-      // handles RoleMembership via cascade and the user via the seed-user pattern.)
+      // Track the bootstrapped user so afterAll can call deleteBootstrappedUser,
+      // matching the teardown pattern used by the other assist e2e suites.
+      seededUsers.push(actor);
 
       // Pre-condition: draft graph has the INITIAL_URL.
       const graphBefore = await readDraftGraph(ds, flowId, orgId);
@@ -244,8 +243,9 @@ describe('Assist fix-loop — propose_flow_fix confirm→apply + decline (e2e)',
 
   describe('decline → no-op', () => {
     it('(declined) when user declines the confirmation, the draft field is unchanged', async () => {
-      const { orgId, flowId, token } = await seedScenario(ds, jwt);
+      const { orgId, flowId, token, actor } = await seedScenario(ds, jwt);
       seededOrgs.push(orgId);
+      seededUsers.push(actor);
 
       // Pre-condition: draft graph has the INITIAL_URL.
       const graphBefore = await readDraftGraph(ds, flowId, orgId);
