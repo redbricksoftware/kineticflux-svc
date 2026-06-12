@@ -143,11 +143,20 @@ describe('/platform/* RBAC enforcement (e2e)', () => {
 
     it('403 — org-scoped admin', () => request(httpServer(app)).get(route).set('Authorization', `Bearer ${seeded.orgAdmin.accessToken}`).expect(403));
 
-    it('200 — platform admin — items array; every present item has status FAILED', async () => {
+    it('200 — platform admin — items array; every present item has status FAILED, and seeded FAILED runs are returned', async () => {
       const res = await request(httpServer(app)).get(route).set('Authorization', `Bearer ${seeded.platformAdmin.accessToken}`).expect(200);
 
-      const body = jsonBody<{ items: { status: string }[] }>(res);
+      const body = jsonBody<{ items: { id?: string; flowRunId?: string; status: string }[] }>(res);
       expect(Array.isArray(body.items)).toBe(true);
+
+      // Positive assertion: at least one of the seeded FAILED runs per org must
+      // appear. Without this, an empty-items response passes the loop below vacuously.
+      const seededFailedIds = new Set(Object.values(seeded.failedRunsByOrg));
+      const returnedIds = new Set(body.items.map((item) => item.id ?? item.flowRunId));
+      const seededRunsPresent = [...seededFailedIds].some((id) => returnedIds.has(id));
+      expect(seededRunsPresent).toBe(true);
+
+      // Every returned item must carry status FAILED.
       for (const item of body.items) {
         expect(item.status).toBe('FAILED');
       }
