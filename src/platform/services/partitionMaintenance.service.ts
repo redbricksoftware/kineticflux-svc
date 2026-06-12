@@ -41,11 +41,16 @@ export class PartitionMaintenanceService {
     await queryRunner.connect();
 
     try {
-      // Defensive: yyyy/mm derive from Date so are always well-formed today,
-      // but the values land unparameterized in DDL. Reject anything that is not
-      // exactly 4- and 2-digit so a future refactor can't open an injection.
+      // Defensive: all date values derive from Date so are always well-formed
+      // today, but they land unparameterized in DDL. Reject anything that does
+      // not match the exact expected format so a future refactor that widens the
+      // input surface can never open a DDL-injection path (svc-28-F7).
+      const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
       if (!/^\d{4}$/.test(yyyy) || !/^\d{2}$/.test(mm)) {
         throw new Error(`invalid partition window: yyyy=${yyyy} mm=${mm}`);
+      }
+      if (!DATE_RE.test(rangeStart) || !DATE_RE.test(rangeEnd)) {
+        throw new Error(`invalid partition date range: rangeStart=${rangeStart} rangeEnd=${rangeEnd}`);
       }
 
       for (const { table } of PARTITIONED_TABLES) {

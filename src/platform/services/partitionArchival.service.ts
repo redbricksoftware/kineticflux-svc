@@ -5,10 +5,17 @@ import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
 
 const PARENT_TABLES = ['flow_runs', 'flow_run_vertex_results', 'run_artifacts'] as const;
 
-// Lock held for the duration of a full archival run. Each per-partition
-// DETACH+DROP takes at most a few seconds; 10 minutes is a safe hard cap.
+// Lock held for the duration of a full archival run.
+// svc-27-F3: DETACH PARTITION takes an ACCESS EXCLUSIVE lock and can block
+// behind long-running readers for tens of seconds per partition.  With up to
+// 3 parent tables × retentionMonths partitions each, a heavily-loaded cluster
+// could exceed the old 10-minute TTL.  60 minutes gives a safe single-run
+// budget; the lock is explicitly released (never double-run under normal
+// operation) and the monthly cadence means even a 60-minute budget is hit only
+// by an extreme backlog.  This does NOT replace a proper per-partition lock
+// heartbeat — that is a future improvement if the retention window grows.
 const LOCK_NAME = 'partition:archival-leader';
-const LOCK_TTL_MS = 10 * 60_000;
+const LOCK_TTL_MS = 60 * 60_000; // 60 minutes
 
 @Injectable()
 export class PartitionArchivalService {
