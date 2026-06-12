@@ -194,7 +194,9 @@ export class ComponentAssistService {
     }
 
     const anthropic = await this.buildClient(resolved.apiKey, resolved.baseUrl);
-    this.logger.debug(`stream$ org=${orgId} flow=${flowId} vertex=${vertexId} component=${componentId} model=${resolved.modelId} source=${resolved.source} prompt="${userPrompt.slice(0, 200)}"`);
+    // svc-10-F2: log key metadata only; drop raw userPrompt value (user-controlled,
+    // may contain a credential typed into the free-form prompt field).
+    this.logger.debug(`stream$ org=${orgId} flow=${flowId} vertex=${vertexId} component=${componentId} model=${resolved.modelId} source=${resolved.source} promptLen=${userPrompt.length}`);
 
     const messageId = uuidv7();
     const validFieldNames = manifest.inputs.map((i) => i.name);
@@ -292,8 +294,10 @@ export class ComponentAssistService {
           if (d.stop_reason) stopReason = d.stop_reason;
         }
       }
+      // svc-10-F2: log structural metadata only; drop raw patch values and
+      // rationale text (LLM-controlled; may echo a credential from the prompt).
       this.logger.debug(
-        `turn complete stop_reason=${stopReason || '(none)'} text="${textForLog.slice(0, 200)}" toolUseId=${toolUseId || '(none)'} patch=${proposedPatch ? JSON.stringify(proposedPatch).slice(0, 300) : '(none)'} rationale="${proposedRationale.slice(0, 200)}"`,
+        `turn complete stop_reason=${stopReason || '(none)'} toolUseId=${toolUseId || '(none)'} patchKeys=${proposedPatch ? JSON.stringify(Object.keys(proposedPatch)) : '(none)'}`,
       );
 
       if (!proposedPatch) {
