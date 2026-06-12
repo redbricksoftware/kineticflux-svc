@@ -72,6 +72,12 @@ export class RateLimitAlertSubscriberService implements OnModuleInit, OnApplicat
     // (same pattern as `runEvents.module.ts` and `cancelSubscriber.ts`).
     this.subscriber = new Redis(redisUrl, { maxRetriesPerRequest: null });
 
+    // svc-02-F5: attach error listener so Redis connection errors are logged
+    // rather than surfacing as unhandled EventEmitter 'error' events.
+    this.subscriber.on('error', (err: Error) => {
+      this.log.warn('rateLimit.alertHigh subscriber Redis error', { err: err.message });
+    });
+
     this.subscriber.on('message', (channel: string, message: string) => {
       if (channel !== RATE_LIMIT_ALERT_CHANNEL) return;
       void this.handleMessage(message);

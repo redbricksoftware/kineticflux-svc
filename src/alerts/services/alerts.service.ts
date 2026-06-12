@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { Alert, AlertKindENUM, AlertSeverityENUM, AlertSourceENUM } from '@kineticflux/shared-dto';
-import { DataSource, EntityManager, IsNull, MoreThan, Repository } from 'typeorm';
+import { DataSource, EntityManager, IsNull, MoreThan } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
 /**
@@ -41,7 +41,6 @@ export class AlertService {
 
   constructor(
     @InjectRepository(Alert) private readonly alertsRepo: Repository<Alert>,
-    @InjectRepository(Alert, 'read') private readonly alertsReadRepo: Repository<Alert>,
     @InjectDataSource() private readonly ds: DataSource,
     private readonly events: KFEventEmitterV2,
   ) {}

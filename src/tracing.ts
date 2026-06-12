@@ -23,5 +23,18 @@ export function initTracing(serviceName: string): void {
     instrumentations: [getNodeAutoInstrumentations()],
   });
 
-  sdk.start();
+  // svc-35-F5: guard start() against init failures and register a SIGTERM
+  // handler to force-flush buffered spans/metrics before pod drain.
+  try {
+    sdk.start();
+  } catch (err) {
+    console.warn('[tracing] OTEL SDK start() failed — telemetry disabled', err);
+    return;
+  }
+
+  process.on('SIGTERM', () => {
+    sdk.shutdown().catch((err) => {
+      console.warn('[tracing] OTEL SDK shutdown failed', err);
+    });
+  });
 }

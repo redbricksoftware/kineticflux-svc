@@ -66,7 +66,8 @@ function build() {
     transaction: jest.fn().mockImplementation(async (cb: (em: typeof emMock) => Promise<unknown>) => cb(emMock)),
   };
 
-  const svc = new AlertService(writeRepo as unknown as Repository<Alert>, readRepo as unknown as Repository<Alert>, dsMock as unknown as DataSource, events as unknown as KFEventEmitterV2);
+  // svc-02-F7: alertsReadRepo removed (dead dependency) — constructor now takes (writeRepo, ds, events)
+  const svc = new AlertService(writeRepo as unknown as Repository<Alert>, dsMock as unknown as DataSource, events as unknown as KFEventEmitterV2);
   return { svc, writeRepo, readRepo, events, dsMock };
 }
 
