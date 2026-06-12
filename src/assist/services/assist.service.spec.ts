@@ -2957,7 +2957,17 @@ describe('AssistService — B1 auto-apply bypass (Task 5)', () => {
 
   it('(a) propose_flow_fix with set_field + active consent → auto-applies (no confirmation-required, handler called)', async () => {
     jest.resetModules();
-    const { localSvc, repos } = await buildBypassSvc();
+    // Provide a components manifest so fixTargetsSecretField can verify the
+    // 'url' field is non-secret (STRING) and allow the auto-apply bypass.
+    const components = {
+      listManifests: () => [{ componentId: 'http.request', displayName: 'HTTP', inputs: [{ name: 'url', type: InputTypeENUM.STRING }], outputs: [] }],
+    };
+    const flowsService = {
+      getById: (_o: string, flowId: string) => Promise.resolve({ id: flowId, data: { nodes: [{ id: 'v1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'http.request' } }], edges: [] }, basedOnTemplateId: null }),
+      updateData: () => Promise.resolve(),
+      publish: () => Promise.resolve({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
+    };
+    const { localSvc, repos } = await buildBypassSvc({ components, flowsService: flowsService as unknown as ReturnType<typeof fakeFlowsService> });
 
     // Seed a conversation with active consent in history.
     const conv = await repos.conv.save({
