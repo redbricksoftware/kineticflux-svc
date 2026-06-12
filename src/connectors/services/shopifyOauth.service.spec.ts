@@ -1,5 +1,7 @@
+import { BadRequestException } from '@nestjs/common';
 import { createHmac } from 'node:crypto';
 import { ShopifyOauthService } from './shopifyOauth.service.js';
+import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { Repository } from 'typeorm';
 import type { Connector, ConnectorInstance } from '@kineticflux/shared-dto';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
@@ -7,6 +9,53 @@ import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.serv
 import type { Redis } from 'ioredis';
 
 const CLIENT_SECRET = 'shpss_test_client_secret_abc';
+
+const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+const USER = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+const SHOP = 'acme.myshopify.com';
+const CONNECTOR_ID = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+
+const ENV_KEYS = ['SHOPIFY_OAUTH_CLIENT_ID', 'SHOPIFY_OAUTH_CLIENT_SECRET', 'SHOPIFY_OAUTH_STATE_SECRET', 'SHOPIFY_OAUTH_REDIRECT_URI'] as const;
+const ENV_BACKUP: Record<string, string | undefined> = {};
+
+function setEnv() {
+  for (const k of ENV_KEYS) ENV_BACKUP[k] = process.env[k];
+  process.env.SHOPIFY_OAUTH_CLIENT_ID = 'shopify-client-id';
+  process.env.SHOPIFY_OAUTH_CLIENT_SECRET = CLIENT_SECRET;
+  process.env.SHOPIFY_OAUTH_STATE_SECRET = 'a'.repeat(64);
+  process.env.SHOPIFY_OAUTH_REDIRECT_URI = 'https://kineticflux.test/connectors/shopify/oauth/callback';
+}
+
+function restoreEnv() {
+  for (const k of ENV_KEYS) {
+    if (ENV_BACKUP[k] === undefined) delete process.env[k];
+    else process.env[k] = ENV_BACKUP[k];
+  }
+}
+
+function buildSvc(opts: { redisSetResult?: string | null } = {}) {
+  const connectorRead = {
+    findOne: jest.fn().mockResolvedValue({ connectorId: CONNECTOR_ID, vendor: 'shopify' }),
+  } as unknown as Repository<Connector>;
+
+  const instanceWrite = {
+    create: jest.fn().mockImplementation((d: Partial<ConnectorInstance>) => ({ ...d, connectorInstanceId: 'new-shopify-instance-id' })),
+    save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-shopify-instance-id' })),
+  } as unknown as Repository<ConnectorInstance>;
+
+  const secretRefService = {
+    create: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id' }),
+  } as unknown as SecretRefService;
+
+  const events = { emit: jest.fn() } as unknown as KFEventEmitterV2;
+
+  const redis = {
+    set: jest.fn().mockResolvedValue(opts.redisSetResult !== undefined ? opts.redisSetResult : 'OK'),
+  } as unknown as Redis;
+
+  const svc = new ShopifyOauthService(connectorRead, instanceWrite, secretRefService, events, redis);
+  return { svc, connectorRead, instanceWrite, secretRefService, events, redis };
+}
 
 /**
  * Reference implementation of Shopify's HMAC message construction, per the
@@ -93,5 +142,117 @@ describe('ShopifyOauthService.validateShopifyHmac', () => {
   it('returns false on a wrong-length provided hmac (no timingSafeEqual throw)', () => {
     const query: Record<string, string> = { code: 'x', shop: 'acme.myshopify.com' };
     expect(service.validateShopifyHmac({ ...query, hmac: 'short' }, CLIENT_SECRET)).toBe(false);
+  });
+});
+
+// ─── buildAuthorizeUrl ────────────────────────────────────────────────────────
+
+describe('ShopifyOauthService.buildAuthorizeUrl', () => {
+  beforeEach(() => setEnv());
+  afterEach(() => restoreEnv());
+
+  it('returns a per-shop Shopify authorize URL with state', () => {
+    const { svc } = buildSvc();
+    const url = svc.buildAuthorizeUrl(ORG, USER, SHOP);
+    expect(url).toMatch(/^https:\/\/acme\.myshopify\.com\/admin\/oauth\/authorize\?/);
+    const parsed = new URL(url);
+    expect(parsed.searchParams.get('client_id')).toBe('shopify-client-id');
+    expect(parsed.searchParams.get('state')).toBeTruthy();
+  });
+
+  it('throws SHOPIFY_OAUTH_SHOP_INVALID for a non-myshopify.com domain (SSRF guard)', () => {
+    const { svc } = buildSvc();
+    // An invalid shop domain must be rejected by the SSRF guard before state mint.
+    expect(() => svc.buildAuthorizeUrl(ORG, USER, 'evil.example.com')).toThrow(
+      expect.objectContaining({ response: { code: 'SHOPIFY_OAUTH_SHOP_INVALID', message: expect.stringContaining('*.myshopify.com') } }),
+    );
+  });
+
+  it('throws SHOPIFY_OAUTH_SHOP_INVALID for an empty shop', () => {
+    const { svc } = buildSvc();
+    expect(() => svc.buildAuthorizeUrl(ORG, USER, '')).toThrow(BadRequestException);
+  });
+});
+
+// ─── completeCallback ─────────────────────────────────────────────────────────
+
+describe('ShopifyOauthService.completeCallback', () => {
+  beforeEach(() => {
+    setEnv();
+    jest.restoreAllMocks();
+  });
+  afterEach(() => {
+    restoreEnv();
+    jest.restoreAllMocks();
+  });
+
+  function makeQuery(code: string, shop: string, stateToken: string, extraParams: Record<string, string> = {}): Record<string, string> {
+    const params: Record<string, string> = { code, shop, state: stateToken, timestamp: '1700000000', ...extraParams };
+    const hmac = shopifyHmacRef(params);
+    return { ...params, hmac };
+  }
+
+  it('happy path — valid state + valid Shopify HMAC creates ConnectorInstance and emits connector_instance.created (svc-14-F3)', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ access_token: 'shpat_test_token', scope: 'read_products,write_products,read_orders' }), { status: 200 }),
+    );
+
+    const { svc, instanceWrite, secretRefService, events } = buildSvc();
+    const stateUrl = svc.buildAuthorizeUrl(ORG, USER, SHOP);
+    const state = new URL(stateUrl).searchParams.get('state')!;
+    const query = makeQuery('auth-code-123', SHOP, state);
+
+    const result = await svc.completeCallback('auth-code-123', state, query);
+
+    expect(result.connectorInstanceId).toBeTruthy();
+    expect(result.shop).toBe(SHOP);
+    expect(secretRefService.create).toHaveBeenCalledTimes(1);
+    expect(instanceWrite.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        authType: ConnectorAuthTypeENUM.SHOPIFY_OAUTH2,
+        metadata: expect.objectContaining({ shop: SHOP }),
+      }),
+    );
+    expect(events.emit).toHaveBeenCalledWith('connector_instance.created', expect.objectContaining({ source: 'shopify-oauth' }));
+  });
+
+  it('rejects missing Shopify hmac with SHOPIFY_OAUTH_HMAC_MISSING', async () => {
+    const { svc } = buildSvc();
+    const stateUrl = svc.buildAuthorizeUrl(ORG, USER, SHOP);
+    const state = new URL(stateUrl).searchParams.get('state')!;
+    // Query params without hmac field.
+    const query: Record<string, string> = { code: 'c', shop: SHOP, state, timestamp: '1700000000' };
+
+    await expect(svc.completeCallback('c', state, query)).rejects.toMatchObject({
+      response: { code: 'SHOPIFY_OAUTH_HMAC_MISSING' },
+    });
+  });
+
+  it('rejects invalid Shopify HMAC with SHOPIFY_OAUTH_HMAC_INVALID', async () => {
+    const { svc } = buildSvc();
+    const stateUrl = svc.buildAuthorizeUrl(ORG, USER, SHOP);
+    const state = new URL(stateUrl).searchParams.get('state')!;
+    // Provide a syntactically valid but wrong HMAC.
+    const query: Record<string, string> = { code: 'c', shop: SHOP, state, timestamp: '1700000000', hmac: 'a'.repeat(64) };
+
+    await expect(svc.completeCallback('c', state, query)).rejects.toMatchObject({
+      response: { code: 'SHOPIFY_OAUTH_HMAC_INVALID' },
+    });
+  });
+
+  it('rejects a replayed state (Redis NX returns null) — state is checked before Shopify HMAC', async () => {
+    // verifyState() consumes the nonce BEFORE the Shopify HMAC check, so
+    // OAUTH_STATE_REPLAYED fires even when the Shopify HMAC would be valid.
+    const { svc, redis } = buildSvc({ redisSetResult: null });
+    const stateUrl = svc.buildAuthorizeUrl(ORG, USER, SHOP);
+    const state = new URL(stateUrl).searchParams.get('state')!;
+    // Redis mock is already configured to return null for the newly built svc,
+    // but buildAuthorizeUrl doesn't touch Redis — only completeCallback does.
+    redis.set.mockResolvedValue(null);
+    const query = makeQuery('code', SHOP, state);
+
+    await expect(svc.completeCallback('code', state, query)).rejects.toMatchObject({
+      response: { code: 'OAUTH_STATE_REPLAYED' },
+    });
   });
 });

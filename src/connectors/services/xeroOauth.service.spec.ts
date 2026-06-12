@@ -164,15 +164,12 @@ describe('XeroOauthService', () => {
 
     it('throws BadRequestException (OAUTH_STATE_REPLAYED) when nonce already claimed', async () => {
       const { svc, redis } = build();
-      // Simulate nonce already claimed: Redis set returns null (NX failed)
+      // Simulate nonce already claimed: Redis set returns null (NX failed).
+      // verifyState() checks the nonce via claimStateNonce() BEFORE any network
+      // call, so no fetch stub is needed — the exception fires entirely within
+      // verifyState (svc-14-F5: prior stub was dead code masking the check order).
       redis.set.mockResolvedValue(null);
       const validState = mintState({ organizationId: ORG, userId: USER });
-
-      // Mock fetch so exchange doesn't fail before we get to the Redis check
-      stubFetch({
-        ok: true,
-        json: () => Promise.resolve({ access_token: 'at', refresh_token: 'rt', scope: 'offline_access' }),
-      });
 
       await expect(svc.completeCallback('code', validState)).rejects.toMatchObject({
         response: { code: 'OAUTH_STATE_REPLAYED' },

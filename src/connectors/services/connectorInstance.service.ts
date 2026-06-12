@@ -106,8 +106,9 @@ import { isVaultField } from '../utils/vaultField.util.js';
 // The schema-registered validation path enforces presence/type via validateCredsViaSchema but
 // otherwise bypasses these DTOs; this map lets it re-apply the authoritative FORMAT rules
 // (single source of truth — same DTOs the switch-case path uses) without duplicating regexes.
-// NOTE: the legacy switch-case in validateCredsShape still hard-codes the same authType→DTO
-// pairs; unifying them onto this map is a tracked follow-up — keep the two in sync for now.
+// NOTE: the legacy switch-case in validateCredsShape and getCredsDTOClass still hard-code
+// the same authType→DTO pairs; unifying them onto a single registry consumed by all three
+// call sites is a tracked follow-up (svc-13-F3) — keep the three in sync for now.
 const CREDS_FORMAT_DTO_BY_AUTH_TYPE: Partial<Record<ConnectorAuthTypeENUM, new () => object>> = {
   [ConnectorAuthTypeENUM.SFTP]: SftpCredentialsDTO,
   [ConnectorAuthTypeENUM.S3_ACCESS_KEY]: S3CredentialsDTO,

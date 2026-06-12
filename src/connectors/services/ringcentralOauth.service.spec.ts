@@ -210,4 +210,31 @@ describe('RingcentralOauthService — completeCallback — identity discovery', 
     expect(result.connectorInstanceId).toBeTruthy();
     fetchMock.mockRestore();
   });
+
+  it('throws RINGCENTRAL_OAUTH_IDENTITY_FAILED when /extension/~ returns missing account.id (svc-14-F6)', async () => {
+    // Extension returns id but account.id is absent — must be a hard failure,
+    // not silently defaulted to '' which would create an unusable instance.
+    jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            access_token: 'access-123',
+            refresh_token: 'refresh-456',
+            scope: 'ReadAccounts ReadCallLog',
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: RC_EXTENSION_ID /* account field absent */ }), { status: 200 }));
+
+    const { svc } = build();
+    const urlStr = svc.buildAuthorizeUrl(ORG, USER, 'production');
+    const parsed = new URL(urlStr);
+    const state = parsed.searchParams.get('state')!;
+
+    await expect(svc.completeCallback('code', state)).rejects.toMatchObject({
+      response: { code: 'RINGCENTRAL_OAUTH_IDENTITY_FAILED' },
+    });
+  });
 });

@@ -290,8 +290,18 @@ export class RingcentralOauthService extends AuthCodeOauthBaseService<Ringcentra
     }
 
     const extensionId = String(ext.id);
-    const accountId = typeof ext.account === 'object' && ext.account !== null && ext.account.id !== undefined ? String(ext.account.id) : '';
 
+    // account.id is required — the runner uses it to route the per-account API
+    // base URL. An empty accountId silently creates a malformed ConnectorInstance
+    // that passes test-connection but fails at flow-run time (svc-14-F6).
+    if (typeof ext.account !== 'object' || ext.account === null || ext.account.id === undefined || ext.account.id === null) {
+      throw new BadRequestException({
+        code: 'RINGCENTRAL_OAUTH_IDENTITY_FAILED',
+        message: 'RingCentral /extension/~ did not return an account id.',
+      });
+    }
+
+    const accountId = String(ext.account.id);
     return { accountId, extensionId };
   }
 
