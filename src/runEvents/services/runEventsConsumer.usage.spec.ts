@@ -236,6 +236,65 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
     );
   });
 
+  it('vertex-failed-handled WITH usage is metered to token-svc (42-F1)', async () => {
+    // A vertex whose error was caught by an error-edge still records LLM usage
+    // before it threw. That usage rides the vertex-failed-handled event and
+    // must be forwarded to token-svc identically to vertex-failed — otherwise
+    // the tokens are billed to nobody.
+    pricingCache.lookup.mockReturnValue({ inputPerMtok: 3.0, outputPerMtok: 15.0 });
+    tokenSvcClient.recordUsageAdmin.mockResolvedValue({ id: 'evt-handled', replayed: false, costCents: '5', costUsd: '$0.05' });
+
+    const event: RunEvent = {
+      type: 'vertex-failed-handled',
+      runId: 'fr-h',
+      vertexId: 'v-handled',
+      ts: '2026-05-21T00:00:00Z',
+      error: { errorType: 'EngineError', code: null, message: 'caught', retryable: false, userMessage: null },
+      usage: [{ inputTokens: 100, outputTokens: 200, provider: 'anthropic', model: 'claude-sonnet-4-6' }],
+      category: 'terminal',
+    };
+    const [id, fields] = makeEntry(event);
+    await consumer.processEntry(id, fields);
+
+    expect(tokenSvcClient.recordUsageAdmin).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orgId: 'org-123',
+        llm: 'anthropic',
+        model: 'claude-sonnet-4-6',
+        inputTokens: '100',
+        outputTokens: '200',
+        idempotencyKey: `fr-h:v-handled:${EVENT_SEQ}`,
+        metadata: { flowRunId: 'fr-h', vertexId: 'v-handled' },
+      }),
+    );
+    // costMicros = 100*3 + 200*15 = 3300 micros, with the minted event id.
+    expect(results.upsertFromEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'vertex-failed-handled', runId: 'fr-h' }),
+      EVENT_SEQ,
+      expect.objectContaining({ costMicros: 3300n, usageEventId: 'evt-handled' }),
+    );
+    expect(redis.xack).toHaveBeenCalledWith(expect.any(String), expect.any(String), id);
+  });
+
+  it('vertex-failed-handled WITHOUT usage does not call token-svc (42-F1)', async () => {
+    const event: RunEvent = {
+      type: 'vertex-failed-handled',
+      runId: 'fr-h2',
+      vertexId: 'v-handled-2',
+      ts: '2026-05-21T00:00:00Z',
+      error: { errorType: 'EngineError', code: null, message: 'caught', retryable: false, userMessage: null },
+      category: 'terminal',
+    };
+    const [id, fields] = makeEntry(event);
+    await consumer.processEntry(id, fields);
+
+    expect(pricingCache.lookup).not.toHaveBeenCalled();
+    expect(tokenSvcClient.recordUsageAdmin).not.toHaveBeenCalled();
+    // usage argument (3rd) is undefined — no metering row.
+    const call = results.upsertFromEvent.mock.calls[0];
+    expect(call[2]).toBeUndefined();
+  });
+
   it('STT record forwards durationSec to token-svc and costs by audio-second locally', async () => {
     // whisper-1 local rate: 100 micros/sec (audioSecondMicros). 600s → 60000 micros.
     pricingCache.lookup.mockReturnValue({ inputPerMtok: 0, outputPerMtok: 0, audioSecondMicros: 100 });

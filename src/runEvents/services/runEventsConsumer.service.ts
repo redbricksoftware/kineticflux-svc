@@ -190,13 +190,16 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
     try {
       const eventSeq = parseEventSeqFromStreamId(id);
       // Branch on whether the event carries LLM usage data. Supported on
-      // vertex-built and vertex-failed (spec §6.4). `usage` is a LIST — one
-      // record per distinct billable provider/model call on the vertex (e.g.
-      // RAG: an embedding model then a chat model). Each record bills as its own
-      // token-svc line item; the persisted per-vertex row stores the aggregate.
+      // vertex-built, vertex-failed, and vertex-failed-handled (spec §6.4 +
+      // 42-F1). `usage` is a LIST — one record per distinct billable
+      // provider/model call on the vertex (e.g. RAG: an embedding model then a
+      // chat model). Each record bills as its own token-svc line item; the
+      // persisted per-vertex row stores the aggregate. The handled-error path
+      // (vertex-failed-handled) is metered identically so tokens spent by a
+      // vertex whose error was caught by an error-edge are not billed to nobody.
       const usageEvent = event as RunEvent & { usage?: LlmUsageWireDTO[]; vertexId?: string };
       const usageRecords = usageEvent.usage;
-      const hasUsage = (event.type === 'vertex-built' || event.type === 'vertex-failed') && Array.isArray(usageRecords) && usageRecords.length > 0 && this.isCostTrackingEnabled();
+      const hasUsage = (event.type === 'vertex-built' || event.type === 'vertex-failed' || event.type === 'vertex-failed-handled') && Array.isArray(usageRecords) && usageRecords.length > 0 && this.isCostTrackingEnabled();
 
       let usageResult: UsageResultInput | undefined;
       if (hasUsage && usageRecords && usageEvent.vertexId) {
