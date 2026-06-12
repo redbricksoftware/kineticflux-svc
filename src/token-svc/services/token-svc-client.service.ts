@@ -15,6 +15,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import axios, { AxiosError, AxiosInstance, AxiosResponse } from 'axios';
 import http from 'node:http';
+import https from 'node:https';
 import type { Readable } from 'node:stream';
 import type { PostAdminUsageDTO } from '../dto/index.js';
 import type { PostConnectorUsageDTO } from '@kineticflux/shared-dto/token-svc/postConnectorUsage.dto';
@@ -86,19 +87,22 @@ export class TokenSvcClientService implements OnModuleDestroy {
     const baseURL = this.config.get<string>('TOKEN_SVC_BASE_URL');
     if (!baseURL) throw new Error('TOKEN_SVC_BASE_URL is required');
     const timeoutRaw = this.config.get<string>('TOKEN_SVC_TIMEOUT_MS') ?? '10000';
+    // svc-34-F5: configure keep-alive for BOTH http and https so connection
+    // pooling works regardless of the TOKEN_SVC_BASE_URL scheme.
     this.client = axios.create({
       baseURL,
       timeout: Number(timeoutRaw),
       validateStatus: (status) => status >= 200 && status < 500,
       httpAgent: new http.Agent({ keepAlive: true }),
+      httpsAgent: new https.Agent({ keepAlive: true }),
     });
   }
 
   adminGet<T = unknown>(path: string, params?: Record<string, unknown>): Promise<T> {
     return this.run<T>('GET', path, { params, headers: this.adminHeaders() });
   }
-  adminPost<T = unknown>(path: string, body?: unknown, params?: Record<string, unknown>): Promise<T> {
-    return this.run<T>('POST', path, { data: body, params, headers: this.adminHeaders() });
+  adminPost<T = unknown>(path: string, body?: unknown, params?: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+    return this.run<T>('POST', path, { data: body, params, headers: this.adminHeaders(), signal });
   }
   adminPatch<T = unknown>(path: string, body?: unknown): Promise<T> {
     return this.run<T>('PATCH', path, { data: body, headers: this.adminHeaders() });
@@ -119,8 +123,8 @@ export class TokenSvcClientService implements OnModuleDestroy {
    * caps BEFORE an LLM call, closing the check-then-use race. token-svc applies
    * the decrement atomically (Redis DECRBY or `UPDATE ... WHERE remaining >= amount`).
    */
-  reserveBudget(orgId: string, estimatedCostCents: string): Promise<ReserveBudgetResponse> {
-    return this.adminPost<ReserveBudgetResponse>(`/v1/admin/organizations/${orgId}/budget/reserve`, { estimatedCostCents });
+  reserveBudget(orgId: string, estimatedCostCents: string, signal?: AbortSignal): Promise<ReserveBudgetResponse> {
+    return this.adminPost<ReserveBudgetResponse>(`/v1/admin/organizations/${orgId}/budget/reserve`, { estimatedCostCents }, undefined, signal);
   }
 
   /**
@@ -175,7 +179,7 @@ export class TokenSvcClientService implements OnModuleDestroy {
     return { Authorization: `Bearer ${orgKey}` };
   }
 
-  private async run<T>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, cfg: { data?: unknown; params?: Record<string, unknown>; headers: Record<string, string> }): Promise<T> {
+  private async run<T>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, cfg: { data?: unknown; params?: Record<string, unknown>; headers: Record<string, string>; signal?: AbortSignal }): Promise<T> {
     try {
       const res = await this.client.request<T>({ method, url: path, ...cfg });
       if (res.status >= 400) throw this.fromUpstream(res, path);
@@ -232,6 +236,8 @@ export class TokenSvcClientService implements OnModuleDestroy {
   }
 
   onModuleDestroy(): void {
+    // svc-34-F5: destroy both agents so the process can exit cleanly in https deployments.
     (this.client.defaults.httpAgent as http.Agent)?.destroy();
+    (this.client.defaults.httpsAgent as https.Agent)?.destroy();
   }
 }

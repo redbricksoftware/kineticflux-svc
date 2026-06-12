@@ -154,7 +154,9 @@ describe('BudgetGate', () => {
       tokenSvc.reserveBudget.mockResolvedValueOnce({ ...RESERVE_OK, warningTriggered: true });
       const r = await gate.reserve('org-1', '250');
       expect(r).toEqual({ reservationId: 'res-1', warningTriggered: true });
-      expect(tokenSvc.reserveBudget).toHaveBeenCalledWith('org-1', '250');
+      // svc-09-F3: reserve() now passes an AbortSignal as the third arg so the
+      // losing race() branch can cancel the in-flight request.
+      expect(tokenSvc.reserveBudget).toHaveBeenCalledWith('org-1', '250', expect.any(AbortSignal));
     });
 
     it('unconfigured org → proceed with null reservationId (nothing to release)', async () => {

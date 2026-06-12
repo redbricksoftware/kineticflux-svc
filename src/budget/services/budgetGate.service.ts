@@ -50,8 +50,17 @@ export class BudgetGate {
    * atomicity guarantee (see ASMISC-2).
    */
   async verdict(orgId: string): Promise<BudgetVerdictDTO | null> {
+    // svc-09-F3: pass an AbortController so race() can cancel the in-flight
+    // request when the 2s timeout wins, rather than letting it run for up to
+    // the full 10s axios default.
+    const ac = new AbortController();
     try {
-      return await this.race(this.tokenSvc.adminPost<BudgetVerdictDTO>(`/v1/admin/organizations/${orgId}/budget/check`, {}), BUDGET_CHECK_TIMEOUT_MS, 'budget/check');
+      return await this.race(
+        this.tokenSvc.adminPost<BudgetVerdictDTO>(`/v1/admin/organizations/${orgId}/budget/check`, {}, undefined, ac.signal),
+        BUDGET_CHECK_TIMEOUT_MS,
+        'budget/check',
+        ac,
+      );
     } catch (err) {
       this.log.warn(`budget-check failed orgId=${orgId} err=${String(err)} — allowing (fail-open)`);
       return null;
@@ -79,8 +88,11 @@ export class BudgetGate {
    */
   async reserve(orgId: string, estimatedCostCents: string): Promise<BudgetReservation> {
     let res: ReserveBudgetResponse;
+    // svc-09-F3: AbortController so the losing race() branch cancels the
+    // in-flight token-svc request instead of letting it run for up to 10s.
+    const ac = new AbortController();
     try {
-      res = await this.race(this.tokenSvc.reserveBudget(orgId, estimatedCostCents), BUDGET_CHECK_TIMEOUT_MS, 'budget/reserve');
+      res = await this.race(this.tokenSvc.reserveBudget(orgId, estimatedCostCents, ac.signal), BUDGET_CHECK_TIMEOUT_MS, 'budget/reserve', ac);
     } catch (err) {
       this.log.warn(`budget-reserve failed orgId=${orgId} err=${String(err)} — allowing (fail-open)`);
       return { reservationId: null, warningTriggered: false };
@@ -153,10 +165,21 @@ export class BudgetGate {
     return cfg ? extractCaps(cfg) : { day: null, week: null, month: null, year: null };
   }
 
-  private async race<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  /**
+   * Race `p` against a `ms` timeout.
+   *
+   * svc-09-F3: when `ac` is supplied and the timeout wins, `ac.abort()` is
+   * called so the underlying token-svc request is cancelled immediately rather
+   * than idling for the full axios default (10s). The abort is a no-op when `p`
+   * resolves first (the finally still fires, but AbortController ignores it).
+   */
+  private async race<T>(p: Promise<T>, ms: number, label: string, ac?: AbortController): Promise<T> {
     let to: NodeJS.Timeout;
     const timeout = new Promise<never>((_, reject) => {
-      to = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+      to = setTimeout(() => {
+        ac?.abort();
+        reject(new Error(`${label} timed out after ${ms}ms`));
+      }, ms);
     });
     try {
       return await Promise.race([p, timeout]);
