@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { GoneException, UnauthorizedException } from '@nestjs/common';
+import { GoneException, HttpStatus, UnauthorizedException } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import type { Request } from 'express';
 import { Trigger, RunTriggerENUM, TriggerKindENUM, StandardFields, Organization, Flow } from '@kineticflux/shared-dto';
@@ -11,6 +11,7 @@ import { SecretRefService } from '../../secretRefs/services/secretRef.service.js
 import { RunsEnqueueService, type EnqueueRunInput } from '../../runs/services/runsEnqueue.service.js';
 import { WebhookRateLimitGuard } from '../../triggers/guards/webhook-rate-limit.guard.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
+import { IS_PUBLIC_KEY } from '../../auth/decorators/public.decorator.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -348,6 +349,20 @@ describe('ZendeskEventsTriggerController', () => {
   describe('route metadata', () => {
     it('controller is defined', () => {
       expect(controller).toBeDefined();
+    });
+
+    it('@Public() is applied to the controller — exempts from global AccessTokenGuard', () => {
+      // IS_PUBLIC_KEY is the metadata key set by @Public(). The ingress route
+      // is unauthenticated (HMAC-only), so this guard exemption is critical.
+      const isPublic = Reflect.getMetadata(IS_PUBLIC_KEY, ZendeskEventsTriggerController);
+      expect(isPublic).toBe(true);
+    });
+
+    it('ingress method has @HttpCode(204) — successful deliveries respond with NO_CONTENT', () => {
+      // Verify @HttpCode(HttpStatus.NO_CONTENT) so that a future change that
+      // accidentally removes it (defaulting to 200) is caught here.
+      const httpCode = Reflect.getMetadata('__httpCode__', ZendeskEventsTriggerController.prototype.ingress);
+      expect(httpCode).toBe(HttpStatus.NO_CONTENT);
     });
   });
 });
