@@ -72,8 +72,13 @@ export class AppRoleTokenProvider implements VaultTokenProvider {
       body: JSON.stringify({ role_id: this.config.roleId, secret_id: secretId }),
     });
     if (!res.ok) {
-      const body = await res.text().catch(() => '');
-      throw new Error(`Vault AppRole login failed (${res.status}): ${body}`);
+      // svc-33-F5: truncate the response body before embedding it in the thrown
+      // Error so that an unexpected Vault proxy response cannot flood error logs
+      // or leak surprising upstream content.  The status code is the actionable
+      // signal; the excerpt is for debugging.
+      const rawBody = await res.text().catch(() => '');
+      const excerpt = rawBody.slice(0, 200);
+      throw new Error(`Vault AppRole login failed (${res.status}): ${excerpt}`);
     }
     const json = (await res.json()) as { auth: { client_token: string; lease_duration: number } };
     this.currentToken = json.auth.client_token;

@@ -94,6 +94,30 @@ describe('SecretAccessLogService', () => {
     await new Promise((r) => setImmediate(r));
   });
 
+  // svc-32-F5: the "swallows errors" test only asserts no throw; it gives no
+  // guarantee that the failure is observable.  Assert the error-level log is
+  // emitted with meaningful fields so audit-write failures remain detectable
+  // and future changes that silently drop the log will be caught.
+  it('record() logs at ERROR level when insert fails — failure is observable', async () => {
+    const logErrorSpy = jest.spyOn((svc as unknown as { logger: { error: jest.Mock } }).logger, 'error').mockImplementation(() => {});
+    repo.insert.mockRejectedValueOnce(new Error('connection refused'));
+    svc.record({
+      organizationId: 'org-99',
+      actorType: SecretAccessActorTypeENUM.USER,
+      actorId: 'u-99',
+      action: SecretAccessActionENUM.READ,
+      source: SecretAccessSourceENUM.SVC,
+      succeeded: false,
+      ts: new Date(),
+    });
+    await new Promise((r) => setImmediate(r));
+    expect(logErrorSpy).toHaveBeenCalledWith(
+      expect.stringContaining('audit entry dropped'),
+      expect.objectContaining({ action: 'READ', succeeded: false }),
+    );
+    logErrorSpy.mockRestore();
+  });
+
   it('pruneOlderThan returns the affected row count', async () => {
     const removed = await svc.pruneOlderThan(365);
     expect(removed).toBe(5);

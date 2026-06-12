@@ -1,3 +1,10 @@
+// svc-33-F4: use the structured project logger instead of console.log so vault
+// boot messages flow through the pino pipeline with log-level metadata and
+// redaction, and are visible in structured log aggregators.
+import { Logger } from '@nestjs/common';
+
+const logger = new Logger('VaultStartup');
+
 export function assertVaultProductionConfig(): void {
   if (process.env.NODE_ENV !== 'production') return;
 
@@ -20,8 +27,8 @@ export function logVaultAuthMethod(): void {
   const method = (process.env.VAULT_AUTH_METHOD ?? 'token').toLowerCase();
   const dev = process.env.NODE_ENV !== 'production';
   if (method === 'approle') {
-    console.log(`[vault] auth method: AppRole (production-grade)`);
+    logger.log('auth method: AppRole (production-grade)');
   } else if (dev) {
-    console.log(`[vault] auth method: VAULT_TOKEN (dev mode)`);
+    logger.log('auth method: VAULT_TOKEN (dev mode)');
   }
 }
