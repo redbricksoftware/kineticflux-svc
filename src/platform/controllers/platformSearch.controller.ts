@@ -32,7 +32,8 @@ export class PlatformSearchController {
   @Get()
   @ApiOperation({ summary: 'Global cross-org search (UUID / email / external-org-id exact + trigram free-text)' })
   async search(@Query('q') q: string, @Query('limit') limit: string | undefined, @Req() req: PlatformRequest) {
-    const out = await this.svc.search(q, limit ? Number(limit) : undefined);
+    // Pass the raw string through; service normalises / clamps the value (svc-29-F3 / XC-dos-limits-F6).
+    const out = await this.svc.search(q, limit !== undefined ? Number(limit) : undefined);
 
     // Audit, but degrade quietly if it fails — search is a read, not a mutation.
     try {

@@ -44,8 +44,22 @@ const EXT_ORG_RE = /^[A-Z0-9\-_]{1,128}$/;
 export class PlatformSearchService {
   constructor(@InjectDataSource('read') private readonly ds: DataSource) {}
 
-  async search(q: string, limit = 20): Promise<PlatformSearchListDTO> {
-    const trimmed = q.trim();
+  /**
+   * Max rows returned from freeText(). Kept deliberately low: the query
+   * fans across 4 tables with trigram scans — a huge limit is a DB hammer.
+   * Each inner branch is already capped at LIMIT 5; the outer cap governs how
+   * many of those 20 candidates are returned to the caller.
+   * XC-dos-limits-F6 / svc-29-F3: clamp at this boundary so NaN or a huge
+   * caller-supplied value can never reach the SQL LIMIT bind.
+   */
+  static readonly MAX_LIMIT = 100;
+  static readonly DEFAULT_LIMIT = 20;
+
+  async search(q: string, limitArg?: number): Promise<PlatformSearchListDTO> {
+    // Coerce NaN → default, then clamp to [1, MAX_LIMIT].
+    const raw = Number.isFinite(limitArg as number) ? (limitArg as number) : PlatformSearchService.DEFAULT_LIMIT;
+    const limit = Math.max(1, Math.min(PlatformSearchService.MAX_LIMIT, Math.floor(raw)));
+    const trimmed = (q ?? '').trim();
 
     if (UUID_RE.test(trimmed)) {
       const items = await this.uuidExact(trimmed);
