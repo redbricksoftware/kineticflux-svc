@@ -4,7 +4,16 @@ export class AddAssistUserConfig1780235880000 implements MigrationInterface {
   name = 'AddAssistUserConfig1780235880000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`CREATE TYPE "public"."assist_user_configs_provider_enum" AS ENUM ('ANTHROPIC', 'OLLAMA')`);
+    // svc-21-F5: guard the CREATE TYPE with an existence check so a partial
+    // re-apply (e.g. after a failed migration run that already committed this
+    // type) does not error.  Matches the pattern in 1780235876000-Conversations.
+    await queryRunner.query(`
+      DO $$ BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'assist_user_configs_provider_enum') THEN
+          CREATE TYPE "public"."assist_user_configs_provider_enum" AS ENUM ('ANTHROPIC', 'OLLAMA');
+        END IF;
+      END $$;
+    `);
     await queryRunner.query(`
       CREATE TABLE IF NOT EXISTS "assist_user_configs" (
         "id" uuid NOT NULL DEFAULT uuidv7(),

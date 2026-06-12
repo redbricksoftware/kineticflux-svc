@@ -1,4 +1,4 @@
-import { Body, Controller, Param, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
@@ -39,7 +39,7 @@ export class InternalResolveSecretsController {
       'for cloud runners req.runner.boundOrganizationId may be null.',
   })
   @ApiParam({ name: 'runId', type: String, format: 'uuid', description: 'Flow run id.' })
-  async resolveSecrets(@Param('runId') runId: string, @Body() dto: ResolveSecretsDTO, @Req() req: Request): Promise<{ secrets: Record<string, string> }> {
+  async resolveSecrets(@Param('runId', ParseUUIDPipe) runId: string, @Body() dto: ResolveSecretsDTO, @Req() req: Request): Promise<{ secrets: Record<string, string> }> {
     const runner = (req as unknown as { runner?: { boundOrganizationId?: string | null } }).runner ?? {};
     return this.orgVaultService.resolveSecretsForRun(runId, dto.secretRefIds, runner);
   }
