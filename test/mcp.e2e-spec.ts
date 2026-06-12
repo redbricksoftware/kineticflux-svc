@@ -113,18 +113,32 @@ describe('MCP /mcp (e2e)', () => {
         const list = await client.listTools();
         const names = list.tools.map((t: { name: string }) => t.name).sort();
 
-        // Set membership rather than exact equality: the catalog/connector
-        // surface grows as new read tools land (e.g. get_credential_schema,
-        // list_connector_instances). Pinning to a hardcoded array drifts and
-        // adds a no-op chore to every new tool PR.
-        expect(names).toEqual(expect.arrayContaining(['get_component_schema', 'get_template_instructions', 'list_categories', 'list_compatible_outputs', 'list_user_variables', 'search_components']));
+        // svc-39-F11: exact allowlist check — not just arrayContaining which
+        // cannot catch an accidentally-exposed new mutation/form tool.
+        // The authoritative list is every tool with mcpReadOnly:true in
+        // svc/src/assist/tools/ at the time this test was written.
+        // When a new read-only tool is deliberately added, add it here too.
+        const expectedMcpReadOnlyTools = [
+          'get_component_schema',
+          'get_credential_schema',
+          'get_run_error',
+          'get_run_status',
+          'get_template_instructions',
+          'get_vertex_output',
+          'list_categories',
+          'list_compatible_outputs',
+          'list_connector_instances',
+          'list_runs',
+          'list_triggers',
+          'list_user_variables',
+          'search_components',
+          'wait_for_run',
+        ].sort();
 
-        // Mutation tools must NOT appear
-        expect(names).not.toContain('add_node');
-        expect(names).not.toContain('add_edge');
-        expect(names).not.toContain('set_field_value');
-        expect(names).not.toContain('apply_template');
-        expect(names).not.toContain('request_user_input');
+        // Length check catches both missing tools and unexpected extra tools.
+        expect(names).toHaveLength(expectedMcpReadOnlyTools.length);
+        // Member check confirms no rename or typo drift.
+        expect(names).toEqual(expectedMcpReadOnlyTools);
       } finally {
         await client.close();
       }

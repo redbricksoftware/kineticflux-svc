@@ -65,8 +65,12 @@ describe('Platform impersonation — elevation flow (e2e)', () => {
     await ds.query(`DELETE FROM impersonation_sessions WHERE "adminUserId" = $1`, [admin.user.userId]);
     await ds.query(`DELETE FROM platform_audit_logs WHERE "actorUserId" = $1`, [admin.user.userId]);
     await ds.query(`DELETE FROM platform_event_logs WHERE "actorUserId" = $1`, [admin.user.userId]);
-    // Clean up flows created during impersonation (flow_versions has FK to users).
-    await ds.query(`DELETE FROM flow_versions WHERE "createdByUserId" = $1`, [target.user.userId]);
+    // Clean up flows created during impersonation. The flow controller uses
+    // req.user.sub (the ADMIN's JWT sub) as createdByUserId, even during
+    // impersonation — so clean by admin.user.userId, not target.user.userId.
+    // See the sibling history suite (platform-impersonation-history.e2e-spec.ts)
+    // for the authoritative comment on this behaviour (svc-39-F12).
+    await ds.query(`DELETE FROM flow_versions WHERE "createdByUserId" = $1`, [admin.user.userId]);
     await ds.query(`DELETE FROM flows WHERE "organizationId" = $1 AND name IN ('no-elevation flow', 'short-reason flow', 'elevated-write flow')`, [seeded.orgs[0].organizationId]);
     await Promise.all(membershipsToClean.map((id) => ds.getRepository(RoleMembership).delete({ roleMembershipId: id })));
     await Promise.all(usersToClean.map((id) => ds.getRepository(User).delete({ userId: id })));
