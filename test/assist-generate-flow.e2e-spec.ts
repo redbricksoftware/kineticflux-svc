@@ -50,6 +50,43 @@ import { FakeAnthropic, toolUse, textDelta, stop } from './helpers/anthropic-moc
 const WEBHOOK_ID = 'generic.webhook_trigger';
 const LOGGER_ID = 'core.logger';
 
+/**
+ * Parse the generate_flow tool result from an SSE response body.
+ *
+ * The SSE wire format (from AssistStreamService.createSseSink) is:
+ *   event: tool-result\n
+ *   data: {"type":"tool-result","messageId":"...","callId":"...","result":{...}}\n\n
+ *
+ * We scan the text body for a `data:` line that follows an `event: tool-result`
+ * line and return the parsed `result` field.
+ */
+interface GenerateFlowResult {
+  appliedVertexCount: number;
+  appliedEdgeCount: number;
+  setupChecklist: Array<{ componentId: string; vertexId: string; missingInputs: string[] }>;
+}
+
+function extractGenerateFlowResult(sseText: string): GenerateFlowResult | null {
+  const lines = sseText.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (line === 'event: tool-result') {
+      for (let j = i + 1; j < lines.length; j++) {
+        const dataLine = lines[j].trim();
+        if (dataLine.startsWith('data: ')) {
+          const payload = JSON.parse(dataLine.slice('data: '.length)) as {
+            type: string;
+            result: GenerateFlowResult;
+          };
+          return payload.result;
+        }
+        if (dataLine !== '') break; // unexpected non-data line
+      }
+    }
+  }
+  return null;
+}
+
 /** Plan: one trigger + one logger node, one edge from webhook.body → logger.data. */
 const TWO_NODE_PLAN = {
   nodes: [
@@ -189,12 +226,16 @@ describe('Assist generate_flow tool (e2e)', () => {
       expect(ids).toContain(edge.target);
       expect(edge.source).not.toBe(edge.target);
 
-      // setupChecklist: core.logger has no required secret/connector inputs.
-      // Extract the tool result from the SSE stream to confirm the payload shape.
-      // The SSE stream carries "event: tool-result" blocks; but since FakeAnthropic
-      // swallows the result internally, the reliable assertion is via the DB graph
-      // (done above). Additionally verify the turn included the tool-complete path
-      // by checking the text delta was emitted.
+      // setupChecklist: core.logger has no required secret/connector inputs,
+      // so the tool result must carry an empty setupChecklist array.
+      // Extract the result from the "event: tool-result" SSE block.
+      const toolResult = extractGenerateFlowResult(turn.text);
+      expect(toolResult).not.toBeNull();
+      expect(toolResult!.setupChecklist).toEqual([]);
+      expect(toolResult!.appliedVertexCount).toBe(2);
+      expect(toolResult!.appliedEdgeCount).toBe(1);
+
+      // Text delta was echoed through the stream.
       expect(turn.text).toContain('Done! I built your webhook+logger flow.');
     });
   });

@@ -5,12 +5,20 @@
  *  1. 401 — no Authorization header (InternalRunnerGuard rejects).
  *  2. 401 — wrong bearer token.
  *  3. 204 — valid body with correct token.
- *  4. 400 — reserved event name prefix (platform.eventLog.*).
- *  5. 400 — event name that does not match the dotted-lowercase regex.
+ *  4. 400 — event name with uppercase letters (fails dotted-lowercase regex).
+ *  5. 400 — event name that does not match the dotted-lowercase regex
+ *           (single segment, four segments).
  *  6. 400 — occurredAt clock skew > 5 minutes in the future.
  *  7. 400 — occurredAt clock skew > 5 minutes in the past.
  *  8. 400 — missing required field (payload).
  *  9. Ingest-then-read: event recorded by POST appears in GET /platform/event-log.
+ *
+ * Note on EVENT_NAME_RESERVED (platform.eventLog.*):
+ *   This guard cannot be exercised at e2e level: the @Matches(EVENT_NAME_REGEX)
+ *   decorator already rejects any event name containing uppercase letters, so
+ *   'platform.eventLog.*' names (capital 'L') fail the regex before the guard
+ *   fires. The recursion guard is covered by the controller unit spec:
+ *   src/platform/controllers/internalPlatformEvent.controller.spec.ts.
  *
  * Guard behaviour note:
  *   InternalRunnerGuard reads process.env['SVC_INTERNAL_TOKEN'] lazily on
@@ -49,8 +57,12 @@ describe('POST /internal/platform-event (e2e)', () => {
   let app: INestApplication;
   let ds: DataSource;
   let seeded: SeededMultiOrg;
+  let originalSvcInternalToken: string | undefined;
 
   beforeAll(async () => {
+    // Capture before overriding so afterAll can restore the previous value.
+    originalSvcInternalToken = process.env['SVC_INTERNAL_TOKEN'];
+
     // Must be set BEFORE AppModule compiles so InternalRunnerGuard picks it up
     // on the first request. (Guard re-reads env per-request so this is also
     // safe to set after compilation — doing it before is the safest order.)
@@ -77,6 +89,13 @@ describe('POST /internal/platform-event (e2e)', () => {
   });
 
   afterAll(async () => {
+    // Restore SVC_INTERNAL_TOKEN to whatever it was before this suite ran.
+    if (originalSvcInternalToken === undefined) {
+      delete process.env['SVC_INTERNAL_TOKEN'];
+    } else {
+      process.env['SVC_INTERNAL_TOKEN'] = originalSvcInternalToken;
+    }
+
     // Clean up any platform_event_logs rows written by this suite.
     await ds.query(`DELETE FROM platform_event_logs WHERE "eventName" = 'token.budget.exceeded'`).catch(() => {
       /* best-effort */
