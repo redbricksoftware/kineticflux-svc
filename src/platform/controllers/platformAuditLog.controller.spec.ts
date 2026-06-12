@@ -29,12 +29,24 @@ describe('PlatformAuditLogController', () => {
   it('GET /platform/audit-log passes defaults to the service', async () => {
     svc.listAuditLog.mockResolvedValue({ items: [], nextCursor: null });
     await ctrl.list({}, fakeReq);
-    expect(svc.listAuditLog).toHaveBeenCalledWith({ limit: 50, cursor: null, actorUserId: undefined, targetOrgId: undefined, action: undefined });
+    // svc-23-F5: impersonationSessionId must be explicitly included in the
+    // expected args; omitting it meant the pass-through was never actually
+    // asserted (jest treats absent === undefined, masking regressions).
+    expect(svc.listAuditLog).toHaveBeenCalledWith({ limit: 50, cursor: null, actorUserId: undefined, targetOrgId: undefined, action: undefined, impersonationSessionId: undefined });
   });
 
   it('GET /platform/audit-log applies filters', async () => {
     svc.listAuditLog.mockResolvedValue({ items: [], nextCursor: null });
     await ctrl.list({ limit: 25, cursor: 'c1', actorUserId: 'u9', targetOrgId: 'o9', action: 'platform.foo' }, fakeReq);
-    expect(svc.listAuditLog).toHaveBeenCalledWith({ limit: 25, cursor: 'c1', actorUserId: 'u9', targetOrgId: 'o9', action: 'platform.foo' });
+    expect(svc.listAuditLog).toHaveBeenCalledWith({ limit: 25, cursor: 'c1', actorUserId: 'u9', targetOrgId: 'o9', action: 'platform.foo', impersonationSessionId: undefined });
+  });
+
+  it('forwards impersonationSessionId filter to the service (svc-23-F5)', async () => {
+    svc.listAuditLog.mockResolvedValue({ items: [], nextCursor: null });
+    const sessionId = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
+    await ctrl.list({ impersonationSessionId: sessionId }, fakeReq);
+    expect(svc.listAuditLog).toHaveBeenCalledWith(
+      expect.objectContaining({ impersonationSessionId: sessionId }),
+    );
   });
 });

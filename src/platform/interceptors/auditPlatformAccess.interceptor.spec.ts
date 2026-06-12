@@ -1,7 +1,9 @@
 import { Test } from '@nestjs/testing';
 import { Reflector } from '@nestjs/core';
+import { getRepositoryToken } from '@nestjs/typeorm';
 import { CallHandler, ExecutionContext } from '@nestjs/common';
 import { of } from 'rxjs';
+import { RoleMembership } from '@kineticflux/shared-dto';
 import { AuditPlatformAccessInterceptor } from './auditPlatformAccess.interceptor.js';
 import { PlatformAuditLogService } from '../services/platformAuditLog.service.js';
 import type { AuditPlatformAccessOptions } from '../decorators/auditPlatformAccess.decorator.js';
@@ -25,16 +27,25 @@ describe('AuditPlatformAccessInterceptor — three-bucket model', () => {
   let interceptor: AuditPlatformAccessInterceptor;
   let audit: { auditPlatformAction: jest.Mock };
   let reflector: Reflector;
+  let membershipsRepo: { findOne: jest.Mock };
 
   beforeEach(async () => {
     audit = { auditPlatformAction: jest.fn().mockResolvedValue(undefined) };
+    membershipsRepo = { findOne: jest.fn().mockResolvedValue(null) };
     reflector = new Reflector();
     // P2: Reflector.get expects a `Type | Function` target. The test passes a
     // DecoratorHandler object (not a real function) so the mock reads __decoratorOpts
     // from it. Accept `unknown` for the handler param and cast inside.
     jest.spyOn(reflector, 'get').mockImplementation((_key: unknown, handler: unknown) => (handler as DecoratorHandler).__decoratorOpts ?? undefined);
+    // Provide the RoleMembership read-replica repo that the interceptor now
+    // injects for the resolveAdminRole() helper (svc-26-F3 fix).
     const mod = await Test.createTestingModule({
-      providers: [AuditPlatformAccessInterceptor, { provide: Reflector, useValue: reflector }, { provide: PlatformAuditLogService, useValue: audit }],
+      providers: [
+        AuditPlatformAccessInterceptor,
+        { provide: Reflector, useValue: reflector },
+        { provide: PlatformAuditLogService, useValue: audit },
+        { provide: getRepositoryToken(RoleMembership, 'read'), useValue: membershipsRepo },
+      ],
     }).compile();
     interceptor = mod.get(AuditPlatformAccessInterceptor);
   });
@@ -129,6 +140,31 @@ describe('AuditPlatformAccessInterceptor — three-bucket model', () => {
         targetOrgId: 'o3',
         impersonationSessionId: null,
       }),
+    );
+  });
+
+  it('svc-26-F3: resolves SUPER_ADMIN role from RoleMembership when req.platformRole is absent', async () => {
+    // Simulate an impersonation on a non-platform route where PlatformAdminGuard
+    // has not run — req.platformRole is undefined. The interceptor must look up
+    // the real role from RoleMembership instead of defaulting to PLATFORM_ADMIN.
+    membershipsRepo.findOne.mockResolvedValueOnce({ role: { roleENUM: 'SUPER_ADMIN' } });
+    const ctx = makeCtx(
+      {
+        impersonation: { sessionId: 's3', adminUserId: 'admin-super', effectiveUserId: 'u', effectiveOrgId: 'o4' },
+        user: { sub: 'admin-super' },
+        // platformRole intentionally absent (undefined) — non-platform route
+        query: {},
+        params: {},
+        method: 'GET',
+        path: '/organizations/o4/flows',
+        route: { path: '/organizations/:orgId/flows' },
+      },
+      null,
+    );
+    await runWith(ctx);
+    await new Promise((r) => setImmediate(r));
+    expect(audit.auditPlatformAction).toHaveBeenCalledWith(
+      expect.objectContaining({ actorRole: 'SUPER_ADMIN' }),
     );
   });
 });
