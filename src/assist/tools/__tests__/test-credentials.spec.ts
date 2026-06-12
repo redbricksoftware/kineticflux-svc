@@ -106,4 +106,42 @@ describe('test_credentials', () => {
     expect(validateAndRun).toHaveBeenCalledWith('sftp', expect.objectContaining({ port: 22 }));
     expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
   });
+
+  // svc-05-F4: the reason string must be scrubbed before returning to the model/SSE.
+  // A vendor error body can echo submitted credential values.
+  it('scrubs a secret-shaped value from the vendor reason string (svc-05-F4 / svc-06-F4)', async () => {
+    // A vendor adapter that echoes the submitted token in its error message.
+    const validateAndRun = jest.fn().mockResolvedValue({
+      status: CredentialTestStatusENUM.FAILED,
+      durationMs: 55,
+      reason: 'HTTP 401: invalid token AKIAIOSFODNN7EXAMPLE — please check credentials',
+    });
+    const ctx = buildCtx(validateAndRun);
+    const result = (await testCredentialsTool.handler({ vendor: 'aws', fields: { accessKeyId: 'AKIAIOSFODNN7EXAMPLE' } }, ctx)) as {
+      status: CredentialTestStatusENUM;
+      reason: string;
+    };
+    expect(result.status).toBe(CredentialTestStatusENUM.FAILED);
+    // The raw AKIA key must not appear in the returned reason.
+    expect(result.reason).not.toContain('AKIAIOSFODNN7EXAMPLE');
+  });
+
+  it('passes a safe vendor reason through unchanged', async () => {
+    const validateAndRun = jest.fn().mockResolvedValue({
+      status: CredentialTestStatusENUM.FAILED,
+      durationMs: 30,
+      reason: 'HTTP 401: invalid credentials — please verify your client ID',
+    });
+    const ctx = buildCtx(validateAndRun);
+    const result = (await testCredentialsTool.handler({ vendor: 'adp', fields: { clientId: 'abc' } }, ctx)) as { reason: string };
+    // Non-secret reason should pass through intact.
+    expect(result.reason).toContain('invalid credentials');
+  });
+
+  it('returns no reason field when vendor returns no reason', async () => {
+    const validateAndRun = jest.fn().mockResolvedValue({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 10 });
+    const ctx = buildCtx(validateAndRun);
+    const result = (await testCredentialsTool.handler({ vendor: 'adp', fields: { clientId: 'abc' } }, ctx)) as Record<string, unknown>;
+    expect(result).not.toHaveProperty('reason');
+  });
 });

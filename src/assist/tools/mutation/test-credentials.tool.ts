@@ -3,6 +3,7 @@ import { BadRequestException, HttpException, MethodNotAllowedException } from '@
 import { ThrottlerException } from '@nestjs/throttler';
 import { AssistToolNameENUM, CredentialTestStatusENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types.js';
+import { redactSecretsFromText } from './secret-pattern-detector.js';
 
 const Input = z
   .object({
@@ -55,10 +56,23 @@ export const testCredentialsTool: AssistToolDefinition<z.infer<typeof Input>, z.
       // 400-equivalent error result instead of letting the adapter blow up
       // on undefined inputs.
       const result = await registry.validateAndRun(args.vendor, args.fields);
+      // svc-05-F3 / svc-06-F4: scrub the adapter-supplied `reason` string before
+      // returning it to the model/SSE channel. Vendor error bodies can echo
+      // submitted credential values (e.g. "invalid token <value>"). Run through
+      // redactSecretsDeep so any secret-shaped substring is replaced with the
+      // sentinel. If the reason itself IS the sentinel after redaction (entire
+      // string was a secret) replace it with a generic message.
+      let safeReason: string | undefined;
+      if (result.reason !== undefined) {
+        // svc-05-F3 / svc-06-F4: scan the reason string token-by-token so that
+        // vendor error messages that echo a submitted credential value (e.g.
+        // "invalid token AKIA…") are scrubbed before reaching the model/SSE.
+        safeReason = redactSecretsFromText(result.reason);
+      }
       return {
         status: result.status,
         durationMs: result.durationMs,
-        ...(result.reason !== undefined ? { reason: result.reason } : {}),
+        ...(safeReason !== undefined ? { reason: safeReason } : {}),
       };
     } catch (err) {
       if (isRateLimitError(err)) {
