@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Body, Controller, Get, Logger, Param, ParseUUIDPipe, Post, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiBody, ApiConflictResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProduces, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
@@ -153,7 +154,10 @@ export class AssistController {
   })
   @ApiBadRequestResponse({ description: 'Body validation failed (e.g., neither or both of text/formSubmission supplied).' })
   async messages(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: StartAssistMessageDTO, @CurrentUser() user: RequestUser, @Req() req: Request, @Res() res: Response): Promise<void> {
-    const turnId = Math.random().toString(36).slice(2, 8);
+    // svc-03-F8: use a collision-resistant id for log correlation instead of
+    // Math.random() (6 base-36 chars → ~2bn combinations, plausible collision
+    // under load).  Slice UUID to 8 hex chars for compactness in log lines.
+    const turnId = randomUUID().replaceAll('-', '').slice(0, 8);
     this.logger.log(`[${turnId}] messages: start orgId=${orgId} flowId=${flowId} user=${user.sub} kind=${body.text ? 'text' : body.formSubmission ? 'formSubmission' : 'unknown'}`);
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');

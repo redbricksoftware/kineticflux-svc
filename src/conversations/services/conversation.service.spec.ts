@@ -7,6 +7,14 @@ import { ConversationService } from './conversation.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
 describe('ConversationService (unit)', () => {
+  /**
+   * svc-15-F7: these unit tests exercise wiring (emit, return shape) but cannot
+   * prove seq monotonicity under concurrent appends — the pessimistic_write lock
+   * and COALESCE(MAX(seq)) query are both mocked here.  The correctness invariant
+   * (contiguous non-colliding seqs under concurrent writers) requires an
+   * integration test against a real Postgres instance.  Until that integration
+   * test exists, this comment documents the known coverage gap.
+   */
   it('emits conversation.message.appended on append', async () => {
     const emit = jest.fn();
     const fakeManager = {
@@ -43,6 +51,40 @@ describe('ConversationService (unit)', () => {
     expect(res.conversationId).toBe('c1');
     expect(res.appendedSeqs).toEqual([3]);
     expect(emit).toHaveBeenCalledWith('conversation.message.appended', expect.objectContaining({ organizationId: 'o1' }));
+  });
+
+  it('passes pessimistic_write lock to findOne inside the append transaction', async () => {
+    // svc-15-F7: at least verify that the lock mode is wired correctly at the
+    // unit level; a real Postgres integration test is needed to prove monotonicity.
+    const findOne = jest.fn().mockResolvedValue({ conversationId: 'c1', summarizedThroughSeq: 0 });
+    const fakeManager = {
+      upsert: jest.fn().mockResolvedValue({}),
+      findOne,
+      query: jest.fn().mockResolvedValue([{ max: 0 }]),
+      create: jest.fn((_e: unknown, v: unknown) => v),
+      save: jest.fn((_e: unknown, v: unknown) => Promise.resolve(v)),
+      update: jest.fn().mockResolvedValue({}),
+    };
+    const fakeDs = {
+      transaction: (cb: (m: typeof fakeManager) => Promise<unknown>) => cb(fakeManager),
+      getRepository: () => ({ update: jest.fn() }),
+    };
+    const mod = await Test.createTestingModule({
+      providers: [
+        ConversationService,
+        { provide: getDataSourceToken(), useValue: fakeDs },
+        { provide: getRepositoryToken(ConversationMessage, 'read'), useValue: {} },
+        { provide: getRepositoryToken(Conversation, 'read'), useValue: {} },
+        { provide: KFEventEmitterV2, useValue: { emit: jest.fn() } },
+      ],
+    }).compile();
+    const svc = mod.get(ConversationService);
+    await svc.append({ organizationId: 'o1', sessionId: 's', flowId: 'f', flowRunId: 'r', channelKind: ChannelKindENUM.SLACK, channelRef: {}, messages: [{ role: ConversationRoleENUM.USER, text: 'hi' }] });
+
+    expect(findOne).toHaveBeenCalledWith(
+      Conversation,
+      expect.objectContaining({ lock: { mode: 'pessimistic_write' } }),
+    );
   });
 
   it('loadWindow returns empty result when conversation not found', async () => {

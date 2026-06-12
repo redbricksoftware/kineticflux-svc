@@ -74,12 +74,11 @@ export class ProServiceQuoteController {
   @RequirePermissions(PermissionENUM.PRO_SERVICE_QUOTE_VIEW)
   @Get('pro-service-quotes/:id')
   async get(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('id', ParseUUIDPipe) id: string): Promise<ProServiceQuoteRead> {
-    try {
-      const row = await this.svc.getOwn({ organizationId: orgId, quoteId: id });
-      return this.svc.toRead(row, null, null, null);
-    } catch {
-      throw new NotFoundException('quote_not_found');
-    }
+    // svc-29-F6: removed bare catch that swallowed all errors into a 404.
+    // NotFoundException from getOwn propagates naturally; infrastructure errors
+    // now surface as 5xx so they are visible in error tracking.
+    const row = await this.svc.getOwn({ organizationId: orgId, quoteId: id });
+    return this.svc.toRead(row, null, null, null);
   }
 
   @ApiOperation({ summary: 'Update a pro-service quote (org surface: orgNotes or close)' })

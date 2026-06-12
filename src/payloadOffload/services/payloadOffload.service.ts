@@ -164,8 +164,15 @@ export class PayloadOffloadService {
       const key = `payloads/${orgId}/${flowRunId}/${field}.json.gz`;
       try {
         await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }));
-      } catch {
-        // Objects may not exist — ignore 404
+      } catch (err) {
+        // svc-23-F1: only swallow NoSuchKey / 404 (object never existed).
+        // All other errors — auth failures, throttling, network — are logged so
+        // operators can detect orphaned objects rather than discovering them via
+        // unexpected storage growth.
+        const code = (err as { name?: string; $metadata?: { httpStatusCode?: number } }).name;
+        const status = (err as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
+        if (code === 'NoSuchKey' || status === 404) continue;
+        this.log.warn(`payload offload: failed to delete s3 object ${key}`, { err, orgId, flowRunId });
       }
     }
   }

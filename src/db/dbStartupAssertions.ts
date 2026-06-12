@@ -20,7 +20,11 @@
  * Dev behavior is unchanged — this is a no-op unless NODE_ENV === 'production'.
  */
 export function assertDbProductionConfig(): void {
-  if (process.env.NODE_ENV !== 'production') return;
+  // svc-17-F5: treat 'staging' as a fail-closed environment too.  A migration
+  // run against staging with NODE_ENV unset and partial env would otherwise
+  // silently fall back to localhost/postgres — same risk as production.
+  const env = process.env.NODE_ENV;
+  if (env !== 'production' && env !== 'staging') return;
 
   // Writer (default) connection — host, name, user, password must all be set
   // explicitly so none silently falls back to the dev default.
