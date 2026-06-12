@@ -12,7 +12,9 @@ export interface RecordDeliveryArgs {
   flowRunId: string | null;
   result: WebhookDeliveryResultENUM;
   status: number;
-  receivedAt: Date;
+  // Note: receivedAt is intentionally absent. WebhookDelivery.receivedAt is a
+  // @CreateDateColumn — it is set by the DB at INSERT time. Accepting a
+  // caller-supplied value here would be silently discarded (svc-36-F5).
   latencyMs: number | null;
   sourceIp: string | null;
   userAgent: string | null;

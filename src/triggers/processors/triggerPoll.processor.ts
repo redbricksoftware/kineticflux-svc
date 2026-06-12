@@ -29,7 +29,7 @@ export class TriggerPollProcessor extends WorkerHost {
     } catch (err) {
       // Do not re-throw: transient poll failures should not retry via BullMQ.
       // The next repeatable firing will attempt again.
-      this.logger.error({ err, triggerId, organizationId, jobId: job.id }, 'Unhandled error in poll job execution');
+      this.logger.error('Unhandled error in poll job execution', { err, triggerId, organizationId, jobId: job.id });
     }
   }
 }

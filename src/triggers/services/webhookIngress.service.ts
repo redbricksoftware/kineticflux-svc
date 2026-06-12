@@ -235,7 +235,17 @@ export class WebhookIngressService {
       throw new PayloadTooLargeException({ error: 'payload_too_large' });
     }
 
-    if (cfg.signatureStrategy !== SignatureStrategyENUM.NONE) {
+    if (cfg.signatureStrategy === SignatureStrategyENUM.NONE) {
+      // svc-36-F2: NoneStrategy.verify() is never reached on this path (the
+      // verify block below is bypassed for NONE).  Emit the WARN directly here
+      // so unsigned acceptance is always visible in the audit trail.  The
+      // WebhookDelivery ACCEPTED row is the primary signal, but this WARN gives
+      // a searchable per-request log entry for operators who rely on it.
+      this.logger.warn('Accepting webhook without signature verification (NO_SIGNATURE_STRATEGY)', {
+        triggerId: trigger.triggerId,
+        org_id: trigger.organizationId,
+      });
+    } else {
       let secret = '';
       if (trigger.signingSecretRefId) {
         const ref = await this.secretRefsRead.findOne({
@@ -316,7 +326,7 @@ export class WebhookIngressService {
         // Generic 401 body — never leak which sub-case failed.
         throw new UnauthorizedException({ error: 'unauthorized' });
       }
-    }
+    } // end else (non-NONE strategy)
 
     // W10: check trigger.enabled AFTER signature verification so the
     // TRIGGER_DISABLED state cannot be enumerated by probing disabled
@@ -529,7 +539,6 @@ export class WebhookIngressService {
       flowRunId: runId,
       result: WebhookDeliveryResultENUM.ACCEPTED,
       status: 202,
-      receivedAt: new Date(startedAt),
       latencyMs: Date.now() - startedAt,
       sourceIp: args.sourceIp,
       userAgent: args.userAgent,
@@ -579,7 +588,6 @@ export class WebhookIngressService {
       flowRunId: null,
       result: args.result,
       status: args.status,
-      receivedAt: new Date(args.startedAt),
       latencyMs: Date.now() - args.startedAt,
       sourceIp: args.sourceIp,
       userAgent: args.userAgent,

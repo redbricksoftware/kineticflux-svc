@@ -14,6 +14,22 @@ export const WEBHOOK_IP_RATE_LIMIT_PER_MIN = Number(process.env.WEBHOOK_IP_RATE_
 const WINDOW_SECONDS = 60;
 const WINDOW_MS = WINDOW_SECONDS * 1000;
 
+/**
+ * Maximum number of distinct triggerId entries kept in the in-process fallback
+ * Map during a Redis outage (svc-35-F3 / XC-dos-limits-F7).
+ *
+ * Without this cap a sustained outage combined with a flood of distinct
+ * triggerId path params grows the Map without bound, turning a Redis blip into
+ * a slow memory-leak vector on svc pods.  Once the Map reaches IN_PROCESS_MAX
+ * entries any NEW triggerId key is rejected with 429 (conservative) — only
+ * triggerIds that already have an active window are counted against their real
+ * window.  Existing windows continue to be evicted lazily as usual.
+ *
+ * 10 000 entries × ~128 bytes/entry ≈ 1.3 MB worst-case — a trivial bound
+ * for the svc pod heap.
+ */
+const IN_PROCESS_MAP_MAX = Number(process.env.WEBHOOK_RL_INPROCESS_MAP_MAX ?? 10_000);
+
 interface InProcessWindow {
   count: number;
   windowStart: number;
@@ -132,10 +148,21 @@ export class WebhookRateLimitGuard implements CanActivate {
    * Increment and return the per-replica count for this trigger in the current
    * fixed window. Starts a fresh window when none exists or the prior one has
    * expired. Used only on the Redis-error fallback path.
+   *
+   * Bounded-size defence (svc-35-F3 / XC-dos-limits-F7): if the Map already
+   * holds IN_PROCESS_MAP_MAX distinct trigger windows and this triggerId has NO
+   * active window, reject conservatively (return cap+1) rather than letting the
+   * Map grow without bound.  This prevents a Redis-outage + spray-of-distinct-
+   * triggerIds from leaking unbounded memory on svc pods.
    */
   private inProcessIncrement(triggerId: string, now: number = Date.now()): number {
     const existing = this.inProcessWindows.get(triggerId);
     if (!existing || now - existing.windowStart >= WINDOW_MS) {
+      // New or expired entry — check the map size cap before inserting.
+      if (!existing && this.inProcessWindows.size >= IN_PROCESS_MAP_MAX) {
+        // Map is full and this is a genuinely new triggerId.  Reject conservatively.
+        return WEBHOOK_RATE_LIMIT_PER_MIN + 1;
+      }
       this.inProcessWindows.set(triggerId, { count: 1, windowStart: now });
       return 1;
     }
