@@ -16,6 +16,19 @@ function getOfflineTimeoutS(): number {
   return parseInt(process.env.WORKER_AGENT_OFFLINE_TIMEOUT_S ?? '300', 10);
 }
 
+// svc-01-F3: per-org SSE connection cap (default matches .env.example value).
+function getSsePerOrgLimit(): number {
+  const n = parseInt(process.env.SSE_PER_ORG_LIMIT ?? '50', 10);
+  return Number.isFinite(n) && n > 0 ? n : 50;
+}
+
+// svc-01-F4: backoff delays (ms) for LISTEN reconnect attempts.
+const RECONNECT_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000];
+/** Clamp reconnect attempt index to the last delay in the backoff array. */
+function reconnectDelayMs(attempt: number): number {
+  return RECONNECT_DELAYS_MS[Math.min(attempt, RECONNECT_DELAYS_MS.length - 1)];
+}
+
 @Injectable()
 export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(AgentDispatcherService.name);
@@ -23,11 +36,22 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
   /** One SSE Response per connected agent */
   private readonly connections = new Map<string, Response>();
 
+  /** orgId for each connected agentId (for per-org cap accounting) */
+  private readonly agentOrg = new Map<string, string>();
+
   /** Concurrency tracking per agent */
   private readonly slots = new Map<string, { max: number; inFlight: number }>();
 
   private sweepTimer?: ReturnType<typeof setInterval>;
   private pgClient?: PoolClient; // raw pg client from the DataSource driver pool
+
+  // svc-01-F4: track reconnect state so we can back off and stop retrying after module destroy.
+  private listenerDestroyed = false;
+  private reconnectAttempt = 0;
+  private reconnectTimer?: ReturnType<typeof setTimeout>;
+
+  // svc-01-F5: re-entrancy guard — a slow sweep must not overlap the next tick.
+  private sweepInProgress = false;
 
   constructor(
     @InjectRepository(FlowRun) private readonly flowRuns: Repository<FlowRun>,
@@ -46,6 +70,9 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
   }
 
   onModuleDestroy(): void {
+    // svc-01-F4: stop any pending reconnect timer before releasing the client.
+    this.listenerDestroyed = true;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     if (this.sweepTimer) clearInterval(this.sweepTimer);
     this.pgClient?.release?.();
   }
@@ -54,7 +81,34 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
   // Connection management
   // ---------------------------------------------------------------------------
 
-  registerConnection(agentId: string, runsMaxConcurrent: number, res: Response): void {
+  /**
+   * Register an agent SSE connection.
+   *
+   * svc-01-F3: enforce a per-org cap (SSE_PER_ORG_LIMIT env, default 50) so a
+   * compromised or looping agent cannot exhaust svc sockets. A new connection
+   * that would push the org over the limit is ended immediately and not registered.
+   * The H45 overwrite logic still applies within the limit: a re-connecting agent
+   * (same agentId, different Response) replaces its own prior entry.
+   *
+   * Returns `true` if the connection was registered, `false` if rejected by the cap.
+   */
+  registerConnection(agentId: string, organizationId: string, runsMaxConcurrent: number, res: Response): boolean {
+    const limit = getSsePerOrgLimit();
+
+    // Count active connections for this org (excluding a prior entry for the same agentId
+    // — that will be replaced, not added).
+    const orgConnectionCount = [...this.agentOrg.entries()].filter(([id, oid]) => oid === organizationId && id !== agentId).length;
+
+    if (orgConnectionCount >= limit) {
+      this.logger.warn(`SSE connection cap reached for org ${organizationId} (limit=${limit}); rejecting new connection for agent ${agentId}`);
+      try {
+        res.end();
+      } catch {
+        // socket may already be gone
+      }
+      return false;
+    }
+
     // H45: if a prior connection exists for this agentId (i.e. the agent
     // reconnected before the old TCP close fired) proactively end the displaced
     // response so its socket is not leaked.  The old close handler will still
@@ -69,8 +123,10 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
       }
     }
     this.connections.set(agentId, res);
+    this.agentOrg.set(agentId, organizationId);
     this.slots.set(agentId, { max: runsMaxConcurrent, inFlight: 0 });
-    this.logger.log(`Agent ${agentId} connected (maxConcurrent=${runsMaxConcurrent})`);
+    this.logger.log(`Agent ${agentId} connected (maxConcurrent=${runsMaxConcurrent}, org=${organizationId})`);
+    return true;
   }
 
   /**
@@ -100,6 +156,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
       }
     }
     this.connections.delete(agentId);
+    this.agentOrg.delete(agentId);
     this.slots.delete(agentId);
     this.logger.log(`Agent ${agentId} disconnected`);
   }
@@ -153,6 +210,16 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
   // ---------------------------------------------------------------------------
 
   private async startListener(): Promise<void> {
+    // svc-01-F4: release any stale client before re-acquiring.
+    if (this.pgClient) {
+      try {
+        this.pgClient.release();
+      } catch {
+        // ignore
+      }
+      this.pgClient = undefined;
+    }
+
     try {
       // TypeORM's PostgresDriver holds the live pg.Pool on `.master`, but the
       // base Driver interface doesn't declare it — narrow structurally.
@@ -161,9 +228,23 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
         this.logger.warn('Driver has no pg pool; LISTEN agent_run_pending not started');
         return;
       }
-      this.pgClient = await pool.connect();
-      await this.pgClient.query('LISTEN agent_run_pending');
-      this.pgClient.on('notification', (msg: Notification) => {
+      const client = await pool.connect();
+      this.pgClient = client;
+
+      // svc-01-F4: attach error + end handlers so a dropped connection is detected
+      // and the LISTEN is re-established with backoff rather than silently dying.
+      client.on('error', (err: Error) => {
+        this.logger.error('agent_run_pending pg listener connection error — will reconnect', { err: err.message });
+        this.scheduleListenerReconnect();
+      });
+      client.on('end', () => {
+        this.logger.warn('agent_run_pending pg listener connection ended — will reconnect');
+        this.scheduleListenerReconnect();
+      });
+
+      await client.query('LISTEN agent_run_pending');
+      this.reconnectAttempt = 0; // reset on successful connect
+      client.on('notification', (msg: Notification) => {
         try {
           const parts = (msg.payload ?? '').split(':');
           // Validate: exactly two non-empty colon-separated segments.
@@ -182,17 +263,44 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
       this.logger.log('LISTEN agent_run_pending active');
     } catch (err) {
       this.logger.error('Failed to start LISTEN agent_run_pending', err);
+      this.scheduleListenerReconnect();
     }
+  }
+
+  /** svc-01-F4: schedule a reconnect attempt with exponential backoff. */
+  private scheduleListenerReconnect(): void {
+    if (this.listenerDestroyed) return;
+    const delay = reconnectDelayMs(this.reconnectAttempt++);
+    this.logger.warn(`LISTEN agent_run_pending: reconnecting in ${delay}ms (attempt ${this.reconnectAttempt})`);
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = setTimeout(() => {
+      if (!this.listenerDestroyed) {
+        void this.startListener();
+      }
+    }, delay);
   }
 
   // ---------------------------------------------------------------------------
   // Sweeper
   // ---------------------------------------------------------------------------
 
-  async sweep(): Promise<void> {
-    const connectedIds = Array.from(this.connections.keys());
+  // svc-01-F5: max runs processed per sweep tick to avoid long-running loops under
+  // a mass-agent-outage.
+  private static readonly SWEEP_BATCH_LIMIT = 200;
 
-    await Promise.all([this.sweepPendingRuns(connectedIds), this.sweepOfflineRuns(connectedIds), this.sweepStaleRunningRuns()]);
+  async sweep(): Promise<void> {
+    // svc-01-F5: skip this tick if the previous sweep is still running.
+    if (this.sweepInProgress) {
+      this.logger.debug('sweep: previous tick still in progress — skipping');
+      return;
+    }
+    this.sweepInProgress = true;
+    try {
+      const connectedIds = Array.from(this.connections.keys());
+      await Promise.all([this.sweepPendingRuns(connectedIds), this.sweepOfflineRuns(connectedIds), this.sweepStaleRunningRuns()]);
+    } finally {
+      this.sweepInProgress = false;
+    }
   }
 
   private async sweepPendingRuns(connectedIds: string[]): Promise<void> {
@@ -246,6 +354,8 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
     try {
       const staleThreshold = new Date(Date.now() - getOfflineTimeoutS() * 1000);
 
+      // svc-01-F5: bound the result set so a mass-outage can't make a single sweep
+      // run for an unbounded amount of time.
       const runs = await this.flowRunsRead
         .createQueryBuilder('run')
         .comment('@cross-org: stale RUNNING→FAILED reconciler sweeps across all orgs')
@@ -253,18 +363,24 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
         .where('run.status = :status', { status: RunStatusENUM.RUNNING })
         .andWhere('run."executionTargetAgentId" IS NOT NULL')
         .andWhere('(run."heartbeatAt" IS NOT NULL AND run."heartbeatAt" < :threshold) OR (run."heartbeatAt" IS NULL AND run."startedAt" < :threshold)', { threshold: staleThreshold })
+        .limit(AgentDispatcherService.SWEEP_BATCH_LIMIT)
         .getMany();
 
-      for (const run of runs) {
-        await this.flowRuns.update(
-          { flowRunId: run.flowRunId, organizationId: run.organizationId },
-          {
-            status: RunStatusENUM.FAILED,
-            finishedAt: new Date(),
-            error: { type: 'agent_stale_heartbeat', message: `Agent heartbeat stale beyond ${getOfflineTimeoutS()}s` },
-          },
-        );
+      if (runs.length === 0) return;
 
+      // svc-01-F5: batch the status writes — one UPDATE IN (...) instead of
+      // N sequential round-trips.
+      const runIds = runs.map((r) => r.flowRunId);
+      await this.flowRuns.update(
+        { flowRunId: In(runIds) },
+        {
+          status: RunStatusENUM.FAILED,
+          finishedAt: new Date(),
+          error: { type: 'agent_stale_heartbeat', message: `Agent heartbeat stale beyond ${getOfflineTimeoutS()}s` },
+        },
+      );
+
+      for (const run of runs) {
         this.events.emit(mapStatusToEventName(RunStatusENUM.FAILED), {
           flowRunId: run.flowRunId,
           flowId: run.flowId,
@@ -272,8 +388,11 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
           status: RunStatusENUM.FAILED,
           actorUserId: run.actorUserId ?? null,
         });
-
         this.logger.warn(`Run ${run.flowRunId} failed — agent heartbeat stale beyond ${getOfflineTimeoutS()}s`, { flowRunId: run.flowRunId, org_id: run.organizationId });
+      }
+
+      if (runs.length >= AgentDispatcherService.SWEEP_BATCH_LIMIT) {
+        this.logger.warn(`sweepStaleRunningRuns: hit SWEEP_BATCH_LIMIT (${AgentDispatcherService.SWEEP_BATCH_LIMIT}); more stale runs may remain — will catch up next tick`);
       }
     } catch (err) {
       this.logger.error('sweepStaleRunningRuns failed', { err });
@@ -298,18 +417,23 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
         qb = qb.andWhere('run."executionTargetAgentId" NOT IN (:...connectedIds)', { connectedIds });
       }
 
-      const runs = await qb.getMany();
+      // svc-01-F5: bound per tick.
+      const runs = await qb.limit(AgentDispatcherService.SWEEP_BATCH_LIMIT).getMany();
+
+      if (runs.length === 0) return;
+
+      // svc-01-F5: batch the status writes.
+      const runIds = runs.map((r) => r.flowRunId);
+      await this.flowRuns.update(
+        { flowRunId: In(runIds) },
+        {
+          status: RunStatusENUM.FAILED,
+          finishedAt: new Date(),
+          error: { type: 'agent_offline', message: 'Agent was offline for too long' },
+        },
+      );
 
       for (const run of runs) {
-        await this.flowRuns.update(
-          { flowRunId: run.flowRunId, organizationId: run.organizationId },
-          {
-            status: RunStatusENUM.FAILED,
-            finishedAt: new Date(),
-            error: { type: 'agent_offline', message: 'Agent was offline for too long' },
-          },
-        );
-
         // The sweep marks these runs FAILED, so emit run.failed (not the
         // hardcoded run.completed it used before) — otherwise consumers that
         // branch on success vs failure treated an offline-agent failure as a
@@ -321,8 +445,11 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
           status: RunStatusENUM.FAILED,
           actorUserId: run.actorUserId ?? null,
         });
-
         this.logger.warn(`Run ${run.flowRunId} failed — agent offline beyond ${getOfflineTimeoutS()}s threshold`, { flowRunId: run.flowRunId, org_id: run.organizationId });
+      }
+
+      if (runs.length >= AgentDispatcherService.SWEEP_BATCH_LIMIT) {
+        this.logger.warn(`sweepOfflineRuns: hit SWEEP_BATCH_LIMIT (${AgentDispatcherService.SWEEP_BATCH_LIMIT}); more offline runs may remain — will catch up next tick`);
       }
     } catch (err) {
       this.logger.error('sweepOfflineRuns failed', { err });

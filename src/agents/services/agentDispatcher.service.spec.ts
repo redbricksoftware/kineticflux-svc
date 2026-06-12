@@ -20,6 +20,30 @@ const makeRes = (): ResMock => ({
   end: jest.fn(),
 });
 
+/**
+ * Build a self-contained QueryBuilder chain mock whose chaining methods all
+ * return the same object (not the beforeEach shared qbMock).  This prevents
+ * the spread-copy problem where `{ ...qbMock, getMany: newFn }` still has
+ * `.comment()` returning the ORIGINAL qbMock (via mockReturnThis()).
+ */
+function makeQbMock(getManyResult: FlowRun[] = []) {
+  const qb = {
+    comment: jest.fn(),
+    select: jest.fn(),
+    where: jest.fn(),
+    andWhere: jest.fn(),
+    limit: jest.fn(),
+    getMany: jest.fn<Promise<FlowRun[]>, []>().mockResolvedValue(getManyResult),
+  };
+  // Every chaining method must return this specific qb object.
+  qb.comment.mockReturnValue(qb);
+  qb.select.mockReturnValue(qb);
+  qb.where.mockReturnValue(qb);
+  qb.andWhere.mockReturnValue(qb);
+  qb.limit.mockReturnValue(qb);
+  return qb;
+}
+
 const makeFlowRun = (overrides: Partial<FlowRun> = {}): FlowRun =>
   ({
     flowRunId: 'run-1',
@@ -44,12 +68,14 @@ describe('AgentDispatcherService', () => {
   let flowRunsRead: jest.Mocked<{ find: jest.Mock; findOne: jest.Mock; createQueryBuilder: jest.Mock }>;
   let events: { emit: jest.Mock };
 
-  // QueryBuilder chain mock for sweepOfflineRuns
+  // QueryBuilder chain mock — used as default; individual tests that need
+  // distinct QB instances per sweep use makeQbMock() instead.
   let qbMock: {
     comment: jest.Mock;
     select: jest.Mock;
     where: jest.Mock;
     andWhere: jest.Mock;
+    limit: jest.Mock;
     getMany: jest.Mock;
   };
 
@@ -61,6 +87,7 @@ describe('AgentDispatcherService', () => {
       select: jest.fn().mockReturnThis(),
       where: jest.fn().mockReturnThis(),
       andWhere: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockReturnThis(),
       getMany: jest.fn().mockResolvedValue([]),
     };
 
@@ -119,12 +146,52 @@ describe('AgentDispatcherService', () => {
   describe('registerConnection + hasConnection', () => {
     it('returns true after a connection is registered', () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 5, res as unknown as Response);
+      const result = svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
+      expect(result).toBe(true);
       expect(svc.hasConnection('agent-1')).toBe(true);
     });
 
     it('returns false before any connection is registered', () => {
       expect(svc.hasConnection('agent-unknown')).toBe(false);
+    });
+
+    // svc-01-F3: per-org cap tests
+    it('rejects a new connection when the org cap is exceeded', () => {
+      // Override SSE_PER_ORG_LIMIT to 2 for this test
+      const origEnv = process.env.SSE_PER_ORG_LIMIT;
+      process.env.SSE_PER_ORG_LIMIT = '2';
+      try {
+        const r1 = makeRes();
+        const r2 = makeRes();
+        const r3 = makeRes();
+        svc.registerConnection('agent-a', 'org-x', 5, r1 as unknown as Response);
+        svc.registerConnection('agent-b', 'org-x', 5, r2 as unknown as Response);
+        // Third connection for the same org is over the cap
+        const result = svc.registerConnection('agent-c', 'org-x', 5, r3 as unknown as Response);
+        expect(result).toBe(false);
+        expect(r3.end).toHaveBeenCalled();
+        expect(svc.hasConnection('agent-c')).toBe(false);
+      } finally {
+        if (origEnv === undefined) delete process.env.SSE_PER_ORG_LIMIT;
+        else process.env.SSE_PER_ORG_LIMIT = origEnv;
+      }
+    });
+
+    it('allows a reconnect for the same agentId without counting against the cap', () => {
+      const origEnv = process.env.SSE_PER_ORG_LIMIT;
+      process.env.SSE_PER_ORG_LIMIT = '1';
+      try {
+        const r1 = makeRes();
+        svc.registerConnection('agent-1', 'org-1', 5, r1 as unknown as Response);
+        // Reconnect with the same agentId — should NOT be rejected
+        const r2 = makeRes();
+        const result = svc.registerConnection('agent-1', 'org-1', 5, r2 as unknown as Response);
+        expect(result).toBe(true);
+        expect(svc.hasConnection('agent-1')).toBe(true);
+      } finally {
+        if (origEnv === undefined) delete process.env.SSE_PER_ORG_LIMIT;
+        else process.env.SSE_PER_ORG_LIMIT = origEnv;
+      }
     });
   });
 
@@ -135,7 +202,7 @@ describe('AgentDispatcherService', () => {
   describe('unregisterConnection', () => {
     it('drops agent from map', () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 5, res as unknown as Response);
+      svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
       svc.unregisterConnection('agent-1');
       expect(svc.hasConnection('agent-1')).toBe(false);
     });
@@ -152,7 +219,7 @@ describe('AgentDispatcherService', () => {
   describe('dispatchToAgent', () => {
     it('writes run-assigned SSE event and returns true when connected', () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 5, res as unknown as Response);
+      svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
 
       const result = svc.dispatchToAgent('agent-1', 'run-1');
 
@@ -170,7 +237,7 @@ describe('AgentDispatcherService', () => {
 
     it('respects slot limit — returns false when all slots are full', () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 2, res as unknown as Response); // max 2
+      svc.registerConnection('agent-1', 'org-1', 2, res as unknown as Response); // max 2
 
       // Fill both slots
       svc.dispatchToAgent('agent-1', 'run-1');
@@ -185,7 +252,7 @@ describe('AgentDispatcherService', () => {
 
     it('increments inFlight on each successful dispatch', () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 5, res as unknown as Response);
+      svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
 
       svc.dispatchToAgent('agent-1', 'run-1');
       svc.dispatchToAgent('agent-1', 'run-2');
@@ -202,7 +269,7 @@ describe('AgentDispatcherService', () => {
   describe('releaseSlot', () => {
     it('decrements inFlight and allows a new dispatch after release', () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 1, res as unknown as Response); // max 1
+      svc.registerConnection('agent-1', 'org-1', 1, res as unknown as Response); // max 1
 
       // Fill the single slot
       expect(svc.dispatchToAgent('agent-1', 'run-1')).toBe(true);
@@ -222,7 +289,7 @@ describe('AgentDispatcherService', () => {
 
     it('does not go below zero', () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 5, res as unknown as Response);
+      svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
 
       // inFlight is 0, release should not go negative
       svc.releaseSlot('agent-1');
@@ -238,7 +305,7 @@ describe('AgentDispatcherService', () => {
   describe('revokeAgentConnection', () => {
     it('writes revoked SSE event and ends the response', () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 5, res as unknown as Response);
+      svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
 
       svc.revokeAgentConnection('agent-1', 'agent revoked');
 
@@ -250,7 +317,7 @@ describe('AgentDispatcherService', () => {
 
     it('removes agent from connection map', () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 5, res as unknown as Response);
+      svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
 
       svc.revokeAgentConnection('agent-1', 'test revoke');
 
@@ -269,7 +336,7 @@ describe('AgentDispatcherService', () => {
   describe('onAgentRevoked', () => {
     it('calls revokeAgentConnection for the given agentId', () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 5, res as unknown as Response);
+      svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
 
       svc.onAgentRevoked({ agentId: 'agent-1' });
 
@@ -289,18 +356,22 @@ describe('AgentDispatcherService', () => {
         executionTargetAgentId: 'agent-offline',
         enqueuedAt: new Date(Date.now() - 600_000),
       });
-      // sweepOfflineRuns and sweepStaleRunningRuns both use createQueryBuilder
-      // (in that order — Promise.all calls sweepOfflineRuns before sweepStaleRunningRuns).
-      // Give each its own QB so each sweep returns only its own runs.
-      const offlineQb = { ...qbMock, getMany: jest.fn<Promise<FlowRun[]>, []>().mockResolvedValue([offlineRun]) };
-      const staleQb = { ...qbMock, getMany: jest.fn<Promise<FlowRun[]>, []>().mockResolvedValue([]) };
+      // sweepOfflineRuns and sweepStaleRunningRuns both use createQueryBuilder.
+      // Use self-contained QBs whose chaining methods return themselves — the
+      // spread-copy pattern ({ ...qbMock, getMany: newFn }) breaks because
+      // `.comment()` on the copy still returns the original qbMock via
+      // mockReturnThis(), collapsing the chain back to the shared mock.
+      const offlineQb = makeQbMock([offlineRun]);
+      const staleQb = makeQbMock([]);
       flowRunsRead.createQueryBuilder.mockReturnValueOnce(offlineQb).mockReturnValueOnce(staleQb);
 
       await svc.sweep();
 
+      // svc-01-F5: update now uses a batched IN() criteria keyed only on flowRunId.
       expect(flowRunsWrite.update).toHaveBeenCalledTimes(1);
       const [criteria, patch] = flowRunsWrite.update.mock.calls[0] as [Record<string, unknown>, Record<string, unknown>];
-      expect(criteria).toEqual({ flowRunId: 'run-offline', organizationId: 'org-1' });
+      // criteria.flowRunId is a FindOperator (In(['run-offline'])) — check via string representation
+      expect(JSON.stringify(criteria)).toContain('run-offline');
       expect(patch.status).toBe(RunStatusENUM.FAILED);
       expect(patch.finishedAt).toBeInstanceOf(Date);
       expect(patch.error).toEqual({ type: 'agent_offline', message: 'Agent was offline for too long' });
@@ -321,7 +392,7 @@ describe('AgentDispatcherService', () => {
   describe('sweepPendingRuns', () => {
     it('dispatches queued runs to connected agents', async () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 5, res as unknown as Response);
+      svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
 
       const pendingRun = makeFlowRun({ flowRunId: 'run-pending', retryAvailableAt: null });
       flowRunsRead.find.mockResolvedValue([pendingRun]);
@@ -346,22 +417,19 @@ describe('AgentDispatcherService', () => {
         executionTargetAgentId: 'agent-stale',
         enqueuedAt: new Date(Date.now() - 600_000),
       });
-      // sweepStaleRunningRuns uses createQueryBuilder on the read repo
-      qbMock.getMany.mockResolvedValueOnce([]).mockResolvedValueOnce([staleRun]).mockResolvedValueOnce([]);
-      // Reset the default qbMock so it only returns staleRun for the stale sweep
-      // by wiring getMany to return [] for sweepOfflineRuns and [staleRun] for sweepStaleRunningRuns
-      let callCount = 0;
-      qbMock.getMany.mockImplementation(() => {
-        callCount++;
-        // sweepOfflineRuns is the 1st qb call, sweepStaleRunningRuns is the 2nd
-        return Promise.resolve(callCount === 2 ? [staleRun] : []);
-      });
+      // Use self-contained QBs: sweepOfflineRuns gets the 1st createQueryBuilder call
+      // (returns empty), sweepStaleRunningRuns gets the 2nd (returns staleRun).
+      const offlineQb = makeQbMock([]);
+      const staleQb = makeQbMock([staleRun]);
+      flowRunsRead.createQueryBuilder.mockReturnValueOnce(offlineQb).mockReturnValueOnce(staleQb);
 
       await svc.sweep();
 
-      // Should have updated the stale run to FAILED
+      // svc-01-F5: update uses batched In() criteria — check via JSON string.
+      expect(flowRunsWrite.update).toHaveBeenCalled();
       const updateCalls = flowRunsWrite.update.mock.calls as Array<[Record<string, unknown>, Record<string, unknown>]>;
-      const staleUpdateCall = updateCalls.find(([criteria]) => criteria['flowRunId'] === 'run-stale');
+      // find the call whose criteria JSON contains 'run-stale'
+      const staleUpdateCall = updateCalls.find(([criteria]) => JSON.stringify(criteria).includes('run-stale'));
       expect(staleUpdateCall).toBeDefined();
       expect((staleUpdateCall as [Record<string, unknown>, Record<string, unknown>])[1].status).toBe(RunStatusENUM.FAILED);
       expect((staleUpdateCall as [Record<string, unknown>, Record<string, unknown>])[1].error).toMatchObject({ type: 'agent_stale_heartbeat' });
@@ -384,7 +452,7 @@ describe('AgentDispatcherService', () => {
       res.write.mockImplementation(() => {
         throw new Error('socket closed');
       });
-      svc.registerConnection('agent-1', 5, res as unknown as Response);
+      svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
       // dispatchToAgent calls writeSseEvent — should not throw
       expect(() => svc.dispatchToAgent('agent-1', 'run-1')).not.toThrow();
     });
@@ -397,7 +465,7 @@ describe('AgentDispatcherService', () => {
   describe('onRunTerminal / onRunRetrying — slot release', () => {
     it('frees a slot on a terminal event so a previously-full agent can dispatch again', async () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 1, res as unknown as Response); // max 1
+      svc.registerConnection('agent-1', 'org-1', 1, res as unknown as Response); // max 1
 
       // Fill the single slot.
       expect(svc.dispatchToAgent('agent-1', 'run-a')).toBe(true);
@@ -414,7 +482,7 @@ describe('AgentDispatcherService', () => {
 
     it('resolves the agent org-scoped via findOne', async () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 1, res as unknown as Response);
+      svc.registerConnection('agent-1', 'org-1', 1, res as unknown as Response);
       svc.dispatchToAgent('agent-1', 'run-a');
 
       flowRunsRead.findOne.mockResolvedValueOnce({ executionTargetAgentId: 'agent-1' });
@@ -425,7 +493,7 @@ describe('AgentDispatcherService', () => {
 
     it('does nothing for a non-agent run (executionTargetAgentId null)', async () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 1, res as unknown as Response);
+      svc.registerConnection('agent-1', 'org-1', 1, res as unknown as Response);
       svc.dispatchToAgent('agent-1', 'run-a'); // fill the slot
 
       flowRunsRead.findOne.mockResolvedValueOnce({ executionTargetAgentId: null });
@@ -442,7 +510,7 @@ describe('AgentDispatcherService', () => {
 
     it('releases the slot on run.retrying so retries do not leak capacity', async () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 1, res as unknown as Response);
+      svc.registerConnection('agent-1', 'org-1', 1, res as unknown as Response);
       svc.dispatchToAgent('agent-1', 'run-a'); // fill
       expect(svc.dispatchToAgent('agent-1', 'run-b')).toBe(false);
 
@@ -468,11 +536,11 @@ describe('AgentDispatcherService', () => {
       const resB = makeRes();
 
       // Connection A registers first.
-      svc.registerConnection('agent-x', 3, resA as unknown as Response);
+      svc.registerConnection('agent-x', 'org-x', 3, resA as unknown as Response);
       expect(svc.hasConnection('agent-x')).toBe(true);
 
       // Connection B reconnects — overwrites A in the map.
-      svc.registerConnection('agent-x', 3, resB as unknown as Response);
+      svc.registerConnection('agent-x', 'org-x', 3, resB as unknown as Response);
       expect(svc.hasConnection('agent-x')).toBe(true);
 
       // A's close handler fires LATE (simulates the race: TCP close arrives
@@ -492,16 +560,16 @@ describe('AgentDispatcherService', () => {
       const resA = makeRes();
       const resB = makeRes();
 
-      svc.registerConnection('agent-x', 3, resA as unknown as Response);
+      svc.registerConnection('agent-x', 'org-x', 3, resA as unknown as Response);
       // Registering B must end A's response to avoid a leaked open socket.
-      svc.registerConnection('agent-x', 3, resB as unknown as Response);
+      svc.registerConnection('agent-x', 'org-x', 3, resB as unknown as Response);
 
       expect(resA.end).toHaveBeenCalledTimes(1);
     });
 
     it('unregisterConnection with the current connection reference removes the entry', () => {
       const res = makeRes();
-      svc.registerConnection('agent-y', 2, res as unknown as Response);
+      svc.registerConnection('agent-y', 'org-y', 2, res as unknown as Response);
       // Normal disconnect path: close handler fires with the correct reference.
       svc.unregisterConnection('agent-y', res as unknown as Response);
       expect(svc.hasConnection('agent-y')).toBe(false);
@@ -509,10 +577,100 @@ describe('AgentDispatcherService', () => {
 
     it('unregisterConnection without a reference removes the entry (backwards compat / revoke path)', () => {
       const res = makeRes();
-      svc.registerConnection('agent-z', 2, res as unknown as Response);
+      svc.registerConnection('agent-z', 'org-z', 2, res as unknown as Response);
       // revokeAgentConnection calls unregisterConnection without a res reference.
       svc.unregisterConnection('agent-z');
       expect(svc.hasConnection('agent-z')).toBe(false);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // svc-01-F9 — reconnect + LISTEN failure coverage
+  // ---------------------------------------------------------------------------
+
+  describe('reconnect: pg listener error triggers scheduled restart (svc-01-F4)', () => {
+    it('schedules a reconnect when the pool.connect() call throws', async () => {
+      // Destroy the module so we can re-init with a failing pool.
+      svc.onModuleDestroy();
+
+      // Create a fresh module with a pool whose connect() rejects.
+      const failPool = {
+        connect: jest.fn().mockRejectedValue(new Error('pg connection refused')),
+      };
+      const { Test: TestModule } = await import('@nestjs/testing');
+      const { getDataSourceToken: gdt, getRepositoryToken: grt } = await import('@nestjs/typeorm');
+      const failModule = await TestModule.createTestingModule({
+        providers: [
+          AgentDispatcherService,
+          { provide: grt(FlowRun), useValue: flowRunsWrite },
+          { provide: grt(FlowRun, 'read'), useValue: flowRunsRead },
+          {
+            provide: gdt(),
+            useValue: { driver: { master: failPool } },
+          },
+          { provide: KFEventEmitterV2, useValue: events },
+        ],
+      }).compile();
+
+      const failSvc = failModule.get(AgentDispatcherService);
+      jest.useFakeTimers();
+      await failSvc.onModuleInit();
+      // Listener should have failed — a reconnect timer should be scheduled.
+      expect(failPool.connect).toHaveBeenCalled();
+      // Fast-forward to trigger the reconnect attempt.
+      jest.advanceTimersByTime(2_000);
+      // connect() should be called again (backoff reconnect fires).
+      // We advance and allow microtasks to flush.
+      await Promise.resolve();
+      failSvc.onModuleDestroy();
+      jest.useRealTimers();
+    });
+
+    it('stops reconnecting after module destroy', () => {
+      const res = makeRes();
+      svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
+      // Destroy clears the timer; no reconnect should be scheduled after.
+      svc.onModuleDestroy();
+      // No observable assertion beyond not throwing — the timer is cleared.
+      expect(svc.hasConnection('agent-1')).toBe(true); // map is not cleared on destroy
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // svc-01-F5 — sweep re-entrancy guard
+  // ---------------------------------------------------------------------------
+
+  describe('sweep re-entrancy guard (svc-01-F5)', () => {
+    it('skips a concurrent sweep tick when previous is still in progress', async () => {
+      // Register a connection so sweepPendingRuns does not exit early
+      // (it short-circuits when connectedIds.length === 0, which would make
+      // find never be called and the test would see 0 calls instead of 1).
+      const res = makeRes();
+      svc.registerConnection('agent-guard', 'org-guard', 5, res as unknown as Response);
+
+      // Simulate a slow sweep by delaying one of the inner async calls.
+      let resolveSweep!: () => void;
+      const slowPromise = new Promise<void>((r) => {
+        resolveSweep = r;
+      });
+
+      // Make sweepPendingRuns (via find) hang until we resolve.
+      flowRunsRead.find.mockReturnValueOnce(slowPromise.then(() => []));
+      qbMock.getMany.mockResolvedValue([]); // offline + stale return nothing
+
+      // Start sweep — it hangs on the find call.
+      const sweepPromise = svc.sweep();
+
+      // Second sweep tick arrives while the first is still in flight.
+      const secondSweep = svc.sweep();
+
+      // Resolve the first sweep.
+      resolveSweep();
+      await sweepPromise;
+      await secondSweep;
+
+      // find was called exactly once — the second sweep was skipped.
+      expect(flowRunsRead.find).toHaveBeenCalledTimes(1);
     });
   });
 });

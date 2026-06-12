@@ -1,6 +1,7 @@
 // svc/src/agents/controllers/agentStream.controller.ts
 import { Controller, Get, Logger, Req, Res } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Agent } from '@kineticflux/shared-dto';
@@ -26,6 +27,11 @@ export class AgentStreamController {
 
   @Get('stream')
   @ApiOperation({ summary: 'SSE stream for agent dispatch events' })
+  // svc-01-F3: throttle the SSE connect path so a single token cannot open
+  // connections at an unbounded rate. The global ThrottlerGuard is bypassed by
+  // @Public() above; add an explicit limit here. Per-org cap is enforced inside
+  // AgentDispatcherService.registerConnection.
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   async stream(@Req() req: Request, @Res() res: Response) {
     // Manual auth — extract bearer token
     const header = req.headers.authorization ?? '';
@@ -61,8 +67,10 @@ export class AgentStreamController {
     // mismatched agentId in another org can never overwrite connection state.
     await this.agents.update({ agentId: agentCtx.agentId, organizationId: agentCtx.organizationId }, { lastConnectedAt: new Date(), lastConnectedFromIp: sourceIp });
 
-    // Register with dispatcher
-    this.dispatcher.registerConnection(agentCtx.agentId, agentCtx.runsMaxConcurrent, res);
+    // Register with dispatcher — pass organizationId for per-org cap (svc-01-F3).
+    // registerConnection returns false and ends res when the org cap is hit.
+    const registered = this.dispatcher.registerConnection(agentCtx.agentId, agentCtx.organizationId, agentCtx.runsMaxConcurrent, res);
+    if (!registered) return; // res already ended by dispatcher
 
     // 30s keepalive ping
     const pingTimer = setInterval(() => {
