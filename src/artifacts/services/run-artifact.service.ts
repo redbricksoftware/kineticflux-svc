@@ -1,13 +1,16 @@
 import { Injectable, Logger, MethodNotAllowedException, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { LessThan, Repository } from 'typeorm';
+import { FlowRun } from '@kineticflux/shared-dto';
 import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/dto/create-run-artifact.dto';
 import { RunArtifactResponseDTO } from '@kineticflux/shared-dto/run-artifact/dto/run-artifact.response.dto';
+import type { ArtifactSubstitutionDTO } from '@kineticflux/shared-dto/run-artifact/dto/reconcile-artifacts.dto';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SignedUrlService } from './signed-url.service.js';
 import { PLATFORM_S3_SENTINEL } from '../artifact.constants.js';
+import { substituteArtifactPlaceholders } from '../helpers/substitute-artifact-placeholders.js';
 
 const DEFAULT_EXPIRY_SECONDS = 86_400; // 24 hours
 const MAX_METADATA_BYTES = 8 * 1024; // 8 KB
@@ -41,6 +44,8 @@ export class RunArtifactService {
     private readonly artifactWrite: Repository<RunArtifact>,
     @InjectRepository(RunArtifact, 'read')
     private readonly artifactRead: Repository<RunArtifact>,
+    @InjectRepository(FlowRun)
+    private readonly flowRunWrite: Repository<FlowRun>,
     private readonly events: KFEventEmitterV2,
     private readonly signedUrl: SignedUrlService,
   ) {}
@@ -174,6 +179,66 @@ export class RunArtifactService {
     }
 
     return saved;
+  }
+
+  /**
+   * Reconcile placeholder artifact UUIDs in a terminal FlowRun.result (61-F1).
+   *
+   * Called from POST /internal/runs/:flowRunId/reconcile-artifacts when the
+   * runner's artifact-retry-worker drains a fallback-queue batch that the live
+   * POST-hook could not deliver before the run terminated. By then FlowRun.result
+   * was already persisted WITH the engine's placeholder UUIDs; this swaps each
+   * placeholder for the real runArtifactId so API consumers never see dangling
+   * placeholders.
+   *
+   * `result` is a `select: false` column, so it is fetched explicitly here. The
+   * substitution is pure + idempotent: a result that no longer contains a given
+   * placeholder is a no-op (re-running the reconcile, or reconciling a run whose
+   * result was never persisted with placeholders, changes nothing).
+   *
+   * Org is supplied by the caller (the controller resolves it server-side from
+   * the FlowRun FK — svc-H2 — never from the request body). Scoped by both
+   * flowRunId AND organizationId on the write.
+   */
+  async reconcileResult(orgId: string, flowRunId: string, substitutions: ArtifactSubstitutionDTO[]): Promise<{ changed: boolean }> {
+    // `result` is select:false — fetch it explicitly. Org-scoped (never a bare
+    // PK lookup on a tenant table).
+    const run = await this.flowRunWrite
+      .createQueryBuilder('r')
+      .comment('@cross-org: internal runner→svc endpoint; orgId resolved from flowRunId by the controller')
+      .select(['r.flowRunId', 'r.organizationId'])
+      .addSelect('r.result')
+      .where('r.flowRunId = :flowRunId', { flowRunId })
+      .andWhere('r.organizationId = :orgId', { orgId })
+      .getOne();
+    if (!run) {
+      throw new NotFoundException(`FlowRun ${flowRunId} not found`);
+    }
+
+    // Nothing persisted yet → nothing to reconcile (idempotent no-op).
+    if (run.result == null) {
+      return { changed: false };
+    }
+
+    const map = new Map<string, string>(substitutions.map((s) => [s.placeholderId, s.runArtifactId] as const));
+    const before = JSON.stringify(run.result);
+    const reconciled = substituteArtifactPlaceholders(run.result, map) as object;
+    const after = JSON.stringify(reconciled);
+
+    // Idempotent: if no placeholder was present, skip the write + the event.
+    if (before === after) {
+      return { changed: false };
+    }
+
+    await this.flowRunWrite.update({ flowRunId, organizationId: orgId }, { result: reconciled });
+
+    this.events.emit('run.artifacts_reconciled', {
+      flowRunId,
+      organizationId: orgId,
+      substitutionCount: substitutions.length,
+    });
+
+    return { changed: true };
   }
 
   /**

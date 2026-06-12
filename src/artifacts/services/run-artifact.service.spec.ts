@@ -2,6 +2,7 @@ import { MethodNotAllowedException, NotFoundException } from '@nestjs/common';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Test } from '@nestjs/testing';
 import { type FindManyOptions, type Relation } from 'typeorm';
+import { FlowRun } from '@kineticflux/shared-dto';
 import type { User, Organization, FlowRun as FlowRunEntity } from '@kineticflux/shared-dto';
 import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/dto/create-run-artifact.dto';
@@ -66,10 +67,17 @@ function makeArtifact(overrides: Partial<RunArtifact> = {}): RunArtifact {
   };
 }
 
+interface FlowRunWriteRepoMock {
+  createQueryBuilder: jest.Mock;
+  update: jest.Mock;
+}
+
 describe('RunArtifactService', () => {
   let service: RunArtifactService;
   let writeRepo: WriteRepoMock;
   let readRepo: ReadRepoMock;
+  let flowRunWriteRepo: FlowRunWriteRepoMock;
+  let flowRunGetOne: jest.Mock;
   let events: EventsMock;
   let signedUrlService: SignedUrlMock;
 
@@ -79,6 +87,18 @@ describe('RunArtifactService', () => {
       delete: jest.fn(),
       find: jest.fn() as WriteRepoMock['find'],
       findOne: jest.fn(),
+    };
+    flowRunGetOne = jest.fn();
+    flowRunWriteRepo = {
+      createQueryBuilder: jest.fn().mockReturnValue({
+        comment: jest.fn().mockReturnThis(),
+        select: jest.fn().mockReturnThis(),
+        addSelect: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        getOne: flowRunGetOne,
+      }),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
     };
     readRepo = {
       find: jest.fn() as ReadRepoMock['find'],
@@ -98,6 +118,7 @@ describe('RunArtifactService', () => {
         RunArtifactService,
         { provide: getRepositoryToken(RunArtifact), useValue: writeRepo },
         { provide: getRepositoryToken(RunArtifact, 'read'), useValue: readRepo },
+        { provide: getRepositoryToken(FlowRun), useValue: flowRunWriteRepo },
         { provide: KFEventEmitterV2, useValue: events },
         { provide: SignedUrlService, useValue: signedUrlService },
       ],
@@ -216,6 +237,63 @@ describe('RunArtifactService', () => {
 
       const [savedRows] = writeRepo.save.mock.calls[0] as [Array<{ metadataJson: unknown }>];
       expect(savedRows[0].metadataJson).toEqual(small);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // reconcileResult (61-F1)
+  // -------------------------------------------------------------------------
+  describe('reconcileResult', () => {
+    const PLACEHOLDER = '019e4c58-96b3-7104-baf5-ce998faaa507';
+    const REAL_ID = 'eeee0000-0000-0000-0000-000000000005';
+    const SUBS = [{ placeholderId: PLACEHOLDER, runArtifactId: REAL_ID }];
+
+    it('throws NotFoundException when the FlowRun is absent (org-scoped)', async () => {
+      flowRunGetOne.mockResolvedValueOnce(null);
+      await expect(service.reconcileResult(ORG_A, RUN_ID, SUBS)).rejects.toBeInstanceOf(NotFoundException);
+      expect(flowRunWriteRepo.update).not.toHaveBeenCalled();
+    });
+
+    it('is a no-op when result is null (nothing persisted yet)', async () => {
+      flowRunGetOne.mockResolvedValueOnce({ flowRunId: RUN_ID, organizationId: ORG_A, result: null });
+      const out = await service.reconcileResult(ORG_A, RUN_ID, SUBS);
+      expect(out).toEqual({ changed: false });
+      expect(flowRunWriteRepo.update).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('substitutes the placeholder in result, saves org-scoped, and emits run.artifacts_reconciled', async () => {
+      flowRunGetOne.mockResolvedValueOnce({
+        flowRunId: RUN_ID,
+        organizationId: ORG_A,
+        result: { outputs: { vA: { artifactId: PLACEHOLDER } }, status: 'SUCCEEDED' },
+      });
+
+      const out = await service.reconcileResult(ORG_A, RUN_ID, SUBS);
+
+      expect(out).toEqual({ changed: true });
+      expect(flowRunWriteRepo.update).toHaveBeenCalledWith(
+        { flowRunId: RUN_ID, organizationId: ORG_A },
+        { result: { outputs: { vA: { artifactId: REAL_ID } }, status: 'SUCCEEDED' } },
+      );
+      expect(events.emit).toHaveBeenCalledWith(
+        'run.artifacts_reconciled',
+        expect.objectContaining({ flowRunId: RUN_ID, organizationId: ORG_A, substitutionCount: 1 }),
+      );
+    });
+
+    it('is an idempotent no-op when the placeholder is already absent', async () => {
+      flowRunGetOne.mockResolvedValueOnce({
+        flowRunId: RUN_ID,
+        organizationId: ORG_A,
+        // result already carries the real id — replay scenario.
+        result: { outputs: { vA: { artifactId: REAL_ID } } },
+      });
+
+      const out = await service.reconcileResult(ORG_A, RUN_ID, SUBS);
+      expect(out).toEqual({ changed: false });
+      expect(flowRunWriteRepo.update).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
     });
   });
 

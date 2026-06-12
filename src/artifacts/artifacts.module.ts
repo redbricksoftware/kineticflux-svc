@@ -8,6 +8,7 @@ import { SecretRefsModule } from '../secretRefs/secretRefs.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { RunArtifactsController } from './controllers/run-artifacts.controller.js';
 import { RunArtifactsInternalController } from './controllers/run-artifacts-internal.controller.js';
+import { RunArtifactsReconcileInternalController } from './controllers/run-artifacts-reconcile-internal.controller.js';
 import { ArtifactRetentionScheduler } from './eventControllers/artifact-retention.scheduler.js';
 import { ArtifactAuditEventController } from './eventControllers/artifact-audit.event-controller.js';
 import { RunArtifactService } from './services/run-artifact.service.js';
@@ -30,7 +31,7 @@ const ENTITIES = [RunArtifact, Runner, ConnectorInstance, SecretRef, FlowRun];
  */
 @Module({
   imports: [AuthModule, SecretRefsModule, ScheduleModule.forRoot(), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
-  controllers: [RunArtifactsController, RunArtifactsInternalController],
+  controllers: [RunArtifactsController, RunArtifactsInternalController, RunArtifactsReconcileInternalController],
   providers: [KFEventEmitterV2, RunArtifactService, S3ArtifactStore, SignedUrlService, ArtifactValidationService, ArtifactRetentionScheduler, ArtifactAuditEventController],
   exports: [RunArtifactService, S3ArtifactStore, ArtifactValidationService],
 })
