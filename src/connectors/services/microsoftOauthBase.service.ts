@@ -177,9 +177,11 @@ export abstract class MicrosoftOauthBaseService<S extends MicrosoftOauthStatePay
     const tokens = await this.exchangeCode(code, tenantId, scope);
 
     if (tokens.error || !tokens.access_token || !tokens.refresh_token) {
+      // Log the full IdP response server-side; never relay error_description to the browser (XC-oauth-F2).
+      this.logger.warn('Microsoft OAuth token exchange failed', { error: tokens.error, vendor: this.resource.vendor });
       throw new BadRequestException({
         code: this.resource.exchangeFailedErrorCode,
-        message: tokens.error_description ?? tokens.error ?? 'Microsoft rejected the OAuth code.',
+        message: 'Microsoft OAuth failed. Ensure you granted all requested permissions and try again.',
       });
     }
 

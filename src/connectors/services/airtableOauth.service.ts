@@ -162,9 +162,11 @@ export class AirtableOauthService extends AuthCodeOauthBaseService {
     const tokens = await this.exchangeCode(code, codeVerifier);
 
     if (tokens.error || !tokens.access_token || !tokens.refresh_token) {
+      // Log the full IdP response server-side; never relay error_description to the browser (XC-oauth-F2).
+      this.logger.warn('Airtable OAuth token exchange failed', { error: tokens.error, missingRefreshToken: !tokens.refresh_token });
       throw new BadRequestException({
         code: 'AIRTABLE_OAUTH_EXCHANGE_FAILED',
-        message: tokens.error_description ?? tokens.error ?? 'Airtable rejected the OAuth code.',
+        message: 'Airtable OAuth failed. Ensure you granted all requested permissions and try again.',
       });
     }
 

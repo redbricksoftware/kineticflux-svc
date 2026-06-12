@@ -62,7 +62,7 @@ export class DomoTokenService {
       // interpolate attacker-influenceable provider text into user-facing errors).
       const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const error = typeof body.error === 'string' ? body.error : undefined;
-      this.logger.warn(`DomoTokenService: HTTP ${resp.status}${error ? ` (${error})` : ''}${errorDesc ? `: ${errorDesc}` : ''}`);
+      this.logger.warn('DomoTokenService: token endpoint returned error', { status: resp.status, error, errorDesc });
 
       if (resp.status === 401 || (resp.status === 400 && error === 'invalid_grant')) {
         throw new BadRequestException(`Domo credentials are invalid — verify that the Client ID and Client Secret are correct.`);
@@ -74,7 +74,7 @@ export class DomoTokenService {
     if (typeof body.access_token !== 'string' || !body.access_token) {
       const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const error = typeof body.error === 'string' ? body.error : undefined;
-      this.logger.warn(`DomoTokenService: token response missing access_token${error ? ` (${error})` : ''}${errorDesc ? `: ${errorDesc}` : ''}`);
+      this.logger.warn('DomoTokenService: token response missing access_token', { error, errorDesc });
       throw new BadRequestException(`Domo token response missing access_token`);
     }
 

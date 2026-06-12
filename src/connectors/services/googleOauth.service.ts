@@ -131,9 +131,11 @@ export class GoogleOauthService extends AuthCodeOauthBaseService {
     const tokens = await this.exchangeCode(code);
 
     if (tokens.error || !tokens.refresh_token || !tokens.access_token) {
+      // Log the full IdP response server-side; never relay error_description to the browser (XC-oauth-F2).
+      this.logger.warn('Google OAuth token exchange failed', { error: tokens.error, missingRefreshToken: !tokens.refresh_token, missingAccessToken: !tokens.access_token });
       throw new BadRequestException({
         code: 'GOOGLE_OAUTH_EXCHANGE_FAILED',
-        message: tokens.error_description ?? tokens.error ?? 'Google did not return both refresh_token and access_token. Ensure prompt=consent and access_type=offline are honored.',
+        message: 'Google OAuth failed. Ensure you granted all requested permissions and try again.',
       });
     }
 

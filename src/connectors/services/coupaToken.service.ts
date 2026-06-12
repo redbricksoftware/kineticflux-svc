@@ -87,7 +87,7 @@ export class CoupaTokenService {
       // interpolate attacker-influenceable provider text into user-facing errors).
       const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const error = typeof body.error === 'string' ? body.error : undefined;
-      this.logger.warn(`CoupaTokenService: HTTP ${resp.status}${error ? ` (${error})` : ''}${errorDesc ? `: ${errorDesc}` : ''} for instance="${instanceName}"`);
+      this.logger.warn('CoupaTokenService: token endpoint returned error', { status: resp.status, error, errorDesc, instanceName });
 
       if (resp.status === 401 || resp.status === 403) {
         throw new Error(`Coupa credentials are invalid — verify the Instance Name, Client ID, and Client Secret are correct.`);
@@ -103,7 +103,7 @@ export class CoupaTokenService {
     if (typeof body.access_token !== 'string' || !body.access_token) {
       const errorDesc = typeof body.error_description === 'string' ? body.error_description : undefined;
       const error = typeof body.error === 'string' ? body.error : undefined;
-      this.logger.warn(`CoupaTokenService: token response missing access_token${error ? ` (${error})` : ''}${errorDesc ? `: ${errorDesc}` : ''}`);
+      this.logger.warn('CoupaTokenService: token response missing access_token', { error, errorDesc });
       throw new Error(`Coupa token response missing access_token`);
     }
 

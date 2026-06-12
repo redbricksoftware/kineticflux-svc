@@ -139,9 +139,11 @@ export class ShopifyOauthService extends AuthCodeOauthBaseService<ShopifyStatePa
     const tokens = await this.exchangeCode(code, shop);
 
     if (tokens.error || !tokens.access_token) {
+      // Log the full IdP response server-side; never relay error_description to the browser (XC-oauth-F2).
+      this.logger.warn('Shopify OAuth token exchange failed', { error: tokens.error });
       throw new BadRequestException({
         code: 'SHOPIFY_OAUTH_EXCHANGE_FAILED',
-        message: tokens.error_description ?? tokens.error ?? 'Shopify rejected the OAuth code.',
+        message: 'Shopify OAuth failed. Ensure you granted all requested permissions and try again.',
       });
     }
 

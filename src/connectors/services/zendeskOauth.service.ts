@@ -122,7 +122,9 @@ export class ZendeskOauthService extends AuthCodeOauthBaseService<ZendeskStatePa
     const tokens = await this.exchangeCode(code, payload.subdomain);
 
     if (tokens.error || !tokens.access_token) {
-      throw new BadRequestException({ code: 'ZENDESK_OAUTH_EXCHANGE_FAILED', message: tokens.error_description ?? tokens.error ?? 'Zendesk rejected the OAuth code.' });
+      // Log the full IdP response server-side; never relay error_description to the browser (XC-oauth-F2).
+      this.logger.warn('Zendesk OAuth token exchange failed', { error: tokens.error });
+      throw new BadRequestException({ code: 'ZENDESK_OAUTH_EXCHANGE_FAILED', message: 'Zendesk OAuth failed. Ensure you granted all requested permissions and try again.' });
     }
 
     const connector = await this.connectorRead.findOne({ where: { vendor: 'zendesk' } });
