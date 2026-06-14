@@ -1,0 +1,89 @@
+import { runFlowByIdTool } from '../run-flow-by-id.tool.js';
+import { AssistToolNameENUM, PermissionENUM, RunStatusENUM } from '@kineticflux/shared-dto';
+import type { AssistToolContext } from '../../types.js';
+
+function buildCtx(overrides: Partial<AssistToolContext> = {}): AssistToolContext {
+  return {
+    organizationId: 'org-1',
+    actorUserId: 'u-1',
+    conversationId: 'c-1',
+    messageId: 'm-1',
+    emit: jest.fn(),
+    services: {
+      components: {},
+      flows: {},
+      templates: {},
+      secretRefs: {},
+      componentAiMetadata: {},
+      connectorInstances: {},
+      connectorRegistry: {},
+      runsEnqueue: {} as AssistToolContext['services']['runsEnqueue'],
+      runsQuery: {} as AssistToolContext['services']['runsQuery'],
+      runsRerun: {} as AssistToolContext['services']['runsRerun'],
+      runsCancel: {} as AssistToolContext['services']['runsCancel'],
+      runInspector: {} as AssistToolContext['services']['runInspector'],
+    },
+    ...overrides,
+  } as never;
+}
+
+const FLOW_ID = '11111111-1111-1111-1111-111111111111';
+
+const fakeRun = {
+  flowRunId: 'run-1',
+  status: RunStatusENUM.QUEUED,
+};
+
+describe('run_flow_by_id org tool', () => {
+  it('has the correct name', () => {
+    expect(runFlowByIdTool.name).toBe(AssistToolNameENUM.RUN_FLOW_BY_ID);
+  });
+
+  it('surfaces deep-equals [org]', () => {
+    expect(runFlowByIdTool.surfaces).toEqual(['org']);
+  });
+
+  it('requires FLOW_EXECUTE permission', () => {
+    expect(runFlowByIdTool.requiredPermissions).toBe(PermissionENUM.FLOW_EXECUTE);
+  });
+
+  it('consequenceFor returns confirm for mode=prod', () => {
+    expect(runFlowByIdTool.consequenceFor!({ flowId: FLOW_ID, mode: 'prod' })).toBe('confirm');
+  });
+
+  it('consequenceFor returns undefined for mode=test', () => {
+    expect(runFlowByIdTool.consequenceFor!({ flowId: FLOW_ID, mode: 'test' })).toBeUndefined();
+  });
+
+  it('calls findOne for org-guard then enqueue and returns flowRunId + status', async () => {
+    const findOne = jest.fn().mockResolvedValue({ flowId: FLOW_ID, name: 'My Flow' });
+    const enqueue = jest.fn().mockResolvedValue(fakeRun);
+    const ctx = buildCtx({
+      services: {
+        ...buildCtx().services,
+        flows: { findOne },
+        runsEnqueue: { enqueue } as unknown as AssistToolContext['services']['runsEnqueue'],
+      },
+    });
+    const result = await runFlowByIdTool.handler({ flowId: FLOW_ID, mode: 'test' }, ctx);
+    expect(findOne).toHaveBeenCalledWith('org-1', FLOW_ID);
+    expect(enqueue).toHaveBeenCalledWith(
+      expect.objectContaining({ organizationId: 'org-1', flowId: FLOW_ID, mode: 'test' }),
+    );
+    expect(result).toEqual({ flowRunId: 'run-1', status: RunStatusENUM.QUEUED });
+  });
+
+  it('propagates NotFoundException from findOne (org-guard)', async () => {
+    const findOne = jest.fn().mockRejectedValue(new Error('Flow not found'));
+    const enqueue = jest.fn();
+    const ctx = buildCtx({
+      services: {
+        ...buildCtx().services,
+        flows: { findOne },
+        runsEnqueue: { enqueue } as unknown as AssistToolContext['services']['runsEnqueue'],
+      },
+    });
+    await expect(runFlowByIdTool.handler({ flowId: FLOW_ID, mode: 'test' }, ctx)).rejects.toThrow('Flow not found');
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+});

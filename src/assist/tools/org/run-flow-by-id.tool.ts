@@ -1,0 +1,44 @@
+import { z } from 'zod';
+import { AssistToolNameENUM, PermissionENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import type { AssistToolDefinition } from '../types.js';
+
+interface FlowsFindOneLike {
+  findOne: (organizationId: string, flowId: string) => Promise<{ flowId: string; name: string }>;
+}
+
+const inputSchema = z.object({
+  flowId: z.string().uuid(),
+  mode: z.enum(['test', 'prod']).default('test'),
+  inputs: z.record(z.string(), z.unknown()).optional(),
+});
+
+export const runFlowByIdTool: AssistToolDefinition<
+  z.infer<typeof inputSchema>,
+  { flowRunId: string; status: string }
+> = {
+  name: AssistToolNameENUM.RUN_FLOW_BY_ID,
+  description:
+    'Run (execute) a flow identified by flowId. Use mode "test" for a sandboxed run, "prod" for production (requires confirmation). The flowId must come from list_flows — do not guess. Args (flowId, mode, inputs) must stay non-secret-shaped.',
+  inputSchema,
+  surfaces: ['org'],
+  mcpReadOnly: false,
+  requiredPermissions: PermissionENUM.FLOW_EXECUTE,
+  consequenceFor: (a) => (a.mode === 'prod' ? 'confirm' : undefined),
+  confirmationSummary: (a) => ({
+    title: 'Run flow',
+    detail: `Run "${a.flowId}" against ${a.mode === 'prod' ? 'production' : 'test'}. (Name resolved via list_flows.)`,
+  }),
+  handler: async (args, ctx) => {
+    // Org-guard: findOne throws NotFoundException if the flow does not exist in this org.
+    await (ctx.services.flows as FlowsFindOneLike).findOne(ctx.organizationId, args.flowId);
+    const run = await ctx.services.runsEnqueue.enqueue({
+      organizationId: ctx.organizationId,
+      flowId: args.flowId,
+      actorUserId: ctx.actorUserId,
+      triggeredBy: RunTriggerENUM.ASSIST,
+      inputs: args.inputs,
+      mode: args.mode,
+    });
+    return { flowRunId: run.flowRunId, status: run.status };
+  },
+};
