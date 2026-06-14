@@ -30,7 +30,7 @@ function buildCtx(overrides: Partial<AssistToolContext> = {}): AssistToolContext
 const fakeRun = {
   flowRunId: 'run-1',
   flowId: 'flow-1',
-  status: RunStatusENUM.COMPLETED,
+  status: RunStatusENUM.SUCCEEDED,
   enqueuedAt: new Date('2026-01-01T00:00:00Z'),
   finishedAt: new Date('2026-01-01T00:01:00Z'),
 };
@@ -67,7 +67,7 @@ describe('list_runs_across_flows org tool', () => {
       {
         flowRunId: 'run-1',
         flowId: 'flow-1',
-        status: RunStatusENUM.COMPLETED,
+        status: RunStatusENUM.SUCCEEDED,
         enqueuedAt: fakeRun.enqueuedAt,
         finishedAt: fakeRun.finishedAt,
       },
