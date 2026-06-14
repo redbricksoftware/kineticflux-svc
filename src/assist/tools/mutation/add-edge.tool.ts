@@ -20,14 +20,15 @@ export const addEdgeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<ty
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: false,
-  surface: 'flow',
+  surfaces: ['flow'],
   requiredPermissions: PermissionENUM.FLOW_EDIT,
   // Body is synchronous; wrapped in Promise.resolve().then(...) so throws
   // surface as rejected Promises (matching the handler contract) without a
   // no-op async (require-await).
   handler: (args, ctx) =>
     Promise.resolve().then(() => {
-      const nodes = ctx.workingFlowData.nodes;
+      const workingFlowData = ctx.workingFlowData!;
+      const nodes = workingFlowData.nodes;
       const sourceNode = nodes.find((n: FlowNode) => n.id === args.sourceVertexId);
       const targetNode = nodes.find((n: FlowNode) => n.id === args.targetVertexId);
       if (!sourceNode) throw new Error(`source vertex not found: ${args.sourceVertexId}`);
@@ -55,7 +56,7 @@ export const addEdgeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<ty
       // because the runner and web canvas do not enforce single-inbound for standard
       // inputs. TODO: revisit if runner cardinality rules are tightened — see
       // docs/superpowers/plans/2026-05-04-security-audit-followups.md.
-      const edges = ctx.workingFlowData.edges;
+      const edges = workingFlowData.edges;
       const isDuplicateQuad = edges.some((e: FlowEdge) => e.source === args.sourceVertexId && e.sourceHandle === args.sourceOutput && e.target === args.targetVertexId && e.targetHandle === args.targetInput);
       if (isDuplicateQuad) {
         throw new Error(`duplicate edge rejected: an edge from ${args.sourceVertexId}[${args.sourceOutput}] to ${args.targetVertexId}[${args.targetInput}] already exists`);
@@ -69,7 +70,7 @@ export const addEdgeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<ty
         target: args.targetVertexId,
         targetHandle: args.targetInput,
       };
-      ctx.workingFlowData.edges.push(edge);
+      workingFlowData.edges.push(edge);
       return { edgeId };
     }),
 };

@@ -3,7 +3,7 @@ import { AssistToolNameENUM } from '@kineticflux/shared-dto';
 
 describe('ASSIST_TOOLS registry', () => {
   it('registers all run and fix tools on the flow surface, each with requiredPermissions', () => {
-    const flow = ASSIST_TOOLS.filter((t) => t.surface === 'flow');
+    const flow = ASSIST_TOOLS.filter((t) => t.surfaces.includes('flow'));
     const names = flow.map((t) => t.name);
     for (const n of [
       AssistToolNameENUM.RUN_FLOW,
@@ -34,7 +34,7 @@ describe('ASSIST_TOOLS registry', () => {
   });
 
   it('every flow-surface tool has requiredPermissions defined', () => {
-    const flowTools = ASSIST_TOOLS.filter((t) => t.surface === 'flow');
+    const flowTools = ASSIST_TOOLS.filter((t) => t.surfaces.includes('flow'));
     for (const t of flowTools) {
       expect(t.requiredPermissions).toBeDefined();
     }

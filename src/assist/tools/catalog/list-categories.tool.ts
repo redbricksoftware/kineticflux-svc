@@ -13,7 +13,7 @@ export const listCategoriesTool: AssistToolDefinition<z.infer<typeof Input>, z.i
   mcpReadOnly: true,
   mcpPermissions: PermissionENUM.ORGANIZATION_READ,
   mcpExtraInputSchema: z.object({ organizationId: z.string().uuid() }),
-  surface: 'flow',
+  surfaces: ['flow', 'org'],
   requiredPermissions: PermissionENUM.FLOW_READ,
   handler: (_args, ctx) => {
     const manifests = (ctx.services.components as { listManifests: () => Array<{ category?: string }> }).listManifests();

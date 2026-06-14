@@ -21,7 +21,7 @@ export const proposeConfigUpdateTool: AssistToolDefinition<z.infer<typeof Input>
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: false,
-  surface: 'popover',
+  surfaces: ['popover'],
   requiredPermissions: PermissionENUM.FLOW_EDIT,
   handler: (args) => Promise.resolve({ patch: args.patch, rationale: args.rationale }),
 };

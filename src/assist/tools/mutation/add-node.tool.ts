@@ -19,7 +19,7 @@ export const addNodeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<ty
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: false,
-  surface: 'flow',
+  surfaces: ['flow'],
   requiredPermissions: PermissionENUM.FLOW_EDIT,
   // Synchronous body wrapped so the unknown-componentId throw surfaces as a
   // rejected Promise (handler contract) without a no-op async (require-await).
@@ -43,7 +43,7 @@ export const addNodeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<ty
         position: args.position,
         data: { componentId: args.componentId, ...(args.initialConfig ?? {}) },
       };
-      ctx.workingFlowData.nodes.push(node);
+      ctx.workingFlowData!.nodes.push(node);
       return { vertexId: id };
     }),
 };

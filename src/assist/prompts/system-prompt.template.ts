@@ -14,7 +14,7 @@ export interface SystemPromptInputs {
 }
 
 function renderToolsManifest(): string {
-  return ASSIST_TOOLS.filter((t) => t.surface === 'flow')
+  return ASSIST_TOOLS.filter((t) => t.surfaces.includes('flow'))
     .map((t: AssistToolDefinition) => `- ${t.name}: ${t.description}`)
     .join('\n');
 }

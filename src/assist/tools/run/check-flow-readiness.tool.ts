@@ -20,12 +20,13 @@ export const checkFlowReadinessTool: AssistToolDefinition<z.infer<typeof inputSc
     'Check whether the current flow is ready to run. Read-only — reports missing credentials/connectors, unset required fields, invalid values, broken template references, graph problems, and trigger issues as a structured checklist (ready=true when nothing is pending). Use it when the user asks what is missing, before a prod run, and in guided mode. It does NOT run the flow.',
   inputSchema,
   outputSchema: ReadinessReportSchema,
-  surface: 'flow',
+  surfaces: ['flow'],
   mcpReadOnly: false,
   requiredPermissions: PermissionENUM.FLOW_READ,
   handler: async (_args, ctx) => {
     const flows = ctx.services.flows as FlowsReadinessLike;
-    const errors = await flows.collectReadiness(ctx.organizationId, ctx.workingFlowData);
-    return buildReadinessReport(ctx.workingFlowData, ctx.services.components as ComponentsLike, errors);
+    const workingFlowData = ctx.workingFlowData!;
+    const errors = await flows.collectReadiness(ctx.organizationId, workingFlowData);
+    return buildReadinessReport(workingFlowData, ctx.services.components as ComponentsLike, errors);
   },
 };

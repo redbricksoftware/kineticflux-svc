@@ -39,7 +39,7 @@ describe('propose_flow_fix tool', () => {
     const ctx = buildCtx();
     const out = (await proposeFlowFixTool.handler({ rationale: 'missing url', changes: [{ kind: 'set_field', vertexId: 'v1', fieldName: 'url', value: 'https://x.test' }] }, ctx)) as { applied: number };
     expect(out).toEqual({ applied: 1 });
-    expect((ctx.workingFlowData.nodes[0].data as Record<string, unknown>).url).toBe('https://x.test');
+    expect((ctx.workingFlowData!.nodes[0].data as Record<string, unknown>).url).toBe('https://x.test');
   });
   it('confirmationSummary renders rationale + each change', () => {
     const s = proposeFlowFixTool.confirmationSummary?.({ rationale: 'missing url', changes: [{ kind: 'set_field', vertexId: 'v1', fieldName: 'url', value: 'https://x.test' }] }, buildCtx());
@@ -68,6 +68,6 @@ describe('propose_flow_fix tool', () => {
       ),
     ).rejects.toThrow(/not a valid input/i);
     // The first (valid) change must NOT have landed on the working flow.
-    expect((ctx.workingFlowData.nodes[0].data as Record<string, unknown>).url).toBeUndefined();
+    expect((ctx.workingFlowData!.nodes[0].data as Record<string, unknown>).url).toBeUndefined();
   });
 });

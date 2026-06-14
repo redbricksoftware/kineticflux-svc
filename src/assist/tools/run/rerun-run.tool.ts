@@ -12,7 +12,7 @@ export const rerunRunTool: AssistToolDefinition<z.infer<typeof inputSchema>, { f
   name: AssistToolNameENUM.RERUN_RUN,
   description: 'Re-run a previous flow run. Optionally supply override inputs; omit to replay the original inputs. Requires confirmation before execution.',
   inputSchema,
-  surface: 'flow',
+  surfaces: ['flow', 'org'],
   mcpReadOnly: false,
   requiredPermissions: PermissionENUM.FLOW_EXECUTE,
   consequence: 'confirm',

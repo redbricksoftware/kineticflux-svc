@@ -32,7 +32,7 @@ export const proposeFlowFixTool: AssistToolDefinition<z.infer<typeof inputSchema
     'Propose one or more edits to fix a failing flow. The changes are applied to the working flow ONLY after the user approves the confirmation card. Use the smallest set of changes that addresses the run error. fieldName is the snake_case manifest input name. For SECRET fields, never put a raw secret here — capture it via request_user_input first and pass the returned { variableName } reference.',
   inputSchema,
   outputSchema,
-  surface: 'flow',
+  surfaces: ['flow'],
   mcpReadOnly: false,
   requiredPermissions: PermissionENUM.FLOW_EDIT,
   consequence: 'confirm',
@@ -50,8 +50,8 @@ export const proposeFlowFixTool: AssistToolDefinition<z.infer<typeof inputSchema
       for (const c of args.changes) {
         applySetField(draft, ctx.services.components, { vertexId: c.vertexId, fieldName: c.fieldName, value: c.value });
       }
-      ctx.workingFlowData.nodes = draft.nodes;
-      ctx.workingFlowData.edges = draft.edges;
+      ctx.workingFlowData!.nodes = draft.nodes;
+      ctx.workingFlowData!.edges = draft.edges;
       return { applied: args.changes.length };
     }),
 };

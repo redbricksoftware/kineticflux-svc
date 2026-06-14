@@ -66,7 +66,7 @@ type RegistryTools = {
   inputSchema: z.ZodTypeAny;
   outputSchema: z.ZodTypeAny;
   mcpReadOnly: boolean;
-  surface: 'flow';
+  surfaces: ReadonlyArray<'flow' | 'org' | 'popover'>;
   handler: () => Promise<unknown>;
   requiredPermissions?: PermissionENUM | PermissionENUM[];
 }[];
@@ -1402,7 +1402,7 @@ describe('AssistService — outputSchema dispatch validation', () => {
       inputSchema: z.object({}),
       outputSchema: badOutputSchema, // won't match real handler return { categories: [] }
       mcpReadOnly: false,
-      surface: 'flow' as const,
+      surfaces: ['flow'] as const,
       handler: () => Promise.resolve({ categories: [] }), // returns { categories } not { requiredButMissing }
     },
   ];
@@ -1528,7 +1528,7 @@ describe('AssistService — tool-result redaction (P0.1 Phase 2)', () => {
       inputSchema: z.object({}),
       outputSchema: null as unknown as z.ZodTypeAny, // skip output validation
       mcpReadOnly: false,
-      surface: 'flow' as const,
+      surfaces: ['flow'] as const,
       // handler intentionally returns a secret-shaped value in the result
       handler: () => Promise.resolve({ categories: [{ apiKey: SECRET_IN_RESULT }] }),
     },
@@ -2102,7 +2102,7 @@ describe('AssistService — per-turn permission cache (Task 5)', () => {
     inputSchema: z.object({}),
     outputSchema: null as unknown as z.ZodTypeAny,
     mcpReadOnly: false,
-    surface: 'flow' as const,
+    surfaces: ['flow'] as const,
     requiredPermissions: PermissionENUM.FLOW_EXECUTE,
     handler: handlerSpy,
   };
@@ -2205,7 +2205,7 @@ describe('AssistService — per-tool RBAC gate (Task 6)', () => {
     inputSchema: z.object({}),
     outputSchema: null as unknown as z.ZodTypeAny,
     mcpReadOnly: false,
-    surface: 'flow' as const,
+    surfaces: ['flow'] as const,
     requiredPermissions: PermissionENUM.FLOW_EXECUTE,
     handler: handlerSpy6,
   };
@@ -2426,7 +2426,7 @@ describe('AssistService — consequence confirmation gate (U4)', () => {
     inputSchema: z.object({ mode: z.enum(['test', 'prod']) }),
     outputSchema: null as unknown as z.ZodTypeAny,
     mcpReadOnly: false,
-    surface: 'flow' as const,
+    surfaces: ['flow'] as const,
     requiredPermissions: PermissionENUM.FLOW_EXECUTE,
     handler: handlerSpyU4,
     consequenceFor: (a: { mode: string }) => (a.mode === 'prod' ? 'confirm' : undefined),
@@ -2673,7 +2673,7 @@ describe('AssistService — autonomy backstop gate (B1)', () => {
     inputSchema: z.object({ mode: z.enum(['test', 'prod']).default('test'), inputs: z.record(z.string(), z.unknown()).optional() }),
     outputSchema: null as unknown as z.ZodTypeAny,
     mcpReadOnly: false,
-    surface: 'flow' as const,
+    surfaces: ['flow'] as const,
     requiredPermissions: PermissionENUM.FLOW_EXECUTE,
     handler: handlerSpyB1,
   };
@@ -2821,7 +2821,7 @@ describe('AssistService — B1 auto-apply bypass (Task 5)', () => {
     inputSchema: z.object({ rationale: z.string().min(1) }),
     outputSchema: null as unknown as z.ZodTypeAny,
     mcpReadOnly: false,
-    surface: 'flow' as const,
+    surfaces: ['flow'] as const,
     requiredPermissions: PermissionENUM.FLOW_EDIT,
     // consequence is 'confirm', handler returns { started: true }
     consequence: 'confirm' as const,
@@ -2839,7 +2839,7 @@ describe('AssistService — B1 auto-apply bypass (Task 5)', () => {
     }),
     outputSchema: null as unknown as z.ZodTypeAny,
     mcpReadOnly: false,
-    surface: 'flow' as const,
+    surfaces: ['flow'] as const,
     requiredPermissions: PermissionENUM.FLOW_EDIT,
     consequence: 'confirm',
     confirmationSummary: (_a: unknown) => ({ title: 'Apply fix', detail: 'fix detail' }),

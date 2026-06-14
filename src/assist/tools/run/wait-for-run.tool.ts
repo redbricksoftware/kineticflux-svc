@@ -25,7 +25,7 @@ export const waitForRunTool: AssistToolDefinition<z.infer<typeof inputSchema>, O
   description:
     `Block until a flow run reaches a terminal state (succeeded/failed/timed-out/cancelled) or the timeout elapses. Prefer this over polling get_run_status repeatedly. If still running when the timeout elapses, returns finished:false, timedOut:true — call again to keep waiting. Default timeout 60s, max ${MAX_TIMEOUT_MS / 1_000}s.`,
   inputSchema,
-  surface: 'flow',
+  surfaces: ['flow'],
   mcpReadOnly: true,
   mcpPermissions: PermissionENUM.FLOW_READ,
   mcpExtraInputSchema: z.object({ organizationId: z.string().uuid(), flowId: z.string().uuid() }),

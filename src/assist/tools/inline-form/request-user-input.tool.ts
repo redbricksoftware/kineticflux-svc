@@ -75,7 +75,7 @@ export const requestUserInputTool: AssistToolDefinition<z.infer<typeof Input>, z
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: false,
-  surface: 'flow',
+  surfaces: ['flow'],
   requiredPermissions: PermissionENUM.FLOW_EDIT,
   handler: (args, ctx) => {
     const callId = uuidv7();

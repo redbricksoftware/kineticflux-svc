@@ -58,7 +58,7 @@ export const createConnectorInstanceTool: AssistToolDefinition<z.infer<typeof In
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: false,
-  surface: 'flow',
+  surfaces: ['flow'],
   requiredPermissions: PermissionENUM.CONNECTOR_MANAGE,
   handler: async (args, ctx) => {
     // Defense-in-depth (P0.1): the model must collect credentials via

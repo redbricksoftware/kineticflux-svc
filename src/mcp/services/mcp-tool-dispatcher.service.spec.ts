@@ -30,7 +30,7 @@ const okTool = (overrides: Partial<AssistToolDefinition> = {}): AssistToolDefini
   mcpReadOnly: true,
   mcpPermissions: PermissionENUM.ORGANIZATION_READ,
   mcpExtraInputSchema: z.object({ organizationId: z.string().uuid() }),
-  surface: 'flow',
+  surfaces: ['flow'],
   handler: () => Promise.resolve({ ok: true }),
   ...overrides,
 });
@@ -43,7 +43,7 @@ const flowTool = (overrides: Partial<AssistToolDefinition> = {}): AssistToolDefi
   mcpReadOnly: true,
   mcpPermissions: PermissionENUM.FLOW_READ,
   mcpExtraInputSchema: z.object({ organizationId: z.string().uuid(), flowId: z.string().uuid() }),
-  surface: 'flow',
+  surfaces: ['flow'],
   handler: () => Promise.resolve({ variables: [] }),
   ...overrides,
 });

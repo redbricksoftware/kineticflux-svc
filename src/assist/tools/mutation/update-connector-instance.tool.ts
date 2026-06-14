@@ -64,7 +64,7 @@ export const updateConnectorInstanceTool: AssistToolDefinition<z.infer<typeof In
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: false,
-  surface: 'flow',
+  surfaces: ['flow'],
   requiredPermissions: PermissionENUM.CONNECTOR_MANAGE,
   handler: async (args, ctx) => {
     // Defense-in-depth (P0.1): reject any raw secret-shaped string in credsJson

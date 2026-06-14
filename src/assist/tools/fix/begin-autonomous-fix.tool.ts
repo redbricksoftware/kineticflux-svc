@@ -12,7 +12,7 @@ export const beginAutonomousFixTool: AssistToolDefinition<z.infer<typeof inputSc
     "Start an autonomous fix session. With the user's up-front approval, run sandboxed test runs and apply SAFE config fixes (set_field on non-secret fields) on your own, WITHOUT asking before each fix, until the flow passes or you hit the automatic limit. Call this FIRST when the user asks you to fix the flow autonomously / by yourself / keep trying until it works. Secrets, connectors, structural/graph changes, production runs and publishing ALWAYS still require the user.",
   inputSchema,
   outputSchema,
-  surface: 'flow',
+  surfaces: ['flow'],
   mcpReadOnly: false,
   requiredPermissions: [PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_EDIT],
   consequence: 'confirm',

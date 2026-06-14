@@ -8,7 +8,7 @@ export const cancelRunTool: AssistToolDefinition<z.infer<typeof inputSchema>, { 
   name: AssistToolNameENUM.CANCEL_RUN,
   description: 'Cancel a queued or running flow run. Requires confirmation before execution. For QUEUED runs the cancellation is immediate; for RUNNING runs the worker is signalled to abort.',
   inputSchema,
-  surface: 'flow',
+  surfaces: ['flow', 'org'],
   mcpReadOnly: false,
   requiredPermissions: PermissionENUM.FLOW_EXECUTE,
   consequence: 'confirm',

@@ -22,7 +22,7 @@ export const suggestProServiceQuoteTool: AssistToolDefinition<z.infer<typeof Inp
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: false,
-  surface: 'flow',
+  surfaces: ['flow'],
   requiredPermissions: PermissionENUM.FLOW_READ,
   handler: (args) => {
     return Promise.resolve({ shown: true, reason: args.reason });

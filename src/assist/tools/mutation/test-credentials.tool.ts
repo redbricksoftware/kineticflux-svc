@@ -45,7 +45,7 @@ export const testCredentialsTool: AssistToolDefinition<z.infer<typeof Input>, z.
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: false,
-  surface: 'flow',
+  surfaces: ['flow'],
   requiredPermissions: PermissionENUM.CONNECTOR_MANAGE,
   handler: async (args, ctx) => {
     const registry = ctx.services.connectorRegistry as ConnectorRegistryServiceLike;

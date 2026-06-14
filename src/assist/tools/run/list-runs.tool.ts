@@ -11,7 +11,7 @@ export const listRunsTool: AssistToolDefinition<z.infer<typeof inputSchema>, Arr
   name: AssistToolNameENUM.LIST_RUNS,
   description: 'List recent runs of the current flow. Optionally filter by status. Returns a compact projection — use get_run_status for detail on a specific run, or get_vertex_output for vertex result data.',
   inputSchema,
-  surface: 'flow',
+  surfaces: ['flow'],
   mcpReadOnly: true,
   mcpPermissions: PermissionENUM.FLOW_READ,
   mcpExtraInputSchema: z.object({ organizationId: z.string().uuid(), flowId: z.string().uuid() }),

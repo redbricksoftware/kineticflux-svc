@@ -54,7 +54,7 @@ export const addTriggerTool: AssistToolDefinition<z.infer<typeof inputSchema>, z
     "Add a trigger that starts this flow. Pass a trigger componentId from list_triggers (e.g. generic.webhook_trigger). For webhooks, set requireSignature to require a signed body. The webhook URL + signing key appear in the flow's Trigger settings panel after save — never put a secret in the chat. Returns the new vertexId. For a scheduled trigger, pass componentId generic.schedule_trigger and a schedule object (frequency + time + timezone) — schedules need no secret and start firing only after the flow is PUBLISHED.",
   inputSchema,
   outputSchema,
-  surface: 'flow',
+  surfaces: ['flow'],
   mcpReadOnly: false,
   requiredPermissions: PermissionENUM.FLOW_EDIT,
   handler: (args, ctx) =>
@@ -101,7 +101,7 @@ export const addTriggerTool: AssistToolDefinition<z.infer<typeof inputSchema>, z
         position: args.position ?? { x: 80, y: 80 },
         data,
       };
-      ctx.workingFlowData.nodes.push(node);
+      ctx.workingFlowData!.nodes.push(node);
       if (args.componentId === SCHEDULE_TRIGGER_COMPONENT_ID && args.schedule) {
         const credentialsHint = NO_CRED_HINT + ' The flow must be PUBLISHED for the schedule to start firing; your org may enforce a minimum interval (15 min by default).';
         return { vertexId: id, credentialsHint, scheduleEcho: formatScheduleEcho(args.schedule) };

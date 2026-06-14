@@ -52,7 +52,7 @@ function buildCtx(overrides: Partial<AssistToolContext> = {}): AssistToolContext
 }
 
 function pushNode(ctx: AssistToolContext, id: string, componentId: string, extra: Record<string, unknown> = {}): void {
-  ctx.workingFlowData.nodes.push({
+  ctx.workingFlowData!.nodes.push({
     id,
     type: 'component',
     position: { x: 0, y: 0 },
@@ -65,8 +65,8 @@ describe('mutation tools', () => {
     it('inserts a node into workingFlowData.nodes with React Flow shape', async () => {
       const ctx = buildCtx();
       const r = (await addNodeTool.handler({ componentId: 'http.request', position: { x: 100, y: 200 } }, ctx)) as { vertexId: string };
-      expect(ctx.workingFlowData.nodes).toHaveLength(1);
-      const n = ctx.workingFlowData.nodes[0];
+      expect(ctx.workingFlowData!.nodes).toHaveLength(1);
+      const n = ctx.workingFlowData!.nodes[0];
       expect(n.id).toBe(r.vertexId);
       expect(n.type).toBe('component');
       expect(n.position).toEqual({ x: 100, y: 200 });
@@ -77,7 +77,7 @@ describe('mutation tools', () => {
     it('flattens initialConfig keys onto data alongside componentId', async () => {
       const ctx = buildCtx();
       await addNodeTool.handler({ componentId: 'http.request', position: { x: 0, y: 0 }, initialConfig: { url: 'https://example.com', method: 'POST' } }, ctx);
-      const n = ctx.workingFlowData.nodes[0];
+      const n = ctx.workingFlowData!.nodes[0];
       const data = n.data as Record<string, unknown>;
       expect(data.componentId).toBe('http.request');
       expect(data.url).toBe('https://example.com');
@@ -134,8 +134,8 @@ describe('mutation tools', () => {
       pushNode(ctx, 'v-1', 'http.request');
       pushNode(ctx, 'v-2', 'http.request');
       const r = (await addEdgeTool.handler({ sourceVertexId: 'v-1', sourceOutput: 'body', targetVertexId: 'v-2', targetInput: 'url' }, ctx)) as { edgeId: string };
-      expect(ctx.workingFlowData.edges).toHaveLength(1);
-      const e = ctx.workingFlowData.edges[0];
+      expect(ctx.workingFlowData!.edges).toHaveLength(1);
+      const e = ctx.workingFlowData!.edges[0];
       expect(e.id).toBe(r.edgeId);
       expect(e.source).toBe('v-1');
       expect(e.sourceHandle).toBe('body');
@@ -296,7 +296,7 @@ describe('mutation tools', () => {
       await addEdgeTool.handler({ sourceVertexId: 'v-1', sourceOutput: 'body', targetVertexId: 'v-3', targetInput: 'url' }, ctx);
       const r = (await addEdgeTool.handler({ sourceVertexId: 'v-2', sourceOutput: 'body', targetVertexId: 'v-3', targetInput: 'url' }, ctx)) as { edgeId: string };
       expect(r.edgeId).toBeTruthy();
-      expect(ctx.workingFlowData.edges).toHaveLength(2);
+      expect(ctx.workingFlowData!.edges).toHaveLength(2);
     });
   });
 
@@ -318,7 +318,7 @@ describe('mutation tools', () => {
       pushNode(ctx, 'v-1', 'http.request');
       const r = (await setFieldValueTool.handler({ vertexId: 'v-1', fieldName: 'url', value: 'https://example.com' }, ctx)) as { applied: boolean };
       expect(r.applied).toBe(true);
-      const n = ctx.workingFlowData.nodes[0];
+      const n = ctx.workingFlowData!.nodes[0];
       const data = n.data as Record<string, unknown>;
       expect(data.url).toBe('https://example.com');
       // No data.config wrapper.
@@ -330,7 +330,7 @@ describe('mutation tools', () => {
       pushNode(ctx, 'v-1', 'http.request');
       const r = (await setFieldValueTool.handler({ vertexId: 'v-1', fieldName: 'apiKey', value: { variableName: 'KF_VAR_apiKey_abc' } }, ctx)) as { applied: boolean };
       expect(r.applied).toBe(true);
-      const n = ctx.workingFlowData.nodes[0];
+      const n = ctx.workingFlowData!.nodes[0];
       expect((n.data as Record<string, unknown>).apiKey).toEqual({ variableName: 'KF_VAR_apiKey_abc' });
     });
 
@@ -373,7 +373,7 @@ describe('mutation tools', () => {
       pushNode(ctx, 'v-1', 'http.request');
       const r = (await setFieldValueTool.handler({ vertexId: 'v-1', fieldName: 'url', value: 443322 }, ctx)) as { applied: boolean };
       expect(r.applied).toBe(true);
-      expect((ctx.workingFlowData.nodes[0].data as Record<string, unknown>).url).toBe('443322');
+      expect((ctx.workingFlowData!.nodes[0].data as Record<string, unknown>).url).toBe('443322');
     });
 
     it('coerces a numeric string into an integer for INTEGER-typed inputs', async () => {
@@ -381,7 +381,7 @@ describe('mutation tools', () => {
       pushNode(ctx, 'v-1', 'http.request');
       const r = (await setFieldValueTool.handler({ vertexId: 'v-1', fieldName: 'timeoutMs', value: '5000' }, ctx)) as { applied: boolean };
       expect(r.applied).toBe(true);
-      expect((ctx.workingFlowData.nodes[0].data as Record<string, unknown>).timeoutMs).toBe(5000);
+      expect((ctx.workingFlowData!.nodes[0].data as Record<string, unknown>).timeoutMs).toBe(5000);
     });
 
     it('rejects a non-integer number for INTEGER-typed inputs', async () => {
@@ -394,9 +394,9 @@ describe('mutation tools', () => {
       const ctx = buildCtx();
       pushNode(ctx, 'v-1', 'http.request');
       await setFieldValueTool.handler({ vertexId: 'v-1', fieldName: 'followRedirects', value: 'true' }, ctx);
-      expect((ctx.workingFlowData.nodes[0].data as Record<string, unknown>).followRedirects).toBe(true);
+      expect((ctx.workingFlowData!.nodes[0].data as Record<string, unknown>).followRedirects).toBe(true);
       await setFieldValueTool.handler({ vertexId: 'v-1', fieldName: 'followRedirects', value: 'False' }, ctx);
-      expect((ctx.workingFlowData.nodes[0].data as Record<string, unknown>).followRedirects).toBe(false);
+      expect((ctx.workingFlowData!.nodes[0].data as Record<string, unknown>).followRedirects).toBe(false);
     });
 
     it('rejects an arbitrary string for BOOLEAN-typed inputs', async () => {
@@ -447,7 +447,7 @@ describe('mutation tools', () => {
       const ctx = buildCtx();
       const r = (await applyTemplateTool.handler({ templateId: 't-1' }, ctx)) as { appliedVertexCount: number; appliedEdgeCount: number };
       expect(r.appliedVertexCount).toBeGreaterThan(0);
-      expect(ctx.workingFlowData.nodes.length).toBeGreaterThan(0);
+      expect(ctx.workingFlowData!.nodes.length).toBeGreaterThan(0);
     });
 
     it('rejects when target flow already has nodes', async () => {

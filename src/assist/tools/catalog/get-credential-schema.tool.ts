@@ -59,7 +59,7 @@ export const getCredentialSchemaTool: AssistToolDefinition<z.infer<typeof Input>
   mcpReadOnly: true,
   mcpPermissions: PermissionENUM.ORGANIZATION_READ,
   mcpExtraInputSchema: z.object({ organizationId: z.string().uuid() }),
-  surface: 'flow',
+  surfaces: ['flow'],
   requiredPermissions: PermissionENUM.FLOW_READ,
   // Synchronous body wrapped so the rethrow surfaces as a rejected Promise
   // (handler contract) without a no-op async (require-await).

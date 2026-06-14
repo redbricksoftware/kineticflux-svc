@@ -30,8 +30,8 @@ describe('addNodeTool', () => {
     const out = await addNodeTool.handler({ componentId: 'http_request', position: { x: 0, y: 0 } }, ctx);
     const result = out as { vertexId: string };
     expect(result.vertexId).toBeTruthy();
-    expect(ctx.workingFlowData.nodes).toHaveLength(1);
-    const node = ctx.workingFlowData.nodes[0] as unknown as { data: { componentId: string } };
+    expect(ctx.workingFlowData!.nodes).toHaveLength(1);
+    const node = ctx.workingFlowData!.nodes[0] as unknown as { data: { componentId: string } };
     expect(node.data.componentId).toBe('http_request');
   });
 
@@ -43,7 +43,7 @@ describe('addNodeTool', () => {
   it('spreads initialConfig onto node.data', async () => {
     const ctx = buildCtx();
     await addNodeTool.handler({ componentId: 'http_request', position: { x: 0, y: 0 }, initialConfig: { url: 'https://x.test' } }, ctx);
-    expect((ctx.workingFlowData.nodes[0] as { data: Record<string, unknown> }).data.url).toBe('https://x.test');
+    expect((ctx.workingFlowData!.nodes[0] as { data: Record<string, unknown> }).data.url).toBe('https://x.test');
   });
 
   // svc-06-F1: initialConfig must be scanned for secret-shaped values before
@@ -52,13 +52,13 @@ describe('addNodeTool', () => {
     const ctx = buildCtx();
     await expect(addNodeTool.handler({ componentId: 'http_request', position: { x: 0, y: 0 }, initialConfig: { apiKey: 'sk_live_4eC39HqLyjWDarjtT1zdp7dc' } }, ctx)).rejects.toThrow(/secret/i);
     // Node must NOT have been added — the flow graph is clean
-    expect(ctx.workingFlowData.nodes).toHaveLength(0);
+    expect(ctx.workingFlowData!.nodes).toHaveLength(0);
   });
 
   it('svc-06-F1: rejects initialConfig with Anthropic key value', async () => {
     const ctx = buildCtx();
     await expect(addNodeTool.handler({ componentId: 'http_request', position: { x: 0, y: 0 }, initialConfig: { llmKey: 'sk-ant-api03-testkey123456789012345678901234567890' } }, ctx)).rejects.toThrow(/secret/i);
-    expect(ctx.workingFlowData.nodes).toHaveLength(0);
+    expect(ctx.workingFlowData!.nodes).toHaveLength(0);
   });
 
   it('svc-06-F1: allows initialConfig with safe non-secret values', async () => {
@@ -66,7 +66,7 @@ describe('addNodeTool', () => {
     const out = await addNodeTool.handler({ componentId: 'http_request', position: { x: 0, y: 0 }, initialConfig: { method: 'GET', timeout: 30 } }, ctx);
     const result = out as { vertexId: string };
     expect(result.vertexId).toBeTruthy();
-    expect(ctx.workingFlowData.nodes).toHaveLength(1);
+    expect(ctx.workingFlowData!.nodes).toHaveLength(1);
   });
 });
 

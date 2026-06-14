@@ -14,18 +14,19 @@ export const applyTemplateTool: AssistToolDefinition<z.infer<typeof Input>, z.in
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: false,
-  surface: 'flow',
+  surfaces: ['flow'],
   requiredPermissions: PermissionENUM.FLOW_EDIT,
   handler: async (args, ctx) => {
-    if (ctx.workingFlowData.nodes.length > 0) {
+    const workingFlowData = ctx.workingFlowData!;
+    if (workingFlowData.nodes.length > 0) {
       throw new Error('apply_template requires an empty flow — found existing vertices. Ask the user to reset or remove nodes first.');
     }
     // templates.applyTo still wraps the React Flow nodes under a `vertices`
     // field. The items themselves are already FlowNode-shaped (Template.nodes
     // is FlowNode[]). Rename at this boundary.
     const out = await (ctx.services.templates as { applyTo: (orgId: string, templateId: string) => Promise<{ vertices: unknown[]; edges: unknown[] }> }).applyTo(ctx.organizationId, args.templateId);
-    ctx.workingFlowData.nodes.push(...(out.vertices as FlowNode[]));
-    ctx.workingFlowData.edges.push(...(out.edges as FlowEdge[]));
+    workingFlowData.nodes.push(...(out.vertices as FlowNode[]));
+    workingFlowData.edges.push(...(out.edges as FlowEdge[]));
     return { appliedVertexCount: out.vertices.length, appliedEdgeCount: out.edges.length };
   },
 };

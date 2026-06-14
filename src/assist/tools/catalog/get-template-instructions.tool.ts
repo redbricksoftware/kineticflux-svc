@@ -18,7 +18,7 @@ export const getTemplateInstructionsTool: AssistToolDefinition<z.infer<typeof In
   mcpReadOnly: true,
   mcpPermissions: PermissionENUM.FLOW_READ,
   mcpExtraInputSchema: z.object({ organizationId: z.string().uuid() }),
-  surface: 'flow',
+  surfaces: ['flow'],
   requiredPermissions: PermissionENUM.FLOW_READ,
   handler: async (args, ctx) => {
     const tpls = await (ctx.services.templates as { listForOrg: (orgId: string) => Promise<Array<{ id: string; name: string; aiSummary?: string | null; aiUsageNotes?: string | null }>> }).listForOrg(ctx.organizationId);

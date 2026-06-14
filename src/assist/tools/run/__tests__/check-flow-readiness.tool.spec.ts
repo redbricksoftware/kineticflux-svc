@@ -26,7 +26,7 @@ function ctx(nodes: unknown[], errors: ValidationError[]): AssistToolContext {
 describe('check_flow_readiness tool', () => {
   it('has read-only metadata (FLOW_READ, mcpReadOnly:false, no consequence)', () => {
     expect(checkFlowReadinessTool.name).toBe(AssistToolNameENUM.CHECK_FLOW_READINESS);
-    expect(checkFlowReadinessTool.surface).toBe('flow');
+    expect(checkFlowReadinessTool.surfaces).toContain('flow');
     expect(checkFlowReadinessTool.mcpReadOnly).toBe(false);
     expect(checkFlowReadinessTool.requiredPermissions).toBe(PermissionENUM.FLOW_READ);
     expect(checkFlowReadinessTool.consequence).toBeUndefined();

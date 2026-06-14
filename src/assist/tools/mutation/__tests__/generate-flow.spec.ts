@@ -53,18 +53,18 @@ describe('generate_flow', () => {
     )) as { appliedVertexCount: number; appliedEdgeCount: number; setupChecklist: unknown[] };
     expect(out.appliedVertexCount).toBe(2);
     expect(out.appliedEdgeCount).toBe(1);
-    expect(c.workingFlowData.nodes).toHaveLength(2);
-    expect(c.workingFlowData.edges).toHaveLength(1);
-    expect(c.workingFlowData.edges[0].source).not.toBe('trigger');
-    expect(c.workingFlowData.edges[0].source).toBe(c.workingFlowData.nodes[0].id);
-    expect(c.workingFlowData.nodes[0].position.x).not.toBe(c.workingFlowData.nodes[1].position.x);
+    expect(c.workingFlowData!.nodes).toHaveLength(2);
+    expect(c.workingFlowData!.edges).toHaveLength(1);
+    expect(c.workingFlowData!.edges[0].source).not.toBe('trigger');
+    expect(c.workingFlowData!.edges[0].source).toBe(c.workingFlowData!.nodes[0].id);
+    expect(c.workingFlowData!.nodes[0].position.x).not.toBe(c.workingFlowData!.nodes[1].position.x);
     expect(out.setupChecklist).toEqual([expect.objectContaining({ componentId: 'slack.post', missingConnector: { vendor: 'slack' } })]);
   });
 
   it('declines on a non-empty flow without mutating', async () => {
     const c = ctx([{ id: 'x', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'slack.post' } }]);
     await expect(generateFlowTool.handler({ nodes: [{ ref: 't', componentId: 'generic.webhook_trigger' }], edges: [] }, c)).rejects.toThrow(/already has components/i);
-    expect(c.workingFlowData.nodes).toHaveLength(1);
+    expect(c.workingFlowData!.nodes).toHaveLength(1);
   });
 
   it('rejects atomically on an unknown component (nothing applied)', async () => {
@@ -81,8 +81,8 @@ describe('generate_flow', () => {
         c,
       ),
     ).rejects.toThrow(/unknown componentId: made\.up/);
-    expect(c.workingFlowData.nodes).toHaveLength(0);
-    expect(c.workingFlowData.edges).toHaveLength(0);
+    expect(c.workingFlowData!.nodes).toHaveLength(0);
+    expect(c.workingFlowData!.edges).toHaveLength(0);
   });
 
   it('rejects 0 triggers and >1 triggers', async () => {
@@ -100,7 +100,7 @@ describe('generate_flow', () => {
         c,
       ),
     ).rejects.toThrow(/exactly one trigger|more than one/i);
-    expect(c.workingFlowData.nodes).toHaveLength(0);
+    expect(c.workingFlowData!.nodes).toHaveLength(0);
   });
 
   it('rejects a bad edge handle atomically', async () => {
@@ -117,7 +117,7 @@ describe('generate_flow', () => {
         c,
       ),
     ).rejects.toThrow(/unknown output handle "nope"/);
-    expect(c.workingFlowData.nodes).toHaveLength(0);
+    expect(c.workingFlowData!.nodes).toHaveLength(0);
   });
 
   it('rejects a dangling edge ref', async () => {
@@ -131,14 +131,14 @@ describe('generate_flow', () => {
         c,
       ),
     ).rejects.toThrow(/ghost/);
-    expect(c.workingFlowData.nodes).toHaveLength(0);
+    expect(c.workingFlowData!.nodes).toHaveLength(0);
   });
 
   it('rejects an oversized plan (>40 nodes)', async () => {
     const c = ctx();
     const nodes = [{ ref: 't', componentId: 'generic.webhook_trigger' }, ...Array.from({ length: 41 }, (_, i) => ({ ref: `n${i}`, componentId: 'slack.post', config: { text: 'x' } }))];
     await expect(generateFlowTool.handler({ nodes, edges: [] }, c)).rejects.toThrow(/smaller|too large|40/i);
-    expect(c.workingFlowData.nodes).toHaveLength(0);
+    expect(c.workingFlowData!.nodes).toHaveLength(0);
   });
 
   it('rejects a duplicate node ref atomically', async () => {
@@ -155,7 +155,7 @@ describe('generate_flow', () => {
         c,
       ),
     ).rejects.toThrow(/duplicate node ref "t"/);
-    expect(c.workingFlowData.nodes).toHaveLength(0);
+    expect(c.workingFlowData!.nodes).toHaveLength(0);
   });
 
   it('rejects a bad field value atomically (nothing applied)', async () => {
@@ -174,7 +174,7 @@ describe('generate_flow', () => {
         c,
       ),
     ).rejects.toThrow(/node "slack" \(slack\.post\).*expects type/i);
-    expect(c.workingFlowData.nodes).toHaveLength(0);
+    expect(c.workingFlowData!.nodes).toHaveLength(0);
   });
 
   it('accepts a schedule trigger and applies its structured config FLAT to node.data', async () => {
@@ -187,8 +187,8 @@ describe('generate_flow', () => {
       c,
     )) as { appliedVertexCount: number };
     expect(out.appliedVertexCount).toBe(1);
-    expect(c.workingFlowData.nodes).toHaveLength(1);
-    const data = c.workingFlowData.nodes[0].data as Record<string, unknown>;
+    expect(c.workingFlowData!.nodes).toHaveLength(1);
+    const data = c.workingFlowData!.nodes[0].data as Record<string, unknown>;
     // FLAT schedule fields land on node.data (the shape TriggerSyncService reads);
     // counted as the one required trigger (isTriggerComponentId now maps SCHEDULE).
     expect(data).toMatchObject({ componentId: 'generic.schedule_trigger', frequency: 'daily', atTime: '09:00', timezone: 'America/New_York' });
@@ -208,6 +208,6 @@ describe('generate_flow', () => {
         c,
       ),
     ).rejects.toThrow(/mode/i);
-    expect(c.workingFlowData.nodes).toHaveLength(0);
+    expect(c.workingFlowData!.nodes).toHaveLength(0);
   });
 });

@@ -75,7 +75,7 @@ describe('Assist suggest_pro_service_quote — handler unit tests', () => {
     expect(suggestProServiceQuoteTool.name).toBe('suggest_pro_service_quote');
     expect(typeof suggestProServiceQuoteTool.description).toBe('string');
     expect(suggestProServiceQuoteTool.description.length).toBeGreaterThan(0);
-    expect(suggestProServiceQuoteTool.surface).toBe('flow');
+    expect(suggestProServiceQuoteTool.surfaces).toContain('flow');
     expect(suggestProServiceQuoteTool.mcpReadOnly).toBe(false);
   });
 

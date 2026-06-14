@@ -19,7 +19,7 @@ export const publishFlowTool: AssistToolDefinition<z.infer<typeof inputSchema>, 
     'Publish the current flow: make the draft the runnable (published) version that live runs and triggers use. Requires user confirmation. The flow must be complete (all required fields set, secrets bound) — publishing surfaces any completeness errors so you can fix them first. Do NOT publish as part of a test/fix loop.',
   inputSchema,
   outputSchema,
-  surface: 'flow',
+  surfaces: ['flow'],
   mcpReadOnly: false,
   requiredPermissions: PermissionENUM.FLOW_PUBLISH,
   consequence: 'confirm',
@@ -29,8 +29,8 @@ export const publishFlowTool: AssistToolDefinition<z.infer<typeof inputSchema>, 
     // Flush in-memory edits to the draft first so publish promotes the latest graph
     // even when set_field_value/add_trigger ran earlier in this same turn (assist
     // otherwise persists only at end-of-turn).
-    await flows.updateData(ctx.organizationId, ctx.flowId, ctx.workingFlowData, ctx.actorUserId);
-    const r = await flows.publish(ctx.organizationId, ctx.flowId, ctx.actorUserId);
+    await flows.updateData(ctx.organizationId, ctx.flowId!, ctx.workingFlowData!, ctx.actorUserId);
+    const r = await flows.publish(ctx.organizationId, ctx.flowId!, ctx.actorUserId);
     return { publishedVersionId: r.publishedVersionId, versionNumber: r.publishedVersionNumber, publishedAt: r.publishedAt.toISOString() };
   },
 };

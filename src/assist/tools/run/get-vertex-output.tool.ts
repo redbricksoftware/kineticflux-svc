@@ -12,7 +12,7 @@ export const getVertexOutputTool: AssistToolDefinition<z.infer<typeof inputSchem
   name: AssistToolNameENUM.GET_VERTEX_OUTPUT,
   description: 'Read the output of a specific vertex (node) from a completed flow run. Large outputs are truncated to 8 KB to protect context budget.',
   inputSchema,
-  surface: 'flow',
+  surfaces: ['flow', 'org'],
   mcpReadOnly: true,
   mcpPermissions: PermissionENUM.FLOW_READ,
   mcpExtraInputSchema: z.object({ organizationId: z.string().uuid(), flowId: z.string().uuid() }),

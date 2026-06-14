@@ -27,7 +27,7 @@ export const searchComponentsTool: AssistToolDefinition<z.infer<typeof Input>, z
   mcpReadOnly: true,
   mcpPermissions: PermissionENUM.ORGANIZATION_READ,
   mcpExtraInputSchema: z.object({ organizationId: z.string().uuid() }),
-  surface: 'flow',
+  surfaces: ['flow', 'org'],
   requiredPermissions: PermissionENUM.FLOW_READ,
   handler: (args, ctx) => {
     const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string; displayName: string; category?: string; aiSummary?: string }> }).listManifests();

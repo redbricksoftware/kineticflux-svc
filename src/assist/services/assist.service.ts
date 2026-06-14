@@ -30,7 +30,7 @@ import { CanvasSummaryService, xmlEscape } from './canvas-summary.service.js';
 import { FlowTemplateContextService } from './flow-template-context.service.js';
 import { AssistStreamService, SseSink } from './assist-stream.service.js';
 import { ASSIST_TOOLS } from '../tools/registry.js';
-import { AssistToolContext, AssistToolDefinition, AssistToolWorkingFlowData, isDeferredResult } from '../tools/types.js';
+import { AssistSurface, AssistToolContext, AssistToolDefinition, AssistToolWorkingFlowData, isDeferredResult } from '../tools/types.js';
 import { looksLikeSecret, redactSecretsDeep, SECRET_REDACTION_SENTINEL } from '../tools/mutation/secret-pattern-detector.js';
 import { buildSystemPrompt } from '../prompts/system-prompt.template.js';
 import { AssistUserConfigService } from '../../assist-config/services/assist-user-config.service.js';
@@ -1298,8 +1298,8 @@ export class AssistService {
     return out;
   }
 
-  private buildAnthropicToolsManifest(surface: 'flow' | 'popover'): unknown[] {
-    return ASSIST_TOOLS.filter((t) => t.surface === surface).map((t: AssistToolDefinition) => ({
+  private buildAnthropicToolsManifest(surface: AssistSurface): unknown[] {
+    return ASSIST_TOOLS.filter((t) => t.surfaces.includes(surface)).map((t: AssistToolDefinition) => ({
       name: t.name,
       description: t.description,
       input_schema: this.zodToJsonSchema(t.inputSchema),

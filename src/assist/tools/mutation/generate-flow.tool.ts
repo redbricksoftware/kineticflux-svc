@@ -59,12 +59,13 @@ export const generateFlowTool: AssistToolDefinition<InputT, OutputT> = {
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: false,
-  surface: 'flow',
+  surfaces: ['flow'],
   requiredPermissions: PermissionENUM.FLOW_EDIT,
   handler: (args, ctx) =>
     Promise.resolve().then(() => {
+      const workingFlowData = ctx.workingFlowData!;
       // 1. Empty-flow guard (graceful decline — not a retryable validation error).
-      if (ctx.workingFlowData.nodes.length > 0) {
+      if (workingFlowData.nodes.length > 0) {
         throw new Error('generate_flow needs an empty flow — this flow already has components. Add to it with add_node/add_edge, or ask the user to reset the flow to a blank canvas and I will generate the whole thing.');
       }
       // 2. Size guard.
@@ -159,8 +160,8 @@ export const generateFlowTool: AssistToolDefinition<InputT, OutputT> = {
 
       // 6. Auto-layout, then commit atomically.
       layoutFlow(scratchNodes, scratchEdges);
-      ctx.workingFlowData.nodes.push(...scratchNodes);
-      ctx.workingFlowData.edges.push(...scratchEdges);
+      workingFlowData.nodes.push(...scratchNodes);
+      workingFlowData.edges.push(...scratchEdges);
 
       // 7. Setup checklist for the guided credential pass.
       const setupChecklist = buildSetupChecklist(scratchNodes, components);

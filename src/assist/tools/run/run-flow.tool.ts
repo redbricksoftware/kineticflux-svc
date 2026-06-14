@@ -14,7 +14,7 @@ export const runFlowTool: AssistToolDefinition<z.infer<typeof inputSchema>, { fl
   name: AssistToolNameENUM.RUN_FLOW,
   description: 'Run (execute) the current flow. Use mode "test" for a sandboxed test run; "prod" runs against production and requires confirmation.',
   inputSchema,
-  surface: 'flow',
+  surfaces: ['flow'],
   mcpReadOnly: false,
   requiredPermissions: PermissionENUM.FLOW_EXECUTE,
   consequenceFor: (a) => (a.mode === 'prod' ? 'confirm' : undefined),
@@ -22,7 +22,7 @@ export const runFlowTool: AssistToolDefinition<z.infer<typeof inputSchema>, { fl
   handler: async (args, ctx) => {
     const run = await ctx.services.runsEnqueue.enqueue({
       organizationId: ctx.organizationId,
-      flowId: ctx.flowId,
+      flowId: ctx.flowId!,
       actorUserId: ctx.actorUserId,
       triggeredBy: RunTriggerENUM.ASSIST,
       inputs: args.inputs,

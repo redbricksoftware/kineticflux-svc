@@ -18,6 +18,8 @@ export function isDeferredResult(x: unknown): x is AssistToolDeferredResult {
   return typeof x === 'object' && x !== null && (x as AssistToolDeferredResult).__deferred === true;
 }
 
+export type AssistSurface = 'flow' | 'org' | 'popover';
+
 export interface AssistToolWorkingFlowData {
   nodes: FlowNode[];
   edges: FlowEdge[];
@@ -27,7 +29,7 @@ export interface AssistToolWorkingFlowData {
 export interface AssistToolContext {
   organizationId: string;
   actorUserId: string;
-  flowId: string;
+  flowId?: string;
   conversationId: string;
   /** Persisted assistant message id for SSE events that reference the message. */
   messageId: string;
@@ -38,8 +40,9 @@ export interface AssistToolContext {
    * replace it with, or splice in, nodes/edges sourced from a different flow or org.
    * `publish_flow` flushes-then-publishes this graph trusting that invariant; violating it
    * would publish a foreign graph to the conversation's flow (security review, O2/O3).
+   * Absent on the org surface, which is not flow-scoped.
    */
-  workingFlowData: AssistToolWorkingFlowData;
+  workingFlowData?: AssistToolWorkingFlowData;
   emit(event: AssistStreamEvent): void;
   services: AssistToolServices;
   /**
@@ -98,8 +101,8 @@ export interface AssistToolDefinition<I = unknown, O = unknown> {
    * from AssistToolContext.
    */
   mcpExtraInputSchema?: ZodObject<Record<string, ZodType<unknown>>>;
-  /** Which dispatcher loads the tool. */
-  surface: 'flow' | 'popover';
+  /** Which dispatcher surface(s) load the tool. */
+  surfaces: ReadonlyArray<AssistSurface>;
   handler(args: I, ctx: AssistToolContext): Promise<O | AssistToolDeferredResult>;
   /**
    * ALL of these must be held by the actor (requireAll). Enforced by the canvas dispatcher

@@ -34,8 +34,8 @@ describe('add_trigger tool', () => {
   it('appends a webhook trigger node with requireSignature:true by default (svc-07-F5 safer default) and returns a credentials hint', async () => {
     const ctx = buildCtx();
     const out = (await addTriggerTool.handler({ componentId: 'generic.webhook_trigger' }, ctx)) as { vertexId: string; credentialsHint: string };
-    expect(ctx.workingFlowData.nodes).toHaveLength(1);
-    const node = ctx.workingFlowData.nodes[0];
+    expect(ctx.workingFlowData!.nodes).toHaveLength(1);
+    const node = ctx.workingFlowData!.nodes[0];
     expect(node.id).toBe(out.vertexId);
     expect(node.type).toBe('component');
     // svc-07-F5: Assist-created webhooks default to requireSignature:true (signed body).
@@ -48,17 +48,17 @@ describe('add_trigger tool', () => {
   it('honors explicit requireSignature:false (opt-out of signed body)', async () => {
     const ctx = buildCtx();
     await addTriggerTool.handler({ componentId: 'generic.webhook_trigger', requireSignature: false }, ctx);
-    expect((ctx.workingFlowData.nodes[0].data as Record<string, unknown>).requireSignature).toBe(false);
+    expect((ctx.workingFlowData!.nodes[0].data as Record<string, unknown>).requireSignature).toBe(false);
   });
   it('honors requireSignature:true', async () => {
     const ctx = buildCtx();
     await addTriggerTool.handler({ componentId: 'generic.webhook_trigger', requireSignature: true }, ctx);
-    expect((ctx.workingFlowData.nodes[0].data as Record<string, unknown>).requireSignature).toBe(true);
+    expect((ctx.workingFlowData!.nodes[0].data as Record<string, unknown>).requireSignature).toBe(true);
   });
   it('does not set requireSignature on a non-webhook trigger', async () => {
     const ctx = buildCtx();
     await addTriggerTool.handler({ componentId: 'generic.manual_trigger' }, ctx);
-    expect((ctx.workingFlowData.nodes[0].data as Record<string, unknown>).requireSignature).toBeUndefined();
+    expect((ctx.workingFlowData!.nodes[0].data as Record<string, unknown>).requireSignature).toBeUndefined();
   });
   it('rejects a non-trigger componentId', async () => {
     await expect(addTriggerTool.handler({ componentId: 'kineticflux.http_request' }, buildCtx())).rejects.toThrow(/not a trigger/i);
@@ -69,7 +69,7 @@ describe('add_trigger tool', () => {
   it('defaults position when omitted', async () => {
     const ctx = buildCtx();
     await addTriggerTool.handler({ componentId: 'generic.webhook_trigger' }, ctx);
-    expect(ctx.workingFlowData.nodes[0].position).toEqual({ x: 80, y: 80 });
+    expect(ctx.workingFlowData!.nodes[0].position).toEqual({ x: 80, y: 80 });
   });
   it('adds a structured schedule trigger with flat data + publish hint + echo', async () => {
     const ctx = buildCtx();
@@ -78,8 +78,8 @@ describe('add_trigger tool', () => {
       credentialsHint: string;
       scheduleEcho?: string;
     };
-    expect(ctx.workingFlowData.nodes).toHaveLength(1);
-    const data = ctx.workingFlowData.nodes[0].data as Record<string, unknown>;
+    expect(ctx.workingFlowData!.nodes).toHaveLength(1);
+    const data = ctx.workingFlowData!.nodes[0].data as Record<string, unknown>;
     // FLAT schedule fields = the component's declared inputs only. NO `mode`
     // key — it is not a declared input (would trip UNKNOWN_INPUT on save) and
     // TriggerSyncService defaults absent mode to 'structured'.
