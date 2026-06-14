@@ -29,7 +29,7 @@ import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from '../helpers/
  *   3. Force nextFireAt <= now (a real schedule would wait until 09:00).
  *   4. SchedulePollerService.runOnce() — one poll cycle: claims the due trigger
  *      atomically, inserts a FlowRun (triggeredBy=SCHEDULE) in the claim txn,
- *      advances nextFireAt past now. Exactly-once even under the live @Cron tick.
+ *      advances nextFireAt past now. Exactly-once even under the live interval tick.
  *   5. Assert exactly one flow_runs row with triggeredBy=SCHEDULE.
  *
  * Vault is mocked (a schedule needs no secret, but VaultPolicyProvisioner runs
@@ -152,7 +152,7 @@ describe('Scheduled trigger sync + poll (e2e)', () => {
     await ds.getRepository(Trigger).update({ triggerId: trigger.triggerId }, { nextFireAt: new Date(Date.now() - 1000) });
 
     // 4. One poll cycle. The atomic claim advances nextFireAt past `now`, so the
-    //    concurrent live @Cron tick (every 30s) can fire it at most once total.
+    //    concurrent live interval tick (every ~10s) can fire it at most once total.
     await poller.runOnce(new Date());
 
     // 5. Exactly one scheduled run for this flow.

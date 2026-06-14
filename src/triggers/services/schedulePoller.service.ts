@@ -31,7 +31,6 @@ import type { ScheduleTriggerConfig } from '@kineticflux/shared-dto';
 import { RunsEnqueueService, type QueueDescriptor } from '../../runs/services/runsEnqueue.service.js';
 import { cronNext } from './scheduleCron.util.js';
 import { posIntEnv } from '../../shared/config/posIntEnv.js';
-export { posIntEnv };
 
 const CANDIDATE_LIMIT = posIntEnv(process.env.SCHEDULE_CANDIDATE_LIMIT, 200);
 const OVERLAP_LOOKBACK_MS = posIntEnv(process.env.SCHEDULE_OVERLAP_LOOKBACK_MS, 24 * 60 * 60 * 1000);

@@ -26,13 +26,16 @@ describe('validateScheduleFloor', () => {
     expect(() => cronNext('not a cron', 'UTC', new Date('2026-06-09T00:00:00Z'))).toThrow();
   });
   it('rejects an unevenly-spaced cron whose small gap is below floor (*/45 sec at a 30s floor)', () => {
-    // */45 seconds fires at :00 and :45 -> alternating 45s and 15s gaps. A fixed
-    // K=10 sample could observe only 45s gaps depending on phase; the window scan
-    // always catches the 15s gap.
+    // */45 fires at :00 and :45 every minute -> alternating 45s/15s gaps; the window scan rejects on the 15s gap (which is below a 30s floor).
     expect(validateScheduleFloor('*/45 * * * * *', 'UTC', 30).ok).toBe(false);
   });
   it('accepts */30 seconds at a 30s floor', () => {
     expect(validateScheduleFloor('*/30 * * * * *', 'UTC', 30).ok).toBe(true);
+  });
+  it('early-exits on a dense cron and reports a small min gap (*/1 sec at a 30s floor)', () => {
+    const r = validateScheduleFloor('*/1 * * * * *', 'UTC', 30);
+    expect(r.ok).toBe(false);
+    expect(r.minGapSeconds).toBe(1);
   });
   it('rejects */30 seconds at a 900s floor and reports the 30s min gap', () => {
     const r = validateScheduleFloor('*/30 * * * * *', 'UTC', 900);

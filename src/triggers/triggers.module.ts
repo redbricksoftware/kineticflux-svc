@@ -40,8 +40,9 @@ const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion
     ConnectorsModule,
     RunsModule,
     SecretRefsModule,
-    // SCHEDULE-trigger poller cron (SchedulePollerService.tick @Cron). forRoot()
-    // registers the scheduler; calling it again here is idempotent across modules.
+    // SCHEDULE-trigger poller (SchedulePollerService registers a setInterval via
+    // SchedulerRegistry in onModuleInit). forRoot() provides SchedulerRegistry;
+    // calling it again here is idempotent across modules.
     ScheduleModule.forRoot(),
     TypeOrmModule.forFeature(ENTITIES),
     TypeOrmModule.forFeature(ENTITIES, 'read'),
@@ -67,7 +68,7 @@ const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion
     WebhookPollRateLimitGuard,
     WebhookRunsService,
     FlowDeletedTriggerConsumer,
-    // SCHEDULE-trigger poller: @Cron tick + per-trigger atomic claim/fire.
+    // SCHEDULE-trigger poller: ~10s interval tick + per-trigger atomic claim/fire.
     SchedulePollerService,
     {
       provide: IB_REDIS_CLIENT,

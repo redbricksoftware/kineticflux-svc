@@ -2,7 +2,8 @@ import { Flow, Trigger, TriggerKindENUM } from '@kineticflux/shared-dto';
 import { DataSource, Repository } from 'typeorm';
 import { SchedulerRegistry } from '@nestjs/schedule';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
-import { SchedulePollerService, posIntEnv } from './schedulePoller.service.js';
+import { SchedulePollerService } from './schedulePoller.service.js';
+import { posIntEnv } from '../../shared/config/posIntEnv.js';
 
 describe('posIntEnv (env clamping for poller limits)', () => {
   it('parses a valid positive integer', () => {
@@ -180,5 +181,21 @@ describe('SchedulePollerService poller registration', () => {
 
     svc.onModuleDestroy();
     expect(deleteInterval).toHaveBeenCalledWith('schedule-poller');
+  });
+
+  it('fires runOnce on the configured interval (default 10s)', () => {
+    const scheduler = { addInterval: jest.fn(), deleteInterval: jest.fn() } as unknown as SchedulerRegistry;
+    const svc = new SchedulePollerService(
+      {} as unknown as Repository<Trigger>,
+      {} as unknown as DataSource,
+      {} as unknown as RunsEnqueueService,
+      scheduler,
+    );
+    const runOnce = jest.spyOn(svc, 'runOnce').mockResolvedValue(undefined);
+    svc.onModuleInit();
+    expect(runOnce).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(10_000);
+    expect(runOnce).toHaveBeenCalledTimes(1);
+    svc.onModuleDestroy();
   });
 });
