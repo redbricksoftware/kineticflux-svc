@@ -42,4 +42,14 @@ describe('validateScheduleFloor', () => {
   it('accepts a sparse cron with fewer than 2 fires in the window (Feb 29, leap-years only)', () => {
     expect(validateScheduleFloor('0 0 29 2 *', 'UTC', 900).ok).toBe(true);
   });
+  it('catches a sub-floor gap that appears only after the first 10 fires (fixed-K sampling would miss it)', () => {
+    // minutes 0,5,...,55 then 56: ten 5-min (300s) gaps, then a 60s gap (55->56) as
+    // the 11th gap. A fixed K=10 sample observes only the 300s gaps and would PASS a
+    // 120s floor; the bounded-window scan reaches the 60s gap and rejects. The fixed
+    // `now` makes the phase deterministic.
+    const now = new Date('2026-01-01T00:00:00Z');
+    const r = validateScheduleFloor('0,5,10,15,20,25,30,35,40,45,50,55,56 * * * *', 'UTC', 120, now);
+    expect(r.ok).toBe(false);
+    expect(r.minGapSeconds).toBe(60);
+  });
 });

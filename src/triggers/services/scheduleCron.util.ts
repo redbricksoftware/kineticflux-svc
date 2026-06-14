@@ -21,9 +21,18 @@ const FLOOR_CHECK_MAX_ITERS = 10_000;
  * user-facing rejection message; when fewer than 2 fires land in the window the
  * schedule is sparser than the window (trivially ok) and the window length in
  * seconds is reported as a non-Infinity sentinel.
+ *
+ * The window is anchored to the FIRST fire after `now` — it spans
+ * [first_fire, first_fire + 400d], not [now, now + 400d]. For sparse crons this
+ * is a benign over-observation (we may walk slightly past 400d of wall-clock from
+ * `now`), never an under-observation, so no sub-floor gap is ever missed.
+ *
+ * The 10k-iteration cap is cheap — each `interval.next()` is sub-millisecond — so
+ * this is safe to call synchronously in the REST create/update path. `now` is
+ * injectable purely to make the fire phase deterministic in tests.
  */
-export function validateScheduleFloor(cron: string, timezone: string, floorSeconds: number): { ok: boolean; minGapSeconds: number } {
-  const interval = CronExpressionParser.parse(cron, { currentDate: new Date(), tz: timezone || 'UTC' });
+export function validateScheduleFloor(cron: string, timezone: string, floorSeconds: number, now: Date = new Date()): { ok: boolean; minGapSeconds: number } {
+  const interval = CronExpressionParser.parse(cron, { currentDate: now, tz: timezone || 'UTC' });
   const start = interval.next().toDate();
   const deadline = start.getTime() + FLOOR_CHECK_WINDOW_MS;
   let prev = start;
