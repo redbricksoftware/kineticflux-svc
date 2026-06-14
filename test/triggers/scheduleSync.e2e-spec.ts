@@ -1,7 +1,7 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
-import { Flow, FlowRun, PermissionENUM, RunTriggerENUM, Trigger, TriggerKindENUM, type FlowGraph } from '@kineticflux/shared-dto';
+import { Flow, FlowRun, Organization, PermissionENUM, RunTriggerENUM, Trigger, TriggerKindENUM, type FlowGraph } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { AppModule } from '../../src/app.module.js';
@@ -60,6 +60,28 @@ describe('Scheduled trigger sync + poll (e2e)', () => {
             frequency: 'daily',
             atTime: '09:00',
             timezone: 'America/New_York',
+          },
+        },
+      ] as FlowGraph['nodes'],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+  }
+
+  function makeSecondsScheduleGraph(vertexId: string): FlowGraph {
+    return {
+      nodes: [
+        {
+          id: vertexId,
+          type: 'component',
+          position: { x: 0, y: 0 },
+          // Sub-minute: frequency='seconds', interval=30 → 6-field cron
+          // "*/30 * * * * *". Requires the org floor lowered to <=30s.
+          data: {
+            componentId: 'generic.schedule_trigger',
+            frequency: 'seconds',
+            interval: 30,
+            timezone: 'UTC',
           },
         },
       ] as FlowGraph['nodes'],
@@ -141,6 +163,44 @@ describe('Scheduled trigger sync + poll (e2e)', () => {
     expect(runs[0].triggerId).toBe(trigger.triggerId);
 
     // 6. nextFireAt advanced into the future (no immediate re-fire next tick).
+    const afterFire = await ds.getRepository(Trigger).findOneOrFail({ where: { triggerId: trigger.triggerId } });
+    expect(afterFire.nextFireAt!.getTime()).toBeGreaterThan(Date.now());
+  }, 30_000);
+
+  it('a sub-minute (30s) schedule is accepted under a lowered floor and fires one run', async () => {
+    // Platform admin lowered this org's floor to 30s (the system hard floor).
+    await ds.getRepository(Organization).update({ organizationId: org.org.organizationId }, { runsMinScheduleIntervalSeconds: 30 });
+
+    const vertexId = `sched-sec-${Date.now()}`;
+
+    // PATCH a flow carrying frequency='seconds' — exercises the bumped runner
+    // pin's new dropdown option (catches runner-pin staleness) + the seconds
+    // compile path + the lowered floor in compileAndSeedSchedule.
+    await request(httpServer(app))
+      .patch(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}`)
+      .set('Authorization', `Bearer ${user.accessToken}`)
+      .send({ data: makeSecondsScheduleGraph(vertexId) })
+      .expect(200);
+
+    const trigger = await ds.getRepository(Trigger).findOneOrFail({
+      where: { organizationId: org.org.organizationId, flowId: org.flow.flowId, vertexId },
+    });
+    expect(trigger.kind).toBe(TriggerKindENUM.SCHEDULE);
+    expect((trigger.config as { cron?: string }).cron).toBe('*/30 * * * * *');
+    expect(trigger.nextFireAt).toBeInstanceOf(Date);
+
+    // Publish, force due, run one poll cycle.
+    await request(httpServer(app)).post(`/organizations/${org.org.organizationId}/flows/${org.flow.flowId}/publish`).set('Authorization', `Bearer ${user.accessToken}`).expect(200);
+    await ds.getRepository(Trigger).update({ triggerId: trigger.triggerId }, { nextFireAt: new Date(Date.now() - 1000) });
+    await poller.runOnce(new Date());
+
+    // Exactly one run for THIS trigger (the suite's first test left a run on a
+    // different trigger, so scope by triggerId).
+    const runs = await ds.getRepository(FlowRun).find({ where: { organizationId: org.org.organizationId, triggerId: trigger.triggerId } });
+    expect(runs).toHaveLength(1);
+    expect(runs[0].triggeredBy).toBe(RunTriggerENUM.SCHEDULE);
+
+    // nextFireAt advanced to the next :00/:30 second mark (within ~30s, in the future).
     const afterFire = await ds.getRepository(Trigger).findOneOrFail({ where: { triggerId: trigger.triggerId } });
     expect(afterFire.nextFireAt!.getTime()).toBeGreaterThan(Date.now());
   }, 30_000);
