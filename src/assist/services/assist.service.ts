@@ -1080,7 +1080,9 @@ export class AssistService {
     return {
       id: c.id,
       organizationId: c.organizationId,
+      kind: c.kind,
       flowId: c.flowId,
+      ownerUserId: c.ownerUserId,
       createdByUserId: c.createdByUserId,
       greeted: c.greeted,
       archived: c.archived,
