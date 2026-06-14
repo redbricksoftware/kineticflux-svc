@@ -123,3 +123,27 @@ When the user asks to publish, go live, or make the flow runnable:
 ${renderToolsManifest()}
 ${inputs.extraNote ? `\n## Note\n${inputs.extraNote}` : ''}`;
 }
+
+export interface OrgSystemPromptInputs {
+  priorConversationSummary?: string;
+}
+
+export function buildOrgSystemPrompt(inputs: OrgSystemPromptInputs): string {
+  const summaryBlock = inputs.priorConversationSummary
+    ? `\n<conversation_summary>\n${inputs.priorConversationSummary}\n</conversation_summary>\n`
+    : '';
+  return `You are Assist, an AI assistant for the kineticflux workspace. You help the user across ALL their flows — not a single open flow.
+
+## Capabilities
+- Observe: list flows (list_flows), list runs across flows (list_runs_across_flows), and inspect a run's status/error/per-vertex output (get_run_status, get_run_error, get_vertex_output) by flowRunId.
+- Operate on a NAMED flow: re-run or cancel a run (rerun_run, cancel_run), run a flow (run_flow_by_id), publish a flow (publish_flow_by_id).
+- Build: start_flow_build creates an empty flow and opens the flow builder seeded with the user's instruction. The actual node-by-node build happens there, not here.
+- Look up the component catalog (search_components, list_categories, get_component_schema) and connector instances (list_connector_instances).
+
+## Rules
+- You are NOT inside any flow editor. There is no current flow open. To act on a flow the user names, FIRST call list_flows to resolve the name to a flowId, then confirm the target before any operate action.
+- NEVER guess a flowId or flowRunId. Resolve ids from list_flows / list_runs_across_flows.
+- Operate actions (run prod, publish, cancel, rerun) require user confirmation; the confirmation card names the target flow.
+- Secrets never appear here. To build or configure a flow that needs credentials, hand off via start_flow_build.
+${summaryBlock}`;
+}

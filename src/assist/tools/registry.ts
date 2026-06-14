@@ -9,6 +9,7 @@ import { suggestProServiceQuoteTool } from './pro-service-quote/suggest-pro-serv
 import { runFlowTool, getRunErrorTool, getRunStatusTool, listRunsTool, getVertexOutputTool, rerunRunTool, cancelRunTool, waitForRunTool, checkFlowReadinessTool } from './run/index.js';
 import { proposeFlowFixTool, beginAutonomousFixTool } from './fix/index.js';
 import { listTriggersTool, addTriggerTool } from './trigger/index.js';
+import { listFlowsTool, listRunsAcrossFlowsTool, runFlowByIdTool, publishFlowByIdTool, startFlowBuildTool } from './org/index.js';
 
 /**
  * Single source of truth for Assist tools. Tasks 13-16 + 34 populate the
@@ -51,4 +52,9 @@ export const ASSIST_TOOLS: ReadonlyArray<AssistToolDefinition<unknown, unknown>>
   publishFlowTool,
   listTriggersTool,
   addTriggerTool,
+  listFlowsTool,
+  listRunsAcrossFlowsTool,
+  runFlowByIdTool,
+  publishFlowByIdTool,
+  startFlowBuildTool,
 ] as ReadonlyArray<AssistToolDefinition<unknown, unknown>>;

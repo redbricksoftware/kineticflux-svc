@@ -84,11 +84,30 @@ describe('ASSIST_TOOLS registry', () => {
       AssistToolNameENUM.LIST_TRIGGERS,
       AssistToolNameENUM.ADD_TRIGGER,
       AssistToolNameENUM.CHECK_FLOW_READINESS,
+      AssistToolNameENUM.LIST_FLOWS,
+      AssistToolNameENUM.LIST_RUNS_ACROSS_FLOWS,
+      AssistToolNameENUM.RUN_FLOW_BY_ID,
+      AssistToolNameENUM.PUBLISH_FLOW_BY_ID,
+      AssistToolNameENUM.START_FLOW_BUILD,
     ];
     for (const n of expectedNames) {
       expect(names).toContain(n);
     }
     expect(ASSIST_TOOLS).toHaveLength(expectedNames.length);
+  });
+
+  it('no org-surface tool dereferences workingFlowData', () => {
+    const orgTools = ASSIST_TOOLS.filter((t) => t.surfaces.includes('org'));
+    expect(orgTools.length).toBeGreaterThanOrEqual(14); // 9 reused (run+catalog) + 5 new org tools
+    for (const t of orgTools) {
+      expect(t.handler.toString()).not.toMatch(/workingFlowData/);
+    }
+  });
+
+  it('every org-surface mutating tool declares requiredPermissions', () => {
+    for (const t of ASSIST_TOOLS.filter((x) => x.surfaces.includes('org') && x.mcpReadOnly === false)) {
+      expect(t.requiredPermissions).toBeDefined();
+    }
   });
 
   it('registers wait_for_run + propose_flow_fix with correct gating', () => {

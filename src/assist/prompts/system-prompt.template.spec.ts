@@ -1,4 +1,4 @@
-import { buildSystemPrompt } from './system-prompt.template.js';
+import { buildSystemPrompt, buildOrgSystemPrompt } from './system-prompt.template.js';
 
 describe('buildSystemPrompt — operating a flow guidance', () => {
   const base = {
@@ -150,5 +150,17 @@ describe('system prompt — generate_flow guidance', () => {
     expect(out).toMatch(/empty flow/i);
     expect(out).toMatch(/one (component )?at a time|one at a time/i);
     expect(out).toMatch(/never .*secret|secret.*never/i);
+  });
+});
+
+describe('buildOrgSystemPrompt', () => {
+  it('has no canvas section and instructs list_flows-first', () => {
+    const p = buildOrgSystemPrompt({});
+    expect(p).not.toMatch(/canvas/i);
+    expect(p).toMatch(/list_flows/);
+    expect(p).toMatch(/NEVER guess a flowId/);
+  });
+  it('injects the prior conversation summary when present', () => {
+    expect(buildOrgSystemPrompt({ priorConversationSummary: 'X happened' })).toMatch(/<conversation_summary>/);
   });
 });
