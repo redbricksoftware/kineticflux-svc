@@ -1,0 +1,50 @@
+import { z } from 'zod';
+import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
+import type { AssistToolDefinition } from '../types.js';
+
+interface FlowsPublishLike {
+  /** Org-guard: throws NotFoundException when the flow does not exist in this org. */
+  findOne: (organizationId: string, flowId: string) => Promise<{ flowId: string; name: string }>;
+  publish: (
+    organizationId: string,
+    flowId: string,
+    actorUserId: string,
+  ) => Promise<{ publishedVersionId: string; publishedVersionNumber: number; publishedAt: Date }>;
+}
+
+const inputSchema = z.object({ flowId: z.string().uuid() });
+const outputSchema = z.object({
+  publishedVersionId: z.string(),
+  versionNumber: z.number().int(),
+  publishedAt: z.string(),
+});
+
+export const publishFlowByIdTool: AssistToolDefinition<
+  z.infer<typeof inputSchema>,
+  z.infer<typeof outputSchema>
+> = {
+  name: AssistToolNameENUM.PUBLISH_FLOW_BY_ID,
+  description:
+    "Publish a flow identified by flowId: make its draft the runnable (published) version that live runs and triggers use. Requires confirmation. The flow must be complete — publishing surfaces completeness errors. Unlike the in-canvas publish, this promotes the flow's EXISTING draft (there is no in-memory edit to flush). The flowId must come from list_flows.",
+  inputSchema,
+  outputSchema,
+  surfaces: ['org'],
+  mcpReadOnly: false,
+  requiredPermissions: PermissionENUM.FLOW_PUBLISH,
+  consequence: 'confirm',
+  confirmationSummary: (a) => ({
+    title: 'Publish flow',
+    detail: `Make the draft of "${a.flowId}" the runnable (published) version. Live runs and triggers will use it. (Name resolved via list_flows.)`,
+  }),
+  handler: async (args, ctx) => {
+    const flows = ctx.services.flows as FlowsPublishLike;
+    // Org-guard: findOne throws NotFoundException if the flow does not exist in this org.
+    await flows.findOne(ctx.organizationId, args.flowId);
+    const r = await flows.publish(ctx.organizationId, args.flowId, ctx.actorUserId);
+    return {
+      publishedVersionId: r.publishedVersionId,
+      versionNumber: r.publishedVersionNumber,
+      publishedAt: r.publishedAt.toISOString(),
+    };
+  },
+};
