@@ -1,8 +1,8 @@
 /**
  * SchedulePollerService — the exactly-once core of the Scheduled Flow Runs feature.
  *
- * The per-trigger `nextFireAt` column IS the lease. Every svc pod runs a ~30s
- * `@Cron` tick. Each tick:
+ * The per-trigger `nextFireAt` column IS the lease. Every svc pod runs a
+ * ~10s interval tick (env `SCHEDULE_POLL_INTERVAL_SECONDS`). Each tick:
  *   1. CHEAP UNLOCKED read of due candidates (`pickDueScheduleTriggers`).
  *   2. For each candidate, a per-trigger CLAIM transaction (`claimAndFire`):
  *      `SELECT ... FOR UPDATE SKIP LOCKED` + re-check `nextFireAt <= now`, then
@@ -22,8 +22,8 @@
  * Do NOT remove the `flow.deletedDate IS NULL` join condition from the candidate
  * query (flow soft-delete spec §5).
  */
-import { Injectable, Logger } from '@nestjs/common';
-import { Cron } from '@nestjs/schedule';
+import { Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { SchedulerRegistry } from '@nestjs/schedule';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { Flow, FlowRun, RunPriorityTierENUM, RunStatusENUM, Trigger, TriggerKindENUM } from '@kineticflux/shared-dto';
@@ -35,20 +35,34 @@ export { posIntEnv };
 
 const CANDIDATE_LIMIT = posIntEnv(process.env.SCHEDULE_CANDIDATE_LIMIT, 200);
 const OVERLAP_LOOKBACK_MS = posIntEnv(process.env.SCHEDULE_OVERLAP_LOOKBACK_MS, 24 * 60 * 60 * 1000);
+const POLL_INTERVAL_SECONDS = posIntEnv(process.env.SCHEDULE_POLL_INTERVAL_SECONDS, 10);
+const POLLER_NAME = 'schedule-poller';
 
 @Injectable()
-export class SchedulePollerService {
+export class SchedulePollerService implements OnModuleInit, OnModuleDestroy {
   private readonly log = new Logger('SchedulePoller');
 
   constructor(
     @InjectRepository(Trigger, 'read') private readonly triggersRead: Repository<Trigger>,
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly enqueue: RunsEnqueueService,
+    private readonly scheduler: SchedulerRegistry,
   ) {}
 
-  @Cron('*/30 * * * * *', { name: 'schedule-poller' })
-  async tick(): Promise<void> {
-    await this.runOnce();
+  onModuleInit(): void {
+    const ref = setInterval(() => {
+      void this.runOnce();
+    }, POLL_INTERVAL_SECONDS * 1000);
+    this.scheduler.addInterval(POLLER_NAME, ref);
+    this.log.log(`schedule poller registered: every ${POLL_INTERVAL_SECONDS}s`);
+  }
+
+  onModuleDestroy(): void {
+    try {
+      this.scheduler.deleteInterval(POLLER_NAME);
+    } catch {
+      // not registered (e.g. init never ran in a unit test) — nothing to clear
+    }
   }
 
   /**

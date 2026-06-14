@@ -1,5 +1,6 @@
 import { Flow, Trigger, TriggerKindENUM } from '@kineticflux/shared-dto';
 import { DataSource, Repository } from 'typeorm';
+import { SchedulerRegistry } from '@nestjs/schedule';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { SchedulePollerService, posIntEnv } from './schedulePoller.service.js';
 
@@ -88,7 +89,7 @@ describe('SchedulePollerService.pickDueScheduleTriggers', () => {
     });
     mockQb.getRawMany.mockImplementation(() => Promise.resolve(capturedRawResult));
 
-    service = new SchedulePollerService(triggersRead, dataSource, enqueue);
+    service = new SchedulePollerService(triggersRead, dataSource, enqueue, { addInterval: jest.fn(), deleteInterval: jest.fn() } as unknown as SchedulerRegistry);
   });
 
   it('marks the candidate read @cross-org so the org-filter guard exempts the tenant-scoped flows join', async () => {
@@ -156,5 +157,28 @@ describe('SchedulePollerService.pickDueScheduleTriggers', () => {
     const result = await service.pickDueScheduleTriggers();
 
     expect(result).toEqual([]);
+  });
+});
+
+describe('SchedulePollerService poller registration', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => { jest.clearAllTimers(); jest.useRealTimers(); });
+
+  it('registers a repeating interval on init and clears it on destroy', () => {
+    const addInterval = jest.fn();
+    const deleteInterval = jest.fn();
+    const scheduler = { addInterval, deleteInterval } as unknown as SchedulerRegistry;
+    const svc = new SchedulePollerService(
+      {} as unknown as Repository<Trigger>,
+      {} as unknown as DataSource,
+      {} as unknown as RunsEnqueueService,
+      scheduler,
+    );
+
+    svc.onModuleInit();
+    expect(addInterval).toHaveBeenCalledWith('schedule-poller', expect.anything());
+
+    svc.onModuleDestroy();
+    expect(deleteInterval).toHaveBeenCalledWith('schedule-poller');
   });
 });
