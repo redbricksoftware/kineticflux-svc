@@ -11,11 +11,7 @@ import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decora
 import { AssistService } from '../services/assist.service.js';
 import { AssistUndoService } from '../services/assist-undo.service.js';
 import { createSseSink } from '../services/assist-stream.service.js';
-
-// 20 streaming calls per minute per IP. Each call spawns a new Anthropic SDK
-// stream that may run up to 12 dispatch-loop iterations with max_tokens:4096 —
-// an uncapped endpoint is a direct path to platform API-key exhaustion. Sec H1.
-const ASSIST_STREAM_THROTTLE = { default: { ttl: 60_000, limit: 20 } } as const;
+import { ASSIST_STREAM_THROTTLE } from './assist-throttle.const.js';
 
 // Codes that are already part of the public Assist protocol and are safe to
 // forward to the browser verbatim. Everything else is mapped to 'dispatch_error'

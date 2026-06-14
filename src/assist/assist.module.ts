@@ -20,6 +20,7 @@ import { BudgetModule } from '../budget/budget.module.js';
 import { RunsModule } from '../runs/runs.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { AssistController } from './controllers/assist.controller.js';
+import { OrgAssistController } from './controllers/org-assist.controller.js';
 import { SecretsFromFormController } from './controllers/secrets-from-form.controller.js';
 import { AssistOrgConfig } from '@kineticflux/shared-dto';
 import { AssistConversation } from './entities/assist-conversation.entity.js';
@@ -50,7 +51,7 @@ import { AssistCompactionService } from './services/assist-compaction.service.js
     BudgetModule,
     RunsModule,
   ],
-  controllers: [AssistController, SecretsFromFormController],
+  controllers: [AssistController, OrgAssistController, SecretsFromFormController],
   providers: [
     KFEventEmitterV2,
     CostCalculatorService,
