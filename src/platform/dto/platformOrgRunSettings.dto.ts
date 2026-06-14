@@ -10,7 +10,7 @@ export class UpdateOrgRunSettingsDTO {
    *  the controller. Default org value is 900 (15 min). Only platform admins
    *  may set this. */
   @ApiPropertyOptional({
-    description: 'Minimum allowed seconds between scheduled runs for this org. 1–86400 (24h). Default 900 (15 min).',
+    description: 'Minimum allowed seconds between scheduled runs for this org. 1–86400 (24h); values below the platform hard floor (SCHEDULE_HARD_MIN_SECONDS env, default 30s) are rejected. Default 900 (15 min).',
     minimum: 1,
     maximum: 86400,
     example: 300,
