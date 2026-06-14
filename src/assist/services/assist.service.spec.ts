@@ -175,7 +175,12 @@ function makeCache(): PricingCacheService {
 interface ConvRow {
   id: string;
   organizationId: string;
-  flowId: string;
+  flowId: string | null;
+  // O4: kind/ownerUserId support the ORG conversation surface. FLOW rows leave
+  // them undefined; the in-memory matchWhere only compares keys present in the
+  // `where`, so FLOW queries (no kind/ownerUserId predicate) are unaffected.
+  kind?: string;
+  ownerUserId?: string | null;
   createdByUserId: string;
   greeted: boolean;
   archived: boolean;
@@ -218,7 +223,11 @@ function fakeRepoFactory() {
       const created: ConvRow = {
         id: row.id ?? `conv-${++n}`,
         organizationId: row.organizationId ?? '',
-        flowId: row.flowId ?? '',
+        // O4: preserve null faithfully (ORG rows carry flowId=null); FLOW rows
+        // still default to '' when unset, matching the prior fake behavior.
+        flowId: row.flowId === null ? null : (row.flowId ?? ''),
+        kind: row.kind,
+        ownerUserId: row.ownerUserId,
         createdByUserId: row.createdByUserId ?? '',
         greeted: row.greeted ?? false,
         archived: row.archived ?? false,
@@ -3116,5 +3125,238 @@ describe('AssistService — B1 auto-apply bypass (Task 5)', () => {
     // runs (suspend) and the handler is NOT invoked this turn.
     expect(sinkEvents.find((e) => e.type === 'confirmation-required')).toBeDefined();
     expect(proposeHandlerSpy).not.toHaveBeenCalled();
+  });
+});
+
+// ─── O4 org surface: loadOrgConversation / greetOrg / resetOrg / sendOrgUserMessage ─
+
+describe('AssistService — org surface (O4)', () => {
+  let repos: ReturnType<typeof fakeRepoFactory>;
+  const events: Array<{ name: string; payload: unknown }> = [];
+  const eventEmitter = {
+    emit: (name: string, payload: unknown) => {
+      events.push({ name, payload });
+      return true;
+    },
+  };
+
+  // A flowsService whose every method is a spy so we can assert the org path
+  // NEVER touches it (no getById, no updateData/persistWorkingFlow).
+  function spyFlowsService() {
+    return {
+      getById: jest.fn((_orgId: string, flowId: string) => Promise.resolve({ id: flowId, data: { nodes: [], edges: [] }, basedOnTemplateId: null })),
+      updateData: jest.fn().mockResolvedValue(undefined),
+      publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
+    };
+  }
+
+  function fakeSink() {
+    const sinkEvents: Array<{ type: string; [k: string]: unknown }> = [];
+    return {
+      events: sinkEvents,
+      emit: (e: { type: string; [k: string]: unknown }) => sinkEvents.push(e),
+      close: jest.fn(),
+    };
+  }
+
+  function buildOrgSvc(opts?: {
+    flowsService?: ReturnType<typeof spyFlowsService>;
+    anthropic?: AnthropicLike;
+    undo?: AssistUndoService;
+  }): { svc: AssistServiceType; flowsService: ReturnType<typeof spyFlowsService>; undo: AssistUndoService } {
+    const flowsService = opts?.flowsService ?? spyFlowsService();
+    const undo = opts?.undo ?? fakeAssistUndoService();
+    const msg = repos.msg as unknown as {
+      save: (row: Partial<MsgRow>) => Promise<unknown>;
+      update: (where: { id: string }, partial: Record<string, unknown>) => Promise<unknown>;
+      delete: (where: { id: string }) => Promise<unknown>;
+    };
+    // finalizeAssistantMessage uses update(); the abort path uses delete().
+    msg.update = (where, partial) => {
+      const row = repos.messages.find((m) => m.id === where.id);
+      if (row) Object.assign(row, partial);
+      return Promise.resolve({ affected: row ? 1 : 0 });
+    };
+    msg.delete = (where) => {
+      const idx = repos.messages.findIndex((m) => m.id === where.id);
+      if (idx >= 0) repos.messages.splice(idx, 1);
+      return Promise.resolve({ affected: idx >= 0 ? 1 : 0 });
+    };
+    const failOpenBudgetGate = { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
+    const svc = new AssistService(
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      eventEmitter as unknown as KFEventEmitterV2,
+      new CostCalculatorService(makeCache()),
+      new CanvasSummaryService(),
+      fakeFlowTemplateContext(),
+      new AssistStreamService(),
+      flowsService,
+      fakeTemplatesService(),
+      {} as unknown as SecretRefsServiceP,
+      {} as unknown as ComponentsServiceP,
+      {} as unknown as ComponentAIMetadataServiceP,
+      {} as unknown as ConnectorInstanceServiceP,
+      defaultOkUserResolver,
+      {} as unknown as ConnectorRegistryServiceP,
+      failOpenBudgetGate,
+      fakeUserService(AUTHORIZED_ASSIST_PERMS),
+      null as unknown as RunsEnqueueService,
+      null as unknown as RunsQueryService,
+      null as unknown as RunsRerunService,
+      null as unknown as RunsCancelService,
+      null as unknown as RunInspectorService,
+      undo,
+      fakeAssistCompaction(),
+      nullOrgConfigRead,
+    );
+    if (opts?.anthropic) spyBuildClient(svc, opts.anthropic);
+    return { svc, flowsService, undo };
+  }
+
+  beforeEach(() => {
+    repos = fakeRepoFactory();
+    events.length = 0;
+  });
+
+  describe('loadOrgConversation', () => {
+    it('auto-creates an ORG conversation (kind ORG, flowId null, owned by the user) when missing', async () => {
+      const { svc, flowsService } = buildOrgSvc();
+      const c = await svc.loadOrgConversation('org-1', 'user-1');
+      expect(c.kind).toBe('ORG');
+      expect(c.flowId).toBeNull();
+      expect(c.ownerUserId).toBe('user-1');
+      expect(c.messages).toEqual([]);
+      // ORG path is not flow-scoped — no flow lookup.
+      expect(flowsService.getById).not.toHaveBeenCalled();
+      // Exactly one active ORG row was created.
+      expect(repos.conversations.filter((r) => r.kind === 'ORG' && !r.archived)).toHaveLength(1);
+    });
+
+    it('returns the existing active ORG conversation on a second load (no duplicate create)', async () => {
+      const { svc } = buildOrgSvc();
+      const a = await svc.loadOrgConversation('org-1', 'user-1');
+      const b = await svc.loadOrgConversation('org-1', 'user-1');
+      expect(b.id).toBe(a.id);
+      expect(repos.conversations.filter((r) => r.kind === 'ORG' && !r.archived)).toHaveLength(1);
+    });
+
+    it('scopes the ORG conversation per owner (a different user gets a different conversation)', async () => {
+      const { svc } = buildOrgSvc();
+      const u1 = await svc.loadOrgConversation('org-1', 'user-1');
+      const u2 = await svc.loadOrgConversation('org-1', 'user-2');
+      expect(u2.id).not.toBe(u1.id);
+    });
+  });
+
+  describe('greetOrg', () => {
+    it('creates an ORG conversation + a static org greeting on first call', async () => {
+      const { svc, flowsService } = buildOrgSvc();
+      const m = await svc.greetOrg('org-1', 'user-1');
+      expect(m.role).toBe(AssistMessageRoleENUM.ASSISTANT);
+      expect(m.blocks[0]).toEqual(expect.objectContaining({ kind: 'text' }));
+      // The greeting is org-scoped (mentions all flows), not flow/template-scoped.
+      expect((m.blocks[0] as { text: string }).text).toMatch(/all your flows/i);
+      expect(flowsService.getById).not.toHaveBeenCalled();
+      expect(events.find((e) => e.name === 'assist.conversation.created')).toBeTruthy();
+      expect(events.find((e) => e.name === 'assist.message.created')).toBeTruthy();
+    });
+
+    it('throws ConflictException on a second greet (already greeted)', async () => {
+      const { svc } = buildOrgSvc();
+      await svc.greetOrg('org-1', 'user-1');
+      await expect(svc.greetOrg('org-1', 'user-1')).rejects.toThrow(ConflictException);
+    });
+
+    it('succeeds again after resetOrg', async () => {
+      const { svc } = buildOrgSvc();
+      await svc.greetOrg('org-1', 'user-1');
+      await svc.resetOrg('org-1', 'user-1');
+      await expect(svc.greetOrg('org-1', 'user-1')).resolves.toBeTruthy();
+    });
+  });
+
+  describe('resetOrg', () => {
+    it('succeeds even when no ORG conversation exists yet', async () => {
+      const { svc } = buildOrgSvc();
+      const fresh = await svc.resetOrg('org-1', 'user-1');
+      expect(fresh.kind).toBe('ORG');
+      expect(fresh.archived).toBe(false);
+    });
+
+    it('archives the active ORG conversation and creates a fresh one (CONVERSATION_RESET without flowId)', async () => {
+      const { svc } = buildOrgSvc();
+      const a = await svc.loadOrgConversation('org-1', 'user-1');
+      const fresh = await svc.resetOrg('org-1', 'user-1');
+      expect(fresh.id).not.toBe(a.id);
+      const resetEvent = events.find((e) => e.name === ASSIST_EVENTS.CONVERSATION_RESET);
+      expect(resetEvent).toBeTruthy();
+      expect((resetEvent!.payload as { flowId?: unknown }).flowId).toBeUndefined();
+      // The old row is archived; exactly one active ORG row remains.
+      expect(repos.conversations.filter((r) => r.kind === 'ORG' && !r.archived)).toHaveLength(1);
+    });
+  });
+
+  describe('sendOrgUserMessage', () => {
+    function textStream() {
+      return asyncIterable([
+        { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Here are your flows.' } },
+        { type: 'message_stop', usage: { input_tokens: 20, output_tokens: 6 } },
+      ]);
+    }
+
+    it('resolves/creates an ORG conversation and never calls flowsService.getById', async () => {
+      const anthropic: AnthropicLike = { messages: { stream: jest.fn().mockReturnValueOnce(textStream()) } };
+      const { svc, flowsService } = buildOrgSvc({ anthropic });
+      const sink = fakeSink();
+      await svc.sendOrgUserMessage('org-1', 'user-1', { text: 'list my flows' }, sink);
+      expect(flowsService.getById).not.toHaveBeenCalled();
+      // The conversation it ran against is an ORG conversation for (org, user).
+      const orgConvs = repos.conversations.filter((r) => r.kind === 'ORG' && r.ownerUserId === 'user-1' && !r.archived);
+      expect(orgConvs).toHaveLength(1);
+      expect(orgConvs[0].flowId).toBeNull();
+      // Streamed to completion.
+      expect(sink.events.find((e) => e.type === 'text-delta')).toBeTruthy();
+      expect(sink.events.at(-1)?.type).toBe('done');
+    });
+
+    it("attaches the 'org' tool manifest (org-only tool present, flow-only mutation tool absent)", async () => {
+      const streamFn = jest.fn().mockReturnValueOnce(textStream());
+      const anthropic: AnthropicLike = { messages: { stream: streamFn } };
+      const { svc } = buildOrgSvc({ anthropic });
+      const sink = fakeSink();
+      await svc.sendOrgUserMessage('org-1', 'user-1', { text: 'what runs failed?' }, sink);
+      expect(streamFn).toHaveBeenCalledTimes(1);
+      const firstArg = streamFn.mock.calls[0][0] as { tools: Array<{ name: string }> };
+      const toolNames = firstArg.tools.map((t) => t.name);
+      // An org-only tool is present…
+      expect(toolNames).toContain(AssistToolNameENUM.LIST_FLOWS);
+      // …and a flow-only mutation tool is NOT exposed on the org surface.
+      expect(toolNames).not.toContain(AssistToolNameENUM.ADD_NODE);
+    });
+
+    it('never calls persistWorkingFlow (flowsService.updateData) and never writes an undo snapshot', async () => {
+      const anthropic: AnthropicLike = { messages: { stream: jest.fn().mockReturnValueOnce(textStream()) } };
+      const { svc, flowsService, undo } = buildOrgSvc({ anthropic });
+      const sink = fakeSink();
+      await svc.sendOrgUserMessage('org-1', 'user-1', { text: 'hi' }, sink);
+      expect(flowsService.updateData).not.toHaveBeenCalled();
+      // eslint-disable-next-line @typescript-eslint/unbound-method
+      const captureIfChanged = undo.captureIfChanged as jest.Mock;
+      expect(captureIfChanged).not.toHaveBeenCalled();
+      // No FLOW_MUTATED event either.
+      expect(events.find((e) => e.name === ASSIST_EVENTS.FLOW_MUTATED)).toBeFalsy();
+    });
+
+    it('finalizes usage on the org turn (shared cost/finalize core)', async () => {
+      const anthropic: AnthropicLike = { messages: { stream: jest.fn().mockReturnValueOnce(textStream()) } };
+      const { svc } = buildOrgSvc({ anthropic });
+      const sink = fakeSink();
+      await svc.sendOrgUserMessage('org-1', 'user-1', { text: 'status?' }, sink);
+      const usageEvent = sink.events.find((e) => e.type === 'usage');
+      expect(usageEvent).toMatchObject({ type: 'usage', inputTokens: 20, outputTokens: 6 });
+    });
   });
 });

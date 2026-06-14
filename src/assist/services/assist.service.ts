@@ -5,6 +5,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import {
   AssistConversationDTO,
+  AssistConversationKindENUM,
   AssistFormDescriptor,
   AssistFormSubmissionValues,
   AssistMessageBlock,
@@ -32,7 +33,7 @@ import { AssistStreamService, SseSink } from './assist-stream.service.js';
 import { ASSIST_TOOLS } from '../tools/registry.js';
 import { AssistSurface, AssistToolContext, AssistToolDefinition, AssistToolWorkingFlowData, isDeferredResult } from '../tools/types.js';
 import { looksLikeSecret, redactSecretsDeep, SECRET_REDACTION_SENTINEL } from '../tools/mutation/secret-pattern-detector.js';
-import { buildSystemPrompt } from '../prompts/system-prompt.template.js';
+import { buildSystemPrompt, buildOrgSystemPrompt } from '../prompts/system-prompt.template.js';
 import { AssistUserConfigService } from '../../assist-config/services/assist-user-config.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
@@ -128,10 +129,12 @@ interface DispatchContext {
   turnPerms: UserPermissionEntryDTO[];
   orgId: string;
   actorUserId: string;
-  flowId: string;
+  /** Set for the FLOW surface; undefined for the ORG surface (not flow-scoped). */
+  flowId?: string;
   conversationId: string;
   assistantMessageId: string;
-  workingFlowData: AssistToolWorkingFlowData;
+  /** The mutable in-memory graph for FLOW turns; undefined for ORG turns. */
+  workingFlowData?: AssistToolWorkingFlowData;
   sink: SseSink;
   blocks: AssistMessageBlock[];
   /** Loaded conversation history — scanned for prior confirmation submissions. */
@@ -146,6 +149,46 @@ interface DispatchContext {
 //  - 'suspend': the turn must pause (a deferred form OR a confirmation-required
 //    gate). The caller finalizes the assistant message and returns from the turn.
 type DispatchOutcome = { kind: 'result'; content: string } | { kind: 'suspend' };
+
+// O4 — the surface-agnostic turn core shared by the FLOW (sendUserMessage) and
+// ORG (sendOrgUserMessage) entry paths. The two entries do their own surface
+// setup (flow load + working graph for FLOW; nothing for ORG) then hand a fully
+// resolved turn to runTurn, which owns the budget reserve, compaction, system-
+// prompt build, the confirmation-resume pre-step, the dispatch loop, streaming,
+// finalize/cost, and the budget release. Flow-only persistence (working-graph
+// writes + undo snapshot) is threaded back as optional callbacks so the FLOW
+// path stays byte-identical and the ORG path simply omits them.
+interface RunTurnParams {
+  surface: AssistSurface;
+  conv: AssistConversation;
+  assistantMsg: AssistMessage;
+  /** Accumulating assistant blocks (mutated in place; finalized at the end). */
+  blocks: AssistMessageBlock[];
+  /** Uncompacted message history (runTurn runs maybeCompact internally). */
+  allMsgs: AssistMessage[];
+  anthropic: Anthropic;
+  resolved: { provider: AssistProviderENUM; modelId: string; apiKey: string; baseUrl: string | null; source: 'user' | 'org' | 'platform' };
+  userFunded: boolean;
+  body: StartAssistMessageDTO;
+  sink: SseSink;
+  abortCtrl: AbortController;
+  turnPerms: UserPermissionEntryDTO[];
+  autonomyOverrides: AssistAutonomyOverrides;
+  orgId: string;
+  actorUserId: string;
+  /** FLOW only — the conversation's flow id. Undefined for ORG. */
+  flowId?: string;
+  /** FLOW only — the mutable in-memory graph. Undefined for ORG. */
+  workingFlowData?: AssistToolWorkingFlowData;
+  /** Builds the surface's system prompt once the rolling summary is known. */
+  buildSystemPromptFor: (priorSummary: string | undefined) => string;
+  /** FLOW only — persist a confirmed mutation tool's graph in the resume pre-step. */
+  onConfirmResumePersist?: (suspended: { id: string; name: string; input: unknown }) => Promise<void>;
+  /** FLOW only — persist the working graph before a form-prompt/confirmation suspend. */
+  onSuspendPersist?: () => Promise<void>;
+  /** FLOW only — end-of-turn tail (unwired-flow lint + persist + undo snapshot). */
+  onEndOfTurn?: (blocks: AssistMessageBlock[]) => Promise<void>;
+}
 
 @Injectable()
 export class AssistService {
@@ -272,6 +315,156 @@ export class AssistService {
     return this.toConversationDTO(fresh, []);
   }
 
+  // ─── O4 org surface: loadOrgConversation / greetOrg / resetOrg / sendOrgUserMessage ─
+
+  /**
+   * O4 — ORG analogue of loadConversation. Read-only fetch of the user's
+   * personal org conversation (kind=ORG, keyed by ownerUserId). Like
+   * loadConversation it does NOT call resolveOrThrow (no LLM dispatch) and has
+   * NO flow context — there is no flowsService.getById and no working graph.
+   */
+  async loadOrgConversation(orgId: string, actorUserId: string): Promise<AssistConversationDTO> {
+    const conv = await this.getOrCreateActiveOrgConversation(orgId, actorUserId);
+    const msgs = await this.msgRepoRead.find({
+      where: { conversationId: conv.id, organizationId: orgId },
+      order: { createdAt: 'ASC' },
+    });
+    return this.toConversationDTO(conv, msgs);
+  }
+
+  /**
+   * O4 — ORG analogue of greet. Speaks first in the user's org conversation with
+   * a static org-scoped greeting (no flow/template context). Resolves the assist
+   * config first (so a disabled/unconfigured org is rejected like greet) and
+   * conflicts when the conversation has already been greeted.
+   */
+  async greetOrg(orgId: string, actorUserId: string): Promise<AssistMessageDTO> {
+    await this.resolveOrThrow(orgId, actorUserId);
+    const conv = await this.getOrCreateActiveOrgConversation(orgId, actorUserId);
+    const existing = await this.msgRepoRead.find({
+      where: {
+        conversationId: conv.id,
+        organizationId: orgId,
+        role: AssistMessageRoleENUM.ASSISTANT,
+      },
+    });
+    if (existing.length > 0) {
+      throw new ConflictException('Assistant has already greeted in this conversation. Reset to greet again.');
+    }
+    const greetingText = 'Hi! I can help across all your flows — find runs that failed, re-run or publish a flow, or start building a new one. What do you need?';
+    const blocks: AssistMessageBlock[] = [{ kind: 'text', text: greetingText }];
+    const saved = await this.msgRepo.save({
+      id: uuidv7(),
+      conversationId: conv.id,
+      organizationId: orgId,
+      role: AssistMessageRoleENUM.ASSISTANT,
+      blocks,
+      inputTokens: null,
+      outputTokens: null,
+      cacheCreationTokens: null,
+      cacheReadTokens: null,
+      costUsd: null,
+      modelId: null,
+    } as Partial<AssistMessage>);
+    const msg = saved;
+    await this.convRepo.save({ ...conv, greeted: true } as AssistConversation);
+    this.events.emit(ASSIST_EVENTS.MESSAGE_CREATED, {
+      messageId: msg.id,
+      conversationId: conv.id,
+      role: msg.role,
+      organizationId: orgId,
+    });
+    return this.toMessageDTO(msg);
+  }
+
+  /**
+   * O4 — ORG analogue of reset. Archives the active org conversation and creates
+   * a fresh one. Uses the WRITER for the pre-write active-row read (same
+   * partial-unique-index reasoning as reset(): the index here is
+   * (organizationId, ownerUserId) WHERE kind='ORG' AND archived=false). The
+   * CONVERSATION_RESET event carries no flowId (org conversations are not
+   * flow-scoped).
+   */
+  async resetOrg(orgId: string, actorUserId: string): Promise<AssistConversationDTO> {
+    const active = await this.convRepo.findOne({
+      where: { organizationId: orgId, ownerUserId: actorUserId, kind: AssistConversationKindENUM.ORG, archived: false },
+    });
+    if (active) {
+      await this.convRepo.save({ ...active, archived: true } as AssistConversation);
+      await this.assistUndo.clearForConversation(orgId, active.id);
+      this.events.emit(ASSIST_EVENTS.CONVERSATION_RESET, {
+        conversationId: active.id,
+        organizationId: orgId,
+        actorUserId,
+      });
+    }
+    const fresh = await this.createOrgConversation(orgId, actorUserId);
+    return this.toConversationDTO(fresh, []);
+  }
+
+  /**
+   * O4 — ORG analogue of sendUserMessage. Drives a single non-flow-scoped org
+   * turn: it resolves the ORG conversation (no flow, no working graph), attaches
+   * the 'org' tool manifest, builds the org system prompt, and shares the entire
+   * dispatch/streaming/budget/compaction core via runTurn — passing NO
+   * working-graph persistence callbacks.
+   */
+  async sendOrgUserMessage(orgId: string, actorUserId: string, body: StartAssistMessageDTO, sink: SseSink): Promise<void> {
+    // Stream lifecycle (W15): abort the Anthropic stream when the SSE sink closes.
+    const abortCtrl = new AbortController();
+    const savedClose: () => void = sink.close;
+    sink.close = (): void => {
+      abortCtrl.abort();
+      savedClose();
+    };
+
+    this.logger.log(`sendOrgUserMessage: orgId=${orgId} kind=${body.text ? 'text' : 'formSubmission'} textLen=${body.text?.length ?? 0}`);
+    const conv = await this.getOrCreateActiveOrgConversation(orgId, actorUserId);
+    this.logger.log(`sendOrgUserMessage: conversation=${conv.id}`);
+
+    // Compute the actor's permissions ONCE per turn (RBAC spine for in-dispatch tools).
+    const turnPerms = await this.userService.computeUserPermissions(actorUserId);
+
+    // Persist the user-side block(s) (shared with the flow path).
+    const persistedUserMessage = await this.persistInboundUserMessage(conv.id, orgId, body, sink);
+
+    // Load history from the read replica; defensively merge the just-persisted
+    // row in case the replica hasn't caught up (same lag guard as the flow path).
+    const dbMessages = await this.msgRepoRead.find({
+      where: { conversationId: conv.id, organizationId: orgId },
+      order: { createdAt: 'ASC' },
+    });
+    const allMsgs = dbMessages.some((m) => m.id === persistedUserMessage.id) ? dbMessages : [...dbMessages, persistedUserMessage];
+
+    const resolved = await this.resolveOrThrow(orgId, actorUserId);
+    const userFunded = resolved.source === 'user';
+    this.logger.log(`sendOrgUserMessage: resolved provider=${resolved.provider} model=${resolved.modelId} source=${resolved.source}`);
+    const anthropic = await this.buildClient(resolved.apiKey, resolved.baseUrl ?? undefined);
+
+    const assistantMsg = await this.persistMessage(conv.id, orgId, AssistMessageRoleENUM.ASSISTANT, []);
+    const blocks: AssistMessageBlock[] = [];
+
+    await this.runTurn({
+      surface: 'org',
+      conv,
+      assistantMsg,
+      blocks,
+      allMsgs,
+      anthropic,
+      resolved,
+      userFunded,
+      body,
+      sink,
+      abortCtrl,
+      turnPerms,
+      autonomyOverrides: await this.loadAutonomyOverrides(orgId),
+      orgId,
+      actorUserId,
+      // No flowId, no workingFlowData, no flow-only persistence callbacks.
+      buildSystemPromptFor: (priorSummary) => buildOrgSystemPrompt({ priorConversationSummary: priorSummary }),
+    });
+  }
+
   /**
    * Drive a single user-turn through Anthropic with the tool registry attached.
    * Handles two entry shapes:
@@ -320,47 +513,7 @@ export class AssistService {
     const turnPerms = await this.userService.computeUserPermissions(actorUserId);
 
     // Persist the user-side block(s) and emit the form-submission echo when resuming.
-    let persistedUserMessage: AssistMessage;
-    if (body.text) {
-      persistedUserMessage = await this.persistMessage(conv.id, orgId, AssistMessageRoleENUM.USER, [{ kind: 'text', text: body.text }]);
-    } else if (body.formSubmission && this.isConfirmationSubmission(body.formSubmission.values)) {
-      // Confirmation resume: persist the user's decision as a TOOL-role
-      // form-submission block whose `values` is the { __confirmation, confirmed }
-      // object. This reuses the form-resume machinery (history → confirmationStatus
-      // → re-dispatch in the pre-step) without the secret-redaction path: a
-      // confirmation carries only booleans, never field values, so there is
-      // nothing to redact and no form-prompt descriptor to look up.
-      const confirmation: AssistConfirmationSubmission = { __confirmation: true, confirmed: body.formSubmission.values.confirmed === true };
-      persistedUserMessage = await this.persistMessage(conv.id, orgId, AssistMessageRoleENUM.TOOL, [
-        {
-          kind: 'form-submission',
-          callId: body.formSubmission.callId,
-          values: confirmation,
-        },
-      ]);
-      // Echo the confirmation decision for transcript continuity (same SSE event
-      // the web client renders for form submissions).
-      this.stream.emitFormSubmission(sink, conv.id, body.formSubmission.callId, confirmation);
-    } else if (body.formSubmission) {
-      // ASMISC-15: redact field-kind-aware, not by a blanket 32-char threshold.
-      // Look up the form-prompt descriptor for this callId so we redact only
-      // `kind: 'secret'` fields (regardless of length) — a long but non-secret
-      // free-text answer (e.g. a long Slack channel name) now survives.
-      const secretFieldNames = await this.loadSecretFieldNames(conv.id, orgId, body.formSubmission.callId);
-      // isConfirmationSubmission() guard above already narrowed this branch to
-      // non-confirmation submissions, so `values` is AssistFormSubmissionValues.
-      const redactedValues = this.redactSecretValues(body.formSubmission.values as AssistFormSubmissionValues, secretFieldNames);
-      persistedUserMessage = await this.persistMessage(conv.id, orgId, AssistMessageRoleENUM.TOOL, [
-        {
-          kind: 'form-submission',
-          callId: body.formSubmission.callId,
-          values: redactedValues,
-        },
-      ]);
-      this.stream.emitFormSubmission(sink, conv.id, body.formSubmission.callId, redactedValues);
-    } else {
-      throw new BadRequestException('text or formSubmission required');
-    }
+    const persistedUserMessage = await this.persistInboundUserMessage(conv.id, orgId, body, sink);
 
     // Build LLM context: system prompt + the full message history.
     const tplCtx = await this.flowTemplateContext.buildContext(orgId, flowId, this.flowsService, this.templatesService);
@@ -380,7 +533,7 @@ export class AssistService {
       where: { conversationId: conv.id, organizationId: orgId },
       order: { createdAt: 'ASC' },
     });
-    let allMsgs = dbMessages.some((m) => m.id === persistedUserMessage.id) ? dbMessages : [...dbMessages, persistedUserMessage];
+    const allMsgs = dbMessages.some((m) => m.id === persistedUserMessage.id) ? dbMessages : [...dbMessages, persistedUserMessage];
 
     this.logger.log(`sendUserMessage: resolving assist config for org=${orgId}`);
     const resolved = await this.resolveOrThrow(orgId, actorUserId);
@@ -391,6 +544,116 @@ export class AssistService {
     // Persist a placeholder ASSISTANT message we'll fill as the dispatch loop runs.
     const assistantMsg = await this.persistMessage(conv.id, orgId, AssistMessageRoleENUM.ASSISTANT, []);
     const blocks: AssistMessageBlock[] = [];
+
+    // Hand the resolved turn to the surface-agnostic core. The FLOW path threads
+    // its working-graph persistence (confirm-resume persist, suspend persist,
+    // end-of-turn persist + undo snapshot) back as callbacks that close over the
+    // mutable lastPersistedHash so the FU-8 content-aware skip behaves exactly as
+    // before. The ORG path passes none of these (no working graph).
+    await this.runTurn({
+      surface: 'flow',
+      conv,
+      assistantMsg,
+      blocks,
+      allMsgs,
+      anthropic,
+      resolved,
+      userFunded,
+      body,
+      sink,
+      abortCtrl,
+      turnPerms,
+      autonomyOverrides: await this.loadAutonomyOverrides(orgId),
+      orgId,
+      actorUserId,
+      flowId,
+      workingFlowData,
+      buildSystemPromptFor: (priorSummary) =>
+        buildSystemPrompt({
+          canvasSummary: this.canvasSummary.summarize(workingFlowData),
+          flowTemplateContext: tplCtx,
+          availableTemplates,
+          priorConversationSummary: priorSummary,
+        }),
+      onConfirmResumePersist: async (suspended) => {
+        // A confirmed mutation tool (e.g. apply_template) may have changed
+        // workingFlowData; persist it so the loop's end-of-turn save and the
+        // canvas reflect it. (No-op for non-mutating run tools.)
+        if (MUTATION_TOOL_NAMES.has(suspended.name as AssistToolNameENUM)) {
+          // Suspend persist: always write (preserve the confirmed mutation), but
+          // advance the tracker so the end-of-turn persist below can skip a
+          // redundant write if nothing changed after this point (FU-8).
+          lastPersistedHash = await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id);
+        }
+      },
+      onSuspendPersist: async () => {
+        // Suspend persist before a form-prompt pause: always write so the resumed
+        // turn re-reads any mid-turn mutations (FU-8: no baseline → unconditional).
+        await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id);
+      },
+      onEndOfTurn: async (finalBlocks) => {
+        // End-of-turn lint: if this turn called add_node AND the resulting flow
+        // has 2+ nodes but 0 edges, surface a user-visible warning so a partial-
+        // wiring failure (model ran out of iterations on a budget burn — see
+        // bugs #8, #24-B) doesn't render as silent success on the canvas. The
+        // model's own text block may or may not have explained it; this block
+        // makes it unambiguous to the user.
+        const addedNodeThisTurn = finalBlocks.some((b) => b.kind === 'tool-call' && b.toolName === AssistToolNameENUM.ADD_NODE);
+        if (addedNodeThisTurn && workingFlowData.nodes.length >= 2 && workingFlowData.edges.length === 0) {
+          finalBlocks.push({
+            kind: 'error',
+            code: 'unwired_multi_node_flow',
+            message: `Heads up: the canvas now has ${workingFlowData.nodes.length} nodes but no edges. The flow won't execute until they're connected. Re-prompt Assist to wire them, or drag connections on the canvas.`,
+          });
+        }
+
+        // Loop ended without deferral. Persist mutated flow ONLY if changed
+        // (FU-8): pass the last-persisted hash as the baseline so a no-op turn
+        // (pure Q&A, or a publish that didn't touch the graph) skips the write —
+        // no throwaway flow_versions row, no spurious FLOW_MUTATED, draft stays at
+        // parity with published.
+        await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id, lastPersistedHash);
+        // T2: snapshot the pre-turn graph for one-click undo (no-op when the turn
+        // didn't change the graph — captureIfChanged hash-compares pre vs post).
+        await this.assistUndo.captureIfChanged(orgId, flowId, conv.id, assistantMsg.id, preTurnGraph, workingFlowData);
+      },
+    });
+  }
+
+  /**
+   * O4 — the surface-agnostic turn core. Owns the budget reserve, compaction,
+   * system-prompt build, the confirmation-resume pre-step, the Anthropic
+   * dispatch loop, streaming, finalize/cost and the budget release. The FLOW
+   * (sendUserMessage) and ORG (sendOrgUserMessage) entry methods build the
+   * surface-specific context (system prompt, tool manifest surface, working
+   * graph) and pass it here. Flow-only working-graph persistence is threaded in
+   * as optional callbacks; the ORG surface omits them. This method is the single
+   * source of truth for the dispatch loop — keep both entries calling it.
+   */
+  private async runTurn(params: RunTurnParams): Promise<void> {
+    const {
+      surface,
+      conv,
+      assistantMsg,
+      blocks,
+      anthropic,
+      resolved,
+      userFunded,
+      body,
+      sink,
+      abortCtrl,
+      turnPerms,
+      autonomyOverrides,
+      orgId,
+      actorUserId,
+      flowId,
+      workingFlowData,
+      buildSystemPromptFor,
+      onConfirmResumePersist,
+      onSuspendPersist,
+      onEndOfTurn,
+    } = params;
+    let allMsgs = params.allMsgs;
     let totalCacheCreationTokens = 0;
     let totalCacheReadTokens = 0;
 
@@ -431,8 +694,10 @@ export class AssistService {
     // verbatim window crosses COMPACT_TRIGGER. Best-effort: any failure returns
     // the prior summary + a safe verbatim slice and never throws (see
     // AssistCompactionService.maybeCompact). Runs AFTER the budget reserve so
-    // an over-budget org never pays a summary-call cost.
-    const { summary: priorSummary, verbatimMessages, summaryUsage } = await this.assistCompaction.maybeCompact(conv, allMsgs, anthropic, resolved.modelId, orgId, flowId);
+    // an over-budget org never pays a summary-call cost. maybeCompact's flowId
+    // arg is purely diagnostic (a log line); the ORG surface passes conv.id so
+    // the log still ties to a concrete entity.
+    const { summary: priorSummary, verbatimMessages, summaryUsage } = await this.assistCompaction.maybeCompact(conv, allMsgs, anthropic, resolved.modelId, orgId, flowId ?? conv.id);
     allMsgs = verbatimMessages;
 
     // Seed the token totals with the compaction summary call's usage so the
@@ -441,12 +706,7 @@ export class AssistService {
     let totalOutputTokens = summaryUsage.outputTokens;
 
     // Build the system prompt AFTER compaction so the summary is available.
-    const systemPrompt = buildSystemPrompt({
-      canvasSummary: this.canvasSummary.summarize(workingFlowData),
-      flowTemplateContext: tplCtx,
-      availableTemplates,
-      priorConversationSummary: priorSummary ?? undefined,
-    });
+    const systemPrompt = buildSystemPromptFor(priorSummary ?? undefined);
 
     // ASMISC-2-GAP2: release the reservation on EVERY terminal path below — not
     // just abort/stream-error. The pre-turn hold's only job is pre-authorization;
@@ -475,7 +735,6 @@ export class AssistService {
       // `tool_result` user turn (the `tool_use` already exists), satisfying
       // Anthropic's pairing rule with exactly one of each. The loop below then
       // streams the model with the result in hand.
-      const autonomyOverrides = await this.loadAutonomyOverrides(orgId);
       if (body.formSubmission && this.isConfirmationSubmission(body.formSubmission.values)) {
         const suspended = this.findSuspendedToolCall(allMsgs, body.formSubmission.callId);
         if (suspended) {
@@ -485,15 +744,9 @@ export class AssistService {
           // confirmed/declined (never undefined) so the gate can't re-suspend.
           // (A pre-step suspend would be a contract violation; guard defensively.)
           if (outcome.kind === 'result') {
-            // A confirmed mutation tool (e.g. apply_template) may have changed
-            // workingFlowData; persist it so the loop's end-of-turn save and the
-            // canvas reflect it. (No-op for non-mutating run tools.)
-            if (MUTATION_TOOL_NAMES.has(suspended.name as AssistToolNameENUM)) {
-              // Suspend persist: always write (preserve the confirmed mutation),
-              // but advance the tracker so the end-of-turn persist below can skip
-              // a redundant write if nothing changed after this point (FU-8).
-              lastPersistedHash = await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id);
-            }
+            // FLOW only: persist a confirmed mutation tool's graph (no-op / absent
+            // on the ORG surface, whose operate tools touch no working graph).
+            await onConfirmResumePersist?.(suspended);
             pendingMessages = [
               ...pendingMessages,
               {
@@ -506,14 +759,14 @@ export class AssistService {
       }
 
       for (let loop = 0; loop < MAX_DISPATCH_LOOPS; loop++) {
-        this.logger.log(`sendUserMessage: anthropic stream iter=${loop} pendingMessages=${pendingMessages.length}`);
+        this.logger.log(`runTurn[${surface}]: anthropic stream iter=${loop} pendingMessages=${pendingMessages.length}`);
         const systemContent = resolved.provider === AssistProviderENUM.OLLAMA ? ([{ type: 'text', text: systemPrompt }] as never) : ([{ type: 'text', text: systemPrompt, cache_control: { type: 'ephemeral' } }] as never);
         const stream = anthropic.messages.stream(
           {
             model: resolved.modelId,
             max_tokens: 4096,
             system: systemContent,
-            tools: this.buildAnthropicToolsManifest('flow') as never,
+            tools: this.buildAnthropicToolsManifest(surface) as never,
             messages: pendingMessages as never,
           },
           // Stream lifecycle (W15): wire the turn-level AbortController so a
@@ -613,17 +866,17 @@ export class AssistService {
             // aborted turn is released by the enclosing finally (covers every
             // terminal path, success included), so a client disconnect can't
             // permanently shrink the org's remaining cap.
-            this.logger.log(`sendUserMessage: stream aborted (client disconnect) iter=${loop} — finalized ${blocks.length} partial block(s)`);
+            this.logger.log(`runTurn[${surface}]: stream aborted (client disconnect) iter=${loop} — finalized ${blocks.length} partial block(s)`);
             return;
           }
           // ASMISC-2 / ASMISC-2-GAP2: stream error before usage was recorded —
           // the enclosing finally releases the reservation so a transient
           // Anthropic failure doesn't leak cap.
-          this.logger.error(`sendUserMessage: anthropic stream error iter=${loop} model=${resolved.modelId} msg=${err.message}`, err.stack);
+          this.logger.error(`runTurn[${surface}]: anthropic stream error iter=${loop} model=${resolved.modelId} msg=${err.message}`, err.stack);
           throw err;
         }
 
-        this.logger.log(`sendUserMessage: iter=${loop} done text=${currentText.length}c tools=${toolUsesThisLoop.length}` + (toolUsesThisLoop.length > 0 ? ` toolNames=[${toolUsesThisLoop.map((t) => t.name).join(',')}]` : ''));
+        this.logger.log(`runTurn[${surface}]: iter=${loop} done text=${currentText.length}c tools=${toolUsesThisLoop.length}` + (toolUsesThisLoop.length > 0 ? ` toolNames=[${toolUsesThisLoop.map((t) => t.name).join(',')}]` : ''));
         if (currentText) blocks.push({ kind: 'text', text: currentText });
         for (const tu of toolUsesThisLoop) {
           blocks.push({
@@ -658,10 +911,8 @@ export class AssistService {
             // draft, so getAvailability fail-closes to { available:false } and undo
             // is hidden until the next completed turn. Do not "fix" this into a
             // capture call: it would offer undo for a half-finished turn.
-            // Suspend persist before a form-prompt pause: always write so the
-            // resumed turn re-reads any mid-turn mutations (FU-8: no baseline →
-            // unconditional). Tracker advance is moot here (we return next line).
-            await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id);
+            // FLOW only: persist the working graph before the pause (ORG omits).
+            await onSuspendPersist?.();
             await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
             return;
           }
@@ -695,33 +946,12 @@ export class AssistService {
       // but no final text. Log a warning so ops can detect runaway tool loops.
       // The message is still finalized below so the turn closes cleanly.
       if (blocks.length > 0 && !blocks.some((b) => b.kind === 'text')) {
-        this.logger.warn(`dispatch loop cap hit after ${MAX_DISPATCH_LOOPS} iterations without final text`, { flowId, conversationId: conv.id, organizationId: orgId });
+        this.logger.warn(`dispatch loop cap hit after ${MAX_DISPATCH_LOOPS} iterations without final text`, { surface, flowId, conversationId: conv.id, organizationId: orgId });
       }
 
-      // End-of-turn lint: if this turn called add_node AND the resulting flow
-      // has 2+ nodes but 0 edges, surface a user-visible warning so a partial-
-      // wiring failure (model ran out of iterations on a budget burn — see
-      // bugs #8, #24-B) doesn't render as silent success on the canvas. The
-      // model's own text block may or may not have explained it; this block
-      // makes it unambiguous to the user.
-      const addedNodeThisTurn = blocks.some((b) => b.kind === 'tool-call' && b.toolName === AssistToolNameENUM.ADD_NODE);
-      if (addedNodeThisTurn && workingFlowData.nodes.length >= 2 && workingFlowData.edges.length === 0) {
-        blocks.push({
-          kind: 'error',
-          code: 'unwired_multi_node_flow',
-          message: `Heads up: the canvas now has ${workingFlowData.nodes.length} nodes but no edges. The flow won't execute until they're connected. Re-prompt Assist to wire them, or drag connections on the canvas.`,
-        });
-      }
-
-      // Loop ended without deferral. Persist mutated flow ONLY if changed
-      // (FU-8): pass the last-persisted hash as the baseline so a no-op turn
-      // (pure Q&A, or a publish that didn't touch the graph) skips the write —
-      // no throwaway flow_versions row, no spurious FLOW_MUTATED, draft stays at
-      // parity with published.
-      await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id, lastPersistedHash);
-      // T2: snapshot the pre-turn graph for one-click undo (no-op when the turn
-      // didn't change the graph — captureIfChanged hash-compares pre vs post).
-      await this.assistUndo.captureIfChanged(orgId, flowId, conv.id, assistantMsg.id, preTurnGraph, workingFlowData);
+      // FLOW only: end-of-turn working-graph tail (unwired-flow lint + persist +
+      // undo snapshot). The ORG surface has no working graph, so it omits this.
+      await onEndOfTurn?.(blocks);
       await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
     } finally {
       // ASMISC-2-GAP2: free the pre-turn reservation now that the turn has
@@ -740,9 +970,62 @@ export class AssistService {
       try {
         await this.budgetGate.release(orgId, budgetReservationId);
       } catch (releaseErr) {
-        this.logger.warn(`sendUserMessage: budget release failed orgId=${orgId} reservationId=${budgetReservationId ?? 'null'} err=${String(releaseErr)} — reservation will expire via TTL`);
+        this.logger.warn(`runTurn[${surface}]: budget release failed orgId=${orgId} reservationId=${budgetReservationId ?? 'null'} err=${String(releaseErr)} — reservation will expire via TTL`);
       }
     }
+  }
+
+  /**
+   * Persist the inbound user-side block(s) for a turn and emit the
+   * form-submission echo when resuming. Surface-agnostic (no flow context); used
+   * by BOTH the FLOW (sendUserMessage) and ORG (sendOrgUserMessage) entries.
+   * Returns the persisted row so the caller can defensively merge it into the
+   * read-replica history (lag guard).
+   */
+  private async persistInboundUserMessage(conversationId: string, orgId: string, body: StartAssistMessageDTO, sink: SseSink): Promise<AssistMessage> {
+    if (body.text) {
+      return this.persistMessage(conversationId, orgId, AssistMessageRoleENUM.USER, [{ kind: 'text', text: body.text }]);
+    }
+    if (body.formSubmission && this.isConfirmationSubmission(body.formSubmission.values)) {
+      // Confirmation resume: persist the user's decision as a TOOL-role
+      // form-submission block whose `values` is the { __confirmation, confirmed }
+      // object. This reuses the form-resume machinery (history → confirmationStatus
+      // → re-dispatch in the pre-step) without the secret-redaction path: a
+      // confirmation carries only booleans, never field values, so there is
+      // nothing to redact and no form-prompt descriptor to look up.
+      const confirmation: AssistConfirmationSubmission = { __confirmation: true, confirmed: body.formSubmission.values.confirmed === true };
+      const persisted = await this.persistMessage(conversationId, orgId, AssistMessageRoleENUM.TOOL, [
+        {
+          kind: 'form-submission',
+          callId: body.formSubmission.callId,
+          values: confirmation,
+        },
+      ]);
+      // Echo the confirmation decision for transcript continuity (same SSE event
+      // the web client renders for form submissions).
+      this.stream.emitFormSubmission(sink, conversationId, body.formSubmission.callId, confirmation);
+      return persisted;
+    }
+    if (body.formSubmission) {
+      // ASMISC-15: redact field-kind-aware, not by a blanket 32-char threshold.
+      // Look up the form-prompt descriptor for this callId so we redact only
+      // `kind: 'secret'` fields (regardless of length) — a long but non-secret
+      // free-text answer (e.g. a long Slack channel name) now survives.
+      const secretFieldNames = await this.loadSecretFieldNames(conversationId, orgId, body.formSubmission.callId);
+      // isConfirmationSubmission() guard above already narrowed this branch to
+      // non-confirmation submissions, so `values` is AssistFormSubmissionValues.
+      const redactedValues = this.redactSecretValues(body.formSubmission.values as AssistFormSubmissionValues, secretFieldNames);
+      const persisted = await this.persistMessage(conversationId, orgId, AssistMessageRoleENUM.TOOL, [
+        {
+          kind: 'form-submission',
+          callId: body.formSubmission.callId,
+          values: redactedValues,
+        },
+      ]);
+      this.stream.emitFormSubmission(sink, conversationId, body.formSubmission.callId, redactedValues);
+      return persisted;
+    }
+    throw new BadRequestException('text or formSubmission required');
   }
 
   // Writes the in-memory workingFlowData back to the persisted draft and emits
@@ -860,6 +1143,10 @@ export class AssistService {
       // directly. Any other tool, any non-set_field change, or no active consent →
       // the normal confirmation gate still runs.
       const autoApplyFix =
+        // PROPOSE_FLOW_FIX is a FLOW-only tool, so workingFlowData is always
+        // present when this evaluates to true; the explicit guard keeps the
+        // fix-helper calls type-safe now that workingFlowData is optional (ORG).
+        workingFlowData !== undefined &&
         tu.name === (AssistToolNameENUM.PROPOSE_FLOW_FIX as string) &&
         isAutonomousFixConsentActive(history, blocks) &&
         isSafeAutoApplyFix(parsed) &&
@@ -965,7 +1252,10 @@ export class AssistService {
       // live. Snapshot is JSON-cloned so subsequent in-place mutations on
       // workingFlowData don't retroactively edit the SSE payload buffered
       // for slow consumers.
-      if (MUTATION_TOOL_NAMES.has(tu.name as AssistToolNameENUM)) {
+      // workingFlowData is always present for FLOW turns; mutation tools never
+      // surface on the ORG surface (which has no working graph), so the guard
+      // also protects the org path's undefined working graph.
+      if (workingFlowData && MUTATION_TOOL_NAMES.has(tu.name as AssistToolNameENUM)) {
         const snapshot = JSON.parse(JSON.stringify(workingFlowData)) as FlowGraph;
         this.stream.emitFlowSnapshot(sink, assistantMessageId, snapshot);
       }
@@ -1064,6 +1354,47 @@ export class AssistService {
       conversationId: created.id,
       organizationId: orgId,
       flowId,
+      actorUserId,
+    });
+    return created;
+  }
+
+  /**
+   * O4 — ORG analogue of getOrCreateActive. Resolves the user's active org
+   * conversation (kind=ORG, keyed by ownerUserId), creating one when absent.
+   * Reads from the WRITER (NOT the replica): this read gates the
+   * uniqueness-constrained INSERT in createOrgConversation against the partial
+   * unique index (organizationId, ownerUserId) WHERE kind='ORG' AND
+   * archived=false — same constrained-insert reasoning as getOrCreateActive.
+   */
+  private async getOrCreateActiveOrgConversation(orgId: string, actorUserId: string): Promise<AssistConversation> {
+    const existing = await this.convRepo.findOne({
+      where: { organizationId: orgId, ownerUserId: actorUserId, kind: AssistConversationKindENUM.ORG, archived: false },
+    });
+    if (existing) return existing;
+    return this.createOrgConversation(orgId, actorUserId);
+  }
+
+  /**
+   * O4 — ORG analogue of createConversation. Inserts a kind=ORG conversation
+   * owned by `actorUserId` with flowId=null. Mirrors createConversation's
+   * field/save style and emits CONVERSATION_CREATED (no flowId).
+   */
+  private async createOrgConversation(orgId: string, actorUserId: string): Promise<AssistConversation> {
+    const saved = await this.convRepo.save({
+      id: uuidv7(),
+      organizationId: orgId,
+      ownerUserId: actorUserId,
+      createdByUserId: actorUserId,
+      kind: AssistConversationKindENUM.ORG,
+      flowId: null,
+      greeted: false,
+      archived: false,
+    } as Partial<AssistConversation>);
+    const created = saved;
+    this.events.emit(ASSIST_EVENTS.CONVERSATION_CREATED, {
+      conversationId: created.id,
+      organizationId: orgId,
       actorUserId,
     });
     return created;
@@ -1335,7 +1666,16 @@ export class AssistService {
     }
   }
 
-  private buildToolContext(orgId: string, actorUserId: string, flowId: string, conversationId: string, messageId: string, workingFlowData: AssistToolWorkingFlowData, sink: SseSink, autonomyCaps: AssistAutonomyCaps): AssistToolContext {
+  private buildToolContext(
+    orgId: string,
+    actorUserId: string,
+    flowId: string | undefined,
+    conversationId: string,
+    messageId: string,
+    workingFlowData: AssistToolWorkingFlowData | undefined,
+    sink: SseSink,
+    autonomyCaps: AssistAutonomyCaps,
+  ): AssistToolContext {
     return {
       organizationId: orgId,
       actorUserId,
