@@ -107,6 +107,16 @@ const ENTROPY_MIN_LENGTH = 32;
 const ENTROPY_THRESHOLD = 3.5;
 const ENTROPY_CHARSET_RX = /^[A-Za-z0-9+/=_\-~]+$/;
 
+// A canonical UUID (8-4-4-4-12 hex) is an org-owned identifier, never a credential.
+// The high-entropy heuristic above otherwise flags ~90% of UUIDs (uuidv7 ~89%, uuidv4
+// ~95%), which would redact flowId/flowRunId out of Assist tool args AND results and
+// break both the observe→operate forward path (the model never sees a real id to pass to
+// an operate tool) and confirm-resume (a suspended publish_flow_by_id / run_flow_by_id
+// rebuilds its args from the redacted block, so flowId:'[REDACTED]' fails z.string().uuid()
+// AFTER the user clicked confirm). No real secret (API key / token / password) has this
+// exact 8-4-4-4-12 hex-with-hyphens shape, so exempting it is safe. (O4 security review HIGH-1.)
+const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /**
  * Returns true when `value` matches a pattern that strongly suggests it is a
  * raw secret. Used by set_field_value to reject LLM-proposed values that
@@ -122,6 +132,9 @@ const ENTROPY_CHARSET_RX = /^[A-Za-z0-9+/=_\-~]+$/;
 export function looksLikeSecret(value: string): boolean {
   if (typeof value !== 'string') return false;
   const trimmed = value.trim();
+  // O4 HIGH-1: a canonical UUID is an org-owned identifier, never a credential —
+  // exempt it BEFORE the entropy check so a flowId/flowRunId is never redacted.
+  if (CANONICAL_UUID.test(trimmed)) return false;
   if (PATTERNS.some((rx) => rx.test(trimmed))) return true;
   // High-entropy fallback: flag long, charset-narrow, high-entropy strings.
   if (trimmed.length >= ENTROPY_MIN_LENGTH && ENTROPY_CHARSET_RX.test(trimmed) && shannonEntropy(trimmed) >= ENTROPY_THRESHOLD) {

@@ -20,6 +20,13 @@ describe('looksLikeSecret', () => {
   it('detects high-entropy 32+ char string', () => expect(looksLikeSecret('A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6')).toBe(true));
   it('returns false for short string', () => expect(looksLikeSecret('hello')).toBe(false));
   it('returns false for variableName ref', () => expect(looksLikeSecret('KF_VAR_abc123')).toBe(false));
+  // O4 HIGH-1: canonical UUIDs (flowId / flowRunId) must NOT be flagged as secrets,
+  // even though the high-entropy heuristic would otherwise match ~90% of them.
+  it('does NOT flag a canonical uuidv4 (org-owned identifier)', () => expect(looksLikeSecret('3f2504e0-4f89-41d3-9a0c-0305e82c3301')).toBe(false));
+  it('does NOT flag a canonical uuidv7 (org-owned identifier)', () => expect(looksLikeSecret('018f3a1e-2b6c-7d3e-8f4a-1b2c3d4e5f60')).toBe(false));
+  it('does NOT flag an upper-case canonical UUID', () => expect(looksLikeSecret('3F2504E0-4F89-41D3-9A0C-0305E82C3301')).toBe(false));
+  it('still flags a genuine 40-char base64-ish API key (exemption did not widen)', () =>
+    expect(looksLikeSecret('xQ2mZ8vL5nR0pK7wT3yB1aH6sD9fG4jC0eU8iO2k')).toBe(true));
   it('returns false for non-string', () => expect(looksLikeSecret(42 as unknown as string)).toBe(false));
   it('variableName object reference survives (not a string)', () => {
     // A {variableName:'KF_VAR_...'} ref is not a string — looksLikeSecret returns false
@@ -99,6 +106,27 @@ describe('redactSecretsDeep', () => {
     const result = redactSecretsDeep({ name: 'Acme', region: 'us-east-1' }) as Record<string, unknown>;
     expect(result.name).toBe('Acme');
     expect(result.region).toBe('us-east-1');
+  });
+
+  // O4 HIGH-1: a flowId/flowRunId UUID must survive redaction so the model can
+  // operate on it; only the genuine secret (apiKey) is replaced.
+  it('redacts ONLY the secret value, leaving a canonical UUID flowId intact (O4 HIGH-1)', () => {
+    const flowId = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
+    const result = redactSecretsDeep({
+      flowId,
+      apiKey: 'xQ2mZ8vL5nR0pK7wT3yB1aH6sD9fG4jC0eU8iO2k',
+    }) as Record<string, unknown>;
+    expect(result.flowId).toBe(flowId);
+    expect(result.apiKey).toBe(SECRET_REDACTION_SENTINEL);
+  });
+
+  it('leaves an array of run-result objects with UUID flowRunId/flowId intact', () => {
+    const result = redactSecretsDeep([
+      { flowRunId: '018f3a1e-2b6c-7d3e-8f4a-1b2c3d4e5f60', flowId: '3f2504e0-4f89-41d3-9a0c-0305e82c3301', status: 'QUEUED' },
+    ]) as Array<Record<string, unknown>>;
+    expect(result[0].flowRunId).toBe('018f3a1e-2b6c-7d3e-8f4a-1b2c3d4e5f60');
+    expect(result[0].flowId).toBe('3f2504e0-4f89-41d3-9a0c-0305e82c3301');
+    expect(result[0].status).toBe('QUEUED');
   });
 
   it('does not mutate the original object', () => {

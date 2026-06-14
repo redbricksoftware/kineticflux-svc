@@ -27,6 +27,7 @@ import { DataSource } from 'typeorm';
 import request from 'supertest';
 import {
   AssistConversationKindENUM,
+  AssistMessageRoleENUM,
   Flow,
   FlowRun,
   PermissionENUM,
@@ -192,6 +193,31 @@ describe('Org Assist (e2e + integration) — O4', () => {
       token: actor.accessToken,
       userId: actor.user.userId,
     };
+  }
+
+  /**
+   * Point a flow's draftVersionId at a NEW (publishable) FlowVersion so
+   * draftVersionId !== publishedVersionId. A successful publish then ADVANCES
+   * publishedVersionId to this new draft (rather than hitting FlowService.publish's
+   * idempotent same-id short-circuit). Returns the new draft version id.
+   *
+   * The new version uses EMPTY_FLOW_GRAPH (no nodes/edges) which validateCompleteness
+   * accepts, so the publish completeness gate passes.
+   */
+  async function divergeDraftVersion(organizationId: string, flowId: string, seedUserId: string): Promise<string> {
+    const versionRepo = ds.getRepository(FlowVersion);
+    const v2 = await versionRepo.save(
+      versionRepo.create({
+        organizationId,
+        flowId,
+        versionNumber: 2,
+        data: EMPTY_FLOW_GRAPH,
+        publishedAt: null,
+        createdByUserId: seedUserId,
+      }),
+    );
+    await ds.getRepository(Flow).update({ flowId }, { draftVersionId: v2.flowVersionId });
+    return v2.flowVersionId;
   }
 
   /** Build a minimal AssistToolContext wired to the real DI services. */
@@ -462,9 +488,16 @@ describe('Org Assist (e2e + integration) — O4', () => {
       // Must NOT contain an error event for tool_permission_denied or dispatch_error.
       expect(res.text).not.toContain('"tool_permission_denied"');
       expect(res.text).not.toContain('"dispatch_error"');
-      // The flow name (not UUID) must appear in the tool-result payload.
-      // UUIDs are redacted by the secret-detector; the name 'e2e-flow' is safe.
+      // The flow name must appear in the tool-result payload.
       expect(res.text).toContain('e2e-flow');
+      // O4 HIGH-1 FORWARD PATH: the REAL flowId UUID must appear in the tool-result
+      // the model receives — NOT '[REDACTED]'. Before the fix, the secret-detector's
+      // entropy heuristic redacted the UUID, so the model could never obtain a real
+      // id to pass to an operate tool. This assertion proves the observe→operate
+      // forward path works.
+      expect(res.text).toContain(flowId);
+      // And specifically: the flowId is not buried inside a [REDACTED] sentinel.
+      expect(res.text).not.toContain('[REDACTED]');
     });
   });
 
@@ -520,12 +553,19 @@ describe('Org Assist (e2e + integration) — O4', () => {
   // ═══════════════════════════════════════════════════════════════════════════
 
   describe('POST /organizations/:orgId/assist/messages — publish_flow_by_id confirmation (SSE)', () => {
-    it('confirmation-accepted: publishedVersionId advances after the confirmed resume turn', async () => {
-      const { orgId, flowId, token } = await seedWithAdmin();
+    it('confirmation-accepted: the confirmed resume EXECUTES publish — publishedVersionId advances to the draft, and the suspended tool-call arg flowId is the REAL UUID (O4 HIGH-1)', async () => {
+      const { orgId, flowId, token, fixture } = await seedWithAdmin();
 
-      // Record original publishedVersionId.
+      // Seed a divergent draft so a SUCCESSFUL publish must ADVANCE publishedVersionId
+      // (defeats FlowService.publish's idempotent draft===published short-circuit, which
+      // would pass whether or not publish actually executed). After this, draftVersionId
+      // points at v2 while publishedVersionId still points at v1.
+      const newDraftVersionId = await divergeDraftVersion(orgId, flowId, fixture.seedUserId);
       const flowBefore = await ds.getRepository(Flow).findOneOrFail({ where: { flowId } });
       const originalPublishedVersionId = flowBefore.publishedVersionId;
+      // Precondition: the draft and published genuinely differ — so an advance is meaningful.
+      expect(flowBefore.draftVersionId).toBe(newDraftVersionId);
+      expect(originalPublishedVersionId).not.toBe(newDraftVersionId);
 
       const toolUseId = 'toolu_publish_confirm_01';
 
@@ -539,6 +579,23 @@ describe('Org Assist (e2e + integration) — O4', () => {
       expect(turn1.status).toBe(201);
       // Must have triggered a confirmation-required event.
       expect(turn1.text).toContain('event: confirmation-required');
+
+      // O4 HIGH-1 (confirm-resume root cause): the suspended tool-call's args are
+      // PERSISTED redacted (assist.service.ts L889) and the resume turn rebuilds the
+      // tool input from that persisted block (findSuspendedToolCall → input: b.args).
+      // Before the fix, the entropy heuristic redacted the UUID, so the persisted
+      // flowId was '[REDACTED]' → z.string().uuid() rejected it on resume → silent
+      // tool_error AFTER the user confirmed. Assert the PERSISTED arg is the real UUID.
+      const persistedMessages = await ds.getRepository(AssistMessage).find({
+        where: { organizationId: orgId, role: AssistMessageRoleENUM.ASSISTANT },
+      });
+      const suspendedToolCall = persistedMessages
+        .flatMap((m) => m.blocks)
+        .find((b): b is Extract<typeof b, { kind: 'tool-call' }> => b.kind === 'tool-call' && b.callId === toolUseId);
+      expect(suspendedToolCall).toBeDefined();
+      const persistedArgs = suspendedToolCall!.args as { flowId?: string };
+      expect(persistedArgs.flowId).toBe(flowId);
+      expect(persistedArgs.flowId).not.toBe('[REDACTED]');
 
       // Turn 2: resume with confirmed=true. LLM is re-invoked after tool executes.
       anthropic.enqueue([textDelta('Flow published successfully.'), stop(50, 10)]);
@@ -555,17 +612,19 @@ describe('Org Assist (e2e + integration) — O4', () => {
 
       expect(turn2.status).toBe(201);
       expect(turn2.text).toContain('event: done');
-      // No permission-denied or dispatch-error — publish executed.
+      // No permission-denied or dispatch-error and — crucially — NO tool validation
+      // error for flowId (the pre-fix failure mode). The publish actually ran.
       expect(turn2.text).not.toContain('"tool_permission_denied"');
       expect(turn2.text).not.toContain('"dispatch_error"');
+      expect(turn2.text).not.toContain('"tool_error"');
+      // The resumed publish must emit a SUCCESS tool-result (proves the handler ran,
+      // not a swallowed validation failure).
+      expect(turn2.text).toContain('event: tool-result');
 
-      // The flow must still have a valid publishedVersionId (publish succeeded).
+      // PROOF of execution: publishedVersionId ADVANCED to the new draft version.
       const flowAfter = await ds.getRepository(Flow).findOneOrFail({ where: { flowId } });
-      expect(flowAfter.publishedVersionId).not.toBeNull();
-      // When draft === published on seed (idempotent path), the same ID is returned.
-      // That's correct behavior per FlowService.publish spec: returns the existing
-      // publishedVersionId without creating a new version when already up-to-date.
-      expect(flowAfter.publishedVersionId).toBe(originalPublishedVersionId);
+      expect(flowAfter.publishedVersionId).toBe(newDraftVersionId);
+      expect(flowAfter.publishedVersionId).not.toBe(originalPublishedVersionId);
     });
   });
 
