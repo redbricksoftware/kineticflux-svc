@@ -5,8 +5,10 @@ import { IsInt, IsOptional, Max, Min } from 'class-validator';
  *  Currently just the scheduled-run interval floor. */
 export class UpdateOrgRunSettingsDTO {
   /** Minimum allowed seconds between scheduled runs for this org.
-   *  1s..86400s (24h). Default org value is 900 (15 min). Only platform
-   *  admins may set this — it can lower an org below the 900s default. */
+   *  Structural bounds 1..86400s (24h); the effective lower limit is the
+   *  platform hard floor SCHEDULE_HARD_MIN_SECONDS (default 30s), enforced in
+   *  the controller. Default org value is 900 (15 min). Only platform admins
+   *  may set this. */
   @ApiPropertyOptional({
     description: 'Minimum allowed seconds between scheduled runs for this org. 1–86400 (24h). Default 900 (15 min).',
     minimum: 1,

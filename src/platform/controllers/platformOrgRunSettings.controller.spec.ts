@@ -1,4 +1,4 @@
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { plainToInstance } from 'class-transformer';
@@ -93,6 +93,23 @@ describe('PlatformOrgRunSettingsController', () => {
     expect(orgWriteRepo.update).not.toHaveBeenCalled();
     expect(events.emit).not.toHaveBeenCalled();
     expect(result).toBe(org);
+  });
+
+  it('rejects a floor below the system hard minimum (default 30s) with SCHEDULE_FLOOR_BELOW_SYSTEM_MIN', async () => {
+    const dto: UpdateOrgRunSettingsDTO = { runsMinScheduleIntervalSeconds: 10 };
+    await expect(ctrl.updateRunSettings(ORG, dto, fakeReq)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(ctrl.updateRunSettings(ORG, dto, fakeReq)).rejects.toMatchObject({ response: { code: 'SCHEDULE_FLOOR_BELOW_SYSTEM_MIN' } });
+    expect(orgWriteRepo.update).not.toHaveBeenCalled();
+  });
+
+  it('accepts a floor at the system hard minimum (30s)', async () => {
+    const originalOrg = buildOrg({ runsMinScheduleIntervalSeconds: 900 });
+    const updatedOrg = buildOrg({ runsMinScheduleIntervalSeconds: 30 });
+    orgReadRepo.findOne.mockResolvedValueOnce(originalOrg).mockResolvedValueOnce(updatedOrg);
+    orgWriteRepo.update.mockResolvedValue({ affected: 1 });
+
+    const result = await ctrl.updateRunSettings(ORG, { runsMinScheduleIntervalSeconds: 30 }, fakeReq);
+    expect(result.runsMinScheduleIntervalSeconds).toBe(30);
   });
 });
 
