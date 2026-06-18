@@ -19,7 +19,8 @@ import { ASSIST_STREAM_THROTTLE } from './assist-throttle.const.js';
 const CLIENT_SAFE_CODES = new Set([
   'flow_graph_invalid',
   'assist_disabled',
-  'assist_not_configured',
+  'assist_platform_not_configured',
+  'assist_org_not_configured',
   'autonomy_cap_reached',
   'budget_exceeded',
   'rate_limited',
