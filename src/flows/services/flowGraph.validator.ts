@@ -7,6 +7,7 @@ import { plainToInstance } from 'class-transformer';
 import { validateSync, type ValidationError as ClassValidationError } from 'class-validator';
 import { EntityManager, In } from 'typeorm';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
+import { effectiveAcceptsForNonHandleInput } from './handle-accepts.js';
 
 @Injectable()
 export class FlowGraphValidator {
@@ -726,32 +727,6 @@ function validateEdges(graph: FlowGraph, componentNodeIds: ReadonlySet<string>, 
     // No further check at edit time — runtime Zod will coerce/fail per-vertex.
   }
   return errors;
-}
-
-/**
- * Per-input-type compatibility table for the per-input-handle-override
- * pattern. Mirrors web/src/pages/FlowsCanvasPage/canvasHelpers.ts —
- * keep in sync. Returns an empty array for non-wirable input types
- * (TABLE / DATA_MAPPER_CONFIG / TAB) so any wire is rejected as
- * HANDLE_TYPE_MISMATCH instead of throwing.
- */
-function effectiveAcceptsForNonHandleInput(inputType: InputTypeENUM): string[] {
-  switch (inputType) {
-    case InputTypeENUM.STRING:
-    case InputTypeENUM.MULTILINE_STRING:
-      return ['string', 'json', 'number', 'boolean'];
-    case InputTypeENUM.INTEGER:
-      return ['number', 'string'];
-    case InputTypeENUM.BOOLEAN:
-      return ['boolean', 'string'];
-    case InputTypeENUM.DROPDOWN:
-    case InputTypeENUM.MULTISELECT:
-      return ['string', 'json'];
-    case InputTypeENUM.DATA:
-      return ['json', 'string', 'number', 'boolean'];
-    default:
-      return [];
-  }
 }
 
 // ----- secret-ref binding -----
