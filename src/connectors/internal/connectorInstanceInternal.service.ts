@@ -1638,6 +1638,12 @@ export class ConnectorInstanceInternalService {
     const run = await this.flowRunRead.findOne({
       where: { flowRunId },
       select: { flowRunId: true, organizationId: true },
+      // `@cross-org:` marker opts this legitimate org-anchor lookup out of the
+      // MissingOrgFilter dev guard: we cannot scope by organizationId here because
+      // this very query is deriving it from the run. Mirrors the identical
+      // bootstrap in orgVault.resolveSecretsForRun. Without it, the guard throws in
+      // dev/staging and every connector-using flow run 500s at credential resolution.
+      comment: '@cross-org: bootstrap lookup of org from runId (resolveCredentialsEnvelopeForRun)',
     });
     if (!run) {
       // Uniform 404 — never reveal whether the run or the instance was the miss.
