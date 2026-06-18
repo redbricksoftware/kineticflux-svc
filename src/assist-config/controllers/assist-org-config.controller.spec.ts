@@ -1,15 +1,18 @@
 import { AssistModeENUM, AssistProviderENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import { AssistOrgConfigController } from './assist-org-config.controller.js';
 import type { AssistConfigService } from '../services/assist-config.service.js';
+import type { AssistModelRegistryService } from '../services/assist-model-registry.service.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 
 describe('AssistOrgConfigController', () => {
   let svc: { getOrgConfigView: jest.Mock; updateOrgConfig: jest.Mock; listOllamaModels: jest.Mock };
+  let models: { list: jest.Mock };
   let ctrl: AssistOrgConfigController;
 
   beforeEach(() => {
     svc = { getOrgConfigView: jest.fn(), updateOrgConfig: jest.fn(), listOllamaModels: jest.fn().mockResolvedValue({ models: [] }) };
-    ctrl = new AssistOrgConfigController(svc as unknown as AssistConfigService);
+    models = { list: jest.fn() };
+    ctrl = new AssistOrgConfigController(svc as unknown as AssistConfigService, models as unknown as AssistModelRegistryService);
   });
 
   it('GET returns view DTO without API key fields', async () => {
@@ -51,5 +54,17 @@ describe('AssistOrgConfigController', () => {
     const result = await ctrl.listOllamaModels();
     expect(svc.listOllamaModels).toHaveBeenCalledWith('');
     expect(result).toEqual({ models: [] });
+  });
+
+  // Bug fix: org admins (ASSIST_ORG_CONFIGURE) can read the curated model catalog
+  // from this org-scoped route instead of the platform-admin-only
+  // /admin/assist-config/models (which 403s for non-platform-admins and left the
+  // org "use our own key" model dropdown empty).
+  it('GET models returns the curated registry list', async () => {
+    const entries = [{ id: 'claude-opus-4-7', label: 'Claude Opus 4.7', inputPricePerMTok: '15.000000', outputPricePerMTok: '75.000000' }];
+    models.list.mockReturnValue(entries);
+    const result = await ctrl.listModels();
+    expect(models.list).toHaveBeenCalled();
+    expect(result).toEqual(entries);
   });
 });

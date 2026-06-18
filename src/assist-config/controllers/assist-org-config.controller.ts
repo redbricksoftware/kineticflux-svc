@@ -6,6 +6,7 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { AssistConfigService } from '../services/assist-config.service.js';
+import { AssistModelRegistryService, type AssistModelEntry } from '../services/assist-model-registry.service.js';
 
 class OllamaModelsResponseDTO {
   @ApiProperty({
@@ -16,6 +17,20 @@ class OllamaModelsResponseDTO {
   models!: string[];
 }
 
+class AssistModelRegistryEntryDTO {
+  @ApiProperty({ description: 'Curated model id used in API calls.', example: 'claude-opus-4-7', type: String })
+  id!: string;
+
+  @ApiProperty({ description: 'Human-readable label for the model dropdown.', example: 'Claude Opus 4.7', type: String })
+  label!: string;
+
+  @ApiProperty({ description: 'Input price per million tokens (USD), string-encoded numeric(12,6).', example: '15.000000', type: String })
+  inputPricePerMTok!: string;
+
+  @ApiProperty({ description: 'Output price per million tokens (USD), string-encoded numeric(12,6).', example: '75.000000', type: String })
+  outputPricePerMTok!: string;
+}
+
 @ApiTags('Assist Config — Org')
 @ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
@@ -24,7 +39,10 @@ class OllamaModelsResponseDTO {
 @Controller('organizations/:orgId/assist-config')
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 export class AssistOrgConfigController {
-  constructor(private readonly svc: AssistConfigService) {}
+  constructor(
+    private readonly svc: AssistConfigService,
+    private readonly models: AssistModelRegistryService,
+  ) {}
 
   @ApiOperation({
     summary: 'Get the org-level Assist configuration.',
@@ -86,5 +104,17 @@ export class AssistOrgConfigController {
     @Query('baseUrl') baseUrl = '',
   ): Promise<{ models: string[] }> {
     return this.svc.listOllamaModels(baseUrl);
+  }
+
+  @ApiOperation({
+    summary: 'List supported Assist models with pricing (org-scoped).',
+    description: 'Returns the curated registry of model entries with per-million-token pricing, used to populate the model dropdown when an org configures its own Assist key. Identical catalog to the platform endpoint, but gated by ASSIST_ORG_CONFIGURE so org admins (not only platform admins) can read it. Org-scoped by `orgId`.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Organization id.' })
+  @ApiOkResponse({ type: [AssistModelRegistryEntryDTO], description: 'Curated model registry entries.' })
+  @Get('models')
+  @RequirePermissions([PermissionENUM.ASSIST_ORG_CONFIGURE, PermissionENUM.ASSIST_PLATFORM_CONFIGURE])
+  listModels(): Promise<AssistModelEntry[]> {
+    return Promise.resolve(this.models.list());
   }
 }
