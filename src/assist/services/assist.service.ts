@@ -1541,6 +1541,29 @@ export class AssistService {
     // Otherwise the next turn 400s with `tool_use ids were found without
     // tool_result blocks immediately after`.
     const out: Array<{ role: string; content: unknown }> = [];
+
+    // #9: a `request_user_input` form uses its own uuid as the form callId,
+    // distinct from the request_user_input call's `tool_use` id (the tool-call
+    // block at ~L883 carries `tu.id`). The form-prompt block is always persisted
+    // IMMEDIATELY after that tool-call within the same ASSISTANT row, so map each
+    // form callId → the preceding tool-call's id. Replaying the form-submission's
+    // tool_result under the real tool_use id (in the TOOL-row branch below) is
+    // what pairs it with the request_user_input tool_use — otherwise the next
+    // turn's reconstruction 400s with "tool_result blocks without a corresponding
+    // tool_use" (the form-submission's uuid matches no tool_use), and the dangling
+    // request_user_input tool_use is left without its tool_result.
+    const formCallIdToToolUseId = new Map<string, string>();
+    for (const r of rows) {
+      if (r.role !== AssistMessageRoleENUM.ASSISTANT) continue;
+      let lastToolCallId: string | undefined;
+      for (const b of r.blocks) {
+        if (b.kind === 'tool-call') lastToolCallId = b.callId;
+        else if (b.kind === 'form-prompt' && lastToolCallId !== undefined) {
+          formCallIdToToolUseId.set(b.callId, lastToolCallId);
+        }
+      }
+    }
+
     for (const r of rows) {
       if (r.role === AssistMessageRoleENUM.USER) {
         // svc-04-F8: concatenate ALL text blocks rather than taking only the
@@ -1612,7 +1635,9 @@ export class AssistService {
             if (this.isConfirmationSubmission(b.values)) continue;
             content.push({
               type: 'tool_result',
-              tool_use_id: b.callId,
+              // #9: pair with the request_user_input tool_use, not the form's own
+              // uuid — otherwise this tool_result has no matching tool_use.
+              tool_use_id: formCallIdToToolUseId.get(b.callId) ?? b.callId,
               content: JSON.stringify(b.values),
             });
           }

@@ -2093,6 +2093,34 @@ describe('AssistService — toAnthropicMessages (ASMISC-14)', () => {
     expect(out[0].role).toBe('user');
     expect((out[0].content as unknown[]).length).toBe(1);
   });
+
+  it('#9: pairs a request_user_input form-submission tool_result with the request_user_input tool_use id (not the form uuid)', () => {
+    const rows = [
+      { role: AssistMessageRoleENUM.USER, blocks: [{ kind: 'text', text: 'connect slack' }] },
+      {
+        role: AssistMessageRoleENUM.ASSISTANT,
+        blocks: [
+          // request_user_input tool_use — its id is what Anthropic must pair against
+          { kind: 'tool-call', callId: 'tu-1', toolName: 'request_user_input', args: {} },
+          // the form-prompt carries its OWN uuid, distinct from the tool_use id
+          { kind: 'form-prompt', callId: 'form-uuid', form: { title: 't', description: 'd', submitLabel: 's', fields: [] } },
+        ],
+      },
+      { role: AssistMessageRoleENUM.TOOL, blocks: [{ kind: 'form-submission', callId: 'form-uuid', values: { slackConnector: 'inst-1' } }] },
+    ] as unknown as AssistMessage[];
+
+    const out = toMessages(rows);
+
+    const assistant = out.find((m) => m.role === 'assistant');
+    const toolUse = (assistant?.content as Array<{ type: string; id?: string }>).find((b) => b.type === 'tool_use');
+    expect(toolUse?.id).toBe('tu-1');
+
+    // The form-submission's tool_result MUST pair with the tool_use id (tu-1),
+    // not the form's own uuid — otherwise Anthropic 400s on an orphaned tool_result.
+    const toolResultMsg = out.find((m) => m.role === 'user' && Array.isArray(m.content) && (m.content as Array<{ type: string }>).some((b) => b.type === 'tool_result'));
+    const toolResult = (toolResultMsg?.content as Array<{ type: string; tool_use_id?: string }>).find((b) => b.type === 'tool_result');
+    expect(toolResult?.tool_use_id).toBe('tu-1');
+  });
 });
 
 // ─── per-turn RBAC gate (Task 5 + Task 6) ────────────────────────────────────
