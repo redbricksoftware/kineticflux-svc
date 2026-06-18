@@ -1,9 +1,39 @@
 import { Logger } from '@nestjs/common';
-import { FlowNode, InputTypeENUM } from '@kineticflux/shared-dto';
+import { DataMapperConfigDTO, FlowNode, InputTypeENUM } from '@kineticflux/shared-dto';
+import { plainToInstance } from 'class-transformer';
+import { validateSync, type ValidationError as ClassValidationError } from 'class-validator';
 import { looksLikeSecret } from './secret-pattern-detector.js';
 import type { AssistToolWorkingFlowData } from '../types.js';
 
 const logger = new Logger('ApplySetField');
+
+/** Flatten class-validator errors into "path: message" lines for model-actionable feedback. */
+function flattenConfigErrors(errs: ClassValidationError[], parentPath = ''): string[] {
+  const out: string[] = [];
+  for (const e of errs) {
+    const path = parentPath ? `${parentPath}.${e.property}` : e.property;
+    if (e.constraints) for (const msg of Object.values(e.constraints)) out.push(`${path}: ${msg}`);
+    if (e.children && e.children.length > 0) out.push(...flattenConfigErrors(e.children, path));
+  }
+  return out;
+}
+
+/**
+ * Validate a DATA_MAPPER_CONFIG value against DataMapperConfigDTO at set_field_value
+ * time so the model gets immediate, field-level feedback and can self-correct in the
+ * SAME turn. Without this, a malformed config only fails at the end-of-turn persist
+ * (FlowGraphValidator.validateComponentConfig) as a fatal dispatch_error that aborts
+ * the whole build with no chance to retry. Mirrors that validator's check exactly.
+ */
+function validateDataMapperConfig(fieldName: string, value: unknown): void {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error(`field "${fieldName}" expects a DataMapperConfigDTO object (keys: mode, source, target, mappings[], dynamicFields[], outputMode, errorMode, cacheMode); got ${value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value}`);
+  }
+  const errs = validateSync(plainToInstance(DataMapperConfigDTO, value), { stopAtFirstError: false });
+  if (errs.length === 0) return;
+  const flat = flattenConfigErrors(errs).slice(0, 15);
+  throw new Error(`field "${fieldName}" is not a valid DataMapperConfigDTO — fix and call again:\n${flat.map((f) => `- ${f}`).join('\n')}`);
+}
 
 interface ManifestInput {
   name: string;
@@ -166,6 +196,11 @@ export function applySetField(workingFlowData: AssistToolWorkingFlowData, compon
     throw new Error(`field not in manifest: "${args.fieldName}" is not a valid input for ${componentId}. Known inputs: ${knownInputs.join(', ')}`);
   }
   const reconciled = reconcileToManifest(inputDef, args.fieldName, args.value);
+  // DATA_MAPPER_CONFIG: validate the full config shape now (not just at end-of-turn
+  // persist) so a malformed config surfaces as a recoverable tool_error this turn.
+  if (inputDef.type === InputTypeENUM.DATA_MAPPER_CONFIG) {
+    validateDataMapperConfig(args.fieldName, reconciled);
+  }
   data[args.fieldName] = reconciled;
   return { applied: true };
 }

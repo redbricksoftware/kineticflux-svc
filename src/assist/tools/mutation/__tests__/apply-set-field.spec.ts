@@ -14,7 +14,28 @@ const components = {
         { name: 'retries', type: InputTypeENUM.INTEGER },
       ],
     },
+    {
+      componentId: 'core.data-mapper',
+      inputs: [
+        { name: 'source', type: InputTypeENUM.HANDLE },
+        { name: 'config', type: InputTypeENUM.DATA_MAPPER_CONFIG },
+      ],
+    },
   ],
+};
+
+function dmWf(): AssistToolWorkingFlowData {
+  return { nodes: [{ id: 'dm1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'core.data-mapper' } }] as never, edges: [] };
+}
+const validDataMapperConfig = {
+  mode: 'manual',
+  source: { kind: 'manual', inferred: { kind: 'object', fields: {}, optional: true } },
+  target: { kind: 'manual', inferred: { kind: 'object', fields: {}, optional: true } },
+  mappings: [{ id: 'm1', scope: '$', sourcePath: '$.data.order.number', targetPath: '$.order_number', transforms: [] }],
+  dynamicFields: [],
+  outputMode: 'single',
+  errorMode: 'emitEmpty',
+  cacheMode: 'byHash',
 };
 
 describe('applySetField', () => {
@@ -37,5 +58,20 @@ describe('applySetField', () => {
   });
   it('rejects an unknown vertex', () => {
     expect(() => applySetField(wf(), components, { vertexId: 'ghost', fieldName: 'url', value: 'x' })).toThrow(/vertex not found/i);
+  });
+
+  // DATA_MAPPER_CONFIG validation at set time (self-correction, not a fatal end-of-turn abort).
+  it('accepts a valid DataMapperConfigDTO on a data-mapper config field', () => {
+    const data = dmWf();
+    const out = applySetField(data, components, { vertexId: 'dm1', fieldName: 'config', value: validDataMapperConfig });
+    expect(out).toEqual({ applied: true });
+    expect((data.nodes[0].data as Record<string, unknown>).config).toBeDefined();
+  });
+  it('rejects a non-object data-mapper config with a shape hint', () => {
+    expect(() => applySetField(dmWf(), components, { vertexId: 'dm1', fieldName: 'config', value: 'nope' })).toThrow(/DataMapperConfigDTO object/i);
+  });
+  it('rejects a data-mapper config with a bad JSONPath mapping (field-level error)', () => {
+    const bad = { ...validDataMapperConfig, mappings: [{ id: 'm1', scope: '$', sourcePath: 'data.order.number', targetPath: '$.order_number', transforms: [] }] };
+    expect(() => applySetField(dmWf(), components, { vertexId: 'dm1', fieldName: 'config', value: bad })).toThrow(/not a valid DataMapperConfigDTO[\s\S]*sourcePath/i);
   });
 });
