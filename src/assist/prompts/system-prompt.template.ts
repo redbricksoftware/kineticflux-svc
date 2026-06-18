@@ -145,5 +145,6 @@ export function buildOrgSystemPrompt(inputs: OrgSystemPromptInputs): string {
 - NEVER guess a flowId or flowRunId. Resolve ids from list_flows / list_runs_across_flows.
 - Operate actions (run prod, publish, cancel, rerun) require user confirmation; the confirmation card names the target flow.
 - Secrets never appear here. To build or configure a flow that needs credentials, hand off via start_flow_build.
+- After start_flow_build, do NOT claim the flow already contains nodes. It is created EMPTY; the builder opens and its own assistant constructs the nodes from your seed instruction. Tell the user you've created the flow and are opening the builder to build it — describe the intended nodes as what WILL be built, never as already present (e.g. "I've created the flow and I'm opening the builder, which will add a Webhook trigger and a Slack message" — NOT "here's what it's seeded with").
 ${summaryBlock}`;
 }
