@@ -8,6 +8,7 @@ import { applySetField } from './apply-set-field.js';
 import { layoutFlow } from './auto-layout.js';
 import { buildSetupChecklist, SetupChecklistItemSchema } from './setup-checklist.js';
 import { isTriggerComponentId, TRIGGER_COMPONENT_IDS } from '../trigger/trigger-catalog.js';
+import { rewriteRefsInConfigValue } from './rewrite-refs.js';
 
 const MAX_NODES = 40;
 // svc-06-F5: cap edge count to prevent a pathological plan from spending
@@ -128,7 +129,11 @@ export const generateFlowTool: AssistToolDefinition<InputT, OutputT> = {
         const id = refToId.get(n.ref)!;
         for (const [fieldName, value] of Object.entries(n.config ?? {})) {
           try {
-            applySetField(scratchGraph, components, { vertexId: id, fieldName, value });
+            // Rewrite plan `ref` aliases inside {{…}} templates to the minted
+            // UUIDs (same refToId map used for edges) so inline templates resolve
+            // to real node ids — not the dangling alias the validator rejects.
+            const rewritten = rewriteRefsInConfigValue(value, refToId);
+            applySetField(scratchGraph, components, { vertexId: id, fieldName, value: rewritten });
           } catch (err) {
             errors.push(`node "${n.ref}" (${n.componentId}): ${err instanceof Error ? err.message : String(err)}`);
           }

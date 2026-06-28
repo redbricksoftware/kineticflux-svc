@@ -210,4 +210,22 @@ describe('generate_flow', () => {
     ).rejects.toThrow(/mode/i);
     expect(c.workingFlowData!.nodes).toHaveLength(0);
   });
+
+  it('rewrites ref aliases inside template field values to minted ids', async () => {
+    const c = ctx();
+    await generateFlowTool.handler(
+      {
+        nodes: [
+          { ref: 'trigger', componentId: 'generic.webhook_trigger' },
+          { ref: 'slack', componentId: 'slack.post', config: { text: 'Name: {{trigger.body.name}}' } },
+        ],
+        edges: [],
+      },
+      c,
+    );
+    const triggerId = c.workingFlowData!.nodes[0].id;
+    const slackNode = c.workingFlowData!.nodes[1].data as { text: string };
+    expect(slackNode.text).toBe(`Name: {{${triggerId}.body.name}}`);
+    expect(slackNode.text).not.toContain('trigger');
+  });
 });
