@@ -228,4 +228,22 @@ describe('generate_flow', () => {
     expect(slackNode.text).toBe(`Name: {{${triggerId}.body.name}}`);
     expect(slackNode.text).not.toContain('trigger');
   });
+
+  it('rejects a plan wiring an edge into an input that also has an inline template', async () => {
+    const c = ctx();
+    await expect(
+      generateFlowTool.handler(
+        {
+          nodes: [
+            { ref: 'trigger', componentId: 'generic.webhook_trigger' },
+            { ref: 'slack', componentId: 'slack.post', config: { text: 'Name: {{trigger.body.name}}' } },
+          ],
+          edges: [{ sourceRef: 'trigger', sourceOutput: 'body', targetRef: 'slack', targetInput: 'text' }],
+        },
+        c,
+      ),
+    ).rejects.toThrow(/fed by an edge AND has an inline template/i);
+    expect(c.workingFlowData!.nodes).toHaveLength(0);
+    expect(c.workingFlowData!.edges).toHaveLength(0);
+  });
 });
