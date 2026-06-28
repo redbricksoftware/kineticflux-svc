@@ -9,7 +9,6 @@ import { layoutFlow } from './auto-layout.js';
 import { buildSetupChecklist, SetupChecklistItemSchema } from './setup-checklist.js';
 import { isTriggerComponentId, TRIGGER_COMPONENT_IDS } from '../trigger/trigger-catalog.js';
 import { rewriteRefsInConfigValue } from './rewrite-refs.js';
-import { incomingEdgeForInput } from '../../../flows/services/edge-lookup.js';
 
 const MAX_NODES = 40;
 // svc-06-F5: cap edge count to prevent a pathological plan from spending
@@ -156,25 +155,6 @@ export const generateFlowTool: AssistToolDefinition<InputT, OutputT> = {
           scratchEdges.push({ id: uuidv7(), source: refToId.get(e.sourceRef)!, sourceHandle: e.sourceOutput, target: refToId.get(e.targetRef)!, targetHandle: e.targetInput });
         } catch (err) {
           errors.push(`edge ${e.sourceRef}.${e.sourceOutput} → ${e.targetRef}.${e.targetInput}: ${err instanceof Error ? err.message : String(err)}`);
-        }
-      }
-
-      // 4f. Edge ↔ inline-template conflict. An edge into an input that also
-      // carries an inline {{…}} template means the edge silently wins at run
-      // time and the template is discarded — reject so the model uses one or the
-      // other. (A plain inline value + an edge is fine: a default the edge
-      // overrides is a legitimate pattern; only a live template is a trap.)
-      for (const n of args.nodes) {
-        if (!knownRefs.has(n.ref)) continue;
-        const id = refToId.get(n.ref)!;
-        const node = scratchNodes.find((s) => s.id === id)!;
-        const data = node.data as Record<string, unknown>;
-        for (const [fieldName, value] of Object.entries(data)) {
-          if (fieldName === 'componentId') continue;
-          if (typeof value !== 'string' || !value.includes('{{')) continue;
-          if (incomingEdgeForInput(scratchEdges, id, fieldName)) {
-            errors.push(`node "${n.ref}" (${n.componentId}): input "${fieldName}" is fed by an edge AND has an inline template — use one or the other (the edge would override the template at run time).`);
-          }
         }
       }
 

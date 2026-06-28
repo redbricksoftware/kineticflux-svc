@@ -229,21 +229,24 @@ describe('generate_flow', () => {
     expect(slackNode.text).not.toContain('trigger');
   });
 
-  it('rejects a plan wiring an edge into an input that also has an inline template', async () => {
+  it('allows an edge into a templated input (edge = ordering) and rewrites the ref', async () => {
+    // The edge establishes ordering/reachability; the inline template wins at run
+    // time (executor) and is rewritten here to the minted node id.
     const c = ctx();
-    await expect(
-      generateFlowTool.handler(
-        {
-          nodes: [
-            { ref: 'trigger', componentId: 'generic.webhook_trigger' },
-            { ref: 'slack', componentId: 'slack.post', config: { text: 'Name: {{trigger.body.name}}' } },
-          ],
-          edges: [{ sourceRef: 'trigger', sourceOutput: 'body', targetRef: 'slack', targetInput: 'text' }],
-        },
-        c,
-      ),
-    ).rejects.toThrow(/fed by an edge AND has an inline template/i);
-    expect(c.workingFlowData!.nodes).toHaveLength(0);
-    expect(c.workingFlowData!.edges).toHaveLength(0);
+    const out = (await generateFlowTool.handler(
+      {
+        nodes: [
+          { ref: 'trigger', componentId: 'generic.webhook_trigger' },
+          { ref: 'slack', componentId: 'slack.post', config: { text: 'Name: {{trigger.body.name}}' } },
+        ],
+        edges: [{ sourceRef: 'trigger', sourceOutput: 'body', targetRef: 'slack', targetInput: 'text' }],
+      },
+      c,
+    )) as { appliedVertexCount: number; appliedEdgeCount: number };
+    expect(out.appliedVertexCount).toBe(2);
+    expect(out.appliedEdgeCount).toBe(1);
+    const triggerId = c.workingFlowData!.nodes[0].id;
+    const slackText = (c.workingFlowData!.nodes[1].data as { text: string }).text;
+    expect(slackText).toBe(`Name: {{${triggerId}.body.name}}`);
   });
 });
