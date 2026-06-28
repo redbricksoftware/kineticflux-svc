@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
 import { COMPONENT_NODE_TYPE, type ComponentNodeData, DEFAULT_WEBHOOK_TRIGGER_CONFIG, type FlowGraph, Organization, SignatureStrategyENUM, Trigger, TriggerKindENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
+import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TriggerCrudService } from './triggerCrud.service.js';
 
@@ -10,16 +11,19 @@ const MANUAL_TRIGGER_COMPONENT_ID = 'generic.manual_trigger';
 const SCHEDULE_TRIGGER_COMPONENT_ID = 'generic.schedule_trigger';
 
 /**
- * Component IDs for connector-specific triggers that require a Trigger row
- * with a server-side signingSecretRefId (for webhook signature verification).
- * These triggers are always signature-required — they do not have a
- * `requireSignature` toggle.
+ * Component IDs for connector-specific webhook triggers that require a Trigger
+ * row with a server-side signingSecretRefId. Derived from the component
+ * manifests (single source of truth): every trigger that declares
+ * `webhookSignature: true`, minus the generic webhook trigger (which uses the
+ * separate `requireSignature` toggle path). A stale runner pin would empty this
+ * set and silently stop provisioning connector secrets — guarded by a unit test.
+ * Spec: 2026-06-28-connector-webhook-signing-secret-reveal-design.md
  */
-// Dotted `${vendor}.${componentName}` manifest ids — the same value stored in
-// node.data.componentId. The bare slugs used here previously never matched a real
-// graph node, so connector webhook triggers were never provisioned a Trigger row /
-// signing secret. Keep in sync with assist trigger-catalog.ts.
-const CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS: ReadonlySet<string> = new Set(['slack.slack_events_trigger', 'adp.adp_trigger']);
+export const CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS: ReadonlySet<string> = new Set(
+  ALL_MANIFESTS
+    .filter((m) => m.webhookSignature === true && m.componentId !== WEBHOOK_TRIGGER_COMPONENT_ID)
+    .map((m) => m.componentId),
+);
 
 /**
  * Derive the auth-related slice of WebhookTriggerConfig from the canvas

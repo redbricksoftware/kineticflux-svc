@@ -1,7 +1,9 @@
 import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, SignatureStrategyENUM, Trigger, TriggerKindENUM, type FlowGraph, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
+import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { EntityManager, Repository } from 'typeorm';
 import { TriggerCrudService } from './triggerCrud.service.js';
 import { TriggerSyncService } from './triggerSync.service.js';
+import { CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS } from './triggerSync.service.js';
 
 const ORG_A = '11111111-1111-1111-1111-111111111111';
 const FLOW_ID = '33333333-3333-3333-3333-333333333333';
@@ -496,6 +498,24 @@ describe('TriggerSyncService', () => {
       const saved = emMock.save.mock.calls.find((c) => c[1].vertexId === 'v1')?.[1];
       expect(saved).toBeDefined();
       expect(saved?.config).toMatchObject({ timestampHeader: 'X-Kf-Timestamp' });
+    });
+  });
+
+  // ─── Drift guard: CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS derivation ─────
+
+  describe('CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS derivation', () => {
+    it('includes ADP and Slack event triggers (catches stale runner pin)', () => {
+      expect(CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS.has('adp.adp_trigger')).toBe(true);
+      expect(CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS.has('slack.slack_events_trigger')).toBe(true);
+    });
+    it('excludes the generic webhook trigger (it uses the requireSignature toggle path)', () => {
+      expect(CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS.has('generic.webhook_trigger')).toBe(false);
+    });
+    it('every member declares webhookSignature in its manifest', () => {
+      for (const id of CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS) {
+        const m = ALL_MANIFESTS.find((x) => x.componentId === id);
+        expect(m?.webhookSignature).toBe(true);
+      }
     });
   });
 });
