@@ -1442,3 +1442,16 @@ describe('FlowService.listForOrg pagination (XC-dos-limits-F2)', () => {
     expect(result.nextCursor).toBeNull();
   });
 });
+
+// ─── FlowService.updateData ───────────────────────────────────────────────────
+
+describe('FlowService.updateData', () => {
+  it('updateData returns the triggerSecrets envelope from update', async () => {
+    const secrets = [{ vertexId: 'v1', signingSecret: 's1' }];
+    const flow = buildFlow();
+    const { sut } = build(flow);
+    jest.spyOn(sut, 'update').mockResolvedValue({ flow: {} as Flow, triggerSecrets: secrets });
+    const result = await sut.updateData('org1', 'flow1', { nodes: [], edges: [] } as unknown as FlowGraph, 'u1');
+    expect(result).toEqual(secrets);
+  });
+});

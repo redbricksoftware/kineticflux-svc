@@ -39,9 +39,11 @@ export interface RevertResult {
   publishedAt: Date;
 }
 
+export type TriggerSecretReveal = { vertexId: string; signingSecret?: string; pollingSecret?: string };
+
 export interface UpdateFlowResult {
   flow: Flow;
-  triggerSecrets: { vertexId: string; signingSecret?: string; pollingSecret?: string }[];
+  triggerSecrets: TriggerSecretReveal[];
 }
 
 @Injectable()
@@ -156,11 +158,13 @@ export class FlowService {
   /**
    * AssistService-only entry point for replacing graph data in-place. Routes
    * through the validated `update` path so size limits + secret bindings stay
-   * consistent. Discards the triggerSecrets envelope — Assist callers operate
-   * server-side and never surface plaintext to clients.
+   * consistent. Returns the reveal-once triggerSecrets envelope so the Assist
+   * turn can push a `trigger-secret` SSE event to the human (the plaintext is
+   * never put into the LLM context).
    */
-  async updateData(organizationId: string, flowId: string, data: FlowGraph, actorUserId?: string): Promise<void> {
-    await this.update(organizationId, flowId, { data }, actorUserId ?? 'system');
+  async updateData(organizationId: string, flowId: string, data: FlowGraph, actorUserId?: string): Promise<TriggerSecretReveal[]> {
+    const { triggerSecrets } = await this.update(organizationId, flowId, { data }, actorUserId ?? 'system');
+    return triggerSecrets;
   }
 
   /**
