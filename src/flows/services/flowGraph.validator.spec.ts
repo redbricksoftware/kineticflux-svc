@@ -1105,8 +1105,11 @@ describe('FlowGraphValidator — template validation', () => {
       { id: 'up', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'test.upstream' } },
       { id: 'con', type: COMPONENT_NODE_TYPE, position: { x: 100, y: 0 }, data: { componentId: 'test.consumer', ...consumerData } },
     ],
-    // Edge from upstream to consumer so BFS from 'up' can reach 'con'
-    edges: [{ id: 'e_up_con', source: 'up', target: 'con', sourceHandle: 'result', targetHandle: 'strInput' }],
+    // Edge from upstream to consumer so BFS from 'up' can reach 'con'. Wire into
+    // mlsInput (never given an inline template in these tests) — an edge into a
+    // *templated* input is now EDGE_CONFLICTS_WITH_INLINE_TEMPLATE, which would
+    // otherwise pre-empt the per-template assertions below.
+    edges: [{ id: 'e_up_con', source: 'up', target: 'con', sourceHandle: 'result', targetHandle: 'mlsInput' }],
     viewport: { x: 0, y: 0, zoom: 1 },
   });
 
@@ -1188,8 +1191,9 @@ describe('FlowGraphValidator — template validation', () => {
     expect(templateErrs).toEqual([]);
   });
 
-  it('template in STRING input that also has an incoming edge still validates template syntax', async () => {
-    // Even if the input has an edge (which wins at runtime), save-time still catches parse errors
+  it('template in a STRING input that ALSO has an incoming edge -> EDGE_CONFLICTS_WITH_INLINE_TEMPLATE (template validation skipped)', async () => {
+    // The edge wins at runtime, so the inline template is dead. We report the
+    // conflict and do NOT additionally surface the template's own parse error.
     const g: FlowGraph = {
       nodes: [
         { id: 'up', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'test.upstream' } },
@@ -1199,7 +1203,30 @@ describe('FlowGraphValidator — template validation', () => {
       viewport: { x: 0, y: 0, zoom: 1 },
     };
     const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
-    expect(errs).toContainEqual(expect.objectContaining({ code: 'TEMPLATE_PARSE_ERROR', nodeId: 'con', inputName: 'strInput' }));
+    expect(errs).toContainEqual({ code: 'EDGE_CONFLICTS_WITH_INLINE_TEMPLATE', nodeId: 'con', inputName: 'strInput', edgeId: 'e1' });
+    expect(errs.some((e) => e.code === 'TEMPLATE_PARSE_ERROR')).toBe(false);
+  });
+
+  it('edge into a templated input with a bad node ref -> conflict, not TEMPLATE_UNKNOWN_NODE_REF', async () => {
+    const g: FlowGraph = {
+      nodes: [
+        { id: 'up', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'test.upstream' } },
+        { id: 'con', type: COMPONENT_NODE_TYPE, position: { x: 100, y: 0 }, data: { componentId: 'test.consumer', strInput: '{{ghost.result}}' } },
+      ],
+      edges: [{ id: 'e1', source: 'up', target: 'con', sourceHandle: 'result', targetHandle: 'strInput' }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual({ code: 'EDGE_CONFLICTS_WITH_INLINE_TEMPLATE', nodeId: 'con', inputName: 'strInput', edgeId: 'e1' });
+    expect(errs.some((e) => e.code === 'TEMPLATE_UNKNOWN_NODE_REF')).toBe(false);
+  });
+
+  it('inline template with NO incoming edge on that input is unaffected (no conflict)', async () => {
+    // The helper wires its reachability edge into mlsInput; strInput holds the
+    // template and has no edge, so there is no conflict.
+    const g = upstreamThenConsumer({ strInput: '{{up.result}}' });
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(errs.some((e) => e.code === 'EDGE_CONFLICTS_WITH_INLINE_TEMPLATE')).toBe(false);
   });
 
   it('string value with no {{ }} is skipped (no template errors)', async () => {
@@ -1266,7 +1293,13 @@ describe('FlowGraphValidator — validateTemplates — $loop virtual variable', 
     kind: ComponentKindENUM.ACTION,
     version: 1,
     changelog: [],
-    inputs: [{ type: InputTypeENUM.STRING, name: 'strInput', displayName: 'Str Input' }],
+    inputs: [
+      { type: InputTypeENUM.STRING, name: 'strInput', displayName: 'Str Input' },
+      // A wirable handle so the loop body can receive the loop item via an edge
+      // WITHOUT colliding with the $loop template under test on strInput (an edge
+      // into a templated input is EDGE_CONFLICTS_WITH_INLINE_TEMPLATE).
+      { type: InputTypeENUM.HANDLE, name: 'items', displayName: 'Items', accepts: 'json' },
+    ],
     outputs: [{ type: 'HANDLE', name: 'result', displayName: 'Result', handleType: 'json' }],
   };
 
@@ -1285,7 +1318,7 @@ describe('FlowGraphValidator — validateTemplates — $loop virtual variable', 
       { id: 'loopEnd', type: COMPONENT_NODE_TYPE, position: { x: 200, y: 0 }, data: { componentId: 'core.loop-end' } },
     ],
     edges: [
-      { id: 'e1', source: 'loopNode', target: 'bodyVertex', sourceHandle: 'item', targetHandle: 'strInput' },
+      { id: 'e1', source: 'loopNode', target: 'bodyVertex', sourceHandle: 'item', targetHandle: 'items' },
       { id: 'e2', source: 'bodyVertex', target: 'loopEnd', sourceHandle: 'result', targetHandle: 'bodyResult' },
     ],
     viewport: { x: 0, y: 0, zoom: 1 },
@@ -1321,8 +1354,8 @@ describe('FlowGraphValidator — validateTemplates — $loop virtual variable', 
         { id: 'loopEndOuter', type: COMPONENT_NODE_TYPE, position: { x: 200, y: 0 }, data: { componentId: 'core.loop-end' } },
       ],
       edges: [
-        { id: 'e1', source: 'outerLoop', target: 'innerLoop', sourceHandle: 'item', targetHandle: 'strInput' },
-        { id: 'e2', source: 'innerLoop', target: 'bodyVertex', sourceHandle: 'item', targetHandle: 'strInput' },
+        { id: 'e1', source: 'outerLoop', target: 'innerLoop', sourceHandle: 'item', targetHandle: 'items' },
+        { id: 'e2', source: 'innerLoop', target: 'bodyVertex', sourceHandle: 'item', targetHandle: 'items' },
         { id: 'e3', source: 'bodyVertex', target: 'loopEndInner', sourceHandle: 'result', targetHandle: 'bodyResult' },
         { id: 'e4', source: 'loopEndInner', target: 'loopEndOuter', sourceHandle: 'result', targetHandle: 'bodyResult' },
       ],

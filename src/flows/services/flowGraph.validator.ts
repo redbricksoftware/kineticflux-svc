@@ -2,6 +2,7 @@ import { Inject, Injectable, Optional } from '@nestjs/common';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { COMPONENT_NODE_TYPE, type ComponentManifestDTO, type ComponentNodeData, DataMapperConfigDTO, FlowGraph, type InputDefinitionDTO, InputTypeENUM, SecretRef, type SecretRefRow, ValidationError } from '@kineticflux/shared-dto';
 import { parseTemplate } from '@kineticflux/shared-dto/template-expressions/parser';
+import { incomingEdgeForInput } from './edge-lookup.js';
 import type { RefSegment } from '@kineticflux/shared-dto/template-expressions/grammar';
 import { plainToInstance } from 'class-transformer';
 import { validateSync, type ValidationError as ClassValidationError } from 'class-validator';
@@ -209,6 +210,16 @@ export class FlowGraphValidator {
 
         const value = data[input.name];
         if (typeof value !== 'string' || !value.includes('{{')) continue;
+
+        // An edge into this input handle means the inline template is dead at run
+        // time (the edge wins — executor gatherInputsForVertex). Report exactly
+        // that and skip the template's own ref/parse validation: its validity is
+        // moot, and we want a single, actionable error per input.
+        const conflictEdgeId = incomingEdgeForInput(graph.edges, node.id, input.name);
+        if (conflictEdgeId) {
+          errors.push({ code: 'EDGE_CONFLICTS_WITH_INLINE_TEMPLATE', nodeId: node.id, inputName: input.name, edgeId: conflictEdgeId });
+          continue;
+        }
 
         const parseResult = parseTemplate(value);
 
