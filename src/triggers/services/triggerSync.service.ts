@@ -15,7 +15,11 @@ const SCHEDULE_TRIGGER_COMPONENT_ID = 'generic.schedule_trigger';
  * These triggers are always signature-required — they do not have a
  * `requireSignature` toggle.
  */
-const CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS: ReadonlySet<string> = new Set(['slack_events_trigger', 'adp_trigger']);
+// Dotted `${vendor}.${componentName}` manifest ids — the same value stored in
+// node.data.componentId. The bare slugs used here previously never matched a real
+// graph node, so connector webhook triggers were never provisioned a Trigger row /
+// signing secret. Keep in sync with assist trigger-catalog.ts.
+const CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS: ReadonlySet<string> = new Set(['slack.slack_events_trigger', 'adp.adp_trigger']);
 
 /**
  * Derive the auth-related slice of WebhookTriggerConfig from the canvas
@@ -255,7 +259,7 @@ export class TriggerSyncService {
   }
 
   /**
-   * Extract connector-specific webhook trigger vertices (e.g. slack_events_trigger).
+   * Extract connector-specific webhook trigger vertices (e.g. slack.slack_events_trigger).
    * These vertices always require HMAC signature verification and carry optional
    * connector-specific config fields.
    */
@@ -272,17 +276,17 @@ export class TriggerSyncService {
       if (!componentId || !CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS.has(componentId)) continue;
 
       // Extract connector-specific config from node data.
-      // For slack_events_trigger, eventTypes is an optional filter array.
+      // For slack.slack_events_trigger, eventTypes is an optional filter array.
       const raw = data as Record<string, unknown>;
       const extraConfig: Record<string, unknown> = {};
 
-      if (componentId === 'slack_events_trigger') {
+      if (componentId === 'slack.slack_events_trigger') {
         // eventTypes: string[] — canvas filter. Defaults to [] (all events).
         const eventTypes = Array.isArray(raw['eventTypes']) ? raw['eventTypes'] : [];
         extraConfig['eventTypes'] = eventTypes;
       }
 
-      if (componentId === 'adp_trigger') {
+      if (componentId === 'adp.adp_trigger') {
         // ADP uses its own signature strategy (Bearer-token OR HMAC over the
         // shared secret) and the ADP-specific signature header. Override the
         // HMAC_SHA256 default that configFromToggle(true) would otherwise apply.

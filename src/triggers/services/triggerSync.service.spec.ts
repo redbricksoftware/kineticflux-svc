@@ -336,7 +336,7 @@ describe('TriggerSyncService', () => {
 
   describe('adp_trigger connector webhook provisioning', () => {
     it('provisions an adp_trigger vertex with ADP_SHARED_SECRET + X-Adp-Signature + signingSecretRefId', async () => {
-      const graph = graphWith([{ id: 'adp1', componentId: 'adp_trigger' }]);
+      const graph = graphWith([{ id: 'adp1', componentId: 'adp.adp_trigger' }]);
       const res = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
 
       // Returns a one-time signingSecret for the canvas to display.
@@ -356,27 +356,27 @@ describe('TriggerSyncService', () => {
           signatureHeader: 'X-Adp-Signature',
           timestampHeader: null,
           vendor: 'adp',
-          componentId: 'adp_trigger',
+          componentId: 'adp.adp_trigger',
         }),
       );
     });
 
     it('preserves eventTypes from node data when provisioning adp_trigger', async () => {
-      const graph = graphWith([{ id: 'adp1', componentId: 'adp_trigger', extraData: { eventTypes: ['New Hire', 'Rehire'] } }]);
+      const graph = graphWith([{ id: 'adp1', componentId: 'adp.adp_trigger', extraData: { eventTypes: ['New Hire', 'Rehire'] } }]);
       await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
 
       expect(crud.createForVertex).toHaveBeenCalledWith(em, ORG_A, FLOW_ID, 'adp1', ACTOR_ID, expect.objectContaining({ eventTypes: ['New Hire', 'Rehire'] }));
     });
 
     it('defaults eventTypes to [] when absent from adp_trigger node data', async () => {
-      const graph = graphWith([{ id: 'adp1', componentId: 'adp_trigger' }]);
+      const graph = graphWith([{ id: 'adp1', componentId: 'adp.adp_trigger' }]);
       await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
 
       expect(crud.createForVertex).toHaveBeenCalledWith(em, ORG_A, FLOW_ID, 'adp1', ACTOR_ID, expect.objectContaining({ eventTypes: [] }));
     });
 
     it('is idempotent for adp_trigger — does not re-provision on second call', async () => {
-      const graph = graphWith([{ id: 'adp1', componentId: 'adp_trigger' }]);
+      const graph = graphWith([{ id: 'adp1', componentId: 'adp.adp_trigger' }]);
       await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
       const second = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
 
@@ -385,7 +385,7 @@ describe('TriggerSyncService', () => {
     });
 
     it('soft-deletes adp_trigger row when vertex is removed from graph', async () => {
-      const graph = graphWith([{ id: 'adp1', componentId: 'adp_trigger' }]);
+      const graph = graphWith([{ id: 'adp1', componentId: 'adp.adp_trigger' }]);
       await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
       await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graphWith([]), ACTOR_ID);
 
@@ -393,7 +393,7 @@ describe('TriggerSyncService', () => {
     });
 
     it('does NOT use HMAC_SHA256 strategy for adp_trigger (regression guard)', async () => {
-      const graph = graphWith([{ id: 'adp1', componentId: 'adp_trigger' }]);
+      const graph = graphWith([{ id: 'adp1', componentId: 'adp.adp_trigger' }]);
       await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
 
       const [, , , , , config] = crud.createForVertex.mock.calls[0] as unknown[];
@@ -404,7 +404,7 @@ describe('TriggerSyncService', () => {
     it('handles adp_trigger alongside a generic webhook in the same graph', async () => {
       const graph = graphWith([
         { id: 'wh1', componentId: 'generic.webhook_trigger' },
-        { id: 'adp1', componentId: 'adp_trigger' },
+        { id: 'adp1', componentId: 'adp.adp_trigger' },
       ]);
       const res = await sync.rebuildForFlow(em, ORG_A, FLOW_ID, graph, ACTOR_ID);
 

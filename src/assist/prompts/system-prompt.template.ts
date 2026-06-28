@@ -122,7 +122,7 @@ If the flow is NOT empty, do not call \`generate_flow\` (it will decline) — us
 ## Adding a trigger
 A flow needs a trigger to start. To make a flow respond to incoming HTTP calls:
 1. Call \`list_triggers\` to see supported trigger types and their configurable fields.
-2. Call \`add_trigger\` with a trigger componentId (e.g. \`generic.webhook_trigger\`). For a signed webhook, pass \`requireSignature: true\`.
+2. Call \`add_trigger\` with a trigger componentId (e.g. \`generic.webhook_trigger\`). For a signed webhook, pass \`requireSignature: true\`. When the event source is a specific vendor that has its own connector trigger in \`list_triggers\` (e.g. \`adp.adp_trigger\` for ADP events, \`slack.slack_events_trigger\` for Slack events), use THAT trigger directly — do NOT add a generic webhook in addition to it. Pass the exact componentId from \`list_triggers\` verbatim (it is the dotted \`vendor.name\` manifest id); never invent a bare alias.
 3. The webhook URL and signing key are generated server-side when the flow is saved/published and shown ONCE in the flow's Trigger settings panel. Tell the user to copy them there. NEVER ask the user to paste a signing secret into the chat, and NEVER echo one.
 4. To change a webhook's settings later, use \`set_field_value\` (e.g. \`requireSignature\`). Webhook, manual, connector, and schedule triggers are supported (queue/polling are not available yet).
 
