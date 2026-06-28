@@ -51,6 +51,7 @@ import { stableGraphHash } from './stable-graph-hash.js';
 import { fixRebindsConnectorInstance, fixTargetsSecretField } from '../tools/mutation/apply-set-field.js';
 import { AssistUndoService } from './assist-undo.service.js';
 import { AssistCompactionService } from './assist-compaction.service.js';
+import type { TriggerSecretReveal } from '../../flows/services/flow.service.js';
 
 /**
  * Normalize the optional `requiredPermissions` field on a tool definition
@@ -84,8 +85,8 @@ const MAX_DISPATCH_LOOPS = 16; // safety cap on tool-call back-and-forth per tur
 
 interface FlowsServiceLike {
   getById: (orgId: string, flowId: string) => Promise<{ id: string; data: unknown; basedOnTemplateId?: string | null }>;
-  /** Persists mutated flow graph. `data` must conform to FlowGraph (nodes/edges/viewport). */
-  updateData: (orgId: string, flowId: string, data: FlowGraph, actorUserId?: string) => Promise<void>;
+  /** Persists mutated flow graph. Returns any freshly-minted trigger signing secrets. */
+  updateData: (orgId: string, flowId: string, data: FlowGraph, actorUserId?: string) => Promise<TriggerSecretReveal[]>;
   /** Promotes draftVersionId → publishedVersionId. Used by the publish_flow tool. */
   publish: (orgId: string, flowId: string, actorUserId: string) => Promise<{ publishedVersionId: string; publishedVersionNumber: number; publishedAt: Date }>;
 }
@@ -583,13 +584,13 @@ export class AssistService {
           // Suspend persist: always write (preserve the confirmed mutation), but
           // advance the tracker so the end-of-turn persist below can skip a
           // redundant write if nothing changed after this point (FU-8).
-          lastPersistedHash = await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id);
+          lastPersistedHash = await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id, sink, assistantMsg.id, blocks);
         }
       },
       onSuspendPersist: async () => {
         // Suspend persist before a form-prompt pause: always write so the resumed
         // turn re-reads any mid-turn mutations (FU-8: no baseline → unconditional).
-        await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id);
+        await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id, sink, assistantMsg.id, blocks);
       },
       onEndOfTurn: async (finalBlocks) => {
         // End-of-turn lint: if this turn called add_node AND the resulting flow
@@ -612,7 +613,7 @@ export class AssistService {
         // (pure Q&A, or a publish that didn't touch the graph) skips the write —
         // no throwaway flow_versions row, no spurious FLOW_MUTATED, draft stays at
         // parity with published.
-        await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id, lastPersistedHash);
+        await this.persistWorkingFlow(orgId, flowId, workingFlowData, actorUserId, conv.id, sink, assistantMsg.id, finalBlocks, lastPersistedHash);
         // T2: snapshot the pre-turn graph for one-click undo (no-op when the turn
         // didn't change the graph — captureIfChanged hash-compares pre vs post).
         await this.assistUndo.captureIfChanged(orgId, flowId, conv.id, assistantMsg.id, preTurnGraph, workingFlowData);
@@ -1032,7 +1033,7 @@ export class AssistService {
   // FLOW_MUTATED. Called both at end-of-turn AND immediately before a
   // form-prompt suspend so the next turn's reload of flow.data preserves any
   // mutations the model has already made.
-  private async persistWorkingFlow(orgId: string, flowId: string, workingFlowData: AssistToolWorkingFlowData, actorUserId: string, conversationId: string, baselineHash?: string): Promise<string> {
+  private async persistWorkingFlow(orgId: string, flowId: string, workingFlowData: AssistToolWorkingFlowData, actorUserId: string, conversationId: string, sink: SseSink, messageId: string, blocks: AssistMessageBlock[], baselineHash?: string): Promise<string> {
     // FU-8: content-aware skip. When the caller passes the hash of what is
     // already persisted (baselineHash) and the working graph is byte-identical
     // (stable hash, viewport-excluded), do nothing — no new flow_versions row,
@@ -1056,8 +1057,9 @@ export class AssistService {
           })
           .join(',')}]`,
     );
+    let revealed: TriggerSecretReveal[] = [];
     try {
-      await this.flowsService.updateData(orgId, flowId, workingFlowData, actorUserId);
+      revealed = await this.flowsService.updateData(orgId, flowId, workingFlowData, actorUserId);
     } catch (e) {
       // Log node/edge digest (ids + componentIds only) to keep validation failures
       // diagnosable without serializing input values or {variableName} refs into
@@ -1077,6 +1079,18 @@ export class AssistService {
       vertexCount: workingFlowData.nodes.length,
       edgeCount: workingFlowData.edges.length,
     });
+
+    // Deliver any freshly-minted signing secret out-of-band: plaintext goes only
+    // to the browser via SSE; conversation history records a plaintext-free
+    // marker. The LLM context never contains the signing secret.
+    for (const s of revealed) {
+      if (!s.signingSecret) continue;
+      const node = workingFlowData.nodes.find((n) => n.id === s.vertexId);
+      const cidRaw = (node?.data as { componentId?: unknown } | undefined)?.componentId;
+      const componentId = typeof cidRaw === 'string' ? cidRaw : '';
+      sink.emit({ type: 'trigger-secret', messageId, vertexId: s.vertexId, componentId, signingSecret: s.signingSecret });
+      blocks.push({ kind: 'trigger-secret-delivered', vertexId: s.vertexId, componentId });
+    }
     return nextHash;
   }
 

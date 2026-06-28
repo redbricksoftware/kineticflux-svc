@@ -286,7 +286,7 @@ const defaultOkUserResolver = fakeUserResolver(defaultOkResult);
 function fakeFlowsService() {
   return {
     getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, data: { nodes: [], edges: [] }, basedOnTemplateId: null }),
-    updateData: (_orgId: string, _flowId: string, _data: unknown) => Promise.resolve(),
+    updateData: (_orgId: string, _flowId: string, _data: unknown) => Promise.resolve([]),
     publish: (_orgId: string, _flowId: string, _actorUserId: string) => Promise.resolve({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
   };
 }
@@ -294,7 +294,7 @@ function fakeFlowsService() {
 function fakeFlowsServiceThatThrows(error: Error) {
   return {
     getById: (_orgId: string, _flowId: string) => Promise.reject(error),
-    updateData: (_orgId: string, _flowId: string, _data: unknown) => Promise.resolve(),
+    updateData: (_orgId: string, _flowId: string, _data: unknown) => Promise.resolve([]),
     publish: (_orgId: string, _flowId: string, _actorUserId: string) => Promise.resolve({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
   };
 }
@@ -878,7 +878,7 @@ describe('AssistService — sendUserMessage', () => {
     );
     const flowsService = {
       getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, data: { nodes: [], edges: [] }, basedOnTemplateId: null }),
-      updateData: jest.fn().mockResolvedValue(undefined),
+      updateData: jest.fn().mockResolvedValue([]),
       publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
     };
     const svc2 = new AssistService(
@@ -921,6 +921,90 @@ describe('AssistService — sendUserMessage', () => {
     expect(events.find((e) => e.name === ASSIST_EVENTS.FLOW_MUTATED)).toBeTruthy();
   });
 
+  it('pushes the signing secret out-of-band (SSE) and records a plaintext-free block', async () => {
+    // Arrange: a flow that already has a connector webhook trigger node (wh1).
+    // The LLM requests user input — this triggers onSuspendPersist (unconditional
+    // write) which calls updateData, returning a freshly-minted signing secret.
+    // Asserts: (1) the plaintext arrives in a trigger-secret SSE event, and
+    // (2) the persisted assistant-message blocks carry a plaintext-free marker
+    //     (the LLM context never contains the signing secret).
+    anthropicMock.messages.stream.mockReturnValueOnce(
+      asyncIterable([
+        {
+          type: 'content_block_start',
+          content_block: {
+            type: 'tool_use',
+            id: 'tu-ts-1',
+            name: AssistToolNameENUM.REQUEST_USER_INPUT,
+            input: { fields: [{ name: 'webhookUrl', label: 'Webhook URL', kind: 'text', required: true }] },
+          },
+        },
+        { type: 'message_stop', usage: { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } },
+      ]),
+    );
+    const flowsService = {
+      getById: (_orgId: string, flowId: string) =>
+        Promise.resolve({
+          id: flowId,
+          data: {
+            nodes: [{ id: 'wh1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'adp.adp_trigger' } }],
+            edges: [],
+          },
+          basedOnTemplateId: null,
+        }),
+      updateData: jest.fn().mockResolvedValue([{ vertexId: 'wh1', signingSecret: 'plain-sig' }]),
+      publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
+    };
+    const svc2 = new AssistService(
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      eventEmitter as unknown as KFEventEmitterV2,
+      new CostCalculatorService(makeCache()),
+      new CanvasSummaryService(),
+      fakeFlowTemplateContext(),
+      new AssistStreamService(),
+      flowsService,
+      fakeTemplatesService(),
+      {} as unknown as SecretRefsServiceP,
+      {} as unknown as ComponentsServiceP,
+      {} as unknown as ComponentAIMetadataServiceP,
+      {} as unknown as ConnectorInstanceServiceP,
+      defaultOkUserResolver,
+      {} as unknown as ConnectorRegistryServiceP,
+      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      fakeUserService(AUTHORIZED_ASSIST_PERMS),
+      null as unknown as RunsEnqueueService,
+      null as unknown as RunsQueryService,
+      null as unknown as RunsRerunService,
+      null as unknown as RunsCancelService,
+      null as unknown as RunInspectorService,
+      fakeAssistUndoService(),
+      fakeAssistCompaction(),
+      nullOrgConfigRead,
+    );
+    spyBuildClient(svc2, anthropicMock);
+
+    const sink = fakeSink();
+    await svc2.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'configure webhook' }, sink);
+
+    // (1) The trigger-secret SSE event must carry the plaintext signing secret.
+    const reveal = sink.events.find((e) => e.type === 'trigger-secret') as
+      | { type: 'trigger-secret'; vertexId: string; componentId: string; signingSecret: string }
+      | undefined;
+    expect(reveal?.signingSecret).toBe('plain-sig');
+    expect(reveal?.componentId).toBe('adp.adp_trigger');
+
+    // (2) The persisted assistant-message blocks must contain the marker but
+    //     must NOT contain the plaintext signing secret anywhere.
+    const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+    const savedBlocks = assistantMsg?.blocks;
+    const persisted = JSON.stringify(savedBlocks);
+    expect(persisted).toContain('trigger-secret-delivered');
+    expect(persisted).not.toContain('plain-sig');
+  });
+
   it('does NOT persist (no new version, no FLOW_MUTATED) when the turn leaves the graph unchanged (FU-8)', async () => {
     // FU-8: a no-op turn (pure Q&A, or a publish that does not touch the graph)
     // must not mint a throwaway flow_versions row or emit FLOW_MUTATED. The
@@ -935,7 +1019,7 @@ describe('AssistService — sendUserMessage', () => {
     );
     const flowsService = {
       getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, data: { nodes: [{ id: 'n1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'x' } }], edges: [] }, basedOnTemplateId: null }),
-      updateData: jest.fn().mockResolvedValue(undefined),
+      updateData: jest.fn().mockResolvedValue([]),
       publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
     };
     const svc2 = new AssistService(
@@ -3001,7 +3085,7 @@ describe('AssistService — B1 auto-apply bypass (Task 5)', () => {
     };
     const flowsService = {
       getById: (_o: string, flowId: string) => Promise.resolve({ id: flowId, data: { nodes: [{ id: 'v1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'http.request' } }], edges: [] }, basedOnTemplateId: null }),
-      updateData: () => Promise.resolve(),
+      updateData: () => Promise.resolve([]),
       publish: () => Promise.resolve({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
     };
     const { localSvc, repos } = await buildBypassSvc({ components, flowsService: flowsService as unknown as ReturnType<typeof fakeFlowsService> });
@@ -3116,7 +3200,7 @@ describe('AssistService — B1 auto-apply bypass (Task 5)', () => {
     };
     const flowsService = {
       getById: (_o: string, flowId: string) => Promise.resolve({ id: flowId, data: { nodes: [{ id: 'v1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'slack.post_message' } }], edges: [] }, basedOnTemplateId: null }),
-      updateData: () => Promise.resolve(),
+      updateData: () => Promise.resolve([]),
       publish: () => Promise.resolve({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
     };
     // The default fakeFlowsService infers data.nodes as never[]; this test
@@ -3173,7 +3257,7 @@ describe('AssistService — org surface (O4)', () => {
   function spyFlowsService() {
     return {
       getById: jest.fn((_orgId: string, flowId: string) => Promise.resolve({ id: flowId, data: { nodes: [], edges: [] }, basedOnTemplateId: null })),
-      updateData: jest.fn().mockResolvedValue(undefined),
+      updateData: jest.fn().mockResolvedValue([]),
       publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
     };
   }
