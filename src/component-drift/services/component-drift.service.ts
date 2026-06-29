@@ -1,7 +1,7 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Repository } from 'typeorm';
-import { type ComponentManifestDTO, type FlowComponentDriftDTO, type FlowComponentDriftRow } from '@kineticflux/shared-dto';
+import { type ComponentManifestDTO, type FlowComponentDriftDTO, type FlowComponentDriftReportDTO, type FlowComponentDriftRow } from '@kineticflux/shared-dto';
 import { COMPONENT_NODE_TYPE, type ComponentNodeData } from '@kineticflux/shared-dto/components/component-node.dto';
 import { Flow } from '@kineticflux/shared-dto/runs/flow.entity';
 import { FlowVersion } from '@kineticflux/shared-dto/runs/flowVersion.entity';
@@ -19,27 +19,37 @@ export class ComponentDriftService {
   ) {}
 
   async computeDrift(organizationId: string, flowId: string): Promise<FlowComponentDriftDTO> {
+    const flow = await this.loadFlow(organizationId, flowId);
+    return this.computeDriftForVersion(organizationId, flow.publishedVersionId ?? flow.draftVersionId);
+  }
+
+  async computeReport(organizationId: string, flowId: string): Promise<FlowComponentDriftReportDTO> {
+    const flow = await this.loadFlow(organizationId, flowId);
+    const [draft, published] = await Promise.all([
+      this.computeDriftForVersion(organizationId, flow.draftVersionId),
+      this.computeDriftForVersion(organizationId, flow.publishedVersionId),
+    ]);
+    return { draft, published };
+  }
+
+  private async loadFlow(organizationId: string, flowId: string): Promise<{ publishedVersionId: string | null; draftVersionId: string | null }> {
     const flow = await this.flowRepo.findOne({
       where: { organizationId, flowId },
       select: { publishedVersionId: true, draftVersionId: true },
     });
-    if (!flow) {
-      throw new NotFoundException(`Flow ${flowId} not found.`);
-    }
+    if (!flow) throw new NotFoundException(`Flow ${flowId} not found.`);
+    return flow;
+  }
 
-    const versionId = flow.publishedVersionId ?? flow.draftVersionId;
+  private async computeDriftForVersion(organizationId: string, versionId: string | null | undefined): Promise<FlowComponentDriftDTO> {
     const computedAt = new Date().toISOString();
-    if (!versionId) {
-      return { flowVersionId: null, computedAt, drift: [] };
-    }
+    if (!versionId) return { flowVersionId: null, computedAt, drift: [] };
 
     const fv = await this.flowVersionRepo.findOne({
       where: { organizationId, flowVersionId: versionId },
       select: { flowVersionId: true, data: true },
     });
-    if (!fv) {
-      throw new NotFoundException(`Flow version ${versionId} not found.`);
-    }
+    if (!fv) throw new NotFoundException(`Flow version ${versionId} not found.`);
 
     const manifestsById = new Map(this.allManifests.map((m) => [m.componentId, m]));
     const drift: FlowComponentDriftRow[] = [];

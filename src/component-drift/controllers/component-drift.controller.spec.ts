@@ -2,13 +2,15 @@ import { ComponentDriftController } from './component-drift.controller.js';
 import type { ComponentDriftService } from '../services/component-drift.service.js';
 
 describe('ComponentDriftController', () => {
-  it('delegates to the service with (orgId, flowId)', async () => {
-    const svc = { computeDrift: jest.fn().mockResolvedValue({ flowVersionId: null, computedAt: 'X', drift: [] }) };
+  it('delegates to computeReport with (orgId, flowId) and returns the report shape', async () => {
+    const emptyDrift = { flowVersionId: null, computedAt: 'X', drift: [] };
+    const svc = { computeReport: jest.fn().mockResolvedValue({ draft: emptyDrift, published: emptyDrift }) };
     const controller = new ComponentDriftController(svc as unknown as ComponentDriftService);
 
     const out = await controller.computeDrift('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000010');
 
-    expect(svc.computeDrift).toHaveBeenCalledWith('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000010');
-    expect(out.drift).toEqual([]);
+    expect(svc.computeReport).toHaveBeenCalledWith('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000010');
+    expect(out.draft.drift).toEqual([]);
+    expect(out.published.drift).toEqual([]);
   });
 });

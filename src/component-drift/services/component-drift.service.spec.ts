@@ -141,4 +141,51 @@ describe('ComponentDriftService', () => {
     const svc = new ComponentDriftService(asFlowRepo(flowRepo), asFlowVersionRepo(flowVersionRepo), []);
     await expect(svc.computeDrift(ORG, FLOW)).rejects.toBeInstanceOf(NotFoundException);
   });
+
+  it('computeReport returns independent draft and published drift', async () => {
+    const DV = '00000000-0000-0000-0000-000000000200';
+    const PV = '00000000-0000-0000-0000-000000000300';
+
+    const manifests: ComponentManifestDTO[] = [
+      manifest('test.x', 2, [{ version: 2, breaking: false, summary: 'additive', releasedAt: '2026-05-15' }]),
+    ];
+
+    const draftVersionMock: Partial<FlowVersion> = {
+      flowVersionId: DV,
+      data: {
+        nodes: [{ id: 'v1', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'test.x', componentVersion: 2 } }],
+        edges: [],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      },
+    };
+
+    const publishedVersionMock: Partial<FlowVersion> = {
+      flowVersionId: PV,
+      data: {
+        nodes: [{ id: 'v1', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'test.x', componentVersion: 1 } }],
+        edges: [],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      },
+    };
+
+    const flowRepoMock = { findOne: jest.fn().mockResolvedValue({ publishedVersionId: PV, draftVersionId: DV }) };
+    const flowVersionRepoMock = {
+      findOne: jest.fn().mockImplementation(({ where }: { where: { flowVersionId: string } }) => {
+        if (where.flowVersionId === DV) return Promise.resolve(draftVersionMock);
+        if (where.flowVersionId === PV) return Promise.resolve(publishedVersionMock);
+        return Promise.resolve(null);
+      }),
+    };
+
+    const svc = new ComponentDriftService(
+      flowRepoMock as unknown as Repository<Flow>,
+      flowVersionRepoMock as unknown as Repository<FlowVersion>,
+      manifests,
+    );
+
+    const report = await svc.computeReport('org1', 'flow1');
+    expect(report.draft.drift).toHaveLength(0);
+    expect(report.published.drift).toHaveLength(1);
+    expect(report.published.drift[0]?.stampedVersion).toBe(1);
+  });
 });
