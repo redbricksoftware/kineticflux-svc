@@ -314,6 +314,17 @@ describe('FlowService.duplicate', () => {
 
     await expect(sut.duplicate(ORG, FLOW_ID, ACTOR)).rejects.toBeInstanceOf(NotFoundException);
   });
+
+  it('does NOT re-validate the stored source graph structure (mirrors revert; copies even a drifted graph)', async () => {
+    // validateStructure would reject (e.g. a component removed from the registry
+    // since the source was saved); duplicate must still succeed, like revert.
+    const source = buildFlow({ name: 'My Flow', draftVersion: { data: SOURCE_GRAPH } as unknown as FlowVersion });
+    const { sut, validator } = build(source);
+    validator.validateStructure.mockReturnValue([{ code: 'UNKNOWN_COMPONENT_ID', nodeId: 'n1' }]);
+
+    await expect(sut.duplicate(ORG, FLOW_ID, ACTOR)).resolves.toBeDefined();
+    expect(validator.validateStructure).not.toHaveBeenCalled();
+  });
 });
 
 // ─── FlowService.update (data) ────────────────────────────────────────────────

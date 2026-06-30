@@ -78,6 +78,8 @@ export class FlowService {
           basedOnTemplateId: dto.basedOnTemplateId ?? null,
           flowFailureContact: dto.flowFailureContact ?? null,
           publish: true,
+          // User-supplied graph — must be structurally validated.
+          validate: true,
         },
         graphData,
         actorUserId,
@@ -124,6 +126,12 @@ export class FlowService {
           flowFailureContact: source.flowFailureContact ?? null,
           executionTargetAgentId: source.executionTargetAgentId ?? null,
           publish: false,
+          // The source graph is already-persisted, previously-validated version
+          // data. Like revert(), copy it verbatim and only rebuild bindings —
+          // do NOT re-run structure validation. This trusts stored data and
+          // lets a user duplicate a drifted flow to fix it in the copy (which is
+          // an unpublished draft; the publish gate still enforces completeness).
+          validate: false,
         },
         graphData,
         actorUserId,
@@ -160,11 +168,14 @@ export class FlowService {
       flowFailureContact: string | null;
       executionTargetAgentId?: string | null;
       publish: boolean;
+      validate: boolean;
     },
     graphData: FlowGraph,
     actorUserId: string,
   ): Promise<Flow> {
-    await this.validateGraphStructure(graphData, fields.organizationId, em);
+    if (fields.validate) {
+      await this.validateGraphStructure(graphData, fields.organizationId, em);
+    }
 
     const created: Flow = await em.save(Flow, {
       organizationId: fields.organizationId,
