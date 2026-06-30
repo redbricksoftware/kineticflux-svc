@@ -1,10 +1,10 @@
-import { BadRequestException, MethodNotAllowedException } from '@nestjs/common';
+import { BadRequestException, MethodNotAllowedException, NotFoundException } from '@nestjs/common';
 import { ThrottlerException } from '@nestjs/throttler';
 import { testCredentialsTool } from '../mutation/test-credentials.tool.js';
 import { AssistToolContext } from '../types.js';
 import { AssistToolNameENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 
-function buildCtx(validateAndRunMock: jest.Mock, orgId = 'org-abc', actorUserId = 'user-1'): AssistToolContext {
+function buildCtx(validateAndRunMock: jest.Mock, orgId = 'org-abc', actorUserId = 'user-1', resolveByVariableNameMock?: jest.Mock): AssistToolContext {
   return {
     organizationId: orgId,
     actorUserId,
@@ -17,7 +17,8 @@ function buildCtx(validateAndRunMock: jest.Mock, orgId = 'org-abc', actorUserId 
       components: {},
       flows: {},
       templates: {},
-      secretRefs: {},
+      // resolveByVariableName dereferences { variableName } credential refs server-side.
+      secretRefs: { resolveByVariableName: resolveByVariableNameMock ?? jest.fn() },
       componentAiMetadata: {},
       connectorInstances: {},
       // After Fix 2, the registry exposes only `validateAndRun` to callers —
@@ -143,5 +144,53 @@ describe('test_credentials', () => {
     const ctx = buildCtx(validateAndRun);
     const result = (await testCredentialsTool.handler({ vendor: 'adp', fields: { clientId: 'abc' } }, ctx)) as Record<string, unknown>;
     expect(result).not.toHaveProperty('reason');
+  });
+
+  // Bug 1: the model only ever holds { variableName } references for collected secrets —
+  // the input schema must accept them and the handler must dereference them server-side
+  // before the vendor probe (the old schema rejected the object shape as "Invalid input").
+  it('accepts { variableName } refs and forwards the RESOLVED real values to the registry', async () => {
+    const validateAndRun = jest.fn().mockResolvedValue({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 77 });
+    const resolveByVariableName = jest.fn(async (_org: string, name: string) => {
+      const map: Record<string, string> = {
+        KF_VAR_client_id_4de92860: 'real-client-id',
+        KF_VAR_client_secret_83b0c155: 'real-client-secret',
+      };
+      return map[name];
+    });
+    const ctx = buildCtx(validateAndRun, 'org-xyz', 'user-7', resolveByVariableName);
+    const parsed = await testCredentialsTool.inputSchema.parseAsync({
+      vendor: 'adp',
+      fields: {
+        clientId: { variableName: 'KF_VAR_client_id_4de92860' },
+        clientSecret: { variableName: 'KF_VAR_client_secret_83b0c155' },
+      },
+    });
+    const result = (await testCredentialsTool.handler(parsed, ctx)) as { status: CredentialTestStatusENUM };
+    expect(resolveByVariableName).toHaveBeenCalledWith('org-xyz', 'KF_VAR_client_id_4de92860');
+    expect(validateAndRun).toHaveBeenCalledWith('adp', { clientId: 'real-client-id', clientSecret: 'real-client-secret' });
+    expect(result.status).toBe(CredentialTestStatusENUM.VERIFIED);
+  });
+
+  it('mixes a numeric non-secret field with a { variableName } ref', async () => {
+    const validateAndRun = jest.fn().mockResolvedValue({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 12 });
+    const resolveByVariableName = jest.fn().mockResolvedValue('s3krit');
+    const ctx = buildCtx(validateAndRun, 'org-abc', 'user-1', resolveByVariableName);
+    const parsed = await testCredentialsTool.inputSchema.parseAsync({
+      vendor: 'sftp',
+      fields: { host: 'sftp.example.com', port: 22, password: { variableName: 'KF_VAR_password_xyz' } },
+    });
+    await testCredentialsTool.handler(parsed, ctx);
+    expect(validateAndRun).toHaveBeenCalledWith('sftp', { host: 'sftp.example.com', port: 22, password: 's3krit' });
+  });
+
+  it('maps a missing referenced variable (NotFoundException) to CREDENTIAL_REF_NOT_FOUND', async () => {
+    const validateAndRun = jest.fn();
+    const resolveByVariableName = jest.fn().mockRejectedValue(new NotFoundException('SecretRef variable "KF_VAR_x" not found or inactive'));
+    const ctx = buildCtx(validateAndRun, 'org-abc', 'user-1', resolveByVariableName);
+    const result = (await testCredentialsTool.handler({ vendor: 'adp', fields: { clientId: { variableName: 'KF_VAR_x' } } }, ctx)) as { error: boolean; code: string };
+    expect(result.error).toBe(true);
+    expect(result.code).toBe('CREDENTIAL_REF_NOT_FOUND');
+    expect(validateAndRun).not.toHaveBeenCalled();
   });
 });

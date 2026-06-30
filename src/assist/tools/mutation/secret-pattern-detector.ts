@@ -117,6 +117,17 @@ const ENTROPY_CHARSET_RX = /^[A-Za-z0-9+/=_\-~]+$/;
 // exact 8-4-4-4-12 hex-with-hyphens shape, so exempting it is safe. (O4 security review HIGH-1.)
 const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+// A KF_VAR_* name is a SecretRef variable REFERENCE (the blessed
+// `request_user_input(kind:secret)` → `{ variableName }` form), never the secret
+// value itself — SecretRefsService.createFromForm mints `KF_VAR_<slug>_<rand>`.
+// A long descriptive slug (e.g. `KF_VAR_client_certificate_pem_<rand>`, 38 chars)
+// otherwise trips the 32+ char entropy heuristic below, so deepScanForSecret would
+// reject a create_connector_instance / test_credentials call that references a
+// credential by name — exactly the safe path the tools require. Exempt it here, for
+// the same reason as CANONICAL_UUID: a reference is not a secret. The rand suffix is
+// hex but the slug may contain any [a-z0-9_]; match the full `KF_VAR_` shape.
+const VARIABLE_REFERENCE_NAME = /^KF_VAR_[A-Za-z0-9_]+$/;
+
 /**
  * Returns true when `value` matches a pattern that strongly suggests it is a
  * raw secret. Used by set_field_value to reject LLM-proposed values that
@@ -135,6 +146,10 @@ export function looksLikeSecret(value: string): boolean {
   // O4 HIGH-1: a canonical UUID is an org-owned identifier, never a credential —
   // exempt it BEFORE the entropy check so a flowId/flowRunId is never redacted.
   if (CANONICAL_UUID.test(trimmed)) return false;
+  // A KF_VAR_* variable reference is a pointer to a secret, never the secret — exempt
+  // it BEFORE the entropy check so a long reference name is not mistaken for a raw
+  // secret by deepScanForSecret (which would reject the blessed { variableName } form).
+  if (VARIABLE_REFERENCE_NAME.test(trimmed)) return false;
   if (PATTERNS.some((rx) => rx.test(trimmed))) return true;
   // High-entropy fallback: flag long, charset-narrow, high-entropy strings.
   if (trimmed.length >= ENTROPY_MIN_LENGTH && ENTROPY_CHARSET_RX.test(trimmed) && shannonEntropy(trimmed) >= ENTROPY_THRESHOLD) {

@@ -492,6 +492,26 @@ export class SecretRefService {
   }
 
   /**
+   * Resolves the plaintext value of a SecretRef by its user-facing variableName
+   * (== SecretRef.name, e.g. `KF_VAR_<slug>_<rand>`), org-scoped. Thin wrapper over
+   * resolve() that first maps name → secretRefId.
+   *
+   * Used by the Assist credential tools (create_connector_instance, test_credentials)
+   * to DEREFERENCE a `{ variableName }` credential reference into the real value
+   * server-side. The plaintext stays on the server — it is written to the connector
+   * envelope / passed to the test adapter, but is NEVER returned to the model. The
+   * `{ variableName }` indirection keeps raw secrets out of the LLM during collection;
+   * this resolver closes the loop on the trusted server side.
+   *
+   * @throws NotFoundException when no active SecretRef with that name exists in the org.
+   */
+  async resolveByVariableName(organizationId: string, variableName: string, callerContext = 'assist-creds-ref-resolver'): Promise<string> {
+    const ref = await this.readRepo.findOne({ where: { organizationId, name: variableName, isActive: true } });
+    if (!ref) throw new NotFoundException(`SecretRef variable "${variableName}" not found or inactive`);
+    return this.resolve(organizationId, ref.secretRefId, callerContext);
+  }
+
+  /**
    * Flip a SecretRef row's `isActive` to false using the caller's
    * EntityManager so the change joins their outer transaction. Writes a DELETE
    * audit log entry through the same EntityManager.

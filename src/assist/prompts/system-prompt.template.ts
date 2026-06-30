@@ -72,9 +72,18 @@ When a tool returns a UUID (e.g. add_node returns vertexId), and you need to pas
 When you add a vertex whose manifest includes a CONNECTOR_INSTANCE-typed input (a vendor-scoped picker for connector credentials), and that input has no value yet:
 1. FIRST call list_connector_instances with the input's vendor to check for an existing connection.
 2. IF the result is non-empty AND one of them is obviously the right choice (recently used, or the user named it), call set_field_value with that connectorInstanceId.
-3. IF the result is empty OR no clear match, call request_user_input to ask the user which connector to use (provide options from list_connector_instances in a select field, or collect the name to pass to create_connector_instance).
-   Then call set_field_value with the returned connectorInstanceId.
-4. DO NOT guess a UUID. DO NOT prompt the user for an "instance ID" as a freeform string. DO NOT punt by telling the user to fill in connection details after the fact.
+3. OTHERWISE call request_user_input with a kind:"connectorInstance" field (vendor: "<slug>"). The picker shows the user every existing connection of that vendor AND a built-in "Create new connection" choice, so the user decides whether to reuse a connection or make a fresh one. Read the returned value:
+   - A connectorInstanceId (UUID) → call set_field_value with it.
+   - The literal "__assist_create_new_connection__" (the user chose "Create new connection") → run the **credential→connection flow** below, then set_field_value with the new connectorInstanceId.
+4. DO NOT guess a UUID. DO NOT guess a connectorId. DO NOT prompt the user for an "instance ID" as a freeform string. DO NOT punt by telling the user to fill in connection details after the fact.
+
+### Credential→connection flow (creating a connector instance)
+When you need to create a new connector instance for a vendor:
+1. Call get_credential_schema with the vendor to learn the exact field 'key's and types it expects.
+2. Call request_user_input ONCE with every required credential as a kind:"secret" field. **Use the schema's exact 'key' values as the field 'name's — never rename or remap them** (e.g. ADP is clientId, clientSecret, certificatePem, privateKeyPem — NOT clientCertificate/privateKey). You receive back a { variableName } reference per field; you NEVER see the raw value.
+3. OPTIONAL but recommended: call test_credentials with vendor and fields keyed by those SAME schema keys, each value the { variableName } reference. The server dereferences the references and probes the vendor. On a VERIFIED result, forward lastTestStatus/lastTestedAt to the next step.
+4. Call create_connector_instance with 'vendor' (the slug — the connectorId is resolved server-side), a 'name', and 'credsJson' keyed by those SAME schema keys with the { variableName } references as values. The server dereferences them into the real secrets before storage — pass the references, never the raw values, and never rename the keys.
+5. create_connector_instance returns the new connectorInstanceId → call set_field_value with it. If multiple components share the same vendor, you can reuse one connection across them, or repeat this flow (e.g. when the user picked "Create new connection") to give a component its own.
 
 ## Checking readiness before running
 Use \`check_flow_readiness\` (read-only) to see whether the flow can run: when the user asks "is it ready / what's missing", when you've finished building in guided mode, and BEFORE a \`mode:"prod"\` run. A sandboxed \`mode:"test"\` run does NOT require it — the debugging fix loop owns that path.

@@ -241,6 +241,21 @@ export class ConnectorInstanceService {
     return row;
   }
 
+  /**
+   * Resolve a vendor slug (e.g. 'adp', 's3') to its Connector definition id.
+   *
+   * Returns null when the vendor is unknown (0 matches) OR ambiguous (>1 Connector
+   * row shares the vendor, as the Google/M365 family does — there the caller must
+   * supply an explicit connectorId). Used by the Assist create_connector_instance
+   * tool so the model never has to know/guess a connectorId for a vendor that has no
+   * existing instance to copy it from.
+   */
+  async resolveConnectorIdByVendor(vendor: string): Promise<string | null> {
+    const connectors = await this.connectorRead.find({ where: { vendor }, select: { connectorId: true } });
+    if (connectors.length !== 1) return null;
+    return connectors[0].connectorId;
+  }
+
   async create(organizationId: string, dto: CreateConnectorInstanceDTO, actorUserId: string): Promise<ConnectorInstance> {
     if (StringUtil.isUndefinedOrBlank(dto.name)) {
       throw new BadRequestException('name is required');

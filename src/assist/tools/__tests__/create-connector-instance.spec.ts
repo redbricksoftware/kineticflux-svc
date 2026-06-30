@@ -3,7 +3,12 @@ import { AssistToolContext } from '../types.js';
 import { AssistToolNameENUM, ConnectorEnvironmentENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 import { ConflictException } from '@nestjs/common';
 
-function buildCtx(createMock: jest.Mock, orgId = 'org-abc', actorUserId = 'user-1'): AssistToolContext {
+function buildCtx(
+  createMock: jest.Mock,
+  orgId = 'org-abc',
+  actorUserId = 'user-1',
+  opts?: { resolveConnectorIdByVendor?: jest.Mock; resolveByVariableName?: jest.Mock },
+): AssistToolContext {
   return {
     organizationId: orgId,
     actorUserId,
@@ -16,10 +21,13 @@ function buildCtx(createMock: jest.Mock, orgId = 'org-abc', actorUserId = 'user-
       components: {},
       flows: {},
       templates: {},
-      secretRefs: {},
+      // resolveByVariableName dereferences { variableName } credential refs server-side
+      // (default mock echoes the name so assertions can see the substitution happened).
+      secretRefs: { resolveByVariableName: opts?.resolveByVariableName ?? jest.fn(async (_org: string, name: string) => `resolved:${name}`) },
       componentAiMetadata: {},
       connectorInstances: {
         create: createMock,
+        resolveConnectorIdByVendor: opts?.resolveConnectorIdByVendor ?? jest.fn(),
       },
       connectorRegistry: {},
       runsEnqueue: {} as unknown as AssistToolContext['services']['runsEnqueue'],
@@ -83,17 +91,58 @@ describe('create_connector_instance', () => {
     expect(result.code).toBe('CONNECTOR_INSTANCE_NAME_CONFLICT');
   });
 
-  it('rejects when connectorId is missing (Zod validation)', async () => {
+  it('returns CONNECTOR_REF_REQUIRED when neither vendor nor connectorId is given', async () => {
     const createMock = jest.fn();
     const ctx = buildCtx(createMock);
-    // Missing connectorId should fail Zod parse
-    await expect(
-      createConnectorInstanceTool.handler(
-        // @ts-expect-error intentionally bad input
-        { name: 'No ID' },
-        ctx,
-      ),
-    ).rejects.toThrow();
+    const result = (await createConnectorInstanceTool.handler({ name: 'No ID' }, ctx)) as { error: boolean; code: string };
+    expect(result.error).toBe(true);
+    expect(result.code).toBe('CONNECTOR_REF_REQUIRED');
+    expect(createMock).not.toHaveBeenCalled();
+  });
+
+  it('resolves connectorId from a vendor slug and forwards the real connectorId to create (Bug 3)', async () => {
+    const createMock = jest.fn().mockResolvedValue({ connectorInstanceId: 'ci-adp-1', name: 'ADP', connector: { vendor: 'adp' } });
+    const resolveConnectorIdByVendor = jest.fn().mockResolvedValue(CONNECTOR_ID);
+    const ctx = buildCtx(createMock, 'org-z', 'user-z', { resolveConnectorIdByVendor });
+    const result = (await createConnectorInstanceTool.handler({ vendor: 'adp', name: 'ADP' }, ctx)) as { connectorInstanceId: string };
+    expect(resolveConnectorIdByVendor).toHaveBeenCalledWith('adp');
+    expect(createMock).toHaveBeenCalledWith('org-z', expect.objectContaining({ connectorId: CONNECTOR_ID, name: 'ADP' }), 'user-z');
+    // The assist-only `vendor` discriminator is stripped before the service DTO.
+    expect(createMock.mock.calls[0][1]).not.toHaveProperty('vendor');
+    expect(result.connectorInstanceId).toBe('ci-adp-1');
+  });
+
+  it('returns VENDOR_NOT_RESOLVED when the vendor is unknown or ambiguous', async () => {
+    const createMock = jest.fn();
+    const resolveConnectorIdByVendor = jest.fn().mockResolvedValue(null);
+    const ctx = buildCtx(createMock, 'org-abc', 'user-1', { resolveConnectorIdByVendor });
+    const result = (await createConnectorInstanceTool.handler({ vendor: 'mystery', name: 'X' }, ctx)) as { error: boolean; code: string };
+    expect(result.error).toBe(true);
+    expect(result.code).toBe('VENDOR_NOT_RESOLVED');
+    expect(createMock).not.toHaveBeenCalled();
+  });
+
+  it('dereferences credsJson { variableName } refs to real values before create (Bug 6)', async () => {
+    const createMock = jest.fn().mockResolvedValue({ connectorInstanceId: 'ci-adp-2', name: 'ADP', connector: { vendor: 'adp' } });
+    const resolveByVariableName = jest.fn(async (_org: string, name: string) => `PLAINTEXT(${name})`);
+    const ctx = buildCtx(createMock, 'org-q', 'user-q', { resolveByVariableName });
+    await createConnectorInstanceTool.handler(
+      {
+        connectorId: CONNECTOR_ID,
+        name: 'ADP',
+        credsJson: {
+          clientId: { variableName: 'KF_VAR_client_id_4de92860' },
+          certificatePem: { variableName: 'KF_VAR_client_certificate_pem_3ee4da19' },
+        },
+      },
+      ctx,
+    );
+    expect(resolveByVariableName).toHaveBeenCalledWith('org-q', 'KF_VAR_client_certificate_pem_3ee4da19');
+    const forwardedCreds = (createMock.mock.calls[0][1] as { credsJson: Record<string, unknown> }).credsJson;
+    expect(forwardedCreds).toEqual({
+      clientId: 'PLAINTEXT(KF_VAR_client_id_4de92860)',
+      certificatePem: 'PLAINTEXT(KF_VAR_client_certificate_pem_3ee4da19)',
+    });
   });
 
   it('rejects unknown extra keys (strict mode)', async () => {

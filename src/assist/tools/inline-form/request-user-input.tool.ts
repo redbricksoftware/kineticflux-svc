@@ -71,7 +71,7 @@ export const requestUserInputTool: AssistToolDefinition<z.infer<typeof Input>, z
     'NEVER ask for secret values in plain chat text. NEVER echo a secret value in your replies. ' +
     'CANONICAL USE CASE: after add_node on a connector component (ADP, Slack, HubSpot, Stripe, …), if its SECRET-typed inputs (apiKey, botToken, clientCertificate, etc.) are unset, immediately call this tool ONCE with ALL of those inputs as kind: "secret" fields in a single form. Never end the turn by telling the user "you will need to configure the following secrets on the node" — collect them here. ' +
     "After the user submits, you will resume with the form values as this tool's result. Then call set_field_value with the appropriate variable names. " +
-    "Use kind: 'connectorInstance' with `vendor: '<slug>'` (e.g. 's3', 'sftp', 'slack') when a node needs a connector binding — the form shows the user a picker over existing org-scoped connections of that vendor and returns the chosen connectorInstanceId for set_field_value. Prefer this over list_connector_instances + guessing.",
+    "Use kind: 'connectorInstance' with `vendor: '<slug>'` (e.g. 's3', 'sftp', 'slack') when a node needs a connector binding — the form shows the user a picker over existing org-scoped connections of that vendor PLUS a built-in 'Create new connection' choice, and returns either the chosen connectorInstanceId (UUID) for set_field_value or the literal '__assist_create_new_connection__' when the user wants a fresh connection (then run the credential→connection flow). Prefer this over list_connector_instances + guessing.",
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: false,

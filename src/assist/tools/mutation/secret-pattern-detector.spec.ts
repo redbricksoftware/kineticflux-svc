@@ -20,6 +20,15 @@ describe('looksLikeSecret', () => {
   it('detects high-entropy 32+ char string', () => expect(looksLikeSecret('A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6')).toBe(true));
   it('returns false for short string', () => expect(looksLikeSecret('hello')).toBe(false));
   it('returns false for variableName ref', () => expect(looksLikeSecret('KF_VAR_abc123')).toBe(false));
+  // Regression: a LONG variable reference name (38 chars) crosses the 32+ char
+  // entropy threshold and was incorrectly flagged as a raw secret, causing
+  // deepScanForSecret to reject create_connector_instance when the agent referenced
+  // a credential whose displayName produced a long slug (e.g. the ADP mTLS cert).
+  it('does NOT flag a long (38-char) KF_VAR_* reference name', () => expect(looksLikeSecret('KF_VAR_client_certificate_pem_3ee4da19')).toBe(false));
+  it('does NOT flag other long KF_VAR_* reference names', () => {
+    expect(looksLikeSecret('KF_VAR_private_key_pem_c7be6f68')).toBe(false);
+    expect(looksLikeSecret('KF_VAR_some_extremely_long_descriptive_secret_name_abcdef12')).toBe(false);
+  });
   // O4 HIGH-1: canonical UUIDs (flowId / flowRunId) must NOT be flagged as secrets,
   // even though the high-entropy heuristic would otherwise match ~90% of them.
   it('does NOT flag a canonical uuidv4 (org-owned identifier)', () => expect(looksLikeSecret('3f2504e0-4f89-41d3-9a0c-0305e82c3301')).toBe(false));
@@ -64,6 +73,17 @@ describe('deepScanForSecret', () => {
 
   it('returns false for a {variableName} reference object (not a raw secret)', () => {
     expect(deepScanForSecret({ credsJson: { apiKey: { variableName: 'KF_VAR_apiKey_abc' } } })).toBe(false);
+  });
+
+  it('returns false for an ADP credsJson of LONG {variableName} refs (regression for the rejected create_connector_instance)', () => {
+    expect(
+      deepScanForSecret({
+        clientId: { variableName: 'KF_VAR_client_id_4de92860' },
+        clientSecret: { variableName: 'KF_VAR_client_secret_83b0c155' },
+        certificatePem: { variableName: 'KF_VAR_client_certificate_pem_3ee4da19' },
+        privateKeyPem: { variableName: 'KF_VAR_private_key_pem_c7be6f68' },
+      }),
+    ).toBe(false);
   });
 
   it('returns false for normal flow config data', () => {

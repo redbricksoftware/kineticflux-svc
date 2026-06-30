@@ -39,6 +39,33 @@ describe('buildSystemPrompt — operating a flow guidance', () => {
   });
 });
 
+describe('buildSystemPrompt — credential→connection flow guidance', () => {
+  const base = { canvasSummary: '', flowTemplateContext: '', availableTemplates: '' };
+
+  it('documents the credential→connection flow with get_credential_schema → create_connector_instance', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/get_credential_schema/);
+    expect(p).toMatch(/create_connector_instance/);
+  });
+
+  it('instructs create_connector_instance to be called with the vendor slug (connectorId resolved server-side)', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/connectorId is resolved server-side/i);
+    expect(p).toMatch(/DO NOT guess a connectorId/);
+  });
+
+  it('warns against renaming/remapping the schema field keys', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/never rename or remap/i);
+    expect(p).toMatch(/clientCertificate\/privateKey/);
+  });
+
+  it('documents the "create new connection" sentinel for the connectorInstance picker', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toContain('__assist_create_new_connection__');
+  });
+});
+
 describe('buildSystemPrompt — debugging-loop protocol', () => {
   const base = {
     canvasSummary: '',

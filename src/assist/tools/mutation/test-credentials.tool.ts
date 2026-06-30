@@ -1,17 +1,21 @@
 import { z } from 'zod';
-import { BadRequestException, HttpException, MethodNotAllowedException } from '@nestjs/common';
+import { BadRequestException, HttpException, MethodNotAllowedException, NotFoundException } from '@nestjs/common';
 import { ThrottlerException } from '@nestjs/throttler';
 import { AssistToolNameENUM, CredentialTestStatusENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types.js';
 import { redactSecretsFromText } from './secret-pattern-detector.js';
+import { resolveCredsRefs, type VariableRefResolverLike } from './resolve-creds-refs.js';
 
+// A field value is `string | number` (numbers accommodate numeric schema fields like
+// SFTP `port: 22`) OR a `{ variableName }` reference returned by
+// request_user_input(kind:secret). Secrets collected from the user only ever exist as
+// references on the model side, so the model passes those references here; they are
+// dereferenced to real values on the server before the vendor probe.
+const VariableRefSchema = z.object({ variableName: z.string() }).strict();
 const Input = z
   .object({
     vendor: z.string(),
-    // Field values are `string | number` to accommodate numeric-typed schema
-    // fields (e.g. SFTP `port: 22`). The registry's validateFieldsShape gate
-    // performs the final per-vendor coercion.
-    fields: z.record(z.string(), z.union([z.string(), z.number()])),
+    fields: z.record(z.string(), z.union([z.string(), z.number(), VariableRefSchema])),
   })
   .strict();
 
@@ -41,7 +45,7 @@ function isRateLimitError(err: unknown): boolean {
 export const testCredentialsTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
   name: AssistToolNameENUM.TEST_CREDENTIALS,
   description:
-    'Probe vendor credentials with a non-persistent authenticated read. Call this BEFORE create_connector_instance to confirm the credentials work; on a VERIFIED result, forward the returned status as lastTestStatus (plus the current timestamp as lastTestedAt) to create_connector_instance so the new instance starts life as verified.',
+    'Probe vendor credentials with a non-persistent authenticated read. Pass `fields` keyed by the EXACT field `key`s from get_credential_schema, each value being the `{ variableName }` reference returned by request_user_input(kind:secret) for that field (non-secret fields like a port may be a raw string/number). The references are dereferenced to real values on the server — you never handle the raw secrets. Call this BEFORE create_connector_instance to confirm the credentials work; on a VERIFIED result, forward the returned status as lastTestStatus (plus the current timestamp as lastTestedAt) to create_connector_instance so the new instance starts life as verified.',
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: false,
@@ -50,12 +54,18 @@ export const testCredentialsTool: AssistToolDefinition<z.infer<typeof Input>, z.
   handler: async (args, ctx) => {
     const registry = ctx.services.connectorRegistry as ConnectorRegistryServiceLike;
     try {
+      // Dereference any { variableName } references into the real secret values,
+      // org-scoped, on the server. The test adapter needs the real credentials to
+      // perform the authenticated read; the references exist only to keep raw secrets
+      // out of the model. Resolved plaintext is never returned to the model.
+      const resolver = ctx.services.secretRefs as VariableRefResolverLike;
+      const resolvedFields = (await resolveCredsRefs(ctx.organizationId, args.fields, resolver)) as Record<string, string | number>;
       // Mirror the HTTP controller: `validateAndRun` gates on schema-driven
       // shape validation BEFORE invoking the test adapter. This catches
       // missing required fields and per-field type errors with a clean
       // 400-equivalent error result instead of letting the adapter blow up
       // on undefined inputs.
-      const result = await registry.validateAndRun(args.vendor, args.fields);
+      const result = await registry.validateAndRun(args.vendor, resolvedFields);
       // svc-05-F3 / svc-06-F4: scrub the adapter-supplied `reason` string before
       // returning it to the model/SSE channel. Vendor error bodies can echo
       // submitted credential values (e.g. "invalid token <value>"). Run through
@@ -80,6 +90,16 @@ export const testCredentialsTool: AssistToolDefinition<z.infer<typeof Input>, z.
           error: true as const,
           code: 'RATE_LIMITED',
           message: 'Credential testing is rate-limited. Wait a moment before retrying.',
+        };
+      }
+      if (err instanceof NotFoundException) {
+        // A { variableName } reference pointed at a SecretRef that does not exist
+        // (or is inactive) in this org — surface it cleanly so the model re-collects
+        // rather than bubbling a raw 404.
+        return {
+          error: true as const,
+          code: 'CREDENTIAL_REF_NOT_FOUND',
+          message: 'A referenced credential variable was not found. Re-collect the credentials via request_user_input (kind: secret).',
         };
       }
       if (err instanceof BadRequestException) {
