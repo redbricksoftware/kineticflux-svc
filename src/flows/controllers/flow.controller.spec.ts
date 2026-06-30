@@ -41,6 +41,7 @@ describe('FlowController', () => {
     enable: jest.fn(),
     deleteFlow: jest.fn(),
     getVersionInterface: jest.fn(),
+    duplicate: jest.fn(),
   };
 
   beforeEach(async () => {
@@ -52,6 +53,7 @@ describe('FlowController', () => {
     service.enable.mockReset();
     service.deleteFlow.mockReset();
     service.getVersionInterface.mockReset();
+    service.duplicate.mockReset();
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       controllers: [FlowController],
@@ -111,6 +113,18 @@ describe('FlowController', () => {
 
       expect(service.create).toHaveBeenCalledWith(ORG, dto, ACTOR);
       expect(result.basedOnTemplateId).toBeNull();
+    });
+  });
+
+  describe('POST /:flowId/duplicate', () => {
+    it('delegates to FlowService.duplicate with org, flowId, and actor', async () => {
+      const copy = buildFlow({ flowId: 'copy-id', name: 'Test Flow (1)' });
+      service.duplicate.mockResolvedValueOnce(copy);
+
+      const result = await controller.duplicate(ORG, FLOW_ID, USER);
+
+      expect(service.duplicate).toHaveBeenCalledWith(ORG, FLOW_ID, ACTOR);
+      expect(result).toBe(copy);
     });
   });
 

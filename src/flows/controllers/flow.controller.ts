@@ -162,4 +162,23 @@ export class FlowController {
   async enable(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @CurrentUser() user: RequestUser) {
     return this.flowService.enable(organizationId, flowId, user.sub);
   }
+
+  @Post(':flowId/duplicate')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary: 'Duplicate a flow',
+    description:
+      'Creates a copy of the flow with an auto-incremented name (e.g. "My Flow (1)"). ' +
+      'The graph and presentation metadata are copied; the copy starts enabled but UNPUBLISHED ' +
+      '(publishedVersionId null) so copied schedule/webhook triggers cannot fire until it is published. ' +
+      'Outbound webhook config is not copied. Emits flow.created. Requires FLOW_EDIT.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
+  @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Source flow id' })
+  @ApiCreatedResponse({ type: Flow, description: 'The newly-created copy.' })
+  @ApiNotFoundResponse({ description: 'Source flow not found in this organization.' })
+  @RequirePermissions(PermissionENUM.FLOW_EDIT)
+  async duplicate(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @CurrentUser() user: RequestUser) {
+    return this.flowService.duplicate(organizationId, flowId, user.sub);
+  }
 }
