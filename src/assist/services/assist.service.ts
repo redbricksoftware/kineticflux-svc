@@ -51,6 +51,7 @@ import { stableGraphHash } from './stable-graph-hash.js';
 import { fixRebindsConnectorInstance, fixTargetsSecretField } from '../tools/mutation/apply-set-field.js';
 import { AssistUndoService } from './assist-undo.service.js';
 import { AssistCompactionService } from './assist-compaction.service.js';
+import { repairOrphanedToolUses } from './anthropic-message-repair.js';
 import type { TriggerSecretReveal } from '../../flows/services/flow.service.js';
 
 /**
@@ -762,13 +763,20 @@ export class AssistService {
       for (let loop = 0; loop < MAX_DISPATCH_LOOPS; loop++) {
         this.logger.log(`runTurn[${surface}]: anthropic stream iter=${loop} pendingMessages=${pendingMessages.length}`);
         const systemContent = resolved.provider === AssistProviderENUM.OLLAMA ? ([{ type: 'text', text: systemPrompt }] as never) : ([{ type: 'text', text: systemPrompt, cache_control: { type: 'ephemeral' } }] as never);
+        // Defense-in-depth: backstop any tool_use left without a tool_result
+        // (e.g. a failed result write or an abandoned suspend) so a broken pairing
+        // degrades gracefully — the model is told the action didn't complete —
+        // instead of 400ing every turn and permanently wedging the conversation.
+        // Applied here (the send boundary, after the resume pre-step has paired
+        // any legitimately-suspended call) so well-formed turns are untouched.
+        const messagesToSend = repairOrphanedToolUses(pendingMessages);
         const stream = anthropic.messages.stream(
           {
             model: resolved.modelId,
             max_tokens: 4096,
             system: systemContent,
             tools: this.buildAnthropicToolsManifest(surface) as never,
-            messages: pendingMessages as never,
+            messages: messagesToSend as never,
           },
           // Stream lifecycle (W15): wire the turn-level AbortController so a
           // client disconnect (sink.close → abortCtrl.abort) terminates the

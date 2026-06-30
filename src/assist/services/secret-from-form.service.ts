@@ -86,6 +86,14 @@ export class SecretFromFormService {
     //
     //    SB-6: callId and fieldName are bound as query parameters, never
     //    interpolated, to prevent SQL injection via a prompt-injected field name.
+    //
+    //    The WHERE clause MUST carry an organizationId predicate: assist_messages
+    //    is tenant-scoped, so a PK-only WHERE trips the dev MissingOrgFilterError
+    //    guard and rejects the UPDATE. That would 500 the endpoint *after* the
+    //    secret was minted (step 5), leaving the request_user_input tool_use
+    //    without its form-submission tool_result and wedging the conversation on
+    //    the next LLM turn. orgId is verified-owning (step 1) so this is also
+    //    defense-in-depth in prod where the guard is a no-op.
     await this.msgRepoWrite
       .createQueryBuilder()
       .update(AssistMessage)
@@ -94,6 +102,7 @@ export class SecretFromFormService {
           `blocks || jsonb_build_array(jsonb_build_object('kind', 'form-submission', 'callId', :callId::text, 'values', jsonb_build_object(:fieldName::text, '[redacted]')))`,
       })
       .where('id = :id', { id: message.id })
+      .andWhere('"organizationId" = :orgId', { orgId })
       .setParameters({ callId: body.callId, fieldName: body.fieldName })
       .execute();
 

@@ -2722,6 +2722,50 @@ describe('AssistService — consequence confirmation gate (U4)', () => {
     expect(sink2.events.at(-1)?.type).toBe('done');
   });
 
+  it('(orphan backstop) a persisted tool_use with no tool_result is paired with a synthetic result before sending — degrades gracefully instead of 400ing the turn', async () => {
+    jest.resetModules();
+    const { localSvc, repos } = await buildConfirmSvc();
+
+    // Reproduce the wedge: an active FLOW conversation whose history holds an
+    // ORPHANED tool_use — an assistant request_user_input tool-call whose
+    // form-submission/tool-result was never persisted (the secret-from-form
+    // durable write failed). Replayed verbatim this would 400 every turn.
+    repos.conversations.push({
+      id: 'conv-wedge',
+      organizationId: 'org-1',
+      flowId: 'flow-1',
+      createdByUserId: 'user-1',
+      greeted: true,
+      archived: false,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } as never);
+    await repos.msg.save({ id: 'm-u1', conversationId: 'conv-wedge', organizationId: 'org-1', role: AssistMessageRoleENUM.USER, blocks: [{ kind: 'text', text: 'help me set up my API key' }] } as never);
+    await repos.msg.save({ id: 'm-a1', conversationId: 'conv-wedge', organizationId: 'org-1', role: AssistMessageRoleENUM.ASSISTANT, blocks: [{ kind: 'tool-call', callId: 'toolu_orphan', toolName: 'request_user_input', args: {} }] } as never);
+
+    const anthropic = { messages: { stream: jest.fn().mockReturnValueOnce(finalTextStream('All set.')) } };
+    spyBuildClient(localSvc, anthropic);
+
+    const sink = recordingSink();
+    await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'never mind, what else can you do?' }, sink);
+
+    // Every tool_use sent to Anthropic must have a matching tool_result — the
+    // orphaned toolu_orphan is backstopped with a synthetic result.
+    const sent = streamCallMessages(anthropic.messages.stream, 0);
+    const blocksOf = (m: StreamMsg): Array<{ type: string; id?: string; tool_use_id?: string; text?: string }> => (Array.isArray(m.content) ? (m.content as Array<{ type: string; id?: string; tool_use_id?: string; text?: string }>) : []);
+    const toolUseIds = sent.flatMap((m) => blocksOf(m).filter((b) => b.type === 'tool_use').map((b) => b.id));
+    const toolResultIds = sent.flatMap((m) => blocksOf(m).filter((b) => b.type === 'tool_result').map((b) => b.tool_use_id));
+    expect(toolUseIds).toContain('toolu_orphan');
+    for (const id of toolUseIds) expect(toolResultIds).toContain(id);
+
+    // The user's new text is preserved (folded into the repaired user turn).
+    const flatText = sent.flatMap((m) => (Array.isArray(m.content) ? blocksOf(m).filter((b) => b.type === 'text').map((b) => b.text) : typeof m.content === 'string' ? [m.content] : []));
+    expect(flatText).toContain('never mind, what else can you do?');
+
+    // Turn completed cleanly — no unhandled dispatch error.
+    expect(sink.events.at(-1)?.type).toBe('done');
+  });
+
   it('(3) resume confirmed:false → handler NOT invoked, model receives { declined: true }', async () => {
     jest.resetModules();
     const { localSvc } = await buildConfirmSvc();

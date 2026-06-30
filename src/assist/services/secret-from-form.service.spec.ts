@@ -63,6 +63,7 @@ function makeQb() {
     update: jest.Mock;
     set: jest.Mock;
     where: jest.Mock;
+    andWhere: jest.Mock;
     setParameters: jest.Mock;
     execute: jest.Mock;
     _params: Record<string, unknown>;
@@ -70,7 +71,18 @@ function makeQb() {
     _params: {},
     update: jest.fn().mockReturnThis(),
     set: jest.fn().mockReturnThis(),
-    where: jest.fn().mockReturnThis(),
+    // where()/andWhere() may carry their own bound parameters (e.g. the org
+    // predicate `{ orgId }`); capture them into _params so org-scoping is
+    // assertable regardless of whether the binding flows through here or
+    // setParameters().
+    where: jest.fn().mockImplementation(function (_expr: string, params?: Record<string, unknown>) {
+      if (params) Object.assign(qb._params, params);
+      return qb;
+    }),
+    andWhere: jest.fn().mockImplementation(function (_expr: string, params?: Record<string, unknown>) {
+      if (params) Object.assign(qb._params, params);
+      return qb;
+    }),
     setParameters: jest.fn().mockImplementation(function (params: Record<string, unknown>) {
       Object.assign(qb._params, params);
       return qb;
@@ -167,6 +179,20 @@ describe('SecretFromFormService', () => {
       // SB-6: the write goes through createQueryBuilder (parameterized), not .update().
       expect(msgWrite.createQueryBuilder).toHaveBeenCalled();
       expect(msgWrite._qb.execute).toHaveBeenCalled();
+    });
+
+    // The durable-write UPDATE targets the tenant-scoped `assist_messages` table,
+    // so it MUST carry an organizationId predicate. Without it the dev
+    // MissingOrgFilterError guard rejects the UPDATE, the endpoint 500s after the
+    // secret was already minted, and the request_user_input tool_use is left
+    // orphaned — permanently wedging the conversation on the next LLM turn.
+    it('org-scopes the durable form-submission UPDATE (organizationId predicate present + orgId bound)', async () => {
+      const { svc, msgWrite } = makeService(defaultMessage(), defaultConversation());
+      await svc.create(ORG_ID, FLOW_ID, 'user-1', validBody);
+
+      const predicates = [...msgWrite._qb.where.mock.calls, ...msgWrite._qb.andWhere.mock.calls].map((c) => String(c[0]));
+      expect(predicates.some((expr) => /organizationId/.test(expr))).toBe(true);
+      expect(msgWrite._qb._params).toMatchObject({ orgId: ORG_ID });
     });
 
     // SB-6: SQL injection via a prompt-injected field name.
