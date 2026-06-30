@@ -23,6 +23,7 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { TriggerSyncService } from '../../triggers/services/triggerSync.service.js';
 import { FlowGraphValidator } from './flowGraph.validator.js';
 import { FlowVersionService } from './flowVersion.service.js';
+import { computeDuplicateName } from './flowNaming.js';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
 
 export interface PublishResult {
@@ -65,48 +66,22 @@ export class FlowService {
     const flow = await this.dataSource.transaction(async (em) => {
       const graphData: FlowGraph = dto.data && dto.basedOnTemplateId ? this.validator.sanitizeForTemplate(dto.data) : (dto.data ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
 
-      await this.validateGraphStructure(graphData, organizationId, em);
-
-      const created: Flow = await em.save(Flow, {
-        organizationId,
-        name: dto.name,
-        description: dto.description ?? null,
-        icon: dto.icon ?? null,
-        gradient: dto.gradient ?? null,
-        isActive: true,
-        basedOnTemplateId: dto.basedOnTemplateId ?? null,
-        isLocked: false,
-        lockedByUserId: null,
-        lockedAt: null,
-        publishedVersionId: null,
-        draftVersionId: null,
-        flowFailureContact: dto.flowFailureContact ?? null,
-      });
-
-      // Bootstrap v1 version row — both pointers start on v1.
-      const v1 = await this.flowVersionService.createNewVersion(em, {
-        organizationId,
-        flowId: created.flowId,
-        createdByUserId: actorUserId,
-        data: graphData,
-        overrideVersionNumber: 1,
-      });
-
-      await em.update(
-        Flow,
-        { flowId: created.flowId, organizationId },
+      return this.insertFlowWithV1(
+        em,
         {
-          publishedVersionId: v1.flowVersionId,
-          draftVersionId: v1.flowVersionId,
+          organizationId,
+          name: dto.name,
+          description: dto.description ?? null,
+          icon: dto.icon ?? null,
+          gradient: dto.gradient ?? null,
+          isActive: true,
+          basedOnTemplateId: dto.basedOnTemplateId ?? null,
+          flowFailureContact: dto.flowFailureContact ?? null,
+          publish: true,
         },
+        graphData,
+        actorUserId,
       );
-
-      created.publishedVersionId = v1.flowVersionId;
-      created.draftVersionId = v1.flowVersionId;
-
-      await this.rebuildBindings(em, organizationId, created.flowId, graphData);
-
-      return created;
     });
 
     await this.events.sendMessage('flow.created', {
@@ -117,6 +92,118 @@ export class FlowService {
     });
 
     return flow;
+  }
+
+  /**
+   * Server-side flow copy. Reads the source flow's current graph (draft, falling
+   * back to published) and presentation metadata, computes an incremented name,
+   * and creates a NEW draft-only flow: `isActive = true` but `publishedVersionId
+   * = null` so any copied schedule/webhook trigger vertices cannot fire until the
+   * copy is explicitly published. Org-scoped — a cross-org / missing source 404s.
+   * Outbound webhook config is intentionally NOT copied.
+   */
+  async duplicate(organizationId: string, sourceFlowId: string, actorUserId: string): Promise<Flow> {
+    const source = await this.findOne(organizationId, sourceFlowId);
+    const graphData: FlowGraph = (source as Flow & { data?: FlowGraph }).data ?? { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
+
+    const existing = await this.flowReadRepo.find({ where: { organizationId }, select: { name: true } });
+    const existingNames = new Set(existing.map((f) => f.name));
+    const newName = computeDuplicateName(source.name, existingNames);
+
+    const flow = await this.dataSource.transaction(async (em) => {
+      return this.insertFlowWithV1(
+        em,
+        {
+          organizationId,
+          name: newName,
+          description: source.description ?? null,
+          icon: source.icon ?? null,
+          gradient: source.gradient ?? null,
+          isActive: true,
+          basedOnTemplateId: source.basedOnTemplateId ?? null,
+          flowFailureContact: source.flowFailureContact ?? null,
+          executionTargetAgentId: source.executionTargetAgentId ?? null,
+          publish: false,
+        },
+        graphData,
+        actorUserId,
+      );
+    });
+
+    await this.events.sendMessage('flow.created', {
+      flowId: flow.flowId,
+      organizationId,
+      basedOnTemplateId: flow.basedOnTemplateId,
+      createdBy: actorUserId,
+      duplicatedFromFlowId: sourceFlowId,
+    });
+
+    return flow;
+  }
+
+  /**
+   * Shared transactional body for create() and duplicate(): saves the Flow row,
+   * bootstraps v1, wires pointers, and rebuilds secret bindings. `publish` decides
+   * whether publishedVersionId is set to v1 (create) or left null (duplicate).
+   * MUST run inside a transaction (`em`).
+   */
+  private async insertFlowWithV1(
+    em: EntityManager,
+    fields: {
+      organizationId: string;
+      name: string;
+      description: string | null;
+      icon: string | null;
+      gradient: string | null;
+      isActive: boolean;
+      basedOnTemplateId: string | null;
+      flowFailureContact: string | null;
+      executionTargetAgentId?: string | null;
+      publish: boolean;
+    },
+    graphData: FlowGraph,
+    actorUserId: string,
+  ): Promise<Flow> {
+    await this.validateGraphStructure(graphData, fields.organizationId, em);
+
+    const created: Flow = await em.save(Flow, {
+      organizationId: fields.organizationId,
+      name: fields.name,
+      description: fields.description,
+      icon: fields.icon,
+      gradient: fields.gradient,
+      isActive: fields.isActive,
+      basedOnTemplateId: fields.basedOnTemplateId,
+      isLocked: false,
+      lockedByUserId: null,
+      lockedAt: null,
+      publishedVersionId: null,
+      draftVersionId: null,
+      flowFailureContact: fields.flowFailureContact,
+      ...(fields.executionTargetAgentId !== undefined ? { executionTargetAgentId: fields.executionTargetAgentId } : {}),
+    });
+
+    const v1 = await this.flowVersionService.createNewVersion(em, {
+      organizationId: fields.organizationId,
+      flowId: created.flowId,
+      createdByUserId: actorUserId,
+      data: graphData,
+      overrideVersionNumber: 1,
+    });
+
+    const publishedVersionId = fields.publish ? v1.flowVersionId : null;
+    await em.update(
+      Flow,
+      { flowId: created.flowId, organizationId: fields.organizationId },
+      { publishedVersionId, draftVersionId: v1.flowVersionId },
+    );
+
+    created.publishedVersionId = publishedVersionId;
+    created.draftVersionId = v1.flowVersionId;
+
+    await this.rebuildBindings(em, fields.organizationId, created.flowId, graphData);
+
+    return created;
   }
 
   async findOne(organizationId: string, flowId: string): Promise<Flow> {

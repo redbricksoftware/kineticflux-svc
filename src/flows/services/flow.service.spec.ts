@@ -245,6 +245,77 @@ describe('FlowService.create', () => {
   });
 });
 
+// ─── FlowService.duplicate ────────────────────────────────────────────────────
+
+describe('FlowService.duplicate', () => {
+  const SOURCE_GRAPH: FlowGraph = {
+    nodes: [{ id: 'n1', type: 'trigger', position: { x: 0, y: 0 }, data: {} }],
+    edges: [],
+    viewport: { x: 0, y: 0, zoom: 1 },
+  };
+
+  it('creates a draft-only copy (publishedVersionId null) with isActive true', async () => {
+    const source = buildFlow({ name: 'My Flow', draftVersion: { data: SOURCE_GRAPH } as unknown as FlowVersion });
+    const { sut, em } = build(source);
+
+    await sut.duplicate(ORG, FLOW_ID, ACTOR);
+
+    // New flow row saved enabled; pointers null until v1 wired.
+    expect(em.save).toHaveBeenCalledWith(
+      Flow,
+      expect.objectContaining({ isActive: true, publishedVersionId: null, draftVersionId: null }),
+    );
+    // Pointers wired: draft -> v1, published stays null (unpublished).
+    expect(em.update).toHaveBeenCalledWith(
+      Flow,
+      expect.objectContaining({ organizationId: ORG }),
+      expect.objectContaining({ publishedVersionId: null, draftVersionId: 'new-version-id' }),
+    );
+  });
+
+  it('copies the source graph into the v1 version', async () => {
+    const source = buildFlow({ name: 'My Flow', draftVersion: { data: SOURCE_GRAPH } as unknown as FlowVersion });
+    const { sut, flowVersionService } = build(source);
+
+    await sut.duplicate(ORG, FLOW_ID, ACTOR);
+
+    expect(flowVersionService.createNewVersion).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ data: SOURCE_GRAPH, overrideVersionNumber: 1 }),
+    );
+  });
+
+  it('increments the name against existing org flow names', async () => {
+    const source = buildFlow({ name: 'My Flow', draftVersion: { data: SOURCE_GRAPH } as unknown as FlowVersion });
+    const { sut, em, flowReadRepo } = build(source);
+    // Org already has "My Flow" and "My Flow (1)".
+    flowReadRepo.find.mockResolvedValueOnce([{ name: 'My Flow' }, { name: 'My Flow (1)' }]);
+
+    await sut.duplicate(ORG, FLOW_ID, ACTOR);
+
+    expect(em.save).toHaveBeenCalledWith(Flow, expect.objectContaining({ name: 'My Flow (2)' }));
+  });
+
+  it('emits flow.created with duplicatedFromFlowId', async () => {
+    const source = buildFlow({ name: 'My Flow', draftVersion: { data: SOURCE_GRAPH } as unknown as FlowVersion });
+    const { sut, events } = build(source);
+
+    await sut.duplicate(ORG, FLOW_ID, ACTOR);
+
+    expect(events.sendMessage).toHaveBeenCalledWith(
+      'flow.created',
+      expect.objectContaining({ organizationId: ORG, createdBy: ACTOR, duplicatedFromFlowId: FLOW_ID }),
+    );
+  });
+
+  it('throws NotFoundException when the source flow is missing', async () => {
+    const { sut, flowReadRepo } = build(buildFlow());
+    flowReadRepo.findOne.mockResolvedValueOnce(null);
+
+    await expect(sut.duplicate(ORG, FLOW_ID, ACTOR)).rejects.toBeInstanceOf(NotFoundException);
+  });
+});
+
 // ─── FlowService.update (data) ────────────────────────────────────────────────
 
 describe('FlowService.update with data patch', () => {
