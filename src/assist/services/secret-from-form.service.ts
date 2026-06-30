@@ -55,16 +55,28 @@ export class SecretFromFormService {
       throw new NotFoundException('form-prompt block not found for the given callId');
     }
 
-    // 4. Replay guard — reject if a form-submission with the same callId already exists.
+    // 4. Replay guard — keyed on (callId, fieldName), NOT callId alone.
+    //
+    // svc-37-F2: a single form (one callId) can carry multiple secret fields —
+    // the ADP credentials form has four (clientId, clientSecret, mTLS cert, mTLS
+    // key). The frontend POSTs each secret field as its own request sharing the
+    // callId, so a callId-only guard would 409 every field after the first and
+    // the form could never submit. We therefore reject only a re-submission of
+    // the SAME field: a prior form-submission block whose values map already
+    // carries this fieldName (step 5 below persists exactly that shape).
     //
     // svc-37-F1: the guard reads the blocks from the same row we just loaded.
-    // To make this guard durable against concurrent double-submits, step 5 below
-    // appends a form-submission block to the message atomically after the secret
-    // is created, so a second call will find the block and 409.  Without that
-    // write the guard is only in-memory (two concurrent requests both pass it).
-    const alreadySubmitted = message.blocks.some((b) => b.kind === 'form-submission' && (b as { kind: 'form-submission'; callId: string }).callId === body.callId);
+    // To make it durable against double-submits, step 5 appends a form-submission
+    // block atomically after the secret is created, so a replay of the same field
+    // will find the block and 409.  Without that write the guard is in-memory only.
+    const alreadySubmitted = message.blocks.some(
+      (b) =>
+        b.kind === 'form-submission' &&
+        (b as { kind: 'form-submission'; callId: string }).callId === body.callId &&
+        Object.prototype.hasOwnProperty.call((b as { values?: Record<string, unknown> }).values ?? {}, body.fieldName),
+    );
     if (alreadySubmitted) {
-      throw new ConflictException('form has already been submitted for this callId');
+      throw new ConflictException('this field has already been submitted for this callId');
     }
 
     // 5. Validate that fieldName exists in the form descriptor and is kind: 'secret'.

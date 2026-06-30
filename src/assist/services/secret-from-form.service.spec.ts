@@ -15,8 +15,11 @@ function makeFormPromptBlock(callId: string, fields: Array<{ name: string; kind:
   };
 }
 
-function makeFormSubmissionBlock(callId: string) {
-  return { kind: 'form-submission', callId, values: {} };
+// A persisted form-submission block records WHICH field(s) were submitted under
+// this callId in its `values` map. The replay guard is keyed on
+// (callId, fieldName), so the field name must be present for the guard to fire.
+function makeFormSubmissionBlock(callId: string, fieldName?: string) {
+  return { kind: 'form-submission', callId, values: fieldName ? { [fieldName]: '[redacted]' } : {} };
 }
 
 function makeMsgRepoRead(message: unknown) {
@@ -165,10 +168,28 @@ describe('SecretFromFormService', () => {
   });
 
   describe('replay protection', () => {
-    it('throws ConflictException when form-submission block with same callId already exists', async () => {
-      const msg = defaultMessage([makeFormPromptBlock(CALL_ID, [{ name: 'apiKey', kind: 'secret' }]), makeFormSubmissionBlock(CALL_ID)]);
+    it('throws ConflictException when the SAME field under the same callId was already submitted', async () => {
+      const msg = defaultMessage([makeFormPromptBlock(CALL_ID, [{ name: 'apiKey', kind: 'secret' }]), makeFormSubmissionBlock(CALL_ID, 'apiKey')]);
       const { svc } = makeService(msg, defaultConversation());
       await expect(svc.create(ORG_ID, FLOW_ID, 'user-1', validBody)).rejects.toThrow(ConflictException);
+    });
+
+    // svc-37-F2: a single form (one callId) can carry multiple secret fields —
+    // the ADP credentials form has four. The frontend POSTs each secret field as
+    // its own request sharing the callId, so the replay guard MUST be keyed on
+    // (callId, fieldName), not callId alone. Otherwise the first field's
+    // durability block 409s every subsequent field and the form can never submit.
+    it('allows a DIFFERENT field under the same callId (multi-secret form, e.g. ADP)', async () => {
+      const msg = defaultMessage([
+        makeFormPromptBlock(CALL_ID, [
+          { name: 'apiKey', kind: 'secret' },
+          { name: 'apiSecret', kind: 'secret' },
+        ]),
+        makeFormSubmissionBlock(CALL_ID, 'apiKey'),
+      ]);
+      const { svc, secretRefs } = makeService(msg, defaultConversation());
+      await expect(svc.create(ORG_ID, FLOW_ID, 'user-1', { ...validBody, fieldName: 'apiSecret' })).resolves.toEqual({ variableName: 'KF_VAR_my_key_xyz' });
+      expect(secretRefs.createFromForm).toHaveBeenCalled();
     });
 
     // svc-37-F1: after a successful submission, a form-submission block is
@@ -223,7 +244,7 @@ describe('SecretFromFormService', () => {
     });
 
     it('svc-37-F1: does NOT call secretRefs.createFromForm when replay block already present', async () => {
-      const msg = defaultMessage([makeFormPromptBlock(CALL_ID, [{ name: 'apiKey', kind: 'secret' }]), makeFormSubmissionBlock(CALL_ID)]);
+      const msg = defaultMessage([makeFormPromptBlock(CALL_ID, [{ name: 'apiKey', kind: 'secret' }]), makeFormSubmissionBlock(CALL_ID, 'apiKey')]);
       const { svc, secretRefs } = makeService(msg, defaultConversation());
       await expect(svc.create(ORG_ID, FLOW_ID, 'user-1', validBody)).rejects.toThrow(ConflictException);
       expect(secretRefs.createFromForm).not.toHaveBeenCalled();
