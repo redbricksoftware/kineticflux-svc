@@ -159,7 +159,7 @@ interface DispatchContext {
 //    permission-denied, unknown-tool, output-invalid, or handler error).
 //  - 'suspend': the turn must pause (a deferred form OR a confirmation-required
 //    gate). The caller finalizes the assistant message and returns from the turn.
-type DispatchOutcome = { kind: 'result'; content: string } | { kind: 'suspend' };
+type DispatchOutcome = { kind: 'result'; content: string; isError?: boolean } | { kind: 'suspend' };
 
 // O4 — the surface-agnostic turn core shared by the FLOW (sendUserMessage) and
 // ORG (sendOrgUserMessage) entry paths. The two entries do their own surface
@@ -762,7 +762,7 @@ export class AssistService {
               ...pendingMessages,
               {
                 role: 'user',
-                content: [{ type: 'tool_result', tool_use_id: suspended.id, content: outcome.content }],
+                content: [{ type: 'tool_result', tool_use_id: suspended.id, content: outcome.content, ...(outcome.isError ? { is_error: true } : {}) }],
               },
             ];
           }
@@ -914,7 +914,7 @@ export class AssistService {
 
         // Dispatch each tool call.
         const dctx: DispatchContext = { turnPerms, orgId, actorUserId, flowId, conversationId: conv.id, assistantMessageId: assistantMsg.id, workingFlowData, sink, blocks, history: allMsgs, autonomyOverrides };
-        const toolResults: Array<{ tool_use_id: string; content: unknown }> = [];
+        const toolResults: Array<{ tool_use_id: string; content: unknown; isError?: boolean }> = [];
         for (const tu of toolUsesThisLoop) {
           const outcome = await this.dispatchOneTool(tu, dctx);
           if (outcome.kind === 'suspend') {
@@ -934,7 +934,7 @@ export class AssistService {
             await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
             return;
           }
-          toolResults.push({ tool_use_id: tu.id, content: outcome.content });
+          toolResults.push({ tool_use_id: tu.id, content: outcome.content, isError: outcome.isError });
         }
 
         // Append the assistant's tool_use turn + the tool_result turn for next loop.
@@ -955,6 +955,7 @@ export class AssistService {
               type: 'tool_result',
               tool_use_id: tr.tool_use_id,
               content: tr.content,
+              ...(tr.isError ? { is_error: true } : {}),
             })),
           },
         ];
@@ -1142,7 +1143,7 @@ export class AssistService {
       // replay of this assistant message satisfies Anthropic's pairing
       // rule (every tool_use must be followed by a tool_result).
       blocks.push({ kind: 'tool-result', callId: tu.id, result: toToolFailure('unknown_tool', err), isError: true });
-      return { kind: 'result', content: JSON.stringify(toToolFailure('unknown_tool', err)) };
+      return { kind: 'result', content: JSON.stringify(toToolFailure('unknown_tool', err)), isError: true };
     }
     // Per-tool RBAC gate: tools call svc services directly, bypassing the
     // controller @RequirePermissions guard. We enforce `requiredPermissions`
@@ -1159,7 +1160,7 @@ export class AssistService {
       const err = toToolFailure('tool_permission_denied', message);
       blocks.push({ kind: 'tool-result', callId: tu.id, result: err, isError: true });
       this.stream.emitToolResult(sink, assistantMessageId, tu.id, err, true);
-      return { kind: 'result', content: JSON.stringify(err) };
+      return { kind: 'result', content: JSON.stringify(err), isError: true };
     }
     try {
       const parsed = tool.inputSchema.parse(tu.input);
@@ -1240,7 +1241,7 @@ export class AssistService {
           const err = toToolFailure('autonomy_cap_reached', message);
           blocks.push({ kind: 'tool-result', callId: tu.id, result: err, isError: true });
           this.stream.emitToolResult(sink, assistantMessageId, tu.id, err, true);
-          return { kind: 'result', content: JSON.stringify(err) };
+          return { kind: 'result', content: JSON.stringify(err), isError: true };
         }
       }
 
@@ -1256,7 +1257,7 @@ export class AssistService {
           blocks.push({ kind: 'error', code: 'tool_output_invalid', message: errMsg });
           blocks.push({ kind: 'tool-result', callId: tu.id, result: toToolFailure('tool_output_invalid', errMsg), isError: true });
           this.stream.emitError(sink, assistantMessageId, 'tool_output_invalid', errMsg);
-          return { kind: 'result', content: JSON.stringify(toToolFailure('tool_output_invalid', errMsg)) };
+          return { kind: 'result', content: JSON.stringify(toToolFailure('tool_output_invalid', errMsg)), isError: true };
         }
         result = parsed2.data;
       }
@@ -1307,7 +1308,7 @@ export class AssistService {
       const message = e instanceof z.ZodError ? formatZodIssuesForModel(e) : (e as Error).message;
       blocks.push({ kind: 'error', code: 'tool_error', message });
       blocks.push({ kind: 'tool-result', callId: tu.id, result: toToolFailure('tool_error', message), isError: true });
-      return { kind: 'result', content: JSON.stringify(toToolFailure('tool_error', message)) };
+      return { kind: 'result', content: JSON.stringify(toToolFailure('tool_error', message)), isError: true };
     }
   }
 
@@ -1618,7 +1619,7 @@ export class AssistService {
       }
       if (r.role === AssistMessageRoleENUM.ASSISTANT) {
         let assistantBuf: unknown[] = [];
-        let toolResultBuf: Array<{ type: 'tool_result'; tool_use_id: string; content: string }> = [];
+        let toolResultBuf: Array<{ type: 'tool_result'; tool_use_id: string; content: string; is_error?: boolean }> = [];
         const flushAssistant = (): void => {
           if (assistantBuf.length === 0) return;
           out.push({ role: 'assistant', content: assistantBuf });
@@ -1642,6 +1643,7 @@ export class AssistService {
               type: 'tool_result',
               tool_use_id: b.callId,
               content: JSON.stringify(b.result),
+              ...(b.isError === true ? { is_error: true } : {}),
             });
           }
           // form-prompt: skip — its matching `tool-call` is already emitted as
@@ -1663,6 +1665,7 @@ export class AssistService {
               type: 'tool_result',
               tool_use_id: b.callId,
               content: JSON.stringify(b.result),
+              ...(b.isError === true ? { is_error: true } : {}),
             });
           else if (b.kind === 'form-submission') {
             // A confirmation submission ({ __confirmation: true, confirmed })

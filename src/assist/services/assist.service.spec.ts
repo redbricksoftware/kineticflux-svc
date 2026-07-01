@@ -2332,6 +2332,20 @@ describe('AssistService — toAnthropicMessages (ASMISC-14)', () => {
     const toolResult = (toolResultMsg?.content as Array<{ type: string; tool_use_id?: string }>).find((b) => b.type === 'tool_result');
     expect(toolResult?.tool_use_id).toBe('tu-1');
   });
+
+  it('replays a failed tool-result with is_error:true and a success without it', () => {
+    const rows = [
+      { role: AssistMessageRoleENUM.TOOL, blocks: [{ kind: 'tool-result', callId: 'c-fail', result: { error: { code: 'tool_error', message: 'boom' } }, isError: true }] },
+      { role: AssistMessageRoleENUM.TOOL, blocks: [{ kind: 'tool-result', callId: 'c-ok', result: { ok: true } }] },
+    ] as unknown as AssistMessage[];
+    const out = toMessages(rows);
+    const results = out.flatMap((m) => (Array.isArray(m.content) ? (m.content as Array<{ type: string; tool_use_id?: string; is_error?: boolean }>) : []))
+      .filter((b) => b.type === 'tool_result');
+    const fail = results.find((b) => b.tool_use_id === 'c-fail');
+    const ok = results.find((b) => b.tool_use_id === 'c-ok');
+    expect(fail?.is_error).toBe(true);
+    expect(ok?.is_error).toBeUndefined();
+  });
 });
 
 // ─── per-turn RBAC gate (Task 5 + Task 6) ────────────────────────────────────
