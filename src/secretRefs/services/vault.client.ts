@@ -2,6 +2,25 @@ import { Injectable, InternalServerErrorException, Logger, NotFoundException } f
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
 import type { VaultTokenProvider } from './vaultTokenProvider.js';
 
+/**
+ * Thrown by {@link VaultClient} when a Vault operation fails. Extends
+ * InternalServerErrorException, so every existing caller keeps the exact same
+ * HTTP 500 + message it got before — but it additionally carries the raw Vault
+ * HTTP status in `vaultStatus`, so a caller can distinguish "secret missing"
+ * (404) from other failures WITHOUT string-matching the message. See
+ * `AssistConfigService.resolveForOrg`, which maps a 404 (the DB row/path exists
+ * but Vault holds no value — e.g. after a dev-vault reset) to NOT_CONFIGURED
+ * instead of surfacing an opaque 500.
+ */
+export class VaultOperationError extends InternalServerErrorException {
+  constructor(
+    message: string,
+    readonly vaultStatus: number,
+  ) {
+    super(message);
+  }
+}
+
 export interface AccessContext {
   // null = platform-level operation with no owning organization.
   organizationId: string | null;
@@ -445,7 +464,7 @@ export class VaultClient {
         errorReason: `Vault ${result.status}`,
         ts: new Date(),
       });
-      throw new InternalServerErrorException(`Vault ${action} failed (${result.status})`);
+      throw new VaultOperationError(`Vault ${action} failed (${result.status})`, result.status);
     }
     // Unreachable — loop always returns or throws.
     throw new InternalServerErrorException('Vault operation exhausted attempts');

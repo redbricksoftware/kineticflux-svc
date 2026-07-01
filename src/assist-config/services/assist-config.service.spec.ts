@@ -4,7 +4,7 @@ import { AssistModeENUM, AssistOrgConfig, AssistPlatformConfig, AssistProviderEN
 import { DataSource, Repository } from 'typeorm';
 import type { AssistConfigService as AssistConfigServiceType } from './assist-config.service.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import type { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { VaultOperationError, type VaultClient } from '../../secretRefs/services/vault.client.js';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 
 // ── ESM mock: @kineticflux/shared-dto/network ────────────────────────────────
@@ -181,6 +181,45 @@ describe('AssistConfigService.resolveForOrg', () => {
     await expect(svc.resolveForOrg(orgId)).resolves.toEqual({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'plaintext-key', baseUrl: null, source: 'org' });
     // Phase-aware resolve must be called with (orgId, secretRefId, callerContext).
     expect(secretRefResolve).toHaveBeenCalledWith(orgId, 'sec-1', 'assist-org-key');
+  });
+
+  // ── Vault 404: pointer exists (DB row/path), but the value is gone from Vault
+  //    (e.g. a dev-vault reset). This is a data-integrity mismatch, not an
+  //    internal fault — degrade to NOT_CONFIGURED so the caller returns a clean
+  //    503 "not configured" instead of an opaque 500 leaking "Vault".
+  it('ORG_KEY: Vault 404 (row exists, value missing) → NOT_CONFIGURED, not a 500', async () => {
+    const secretRefResolve = jest.fn().mockRejectedValue(new VaultOperationError('Vault READ failed (404)', 404));
+    const svc = build({
+      mode: AssistModeENUM.ORG_KEY,
+      platform: null,
+      org: { apiKeySecretRefId: 'sec-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' },
+      secretRefResolve,
+    });
+    await expect(svc.resolveForOrg(orgId)).resolves.toEqual({ status: 'NOT_CONFIGURED', reason: 'org_key_not_set' });
+  });
+
+  it('PLATFORM_KEY: Vault 404 (path set, value missing) → NOT_CONFIGURED, not a 500', async () => {
+    const vaultRead = jest.fn().mockRejectedValue(new VaultOperationError('Vault READ failed (404)', 404));
+    const svc = build({
+      mode: AssistModeENUM.PLATFORM_KEY,
+      platform: { apiKeyVaultPath: 'assist/platform/x', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' },
+      org: null,
+      vaultRead,
+    });
+    await expect(svc.resolveForOrg(orgId)).resolves.toEqual({ status: 'NOT_CONFIGURED', reason: 'platform_key_not_set' });
+  });
+
+  // Guard: a genuine Vault fault (outage/5xx) must NOT be masked as "not
+  // configured" — only a 404 (missing value) degrades. This must stay green.
+  it('ORG_KEY: a non-404 Vault error (e.g. 503 outage) still propagates', async () => {
+    const secretRefResolve = jest.fn().mockRejectedValue(new VaultOperationError('Vault READ failed (503)', 503));
+    const svc = build({
+      mode: AssistModeENUM.ORG_KEY,
+      platform: null,
+      org: { apiKeySecretRefId: 'sec-1', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' },
+      secretRefResolve,
+    });
+    await expect(svc.resolveForOrg(orgId)).rejects.toBeInstanceOf(VaultOperationError);
   });
 });
 

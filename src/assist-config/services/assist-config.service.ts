@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import { randomUUID } from 'node:crypto';
@@ -20,7 +20,7 @@ import {
   uuidv7,
 } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { VaultClient, VaultOperationError } from '../../secretRefs/services/vault.client.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
 import { fetchPinned } from '../../shared/network/fetchPinned.js';
@@ -39,6 +39,8 @@ const MODE_RANK: Record<AssistModeENUM, number> = {
 
 @Injectable()
 export class AssistConfigService {
+  private readonly logger = new Logger(AssistConfigService.name);
+
   constructor(
     @InjectRepository(AssistPlatformConfig) private readonly platformRepo: Repository<AssistPlatformConfig>,
     @InjectRepository(AssistPlatformConfig, 'read') private readonly platformRepoRead: Repository<AssistPlatformConfig>,
@@ -136,6 +138,18 @@ export class AssistConfigService {
     };
   }
 
+  /**
+   * True when `err` is a Vault "secret missing" (404): the Postgres pointer (a
+   * SecretRef row or apiKeyVaultPath) exists, but Vault holds no value at that
+   * path — e.g. after a dev-vault reset wiped the KV store. This is a
+   * data-integrity mismatch, so resolveForOrg degrades it to NOT_CONFIGURED
+   * rather than surfacing an opaque 500. Any OTHER Vault fault (auth, 5xx
+   * outage, malformed response) is a genuine error and must propagate.
+   */
+  private isVaultSecretMissing(err: unknown): boolean {
+    return err instanceof VaultOperationError && err.vaultStatus === 404;
+  }
+
   async resolveForOrg(organizationId: string): Promise<ResolvedAssistConfig> {
     const org = await this.organizationRepoRead.findOne({ where: { organizationId } });
     if (!org) throw new NotFoundException(`Organization ${organizationId} not found`);
@@ -162,12 +176,21 @@ export class AssistConfigService {
       // SecretRefs.  Calling vault.read() directly here is intentional and correct — there is
       // no per-org Transit key for the platform config row.  This exception is documented and
       // will remain valid until we introduce a dedicated platform-secrets namespace in Phase-3.
-      const apiKey = await this.vault.read(cfg.apiKeyVaultPath, {
-        organizationId,
-        actorType: SecretAccessActorTypeENUM.SYSTEM,
-        actorId: 'assist-config-resolver',
-        source: SecretAccessSourceENUM.SVC,
-      });
+      let apiKey: string;
+      try {
+        apiKey = await this.vault.read(cfg.apiKeyVaultPath, {
+          organizationId,
+          actorType: SecretAccessActorTypeENUM.SYSTEM,
+          actorId: 'assist-config-resolver',
+          source: SecretAccessSourceENUM.SVC,
+        });
+      } catch (err) {
+        if (this.isVaultSecretMissing(err)) {
+          this.logger.warn(`resolveForOrg: PLATFORM_KEY secret missing in Vault (apiKeyVaultPath set but no value) for org=${organizationId} — treating as NOT_CONFIGURED (re-save the platform key)`);
+          return { status: 'NOT_CONFIGURED', reason: 'platform_key_not_set' };
+        }
+        throw err;
+      }
       return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey, baseUrl: null, source: 'platform' };
     }
 
@@ -188,7 +211,16 @@ export class AssistConfigService {
     // Phase-aware resolve — handles Phase 1 (plaintext KV) and Phase 2 (Transit-wrapped
     // DEK + AES-GCM). Calling vault.read() directly returned ciphertext for Phase-2 orgs
     // whose migration sweep promoted this SecretRef to PHASE2 (XC-secrets-F1).
-    const apiKey = await this.secretRefService.resolve(organizationId, cfg.apiKeySecretRefId, 'assist-org-key');
+    let apiKey: string;
+    try {
+      apiKey = await this.secretRefService.resolve(organizationId, cfg.apiKeySecretRefId, 'assist-org-key');
+    } catch (err) {
+      if (this.isVaultSecretMissing(err)) {
+        this.logger.warn(`resolveForOrg: ORG_KEY secret missing in Vault (SecretRef ${cfg.apiKeySecretRefId} row exists but no value) for org=${organizationId} — treating as NOT_CONFIGURED (re-save the org key)`);
+        return { status: 'NOT_CONFIGURED', reason: 'org_key_not_set' };
+      }
+      throw err;
+    }
     return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey, baseUrl: null, source: 'org' };
   }
 

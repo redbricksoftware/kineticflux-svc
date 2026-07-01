@@ -1,5 +1,6 @@
+import { InternalServerErrorException } from '@nestjs/common';
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
-import { VaultClient, type AccessContext, type SecretAccessLogEntry } from './vault.client.js';
+import { VaultClient, VaultOperationError, type AccessContext, type SecretAccessLogEntry } from './vault.client.js';
 import type { VaultTokenProvider } from './vaultTokenProvider.js';
 
 /** A `recordAccess` mock typed to the real `VaultClientDeps.recordAccess` signature. */
@@ -132,6 +133,19 @@ describe('VaultClient', () => {
     expect(entry.action).toBe('READ');
     expect(entry.succeeded).toBe(false);
     expect(entry.errorReason).toContain('500');
+  });
+
+  it('read 404 throws VaultOperationError carrying vaultStatus=404 (still a 500-class ISE, message preserved)', async () => {
+    const recordAccess = makeRecordAccess();
+    const provider = makeProvider(['hvs.t1']);
+    const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
+    mockJson(404, {});
+
+    const err = await client.read('orgs/org-1/missing', baseCtx).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(VaultOperationError);
+    expect(err).toBeInstanceOf(InternalServerErrorException); // callers still see a 500-class error
+    expect((err as VaultOperationError).vaultStatus).toBe(404);
+    expect((err as Error).message).toBe('Vault READ failed (404)'); // message unchanged
   });
 
   it('write happy path records WRITE', async () => {
