@@ -51,7 +51,7 @@ import { stableGraphHash } from './stable-graph-hash.js';
 import { fixRebindsConnectorInstance, fixTargetsSecretField } from '../tools/mutation/apply-set-field.js';
 import { AssistUndoService } from './assist-undo.service.js';
 import { AssistCompactionService } from './assist-compaction.service.js';
-import { dropOrphanedToolResults, repairOrphanedToolUses } from './anthropic-message-repair.js';
+import { dropOrphanedToolResults, mergeAdjacentUserToolResultTurns, repairOrphanedToolUses } from './anthropic-message-repair.js';
 import type { TriggerSecretReveal } from '../../flows/services/flow.service.js';
 
 /**
@@ -807,14 +807,23 @@ export class AssistService {
         // turn and permanently un-sending the conversation. Applied here (the
         // send boundary, after the resume pre-step has paired any legitimately-
         // suspended call) so well-formed turns are untouched.
+        //   0. mergeAdjacentUserToolResultTurns: fold two consecutive user
+        //      tool_result turns into one. These arise when the model parallel-
+        //      calls a tool that resolves inline alongside one that SUSPENDS for a
+        //      form/confirmation (whose result lands in a later, separate turn —
+        //      e.g. the SFTP-credential request_user_input). Runs FIRST so the two
+        //      orphan repairs below see the merged (complete) coverage; otherwise
+        //      repairOrphanedToolUses treats the suspended tool as orphaned and
+        //      synthesizes a duplicate result → Anthropic 400 "each tool_use must
+        //      have a single result".
         //   1. dropOrphanedToolResults: remove a tool_result whose tool_use was
         //      never persisted (e.g. an errored suspend-persist skipped the
         //      assistant-message finalize) — else Anthropic 400s with "unexpected
         //      tool_use_id found in tool_result blocks".
         //   2. repairOrphanedToolUses: synthesize a placeholder result for any
         //      tool_use left without one, telling the model the action didn't
-        //      complete. Runs second so a dropped orphan can't leave a dangling use.
-        const messagesToSend = repairOrphanedToolUses(dropOrphanedToolResults(pendingMessages));
+        //      complete. Runs last so a dropped orphan can't leave a dangling use.
+        const messagesToSend = repairOrphanedToolUses(dropOrphanedToolResults(mergeAdjacentUserToolResultTurns(pendingMessages)));
         const stream = anthropic.messages.stream(
           {
             model: resolved.modelId,

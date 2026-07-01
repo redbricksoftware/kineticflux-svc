@@ -10,6 +10,13 @@
  *  2. A `tool_result` block whose `tool_use_id` has no corresponding `tool_use`
  *     block (`unexpected tool_use_id found in tool_result blocks ...`) — healed
  *     by {@link dropOrphanedToolResults}.
+ *  3. TWO consecutive `user` turns each carrying a `tool_result` array — healed
+ *     by {@link mergeAdjacentUserToolResultTurns}. This arises when the model
+ *     parallel-calls a tool that resolves inline alongside one that SUSPENDS for
+ *     a form/confirmation, whose result then lands in a SEPARATE later turn; left
+ *     split it violates Anthropic's alternating-turns rule AND makes the suspended
+ *     tool_use look orphaned to (2)'s immediate-next check, so it synthesizes a
+ *     duplicate result (`each tool_use must have a single result ...`).
  *
  * When either pairing is broken in persisted history — e.g. a tool's result
  * write failed, a suspend resume never completed, or an errored suspend-persist
@@ -38,6 +45,47 @@ function toolUseIdsOf(content: unknown): string[] {
 function toolResultIdsOf(content: unknown): string[] {
   if (!Array.isArray(content)) return [];
   return content.filter((b) => isBlock(b) && b.type === 'tool_result' && typeof b.tool_use_id === 'string').map((b) => (b as { tool_use_id: string }).tool_use_id);
+}
+
+/**
+ * Returns a new message list in which any run of CONSECUTIVE `user` turns whose
+ * content are both arrays is folded into a single `user` turn (contents
+ * concatenated in order). Never mutates the input.
+ *
+ * Anthropic requires strictly alternating user/assistant turns AND every
+ * assistant `tool_use` answered in the IMMEDIATELY-following user turn. When the
+ * model parallel-calls a tool that resolves inline (its `tool_result` persisted
+ * within the assistant row) alongside one that SUSPENDS for a form/confirmation
+ * (its result arriving later — from a separate TOOL row via `toAnthropicMessages`
+ * OR from the confirmation-resume pre-step appending a turn), reconstruction
+ * emits two adjacent user turns:
+ *     assistant: [tool_use A (resolved), tool_use B (suspended)]
+ *     user:      [tool_result A]                 ← inline sibling
+ *     user:      [tool_result B]                 ← deferred form/confirmation
+ * That is invalid on two counts (consecutive user turns; B's result not
+ * immediately after B's assistant turn), and would make {@link repairOrphanedToolUses}
+ * — which only inspects the immediate next turn — treat B as orphaned and
+ * synthesize a placeholder, duplicating B's id and 400ing Anthropic.
+ *
+ * Folding the adjacent turns yields the valid `user: [tool_result A, tool_result B]`
+ * shape. MUST run BEFORE the two orphan repairs so their coverage checks see the
+ * merged turn. Only both-array user turns are merged; a string-content user turn
+ * (a plain text message) is left as its own turn — that split does not arise from
+ * reconstruction and merging it would need block conversion.
+ */
+export function mergeAdjacentUserToolResultTurns(messages: ReadonlyArray<AnthropicMessage>): AnthropicMessage[] {
+  const out: AnthropicMessage[] = [];
+  for (const m of messages) {
+    const prev = out[out.length - 1];
+    if (prev !== undefined && prev.role === 'user' && Array.isArray(prev.content) && m.role === 'user' && Array.isArray(m.content)) {
+      // prev is our own shallow clone (pushed below), so reassigning its content
+      // never touches the caller's objects.
+      prev.content = [...(prev.content as unknown[]), ...(m.content as unknown[])];
+      continue;
+    }
+    out.push({ ...m });
+  }
+  return out;
 }
 
 /**
