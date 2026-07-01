@@ -115,7 +115,7 @@ Distributed tracing is built in via OpenTelemetry + Jaeger, gated behind an env 
 
 **Start Jaeger:**
 ```bash
-docker compose --profile perf up -d jaeger
+docker compose -f docker-compose.jaeger.yml up -d
 ```
 
 **Run svc with tracing on:**

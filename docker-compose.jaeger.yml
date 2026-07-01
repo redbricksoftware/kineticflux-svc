@@ -1,0 +1,19 @@
+# Jaeger — local OpenTelemetry trace collector + UI.
+# Standalone from svc; svc (and token-svc/eval-svc) export spans here over OTLP
+# gRPC (:4317) only when OTEL_ENABLED=true. Nothing else lives in this file, so
+# it shows up in Docker Desktop as its own "jaeger" project group.
+#
+#   Start:  cd svc && docker compose -f docker-compose.jaeger.yml up -d
+#   UI:     http://localhost:16686
+#   Stop:   cd svc && docker compose -f docker-compose.jaeger.yml down
+name: jaeger
+
+services:
+  jaeger:
+    image: jaegertracing/all-in-one:1.55
+    container_name: kf-jaeger
+    ports:
+      - '16686:16686'  # Jaeger UI
+      - '4317:4317'    # OTLP gRPC receiver
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
