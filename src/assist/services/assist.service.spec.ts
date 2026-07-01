@@ -1512,6 +1512,97 @@ describe('AssistService — sendUserMessage', () => {
     const usageEvent = sink.events.find((e) => e.type === 'usage');
     expect(usageEvent).toMatchObject({ type: 'usage', inputTokens: 50, outputTokens: 10, cacheCreationTokens: 0, cacheReadTokens: 0 });
   });
+
+  describe('isError contract (svc-B)', () => {
+    function streamFrom(events: unknown[]): AsyncIterable<unknown> {
+      return (async function* () { for (const e of events) yield e; })();
+    }
+    // Faithful copy of the beforeEach constructor (svc.service.spec lines 727-755)
+    // with two override points. Creates its own fail-open BudgetGate (the
+    // beforeEach one is a const local, not in scope here).
+    function makeSvc(over: { perms?: UserPermissionEntryDTO[]; runInspector?: RunInspectorService } = {}): AssistServiceType {
+      const budgetGate = { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
+      const s = new AssistService(
+        repos.conv as unknown as Repository<AssistConversation>,
+        repos.conv as unknown as Repository<AssistConversation>,
+        repos.msg as unknown as Repository<AssistMessage>,
+        repos.msg as unknown as Repository<AssistMessage>,
+        eventEmitter as unknown as KFEventEmitterV2,
+        new CostCalculatorService(makeCache()),
+        new CanvasSummaryService(),
+        fakeFlowTemplateContext(),
+        new AssistStreamService(),
+        fakeFlowsService(),
+        fakeTemplatesService(),
+        {} as unknown as SecretRefsServiceP,
+        {} as unknown as ComponentsServiceP,
+        {} as unknown as ComponentAIMetadataServiceP,
+        {} as unknown as ConnectorInstanceServiceP,
+        defaultOkUserResolver,
+        {} as unknown as ConnectorRegistryServiceP,
+        budgetGate,
+        fakeUserService(over.perms ?? AUTHORIZED_ASSIST_PERMS),
+        null as unknown as RunsEnqueueService,
+        null as unknown as RunsQueryService,
+        null as unknown as RunsRerunService,
+        null as unknown as RunsCancelService,
+        over.runInspector ?? (null as unknown as RunInspectorService),
+        assistUndoMock,
+        assistCompactionMock,
+        nullOrgConfigRead,
+      ) as unknown as AssistServiceType;
+      spyBuildClient(s, anthropicMock);
+      return s;
+    }
+    function lastAssistantBlocks(): Array<{ kind: string; isError?: boolean; result?: unknown }> {
+      const m = repos.messages.filter((r) => (r.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT).at(-1);
+      return (m?.blocks ?? []) as Array<{ kind: string; isError?: boolean; result?: unknown }>;
+    }
+    // One tool_use iteration, then a final-text iteration so the turn closes.
+    function toolUseThenText(toolName: string, input: unknown) {
+      anthropicMock.messages.stream
+        .mockReturnValueOnce(streamFrom([
+          { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tu-b1', name: toolName, input } },
+          { type: 'content_block_stop', index: 0 },
+          { type: 'message_stop', usage: { input_tokens: 1, output_tokens: 1 } },
+        ]))
+        .mockReturnValueOnce(streamFrom([
+          { type: 'content_block_delta', delta: { type: 'text_delta', text: 'ok' } },
+          { type: 'message_stop', usage: { input_tokens: 1, output_tokens: 1 } },
+        ]));
+    }
+
+    it('permission-denied failure marks the tool-result block AND event isError:true', async () => {
+      // Empty per-turn perms → the FLOW_READ-gated get_run_status is denied before
+      // its handler runs (so the null runsQuery is never touched).
+      // Permission check runs before schema validation, so any string arg works here.
+      const denySvc = makeSvc({ perms: [] });
+      toolUseThenText(AssistToolNameENUM.GET_RUN_STATUS, { flowRunId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11' });
+      const sink = fakeSink();
+      await denySvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'status' }, sink);
+
+      const trBlock = lastAssistantBlocks().find((b) => b.kind === 'tool-result');
+      expect(trBlock?.isError).toBe(true);
+      const trEvent = sink.events.find((e) => e.type === 'tool-result') as { isError?: boolean } | undefined;
+      expect(trEvent?.isError).toBe(true);
+    });
+
+    it('get_run_error success is NOT a failure and keeps its error DATA intact (regression)', async () => {
+      // A successful tool whose payload legitimately contains `error`. Proves both
+      // "success ⇒ isError falsy" and the reported bug is fixed.
+      const riMock = { getError: jest.fn().mockResolvedValue({ error: { code: 'ENGINE_VERTEX_FAILED', message: 'boom' } }) } as unknown as RunInspectorService;
+      const riSvc = makeSvc({ runInspector: riMock });
+      toolUseThenText(AssistToolNameENUM.GET_RUN_ERROR, { flowRunId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11' });
+      const sink = fakeSink();
+      await riSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'why did it fail' }, sink);
+
+      const trBlock = lastAssistantBlocks().find((b) => b.kind === 'tool-result');
+      expect(trBlock?.isError ?? false).toBe(false);                 // success, not a failure
+      expect(trBlock?.result).toEqual({ error: { code: 'ENGINE_VERTEX_FAILED', message: 'boom' } }); // data intact
+      const trEvent = sink.events.find((e) => e.type === 'tool-result') as { isError?: boolean } | undefined;
+      expect(trEvent?.isError ?? false).toBe(false);
+    });
+  });
 });
 
 // ─── outputSchema dispatch validation ────────────────────────────────────────

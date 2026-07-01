@@ -63,6 +63,15 @@ function normalizePerms(p?: PermissionENUM | PermissionENUM[]): PermissionENUM[]
 }
 
 /**
+ * Canonical FAILED-tool payload. When a tool-result block carries isError:true
+ * its `result` is always this shape, so the web/model read a stable
+ * machine-readable { error: { code, message } } regardless of failure site.
+ */
+function toToolFailure(code: string, message: string): { error: { code: string; message: string } } {
+  return { error: { code, message } };
+}
+
+/**
  * svc-04-F2: returns true when `v` is a `{variableName:'KF_VAR_...'}` or
  * `{variableName:'...'}` reference object — the canonical form the frontend
  * uses when a user picks an existing secret variable for a credential field.
@@ -1132,8 +1141,8 @@ export class AssistService {
       // Persist a synthesized tool-result so that on subsequent turns the
       // replay of this assistant message satisfies Anthropic's pairing
       // rule (every tool_use must be followed by a tool_result).
-      blocks.push({ kind: 'tool-result', callId: tu.id, result: { error: err } });
-      return { kind: 'result', content: JSON.stringify({ error: err }) };
+      blocks.push({ kind: 'tool-result', callId: tu.id, result: toToolFailure('unknown_tool', err), isError: true });
+      return { kind: 'result', content: JSON.stringify(toToolFailure('unknown_tool', err)) };
     }
     // Per-tool RBAC gate: tools call svc services directly, bypassing the
     // controller @RequirePermissions guard. We enforce `requiredPermissions`
@@ -1147,9 +1156,9 @@ export class AssistService {
       // `code` gives the model AND the web client a stable, machine-readable
       // discriminant for "permission denied" they can branch on, distinct
       // from generic tool errors. Keep this shape stable.
-      const err = { error: { code: 'tool_permission_denied', message } };
-      blocks.push({ kind: 'tool-result', callId: tu.id, result: err });
-      this.stream.emitToolResult(sink, assistantMessageId, tu.id, err);
+      const err = toToolFailure('tool_permission_denied', message);
+      blocks.push({ kind: 'tool-result', callId: tu.id, result: err, isError: true });
+      this.stream.emitToolResult(sink, assistantMessageId, tu.id, err, true);
       return { kind: 'result', content: JSON.stringify(err) };
     }
     try {
@@ -1228,9 +1237,9 @@ export class AssistService {
         const assessment = assessSelfDrivenRuns(history, blocks, Date.now());
         if (isOverAutonomyCap(assessment, caps)) {
           const message = `Reached the automatic test-run limit (${caps.maxSelfDrivenRuns}) for this debugging loop without a passing run. Stop here: summarize what you changed, what still fails, and ask the user how to proceed.`;
-          const err = { error: { code: 'autonomy_cap_reached', message } };
-          blocks.push({ kind: 'tool-result', callId: tu.id, result: err });
-          this.stream.emitToolResult(sink, assistantMessageId, tu.id, err);
+          const err = toToolFailure('autonomy_cap_reached', message);
+          blocks.push({ kind: 'tool-result', callId: tu.id, result: err, isError: true });
+          this.stream.emitToolResult(sink, assistantMessageId, tu.id, err, true);
           return { kind: 'result', content: JSON.stringify(err) };
         }
       }
@@ -1245,9 +1254,9 @@ export class AssistService {
           const errMsg = `outputSchema validation failed for ${tu.name}: ${parsed2.error.message}`;
           this.logger.warn(errMsg, { toolName: tu.name });
           blocks.push({ kind: 'error', code: 'tool_output_invalid', message: errMsg });
-          blocks.push({ kind: 'tool-result', callId: tu.id, result: { error: errMsg } });
+          blocks.push({ kind: 'tool-result', callId: tu.id, result: toToolFailure('tool_output_invalid', errMsg), isError: true });
           this.stream.emitError(sink, assistantMessageId, 'tool_output_invalid', errMsg);
-          return { kind: 'result', content: JSON.stringify({ error: errMsg }) };
+          return { kind: 'result', content: JSON.stringify(toToolFailure('tool_output_invalid', errMsg)) };
         }
         result = parsed2.data;
       }
@@ -1297,8 +1306,8 @@ export class AssistService {
       // (e.g. "malformed UUID — copy-paste...") aren't buried. Bug #8.
       const message = e instanceof z.ZodError ? formatZodIssuesForModel(e) : (e as Error).message;
       blocks.push({ kind: 'error', code: 'tool_error', message });
-      blocks.push({ kind: 'tool-result', callId: tu.id, result: { error: message } });
-      return { kind: 'result', content: JSON.stringify({ error: message }) };
+      blocks.push({ kind: 'tool-result', callId: tu.id, result: toToolFailure('tool_error', message), isError: true });
+      return { kind: 'result', content: JSON.stringify(toToolFailure('tool_error', message)) };
     }
   }
 

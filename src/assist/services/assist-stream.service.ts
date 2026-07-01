@@ -17,8 +17,8 @@ export class AssistStreamService {
     sink.emit({ type: 'tool-call', messageId, callId, toolName, args });
   }
 
-  emitToolResult(sink: SseSink, messageId: string, callId: string, result: unknown): void {
-    sink.emit({ type: 'tool-result', messageId, callId, result });
+  emitToolResult(sink: SseSink, messageId: string, callId: string, result: unknown, isError = false): void {
+    sink.emit({ type: 'tool-result', messageId, callId, result, isError });
   }
 
   emitFlowSnapshot(sink: SseSink, messageId: string, graph: FlowGraph): void {
