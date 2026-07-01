@@ -1602,6 +1602,24 @@ describe('AssistService — sendUserMessage', () => {
       const trEvent = sink.events.find((e) => e.type === 'tool-result') as { isError?: boolean } | undefined;
       expect(trEvent?.isError ?? false).toBe(false);
     });
+
+    it('redacts a secret echoed inside a FAILED tool error message (handler-throw)', async () => {
+      // A tool handler that throws with a secret embedded in the message must not
+      // leak that secret into the persisted failure payload (browser reload +
+      // Anthropic replay both read this block).
+      const secret = 'sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUV0123';
+      const riMock = { getError: jest.fn().mockRejectedValue(new Error(`upstream rejected token ${secret}`)) } as unknown as RunInspectorService;
+      const riSvc = makeSvc({ runInspector: riMock });
+      toolUseThenText(AssistToolNameENUM.GET_RUN_ERROR, { flowRunId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11' });
+      const sink = fakeSink();
+      await riSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'why did it fail' }, sink);
+
+      const trBlock = lastAssistantBlocks().find((b) => b.kind === 'tool-result');
+      expect(trBlock?.isError).toBe(true);
+      const message = (trBlock?.result as { error: { message: string } }).error.message;
+      expect(message).not.toContain(secret);
+      expect(message).toContain('[REDACTED]');
+    });
   });
 });
 

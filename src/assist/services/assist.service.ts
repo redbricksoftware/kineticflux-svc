@@ -32,7 +32,7 @@ import { FlowTemplateContextService } from './flow-template-context.service.js';
 import { AssistStreamService, SseSink } from './assist-stream.service.js';
 import { ASSIST_TOOLS } from '../tools/registry.js';
 import { AssistSurface, AssistToolContext, AssistToolDefinition, AssistToolWorkingFlowData, isDeferredResult } from '../tools/types.js';
-import { looksLikeSecret, redactSecretsDeep, SECRET_REDACTION_SENTINEL } from '../tools/mutation/secret-pattern-detector.js';
+import { looksLikeSecret, redactSecretsDeep, redactSecretsFromText, SECRET_REDACTION_SENTINEL } from '../tools/mutation/secret-pattern-detector.js';
 import { buildSystemPrompt, buildOrgSystemPrompt } from '../prompts/system-prompt.template.js';
 import { AssistUserConfigService } from '../../assist-config/services/assist-user-config.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
@@ -68,7 +68,14 @@ function normalizePerms(p?: PermissionENUM | PermissionENUM[]): PermissionENUM[]
  * machine-readable { error: { code, message } } regardless of failure site.
  */
 function toToolFailure(code: string, message: string): { error: { code: string; message: string } } {
-  return { error: { code, message } };
+  // Scrub any secret-shaped token the message may echo (e.g. a tool handler that
+  // throws `invalid token sk-ant-…` with a credential the model passed as an arg).
+  // This is the single chokepoint for every failure tool-result payload —
+  // persisted to the conversation DB, SSE-emitted, and replayed to Anthropic — so
+  // no failure site can leak a credential. redactSecretsFromText scrubs inline
+  // tokens; key-based redactSecretsDeep only catches whole-value/whole-key matches
+  // and would miss a secret embedded mid-sentence in a free-text message.
+  return { error: { code, message: redactSecretsFromText(message) } };
 }
 
 /**
@@ -1252,7 +1259,10 @@ export class AssistService {
       if (tool.outputSchema && !isDeferredResult(result)) {
         const parsed2 = tool.outputSchema.safeParse(result);
         if (!parsed2.success) {
-          const errMsg = `outputSchema validation failed for ${tu.name}: ${parsed2.error.message}`;
+          // Redact once: a schema-validation message can echo a secret-shaped
+          // value from the tool's own output. Scrubbing here covers the `error`
+          // block, the emitError SSE event, and the tool-result payload.
+          const errMsg = redactSecretsFromText(`outputSchema validation failed for ${tu.name}: ${parsed2.error.message}`);
           this.logger.warn(errMsg, { toolName: tu.name });
           blocks.push({ kind: 'error', code: 'tool_output_invalid', message: errMsg });
           blocks.push({ kind: 'tool-result', callId: tu.id, result: toToolFailure('tool_output_invalid', errMsg), isError: true });
@@ -1305,7 +1315,10 @@ export class AssistService {
       // for code, useless for the model. Reformat as one human/model-
       // readable line per issue so the actionable refinement messages
       // (e.g. "malformed UUID — copy-paste...") aren't buried. Bug #8.
-      const message = e instanceof z.ZodError ? formatZodIssuesForModel(e) : (e as Error).message;
+      // Redact the shared message once so BOTH the browser-facing `error` block
+      // and the tool-result payload (via toToolFailure) are scrubbed of any secret
+      // a thrown handler error / ZodError echoed inline.
+      const message = redactSecretsFromText(e instanceof z.ZodError ? formatZodIssuesForModel(e) : (e as Error).message);
       blocks.push({ kind: 'error', code: 'tool_error', message });
       blocks.push({ kind: 'tool-result', callId: tu.id, result: toToolFailure('tool_error', message), isError: true });
       return { kind: 'result', content: JSON.stringify(toToolFailure('tool_error', message)), isError: true };
