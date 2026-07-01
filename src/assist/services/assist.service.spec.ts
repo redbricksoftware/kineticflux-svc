@@ -1,5 +1,5 @@
 import { jest as jestEsm } from '@jest/globals';
-import { ConflictException, ForbiddenException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { z } from 'zod';
 import type Anthropic from '@anthropic-ai/sdk';
 import { AssistMessageRoleENUM, AssistProviderENUM, AssistToolNameENUM, InputTypeENUM, PermissionENUM } from '@kineticflux/shared-dto';
@@ -919,6 +919,89 @@ describe('AssistService — sendUserMessage', () => {
     expect(sink.events.find((e) => e.type === 'form-prompt')).toBeTruthy();
     // FLOW_MUTATED event must also fire on suspend (canvas + listeners refresh).
     expect(events.find((e) => e.name === ASSIST_EVENTS.FLOW_MUTATED)).toBeTruthy();
+  });
+
+  it('does NOT wedge the conversation when the suspend persist throws (finalizes the form-prompt anyway)', async () => {
+    // Regression for flow 019f1ea7…: the model added a structurally-incomplete
+    // node then called request_user_input. onSuspendPersist → updateData threw
+    // (INVALID_COMPONENT_CONFIG), which — because the persist ran BEFORE the
+    // assistant-message finalize — dropped the request_user_input tool_use +
+    // form-prompt blocks. The form SSE had already been delivered, so the resumed
+    // form-submission orphaned its tool_result and every later turn 400'd. The fix
+    // makes the persist non-fatal: it must still finalize the assistant message
+    // (with the tool-call + form-prompt) and never throw out of sendUserMessage.
+    anthropicMock.messages.stream.mockReturnValueOnce(
+      asyncIterable([
+        {
+          type: 'content_block_start',
+          content_block: {
+            type: 'tool_use',
+            id: 'tu-persist-fail',
+            name: AssistToolNameENUM.REQUEST_USER_INPUT,
+            input: { fields: [{ name: 'targetPath', label: 'Target path', kind: 'text', required: true }] },
+          },
+        },
+        { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } },
+      ]),
+    );
+    const persistError = new UnprocessableEntityException({
+      message: 'Flow graph invalid',
+      errors: [{ code: 'INVALID_COMPONENT_CONFIG', nodeId: 'n1', componentId: 'core.data-mapper', field: 'config', message: 'config object is missing' }],
+    });
+    const flowsService = {
+      getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, data: { nodes: [], edges: [] }, basedOnTemplateId: null }),
+      updateData: jest.fn().mockRejectedValue(persistError),
+      publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
+    };
+    const svc2 = new AssistService(
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      eventEmitter as unknown as KFEventEmitterV2,
+      new CostCalculatorService(makeCache()),
+      new CanvasSummaryService(),
+      fakeFlowTemplateContext(),
+      new AssistStreamService(),
+      flowsService,
+      fakeTemplatesService(),
+      {} as unknown as SecretRefsServiceP,
+      {} as unknown as ComponentsServiceP,
+      {} as unknown as ComponentAIMetadataServiceP,
+      {} as unknown as ConnectorInstanceServiceP,
+      defaultOkUserResolver,
+      {} as unknown as ConnectorRegistryServiceP,
+      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      fakeUserService(AUTHORIZED_ASSIST_PERMS),
+      null as unknown as RunsEnqueueService,
+      null as unknown as RunsQueryService,
+      null as unknown as RunsRerunService,
+      null as unknown as RunsCancelService,
+      null as unknown as RunInspectorService,
+      fakeAssistUndoService(),
+      fakeAssistCompaction(),
+      nullOrgConfigRead,
+    );
+    spyBuildClient(svc2, anthropicMock);
+    const sink = fakeSink();
+
+    // MUST NOT throw a dispatch_error — the conversation stays alive.
+    await expect(svc2.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'upload to sftp' }, sink)).resolves.toBeUndefined();
+
+    // The persist was attempted and failed…
+    expect(flowsService.updateData).toHaveBeenCalledTimes(1);
+    // …yet the assistant message was STILL finalized with the tool-call +
+    // form-prompt blocks (so the resumed form-submission pairs its tool_result).
+    const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+    const persistedBlocks = (assistantMsg?.blocks ?? []) as Array<{ kind: string; toolName?: string; code?: string }>;
+    expect(persistedBlocks.find((b) => b.kind === 'tool-call' && b.toolName === AssistToolNameENUM.REQUEST_USER_INPUT)).toBeTruthy();
+    expect(persistedBlocks.find((b) => b.kind === 'form-prompt')).toBeTruthy();
+    // A user-visible error block records why the flow didn't save.
+    expect(persistedBlocks.find((b) => b.kind === 'error' && b.code === 'flow_persist_failed')).toBeTruthy();
+    // The form still reaches the browser and the stream closes cleanly.
+    expect(sink.events.find((e) => e.type === 'form-prompt')).toBeTruthy();
+    expect(sink.events.find((e) => e.type === 'error' && (e as { code?: string }).code === 'flow_persist_failed')).toBeTruthy();
+    expect(sink.events.at(-1)?.type).toBe('done');
   });
 
   it('pushes the signing secret out-of-band (SSE) and records a plaintext-free block', async () => {

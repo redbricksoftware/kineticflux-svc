@@ -1,8 +1,17 @@
 import { z } from 'zod';
-import { AssistToolNameENUM, FlowNode, PermissionENUM, uuidv7 } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, FlowNode, PermissionENUM, createDefaultDataMapperConfig, uuidv7 } from '@kineticflux/shared-dto';
 import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto/components/component-node.dto';
 import { AssistToolDefinition } from '../types.js';
 import { deepScanForSecret } from './secret-pattern-detector.js';
+
+// Components whose node.data.config is a required structured object at flow-graph
+// STRUCTURE validation time. Adding one without a config yields an un-persistable
+// draft (INVALID_COMPONENT_CONFIG), which breaks Assist mid-build when it pauses
+// for user input before authoring the config. Seed a valid default so the node is
+// persistable the moment it is created; the model fills real values later via
+// set_field_value. Keyed by componentId → default-config factory (fresh object
+// per call — never a shared singleton).
+const DEFAULT_CONFIG_BY_COMPONENT_ID: ReadonlyMap<string, () => object> = new Map<string, () => object>([['core.data-mapper', createDefaultDataMapperConfig]]);
 
 const Input = z
   .object({
@@ -37,11 +46,19 @@ export const addNodeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<ty
         throw new Error('initialConfig contains a secret-shaped value. Use request_user_input to obtain secrets from the user instead of placing them directly in the flow graph.');
       }
       const id = uuidv7();
+      const data: Record<string, unknown> = { componentId: args.componentId, ...(args.initialConfig ?? {}) };
+      // Seed a structurally-valid default config for structured-config components
+      // (e.g. core.data-mapper) unless the caller already supplied one via
+      // initialConfig — an explicit config always wins.
+      const defaultConfigFor = DEFAULT_CONFIG_BY_COMPONENT_ID.get(args.componentId);
+      if (defaultConfigFor && data.config === undefined) {
+        data.config = defaultConfigFor();
+      }
       const node: FlowNode = {
         id,
         type: COMPONENT_NODE_TYPE,
         position: args.position,
-        data: { componentId: args.componentId, ...(args.initialConfig ?? {}) },
+        data,
       };
       ctx.workingFlowData!.nodes.push(node);
       return { vertexId: id };

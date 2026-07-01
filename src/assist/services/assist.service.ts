@@ -51,7 +51,7 @@ import { stableGraphHash } from './stable-graph-hash.js';
 import { fixRebindsConnectorInstance, fixTargetsSecretField } from '../tools/mutation/apply-set-field.js';
 import { AssistUndoService } from './assist-undo.service.js';
 import { AssistCompactionService } from './assist-compaction.service.js';
-import { repairOrphanedToolUses } from './anthropic-message-repair.js';
+import { dropOrphanedToolResults, repairOrphanedToolUses } from './anthropic-message-repair.js';
 import type { TriggerSecretReveal } from '../../flows/services/flow.service.js';
 
 /**
@@ -90,6 +90,27 @@ function isVariableNameRef(v: unknown): boolean {
   const obj = v as Record<string, unknown>;
   const keys = Object.keys(obj);
   return keys.length === 1 && keys[0] === 'variableName' && typeof obj.variableName === 'string';
+}
+
+/**
+ * Build a concise, user-facing message from a working-flow persist failure
+ * (used by persistFlowSafely). For an UnprocessableEntityException from the flow
+ * graph validator ({ message, errors }) summarize the first few error codes so
+ * the user sees WHY the draft couldn't save; otherwise a generic transient line.
+ * Only codes/componentIds are surfaced — never input values or {variable} refs
+ * (mirrors persistWorkingFlow's log-hygiene catch).
+ */
+function describeFlowPersistError(e: unknown): string {
+  const errors = (e as { response?: { errors?: Array<{ code?: string; componentId?: string }> } })?.response?.errors;
+  if (Array.isArray(errors) && errors.length > 0) {
+    const summary = errors
+      .slice(0, 3)
+      .map((er) => (er.componentId ? `${er.code ?? 'error'} (${er.componentId})` : (er.code ?? 'error')))
+      .join(', ');
+    const more = errors.length > 3 ? ` (+${errors.length - 3} more)` : '';
+    return `I couldn't save the flow — it isn't valid yet: ${summary}${more}. Your in-progress changes are kept; ask me to fix them or adjust on the canvas.`;
+  }
+  return "I couldn't save the flow just now (a transient error). Your latest changes may not have persisted — try again in a moment.";
 }
 
 const MAX_DISPATCH_LOOPS = 16; // safety cap on tool-call back-and-forth per turn (16 lets an autonomous fix loop run its full run-cap; the F0 cap + token budget remain the real bounds)
@@ -764,7 +785,9 @@ export class AssistService {
           if (outcome.kind === 'result') {
             // FLOW only: persist a confirmed mutation tool's graph (no-op / absent
             // on the ORG surface, whose operate tools touch no working graph).
-            await onConfirmResumePersist?.(suspended);
+            // Non-fatal: a persist failure here must not throw out of the turn
+            // before the dispatch loop finalizes the assistant message.
+            await this.persistFlowSafely(onConfirmResumePersist && (() => onConfirmResumePersist(suspended)), blocks, sink, assistantMsg.id);
             pendingMessages = [
               ...pendingMessages,
               {
@@ -779,13 +802,19 @@ export class AssistService {
       for (let loop = 0; loop < MAX_DISPATCH_LOOPS; loop++) {
         this.logger.log(`runTurn[${surface}]: anthropic stream iter=${loop} pendingMessages=${pendingMessages.length}`);
         const systemContent = resolved.provider === AssistProviderENUM.OLLAMA ? ([{ type: 'text', text: systemPrompt }] as never) : ([{ type: 'text', text: systemPrompt, cache_control: { type: 'ephemeral' } }] as never);
-        // Defense-in-depth: backstop any tool_use left without a tool_result
-        // (e.g. a failed result write or an abandoned suspend) so a broken pairing
-        // degrades gracefully — the model is told the action didn't complete —
-        // instead of 400ing every turn and permanently wedging the conversation.
-        // Applied here (the send boundary, after the resume pre-step has paired
-        // any legitimately-suspended call) so well-formed turns are untouched.
-        const messagesToSend = repairOrphanedToolUses(pendingMessages);
+        // Defense-in-depth: backstop broken tool_use ↔ tool_result pairings in
+        // BOTH directions so a wedge degrades gracefully instead of 400ing every
+        // turn and permanently un-sending the conversation. Applied here (the
+        // send boundary, after the resume pre-step has paired any legitimately-
+        // suspended call) so well-formed turns are untouched.
+        //   1. dropOrphanedToolResults: remove a tool_result whose tool_use was
+        //      never persisted (e.g. an errored suspend-persist skipped the
+        //      assistant-message finalize) — else Anthropic 400s with "unexpected
+        //      tool_use_id found in tool_result blocks".
+        //   2. repairOrphanedToolUses: synthesize a placeholder result for any
+        //      tool_use left without one, telling the model the action didn't
+        //      complete. Runs second so a dropped orphan can't leave a dangling use.
+        const messagesToSend = repairOrphanedToolUses(dropOrphanedToolResults(pendingMessages));
         const stream = anthropic.messages.stream(
           {
             model: resolved.modelId,
@@ -937,7 +966,11 @@ export class AssistService {
             // is hidden until the next completed turn. Do not "fix" this into a
             // capture call: it would offer undo for a half-finished turn.
             // FLOW only: persist the working graph before the pause (ORG omits).
-            await onSuspendPersist?.();
+            // MUST be non-fatal: the form SSE has already been delivered, so a
+            // persist throw here must NOT skip the finalize below — otherwise the
+            // request_user_input tool_use + form-prompt blocks are never stored and
+            // the resumed form-submission orphans its tool_result → permanent 400.
+            await this.persistFlowSafely(onSuspendPersist, blocks, sink, assistantMsg.id);
             await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
             return;
           }
@@ -977,7 +1010,10 @@ export class AssistService {
 
       // FLOW only: end-of-turn working-graph tail (unwired-flow lint + persist +
       // undo snapshot). The ORG surface has no working graph, so it omits this.
-      await onEndOfTurn?.(blocks);
+      // Non-fatal: a failed end-of-turn persist must not skip the finalize below
+      // (which would lose the whole assistant message from history) — surface it
+      // as an error block instead and still close the turn cleanly.
+      await this.persistFlowSafely(onEndOfTurn && (() => onEndOfTurn(blocks)), blocks, sink, assistantMsg.id);
       await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
     } finally {
       // ASMISC-2-GAP2: free the pre-turn reservation now that the turn has
@@ -998,6 +1034,30 @@ export class AssistService {
       } catch (releaseErr) {
         this.logger.warn(`runTurn[${surface}]: budget release failed orgId=${orgId} reservationId=${budgetReservationId ?? 'null'} err=${String(releaseErr)} — reservation will expire via TTL`);
       }
+    }
+  }
+
+  /**
+   * Run a working-flow persist step (suspend / confirm-resume / end-of-turn) so a
+   * failure can NEVER wedge the turn. These persists run BEFORE the assistant
+   * message is finalized; letting one throw would skip finalizeAssistantMessage,
+   * so the assistant's tool_use / form-prompt blocks are never stored — yet on a
+   * suspend the form SSE was already delivered. The resumed form-submission would
+   * then orphan its tool_result and every later turn 400s ("unexpected
+   * tool_use_id found in tool_result blocks"), permanently un-sending the
+   * conversation. Instead we convert the failure into a user-visible error block +
+   * SSE error and let the turn finalize normally. The flow simply isn't saved this
+   * turn (the model can retry once the user answers); the conversation stays alive.
+   */
+  private async persistFlowSafely(persist: (() => Promise<unknown>) | undefined, blocks: AssistMessageBlock[], sink: SseSink, messageId: string): Promise<void> {
+    if (!persist) return;
+    try {
+      await persist();
+    } catch (e) {
+      const message = describeFlowPersistError(e);
+      this.logger.error(`persistFlowSafely: working-flow persist failed (non-fatal — turn continues): ${message}`, (e as Error)?.stack);
+      blocks.push({ kind: 'error', code: 'flow_persist_failed', message });
+      this.stream.emitError(sink, messageId, 'flow_persist_failed', message);
     }
   }
 

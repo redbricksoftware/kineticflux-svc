@@ -1,9 +1,13 @@
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
+import { DataMapperConfigDTO } from '@kineticflux/shared-dto';
 import { addNodeTool, unknownComponentError } from '../add-node.tool.js';
 import type { AssistToolContext } from '../../types.js';
 
 const MANIFESTS = [
   { componentId: 'http_request', displayName: 'HTTP Request' },
   { componentId: 'slack.send_message', displayName: 'Slack: Send Message' },
+  { componentId: 'core.data-mapper', displayName: 'Data Mapper' },
 ];
 
 function buildCtx(overrides?: Partial<AssistToolContext>): AssistToolContext {
@@ -67,6 +71,45 @@ describe('addNodeTool', () => {
     const result = out as { vertexId: string };
     expect(result.vertexId).toBeTruthy();
     expect(ctx.workingFlowData!.nodes).toHaveLength(1);
+  });
+
+  // A core.data-mapper vertex requires a structurally-valid DataMapperConfigDTO
+  // on node.data.config or the flow-graph STRUCTURE validator rejects it
+  // ("config object is missing"). This broke Assist mid-build: it adds the node,
+  // then pauses for user input BEFORE authoring mappings, and the suspend-persist
+  // rejected the partial draft. add_node must seed a valid empty config so the
+  // node is persistable the moment it is created.
+  it('seeds a structurally-valid default config when adding a core.data-mapper node', async () => {
+    const ctx = buildCtx();
+    await addNodeTool.handler({ componentId: 'core.data-mapper', position: { x: 0, y: 0 } }, ctx);
+    const node = ctx.workingFlowData!.nodes[0] as { data: Record<string, unknown> };
+    expect(node.data.config).toBeDefined();
+    const errors = validateSync(plainToInstance(DataMapperConfigDTO, node.data.config), { stopAtFirstError: false });
+    expect(errors).toEqual([]);
+  });
+
+  it('does NOT overwrite an explicit config passed via initialConfig for a data-mapper', async () => {
+    const ctx = buildCtx();
+    const explicit = {
+      mode: 'manual',
+      source: { kind: 'sample', data: null, inferred: { kind: 'object', optional: false, fields: {} } },
+      target: { kind: 'manual', inferred: { kind: 'object', optional: false, fields: {} } },
+      mappings: [{ id: 'm1' }],
+      dynamicFields: [],
+      outputMode: 'wrapInArray',
+      errorMode: 'fail',
+      cacheMode: 'always',
+    };
+    await addNodeTool.handler({ componentId: 'core.data-mapper', position: { x: 0, y: 0 }, initialConfig: { config: explicit } }, ctx);
+    const node = ctx.workingFlowData!.nodes[0] as { data: Record<string, unknown> };
+    expect((node.data.config as { outputMode: string }).outputMode).toBe('wrapInArray');
+  });
+
+  it('does NOT seed a config for a non-data-mapper component', async () => {
+    const ctx = buildCtx();
+    await addNodeTool.handler({ componentId: 'http_request', position: { x: 0, y: 0 } }, ctx);
+    const node = ctx.workingFlowData!.nodes[0] as { data: Record<string, unknown> };
+    expect(node.data.config).toBeUndefined();
   });
 });
 

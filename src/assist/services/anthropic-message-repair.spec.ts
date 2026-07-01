@@ -1,12 +1,10 @@
-import { repairOrphanedToolUses } from './anthropic-message-repair.js';
+import { dropOrphanedToolResults, repairOrphanedToolUses } from './anthropic-message-repair.js';
 
 type Msg = { role: string; content: unknown };
 
 function toolResultIds(content: unknown): string[] {
   if (!Array.isArray(content)) return [];
-  return content
-    .filter((b): b is { type: string; tool_use_id: string } => typeof b === 'object' && b !== null && (b as { type?: unknown }).type === 'tool_result')
-    .map((b) => b.tool_use_id);
+  return content.filter((b): b is { type: string; tool_use_id: string } => typeof b === 'object' && b !== null && (b as { type?: unknown }).type === 'tool_result').map((b) => b.tool_use_id);
 }
 
 describe('repairOrphanedToolUses', () => {
@@ -26,7 +24,13 @@ describe('repairOrphanedToolUses', () => {
   it('synthesizes a tool_result when the next message is a plain user text turn (the wedge case)', () => {
     const input: Msg[] = [
       { role: 'user', content: 'set up my API key' },
-      { role: 'assistant', content: [{ type: 'text', text: 'sure' }, { type: 'tool_use', id: 'toolu_orphan', name: 'request_user_input', input: {} }] },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: 'sure' },
+          { type: 'tool_use', id: 'toolu_orphan', name: 'request_user_input', input: {} },
+        ],
+      },
       { role: 'user', content: 'actually never mind, do something else' },
     ];
 
@@ -53,7 +57,13 @@ describe('repairOrphanedToolUses', () => {
 
   it('fills only the missing tool_result when the next user turn covers some but not all tool_uses', () => {
     const input: Msg[] = [
-      { role: 'assistant', content: [{ type: 'tool_use', id: 'a', name: 'foo', input: {} }, { type: 'tool_use', id: 'b', name: 'bar', input: {} }] },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'tool_use', id: 'a', name: 'foo', input: {} },
+          { type: 'tool_use', id: 'b', name: 'bar', input: {} },
+        ],
+      },
       { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'a', content: 'ra' }] },
     ];
 
@@ -78,6 +88,71 @@ describe('repairOrphanedToolUses', () => {
     const input: Msg[] = [{ role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_x', name: 'foo', input: {} }] }];
 
     repairOrphanedToolUses(input);
+
+    expect(input).toHaveLength(1);
+  });
+});
+
+describe('dropOrphanedToolResults', () => {
+  it('drops a tool_result whose tool_use exists nowhere and removes the emptied user turn', () => {
+    // The exact wedge from flow 019f1ea7…: the assistant turn that held the
+    // request_user_input tool_use was never persisted (an errored suspend-persist
+    // skipped finalize), so the following form-submission tool_result is orphaned.
+    const input: Msg[] = [
+      { role: 'user', content: 'build me a flow' },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_ghost', content: '{"answer":"x"}' }] },
+    ];
+
+    const out = dropOrphanedToolResults(input);
+
+    expect(out).toHaveLength(1);
+    expect(out[0]).toEqual({ role: 'user', content: 'build me a flow' });
+  });
+
+  it('keeps a tool_result that has a matching tool_use somewhere in the list', () => {
+    const input: Msg[] = [
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_1', name: 'foo', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'done' }] },
+    ];
+
+    const out = dropOrphanedToolResults(input);
+
+    expect(out).toEqual(input);
+  });
+
+  it('drops only the orphaned tool_result and preserves other blocks (turn survives)', () => {
+    const input: Msg[] = [
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_real', name: 'foo', input: {} }] },
+      {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 'toolu_real', content: 'ok' },
+          { type: 'tool_result', tool_use_id: 'toolu_ghost', content: 'orphan' },
+        ],
+      },
+    ];
+
+    const out = dropOrphanedToolResults(input);
+
+    expect(out).toHaveLength(2);
+    expect(toolResultIds(out[1].content)).toEqual(['toolu_real']);
+  });
+
+  it('is a no-op for a conversation with no tool_result blocks', () => {
+    const input: Msg[] = [
+      { role: 'user', content: 'hello' },
+      { role: 'assistant', content: [{ type: 'text', text: 'hi' }] },
+    ];
+
+    const out = dropOrphanedToolResults(input);
+
+    expect(out).toEqual(input);
+  });
+
+  it('does not mutate the input array', () => {
+    const input: Msg[] = [{ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_ghost', content: 'x' }] }];
+
+    dropOrphanedToolResults(input);
 
     expect(input).toHaveLength(1);
   });
