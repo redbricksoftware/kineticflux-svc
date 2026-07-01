@@ -1011,8 +1011,11 @@ export class AssistService {
         },
       ]);
       // Echo the confirmation decision for transcript continuity (same SSE event
-      // the web client renders for form submissions).
-      this.stream.emitFormSubmission(sink, conversationId, body.formSubmission.callId, confirmation);
+      // the web client renders for form submissions). messageId MUST be the
+      // persisted TOOL-message id, NOT the conversationId — the web keys the
+      // streamed block (and any secret-from-form POST that follows in the same
+      // resumed stream) off this id, and a conversationId here poisons that lookup.
+      this.stream.emitFormSubmission(sink, persisted.id, body.formSubmission.callId, confirmation);
       return persisted;
     }
     if (body.formSubmission) {
@@ -1031,7 +1034,12 @@ export class AssistService {
           values: redactedValues,
         },
       ]);
-      this.stream.emitFormSubmission(sink, conversationId, body.formSubmission.callId, redactedValues);
+      // messageId MUST be the persisted TOOL-message id, NOT the conversationId
+      // (see the confirmation branch above) — otherwise the web attaches this
+      // echo (the FIRST event of a resumed stream) to a phantom message id, and
+      // because ensureInflight sticks to that id, the FOLLOWING credential
+      // form-prompt inherits it and every secret-from-form POST 404s.
+      this.stream.emitFormSubmission(sink, persisted.id, body.formSubmission.callId, redactedValues);
       return persisted;
     }
     throw new BadRequestException('text or formSubmission required');

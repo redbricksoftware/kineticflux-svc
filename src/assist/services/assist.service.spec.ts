@@ -1153,6 +1153,42 @@ describe('AssistService — sendUserMessage', () => {
       expect(echo!.values.apiKey).toBe('[REDACTED]');
     });
 
+    it('keys the form-submission echo by the persisted TOOL message id, NOT the conversationId', async () => {
+      // Regression: a resume emits this echo as the FIRST event of the stream. The
+      // web's ensureInflight sticks to that first messageId, so if it is the
+      // conversationId, the FOLLOWING credential form-prompt inherits it and every
+      // secret-from-form POST 404s ("message not found"). The echo MUST carry the
+      // persisted TOOL-message id.
+      anthropicMock.messages.stream.mockReturnValueOnce(
+        asyncIterable([
+          {
+            type: 'content_block_start',
+            content_block: { type: 'tool_use', id: 'tu-echo-1', name: AssistToolNameENUM.REQUEST_USER_INPUT, input: { fields: [{ name: 'label', label: 'Label', kind: 'text', required: false }] } },
+          },
+          { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+        ]),
+      );
+      const sink1 = fakeSink();
+      await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'ask me' }, sink1);
+      const fp = sink1.events.find((e) => e.type === 'form-prompt') as { callId: string } | undefined;
+
+      anthropicMock.messages.stream.mockReturnValueOnce(
+        asyncIterable([
+          { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Done' } },
+          { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 3 } },
+        ]),
+      );
+      const sink2 = fakeSink();
+      await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { formSubmission: { callId: fp!.callId, values: { label: 'hi' } } }, sink2);
+
+      const echo = sink2.events.find((e) => e.type === 'form-submission') as { messageId: string } | undefined;
+      const toolMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.TOOL && (m.blocks as Array<{ kind: string }>).some((b) => b.kind === 'form-submission'));
+      expect(toolMsg).toBeDefined();
+      expect(echo!.messageId).toBe(toolMsg!.id);
+      // And it must NOT be a conversation id (the bug).
+      expect(repos.conversations.some((c) => c.id === echo!.messageId)).toBe(false);
+    });
+
     // ASMISC-15: a LONG but NON-SECRET free-text answer must survive — the old
     // 32-char threshold would have over-redacted it.
     it('passes through a >32-char NON-secret free-text answer (no over-redaction)', async () => {
