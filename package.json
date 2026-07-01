@@ -1,6 +1,6 @@
 {
   "name": "svc",
-  "version": "0.0.480",
+  "version": "0.0.481",
   "description": "",
   "author": "",
   "private": true,
@@ -11,7 +11,7 @@
     "build": "nest build",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
     "start": "nest start",
-    "start:dev": "OTEL_ENABLED=true NODE_OPTIONS=\"--import ./dist/instrument.js\" nest start --watch",
+    "start:dev": "NODE_OPTIONS=\"--import ./dist/instrument.js\" nest start --watch",
     "start:debug": "nest start --debug --watch",
     "start:prod": "node --import ./dist/instrument.js dist/main.js",
     "lint": "eslint \"{src,test}/**/*.ts\"",
