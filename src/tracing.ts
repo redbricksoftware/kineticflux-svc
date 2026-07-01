@@ -5,6 +5,7 @@ import { OTLPMetricExporter } from '@opentelemetry/exporter-metrics-otlp-grpc';
 import { PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { SEMRESATTRS_SERVICE_NAME } from '@opentelemetry/semantic-conventions';
+import { OTLP_TIMEOUT_MS, createOtelShutdownHandler } from './otel-shutdown.js';
 
 export function initTracing(serviceName: string): void {
   if (process.env.OTEL_ENABLED !== 'true') return;
@@ -15,16 +16,15 @@ export function initTracing(serviceName: string): void {
     resource: resourceFromAttributes({
       [SEMRESATTRS_SERVICE_NAME]: serviceName,
     }),
-    traceExporter: new OTLPTraceExporter({ url: endpoint }),
+    traceExporter: new OTLPTraceExporter({ url: endpoint, timeoutMillis: OTLP_TIMEOUT_MS }),
     metricReader: new PeriodicExportingMetricReader({
-      exporter: new OTLPMetricExporter({ url: endpoint }),
+      exporter: new OTLPMetricExporter({ url: endpoint, timeoutMillis: OTLP_TIMEOUT_MS }),
       exportIntervalMillis: 60_000,
     }),
     instrumentations: [getNodeAutoInstrumentations()],
   });
 
-  // svc-35-F5: guard start() against init failures and register a SIGTERM
-  // handler to force-flush buffered spans/metrics before pod drain.
+  // svc-35-F5: guard start() against init failures.
   try {
     sdk.start();
   } catch (err) {
@@ -32,9 +32,11 @@ export function initTracing(serviceName: string): void {
     return;
   }
 
-  process.on('SIGTERM', () => {
-    sdk.shutdown().catch((err) => {
-      console.warn('[tracing] OTEL SDK shutdown failed', err);
-    });
-  });
+  // Flush buffered spans/metrics before the process exits. Deduped across BOTH
+  // signals (a `--watch` restart can re-deliver SIGTERM — the cause of the
+  // duplicate "shutdown failed" logs). We do NOT call process.exit — Nest's
+  // shutdown hooks own termination; this only flushes.
+  const handler = createOtelShutdownHandler(() => sdk.shutdown());
+  process.once('SIGTERM', handler);
+  process.once('SIGINT', handler);
 }
