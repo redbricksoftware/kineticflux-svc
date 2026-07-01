@@ -15,11 +15,12 @@ function makeFormPromptBlock(callId: string, fields: Array<{ name: string; kind:
   };
 }
 
-// A persisted form-submission block records WHICH field(s) were submitted under
-// this callId in its `values` map. The replay guard is keyed on
-// (callId, fieldName), so the field name must be present for the guard to fire.
-function makeFormSubmissionBlock(callId: string, fieldName?: string) {
-  return { kind: 'form-submission', callId, values: fieldName ? { [fieldName]: '[redacted]' } : {} };
+// A persisted form-submission block records the field's variableName (a
+// non-secret reference) under its `values` map. The idempotency guard returns
+// that ref on a same-field resubmit; a legacy '[redacted]' block carries no
+// recoverable ref and still 409s.
+function makeFormSubmissionBlock(callId: string, fieldName?: string, ref = 'KF_VAR_existing_ref') {
+  return { kind: 'form-submission', callId, values: fieldName ? { [fieldName]: ref } : {} };
 }
 
 function makeMsgRepoRead(message: unknown) {
@@ -168,10 +169,24 @@ describe('SecretFromFormService', () => {
   });
 
   describe('replay protection', () => {
-    it('throws ConflictException when the SAME field under the same callId was already submitted', async () => {
-      const msg = defaultMessage([makeFormPromptBlock(CALL_ID, [{ name: 'apiKey', kind: 'secret' }]), makeFormSubmissionBlock(CALL_ID, 'apiKey')]);
-      const { svc } = makeService(msg, defaultConversation());
+    it('idempotently returns the existing variableName when the SAME field was already submitted (no re-mint)', async () => {
+      const msg = defaultMessage([
+        makeFormPromptBlock(CALL_ID, [{ name: 'apiKey', kind: 'secret' }]),
+        makeFormSubmissionBlock(CALL_ID, 'apiKey', 'KF_VAR_prior_ref'),
+      ]);
+      const { svc, secretRefs } = makeService(msg, defaultConversation());
+      await expect(svc.create(ORG_ID, FLOW_ID, 'user-1', validBody)).resolves.toEqual({ variableName: 'KF_VAR_prior_ref' });
+      expect(secretRefs.createFromForm).not.toHaveBeenCalled();
+    });
+
+    it('throws ConflictException for a legacy form-submission block with no recoverable ref ([redacted])', async () => {
+      const msg = defaultMessage([
+        makeFormPromptBlock(CALL_ID, [{ name: 'apiKey', kind: 'secret' }]),
+        makeFormSubmissionBlock(CALL_ID, 'apiKey', '[redacted]'),
+      ]);
+      const { svc, secretRefs } = makeService(msg, defaultConversation());
       await expect(svc.create(ORG_ID, FLOW_ID, 'user-1', validBody)).rejects.toThrow(ConflictException);
+      expect(secretRefs.createFromForm).not.toHaveBeenCalled();
     });
 
     // svc-37-F2: a single form (one callId) can carry multiple secret fields —
@@ -200,6 +215,12 @@ describe('SecretFromFormService', () => {
       // SB-6: the write goes through createQueryBuilder (parameterized), not .update().
       expect(msgWrite.createQueryBuilder).toHaveBeenCalled();
       expect(msgWrite._qb.execute).toHaveBeenCalled();
+      // The variableName is stored (as a bound param, SB-6) so a later resubmit
+      // can idempotently return it.
+      expect(msgWrite._qb._params).toMatchObject({ variableName: 'KF_VAR_my_key_xyz' });
+      const setArg = msgWrite._qb.set.mock.calls[0][0] as Record<string, unknown>;
+      const blocksExpr = (setArg['blocks'] as () => string)();
+      expect(blocksExpr).toContain(':variableName');
     });
 
     // The durable-write UPDATE targets the tenant-scoped `assist_messages` table,
@@ -241,13 +262,6 @@ describe('SecretFromFormService', () => {
       const blocksExpr = (setArg['blocks'] as () => string)();
       expect(blocksExpr).toContain(':fieldName');
       expect(blocksExpr).not.toContain(maliciousFieldName);
-    });
-
-    it('svc-37-F1: does NOT call secretRefs.createFromForm when replay block already present', async () => {
-      const msg = defaultMessage([makeFormPromptBlock(CALL_ID, [{ name: 'apiKey', kind: 'secret' }]), makeFormSubmissionBlock(CALL_ID, 'apiKey')]);
-      const { svc, secretRefs } = makeService(msg, defaultConversation());
-      await expect(svc.create(ORG_ID, FLOW_ID, 'user-1', validBody)).rejects.toThrow(ConflictException);
-      expect(secretRefs.createFromForm).not.toHaveBeenCalled();
     });
   });
 

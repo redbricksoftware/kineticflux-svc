@@ -55,27 +55,32 @@ export class SecretFromFormService {
       throw new NotFoundException('form-prompt block not found for the given callId');
     }
 
-    // 4. Replay guard — keyed on (callId, fieldName), NOT callId alone.
+    // 4. Idempotency / replay guard, keyed on (callId, fieldName).
     //
     // svc-37-F2: a single form (one callId) can carry multiple secret fields —
-    // the ADP credentials form has four (clientId, clientSecret, mTLS cert, mTLS
-    // key). The frontend POSTs each secret field as its own request sharing the
-    // callId, so a callId-only guard would 409 every field after the first and
-    // the form could never submit. We therefore reject only a re-submission of
-    // the SAME field: a prior form-submission block whose values map already
-    // carries this fieldName (step 5 below persists exactly that shape).
+    // the ADP credentials form has four. The frontend POSTs each secret field as
+    // its own request sharing the callId, and retries / page reloads re-POST
+    // fields that already saved. To make the form un-wedgeable we return the
+    // existing reference idempotently instead of 409'ing.
     //
-    // svc-37-F1: the guard reads the blocks from the same row we just loaded.
-    // To make it durable against double-submits, step 5 appends a form-submission
-    // block atomically after the secret is created, so a replay of the same field
-    // will find the block and 409.  Without that write the guard is in-memory only.
-    const alreadySubmitted = message.blocks.some(
+    // The durable form-submission block (step 6) stores the field's variableName
+    // in its `values` map. If a block for this (callId, fieldName) exists AND
+    // carries a usable ref, return it — no re-mint, the incoming secretValue is
+    // ignored (secrets are write-once per callId). Legacy blocks written before
+    // this change stored the literal '[redacted]' placeholder and carry no
+    // recoverable ref → 409 as before, so a pre-change half-submitted form is
+    // restarted rather than silently minting a duplicate secret.
+    const priorSubmission = message.blocks.find(
       (b) =>
         b.kind === 'form-submission' &&
         (b as { kind: 'form-submission'; callId: string }).callId === body.callId &&
         Object.prototype.hasOwnProperty.call((b as { values?: Record<string, unknown> }).values ?? {}, body.fieldName),
-    );
-    if (alreadySubmitted) {
+    ) as { values?: Record<string, unknown> } | undefined;
+    if (priorSubmission) {
+      const priorRef = priorSubmission.values?.[body.fieldName];
+      if (typeof priorRef === 'string' && priorRef.length > 0 && priorRef !== '[redacted]') {
+        return { variableName: priorRef };
+      }
       throw new ConflictException('this field has already been submitted for this callId');
     }
 
@@ -91,13 +96,14 @@ export class SecretFromFormService {
     const { variableName, secretRefId } = await this.secretRefs.createFromForm(orgId, flowId, actorUserId, body.secretValue, body.displayName);
 
     // 6. svc-37-F1: persist a form-submission block so the replay guard is
-    //    durable — a second POST with the same (messageId, callId) will find
-    //    this block and 409.  Without this write two sequential real requests
-    //    both pass the in-memory check in step 4 above and mint two SecretRefs.
-    //    We append inside an atomic update expression to minimise race risk.
+    //    durable — a second POST with the same (messageId, callId, fieldName)
+    //    will find this block and idempotently return the stored variableName
+    //    (step 4) instead of re-minting. We append inside an atomic update
+    //    expression to minimise race risk.
     //
-    //    SB-6: callId and fieldName are bound as query parameters, never
-    //    interpolated, to prevent SQL injection via a prompt-injected field name.
+    //    SB-6: callId, fieldName, and variableName are bound as query
+    //    parameters, never interpolated, to prevent SQL injection via a
+    //    prompt-injected field name.
     //
     //    The WHERE clause MUST carry an organizationId predicate: assist_messages
     //    is tenant-scoped, so a PK-only WHERE trips the dev MissingOrgFilterError
@@ -111,11 +117,11 @@ export class SecretFromFormService {
       .update(AssistMessage)
       .set({
         blocks: () =>
-          `blocks || jsonb_build_array(jsonb_build_object('kind', 'form-submission', 'callId', :callId::text, 'values', jsonb_build_object(:fieldName::text, '[redacted]')))`,
+          `blocks || jsonb_build_array(jsonb_build_object('kind', 'form-submission', 'callId', :callId::text, 'values', jsonb_build_object(:fieldName::text, :variableName::text)))`,
       })
       .where('id = :id', { id: message.id })
       .andWhere('"organizationId" = :orgId', { orgId })
-      .setParameters({ callId: body.callId, fieldName: body.fieldName })
+      .setParameters({ callId: body.callId, fieldName: body.fieldName, variableName })
       .execute();
 
     this.events.emit(ASSIST_EVENTS.SECRET_CREATED_FROM_FORM, {
