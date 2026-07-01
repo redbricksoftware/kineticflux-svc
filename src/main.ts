@@ -23,6 +23,7 @@ import { assertDbProductionConfig } from './db/dbStartupAssertions.js';
 import { assertMailProductionConfig } from './mail/mailStartupAssertions.js';
 import { isProductionLike } from '@kineticflux/shared-dto/env/isProductionLike';
 import { assertVaultProductionConfig, logVaultAuthMethod } from './secretRefs/services/vaultStartupAssertions.js';
+import { installProcessGuards } from './process-guards.js';
 
 /**
  * Refuse to boot in production OR staging if REDIS_URL appears to be
@@ -269,6 +270,11 @@ async function bootstrap() {
   app.enableShutdownHooks();
   await app.listen(process.env.PORT ?? 3000);
 }
+// Funnel any unhandled rejection / uncaught exception (e.g. a stray OTLP
+// exporter promise) through a single one-line log + exit(1) instead of Node's
+// default multi-line crash, so the orchestrator restarts cleanly.
+installProcessGuards();
+
 // M2: a rejected bootstrap() would otherwise become an unhandled promise
 // rejection and (depending on Node flags) leave a half-initialized process
 // limping. Fail loud and exit non-zero so the orchestrator restarts us.
