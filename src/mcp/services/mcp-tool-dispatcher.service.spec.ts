@@ -291,6 +291,28 @@ describe('McpToolDispatcher', () => {
     expect(audit.calls[0]).toMatchObject({ outcome: 'success', organizationId: orgA, toolName: AssistToolNameENUM.LIST_CATEGORIES });
   });
 
+  it('a successful handler whose payload contains `error` is isError:false with the error JSON in content (never conflated)', async () => {
+    const audit = fakeAudit();
+    const errorPayloadTool = okTool({
+      outputSchema: z.object({ error: z.object({ code: z.string(), message: z.string() }) }),
+      handler: () => Promise.resolve({ error: { code: 'ENGINE_VERTEX_FAILED', message: 'boom' } }),
+    });
+    const m = await Test.createTestingModule({
+      providers: [
+        McpToolDispatcher,
+        { provide: McpAuditService, useValue: audit.service },
+        { provide: MCP_TOOLS_TOKEN, useValue: [errorPayloadTool] },
+        { provide: MCP_TOOL_SERVICES_TOKEN, useValue: {} },
+        { provide: 'MembershipService', useValue: memberOk },
+        { provide: 'FlowsService', useValue: flowOwnerOk(orgA) },
+      ],
+    }).compile();
+    const d = m.get(McpToolDispatcher);
+    const res = await d.dispatch(reqFor(userWith([PermissionENUM.ORGANIZATION_READ])), { name: AssistToolNameENUM.LIST_CATEGORIES, arguments: { organizationId: orgA } });
+    expect(res.isError).toBe(false); // success — NOT a failure, even though the payload has `error`
+    expect(res.content?.[0]).toEqual({ type: 'text', text: JSON.stringify({ error: { code: 'ENGINE_VERTEX_FAILED', message: 'boom' } }) });
+  });
+
   it('handler output with circular reference does not loop forever', async () => {
     const audit = fakeAudit();
     type Cyc = Record<string, unknown> & { ok: boolean; self?: Cyc };
