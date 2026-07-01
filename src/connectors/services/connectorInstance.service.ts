@@ -549,13 +549,29 @@ export class ConnectorInstanceService {
       // (multi-auth) or fall back to connector.authType (single-auth).
       const effectiveAuthType = this.resolveEffectiveAuthType(connector, dto.authType ?? instance.authType ?? undefined);
 
-      await this.validateCredsShape(connector, effectiveAuthType, dto.credsJson);
+      // "Leave blank to keep existing" (partial multi-secret update): a caller may
+      // send a full credsJson that OMITS unchanged secret fields it cannot see —
+      // e.g. the web modal replaces the mTLS cert+key but leaves Client Secret blank,
+      // because secret values are never sent to the browser. Overlay dto.credsJson on
+      // the existing decrypted envelope so omitted fields keep their current value.
+      // This mirrors testInstance(), which merges before probing — that inconsistency
+      // is exactly why "Test connection" passed but Save 400'd on the required
+      // clientSecret. Google is exempt: its credsJson path is a fresh 3-field paste
+      // that gets expanded wholesale (merging a prior envelope would corrupt it).
+      let effectiveCredsJson: Record<string, unknown> = dto.credsJson;
+      if (instance.secretRefId && effectiveAuthType !== ConnectorAuthTypeENUM.GOOGLE_OAUTH2) {
+        const existingEnvelopeRaw = await this.secretRefService.resolve(organizationId, instance.secretRefId);
+        const existingEnvelope = JSON.parse(existingEnvelopeRaw) as Record<string, unknown>;
+        effectiveCredsJson = { ...(instance.metadata ?? {}), ...existingEnvelope, ...dto.credsJson };
+      }
+
+      await this.validateCredsShape(connector, effectiveAuthType, effectiveCredsJson);
 
       // Same Google expansion hook as create(). On update, the user pasted a
       // fresh 3-field input; we exchange it for the full envelope before split.
       // Bound to a local because reassigning dto loses the !== undefined
       // narrowing TypeScript inferred at the if-statement.
-      const credsJsonForSplit: Record<string, unknown> = effectiveAuthType === ConnectorAuthTypeENUM.GOOGLE_OAUTH2 ? await this.expandGoogleOAuth2InputToEnvelope(dto.credsJson) : dto.credsJson;
+      const credsJsonForSplit: Record<string, unknown> = effectiveAuthType === ConnectorAuthTypeENUM.GOOGLE_OAUTH2 ? await this.expandGoogleOAuth2InputToEnvelope(dto.credsJson) : effectiveCredsJson;
 
       const isNoneVaultlessMode = (connector.vendor === 'generic_http' && effectiveAuthType === ConnectorAuthTypeENUM.NONE) || effectiveAuthType === ConnectorAuthTypeENUM.OLLAMA_CONNECTION;
 

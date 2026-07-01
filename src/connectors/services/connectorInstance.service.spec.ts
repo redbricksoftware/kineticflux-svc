@@ -1008,6 +1008,39 @@ describe('ConnectorInstanceService', () => {
       expect((saved.metadata as Record<string, unknown>).clientId).toBe('new-client-id');
     });
 
+    // Regression: a full credsJson update that OMITS an unchanged secret must keep the
+    // existing value, not 400. The web modal replaces the mTLS cert+key (secret fields,
+    // so it sends a full credsJson rotation) but leaves Client Secret blank — the
+    // browser never has the secret to resend. Before the merge fix, validateCredsShape
+    // rejected the omitted clientSecret as required even though "Test connection"
+    // (which merges before probing) had just succeeded.
+    it('(issue-2) full credsJson update that omits an unchanged secret merges it from the existing envelope', async () => {
+      const CERT = `-----BEGIN CERTIFICATE-----\n${'A'.repeat(80)}\n-----END CERTIFICATE-----`;
+      const KEY = `-----BEGIN PRIVATE KEY-----\n${'B'.repeat(80)}\n-----END PRIVATE KEY-----`;
+      const NEW_CERT = `-----BEGIN CERTIFICATE-----\n${'C'.repeat(80)}\n-----END CERTIFICATE-----`;
+      const NEW_KEY = `-----BEGIN PRIVATE KEY-----\n${'D'.repeat(80)}\n-----END PRIVATE KEY-----`;
+      const adpInstance = buildInstance({
+        connectorId: CONNECTOR_ID, // ADP (MTLS_OAUTH2)
+        secretRefId: SECRET_REF_ID,
+        metadata: { clientId: 'old-client-id' },
+      });
+      const { svc, secretRefService } = build([adpInstance], [buildConnector()]);
+      // Existing decrypted vault envelope holds clientSecret + cert + key.
+      secretRefService.resolve.mockResolvedValue(JSON.stringify({ clientSecret: 'existing-secret', certificatePem: CERT, privateKeyPem: KEY }));
+
+      // Replace cert+key, keep Client Secret blank → dto.credsJson omits clientSecret.
+      await expect(
+        svc.update(ORG_A, INSTANCE_ID, { credsJson: { clientId: 'new-client-id', certificatePem: NEW_CERT, privateKeyPem: NEW_KEY } }, ACTOR),
+      ).resolves.toBeDefined();
+
+      // The rotated vault envelope carries the NEW cert/key AND the preserved clientSecret.
+      const createCall = callArg<{ value: string }>(secretRefService.create, 1);
+      const rotatedVault = JSON.parse(createCall.value) as Record<string, string>;
+      expect(rotatedVault.clientSecret).toBe('existing-secret');
+      expect(rotatedVault.certificatePem).toBe(NEW_CERT);
+      expect(rotatedVault.privateKeyPem).toBe(NEW_KEY);
+    });
+
     it('throws BadRequestException when both credsJson and credsJsonPatch are provided', async () => {
       const { svc } = build([buildInstance()], [buildConnector()]);
 
