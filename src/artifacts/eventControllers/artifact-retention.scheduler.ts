@@ -55,8 +55,16 @@ export class ArtifactRetentionScheduler {
 
     this.logger.log('artifact retention sweep: starting (leader lock acquired)');
     try {
-      const { deletedCount } = await this.artifactService.sweepExpired();
-      this.logger.log(`artifact retention sweep: complete — deleted ${deletedCount} rows`);
+      const { deletedCount, s3SweepAborted } = await this.artifactService.sweepExpired();
+      if (s3SweepAborted) {
+        // SVC-PERF-001: the S3 phase gave up early after repeated all-fail
+        // batches (see RunArtifactService.sweepExpired) — surfaced here too so
+        // this shows up in the scheduler's own log line, not just the
+        // artifact.sweep_aborted event.
+        this.logger.warn(`artifact retention sweep: S3 phase ABORTED after repeated batch failures — deleted ${deletedCount} rows before aborting; remaining expired rows retry on the next scheduled sweep`);
+      } else {
+        this.logger.log(`artifact retention sweep: complete — deleted ${deletedCount} rows`);
+      }
     } catch (err) {
       this.logger.error(`artifact retention sweep failed: ${(err as Error).message}`, (err as Error).stack);
     } finally {

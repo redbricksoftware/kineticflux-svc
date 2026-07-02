@@ -1,6 +1,6 @@
 import { Injectable, Logger, MethodNotAllowedException, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { LessThan, Repository } from 'typeorm';
+import { LessThan, MoreThan, Repository } from 'typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
 import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/dto/create-run-artifact.dto';
@@ -20,6 +20,15 @@ const DEFAULT_PASSIVE_RETENTION_DAYS = 365;
 // per row is an unbounded fan-out. 200 covers every realistic UI list while
 // bounding S3 presign work and response size.
 const MAX_LIST_FOR_RUN = 200;
+// SVC-PERF-001: give up on the S3 sweep phase after this many consecutive
+// FULLY-failed 500-row batches (every row in the batch left in place). Forward
+// progress alone (the keyset cursor in sweepExpired) already rules out an
+// infinite loop, but without this a single org with dead S3 creds would still
+// burn through every remaining expired S3 row in the table on every single
+// cron tick — each attempt doomed to fail. Bailing after a handful of
+// consecutive all-fail batches turns that into a fast, loud no-op; the next
+// scheduled sweep retries (and succeeds once the creds are fixed).
+const MAX_CONSECUTIVE_ALL_FAIL_S3_BATCHES = 3;
 
 /**
  * Core service for RunArtifact CRUD + sweep.
@@ -32,6 +41,8 @@ const MAX_LIST_FOR_RUN = 200;
  *   artifact.deleted  — manual DELETE endpoint
  *   artifact.expired  — retention sweep per swept row
  *   artifact.sweep_failed — when creds resolution fails during sweep
+ *   artifact.sweep_aborted — S3 sweep phase gave up after too many
+ *     consecutive fully-failed batches (SVC-PERF-001)
  *
  * See: meta/docs/superpowers/specs/2026-05-08-artifact-storage-design.md §6.4, §9
  */
@@ -336,15 +347,31 @@ export class RunArtifactService {
    *   - S3 rows with expiresAt < now(): DeleteObject + delete row.
    *     On 404: delete row. On creds failure: log warn + emit sweep_failed.
    *   - SFTP/LOCAL_FS rows older than retention window: delete row (metadata only).
+   *
+   * SVC-PERF-001: the S3 phase pages via a (createdAt, runArtifactId) keyset
+   * cursor rather than re-issuing the identical `take 500 ORDER BY createdAt`
+   * query. Re-querying the same page would return the SAME 500 rows forever
+   * when a full batch persistently fails creds resolution (e.g. an org deleted
+   * its S3 connector while still holding >=500 expired artifacts) — a row is
+   * only ever removed from the result set by the cursor advancing past it,
+   * regardless of whether it was deleted or left in place, so every page is a
+   * genuinely new page and the loop is guaranteed to terminate. On top of
+   * that, a circuit breaker aborts the S3 phase after
+   * MAX_CONSECUTIVE_ALL_FAIL_S3_BATCHES consecutive fully-failed batches —
+   * forward progress alone would still let one org's dead credentials burn
+   * through every remaining expired S3 row in a single cron tick (each
+   * attempt doomed to fail); bailing loudly instead lets the next scheduled
+   * sweep retry from scratch, which succeeds once the creds are fixed.
    */
-  async sweepExpired(): Promise<{ deletedCount: number }> {
+  async sweepExpired(): Promise<{ deletedCount: number; s3SweepAborted: boolean }> {
     const now = new Date();
     let deletedCount = 0;
 
-    // Sweep S3 rows — paginate in bounded batches until fully drained so the
-    // daily cron clears ALL expired rows rather than silently stopping at a
-    // fixed cap. Each page deletes its rows before the next page is fetched,
-    // so the ORDER BY is stable (newly-expired rows aren't interleaved).
+    // Sweep S3 rows — paginate via a strictly-advancing keyset cursor until
+    // fully drained so the daily cron clears ALL expired rows rather than
+    // silently stopping at a fixed cap. Each page deletes its rows before the
+    // next page is fetched, so the ORDER BY is stable (newly-expired rows
+    // aren't interleaved).
     //
     // Deliberate replica read: we read from the read replica then delete via
     // the writer. A small lag window means a row that expired in the last few
@@ -353,16 +380,29 @@ export class RunArtifactService {
     // object removal step, which this loop preserves.
     const S3_BATCH = 500;
     let s3Page: RunArtifact[];
+    let cursor: { createdAt: Date; runArtifactId: string } | null = null;
+    let consecutiveAllFailBatches = 0;
+    let s3SweepAborted = false;
     do {
+      const baseWhere = { destinationKind: DestinationKindENUM.S3, expiresAt: LessThan(now) };
       s3Page = await this.artifactRead.find({
-        where: {
-          destinationKind: DestinationKindENUM.S3,
-          expiresAt: LessThan(now),
-        },
-        order: { createdAt: 'ASC' },
+        // No cursor yet (first page): a plain equality/range where. Once a
+        // cursor exists, OR together "strictly later createdAt" with "same
+        // createdAt, strictly later runArtifactId" — the standard keyset
+        // pagination tie-break for a (createdAt ASC, runArtifactId ASC) order,
+        // needed because a single createBatch() call can insert many rows
+        // sharing the exact same createdAt timestamp.
+        where: cursor
+          ? [
+              { ...baseWhere, createdAt: MoreThan(cursor.createdAt) },
+              { ...baseWhere, createdAt: cursor.createdAt, runArtifactId: MoreThan(cursor.runArtifactId) },
+            ]
+          : baseWhere,
+        order: { createdAt: 'ASC', runArtifactId: 'ASC' },
         take: S3_BATCH,
       });
 
+      let deletedInPage = 0;
       for (const artifact of s3Page) {
         try {
           const result = await this.signedUrl.deleteObject(artifact.organizationId, artifact);
@@ -394,6 +434,29 @@ export class RunArtifactService {
           destinationKind: DestinationKindENUM.S3,
         });
         deletedCount++;
+        deletedInPage++;
+      }
+
+      if (s3Page.length > 0) {
+        const last = s3Page[s3Page.length - 1];
+        cursor = { createdAt: last.createdAt, runArtifactId: last.runArtifactId };
+        consecutiveAllFailBatches = deletedInPage === 0 ? consecutiveAllFailBatches + 1 : 0;
+      }
+
+      if (consecutiveAllFailBatches >= MAX_CONSECUTIVE_ALL_FAIL_S3_BATCHES) {
+        s3SweepAborted = true;
+        this.logger.error(
+          `sweep: aborting S3 phase after ${consecutiveAllFailBatches} consecutive fully-failed batches ` +
+            `(${consecutiveAllFailBatches * S3_BATCH} rows attempted, 0 deleted) — likely a systemic issue ` +
+            `(e.g. a deleted S3 connector). ${deletedCount} row(s) deleted so far this run; remaining expired ` +
+            `S3 rows will retry on the next scheduled sweep.`,
+        );
+        this.events.emit('artifact.sweep_aborted', {
+          reason: 'consecutive_all_fail_batches',
+          consecutiveFailedBatches: consecutiveAllFailBatches,
+          deletedCount,
+        });
+        break;
       }
     } while (s3Page.length === S3_BATCH);
 
@@ -427,7 +490,7 @@ export class RunArtifactService {
       } while (passivePage.length === PASSIVE_BATCH);
     }
 
-    return { deletedCount };
+    return { deletedCount, s3SweepAborted };
   }
 
   private async toResponse(orgId: string, row: RunArtifact): Promise<RunArtifactResponseDTO> {

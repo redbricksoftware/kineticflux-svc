@@ -460,5 +460,103 @@ describe('RunArtifactService', () => {
       const serialized = JSON.stringify(s3Call.where);
       expect(serialized).toContain('lessThan');
     });
+
+    // -----------------------------------------------------------------------
+    // SVC-PERF-001 — livelock fix: a full page of persistently-failing S3
+    // rows must not re-query the identical page forever.
+    // -----------------------------------------------------------------------
+
+    /** A full S3_BATCH-sized page where every row will fail creds resolution. */
+    function makeFullFailingS3Batch(batchIndex: number): RunArtifact[] {
+      return Array.from({ length: 500 }, (_, i) =>
+        makeArtifact({
+          runArtifactId: `batch-${batchIndex}-row-${i}`,
+          createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, batchIndex * 1000 + i)),
+          expiresAt: new Date(Date.now() - 1000),
+        }),
+      );
+    }
+
+    function isS3Where(where: unknown): boolean {
+      const w: unknown = Array.isArray(where) ? (where as unknown[])[0] : where;
+      return (w as { destinationKind?: string } | undefined)?.destinationKind === DestinationKindENUM.S3;
+    }
+
+    it('aborts the S3 sweep after N consecutive fully-failed batches instead of looping forever', async () => {
+      let s3CallCount = 0;
+      readRepo.find.mockImplementation((opts?: FindManyOptions<RunArtifact>) => {
+        if (isS3Where(opts?.where)) {
+          // Every call returns a FULL (500-row) batch — if the service naively
+          // re-queried the same page, this would never terminate.
+          const page = makeFullFailingS3Batch(s3CallCount);
+          s3CallCount++;
+          return Promise.resolve(page);
+        }
+        return Promise.resolve([]); // SFTP / LOCAL_FS drain immediately
+      });
+      signedUrlService.deleteObject.mockResolvedValue('creds_failed');
+
+      const result = await service.sweepExpired();
+
+      // Terminates (no livelock) — bounded number of S3 pages fetched.
+      expect(s3CallCount).toBe(3); // MAX_CONSECUTIVE_ALL_FAIL_S3_BATCHES
+      expect(result.deletedCount).toBe(0);
+      expect(result.s3SweepAborted).toBe(true);
+      expect(writeRepo.delete).not.toHaveBeenCalled();
+      expect(events.emit).toHaveBeenCalledWith(
+        'artifact.sweep_aborted',
+        expect.objectContaining({
+          reason: 'consecutive_all_fail_batches',
+          consecutiveFailedBatches: 3,
+          deletedCount: 0,
+        }),
+      );
+    });
+
+    it('advances the keyset cursor between S3 pages rather than re-issuing the identical query', async () => {
+      let s3CallCount = 0;
+      const wheres: unknown[] = [];
+      readRepo.find.mockImplementation((opts?: FindManyOptions<RunArtifact>) => {
+        if (isS3Where(opts?.where)) {
+          wheres.push(opts?.where);
+          const page = makeFullFailingS3Batch(s3CallCount);
+          s3CallCount++;
+          return Promise.resolve(page);
+        }
+        return Promise.resolve([]);
+      });
+      signedUrlService.deleteObject.mockResolvedValue('creds_failed');
+
+      await service.sweepExpired();
+
+      // First page: no cursor yet — a plain (non-array) where.
+      expect(Array.isArray(wheres[0])).toBe(false);
+      // Every subsequent page carries a MoreThan-based cursor (OR'd array),
+      // proving the query changed to exclude already-attempted rows instead of
+      // repeating the exact same page.
+      for (let i = 1; i < wheres.length; i++) {
+        expect(Array.isArray(wheres[i])).toBe(true);
+        expect(JSON.stringify(wheres[i])).toContain('moreThan');
+      }
+    });
+
+    it('resets the consecutive-failure counter on a batch with at least one success, and does not abort', async () => {
+      const failingBatch = makeFullFailingS3Batch(0);
+      const succeedingArtifact = makeArtifact({ runArtifactId: 'ok-row', expiresAt: new Date(Date.now() - 1000) });
+      readRepo.find
+        .mockResolvedValueOnce(failingBatch) // S3 page 1: all fail (full page)
+        .mockResolvedValueOnce([succeedingArtifact]) // S3 page 2: one success, short page — loop exits naturally
+        .mockResolvedValueOnce([]) // SFTP
+        .mockResolvedValueOnce([]); // LOCAL_FS
+      // Every row fails except the lone second-page row.
+      signedUrlService.deleteObject.mockImplementation((_orgId: string, artifact: RunArtifact) => Promise.resolve(artifact.runArtifactId === 'ok-row' ? 'deleted' : 'creds_failed'));
+      writeRepo.delete.mockResolvedValue({ affected: 1 });
+
+      const result = await service.sweepExpired();
+
+      expect(result.s3SweepAborted).toBe(false);
+      expect(result.deletedCount).toBe(1);
+      expect(events.emit).not.toHaveBeenCalledWith('artifact.sweep_aborted', expect.anything());
+    });
   });
 });
