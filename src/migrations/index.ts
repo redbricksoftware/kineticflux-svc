@@ -31,6 +31,7 @@ import { TokenWebhookSecretsToVault1780235887000 } from './1780235887000-TokenWe
 import { DropTokenWebhookPlaintextSecrets1780235888000 } from './1780235888000-DropTokenWebhookPlaintextSecrets.js';
 import { AssistPlatformConfigSingletonIndex1780235889000 } from './1780235889000-AssistPlatformConfigSingletonIndex.js';
 import { AssistConversationKindDiscriminator1780235890000 } from './1780235890000-AssistConversationKindDiscriminator.js';
+import { FlowDependencyEdgeSourceVertexIdText1780235891000 } from './1780235891000-FlowDependencyEdgeSourceVertexIdText.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -72,4 +73,5 @@ export const MIGRATIONS = [
   DropTokenWebhookPlaintextSecrets1780235888000,
   AssistPlatformConfigSingletonIndex1780235889000,
   AssistConversationKindDiscriminator1780235890000,
+  FlowDependencyEdgeSourceVertexIdText1780235891000,
 ];
