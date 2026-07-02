@@ -3,7 +3,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { PermissionENUM, ProServiceQuote, ProServiceQuoteSettings, RoleENUM } from '@kineticflux/shared-dto';
+import { PermissionENUM, ProServiceQuote, ProServiceQuoteSettings, Role, RoleENUM, RoleMembership } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { encryptSecret } from '../src/pro-service-quote/utils/encrypt-secret.js';
 import { WebhookService } from '../src/pro-service-quote/services/webhook.service.js';
@@ -38,6 +38,8 @@ describe('Pro-Service Quotes (e2e)', () => {
 
   // Platform admin (PRO_SERVICE_QUOTE_ADMIN, org-agnostic)
   let platformAdmin: BootstrappedUser;
+  /** DB-backed platform-level RoleMembership required by PlatformAdminGuard. */
+  let platformMembership: RoleMembership;
 
   // Flow IDs seeded per org
   let flowAId: string;
@@ -78,6 +80,20 @@ describe('Pro-Service Quotes (e2e)', () => {
     submitterB = await bootstrapTestUser(ds, orgBId, jwt, [PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT, PermissionENUM.PRO_SERVICE_QUOTE_VIEW], RoleENUM.ADMIN);
 
     platformAdmin = await bootstrapPlatformUser(ds, jwt, [PermissionENUM.PRO_SERVICE_QUOTE_ADMIN]);
+    // svc-29-F5: ProServiceQuoteAdminController layers PlatformAdminGuard as
+    // defense-in-depth on top of PermissionsRESTGuard. That guard does its own
+    // DB lookup for a platform-level RoleMembership — bootstrapPlatformUser's
+    // JWT-only fixture doesn't create one, so it must be seeded explicitly
+    // (mirrors platform-search.e2e-spec.ts).
+    const platformRole = await ds.getRepository(Role).findOneOrFail({ where: { roleENUM: RoleENUM.PLATFORM_ADMIN } });
+    platformMembership = await ds.getRepository(RoleMembership).save(
+      ds.getRepository(RoleMembership).create({
+        userId: platformAdmin.user.userId,
+        organizationId: undefined,
+        roleId: platformRole.roleId,
+        isActive: true,
+      }),
+    );
 
     const fixtureC = await seedOrgAndFlow(ds);
     orgCId = fixtureC.org.organizationId;
@@ -99,6 +115,11 @@ describe('Pro-Service Quotes (e2e)', () => {
     await deleteBootstrappedUser(ds, noPermUserA);
     await deleteBootstrappedUser(ds, submitterB);
     await deleteBootstrappedUser(ds, submitterC);
+    // Explicit RoleMembership cleanup BEFORE the user delete — deleteBootstrappedUser
+    // only knows about b.roleMembershipId (empty for bootstrapPlatformUser fixtures).
+    if (platformMembership) {
+      await ds.getRepository(RoleMembership).delete({ roleMembershipId: platformMembership.roleMembershipId });
+    }
     await deleteBootstrappedUser(ds, platformAdmin);
 
     // Reset webhook singleton settings to a clean state so re-runs are idempotent
