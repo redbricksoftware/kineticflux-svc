@@ -176,7 +176,13 @@ describe('Assist secrets-from-form (e2e)', () => {
       archived: false,
     } as AssistConversation);
 
-    // Message starts with form-prompt + already-submitted form-submission (replay state)
+    // Message starts with form-prompt + already-submitted form-submission (replay state).
+    // svc-37-F2 (ef3b164e, 2026-07-01): the replay guard is now keyed on
+    // (callId, fieldName) AND inspects the stored value — a resubmit that finds
+    // a RECOVERABLE variableName ref returns it idempotently (200), not 409.
+    // Only the legacy '[redacted]' placeholder (written before that change, no
+    // recoverable ref) still 409s. Seed that legacy shape here to keep exercising
+    // the 409 path this test asserts.
     await ds.getRepository(AssistMessage).save({
       id: replayMsgId,
       conversationId: replayConvId,
@@ -184,7 +190,7 @@ describe('Assist secrets-from-form (e2e)', () => {
       role: AssistMessageRoleENUM.ASSISTANT,
       blocks: [
         { kind: 'form-prompt', callId: replayCallId, form: { fields: [{ name: 'tok', label: 'Token', kind: 'secret' }] } },
-        { kind: 'form-submission', callId: replayCallId, values: {} },
+        { kind: 'form-submission', callId: replayCallId, values: { tok: '[redacted]' } },
       ],
       inputTokens: null,
       outputTokens: null,
