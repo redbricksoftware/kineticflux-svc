@@ -154,11 +154,12 @@ export class TokenSvcClientService implements OnModuleDestroy {
     return this.run<T>('POST', path, { data: body, headers: this.orgHeaders(orgKey) });
   }
 
-  async adminStream(path: string): Promise<AxiosResponse<Readable>> {
+  async adminStream(path: string, params?: Record<string, unknown>): Promise<AxiosResponse<Readable>> {
     try {
       return await this.client.request<Readable>({
         method: 'GET',
         url: path,
+        params,
         headers: this.adminHeaders(),
         responseType: 'stream',
         validateStatus: (status) => status >= 200 && status < 300,

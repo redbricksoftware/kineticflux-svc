@@ -2,6 +2,7 @@ import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
+import { Readable } from 'node:stream';
 import nock from 'nock';
 import request from 'supertest';
 import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
@@ -94,6 +95,66 @@ describe('Token-svc proxy — org-self routes (e2e)', () => {
     tokenSvcAdminNock().get(`/v1/admin/organizations/${orgAId}`).reply(200, { id: orgAId });
     tokenSvcAdminNock().get(`/v1/admin/organizations/${orgAId}/usage`).query({ cursor: 'c1' }).reply(200, { items: [], nextCursor: null });
     await request(httpServer(app)).get(`/organizations/${orgAId}/token-svc/usage?cursor=c1`).set('Authorization', `Bearer ${memberA.accessToken}`).expect(200);
+  });
+
+  // ─── GET usage.csv (streaming export) ───────────────────────────────────
+
+  describe('GET /organizations/:orgId/token-svc/usage.csv', () => {
+    const FROM = '2026-06-01T00:00:00.000Z';
+    const TO = '2026-07-01T00:00:00.000Z';
+
+    it('streams the upstream CSV, forwarding content-type + content-disposition', async () => {
+      const csv = 'id,occurred_at,name,description,llm_slug,model_slug,input_tokens,output_tokens,cache_write_tokens,cache_read_tokens,cost_cents\nrow1,2026-06-15T00:00:00.000Z,Foo,,anthropic,claude,1,2,0,0,100\n';
+      tokenSvcAdminNock().get(`/v1/admin/organizations/${orgAId}`).reply(200, { id: orgAId });
+      tokenSvcAdminNock()
+        .get(`/v1/admin/organizations/${orgAId}/usage.csv`)
+        .query({ from: FROM, to: TO })
+        .reply(200, () => Readable.from(csv), {
+          'content-type': 'text/csv; charset=utf-8',
+          'content-disposition': `attachment; filename="usage-${orgAId}-${FROM}-${TO}.csv"`,
+        });
+
+      const res = await request(httpServer(app))
+        .get(`/organizations/${orgAId}/token-svc/usage.csv?from=${FROM}&to=${TO}`)
+        .set('Authorization', `Bearer ${memberA.accessToken}`)
+        .buffer(true)
+        .parse((response, callback) => {
+          const chunks: Buffer[] = [];
+          response.on('data', (c: Buffer) => chunks.push(c));
+          response.on('end', () => callback(null, Buffer.concat(chunks)));
+        })
+        .expect(200);
+
+      expect(res.headers['content-type']).toMatch(/text\/csv/);
+      expect(res.headers['content-disposition']).toMatch(new RegExp(`filename="usage-${orgAId}-`));
+      expect((res.body as Buffer).toString('utf8')).toBe(csv);
+    });
+
+    it('400s when from/to are missing — does not call token-svc', async () => {
+      await request(httpServer(app)).get(`/organizations/${orgAId}/token-svc/usage.csv`).set('Authorization', `Bearer ${memberA.accessToken}`).expect(400);
+    });
+
+    it('400s when from is malformed', async () => {
+      await request(httpServer(app)).get(`/organizations/${orgAId}/token-svc/usage.csv?from=not-a-date&to=${TO}`).set('Authorization', `Bearer ${memberA.accessToken}`).expect(400);
+    });
+
+    it('400s when from >= to (inverted range)', async () => {
+      await request(httpServer(app)).get(`/organizations/${orgAId}/token-svc/usage.csv?from=${TO}&to=${FROM}`).set('Authorization', `Bearer ${memberA.accessToken}`).expect(400);
+    });
+
+    it('cross-org isolation: org B member cannot stream org A usage.csv', async () => {
+      const orgBFixture = await seedOrgAndFlow(ds);
+      const orgBId = orgBFixture.org.organizationId;
+      const memberB = await bootstrapTestUser(ds, orgBId, jwt, [PermissionENUM.FLOW_READ], RoleENUM.MEMBER);
+      try {
+        await request(httpServer(app)).get(`/organizations/${orgAId}/token-svc/usage.csv?from=${FROM}&to=${TO}`).set('Authorization', `Bearer ${memberB.accessToken}`).expect(403);
+      } finally {
+        await deleteBootstrappedUser(ds, memberB);
+        await deleteSeededOrg(ds, orgBId).catch(() => {
+          /* best-effort */
+        });
+      }
+    });
   });
 
   it('lazy-provisions and proceeds when verifyOrgKnown is initially false but org exists in svc DB', async () => {

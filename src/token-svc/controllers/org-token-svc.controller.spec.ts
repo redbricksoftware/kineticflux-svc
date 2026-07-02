@@ -10,6 +10,9 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
+import { EventEmitter, once } from 'node:events';
+import { Readable } from 'node:stream';
+import type { AxiosResponse } from 'axios';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { UsageBreakdownDimensionENUM } from '@kineticflux/shared-dto/enums/usageBreakdownDimension.enum';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
@@ -24,9 +27,30 @@ import { TopFlowsEnrichmentService } from '../services/topFlowsEnrichment.servic
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 
+/** Minimal Express-Response-shaped EventEmitter for @Res() controller methods that
+ * pipe a Readable directly (usageCsv). Real EventEmitter so pipe()'s internal
+ * on/once/emit wiring — and our manual 'close' trigger — behave like the real thing. */
+function mockRes() {
+  const res = new EventEmitter() as EventEmitter & {
+    headersSent: boolean;
+    setHeader: jest.Mock;
+    status: jest.Mock;
+    end: jest.Mock;
+    destroy: jest.Mock;
+    write: jest.Mock;
+  };
+  res.headersSent = false;
+  res.setHeader = jest.fn();
+  res.status = jest.fn().mockReturnValue(res);
+  res.end = jest.fn();
+  res.destroy = jest.fn();
+  res.write = jest.fn().mockReturnValue(true);
+  return res;
+}
+
 describe('OrgTokenSvcController', () => {
   let controller: OrgTokenSvcController;
-  let clientMock: jest.Mocked<Pick<TokenSvcClientService, 'adminGet' | 'adminPost' | 'adminPut'>>;
+  let clientMock: jest.Mocked<Pick<TokenSvcClientService, 'adminGet' | 'adminPost' | 'adminPut' | 'adminStream'>>;
   let resolverMock: jest.Mocked<Pick<OrgKeyResolverService, 'verifyOrgKnown'>>;
   let provisioningMock: jest.Mocked<Pick<TokenSvcProvisioningService, 'provisionByOrgId'>>;
   const enrichmentMock = { enrich: jest.fn() };
@@ -36,6 +60,7 @@ describe('OrgTokenSvcController', () => {
       adminGet: jest.fn(),
       adminPost: jest.fn(),
       adminPut: jest.fn(),
+      adminStream: jest.fn(),
     };
     resolverMock = { verifyOrgKnown: jest.fn().mockResolvedValue(true) };
     provisioningMock = { provisionByOrgId: jest.fn() };
@@ -257,6 +282,124 @@ describe('OrgTokenSvcController', () => {
       // "always pass Z or ±HH:MM" requirement; OrgUsageHistory always sends Z).
       await expect(controller.usage(ORG, '2026-06-01T00:00:00.000')).rejects.toBeInstanceOf(BadRequestException);
       expect(clientMock.adminGet).not.toHaveBeenCalled();
+    });
+  });
+
+  // ─── GET usage.csv (streaming export) ───────────────────────────────────────
+
+  describe('GET usage.csv', () => {
+    const FROM = '2026-06-01T00:00:00.000Z';
+    const TO = '2026-07-01T00:00:00.000Z';
+
+    it('throws BadRequestException when from is missing/malformed — does not call adminStream', async () => {
+      const res = mockRes();
+      await expect(controller.usageCsv(ORG, 'not-a-date', TO, res as never)).rejects.toBeInstanceOf(BadRequestException);
+      expect(clientMock.adminStream).not.toHaveBeenCalled();
+    });
+
+    it('throws BadRequestException when to is missing/malformed — does not call adminStream', async () => {
+      const res = mockRes();
+      await expect(controller.usageCsv(ORG, FROM, 'bad', res as never)).rejects.toBeInstanceOf(BadRequestException);
+      expect(clientMock.adminStream).not.toHaveBeenCalled();
+    });
+
+    it('throws BadRequestException when from >= to (inverted range) — does not call adminStream', async () => {
+      const res = mockRes();
+      await expect(controller.usageCsv(ORG, TO, FROM, res as never)).rejects.toBeInstanceOf(BadRequestException);
+      expect(clientMock.adminStream).not.toHaveBeenCalled();
+    });
+
+    it('throws BadRequestException when from === to (not strictly before) — does not call adminStream', async () => {
+      const res = mockRes();
+      await expect(controller.usageCsv(ORG, FROM, FROM, res as never)).rejects.toBeInstanceOf(BadRequestException);
+      expect(clientMock.adminStream).not.toHaveBeenCalled();
+    });
+
+    it('calls assertOrgKnown before streaming', async () => {
+      const csv = Readable.from(['id,cost\n']);
+      clientMock.adminStream.mockResolvedValueOnce({ data: csv, headers: {} } as unknown as AxiosResponse<Readable>);
+      const res = mockRes();
+      await controller.usageCsv(ORG, FROM, TO, res as never);
+      expect(resolverMock.verifyOrgKnown).toHaveBeenCalledWith(ORG);
+    });
+
+    it('happy path: forwards from/to to adminStream, forwards upstream headers, and pipes the body', async () => {
+      const body = 'id,occurred_at,name\nrow1,2026-06-15T00:00:00.000Z,Foo\n';
+      const csv = Readable.from([body]);
+      clientMock.adminStream.mockResolvedValueOnce({
+        data: csv,
+        headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="usage-x.csv"' },
+      } as unknown as AxiosResponse<Readable>);
+      const res = mockRes();
+
+      await controller.usageCsv(ORG, FROM, TO, res as never);
+      await once(csv, 'end');
+
+      expect(clientMock.adminStream).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/usage.csv`, { from: FROM, to: TO });
+      expect(res.setHeader).toHaveBeenCalledWith('Content-Type', 'text/csv; charset=utf-8');
+      expect(res.setHeader).toHaveBeenCalledWith('Content-Disposition', 'attachment; filename="usage-x.csv"');
+      const written = (res.write.mock.calls as [Buffer | string][]).map(([chunk]) => chunk.toString()).join('');
+      expect(written).toBe(body);
+    });
+
+    it('falls back to a derived filename+content-type when upstream omits headers', async () => {
+      const csv = Readable.from(['id,cost\n']);
+      clientMock.adminStream.mockResolvedValueOnce({ data: csv, headers: {} } as unknown as AxiosResponse<Readable>);
+      const res = mockRes();
+
+      await controller.usageCsv(ORG, FROM, TO, res as never);
+
+      expect(res.setHeader).toHaveBeenCalledWith('Content-Type', 'text/csv; charset=utf-8');
+      expect(res.setHeader).toHaveBeenCalledWith('Content-Disposition', `attachment; filename="usage-${ORG}-${FROM}-${TO}.csv"`);
+    });
+
+    it('on upstream stream error before headers are sent: 502s the response and destroys the upstream stream', async () => {
+      const csv = new Readable({ read: () => undefined });
+      const destroySpy = jest.spyOn(csv, 'destroy');
+      clientMock.adminStream.mockResolvedValueOnce({ data: csv, headers: {} } as unknown as AxiosResponse<Readable>);
+      const res = mockRes();
+      res.headersSent = false;
+
+      await controller.usageCsv(ORG, FROM, TO, res as never);
+      csv.emit('error', new Error('boom'));
+
+      expect(res.status).toHaveBeenCalledWith(502);
+      expect(res.end).toHaveBeenCalledWith('upstream error');
+      expect(destroySpy).toHaveBeenCalled();
+    });
+
+    it('on upstream stream error after headers are sent: destroys the response instead of double-sending', async () => {
+      const csv = new Readable({ read: () => undefined });
+      const destroySpy = jest.spyOn(csv, 'destroy');
+      clientMock.adminStream.mockResolvedValueOnce({ data: csv, headers: {} } as unknown as AxiosResponse<Readable>);
+      const res = mockRes();
+      res.headersSent = true;
+
+      await controller.usageCsv(ORG, FROM, TO, res as never);
+      csv.emit('error', new Error('boom'));
+
+      expect(res.status).not.toHaveBeenCalled();
+      expect(res.destroy).toHaveBeenCalled();
+      expect(destroySpy).toHaveBeenCalled();
+    });
+
+    it('destroys the upstream stream when the client disconnects (res close)', async () => {
+      const csv = new Readable({ read: () => undefined });
+      const destroySpy = jest.spyOn(csv, 'destroy');
+      clientMock.adminStream.mockResolvedValueOnce({ data: csv, headers: {} } as unknown as AxiosResponse<Readable>);
+      const res = mockRes();
+
+      await controller.usageCsv(ORG, FROM, TO, res as never);
+      res.emit('close');
+
+      expect(destroySpy).toHaveBeenCalled();
+    });
+
+    it('is decorated with FLOW_READ permission', () => {
+      const reflector = new Reflector();
+      const proto = OrgTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.usageCsv);
+      expect(perms).toEqual([PermissionENUM.FLOW_READ]);
     });
   });
 });

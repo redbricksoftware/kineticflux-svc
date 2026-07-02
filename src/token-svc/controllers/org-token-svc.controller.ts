@@ -1,5 +1,6 @@
-import { BadRequestException, Body, Controller, ForbiddenException, Get, HttpCode, Logger, Param, ParseUUIDPipe, Post, Put, Query, UseGuards } from '@nestjs/common';
-import { ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { BadRequestException, Body, Controller, ForbiddenException, Get, HttpCode, Logger, Param, ParseUUIDPipe, Post, Put, Query, Res, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import type { Response } from 'express';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { DailyUsageRollupResponseDTO } from '@kineticflux/shared-dto/cost/usageRollup.dto';
 import { UsageBreakdownResponseDTO } from '@kineticflux/shared-dto/cost/usageBreakdown.dto';
@@ -44,6 +45,17 @@ const ISO_DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(T([01]\d|2[0-3
 function assertIsoDate(value: string, paramName: string): void {
   if (!ISO_DATE_RE.test(value)) {
     throw new BadRequestException(`${paramName} must be an ISO-8601 date (YYYY-MM-DD) or datetime`);
+  }
+}
+
+/**
+ * Mirrors token-svc AdminOrganizationsController.validateDateRange (from strictly
+ * before to) — fail fast in svc rather than round-tripping a guaranteed 400 from
+ * the producer. Message format matches the producer's for consistency.
+ */
+function assertDateOrder(from: string, to: string): void {
+  if (new Date(from).getTime() >= new Date(to).getTime()) {
+    throw new BadRequestException(`from must be before to (got from='${from}', to='${to}')`);
   }
 }
 
@@ -120,6 +132,52 @@ export class OrgTokenSvcController {
     if (to) assertIsoDate(to, 'to');
     await this.assertOrgKnown(orgId);
     return this.client.adminGet(`/v1/admin/organizations/${orgId}/usage`, { from, to, cursor });
+  }
+
+  /**
+   * Org-scoped streaming CSV export — proxies token-svc's
+   * `GET /v1/admin/organizations/:id/usage.csv`. Unlike the paginated JSON
+   * `usage` route above, `from`/`to` are BOTH required (no unranged
+   * full-history stream). Contract: meta/todo_and_plans/2026-07-02-usage-csv-export-spec.md.
+   */
+  @Get('usage.csv')
+  @RequirePermissions(PermissionENUM.FLOW_READ)
+  @ApiOperation({ summary: 'Stream raw usage events for the org as CSV' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiQuery({ name: 'from', required: true, type: String, description: 'ISO-8601 lower bound (inclusive)' })
+  @ApiQuery({ name: 'to', required: true, type: String, description: 'ISO-8601 upper bound (exclusive)' })
+  @ApiResponse({ status: 200, description: 'CSV stream (text/csv; charset=utf-8).' })
+  @ApiResponse({ status: 400, description: 'Missing, malformed, or inverted from/to.' })
+  async usageCsv(@Param('orgId', ParseUUIDPipe) orgId: string, @Query('from') from: string, @Query('to') to: string, @Res() res: Response): Promise<void> {
+    assertIsoDate(from, 'from');
+    assertIsoDate(to, 'to');
+    assertDateOrder(from, to);
+    await this.assertOrgKnown(orgId);
+
+    const upstream = await this.client.adminStream(`/v1/admin/organizations/${orgId}/usage.csv`, { from, to });
+    const contentType = (upstream.headers['content-type'] as string | undefined) ?? 'text/csv; charset=utf-8';
+    const disposition = (upstream.headers['content-disposition'] as string | undefined) ?? `attachment; filename="usage-${orgId}-${from}-${to}.csv"`;
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Content-Disposition', disposition);
+
+    // Same discipline as AdminTokenSvcController.exportCsv(): destroy both streams on
+    // upstream error (502 if headers not yet sent), and destroy the upstream Readable
+    // on client disconnect so its socket is released rather than draining to /dev/null.
+    upstream.data.on('error', (err: Error) => {
+      this.log.warn(`usageCsv upstream stream error orgId=${orgId}: ${err.message}`);
+      if (!res.headersSent) {
+        res.status(502).end('upstream error');
+      } else {
+        res.destroy();
+      }
+      upstream.data.destroy();
+    });
+
+    res.on('close', () => {
+      upstream.data.destroy();
+    });
+
+    upstream.data.pipe(res);
   }
 
   @Get('budget-config')
