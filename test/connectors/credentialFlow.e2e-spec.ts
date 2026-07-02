@@ -1,8 +1,11 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource, type QueryDeepPartialEntity } from 'typeorm';
 import request from 'supertest';
+import express from 'express';
+import nock from 'nock';
 import type { AddressInfo } from 'node:net';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -105,8 +108,19 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
       .useClass(StubVerifiedConnectorRegistryService)
       .compile();
 
-    app = moduleRef.createNestApplication();
+    app = moduleRef.createNestApplication({ bodyParser: false });
     app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    // Install rawBody capture so InternalRunnerGuard can verify the v2 HMAC
+    // body-binding on the worker's POST /internal/connector-instances/:id/adp-request
+    // calls (steps 5+6) — mirrors internal-run-terminal.e2e-spec.ts. Nest's default
+    // body parser (no `bodyParser: false` + manual express.json) never populates
+    // `req.rawBody`, which the guard falls back to '' for — fine for the bodyless
+    // GET /resolved-credentials calls, but silently breaks HMAC verification for
+    // any POST body the guard also gates.
+    const captureRawBody = (req: IncomingMessage & { rawBody?: Buffer }, _res: ServerResponse, buf: Buffer): void => {
+      req.rawBody = Buffer.from(buf);
+    };
+    app.use(express.json({ verify: captureRawBody }));
     await app.init();
     // Expose the internal endpoints over HTTP so the spawned worker can
     // resolve credentials. supertest doesn't need this; the worker child does.
@@ -201,10 +215,34 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
   });
 
   it('steps 5+6 — flow run with the instance binding completes SUCCEEDED', async () => {
+    // Post-SEC-ADP (2026-06-05) svc refuses to resolve MTLS_OAUTH2 through the
+    // generic resolved-credentials endpoint — cert/key/clientSecret never leave
+    // svc. The adp-stub component instead drives the real mTLS egress proxy
+    // (POST /internal/connector-instances/:id/adp-request), which performs the
+    // OAuth mint against accounts.adp.com and the resource call against
+    // api.adp.com from THIS (svc/jest) process — nock both. The token-mint body
+    // matcher asserts svc used this instance's own saved (Vault-decrypted)
+    // clientId/clientSecret, and the resource-call header matcher asserts the
+    // minted token round-tripped — together proving the saved creds carried
+    // end-to-end through Vault -> svc mint -> ADP resource call intact.
+    const ADP_ACCESS_TOKEN = 'e2e-adp-access-token';
+    const tokenScope = nock('https://accounts.adp.com')
+      .post('/auth/oauth/v2/token', (body: unknown) => {
+        // nock decodes an `application/x-www-form-urlencoded` body into an
+        // object (qs-parsed) rather than handing back the raw wire string.
+        if (typeof body === 'string') {
+          return body.includes(`client_id=${encodeURIComponent(ADP_CREDS_A.clientId)}`) && body.includes(`client_secret=${encodeURIComponent(ADP_CREDS_A.clientSecret)}`);
+        }
+        const parsed = body as Record<string, unknown>;
+        return parsed['client_id'] === ADP_CREDS_A.clientId && parsed['client_secret'] === ADP_CREDS_A.clientSecret;
+      })
+      .reply(200, { access_token: ADP_ACCESS_TOKEN, expires_in: 3600 });
+    const resourceScope = nock('https://api.adp.com').get('/hr/v2/worker-demo').matchHeader('authorization', `Bearer ${ADP_ACCESS_TOKEN}`).reply(200, { clientId: ADP_CREDS_A.clientId });
+
     // Rewire the seeded flow's FlowVersion graph to a single adp-stub vertex
     // bound to the new instance. The stub asserts `clientId === ADP_CREDS_A.clientId`
     // inside the worker and emits `{ matched: true, clientId }` — proves the
-    // resolver pipeline carried the real creds end-to-end.
+    // egress-proxy pipeline carried the real creds end-to-end.
     const adpGraph: FlowGraph = {
       nodes: [
         {
@@ -248,6 +286,9 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
     expect(withResult.result).toEqual({
       outputs: { v1: { matched: true, clientId: ADP_CREDS_A.clientId } },
     });
+    expect(tokenScope.isDone()).toBe(true);
+    expect(resourceScope.isDone()).toBe(true);
+    nock.cleanAll();
   }, 90_000);
 
   it('step 7a — PATCH name renames the instance without rotating the secret', async () => {
