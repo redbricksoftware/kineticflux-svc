@@ -1,4 +1,4 @@
-import { Flow, type FlowGraph, FlowRun, FlowSecretBinding, FlowVersion, Organization, RoleMembership, RunPriorityTierENUM, SecretRef, User } from '@kineticflux/shared-dto';
+import { Flow, type FlowGraph, FlowRun, FlowSecretBinding, FlowVersion, Organization, RoleMembership, RunPriorityTierENUM, SecretAccessLog, SecretRef, User } from '@kineticflux/shared-dto';
 import { DataSource, type QueryDeepPartialEntity, Repository } from 'typeorm';
 
 export const EMPTY_FLOW_GRAPH: FlowGraph = {
@@ -108,10 +108,17 @@ export async function addVertexToPublishedVersion(ds: DataSource, flowId: string
 }
 
 export async function deleteSeededOrg(ds: DataSource, organizationId: string): Promise<void> {
-  // Delete in FK order: FlowSecretBindings → FlowRun → FlowVersion → Flow →
-  // SecretRefs → RoleMembership (via test user) → Organization → seed users
-  // (which `seedOrgAndFlow` minted to author the FlowVersion). The seed users
-  // are deleted by email pattern AFTER the FlowVersion they authored is gone.
+  // Delete in FK order: SecretAccessLog → FlowSecretBindings → FlowRun →
+  // FlowVersion → Flow → SecretRefs → RoleMembership (via test user) →
+  // Organization → seed users (which `seedOrgAndFlow` minted to author the
+  // FlowVersion). The seed users are deleted by email pattern AFTER the
+  // FlowVersion they authored is gone.
+  //
+  // SecretAccessLog.organizationId has no onDelete behavior (unlike its
+  // secretRefId FK, which is SET NULL / createForeignKeyConstraints:false) —
+  // any secret create/rotate/delete op during the test writes an audit row
+  // that FK-locks the Organization row until it's cleared here first.
+  await ds.getRepository(SecretAccessLog).delete({ organizationId });
   await ds.getRepository(FlowSecretBinding).createQueryBuilder().delete().where(`"flowId" IN (SELECT "flowId" FROM "flows" WHERE "organizationId" = :organizationId)`, { organizationId }).execute();
   await ds.getRepository(FlowRun).delete({ organizationId });
   // Drop draft/published pointers so flow_versions can be deleted without
