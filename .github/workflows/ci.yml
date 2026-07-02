@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-  workflow_dispatch: # manual trigger for the heavy e2e + int tiers
+  workflow_dispatch: # ad-hoc manual run of a single heavy tier (e2e/int also gate every push/PR)
     inputs:
       tier:
         description: 'Heavy tier(s) to run on this manual dispatch'
@@ -29,7 +29,7 @@ env:
   npm_config_fetch_retry_maxtimeout: '120000'
   npm_config_fetch_timeout: '600000'
 
-# Scope note (2026-06-01):
+# Scope note (SVC-TEST-001, 2026-07-02 — supersedes the 2026-06-01 note):
 #  - `check` job = lint + typecheck + build + unit test. `npm test` is the unit
 #    tier (jest.config.cjs, `*.spec.ts`) — mock-based, no Postgres/Redis/Vault,
 #    so it gates every push.
@@ -39,13 +39,17 @@ env:
 #    `ALTER TYPE … ADD VALUE` migration — the recurring class that left svc
 #    unbootable on a fresh deploy (ConnectorSeed). Postgres 18 because the
 #    baseline's uuidv7() column defaults require it.
-#  - `int` job = the integration tier (`*.int-spec.ts`, `npm run test:int`):
-#    2 testcontainer-Postgres specs + 2 AppModule-boot smokes. Like e2e it is
-#    manual (workflow_dispatch) — select it with the `tier` input (all|e2e|int).
-#    jest-integration.cjs now mirrors the e2e tier's scaffolding: setup-env.ts
-#    for app env + the global-setup-vault Vault testcontainer (the AppModule
-#    boots VaultPolicyProvisioner, which throws without a reachable Vault), so
-#    the job needs only Postgres + Redis services + the migration step + Docker.
+#  - `e2e` job (101 suites, ~8 min) and `int` job (7 suites) now gate every
+#    push/PR too — the DB-backed tiers were manual-only (workflow_dispatch)
+#    since their introduction, which let contract drift between product code
+#    and these specs go unnoticed for weeks (SVC-TEST-001 burned down 13 e2e +
+#    1 int rotted suites that had accumulated exactly that way). Both still
+#    accept a manual workflow_dispatch with the `tier` input for an ad-hoc
+#    targeted run. jest-integration.cjs mirrors the e2e tier's scaffolding:
+#    setup-env.ts for app env + the global-setup-vault Vault testcontainer (the
+#    AppModule boots VaultPolicyProvisioner, which throws without a reachable
+#    Vault), so both jobs need only Postgres + Redis services + the migration
+#    step + Docker.
 jobs:
   check:
     name: typecheck · build · test
@@ -150,13 +154,12 @@ jobs:
     # test/setup-env.ts, which jest-e2e.json loads via setupFiles — so this job only
     # provides the DB connection + the two service containers. `npm run test:e2e`
     # self-pins NODE_ENV=test + the *_test DB.
-    name: e2e (manual — postgres + redis + vault-testcontainer)
-    # Heavy tier (~28 min) — runs ONLY on manual dispatch (workflow_dispatch), not per
-    # push (pre-prod cost call). Trigger from Actions → "Run workflow", or `gh workflow
-    # run CI -R redbricksoftware/kineticflux-svc`. The per-push gate (check +
-    # migrate-check) still catches type/build/unit/enum-drift breaks cheaply.
-    # Gated on the `tier` input so a dispatch can run e2e alone, int alone, or both.
-    if: github.event_name == 'workflow_dispatch' && (github.event.inputs.tier == 'all' || github.event.inputs.tier == 'e2e')
+    name: e2e (postgres + redis + vault-testcontainer)
+    # Gates every push/PR (SVC-TEST-001, 2026-07-02) — ~8 min locally. A manual
+    # workflow_dispatch still works for an ad-hoc run; the `tier` input lets a
+    # dispatch select e2e alone, int alone, or both. On push/PR (no `tier`
+    # input) both heavy jobs always run.
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.tier == 'all' || github.event.inputs.tier == 'e2e'
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -228,17 +231,20 @@ jobs:
         run: npm run test:e2e
 
   int:
-    # Integration tier (4 *.int-spec.ts) — 2 testcontainer-Postgres specs + 2
-    # AppModule-boot smokes. Manual like e2e but much lighter; select it with the
-    # `tier` input. jest-integration.cjs self-pins NODE_ENV=test + the *_test DB,
-    # loads setup-env.ts for app env, and boots the Vault testcontainer via
+    # Integration tier (7 *.int-spec.ts) — testcontainer-Postgres specs,
+    # AppModule-boot smokes, the schedule-poller exactly-once suite, and
+    # fetchPinned's SSRF-defense suite. Lighter than e2e; gates every push/PR
+    # alongside it (SVC-TEST-001, 2026-07-02) — a manual workflow_dispatch with
+    # the `tier` input still works for an ad-hoc int-only run.
+    # jest-integration.cjs self-pins NODE_ENV=test + the *_test DB, loads
+    # setup-env.ts for app env, and boots the Vault testcontainer via
     # global-setup-vault (the AppModule smokes' VaultPolicyProvisioner throws
     # without a reachable Vault). So this job provides Postgres + Redis services,
     # migrates the DB, and relies on ubuntu-latest's Docker daemon for the Vault +
     # Postgres testcontainers. No runner symlink — unlike e2e, no int spec spawns
     # the worker.
-    name: int (manual — postgres + redis + vault-testcontainer)
-    if: github.event_name == 'workflow_dispatch' && (github.event.inputs.tier == 'all' || github.event.inputs.tier == 'int')
+    name: int (postgres + redis + vault-testcontainer)
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.tier == 'all' || github.event.inputs.tier == 'int'
     runs-on: ubuntu-latest
     services:
       postgres:
