@@ -130,11 +130,25 @@ describe('GET /platform/queue-health (e2e)', () => {
     await queue.add('run-execution', { flowRunId: 'fr-e2e-3' });
 
     // 2. Write two worker heartbeats.
+    //
+    // SVC-TEST-001 (2026-07-02): the real worker heartbeats every 15s and
+    // refreshes a 30s TTL key (runner worker-cli.js ttlSeconds:30), so 'EX 30'
+    // mirrors production for realism — but this test writes the key ONCE,
+    // nothing refreshes it, and the rest of beforeAll (seedMultiOrg,
+    // bootstrapPlatformUser, RoleMembership, queue drain/add, FlowRun seeds)
+    // plus the it() blocks all run before the key is read. That easily exceeds
+    // 30s under CI load (this suite only ever ran on workflow_dispatch before
+    // e2e was gated onto every push — the flake was never exposed until then),
+    // expiring the key before the assertions read it. A generous TTL here only
+    // needs to survive test setup + assertions, not match the production
+    // constant — the suite tests the wedge-detection/aggregation logic, not
+    // the TTL value itself.
+    const HEARTBEAT_TEST_TTL_SECONDS = 300;
     const now = Date.now();
     const hbA = JSON.stringify({ startedAt: new Date(now - 60_000).toISOString(), version: '1.0.0', pid: 100, queue: 'runs-default' });
     const hbB = JSON.stringify({ startedAt: new Date(now - 30_000).toISOString(), version: '1.0.0', pid: 200, queue: 'runs-high' });
-    await redis.set(HB_KEY_A, hbA, 'EX', 30);
-    await redis.set(HB_KEY_B, hbB, 'EX', 30);
+    await redis.set(HB_KEY_A, hbA, 'EX', HEARTBEAT_TEST_TTL_SECONDS);
+    await redis.set(HB_KEY_B, hbB, 'EX', HEARTBEAT_TEST_TTL_SECONDS);
 
     // 3. Seed a RUNNING FlowRun owned by worker A with a stale heartbeatAt
     //    (5 minutes old → well past the 120 s wedge threshold).
