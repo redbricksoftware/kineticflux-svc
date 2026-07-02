@@ -170,20 +170,14 @@ describe('SecretFromFormService', () => {
 
   describe('replay protection', () => {
     it('idempotently returns the existing variableName when the SAME field was already submitted (no re-mint)', async () => {
-      const msg = defaultMessage([
-        makeFormPromptBlock(CALL_ID, [{ name: 'apiKey', kind: 'secret' }]),
-        makeFormSubmissionBlock(CALL_ID, 'apiKey', 'KF_VAR_prior_ref'),
-      ]);
+      const msg = defaultMessage([makeFormPromptBlock(CALL_ID, [{ name: 'apiKey', kind: 'secret' }]), makeFormSubmissionBlock(CALL_ID, 'apiKey', 'KF_VAR_prior_ref')]);
       const { svc, secretRefs } = makeService(msg, defaultConversation());
       await expect(svc.create(ORG_ID, FLOW_ID, 'user-1', validBody)).resolves.toEqual({ variableName: 'KF_VAR_prior_ref' });
       expect(secretRefs.createFromForm).not.toHaveBeenCalled();
     });
 
     it('throws ConflictException for a legacy form-submission block with no recoverable ref ([redacted])', async () => {
-      const msg = defaultMessage([
-        makeFormPromptBlock(CALL_ID, [{ name: 'apiKey', kind: 'secret' }]),
-        makeFormSubmissionBlock(CALL_ID, 'apiKey', '[redacted]'),
-      ]);
+      const msg = defaultMessage([makeFormPromptBlock(CALL_ID, [{ name: 'apiKey', kind: 'secret' }]), makeFormSubmissionBlock(CALL_ID, 'apiKey', '[redacted]')]);
       const { svc, secretRefs } = makeService(msg, defaultConversation());
       await expect(svc.create(ORG_ID, FLOW_ID, 'user-1', validBody)).rejects.toThrow(ConflictException);
       expect(secretRefs.createFromForm).not.toHaveBeenCalled();
@@ -218,7 +212,7 @@ describe('SecretFromFormService', () => {
       // The variableName is stored (as a bound param, SB-6) so a later resubmit
       // can idempotently return it.
       expect(msgWrite._qb._params).toMatchObject({ variableName: 'KF_VAR_my_key_xyz' });
-      const setArg = msgWrite._qb.set.mock.calls[0][0] as Record<string, unknown>;
+      const setArg = (msgWrite._qb.set.mock.calls[0] as [Record<string, unknown>])[0];
       const blocksExpr = (setArg['blocks'] as () => string)();
       expect(blocksExpr).toContain(':variableName');
     });
@@ -232,7 +226,9 @@ describe('SecretFromFormService', () => {
       const { svc, msgWrite } = makeService(defaultMessage(), defaultConversation());
       await svc.create(ORG_ID, FLOW_ID, 'user-1', validBody);
 
-      const predicates = [...msgWrite._qb.where.mock.calls, ...msgWrite._qb.andWhere.mock.calls].map((c) => String(c[0]));
+      const whereCalls = msgWrite._qb.where.mock.calls as Array<[string, Record<string, unknown>?]>;
+      const andWhereCalls = msgWrite._qb.andWhere.mock.calls as Array<[string, Record<string, unknown>?]>;
+      const predicates = [...whereCalls, ...andWhereCalls].map((c) => String(c[0]));
       expect(predicates.some((expr) => /organizationId/.test(expr))).toBe(true);
       expect(msgWrite._qb._params).toMatchObject({ orgId: ORG_ID });
     });
@@ -242,9 +238,7 @@ describe('SecretFromFormService', () => {
     // metacharacters must be stored verbatim — not interpreted as SQL.
     it('SB-6: a field name containing SQL metacharacters is bound as a parameter, not interpolated', async () => {
       const maliciousFieldName = "x', 'injected'); --";
-      const msg = defaultMessage([
-        makeFormPromptBlock(CALL_ID, [{ name: maliciousFieldName, kind: 'secret' }]),
-      ]);
+      const msg = defaultMessage([makeFormPromptBlock(CALL_ID, [{ name: maliciousFieldName, kind: 'secret' }])]);
       const { svc, msgWrite } = makeService(msg, defaultConversation());
 
       await svc.create(ORG_ID, FLOW_ID, 'user-1', {
@@ -258,7 +252,7 @@ describe('SecretFromFormService', () => {
       expect(msgWrite._qb.execute).toHaveBeenCalled();
       // The set() call must use a parameterized expression (:fieldName), never
       // the raw malicious string concatenated into SQL.
-      const setArg = msgWrite._qb.set.mock.calls[0][0] as Record<string, unknown>;
+      const setArg = (msgWrite._qb.set.mock.calls[0] as [Record<string, unknown>])[0];
       const blocksExpr = (setArg['blocks'] as () => string)();
       expect(blocksExpr).toContain(':fieldName');
       expect(blocksExpr).not.toContain(maliciousFieldName);

@@ -185,7 +185,15 @@ export class QuickbooksOauthService extends AuthCodeOauthBaseService {
       saved = await this.instanceWrite.save(existing);
       this.events.emit('connector_instance.updated', { organizationId: payload.organizationId, connectorInstanceId: saved.connectorInstanceId, actorUserId: payload.userId, source: 'quickbooks-oauth' });
     } else {
-      const instance = this.instanceWrite.create({ organizationId: payload.organizationId, connectorId: connector.connectorId, name: instanceName, secretRefId: secret.secretRefId, authType: ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2, enabled: true, metadata: newMetadata });
+      const instance = this.instanceWrite.create({
+        organizationId: payload.organizationId,
+        connectorId: connector.connectorId,
+        name: instanceName,
+        secretRefId: secret.secretRefId,
+        authType: ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2,
+        enabled: true,
+        metadata: newMetadata,
+      });
       saved = await this.instanceWrite.save(instance);
       this.events.emit('connector_instance.created', { organizationId: payload.organizationId, connectorInstanceId: saved.connectorInstanceId, actorUserId: payload.userId, source: 'quickbooks-oauth' });
     }

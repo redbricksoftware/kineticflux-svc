@@ -261,16 +261,9 @@ describe('FlowService.duplicate', () => {
     await sut.duplicate(ORG, FLOW_ID, ACTOR);
 
     // New flow row saved enabled; pointers null until v1 wired.
-    expect(em.save).toHaveBeenCalledWith(
-      Flow,
-      expect.objectContaining({ isActive: true, publishedVersionId: null, draftVersionId: null }),
-    );
+    expect(em.save).toHaveBeenCalledWith(Flow, expect.objectContaining({ isActive: true, publishedVersionId: null, draftVersionId: null }));
     // Pointers wired: draft -> v1, published stays null (unpublished).
-    expect(em.update).toHaveBeenCalledWith(
-      Flow,
-      expect.objectContaining({ organizationId: ORG }),
-      expect.objectContaining({ publishedVersionId: null, draftVersionId: 'new-version-id' }),
-    );
+    expect(em.update).toHaveBeenCalledWith(Flow, expect.objectContaining({ organizationId: ORG }), expect.objectContaining({ publishedVersionId: null, draftVersionId: 'new-version-id' }));
   });
 
   it('copies the source graph into the v1 version', async () => {
@@ -279,10 +272,7 @@ describe('FlowService.duplicate', () => {
 
     await sut.duplicate(ORG, FLOW_ID, ACTOR);
 
-    expect(flowVersionService.createNewVersion).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ data: SOURCE_GRAPH, overrideVersionNumber: 1 }),
-    );
+    expect(flowVersionService.createNewVersion).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ data: SOURCE_GRAPH, overrideVersionNumber: 1 }));
   });
 
   it('increments the name against existing org flow names', async () => {
@@ -302,10 +292,7 @@ describe('FlowService.duplicate', () => {
 
     await sut.duplicate(ORG, FLOW_ID, ACTOR);
 
-    expect(events.sendMessage).toHaveBeenCalledWith(
-      'flow.created',
-      expect.objectContaining({ organizationId: ORG, createdBy: ACTOR, duplicatedFromFlowId: FLOW_ID }),
-    );
+    expect(events.sendMessage).toHaveBeenCalledWith('flow.created', expect.objectContaining({ organizationId: ORG, createdBy: ACTOR, duplicatedFromFlowId: FLOW_ID }));
   });
 
   it('throws NotFoundException when the source flow is missing', async () => {
@@ -1460,15 +1447,15 @@ describe('FlowService.listForOrg pagination (XC-dos-limits-F2)', () => {
     // versionRead.findBy to return the supplied versions.
     const flow = buildFlow();
     const { sut, flowReadRepo, versionRead } = build(flow);
-    (flowReadRepo.find as jest.Mock).mockResolvedValue(flowRows);
-    (versionRead.findBy as jest.Mock).mockResolvedValue(versions);
+    flowReadRepo.find.mockResolvedValue(flowRows);
+    versionRead.findBy.mockResolvedValue(versions);
     return { sut, flowReadRepo, versionRead };
   }
 
   it('passes take+1 and skip=0 to the repo when no cursor/limit supplied', async () => {
     const { sut, flowReadRepo } = makeListBuild([]);
     await sut.listForOrg(ORG);
-    const call = (flowReadRepo.find as jest.Mock).mock.calls[0][0] as { take?: number; skip?: number };
+    const call = (flowReadRepo.find.mock.calls[0] as [{ take?: number; skip?: number }])[0];
     expect(call.take).toBe(201); // 200 + 1 (hasMore probe)
     expect(call.skip).toBe(0);
   });
@@ -1476,7 +1463,7 @@ describe('FlowService.listForOrg pagination (XC-dos-limits-F2)', () => {
   it('caps take at 200 even when caller requests more', async () => {
     const { sut, flowReadRepo } = makeListBuild([]);
     await sut.listForOrg(ORG, 9999);
-    const call = (flowReadRepo.find as jest.Mock).mock.calls[0][0] as { take?: number };
+    const call = (flowReadRepo.find.mock.calls[0] as [{ take?: number }])[0];
     expect(call.take).toBe(201); // cap=200 + 1
   });
 
@@ -1504,7 +1491,7 @@ describe('FlowService.listForOrg pagination (XC-dos-limits-F2)', () => {
     const cursor = Buffer.from('50', 'utf8').toString('base64'); // offset=50
     const { sut, flowReadRepo } = makeListBuild([]);
     await sut.listForOrg(ORG, 10, cursor);
-    const call = (flowReadRepo.find as jest.Mock).mock.calls[0][0] as { skip?: number };
+    const call = (flowReadRepo.find.mock.calls[0] as [{ skip?: number }])[0];
     expect(call.skip).toBe(50);
   });
 
@@ -1513,7 +1500,7 @@ describe('FlowService.listForOrg pagination (XC-dos-limits-F2)', () => {
     const version = buildVersion();
     const { sut, versionRead } = makeListBuild([row], [version]);
     await sut.listForOrg(ORG);
-    const call = (versionRead.findBy as jest.Mock).mock.calls[0][0] as Record<string, unknown>;
+    const call = (versionRead.findBy.mock.calls[0] as [Record<string, unknown>])[0];
     expect(call.organizationId).toBe(ORG);
   });
 
@@ -1533,7 +1520,7 @@ describe('FlowService.updateData', () => {
     const flow = buildFlow();
     const { sut } = build(flow);
     jest.spyOn(sut, 'update').mockResolvedValue({ flow: {} as Flow, triggerSecrets: secrets });
-    const result = await sut.updateData('org1', 'flow1', { nodes: [], edges: [] } as unknown as FlowGraph, 'u1');
+    const result = await sut.updateData('org1', 'flow1', { nodes: [], edges: [] }, 'u1');
     expect(result).toEqual(secrets);
   });
 });

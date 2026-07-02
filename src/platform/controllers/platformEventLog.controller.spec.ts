@@ -1,5 +1,5 @@
 import { Test } from '@nestjs/testing';
-import type { Request, Response } from 'express';
+import type { Response } from 'express';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
@@ -20,7 +20,10 @@ function fakeResponse(): jest.Mocked<Pick<Response, 'status' | 'end' | 'setHeade
     write: jest.fn().mockReturnThis(),
   };
   // Capture the status code set by res.status(n).
-  (res.status as jest.Mock).mockImplementation((code: number) => { res._statusCode = code; return res; });
+  res.status.mockImplementation((code: number) => {
+    res._statusCode = code;
+    return res;
+  });
   return res;
 }
 
@@ -30,7 +33,9 @@ function fakeRequest(): { on: jest.Mock; _fireClose: () => void; user: { sub: st
   const req = {
     user: { sub: 'user-1' },
     platformRole: 'PLATFORM_ADMIN',
-    on: jest.fn((event: string, cb: CloseListener) => { if (event === 'close') closeListener = cb; }),
+    on: jest.fn((event: string, cb: CloseListener) => {
+      if (event === 'close') closeListener = cb;
+    }),
     _fireClose: () => closeListener?.(),
   };
   return req;
@@ -38,8 +43,12 @@ function fakeRequest(): { on: jest.Mock; _fireClose: () => void; user: { sub: st
 
 function fakeConn(onLog?: (fn: (row: unknown) => void) => void, onGap?: (fn: (g: unknown) => void) => void): { onLog: jest.Mock; onGap: jest.Mock; unsubscribe: jest.Mock } {
   return {
-    onLog: jest.fn((fn) => { onLog?.(fn); }),
-    onGap: jest.fn((fn) => { onGap?.(fn); }),
+    onLog: jest.fn((fn: (row: unknown) => void) => {
+      onLog?.(fn);
+    }),
+    onGap: jest.fn((fn: (g: unknown) => void) => {
+      onGap?.(fn);
+    }),
     unsubscribe: jest.fn(),
   };
 }
@@ -97,7 +106,9 @@ describe('PlatformEventLogController', () => {
     it('returns 429 without flushing headers when the per-user SSE cap is exceeded', () => {
       // Subscribe BEFORE flushHeaders so a PlatformEventLogSseLimitError can be
       // returned as a real HTTP 429 response, not as an error after headers committed.
-      stream.subscribe = jest.fn().mockImplementation(() => { throw new PlatformEventLogSseLimitError(); });
+      stream.subscribe = jest.fn().mockImplementation(() => {
+        throw new PlatformEventLogSseLimitError();
+      });
 
       const res = fakeResponse();
       const req = fakeRequest();
@@ -129,7 +140,9 @@ describe('PlatformEventLogController', () => {
 
     it('writes SSE events to the response via onLog', () => {
       let logWriter: ((row: unknown) => void) | undefined;
-      const conn = fakeConn((fn) => { logWriter = fn; });
+      const conn = fakeConn((fn) => {
+        logWriter = fn;
+      });
       stream.subscribe = jest.fn().mockReturnValue(conn);
 
       const res = fakeResponse();
@@ -182,7 +195,10 @@ describe('PlatformEventLogController', () => {
 
     it('filters by trailing wildcard eventName', () => {
       let pred: ((row: unknown) => boolean) | undefined;
-      stream.subscribe = jest.fn().mockImplementation((_: string, p: (r: unknown) => boolean) => { pred = p; return fakeConn(); });
+      stream.subscribe = jest.fn().mockImplementation((_: string, p: (r: unknown) => boolean) => {
+        pred = p;
+        return fakeConn();
+      });
 
       const res = fakeResponse();
       const req = fakeRequest();
@@ -194,7 +210,10 @@ describe('PlatformEventLogController', () => {
 
     it('filters by redactionStatus CSV', () => {
       let pred: ((row: unknown) => boolean) | undefined;
-      stream.subscribe = jest.fn().mockImplementation((_: string, p: (r: unknown) => boolean) => { pred = p; return fakeConn(); });
+      stream.subscribe = jest.fn().mockImplementation((_: string, p: (r: unknown) => boolean) => {
+        pred = p;
+        return fakeConn();
+      });
 
       const res = fakeResponse();
       const req = fakeRequest();
@@ -207,7 +226,10 @@ describe('PlatformEventLogController', () => {
 
     it('filters by organizationId', () => {
       let pred: ((row: unknown) => boolean) | undefined;
-      stream.subscribe = jest.fn().mockImplementation((_: string, p: (r: unknown) => boolean) => { pred = p; return fakeConn(); });
+      stream.subscribe = jest.fn().mockImplementation((_: string, p: (r: unknown) => boolean) => {
+        pred = p;
+        return fakeConn();
+      });
 
       const res = fakeResponse();
       const req = fakeRequest();

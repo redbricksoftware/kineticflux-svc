@@ -75,12 +75,7 @@ describe('TokenSvcProvisioningService', () => {
       }),
     } as unknown as ConfigService;
     secretRefSvc = makeSecretRefSvc();
-    service = new TokenSvcProvisioningService(
-      configRepo as unknown as Repository<TokenWebhookConfig>,
-      orgReadRepo as unknown as Repository<Organization>,
-      configSvc,
-      secretRefSvc as unknown as SecretRefService,
-    );
+    service = new TokenSvcProvisioningService(configRepo as unknown as Repository<TokenWebhookConfig>, orgReadRepo as unknown as Repository<Organization>, configSvc, secretRefSvc as unknown as SecretRefService);
     fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue(new Response(JSON.stringify({}), { status: 200 }));
   });
 
@@ -122,12 +117,7 @@ describe('TokenSvcProvisioningService', () => {
     };
     (configRepo.findOneBy as jest.Mock).mockResolvedValue(existing);
     secretRefSvc = makeSecretRefSvc('resolved-alert', 'resolved-billing');
-    service = new TokenSvcProvisioningService(
-      configRepo as unknown as Repository<TokenWebhookConfig>,
-      orgReadRepo as unknown as Repository<Organization>,
-      configSvc,
-      secretRefSvc as unknown as SecretRefService,
-    );
+    service = new TokenSvcProvisioningService(configRepo as unknown as Repository<TokenWebhookConfig>, orgReadRepo as unknown as Repository<Organization>, configSvc, secretRefSvc as unknown as SecretRefService);
     await service.provisionOrg(makeOrg());
     expect(configRepo.save).not.toHaveBeenCalled();
     const [, webhookInit] = fetchMock.mock.calls[1] as [string, RequestInit];

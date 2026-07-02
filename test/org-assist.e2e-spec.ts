@@ -25,24 +25,13 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import {
-  AssistConversationKindENUM,
-  AssistMessageRoleENUM,
-  Flow,
-  FlowRun,
-  PermissionENUM,
-  RoleENUM,
-  RunPriorityTierENUM,
-  RunStatusENUM,
-  RunTriggerENUM,
-} from '@kineticflux/shared-dto';
+import { AssistConversationKindENUM, AssistMessageRoleENUM, Flow, FlowRun, PermissionENUM, RoleENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { AssistConversation } from '../src/assist/entities/assist-conversation.entity.js';
 import { AssistMessage } from '../src/assist/entities/assist-message.entity.js';
 import { AssistService } from '../src/assist/services/assist.service.js';
 import { AssistConfigService } from '../src/assist-config/services/assist-config.service.js';
 import { VaultClient } from '../src/secretRefs/services/vault.client.js';
-import { listFlowsTool } from '../src/assist/tools/org/list-flows.tool.js';
 import { listRunsAcrossFlowsTool } from '../src/assist/tools/org/list-runs-across-flows.tool.js';
 import { startFlowBuildTool } from '../src/assist/tools/org/start-flow-build.tool.js';
 import { publishFlowByIdTool } from '../src/assist/tools/org/publish-flow-by-id.tool.js';
@@ -52,22 +41,10 @@ import { RunsQueryService } from '../src/runs/services/runsQuery.service.js';
 import { RunsEnqueueService } from '../src/runs/services/runsEnqueue.service.js';
 import { RunsRerunService } from '../src/runs/services/runsRerun.service.js';
 import { FlowService } from '../src/flows/services/flow.service.js';
-import {
-  FlowVersion,
-  User,
-} from '@kineticflux/shared-dto';
-import {
-  bootstrapTestUser,
-  deleteBootstrappedUser,
-  type BootstrappedUser,
-} from './helpers/authBootstrap.js';
+import { FlowVersion, User } from '@kineticflux/shared-dto';
+import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer, jsonBody } from './helpers/http.js';
-import {
-  seedOrgAndFlow,
-  deleteSeededOrg,
-  EMPTY_FLOW_GRAPH,
-  type SeededFixture,
-} from './helpers/seedFixtures.js';
+import { seedOrgAndFlow, deleteSeededOrg, EMPTY_FLOW_GRAPH, type SeededFixture } from './helpers/seedFixtures.js';
 import { FakeAnthropic, textDelta, toolUse, stop } from './helpers/anthropic-mock.js';
 
 // ─── DTO shapes ──────────────────────────────────────────────────────────────
@@ -112,13 +89,7 @@ describe('Org Assist (e2e + integration) — O4', () => {
   }> {
     const fixture = await seedOrgAndFlow(ds, { flowGraph: EMPTY_FLOW_GRAPH });
     seededOrgs.push(fixture.org.organizationId);
-    const actor = await bootstrapTestUser(
-      ds,
-      fixture.org.organizationId,
-      jwt,
-      [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_PUBLISH],
-      RoleENUM.ADMIN,
-    );
+    const actor = await bootstrapTestUser(ds, fixture.org.organizationId, jwt, [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_PUBLISH], RoleENUM.ADMIN);
     seededUsers.push(actor);
     const extraFlowIds: string[] = [];
     for (let i = 0; i < extraFlows; i++) {
@@ -154,10 +125,7 @@ describe('Org Assist (e2e + integration) — O4', () => {
           createdByUserId: seedUser.userId,
         }),
       );
-      await flowRepo.update(
-        { flowId: ef.flowId },
-        { publishedVersionId: ev.flowVersionId, draftVersionId: ev.flowVersionId },
-      );
+      await flowRepo.update({ flowId: ef.flowId }, { publishedVersionId: ev.flowVersionId, draftVersionId: ev.flowVersionId });
       extraFlowIds.push(ef.flowId);
     }
     return {
@@ -179,13 +147,7 @@ describe('Org Assist (e2e + integration) — O4', () => {
   }> {
     const fixture = await seedOrgAndFlow(ds, { flowGraph: EMPTY_FLOW_GRAPH });
     seededOrgs.push(fixture.org.organizationId);
-    const actor = await bootstrapTestUser(
-      ds,
-      fixture.org.organizationId,
-      jwt,
-      [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE],
-      RoleENUM.OPERATOR,
-    );
+    const actor = await bootstrapTestUser(ds, fixture.org.organizationId, jwt, [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE], RoleENUM.OPERATOR);
     seededUsers.push(actor);
     return {
       orgId: fixture.org.organizationId,
@@ -221,9 +183,7 @@ describe('Org Assist (e2e + integration) — O4', () => {
   }
 
   /** Build a minimal AssistToolContext wired to the real DI services. */
-  function buildCtx(
-    overrides: Pick<AssistToolContext, 'organizationId' | 'actorUserId'> & Partial<AssistToolContext>,
-  ): AssistToolContext {
+  function buildCtx(overrides: Pick<AssistToolContext, 'organizationId' | 'actorUserId'> & Partial<AssistToolContext>): AssistToolContext {
     const { organizationId, actorUserId, ...rest } = overrides;
     return {
       organizationId,
@@ -251,11 +211,7 @@ describe('Org Assist (e2e + integration) — O4', () => {
   }
 
   /** Direct-INSERT a FlowRun row without touching BullMQ. */
-  async function insertRun(
-    organizationId: string,
-    flowId: string,
-    status: RunStatusENUM = RunStatusENUM.QUEUED,
-  ): Promise<FlowRun> {
+  async function insertRun(organizationId: string, flowId: string, status: RunStatusENUM = RunStatusENUM.QUEUED): Promise<FlowRun> {
     const repo = ds.getRepository(FlowRun);
     return repo.save(
       repo.create({
@@ -364,9 +320,7 @@ describe('Org Assist (e2e + integration) — O4', () => {
     it('auto-creates an ORG conversation with kind=ORG, flowId=null, ownerUserId=<actor>', async () => {
       const { orgId, token, userId } = await seedWithAdmin();
 
-      const res = await request(httpServer(app))
-        .get(`/organizations/${orgId}/assist/conversation`)
-        .set('Authorization', `Bearer ${token}`);
+      const res = await request(httpServer(app)).get(`/organizations/${orgId}/assist/conversation`).set('Authorization', `Bearer ${token}`);
 
       expect(res.status).toBe(200);
       const body = jsonBody<ConversationResponseDTO>(res);
@@ -381,12 +335,8 @@ describe('Org Assist (e2e + integration) — O4', () => {
     it('second GET for the same (org, user) returns the SAME conversation id (idempotent)', async () => {
       const { orgId, token } = await seedWithAdmin();
 
-      const res1 = await request(httpServer(app))
-        .get(`/organizations/${orgId}/assist/conversation`)
-        .set('Authorization', `Bearer ${token}`);
-      const res2 = await request(httpServer(app))
-        .get(`/organizations/${orgId}/assist/conversation`)
-        .set('Authorization', `Bearer ${token}`);
+      const res1 = await request(httpServer(app)).get(`/organizations/${orgId}/assist/conversation`).set('Authorization', `Bearer ${token}`);
+      const res2 = await request(httpServer(app)).get(`/organizations/${orgId}/assist/conversation`).set('Authorization', `Bearer ${token}`);
 
       expect(res1.status).toBe(200);
       expect(res2.status).toBe(200);
@@ -403,12 +353,8 @@ describe('Org Assist (e2e + integration) — O4', () => {
       const actorB = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_READ], RoleENUM.ADMIN);
       seededUsers.push(actorA, actorB);
 
-      const resA = await request(httpServer(app))
-        .get(`/organizations/${orgId}/assist/conversation`)
-        .set('Authorization', `Bearer ${actorA.accessToken}`);
-      const resB = await request(httpServer(app))
-        .get(`/organizations/${orgId}/assist/conversation`)
-        .set('Authorization', `Bearer ${actorB.accessToken}`);
+      const resA = await request(httpServer(app)).get(`/organizations/${orgId}/assist/conversation`).set('Authorization', `Bearer ${actorA.accessToken}`);
+      const resB = await request(httpServer(app)).get(`/organizations/${orgId}/assist/conversation`).set('Authorization', `Bearer ${actorB.accessToken}`);
 
       expect(resA.status).toBe(200);
       expect(resB.status).toBe(200);
@@ -429,32 +375,22 @@ describe('Org Assist (e2e + integration) — O4', () => {
     it('first greet returns 201 with an AssistMessage; second greet returns 409', async () => {
       const { orgId, token } = await seedWithAdmin();
 
-      const res1 = await request(httpServer(app))
-        .post(`/organizations/${orgId}/assist/greet`)
-        .set('Authorization', `Bearer ${token}`);
+      const res1 = await request(httpServer(app)).post(`/organizations/${orgId}/assist/greet`).set('Authorization', `Bearer ${token}`);
       expect(res1.status).toBe(201);
 
-      const res2 = await request(httpServer(app))
-        .post(`/organizations/${orgId}/assist/greet`)
-        .set('Authorization', `Bearer ${token}`);
+      const res2 = await request(httpServer(app)).post(`/organizations/${orgId}/assist/greet`).set('Authorization', `Bearer ${token}`);
       expect(res2.status).toBe(409);
     });
 
     it('after reset, greet succeeds again (greeted flag cleared on fresh conversation)', async () => {
       const { orgId, token } = await seedWithAdmin();
 
-      await request(httpServer(app))
-        .post(`/organizations/${orgId}/assist/greet`)
-        .set('Authorization', `Bearer ${token}`);
+      await request(httpServer(app)).post(`/organizations/${orgId}/assist/greet`).set('Authorization', `Bearer ${token}`);
 
-      const resetRes = await request(httpServer(app))
-        .post(`/organizations/${orgId}/assist/reset`)
-        .set('Authorization', `Bearer ${token}`);
+      const resetRes = await request(httpServer(app)).post(`/organizations/${orgId}/assist/reset`).set('Authorization', `Bearer ${token}`);
       expect(resetRes.status).toBe(201);
 
-      const greetRes = await request(httpServer(app))
-        .post(`/organizations/${orgId}/assist/greet`)
-        .set('Authorization', `Bearer ${token}`);
+      const greetRes = await request(httpServer(app)).post(`/organizations/${orgId}/assist/greet`).set('Authorization', `Bearer ${token}`);
       expect(greetRes.status).toBe(201);
     });
   });
@@ -468,17 +404,11 @@ describe('Org Assist (e2e + integration) — O4', () => {
       const { orgId, flowId, token } = await seedWithAdmin();
 
       // Script: LLM calls list_flows → then gives a text response
-      anthropic.enqueue([
-        toolUse('tu-list-flows-1', 'list_flows', { limit: 25 }),
-        stop(100, 5),
-      ]);
+      anthropic.enqueue([toolUse('tu-list-flows-1', 'list_flows', { limit: 25 }), stop(100, 5)]);
       // Follow-up turn after tool result injected back to model
       anthropic.enqueue([textDelta('Here are your flows.'), stop(30, 5)]);
 
-      const res = await request(httpServer(app))
-        .post(`/organizations/${orgId}/assist/messages`)
-        .set('Authorization', `Bearer ${token}`)
-        .send({ text: 'list my flows' });
+      const res = await request(httpServer(app)).post(`/organizations/${orgId}/assist/messages`).set('Authorization', `Bearer ${token}`).send({ text: 'list my flows' });
 
       expect(res.status).toBe(201);
       // The SSE must contain a tool-result event and then the done event
@@ -532,7 +462,7 @@ describe('Org Assist (e2e + integration) — O4', () => {
     });
 
     it('cross-org isolation: runs from another org do NOT appear', async () => {
-      const { orgId: orgA, flowId: flowA, userId: userA } = await seedWithAdmin();
+      const { orgId: orgA, flowId: _flowA, userId: userA } = await seedWithAdmin();
       const { orgId: orgB, flowId: flowB } = await seedWithAdmin();
 
       await insertRun(orgB, flowB, RunStatusENUM.QUEUED);
@@ -589,9 +519,7 @@ describe('Org Assist (e2e + integration) — O4', () => {
       const persistedMessages = await ds.getRepository(AssistMessage).find({
         where: { organizationId: orgId, role: AssistMessageRoleENUM.ASSISTANT },
       });
-      const suspendedToolCall = persistedMessages
-        .flatMap((m) => m.blocks)
-        .find((b): b is Extract<typeof b, { kind: 'tool-call' }> => b.kind === 'tool-call' && b.callId === toolUseId);
+      const suspendedToolCall = persistedMessages.flatMap((m) => m.blocks).find((b): b is Extract<typeof b, { kind: 'tool-call' }> => b.kind === 'tool-call' && b.callId === toolUseId);
       expect(suspendedToolCall).toBeDefined();
       const persistedArgs = suspendedToolCall!.args as { flowId?: string };
       expect(persistedArgs.flowId).toBe(flowId);
@@ -643,10 +571,7 @@ describe('Org Assist (e2e + integration) — O4', () => {
       // Org ctx: no flowId (org surface).
       const ctx = buildCtx({ organizationId: orgId, actorUserId: userId });
 
-      const result = (await rerunRunTool.handler(
-        { flowRunId: originalRun.flowRunId },
-        ctx,
-      )) as { flowRunId: string; status: string };
+      const result = (await rerunRunTool.handler({ flowRunId: originalRun.flowRunId }, ctx)) as { flowRunId: string; status: string };
 
       // A new FlowRun row must be created for the org.
       expect(result.flowRunId).toMatch(/^[0-9a-f-]{36}$/);
@@ -668,9 +593,7 @@ describe('Org Assist (e2e + integration) — O4', () => {
       const ctxA = buildCtx({ organizationId: orgA, actorUserId: userA });
 
       // runsRerun.rerun scopes by organizationId — should throw NotFoundException.
-      await expect(
-        rerunRunTool.handler({ flowRunId: orgBRun.flowRunId }, ctxA),
-      ).rejects.toThrow();
+      await expect(rerunRunTool.handler({ flowRunId: orgBRun.flowRunId }, ctxA)).rejects.toThrow();
     });
   });
 
@@ -695,10 +618,7 @@ describe('Org Assist (e2e + integration) — O4', () => {
       ]);
       anthropic.enqueue([textDelta('I created a new flow for you.'), stop(30, 5)]);
 
-      const res = await request(httpServer(app))
-        .post(`/organizations/${orgId}/assist/messages`)
-        .set('Authorization', `Bearer ${token}`)
-        .send({ text: 'build me a flow to send slack messages when payments arrive' });
+      const res = await request(httpServer(app)).post(`/organizations/${orgId}/assist/messages`).set('Authorization', `Bearer ${token}`).send({ text: 'build me a flow to send slack messages when payments arrive' });
 
       expect(res.status).toBe(201);
       expect(res.text).toContain('event: done');
@@ -723,10 +643,7 @@ describe('Org Assist (e2e + integration) — O4', () => {
       const flowName = `e2e-handler-build-${Date.now()}`;
 
       const ctx = buildCtx({ organizationId: orgId, actorUserId: userId });
-      const result = (await startFlowBuildTool.handler(
-        { name: flowName, seedPrompt: 'Send notification on payment' },
-        ctx,
-      )) as { flowId: string; name: string; seedPrompt: string };
+      const result = (await startFlowBuildTool.handler({ name: flowName, seedPrompt: 'Send notification on payment' }, ctx)) as { flowId: string; name: string; seedPrompt: string };
 
       expect(result.flowId).toMatch(/^[0-9a-f-]{36}$/);
       expect(result.name).toBe(flowName);
@@ -756,17 +673,11 @@ describe('Org Assist (e2e + integration) — O4', () => {
       const toolUseId = 'toolu_publish_denied_01';
 
       // Script: LLM tries to publish — the dispatcher RBAC gate must deny it.
-      anthropic.enqueue([
-        toolUse(toolUseId, 'publish_flow_by_id', { flowId }),
-        stop(100, 5),
-      ]);
+      anthropic.enqueue([toolUse(toolUseId, 'publish_flow_by_id', { flowId }), stop(100, 5)]);
       // The dispatcher does NOT call the handler when permission is denied.
       // It injects tool_permission_denied result into the history and re-calls
       // Anthropic with the denial. Give the model a response to that.
-      anthropic.enqueue([
-        textDelta('You do not have permission to publish flows.'),
-        stop(30, 5),
-      ]);
+      anthropic.enqueue([textDelta('You do not have permission to publish flows.'), stop(30, 5)]);
 
       const res = await request(httpServer(app))
         .post(`/organizations/${orgId}/assist/messages`)
@@ -817,19 +728,13 @@ describe('Org Assist (e2e + integration) — O4', () => {
     it('archives the old conversation and returns a fresh empty one', async () => {
       const { orgId, token, userId } = await seedWithAdmin();
 
-      const beforeRes = await request(httpServer(app))
-        .get(`/organizations/${orgId}/assist/conversation`)
-        .set('Authorization', `Bearer ${token}`);
+      const beforeRes = await request(httpServer(app)).get(`/organizations/${orgId}/assist/conversation`).set('Authorization', `Bearer ${token}`);
       const beforeId = jsonBody<ConversationResponseDTO>(beforeRes).id;
 
-      const resetRes = await request(httpServer(app))
-        .post(`/organizations/${orgId}/assist/reset`)
-        .set('Authorization', `Bearer ${token}`);
+      const resetRes = await request(httpServer(app)).post(`/organizations/${orgId}/assist/reset`).set('Authorization', `Bearer ${token}`);
       expect(resetRes.status).toBe(201);
 
-      const afterRes = await request(httpServer(app))
-        .get(`/organizations/${orgId}/assist/conversation`)
-        .set('Authorization', `Bearer ${token}`);
+      const afterRes = await request(httpServer(app)).get(`/organizations/${orgId}/assist/conversation`).set('Authorization', `Bearer ${token}`);
       const afterBody = jsonBody<ConversationResponseDTO>(afterRes);
 
       // New conversation id (old one was archived).
@@ -851,8 +756,7 @@ describe('Org Assist (e2e + integration) — O4', () => {
   describe('auth guard enforcement', () => {
     it('unauthenticated GET /conversation → 401', async () => {
       const { orgId } = await seedWithAdmin();
-      const res = await request(httpServer(app))
-        .get(`/organizations/${orgId}/assist/conversation`);
+      const res = await request(httpServer(app)).get(`/organizations/${orgId}/assist/conversation`);
       expect(res.status).toBe(401);
     });
 
@@ -868,9 +772,7 @@ describe('Org Assist (e2e + integration) — O4', () => {
       );
       seededUsers.push(noPermsUser);
 
-      const res = await request(httpServer(app))
-        .get(`/organizations/${fixture.org.organizationId}/assist/conversation`)
-        .set('Authorization', `Bearer ${noPermsUser.accessToken}`);
+      const res = await request(httpServer(app)).get(`/organizations/${fixture.org.organizationId}/assist/conversation`).set('Authorization', `Bearer ${noPermsUser.accessToken}`);
       expect(res.status).toBe(403);
     });
   });

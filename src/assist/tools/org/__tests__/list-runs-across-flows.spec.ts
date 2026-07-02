@@ -24,7 +24,7 @@ function buildCtx(overrides: Partial<AssistToolContext> = {}): AssistToolContext
       runInspector: {} as AssistToolContext['services']['runInspector'],
     },
     ...overrides,
-  } as never;
+  };
 }
 
 const fakeRun = {

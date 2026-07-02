@@ -8,10 +8,7 @@ const inputSchema = z.object({
   limit: z.number().int().min(1).max(50).default(20),
 });
 
-export const listRunsAcrossFlowsTool: AssistToolDefinition<
-  z.infer<typeof inputSchema>,
-  Array<{ flowRunId: string; flowId: string; status: string; enqueuedAt: Date | null; finishedAt: Date | null }>
-> = {
+export const listRunsAcrossFlowsTool: AssistToolDefinition<z.infer<typeof inputSchema>, Array<{ flowRunId: string; flowId: string; status: string; enqueuedAt: Date | null; finishedAt: Date | null }>> = {
   name: AssistToolNameENUM.LIST_RUNS_ACROSS_FLOWS,
   description:
     'List recent runs across ALL flows in the organization (e.g. "which flows failed last night?"). Optionally filter by flowId or status. Returns flowId per row — call list_flows to map flowId to a human name. Use get_run_status / get_run_error / get_vertex_output for detail on a specific run.',

@@ -108,7 +108,8 @@ export class AssistOrgConfigController {
 
   @ApiOperation({
     summary: 'List supported Assist models with pricing (org-scoped).',
-    description: 'Returns the curated registry of model entries with per-million-token pricing, used to populate the model dropdown when an org configures its own Assist key. Identical catalog to the platform endpoint, but gated by ASSIST_ORG_CONFIGURE so org admins (not only platform admins) can read it. Org-scoped by `orgId`.',
+    description:
+      'Returns the curated registry of model entries with per-million-token pricing, used to populate the model dropdown when an org configures its own Assist key. Identical catalog to the platform endpoint, but gated by ASSIST_ORG_CONFIGURE so org admins (not only platform admins) can read it. Org-scoped by `orgId`.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Organization id.' })
   @ApiOkResponse({ type: [AssistModelRegistryEntryDTO], description: 'Curated model registry entries.' })

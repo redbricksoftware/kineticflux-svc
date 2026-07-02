@@ -104,7 +104,7 @@ describe('DashboardKpisService', () => {
     // raw SQL bypasses) is replicated manually.
     const { svc, flowsRepo } = build([[{ succeeded: '0', failed: '0', total: '0', avg_latency_ms: null }], []], [[], []]);
     await svc.get(ORG, TimeRangeENUM.LAST_24H, NOW);
-    const sql: string = (flowsRepo.query.mock.calls[0] as [string, unknown[]])[0];
+    const sql: string = flowsRepo.query.mock.calls[0][0];
     expect(sql).toContain('"deletedDate" IS NULL');
   });
 });

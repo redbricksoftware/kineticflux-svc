@@ -57,7 +57,7 @@ export class PlatformSearchService {
 
   async search(q: string, limitArg?: number): Promise<PlatformSearchListDTO> {
     // Coerce NaN → default, then clamp to [1, MAX_LIMIT].
-    const raw = Number.isFinite(limitArg as number) ? (limitArg as number) : PlatformSearchService.DEFAULT_LIMIT;
+    const raw = Number.isFinite(limitArg) ? (limitArg as number) : PlatformSearchService.DEFAULT_LIMIT;
     const limit = Math.max(1, Math.min(PlatformSearchService.MAX_LIMIT, Math.floor(raw)));
     const trimmed = (q ?? '').trim();
 

@@ -478,7 +478,10 @@ describe('FlowRunVertexResultService', () => {
       const andWhere2 = jest.fn().mockReturnValue({ orderBy });
       const andWhere1 = jest.fn().mockReturnValue({ andWhere: andWhere2 });
       const where = jest.fn().mockReturnValue({ andWhere: andWhere1 });
-      readRepo.createQueryBuilder = jest.fn().mockReturnValue({ where });
+      // This test exercises findByRunId's distinct where/andWhere/orderBy/getMany chain,
+      // not the delete-style MockQb shape makeRepoMock() declares createQueryBuilder as —
+      // so the replacement mock is cast to the declared field type at the assignment site.
+      readRepo.createQueryBuilder = jest.fn().mockReturnValue({ where }) as jest.Mock<MockQb, []>;
       const dtos = await svc.findByRunId('org-1', 'run-1');
       // Verify the QB is rooted on the read repo, not find().
       expect(readRepo.createQueryBuilder).toHaveBeenCalledWith('r');

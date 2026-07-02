@@ -59,9 +59,7 @@ export class TokenSvcClient {
     // svc-16-F2: parallelise per-LLM model fetches with Promise.all so catalog
     // refresh latency is bounded by the slowest single request rather than the
     // sum of all serial requests.
-    const perLlmModels = await Promise.all(
-      llms.map((llm) => this.get<TokenSvcModel[]>(`/v1/catalog/models?llm=${encodeURIComponent(llm.slug)}`)),
-    );
+    const perLlmModels = await Promise.all(llms.map((llm) => this.get<TokenSvcModel[]>(`/v1/catalog/models?llm=${encodeURIComponent(llm.slug)}`)));
 
     const modelsBySlug: Record<string, ModelPricing> = {};
     for (const models of perLlmModels) {

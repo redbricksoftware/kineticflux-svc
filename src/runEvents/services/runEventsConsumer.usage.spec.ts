@@ -98,14 +98,14 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
 
     // Use Reflect to bypass NestJS DI and construct directly with our mocks.
     // Pass all 6 constructor args so usageRetryQueue.add is reachable from enqueueRetry.
-    consumer = new (RunEventsConsumerService as unknown as new (
-      redis: unknown,
-      results: unknown,
-      pricingCache: unknown,
-      tokenSvc: unknown,
-      stepTraceFlush: unknown,
-      usageRetryQueue: unknown,
-    ) => RunEventsConsumerService)(redis, results, pricingCache, tokenSvcClient, stepTraceFlush, usageRetryQueue);
+    consumer = new (RunEventsConsumerService as unknown as new (redis: unknown, results: unknown, pricingCache: unknown, tokenSvc: unknown, stepTraceFlush: unknown, usageRetryQueue: unknown) => RunEventsConsumerService)(
+      redis,
+      results,
+      pricingCache,
+      tokenSvcClient,
+      stepTraceFlush,
+      usageRetryQueue,
+    );
   });
 
   afterEach(() => {
@@ -311,11 +311,7 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
       }),
     );
     // costMicros = 100*3 + 200*15 = 3300 micros, with the minted event id.
-    expect(results.upsertFromEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'vertex-failed-handled', runId: 'fr-h' }),
-      EVENT_SEQ,
-      expect.objectContaining({ costMicros: 3300n, usageEventId: 'evt-handled' }),
-    );
+    expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'vertex-failed-handled', runId: 'fr-h' }), EVENT_SEQ, expect.objectContaining({ costMicros: 3300n, usageEventId: 'evt-handled' }));
     expect(redis.xack).toHaveBeenCalledWith(expect.any(String), expect.any(String), id);
   });
 

@@ -12,13 +12,9 @@ const inputSchema = z.object({
   inputs: z.record(z.string(), z.unknown()).optional(),
 });
 
-export const runFlowByIdTool: AssistToolDefinition<
-  z.infer<typeof inputSchema>,
-  { flowRunId: string; status: string }
-> = {
+export const runFlowByIdTool: AssistToolDefinition<z.infer<typeof inputSchema>, { flowRunId: string; status: string }> = {
   name: AssistToolNameENUM.RUN_FLOW_BY_ID,
-  description:
-    'Run (execute) a flow identified by flowId. Use mode "test" for a sandboxed run, "prod" for production (requires confirmation). The flowId must come from list_flows — do not guess. Args (flowId, mode, inputs) must stay non-secret-shaped.',
+  description: 'Run (execute) a flow identified by flowId. Use mode "test" for a sandboxed run, "prod" for production (requires confirmation). The flowId must come from list_flows — do not guess. Args (flowId, mode, inputs) must stay non-secret-shaped.',
   inputSchema,
   surfaces: ['org'],
   mcpReadOnly: false,

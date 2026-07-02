@@ -44,8 +44,6 @@ describe('PlatformSearchController', () => {
   it('threads req.platformRole into the audit row instead of hard-coded PLATFORM_ADMIN (svc-24-F1)', async () => {
     // A SUPER_ADMIN performing a cross-org search must be recorded accurately.
     await ctrl.search('acme', undefined, { user: { sub: 'u2' }, platformRole: 'SUPER_ADMIN' } as unknown as Parameters<PlatformSearchController['search']>[2]);
-    expect(audit.auditPlatformAction).toHaveBeenCalledWith(
-      expect.objectContaining({ actorRole: 'SUPER_ADMIN', actorUserId: 'u2' }),
-    );
+    expect(audit.auditPlatformAction).toHaveBeenCalledWith(expect.objectContaining({ actorRole: 'SUPER_ADMIN', actorUserId: 'u2' }));
   });
 });

@@ -1135,7 +1135,17 @@ export class AssistService {
   // FLOW_MUTATED. Called both at end-of-turn AND immediately before a
   // form-prompt suspend so the next turn's reload of flow.data preserves any
   // mutations the model has already made.
-  private async persistWorkingFlow(orgId: string, flowId: string, workingFlowData: AssistToolWorkingFlowData, actorUserId: string, conversationId: string, sink: SseSink, messageId: string, blocks: AssistMessageBlock[], baselineHash?: string): Promise<string> {
+  private async persistWorkingFlow(
+    orgId: string,
+    flowId: string,
+    workingFlowData: AssistToolWorkingFlowData,
+    actorUserId: string,
+    conversationId: string,
+    sink: SseSink,
+    messageId: string,
+    blocks: AssistMessageBlock[],
+    baselineHash?: string,
+  ): Promise<string> {
     // FU-8: content-aware skip. When the caller passes the hash of what is
     // already persisted (baselineHash) and the working graph is byte-identical
     // (stable hash, viewport-excluded), do nothing — no new flow_versions row,
@@ -1159,7 +1169,7 @@ export class AssistService {
           })
           .join(',')}]`,
     );
-    let revealed: TriggerSecretReveal[] = [];
+    let revealed: TriggerSecretReveal[];
     try {
       revealed = await this.flowsService.updateData(orgId, flowId, workingFlowData, actorUserId);
     } catch (e) {

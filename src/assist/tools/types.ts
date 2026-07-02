@@ -112,7 +112,7 @@ export interface AssistToolDefinition<I = unknown, O = unknown> {
   /** When set, the dispatcher gates invoke behind explicit user confirmation. */
   consequence?: 'confirm';
   /** Resolve consequence from args (e.g. run_flow is consequential only for mode='prod'). */
-  consequenceFor?(args: I): 'confirm' | undefined;
+  consequenceFor?: (args: I) => 'confirm' | undefined;
   /** Human summary rendered in the confirmation card. */
   confirmationSummary?(args: I, ctx: AssistToolContext): { title: string; detail: string };
 }

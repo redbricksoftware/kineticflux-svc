@@ -48,6 +48,7 @@ function makeSecretRefSvc(): jest.Mocked<Pick<SecretRefService, 'resolve'>> {
   };
   return {
     resolve: jest.fn(async (_orgId: string, refId: string, _ctx?: string) => {
+      await Promise.resolve();
       const val = vaultMap[refId];
       if (!val) throw new Error(`no secret for refId ${refId}`);
       return val;
@@ -78,11 +79,7 @@ describe('TokenWebhookSignatureGuard', () => {
     readRepo = { findOne: jest.fn() };
     reflector = { get: jest.fn() };
     secretRefSvc = makeSecretRefSvc();
-    guard = new TokenWebhookSignatureGuard(
-      readRepo as unknown as Repository<TokenWebhookConfig>,
-      reflector as unknown as Reflector,
-      secretRefSvc as unknown as SecretRefService,
-    );
+    guard = new TokenWebhookSignatureGuard(readRepo as unknown as Repository<TokenWebhookConfig>, reflector as unknown as Reflector, secretRefSvc as unknown as SecretRefService);
   });
 
   // ─── Vault-backed path (svc-20-F3) ───────────────────────────────────────────

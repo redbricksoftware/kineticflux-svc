@@ -18,10 +18,7 @@ type WarnFn = (message: string, meta: Record<string, unknown>) => void;
 
 const defaultWarn: WarnFn = (message, meta) => console.warn(message, meta);
 
-export function createOtelShutdownHandler(
-  shutdownFn: () => Promise<void>,
-  warn: WarnFn = defaultWarn,
-): () => void {
+export function createOtelShutdownHandler(shutdownFn: () => Promise<void>, warn: WarnFn = defaultWarn): () => void {
   let shuttingDown = false;
   return () => {
     if (shuttingDown) return;

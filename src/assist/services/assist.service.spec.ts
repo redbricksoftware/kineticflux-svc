@@ -1073,9 +1073,7 @@ describe('AssistService — sendUserMessage', () => {
     await svc2.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'configure webhook' }, sink);
 
     // (1) The trigger-secret SSE event must carry the plaintext signing secret.
-    const reveal = sink.events.find((e) => e.type === 'trigger-secret') as
-      | { type: 'trigger-secret'; vertexId: string; componentId: string; signingSecret: string }
-      | undefined;
+    const reveal = sink.events.find((e) => e.type === 'trigger-secret') as { type: 'trigger-secret'; vertexId: string; componentId: string; signingSecret: string } | undefined;
     expect(reveal?.signingSecret).toBe('plain-sig');
     expect(reveal?.componentId).toBe('adp.adp_trigger');
 
@@ -1598,7 +1596,12 @@ describe('AssistService — sendUserMessage', () => {
 
   describe('isError contract (svc-B)', () => {
     function streamFrom(events: unknown[]): AsyncIterable<unknown> {
-      return (async function* () { for (const e of events) yield e; })();
+      return (async function* () {
+        for (const e of events) {
+          await Promise.resolve();
+          yield e;
+        }
+      })();
     }
     // Faithful copy of the beforeEach constructor (svc.service.spec lines 727-755)
     // with two override points. Creates its own fail-open BudgetGate (the
@@ -1633,7 +1636,7 @@ describe('AssistService — sendUserMessage', () => {
         assistUndoMock,
         assistCompactionMock,
         nullOrgConfigRead,
-      ) as unknown as AssistServiceType;
+      );
       spyBuildClient(s, anthropicMock);
       return s;
     }
@@ -1644,15 +1647,19 @@ describe('AssistService — sendUserMessage', () => {
     // One tool_use iteration, then a final-text iteration so the turn closes.
     function toolUseThenText(toolName: string, input: unknown) {
       anthropicMock.messages.stream
-        .mockReturnValueOnce(streamFrom([
-          { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tu-b1', name: toolName, input } },
-          { type: 'content_block_stop', index: 0 },
-          { type: 'message_stop', usage: { input_tokens: 1, output_tokens: 1 } },
-        ]))
-        .mockReturnValueOnce(streamFrom([
-          { type: 'content_block_delta', delta: { type: 'text_delta', text: 'ok' } },
-          { type: 'message_stop', usage: { input_tokens: 1, output_tokens: 1 } },
-        ]));
+        .mockReturnValueOnce(
+          streamFrom([
+            { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tu-b1', name: toolName, input } },
+            { type: 'content_block_stop', index: 0 },
+            { type: 'message_stop', usage: { input_tokens: 1, output_tokens: 1 } },
+          ]),
+        )
+        .mockReturnValueOnce(
+          streamFrom([
+            { type: 'content_block_delta', delta: { type: 'text_delta', text: 'ok' } },
+            { type: 'message_stop', usage: { input_tokens: 1, output_tokens: 1 } },
+          ]),
+        );
     }
 
     it('permission-denied failure marks the tool-result block AND event isError:true', async () => {
@@ -1680,7 +1687,7 @@ describe('AssistService — sendUserMessage', () => {
       await riSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'why did it fail' }, sink);
 
       const trBlock = lastAssistantBlocks().find((b) => b.kind === 'tool-result');
-      expect(trBlock?.isError ?? false).toBe(false);                 // success, not a failure
+      expect(trBlock?.isError ?? false).toBe(false); // success, not a failure
       expect(trBlock?.result).toEqual({ error: { code: 'ENGINE_VERTEX_FAILED', message: 'boom' } }); // data intact
       const trEvent = sink.events.find((e) => e.type === 'tool-result') as { isError?: boolean } | undefined;
       expect(trEvent?.isError ?? false).toBe(false);
@@ -2440,8 +2447,7 @@ describe('AssistService — toAnthropicMessages (ASMISC-14)', () => {
       { role: AssistMessageRoleENUM.TOOL, blocks: [{ kind: 'tool-result', callId: 'c-ok', result: { ok: true } }] },
     ] as unknown as AssistMessage[];
     const out = toMessages(rows);
-    const results = out.flatMap((m) => (Array.isArray(m.content) ? (m.content as Array<{ type: string; tool_use_id?: string; is_error?: boolean }>) : []))
-      .filter((b) => b.type === 'tool_result');
+    const results = out.flatMap((m) => (Array.isArray(m.content) ? (m.content as Array<{ type: string; tool_use_id?: string; is_error?: boolean }>) : [])).filter((b) => b.type === 'tool_result');
     const fail = results.find((b) => b.tool_use_id === 'c-fail');
     const ok = results.find((b) => b.tool_use_id === 'c-ok');
     expect(fail?.is_error).toBe(true);
@@ -2981,9 +2987,9 @@ describe('AssistService — consequence confirmation gate (U4)', () => {
       archived: false,
       createdAt: new Date(),
       updatedAt: new Date(),
-    } as never);
-    await repos.msg.save({ id: 'm-u1', conversationId: 'conv-wedge', organizationId: 'org-1', role: AssistMessageRoleENUM.USER, blocks: [{ kind: 'text', text: 'help me set up my API key' }] } as never);
-    await repos.msg.save({ id: 'm-a1', conversationId: 'conv-wedge', organizationId: 'org-1', role: AssistMessageRoleENUM.ASSISTANT, blocks: [{ kind: 'tool-call', callId: 'toolu_orphan', toolName: 'request_user_input', args: {} }] } as never);
+    });
+    await repos.msg.save({ id: 'm-u1', conversationId: 'conv-wedge', organizationId: 'org-1', role: AssistMessageRoleENUM.USER, blocks: [{ kind: 'text', text: 'help me set up my API key' }] });
+    await repos.msg.save({ id: 'm-a1', conversationId: 'conv-wedge', organizationId: 'org-1', role: AssistMessageRoleENUM.ASSISTANT, blocks: [{ kind: 'tool-call', callId: 'toolu_orphan', toolName: 'request_user_input', args: {} }] });
 
     const anthropic = { messages: { stream: jest.fn().mockReturnValueOnce(finalTextStream('All set.')) } };
     spyBuildClient(localSvc, anthropic);
@@ -2995,13 +3001,29 @@ describe('AssistService — consequence confirmation gate (U4)', () => {
     // orphaned toolu_orphan is backstopped with a synthetic result.
     const sent = streamCallMessages(anthropic.messages.stream, 0);
     const blocksOf = (m: StreamMsg): Array<{ type: string; id?: string; tool_use_id?: string; text?: string }> => (Array.isArray(m.content) ? (m.content as Array<{ type: string; id?: string; tool_use_id?: string; text?: string }>) : []);
-    const toolUseIds = sent.flatMap((m) => blocksOf(m).filter((b) => b.type === 'tool_use').map((b) => b.id));
-    const toolResultIds = sent.flatMap((m) => blocksOf(m).filter((b) => b.type === 'tool_result').map((b) => b.tool_use_id));
+    const toolUseIds = sent.flatMap((m) =>
+      blocksOf(m)
+        .filter((b) => b.type === 'tool_use')
+        .map((b) => b.id),
+    );
+    const toolResultIds = sent.flatMap((m) =>
+      blocksOf(m)
+        .filter((b) => b.type === 'tool_result')
+        .map((b) => b.tool_use_id),
+    );
     expect(toolUseIds).toContain('toolu_orphan');
     for (const id of toolUseIds) expect(toolResultIds).toContain(id);
 
     // The user's new text is preserved (folded into the repaired user turn).
-    const flatText = sent.flatMap((m) => (Array.isArray(m.content) ? blocksOf(m).filter((b) => b.type === 'text').map((b) => b.text) : typeof m.content === 'string' ? [m.content] : []));
+    const flatText = sent.flatMap((m) =>
+      Array.isArray(m.content)
+        ? blocksOf(m)
+            .filter((b) => b.type === 'text')
+            .map((b) => b.text)
+        : typeof m.content === 'string'
+          ? [m.content]
+          : [],
+    );
     expect(flatText).toContain('never mind, what else can you do?');
 
     // Turn completed cleanly — no unhandled dispatch error.
@@ -3557,11 +3579,7 @@ describe('AssistService — org surface (O4)', () => {
     };
   }
 
-  function buildOrgSvc(opts?: {
-    flowsService?: ReturnType<typeof spyFlowsService>;
-    anthropic?: AnthropicLike;
-    undo?: AssistUndoService;
-  }): { svc: AssistServiceType; flowsService: ReturnType<typeof spyFlowsService>; undo: AssistUndoService } {
+  function buildOrgSvc(opts?: { flowsService?: ReturnType<typeof spyFlowsService>; anthropic?: AnthropicLike; undo?: AssistUndoService }): { svc: AssistServiceType; flowsService: ReturnType<typeof spyFlowsService>; undo: AssistUndoService } {
     const flowsService = opts?.flowsService ?? spyFlowsService();
     const undo = opts?.undo ?? fakeAssistUndoService();
     const msg = repos.msg as unknown as {
@@ -3727,7 +3745,7 @@ describe('AssistService — org surface (O4)', () => {
       const sink = fakeSink();
       await svc.sendOrgUserMessage('org-1', 'user-1', { text: 'what runs failed?' }, sink);
       expect(streamFn).toHaveBeenCalledTimes(1);
-      const firstArg = streamFn.mock.calls[0][0] as { tools: Array<{ name: string }> };
+      const firstArg = (streamFn.mock.calls[0] as [{ tools: Array<{ name: string }> }])[0];
       const toolNames = firstArg.tools.map((t) => t.name);
       // An org-only tool is present…
       expect(toolNames).toContain(AssistToolNameENUM.LIST_FLOWS);

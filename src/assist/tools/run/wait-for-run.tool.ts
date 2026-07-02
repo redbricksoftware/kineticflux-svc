@@ -22,8 +22,7 @@ type Out = { flowRunId: string; status: string; finished: boolean; hasError: boo
 
 export const waitForRunTool: AssistToolDefinition<z.infer<typeof inputSchema>, Out> = {
   name: AssistToolNameENUM.WAIT_FOR_RUN,
-  description:
-    `Block until a flow run reaches a terminal state (succeeded/failed/timed-out/cancelled) or the timeout elapses. Prefer this over polling get_run_status repeatedly. If still running when the timeout elapses, returns finished:false, timedOut:true — call again to keep waiting. Default timeout 60s, max ${MAX_TIMEOUT_MS / 1_000}s.`,
+  description: `Block until a flow run reaches a terminal state (succeeded/failed/timed-out/cancelled) or the timeout elapses. Prefer this over polling get_run_status repeatedly. If still running when the timeout elapses, returns finished:false, timedOut:true — call again to keep waiting. Default timeout 60s, max ${MAX_TIMEOUT_MS / 1_000}s.`,
   inputSchema,
   surfaces: ['flow'],
   mcpReadOnly: true,

@@ -163,9 +163,7 @@ export class OrganizationService {
     // with the same slug can still race past it and hit the unique index.  Catch
     // the Postgres 23505 unique-violation and surface it as a clean 409 instead
     // of an opaque 500.
-    const org = await this.orgRepo
-      .save(this.orgRepo.create({ name: dto.name, slug, isActive: true }))
-      .catch((err: unknown) => rethrowSlugConflict(err, slug));
+    const org = await this.orgRepo.save(this.orgRepo.create({ name: dto.name, slug, isActive: true })).catch((err: unknown) => rethrowSlugConflict(err, slug));
     // Fire-and-forget — provisioning failure is logged but must not fail org creation.
     void this.tokenSvcProvisioning.provisionOrg(org);
     // SECURITY (audit svc-platform-proxies HIGH-3): emit creation event so downstream
@@ -250,7 +248,10 @@ export class OrganizationService {
           );
         }
       })
-      .catch((err: unknown) => dto.slug ? rethrowSlugConflict(err, dto.slug) : Promise.reject(err));
+      .catch((err: unknown) => {
+        if (dto.slug) rethrowSlugConflict(err, dto.slug);
+        throw err;
+      });
 
     this.events.emit('organization.updated', {
       organizationId,

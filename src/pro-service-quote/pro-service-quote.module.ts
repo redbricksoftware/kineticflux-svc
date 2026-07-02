@@ -21,11 +21,7 @@ import { ProServiceQuoteAdminController } from './controllers/pro-service-quote-
 const ENTITIES = [ProServiceQuote, ProServiceQuoteSettings, OrgProServiceConfig, ComponentIntegrationMinutes, Flow, FlowVersion, Organization, RoleMembership, User];
 
 @Module({
-  imports: [
-    TypeOrmModule.forFeature(ENTITIES),
-    TypeOrmModule.forFeature(ENTITIES, 'read'),
-    AssistConfigModule,
-  ],
+  imports: [TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), AssistConfigModule],
   providers: [
     KFEventEmitterV2,
     PlatformAdminGuard,

@@ -24,7 +24,7 @@ function buildCtx(overrides: Partial<AssistToolContext> = {}): AssistToolContext
       runInspector: {} as AssistToolContext['services']['runInspector'],
     },
     ...overrides,
-  } as never;
+  };
 }
 
 const FLOW_ID = '22222222-2222-2222-2222-222222222222';

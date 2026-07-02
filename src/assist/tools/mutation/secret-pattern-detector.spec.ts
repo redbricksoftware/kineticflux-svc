@@ -34,8 +34,7 @@ describe('looksLikeSecret', () => {
   it('does NOT flag a canonical uuidv4 (org-owned identifier)', () => expect(looksLikeSecret('3f2504e0-4f89-41d3-9a0c-0305e82c3301')).toBe(false));
   it('does NOT flag a canonical uuidv7 (org-owned identifier)', () => expect(looksLikeSecret('018f3a1e-2b6c-7d3e-8f4a-1b2c3d4e5f60')).toBe(false));
   it('does NOT flag an upper-case canonical UUID', () => expect(looksLikeSecret('3F2504E0-4F89-41D3-9A0C-0305E82C3301')).toBe(false));
-  it('still flags a genuine 40-char base64-ish API key (exemption did not widen)', () =>
-    expect(looksLikeSecret('xQ2mZ8vL5nR0pK7wT3yB1aH6sD9fG4jC0eU8iO2k')).toBe(true));
+  it('still flags a genuine 40-char base64-ish API key (exemption did not widen)', () => expect(looksLikeSecret('xQ2mZ8vL5nR0pK7wT3yB1aH6sD9fG4jC0eU8iO2k')).toBe(true));
   it('returns false for non-string', () => expect(looksLikeSecret(42 as unknown as string)).toBe(false));
   it('variableName object reference survives (not a string)', () => {
     // A {variableName:'KF_VAR_...'} ref is not a string — looksLikeSecret returns false
@@ -141,9 +140,7 @@ describe('redactSecretsDeep', () => {
   });
 
   it('leaves an array of run-result objects with UUID flowRunId/flowId intact', () => {
-    const result = redactSecretsDeep([
-      { flowRunId: '018f3a1e-2b6c-7d3e-8f4a-1b2c3d4e5f60', flowId: '3f2504e0-4f89-41d3-9a0c-0305e82c3301', status: 'QUEUED' },
-    ]) as Array<Record<string, unknown>>;
+    const result = redactSecretsDeep([{ flowRunId: '018f3a1e-2b6c-7d3e-8f4a-1b2c3d4e5f60', flowId: '3f2504e0-4f89-41d3-9a0c-0305e82c3301', status: 'QUEUED' }]) as Array<Record<string, unknown>>;
     expect(result[0].flowRunId).toBe('018f3a1e-2b6c-7d3e-8f4a-1b2c3d4e5f60');
     expect(result[0].flowId).toBe('3f2504e0-4f89-41d3-9a0c-0305e82c3301');
     expect(result[0].status).toBe('QUEUED');

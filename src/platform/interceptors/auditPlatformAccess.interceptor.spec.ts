@@ -40,12 +40,7 @@ describe('AuditPlatformAccessInterceptor — three-bucket model', () => {
     // Provide the RoleMembership read-replica repo that the interceptor now
     // injects for the resolveAdminRole() helper (svc-26-F3 fix).
     const mod = await Test.createTestingModule({
-      providers: [
-        AuditPlatformAccessInterceptor,
-        { provide: Reflector, useValue: reflector },
-        { provide: PlatformAuditLogService, useValue: audit },
-        { provide: getRepositoryToken(RoleMembership, 'read'), useValue: membershipsRepo },
-      ],
+      providers: [AuditPlatformAccessInterceptor, { provide: Reflector, useValue: reflector }, { provide: PlatformAuditLogService, useValue: audit }, { provide: getRepositoryToken(RoleMembership, 'read'), useValue: membershipsRepo }],
     }).compile();
     interceptor = mod.get(AuditPlatformAccessInterceptor);
   });
@@ -163,8 +158,6 @@ describe('AuditPlatformAccessInterceptor — three-bucket model', () => {
     );
     await runWith(ctx);
     await new Promise((r) => setImmediate(r));
-    expect(audit.auditPlatformAction).toHaveBeenCalledWith(
-      expect.objectContaining({ actorRole: 'SUPER_ADMIN' }),
-    );
+    expect(audit.auditPlatformAction).toHaveBeenCalledWith(expect.objectContaining({ actorRole: 'SUPER_ADMIN' }));
   });
 });

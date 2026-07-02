@@ -354,14 +354,15 @@ describe('ZendeskEventsTriggerController', () => {
     it('@Public() is applied to the controller — exempts from global AccessTokenGuard', () => {
       // IS_PUBLIC_KEY is the metadata key set by @Public(). The ingress route
       // is unauthenticated (HMAC-only), so this guard exemption is critical.
-      const isPublic = Reflect.getMetadata(IS_PUBLIC_KEY, ZendeskEventsTriggerController);
+      const isPublic = Reflect.getMetadata(IS_PUBLIC_KEY, ZendeskEventsTriggerController) as boolean;
       expect(isPublic).toBe(true);
     });
 
     it('ingress method has @HttpCode(204) — successful deliveries respond with NO_CONTENT', () => {
       // Verify @HttpCode(HttpStatus.NO_CONTENT) so that a future change that
       // accidentally removes it (defaulting to 200) is caught here.
-      const httpCode = Reflect.getMetadata('__httpCode__', ZendeskEventsTriggerController.prototype.ingress);
+      const proto = ZendeskEventsTriggerController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const httpCode = Reflect.getMetadata('__httpCode__', proto.ingress) as number;
       expect(httpCode).toBe(HttpStatus.NO_CONTENT);
     });
   });

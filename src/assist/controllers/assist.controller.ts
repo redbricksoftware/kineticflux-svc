@@ -16,17 +16,7 @@ import { ASSIST_STREAM_THROTTLE } from './assist-throttle.const.js';
 // Codes that are already part of the public Assist protocol and are safe to
 // forward to the browser verbatim. Everything else is mapped to 'dispatch_error'
 // so raw internal exception codes never leak to the client (svc-03-F6 / svc-04-F7).
-const CLIENT_SAFE_CODES = new Set([
-  'flow_graph_invalid',
-  'assist_disabled',
-  'assist_platform_not_configured',
-  'assist_org_not_configured',
-  'autonomy_cap_reached',
-  'budget_exceeded',
-  'rate_limited',
-  'tool_permission_denied',
-  'dispatch_error',
-]);
+const CLIENT_SAFE_CODES = new Set(['flow_graph_invalid', 'assist_disabled', 'assist_platform_not_configured', 'assist_org_not_configured', 'autonomy_cap_reached', 'budget_exceeded', 'rate_limited', 'tool_permission_denied', 'dispatch_error']);
 
 @ApiTags('Assist')
 @ApiBearerAuth()

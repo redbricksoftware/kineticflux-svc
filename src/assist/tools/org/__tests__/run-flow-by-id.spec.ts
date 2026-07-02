@@ -24,7 +24,7 @@ function buildCtx(overrides: Partial<AssistToolContext> = {}): AssistToolContext
       runInspector: {} as AssistToolContext['services']['runInspector'],
     },
     ...overrides,
-  } as never;
+  };
 }
 
 const FLOW_ID = '11111111-1111-1111-1111-111111111111';
@@ -67,9 +67,7 @@ describe('run_flow_by_id org tool', () => {
     });
     const result = await runFlowByIdTool.handler({ flowId: FLOW_ID, mode: 'test' }, ctx);
     expect(findOne).toHaveBeenCalledWith('org-1', FLOW_ID);
-    expect(enqueue).toHaveBeenCalledWith(
-      expect.objectContaining({ organizationId: 'org-1', flowId: FLOW_ID, mode: 'test' }),
-    );
+    expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ organizationId: 'org-1', flowId: FLOW_ID, mode: 'test' }));
     expect(result).toEqual({ flowRunId: 'run-1', status: RunStatusENUM.QUEUED });
   });
 

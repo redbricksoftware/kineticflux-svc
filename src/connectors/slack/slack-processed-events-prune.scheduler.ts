@@ -58,14 +58,17 @@ export class SlackProcessedEventsPruneScheduler {
     }
 
     try {
-      const result = (await this.ds.query(`
+      const result = await this.ds.query<unknown[] | { rowCount?: number }>(
+        `
         DELETE FROM "slack_processed_events"
         WHERE "processedAt" < now() - $1::interval
-      `, [`${this.retentionHours} hours`])) as { rowCount?: number } | unknown[];
+      `,
+        [`${this.retentionHours} hours`],
+      );
 
       // DataSource.query returns an array for SELECT; for DELETE it returns an
       // object with rowCount on most Postgres drivers.
-      const deleted = Array.isArray(result) ? result.length : ((result as { rowCount?: number }).rowCount ?? 0);
+      const deleted = Array.isArray(result) ? result.length : (result.rowCount ?? 0);
       this.logger.log(`slack-processed-events prune: deleted ${deleted} rows older than ${this.retentionHours}h`);
     } catch (err) {
       this.logger.error(`slack-processed-events prune failed: ${(err as Error).message}`, (err as Error).stack);

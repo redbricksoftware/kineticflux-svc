@@ -45,8 +45,6 @@ describe('PlatformAuditLogController', () => {
     svc.listAuditLog.mockResolvedValue({ items: [], nextCursor: null });
     const sessionId = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
     await ctrl.list({ impersonationSessionId: sessionId }, fakeReq);
-    expect(svc.listAuditLog).toHaveBeenCalledWith(
-      expect.objectContaining({ impersonationSessionId: sessionId }),
-    );
+    expect(svc.listAuditLog).toHaveBeenCalledWith(expect.objectContaining({ impersonationSessionId: sessionId }));
   });
 });

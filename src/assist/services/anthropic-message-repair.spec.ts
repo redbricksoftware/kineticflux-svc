@@ -161,7 +161,13 @@ describe('dropOrphanedToolResults', () => {
 describe('mergeAdjacentUserToolResultTurns', () => {
   it('merges two consecutive array-content user turns into one', () => {
     const input: Msg[] = [
-      { role: 'assistant', content: [{ type: 'tool_use', id: 'a', name: 'foo', input: {} }, { type: 'tool_use', id: 'b', name: 'bar', input: {} }] },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'tool_use', id: 'a', name: 'foo', input: {} },
+          { type: 'tool_use', id: 'b', name: 'bar', input: {} },
+        ],
+      },
       { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'a', content: 'ra' }] },
       { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'b', content: 'rb' }] },
     ];

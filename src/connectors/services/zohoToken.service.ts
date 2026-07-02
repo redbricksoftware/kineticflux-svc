@@ -33,13 +33,13 @@ export class ZohoTokenService {
    * is the only supported way to add a new Zoho DC.
    */
   static readonly DATA_CENTER_HOSTS: Readonly<Record<string, string>> = {
-    'com':    'accounts.zoho.com',
-    'eu':     'accounts.zoho.eu',
-    'in':     'accounts.zoho.in',
+    com: 'accounts.zoho.com',
+    eu: 'accounts.zoho.eu',
+    in: 'accounts.zoho.in',
     'com.au': 'accounts.zoho.com.au',
-    'jp':     'accounts.zoho.jp',
-    'ca':     'accounts.zoho.ca',
-    'sa':     'accounts.zoho.sa',
+    jp: 'accounts.zoho.jp',
+    ca: 'accounts.zoho.ca',
+    sa: 'accounts.zoho.sa',
   };
 
   constructor(
@@ -77,18 +77,10 @@ export class ZohoTokenService {
    * Throws `BadRequestException` for network errors (rare transient; re-raise to
    * caller so it can classify appropriately via `throwClassifiedMintError`).
    */
-  async mintAndCache(
-    connectorInstanceId: string,
-    clientId: string,
-    clientSecret: string,
-    refreshToken: string,
-    dataCenter: string,
-  ): Promise<{ accessToken: string; apiDomain?: string }> {
+  async mintAndCache(connectorInstanceId: string, clientId: string, clientSecret: string, refreshToken: string, dataCenter: string): Promise<{ accessToken: string; apiDomain?: string }> {
     const tokenUrl = this.tokenEndpoint(dataCenter);
     if (!tokenUrl) {
-      throw new BadRequestException(
-        `Zoho ConnectorInstance ${connectorInstanceId}: unknown dataCenter "${dataCenter}" — must be one of: ${Object.keys(ZohoTokenService.DATA_CENTER_HOSTS).join(', ')}`,
-      );
+      throw new BadRequestException(`Zoho ConnectorInstance ${connectorInstanceId}: unknown dataCenter "${dataCenter}" — must be one of: ${Object.keys(ZohoTokenService.DATA_CENTER_HOSTS).join(', ')}`);
     }
 
     // Cache check — avoid minting a new token if a valid one exists.
@@ -137,16 +129,12 @@ export class ZohoTokenService {
       respBody = null;
     }
 
-    const bodyObj = respBody != null && typeof respBody === 'object'
-      ? (respBody as Record<string, unknown>)
-      : {};
+    const bodyObj = respBody != null && typeof respBody === 'object' ? (respBody as Record<string, unknown>) : {};
 
     if (typeof bodyObj.access_token === 'string' && bodyObj.access_token) {
       const accessToken = bodyObj.access_token;
       const apiDomain = typeof bodyObj.api_domain === 'string' ? bodyObj.api_domain : undefined;
-      const expiresIn = typeof bodyObj.expires_in === 'number' && bodyObj.expires_in > 0
-        ? bodyObj.expires_in
-        : 3600;
+      const expiresIn = typeof bodyObj.expires_in === 'number' && bodyObj.expires_in > 0 ? bodyObj.expires_in : 3600;
       const ttlSeconds = Math.max(60, expiresIn - 60);
 
       // Cache the minted token. Cache failure is non-fatal.
@@ -163,25 +151,17 @@ export class ZohoTokenService {
     // Zoho error shapes: HTTP 200 + { error: 'invalid_code' } or HTTP 4xx + error body.
     // Log details server-side only — never forward vendor error text to the caller.
     const zohoError = typeof bodyObj.error === 'string' ? bodyObj.error : undefined;
-    this.logger.warn(
-      `ZohoTokenService: token mint failed for connectorInstanceId=${connectorInstanceId} status=${resp.status}${zohoError ? ` zohoError=${zohoError}` : ''}`,
-    );
+    this.logger.warn(`ZohoTokenService: token mint failed for connectorInstanceId=${connectorInstanceId} status=${resp.status}${zohoError ? ` zohoError=${zohoError}` : ''}`);
 
     if (resp.status === 401 || zohoError === 'invalid_client') {
-      throw new BadRequestException(
-        `Zoho authentication failed for ConnectorInstance ${connectorInstanceId} — verify Client ID and Client Secret`,
-      );
+      throw new BadRequestException(`Zoho authentication failed for ConnectorInstance ${connectorInstanceId} — verify Client ID and Client Secret`);
     }
 
     // invalid_code / invalid_refresh_token / other error body
     if (zohoError !== undefined || resp.status === 400) {
-      throw new BadRequestException(
-        `Zoho authentication failed for ConnectorInstance ${connectorInstanceId} — verify Client ID, Client Secret, and Refresh Token`,
-      );
+      throw new BadRequestException(`Zoho authentication failed for ConnectorInstance ${connectorInstanceId} — verify Client ID, Client Secret, and Refresh Token`);
     }
 
-    throw new BadRequestException(
-      `Zoho token endpoint returned HTTP ${resp.status} for ConnectorInstance ${connectorInstanceId} — check your credentials`,
-    );
+    throw new BadRequestException(`Zoho token endpoint returned HTTP ${resp.status} for ConnectorInstance ${connectorInstanceId} — check your credentials`);
   }
 }

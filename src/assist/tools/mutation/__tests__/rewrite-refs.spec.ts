@@ -7,15 +7,11 @@ const map = new Map<string, string>([
 
 describe('rewriteRefsInConfigValue', () => {
   it('rewrites a leading ref token inside a template to its uuid', () => {
-    expect(rewriteRefsInConfigValue('Name: {{trigger.output_data.worker.name}}', map)).toBe(
-      'Name: {{019f0e1d-aaaa-aaaa-aaaa-aaaaaaaaaaaa.output_data.worker.name}}',
-    );
+    expect(rewriteRefsInConfigValue('Name: {{trigger.output_data.worker.name}}', map)).toBe('Name: {{019f0e1d-aaaa-aaaa-aaaa-aaaaaaaaaaaa.output_data.worker.name}}');
   });
 
   it('rewrites multiple refs in one string and preserves surrounding text', () => {
-    expect(rewriteRefsInConfigValue('{{trigger.a}} then {{n1.b}}', map)).toBe(
-      '{{019f0e1d-aaaa-aaaa-aaaa-aaaaaaaaaaaa.a}} then {{019f0e1d-bbbb-bbbb-bbbb-bbbbbbbbbbbb.b}}',
-    );
+    expect(rewriteRefsInConfigValue('{{trigger.a}} then {{n1.b}}', map)).toBe('{{019f0e1d-aaaa-aaaa-aaaa-aaaaaaaaaaaa.a}} then {{019f0e1d-bbbb-bbbb-bbbb-bbbbbbbbbbbb.b}}');
   });
 
   it('leaves unknown refs and non-template strings unchanged', () => {
@@ -25,9 +21,7 @@ describe('rewriteRefsInConfigValue', () => {
 
   it('does not rewrite a ref name appearing only in a default filter arg', () => {
     // 'trigger' inside default('trigger') is a literal arg, not the node ref.
-    expect(rewriteRefsInConfigValue("{{n1.a | default('trigger')}}", map)).toBe(
-      "{{019f0e1d-bbbb-bbbb-bbbb-bbbbbbbbbbbb.a | default('trigger')}}",
-    );
+    expect(rewriteRefsInConfigValue("{{n1.a | default('trigger')}}", map)).toBe("{{019f0e1d-bbbb-bbbb-bbbb-bbbbbbbbbbbb.a | default('trigger')}}");
   });
 
   it('recurses into nested objects and arrays', () => {

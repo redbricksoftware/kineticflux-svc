@@ -1029,9 +1029,7 @@ describe('ConnectorInstanceService', () => {
       secretRefService.resolve.mockResolvedValue(JSON.stringify({ clientSecret: 'existing-secret', certificatePem: CERT, privateKeyPem: KEY }));
 
       // Replace cert+key, keep Client Secret blank → dto.credsJson omits clientSecret.
-      await expect(
-        svc.update(ORG_A, INSTANCE_ID, { credsJson: { clientId: 'new-client-id', certificatePem: NEW_CERT, privateKeyPem: NEW_KEY } }, ACTOR),
-      ).resolves.toBeDefined();
+      await expect(svc.update(ORG_A, INSTANCE_ID, { credsJson: { clientId: 'new-client-id', certificatePem: NEW_CERT, privateKeyPem: NEW_KEY } }, ACTOR)).resolves.toBeDefined();
 
       // The rotated vault envelope carries the NEW cert/key AND the preserved clientSecret.
       const createCall = callArg<{ value: string }>(secretRefService.create, 1);

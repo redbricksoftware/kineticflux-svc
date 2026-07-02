@@ -163,18 +163,16 @@ describe('SchedulePollerService.pickDueScheduleTriggers', () => {
 
 describe('SchedulePollerService poller registration', () => {
   beforeEach(() => jest.useFakeTimers());
-  afterEach(() => { jest.clearAllTimers(); jest.useRealTimers(); });
+  afterEach(() => {
+    jest.clearAllTimers();
+    jest.useRealTimers();
+  });
 
   it('registers a repeating interval on init and clears it on destroy', () => {
     const addInterval = jest.fn();
     const deleteInterval = jest.fn();
     const scheduler = { addInterval, deleteInterval } as unknown as SchedulerRegistry;
-    const svc = new SchedulePollerService(
-      {} as unknown as Repository<Trigger>,
-      {} as unknown as DataSource,
-      {} as unknown as RunsEnqueueService,
-      scheduler,
-    );
+    const svc = new SchedulePollerService({} as unknown as Repository<Trigger>, {} as unknown as DataSource, {} as unknown as RunsEnqueueService, scheduler);
 
     svc.onModuleInit();
     expect(addInterval).toHaveBeenCalledWith('schedule-poller', expect.anything());
@@ -185,12 +183,7 @@ describe('SchedulePollerService poller registration', () => {
 
   it('fires runOnce on the configured interval (default 10s)', () => {
     const scheduler = { addInterval: jest.fn(), deleteInterval: jest.fn() } as unknown as SchedulerRegistry;
-    const svc = new SchedulePollerService(
-      {} as unknown as Repository<Trigger>,
-      {} as unknown as DataSource,
-      {} as unknown as RunsEnqueueService,
-      scheduler,
-    );
+    const svc = new SchedulePollerService({} as unknown as Repository<Trigger>, {} as unknown as DataSource, {} as unknown as RunsEnqueueService, scheduler);
     const runOnce = jest.spyOn(svc, 'runOnce').mockResolvedValue(undefined);
     svc.onModuleInit();
     expect(runOnce).not.toHaveBeenCalled();

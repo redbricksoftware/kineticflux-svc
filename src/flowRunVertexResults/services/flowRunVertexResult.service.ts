@@ -682,7 +682,7 @@ export class FlowRunVertexResultService {
       .createQueryBuilder('r')
       .where('r.flowRunId = :flowRunId', { flowRunId })
       .andWhere('r.organizationId = :organizationId', { organizationId: orgId })
-      .andWhere('(r.eventSeq > 0 OR r.componentId != \'\')')
+      .andWhere("(r.eventSeq > 0 OR r.componentId != '')")
       .orderBy('r.eventSeq', 'ASC')
       .getMany();
     return rows.map(toDTO);

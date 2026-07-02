@@ -187,12 +187,12 @@ describe('MigrationSweeperService', () => {
       expect.objectContaining({
         migrationState: SecretRefMigrationStateENUM.PHASE1,
         // Verify the raw-SQL NULL forms are used, not `undefined`.
-        wrappedDek: expect.any(Function),
-        kekVersion: expect.any(Function),
+        wrappedDek: expect.any(Function) as unknown,
+        kekVersion: expect.any(Function) as unknown,
       }),
     );
     // Additionally verify the functions actually produce the NULL literal.
-    const updateCall = (secretRefWrite.update as jest.Mock).mock.calls[0] as [unknown, { wrappedDek: () => string; kekVersion: () => string }];
+    const updateCall = secretRefWrite.update.mock.calls[0] as [unknown, { wrappedDek: () => string; kekVersion: () => string }];
     expect(updateCall[1].wrappedDek()).toBe('NULL');
     expect(updateCall[1].kekVersion()).toBe('NULL');
 
@@ -263,12 +263,12 @@ describe('MigrationSweeperService', () => {
       { secretRefId: ref.secretRefId, organizationId: ref.organizationId },
       expect.objectContaining({
         migrationState: SecretRefMigrationStateENUM.PHASE1,
-        wrappedDek: expect.any(Function),
-        kekVersion: expect.any(Function),
+        wrappedDek: expect.any(Function) as unknown,
+        kekVersion: expect.any(Function) as unknown,
       }),
     );
     // Verify the raw-SQL functions evaluate to NULL so the columns are actually cleared.
-    const updatePayload = (secretRefWrite.update as jest.Mock).mock.calls[0][1] as Record<string, unknown>;
+    const updatePayload = (secretRefWrite.update.mock.calls[0] as [unknown, Record<string, unknown>])[1];
     expect(typeof updatePayload.wrappedDek).toBe('function');
     expect((updatePayload.wrappedDek as () => string)()).toBe('NULL');
     expect((updatePayload.kekVersion as () => string)()).toBe('NULL');

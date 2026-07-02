@@ -42,9 +42,7 @@ describe('PlatformImpersonationSweeperService', () => {
 
   it('svc-28-F5: stamps SUPER_ADMIN when the admin has a SUPER_ADMIN platform membership', async () => {
     membershipsReader.findOne.mockResolvedValue({ role: { roleENUM: 'SUPER_ADMIN' } });
-    reader.find
-      .mockResolvedValueOnce([{ id: 's5', adminUserId: 'super-a' }])
-      .mockResolvedValueOnce([]);
+    reader.find.mockResolvedValueOnce([{ id: 's5', adminUserId: 'super-a' }]).mockResolvedValueOnce([]);
     await svc.sweep();
     expect(impSvc.end).toHaveBeenCalledWith({ adminUserId: 'super-a', adminRole: 'SUPER_ADMIN', endReason: 'idle' });
   });

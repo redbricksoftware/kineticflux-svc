@@ -20,8 +20,7 @@ const inputSchema = z.object({
 
 export const listFlowsTool: AssistToolDefinition<z.infer<typeof inputSchema>, unknown> = {
   name: AssistToolNameENUM.LIST_FLOWS,
-  description:
-    'List flows in the organization (paginated). Use this to resolve a flow NAME the user mentions to its flowId before any operate action, and to answer "what flows do I have". Returns flowId, name, and isActive.',
+  description: 'List flows in the organization (paginated). Use this to resolve a flow NAME the user mentions to its flowId before any operate action, and to answer "what flows do I have". Returns flowId, name, and isActive.',
   inputSchema,
   surfaces: ['org'],
   mcpReadOnly: true,

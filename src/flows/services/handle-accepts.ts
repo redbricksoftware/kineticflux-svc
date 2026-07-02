@@ -26,7 +26,10 @@ import { InputTypeENUM } from '@kineticflux/shared-dto';
  * (separate package, cannot share the symbol directly).
  */
 export function effectiveAcceptsForNonHandleInput(inputType: InputTypeENUM | string): string[] {
-  switch (inputType) {
+  // inputType is intentionally InputTypeENUM | string (callers may pass a raw wire
+  // value); the switch below compares by string value regardless, so this cast is
+  // a type-only widening — not a behavior change — to satisfy strict enum-comparison.
+  switch (inputType as InputTypeENUM) {
     case InputTypeENUM.STRING:
     case InputTypeENUM.MULTILINE_STRING:
       return ['string', 'json', 'number', 'boolean'];

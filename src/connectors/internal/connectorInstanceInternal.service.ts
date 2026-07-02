@@ -2707,12 +2707,7 @@ export class ConnectorInstanceInternalService {
    * (desk.zoho.{dc}/api/v1) so the runner never needs to know the DC — it just
    * uses the pre-computed URL.
    */
-  private async materialiseZoho(
-    vendor: 'zoho-crm' | 'zoho-books' | 'zoho-desk',
-    connectorInstanceId: string,
-    instance: ConnectorInstance,
-    parsed: Record<string, unknown>,
-  ): Promise<ResolvedZohoCredentials> {
+  private async materialiseZoho(vendor: 'zoho-crm' | 'zoho-books' | 'zoho-desk', connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): Promise<ResolvedZohoCredentials> {
     const schema = this.connectorRegistry.tryGetSchema(vendor);
     const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
 
@@ -2725,13 +2720,7 @@ export class ConnectorInstanceInternalService {
     let accessToken: string;
     let apiDomain: string | undefined;
     try {
-      ({ accessToken, apiDomain } = await this.zohoToken.mintAndCache(
-        connectorInstanceId,
-        clientId,
-        clientSecret,
-        refreshToken,
-        dataCenter,
-      ));
+      ({ accessToken, apiDomain } = await this.zohoToken.mintAndCache(connectorInstanceId, clientId, clientSecret, refreshToken, dataCenter));
     } catch (err) {
       this.throwClassifiedMintError('Zoho', connectorInstanceId, err);
     }

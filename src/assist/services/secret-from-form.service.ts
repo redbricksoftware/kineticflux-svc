@@ -71,10 +71,7 @@ export class SecretFromFormService {
     // recoverable ref → 409 as before, so a pre-change half-submitted form is
     // restarted rather than silently minting a duplicate secret.
     const priorSubmission = message.blocks.find(
-      (b) =>
-        b.kind === 'form-submission' &&
-        (b as { kind: 'form-submission'; callId: string }).callId === body.callId &&
-        Object.prototype.hasOwnProperty.call((b as { values?: Record<string, unknown> }).values ?? {}, body.fieldName),
+      (b) => b.kind === 'form-submission' && (b as { kind: 'form-submission'; callId: string }).callId === body.callId && Object.prototype.hasOwnProperty.call((b as { values?: Record<string, unknown> }).values ?? {}, body.fieldName),
     ) as { values?: Record<string, unknown> } | undefined;
     if (priorSubmission) {
       const priorRef = priorSubmission.values?.[body.fieldName];
@@ -116,8 +113,7 @@ export class SecretFromFormService {
       .createQueryBuilder()
       .update(AssistMessage)
       .set({
-        blocks: () =>
-          `blocks || jsonb_build_array(jsonb_build_object('kind', 'form-submission', 'callId', :callId::text, 'values', jsonb_build_object(:fieldName::text, :variableName::text)))`,
+        blocks: () => `blocks || jsonb_build_array(jsonb_build_object('kind', 'form-submission', 'callId', :callId::text, 'values', jsonb_build_object(:fieldName::text, :variableName::text)))`,
       })
       .where('id = :id', { id: message.id })
       .andWhere('"organizationId" = :orgId', { orgId })

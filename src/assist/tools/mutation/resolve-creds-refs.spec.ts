@@ -18,15 +18,16 @@ describe('isVariableRef', () => {
 });
 
 describe('resolveCredsRefs', () => {
-  const resolver = { resolveByVariableName: jest.fn(async (_org: string, name: string) => `plain:${name}`) };
+  const resolver = {
+    resolveByVariableName: jest.fn(async (_org: string, name: string) => {
+      await Promise.resolve();
+      return `plain:${name}`;
+    }),
+  };
   beforeEach(() => resolver.resolveByVariableName.mockClear());
 
   it('resolves ref values and passes non-ref values through unchanged', async () => {
-    const out = await resolveCredsRefs(
-      'org-1',
-      { clientId: { variableName: 'KF_VAR_id' }, tokenUrl: 'https://example.com/token', port: 22 },
-      resolver,
-    );
+    const out = await resolveCredsRefs('org-1', { clientId: { variableName: 'KF_VAR_id' }, tokenUrl: 'https://example.com/token', port: 22 }, resolver);
     expect(out).toEqual({ clientId: 'plain:KF_VAR_id', tokenUrl: 'https://example.com/token', port: 22 });
     expect(resolver.resolveByVariableName).toHaveBeenCalledTimes(1);
     expect(resolver.resolveByVariableName).toHaveBeenCalledWith('org-1', 'KF_VAR_id');

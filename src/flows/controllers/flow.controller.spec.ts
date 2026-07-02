@@ -236,9 +236,7 @@ describe('FlowController', () => {
     });
 
     it('propagates UnprocessableEntityException (FLOW_NOT_CALLABLE) when the flow has no typed interface', async () => {
-      service.getVersionInterface.mockRejectedValueOnce(
-        new UnprocessableEntityException({ code: 'FLOW_NOT_CALLABLE', message: 'Flow has no typed interface' }),
-      );
+      service.getVersionInterface.mockRejectedValueOnce(new UnprocessableEntityException({ code: 'FLOW_NOT_CALLABLE', message: 'Flow has no typed interface' }));
 
       await expect(controller.getInterface(ORG, FLOW_ID)).rejects.toBeInstanceOf(UnprocessableEntityException);
     });

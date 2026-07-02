@@ -184,9 +184,7 @@ describe('RingcentralOauthService — completeCallback — token exchange failur
     // IdP-supplied error_description, so it cannot appear in the postMessage
     // payload rendered in the OAuth close page.
     jest.restoreAllMocks();
-    jest.spyOn(global, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ error: 'access_denied', error_description: 'internal-idp-detail: secret=shpss_test' }), { status: 200 }),
-    );
+    jest.spyOn(global, 'fetch').mockResolvedValue(new Response(JSON.stringify({ error: 'access_denied', error_description: 'internal-idp-detail: secret=shpss_test' }), { status: 200 }));
 
     const { svc } = build();
     const url = svc.buildAuthorizeUrl(ORG, USER, 'production');

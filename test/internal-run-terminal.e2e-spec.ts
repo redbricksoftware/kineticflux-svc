@@ -231,6 +231,8 @@ describe('POST /internal/runs/:flowRunId/terminal (e2e)', () => {
 
     // Teardown: clean up the recovery org fixture.
     await alertRepo.delete({ organizationId: recoveryOrgId });
-    await deleteSeededOrg(ds, recoveryOrgId).catch(() => { /* best-effort */ });
+    await deleteSeededOrg(ds, recoveryOrgId).catch(() => {
+      /* best-effort */
+    });
   });
 });

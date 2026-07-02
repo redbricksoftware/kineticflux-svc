@@ -54,12 +54,6 @@ describe('getFlowSizeLimits (svc-19-F2 NaN-guard)', () => {
   });
 
   describe('falls back to default on non-numeric / invalid values', () => {
-    const invalidCases: Array<[string, string]> = [
-      ['non-numeric string "abc"', 'abc'],
-      ['empty string ""', ''],
-      ['string with trailing junk "100 "', '100 '], // trailing space makes parseInt OK but guards the trailing junk path via parseInt's own behaviour — this is fine because parseInt('100 ') === 100, so test a genuinely non-numeric one
-    ];
-
     // parseInt('abc') → NaN  → fallback
     it('falls back for non-numeric string "abc"', () => {
       withEnv({ FLOW_MAX_NODES: 'abc', FLOW_MAX_EDGES: undefined, FLOW_MAX_DATA_BYTES: undefined }, () => {
@@ -102,7 +96,7 @@ describe('getFlowSizeLimits (svc-19-F2 NaN-guard)', () => {
       withEnv({ FLOW_MAX_NODES: 'bad', FLOW_MAX_EDGES: '150', FLOW_MAX_DATA_BYTES: undefined }, () => {
         const { maxNodes, maxEdges, maxDataBytes } = getFlowSizeLimits();
         expect(maxNodes).toBe(DEFAULTS.maxNodes); // invalid → fallback
-        expect(maxEdges).toBe(150);               // valid   → used
+        expect(maxEdges).toBe(150); // valid   → used
         expect(maxDataBytes).toBe(DEFAULTS.maxDataBytes); // absent → fallback
       });
     });

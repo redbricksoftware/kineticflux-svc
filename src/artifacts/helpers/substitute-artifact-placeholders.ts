@@ -16,10 +16,7 @@
  * Idempotent by construction: a value that no longer contains a given
  * placeholder is a no-op (Map.get(value) ?? value).
  */
-export function substituteArtifactPlaceholders(
-  value: unknown,
-  substitutions: ReadonlyMap<string, string>,
-): unknown {
+export function substituteArtifactPlaceholders(value: unknown, substitutions: ReadonlyMap<string, string>): unknown {
   if (typeof value === 'string') {
     return substitutions.get(value) ?? value;
   }

@@ -203,11 +203,7 @@ export class FlowService {
     });
 
     const publishedVersionId = fields.publish ? v1.flowVersionId : null;
-    await em.update(
-      Flow,
-      { flowId: created.flowId, organizationId: fields.organizationId },
-      { publishedVersionId, draftVersionId: v1.flowVersionId },
-    );
+    await em.update(Flow, { flowId: created.flowId, organizationId: fields.organizationId }, { publishedVersionId, draftVersionId: v1.flowVersionId });
 
     created.publishedVersionId = publishedVersionId;
     created.draftVersionId = v1.flowVersionId;

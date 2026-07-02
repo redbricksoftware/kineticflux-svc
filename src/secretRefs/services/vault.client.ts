@@ -90,7 +90,7 @@ export class VaultClient {
       // module/realm boundaries (observed under Jest's ESM vm-module runner —
       // real production code runs single-realm, but the identity check must
       // still be robust either way). `name` is a plain string property.
-      const errorName = err !== null && typeof err === 'object' && 'name' in err ? (err as { name: unknown }).name : undefined;
+      const errorName = err !== null && typeof err === 'object' && 'name' in err ? err.name : undefined;
       if (errorName === 'TimeoutError') {
         throw new VaultOperationError(`Vault ${op} timed out after ${timeoutMs}ms`, 0);
       }

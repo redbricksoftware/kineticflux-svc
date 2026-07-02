@@ -156,9 +156,7 @@ export interface OrgSystemPromptInputs {
 }
 
 export function buildOrgSystemPrompt(inputs: OrgSystemPromptInputs): string {
-  const summaryBlock = inputs.priorConversationSummary
-    ? `\n<conversation_summary>\n${inputs.priorConversationSummary}\n</conversation_summary>\n`
-    : '';
+  const summaryBlock = inputs.priorConversationSummary ? `\n<conversation_summary>\n${inputs.priorConversationSummary}\n</conversation_summary>\n` : '';
   return `You are Assist, an AI assistant for the kineticflux workspace. You help the user across ALL their flows — not a single open flow.
 
 ## Capabilities

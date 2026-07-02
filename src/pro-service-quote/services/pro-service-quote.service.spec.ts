@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { ProServiceQuote, Flow, FlowVersion, Organization, QuoteStatusENUM, User } from '@kineticflux/shared-dto';
@@ -342,7 +342,9 @@ describe('ProServiceQuoteService — patchOrg / getOwn / list / patchAdmin (svc-
     return { id: QUOTE, organizationId: ORG, flowId: FLOW, status: QuoteStatusENUM.OPEN, requesterUserId: ACTOR, closedAt: null, closedByUserId: null, ...overrides } as unknown as ProServiceQuote;
   }
 
-  async function buildSvcWithQuote(quote: ProServiceQuote | null): Promise<{ svc: ProServiceQuoteService; writeRepo: ReturnType<typeof repoMock>; readRepo: ReturnType<typeof repoMock>; flowWriteRepo: ReturnType<typeof repoMock>; events: { emit: jest.Mock } }> {
+  async function buildSvcWithQuote(
+    quote: ProServiceQuote | null,
+  ): Promise<{ svc: ProServiceQuoteService; writeRepo: ReturnType<typeof repoMock>; readRepo: ReturnType<typeof repoMock>; flowWriteRepo: ReturnType<typeof repoMock>; events: { emit: jest.Mock } }> {
     process.env.PRO_SERVICE_WEBHOOK_KEY = 'a'.repeat(64);
     const writeRepo = repoMock();
     const readRepo = repoMock();
@@ -373,7 +375,15 @@ describe('ProServiceQuoteService — patchOrg / getOwn / list / patchAdmin (svc-
         { provide: getDataSourceToken(), useValue: { transaction: jest.fn((cb: (em: typeof txEm) => Promise<unknown>) => cb(txEm)) } },
         { provide: EstimateService, useValue: { aggregateMinutes: jest.fn().mockReturnValue({ low: 10, high: 20, breakdown: [] }), computeCost: jest.fn().mockReturnValue('5.00') } },
         { provide: QuoteTextService, useValue: { generate: jest.fn().mockResolvedValue({ headlineSummary: 'h', narrative: 'n', conversationSummary: null }) } },
-        { provide: ProServiceQuoteSettingsService, useValue: { readSingleton: jest.fn().mockResolvedValue({ webhookUrl: null, webhookSecretEncrypted: null }), readOrgConfig: jest.fn().mockResolvedValue(null), readMinutesMap: jest.fn().mockResolvedValue(new Map()), resolveRateBand: jest.fn().mockReturnValue({ low: '10.00', high: '20.00' }) } },
+        {
+          provide: ProServiceQuoteSettingsService,
+          useValue: {
+            readSingleton: jest.fn().mockResolvedValue({ webhookUrl: null, webhookSecretEncrypted: null }),
+            readOrgConfig: jest.fn().mockResolvedValue(null),
+            readMinutesMap: jest.fn().mockResolvedValue(new Map()),
+            resolveRateBand: jest.fn().mockReturnValue({ low: '10.00', high: '20.00' }),
+          },
+        },
         { provide: WebhookService, useValue: { deliver: jest.fn().mockResolvedValue({ ok: true }) } },
         { provide: KFEventEmitterV2, useValue: events },
       ],
@@ -381,13 +391,17 @@ describe('ProServiceQuoteService — patchOrg / getOwn / list / patchAdmin (svc-
     return { svc: moduleRef.get(ProServiceQuoteService), writeRepo, readRepo, flowWriteRepo, events };
   }
 
-  afterEach(() => { delete process.env.PRO_SERVICE_WEBHOOK_KEY; });
+  afterEach(() => {
+    delete process.env.PRO_SERVICE_WEBHOOK_KEY;
+  });
 
   // ── patchOrg ──────────────────────────────────────────────────────────────
 
   it('patchOrg: org-scoped — not-found quote throws NotFoundException', async () => {
     const { svc } = await buildSvcWithQuote(null);
-    await expect((svc as unknown as { patchOrg: (a: Record<string, unknown>) => Promise<unknown> }).patchOrg({ quoteId: QUOTE, organizationId: ORG, actorUserId: ACTOR, actorIsRequester: true, isAdmin: false, body: {} })).rejects.toBeInstanceOf(NotFoundException);
+    await expect((svc as unknown as { patchOrg: (a: Record<string, unknown>) => Promise<unknown> }).patchOrg({ quoteId: QUOTE, organizationId: ORG, actorUserId: ACTOR, actorIsRequester: true, isAdmin: false, body: {} })).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
   });
 
   it('patchOrg: only_close_allowed_on_org_surface — non-CLOSED status throws BadRequestException', async () => {

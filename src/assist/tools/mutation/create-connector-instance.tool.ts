@@ -62,10 +62,10 @@ function extractConflictCode(err: unknown): string | undefined {
 export const createConnectorInstanceTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
   name: AssistToolNameENUM.CREATE_CONNECTOR_INSTANCE,
   description:
-    "Create a new connector instance with credentials. The credentials are written to Vault automatically. Returns the new connectorInstanceId for use with set_field_value on a CONNECTOR_INSTANCE input. " +
+    'Create a new connector instance with credentials. The credentials are written to Vault automatically. Returns the new connectorInstanceId for use with set_field_value on a CONNECTOR_INSTANCE input. ' +
     "Pass `vendor` (the slug, e.g. 'adp', 's3' — same one you used for get_credential_schema / list_connector_instances); the connectorId is resolved server-side. " +
-    "Provide `credsJson` keyed by the EXACT field `key`s from get_credential_schema (do NOT rename or remap them), each value being the `{ variableName }` reference returned by request_user_input(kind:secret) for that field. The references are dereferenced to the real secret values on the server before storage — you never handle the raw secrets. " +
-    "NEVER pass a raw secret (API key, token, password, PEM block) inside credsJson — raw secret-shaped strings are rejected; collect credentials via request_user_input(kind:secret) and reference them by { variableName }. " +
+    'Provide `credsJson` keyed by the EXACT field `key`s from get_credential_schema (do NOT rename or remap them), each value being the `{ variableName }` reference returned by request_user_input(kind:secret) for that field. The references are dereferenced to the real secret values on the server before storage — you never handle the raw secrets. ' +
+    'NEVER pass a raw secret (API key, token, password, PEM block) inside credsJson — raw secret-shaped strings are rejected; collect credentials via request_user_input(kind:secret) and reference them by { variableName }. ' +
     'Optionally supply environment (defaults to PRODUCTION) and lastTestStatus/lastTestedAt if you separately called test_credentials.',
   inputSchema: Input,
   outputSchema: Output,

@@ -35,20 +35,14 @@ export class FlowController {
   @ApiOperation({
     summary: 'List flows for an organization',
     description:
-      'Returns a paginated list of flows within the org. Server-side cap is 200 per page. ' +
-      'Pass the returned `nextCursor` as the `cursor` query param to advance to the next page. ' +
-      'Org-scoped via the orgId path param. Requires FLOW_READ.',
+      'Returns a paginated list of flows within the org. Server-side cap is 200 per page. ' + 'Pass the returned `nextCursor` as the `cursor` query param to advance to the next page. ' + 'Org-scoped via the orgId path param. Requires FLOW_READ.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiQuery({ name: 'limit', required: false, type: Number, description: 'Max items to return (capped at 200).' })
   @ApiQuery({ name: 'cursor', required: false, type: String, description: 'Opaque pagination cursor from a previous response.' })
   @ApiOkResponse({ description: 'Paginated flow list. Shape: { items: FlowRowDTO[], nextCursor: string | null }.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
-  async list(
-    @Param('orgId', ParseUUIDPipe) organizationId: string,
-    @Query('limit') rawLimit?: string,
-    @Query('cursor') cursor?: string,
-  ): Promise<{ items: FlowRowDTO[]; nextCursor: string | null }> {
+  async list(@Param('orgId', ParseUUIDPipe) organizationId: string, @Query('limit') rawLimit?: string, @Query('cursor') cursor?: string): Promise<{ items: FlowRowDTO[]; nextCursor: string | null }> {
     const limit = rawLimit !== undefined ? parseInt(rawLimit, 10) : undefined;
     return this.flowService.listForOrg(organizationId, limit, cursor);
   }

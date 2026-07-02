@@ -146,9 +146,7 @@ describe('ComponentDriftService', () => {
     const DV = '00000000-0000-0000-0000-000000000200';
     const PV = '00000000-0000-0000-0000-000000000300';
 
-    const manifests: ComponentManifestDTO[] = [
-      manifest('test.x', 2, [{ version: 2, breaking: false, summary: 'additive', releasedAt: '2026-05-15' }]),
-    ];
+    const manifests: ComponentManifestDTO[] = [manifest('test.x', 2, [{ version: 2, breaking: false, summary: 'additive', releasedAt: '2026-05-15' }])];
 
     const draftVersionMock: Partial<FlowVersion> = {
       flowVersionId: DV,
@@ -177,11 +175,7 @@ describe('ComponentDriftService', () => {
       }),
     };
 
-    const svc = new ComponentDriftService(
-      flowRepoMock as unknown as Repository<Flow>,
-      flowVersionRepoMock as unknown as Repository<FlowVersion>,
-      manifests,
-    );
+    const svc = new ComponentDriftService(flowRepoMock as unknown as Repository<Flow>, flowVersionRepoMock as unknown as Repository<FlowVersion>, manifests);
 
     const report = await svc.computeReport('org1', 'flow1');
     expect(report.draft.drift).toHaveLength(0);

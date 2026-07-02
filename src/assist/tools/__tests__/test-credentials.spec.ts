@@ -151,7 +151,7 @@ describe('test_credentials', () => {
   // before the vendor probe (the old schema rejected the object shape as "Invalid input").
   it('accepts { variableName } refs and forwards the RESOLVED real values to the registry', async () => {
     const validateAndRun = jest.fn().mockResolvedValue({ status: CredentialTestStatusENUM.VERIFIED, durationMs: 77 });
-    const resolveByVariableName = jest.fn(async (_org: string, name: string) => {
+    const resolveByVariableName = jest.fn((_org: string, name: string) => {
       const map: Record<string, string> = {
         KF_VAR_client_id_4de92860: 'real-client-id',
         KF_VAR_client_secret_83b0c155: 'real-client-secret',

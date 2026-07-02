@@ -11,8 +11,7 @@ export type EventRedactor = (payload: unknown) => RedactResult;
 // original regex omitted — privateKey/private_key, passphrase, credential(s),
 // accessKey(Id?)/access_key, secretKey/secret_key, pem, cert(ificate)?,
 // mnemonic, clientSecret.  The 'token' branch already covers refreshToken.
-export const SENSITIVE_KEY =
-  /password|secret[_-]?key|secret|token|api[_-]?key|hashed|signing[_-]?key|bearer|authorization|private[_-]?key|passphrase|credential|access[_-]?key|pem|cert(ificate)?|mnemonic|client[_-]?secret/i;
+export const SENSITIVE_KEY = /password|secret[_-]?key|secret|token|api[_-]?key|hashed|signing[_-]?key|bearer|authorization|private[_-]?key|passphrase|credential|access[_-]?key|pem|cert(ificate)?|mnemonic|client[_-]?secret/i;
 export const PAYLOAD_MAX_BYTES = Number(process.env['PLATFORM_EVENT_LOG_MAX_PAYLOAD_BYTES'] ?? 16 * 1024);
 
 export function defaultRedact(value: unknown, depth = 0): unknown {

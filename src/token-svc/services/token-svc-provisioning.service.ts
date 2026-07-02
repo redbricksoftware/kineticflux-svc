@@ -73,16 +73,8 @@ export class TokenSvcProvisioningService {
         const billingPlaintext = randomBytes(32).toString('hex');
         const SYSTEM_ACTOR = 'token-svc-provisioner';
 
-        const alertRef = await this.secretRefService.create(
-          orgId,
-          { name: `token-svc/alert-webhook-secret/${orgId}`, kind: SecretKindENUM.WEBHOOK_SECRET, value: alertPlaintext },
-          SYSTEM_ACTOR,
-        );
-        const billingRef = await this.secretRefService.create(
-          orgId,
-          { name: `token-svc/billing-webhook-secret/${orgId}`, kind: SecretKindENUM.WEBHOOK_SECRET, value: billingPlaintext },
-          SYSTEM_ACTOR,
-        );
+        const alertRef = await this.secretRefService.create(orgId, { name: `token-svc/alert-webhook-secret/${orgId}`, kind: SecretKindENUM.WEBHOOK_SECRET, value: alertPlaintext }, SYSTEM_ACTOR);
+        const billingRef = await this.secretRefService.create(orgId, { name: `token-svc/billing-webhook-secret/${orgId}`, kind: SecretKindENUM.WEBHOOK_SECRET, value: billingPlaintext }, SYSTEM_ACTOR);
 
         // svc-34-F4: set tokenSvcOrgId to null here (provisioning not yet
         // complete); we will write the confirmed id after a successful

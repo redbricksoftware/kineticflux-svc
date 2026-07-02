@@ -111,10 +111,7 @@ describe('SecretAccessLogService', () => {
       ts: new Date(),
     });
     await new Promise((r) => setImmediate(r));
-    expect(logErrorSpy).toHaveBeenCalledWith(
-      expect.stringContaining('audit entry dropped'),
-      expect.objectContaining({ action: 'READ', succeeded: false }),
-    );
+    expect(logErrorSpy).toHaveBeenCalledWith(expect.stringContaining('audit entry dropped'), expect.objectContaining({ action: 'READ', succeeded: false }));
     logErrorSpy.mockRestore();
   });
 

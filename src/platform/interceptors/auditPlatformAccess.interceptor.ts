@@ -9,8 +9,6 @@ import { PlatformAuditLogService } from '../services/platformAuditLog.service.js
 import { AUDIT_PLATFORM_ACCESS_KEY, AuditPlatformAccessOptions } from '../decorators/auditPlatformAccess.decorator.js';
 import type { RequestWithImpersonation } from '../middleware/impersonationContext.middleware.js';
 
-const PLATFORM_ROLE_SET: ReadonlySet<RoleENUM> = new Set([RoleENUM.PLATFORM_ADMIN, RoleENUM.SUPER_ADMIN]);
-
 @Injectable()
 export class AuditPlatformAccessInterceptor implements NestInterceptor {
   private readonly logger = new Logger(AuditPlatformAccessInterceptor.name);

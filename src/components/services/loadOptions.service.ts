@@ -44,10 +44,7 @@ const SECRET_KEY_REGEX = /secret|key|token|password/i;
  *
  * Returns an empty array when no inputs bear secret values.
  */
-function collectSecretValues(
-  inputs: Record<string, unknown>,
-  manifestSecretInputNames: Set<string>,
-): string[] {
+function collectSecretValues(inputs: Record<string, unknown>, manifestSecretInputNames: Set<string>): string[] {
   const secrets: string[] = [];
 
   function recurse(value: unknown, nameHint?: string): void {
@@ -180,11 +177,7 @@ export class LoadOptionsService {
     // In the shared-dto type system, a "secret" input has type=SECRET or
     // type=SECRET_FILE (vs. STRING/DROPDOWN etc.). We treat those as
     // manifest-declared secrets in addition to key-regex matches.
-    const manifestSecretInputNames = new Set<string>(
-      manifest.inputs
-        .filter((i) => i.type === InputTypeENUM.SECRET || i.type === InputTypeENUM.SECRET_FILE)
-        .map((i) => i.name),
-    );
+    const manifestSecretInputNames = new Set<string>(manifest.inputs.filter((i) => i.type === InputTypeENUM.SECRET || i.type === InputTypeENUM.SECRET_FILE).map((i) => i.name));
 
     try {
       const options = await klass.loadOptions(inputName, inputs, { organizationId, fetch: fetchFn, fetchFromConnectorInstance });

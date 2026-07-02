@@ -25,10 +25,7 @@ export class ComponentDriftService {
 
   async computeReport(organizationId: string, flowId: string): Promise<FlowComponentDriftReportDTO> {
     const flow = await this.loadFlow(organizationId, flowId);
-    const [draft, published] = await Promise.all([
-      this.computeDriftForVersion(organizationId, flow.draftVersionId),
-      this.computeDriftForVersion(organizationId, flow.publishedVersionId),
-    ]);
+    const [draft, published] = await Promise.all([this.computeDriftForVersion(organizationId, flow.draftVersionId), this.computeDriftForVersion(organizationId, flow.publishedVersionId)]);
     return { draft, published };
   }
 

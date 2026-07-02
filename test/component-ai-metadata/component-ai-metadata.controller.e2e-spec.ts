@@ -126,10 +126,7 @@ describe('/admin/component-ai-metadata (e2e)', () => {
     // Previously this called repository.clear() which issued an unscoped TRUNCATE
     // of the entire platform-global table, potentially wiping rows created by
     // other suites if e2e tests are ever parallelized.
-    await ds.getRepository(ComponentAIMetadata).delete([
-      { componentId: ANY_KNOWN_COMPONENT_ID },
-      { componentId: FAKE_ORPHAN_ID },
-    ]);
+    await ds.getRepository(ComponentAIMetadata).delete([{ componentId: ANY_KNOWN_COMPONENT_ID }, { componentId: FAKE_ORPHAN_ID }]);
   });
 
   afterAll(async () => {

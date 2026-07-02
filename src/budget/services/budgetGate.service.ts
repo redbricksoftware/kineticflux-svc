@@ -55,12 +55,7 @@ export class BudgetGate {
     // the full 10s axios default.
     const ac = new AbortController();
     try {
-      return await this.race(
-        this.tokenSvc.adminPost<BudgetVerdictDTO>(`/v1/admin/organizations/${orgId}/budget/check`, {}, undefined, ac.signal),
-        BUDGET_CHECK_TIMEOUT_MS,
-        'budget/check',
-        ac,
-      );
+      return await this.race(this.tokenSvc.adminPost<BudgetVerdictDTO>(`/v1/admin/organizations/${orgId}/budget/check`, {}, undefined, ac.signal), BUDGET_CHECK_TIMEOUT_MS, 'budget/check', ac);
     } catch (err) {
       this.log.warn(`budget-check failed orgId=${orgId} err=${String(err)} — allowing (fail-open)`);
       return null;

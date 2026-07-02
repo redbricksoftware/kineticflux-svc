@@ -73,7 +73,10 @@ export class WebhookService {
       const result = await fetchPinned(
         args.webhookUrl,
         { method: 'POST', headers, body, signal: AbortSignal.timeout(10000), redirect: 'error' },
-        async (resp) => ({ ok: resp.ok, statusCode: resp.status }),
+        async (resp) => {
+          await Promise.resolve();
+          return { ok: resp.ok, statusCode: resp.status };
+        },
         { field: 'webhookUrl' },
       );
       return result;

@@ -289,7 +289,6 @@ export class ComponentAssistService {
       // streams always go through the delta accumulator.
       let activeToolName = '';
       let inputJsonAcc = '';
-      let textForLog = '';
       let stopReason = '';
 
       for await (const ev of llmStream as AsyncIterable<{
@@ -317,8 +316,6 @@ export class ComponentAssistService {
           const delta = ev.delta as { type: string; partial_json?: string; text?: string };
           if (delta.type === 'input_json_delta' && activeToolName === (proposeConfigUpdateTool.name as string)) {
             inputJsonAcc += delta.partial_json ?? '';
-          } else if (delta.type === 'text_delta') {
-            textForLog += delta.text ?? '';
           }
         } else if (ev.type === 'content_block_stop') {
           if (activeToolName === (proposeConfigUpdateTool.name as string) && inputJsonAcc) {
@@ -338,9 +335,7 @@ export class ComponentAssistService {
       }
       // svc-10-F2: log structural metadata only; drop raw patch values and
       // rationale text (LLM-controlled; may echo a credential from the prompt).
-      this.logger.debug(
-        `turn complete stop_reason=${stopReason || '(none)'} toolUseId=${toolUseId || '(none)'} patchKeys=${proposedPatch ? JSON.stringify(Object.keys(proposedPatch)) : '(none)'}`,
-      );
+      this.logger.debug(`turn complete stop_reason=${stopReason || '(none)'} toolUseId=${toolUseId || '(none)'} patchKeys=${proposedPatch ? JSON.stringify(Object.keys(proposedPatch)) : '(none)'}`);
 
       if (!proposedPatch) {
         lastError = 'No proposal returned. Call propose_config_update.';

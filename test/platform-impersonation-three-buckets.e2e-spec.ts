@@ -107,10 +107,7 @@ describe('Platform impersonation — three-bucket audit model (e2e)', () => {
 
     // Poll until the decorator-triggered audit row appears.
     await pollUntilTrue(async () => {
-      const rows = await ds.query<unknown[]>(
-        `SELECT 1 FROM platform_audit_logs WHERE action = 'flow.viewed' AND "targetResourceId" = $1 AND "actorUserId" = $2`,
-        [flowId, admin.user.userId],
-      );
+      const rows = await ds.query<unknown[]>(`SELECT 1 FROM platform_audit_logs WHERE action = 'flow.viewed' AND "targetResourceId" = $1 AND "actorUserId" = $2`, [flowId, admin.user.userId]);
       return rows.length > 0;
     });
 

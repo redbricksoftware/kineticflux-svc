@@ -85,7 +85,9 @@ export function validateHandleConnection(manifests: ManifestForHandleCheck[], so
     // (TABLE / TAB / DATA_MAPPER_CONFIG / JSON_SCHEMA / CONNECTOR_INSTANCE, or a
     // HANDLE input that declares no accepts). Reject any edge into it.
     if (accepts.length === 0) {
-      throw new Error(`input handle "${targetInput}" on component "${targetComponentId}" is not connectable by an edge — it is a "${inputType}" field configured directly (e.g. via its modal / set_field_value), not wired. Remove this edge and set the value with set_field_value.`);
+      throw new Error(
+        `input handle "${targetInput}" on component "${targetComponentId}" is not connectable by an edge — it is a "${inputType}" field configured directly (e.g. via its modal / set_field_value), not wired. Remove this edge and set the value with set_field_value.`,
+      );
     }
 
     if (sourceType && !accepts.includes(sourceType)) {

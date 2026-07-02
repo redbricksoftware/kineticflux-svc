@@ -10,8 +10,6 @@ export async function assertPostgresVersion(ds: DataSource): Promise<void> {
   }
   const num = Number(raw);
   if (Number.isNaN(num) || num < MIN_VERSION_NUM) {
-    throw new Error(
-      `PostgreSQL 18+ required (got server_version_num=${raw}). Start one on localhost:5432, e.g. \`docker run -d --name postgresdb -p 5432:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=kineticflux postgres:18\`.`,
-    );
+    throw new Error(`PostgreSQL 18+ required (got server_version_num=${raw}). Start one on localhost:5432, e.g. \`docker run -d --name postgresdb -p 5432:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=kineticflux postgres:18\`.`);
   }
 }

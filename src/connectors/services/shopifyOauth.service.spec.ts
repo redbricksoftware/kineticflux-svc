@@ -38,22 +38,29 @@ function buildSvc(opts: { redisSetResult?: string | null } = {}) {
     findOne: jest.fn().mockResolvedValue({ connectorId: CONNECTOR_ID, vendor: 'shopify' }),
   } as unknown as Repository<Connector>;
 
+  // NOTE: unlike connectorRead/redis above, these three are NOT cast to their real
+  // service/repository types here — that cast (at the declaration site) makes the
+  // resulting property types "this"-bound real class methods, which trips
+  // @typescript-eslint/unbound-method on every later `expect(x.method)` assertion.
+  // Casting only at the constructor call site (below) keeps `instanceWrite.save` /
+  // `secretRefService.create` / `events.emit` as plain jest.Mock types for assertions
+  // (matches the convention already used in zoomOauth.service.spec.ts).
   const instanceWrite = {
     create: jest.fn().mockImplementation((d: Partial<ConnectorInstance>) => ({ ...d, connectorInstanceId: 'new-shopify-instance-id' })),
     save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-shopify-instance-id' })),
-  } as unknown as Repository<ConnectorInstance>;
+  };
 
   const secretRefService = {
     create: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id' }),
-  } as unknown as SecretRefService;
+  };
 
-  const events = { emit: jest.fn() } as unknown as KFEventEmitterV2;
+  const events = { emit: jest.fn() };
 
   const redis = {
     set: jest.fn().mockResolvedValue(opts.redisSetResult !== undefined ? opts.redisSetResult : 'OK'),
   } as unknown as Redis;
 
-  const svc = new ShopifyOauthService(connectorRead, instanceWrite, secretRefService, events, redis);
+  const svc = new ShopifyOauthService(connectorRead, instanceWrite as unknown as Repository<ConnectorInstance>, secretRefService as unknown as SecretRefService, events as unknown as KFEventEmitterV2, redis);
   return { svc, connectorRead, instanceWrite, secretRefService, events, redis };
 }
 
@@ -163,9 +170,7 @@ describe('ShopifyOauthService.buildAuthorizeUrl', () => {
   it('throws SHOPIFY_OAUTH_SHOP_INVALID for a non-myshopify.com domain (SSRF guard)', () => {
     const { svc } = buildSvc();
     // An invalid shop domain must be rejected by the SSRF guard before state mint.
-    expect(() => svc.buildAuthorizeUrl(ORG, USER, 'evil.example.com')).toThrow(
-      expect.objectContaining({ response: { code: 'SHOPIFY_OAUTH_SHOP_INVALID', message: expect.stringContaining('*.myshopify.com') } }),
-    );
+    expect(() => svc.buildAuthorizeUrl(ORG, USER, 'evil.example.com')).toThrow(expect.objectContaining({ response: { code: 'SHOPIFY_OAUTH_SHOP_INVALID', message: expect.stringContaining('*.myshopify.com') as unknown } }));
   });
 
   it('throws SHOPIFY_OAUTH_SHOP_INVALID for an empty shop', () => {
@@ -193,9 +198,7 @@ describe('ShopifyOauthService.completeCallback', () => {
   }
 
   it('happy path — valid state + valid Shopify HMAC creates ConnectorInstance and emits connector_instance.created (svc-14-F3)', async () => {
-    jest.spyOn(global, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ access_token: 'shpat_test_token', scope: 'read_products,write_products,read_orders' }), { status: 200 }),
-    );
+    jest.spyOn(global, 'fetch').mockResolvedValue(new Response(JSON.stringify({ access_token: 'shpat_test_token', scope: 'read_products,write_products,read_orders' }), { status: 200 }));
 
     const { svc, instanceWrite, secretRefService, events } = buildSvc();
     const stateUrl = svc.buildAuthorizeUrl(ORG, USER, SHOP);
@@ -210,7 +213,7 @@ describe('ShopifyOauthService.completeCallback', () => {
     expect(instanceWrite.save).toHaveBeenCalledWith(
       expect.objectContaining({
         authType: ConnectorAuthTypeENUM.SHOPIFY_OAUTH2,
-        metadata: expect.objectContaining({ shop: SHOP }),
+        metadata: expect.objectContaining({ shop: SHOP }) as unknown,
       }),
     );
     expect(events.emit).toHaveBeenCalledWith('connector_instance.created', expect.objectContaining({ source: 'shopify-oauth' }));

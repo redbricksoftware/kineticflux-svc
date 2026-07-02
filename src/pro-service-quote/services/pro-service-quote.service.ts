@@ -265,7 +265,11 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
   // is satisfied when no orgId is provided.
   async listAll(args: { status?: QuoteStatusENUM; orgId?: string; limit: number; cursor?: string }) {
     const limit = Math.min(Math.max(args.limit, 1), 200);
-    const qb = this.readRepo.createQueryBuilder('q').comment('@cross-org: PLATFORM_ADMIN list all quotes').orderBy('q.id', 'DESC').take(limit + 1);
+    const qb = this.readRepo
+      .createQueryBuilder('q')
+      .comment('@cross-org: PLATFORM_ADMIN list all quotes')
+      .orderBy('q.id', 'DESC')
+      .take(limit + 1);
     if (args.status) qb.andWhere('q.status = :status', { status: args.status });
     if (args.orgId) qb.andWhere('q.organizationId = :orgId', { orgId: args.orgId });
     if (args.cursor) qb.andWhere('q.id < :cursor', { cursor: args.cursor });

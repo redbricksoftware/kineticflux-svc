@@ -118,9 +118,7 @@ export class ConversationInternalController {
 
   @ApiOperation({
     summary: 'Append messages to a conversation (runner only)',
-    description:
-      'Upserts the conversation row and appends the supplied messages in a single transaction. ' +
-      'organizationId is resolved server-side from the FlowRun row — never trusted from the body.',
+    description: 'Upserts the conversation row and appends the supplied messages in a single transaction. ' + 'organizationId is resolved server-side from the FlowRun row — never trusted from the body.',
   })
   @Post('append')
   async append(@Body() body: ConversationAppendRequestDTO) {

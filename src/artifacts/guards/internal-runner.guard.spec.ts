@@ -78,7 +78,7 @@ function buildValidContext(overrides: { method?: string; url?: string; ip?: stri
 function makeRedisMock(): { set: jest.Mock; _seen: Set<string> } {
   const seen = new Set<string>();
   const mock = {
-    set: jest.fn(async (key: string, _val: string, _ex: string, _ttl: number, nx: string) => {
+    set: jest.fn((key: string, _val: string, _ex: string, _ttl: number, nx: string) => {
       if (nx === 'NX') {
         if (seen.has(key)) return null; // already seen — NX returns null
         seen.add(key);
@@ -226,13 +226,7 @@ describe('InternalRunnerGuard', () => {
     const nonce = makeNonce();
     const ctx = buildValidContext({ nonce });
     await guard.canActivate(ctx);
-    expect(redisMock.set).toHaveBeenCalledWith(
-      `kf:hmac-nonce:${nonce}`,
-      '1',
-      'EX',
-      INTERNAL_HMAC_MAX_AGE_SEC + 1,
-      'NX',
-    );
+    expect(redisMock.set).toHaveBeenCalledWith(`kf:hmac-nonce:${nonce}`, '1', 'EX', INTERNAL_HMAC_MAX_AGE_SEC + 1, 'NX');
   });
 
   it('fails open (allows request) when Redis is unavailable', async () => {

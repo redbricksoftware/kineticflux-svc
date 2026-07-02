@@ -42,7 +42,7 @@ describe('PlatformHealthController', () => {
     expect(messageEvent.type).toBe('transition');
     // The data field must be a JSON string of the original transition object.
     expect(typeof messageEvent.data).toBe('string');
-    expect(JSON.parse(messageEvent.data as string)).toEqual(transition);
+    expect(JSON.parse(messageEvent.data)).toEqual(transition);
   });
 
   // svc-25-F3: guard wiring via Reflect metadata — confirms the three platform
@@ -73,7 +73,7 @@ describe('PlatformHealthController', () => {
     expect(read.snapshot).toHaveBeenCalled();
 
     // Reflect over guard metadata to confirm all three guards are declared.
-    const guards: unknown[] = Reflect.getMetadata('__guards__', PlatformHealthController) ?? [];
+    const guards = (Reflect.getMetadata('__guards__', PlatformHealthController) ?? []) as unknown[];
     expect(guards).toContain(AccessTokenGuard);
     expect(guards).toContain(PermissionsRESTGuard);
     expect(guards).toContain(PlatformAdminGuard);

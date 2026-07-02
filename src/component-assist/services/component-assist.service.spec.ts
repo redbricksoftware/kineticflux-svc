@@ -237,12 +237,16 @@ describe('ComponentAssistService', () => {
     // svc-10-F3: the second turn must be a proper multi-turn conversation:
     // [user] → [assistant tool_use] → [user tool_result is_error]
     // so the model sees its own prior call and a structured error.
-    const streamCalls = anth.messages.stream.mock.calls as Array<[{
-      messages: Array<{
-        role: string;
-        content: string | Array<{ type: string; id?: string; name?: string; tool_use_id?: string; is_error?: boolean; content?: string }>;
-      }>
-    }]>;
+    const streamCalls = anth.messages.stream.mock.calls as Array<
+      [
+        {
+          messages: Array<{
+            role: string;
+            content: string | Array<{ type: string; id?: string; name?: string; tool_use_id?: string; is_error?: boolean; content?: string }>;
+          }>;
+        },
+      ]
+    >;
     const secondCallArgs = streamCalls[1][0];
     expect(secondCallArgs.messages).toHaveLength(3);
 

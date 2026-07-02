@@ -130,6 +130,7 @@ describe('fetchPinned — real undici Agent (svc-33-F2)', () => {
     let resolvedOk = false;
     try {
       await fetchPinned(`http://hook.example-pinned.test:${port}/ping`, { method: 'GET' }, async (resp) => {
+        await Promise.resolve();
         if (resp.ok) resolvedOk = true;
         return undefined;
       });
@@ -158,7 +159,10 @@ describe('fetchPinned — real undici Agent (svc-33-F2)', () => {
     // real undici Agent can even attempt a connection.
     let thrownErr: unknown;
     try {
-      await fetchPinned('http://10.0.0.1/secret', { method: 'GET' }, async () => undefined);
+      await fetchPinned('http://10.0.0.1/secret', { method: 'GET' }, async () => {
+        await Promise.resolve();
+        return undefined;
+      });
     } catch (err) {
       thrownErr = err;
     }
@@ -170,7 +174,10 @@ describe('fetchPinned — real undici Agent (svc-33-F2)', () => {
   it('svc-33-F2: fetchPinned throws SsrfPolicyError for link-local (169.254.169.254) — no socket opened', async () => {
     let thrownErr: unknown;
     try {
-      await fetchPinned('http://169.254.169.254/latest/meta-data', { method: 'GET' }, async () => undefined);
+      await fetchPinned('http://169.254.169.254/latest/meta-data', { method: 'GET' }, async () => {
+        await Promise.resolve();
+        return undefined;
+      });
     } catch (err) {
       thrownErr = err;
     }

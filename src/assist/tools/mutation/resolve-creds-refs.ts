@@ -28,13 +28,7 @@ export interface VariableRef {
  * `variableName` field from being mistaken for a reference.
  */
 export function isVariableRef(value: unknown): value is VariableRef {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    !Array.isArray(value) &&
-    typeof (value as { variableName?: unknown }).variableName === 'string' &&
-    Object.keys(value as Record<string, unknown>).length === 1
-  );
+  return typeof value === 'object' && value !== null && !Array.isArray(value) && typeof (value as { variableName?: unknown }).variableName === 'string' && Object.keys(value).length === 1;
 }
 
 /**
@@ -46,11 +40,7 @@ export function isVariableRef(value: unknown): value is VariableRef {
  * maps (ADP: clientId, clientSecret, certificatePem, privateKeyPem; S3: accessKeyId,
  * secretAccessKey; …), so a nested reference is outside the contract and left as-is.
  */
-export async function resolveCredsRefs(
-  organizationId: string,
-  creds: Record<string, unknown>,
-  resolver: VariableRefResolverLike,
-): Promise<Record<string, unknown>> {
+export async function resolveCredsRefs(organizationId: string, creds: Record<string, unknown>, resolver: VariableRefResolverLike): Promise<Record<string, unknown>> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(creds)) {
     out[key] = isVariableRef(value) ? await resolver.resolveByVariableName(organizationId, value.variableName) : value;

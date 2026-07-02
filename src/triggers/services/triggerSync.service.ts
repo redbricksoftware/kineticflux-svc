@@ -19,11 +19,7 @@ const SCHEDULE_TRIGGER_COMPONENT_ID = 'generic.schedule_trigger';
  * set and silently stop provisioning connector secrets — guarded by a unit test.
  * Spec: 2026-06-28-connector-webhook-signing-secret-reveal-design.md
  */
-export const CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS: ReadonlySet<string> = new Set(
-  ALL_MANIFESTS
-    .filter((m) => m.webhookSignature === true && m.componentId !== WEBHOOK_TRIGGER_COMPONENT_ID)
-    .map((m) => m.componentId),
-);
+export const CONNECTOR_WEBHOOK_TRIGGER_COMPONENT_IDS: ReadonlySet<string> = new Set(ALL_MANIFESTS.filter((m) => m.webhookSignature === true && m.componentId !== WEBHOOK_TRIGGER_COMPONENT_ID).map((m) => m.componentId));
 
 /**
  * Derive the auth-related slice of WebhookTriggerConfig from the canvas

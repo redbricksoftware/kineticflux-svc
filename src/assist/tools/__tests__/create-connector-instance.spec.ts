@@ -3,12 +3,7 @@ import { AssistToolContext } from '../types.js';
 import { AssistToolNameENUM, ConnectorEnvironmentENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 import { ConflictException } from '@nestjs/common';
 
-function buildCtx(
-  createMock: jest.Mock,
-  orgId = 'org-abc',
-  actorUserId = 'user-1',
-  opts?: { resolveConnectorIdByVendor?: jest.Mock; resolveByVariableName?: jest.Mock },
-): AssistToolContext {
+function buildCtx(createMock: jest.Mock, orgId = 'org-abc', actorUserId = 'user-1', opts?: { resolveConnectorIdByVendor?: jest.Mock; resolveByVariableName?: jest.Mock }): AssistToolContext {
   return {
     organizationId: orgId,
     actorUserId,
@@ -23,7 +18,7 @@ function buildCtx(
       templates: {},
       // resolveByVariableName dereferences { variableName } credential refs server-side
       // (default mock echoes the name so assertions can see the substitution happened).
-      secretRefs: { resolveByVariableName: opts?.resolveByVariableName ?? jest.fn(async (_org: string, name: string) => `resolved:${name}`) },
+      secretRefs: { resolveByVariableName: opts?.resolveByVariableName ?? jest.fn((_org: string, name: string) => `resolved:${name}`) },
       componentAiMetadata: {},
       connectorInstances: {
         create: createMock,
@@ -108,7 +103,7 @@ describe('create_connector_instance', () => {
     expect(resolveConnectorIdByVendor).toHaveBeenCalledWith('adp');
     expect(createMock).toHaveBeenCalledWith('org-z', expect.objectContaining({ connectorId: CONNECTOR_ID, name: 'ADP' }), 'user-z');
     // The assist-only `vendor` discriminator is stripped before the service DTO.
-    expect(createMock.mock.calls[0][1]).not.toHaveProperty('vendor');
+    expect((createMock.mock.calls[0] as [string, unknown])[1]).not.toHaveProperty('vendor');
     expect(result.connectorInstanceId).toBe('ci-adp-1');
   });
 
@@ -124,7 +119,7 @@ describe('create_connector_instance', () => {
 
   it('dereferences credsJson { variableName } refs to real values before create (Bug 6)', async () => {
     const createMock = jest.fn().mockResolvedValue({ connectorInstanceId: 'ci-adp-2', name: 'ADP', connector: { vendor: 'adp' } });
-    const resolveByVariableName = jest.fn(async (_org: string, name: string) => `PLAINTEXT(${name})`);
+    const resolveByVariableName = jest.fn((_org: string, name: string) => `PLAINTEXT(${name})`);
     const ctx = buildCtx(createMock, 'org-q', 'user-q', { resolveByVariableName });
     await createConnectorInstanceTool.handler(
       {
@@ -138,7 +133,7 @@ describe('create_connector_instance', () => {
       ctx,
     );
     expect(resolveByVariableName).toHaveBeenCalledWith('org-q', 'KF_VAR_client_certificate_pem_3ee4da19');
-    const forwardedCreds = (createMock.mock.calls[0][1] as { credsJson: Record<string, unknown> }).credsJson;
+    const forwardedCreds = (createMock.mock.calls[0] as [string, { credsJson: Record<string, unknown> }])[1].credsJson;
     expect(forwardedCreds).toEqual({
       clientId: 'PLAINTEXT(KF_VAR_client_id_4de92860)',
       certificatePem: 'PLAINTEXT(KF_VAR_client_certificate_pem_3ee4da19)',
@@ -287,6 +282,6 @@ describe('create_connector_instance', () => {
     const ctx = buildCtx(createMock, 'org-A', 'user-A');
     await createConnectorInstanceTool.handler({ connectorId: CONNECTOR_ID, name: 'Test' }, ctx);
     // The service receives org-A, never an org supplied by the LLM in args.
-    expect(createMock.mock.calls[0][0]).toBe('org-A');
+    expect((createMock.mock.calls[0] as [string])[0]).toBe('org-A');
   });
 });

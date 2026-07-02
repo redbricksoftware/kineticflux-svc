@@ -52,7 +52,7 @@ describe('PlatformCostUsageRollupController', () => {
     // Reflect over NestJS guard metadata to confirm the three guards are wired.
     // This is static (decorator metadata) so it is independent of request flow
     // and catches accidental guard removal as a compilation-time regression.
-    const guards: unknown[] = Reflect.getMetadata('__guards__', PlatformCostUsageRollupController) ?? [];
+    const guards = (Reflect.getMetadata('__guards__', PlatformCostUsageRollupController) ?? []) as unknown[];
     expect(guards).toContain(AccessTokenGuard);
     expect(guards).toContain(PermissionsRESTGuard);
     expect(guards).toContain(PlatformAdminGuard);

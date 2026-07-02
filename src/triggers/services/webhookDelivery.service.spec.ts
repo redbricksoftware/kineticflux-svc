@@ -71,14 +71,14 @@ describe('WebhookDeliveryService', () => {
     it('truncates errorMessage to 500 chars', async () => {
       const longMsg = 'x'.repeat(600);
       await svc.record(baseArgs({ errorMessage: longMsg }));
-      const createArg = repo.create.mock.calls[0][0] as Record<string, unknown>;
+      const createArg = (repo.create.mock.calls[0] as [Record<string, unknown>])[0];
       expect(typeof createArg['errorMessage']).toBe('string');
       expect((createArg['errorMessage'] as string).length).toBe(500);
     });
 
     it('passes null errorMessage when not provided', async () => {
       await svc.record(baseArgs({ errorMessage: undefined }));
-      const createArg = repo.create.mock.calls[0][0] as Record<string, unknown>;
+      const createArg = (repo.create.mock.calls[0] as [Record<string, unknown>])[0];
       expect(createArg['errorMessage']).toBeNull();
     });
 

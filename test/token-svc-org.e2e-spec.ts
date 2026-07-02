@@ -200,14 +200,12 @@ describe('Token-svc proxy — org-self routes (e2e)', () => {
       // Member B uses org A's path — the PermissionsRESTGuard evaluates
       // :orgId in the route against the user's org-scoped permissions and must
       // reject with 403.
-      await request(httpServer(app))
-        .post(`/organizations/${orgAId}/token-svc/budget/check`)
-        .set('Authorization', `Bearer ${memberB.accessToken}`)
-        .send({ llm: 'anthropic', model: 'claude-sonnet-4-6' })
-        .expect(403);
+      await request(httpServer(app)).post(`/organizations/${orgAId}/token-svc/budget/check`).set('Authorization', `Bearer ${memberB.accessToken}`).send({ llm: 'anthropic', model: 'claude-sonnet-4-6' }).expect(403);
     } finally {
       await deleteBootstrappedUser(ds, memberB);
-      await deleteSeededOrg(ds, orgBId).catch(() => { /* best-effort */ });
+      await deleteSeededOrg(ds, orgBId).catch(() => {
+        /* best-effort */
+      });
     }
   });
 });

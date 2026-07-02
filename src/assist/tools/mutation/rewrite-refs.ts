@@ -16,9 +16,7 @@ function rewriteRefsInString(str: string, refToId: ReadonlyMap<string, string>):
   if (!str.includes('{{')) return str;
   const parsed = parseTemplate(str);
   if (!parsed.ok) return str;
-  const refs = parsed.segments.filter(
-    (s): s is Extract<typeof s, { kind: 'ref' }> => s.kind === 'ref' && refToId.has(s.nodeId),
-  );
+  const refs = parsed.segments.filter((s): s is Extract<typeof s, { kind: 'ref' }> => s.kind === 'ref' && refToId.has(s.nodeId));
   let result = str;
   for (let i = refs.length - 1; i >= 0; i--) {
     const seg = refs[i];

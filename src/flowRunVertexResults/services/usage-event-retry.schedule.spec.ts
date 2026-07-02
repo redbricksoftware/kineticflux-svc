@@ -225,7 +225,7 @@ describe('UsageEventRetrySchedule', () => {
       });
       const { sched, tokenSvc } = makeSchedule([row]);
       await sched.sweep();
-      return (tokenSvc.recordUsageAdmin.mock.calls as [PostAdminUsageDTO][]).map((c) => c[0].inputTokens);
+      return tokenSvc.recordUsageAdmin.mock.calls.map((c) => c[0].inputTokens);
     }
 
     it('non-divisible split (10 / 3): first (10 % 3 = 1) seq gets +1 → [4,3,3], sum=10', async () => {
@@ -270,7 +270,7 @@ describe('UsageEventRetrySchedule', () => {
       });
       const { sched, tokenSvc } = makeSchedule([row]);
       await sched.sweep();
-      const inputSplits = (tokenSvc.recordUsageAdmin.mock.calls as [PostAdminUsageDTO][]).map((c) => c[0].inputTokens);
+      const inputSplits = tokenSvc.recordUsageAdmin.mock.calls.map((c) => c[0].inputTokens);
       expect(inputSplits).toEqual(['0', '0']);
       const sum = inputSplits.reduce((acc, v) => acc + BigInt(v), 0n);
       expect(sum).toBe(0n);
@@ -281,7 +281,7 @@ describe('UsageEventRetrySchedule', () => {
       const n = 3;
       const splits = await collectInputSplits(total.toString(), ['s1', 's2', 's3']);
       const base = total / BigInt(n); // 333333n
-      const rem = total % BigInt(n);  // 2n
+      const rem = total % BigInt(n); // 2n
       const expected = ['s1', 's2', 's3'].map((_, i) => (BigInt(i) < rem ? (base + 1n).toString() : base.toString()));
       expect(splits).toEqual(expected);
       const sum = splits.reduce((acc, v) => acc + BigInt(v), 0n);

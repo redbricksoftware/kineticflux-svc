@@ -177,11 +177,7 @@ export class TemplateTestRunService {
     // hits the DB read path — the hourly sweeper covers that residual case.
     if (!this.ephemeralFlowIds.has(payload.flowId)) return;
 
-    const flow = await this.flowRead
-      .createQueryBuilder('flow')
-      .comment('@cross-org: terminal run event handler; ephemeral cleanup by flowId PK')
-      .where('flow."flowId" = :flowId', { flowId: payload.flowId })
-      .getOne();
+    const flow = await this.flowRead.createQueryBuilder('flow').comment('@cross-org: terminal run event handler; ephemeral cleanup by flowId PK').where('flow."flowId" = :flowId', { flowId: payload.flowId }).getOne();
 
     if (!flow || !flow.isEphemeralTestRun) {
       // Entry was in the set but the DB row is not ephemeral (or was already

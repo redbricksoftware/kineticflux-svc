@@ -24,13 +24,7 @@ import { SlackProcessedEventsPruneScheduler } from './slack-processed-events-pru
  * trigger + per-IP rate limiting (XC-webhooks-ingress-F4).
  */
 @Module({
-  imports: [
-    ScheduleModule.forRoot(),
-    TypeOrmModule.forFeature([Trigger]),
-    TypeOrmModule.forFeature([Trigger], 'read'),
-    SecretRefsModule,
-    RunsModule,
-  ],
+  imports: [ScheduleModule.forRoot(), TypeOrmModule.forFeature([Trigger]), TypeOrmModule.forFeature([Trigger], 'read'), SecretRefsModule, RunsModule],
   controllers: [SlackEventsTriggerController],
   providers: [
     WebhookRateLimitGuard,

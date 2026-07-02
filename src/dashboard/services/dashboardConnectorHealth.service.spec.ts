@@ -61,7 +61,7 @@ describe('DashboardConnectorHealthService', () => {
     // predicate must be in the query string explicitly.
     const { svc, flows } = build([], []);
     await svc.get(ORG, TimeRangeENUM.LAST_24H, NOW);
-    const sql: string = (flows.query.mock.calls[0] as [string, unknown[]])[0];
+    const sql: string = flows.query.mock.calls[0][0];
     expect(sql).toContain('"deletedDate" IS NULL');
   });
 });

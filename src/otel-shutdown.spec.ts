@@ -19,9 +19,6 @@ describe('createOtelShutdownHandler', () => {
     await new Promise((resolve) => setImmediate(resolve)); // let the rejection settle
 
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining('shutdown flush failed'),
-      { code: 14, detail: 'No connection established' },
-    );
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('shutdown flush failed'), { code: 14, detail: 'No connection established' });
   });
 });

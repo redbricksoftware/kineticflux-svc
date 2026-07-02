@@ -60,7 +60,7 @@ describe('RunArtifactsReconcileInternalController', () => {
   });
 
   it('resolves orgId server-side from the FlowRun FK and does NOT trust any body org', async () => {
-    const body = { substitutions: [{ placeholderId: PLACEHOLDER, runArtifactId: REAL_ID }] } as ReconcileArtifactsDTO;
+    const body = { substitutions: [{ placeholderId: PLACEHOLDER, runArtifactId: REAL_ID }] };
 
     await controller.reconcile('run-001', body);
 
@@ -85,7 +85,7 @@ describe('RunArtifactsReconcileInternalController', () => {
 
   it('404s when the FlowRun is not found', async () => {
     flowRunGetOne.mockResolvedValueOnce(null);
-    const body = { substitutions: [{ placeholderId: PLACEHOLDER, runArtifactId: REAL_ID }] } as ReconcileArtifactsDTO;
+    const body = { substitutions: [{ placeholderId: PLACEHOLDER, runArtifactId: REAL_ID }] };
 
     await expect(controller.reconcile('run-missing', body)).rejects.toBeInstanceOf(NotFoundException);
     expect(service.reconcileResult).not.toHaveBeenCalled();
@@ -93,7 +93,7 @@ describe('RunArtifactsReconcileInternalController', () => {
 
   it('returns the service result envelope', async () => {
     service.reconcileResult.mockResolvedValueOnce({ changed: false });
-    const body = { substitutions: [{ placeholderId: PLACEHOLDER, runArtifactId: REAL_ID }] } as ReconcileArtifactsDTO;
+    const body = { substitutions: [{ placeholderId: PLACEHOLDER, runArtifactId: REAL_ID }] };
 
     const result = await controller.reconcile('run-001', body);
     expect(result).toEqual({ changed: false });

@@ -24,7 +24,7 @@ function buildCtx(overrides: Partial<AssistToolContext> = {}): AssistToolContext
       runInspector: {} as AssistToolContext['services']['runInspector'],
     },
     ...overrides,
-  } as never;
+  };
 }
 
 describe('start_flow_build org tool', () => {
@@ -50,10 +50,7 @@ describe('start_flow_build org tool', () => {
     const ctx = buildCtx({
       services: { ...buildCtx().services, flows: { create } },
     });
-    const result = await startFlowBuildTool.handler(
-      { name: 'My New Flow', seedPrompt: 'Build a flow that syncs Slack messages to Notion' },
-      ctx,
-    );
+    const result = await startFlowBuildTool.handler({ name: 'My New Flow', seedPrompt: 'Build a flow that syncs Slack messages to Notion' }, ctx);
     expect(create).toHaveBeenCalledWith('org-1', { name: 'My New Flow' }, 'u-1');
     expect(result).toEqual({
       flowId: 'f-new',
@@ -65,8 +62,6 @@ describe('start_flow_build org tool', () => {
   it('propagates errors from flows.create', async () => {
     const create = jest.fn().mockRejectedValue(new Error('Name too short'));
     const ctx = buildCtx({ services: { ...buildCtx().services, flows: { create } } });
-    await expect(
-      startFlowBuildTool.handler({ name: 'x', seedPrompt: 'some prompt' }, ctx),
-    ).rejects.toThrow('Name too short');
+    await expect(startFlowBuildTool.handler({ name: 'x', seedPrompt: 'some prompt' }, ctx)).rejects.toThrow('Name too short');
   });
 });

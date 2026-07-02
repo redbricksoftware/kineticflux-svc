@@ -81,10 +81,7 @@ describe('ConversationService (unit)', () => {
     const svc = mod.get(ConversationService);
     await svc.append({ organizationId: 'o1', sessionId: 's', flowId: 'f', flowRunId: 'r', channelKind: ChannelKindENUM.SLACK, channelRef: {}, messages: [{ role: ConversationRoleENUM.USER, text: 'hi' }] });
 
-    expect(findOne).toHaveBeenCalledWith(
-      Conversation,
-      expect.objectContaining({ lock: { mode: 'pessimistic_write' } }),
-    );
+    expect(findOne).toHaveBeenCalledWith(Conversation, expect.objectContaining({ lock: { mode: 'pessimistic_write' } }));
   });
 
   it('loadWindow returns empty result when conversation not found', async () => {

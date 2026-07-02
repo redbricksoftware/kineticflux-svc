@@ -125,7 +125,7 @@ describe('Eval-svc proxy (e2e)', () => {
         .matchHeader('authorization', `Bearer ${EVAL_INTERNAL_TOKEN}`)
         .get('/test-cases')
         .reply(function replyCapturingHeaders() {
-          capturedHeaders = this.req.headers as Record<string, string>;
+          capturedHeaders = this.req.headers;
           return [200, { items: [], nextCursor: null }];
         });
 

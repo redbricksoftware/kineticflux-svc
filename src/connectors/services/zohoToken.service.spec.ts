@@ -21,10 +21,7 @@ describe('ZohoTokenService', () => {
 
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        ZohoTokenService,
-        { provide: IB_REDIS_CLIENT, useValue: mockRedis },
-      ],
+      providers: [ZohoTokenService, { provide: IB_REDIS_CLIENT, useValue: mockRedis }],
     }).compile();
 
     service = module.get(ZohoTokenService);
@@ -58,20 +55,15 @@ describe('ZohoTokenService', () => {
       fetchSpy.mockResolvedValueOnce({
         ok: true,
         status: 200,
-        json: async () => ({
-          access_token: MOCK_ACCESS_TOKEN,
-          expires_in: 3600,
-          api_domain: MOCK_API_DOMAIN,
-        }),
-      } as unknown as Response);
+        json: () =>
+          Promise.resolve({
+            access_token: MOCK_ACCESS_TOKEN,
+            expires_in: 3600,
+            api_domain: MOCK_API_DOMAIN,
+          }),
+      });
 
-      const result = await service.mintAndCache(
-        MOCK_CONNECTOR_INSTANCE_ID,
-        MOCK_CLIENT_ID,
-        MOCK_CLIENT_SECRET,
-        MOCK_REFRESH_TOKEN,
-        'com',
-      );
+      const result = await service.mintAndCache(MOCK_CONNECTOR_INSTANCE_ID, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET, MOCK_REFRESH_TOKEN, 'com');
 
       expect(result.accessToken).toBe(MOCK_ACCESS_TOKEN);
       expect(result.apiDomain).toBe(MOCK_API_DOMAIN);
@@ -95,17 +87,9 @@ describe('ZohoTokenService', () => {
     });
 
     it('returns the cached token without calling fetch', async () => {
-      mockRedis.get.mockResolvedValueOnce(
-        JSON.stringify({ accessToken: MOCK_ACCESS_TOKEN, apiDomain: MOCK_API_DOMAIN }),
-      );
+      mockRedis.get.mockResolvedValueOnce(JSON.stringify({ accessToken: MOCK_ACCESS_TOKEN, apiDomain: MOCK_API_DOMAIN }));
 
-      const result = await service.mintAndCache(
-        MOCK_CONNECTOR_INSTANCE_ID,
-        MOCK_CLIENT_ID,
-        MOCK_CLIENT_SECRET,
-        MOCK_REFRESH_TOKEN,
-        'com',
-      );
+      const result = await service.mintAndCache(MOCK_CONNECTOR_INSTANCE_ID, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET, MOCK_REFRESH_TOKEN, 'com');
 
       expect(result.accessToken).toBe(MOCK_ACCESS_TOKEN);
       expect(result.apiDomain).toBe(MOCK_API_DOMAIN);
@@ -118,16 +102,10 @@ describe('ZohoTokenService', () => {
       fetchSpy.mockResolvedValueOnce({
         ok: true,
         status: 200,
-        json: async () => ({ access_token: MOCK_ACCESS_TOKEN, expires_in: 3600 }),
-      } as unknown as Response);
+        json: () => Promise.resolve({ access_token: MOCK_ACCESS_TOKEN, expires_in: 3600 }),
+      });
 
-      const result = await service.mintAndCache(
-        MOCK_CONNECTOR_INSTANCE_ID,
-        MOCK_CLIENT_ID,
-        MOCK_CLIENT_SECRET,
-        MOCK_REFRESH_TOKEN,
-        'com',
-      );
+      const result = await service.mintAndCache(MOCK_CONNECTOR_INSTANCE_ID, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET, MOCK_REFRESH_TOKEN, 'com');
 
       expect(result.accessToken).toBe(MOCK_ACCESS_TOKEN);
       expect(fetchSpy).toHaveBeenCalledTimes(1);
@@ -138,16 +116,10 @@ describe('ZohoTokenService', () => {
       fetchSpy.mockResolvedValueOnce({
         ok: true,
         status: 200,
-        json: async () => ({ access_token: MOCK_ACCESS_TOKEN, expires_in: 3600 }),
-      } as unknown as Response);
+        json: () => Promise.resolve({ access_token: MOCK_ACCESS_TOKEN, expires_in: 3600 }),
+      });
 
-      const result = await service.mintAndCache(
-        MOCK_CONNECTOR_INSTANCE_ID,
-        MOCK_CLIENT_ID,
-        MOCK_CLIENT_SECRET,
-        MOCK_REFRESH_TOKEN,
-        'com',
-      );
+      const result = await service.mintAndCache(MOCK_CONNECTOR_INSTANCE_ID, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET, MOCK_REFRESH_TOKEN, 'com');
 
       expect(result.accessToken).toBe(MOCK_ACCESS_TOKEN);
       expect(fetchSpy).toHaveBeenCalledTimes(1);
@@ -156,9 +128,7 @@ describe('ZohoTokenService', () => {
 
   describe('mintAndCache — auth errors', () => {
     it('throws BadRequestException on unknown dataCenter (no fetch)', async () => {
-      await expect(
-        service.mintAndCache(MOCK_CONNECTOR_INSTANCE_ID, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET, MOCK_REFRESH_TOKEN, 'us'),
-      ).rejects.toThrow(BadRequestException);
+      await expect(service.mintAndCache(MOCK_CONNECTOR_INSTANCE_ID, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET, MOCK_REFRESH_TOKEN, 'us')).rejects.toThrow(BadRequestException);
       expect(fetchSpy).not.toHaveBeenCalled();
     });
 
@@ -166,24 +136,20 @@ describe('ZohoTokenService', () => {
       fetchSpy.mockResolvedValueOnce({
         ok: true,
         status: 200,
-        json: async () => ({ error: 'invalid_code' }),
-      } as unknown as Response);
+        json: () => Promise.resolve({ error: 'invalid_code' }),
+      });
 
-      await expect(
-        service.mintAndCache(MOCK_CONNECTOR_INSTANCE_ID, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET, MOCK_REFRESH_TOKEN, 'com'),
-      ).rejects.toThrow(BadRequestException);
+      await expect(service.mintAndCache(MOCK_CONNECTOR_INSTANCE_ID, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET, MOCK_REFRESH_TOKEN, 'com')).rejects.toThrow(BadRequestException);
     });
 
     it('throws BadRequestException when Zoho returns HTTP 400 with invalid_client', async () => {
       fetchSpy.mockResolvedValueOnce({
         ok: false,
         status: 400,
-        json: async () => ({ error: 'invalid_client' }),
-      } as unknown as Response);
+        json: () => Promise.resolve({ error: 'invalid_client' }),
+      });
 
-      await expect(
-        service.mintAndCache(MOCK_CONNECTOR_INSTANCE_ID, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET, MOCK_REFRESH_TOKEN, 'com'),
-      ).rejects.toThrow(BadRequestException);
+      await expect(service.mintAndCache(MOCK_CONNECTOR_INSTANCE_ID, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET, MOCK_REFRESH_TOKEN, 'com')).rejects.toThrow(BadRequestException);
     });
 
     it('throws BadRequestException on network failure without leaking secrets', async () => {
@@ -206,8 +172,8 @@ describe('ZohoTokenService', () => {
       fetchSpy.mockResolvedValueOnce({
         ok: false,
         status: 401,
-        json: async () => ({ error: 'invalid_client', error_description: 'Client authentication failed' }),
-      } as unknown as Response);
+        json: () => Promise.resolve({ error: 'invalid_client', error_description: 'Client authentication failed' }),
+      });
 
       let caughtErr: Error | undefined;
       try {

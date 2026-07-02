@@ -299,18 +299,14 @@ describe('SecretRef CRUD (e2e)', () => {
 
     try {
       // GET list under org B's path must not include org A's ref.
-      const listRes = await request(httpServer(app))
-        .get(`/organizations/${orgBId}/secret-refs`)
-        .set('Authorization', `Bearer ${orgBUser.accessToken}`);
+      const listRes = await request(httpServer(app)).get(`/organizations/${orgBId}/secret-refs`).set('Authorization', `Bearer ${orgBUser.accessToken}`);
       expect(listRes.status).toBe(200);
       const listed = jsonBody<SecretRef[]>(listRes);
       expect(listed.find((r) => r.secretRefId === orgARef.secretRefId)).toBeUndefined();
 
       // DELETE org A's ref via org B's URL path: org-scoped where clause means
       // the row is not found → 404 (not 200 or 403).
-      const delRes = await request(httpServer(app))
-        .delete(`/organizations/${orgBId}/secret-refs/${orgARef.secretRefId}`)
-        .set('Authorization', `Bearer ${orgBUser.accessToken}`);
+      const delRes = await request(httpServer(app)).delete(`/organizations/${orgBId}/secret-refs/${orgARef.secretRefId}`).set('Authorization', `Bearer ${orgBUser.accessToken}`);
       expect(delRes.status).toBe(404);
 
       // Confirm org A's ref is untouched (not deleted by the cross-org attempt).
@@ -321,7 +317,9 @@ describe('SecretRef CRUD (e2e)', () => {
     } finally {
       await deleteBootstrappedUser(ds, orgBUser);
       await ds.getRepository(SecretAccessLog).delete({ organizationId: orgBId });
-      await deleteSeededOrg(ds, orgBId).catch(() => { /* best-effort */ });
+      await deleteSeededOrg(ds, orgBId).catch(() => {
+        /* best-effort */
+      });
       // Clean up the org A ref (hard-delete).
       await ds.getRepository(SecretRef).delete({ secretRefId: orgARef.secretRefId });
     }

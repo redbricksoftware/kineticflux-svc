@@ -138,4 +138,3 @@ describe('QueueHealthPollerService', () => {
     expect((lock as unknown as { release: jest.Mock }).release).toHaveBeenCalled();
   });
 });
-

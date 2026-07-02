@@ -272,14 +272,8 @@ describe('RunArtifactService', () => {
       const out = await service.reconcileResult(ORG_A, RUN_ID, SUBS);
 
       expect(out).toEqual({ changed: true });
-      expect(flowRunWriteRepo.update).toHaveBeenCalledWith(
-        { flowRunId: RUN_ID, organizationId: ORG_A },
-        { result: { outputs: { vA: { artifactId: REAL_ID } }, status: 'SUCCEEDED' } },
-      );
-      expect(events.emit).toHaveBeenCalledWith(
-        'run.artifacts_reconciled',
-        expect.objectContaining({ flowRunId: RUN_ID, organizationId: ORG_A, substitutionCount: 1 }),
-      );
+      expect(flowRunWriteRepo.update).toHaveBeenCalledWith({ flowRunId: RUN_ID, organizationId: ORG_A }, { result: { outputs: { vA: { artifactId: REAL_ID } }, status: 'SUCCEEDED' } });
+      expect(events.emit).toHaveBeenCalledWith('run.artifacts_reconciled', expect.objectContaining({ flowRunId: RUN_ID, organizationId: ORG_A, substitutionCount: 1 }));
     });
 
     it('is an idempotent no-op when the placeholder is already absent', async () => {
