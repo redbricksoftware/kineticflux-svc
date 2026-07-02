@@ -6,13 +6,14 @@ import { DependencyGraphModule } from '../dependency-graph/dependencyGraph.modul
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefController } from './controllers/secretRef.controller.js';
 import { SecretRefService } from './services/secretRef.service.js';
-import { VaultClient } from './services/vault.client.js';
+import { DEFAULT_VAULT_FETCH_TIMEOUT_MS, VaultClient } from './services/vault.client.js';
 import { AppRoleTokenProvider, StaticTokenProvider, type VaultTokenProvider } from './services/vaultTokenProvider.js';
 import { SecretAccessLogService } from './services/secretAccessLog.service.js';
 import { SecretAccessLogPruneSchedule, SECRET_AUDIT_RETENTION_DAYS_TOKEN } from './services/secretAccessLogPrune.schedule.js';
 
 const VAULT_TOKEN_PROVIDER = 'VAULT_TOKEN_PROVIDER';
 const VAULT_BASE_URL = 'VAULT_BASE_URL';
+const VAULT_FETCH_TIMEOUT_MS = 'VAULT_FETCH_TIMEOUT_MS';
 
 @Module({
   imports: [AuthModule, DependencyGraphModule, TypeOrmModule.forFeature([SecretRef, FlowSecretBinding, SecretAccessLog, OrganizationVault]), TypeOrmModule.forFeature([SecretRef, FlowSecretBinding, SecretAccessLog, OrganizationVault], 'read')],
@@ -43,17 +44,35 @@ const VAULT_BASE_URL = 'VAULT_BASE_URL';
       provide: SECRET_AUDIT_RETENTION_DAYS_TOKEN,
       useFactory: () => Number(process.env.SECRET_AUDIT_RETENTION_DAYS ?? 365),
     },
+    {
+      // SVC-PERF-002: bounds every VaultClient fetch (secret resolution is a
+      // per-run hot path — an unbounded hang here becomes an svc-wide outage
+      // during a Vault brownout). Validated so a typo fails loud at boot
+      // rather than silently coercing to NaN (which would make AbortSignal.timeout
+      // throw on every single Vault call).
+      provide: VAULT_FETCH_TIMEOUT_MS,
+      useFactory: (): number => {
+        const raw = process.env.VAULT_FETCH_TIMEOUT_MS;
+        if (raw === undefined) return DEFAULT_VAULT_FETCH_TIMEOUT_MS;
+        const parsed = Number(raw);
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+          throw new Error(`FATAL: VAULT_FETCH_TIMEOUT_MS must be a positive number of milliseconds, got "${raw}".`);
+        }
+        return parsed;
+      },
+    },
     SecretAccessLogService,
     SecretAccessLogPruneSchedule,
     {
       provide: VaultClient,
-      useFactory: (baseUrl: string, tokenProvider: VaultTokenProvider, accessLog: SecretAccessLogService) =>
+      useFactory: (baseUrl: string, tokenProvider: VaultTokenProvider, accessLog: SecretAccessLogService, fetchTimeoutMs: number) =>
         new VaultClient({
           baseUrl,
           tokenProvider,
           recordAccess: (entry) => accessLog.record(entry),
+          fetchTimeoutMs,
         }),
-      inject: [VAULT_BASE_URL, VAULT_TOKEN_PROVIDER, SecretAccessLogService],
+      inject: [VAULT_BASE_URL, VAULT_TOKEN_PROVIDER, SecretAccessLogService, VAULT_FETCH_TIMEOUT_MS],
     },
     SecretRefService,
     KFEventEmitterV2,

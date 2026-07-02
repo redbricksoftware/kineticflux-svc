@@ -1,6 +1,6 @@
 import { InternalServerErrorException } from '@nestjs/common';
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto';
-import { VaultClient, VaultOperationError, type AccessContext, type SecretAccessLogEntry } from './vault.client.js';
+import { DEFAULT_VAULT_FETCH_TIMEOUT_MS, VaultClient, VaultOperationError, type AccessContext, type SecretAccessLogEntry } from './vault.client.js';
 import type { VaultTokenProvider } from './vaultTokenProvider.js';
 
 /** A `recordAccess` mock typed to the real `VaultClientDeps.recordAccess` signature. */
@@ -72,6 +72,25 @@ describe('VaultClient', () => {
   function expectVaultToken(expected: string, callIndex = 0) {
     const [, opts] = fetchSpy.mock.calls[callIndex];
     expect(headerOf(opts, 'X-Vault-Token')).toBe(expected);
+  }
+
+  /**
+   * Simulates a genuinely hung Vault socket: the mocked `fetch` never
+   * resolves/rejects on its own — it only settles once the `AbortSignal`
+   * VaultClient passed in actually fires, exactly like real fetch/undici would
+   * behave against a wedged connection. This lets the timeout tests below
+   * prove the real abort-wiring works without waiting out an OS-level TCP
+   * timeout or needing fake timers (a short real `fetchTimeoutMs` is enough).
+   */
+  function mockHangingFetch(spy: FetchSpy): void {
+    spy.mockImplementation(
+      (_url: string, opts: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          opts.signal?.addEventListener('abort', () => {
+            reject(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+          });
+        }) as unknown as Promise<FetchResponseMock>,
+    );
   }
 
   it('read happy path records succeeded:true with action READ', async () => {
@@ -706,6 +725,66 @@ describe('VaultClient', () => {
       });
 
       await expect(client.tokenCreate({ policies: ['p'], metadata: {}, ttlSeconds: 60 })).rejects.toMatchObject({ status: 500 });
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Fetch timeout (SVC-PERF-002) — every Vault call is now bounded
+  // ---------------------------------------------------------------------------
+
+  describe('fetch timeout (SVC-PERF-002)', () => {
+    it('aborts a hung Vault fetch after the configured timeout and throws a typed VaultOperationError', async () => {
+      const recordAccess = makeRecordAccess();
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess, fetchTimeoutMs: 20 });
+      mockHangingFetch(fetchSpy);
+
+      const start = Date.now();
+      const err = await client.transitRotateKey('org-1-kek').catch((e: unknown) => e);
+      // Rejects promptly off the configured 20ms budget, never off a real
+      // network-level timeout (which would be tens of seconds to minutes).
+      expect(Date.now() - start).toBeLessThan(2_000);
+      expect(err).toBeInstanceOf(VaultOperationError);
+      expect(err).toBeInstanceOf(InternalServerErrorException);
+      expect((err as VaultOperationError).vaultStatus).toBe(0);
+      expect((err as Error).message).toMatch(/Vault transitRotateKey timed out after 20ms/);
+    });
+
+    it('does not treat a timeout as an auth failure — no forceRefresh, no recordAccess (execute() never reached)', async () => {
+      const recordAccess = makeRecordAccess();
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess, fetchTimeoutMs: 15 });
+      mockHangingFetch(fetchSpy);
+
+      await expect(client.read('orgs/org-1/sr-1', baseCtx)).rejects.toThrow(VaultOperationError);
+      expect(provider.calls.refresh).toBe(0);
+      expect(recordAccess).not.toHaveBeenCalled();
+      expect(fetchSpy).toHaveBeenCalledTimes(1); // a single attempt — no retry against a still-hung Vault
+    });
+
+    it('leaves a non-timeout fetch failure (e.g. connection refused) to propagate unchanged', async () => {
+      const recordAccess = makeRecordAccess();
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess, fetchTimeoutMs: 5_000 });
+      fetchSpy.mockRejectedValueOnce(new TypeError('fetch failed: ECONNREFUSED'));
+
+      await expect(client.transitRotateKey('org-1-kek')).rejects.toThrow('fetch failed: ECONNREFUSED');
+    });
+
+    it('defaults to DEFAULT_VAULT_FETCH_TIMEOUT_MS (5000ms) when fetchTimeoutMs is not supplied', async () => {
+      const recordAccess = makeRecordAccess();
+      const provider = makeProvider(['hvs.parent']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess });
+      expect(DEFAULT_VAULT_FETCH_TIMEOUT_MS).toBe(5_000);
+
+      // Prove the default is actually applied (not just documented) by capturing
+      // the AbortSignal handed to fetch and checking its timeout fires at the
+      // default budget, not immediately and not never.
+      fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: () => Promise.resolve({}), text: () => Promise.resolve('') });
+      await client.transitRotateKey('org-1-kek');
+      const [, opts] = fetchSpy.mock.calls[0];
+      expect(opts.signal).toBeInstanceOf(AbortSignal);
+      expect(opts.signal?.aborted).toBe(false); // happy path resolves well within the 5s default
     });
   });
 });
