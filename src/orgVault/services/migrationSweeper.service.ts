@@ -8,6 +8,10 @@ import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secre
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { KDerivedCacheService } from './kDerivedCache.service.js';
 import { PRE_MIGRATION_VERSION_META_KEY } from './orgVault.service.js';
+import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
+
+const LOCK_NAME = 'cron:orgvault-migration-sweeper';
+const LOCK_TTL_MS = 4 * 60 * 1000; // 4 min — sweep runs every 5 min, generously above expected duration
 
 /**
  * MigrationSweeperService
@@ -47,10 +51,24 @@ export class MigrationSweeperService {
     private readonly secretAccessLogWrite: Repository<SecretAccessLog>,
     private readonly kDerivedCache: KDerivedCacheService,
     private readonly vaultClient: VaultClient,
+    private readonly leaderLock: RedisLeaderLockService,
   ) {}
 
   @Cron('*/5 * * * *')
   async sweep(): Promise<void> {
+    const won = await this.leaderLock.acquire(LOCK_NAME, LOCK_TTL_MS).catch(() => false);
+    if (!won) {
+      this.logger.debug('MigrationSweeper: did not acquire leader lock — skipping tick');
+      return;
+    }
+    try {
+      await this.doSweep();
+    } finally {
+      await this.leaderLock.release(LOCK_NAME);
+    }
+  }
+
+  private async doSweep(): Promise<void> {
     const cutoff = new Date(Date.now() - MigrationSweeperService.STALE_THRESHOLD_MS);
 
     const stuck = await this.secretRefRead

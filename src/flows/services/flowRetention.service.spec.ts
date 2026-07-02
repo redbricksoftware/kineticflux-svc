@@ -2,6 +2,7 @@ import { Repository } from 'typeorm';
 import { Flow } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { FlowRetentionService } from './flowRetention.service.js';
+import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const FLOW_A = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
@@ -47,9 +48,14 @@ function buildSut(readRows: Flow[]) {
     emit: jest.fn().mockReturnValue(true),
   };
 
-  const svc = new FlowRetentionService(flowWrite as Repository<Flow>, flowRead as Repository<Flow>, events as KFEventEmitterV2);
+  const leaderLock: Partial<RedisLeaderLockService> = {
+    acquire: jest.fn().mockResolvedValue(true),
+    release: jest.fn().mockResolvedValue(undefined),
+  };
 
-  return { svc, flowRead, flowWrite, events };
+  const svc = new FlowRetentionService(flowWrite as Repository<Flow>, flowRead as Repository<Flow>, events as KFEventEmitterV2, leaderLock as RedisLeaderLockService);
+
+  return { svc, flowRead, flowWrite, events, leaderLock };
 }
 
 describe('FlowRetentionService', () => {
@@ -114,5 +120,23 @@ describe('FlowRetentionService', () => {
     expect(result.deleted).toBe(1);
     expect(events.emit).toHaveBeenCalledTimes(1);
     expect(events.emit).toHaveBeenCalledWith('flow.hard_deleted', expect.objectContaining({ flowId: FLOW_B }));
+  });
+
+  it('runRetentionCron skips the sweep when the leader lock is not acquired', async () => {
+    const { svc, flowRead, leaderLock } = buildSut([]);
+    (leaderLock.acquire as jest.Mock).mockResolvedValue(false);
+
+    await svc.runRetentionCron();
+
+    expect(flowRead.createQueryBuilder).not.toHaveBeenCalled();
+  });
+
+  it('runRetentionCron releases the leader lock after a successful sweep', async () => {
+    const expiredFlow = buildFlow({ flowId: FLOW_A, deletedDate: EXPIRED_DATE });
+    const { svc, leaderLock } = buildSut([expiredFlow]);
+
+    await svc.runRetentionCron();
+
+    expect(leaderLock.release).toHaveBeenCalledWith('cron:flow-retention');
   });
 });

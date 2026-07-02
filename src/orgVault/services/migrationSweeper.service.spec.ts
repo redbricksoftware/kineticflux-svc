@@ -5,6 +5,7 @@ import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secre
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { KDerivedCacheService } from './kDerivedCache.service.js';
 import { MigrationSweeperService } from './migrationSweeper.service.js';
+import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -108,6 +109,7 @@ describe('MigrationSweeperService', () => {
   let secretAccessLogWrite: MockRepo;
   let vaultClient: MockVaultClient;
   let kDerivedCache: MockKDerivedCache;
+  let leaderLock: { acquire: jest.Mock; release: jest.Mock };
   let sweeper: MigrationSweeperService;
 
   beforeEach(() => {
@@ -116,6 +118,7 @@ describe('MigrationSweeperService', () => {
     secretAccessLogWrite = makeRepoMock();
     vaultClient = makeVaultClientMock();
     kDerivedCache = makeKDerivedCacheMock();
+    leaderLock = { acquire: jest.fn().mockResolvedValue(true), release: jest.fn().mockResolvedValue(undefined) };
 
     sweeper = new MigrationSweeperService(
       secretRefRead as unknown as Repository<SecretRef>,
@@ -123,6 +126,7 @@ describe('MigrationSweeperService', () => {
       secretAccessLogWrite as unknown as Repository<SecretAccessLog>,
       kDerivedCache as unknown as KDerivedCacheService,
       vaultClient as unknown as VaultClient,
+      leaderLock as unknown as RedisLeaderLockService,
     );
   });
 
@@ -393,5 +397,36 @@ describe('MigrationSweeperService', () => {
 
     // Two audit log entries — one failed, one succeeded
     expect(secretAccessLogWrite.save).toHaveBeenCalledTimes(2);
+  });
+
+  // -------------------------------------------------------------------------
+  // Case 8: Leader lock — only the winning replica runs the sweep
+  // -------------------------------------------------------------------------
+
+  it('skips the sweep entirely when the leader lock is not acquired', async () => {
+    leaderLock.acquire.mockResolvedValue(false);
+
+    await sweeper.sweep();
+
+    expect(secretRefRead.createQueryBuilder).not.toHaveBeenCalled();
+  });
+
+  it('releases the leader lock after a successful sweep', async () => {
+    const qb = makeQueryBuilderMock([]);
+    secretRefRead.createQueryBuilder.mockReturnValue(qb);
+
+    await sweeper.sweep();
+
+    expect(leaderLock.release).toHaveBeenCalledWith('cron:orgvault-migration-sweeper');
+  });
+
+  it('releases the leader lock even when the sweep throws', async () => {
+    secretRefRead.createQueryBuilder.mockImplementation(() => {
+      throw new Error('db down');
+    });
+
+    await expect(sweeper.sweep()).rejects.toThrow('db down');
+
+    expect(leaderLock.release).toHaveBeenCalledWith('cron:orgvault-migration-sweeper');
   });
 });

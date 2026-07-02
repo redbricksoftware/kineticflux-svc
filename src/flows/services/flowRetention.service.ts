@@ -4,9 +4,12 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Flow } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
 
 const DEFAULT_RETENTION_DAYS = 90;
 const CRON_SCHEDULE = '0 3 * * *';
+const LOCK_NAME = 'cron:flow-retention';
+const LOCK_TTL_MS = 10 * 60 * 1000; // 10 min — generously above expected sweep duration
 
 @Injectable()
 export class FlowRetentionService {
@@ -18,16 +21,25 @@ export class FlowRetentionService {
     @InjectRepository(Flow, 'read')
     private readonly flowRead: Repository<Flow>,
     private readonly events: KFEventEmitterV2,
+    private readonly leaderLock: RedisLeaderLockService,
   ) {}
 
   @Cron(CRON_SCHEDULE, { name: 'flow-retention-hard-delete' })
   async runRetentionCron(): Promise<void> {
-    this.logger.log('flow retention hard-delete: starting');
+    const won = await this.leaderLock.acquire(LOCK_NAME, LOCK_TTL_MS).catch(() => false);
+    if (!won) {
+      this.logger.debug('flow retention hard-delete: did not acquire leader lock — skipping tick');
+      return;
+    }
+
+    this.logger.log('flow retention hard-delete: starting (leader lock acquired)');
     try {
       const { deleted } = await this.hardDeleteExpired();
       this.logger.log(`flow retention hard-delete: complete — deleted ${deleted} flows`);
     } catch (err) {
       this.logger.error(`flow retention hard-delete failed: ${(err as Error).message}`, (err as Error).stack);
+    } finally {
+      await this.leaderLock.release(LOCK_NAME);
     }
   }
 
