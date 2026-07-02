@@ -1,7 +1,15 @@
 import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { gzipSync, gunzipSync } from 'node:zlib';
+import { gzip as gzipCb, gunzip as gunzipCb } from 'node:zlib';
+import { promisify } from 'node:util';
+
+// SVC-PERF-012: async zlib offloads (de)compression to the libuv threadpool
+// instead of blocking the single Node event loop — gzipSync/gunzipSync on a
+// multi-MB payload previously stalled all concurrent requests/SSE writes for
+// the duration of the (de)compression.
+const gzip = promisify(gzipCb);
+const gunzip = promisify(gunzipCb);
 
 export const OFFLOAD_REF_KEY = '$ref';
 
@@ -15,7 +23,14 @@ export class PayloadOffloadService {
   private readonly client: S3Client | null;
 
   constructor() {
-    this.client = this.bucket ? new S3Client({ region: process.env.AWS_REGION ?? 'us-east-1' }) : null;
+    // SVC-PERF-003: bound outbound S3 IO — see s3-artifact-store.service.ts
+    // for why a plain options object is passed to `requestHandler`.
+    this.client = this.bucket
+      ? new S3Client({
+          region: process.env.AWS_REGION ?? 'us-east-1',
+          requestHandler: { connectionTimeout: 3000, requestTimeout: 15000 },
+        })
+      : null;
   }
 
   get enabled(): boolean {
@@ -60,7 +75,7 @@ export class PayloadOffloadService {
       throw new Error('Payload offload not configured: PAYLOAD_OFFLOAD_BUCKET is unset');
     }
 
-    const compressed = gzipSync(raw);
+    const compressed = await gzip(raw);
     const key = `payloads/${orgId}/${flowRunId}/${field}.json.gz`;
 
     await this.client.send(
@@ -143,7 +158,7 @@ export class PayloadOffloadService {
       throw new Error(`S3 GetObject returned no body for payload offload key=${key}`);
     }
     const body = await resp.Body.transformToByteArray();
-    const decompressed = gunzipSync(Buffer.from(body));
+    const decompressed = await gunzip(Buffer.from(body));
     return JSON.parse(decompressed.toString());
   }
 

@@ -72,6 +72,14 @@ export class S3ArtifactStore implements OnModuleDestroy {
 
     this.client = new S3Client({
       region,
+      // SVC-PERF-003: smithy's default Node HTTP handler imposes no request
+      // timeout, so a stalled S3 socket would otherwise hang the awaiting
+      // caller (upload() is awaited inline in the run-events persistence
+      // consumer) until OS TCP teardown. Passing a plain options object here
+      // is accepted by the SDK's `requestHandler` union and constructs the
+      // default NodeHttpHandler with these bounds internally — no need to
+      // import @smithy/node-http-handler directly.
+      requestHandler: { connectionTimeout: 3000, requestTimeout: 15000 },
       ...(endpoint ? { endpoint, forcePathStyle: true } : {}),
       ...(accessKeyId && secretAccessKey ? { credentials: { accessKeyId, secretAccessKey } } : {}),
     });
