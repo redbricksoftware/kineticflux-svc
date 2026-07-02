@@ -57,4 +57,47 @@ describe('UsageRetryReconciler', () => {
 
     expect(queue.add).not.toHaveBeenCalled();
   });
+
+  it('SVC-BUG-006: skips aggregated multi-model rows (null modelSlug/providerSlug) instead of re-enqueuing with empty model/llm', async () => {
+    const orphanedRows = [
+      {
+        flowRunId: 'run-agg',
+        vertexId: 'v-agg',
+        organizationId: 'org-1',
+        costMicros: '9000',
+        eventSeq: '1',
+        modelSlug: null,
+        providerSlug: null,
+        inputTokens: '10',
+        outputTokens: '5',
+        cacheCreationTokens: '0',
+        cacheReadTokens: '0',
+        usageOccurredAt: new Date('2026-05-24T00:00:00Z'),
+      },
+      {
+        flowRunId: 'run-single',
+        vertexId: 'v-single',
+        organizationId: 'org-1',
+        costMicros: '5000',
+        eventSeq: '2',
+        modelSlug: 'claude-3-5-sonnet',
+        providerSlug: 'anthropic',
+        inputTokens: '100',
+        outputTokens: '50',
+        cacheCreationTokens: '0',
+        cacheReadTokens: '0',
+        usageOccurredAt: new Date('2026-05-24T00:00:00Z'),
+      },
+    ];
+    const repo = makeRepo(orphanedRows);
+    const queue = makeQueue();
+    const reconciler = new UsageRetryReconciler(repo as unknown as Repository<FlowRunVertexResult>, queue as unknown as Queue);
+
+    await reconciler.onApplicationBootstrap();
+
+    // Only the single-model row is enqueued; the null-model aggregate row is skipped.
+    expect(queue.add).toHaveBeenCalledTimes(1);
+    expect(queue.add).toHaveBeenCalledWith('usage-retry', expect.objectContaining({ flowRunId: 'run-single' }), expect.anything());
+    expect(queue.add).not.toHaveBeenCalledWith('usage-retry', expect.objectContaining({ flowRunId: 'run-agg' }), expect.anything());
+  });
 });

@@ -40,4 +40,14 @@ describe('RecentFailuresProbe', () => {
     const out = await probe.probe();
     expect(out).toEqual([]);
   });
+
+  it("SVC-BUG-005: selects error->>'type', not error->>'class' (FlowRun.error is written as {type,message})", async () => {
+    const repo = makeRepo([]);
+    const probe = new RecentFailuresProbe(repo);
+    await probe.probe();
+
+    const qb = (repo.createQueryBuilder as jest.Mock).mock.results[0].value as { addSelect: jest.Mock };
+    const errorClassCall = (qb.addSelect.mock.calls as unknown[][]).find((call) => call[1] === 'errorClass');
+    expect(errorClassCall?.[0]).toBe(`r.error->>'type'`);
+  });
 });

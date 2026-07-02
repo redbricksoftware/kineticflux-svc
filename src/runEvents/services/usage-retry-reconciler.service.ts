@@ -76,6 +76,17 @@ export class UsageRetryReconciler implements OnApplicationBootstrap {
     this.logger.log(`UsageRetryReconciler found ${llmOrphans.length} orphaned LLM usage rows; enqueuing retries`);
 
     for (const row of llmOrphans) {
+      // SVC-BUG-006: an aggregated multi-record (multi-model) vertex has
+      // modelSlug/providerSlug set to null (aggregateUsageResults,
+      // flowRunVertexResult.service.ts) because summed cross-model tokens
+      // can't be faithfully re-priced under one model/provider. The sibling
+      // 5-minute cron (usage-event-retry.schedule.ts) explicitly skips these
+      // rows for the same reason — mirror that guard here so the boot-time
+      // reconciler doesn't re-POST them to token-svc with an empty model/llm.
+      if (!row.modelSlug || !row.providerSlug) {
+        this.logger.warn(`UsageRetryReconciler skipping orphan flowRunId=${row.flowRunId} vertexId=${row.vertexId}: missing model/provider (aggregated multi-model row)`);
+        continue;
+      }
       try {
         const body = {
           orgId: row.organizationId,

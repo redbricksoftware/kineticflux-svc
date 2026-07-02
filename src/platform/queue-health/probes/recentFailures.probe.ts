@@ -21,7 +21,14 @@ export class RecentFailuresProbe {
         .select('r.flowRunId', 'flowRunId')
         .addSelect('o.name', 'orgName')
         .addSelect('f.name', 'flowName')
-        .addSelect(`r.error->>'class'`, 'errorClass')
+        // SVC-BUG-005: FlowRun.error is always written as { type, message }
+        // (runsReconciler.service.ts, agentDispatcher.service.ts, runner's
+        // redactErrorForDb) — no writer ever sets a `class` key. That shape
+        // differs from FlowRunVertexResult.error (VertexErrorPayload:
+        // { errorType, code, message }), which is where the neighboring
+        // vertex-results probes' `error->>'code'`/`error->>'errorType'`
+        // selects apply. Select `type` here so errorClass is populated.
+        .addSelect(`r.error->>'type'`, 'errorClass')
         .addSelect(`COALESCE(r."finishedAt", r."updatedDate")`, 'failedAt')
         .where(`r.status = 'FAILED'`)
         .orderBy(`COALESCE(r."finishedAt", r."updatedDate")`, 'DESC')
