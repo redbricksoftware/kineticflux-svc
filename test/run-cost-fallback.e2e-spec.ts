@@ -146,7 +146,9 @@ describe('RunEventsConsumer — token-svc fallback + retry cron (e2e)', () => {
         runId: flowRunId,
         vertexId,
         ts: new Date().toISOString(),
-        usage: { model: MODEL, provider: PROVIDER, inputTokens: INPUT_TOKENS, outputTokens: OUTPUT_TOKENS, cacheCreationTokens: 0, cacheReadTokens: 0 },
+        // usage is a LIST (LlmUsageWireDTO[]) since cfae976d (2026-06-05) — a
+        // bare object fails the consumer's Array.isArray check silently.
+        usage: [{ model: MODEL, provider: PROVIDER, inputTokens: INPUT_TOKENS, outputTokens: OUTPUT_TOKENS, cacheCreationTokens: 0, cacheReadTokens: 0 }],
       }),
     );
     if (!id) throw new Error('xadd returned null');

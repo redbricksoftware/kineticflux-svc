@@ -150,14 +150,20 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
       runId: overrides.runId ?? flowRunId,
       vertexId: overrides.vertexId ?? VERTEX_ID,
       ts: new Date().toISOString(),
-      usage: {
-        model: MODEL,
-        provider: PROVIDER,
-        inputTokens: INPUT_TOKENS,
-        outputTokens: OUTPUT_TOKENS,
-        cacheCreationTokens: 0,
-        cacheReadTokens: 0,
-      },
+      // usage is a LIST (LlmUsageWireDTO[]) — one record per distinct billable
+      // provider/model call (cfae976d, 2026-06-05). A bare object here fails
+      // the consumer's Array.isArray(usageRecords) check silently (no error,
+      // no cost applied) — see runEventsConsumer.service.ts processEntry().
+      usage: [
+        {
+          model: MODEL,
+          provider: PROVIDER,
+          inputTokens: INPUT_TOKENS,
+          outputTokens: OUTPUT_TOKENS,
+          cacheCreationTokens: 0,
+          cacheReadTokens: 0,
+        },
+      ],
     });
   }
 
@@ -257,14 +263,16 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
         runId: replayRunId,
         vertexId: 'v-idempotent',
         ts: new Date().toISOString(),
-        usage: {
-          model: MODEL,
-          provider: PROVIDER,
-          inputTokens: INPUT_TOKENS,
-          outputTokens: OUTPUT_TOKENS,
-          cacheCreationTokens: 0,
-          cacheReadTokens: 0,
-        },
+        usage: [
+          {
+            model: MODEL,
+            provider: PROVIDER,
+            inputTokens: INPUT_TOKENS,
+            outputTokens: OUTPUT_TOKENS,
+            cacheCreationTokens: 0,
+            cacheReadTokens: 0,
+          },
+        ],
       });
 
       // Push first delivery; wait for appliedEventSeqs to have length 1
@@ -335,7 +343,7 @@ describe('RunEventsConsumer — cost persistence (e2e)', () => {
           runId: loopRunId,
           vertexId: 'v-loop',
           ts,
-          usage: { model: MODEL, provider: PROVIDER, inputTokens: INPUT_TOKENS, outputTokens: OUTPUT_TOKENS, cacheCreationTokens: 0, cacheReadTokens: 0 },
+          usage: [{ model: MODEL, provider: PROVIDER, inputTokens: INPUT_TOKENS, outputTokens: OUTPUT_TOKENS, cacheCreationTokens: 0, cacheReadTokens: 0 }],
         });
 
       // Push first event
