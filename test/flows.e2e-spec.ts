@@ -31,6 +31,12 @@ interface ErrorBody {
 interface VersionsBody {
   items: unknown[];
 }
+// GET /organizations/:orgId/flows returns a cursor-paginated envelope, not a
+// bare array (XC-dos-limits-F2, a7a98749: 200-item server-side cap).
+interface FlowListBody {
+  items: FlowBody[];
+  nextCursor: string | null;
+}
 
 /**
  * Full Flows CRUD e2e suite (Spec D §11).
@@ -130,7 +136,7 @@ describe('Flows CRUD (e2e)', () => {
 
     it('lists flows and returns FlowRowDTO[] without data field', async () => {
       const res = await request(httpServer(app)).get(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
-      const rows = jsonBody<FlowBody[]>(res);
+      const rows = jsonBody<FlowListBody>(res).items;
 
       expect(Array.isArray(rows)).toBe(true);
       expect(rows.length).toBeGreaterThanOrEqual(1);
@@ -170,7 +176,7 @@ describe('Flows CRUD (e2e)', () => {
     it('list after disable shows isActive=false for the flow', async () => {
       const res = await request(httpServer(app)).get(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).expect(200);
 
-      const row = jsonBody<FlowBody[]>(res).find((f) => f.flowId === flowId);
+      const row = jsonBody<FlowListBody>(res).items.find((f) => f.flowId === flowId);
       expect(row).toBeDefined();
       expect(row?.isActive).toBe(false);
     });
@@ -218,7 +224,7 @@ describe('Flows CRUD (e2e)', () => {
       const createRes = await request(httpServer(app)).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'A-only flow' }).expect(201);
 
       const listRes = await request(httpServer(app)).get(`/organizations/${orgBId}/flows`).set('Authorization', `Bearer ${editorB.accessToken}`).expect(200);
-      const listBody = jsonBody<FlowBody[]>(listRes);
+      const listBody = jsonBody<FlowListBody>(listRes).items;
 
       const names = listBody.map((f) => f.name);
       expect(names).not.toContain('A-only flow');
@@ -471,7 +477,7 @@ describe('Flows CRUD (e2e)', () => {
 
       const listRes = await request(httpServer(app)).get(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${deleterA.accessToken}`).expect(200);
 
-      expect(jsonBody<FlowBody[]>(listRes).map((f) => f.flowId)).not.toContain(flowId);
+      expect(jsonBody<FlowListBody>(listRes).items.map((f) => f.flowId)).not.toContain(flowId);
     });
 
     it('after delete, GET /flows/:id returns 404', async () => {
