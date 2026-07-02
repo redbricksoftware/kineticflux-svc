@@ -16,6 +16,7 @@ type ExitFn = (code: number) => void;
 type LogFn = (message: string, meta: Record<string, unknown>) => void;
 
 const defaultExit: ExitFn = (code) => process.exit(code);
+// eslint-disable-next-line no-console -- by design (see file header): during a fatal crash the logger's worker-thread transport may already be gone.
 const defaultLog: LogFn = (message, meta) => console.error(message, meta);
 
 export function makeUnhandledRejectionHandler(log: LogFn, exit: ExitFn) {

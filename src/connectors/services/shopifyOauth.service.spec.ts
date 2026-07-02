@@ -170,7 +170,16 @@ describe('ShopifyOauthService.buildAuthorizeUrl', () => {
   it('throws SHOPIFY_OAUTH_SHOP_INVALID for a non-myshopify.com domain (SSRF guard)', () => {
     const { svc } = buildSvc();
     // An invalid shop domain must be rejected by the SSRF guard before state mint.
-    expect(() => svc.buildAuthorizeUrl(ORG, USER, 'evil.example.com')).toThrow(expect.objectContaining({ response: { code: 'SHOPIFY_OAUTH_SHOP_INVALID', message: expect.stringContaining('*.myshopify.com') as unknown } }));
+    let caught: unknown;
+    try {
+      svc.buildAuthorizeUrl(ORG, USER, 'evil.example.com');
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(BadRequestException);
+    const response = (caught as BadRequestException).getResponse() as { code: string; message: string };
+    expect(response.code).toBe('SHOPIFY_OAUTH_SHOP_INVALID');
+    expect(response.message).toContain('*.myshopify.com');
   });
 
   it('throws SHOPIFY_OAUTH_SHOP_INVALID for an empty shop', () => {

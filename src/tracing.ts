@@ -28,6 +28,7 @@ export function initTracing(serviceName: string): void {
   try {
     sdk.start();
   } catch (err) {
+    // eslint-disable-next-line no-console -- initTracing() runs before Nest's DI container exists (called pre-bootstrap in main.ts), so there is no Logger to use.
     console.warn('[tracing] OTEL SDK start() failed — telemetry disabled', err);
     return;
   }

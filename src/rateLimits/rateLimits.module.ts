@@ -34,6 +34,7 @@ class RateLimitsRedisShutdown implements OnApplicationShutdown {
         // svc-30-F4: log Redis errors so they never surface as unhandled EventEmitter 'error'.
         client.on('error', (err: Error) => {
           // Use console as the module has no NestJS logger injected at factory time.
+          // eslint-disable-next-line no-console -- see comment above: no logger injected at useFactory time.
           console.warn('[RateLimitsModule] Redis client error', err.message);
         });
         return client;

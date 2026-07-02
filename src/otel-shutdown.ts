@@ -16,6 +16,7 @@ export const OTLP_TIMEOUT_MS = Number(process.env.OTEL_EXPORTER_OTLP_TIMEOUT) ||
 
 type WarnFn = (message: string, meta: Record<string, unknown>) => void;
 
+// eslint-disable-next-line no-console -- pure module, no KFLogger dependency by design (see file header: "cheap and safe to unit-test without booting the SDK"); this is only the injectable default, real callers may supply their own warn.
 const defaultWarn: WarnFn = (message, meta) => console.warn(message, meta);
 
 export function createOtelShutdownHandler(shutdownFn: () => Promise<void>, warn: WarnFn = defaultWarn): () => void {

@@ -40,6 +40,7 @@ class SharedRedisShutdown implements OnApplicationShutdown {
         });
         // svc-33-F3: log errors so they never surface as unhandled EventEmitter 'error' events.
         client.on('error', (err: Error) => {
+          // eslint-disable-next-line no-console -- no NestJS logger injected at useFactory time (same as RateLimitsModule's identical pattern).
           console.warn('[SharedModule] SHARED_REDIS_CLIENT error', err.message);
         });
         return client;
