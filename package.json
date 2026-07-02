@@ -1,6 +1,6 @@
 {
   "name": "svc",
-  "version": "0.0.494",
+  "version": "0.0.495",
   "description": "",
   "author": "",
   "private": true,
@@ -98,7 +98,7 @@
     "rxjs": "^7.8.2",
     "shamir-secret-sharing": "0.0.4",
     "typeorm": "^1.0.0",
-    "undici": "^8.3.0"
+    "undici": "^8.6.0"
   },
   "devDependencies": {
     "@kineticflux/eslint-config": "github:redbricksoftware/kineticflux-eslint-config",
@@ -128,6 +128,7 @@
     "typescript": "^6.0.3"
   },
   "overrides": {
-    "tmp": "^0.2.7"
+    "tmp": "^0.2.7",
+    "multer": "^2.2.0"
   }
 }
