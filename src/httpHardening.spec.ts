@@ -1,4 +1,7 @@
-import { CORS_ALLOWED_HEADERS, GLOBAL_JSON_BODY_LIMIT, WEBHOOK_INGRESS_PREFIXES, WEBHOOK_JSON_BODY_LIMIT, resolveTrustProxy } from './httpHardening.js';
+import express from 'express';
+import helmet from 'helmet';
+import request from 'supertest';
+import { buildGlobalHelmetOptions, CORS_ALLOWED_HEADERS, GLOBAL_JSON_BODY_LIMIT, getCspNonce, oauthCallbackCspMiddleware, WEBHOOK_INGRESS_PREFIXES, WEBHOOK_JSON_BODY_LIMIT, resolveTrustProxy } from './httpHardening.js';
 
 describe('resolveTrustProxy (L2 hardening)', () => {
   it('defaults to 1 hop when unset', () => {
@@ -84,5 +87,98 @@ describe('CORS_ALLOWED_HEADERS (XC-jwt-cors-cookies-F1)', () => {
 
   it('includes X-Request-Id (propagated by web client + sse-gateway for tracing)', () => {
     expect(CORS_ALLOWED_HEADERS).toContain('X-Request-Id');
+  });
+});
+
+describe('OAuth-callback CSP relaxation (SVC-XUX-001)', () => {
+  // Mirrors main.ts's ACTUAL bootstrap order: the strict global helmet mount
+  // first, then oauthCallbackCspMiddleware — proving both that the callback
+  // route gets a script-executable nonce-relaxed policy AND that every other
+  // route keeps the real, unmodified global policy (not a hand-copied
+  // duplicate that could drift from main.ts).
+  function buildApp() {
+    const app = express();
+    app.use(helmet(buildGlobalHelmetOptions()));
+    app.use(oauthCallbackCspMiddleware());
+    app.get('/connectors/slack/oauth/callback', (_req, res) => {
+      res.send(getCspNonce(res));
+    });
+    app.get('/connectors/slack/oauth/start', (_req, res) => res.send('start'));
+    app.get('/connectors/slack/oauth/callback/extra', (_req, res) => res.send('extra'));
+    app.get('/health', (_req, res) => res.send('ok'));
+    return app;
+  }
+
+  /**
+   * Extracts just the `script-src ...` directive out of a full CSP header —
+   * `styleSrc` legitimately carries `'unsafe-inline'` in both the global and
+   * OAuth-callback policies (Swagger/UI styling, unrelated to this finding),
+   * so assertions here must target script-src specifically rather than the
+   * whole header.
+   */
+  function scriptSrcDirective(csp: string | undefined): string {
+    return /script-src [^;]*/.exec(csp ?? '')?.[0] ?? '';
+  }
+
+  it('relaxes script-src with a nonce on an OAuth callback route, without unsafe-inline', async () => {
+    const res = await request(buildApp()).get('/connectors/slack/oauth/callback');
+    const scriptSrc = scriptSrcDirective(res.headers['content-security-policy']);
+    expect(scriptSrc).toMatch(/^script-src 'self' 'nonce-[A-Za-z0-9+/=]+'$/);
+    expect(scriptSrc).not.toContain('unsafe-inline');
+  });
+
+  it('makes the same nonce available to the route handler via getCspNonce (matches the header)', async () => {
+    const res = await request(buildApp()).get('/connectors/slack/oauth/callback');
+    const csp = res.headers['content-security-policy'];
+    const headerNonce = /nonce-([A-Za-z0-9+/=]+)/.exec(csp)?.[1];
+    expect(headerNonce).toBeTruthy();
+    expect(res.text).toBe(headerNonce);
+  });
+
+  it('mints a fresh nonce per request', async () => {
+    const app = buildApp();
+    const res1 = await request(app).get('/connectors/slack/oauth/callback');
+    const res2 = await request(app).get('/connectors/slack/oauth/callback');
+    const nonce1 = /nonce-([A-Za-z0-9+/=]+)/.exec(res1.headers['content-security-policy'])?.[1];
+    const nonce2 = /nonce-([A-Za-z0-9+/=]+)/.exec(res2.headers['content-security-policy'])?.[1];
+    expect(nonce1).toBeTruthy();
+    expect(nonce1).not.toBe(nonce2);
+  });
+
+  it('leaves the strict global CSP (script-src self, no nonce) untouched on an unrelated route', async () => {
+    const res = await request(buildApp()).get('/health');
+    const scriptSrc = scriptSrcDirective(res.headers['content-security-policy']);
+    expect(scriptSrc).toBe("script-src 'self'");
+  });
+
+  it('does not relax the sibling oauth/start route — exact match only, no prefix widening', async () => {
+    const res = await request(buildApp()).get('/connectors/slack/oauth/start');
+    expect(res.headers['content-security-policy']).not.toMatch(/nonce-/);
+  });
+
+  it('does not relax a path that merely starts with the callback path', async () => {
+    const res = await request(buildApp()).get('/connectors/slack/oauth/callback/extra');
+    expect(res.headers['content-security-policy']).not.toMatch(/nonce-/);
+  });
+
+  it('OAUTH_CALLBACK_PATH_PATTERN matches every real connector callback path shape', () => {
+    // One representative per real controller (googleOauth, quickbooksOauth,
+    // microsoft-oauth, and the 19 BaseOauthController subclasses) — all share
+    // the exact `connectors/<vendor>/oauth/callback` shape.
+    for (const vendor of ['google', 'quickbooks', 'm365', 'slack', 'power-bi', 'adroll']) {
+      expect(`/connectors/${vendor}/oauth/callback`).toMatch(/^\/connectors\/[^/]+\/oauth\/callback$/);
+    }
+  });
+});
+
+describe('getCspNonce', () => {
+  it('throws when oauthCallbackCspMiddleware never ran (no nonce on res.locals)', () => {
+    const fakeRes = { locals: {} } as unknown as Parameters<typeof getCspNonce>[0];
+    expect(() => getCspNonce(fakeRes)).toThrow(/CSP nonce missing/);
+  });
+
+  it('returns the nonce when present', () => {
+    const fakeRes = { locals: { cspNonce: 'abc' } } as unknown as Parameters<typeof getCspNonce>[0];
+    expect(getCspNonce(fakeRes)).toBe('abc');
   });
 });

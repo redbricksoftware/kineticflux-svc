@@ -1,5 +1,6 @@
 import { HttpStatus } from '@nestjs/common';
 import type { Response } from 'express';
+import { getCspNonce } from '../../httpHardening.js';
 import { buildOauthCloseHtml, sanitizeOauthError } from './oauthTargetOrigin.js';
 
 /**
@@ -70,11 +71,15 @@ export abstract class BaseOauthController {
    *                     merge into the success payload.
    */
   protected async renderOauthCallback(res: Response, messageType: string, title: string, code: string | undefined, state: string | undefined, run: (code: string, state: string) => Promise<OauthCallbackResult>): Promise<void> {
+    // SVC-XUX-001: the close page's inline <script> only executes under the
+    // per-route nonce-relaxed CSP oauthCallbackCspMiddleware set for this
+    // exact request — see getCspNonce's doc for what a missing nonce means.
+    const nonce = getCspNonce(res);
     if (!code || !state) {
       res
         .status(HttpStatus.BAD_REQUEST)
         .type('text/html')
-        .send(buildOauthCloseHtml(messageType, { ok: false, message: 'Missing code or state.' }, undefined, title));
+        .send(buildOauthCloseHtml(messageType, { ok: false, message: 'Missing code or state.' }, undefined, title, nonce));
       return;
     }
     try {
@@ -82,12 +87,12 @@ export abstract class BaseOauthController {
       res
         .status(HttpStatus.OK)
         .type('text/html')
-        .send(buildOauthCloseHtml(messageType, { ok: true, instanceId: connectorInstanceId }, extras, title));
+        .send(buildOauthCloseHtml(messageType, { ok: true, instanceId: connectorInstanceId }, extras, title, nonce));
     } catch (err: unknown) {
       res
         .status(HttpStatus.OK)
         .type('text/html')
-        .send(buildOauthCloseHtml(messageType, { ok: false, message: sanitizeOauthError(err) }, undefined, title));
+        .send(buildOauthCloseHtml(messageType, { ok: false, message: sanitizeOauthError(err) }, undefined, title, nonce));
     }
   }
 }

@@ -15,7 +15,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { DataSource } from 'typeorm';
 import { AppModule } from './app.module.js';
 import { GlobalExceptionFilter } from './exception.filter.js';
-import { CORS_ALLOWED_HEADERS, GLOBAL_JSON_BODY_LIMIT, WEBHOOK_INGRESS_PREFIXES, WEBHOOK_JSON_BODY_LIMIT, resolveTrustProxy } from './httpHardening.js';
+import { buildGlobalHelmetOptions, CORS_ALLOWED_HEADERS, GLOBAL_JSON_BODY_LIMIT, oauthCallbackCspMiddleware, WEBHOOK_INGRESS_PREFIXES, WEBHOOK_JSON_BODY_LIMIT, resolveTrustProxy } from './httpHardening.js';
 import { installMissingOrgFilterGuard } from './assist/guards/missing-org-filter.guard.js';
 import { assertAuthProductionConfig } from './auth/services/authStartupAssertions.js';
 import { assertPostgresVersion } from './db/assertPostgresVersion.js';
@@ -113,35 +113,28 @@ async function bootstrap() {
   await assertPostgresVersion(dsDefault);
   // SECURITY (audit C1): set HTTP security headers (X-Frame-Options,
   // X-Content-Type-Options, Strict-Transport-Security, Referrer-Policy,
-  // and a restrictive CSP). The svc is a JSON API — no inline scripts,
-  // no cross-origin iframe embedding. Configure CSP for an API server
-  // (no script-src needed for actual page rendering since /api/docs
-  // serves the only HTML and Swagger needs its own inline scripts).
-  // L1: The relaxed /api/docs CSP (unsafe-inline for Swagger UI) is
-  // mounted inside the swaggerEnabled block below so it is never active
-  // in production when Swagger is disabled (where /api/docs 404s and the
-  // loosened policy would be dead but still unnecessary loosening). It
-  // MUST be mounted before the global strict helmet for that path, which
-  // is achieved by mounting it first in the swaggerEnabled block.
-  app.use(
-    helmet({
-      contentSecurityPolicy: {
-        useDefaults: true,
-        directives: {
-          defaultSrc: ["'self'"],
-          // The API serves JSON only — no inline scripts anywhere outside
-          // /api/docs, so script-src stays strict 'self'.
-          scriptSrc: ["'self'"],
-          styleSrc: ["'self'", "'unsafe-inline'"],
-          imgSrc: ["'self'", 'data:'],
-          frameAncestors: ["'none'"],
-          objectSrc: ["'none'"],
-        },
-      },
-      crossOriginEmbedderPolicy: false,
-      crossOriginResourcePolicy: { policy: 'cross-origin' },
-    }),
-  );
+  // and a restrictive CSP). svc is overwhelmingly a JSON API, but it is NOT
+  // exclusively one: two route families render HTML with an inline
+  // `<script>` — /api/docs (Swagger UI, handled below) and the ~21 connector
+  // OAuth `/connectors/<vendor>/oauth/callback` close pages
+  // (buildOauthCloseHtml, src/connectors/controllers/oauthTargetOrigin.ts).
+  // (SVC-XUX-001 — a prior version of this comment claimed "no inline
+  // scripts anywhere outside /api/docs", which was false and meant the OAuth
+  // close-page script was silently blocked by this exact policy; see
+  // `oauthCallbackCspMiddleware` below for the fix.) This global policy stays
+  // strict `script-src 'self'` with NO exceptions baked in here — both HTML
+  // route families get their relaxation from a path-scoped SECOND helmet
+  // mount that runs after this one and overwrites the header for their path
+  // only (Express runs path-scoped middleware in mount order, so whichever
+  // mount matches LAST wins the header for that request).
+  app.use(helmet(buildGlobalHelmetOptions()));
+  // SVC-XUX-001: relax script-src (via a per-request nonce, not
+  // 'unsafe-inline') for exactly the OAuth-callback close-page routes so
+  // their inline script can actually run — see the JSDoc on
+  // oauthCallbackCspMiddleware for the full rationale. Every other route,
+  // including everything above and below this line, keeps the strict global
+  // policy just set.
+  app.use(oauthCallbackCspMiddleware());
   app.use(cookieParser());
   // SECURITY (audit M1): body-size limits are split by route class.
   //  - The global JSON parser caps at 1mb. This matches the documented

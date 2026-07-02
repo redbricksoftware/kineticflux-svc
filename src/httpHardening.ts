@@ -7,6 +7,112 @@
  * app — so any pure logic worth testing is hoisted here.
  */
 
+import { randomBytes } from 'node:crypto';
+import { InternalServerErrorException } from '@nestjs/common';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
+import helmet, { type HelmetOptions } from 'helmet';
+
+/**
+ * The deployment-wide strict CSP mounted first in `main.ts`'s bootstrap(): a
+ * JSON API, no inline scripts, no cross-origin framing. Hoisted into a
+ * function (rather than left inline in `main.ts`) so
+ * `oauthCallbackCspMiddleware`'s unit test below can compose it with the
+ * EXACT production directives — proving "the global policy is unchanged
+ * elsewhere" against the real config object, not a hand-copied duplicate that
+ * could silently drift from `main.ts`.
+ */
+export function buildGlobalHelmetOptions(): Readonly<HelmetOptions> {
+  return {
+    contentSecurityPolicy: {
+      useDefaults: true,
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'"],
+        styleSrc: ["'self'", "'unsafe-inline'"],
+        imgSrc: ["'self'", 'data:'],
+        frameAncestors: ["'none'"],
+        objectSrc: ["'none'"],
+      },
+    },
+    crossOriginEmbedderPolicy: false,
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+  };
+}
+
+/**
+ * Matches EXACTLY the connector OAuth callback routes — `GET
+ * /connectors/<vendor>/oauth/callback` — never a prefix/substring match, so it
+ * can't accidentally widen to a sibling route (`/oauth/start`, `/oauth/status`)
+ * or a webhook ingress path.
+ */
+export const OAUTH_CALLBACK_PATH_PATTERN = /^\/connectors\/[^/]+\/oauth\/callback$/;
+
+/**
+ * SECURITY/XUX (SVC-XUX-001): every connector OAuth callback
+ * (`buildOauthCloseHtml`, `src/connectors/controllers/oauthTargetOrigin.ts`)
+ * renders an inline `<script>` that `window.opener.postMessage`s the OAuth
+ * result back to the web app and closes the popup. The global CSP above is a
+ * strict `script-src 'self'` with NO `'unsafe-inline'` — that silently
+ * blocked the close-page script on every one of the ~21 connector OAuth
+ * callback routes: the postMessage never fired and the popup never closed.
+ *
+ * This middleware relaxes `script-src` ONLY for those exact routes, using a
+ * fresh per-request nonce rather than `'unsafe-inline'` (which would let ANY
+ * inline script execute, not just our own — a materially bigger hole, and
+ * these pages interpolate a sanitized-but-still-caller-influenced OAuth error
+ * message). Mounted AFTER the global helmet call in `main.ts` — Express runs
+ * path-scoped middleware in mount order, so this second CSP header write wins
+ * for a matching path and leaves every other route on the strict global
+ * policy untouched (same ordering trick `main.ts` already uses for the
+ * `/api/docs` Swagger relaxation).
+ *
+ * The minted nonce is stashed on `res.locals.cspNonce` for
+ * {@link getCspNonce} to read — `buildOauthCloseHtml`'s callers pass it
+ * through so the `<script nonce="...">` attribute matches the header.
+ */
+export function oauthCallbackCspMiddleware(): RequestHandler {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (!OAUTH_CALLBACK_PATH_PATTERN.test(req.path)) {
+      next();
+      return;
+    }
+    const nonce = randomBytes(16).toString('base64');
+    res.locals.cspNonce = nonce;
+    helmet({
+      contentSecurityPolicy: {
+        useDefaults: true,
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: ["'self'", `'nonce-${nonce}'`],
+          styleSrc: ["'self'", "'unsafe-inline'"],
+          imgSrc: ["'self'", 'data:'],
+          frameAncestors: ["'none'"],
+          objectSrc: ["'none'"],
+        },
+      },
+      crossOriginEmbedderPolicy: false,
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
+    })(req, res, next);
+  };
+}
+
+/**
+ * Reads the per-request CSP nonce minted by {@link oauthCallbackCspMiddleware}.
+ * Throws (rather than silently returning an empty/undefined nonce) if the
+ * middleware never ran — e.g. a new OAuth-callback-style route added without
+ * routing through `OAUTH_CALLBACK_PATH_PATTERN` — so a wiring mistake fails
+ * loudly at request time instead of shipping a close page whose inline script
+ * is silently blocked by the (still-strict, un-relaxed) global CSP, exactly
+ * reproducing SVC-XUX-001.
+ */
+export function getCspNonce(res: Response): string {
+  const nonce: unknown = res.locals.cspNonce;
+  if (typeof nonce !== 'string' || nonce.length === 0) {
+    throw new InternalServerErrorException('CSP nonce missing on this response — oauthCallbackCspMiddleware must run before any route that calls buildOauthCloseHtml (see main.ts bootstrap order).');
+  }
+  return nonce;
+}
+
 /**
  * Resolve the Express `trust proxy` setting from TRUST_PROXY (L2 hardening).
  * Express accepts boolean | hop-count | a comma-list of IPs/subnets or the

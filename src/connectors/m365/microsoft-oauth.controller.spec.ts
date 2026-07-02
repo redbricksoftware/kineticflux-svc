@@ -21,6 +21,7 @@ interface ResMock {
   status: jest.Mock;
   type: jest.Mock;
   send: jest.Mock<unknown, [string]>;
+  locals: { cspNonce: string };
 }
 
 interface SvcMock {
@@ -34,6 +35,8 @@ function mockRes(): ResMock {
     status: jest.fn().mockReturnThis(),
     type: jest.fn().mockReturnThis(),
     send: (jest.fn() as jest.Mock<unknown, [string]>).mockReturnThis(),
+    // SVC-XUX-001: oauthCallbackCspMiddleware mints this per-request; getCspNonce reads it off res.locals.
+    locals: { cspNonce: 'test-csp-nonce' },
   };
 }
 

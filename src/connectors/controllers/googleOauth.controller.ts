@@ -11,6 +11,7 @@ import { GoogleOauthService } from '../services/googleOauth.service.js';
 import { buildOauthCloseHtml } from './oauthTargetOrigin.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { BaseOauthController } from './baseOauth.controller.js';
+import { getCspNonce } from '../../httpHardening.js';
 
 // Same throttle posture as Slack: 5 starts / minute / IP. /callback is
 // NOT throttled — Google chooses when to redirect back so throttling there
@@ -103,7 +104,10 @@ export class GoogleOauthController extends BaseOauthController {
     // URL can't plant arbitrary text in the popup.
     if (errorParam) {
       const message = errorParam === 'access_denied' ? 'Permission denied at Google consent screen.' : GOOGLE_OAUTH_ERROR_CODES.has(errorParam) ? `Google OAuth error: ${errorParam}` : 'unknown_error';
-      res.status(HttpStatus.OK).type('text/html').send(buildOauthCloseHtml('google-oauth', { ok: false, message }, undefined, 'Google'));
+      res
+        .status(HttpStatus.OK)
+        .type('text/html')
+        .send(buildOauthCloseHtml('google-oauth', { ok: false, message }, undefined, 'Google', getCspNonce(res)));
       return;
     }
     // Delegate to the shared helper for the normal path — missing-code/state

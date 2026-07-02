@@ -46,6 +46,11 @@ describe('resolveOauthTargetOrigin', () => {
   });
 });
 
+// Fixed nonce for tests that aren't specifically exercising nonce behavior —
+// buildOauthCloseHtml requires one (SVC-XUX-001: the inline <script> cannot
+// run without it), so every call below needs SOME value.
+const TEST_NONCE = 'test-nonce-abc123';
+
 describe('buildOauthCloseHtml — XSS / postMessage-injection safety', () => {
   const orig = process.env;
   beforeEach(() => {
@@ -57,7 +62,7 @@ describe('buildOauthCloseHtml — XSS / postMessage-injection safety', () => {
   });
 
   it('escapes a </script><img onerror> payload in an extra field (no breakout, no raw markup)', () => {
-    const html = buildOauthCloseHtml('slack-oauth', { ok: true, instanceId: 'ci' }, { workspaceName: '</script><img src=x onerror=alert(1)>' }, 'Slack');
+    const html = buildOauthCloseHtml('slack-oauth', { ok: true, instanceId: 'ci' }, { workspaceName: '</script><img src=x onerror=alert(1)>' }, 'Slack', TEST_NONCE);
     // Raw breakout / injection sequences must NOT appear verbatim.
     expect(html).not.toContain('</script><img');
     expect(html).not.toContain('<img src=x onerror=alert(1)>');
@@ -67,13 +72,13 @@ describe('buildOauthCloseHtml — XSS / postMessage-injection safety', () => {
   });
 
   it('escapes a crafted vendor/messageType so it cannot break out', () => {
-    const html = buildOauthCloseHtml('</script><script>alert(1)</script>', { ok: false, message: 'x' }, undefined, 'X');
+    const html = buildOauthCloseHtml('</script><script>alert(1)</script>', { ok: false, message: 'x' }, undefined, 'X', TEST_NONCE);
     expect(html).not.toContain('</script><script>alert(1)</script>');
     expect(html).toContain('\\u003C/script\\u003E\\u003Cscript\\u003E');
   });
 
   it('escapes a </script> + <img> + U+2028 payload in the failure message', () => {
-    const html = buildOauthCloseHtml('x-oauth', { ok: false, message: `</script><img>${LS}${PS}` }, undefined, 'X');
+    const html = buildOauthCloseHtml('x-oauth', { ok: false, message: `</script><img>${LS}${PS}` }, undefined, 'X', TEST_NONCE);
     expect(html).not.toContain('</script><img>');
     // The two JS-illegal line terminators must be escaped, not left raw inside
     // the inline script's string literal.
@@ -84,7 +89,7 @@ describe('buildOauthCloseHtml — XSS / postMessage-injection safety', () => {
   });
 
   it('round-trips the escaped payload back to the exact original object at JS runtime', () => {
-    const html = buildOauthCloseHtml('slack-oauth', { ok: true, instanceId: 'ci' }, { workspaceName: '</script><img>' }, 'Slack');
+    const html = buildOauthCloseHtml('slack-oauth', { ok: true, instanceId: 'ci' }, { workspaceName: '</script><img>' }, 'Slack', TEST_NONCE);
     const match = html.match(/postMessage\((\{[\s\S]*?\}), "http/);
     expect(match).toBeTruthy();
     // The escaped literal must still parse (in a JS string context) to the
@@ -95,21 +100,50 @@ describe('buildOauthCloseHtml — XSS / postMessage-injection safety', () => {
 
   it('targets the validated allowlisted origin (WEB_ORIGIN), never "*"', () => {
     process.env.WEB_ORIGIN = 'https://app.example.com';
-    const html = buildOauthCloseHtml('x-oauth', { ok: true, instanceId: 'ci' }, undefined, 'X');
+    const html = buildOauthCloseHtml('x-oauth', { ok: true, instanceId: 'ci' }, undefined, 'X', TEST_NONCE);
     expect(html).toContain('"https://app.example.com"');
     expect(html).not.toMatch(/postMessage\([^)]*,\s*"\*"\)/);
   });
 
   it('falls back to the dev origin (never "*") when WEB_ORIGIN is unset', () => {
-    const html = buildOauthCloseHtml('x-oauth', { ok: true, instanceId: 'ci' }, undefined, 'X');
+    const html = buildOauthCloseHtml('x-oauth', { ok: true, instanceId: 'ci' }, undefined, 'X', TEST_NONCE);
     expect(html).toContain('"http://localhost:5173"');
     expect(html).not.toMatch(/postMessage\([^)]*,\s*"\*"\)/);
   });
 
   it('does not include extra fields on a failure payload', () => {
-    const html = buildOauthCloseHtml('x-oauth', { ok: false, message: 'nope' }, { workspaceName: 'leak' }, 'X');
+    const html = buildOauthCloseHtml('x-oauth', { ok: false, message: 'nope' }, { workspaceName: 'leak' }, 'X', TEST_NONCE);
     expect(html).not.toContain('workspaceName');
     expect(html).toContain('"ok":false');
+  });
+});
+
+describe('buildOauthCloseHtml — CSP nonce (SVC-XUX-001)', () => {
+  const orig = process.env;
+  beforeEach(() => {
+    process.env = { ...orig, NODE_ENV: 'test' };
+    delete process.env.WEB_ORIGIN;
+  });
+  afterEach(() => {
+    process.env = orig;
+  });
+
+  it('embeds the supplied nonce on the inline <script> tag', () => {
+    const html = buildOauthCloseHtml('x-oauth', { ok: true, instanceId: 'ci' }, undefined, 'X', 'AbC123+/==');
+    expect(html).toContain('<script nonce="AbC123+/==">');
+  });
+
+  it('HTML-attribute-escapes the nonce (defense in depth — it is always server-minted base64, never attacker input)', () => {
+    const html = buildOauthCloseHtml('x-oauth', { ok: true, instanceId: 'ci' }, undefined, 'X', 'a"b');
+    expect(html).toContain('<script nonce="a&quot;b">');
+    expect(html).not.toContain('<script nonce="a"b">');
+  });
+
+  it('every rendered close page uses exactly one nonce, matching the caller-supplied value', () => {
+    const html = buildOauthCloseHtml('slack-oauth', { ok: false, message: 'nope' }, undefined, 'Slack', TEST_NONCE);
+    const matches = [...html.matchAll(/<script nonce="([^"]*)">/g)];
+    expect(matches).toHaveLength(1);
+    expect(matches[0][1]).toBe(TEST_NONCE);
   });
 });
 

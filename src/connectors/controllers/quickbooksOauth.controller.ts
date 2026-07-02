@@ -1,5 +1,6 @@
 import { Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Res, UseGuards } from '@nestjs/common';
 import { buildOauthCloseHtml } from './oauthTargetOrigin.js';
+import { getCspNonce } from '../../httpHardening.js';
 import type { Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiServiceUnavailableResponse, ApiTags } from '@nestjs/swagger';
@@ -95,7 +96,7 @@ export class QuickbooksOauthController extends BaseOauthController {
       res
         .status(HttpStatus.BAD_REQUEST)
         .type('text/html')
-        .send(buildOauthCloseHtml('quickbooks-oauth', { ok: false, message: 'Missing realmId.' }, undefined, 'QuickBooks'));
+        .send(buildOauthCloseHtml('quickbooks-oauth', { ok: false, message: 'Missing realmId.' }, undefined, 'QuickBooks', getCspNonce(res)));
       return;
     }
     // The `?? ''` fallback is unreachable: the closure only runs when both

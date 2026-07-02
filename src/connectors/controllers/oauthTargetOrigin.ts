@@ -90,23 +90,34 @@ function escapeJsonForScript(json: string): string {
  * @param extraFields  Vendor-specific extras merged into the payload on
  *                     success (e.g. `{ workspaceName }`, `{ shop }`,
  *                     `{ accountEmail }`). Ignored callers may omit it.
- * @param title        Optional human label for the page `<title>` and body
- *                     copy (defaults to "Connector"). Cosmetic only —
- *                     callers pass a trusted literal; it is HTML-escaped
- *                     regardless so an untrusted value would still be safe.
+ * @param title        Human label for the page `<title>` and body copy.
+ *                     Cosmetic only — callers pass a trusted literal; it is
+ *                     HTML-escaped regardless so an untrusted value would
+ *                     still be safe.
+ * @param nonce        The per-request CSP nonce minted by
+ *                     `oauthCallbackCspMiddleware` (httpHardening.ts) for
+ *                     THIS response — obtain it via `getCspNonce(res)`.
+ *                     Required (SVC-XUX-001): the global CSP's strict
+ *                     `script-src 'self'` (no `unsafe-inline`) blocks this
+ *                     page's inline `<script>` unless it carries the nonce
+ *                     the response header was relaxed with, so there is no
+ *                     safe default to fall back to — a caller that forgets
+ *                     it fails at compile time instead of silently shipping
+ *                     a close page whose script can't run.
  */
-export function buildOauthCloseHtml(messageType: string, result: OauthCloseResult, extraFields?: Record<string, unknown>, title = 'Connector'): string {
+export function buildOauthCloseHtml(messageType: string, result: OauthCloseResult, extraFields: Record<string, unknown> | undefined, title: string, nonce: string): string {
   const targetOrigin = resolveOauthTargetOrigin();
   const payloadObject = result.ok ? { type: messageType, ...result, ...extraFields } : { type: messageType, ...result };
   const payload = escapeJsonForScript(JSON.stringify(payloadObject));
   const originLiteral = escapeJsonForScript(JSON.stringify(targetOrigin));
   const safeTitle = escapeHtmlText(title);
+  const safeNonce = escapeHtmlText(nonce);
   return `<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8"><title>${safeTitle} connected</title></head>
 <body>
   <p>${safeTitle} connected. This window should close automatically. <a href="javascript:window.close()">Close manually</a> if it doesn't.</p>
-  <script>
+  <script nonce="${safeNonce}">
     (function () {
       try {
         if (window.opener) {
