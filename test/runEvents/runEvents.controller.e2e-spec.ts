@@ -107,9 +107,23 @@ describe('RunEvents endpoints (e2e)', () => {
       const run = await seedFlowRun(ds, org.organizationId, flow.flowId, EMPTY_FLOW_GRAPH);
       const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt, [PermissionENUM.FLOW_READ]);
 
-      // Pre-seed the SHARED Redis stream with a run-finished event so the SSE
-      // endpoint terminates quickly without hanging. Per spec §4 (Option A),
-      // every run shares the same stream key now and SSE filters by runId.
+      // svc-flows-runs-7 (893fe5ea, 2026-06-04): a fresh connection with no
+      // Last-Event-ID now starts at the stream TAIL (captured via XREVRANGE),
+      // not cursor '0' — an O(1) fix so a fresh connection doesn't rescan the
+      // whole MAXLEN-bounded shared stream. That means an event pushed BEFORE
+      // the SSE GET is opened is invisible to it (the old '0'-cursor replay
+      // semantics this test originally relied on no longer apply).
+      //
+      // There's no client-observable signal for "svc has captured its tail
+      // cursor" (that happens inside pipeStream, after auth/guard evaluation
+      // and one Redis round-trip — timing that varies with DB/Vault-testcontainer
+      // load). A single delayed push races that unknown latency: too early and
+      // XREVRANGE captures the just-pushed event's OWN id as cursor, so XREAD
+      // then waits forever for something strictly newer. Instead, retry-push the
+      // same event on a short interval until the request resolves — each xadd
+      // mints a fresh, strictly-increasing stream id, so once svc's cursor is
+      // fixed (whatever it ends up being), the next retry is guaranteed newer
+      // than it and gets picked up. Robust regardless of setup latency.
       // Honor RUN_EVENTS_STREAM_KEY (test setup overrides it to a :e2e-test
       // suffix) so this test does not delete the dev/prod stream on cleanup.
       const streamKey = RUN_EVENTS_STREAM_KEY;
@@ -119,10 +133,9 @@ describe('RunEvents endpoints (e2e)', () => {
         ts: new Date().toISOString(),
         status: 'SUCCEEDED',
       });
-      await redis.xadd(streamKey, '*', 'event', runFinishedPayload);
 
       try {
-        const res = await request(httpServer(app))
+        const reqPromise = request(httpServer(app))
           .get(`/organizations/${org.organizationId}/runs/${run.flowRunId}/events`)
           .set('Authorization', `Bearer ${bootstrapped.accessToken}`)
           .buffer(true)
@@ -134,6 +147,18 @@ describe('RunEvents endpoints (e2e)', () => {
             res.on('end', () => callback(null, data));
           })
           .expect(200);
+
+        let settled = false;
+        reqPromise.then(
+          () => (settled = true),
+          () => (settled = true),
+        );
+        for (let attempt = 0; attempt < 15 && !settled; attempt++) {
+          await redis.xadd(streamKey, '*', 'event', runFinishedPayload);
+          await Promise.race([reqPromise.catch(() => undefined), new Promise((r) => setTimeout(r, 300))]);
+        }
+
+        const res = await reqPromise;
 
         // Verify SSE headers
         expect(res.headers['content-type']).toMatch('text/event-stream');
