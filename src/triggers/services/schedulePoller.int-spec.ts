@@ -18,6 +18,7 @@ import { config as loadEnv } from 'dotenv';
 loadEnv();
 
 import { EventEmitterModule } from '@nestjs/event-emitter';
+import { SchedulerRegistry } from '@nestjs/schedule';
 import { BullModule } from '@nestjs/bullmq';
 import { Test, TestingModule } from '@nestjs/testing';
 import { TypeOrmModule, getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
@@ -92,7 +93,18 @@ describe('SchedulePollerService — exactly-once integration', () => {
         }),
         BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }),
       ],
-      providers: [KFEventEmitterV2, ArtifactValidationService, PayloadOffloadService, { provide: BudgetGate, useValue: budgetGateStub }, RunsEnqueueService, SchedulePollerService],
+      providers: [
+        KFEventEmitterV2,
+        ArtifactValidationService,
+        PayloadOffloadService,
+        { provide: BudgetGate, useValue: budgetGateStub },
+        RunsEnqueueService,
+        // Constructor index [3] — the poller's onModuleInit registers its setInterval
+        // handle here. This lean TestingModule doesn't import ScheduleModule.forRoot,
+        // so it needs its own stub (mirrors schedulePoller.service.spec.ts).
+        { provide: SchedulerRegistry, useValue: { addInterval: jest.fn(), deleteInterval: jest.fn() } },
+        SchedulePollerService,
+      ],
     }).compile();
 
     poller = moduleRef.get(SchedulePollerService);
