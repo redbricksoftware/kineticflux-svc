@@ -174,8 +174,10 @@ describe('GET /platform/cost-usage (e2e)', () => {
     // Mock the token-svc response. Includes orgCDeleted which does NOT exist
     // in the svc Organization table — verifies that organizationName surfaces
     // as null for deleted orgs.
+    // CrossOrgCostSummaryDTO uses the {items, nextCursor} pagination envelope
+    // (svc-24-F2 cursor-following fix) — the field was previously `rows`.
     mockedTokenSvc.adminGetCrossOrgCostSummary.mockResolvedValue({
-      rows: [
+      items: [
         {
           orgId: orgAId,
           spend24hCents: '100',
@@ -201,6 +203,7 @@ describe('GET /platform/cost-usage (e2e)', () => {
           lastEventAt: dAgo(3).toISOString(),
         },
       ],
+      nextCursor: null,
       asOf: new Date().toISOString(),
     });
   });
