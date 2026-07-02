@@ -114,20 +114,30 @@ describe('Eval-svc proxy (e2e)', () => {
       expect(jsonBody<EvalTestCaseList>(res).items[0].id).toBe('tc-1');
     });
 
-    it('forwards user JWT cookie alongside internal token Bearer header (spec §9)', async () => {
-      // nock asserts BOTH:
-      //   - Authorization header is the INTERNAL token (user JWT is not leaked via Authorization)
-      //   - Cookie header is forwarded so eval-svc can resolve runs.triggeredByUserId
+    it('forwards X-Kf-User-Id but never the raw Cookie header (ASMISC-18, spec §9)', async () => {
+      // ASMISC-18 (d8fd4f30, 2026-06-04): the proxy used to forward the entire
+      // browser Cookie jar downstream — a future svc-set sensitive cookie would
+      // have leaked to eval-svc. It now forwards only the validated user id as
+      // a targeted X-Kf-User-Id header and never sends Cookie at all.
       const fakeCookie = `kf_refresh=some-refresh-token; kf_session=sess-abc`;
-      const scope = nock(EVAL_SVC_BASE_URL).matchHeader('authorization', `Bearer ${EVAL_INTERNAL_TOKEN}`).matchHeader('cookie', fakeCookie).get('/test-cases').reply(200, { items: [], nextCursor: null });
+      let capturedHeaders: Record<string, string> = {};
+      const scope = nock(EVAL_SVC_BASE_URL)
+        .matchHeader('authorization', `Bearer ${EVAL_INTERNAL_TOKEN}`)
+        .get('/test-cases')
+        .reply(function replyCapturingHeaders() {
+          capturedHeaders = this.req.headers as Record<string, string>;
+          return [200, { items: [], nextCursor: null }];
+        });
 
       await request(httpServer(app)).get('/admin/eval-svc/test-cases').set('Authorization', `Bearer ${platformAdmin.accessToken}`).set('Cookie', fakeCookie).expect(200);
 
-      // scope.isDone() = nock matched BOTH the internal-token Authorization header
-      // and the forwarded Cookie header. We assert isDone() on this specific scope
-      // rather than pendingMocks()===0 because setup-env.ts registers persistent
-      // cloud-metadata IMDS suppressor interceptors that are always "pending".
+      // scope.isDone() = nock matched the internal-token Authorization header.
+      // We assert isDone() on this specific scope rather than pendingMocks()===0
+      // because setup-env.ts registers persistent cloud-metadata IMDS
+      // suppressor interceptors that are always "pending".
       expect(scope.isDone()).toBe(true);
+      expect(capturedHeaders['x-kf-user-id']).toBe(platformAdmin.user.userId);
+      expect(capturedHeaders['cookie']).toBeUndefined();
     });
 
     it('forwards query params to eval-svc', async () => {
