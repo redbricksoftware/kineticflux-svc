@@ -1,4 +1,22 @@
 /**
+ * SVC-QUAL-004: throw this (instead of a plain Error) to mark a token-mint
+ * failure as transient/retryable WITHOUT depending on isTransientMintError's
+ * message-regex happening to match the throw site's exact wording. The
+ * regex classification below is fragile-by-construction — it silently
+ * mis-classifies any vendor whose error prose doesn't happen to contain one
+ * of the sentinel phrases (confirmed for Coupa's "Cannot reach Coupa at
+ * instance ..." and OneLogin's "Cannot reach OneLogin at subdomain ..." 5xx
+ * messages, neither of which matched). Prefer this class for new/updated
+ * throw sites; the regex remains for the vendors not yet migrated.
+ */
+export class TransientMintError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'TransientMintError';
+  }
+}
+
+/**
  * Classifies a JIT token-mint failure (audit M16).
  *
  * The vendor token services (Marketo/PayPal/SFMC/Paylocity/Cvent/Coupa) throw a
@@ -15,6 +33,7 @@
  * without booting the runner-laden ConnectorInstanceInternalService.
  */
 export function isTransientMintError(err: unknown): boolean {
+  if (err instanceof TransientMintError) return true;
   const msg = err instanceof Error ? err.message : String(err);
   return /Unable to reach/i.test(msg) || /\bHTTP 5\d{2}\b/.test(msg) || /\b(ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|timeout)\b/i.test(msg);
 }

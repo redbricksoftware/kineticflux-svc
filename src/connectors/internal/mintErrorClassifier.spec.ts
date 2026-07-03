@@ -1,4 +1,4 @@
-import { isTransientMintError } from './mintErrorClassifier.js';
+import { isTransientMintError, TransientMintError } from './mintErrorClassifier.js';
 
 describe('isTransientMintError (M16)', () => {
   it('treats network-unreachable failures as transient', () => {
@@ -29,5 +29,28 @@ describe('isTransientMintError (M16)', () => {
   it('handles non-Error throwables', () => {
     expect(isTransientMintError('Unable to reach host')).toBe(true);
     expect(isTransientMintError('nope')).toBe(false);
+  });
+
+  // ---------------------------------------------------------------------------
+  // SVC-QUAL-004 — typed transient signal, independent of message wording
+  // ---------------------------------------------------------------------------
+
+  it('treats TransientMintError as transient regardless of message content (typed signal, not regex)', () => {
+    expect(isTransientMintError(new TransientMintError('this message matches NONE of the regex sentinels'))).toBe(true);
+  });
+
+  it('regression: the exact Coupa 5xx message (pre-fix) would have failed the regex — TransientMintError closes the gap', () => {
+    const coupaMessage = 'Cannot reach Coupa at instance "acme" — verify the instance subdomain and try again.';
+    // The message alone (a plain Error) does NOT match any sentinel — this is
+    // exactly the bug the typed signal fixes.
+    expect(isTransientMintError(new Error(coupaMessage))).toBe(false);
+    // Thrown as TransientMintError, it's correctly classified transient.
+    expect(isTransientMintError(new TransientMintError(coupaMessage))).toBe(true);
+  });
+
+  it('regression: the exact OneLogin 5xx message (pre-fix) would have failed the regex — TransientMintError closes the gap', () => {
+    const oneloginMessage = 'Cannot reach OneLogin at subdomain "acme" — verify the subdomain and try again.';
+    expect(isTransientMintError(new Error(oneloginMessage))).toBe(false);
+    expect(isTransientMintError(new TransientMintError(oneloginMessage))).toBe(true);
   });
 });

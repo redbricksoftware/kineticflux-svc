@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { TransientMintError } from '../internal/mintErrorClassifier.js';
 
 /**
  * Coupa spend-management platform JIT token minting service.
@@ -95,7 +96,11 @@ export class CoupaTokenService {
       }
 
       if (resp.status >= 500) {
-        throw new Error(`Cannot reach Coupa at instance "${instanceName}" — verify the instance subdomain and try again.`);
+        // SVC-QUAL-004: typed transient signal — this message doesn't match
+        // isTransientMintError's regex sentinels, so a plain Error here was
+        // misclassified as a permanent (400) failure instead of a retryable
+        // (503) upstream outage.
+        throw new TransientMintError(`Cannot reach Coupa at instance "${instanceName}" — verify the instance subdomain and try again.`);
       }
 
       throw new Error(`Coupa token endpoint returned HTTP ${resp.status} — verify your credentials and try again.`);

@@ -1,5 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { OneloginTokenService } from './oneloginToken.service.js';
+import { TransientMintError } from '../internal/mintErrorClassifier.js';
 
 const MOCK_SUBDOMAIN = 'acme';
 const MOCK_CLIENT_ID = 'testclientid12345678';
@@ -118,6 +119,18 @@ describe('OneloginTokenService', () => {
       );
 
       await expect(service.mintToken(MOCK_SUBDOMAIN, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow(/cannot reach onelogin/i);
+    });
+
+    it('SVC-QUAL-004: throws TransientMintError on 5xx so isTransientMintError classifies it correctly regardless of message wording', async () => {
+      fetchSpy.mockResolvedValueOnce(
+        stubResponse({
+          ok: false,
+          status: 503,
+          json: () => Promise.resolve({}),
+        }),
+      );
+
+      await expect(service.mintToken(MOCK_SUBDOMAIN, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toBeInstanceOf(TransientMintError);
     });
 
     it('throws on network error without exposing credentials', async () => {

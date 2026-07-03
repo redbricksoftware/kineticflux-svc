@@ -1,5 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { CoupaTokenService } from './coupaToken.service.js';
+import { TransientMintError } from '../internal/mintErrorClassifier.js';
 
 const MOCK_INSTANCE_NAME = 'acme';
 const MOCK_CLIENT_ID = 'testclientid12345678';
@@ -107,6 +108,18 @@ describe('CoupaTokenService', () => {
       );
 
       await expect(service.mintToken(MOCK_INSTANCE_NAME, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toThrow(/cannot reach coupa/i);
+    });
+
+    it('SVC-QUAL-004: throws TransientMintError on 5xx so isTransientMintError classifies it correctly regardless of message wording', async () => {
+      fetchSpy.mockResolvedValueOnce(
+        stubResponse({
+          ok: false,
+          status: 503,
+          json: () => Promise.resolve({}),
+        }),
+      );
+
+      await expect(service.mintToken(MOCK_INSTANCE_NAME, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET)).rejects.toBeInstanceOf(TransientMintError);
     });
 
     it('throws on network error without exposing credentials', async () => {
