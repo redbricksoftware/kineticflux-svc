@@ -69,6 +69,43 @@ describe('defaultRedact', () => {
     const out = defaultRedact({ privateKey: '-----BEGIN RSA...', passphrase: 'hunter2', name: 'ok' });
     expect(out).toEqual({ privateKey: '[redacted]', passphrase: '[redacted]', name: 'ok' });
   });
+
+  // ---------------------------------------------------------------------------
+  // SVC-XUX-002 — value-aware scan: a secret-SHAPED value under a benign key
+  // ---------------------------------------------------------------------------
+
+  it('SVC-XUX-002: redacts a secret-shaped value under a non-sensitive key name (the ASMISC-10 gap)', () => {
+    // Matches the ASMISC-10 example exactly: a non-sensitive key (`result`)
+    // whose value IS a raw credential (not embedded in free text — this is
+    // the shape looksLikeSecret is designed to catch; scrubbing a credential
+    // embedded inside a sentence is a separate concern, redactSecretsFromText).
+    const out = defaultRedact({ result: 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz1234567890' });
+    expect(out).toEqual({ result: '[redacted]' });
+  });
+
+  it('SVC-XUX-002: redacts an AWS access-key-shaped value nested under a benign key', () => {
+    const out = defaultRedact({ context: { message: 'AKIAABCDEFGHIJKLMNOP' }, ok: 'fine' });
+    expect(out).toEqual({ context: { message: '[redacted]' }, ok: 'fine' });
+  });
+
+  it('SVC-XUX-002: redacts a secret-shaped value inside an array element under a benign key', () => {
+    const out = defaultRedact([{ note: 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz1234567890' }, { note: 'just a normal note' }]);
+    expect(out).toEqual([{ note: '[redacted]' }, { note: 'just a normal note' }]);
+  });
+
+  it('SVC-XUX-002: a top-level string value is scanned too (not just object leaves)', () => {
+    expect(defaultRedact('sk-ant-api03-abcdefghijklmnopqrstuvwxyz1234567890')).toBe('[redacted]');
+  });
+
+  it('SVC-XUX-002: does not redact ordinary short/low-entropy string values under benign keys', () => {
+    const out = defaultRedact({ status: 'OK', message: 'flow completed successfully', count: 3 });
+    expect(out).toEqual({ status: 'OK', message: 'flow completed successfully', count: 3 });
+  });
+
+  it('SVC-XUX-002: a sensitive KEY still redacts its value even when the value itself is not secret-shaped (key check still applies)', () => {
+    const out = defaultRedact({ password: 'p', apiKey: 'k' });
+    expect(out).toEqual({ password: '[redacted]', apiKey: '[redacted]' });
+  });
 });
 
 describe('applySizeCap', () => {

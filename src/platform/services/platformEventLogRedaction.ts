@@ -1,4 +1,5 @@
 // svc/src/platform/services/platformEventLogRedaction.ts
+import { looksLikeSecret } from '../../assist/tools/mutation/secret-pattern-detector.js';
 
 export type RedactionStatus = 'redacted' | 'unredacted_safe' | 'dropped';
 export interface RedactResult {
@@ -14,13 +15,29 @@ export type EventRedactor = (payload: unknown) => RedactResult;
 export const SENSITIVE_KEY = /password|secret[_-]?key|secret|token|api[_-]?key|hashed|signing[_-]?key|bearer|authorization|private[_-]?key|passphrase|credential|access[_-]?key|pem|cert(ificate)?|mnemonic|client[_-]?secret/i;
 export const PAYLOAD_MAX_BYTES = Number(process.env['PLATFORM_EVENT_LOG_MAX_PAYLOAD_BYTES'] ?? 16 * 1024);
 
+/**
+ * SVC-XUX-002: this fallback previously only inspected KEYS (SENSITIVE_KEY),
+ * never string leaf VALUES — so a credential landing in a payload under a
+ * benign key name (e.g. `{ error: 'auth failed for token sk-ant-api03-...' }`)
+ * passed through unredacted into platform_event_logs and the admin SSE tail.
+ * The codebase's own canonical redactor (looksLikeSecret /
+ * secret-pattern-detector.ts) and the MCP output gate
+ * (deepScanForbiddenKeys) both additionally scan string values for exactly
+ * this reason (ASMISC-10). Mirror that here: redact when EITHER the key name
+ * looks sensitive OR the string value itself looks secret-shaped.
+ */
 export function defaultRedact(value: unknown, depth = 0): unknown {
   if (depth > 8) return '[redacted:depth]';
+  if (typeof value === 'string') return looksLikeSecret(value) ? '[redacted]' : value;
   if (value === null || typeof value !== 'object') return value;
   if (Array.isArray(value)) return value.map((v) => defaultRedact(v, depth + 1));
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value)) {
-    out[k] = SENSITIVE_KEY.test(k) ? '[redacted]' : defaultRedact(v, depth + 1);
+    if (SENSITIVE_KEY.test(k)) {
+      out[k] = '[redacted]';
+    } else {
+      out[k] = defaultRedact(v, depth + 1);
+    }
   }
   return out;
 }

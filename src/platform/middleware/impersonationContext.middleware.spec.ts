@@ -10,8 +10,14 @@ import { ACCESS_TOKEN_SECRET_INJECT } from '../../auth/strategies/accessToken.st
 import { getImpersonationContext } from '../helpers/impersonationContext.als.js';
 
 const SECRET = 'test-jwt-secret';
-function bearerHeader(sub: string): string {
-  return 'Bearer ' + jwt.sign({ sub }, SECRET);
+// SVC-PERF-013: the middleware now gates the impersonation-session DB lookup
+// on PLATFORM_IMPERSONATE (platform scope) already present in the caller's
+// OWN access token — so every existing "admin" fixture must carry that
+// permission to keep exercising the DB-query paths these tests assert on.
+// A caller WITHOUT it (ordinary org user) is covered by the dedicated
+// gate tests below.
+function bearerHeader(sub: string, userPermissions: Array<{ organizationId: string | null; permissions: string[] }> = [{ organizationId: null, permissions: ['PLATFORM_IMPERSONATE'] }]): string {
+  return 'Bearer ' + jwt.sign({ sub, userPermissions }, SECRET);
 }
 
 /** Minimal request shape the middleware reads; cast once at the boundary to the
@@ -201,5 +207,87 @@ describe('ImpersonationContextMiddleware', () => {
     const next = jest.fn();
     await mw.use(makeReq({ headers: { authorization: bearerHeader('admin') }, method: 'GET', path: '/x', route: { path: '/x' } }), emptyRes, next);
     expect(next).toHaveBeenCalled();
+  });
+
+  // ---------------------------------------------------------------------------
+  // SVC-PERF-013 — skip the DB lookup for callers who can't possibly be impersonating
+  // ---------------------------------------------------------------------------
+
+  it('SVC-PERF-013: skips the impersonation-session DB query for a caller without PLATFORM_IMPERSONATE (ordinary org user)', async () => {
+    const deps = makeRepos();
+    const mw = await build(deps);
+    const next = jest.fn();
+    const orgUserToken = bearerHeader('org-user', [{ organizationId: 'org-1', permissions: ['FLOW_READ', 'FLOW_EDIT'] }]);
+    const req = makeReq({ headers: { authorization: orgUserToken }, method: 'GET', path: '/x', route: { path: '/x' } });
+
+    await mw.use(req, emptyRes, next);
+
+    expect(next).toHaveBeenCalled();
+    expect(req.impersonation).toBeNull();
+    expect(deps.sessionsReader.createQueryBuilder).not.toHaveBeenCalled();
+  });
+
+  it('SVC-PERF-013: skips the DB query when the token carries no userPermissions claim at all', async () => {
+    const deps = makeRepos();
+    const mw = await build(deps);
+    const next = jest.fn();
+    // A JWT missing userPermissions entirely (e.g. an older/malformed token) must
+    // fail closed on the gate — never treated as "possibly impersonating".
+    const bareToken = 'Bearer ' + jwt.sign({ sub: 'no-perms-user' }, SECRET);
+    const req = makeReq({ headers: { authorization: bareToken }, method: 'GET', path: '/x', route: { path: '/x' } });
+
+    await mw.use(req, emptyRes, next);
+
+    expect(req.impersonation).toBeNull();
+    expect(deps.sessionsReader.createQueryBuilder).not.toHaveBeenCalled();
+  });
+
+  it('SVC-PERF-013: still queries the DB for a SUPER_ADMIN_SUPER_ADMIN wildcard holder even without an explicit PLATFORM_IMPERSONATE grant', async () => {
+    const deps = makeRepos();
+    deps.sessionsReader.createQueryBuilder = jest.fn().mockReturnValue({
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      getOne: jest.fn().mockResolvedValue(null),
+    });
+    const mw = await build(deps);
+    const next = jest.fn();
+    const superAdminToken = bearerHeader('super-admin', [{ organizationId: null, permissions: ['SUPER_ADMIN_SUPER_ADMIN'] }]);
+    const req = makeReq({ headers: { authorization: superAdminToken }, method: 'GET', path: '/x', route: { path: '/x' } });
+
+    await mw.use(req, emptyRes, next);
+
+    expect(deps.sessionsReader.createQueryBuilder).toHaveBeenCalled();
+  });
+
+  it('SVC-PERF-013: queries the DB when PLATFORM_IMPERSONATE is granted at the platform scope (organizationId: null)', async () => {
+    const deps = makeRepos();
+    deps.sessionsReader.createQueryBuilder = jest.fn().mockReturnValue({
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      getOne: jest.fn().mockResolvedValue(null),
+    });
+    const mw = await build(deps);
+    const next = jest.fn();
+    const req = makeReq({ headers: { authorization: bearerHeader('admin') }, method: 'GET', path: '/x', route: { path: '/x' } });
+
+    await mw.use(req, emptyRes, next);
+
+    expect(deps.sessionsReader.createQueryBuilder).toHaveBeenCalled();
+    expect(req.impersonation).toBeNull(); // no active session found
+  });
+
+  it('SVC-PERF-013: does NOT treat an org-scoped PLATFORM_IMPERSONATE-named grant as platform-level (must be organizationId: null)', async () => {
+    const deps = makeRepos();
+    const mw = await build(deps);
+    const next = jest.fn();
+    // Same permission string, but scoped to an org — evaluateUserPermissions
+    // must not credit it as the platform-level grant PlatformImpersonationController
+    // actually requires.
+    const orgScopedToken = bearerHeader('org-admin', [{ organizationId: 'org-1', permissions: ['PLATFORM_IMPERSONATE'] }]);
+    const req = makeReq({ headers: { authorization: orgScopedToken }, method: 'GET', path: '/x', route: { path: '/x' } });
+
+    await mw.use(req, emptyRes, next);
+
+    expect(deps.sessionsReader.createQueryBuilder).not.toHaveBeenCalled();
   });
 });

@@ -2,10 +2,11 @@ import { Inject, Injectable, Logger, NestMiddleware } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { NextFunction, Request, Response } from 'express';
-import { ImpersonationSession, UserPermissionEntryDTO } from '@kineticflux/shared-dto';
+import { ImpersonationSession, PermissionENUM, UserPermissionEntryDTO } from '@kineticflux/shared-dto';
 import { UserService } from '../../auth/services/user.service.js';
 import { ACCESS_TOKEN_SECRET_INJECT } from '../../auth/strategies/accessToken.strategy.js';
 import { verifyAccessToken } from '../../auth/utils/verifyAccessToken.js';
+import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
 import { runWithImpersonationContext } from '../helpers/impersonationContext.als.js';
 
 export interface RequestImpersonation {
@@ -40,7 +41,19 @@ function parseImpersonationEnvInt(key: string, defaultValue: number): number {
   return parsed;
 }
 
-function extractAndVerifyJwtSub(req: Request, secret: string): string | null {
+interface VerifiedJwt {
+  sub: string;
+  userPermissions?: UserPermissionEntryDTO[];
+}
+
+/**
+ * Decode + verify the bearer token and pull both `sub` and `userPermissions`
+ * out of the SAME verify call (SVC-PERF-013: no second/duplicate verify —
+ * this is the only JWT verification this middleware performs; the guard's
+ * own passport verify moments later is unavoidable given Nest runs
+ * middleware before guards, so there is no already-verified token to reuse).
+ */
+function extractAndVerifyJwt(req: Request, secret: string): VerifiedJwt | null {
   const header = req.headers?.authorization;
   if (typeof header !== 'string' || !header.startsWith('Bearer ')) return null;
   const token = header.slice('Bearer '.length).trim();
@@ -50,8 +63,9 @@ function extractAndVerifyJwtSub(req: Request, secret: string): string | null {
     // accepting a token with a different `alg` header — matching the passport
     // strategies. A future asymmetric-key change must not silently open an
     // algorithm-confusion hole on this security-sensitive path.
-    const decoded = verifyAccessToken(token, secret) as { sub?: unknown };
-    return typeof decoded.sub === 'string' ? decoded.sub : null;
+    const decoded = verifyAccessToken(token, secret) as { sub?: unknown; userPermissions?: unknown };
+    if (typeof decoded.sub !== 'string') return null;
+    return { sub: decoded.sub, userPermissions: decoded.userPermissions as UserPermissionEntryDTO[] | undefined };
   } catch {
     // Verify failed (expired / signature / malformed). Downstream AccessTokenGuard
     // will reject with the canonical 401; we silently pass through.
@@ -72,10 +86,26 @@ export class ImpersonationContextMiddleware implements NestMiddleware {
 
   async use(req: RequestWithImpersonation, _res: Response, next: NextFunction): Promise<void> {
     // Nest middleware runs BEFORE guards, so passport-jwt has not yet populated
-    // req.user. Verify the JWT ourselves to extract `sub`. If verify fails, we
-    // pass through silently — AccessTokenGuard will reject with the canonical 401.
-    const userId = extractAndVerifyJwtSub(req, this.accessTokenSecret);
-    if (!userId) {
+    // req.user. Verify the JWT ourselves to extract `sub` + `userPermissions`.
+    // If verify fails, we pass through silently — AccessTokenGuard will reject
+    // with the canonical 401.
+    const verified = extractAndVerifyJwt(req, this.accessTokenSecret);
+    if (!verified) {
+      return next();
+    }
+    const userId = verified.sub;
+
+    // SVC-PERF-013: impersonation is gated behind PLATFORM_IMPERSONATE at the
+    // platform (organizationId: null) scope — see PlatformImpersonationController.
+    // Only a caller whose OWN access token carries that permission could
+    // possibly be the admin side of an active impersonation session, so for
+    // the overwhelming majority of authenticated traffic (ordinary org users)
+    // this in-memory check on the already-decoded JWT skips the read-replica
+    // round-trip entirely instead of querying impersonation_sessions on
+    // every single request.
+    const canPossiblyBeImpersonating = evaluateUserPermissions({ sub: userId, userPermissions: verified.userPermissions }, null, { requireAny: [PermissionENUM.PLATFORM_IMPERSONATE] });
+    if (!canPossiblyBeImpersonating) {
+      req.impersonation = null;
       return next();
     }
 

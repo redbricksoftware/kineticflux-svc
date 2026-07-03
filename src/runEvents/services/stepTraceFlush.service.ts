@@ -13,6 +13,19 @@ import { RUN_EVENTS_STREAM_KEY } from '../runEvents.constants.js';
 import { xrange, xdel } from './redisStreamHelpers.js';
 
 /**
+ * SVC-PERF-015: XRANGE page size for flushIfPresent's stream scan. Without a
+ * COUNT the call returns every entry from rangeStart to the tail of the
+ * single SHARED (all-runs) stream in one array — on a high-throughput
+ * platform that can be the whole ~100k-entry MAXLEN window, spiking memory
+ * and stalling the single-threaded persistence read loop that awaits this
+ * call. Paging bounds each individual XRANGE call's result size; the total
+ * entries scanned across pages is unchanged, but no single call holds more
+ * than PAGE_SIZE entries in memory and the event loop gets a chance to
+ * process other work between pages.
+ */
+const XRANGE_PAGE_SIZE = 1000;
+
+/**
  * Flushes content-block events for a completed run into a JSONL artifact.
  *
  * Algorithm (spec §7.2):
@@ -66,21 +79,33 @@ export class StepTraceFlushService {
     // Fall back to '0-0' (scan from stream head) only if the row isn't visible —
     // this is safe but slower; in normal operation the row is always found.
     const rangeStart = runRow?.enqueuedAt ? `${runRow.enqueuedAt.getTime()}-0` : '0-0';
-    const entries = await xrange(this.redis, RUN_EVENTS_STREAM_KEY, rangeStart, '+');
 
+    // SVC-PERF-015: page through the range in PAGE_SIZE-bounded chunks
+    // instead of one unbounded XRANGE call. `(<id>` is Redis's exclusive
+    // start-of-range syntax, so the next page never re-fetches the last
+    // entry of the previous one.
     const contentEntries: Array<{ id: string; ev: Record<string, unknown> }> = [];
-    for (const [id, fields] of entries) {
-      const eventIdx = fields.indexOf('event');
-      if (eventIdx < 0) continue;
-      let ev: Record<string, unknown>;
-      try {
-        ev = JSON.parse(fields[eventIdx + 1]) as Record<string, unknown>;
-      } catch {
-        continue;
+    let cursor = rangeStart;
+    for (;;) {
+      const page = await xrange(this.redis, RUN_EVENTS_STREAM_KEY, cursor, '+', XRANGE_PAGE_SIZE);
+      if (page.length === 0) break;
+
+      for (const [id, fields] of page) {
+        const eventIdx = fields.indexOf('event');
+        if (eventIdx < 0) continue;
+        let ev: Record<string, unknown>;
+        try {
+          ev = JSON.parse(fields[eventIdx + 1]) as Record<string, unknown>;
+        } catch {
+          continue;
+        }
+        if (ev.category === 'content' && ev.runId === runId) {
+          contentEntries.push({ id, ev });
+        }
       }
-      if (ev.category === 'content' && ev.runId === runId) {
-        contentEntries.push({ id, ev });
-      }
+
+      if (page.length < XRANGE_PAGE_SIZE) break; // drained
+      cursor = `(${page[page.length - 1][0]}`;
     }
 
     // Step 3: No-op if no content events (common path for non-AI flows).

@@ -164,4 +164,56 @@ describe('StepTraceFlushService', () => {
     // Only the content event id (2-0) should be XDEL'd — NOT 1-0 or 3-0
     expect(redis.xdel).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, '2-0');
   });
+
+  // ---------------------------------------------------------------------------
+  // SVC-PERF-015 — bounded, paged XRANGE instead of one unbounded '+' scan
+  // ---------------------------------------------------------------------------
+
+  describe('paged XRANGE (SVC-PERF-015)', () => {
+    const PAGE_SIZE = 1000;
+
+    it('passes a bounded COUNT on every XRANGE call — never an unbounded scan', async () => {
+      redis.xrange.mockResolvedValue([]);
+
+      await service.flushIfPresent('run1', 'org1', 'flow1');
+
+      expect(redis.xrange).toHaveBeenCalledWith(RUN_EVENTS_STREAM_KEY, expect.any(String), '+', 'COUNT', PAGE_SIZE);
+    });
+
+    it('pages through multiple full pages using an exclusive cursor, and stops once a page is short of PAGE_SIZE', async () => {
+      const fullPage = Array.from({ length: PAGE_SIZE }, (_, i) => [`${i + 1}-0`, ['event', JSON.stringify({ type: 'noise', category: 'terminal', runId: 'run1', ts: 't' })]] as [string, string[]]);
+      const lastPage = [[`${PAGE_SIZE + 1}-0`, ['event', makeContentEvent('run1', 'v1', 't', { type: 'text-delta', text: 'final' })]] as [string, string[]]];
+
+      redis.xrange.mockResolvedValueOnce(fullPage).mockResolvedValueOnce(lastPage);
+
+      await service.flushIfPresent('run1', 'org1', 'flow1');
+
+      expect(redis.xrange).toHaveBeenCalledTimes(2);
+      // Second call's cursor must be the EXCLUSIVE-range form of the first
+      // page's last id, so the same entry is never re-scanned.
+      const secondCallArgs = redis.xrange.mock.calls[1] as unknown[];
+      expect(secondCallArgs[1]).toBe(`(${PAGE_SIZE}-0`);
+
+      // The single content event from page 2 was still found and flushed.
+      expect(artifactStore.upload).toHaveBeenCalledTimes(1);
+    });
+
+    it('stops after one page when the first page already comes back short of PAGE_SIZE (no wasted second call)', async () => {
+      redis.xrange.mockResolvedValue([['1-0', ['event', makeContentEvent('run1', 'v1', 't', { type: 'text-delta', text: 'x' })]]]);
+
+      await service.flushIfPresent('run1', 'org1', 'flow1');
+
+      expect(redis.xrange).toHaveBeenCalledTimes(1);
+    });
+
+    it('stops immediately when a page comes back empty (stream trimmed mid-page)', async () => {
+      const fullPage = Array.from({ length: PAGE_SIZE }, (_, i) => [`${i + 1}-0`, ['event', JSON.stringify({ type: 'noise', category: 'terminal', runId: 'run1', ts: 't' })]] as [string, string[]]);
+      redis.xrange.mockResolvedValueOnce(fullPage).mockResolvedValueOnce([]);
+
+      await service.flushIfPresent('run1', 'org1', 'flow1');
+
+      expect(redis.xrange).toHaveBeenCalledTimes(2);
+      expect(artifactStore.upload).not.toHaveBeenCalled();
+    });
+  });
 });
