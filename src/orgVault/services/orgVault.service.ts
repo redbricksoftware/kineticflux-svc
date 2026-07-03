@@ -1036,14 +1036,16 @@ export class OrgVaultService {
       this.throwLockedOut();
     }
 
-    let internalReason: 'canary-mismatch' | 'aes-gcm-auth-fail' | 'internal-error' | 'no-vault-row' = 'internal-error';
+    let internalReason: 'canary-mismatch' | 'aes-gcm-auth-fail' | 'internal-error' | 'no-vault-row' | 'stranded' = 'internal-error';
     try {
       const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
-      // STRANDED guard runs OUTSIDE the catch so it surfaces a structured 409
-      // instead of being collapsed into a generic `valid: false`. The wizard
-      // distinguishes "wrong token" (silent retry) from "vault unusable"
-      // (operator runbook prompt) — flattening both to valid:false would
-      // make STRANDED look like a typo.
+      // SVC-BUG-004: assertNotStranded is called INSIDE this try (unlike
+      // rotate/rotatePreview/rotateCommit/resumeRotation/recover/migrate,
+      // which all call it before their try so the ConflictException reaches
+      // the controller unmodified) because it needs the orgVault this same
+      // try block fetches. The catch below must re-throw ConflictException
+      // rather than collapse it to `valid: false` — see the re-throw there.
+      if (orgVault?.status === OrgVaultStatusENUM.STRANDED) internalReason = 'stranded';
       this.assertNotStranded(orgVault);
       if (!orgVault || !orgVault.canaryCiphertext) {
         internalReason = 'no-vault-row';
@@ -1099,6 +1101,13 @@ export class OrgVaultService {
         succeeded: false,
         errorReason: internalReason,
       });
+      // SVC-BUG-004: re-throw STRANDED so the structured 409 (VAULT_STRANDED)
+      // reaches the client instead of being collapsed into {valid:false} —
+      // the wizard needs to tell "wrong token" (silent retry) apart from
+      // "vault unusable, run the vault-dev-reinit runbook" (operator prompt).
+      if (e instanceof ConflictException) {
+        throw e;
+      }
       return { valid: false };
     }
   }

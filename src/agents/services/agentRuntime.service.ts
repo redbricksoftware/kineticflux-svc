@@ -286,17 +286,37 @@ export class AgentRuntimeService {
 
       const retryAvailableAt = new Date(Date.now() + delaySeconds * 1000);
 
-      await this.flowRuns.update(
-        { flowRunId, organizationId: agentCtx.organizationId },
-        {
+      // SVC-BUG-001: compare-and-swap, not an unconditional write. The status
+      // read above came from the READ REPLICA; between that read and this
+      // UPDATE a server-initiated cancel (or a concurrent duplicate terminal
+      // POST) can have already moved the run to a terminal status on the
+      // PRIMARY. Guarding the WHERE with `status NOT IN (terminal)` makes this
+      // an atomic transition (same pattern as claimStart's `status = QUEUED`
+      // guard) instead of a blind clobber.
+      const retryResult = await this.ds.manager
+        .createQueryBuilder()
+        .update(FlowRun)
+        .set({
           status: RunStatusENUM.QUEUED,
           attempt: flowRun.attempt + 1,
           retryAvailableAt,
           workerId: null,
           startedAt: null,
           heartbeatAt: null,
-        },
-      );
+        })
+        .where('"flowRunId" = :flowRunId AND "organizationId" = :orgId AND status NOT IN (:...terminal)', {
+          flowRunId,
+          orgId: agentCtx.organizationId,
+          terminal: [...TERMINAL_STATUSES],
+        })
+        .execute();
+
+      if (retryResult.affected === 0) {
+        // Idempotent no-op: the run already reached a terminal status (e.g. a
+        // server-initiated cancel) between our replica read and this UPDATE —
+        // do not fire run.retrying for a transition that didn't happen.
+        return;
+      }
 
       // The run leaves the agent (back to QUEUED) but does NOT reach terminal,
       // so no run.completed/failed fires. Emit run.retrying so the dispatcher
@@ -316,15 +336,39 @@ export class AgentRuntimeService {
     const normalizedResult = rawResult ? normalizeMeta(rawResult, MAX_RESULT_DEPTH, MAX_RESULT_KEYS, MAX_RESULT_BYTES) : ((dto.result as object) ?? null);
     const rawError = dto.error && typeof dto.error === 'object' && !Array.isArray(dto.error) ? (dto.error as unknown as Record<string, unknown>) : null;
     const normalizedError = rawError ? normalizeMeta(rawError, MAX_RESULT_DEPTH, MAX_RESULT_KEYS, MAX_RESULT_BYTES) : (dto.error ?? null);
-    await this.flowRuns.update(
-      { flowRunId, organizationId: agentCtx.organizationId },
-      {
+
+    // SVC-BUG-001: the idempotency check above (line ~267) reads from the READ
+    // REPLICA, which can lag the primary. An unconditional UPDATE here would
+    // let a stale-read agent overwrite a server-initiated CANCELLED (or race a
+    // concurrent duplicate terminal POST) with SUCCEEDED/FAILED/TIMED_OUT,
+    // firing the wrong terminal event. Guard the WHERE with a non-terminal
+    // status compare-and-swap — same pattern as claimStart's conditional
+    // `status = QUEUED` UPDATE — so the transition is atomic against the
+    // PRIMARY's current status, not just the replica snapshot we read above.
+    const terminalResult = await this.ds.manager
+      .createQueryBuilder()
+      .update(FlowRun)
+      .set({
         status: dto.status,
         finishedAt: new Date(),
         result: normalizedResult,
         error: normalizedError,
-      },
-    );
+      })
+      .where('"flowRunId" = :flowRunId AND "organizationId" = :orgId AND status NOT IN (:...terminal)', {
+        flowRunId,
+        orgId: agentCtx.organizationId,
+        terminal: [...TERMINAL_STATUSES],
+      })
+      .execute();
+
+    if (terminalResult.affected === 0) {
+      // Idempotent no-op: the run already reached a terminal status (e.g. a
+      // server-initiated CANCELLED, or a concurrent duplicate terminal POST)
+      // between our replica read and this UPDATE. Do not emit a terminal
+      // event for a transition that didn't happen — the run's real terminal
+      // state was already written and its own event already fired.
+      return;
+    }
 
     // Emit the event that MATCHES the outcome. Previously this hardcoded
     // run.completed for every agent terminal, so a FAILED/TIMED_OUT agent run

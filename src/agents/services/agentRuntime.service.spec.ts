@@ -292,16 +292,27 @@ describe('AgentRuntimeService', () => {
     const failedDto: RunTerminalDto = { status: RunStatusENUM.FAILED, error: { type: 'Error', message: 'boom' } };
     const timedOutDto: RunTerminalDto = { status: RunStatusENUM.TIMED_OUT };
 
-    it('writes terminal SUCCEEDED status and finishedAt', async () => {
+    it('writes terminal SUCCEEDED status and finishedAt via a compare-and-swap UPDATE', async () => {
       flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING }));
 
       await svc.applyTerminal('run-1', agentCtx, successDto);
 
-      const [criteria, patch] = flowRunsWrite.update.mock.calls[0] as [unknown, { status?: unknown; finishedAt?: unknown; result?: unknown }];
-      expect(criteria).toEqual({ flowRunId: 'run-1', organizationId: 'org-1' });
+      // SVC-BUG-001: the terminal write goes through ds.manager.createQueryBuilder
+      // (a conditional UPDATE), not the plain repository .update() — so a stale
+      // replica read can never blind-clobber a status the PRIMARY already moved
+      // to terminal (e.g. a server-initiated CANCELLED).
+      expect(flowRunsWrite.update).not.toHaveBeenCalled();
+      const setCalls = qbMock.set.mock.calls as unknown[][];
+      const patch = setCalls[0][0] as { status?: unknown; finishedAt?: unknown; result?: unknown };
       expect(patch.status).toBe(RunStatusENUM.SUCCEEDED);
       expect(patch.finishedAt).toBeInstanceOf(Date);
       expect(patch.result).toEqual({ out: 1 });
+
+      const [whereSql, params] = qbMock.where.mock.calls[0] as [string, { flowRunId: string; orgId: string; terminal: string[] }];
+      expect(whereSql).toContain('status NOT IN (:...terminal)');
+      expect(params.flowRunId).toBe('run-1');
+      expect(params.orgId).toBe('org-1');
+      expect(params.terminal).toEqual(expect.arrayContaining([RunStatusENUM.CANCELLED, RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT]));
     });
 
     it('emits run.completed on terminal write', async () => {
@@ -324,7 +335,7 @@ describe('AgentRuntimeService', () => {
 
       await svc.applyTerminal('run-1', agentCtx, successDto);
 
-      expect(flowRunsWrite.update).not.toHaveBeenCalled();
+      expect(dsManager.createQueryBuilder).not.toHaveBeenCalled();
       expect(events.emit).not.toHaveBeenCalled();
     });
 
@@ -333,7 +344,7 @@ describe('AgentRuntimeService', () => {
 
       await svc.applyTerminal('run-1', agentCtx, failedDto);
 
-      expect(flowRunsWrite.update).not.toHaveBeenCalled();
+      expect(dsManager.createQueryBuilder).not.toHaveBeenCalled();
     });
 
     it('schedules auto-retry when FAILED and attempt < maxRetries', async () => {
@@ -341,12 +352,16 @@ describe('AgentRuntimeService', () => {
 
       await svc.applyTerminal('run-1', agentCtx, failedDto);
 
-      const [criteria, patch] = flowRunsWrite.update.mock.calls[0] as [unknown, { status?: unknown; attempt?: unknown; retryAvailableAt?: unknown; workerId?: unknown }];
-      expect(criteria).toEqual({ flowRunId: 'run-1', organizationId: 'org-1' });
+      expect(flowRunsWrite.update).not.toHaveBeenCalled();
+      const setCalls = qbMock.set.mock.calls as unknown[][];
+      const patch = setCalls[0][0] as { status?: unknown; attempt?: unknown; retryAvailableAt?: unknown; workerId?: unknown };
       expect(patch.status).toBe(RunStatusENUM.QUEUED);
       expect(patch.attempt).toBe(2);
       expect(patch.retryAvailableAt).toBeInstanceOf(Date);
       expect(patch.workerId).toBeNull();
+      const [, params] = qbMock.where.mock.calls[0] as [string, { flowRunId: string; orgId: string }];
+      expect(params.flowRunId).toBe('run-1');
+      expect(params.orgId).toBe('org-1');
       // Must NOT emit a terminal event on a retry, but DOES emit run.retrying
       // so the dispatcher releases the agent's concurrency slot.
       expect(events.emit).not.toHaveBeenCalledWith('run.completed', expect.anything());
@@ -354,12 +369,25 @@ describe('AgentRuntimeService', () => {
       expect(events.emit).toHaveBeenCalledWith('run.retrying', expect.objectContaining({ flowRunId: 'run-1', organizationId: 'org-1' }));
     });
 
+    it('retry is a no-op (no run.retrying) when the compare-and-swap UPDATE affects 0 rows', async () => {
+      // SVC-BUG-001 regression guard: simulates the run having already moved to
+      // a terminal status on the PRIMARY (e.g. a server-initiated CANCELLED)
+      // between our replica read and this UPDATE.
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 1, maxRetries: 3 }));
+      qbMock.execute.mockResolvedValue({ affected: 0 });
+
+      await svc.applyTerminal('run-1', agentCtx, failedDto);
+
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
     it('writes terminal FAILED when attempt === maxRetries (no more retries)', async () => {
       flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 3, maxRetries: 3 }));
 
       await svc.applyTerminal('run-1', agentCtx, failedDto);
 
-      expect(flowRunsWrite.update).toHaveBeenCalledWith({ flowRunId: 'run-1', organizationId: 'org-1' }, expect.objectContaining({ status: RunStatusENUM.FAILED }));
+      expect(flowRunsWrite.update).not.toHaveBeenCalled();
+      expect(qbMock.set).toHaveBeenCalledWith(expect.objectContaining({ status: RunStatusENUM.FAILED }));
       expect(events.emit).toHaveBeenCalledWith(
         'run.failed',
         expect.objectContaining({
@@ -373,8 +401,7 @@ describe('AgentRuntimeService', () => {
 
       await svc.applyTerminal('run-1', agentCtx, timedOutDto);
 
-      expect(flowRunsWrite.update).toHaveBeenCalledWith(
-        { flowRunId: 'run-1', organizationId: 'org-1' },
+      expect(qbMock.set).toHaveBeenCalledWith(
         expect.objectContaining({
           status: RunStatusENUM.QUEUED,
           attempt: 2,
@@ -387,8 +414,22 @@ describe('AgentRuntimeService', () => {
 
       await svc.applyTerminal('run-1', agentCtx, timedOutDto);
 
-      expect(flowRunsWrite.update).toHaveBeenCalledWith({ flowRunId: 'run-1', organizationId: 'org-1' }, expect.objectContaining({ status: RunStatusENUM.TIMED_OUT }));
+      expect(qbMock.set).toHaveBeenCalledWith(expect.objectContaining({ status: RunStatusENUM.TIMED_OUT }));
       expect(events.emit).toHaveBeenCalledWith('run.timed_out', expect.objectContaining({ status: RunStatusENUM.TIMED_OUT }));
+    });
+
+    it('terminal write is a no-op (no terminal event) when the compare-and-swap UPDATE affects 0 rows', async () => {
+      // SVC-BUG-001 regression guard: the read-replica idempotency check saw a
+      // non-terminal status, but the PRIMARY had already been moved to a
+      // terminal status (e.g. CANCELLED) by the time this UPDATE runs — the
+      // conditional WHERE must prevent the clobber, and no terminal event
+      // should fire for a transition that didn't actually happen.
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ status: RunStatusENUM.RUNNING, attempt: 3, maxRetries: 3 }));
+      qbMock.execute.mockResolvedValue({ affected: 0 });
+
+      await svc.applyTerminal('run-1', agentCtx, failedDto);
+
+      expect(events.emit).not.toHaveBeenCalled();
     });
 
     it('throws NotFoundException when run not found', async () => {
@@ -403,7 +444,7 @@ describe('AgentRuntimeService', () => {
 
       await expect(svc.applyTerminal('run-1', agentCtx, cancelledDto)).rejects.toBeInstanceOf(ForbiddenException);
       // No DB write must have occurred
-      expect(flowRunsWrite.update).not.toHaveBeenCalled();
+      expect(dsManager.createQueryBuilder).not.toHaveBeenCalled();
       expect(events.emit).not.toHaveBeenCalled();
     });
 
@@ -418,7 +459,7 @@ describe('AgentRuntimeService', () => {
       await svc.applyTerminal('run-1', agentCtx, successDto);
 
       // Must be a no-op: no DB write, no event emission
-      expect(flowRunsWrite.update).not.toHaveBeenCalled();
+      expect(dsManager.createQueryBuilder).not.toHaveBeenCalled();
       expect(events.emit).not.toHaveBeenCalled();
     });
 

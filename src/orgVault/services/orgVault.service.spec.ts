@@ -19,6 +19,7 @@
 import { NotFoundException } from '@nestjs/common';
 import type { DeepPartial } from 'typeorm';
 import type { FlowRun, OrganizationVault, OrgVaultRecoveryShare, SecretAccessLog } from '@kineticflux/shared-dto';
+import { OrgVaultStatusENUM } from '@kineticflux/shared-dto';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { SecretAccessActionENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.enum';
 import { createTestHarness, OrgVaultTestHarness } from './orgVault.service.harness.spec.js';
@@ -367,6 +368,34 @@ describe('OrgVaultService', () => {
       const result = await h.service.verifyToken(ORG_ID, { orgToken: VALID_USER_TOKEN }, USER_ID);
 
       expect(result).toEqual({ valid: false });
+    });
+
+    // -----------------------------------------------------------------------
+    // 3a. SVC-BUG-004 — STRANDED vault surfaces the structured 409, not {valid:false}
+    // -----------------------------------------------------------------------
+    it('STRANDED vault: throws ConflictException (VAULT_STRANDED) instead of collapsing to { valid: false }', async () => {
+      h.seedActiveOrg(ORG_ID, { status: OrgVaultStatusENUM.STRANDED });
+
+      let caught: unknown;
+      await h.service.verifyToken(ORG_ID, { orgToken: VALID_USER_TOKEN }, USER_ID).catch((e: unknown) => {
+        caught = e;
+      });
+
+      expect(caught).toMatchObject({ status: 409 });
+      expect((caught as { getResponse?: () => unknown }).getResponse?.()).toMatchObject({ code: 'VAULT_STRANDED' });
+    });
+
+    it("STRANDED vault: does not count toward the brute-force lockout (matches every other reason's behavior)", async () => {
+      h.seedActiveOrg(ORG_ID, { status: OrgVaultStatusENUM.STRANDED });
+
+      for (let i = 0; i < VAULT_VERIFY_MAX_FAILURES + 1; i++) {
+        await h.service.verifyToken(ORG_ID, { orgToken: VALID_USER_TOKEN }, USER_ID).catch(() => undefined);
+      }
+
+      // A STRANDED result must never trip the lockout — confirmed by seeding
+      // an ACTIVE vault afterward and verifying verify-token isn't 429'd.
+      h.seedActiveOrg(ORG_ID, { status: OrgVaultStatusENUM.ACTIVE });
+      await expect(h.service.verifyToken(ORG_ID, { orgToken: WRONG_TOKEN }, USER_ID)).resolves.toEqual({ valid: false });
     });
 
     // -----------------------------------------------------------------------
