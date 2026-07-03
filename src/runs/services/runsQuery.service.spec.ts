@@ -71,7 +71,7 @@ describe('RunsQueryService', () => {
     const qb = makeGetQb({ flowRunId: 'fr-1', flowVersion: { versionNumber: 3 } } as unknown as FlowRun);
     runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
 
-    const out = (await service.get('org-1', 'fr-1')) as FlowRun & { flowVersionNumber?: number };
+    const out = await service.get('org-1', 'fr-1');
     expect(out.flowVersionNumber).toBe(3);
   });
 
@@ -79,7 +79,7 @@ describe('RunsQueryService', () => {
     const qb = makeGetQb({ flowRunId: 'fr-1', flowVersion: null } as unknown as FlowRun);
     runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
 
-    const out = (await service.get('org-1', 'fr-1')) as FlowRun & { flowVersionNumber?: number };
+    const out = await service.get('org-1', 'fr-1');
     expect(out.flowVersionNumber).toBeUndefined();
   });
 

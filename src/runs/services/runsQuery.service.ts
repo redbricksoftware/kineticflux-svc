@@ -33,8 +33,11 @@ export class RunsQueryService {
     const row = await qb.getOne();
     if (!row) throw new NotFoundException(`FlowRun not found: ${flowRunId}`);
 
+    // WEB-ARCH-003: flowVersionNumber is now a declared field on FlowRun
+    // (shared-dto) instead of an undeclared cross-service contract — no cast
+    // needed to assign it.
     if (row.flowVersion) {
-      (row as FlowRun & { flowVersionNumber?: number }).flowVersionNumber = row.flowVersion.versionNumber;
+      row.flowVersionNumber = row.flowVersion.versionNumber;
     }
 
     return row;
