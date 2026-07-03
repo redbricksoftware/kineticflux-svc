@@ -44,4 +44,56 @@ describe('PlatformSearchService', () => {
     expect(queryFn).toHaveBeenCalled();
     expect(out.items).toHaveLength(1);
   });
+
+  // SVC-TEST-006 / XC-dos-limits-F6: the limit-normalization guard (NaN/non-finite
+  // -> DEFAULT_LIMIT, floor, clamp to [1, MAX_LIMIT]) is a DoS control on the
+  // freeText() SQL LIMIT bind. 'acme' is lowercase so it skips UUID/email/
+  // external-org-id classification and goes straight to freeText's single
+  // `[q, limit]`-bound query call.
+  describe('limit clamp (XC-dos-limits-F6)', () => {
+    function boundLimit(): number {
+      expect(queryFn).toHaveBeenCalledTimes(1);
+      const [, params] = queryFn.mock.calls[0] as [string, [string, number]];
+      return params[1];
+    }
+
+    it('undefined limitArg uses DEFAULT_LIMIT', async () => {
+      await svc.search('acme', undefined);
+      expect(boundLimit()).toBe(PlatformSearchService.DEFAULT_LIMIT);
+    });
+
+    it('NaN limitArg uses DEFAULT_LIMIT', async () => {
+      await svc.search('acme', NaN);
+      expect(boundLimit()).toBe(PlatformSearchService.DEFAULT_LIMIT);
+    });
+
+    it('a huge limitArg clamps to MAX_LIMIT', async () => {
+      await svc.search('acme', 5000);
+      expect(boundLimit()).toBe(PlatformSearchService.MAX_LIMIT);
+    });
+
+    it('a negative limitArg clamps to 1', async () => {
+      await svc.search('acme', -3);
+      expect(boundLimit()).toBe(1);
+    });
+
+    it('a fractional limitArg floors', async () => {
+      await svc.search('acme', 3.9);
+      expect(boundLimit()).toBe(3);
+    });
+  });
+
+  // SVC-TEST-006: the externalOrgIdExact() zero-hit branch was previously only
+  // exercised with a mocked hit; assert the documented fall-through to free-text.
+  describe('externalOrgIdExact zero-hit fallthrough', () => {
+    it('falls through to free-text when externalOrgIdExact returns no rows', async () => {
+      queryFn.mockResolvedValueOnce([]); // externalOrgIdExact: no matching org
+      queryFn.mockResolvedValueOnce([{ type: 'org', id: 'o1', label: 'Acme (ACME-001)', score: 0.4, externalOrgId: 'ACME-001' }]); // freeText hit
+
+      const out = await svc.search('ACME-001');
+
+      expect(out.interpretedAs).toBe('free-text');
+      expect(queryFn).toHaveBeenCalledTimes(2);
+    });
+  });
 });
