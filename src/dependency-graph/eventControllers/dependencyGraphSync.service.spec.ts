@@ -38,6 +38,95 @@ describe('DependencyGraphSyncService', () => {
     expect(graph.extractEdgesForFlow).toHaveBeenCalledTimes(2);
   });
 
+  // ---------------------------------------------------------------------------
+  // SVC-PERF-009 — coalesce concurrent per-binding re-extractions
+  // ---------------------------------------------------------------------------
+
+  describe('coalesced re-extraction (SVC-PERF-009)', () => {
+    /** A controllable extractEdgesForFlow: resolves only when `release()` is called. */
+    function makeDeferredExtraction() {
+      let release!: () => void;
+      const promise = new Promise<{ edgesAdded: number; edgesRemoved: number }>((resolve) => {
+        release = () => resolve({ edgesAdded: 0, edgesRemoved: 0 });
+      });
+      return { promise, release };
+    }
+
+    it('coalesces N concurrent events for the SAME flow into exactly ONE extractEdgesForFlow call', async () => {
+      const { promise, release } = makeDeferredExtraction();
+      graph.extractEdgesForFlow.mockReturnValueOnce(promise);
+
+      // Three "rows changed" events fire before the first extraction resolves —
+      // mirrors rebuildBindings emitting K per-row events in the same tick.
+      const p1 = sync.onBindingCreated({ flowId: 'f1', organizationId: 'o1' });
+      const p2 = sync.onBindingCreated({ flowId: 'f1', organizationId: 'o1' });
+      const p3 = sync.onBindingDeleted({ flowId: 'f1', organizationId: 'o1' });
+
+      expect(graph.extractEdgesForFlow).toHaveBeenCalledTimes(1);
+
+      release();
+      await Promise.all([p1, p2, p3]);
+
+      // A trailing re-run fires because p2/p3 arrived while the first call was
+      // in flight — but NOT one call per event (2 total, not 3).
+      expect(graph.extractEdgesForFlow).toHaveBeenCalledTimes(2);
+    });
+
+    it('does NOT coalesce events for DIFFERENT flows — each flow gets its own extraction', async () => {
+      const d1 = makeDeferredExtraction();
+      const d2 = makeDeferredExtraction();
+      graph.extractEdgesForFlow.mockReturnValueOnce(d1.promise).mockReturnValueOnce(d2.promise);
+
+      const p1 = sync.onBindingCreated({ flowId: 'f1', organizationId: 'o1' });
+      const p2 = sync.onBindingCreated({ flowId: 'f2', organizationId: 'o1' });
+
+      expect(graph.extractEdgesForFlow).toHaveBeenCalledTimes(2);
+      expect(graph.extractEdgesForFlow).toHaveBeenCalledWith('f1', 'o1');
+      expect(graph.extractEdgesForFlow).toHaveBeenCalledWith('f2', 'o1');
+
+      d1.release();
+      d2.release();
+      await Promise.all([p1, p2]);
+    });
+
+    it('does NOT coalesce events for the same flowId in DIFFERENT orgs', async () => {
+      const d1 = makeDeferredExtraction();
+      const d2 = makeDeferredExtraction();
+      graph.extractEdgesForFlow.mockReturnValueOnce(d1.promise).mockReturnValueOnce(d2.promise);
+
+      const p1 = sync.onBindingCreated({ flowId: 'f1', organizationId: 'org-a' });
+      const p2 = sync.onBindingCreated({ flowId: 'f1', organizationId: 'org-b' });
+
+      expect(graph.extractEdgesForFlow).toHaveBeenCalledTimes(2);
+
+      d1.release();
+      d2.release();
+      await Promise.all([p1, p2]);
+    });
+
+    it('sequential (non-overlapping) events for the same flow each get their own extraction', async () => {
+      await sync.onBindingCreated({ flowId: 'f1', organizationId: 'o1' });
+      await sync.onBindingCreated({ flowId: 'f1', organizationId: 'o1' });
+      expect(graph.extractEdgesForFlow).toHaveBeenCalledTimes(2);
+    });
+
+    it('a trailing re-run failure is logged and does not throw out of the original event handler', async () => {
+      const { promise, release } = makeDeferredExtraction();
+      graph.extractEdgesForFlow.mockReturnValueOnce(promise).mockRejectedValueOnce(new Error('boom'));
+
+      const p1 = sync.onBindingCreated({ flowId: 'f1', organizationId: 'o1' });
+      const p2 = sync.onBindingCreated({ flowId: 'f1', organizationId: 'o1' }); // triggers the trailing re-run
+
+      release();
+      await expect(p1).resolves.toBeUndefined();
+      await expect(p2).resolves.toBeUndefined();
+
+      // Give the fire-and-forget trailing re-run's rejection a tick to settle.
+      await new Promise((r) => setImmediate(r));
+      expect(graph.extractEdgesForFlow).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it('purges both sides on flow.deleted', async () => {
     await sync.onFlowDeleted({ flowId: 'f1', organizationId: 'o1' });
     expect(graph.purgeBySource).toHaveBeenCalledWith({ organizationId: 'o1', sourceId: 'f1' });
