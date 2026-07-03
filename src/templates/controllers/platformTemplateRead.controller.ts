@@ -8,6 +8,7 @@ import { TemplateService } from '../services/template.service.js';
 import { buildTemplateCaller } from './buildTemplateCaller.js';
 import type { AuthedRequest } from './buildTemplateCaller.js';
 import { NoPermissionCheck } from '../../auth/decorators/permissions.decorator.js';
+import { toTemplateDetailDTO, toTemplateRowDTO } from '../mappers/template.mapper.js';
 
 /**
  * Read-only controller for GET /templates and GET /templates/:templateId.
@@ -83,7 +84,7 @@ export class PlatformTemplateReadController {
   @Get()
   async list(@Query() query: ListTemplatesQueryDTO, @Req() req: AuthedRequest): Promise<TemplateRowDTO[]> {
     const caller = buildTemplateCaller(req);
-    return (await this.service.list(
+    const rows = await this.service.list(
       {
         scope: query.scope,
         categoryName: query.category,
@@ -91,7 +92,8 @@ export class PlatformTemplateReadController {
         includeArchived: query.includeArchived,
       },
       caller,
-    )) as unknown as TemplateRowDTO[];
+    );
+    return rows.map(toTemplateRowDTO);
   }
 
   @ApiOperation({
@@ -104,6 +106,6 @@ export class PlatformTemplateReadController {
   @Get(':templateId')
   async get(@Param('templateId', ParseUUIDPipe) templateId: string, @Req() req: AuthedRequest): Promise<TemplateDetailDTO> {
     const caller = buildTemplateCaller(req);
-    return (await this.service.get(templateId, caller)) as unknown as TemplateDetailDTO;
+    return toTemplateDetailDTO(await this.service.get(templateId, caller));
   }
 }

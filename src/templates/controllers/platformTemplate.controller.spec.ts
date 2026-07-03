@@ -28,6 +28,9 @@ function makeTemplate(overrides: Partial<Template> = {}): Template {
     edges: [],
     categories: [],
     status: TemplateStatusENUM.ACTIVE,
+    aiSummary: null,
+    aiUsageNotes: null,
+    lockVersion: 1,
     createdBy: ACTOR_ID,
     updatedBy: ACTOR_ID,
     createdAt: new Date('2026-01-01'),
@@ -260,7 +263,8 @@ describe('PlatformTemplateReadController (GET routes)', () => {
     const result = await readController.list(query, PLATFORM_ADMIN_REQ);
 
     expect(service.list).toHaveBeenCalledWith(expect.objectContaining({ scope: TemplateScopeENUM.PLATFORM }), expect.objectContaining({ userId: ACTOR_ID }));
-    expect(result).toEqual(rows);
+    // list() returns TemplateRowDTO — nodes/edges are Detail-only and must not leak here.
+    expect(result).toEqual(rows.map(({ nodes: _nodes, edges: _edges, organization: _organization, deletedDate: _deletedDate, ...rest }) => rest));
   });
 
   it('get() delegates to service.get with templateId and caller', async () => {

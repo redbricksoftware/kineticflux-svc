@@ -4,6 +4,7 @@ import { CategoryRowDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { CategoryService } from '../services/category.service.js';
 import { NoPermissionCheck } from '../../auth/decorators/permissions.decorator.js';
+import { toCategoryRowDTO } from '../mappers/category.mapper.js';
 
 /**
  * Read-only controller for GET /categories.
@@ -28,6 +29,6 @@ export class CategoryReadController {
   })
   @ApiOkResponse({ type: [CategoryRowDTO], description: 'Array of Categories.' })
   async list(): Promise<CategoryRowDTO[]> {
-    return (await this.service.list()) as unknown as CategoryRowDTO[];
+    return (await this.service.list()).map(toCategoryRowDTO);
   }
 }

@@ -6,6 +6,7 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { CategoryService } from '../services/category.service.js';
+import { toCategoryRowDTO } from '../mappers/category.mapper.js';
 
 @ApiTags('Categories')
 @ApiBearerAuth()
@@ -27,7 +28,7 @@ export class CategoryController {
   @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
   // svc-09-F5: use @CurrentUser() per rbac-and-roles.md convention instead of @Req() req.user.sub.
   async create(@Body() body: CreateCategoryDTO, @CurrentUser() user: RequestUser): Promise<CategoryRowDTO> {
-    return (await this.service.create(body, user.sub)) as unknown as CategoryRowDTO;
+    return toCategoryRowDTO(await this.service.create(body, user.sub));
   }
 
   @Patch(':categoryId')
@@ -42,7 +43,7 @@ export class CategoryController {
   @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
   @ApiNotFoundResponse({ description: 'Category not found.' })
   async update(@Param('categoryId', ParseUUIDPipe) categoryId: string, @Body() body: UpdateCategoryDTO, @CurrentUser() user: RequestUser): Promise<CategoryRowDTO> {
-    return (await this.service.update(categoryId, body, user.sub)) as unknown as CategoryRowDTO;
+    return toCategoryRowDTO(await this.service.update(categoryId, body, user.sub));
   }
 
   @Delete(':categoryId')

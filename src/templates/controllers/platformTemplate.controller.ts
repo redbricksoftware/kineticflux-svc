@@ -21,6 +21,7 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator.
 import { TemplateService } from '../services/template.service.js';
 import { buildTemplateCaller } from './buildTemplateCaller.js';
 import type { AuthedRequest } from './buildTemplateCaller.js';
+import { toTemplateDetailDTO } from '../mappers/template.mapper.js';
 
 @ApiTags('Templates')
 @ApiBearerAuth()
@@ -48,7 +49,7 @@ export class PlatformTemplateController {
       throw new BadRequestException('organizationId not allowed for PLATFORM-scoped templates');
     }
     const caller = buildTemplateCaller(req);
-    return (await this.service.create({ ...body, scope: TemplateScopeENUM.PLATFORM, organizationId: undefined }, caller)) as unknown as TemplateDetailDTO;
+    return toTemplateDetailDTO(await this.service.create({ ...body, scope: TemplateScopeENUM.PLATFORM, organizationId: undefined }, caller));
   }
 
   @ApiOperation({
@@ -64,7 +65,7 @@ export class PlatformTemplateController {
   @Put(':templateId')
   async update(@Param('templateId', ParseUUIDPipe) templateId: string, @Body() body: UpdateTemplateDTO, @Req() req: AuthedRequest): Promise<TemplateDetailDTO> {
     const caller = buildTemplateCaller(req);
-    return (await this.service.update(templateId, body, caller)) as unknown as TemplateDetailDTO;
+    return toTemplateDetailDTO(await this.service.update(templateId, body, caller));
   }
 
   @ApiOperation({
@@ -80,7 +81,7 @@ export class PlatformTemplateController {
   @Patch(':templateId')
   async patch(@Param('templateId', ParseUUIDPipe) templateId: string, @Body() body: PatchTemplateDTO, @Req() req: AuthedRequest): Promise<TemplateDetailDTO> {
     const caller = buildTemplateCaller(req);
-    return (await this.service.patch(templateId, body, caller)) as unknown as TemplateDetailDTO;
+    return toTemplateDetailDTO(await this.service.patch(templateId, body, caller));
   }
 
   @ApiOperation({
@@ -94,7 +95,7 @@ export class PlatformTemplateController {
   @Post(':templateId/archive')
   async archive(@Param('templateId', ParseUUIDPipe) templateId: string, @Req() req: AuthedRequest): Promise<TemplateDetailDTO> {
     const caller = buildTemplateCaller(req);
-    return (await this.service.archive(templateId, caller)) as unknown as TemplateDetailDTO;
+    return toTemplateDetailDTO(await this.service.archive(templateId, caller));
   }
 
   @ApiOperation({
@@ -108,7 +109,7 @@ export class PlatformTemplateController {
   @Post(':templateId/unarchive')
   async unarchive(@Param('templateId', ParseUUIDPipe) templateId: string, @Req() req: AuthedRequest): Promise<TemplateDetailDTO> {
     const caller = buildTemplateCaller(req);
-    return (await this.service.unarchive(templateId, caller)) as unknown as TemplateDetailDTO;
+    return toTemplateDetailDTO(await this.service.unarchive(templateId, caller));
   }
 
   @ApiOperation({

@@ -7,6 +7,7 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator.
 import { TemplateService } from '../services/template.service.js';
 import { buildTemplateCaller } from './buildTemplateCaller.js';
 import type { AuthedRequest } from './buildTemplateCaller.js';
+import { toTemplateDetailDTO } from '../mappers/template.mapper.js';
 
 @ApiTags('Templates')
 @ApiBearerAuth()
@@ -35,6 +36,6 @@ export class OrgTemplateController {
       throw new BadRequestException('body.organizationId must match path :orgId');
     }
     const caller = buildTemplateCaller(req);
-    return (await this.service.create({ ...body, scope: TemplateScopeENUM.ORG, organizationId: orgId }, caller)) as unknown as TemplateDetailDTO;
+    return toTemplateDetailDTO(await this.service.create({ ...body, scope: TemplateScopeENUM.ORG, organizationId: orgId }, caller));
   }
 }
