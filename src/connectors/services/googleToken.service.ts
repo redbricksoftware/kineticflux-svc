@@ -86,17 +86,20 @@ export class GoogleTokenService {
 
     if (!resp.ok) {
       // Google error body: { error: 'invalid_grant', error_description: '...' }.
+      // SVC-QUAL-006: log error_description server-side only — never
+      // interpolate attacker/vendor-influenceable provider text into
+      // user-facing errors (XC-secrets-F2, mirrors coupaToken.service.ts).
       const rawDesc = body != null && typeof body === 'object' && 'error_description' in (body as Record<string, unknown>) ? String((body as Record<string, unknown>).error_description) : `HTTP ${resp.status}`;
       // Redact the submitted secrets in case a misconfigured/hostile IdP echoes
-      // them back in error_description (secrev SEV-L). The message is returned
-      // to the runner-facing resolve call.
+      // them back in error_description (secrev SEV-L).
       let errorDesc = rawDesc;
       if (clientSecret) errorDesc = errorDesc.split(clientSecret).join('[redacted]');
       if (refreshToken) errorDesc = errorDesc.split(refreshToken).join('[redacted]');
+      this.logger.warn(`GoogleTokenService: token endpoint returned HTTP ${resp.status}: ${errorDesc}`);
       if (resp.status === 400 || resp.status === 401) {
-        throw new BadRequestException(`Google token refresh failed — the connection must be re-authorized. Google error: ${errorDesc}`);
+        throw new BadRequestException(`Google token refresh failed — the connection must be re-authorized.`);
       }
-      throw new BadRequestException(`Google token endpoint returned an error (${resp.status}): ${errorDesc}`);
+      throw new BadRequestException(`Google token endpoint returned an error (${resp.status}) — verify the connection and try again.`);
     }
 
     const tokenBody = body as GoogleTokenResponse;

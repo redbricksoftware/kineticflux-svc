@@ -85,15 +85,19 @@ export class ZoomTokenService {
     }
 
     if (!resp.ok) {
+      // SVC-QUAL-006: log vendor error reason server-side only — never
+      // interpolate attacker/vendor-influenceable provider text into
+      // user-facing errors (XC-secrets-F2, mirrors coupaToken.service.ts).
       const rawDesc = body != null && typeof body === 'object' && 'reason' in (body as Record<string, unknown>) ? String((body as Record<string, unknown>).reason) : `HTTP ${resp.status}`;
       // Redact submitted secrets in case a misconfigured/hostile IdP echoes them.
       let errorDesc = rawDesc;
       if (clientSecret) errorDesc = errorDesc.split(clientSecret).join('[redacted]');
       if (refreshToken) errorDesc = errorDesc.split(refreshToken).join('[redacted]');
+      this.logger.warn(`ZoomTokenService: token endpoint returned HTTP ${resp.status}: ${errorDesc}`);
       if (resp.status === 400 || resp.status === 401) {
-        throw new BadRequestException(`Zoom token refresh failed — the connection must be re-authorized. Zoom error: ${errorDesc}`);
+        throw new BadRequestException(`Zoom token refresh failed — the connection must be re-authorized.`);
       }
-      throw new BadRequestException(`Zoom token endpoint returned an error (${resp.status}): ${errorDesc}`);
+      throw new BadRequestException(`Zoom token endpoint returned an error (${resp.status}) — verify the connection and try again.`);
     }
 
     const tokenBody = body as ZoomTokenResponse;

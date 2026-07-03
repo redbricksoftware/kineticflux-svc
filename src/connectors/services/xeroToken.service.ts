@@ -87,15 +87,19 @@ export class XeroTokenService {
     }
 
     if (!resp.ok) {
+      // SVC-QUAL-006: log vendor error_description server-side only — never
+      // interpolate attacker/vendor-influenceable provider text into
+      // user-facing errors (XC-secrets-F2, mirrors coupaToken.service.ts).
       const rawDesc = body != null && typeof body === 'object' && 'error_description' in (body as Record<string, unknown>) ? String((body as Record<string, unknown>).error_description) : `HTTP ${resp.status}`;
       // Redact submitted secrets in case a misconfigured/hostile IdP echoes them.
       let errorDesc = rawDesc;
       if (clientSecret) errorDesc = errorDesc.split(clientSecret).join('[redacted]');
       if (refreshToken) errorDesc = errorDesc.split(refreshToken).join('[redacted]');
+      this.logger.warn(`XeroTokenService: token endpoint returned HTTP ${resp.status}: ${errorDesc}`);
       if (resp.status === 400 || resp.status === 401) {
-        throw new BadRequestException(`Xero token refresh failed — the connection must be re-authorized. Xero error: ${errorDesc}`);
+        throw new BadRequestException(`Xero token refresh failed — the connection must be re-authorized.`);
       }
-      throw new BadRequestException(`Xero token endpoint returned an error (${resp.status}): ${errorDesc}`);
+      throw new BadRequestException(`Xero token endpoint returned an error (${resp.status}) — verify the connection and try again.`);
     }
 
     const tokenBody = body as XeroTokenResponse;

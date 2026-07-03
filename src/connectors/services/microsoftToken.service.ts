@@ -89,19 +89,23 @@ export class MicrosoftTokenService {
 
     if (!resp.ok) {
       // Azure error body: { error: 'invalid_grant', error_description: '...' }.
-      // error_description is OAuth2's human-readable field — surface it so a
-      // user sees "reconnect required" rather than a bare status.
+      // SVC-QUAL-006: log error_description server-side only — never
+      // interpolate attacker/vendor-influenceable provider text into
+      // user-facing errors (XC-secrets-F2, mirrors coupaToken.service.ts).
+      // Previously this was surfaced to the caller "so a user sees
+      // 'reconnect required' rather than a bare status" — the generic
+      // per-status message below already conveys that without the risk.
       const rawDesc = body != null && typeof body === 'object' && 'error_description' in (body as Record<string, unknown>) ? String((body as Record<string, unknown>).error_description) : `HTTP ${resp.status}`;
       // Redact the submitted secrets in case a misconfigured/hostile IdP echoes
-      // them back in error_description (secrev SEV-L). The message is returned
-      // to the runner-facing resolve call.
+      // them back in error_description (secrev SEV-L).
       let errorDesc = rawDesc;
       if (clientSecret) errorDesc = errorDesc.split(clientSecret).join('[redacted]');
       if (refreshToken) errorDesc = errorDesc.split(refreshToken).join('[redacted]');
+      this.logger.warn(`MicrosoftTokenService: token endpoint returned HTTP ${resp.status}: ${errorDesc}`);
       if (resp.status === 400 || resp.status === 401) {
-        throw new BadRequestException(`Microsoft token refresh failed — the connection must be re-authorized. Microsoft error: ${errorDesc}`);
+        throw new BadRequestException(`Microsoft token refresh failed — the connection must be re-authorized.`);
       }
-      throw new BadRequestException(`Microsoft token endpoint returned an error (${resp.status}): ${errorDesc}`);
+      throw new BadRequestException(`Microsoft token endpoint returned an error (${resp.status}) — verify the connection and try again.`);
     }
 
     const tokenBody = body as MicrosoftTokenResponse;
