@@ -325,7 +325,8 @@ describe('RunArtifactService', () => {
 
       const result = await service.listForRun(ORG_A, RUN_ID);
 
-      expect(signedUrlService.mint).toHaveBeenCalledWith(ORG_A, expect.objectContaining({ runArtifactId: ARTIFACT_ID }));
+      // SVC-PERF-004: listForRun threads a shared per-batch creds cache into mint().
+      expect(signedUrlService.mint).toHaveBeenCalledWith(ORG_A, expect.objectContaining({ runArtifactId: ARTIFACT_ID }), expect.any(Map));
       expect(result[0].signedUrl).toBe('https://signed.url');
     });
 
@@ -404,7 +405,8 @@ describe('RunArtifactService', () => {
 
       const result = await service.sweepExpired();
 
-      expect(signedUrlService.deleteObject).toHaveBeenCalledWith(ORG_A, s3Artifact);
+      // SVC-PERF-004: sweepExpired threads a shared per-sweep creds cache into deleteObject().
+      expect(signedUrlService.deleteObject).toHaveBeenCalledWith(ORG_A, s3Artifact, expect.any(Map));
       expect(writeRepo.delete).toHaveBeenCalledWith({ runArtifactId: ARTIFACT_ID });
       expect(events.emit).toHaveBeenCalledWith('artifact.expired', expect.any(Object));
       expect(result.deletedCount).toBe(1);

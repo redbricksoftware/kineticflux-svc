@@ -7,7 +7,7 @@ import { ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
 import { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import type { S3Client } from '@aws-sdk/client-s3';
-import type { SignedUrlService as SignedUrlServiceType } from './signed-url.service.js';
+import type { SignedUrlService as SignedUrlServiceType, S3CredsCache } from './signed-url.service.js';
 
 // Mock getSignedUrl from @aws-sdk/s3-request-presigner
 const getSignedUrl = jest.fn() as jest.Mock<Promise<string>, [S3Client, unknown, { expiresIn: number }]>;
@@ -16,9 +16,11 @@ jestEsm.unstable_mockModule('@aws-sdk/s3-request-presigner', () => ({
   getSignedUrl,
 }));
 
-// Mock S3Client to avoid real AWS calls
+// Mock S3Client to avoid real AWS calls. `send` is stubbed so deleteObject()
+// (which calls ctx.s3.send(new DeleteObjectCommand(...))) can be exercised
+// without a real S3 connection.
 jestEsm.unstable_mockModule('@aws-sdk/client-s3', () => ({
-  S3Client: jest.fn().mockImplementation(() => ({})),
+  S3Client: jest.fn().mockImplementation(() => ({ send: jest.fn().mockResolvedValue({}) })),
   GetObjectCommand: jest.fn().mockImplementation((params: unknown) => ({ params })),
   DeleteObjectCommand: jest.fn().mockImplementation((params: unknown) => ({ params })),
 }));
@@ -167,6 +169,81 @@ describe('SignedUrlService', () => {
       secretRefService.resolve.mockRejectedValue(new Error('vault unavailable'));
       const result = await service.mint(ORG_ID, makeS3Artifact());
       expect(result).toBeNull();
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // SVC-PERF-004 — per-batch credential memoization via the optional credsCache
+  // ---------------------------------------------------------------------------
+
+  describe('credsCache (SVC-PERF-004)', () => {
+    it('without a credsCache, resolves creds fresh for every call (pre-existing per-call behavior preserved)', async () => {
+      await service.mint(ORG_ID, makeS3Artifact());
+      await service.mint(ORG_ID, makeS3Artifact());
+
+      expect(connectorInstanceRead.findOne).toHaveBeenCalledTimes(2);
+      expect(secretRefRead.findOne).toHaveBeenCalledTimes(2);
+      expect(secretRefService.resolve).toHaveBeenCalledTimes(2);
+    });
+
+    it('with a shared credsCache, resolves creds ONCE for multiple artifacts sharing (org, connectorInstance)', async () => {
+      const credsCache: S3CredsCache = new Map();
+
+      await service.mint(ORG_ID, makeS3Artifact({ runArtifactId: 'art-1' }), credsCache);
+      await service.mint(ORG_ID, makeS3Artifact({ runArtifactId: 'art-2' }), credsCache);
+      await service.mint(ORG_ID, makeS3Artifact({ runArtifactId: 'art-3' }), credsCache);
+
+      expect(connectorInstanceRead.findOne).toHaveBeenCalledTimes(1);
+      expect(secretRefRead.findOne).toHaveBeenCalledTimes(1);
+      expect(secretRefService.resolve).toHaveBeenCalledTimes(1);
+    });
+
+    it('caches a FAILED resolution too, so a batch with bad creds does not retry the doomed resolution per row', async () => {
+      const credsCache: S3CredsCache = new Map();
+      connectorInstanceRead.findOne.mockResolvedValue(null); // creds resolution will fail
+
+      const r1 = await service.mint(ORG_ID, makeS3Artifact({ runArtifactId: 'art-1' }), credsCache);
+      const r2 = await service.mint(ORG_ID, makeS3Artifact({ runArtifactId: 'art-2' }), credsCache);
+
+      expect(r1).toBeNull();
+      expect(r2).toBeNull();
+      expect(connectorInstanceRead.findOne).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not share cache entries across different connectorInstanceIds', async () => {
+      const credsCache: S3CredsCache = new Map();
+      const otherConnectorId = 'ci-0002-0000-0000-0000-000000000002';
+      connectorInstanceRead.findOne.mockImplementation((opts: { where: { connectorInstanceId: string } }) =>
+        Promise.resolve({
+          connectorInstanceId: opts.where.connectorInstanceId,
+          organizationId: ORG_ID,
+          secretRefId: SECRET_REF_ID,
+        }),
+      );
+
+      await service.mint(ORG_ID, makeS3Artifact({ runArtifactId: 'art-1' }), credsCache);
+      await service.mint(ORG_ID, makeS3Artifact({ runArtifactId: 'art-2', destinationRef: { bucketKey: 'k', bucket: 'b', region: 'us-east-1', connectorInstanceId: otherConnectorId } }), credsCache);
+
+      expect(connectorInstanceRead.findOne).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not share cache entries across different orgs even for the same connectorInstanceId', async () => {
+      const credsCache: S3CredsCache = new Map();
+      const otherOrg = 'bbbb0000-0000-0000-0000-000000000002';
+
+      await service.mint(ORG_ID, makeS3Artifact({ runArtifactId: 'art-1' }), credsCache);
+      await service.mint(otherOrg, makeS3Artifact({ runArtifactId: 'art-2', organizationId: otherOrg }), credsCache);
+
+      expect(connectorInstanceRead.findOne).toHaveBeenCalledTimes(2);
+    });
+
+    it('deleteObject participates in the same shared credsCache as mint', async () => {
+      const credsCache: S3CredsCache = new Map();
+
+      await service.mint(ORG_ID, makeS3Artifact({ runArtifactId: 'art-1' }), credsCache);
+      await service.deleteObject(ORG_ID, makeS3Artifact({ runArtifactId: 'art-2' }), credsCache);
+
+      expect(connectorInstanceRead.findOne).toHaveBeenCalledTimes(1);
     });
   });
 });

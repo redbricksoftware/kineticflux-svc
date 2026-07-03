@@ -33,6 +33,21 @@ export interface S3ClientContext {
   bucketKey: string;
 }
 
+type S3Creds = { accessKeyId: string; secretAccessKey: string };
+
+/**
+ * SVC-PERF-004: an optional, caller-owned cache shared across a single
+ * listForRun / sweep batch. Keyed by `<orgId>:<connectorInstanceId>` so
+ * every artifact row sharing a connector instance (the common case — a
+ * run's artifacts almost always share one S3 destination) resolves the
+ * ConnectorInstance + SecretRef DB reads and the Vault Transit decrypt
+ * ONCE per batch instead of once per row. A resolution failure is cached
+ * as `null` too, so a batch with bad creds doesn't retry the doomed
+ * resolution for every remaining row. NOT shared across requests/batches —
+ * callers construct a fresh Map per listForRun call / per sweep run.
+ */
+export type S3CredsCache = Map<string, S3Creds | null>;
+
 @Injectable()
 export class SignedUrlService implements OnModuleDestroy {
   private readonly logger = new Logger(SignedUrlService.name);
@@ -69,7 +84,7 @@ export class SignedUrlService implements OnModuleDestroy {
    *   - the artifact has expired (expiresAt in the past)
    *   - connector instance or credentials cannot be resolved
    */
-  async mint(orgId: string, artifact: RunArtifact): Promise<string | null> {
+  async mint(orgId: string, artifact: RunArtifact, credsCache?: S3CredsCache): Promise<string | null> {
     if (artifact.destinationKind !== DestinationKindENUM.S3) {
       return null;
     }
@@ -79,7 +94,7 @@ export class SignedUrlService implements OnModuleDestroy {
       return null;
     }
 
-    const ctx = await this.resolveS3Context(orgId, artifact);
+    const ctx = await this.resolveS3Context(orgId, artifact, credsCache);
     if (!ctx) {
       return null;
     }
@@ -105,8 +120,8 @@ export class SignedUrlService implements OnModuleDestroy {
    * internally. Throws on unrecoverable errors; returns 'not_found' when the
    * object is already gone (404 is safe to ignore in sweeps).
    */
-  async deleteObject(orgId: string, artifact: RunArtifact): Promise<'deleted' | 'not_found' | 'creds_failed'> {
-    const ctx = await this.resolveS3Context(orgId, artifact);
+  async deleteObject(orgId: string, artifact: RunArtifact, credsCache?: S3CredsCache): Promise<'deleted' | 'not_found' | 'creds_failed'> {
+    const ctx = await this.resolveS3Context(orgId, artifact, credsCache);
     if (!ctx) {
       return 'creds_failed';
     }
@@ -126,7 +141,7 @@ export class SignedUrlService implements OnModuleDestroy {
     }
   }
 
-  private async resolveS3Context(orgId: string, artifact: RunArtifact): Promise<S3ClientContext | null> {
+  private async resolveS3Context(orgId: string, artifact: RunArtifact, credsCache?: S3CredsCache): Promise<S3ClientContext | null> {
     const ref = artifact.destinationRef as {
       bucketKey?: string;
       bucket?: string;
@@ -141,7 +156,7 @@ export class SignedUrlService implements OnModuleDestroy {
       return null;
     }
 
-    const creds = await this.resolveS3Creds(orgId, ref);
+    const creds = await this.resolveS3Creds(orgId, ref, credsCache);
     if (!creds) {
       return null;
     }
@@ -168,7 +183,7 @@ export class SignedUrlService implements OnModuleDestroy {
     return { s3, bucket, bucketKey };
   }
 
-  private async resolveS3Creds(orgId: string, ref: { connectorInstanceId?: string }): Promise<{ accessKeyId: string; secretAccessKey: string } | null> {
+  private async resolveS3Creds(orgId: string, ref: { connectorInstanceId?: string }, credsCache?: S3CredsCache): Promise<S3Creds | null> {
     const { connectorInstanceId } = ref;
 
     if (!connectorInstanceId) {
@@ -182,6 +197,20 @@ export class SignedUrlService implements OnModuleDestroy {
       return null;
     }
 
+    // SVC-PERF-004: within a batch (listForRun / sweep), reuse a previously
+    // resolved (or previously-failed) result for this (org, connectorInstance)
+    // pair instead of re-querying the DB + Vault for every row.
+    const cacheKey = `${orgId}:${connectorInstanceId}`;
+    if (credsCache?.has(cacheKey)) {
+      return credsCache.get(cacheKey) ?? null;
+    }
+
+    const resolved = await this.resolveS3CredsUncached(orgId, connectorInstanceId);
+    credsCache?.set(cacheKey, resolved);
+    return resolved;
+  }
+
+  private async resolveS3CredsUncached(orgId: string, connectorInstanceId: string): Promise<S3Creds | null> {
     const instance = await this.connectorInstanceRead.findOne({
       where: { connectorInstanceId, organizationId: orgId },
     });

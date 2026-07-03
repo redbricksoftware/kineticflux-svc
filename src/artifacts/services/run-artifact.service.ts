@@ -8,7 +8,7 @@ import { RunArtifactResponseDTO } from '@kineticflux/shared-dto/run-artifact/dto
 import type { ArtifactSubstitutionDTO } from '@kineticflux/shared-dto/run-artifact/dto/reconcile-artifacts.dto';
 import { DestinationKindENUM } from '@kineticflux/shared-dto/enums/index';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { SignedUrlService } from './signed-url.service.js';
+import { SignedUrlService, type S3CredsCache } from './signed-url.service.js';
 import { PLATFORM_S3_SENTINEL } from '../artifact.constants.js';
 import { substituteArtifactPlaceholders } from '../helpers/substitute-artifact-placeholders.js';
 
@@ -288,7 +288,11 @@ export class RunArtifactService {
       rows.length = MAX_LIST_FOR_RUN;
     }
 
-    return Promise.all(rows.map((r) => this.toResponse(orgId, r)));
+    // SVC-PERF-004: one cache for the whole batch — rows sharing a connector
+    // instance (the common case) resolve its S3 credentials once instead of
+    // once per row.
+    const credsCache: S3CredsCache = new Map();
+    return Promise.all(rows.map((r) => this.toResponse(orgId, r, credsCache)));
   }
 
   /**
@@ -383,6 +387,11 @@ export class RunArtifactService {
     let cursor: { createdAt: Date; runArtifactId: string } | null = null;
     let consecutiveAllFailBatches = 0;
     let s3SweepAborted = false;
+    // SVC-PERF-004: one cache for the ENTIRE sweep (spans every page), since
+    // pages of the same cursor walk are likely to keep hitting the same
+    // orgs' connector instances — amortizes the DB + Vault resolve across
+    // the whole run, not just within a single 500-row page.
+    const credsCache: S3CredsCache = new Map();
     do {
       const baseWhere = { destinationKind: DestinationKindENUM.S3, expiresAt: LessThan(now) };
       s3Page = await this.artifactRead.find({
@@ -405,7 +414,7 @@ export class RunArtifactService {
       let deletedInPage = 0;
       for (const artifact of s3Page) {
         try {
-          const result = await this.signedUrl.deleteObject(artifact.organizationId, artifact);
+          const result = await this.signedUrl.deleteObject(artifact.organizationId, artifact, credsCache);
           if (result === 'creds_failed') {
             this.logger.warn(`sweep: creds failed for artifact ${artifact.runArtifactId} — leaving row in place`);
             this.events.emit('artifact.sweep_failed', {
@@ -493,8 +502,8 @@ export class RunArtifactService {
     return { deletedCount, s3SweepAborted };
   }
 
-  private async toResponse(orgId: string, row: RunArtifact): Promise<RunArtifactResponseDTO> {
-    const signedUrl = await this.signedUrl.mint(orgId, row);
+  private async toResponse(orgId: string, row: RunArtifact, credsCache?: S3CredsCache): Promise<RunArtifactResponseDTO> {
+    const signedUrl = await this.signedUrl.mint(orgId, row, credsCache);
     return {
       runArtifactId: row.runArtifactId,
       organizationId: row.organizationId,
