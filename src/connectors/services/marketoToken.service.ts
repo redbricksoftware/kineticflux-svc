@@ -73,6 +73,7 @@ export class MarketoTokenService {
           Accept: 'application/json',
         },
         body: params.toString(),
+        signal: AbortSignal.timeout(30_000),
       });
     } catch (err) {
       // Network error — log URL without the secret query params
@@ -136,6 +137,7 @@ export class MarketoTokenService {
           Authorization: `Bearer ${accessToken}`,
           Accept: 'application/json',
         },
+        signal: AbortSignal.timeout(30_000),
       });
     } catch (err) {
       return {

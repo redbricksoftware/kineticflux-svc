@@ -60,6 +60,12 @@ export class GenericHttpTokenService {
           },
           body: bodyParams.toString(),
           redirect: 'manual',
+          // SVC-PERF-007: fetchPinned forwards `init` verbatim and imposes no
+          // default timeout of its own — without this, a slow/hostile
+          // tokenUrl stalls credential resolution (and the run awaiting it)
+          // with no upper bound. Matches the pro-service webhook.service.ts
+          // / airtableOauth.service.ts convention for OAuth2 endpoint calls.
+          signal: AbortSignal.timeout(30_000),
         },
         async (resp) => {
           if (resp.status >= 300 && resp.status < 400) {

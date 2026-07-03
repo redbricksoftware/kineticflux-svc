@@ -43,6 +43,7 @@ export class DomoTokenService {
           Authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`,
           Accept: 'application/json',
         },
+        signal: AbortSignal.timeout(30_000),
       });
     } catch (err) {
       // Network error — log the URL without credentials

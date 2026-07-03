@@ -69,6 +69,7 @@ export class SfmcTokenService {
           client_id: clientId,
           client_secret: clientSecret,
         }),
+        signal: AbortSignal.timeout(30_000),
       });
     } catch (err) {
       // Network error — log the URL without credentials

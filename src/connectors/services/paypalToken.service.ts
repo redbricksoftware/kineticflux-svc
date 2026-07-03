@@ -49,6 +49,7 @@ export class PaypalTokenService {
           Accept: 'application/json',
         },
         body: 'grant_type=client_credentials',
+        signal: AbortSignal.timeout(30_000),
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

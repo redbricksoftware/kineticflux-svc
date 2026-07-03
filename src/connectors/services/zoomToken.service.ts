@@ -70,6 +70,7 @@ export class ZoomTokenService {
           Accept: 'application/json',
         },
         body: params.toString(),
+        signal: AbortSignal.timeout(30_000),
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

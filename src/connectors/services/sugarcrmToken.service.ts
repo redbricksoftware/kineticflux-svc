@@ -78,6 +78,7 @@ export class SugarcrmTokenService {
           password,
           platform: 'base',
         }),
+        signal: AbortSignal.timeout(30_000),
       });
     } catch (err) {
       // Network error — log the URL without credentials

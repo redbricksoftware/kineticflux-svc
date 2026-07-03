@@ -116,6 +116,7 @@ export class ZohoTokenService {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: body.toString(),
+        signal: AbortSignal.timeout(30_000),
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

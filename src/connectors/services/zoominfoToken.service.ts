@@ -100,6 +100,7 @@ export class ZoominfoTokenService {
           Accept: 'application/json',
         },
         body: '{}',
+        signal: AbortSignal.timeout(30_000),
       });
     } catch (err) {
       // Network error — log the URL without credentials

@@ -69,6 +69,7 @@ export class CoupaTokenService {
           Accept: 'application/json',
         },
         body: `grant_type=client_credentials&scope=${encodeURIComponent(COUPA_DEFAULT_SCOPES)}`,
+        signal: AbortSignal.timeout(30_000),
       });
     } catch (err) {
       this.logger.warn(`CoupaTokenService: network error calling ${url}`);

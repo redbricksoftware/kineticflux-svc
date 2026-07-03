@@ -47,6 +47,7 @@ export class PaylocityTokenService {
           Accept: 'application/json',
         },
         body: 'grant_type=client_credentials&scope=WebLinkAPI',
+        signal: AbortSignal.timeout(30_000),
       });
     } catch (err) {
       // Network error — log the URL without credentials

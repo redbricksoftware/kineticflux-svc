@@ -90,6 +90,7 @@ export class OneloginTokenService {
           Accept: 'application/json',
         },
         body: JSON.stringify({ grant_type: 'client_credentials' }),
+        signal: AbortSignal.timeout(30_000),
       });
     } catch (err) {
       this.logger.warn(`OneloginTokenService: network error calling ${url}`);

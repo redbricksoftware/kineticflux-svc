@@ -46,6 +46,7 @@ export class CventTokenService {
           Accept: 'application/json',
         },
         body: 'grant_type=client_credentials&scope=read_event_basic read_attendee_basic',
+        signal: AbortSignal.timeout(30_000),
       });
     } catch (err) {
       // Network error — log the URL without credentials
