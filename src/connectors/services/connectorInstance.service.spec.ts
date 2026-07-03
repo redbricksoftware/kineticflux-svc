@@ -4055,6 +4055,9 @@ describe('SSRF guarded on every surface for URL/host vendors (Task 1.1)', () => 
     { vendor: 'zendesk', field: 'subdomain', priv: 'internal', pub: 'mycompany' },
     { vendor: 'azure-blob', field: 'accountName', priv: 'internal', pub: 'mystorageaccount' },
     { vendor: 'generic_http', field: 'tokenUrl', priv: 'https://10.0.0.1/token', pub: 'https://auth.public.example/token' },
+    // SVC-SEC-002: s3.endpoint (Minio/R2/custom S3-compatible host). Guard only
+    // fires when endpoint is present — unset means real AWS S3.
+    { vendor: 's3', field: 'endpoint', priv: 'https://10.0.0.1/', pub: 'https://s3.public.example' },
   ];
 
   beforeEach(() => {
@@ -4184,6 +4187,14 @@ const SSRF_DISPATCHED_VENDORS = new Set([
   'zendesk',
   'azure-blob',
   'generic_http',
+  // SVC-SEC-002: s3.endpoint now dispatches through enforceUrlSsrfGuard (both
+  // in the schema-registered switch AND directly inside probeS3, since
+  // probeS3 can receive `endpoint` via metadata even when credsJson is
+  // undefined and validateCredsShape is skipped). Moved out of
+  // SSRF_COMPENSATING_CONTROL_VENDORS below — that entry only ever covered
+  // the RUNNER's flow-execution S3 client (buildS3Client), never svc's own
+  // preview-test/create/patch validation path.
+  's3',
 ]);
 
 /**
@@ -4206,9 +4217,6 @@ const SSRF_COMPENSATING_CONTROL_VENDORS = new Map<string, string>([
   // the fixed endpoint https://api.quickbase.com/v1 — it is never used as the
   // connection host. File: runner/src/connectors/quickbase/_shared.ts:quickbaseFetch
   ['quickbase', 'runner sends realmHostname as QB-Realm-Hostname header to fixed https://api.quickbase.com/v1 — never used as connection host'],
-  // s3: optional endpoint is guarded in runner buildS3Client() by assertPublicUrl()
-  // (DNS-resolving) BEFORE the SDK client is created. File: runner/src/connectors/s3/_shared.ts:buildS3Client
-  ['s3', 'runner buildS3Client() calls assertPublicUrl() (DNS-resolving) on the optional custom endpoint before SDK construction'],
   // azure-cosmos-db: endpoint validated by COSMOS_ENDPOINT_REGEX (/.documents.azure.com/)
   // in makeCosmosClient() before the SDK CosmosClient is instantiated. Blocks any
   // non-Azure host. File: runner/src/connectors/azure-cosmos-db/_shared.ts:validateEndpoint

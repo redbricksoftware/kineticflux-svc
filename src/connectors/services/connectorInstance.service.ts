@@ -1114,11 +1114,14 @@ export class ConnectorInstanceService {
    * against the default bucket. Method is overridable for unit tests (the
    * service tests stub it to avoid hitting AWS).
    *
-   * Custom endpoints (Minio / R2) inherit the same SSRF posture as the
-   * eventual save path — `validateCredsShape` already enforced the SFTP-style
-   * host blocklist in prod. The S3 SDK itself short-circuits on bad creds
-   * before any DNS resolution, so a misconfigured endpoint surfaces as a
-   * clear error message rather than a SSRF vector.
+   * SVC-SEC-002: custom endpoints (Minio / R2) are DNS-resolved and
+   * validated via enforceUrlSsrfGuard below, BEFORE the S3Client is
+   * constructed — @IsPublicUrl on S3CredentialsDTO cannot do DNS resolution
+   * (it only rejects literal private IPs), and the AWS SDK does NOT
+   * short-circuit before connecting on bad credentials (it signs the
+   * request locally and still opens the TCP connection), so without this
+   * guard a public hostname whose A-record resolves to a private/loopback/
+   * metadata address would reach a live HeadBucket call from svc.
    */
   protected async probeS3(creds: Record<string, unknown>, metadata: Record<string, unknown>): Promise<PreviewConnectorTestResultDTO> {
     const accessKeyId = pickString(creds, 'accessKeyId');
@@ -1133,6 +1136,10 @@ export class ConnectorInstanceService {
     }
     if (!region) return { ok: false, message: 'region is required for the S3 probe.' };
     if (!bucket) return { ok: false, message: 'bucket is required for the S3 probe.' };
+
+    if (endpoint) {
+      await this.enforceUrlSsrfGuard(endpoint, 'endpoint', 'S3');
+    }
 
     const client = new S3Client({
       region,
@@ -2490,6 +2497,16 @@ export class ConnectorInstanceService {
       case 'generic_http':
         if (typeof credsJson.tokenUrl === 'string' && credsJson.tokenUrl) {
           await this.enforceUrlSsrfGuard(credsJson.tokenUrl, 'tokenUrl', 'Generic HTTP');
+        }
+        break;
+      // s3 (SVC-SEC-002): endpoint is a tenant-supplied custom S3-compatible
+      // host (Minio/R2/etc). @IsPublicUrl on S3CredentialsDTO is string-only
+      // (no DNS resolution, literal-private-IP-only) — a public hostname whose
+      // A-record resolves to a private/loopback/metadata address passed it.
+      // DNS-resolving guard when the field is present (unset = AWS S3 itself).
+      case 's3':
+        if (typeof credsJson.endpoint === 'string' && credsJson.endpoint) {
+          await this.enforceUrlSsrfGuard(credsJson.endpoint, 'endpoint', 'S3');
         }
         break;
       default:
