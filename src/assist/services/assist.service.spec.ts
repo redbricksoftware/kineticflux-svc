@@ -6,6 +6,7 @@ import { AssistMessageRoleENUM, AssistProviderENUM, AssistToolNameENUM, InputTyp
 import type { AssistOrgConfig, UserPermissionEntryDTO } from '@kineticflux/shared-dto';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 import type { Repository } from 'typeorm';
+import { FindOperator } from 'typeorm';
 import type { AssistService as AssistServiceType } from './assist.service.js';
 import type { ResolvedAssistConfig } from '../../assist-config/services/assist-config.service.js';
 import type { AssistUserConfigService } from '../../assist-config/services/assist-user-config.service.js';
@@ -186,6 +187,10 @@ interface ConvRow {
   archived: boolean;
   createdAt: Date;
   updatedAt: Date;
+  // SVC-PERF-005: the compaction summary pointer. Undefined on every existing
+  // fixture (no test seeds it), so loadMessagesForTurn's bounded-query branch
+  // is exercised only by the dedicated tests that set it explicitly.
+  summarizedThroughMessageId?: string | null;
 }
 
 interface MsgRow {
@@ -209,7 +214,15 @@ function fakeRepoFactory() {
   let n = 0;
 
   function matchWhere<T extends Record<string, unknown>>(row: T, where: Record<string, unknown>): boolean {
-    return Object.entries(where).every(([k, v]) => row[k] === v);
+    return Object.entries(where).every(([k, v]) => {
+      // SVC-PERF-005: loadMessagesForTurn bounds its query with a TypeORM
+      // MoreThanOrEqual(createdAt) operator instead of a plain value.
+      if (v instanceof FindOperator) {
+        if (v.type === 'moreThanOrEqual') return (row[k] as Date).getTime() >= (v.value as Date).getTime();
+        return false;
+      }
+      return row[k] === v;
+    });
   }
 
   const conv = {
@@ -242,6 +255,9 @@ function fakeRepoFactory() {
 
   const msg = {
     find: (opts: { where: Record<string, unknown>; order?: unknown }) => Promise.resolve(messages.filter((m) => matchWhere(m as unknown as Record<string, unknown>, opts.where)).sort((a, b) => +a.createdAt - +b.createdAt)),
+    // SVC-PERF-005: loadMessagesForTurn looks up the summary-pointer message's
+    // createdAt via findOne before bounding the main history query.
+    findOne: (opts: { where: Record<string, unknown>; select?: unknown }) => Promise.resolve(messages.find((m) => matchWhere(m as unknown as Record<string, unknown>, opts.where))),
     save: (row: Partial<MsgRow>) => {
       const id = row.id ?? `msg-${++n}`;
       const created: MsgRow = {
@@ -3774,5 +3790,97 @@ describe('AssistService — org surface (O4)', () => {
       const usageEvent = sink.events.find((e) => e.type === 'usage');
       expect(usageEvent).toMatchObject({ type: 'usage', inputTokens: 20, outputTokens: 6 });
     });
+  });
+});
+
+// ─── SVC-PERF-005: bounded per-turn history load ─────────────────────────────
+//
+// loadMessagesForTurn is the internal helper sendUserMessage/sendOrgUserMessage
+// use to fetch history for AssistCompactionService.maybeCompact — which only
+// ever reads messages AT/AFTER conv.summarizedThroughMessageId. Tested
+// directly (private-method cast, same technique the file already uses for
+// buildClient/resolveOrThrow) since driving a full turn just to observe a
+// data-loading helper would be indirect and fragile.
+
+interface SvcWithLoadMessagesForTurn {
+  loadMessagesForTurn: (conv: { id: string; summarizedThroughMessageId?: string | null }, orgId: string) => Promise<AssistMessage[]>;
+}
+
+describe('AssistService — bounded history load for turns (SVC-PERF-005)', () => {
+  function buildSvcWithMsgRepo(msgRepoRead: { find: jest.Mock; findOne: jest.Mock }): SvcWithLoadMessagesForTurn {
+    const nulls = Array.from({ length: 27 }, () => null) as unknown[];
+    nulls[3] = msgRepoRead; // constructor param index 3 = msgRepoRead
+    return new AssistService(...(nulls as ConstructorParameters<typeof AssistService>)) as unknown as SvcWithLoadMessagesForTurn;
+  }
+
+  it('loads the FULL history (no createdAt bound) when the conversation has no summary pointer yet', async () => {
+    const find = jest.fn().mockResolvedValue([{ id: 'm1' }, { id: 'm2' }]);
+    const findOne = jest.fn();
+    const svc = buildSvcWithMsgRepo({ find, findOne });
+
+    const result = await svc.loadMessagesForTurn({ id: 'conv-1', summarizedThroughMessageId: null }, 'org-1');
+
+    expect(findOne).not.toHaveBeenCalled();
+    expect(find).toHaveBeenCalledWith({ where: { conversationId: 'conv-1', organizationId: 'org-1' }, order: { createdAt: 'ASC' } });
+    expect(result).toEqual([{ id: 'm1' }, { id: 'm2' }]);
+  });
+
+  it('bounds the query to createdAt >= the summary-pointer message once one is set', async () => {
+    const pointerCreatedAt = new Date('2026-01-01T00:00:00Z');
+    const find = jest.fn().mockResolvedValue([]);
+    const findOne = jest.fn().mockResolvedValue({ createdAt: pointerCreatedAt });
+    const svc = buildSvcWithMsgRepo({ find, findOne });
+
+    await svc.loadMessagesForTurn({ id: 'conv-1', summarizedThroughMessageId: 'm-pointer' }, 'org-1');
+
+    // The pointer's createdAt is looked up by PK first (cheap, indexed).
+    expect(findOne).toHaveBeenCalledWith({ where: { id: 'm-pointer', conversationId: 'conv-1', organizationId: 'org-1' }, select: { createdAt: true } });
+
+    // The main query is then bounded by a MoreThanOrEqual(createdAt) operator,
+    // not an unbounded conversationId/organizationId-only where clause.
+    const findCalls = find.mock.calls as unknown[][];
+    const findArgs = findCalls[0][0] as { where: { conversationId: string; organizationId: string; createdAt: FindOperator<Date> } };
+    expect(findArgs.where.conversationId).toBe('conv-1');
+    expect(findArgs.where.organizationId).toBe('org-1');
+    expect(findArgs.where.createdAt).toBeInstanceOf(FindOperator);
+    expect(findArgs.where.createdAt.type).toBe('moreThanOrEqual');
+    expect(findArgs.where.createdAt.value).toEqual(pointerCreatedAt);
+  });
+
+  it("falls back to the full (unbounded) history when the pointer row cannot be found — matches verbatimWindow's own fallback", async () => {
+    const find = jest.fn().mockResolvedValue([{ id: 'm1' }]);
+    const findOne = jest.fn().mockResolvedValue(undefined); // pointer row vanished
+    const svc = buildSvcWithMsgRepo({ find, findOne });
+
+    await svc.loadMessagesForTurn({ id: 'conv-1', summarizedThroughMessageId: 'gone' }, 'org-1');
+
+    expect(find).toHaveBeenCalledTimes(1);
+    const findCalls = find.mock.calls as unknown[][];
+    const findArgs = findCalls[0][0] as { where: Record<string, unknown> };
+    expect(findArgs.where).toEqual({ conversationId: 'conv-1', organizationId: 'org-1' });
+  });
+});
+
+// ─── SVC-PERF-006: tools-manifest memoized per surface ───────────────────────
+
+interface SvcWithBuildAnthropicToolsManifest {
+  buildAnthropicToolsManifest: (surface: 'flow' | 'org' | 'popover') => unknown[];
+}
+
+describe('AssistService — tools manifest memoized per surface (SVC-PERF-006)', () => {
+  it('returns the SAME array instance (no rebuild) on a second call for the same surface', () => {
+    const svc = newStubSvc() as unknown as SvcWithBuildAnthropicToolsManifest;
+    const first = svc.buildAnthropicToolsManifest('flow');
+    const second = svc.buildAnthropicToolsManifest('flow');
+    expect(second).toBe(first);
+  });
+
+  it('builds independent manifests per surface (not sharing one cache slot)', () => {
+    const svc = newStubSvc() as unknown as SvcWithBuildAnthropicToolsManifest;
+    const flowManifest = svc.buildAnthropicToolsManifest('flow');
+    const orgManifest = svc.buildAnthropicToolsManifest('org');
+    // Re-fetching 'flow' still returns the cached flow instance, not the org one.
+    expect(svc.buildAnthropicToolsManifest('flow')).toBe(flowManifest);
+    expect(svc.buildAnthropicToolsManifest('org')).toBe(orgManifest);
   });
 });

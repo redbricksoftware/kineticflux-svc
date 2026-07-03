@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { MoreThanOrEqual, Repository } from 'typeorm';
 import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import {
@@ -233,6 +233,13 @@ interface RunTurnParams {
 export class AssistService {
   private readonly logger = new Logger(AssistService.name);
 
+  // SVC-PERF-006: buildAnthropicToolsManifest's result depends only on
+  // `surface` and is otherwise fully static (ASSIST_TOOLS + each tool's Zod
+  // schema never change at runtime) — memoize per surface for the service's
+  // lifetime instead of re-running z.toJSONSchema() for every tool on every
+  // dispatch-loop iteration (up to MAX_DISPATCH_LOOPS=16× per turn).
+  private readonly toolsManifestCache = new Map<AssistSurface, unknown[]>();
+
   constructor(
     @InjectRepository(AssistConversation) private readonly convRepo: Repository<AssistConversation>,
     @InjectRepository(AssistConversation, 'read') private readonly convRepoRead: Repository<AssistConversation>,
@@ -442,6 +449,48 @@ export class AssistService {
   }
 
   /**
+   * SVC-PERF-005: bounded history load for the TURN paths (sendUserMessage /
+   * sendOrgUserMessage). The fetched rows here are consumed ONLY by
+   * AssistCompactionService.maybeCompact, which itself only ever reads
+   * messages AT/AFTER conv.summarizedThroughMessageId (verbatimWindow) —
+   * everything strictly before that pointer is already folded into
+   * conv.summary and is never read again for the rest of the turn. Loading
+   * the full O(n) history on every single turn of a long-lived conversation
+   * was therefore pure waste past the first compaction. Falls back to the
+   * full history when there is no pointer yet (first COMPACT_TRIGGER turns)
+   * or the pointer row can't be found (matches verbatimWindow's own
+   * pointer-not-found -> all fallback) so behavior is identical to the
+   * unbounded query in every case — only the amount of data loaded changes.
+   *
+   * NOT used by loadConversation/loadOrgConversation (the read-only panel-open
+   * GETs) — those return the full transcript to the client for display, which
+   * is a response-CONTRACT concern (would need real pagination, coordinated
+   * with the web client), not an internal compaction-input optimization.
+   */
+  private async loadMessagesForTurn(conv: AssistConversation, orgId: string): Promise<AssistMessage[]> {
+    if (!conv.summarizedThroughMessageId) {
+      return this.msgRepoRead.find({
+        where: { conversationId: conv.id, organizationId: orgId },
+        order: { createdAt: 'ASC' },
+      });
+    }
+    const pointer = await this.msgRepoRead.findOne({
+      where: { id: conv.summarizedThroughMessageId, conversationId: conv.id, organizationId: orgId },
+      select: { createdAt: true },
+    });
+    if (!pointer) {
+      return this.msgRepoRead.find({
+        where: { conversationId: conv.id, organizationId: orgId },
+        order: { createdAt: 'ASC' },
+      });
+    }
+    return this.msgRepoRead.find({
+      where: { conversationId: conv.id, organizationId: orgId, createdAt: MoreThanOrEqual(pointer.createdAt) },
+      order: { createdAt: 'ASC' },
+    });
+  }
+
+  /**
    * O4 — ORG analogue of sendUserMessage. Drives a single non-flow-scoped org
    * turn: it resolves the ORG conversation (no flow, no working graph), attaches
    * the 'org' tool manifest, builds the org system prompt, and shares the entire
@@ -469,10 +518,7 @@ export class AssistService {
 
     // Load history from the read replica; defensively merge the just-persisted
     // row in case the replica hasn't caught up (same lag guard as the flow path).
-    const dbMessages = await this.msgRepoRead.find({
-      where: { conversationId: conv.id, organizationId: orgId },
-      order: { createdAt: 'ASC' },
-    });
+    const dbMessages = await this.loadMessagesForTurn(conv, orgId);
     const allMsgs = dbMessages.some((m) => m.id === persistedUserMessage.id) ? dbMessages : [...dbMessages, persistedUserMessage];
 
     const resolved = await this.resolveOrThrow(orgId, actorUserId);
@@ -568,10 +614,7 @@ export class AssistService {
     // just-persisted user/tool message in case the replica hasn't caught up.
     // Without this guard, replica lag would drop the latest turn from the
     // LLM context and the model would respond to stale history.
-    const dbMessages = await this.msgRepoRead.find({
-      where: { conversationId: conv.id, organizationId: orgId },
-      order: { createdAt: 'ASC' },
-    });
+    const dbMessages = await this.loadMessagesForTurn(conv, orgId);
     const allMsgs = dbMessages.some((m) => m.id === persistedUserMessage.id) ? dbMessages : [...dbMessages, persistedUserMessage];
 
     this.logger.log(`sendUserMessage: resolving assist config for org=${orgId}`);
@@ -1789,11 +1832,15 @@ export class AssistService {
   }
 
   private buildAnthropicToolsManifest(surface: AssistSurface): unknown[] {
-    return ASSIST_TOOLS.filter((t) => t.surfaces.includes(surface)).map((t: AssistToolDefinition) => ({
+    const cached = this.toolsManifestCache.get(surface);
+    if (cached) return cached;
+    const manifest = ASSIST_TOOLS.filter((t) => t.surfaces.includes(surface)).map((t: AssistToolDefinition) => ({
       name: t.name,
       description: t.description,
       input_schema: this.zodToJsonSchema(t.inputSchema),
     }));
+    this.toolsManifestCache.set(surface, manifest);
+    return manifest;
   }
 
   /**
