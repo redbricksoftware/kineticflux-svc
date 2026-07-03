@@ -1,8 +1,15 @@
 /**
  * E2e test: StepTraceFlushService against real Postgres + real Redis.
  *
- * S3 assertions require LocalStack (KF_S3_BUCKET env var). They are skipped
- * cleanly when KF_S3_* env vars are not set, per plan Task 17.
+ * SVC-TEST-010: the S3 PutObject call is stubbed via an overridden
+ * S3ArtifactStore provider rather than requiring a live S3/LocalStack target,
+ * so the positive path (JSONL flush -> run_artifacts row -> Redis XDEL) runs
+ * unconditionally in CI instead of being gated on KF_S3_BUCKET (which the CI
+ * e2e job never sets, so the positive path was previously skipped in every
+ * run). Everything except the literal S3 network call is real: Postgres,
+ * Redis, the consumer, and RunArtifactService. S3ArtifactStore's own upload()
+ * mechanics (PutObjectCommand construction, timeouts) are covered separately
+ * by s3-artifact-store.service.spec.ts.
  *
  * Per memory feedback_jest-db-name-import-time: both NODE_ENV=test AND
  * DB_NAME=kineticflux_svc_test must be set in the env, not in beforeAll.
@@ -19,9 +26,10 @@ import { AppModule } from '../../src/app.module.js';
 import { IB_REDIS_CLIENT } from '../../src/runEvents/services/runEvents.service.js';
 import { RUN_EVENTS_STREAM_KEY } from '../../src/runEvents/services/runEventsConsumer.service.js';
 import { RunEventsConsumerService } from '../../src/runEvents/services/runEventsConsumer.service.js';
+import { S3ArtifactStore, type S3UploadInput, type S3UploadResult } from '../../src/artifacts/services/s3-artifact-store.service.js';
 import { seedOrgAndFlow, deleteSeededOrg } from '../helpers/seedFixtures.js';
 
-const S3_AVAILABLE = !!process.env.KF_S3_BUCKET;
+const FAKE_S3_BUCKET = 'e2e-fake-step-trace-bucket';
 
 describe('StepTraceFlushService e2e', () => {
   let app: INestApplication;
@@ -29,11 +37,17 @@ describe('StepTraceFlushService e2e', () => {
   let redis: Redis;
   let consumer: RunEventsConsumerService;
   let artifactRepo: Repository<RunArtifact>;
+  let s3UploadMock: jest.Mock<Promise<S3UploadResult>, [S3UploadInput]>;
 
   beforeAll(async () => {
+    s3UploadMock = jest.fn((input: S3UploadInput) => Promise.resolve({ bucket: FAKE_S3_BUCKET, key: input.key, region: 'us-east-1' }));
+
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      .overrideProvider(S3ArtifactStore)
+      .useValue({ upload: s3UploadMock, isConfigured: () => true, onModuleDestroy: () => undefined })
+      .compile();
 
     app = moduleRef.createNestApplication();
     await app.init();
@@ -67,10 +81,11 @@ describe('StepTraceFlushService e2e', () => {
     );
   }
 
-  (S3_AVAILABLE ? it : it.skip)('flushes JSONL artifact when run-finished fires for a run with content events', async () => {
+  it('flushes JSONL artifact when run-finished fires for a run with content events', async () => {
     const { org, flow } = await seedOrgAndFlow(ds);
     const run = await seedFlowRun(org.organizationId, flow.flowId);
     const runId = run.flowRunId;
+    s3UploadMock.mockClear();
 
     try {
       // 1. Seed 3 content events into the shared Redis stream
@@ -141,6 +156,15 @@ describe('StepTraceFlushService e2e', () => {
       // Verify JSONL body contains all 3 events (check sizeBytes > 0)
       expect(Number(row!.sizeBytes)).toBeGreaterThan(0);
 
+      // Assert the S3 upload was invoked with the expected key + all 3 events
+      // serialized into the JSONL body (the mocked boundary — see file header).
+      expect(s3UploadMock).toHaveBeenCalledTimes(1);
+      const uploadCall = s3UploadMock.mock.calls[0][0];
+      expect(uploadCall.key).toBe(`step-traces/${org.organizationId}/${runId}/steps.jsonl`);
+      expect(uploadCall.mimeType).toBe('application/x-ndjson');
+      const jsonlLines = uploadCall.body.toString('utf8').split('\n');
+      expect(jsonlLines).toHaveLength(3);
+
       // 4. Assert Redis stream's content events for this run were XDEL'd
       const remaining = await (redis.xrange(RUN_EVENTS_STREAM_KEY, '-', '+') as Promise<Array<[string, string[]]>>);
       const contentRemaining = remaining.filter(([, fs]) => {
@@ -162,11 +186,6 @@ describe('StepTraceFlushService e2e', () => {
       // Clean up the Redis stream entries we added (best-effort)
       await redis.del(RUN_EVENTS_STREAM_KEY).catch(() => {});
     }
-  });
-
-  it.skip('skipped: S3 not configured (set KF_S3_BUCKET to enable)', () => {
-    // This serves as documentation that S3 e2e requires KF_S3_* env vars.
-    // The test above is already guarded by the S3_AVAILABLE conditional.
   });
 
   it('StepTraceFlushService no-ops cleanly on runs with zero content events', async () => {
