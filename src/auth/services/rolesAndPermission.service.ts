@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { BulkSetRolePermissionsDTO, CreateRoleDTO, Permission, Role, RoleMembership, RolePermission, UpdateRoleDTO } from '@kineticflux/shared-dto';
+import { BulkSetRolePermissionsDTO, CreateRoleDTO, Permission, Role, RoleMembership, RolePermission, UpdateRoleDTO, User } from '@kineticflux/shared-dto';
 import { DataSource, In, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
@@ -123,6 +123,25 @@ export class RolesAndPermissionService {
             permission: { permissionId: pid },
           })),
         );
+      }
+
+      // SVC-SEC-001: access tokens bake in userPermissions at mint time and are
+      // evaluated solely from that JWT snapshot (accessToken.strategy.ts /
+      // PermissionsRESTGuard) — this method previously never bumped tokenVersion,
+      // so every user holding this role kept passing permission checks for up
+      // to the access-token TTL after an admin revoked a permission. Bump
+      // tokenVersion for every currently-active member of this role in the SAME
+      // transaction the permission rows change, so outstanding access tokens
+      // are rejected on the user's NEXT request (they re-derive permissions via
+      // /auth/refresh_token). Mirrors membership.service.ts's revocation
+      // discipline (H1/W3/W14) for role-change/deactivation.
+      const activeMembers = await mgr.find(RoleMembership, {
+        where: { roleId, isActive: true },
+        select: { userId: true },
+      });
+      if (activeMembers.length > 0) {
+        const userIds = [...new Set(activeMembers.map((m) => m.userId))];
+        await mgr.increment(User, { userId: In(userIds) }, 'tokenVersion', 1);
       }
     });
 

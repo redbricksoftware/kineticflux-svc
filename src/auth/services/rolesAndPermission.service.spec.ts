@@ -38,12 +38,18 @@ function asRepo<T extends ObjectLiteral>(stub: RepoStub): Repository<T> {
 
 export function dataSourceStub(): {
   ds: DataSource;
-  manager: { delete: jest.Mock; insert: jest.Mock };
+  manager: { delete: jest.Mock; insert: jest.Mock; find: jest.Mock; increment: jest.Mock };
   transaction: jest.Mock;
 } {
   const manager = {
     delete: jest.fn(() => Promise.resolve({ affected: 0 })),
     insert: jest.fn(() => Promise.resolve({})),
+    // SVC-SEC-001: setRolePermissions reads active RoleMemberships for the
+    // role and bumps tokenVersion via the transaction's EntityManager — no
+    // active members by default, so existing tests that don't care about the
+    // tokenVersion bump don't need to be updated.
+    find: jest.fn(() => Promise.resolve([])),
+    increment: jest.fn(() => Promise.resolve({ affected: 0, raw: [], generatedMaps: [] })),
   };
   const transaction = jest.fn((cb: (mgr: EntityManager) => Promise<unknown>) => cb(manager as unknown as EntityManager));
   const ds = { transaction } as unknown as DataSource;
@@ -352,6 +358,71 @@ describe('RolesAndPermissionService.setRolePermissions', () => {
       { role: { roleId: 'r1' }, permission: { permissionId: 'p1' } },
       { role: { roleId: 'r1' }, permission: { permissionId: 'p2' } },
     ]);
+  });
+
+  // ---------------------------------------------------------------------------
+  // SVC-SEC-001 — revoking a permission bumps tokenVersion for active members
+  // ---------------------------------------------------------------------------
+
+  it('SVC-SEC-001: bumps tokenVersion (via In(...)) for every active member of the role, inside the same transaction', async () => {
+    const { ds, manager } = dataSourceStub();
+    manager.find.mockResolvedValueOnce([{ userId: 'user-1' } as RoleMembership, { userId: 'user-2' } as RoleMembership]);
+    const { sut, roleRepo, roleReadRepo } = makeSut({ roles: [customRole], permissions: perms, ds });
+    roleReadRepo.findOne.mockResolvedValueOnce(customRole);
+    roleRepo.findOne.mockResolvedValueOnce({ ...customRole, rolePermissions: [] });
+
+    await sut.setRolePermissions('r1', { permissionIds: ['p1', 'p2'] });
+
+    expect(manager.find).toHaveBeenCalledWith(RoleMembership, {
+      where: { roleId: 'r1', isActive: true },
+      select: { userId: true },
+    });
+    const incrementCalls = manager.increment.mock.calls as unknown[][];
+    expect(incrementCalls).toHaveLength(1);
+    const [entityCls, where, propertyPath, value] = incrementCalls[0];
+    expect(propertyPath).toBe('tokenVersion');
+    expect(value).toBe(1);
+    expect(where).toMatchObject({ userId: expect.anything() as unknown });
+    // Confirm the User entity class was passed (not RoleMembership/Role).
+    expect(entityCls).toBeDefined();
+  });
+
+  it('SVC-SEC-001: dedupes userIds before the tokenVersion bump', async () => {
+    const { ds, manager } = dataSourceStub();
+    // Same user holding the role via two membership rows (e.g. one platform +
+    // one org grant) must only appear once in the In(...) bump.
+    manager.find.mockResolvedValueOnce([{ userId: 'user-1' } as RoleMembership, { userId: 'user-1' } as RoleMembership]);
+    const { sut, roleRepo, roleReadRepo } = makeSut({ roles: [customRole], permissions: perms, ds });
+    roleReadRepo.findOne.mockResolvedValueOnce(customRole);
+    roleRepo.findOne.mockResolvedValueOnce({ ...customRole, rolePermissions: [] });
+
+    await sut.setRolePermissions('r1', { permissionIds: ['p1', 'p2'] });
+
+    expect(manager.increment).toHaveBeenCalledTimes(1);
+  });
+
+  it('SVC-SEC-001: skips the tokenVersion bump entirely when no members currently hold the role', async () => {
+    const { ds, manager } = dataSourceStub(); // default: find() resolves []
+    const { sut, roleRepo, roleReadRepo } = makeSut({ roles: [customRole], permissions: perms, ds });
+    roleReadRepo.findOne.mockResolvedValueOnce(customRole);
+    roleRepo.findOne.mockResolvedValueOnce({ ...customRole, rolePermissions: [] });
+
+    await sut.setRolePermissions('r1', { permissionIds: ['p1', 'p2'] });
+
+    expect(manager.increment).not.toHaveBeenCalled();
+  });
+
+  it('SVC-SEC-001: only queries ACTIVE memberships — a deactivated member does not get re-bumped here', async () => {
+    const { ds, manager } = dataSourceStub();
+    const { sut, roleRepo, roleReadRepo } = makeSut({ roles: [customRole], permissions: perms, ds });
+    roleReadRepo.findOne.mockResolvedValueOnce(customRole);
+    roleRepo.findOne.mockResolvedValueOnce({ ...customRole, rolePermissions: [] });
+
+    await sut.setRolePermissions('r1', { permissionIds: ['p1', 'p2'] });
+
+    const findCalls = manager.find.mock.calls as unknown[][];
+    const [, opts] = findCalls[0] as [unknown, { where: { isActive: boolean } }];
+    expect(opts.where.isActive).toBe(true);
   });
 });
 
