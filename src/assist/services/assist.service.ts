@@ -310,7 +310,7 @@ export class AssistService {
     const tplCtx = await this.flowTemplateContext.buildContext(orgId, flowId, this.flowsService, this.templatesService);
     const greetingText = this.composeGreeting(tplCtx);
     const blocks: AssistMessageBlock[] = [{ kind: 'text', text: greetingText }];
-    const saved = await this.msgRepo.save({
+    const msg = await this.msgRepo.save({
       id: uuidv7(),
       conversationId: conv.id,
       organizationId: orgId,
@@ -323,7 +323,6 @@ export class AssistService {
       costUsd: null,
       modelId: null,
     } as Partial<AssistMessage>);
-    const msg = saved;
     await this.convRepo.save({ ...conv, greeted: true } as AssistConversation);
     this.events.emit(ASSIST_EVENTS.MESSAGE_CREATED, {
       messageId: msg.id,
@@ -399,7 +398,7 @@ export class AssistService {
     }
     const greetingText = 'Hi! I can help across all your flows — find runs that failed, re-run or publish a flow, or start building a new one. What do you need?';
     const blocks: AssistMessageBlock[] = [{ kind: 'text', text: greetingText }];
-    const saved = await this.msgRepo.save({
+    const msg = await this.msgRepo.save({
       id: uuidv7(),
       conversationId: conv.id,
       organizationId: orgId,
@@ -412,7 +411,6 @@ export class AssistService {
       costUsd: null,
       modelId: null,
     } as Partial<AssistMessage>);
-    const msg = saved;
     await this.convRepo.save({ ...conv, greeted: true } as AssistConversation);
     this.events.emit(ASSIST_EVENTS.MESSAGE_CREATED, {
       messageId: msg.id,

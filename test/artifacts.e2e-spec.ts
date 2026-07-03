@@ -7,16 +7,12 @@
  *   GET  /organizations/:orgId/artifacts/:runArtifactId   (FLOW_READ)
  *   DELETE /organizations/:orgId/artifacts/:runArtifactId (FLOW_EDIT)
  *
- * These tests require a running Postgres DB. They are marked with
- * `@skip-in-ci` by convention (the data-model smoke test pattern used
- * elsewhere in this suite). The CI pipeline skips tests that require DB.
+ * These tests run against a real Postgres test DB, provisioned by the e2e gate
+ * (NODE_ENV=test + DB_NAME/DB_READ_NAME; see package.json `test:e2e`). The suite
+ * below exercises the full HTTP surface end-to-end (auth, RBAC, cross-org
+ * isolation) rather than being skipped.
  *
  * See: meta/docs/superpowers/specs/2026-05-08-artifact-storage-design.md §16
- *
- * NOTE: Full integration tests requiring a live DB are skipped here (same
- * policy as runs-data-model.smoke.spec.ts). The unit tests cover all
- * business logic. E2E tests would be wired up with TestContainers in a
- * follow-up task.
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http';

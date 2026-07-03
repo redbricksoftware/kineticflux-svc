@@ -1,6 +1,6 @@
 /**
  * Event names emitted by ComponentAIMetadataService.
- * Single-segment <feature>.<action> per KFEventEmitterV2 regex /^[a-z]+\.[a-z]+$/.
+ * <feature>.<action> per KFEventEmitterV2's EVENT_NAME_REGEX naming rule.
  * Future audit-log + AI-Builder cache-invalidation hooks will subscribe here.
  */
 import { ComponentAIMetadataSourceENUM } from '@kineticflux/shared-dto';

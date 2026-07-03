@@ -9,7 +9,7 @@ import { AssistMessage } from '../entities/assist-message.entity.js';
 
 /**
  * Frontend-direct secret intake. Plaintext arrives over an explicitly
- * non-logged channel — svc uses NestJS's default Logger which never auto-logs
+ * non-logged channel — svc uses @kineticflux/logger, which never auto-logs
  * request bodies — is encrypted at rest by SecretRefsService / Vault, and
  * only the resolved `variableName` (e.g. `KF_VAR_*`) flows back to the caller.
  * The plaintext is NEVER logged, returned, or sent to the LLM. If a request-
