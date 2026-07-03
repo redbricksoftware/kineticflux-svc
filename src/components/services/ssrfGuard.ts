@@ -49,8 +49,9 @@
 
 import { isIP } from 'node:net';
 import { lookup } from 'node:dns/promises';
-import { Agent } from 'undici';
+import type { Agent } from 'undici';
 import { isBlockedIp as isBlockedIpSharedDto } from '@kineticflux/shared-dto/network';
+import { buildPinnedAgent, resolveAllAddresses } from '../../shared/network/fetchPinned.js';
 
 // ---------------------------------------------------------------------------
 // Error types
@@ -241,16 +242,15 @@ export async function ssrfFetch(url: string, opts: SsrfFetchOptions): Promise<Re
     }
     resolvedAddresses = [{ address: singleIp, family: isIP(singleIp) || 4 }];
   } else {
-    // Production path (A): resolve ALL records once, validate all.
-    let records: Array<{ address: string; family: number }>;
+    // Production path (A): resolve ALL records once, validate all. Shares the
+    // exact one-shot DNS-resolution step with fetchPinned (SVC-QUAL-002) — the
+    // single-lookup contract is what closes the DNS-rebinding TOCTOU.
     try {
-      records = await lookup(hostname, { all: true });
+      resolvedAddresses = await resolveAllAddresses(hostname);
     } catch {
       // Fail closed — unresolvable host is treated the same as a blocked IP.
       throw new BlockedIpError(hostname);
     }
-    if (records.length === 0) throw new BlockedIpError(hostname);
-    resolvedAddresses = records;
   }
 
   // Check every resolved address against the denylist. Block if ANY is private
@@ -281,15 +281,9 @@ export async function ssrfFetch(url: string, opts: SsrfFetchOptions): Promise<Re
     // Path B: test-injected mock, no undici Agent needed.
     fetchImpl = opts.fetchImpl;
   } else {
-    // Path A: pin the connection via a custom undici Agent.
-    pinnedAgent = new Agent({
-      connect: {
-        lookup(_hostname, _options, cb) {
-          // Return the already-validated set, ignoring the system resolver entirely.
-          cb(null, pinnedAddresses);
-        },
-      },
-    });
+    // Path A: pin the connection via the shared pinned-Agent builder
+    // (SVC-QUAL-002 — same construction fetchPinned uses, not re-implemented here).
+    pinnedAgent = buildPinnedAgent(pinnedAddresses);
     fetchImpl = fetch;
   }
 

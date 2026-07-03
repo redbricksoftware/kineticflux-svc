@@ -60,6 +60,26 @@ interface PinnedTarget {
 }
 
 /**
+ * Resolve every A/AAAA record for `hostname` in a single DNS lookup (`all: true`).
+ * Exported so other DNS-pinning SSRF guards (`components/services/ssrfGuard.ts`)
+ * share the exact same one-shot resolution step instead of re-implementing it
+ * (SVC-QUAL-002) — resolving exactly once is what closes the DNS-rebinding
+ * TOCTOU that `isBlockedIp` + a pinned Agent then guard against. Throws a plain
+ * `Error` when the name is unresolvable or returns zero records (fail closed);
+ * callers map that to their own error taxonomy.
+ */
+export async function resolveAllAddresses(hostname: string): Promise<Array<{ address: string; family: number }>> {
+  let results: Array<{ address: string; family: number }>;
+  try {
+    results = await dnsLookup(hostname, { all: true });
+  } catch {
+    throw new Error(`DNS resolution failed for ${hostname}`);
+  }
+  if (results.length === 0) throw new Error(`DNS resolution returned no records for ${hostname}`);
+  return results;
+}
+
+/**
  * Resolve + validate a URL once, returning the validated addresses to pin to.
  * Exported for unit testing the validation logic in isolation. Throws on any
  * policy violation (blocked scheme, userinfo, loopback hostname, blocked IP,
@@ -96,12 +116,11 @@ export async function resolveAndValidatePinnedTarget(rawUrl: string, field = 'ur
   // mixed records), and pin the connection to exactly these validated addresses.
   let results: Array<{ address: string; family: number }>;
   try {
-    results = await dnsLookup(normalized, { all: true });
+    results = await resolveAllAddresses(normalized);
   } catch {
     // Fail closed in the same generic shape (don't leak DNS existence).
     throw new SsrfPolicyError(`${field}: host not allowed`);
   }
-  if (results.length === 0) throw new SsrfPolicyError(`${field}: host not allowed`);
   for (const { address } of results) {
     if (isBlockedIp(address)) throw new SsrfPolicyError(`${field}: host not allowed`);
   }
@@ -111,9 +130,11 @@ export async function resolveAndValidatePinnedTarget(rawUrl: string, field = 'ur
 /**
  * Build an undici `Agent` whose connector resolves to a FIXED set of pre-validated
  * addresses, ignoring the system resolver. This is the mechanism that prevents a
- * second (unvalidated) DNS lookup at connection time.
+ * second (unvalidated) DNS lookup at connection time. Exported so other DNS-pinning
+ * SSRF guards (`components/services/ssrfGuard.ts`) share this exact construction
+ * instead of re-implementing it (SVC-QUAL-002).
  */
-function buildPinnedAgent(addresses: ReadonlyArray<{ address: string; family: number }>): Agent {
+export function buildPinnedAgent(addresses: ReadonlyArray<{ address: string; family: number }>): Agent {
   return new Agent({
     connect: {
       lookup(_hostname, _options, cb) {
