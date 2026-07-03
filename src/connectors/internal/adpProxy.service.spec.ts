@@ -132,8 +132,77 @@ function makeHttpsMockImpl(statusCode: number, body: string | null, errorOnReque
           }, 0).unref();
         }, 0).unref();
       },
-      destroy: (_err?: Error) => {
-        /* abort */
+      destroy: (err?: Error) => {
+        // Match real Node.js http.ClientRequest#destroy(err): destroying with
+        // an Error emits 'error' on the request (asynchronously) — needed for
+        // the response-size-cap test below, which relies on mtlsRequest's
+        // req.on('error', ...) handler to reject the promise after it calls
+        // req.destroy(new Error(...)) from inside the 'data' handler.
+        if (err) {
+          setTimeout(() => {
+            for (const h of errCbs) h(err);
+          }, 0).unref();
+        }
+      },
+    };
+
+    return reqObj;
+  };
+}
+
+/**
+ * Build a factory that simulates an HTTPS response streamed as multiple
+ * chunks — used to drive mtlsRequest's response-size-cap enforcement, which
+ * only trips once accumulated bytes across potentially many 'data' events
+ * exceed ADP_RESPONSE_MAX_BYTES. Unlike makeHttpsMockImpl (single Buffer),
+ * this emits `chunks` sequentially and stops (deliberately never emits 'end')
+ * once destroy() has been called with an error — mirroring how a real
+ * aborted response stream never reaches its natural end.
+ */
+function makeChunkedHttpsMockImpl(statusCode: number, chunks: Buffer[]) {
+  return (_opts: unknown, cb: RequestCb): ReqObj => {
+    const responseCbs: Record<string, ((...args: unknown[]) => void)[]> = {};
+    const errCbs: ((...args: unknown[]) => void)[] = [];
+    let destroyed = false;
+
+    const res = {
+      statusCode,
+      on: (event: string, handler: (...args: unknown[]) => void) => {
+        responseCbs[event] ??= [];
+        responseCbs[event].push(handler);
+      },
+    };
+
+    const reqObj: ReqObj = {
+      on: (event: string, handler: (...args: unknown[]) => void) => {
+        if (event === 'error') errCbs.push(handler);
+      },
+      write: (_data: Buffer) => {
+        /* no-op */
+      },
+      end: () => {
+        setTimeout(() => {
+          cb(res);
+          setTimeout(() => {
+            for (const chunk of chunks) {
+              if (destroyed) break;
+              for (const h of responseCbs['data'] ?? []) h(chunk);
+            }
+            // Only emit 'end' if we streamed every chunk without being
+            // destroyed mid-stream (i.e. the cap was never tripped).
+            if (!destroyed) {
+              for (const h of responseCbs['end'] ?? []) h();
+            }
+          }, 0).unref();
+        }, 0).unref();
+      },
+      destroy: (err?: Error) => {
+        destroyed = true;
+        if (err) {
+          setTimeout(() => {
+            for (const h of errCbs) h(err);
+          }, 0).unref();
+        }
       },
     };
 
@@ -471,14 +540,54 @@ describe('AdpProxyService', () => {
   // ── Response size cap ───────────────────────────────────────────────────────
 
   describe('response size cap', () => {
-    it('rejects oversized responses with a descriptive error', async () => {
-      // The size cap (10 MB) is enforced inside mtlsRequest itself. We simulate
-      // it by making the resource response send more than 10 MB. However, because
-      // the mock drives real event emitters, the simplest reliable test is to check
-      // that the exported constant is 10 MB — the actual cap is tested via the
-      // integration / manual test path.
+    it('exports the documented 10 MB constant', async () => {
       const { ADP_RESPONSE_MAX_BYTES } = await import('./adpProxy.service.js');
       expect(ADP_RESPONSE_MAX_BYTES).toBe(10 * 1024 * 1024);
+    });
+
+    // SVC-TEST-004: exercises the ACTUAL byte-accumulation + req.destroy()
+    // enforcement inside mtlsRequest (adpProxy.service.ts:175-180), not just
+    // the exported constant — closing the gap where a regression in that
+    // logic (e.g. the byte counter or destroy() call removed) would keep
+    // every other test green while the DoS protection silently disappeared.
+    it('aborts the request once accumulated response bytes exceed the cap', async () => {
+      const { ADP_RESPONSE_MAX_BYTES } = await import('./adpProxy.service.js');
+
+      const CHUNK_SIZE = 4 * 1024 * 1024; // 4 MB
+      // Three 4 MB chunks = 12 MB total, crossing the 10 MB cap partway
+      // through the third chunk — mirrors a real large/hostile response
+      // streamed over multiple TCP reads rather than one giant buffer.
+      const chunks = [Buffer.alloc(CHUNK_SIZE, 'a'), Buffer.alloc(CHUNK_SIZE, 'b'), Buffer.alloc(CHUNK_SIZE, 'c')];
+      expect(chunks.reduce((sum, c) => sum + c.length, 0)).toBeGreaterThan(ADP_RESPONSE_MAX_BYTES);
+
+      requestMock.mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok-abc', expires_in: 3600 }))).mockImplementationOnce(makeChunkedHttpsMockImpl(200, chunks));
+
+      const deps = buildDeps();
+      const svc = buildService(deps);
+
+      let caught: Error | null = null;
+      try {
+        await svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec());
+      } catch (e) {
+        caught = e as Error;
+      }
+
+      expect(caught).not.toBeNull();
+      expect(caught!.message).toContain(`${ADP_RESPONSE_MAX_BYTES}`);
+      expect(caught!.message).toMatch(/byte limit/i);
+    });
+
+    it('does NOT abort a response that stays within the cap', async () => {
+      const smallBody = JSON.stringify({ workers: [{ id: '1' }] });
+      requestMock.mockImplementationOnce(makeHttpsMockImpl(200, JSON.stringify({ access_token: 'tok-abc', expires_in: 3600 }))).mockImplementationOnce(makeChunkedHttpsMockImpl(200, [Buffer.from(smallBody)]));
+
+      const deps = buildDeps();
+      const svc = buildService(deps);
+
+      const result = await svc.executeForRun(INSTANCE_ID, RUN_ID, makeSpec());
+
+      expect(result.statusCode).toBe(200);
+      expect(result.body).toEqual({ workers: [{ id: '1' }] });
     });
   });
 });
