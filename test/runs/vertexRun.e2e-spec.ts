@@ -1,5 +1,6 @@
 import { JwtService } from '@nestjs/jwt';
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { INestApplication } from '@nestjs/common';
+import { prodValidationPipe } from '../helpers/validationPipe.js';
 import { Test } from '@nestjs/testing';
 import { FlowRun } from '@kineticflux/shared-dto';
 import { defaultRegistry } from '@kineticflux/runner';
@@ -35,7 +36,7 @@ describe('POST /organizations/:orgId/flows/:flowId/vertices/:vertexId/run (e2e)'
       imports: [AppModule],
     }).compile();
     app = moduleRef.createNestApplication();
-    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    app.useGlobalPipes(prodValidationPipe());
     await app.init();
     jwt = app.get(JwtService);
     ds = app.get(DataSource);

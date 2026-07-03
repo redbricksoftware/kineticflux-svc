@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { INestApplication } from '@nestjs/common';
+import { prodValidationPipe } from '../helpers/validationPipe.js';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource, type QueryDeepPartialEntity } from 'typeorm';
@@ -109,7 +110,7 @@ describe('Credential lifecycle e2e — ADP create → test → save → assign �
       .compile();
 
     app = moduleRef.createNestApplication({ bodyParser: false });
-    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    app.useGlobalPipes(prodValidationPipe());
     // Install rawBody capture so InternalRunnerGuard can verify the v2 HMAC
     // body-binding on the worker's POST /internal/connector-instances/:id/adp-request
     // calls (steps 5+6) — mirrors internal-run-terminal.e2e-spec.ts. Nest's default

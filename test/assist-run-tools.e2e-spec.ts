@@ -18,6 +18,7 @@
 import { INestApplication } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
+import { prodValidationPipe } from './helpers/validationPipe.js';
 import { DataSource } from 'typeorm';
 import { FlowRun, PermissionENUM, RoleENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
@@ -105,6 +106,7 @@ describe('Assist run-control tools — real-DB (e2e)', () => {
       .compile();
 
     app = module.createNestApplication();
+    app.useGlobalPipes(prodValidationPipe());
     await app.init();
 
     ds = module.get(DataSource);

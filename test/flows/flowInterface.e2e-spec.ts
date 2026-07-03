@@ -1,4 +1,5 @@
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { INestApplication } from '@nestjs/common';
+import { prodValidationPipe } from '../helpers/validationPipe.js';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
@@ -120,7 +121,7 @@ describe('GET /interface compute-on-save live path (R-C4) (e2e)', () => {
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = moduleRef.createNestApplication();
-    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    app.useGlobalPipes(prodValidationPipe());
     app.useGlobalFilters(new GlobalExceptionFilter());
     await app.init();
 
@@ -195,7 +196,7 @@ describe('GET /organizations/:orgId/flows/:flowId/interface (e2e)', () => {
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = moduleRef.createNestApplication();
-    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    app.useGlobalPipes(prodValidationPipe());
     app.useGlobalFilters(new GlobalExceptionFilter());
     await app.init();
 

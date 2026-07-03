@@ -1,5 +1,6 @@
 import { JwtService } from '@nestjs/jwt';
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { INestApplication } from '@nestjs/common';
+import { prodValidationPipe } from '../helpers/validationPipe.js';
 import { Test } from '@nestjs/testing';
 import { FlowRun, FlowRunVertexResult, PermissionENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
@@ -54,7 +55,7 @@ describe('FlowRunVertexResults endpoints (e2e)', () => {
     }).compile();
 
     app = moduleRef.createNestApplication();
-    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    app.useGlobalPipes(prodValidationPipe());
     await app.init();
 
     jwt = app.get(JwtService);

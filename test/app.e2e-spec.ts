@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { prodValidationPipe } from './helpers/validationPipe.js';
 import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { AppModule } from './../src/app.module.js';
@@ -13,6 +14,7 @@ describe('AppController (e2e)', () => {
     }).compile();
 
     app = moduleFixture.createNestApplication();
+    app.useGlobalPipes(prodValidationPipe());
     await app.init();
   });
 

@@ -1,6 +1,7 @@
 import { INestApplication } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
+import { prodValidationPipe } from '../helpers/validationPipe.js';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { FlowSecretBinding, InputTypeENUM, PermissionENUM, RoleENUM, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
@@ -43,6 +44,7 @@ describe('PATCH /organizations/:orgId/flows/:flowId (e2e)', () => {
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = module.createNestApplication();
+    app.useGlobalPipes(prodValidationPipe());
     await app.init();
     ds = module.get(DataSource);
     jwt = module.get(JwtService);

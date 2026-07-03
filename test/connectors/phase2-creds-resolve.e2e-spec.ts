@@ -17,7 +17,8 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { INestApplication } from '@nestjs/common';
+import { prodValidationPipe } from '../helpers/validationPipe.js';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
@@ -71,7 +72,7 @@ describeVault('XC-secrets-F1: Phase-2 vault connector credential resolution (e2e
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
 
     app = moduleRef.createNestApplication({ bodyParser: false });
-    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    app.useGlobalPipes(prodValidationPipe());
     // Install rawBody capture so InternalRunnerGuard can verify the v2 HMAC body-binding.
     const captureRawBody = (req: IncomingMessage & { rawBody?: Buffer }, _res: ServerResponse, buf: Buffer): void => {
       req.rawBody = Buffer.from(buf);
@@ -237,7 +238,7 @@ describeVault('XC-secrets-F1 Suite B: Assist org-key Phase-2 resolve (e2e)', () 
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = moduleRef.createNestApplication({ bodyParser: false });
-    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    app.useGlobalPipes(prodValidationPipe());
     const captureRawBody = (req: IncomingMessage & { rawBody?: Buffer }, _res: ServerResponse, buf: Buffer): void => {
       req.rawBody = Buffer.from(buf);
     };
@@ -375,7 +376,7 @@ describeVault('W0.12 Suite C: Phase-2 SecretRef write-back round-trips (e2e)', (
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = moduleRef.createNestApplication({ bodyParser: false });
-    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    app.useGlobalPipes(prodValidationPipe());
     const captureRawBody = (req: IncomingMessage & { rawBody?: Buffer }, _res: ServerResponse, buf: Buffer): void => {
       req.rawBody = Buffer.from(buf);
     };

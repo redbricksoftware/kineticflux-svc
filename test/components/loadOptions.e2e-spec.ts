@@ -10,6 +10,7 @@
 import { INestApplication } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
+import { prodValidationPipe } from '../helpers/validationPipe.js';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { PermissionENUM } from '@kineticflux/shared-dto';
@@ -32,6 +33,7 @@ describe('POST /organizations/:orgId/components/:componentName/inputs/:inputName
       imports: [AppModule],
     }).compile();
     app = module.createNestApplication();
+    app.useGlobalPipes(prodValidationPipe());
     await app.init();
     ds = module.get(DataSource);
     jwt = module.get(JwtService);

@@ -1,6 +1,7 @@
 import { INestApplication } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
+import { prodValidationPipe } from '../helpers/validationPipe.js';
 import { Permission, PermissionENUM, Role, RoleENUM, RoleMembership, RolePermission, User } from '@kineticflux/shared-dto';
 import type { ComponentAIMetadataRowDTO } from '@kineticflux/shared-dto';
 import { DataSource } from 'typeorm';
@@ -112,6 +113,7 @@ describe('/admin/component-ai-metadata (e2e)', () => {
   beforeAll(async () => {
     const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = module.createNestApplication();
+    app.useGlobalPipes(prodValidationPipe());
     await app.init();
     ds = module.get(DataSource);
     jwt = module.get(JwtService);
