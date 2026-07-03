@@ -100,16 +100,22 @@ export class FlowVersionController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Revert the flow to a prior published version',
-    description: "Repoints publishedVersionId at the given version and replaces the working draft with that version's graph. Emits flow.reverted. Requires FLOW_PUBLISH.",
+    description:
+      "Repoints publishedVersionId at the given version and replaces the working draft with that version's graph. Reconciles Trigger rows against the reverted graph (a vertex the revert removes is disabled) and emits flow.reverted. When the reverted graph reintroduces a webhook/schedule vertex with no existing Trigger row, the response includes a one-time `triggerSecrets` map keyed by vertexId — capture immediately, never returned again. Requires FLOW_PUBLISH.",
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id' })
   @ApiParam({ name: 'flowVersionId', type: String, format: 'uuid', description: 'Flow-version id to revert to' })
-  @ApiOkResponse({ type: Flow, description: 'The flow with the updated publishedVersionId pointer.' })
+  @ApiOkResponse({ type: Flow, description: 'The flow with the updated publishedVersionId pointer. `triggerSecrets` is omitted when the revert introduced no new trigger rows.' })
   @ApiNotFoundResponse({ description: 'Flow or version not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_PUBLISH)
   async revert(@Param('orgId', ParseUUIDPipe) organizationId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Param('flowVersionId', ParseUUIDPipe) flowVersionId: string, @CurrentUser() user: RequestUser) {
-    return this.flowService.revert(organizationId, flowId, flowVersionId, user.sub);
+    const { triggerSecrets, ...result } = await this.flowService.revert(organizationId, flowId, flowVersionId, user.sub);
+    if (triggerSecrets.length === 0) {
+      return result;
+    }
+    const triggerSecretsMap = Object.fromEntries(triggerSecrets.map((s) => [s.vertexId, { signingSecret: s.signingSecret, pollingSecret: s.pollingSecret }]));
+    return { ...result, triggerSecrets: triggerSecretsMap };
   }
 
   // ─── Lock / unlock ────────────────────────────────────────────────────────

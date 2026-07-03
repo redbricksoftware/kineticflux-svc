@@ -659,6 +659,60 @@ describe('FlowService.revert', () => {
 
     await expect(sut.revert(ORG, FLOW_ID, 'unknown-version', ACTOR)).rejects.toBeInstanceOf(NotFoundException);
   });
+
+  // ---------------------------------------------------------------------------
+  // SVC-BUG-003 — Trigger rows must reconcile against the reverted graph
+  // ---------------------------------------------------------------------------
+
+  it('SVC-BUG-003: reconciles Trigger rows against the reverted graph via triggerSync.rebuildForFlow (mirrors update())', async () => {
+    const flow = buildFlow({ publishedVersionId: PUB_VERSION_ID, draftVersionId: DRAFT_VERSION_ID });
+    const targetVersionId = 'old-version-id';
+    const revertedGraph: FlowGraph = { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
+    const targetVersion = buildVersion({ flowVersionId: targetVersionId, versionNumber: 1, data: revertedGraph });
+
+    const { sut, em, triggerSync } = build(flow);
+    em.findOne.mockImplementation((cls) => {
+      if (cls === FlowVersion) return Promise.resolve(targetVersion);
+      return Promise.resolve(flow);
+    });
+
+    await sut.revert(ORG, FLOW_ID, targetVersionId, ACTOR);
+
+    expect(triggerSync.rebuildForFlow).toHaveBeenCalledWith(expect.anything(), ORG, FLOW_ID, revertedGraph, ACTOR);
+  });
+
+  it('SVC-BUG-003: threads triggerSecrets from rebuildForFlow into the revert result (one-time reveal, mirrors update())', async () => {
+    const flow = buildFlow({ publishedVersionId: PUB_VERSION_ID, draftVersionId: DRAFT_VERSION_ID });
+    const targetVersionId = 'old-version-id';
+    const targetVersion = buildVersion({ flowVersionId: targetVersionId, versionNumber: 1 });
+
+    const { sut, em, triggerSync } = build(flow);
+    em.findOne.mockImplementation((cls) => {
+      if (cls === FlowVersion) return Promise.resolve(targetVersion);
+      return Promise.resolve(flow);
+    });
+    triggerSync.rebuildForFlow.mockResolvedValue([{ vertexId: 'v1', signingSecret: 'whsec_reveal_once' }]);
+
+    const result = await sut.revert(ORG, FLOW_ID, targetVersionId, ACTOR);
+
+    expect(result.triggerSecrets).toEqual([{ vertexId: 'v1', signingSecret: 'whsec_reveal_once' }]);
+  });
+
+  it('SVC-BUG-003: revert result carries an empty triggerSecrets array when no new trigger rows are introduced', async () => {
+    const flow = buildFlow({ publishedVersionId: PUB_VERSION_ID, draftVersionId: DRAFT_VERSION_ID });
+    const targetVersionId = 'old-version-id';
+    const targetVersion = buildVersion({ flowVersionId: targetVersionId, versionNumber: 1 });
+
+    const { sut, em } = build(flow);
+    em.findOne.mockImplementation((cls) => {
+      if (cls === FlowVersion) return Promise.resolve(targetVersion);
+      return Promise.resolve(flow);
+    });
+
+    const result = await sut.revert(ORG, FLOW_ID, targetVersionId, ACTOR);
+
+    expect(result.triggerSecrets).toEqual([]);
+  });
 });
 
 // ─── Existing tests (disable / enable / listForOrg) ──────────────────────────

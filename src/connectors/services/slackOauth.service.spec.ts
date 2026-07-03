@@ -1,6 +1,7 @@
 import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { Connector, ConnectorInstance, ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import { createHmac } from 'node:crypto';
+import type { DataSource } from 'typeorm';
 import { Repository } from 'typeorm';
 import type { Redis } from 'ioredis';
 import { SlackOauthService } from './slackOauth.service.js';
@@ -60,6 +61,7 @@ function build() {
 
   const secretRefService = {
     create: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id', name: 'Slack OAuth — Acme (T123)' }),
+    markInactive: jest.fn().mockResolvedValue(undefined),
   };
 
   const events = {
@@ -73,14 +75,26 @@ function build() {
     set: jest.fn().mockResolvedValue('OK'),
   };
 
+  // SVC-BUG-002: the reconnect (upsert) path now runs markInactive(old) +
+  // secretRefService.create(new) + the instance save inside ONE
+  // dataSource.transaction — mirroring ConnectorInstanceService's rotation.
+  // The mock `em` exposes only what that path calls.
+  const em = {
+    save: jest.fn().mockImplementation((_cls: unknown, entity: Partial<ConnectorInstance>) => Promise.resolve({ ...entity, connectorInstanceId: entity.connectorInstanceId ?? 'existing-id' })),
+  };
+  const dataSource = {
+    transaction: jest.fn().mockImplementation((cb: (em: unknown) => Promise<unknown>) => cb(em)),
+  };
+
   const svc = new SlackOauthService(
     connectorRead as unknown as Repository<Connector>,
     instanceWrite as unknown as Repository<ConnectorInstance>,
     secretRefService as unknown as SecretRefService,
     events as unknown as KFEventEmitterV2,
     redis as unknown as Redis,
+    dataSource as unknown as DataSource,
   );
-  return { svc, connectorRead, instanceWrite, secretRefService, events, redis };
+  return { svc, connectorRead, instanceWrite, secretRefService, events, redis, dataSource, em };
 }
 
 describe('SlackOauthService', () => {
@@ -269,7 +283,7 @@ describe('SlackOauthService', () => {
     });
 
     it('updates in place (upsert) when reconnecting the same Slack workspace — emits connectorInstance.updated (svc-14-F1)', async () => {
-      const { svc, instanceWrite, events } = build();
+      const { svc, instanceWrite, events, em } = build();
       // Simulate an existing instance for this workspace.
       const existingInstance: Partial<ConnectorInstance> = { connectorInstanceId: 'existing-id', secretRefId: 'old-secret-id', enabled: true };
       instanceWrite.findOne.mockResolvedValueOnce(existingInstance);
@@ -291,13 +305,98 @@ describe('SlackOauthService', () => {
       const state = url.searchParams.get('state')!;
       const result = await svc.completeCallback('auth-code', state);
 
-      // Existing instance should be saved (not created again).
+      // Existing instance should be saved (not created again) — the reconnect
+      // path saves via the transaction's EntityManager, not the plain repo.
       expect(instanceWrite.create).not.toHaveBeenCalled();
-      expect(instanceWrite.save).toHaveBeenCalledWith(expect.objectContaining({ connectorInstanceId: 'existing-id' }));
+      expect(instanceWrite.save).not.toHaveBeenCalled();
+      expect(em.save).toHaveBeenCalledWith(ConnectorInstance, expect.objectContaining({ connectorInstanceId: 'existing-id' }));
       // Event must be connector_instance.updated, NOT .created.
       expect(events.emit).toHaveBeenCalledWith('connector_instance.updated', expect.objectContaining({ source: 'slack-oauth' }));
       expect(events.emit).not.toHaveBeenCalledWith('connector_instance.created', expect.anything());
       expect(result.connectorInstanceId).toBe('existing-id');
+    });
+
+    // -------------------------------------------------------------------------
+    // SVC-BUG-002 — reconnect must not violate UQ_secret_refs_org_name
+    // -------------------------------------------------------------------------
+
+    it('SVC-BUG-002: flips the OLD SecretRef inactive BEFORE creating the new one, inside one transaction (frees the (org,name) slot before the INSERT)', async () => {
+      const { svc, secretRefService, dataSource, em, instanceWrite } = build();
+      const existingInstance: Partial<ConnectorInstance> = { connectorInstanceId: 'existing-id', secretRefId: 'old-secret-id', enabled: true };
+      instanceWrite.findOne.mockResolvedValueOnce(existingInstance);
+
+      jest.spyOn(global, 'fetch').mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: () =>
+          Promise.resolve({
+            ok: true,
+            access_token: 'xoxb-reconnect-token',
+            // Same team name as a prior connect — this is exactly the case that
+            // used to collide on UQ_secret_refs_org_name before this fix, because
+            // the deterministic secretName is derived from the team name/id.
+            team: { id: 'T123', name: 'Acme Inc' },
+            bot_user_id: 'U-BOT',
+            scope: 'chat:write',
+          }),
+      } as unknown as Response);
+
+      const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
+      const state = url.searchParams.get('state')!;
+      await svc.completeCallback('auth-code', state);
+
+      // Both calls happen inside the SAME transaction...
+      expect(dataSource.transaction).toHaveBeenCalledTimes(1);
+      expect(secretRefService.markInactive).toHaveBeenCalledWith(em, ORG, 'old-secret-id', USER);
+      const createCalls = secretRefService.create.mock.calls as unknown[][];
+      const [createOrgId, createDto, createActor, createIp, createEm] = createCalls[0];
+      expect(createOrgId).toBe(ORG);
+      expect(createDto).toMatchObject({ name: expect.stringContaining('Slack OAuth — Acme Inc') as unknown, value: 'xoxb-reconnect-token' });
+      expect(createActor).toBe(USER);
+      expect(createIp).toBeUndefined();
+      expect(createEm).toBe(em);
+
+      // ...and markInactive must run BEFORE create, so the partial unique
+      // index slot (organizationId, name) WHERE isActive=true is freed
+      // before the new SecretRef row is inserted.
+      const markInactiveOrder = secretRefService.markInactive.mock.invocationCallOrder[0];
+      const createOrder = secretRefService.create.mock.invocationCallOrder[0];
+      expect(markInactiveOrder).toBeLessThan(createOrder);
+    });
+
+    it('SVC-BUG-002: does not call markInactive when the existing instance has no secretRefId', async () => {
+      const { svc, secretRefService, instanceWrite } = build();
+      const existingInstance: Partial<ConnectorInstance> = { connectorInstanceId: 'existing-id', secretRefId: null, enabled: true };
+      instanceWrite.findOne.mockResolvedValueOnce(existingInstance);
+
+      jest.spyOn(global, 'fetch').mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ ok: true, access_token: 'xoxb-reconnect-token', team: { id: 'T123', name: 'Acme Inc' } }),
+      } as unknown as Response);
+
+      const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
+      const state = url.searchParams.get('state')!;
+      await svc.completeCallback('auth-code', state);
+
+      expect(secretRefService.markInactive).not.toHaveBeenCalled();
+    });
+
+    it('a brand-new (first-connect) instance is NOT created inside a transaction — no unnecessary txn overhead', async () => {
+      const { svc, dataSource, instanceWrite } = build();
+      instanceWrite.findOne.mockResolvedValueOnce(null); // no existing instance
+
+      jest.spyOn(global, 'fetch').mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ ok: true, access_token: 'xoxb-first-connect', team: { id: 'T999', name: 'New Workspace' } }),
+      } as unknown as Response);
+
+      const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
+      const state = url.searchParams.get('state')!;
+      await svc.completeCallback('auth-code', state);
+
+      expect(dataSource.transaction).not.toHaveBeenCalled();
     });
   });
 });

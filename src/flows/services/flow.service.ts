@@ -38,6 +38,7 @@ export interface RevertResult {
   publishedVersionId: string;
   publishedVersionNumber: number;
   publishedAt: Date;
+  triggerSecrets: TriggerSecretReveal[];
 }
 
 export type TriggerSecretReveal = { vertexId: string; signingSecret?: string; pollingSecret?: string };
@@ -535,6 +536,21 @@ export class FlowService {
       // that is actually live, not the pre-revert draft.
       await this.rebuildBindings(em, organizationId, flowId, version.data);
 
+      // SVC-BUG-003: Trigger rows are keyed by (org, flow, vertexId) and are
+      // NOT version-scoped, so they reflect whatever graph was last synced —
+      // which, before this call, was the pre-revert draft, not the version
+      // we just repointed publishedVersionId/draftVersionId at. Mirror
+      // update()'s call so a trigger vertex the revert REMOVES gets disabled
+      // (matches update()'s vertex-removed handling) and any vertex the
+      // revert reintroduces that has no Trigger row yet gets one created.
+      // NOTE: like update(), this does not re-enable a vertex's EXISTING
+      // Trigger row that a later edit disabled — `enabled` is also a
+      // user-facing manual toggle (triggersAdmin PATCH), so rebuildForFlow
+      // deliberately never flips it back on for either caller; that's a
+      // pre-existing rebuildForFlow limitation shared by update(), not
+      // something specific to revert(), and is out of scope here.
+      const triggerSecrets = await this.triggerSync.rebuildForFlow(em, organizationId, flowId, version.data, actorUserId);
+
       await this.events.sendMessage('flow.reverted', {
         flowId: flow.flowId,
         organizationId,
@@ -549,6 +565,7 @@ export class FlowService {
         publishedVersionId: flowVersionId,
         publishedVersionNumber: version.versionNumber,
         publishedAt: now,
+        triggerSecrets,
       };
     });
   }
