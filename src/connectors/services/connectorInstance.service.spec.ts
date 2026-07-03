@@ -1416,7 +1416,15 @@ describe('ConnectorInstanceService', () => {
             assertPublicUrlAsync.mockResolvedValue(undefined);
           });
 
-          it('SFTP PATCH with private host is rejected when assertPublicUrlAsync throws (SSRF constraint)', async () => {
+          it('SFTP PATCH with a hostname that resolves privately is rejected when assertPublicUrlAsync throws (SSRF constraint)', async () => {
+            // DTO-SEC-005 (shared-dto): SftpCredentialsDTO.host now carries
+            // @IsPublicHost(), which synchronously rejects LITERAL private
+            // IPs at the class-validator gate above — a literal '10.0.0.5'
+            // would now be caught there instead of ever reaching this
+            // runtime mock, testing the wrong layer. A DNS name (which
+            // @IsPublicHost cannot resolve) is what actually exercises the
+            // async, DNS-resolving runtime gate this test targets — the two
+            // layers are deliberately complementary, not redundant.
             assertPublicUrlAsync.mockRejectedValueOnce(new Error('host not allowed'));
             const sftpInstance = {
               ...buildInstance({ connectorId: SFTP_CONNECTOR_ID }),
@@ -1425,7 +1433,7 @@ describe('ConnectorInstanceService', () => {
               secretRefId: SECRET_REF_ID,
             };
             const { svc, secretRefService } = build([sftpInstance], [buildSftpConnector()]);
-            await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { host: '10.0.0.5' } }, ACTOR), { messagePattern: /invalid sftp credentials/i, property: 'host', constraintKey: 'ssrf' });
+            await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { host: 'internal-rebind.example.com' } }, ACTOR), { messagePattern: /invalid sftp credentials/i, property: 'host', constraintKey: 'ssrf' });
             // SSRF gate fires before vault even though it lives after the
             // class-validator block — fast-path never reaches resolve/create.
             expect(secretRefService.resolve).not.toHaveBeenCalled();

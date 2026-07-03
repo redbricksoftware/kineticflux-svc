@@ -55,6 +55,9 @@ const AGENT_BUDGET_ALLOW: BudgetVerdictDTO = {
   currency: 'USD',
   estimatedCostCents: '0',
   remaining: { day: null, week: null, month: null, year: '0' },
+  // TOKSVC-ARCH-005: BudgetVerdictDTO.cap is now required (always present on
+  // the real token-svc verdict, all-null for an unconfigured org).
+  cap: { day: null, week: null, month: null, year: null },
 };
 
 // CANCELLED is included so an agent cannot overwrite a server-initiated

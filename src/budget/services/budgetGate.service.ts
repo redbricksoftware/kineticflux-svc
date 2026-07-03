@@ -132,10 +132,10 @@ export class BudgetGate {
     if (!v.configured) return;
     if (v.canProceed) return;
 
-    // ASMISC-24: prefer an inline cap from the verdict response (if token-svc
-    // populates it); fall back to the GET /budget-config round-trip otherwise.
-    const inlineCap = (v as { cap?: BudgetCapCents }).cap;
-    const cap = await this.resolveCap(orgId, inlineCap);
+    // ASMISC-24: prefer the inline cap from the verdict response — always
+    // populated now that shared-dto's BudgetVerdictDTO.cap is required
+    // (TOKSVC-ARCH-005); the `as` cast this used to need is gone.
+    const cap = await this.resolveCap(orgId, v.cap);
 
     throw new BudgetExceededException({
       code: 'BUDGET_EXCEEDED',

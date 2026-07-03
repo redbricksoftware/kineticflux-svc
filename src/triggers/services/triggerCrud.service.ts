@@ -150,8 +150,15 @@ export class TriggerCrudService {
         throw new BadRequestException({ code: 'SCHEDULE_CONFIG_INVALID', message: 'mode=structured requires a spec.' });
       }
       try {
-        cron = compileScheduleSpec(r.spec as never).cron;
         spec = r.spec as ScheduleTriggerConfig['spec'];
+        // TOKSVC/DTO-ARCH-011: this used to need `r.spec as never` because
+        // ScheduleSpecDTO's frequency whitelist omitted 'seconds', which
+        // compileScheduleSpec's ScheduleSpec parameter type includes — the
+        // shapes disagreed. Now that shared-dto's ScheduleSpecDTO derives its
+        // frequency type from the same ScheduleFrequency union
+        // (shared-dto 32aa6ec), the cast above already gives compileScheduleSpec
+        // a real ScheduleSpec, so no separate escape hatch is needed here.
+        cron = compileScheduleSpec(spec!).cron;
       } catch (e) {
         throw new BadRequestException({ code: 'SCHEDULE_CONFIG_INVALID', message: (e as Error).message });
       }
