@@ -4,6 +4,7 @@ import { Connector } from '@kineticflux/shared-dto';
 import { ConnectorAuthTypeENUM, ConnectorCategoryENUM, ConnectorStatusENUM } from '@kineticflux/shared-dto';
 import type { StandardFields } from '@kineticflux/shared-dto/shared/models/standardField.entity';
 import { ConnectorCatalogService } from './connectorCatalog.service.js';
+import { ConnectorRegistryService } from './connectorRegistry.service.js';
 
 const CONNECTOR_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const CONNECTOR_ID_2 = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -53,8 +54,12 @@ function build(rows: Connector[] = [buildConnector()]) {
     createQueryBuilder: jest.fn().mockReturnValue(qb),
   } as unknown as ConnectorReadRepo & { findOne: jest.Mock; find: jest.Mock; createQueryBuilder: jest.Mock };
 
-  const svc = new ConnectorCatalogService(readRepo as unknown as Repository<Connector>);
-  return { svc, readRepo, qb };
+  // Real registry (no constructor deps) so "registered vendor -> true,
+  // unregistered -> false" tests exercise the genuine registration set
+  // instead of a stub that could drift from it.
+  const registry = new ConnectorRegistryService();
+  const svc = new ConnectorCatalogService(readRepo as unknown as Repository<Connector>, registry);
+  return { svc, readRepo, qb, registry };
 }
 
 describe('ConnectorCatalogService', () => {
@@ -86,6 +91,31 @@ describe('ConnectorCatalogService', () => {
     it('throws NotFoundException for an unknown id', async () => {
       const { svc } = build([]);
       await expect(svc.findOne('unknown-id')).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  // WEB-QUAL-004: supportsInCanvasCreate is derived at read time from the
+  // real ConnectorRegistryService registration set, not a persisted column.
+  describe('supportsInCanvasCreate (WEB-QUAL-004)', () => {
+    it('populates true for a vendor registered in ConnectorRegistryService', async () => {
+      const { svc, registry } = build([buildConnector({ vendor: 'adp' })]);
+      expect(registry.tryGetSchema('adp')).not.toBeNull(); // sanity: genuinely registered
+      const [result] = await svc.list();
+      expect(result.supportsInCanvasCreate).toBe(true);
+    });
+
+    it('populates false for a vendor NOT registered in ConnectorRegistryService', async () => {
+      const unregistered = buildConnector({ vendor: 'not-a-real-vendor' });
+      const { svc, registry } = build([unregistered]);
+      expect(registry.tryGetSchema('not-a-real-vendor')).toBeNull(); // sanity: genuinely unregistered
+      const [result] = await svc.list();
+      expect(result.supportsInCanvasCreate).toBe(false);
+    });
+
+    it('is also populated on the findOne() single-row path', async () => {
+      const { svc } = build([buildConnector({ vendor: 'adp' })]);
+      const result = await svc.findOne(CONNECTOR_ID);
+      expect(result.supportsInCanvasCreate).toBe(true);
     });
   });
 });
