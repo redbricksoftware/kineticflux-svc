@@ -333,3 +333,189 @@ describe('ConversationInternalController (e2e)', () => {
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// SVC-TEST-009: cross-org run-binding (XC-internal-channel-F1 partial
+// mitigation) — window()/summary() only enforce the flowId/org match when the
+// caller sends an X-KF-Run-Id header. That branch (controller lines ~97-108
+// for window, ~140-150 for summary) had zero e2e coverage: the suite above
+// never sends the header at all, so both the success path (header present +
+// matching) and the failure path (header present + mismatched) were entirely
+// untested. This does NOT change controller behavior (see SVC-ARCH-002 /
+// SVC-SEC-003 — making the header mandatory needs a shared-dto DTO change +
+// a runner caller change, reported separately as needs-coordination); it only
+// exercises the mitigation exactly as it exists today.
+// ---------------------------------------------------------------------------
+describe('ConversationInternalController — run-binding (e2e, SVC-TEST-009)', () => {
+  let app: INestApplication;
+  let ds: DataSource;
+
+  let orgAId: string;
+  let flowAId: string;
+  let flowRunAId: string;
+
+  let orgBId: string;
+  let flowBId: string;
+  let flowRunBId: string;
+  let conversationBId: string;
+
+  beforeAll(async () => {
+    process.env['SVC_INTERNAL_TOKEN'] = INTERNAL_TOKEN;
+
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    app = moduleRef.createNestApplication({ bodyParser: false });
+    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true }));
+    const captureRawBody = (req: IncomingMessage & { rawBody?: Buffer }, _res: ServerResponse, buf: Buffer): void => {
+      req.rawBody = Buffer.from(buf);
+    };
+    app.use(express.json({ verify: captureRawBody }));
+    await app.init();
+
+    ds = app.get(DataSource);
+
+    const fixtureA = await seedOrgAndFlow(ds);
+    orgAId = fixtureA.org.organizationId;
+    flowAId = fixtureA.flow.flowId;
+
+    const fixtureB = await seedOrgAndFlow(ds);
+    orgBId = fixtureB.org.organizationId;
+    flowBId = fixtureB.flow.flowId;
+
+    const runRepo = ds.getRepository(FlowRun);
+    const runA = await runRepo.save(
+      runRepo.create({
+        organizationId: orgAId,
+        flowId: flowAId,
+        status: RunStatusENUM.RUNNING,
+        triggeredBy: RunTriggerENUM.API,
+        priorityTier: RunPriorityTierENUM.DEFAULT,
+        attempt: 1,
+        maxRetries: 3,
+        autoRetry: false,
+        inputs: {},
+        flowSnapshot: fixtureA.flow as unknown as FlowRun['flowSnapshot'],
+      }),
+    );
+    flowRunAId = runA.flowRunId;
+
+    const runB = await runRepo.save(
+      runRepo.create({
+        organizationId: orgBId,
+        flowId: flowBId,
+        status: RunStatusENUM.RUNNING,
+        triggeredBy: RunTriggerENUM.API,
+        priorityTier: RunPriorityTierENUM.DEFAULT,
+        attempt: 1,
+        maxRetries: 3,
+        autoRetry: false,
+        inputs: {},
+        flowSnapshot: fixtureB.flow as unknown as FlowRun['flowSnapshot'],
+      }),
+    );
+    flowRunBId = runB.flowRunId;
+
+    // Seed a conversation that belongs to org B via a real append() call.
+    const appendPath = '/internal/conversations/append';
+    const appendBody = {
+      sessionId: 'run-binding-org-b-session',
+      flowId: flowBId,
+      flowRunId: flowRunBId,
+      channelKind: ChannelKindENUM.HTTP,
+      channelRef: {},
+      messages: [{ role: ConversationRoleENUM.USER, text: 'org b message' }],
+    };
+    const appendRes = await request(httpServer(app))
+      .post(appendPath)
+      .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
+      .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', appendPath, appendBody))
+      .send(appendBody)
+      .expect(201);
+    conversationBId = jsonBody<{ conversationId: string }>(appendRes).conversationId;
+  });
+
+  afterAll(async () => {
+    await ds
+      .getRepository(ConversationMessage)
+      .delete({ organizationId: orgBId })
+      .catch(() => undefined);
+    await ds
+      .getRepository(Conversation)
+      .delete({ organizationId: orgBId })
+      .catch(() => undefined);
+    await ds
+      .getRepository(FlowRun)
+      .delete({ organizationId: orgAId })
+      .catch(() => undefined);
+    await ds
+      .getRepository(FlowRun)
+      .delete({ organizationId: orgBId })
+      .catch(() => undefined);
+    await deleteSeededOrg(ds, orgAId).catch(() => undefined);
+    await deleteSeededOrg(ds, orgBId).catch(() => undefined);
+    await app?.close();
+  });
+
+  describe('POST /internal/conversations/window — X-KF-Run-Id mismatch', () => {
+    it('403 flow_mismatch when the header run does not own body.flowId', async () => {
+      const path = '/internal/conversations/window';
+      const body = { sessionId: 'window-mismatch-session', flowId: flowBId, n: 10, order: 'ASC' as const };
+
+      await request(httpServer(app))
+        .post(path)
+        .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
+        // flowRunAId's run owns flowAId, not flowBId supplied in the body.
+        .set('x-kf-run-id', flowRunAId)
+        .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path, body))
+        .send(body)
+        .expect(403);
+    });
+
+    it('succeeds when the header run DOES own body.flowId (matching run-binding)', async () => {
+      const path = '/internal/conversations/window';
+      const body = { sessionId: 'window-match-session', flowId: flowAId, n: 10, order: 'ASC' as const };
+
+      await request(httpServer(app))
+        .post(path)
+        .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
+        .set('x-kf-run-id', flowRunAId)
+        .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path, body))
+        .send(body)
+        .expect(201);
+    });
+  });
+
+  describe('POST /internal/conversations/summary — X-KF-Run-Id mismatch', () => {
+    it('403 org_mismatch when the header run belongs to a different org than the conversation', async () => {
+      const path = '/internal/conversations/summary';
+      const body = { conversationId: conversationBId, summary: 'cross-org summary attempt', summarizedThroughSeq: 1 };
+
+      await request(httpServer(app))
+        .post(path)
+        .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
+        // flowRunAId belongs to org A; conversationBId belongs to org B.
+        .set('x-kf-run-id', flowRunAId)
+        .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path, body))
+        .send(body)
+        .expect(403);
+    });
+
+    it('succeeds when the header run belongs to the SAME org as the conversation (matching run-binding)', async () => {
+      const path = '/internal/conversations/summary';
+      const body = { conversationId: conversationBId, summary: 'same-org summary', summarizedThroughSeq: 1 };
+
+      await request(httpServer(app))
+        .post(path)
+        .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
+        .set('x-kf-run-id', flowRunBId)
+        .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path, body))
+        .send(body)
+        .expect(201);
+
+      const convoRow = await ds.getRepository(Conversation).findOne({
+        where: { conversationId: conversationBId },
+        select: { conversationId: true, summary: true },
+      });
+      expect(convoRow?.summary).toBe('same-org summary');
+    });
+  });
+});
