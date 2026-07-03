@@ -10,7 +10,11 @@ export class AssistUserConfig {
   @Column({ type: 'uuid' }) organizationId!: string;
   @Column({ type: 'uuid' }) userId!: string;
 
-  @Column({ type: 'enum', enum: AssistProviderENUM }) provider!: AssistProviderENUM;
+  // DTO-ARCH-007: shared Postgres enum type with assist_org_configs.provider /
+  // assist_platform_configs.provider (same TS enum) — see the comment on
+  // AssistOrgConfig.provider in shared-dto. Without this, TypeORM mints a
+  // third per-table type; migration: 1780235892000-ConsolidateAssistProviderEnum.
+  @Column({ type: 'enum', enum: AssistProviderENUM, enumName: 'assist_provider_enum' }) provider!: AssistProviderENUM;
 
   @Column({ type: 'text' }) modelId!: string;
   /** Org-scoped SecretRef pointing at the user's key in Vault; null for Ollama (keyless). */
