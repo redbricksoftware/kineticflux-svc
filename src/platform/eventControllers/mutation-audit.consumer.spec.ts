@@ -619,7 +619,19 @@ describe('MutationAuditConsumer', () => {
       const row = saved(auditWrite);
       expect(row.action).toBe('assist.mode.changed');
       expect(row.targetOrgId).toBe(ORG_A);
+      expect(row.targetResourceId).toBe(ORG_A);
       expect(row.metadata).toMatchObject({ from: 'DISABLED', to: 'ENABLED' });
+    });
+
+    it('SVC-BUG-012: coerces a non-string orgId to null (not a raw non-string into a UUID column)', async () => {
+      const { consumer, auditWrite } = build();
+      // A malformed payload with a numeric orgId must route through asStringOrNull like
+      // every other handler, yielding null rather than a number that would DB-error and
+      // drop the audit row silently.
+      await consumer.onAssistModeChanged({ orgId: 12345, from: 'DISABLED', to: 'ENABLED', actorUserId: ACTOR_ID });
+      const row = saved(auditWrite);
+      expect(row.targetOrgId).toBeNull();
+      expect(row.targetResourceId).toBeNull();
     });
   });
 

@@ -27,7 +27,13 @@ export class InboundRollupProbe {
         // can shift hour edges and cause rows near the boundary to fall into a
         // bucket key that does not exist in the JS map, silently dropping them
         // from the hourly chart.
-        `SELECT date_trunc('hour', "receivedAt" AT TIME ZONE 'UTC') AS hour,
+        // SVC-BUG-014: re-apply 'AT TIME ZONE UTC' so the truncated wall-clock
+        // timestamp is returned as a timestamptz (an absolute instant). Otherwise it
+        // is a timestamp-without-tz that node-postgres parses using the Node process's
+        // LOCAL timezone, shifting the JS bucket key by the local offset on a non-UTC
+        // process (truncateToHourUTC reads getUTC* off the mis-parsed Date). Returning
+        // a timestamptz makes the JS key correct regardless of the process TZ.
+        `SELECT date_trunc('hour', "receivedAt" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS hour,
                   (result = 'ACCEPTED')             AS "isAccepted",
                   count(*)                          AS n
            FROM webhook_deliveries

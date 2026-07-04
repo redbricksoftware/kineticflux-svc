@@ -26,7 +26,16 @@ export class PlatformEventLogPruneService {
   }
 
   async prune(): Promise<{ deleted: number; cutoff: Date }> {
-    const retentionDays = Number(process.env['PLATFORM_EVENT_LOG_RETENTION_DAYS'] ?? 30);
+    // SVC-BUG-013: a non-numeric env value made Number(...) return NaN, which produced an
+    // Invalid Date cutoff and silently broke the prune (unbounded table growth). Fail loud
+    // on a misconfigured value — matching parseImpersonationEnvInt's convention — rather
+    // than binding an Invalid Date into the DELETE. A positive retention is also required
+    // (0/negative would prune everything).
+    const raw = process.env['PLATFORM_EVENT_LOG_RETENTION_DAYS'];
+    const retentionDays = raw === undefined || raw === '' ? 30 : Number(raw);
+    if (!Number.isFinite(retentionDays) || retentionDays <= 0) {
+      throw new Error(`Env var PLATFORM_EVENT_LOG_RETENTION_DAYS must be a positive finite number; got: "${raw}"`);
+    }
     const cutoff = new Date(Date.now() - retentionDays * 86_400_000);
 
     const { affected } = await this.repo.createQueryBuilder().delete().where('"occurredAt" < :cutoff', { cutoff }).execute();

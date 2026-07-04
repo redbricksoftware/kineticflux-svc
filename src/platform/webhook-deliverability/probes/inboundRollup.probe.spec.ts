@@ -36,4 +36,16 @@ describe('InboundRollupProbe', () => {
     expect(result.hourly).toHaveLength(24);
     expect(result.hourly.every((b) => b.accepted === 0 && b.rejected === 0)).toBe(true);
   });
+
+  // ── SVC-BUG-014: the truncated hour must be returned as a timestamptz ─────
+  // (absolute instant) via a SECOND `AT TIME ZONE 'UTC'`, so node-postgres does
+  // not parse a timestamp-without-tz using the Node process's LOCAL timezone and
+  // shift the JS bucket key on a non-UTC process.
+  it('emits SQL that re-applies AT TIME ZONE UTC so the hour is a timestamptz', async () => {
+    const repo = makeRepo([]);
+    const probe = new InboundRollupProbe(repo);
+    await probe.probe();
+    const sql = (repo.query as jest.Mock).mock.calls[0][0] as string;
+    expect(sql).toContain(`date_trunc('hour', "receivedAt" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`);
+  });
 });

@@ -37,6 +37,27 @@ describe('PlatformEventLogPruneService', () => {
     expect(repo.createQueryBuilder).toHaveBeenCalled();
   });
 
+  // ── SVC-BUG-013: fail loud on a misconfigured retention env value ─────────
+
+  it('defaults to 30 days when the env var is unset', async () => {
+    const out = await svc.prune();
+    const expected = new Date(Date.now() - 30 * 86_400_000);
+    // within a couple seconds of the computed cutoff
+    expect(Math.abs(out.cutoff.getTime() - expected.getTime())).toBeLessThan(5_000);
+  });
+
+  it('throws (no Invalid Date cutoff) on a non-numeric retention env value', async () => {
+    process.env['PLATFORM_EVENT_LOG_RETENTION_DAYS'] = 'thirty';
+    await expect(svc.prune()).rejects.toThrow(/must be a positive finite number/);
+    expect(repo.createQueryBuilder).not.toHaveBeenCalled();
+  });
+
+  it('throws on a zero/negative retention env value (would prune everything)', async () => {
+    process.env['PLATFORM_EVENT_LOG_RETENTION_DAYS'] = '0';
+    await expect(svc.prune()).rejects.toThrow(/must be a positive finite number/);
+    expect(repo.createQueryBuilder).not.toHaveBeenCalled();
+  });
+
   // ── pruneCron leader-lock guard ────────────────────────────────────────
 
   it('skips prune when leader lock is not acquired', async () => {

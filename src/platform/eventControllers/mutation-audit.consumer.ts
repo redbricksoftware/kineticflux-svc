@@ -954,9 +954,12 @@ export class MutationAuditConsumer {
       actorUserId,
       actorRole,
       action: 'assist.mode.changed',
-      targetOrgId: (p['orgId'] as string | null) ?? asStringOrNull(p['organizationId']),
+      // SVC-BUG-012: route both values through asStringOrNull (like every other handler)
+      // so a non-string orgId can't slip past the guard via the `as string` cast and hit
+      // a UUID column, whose DB error would be swallowed by write() and drop the audit row.
+      targetOrgId: asStringOrNull(p['orgId']) ?? asStringOrNull(p['organizationId']),
       targetResourceType: 'organization',
-      targetResourceId: (p['orgId'] as string | null) ?? asStringOrNull(p['organizationId']),
+      targetResourceId: asStringOrNull(p['orgId']) ?? asStringOrNull(p['organizationId']),
       metadata: { from: p['from'] ?? null, to: p['to'] ?? null },
     });
   }
