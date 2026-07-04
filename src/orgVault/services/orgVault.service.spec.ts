@@ -18,7 +18,7 @@
 
 import { NotFoundException } from '@nestjs/common';
 import type { DeepPartial } from 'typeorm';
-import type { FlowRun, OrganizationVault, OrgVaultRecoveryShare, SecretAccessLog } from '@kineticflux/shared-dto';
+import type { FlowRun, OrganizationVault, OrgVaultRecoveryShare, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
 import { OrgVaultStatusENUM } from '@kineticflux/shared-dto';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { SecretAccessActionENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.enum';
@@ -2363,6 +2363,10 @@ describe('OrgVaultService', () => {
       expect(rollbackUpdate).toMatchObject({ migrationState: 'PHASE1' });
       expect(typeof rollbackUpdate.wrappedDek).toBe('function');
       expect(typeof rollbackUpdate.kekVersion).toBe('function');
+      // The reset must also clear the pending-destroy marker: the row may
+      // already be PHASE2 + marker set, and CK_secret_refs_pending_destroy_phase2
+      // forbids a PHASE1 row with a marker.
+      expect(typeof rollbackUpdate.pendingKvDestroyVersion).toBe('function');
 
       // Audit log for failure with succeeded=false
       h.expectAuditLog({
@@ -2423,6 +2427,9 @@ describe('OrgVaultService', () => {
       expect(rollbackUpdate).toMatchObject({ migrationState: 'PHASE1' });
       expect(typeof rollbackUpdate.wrappedDek).toBe('function');
       expect(typeof rollbackUpdate.kekVersion).toBe('function');
+      // Must clear the pending-destroy marker too — a PHASE2-committed row
+      // being reset carries it, and the CHECK forbids PHASE1 + marker.
+      expect(typeof rollbackUpdate.pendingKvDestroyVersion).toBe('function');
 
       // Audit log failure row
       h.expectAuditLog({
@@ -2430,6 +2437,89 @@ describe('OrgVaultService', () => {
         action: SecretAccessActionENUM.MIGRATION_WRAP,
         succeeded: false,
         secretRefId: ref.secretRefId,
+      });
+    });
+
+    // -----------------------------------------------------------------------
+    // 5a. Pending-destroy marker lifecycle (spec §8.5 step 3, SVC-TEST-005)
+    // -----------------------------------------------------------------------
+    describe('pending plaintext KV destroy marker', () => {
+      function seedPhase1RefWithKDerived(): SecretRef {
+        const orgVault = h.seedActiveOrg(ORG_ID);
+        h.kDerivedCache.setCurrent(ORG_ID, {
+          kDerived: Buffer.alloc(32, 0x42),
+          kekVersion: orgVault.kekVersion,
+          populatedAt: new Date(),
+          populatedBy: 'initialize',
+        });
+        const ref = h.seedSecretRef(ORG_ID, {
+          migrationState: SecretRefMigrationStateENUM.PHASE1,
+          wrappedDek: undefined,
+          kekVersion: undefined,
+        });
+        h.repos.secretRefRead.find.mockResolvedValue([ref]);
+        return ref;
+      }
+
+      it('records the retained plaintext version in the same UPDATE that commits PHASE2', async () => {
+        seedPhase1RefWithKDerived();
+
+        await h.service.migrate(ORG_ID, USER_ID);
+        await new Promise((resolve) => setImmediate(resolve));
+
+        // kvReadVersion returned version 1 → that plaintext version is what
+        // awaits destroy once the ciphertext overwrite lands.
+        const updateCalls = (h.repos.secretRefWrite.update as jest.Mock).mock.calls as Array<[Record<string, unknown>, Record<string, unknown>]>;
+        expect(updateCalls[1][1]).toMatchObject({
+          migrationState: 'PHASE2',
+          pendingKvDestroyVersion: 1,
+        });
+      });
+
+      it('clears the marker and writes a MIGRATION_DESTROY audit row once the inline destroy succeeds', async () => {
+        const ref = seedPhase1RefWithKDerived();
+
+        await h.service.migrate(ORG_ID, USER_ID);
+        await new Promise((resolve) => setImmediate(resolve));
+
+        expect(h.vaultClient.kvDestroyVersions).toHaveBeenCalledWith(ref.vaultPath, [1]);
+
+        // A dedicated marker-clear UPDATE (raw-SQL NULL — TypeORM update()
+        // skips `undefined`, svc-22-F1) with an org-scoped predicate.
+        const updateCalls = (h.repos.secretRefWrite.update as jest.Mock).mock.calls as Array<[Record<string, unknown>, Record<string, unknown>]>;
+        const clearCall = updateCalls.find(([criteria, update]) => criteria.secretRefId === ref.secretRefId && update.migrationState === undefined && typeof update.pendingKvDestroyVersion === 'function');
+        expect(clearCall).toBeDefined();
+        expect(clearCall![0]).toMatchObject({ secretRefId: ref.secretRefId, organizationId: ORG_ID });
+        expect((clearCall![1].pendingKvDestroyVersion as () => string)()).toBe('NULL');
+
+        h.expectAuditLog({
+          organizationId: ORG_ID,
+          action: SecretAccessActionENUM.MIGRATION_DESTROY,
+          succeeded: true,
+          secretRefId: ref.secretRefId,
+        });
+      });
+
+      it('keeps the marker (sweeper retries) and still completes the migration when the inline destroy fails', async () => {
+        const ref = seedPhase1RefWithKDerived();
+        h.vaultClient.kvDestroyVersions.mockRejectedValue(new Error('vault destroy failed'));
+
+        const result = await h.service.migrate(ORG_ID, USER_ID);
+        await new Promise((resolve) => setImmediate(resolve));
+
+        // Migration itself still succeeds — destroy is best-effort.
+        const completedCall = h.vaultEventBus.publish.mock.calls.find(([, event]) => event === 'migration.completed');
+        expect(completedCall).toBeDefined();
+        expect(completedCall![2]).toMatchObject({ migrated: 1, operationId: result.operationId });
+
+        // No marker-clear UPDATE and no MIGRATION_DESTROY audit row — the
+        // pendingKvDestroyVersion set at the PHASE2 commit stays for the sweeper.
+        const updateCalls = (h.repos.secretRefWrite.update as jest.Mock).mock.calls as Array<[Record<string, unknown>, Record<string, unknown>]>;
+        const clearCall = updateCalls.find(([, update]) => typeof update.pendingKvDestroyVersion === 'function');
+        expect(clearCall).toBeUndefined();
+
+        const destroyAudit = (h.repos.secretAccessLogWrite.save as jest.Mock).mock.calls.find(([row]) => (row as Partial<SecretAccessLog>).action === SecretAccessActionENUM.MIGRATION_DESTROY);
+        expect(destroyAudit).toBeUndefined();
       });
     });
 

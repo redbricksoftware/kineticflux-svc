@@ -31,9 +31,12 @@ const LOCK_TTL_MS = 4 * 60 * 1000; // 4 min — sweep runs every 5 min, generous
  * Cron infrastructure: uses @nestjs/schedule (@Cron decorator). ScheduleModule
  * is already registered in app.module.ts — no additional wiring needed here.
  *
- * Note on PHASE2 destroy-retry: best-effort cleanup of dangling KV versions
- * for PHASE2 refs is deferred to a follow-up task (see case 4 in the spec
- * tests). The current sweeper focuses on the load-bearing MIGRATING rollback.
+ * PHASE2 destroy-retry (spec §8.5 step 3, SVC-TEST-005): each tick also
+ * destroys retained plaintext KV versions for PHASE2 refs whose inline
+ * best-effort destroy failed (marker: SecretRef.pendingKvDestroyVersion, set
+ * atomically with the PHASE2 commit). The destroy is a pure Vault metadata
+ * op, so unlike the rollback it does NOT need K_derived and runs even while
+ * the org vault is locked.
  */
 @Injectable()
 export class MigrationSweeperService {
@@ -70,7 +73,11 @@ export class MigrationSweeperService {
 
   private async doSweep(): Promise<void> {
     const cutoff = new Date(Date.now() - MigrationSweeperService.STALE_THRESHOLD_MS);
+    await this.rollbackStuckMigrating(cutoff);
+    await this.retryPendingPlaintextDestroys(cutoff);
+  }
 
+  private async rollbackStuckMigrating(cutoff: Date): Promise<void> {
     const stuck = await this.secretRefRead
       .createQueryBuilder('ref')
       .comment('@cross-org: migration sweeper scans stuck MIGRATING refs across all orgs (spec §8.5)')
@@ -169,6 +176,83 @@ export class MigrationSweeperService {
           this.logger.error(`MigrationSweeper: failed to write audit log for ref ${ref.secretRefId}`, logErr);
         }
         // Continue to next ref — do not let one failure abort the whole sweep.
+      }
+    }
+  }
+
+  /**
+   * Spec §8.5 step 3: destroy retained plaintext KV versions for PHASE2 refs
+   * whose inline best-effort destroy (migrate step 3g) failed or was cut off
+   * by a crash. `pendingKvDestroyVersion` is the durable marker: set in the
+   * same UPDATE that commits PHASE2, cleared only once a destroy succeeds.
+   * Vault's KV-v2 destroy is idempotent, so re-destroying after a
+   * cleared-marker race or an already-destroyed version is safe.
+   *
+   * No K_derived gate: destroy needs no org key material.
+   */
+  private async retryPendingPlaintextDestroys(cutoff: Date): Promise<void> {
+    const pending = await this.secretRefRead
+      .createQueryBuilder('ref')
+      .comment('@cross-org: migration sweeper retries pending plaintext KV destroys across all orgs (spec §8.5 step 3)')
+      .where('ref.migrationState = :state', { state: SecretRefMigrationStateENUM.PHASE2 })
+      .andWhere('ref."pendingKvDestroyVersion" IS NOT NULL')
+      // Younger rows are likely mid-inline-destroy in the migration task —
+      // leave them to it and only retry ones that have sat past the threshold.
+      .andWhere('ref."updatedDate" < :cutoff', { cutoff })
+      .getMany();
+
+    if (pending.length === 0) {
+      return;
+    }
+
+    this.logger.log(`MigrationSweeper: found ${pending.length} PHASE2 ref(s) with a pending plaintext KV destroy`);
+
+    for (const ref of pending) {
+      const retainedVersion = ref.pendingKvDestroyVersion;
+      if (retainedVersion == null) {
+        continue;
+      }
+
+      try {
+        await this.vaultClient.kvDestroyVersions(ref.vaultPath, [retainedVersion]);
+
+        // Org-scope the marker clear (PATTERN-ORGSCOPE) and use the raw-SQL
+        // NULL form — TypeORM update() skips `undefined` values (svc-22-F1).
+        await this.secretRefWrite.update(
+          { secretRefId: ref.secretRefId, organizationId: ref.organizationId },
+          { pendingKvDestroyVersion: () => 'NULL' },
+        );
+
+        await this.secretAccessLogWrite.save({
+          organizationId: ref.organizationId,
+          actorType: SecretAccessActorTypeENUM.SYSTEM,
+          actorId: 'migration-sweeper',
+          action: SecretAccessActionENUM.MIGRATION_DESTROY,
+          source: SecretAccessSourceENUM.SVC,
+          secretRefId: ref.secretRefId,
+          succeeded: true,
+        });
+
+        this.logger.log(`MigrationSweeper: destroyed retained plaintext KV version ${retainedVersion} for ref ${ref.secretRefId} (org=${ref.organizationId})`);
+      } catch (err) {
+        const errorReason = err instanceof Error ? err.message : 'unknown';
+        this.logger.error(`MigrationSweeper: MIGRATION_DESTROY failed for ref ${ref.secretRefId} (org=${ref.organizationId}, version=${retainedVersion}): ${errorReason}`, err);
+
+        try {
+          await this.secretAccessLogWrite.save({
+            organizationId: ref.organizationId,
+            actorType: SecretAccessActorTypeENUM.SYSTEM,
+            actorId: 'migration-sweeper',
+            action: SecretAccessActionENUM.MIGRATION_DESTROY,
+            source: SecretAccessSourceENUM.SVC,
+            secretRefId: ref.secretRefId,
+            succeeded: false,
+            errorReason,
+          });
+        } catch (logErr) {
+          this.logger.error(`MigrationSweeper: failed to write audit log for ref ${ref.secretRefId}`, logErr);
+        }
+        // Continue to next ref — the marker stays set, retried next tick.
       }
     }
   }

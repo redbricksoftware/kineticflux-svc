@@ -338,6 +338,7 @@ CREATE TYPE public.secret_access_logs_action_enum AS ENUM (
     'DEK_UNWRAP',
     'MIGRATION_WRAP',
     'MIGRATION_ROLLBACK',
+    'MIGRATION_DESTROY',
     'PHASE1_FALLBACK'
 );
 
@@ -1108,7 +1109,9 @@ CREATE TABLE public.secret_refs (
     "wrappedDek" text,
     "kekVersion" integer,
     "migrationState" public.secret_ref_migration_state_enum DEFAULT 'PHASE1'::public.secret_ref_migration_state_enum NOT NULL,
-    CONSTRAINT "CK_secret_refs_phase2_envelope" CHECK ((("migrationState" <> 'PHASE2'::public.secret_ref_migration_state_enum) OR (("wrappedDek" IS NOT NULL) AND ("kekVersion" IS NOT NULL))))
+    "pendingKvDestroyVersion" integer,
+    CONSTRAINT "CK_secret_refs_phase2_envelope" CHECK ((("migrationState" <> 'PHASE2'::public.secret_ref_migration_state_enum) OR (("wrappedDek" IS NOT NULL) AND ("kekVersion" IS NOT NULL)))),
+    CONSTRAINT "CK_secret_refs_pending_destroy_phase2" CHECK ((("pendingKvDestroyVersion" IS NULL) OR ("migrationState" = 'PHASE2'::public.secret_ref_migration_state_enum)))
 );
 
 CREATE TABLE public.template_categories (

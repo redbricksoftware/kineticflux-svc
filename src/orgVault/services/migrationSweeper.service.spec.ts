@@ -300,10 +300,143 @@ describe('MigrationSweeperService', () => {
   });
 
   // -------------------------------------------------------------------------
-  // Case 4: PHASE2 cleanup retry — marked as follow-up
+  // Case 4: PHASE2 pending-destroy retry (spec §8.5 step 3) — SVC-TEST-005
   // -------------------------------------------------------------------------
 
-  it.todo('PHASE2 with retained KV v2 versions → calls destroy — implemented in follow-up');
+  describe('PHASE2 pending-destroy retry', () => {
+    function makePendingRef(overrides: Partial<SecretRef> = {}): SecretRef {
+      return makeRef({
+        migrationState: SecretRefMigrationStateENUM.PHASE2,
+        pendingKvDestroyVersion: 3,
+        ...overrides,
+      });
+    }
+
+    // The sweeper issues two read queries per tick: first the MIGRATING
+    // rollback scan, then the PHASE2 pending-destroy scan.
+    function mockSweepQueries(migrating: SecretRef[], pending: SecretRef[]): { qbMigrating: MockQueryBuilder; qbPending: MockQueryBuilder } {
+      const qbMigrating = makeQueryBuilderMock(migrating);
+      const qbPending = makeQueryBuilderMock(pending);
+      secretRefRead.createQueryBuilder.mockReturnValueOnce(qbMigrating as unknown as ReturnType<Repository<SecretRef>['createQueryBuilder']>).mockReturnValueOnce(qbPending as unknown as ReturnType<Repository<SecretRef>['createQueryBuilder']>);
+      return { qbMigrating, qbPending };
+    }
+
+    it('queries PHASE2 refs with a pending destroy version older than the cutoff', async () => {
+      const { qbPending } = mockSweepQueries([], []);
+
+      await sweeper.sweep();
+
+      // Cross-org by design — must carry the @cross-org marker so the dev
+      // missing-org-filter guard doesn't throw.
+      expect(qbPending.comment).toHaveBeenCalledWith(expect.stringContaining('@cross-org:'));
+      expect(qbPending.where).toHaveBeenCalledWith('ref.migrationState = :state', { state: SecretRefMigrationStateENUM.PHASE2 });
+      expect(qbPending.andWhere).toHaveBeenCalledWith('ref."pendingKvDestroyVersion" IS NOT NULL');
+      const anyDate: unknown = expect.any(Date);
+      expect(qbPending.andWhere).toHaveBeenCalledWith(expect.stringContaining('ref."updatedDate" < :cutoff'), expect.objectContaining({ cutoff: anyDate }));
+    });
+
+    it('destroys the retained plaintext version, clears the marker, and writes a MIGRATION_DESTROY audit row', async () => {
+      const ref = makePendingRef();
+      mockSweepQueries([], [ref]);
+      vaultClient.kvDestroyVersions.mockResolvedValue(undefined);
+      secretRefWrite.update.mockResolvedValue({ affected: 1 });
+      secretAccessLogWrite.save.mockResolvedValue({});
+
+      await sweeper.sweep();
+
+      expect(vaultClient.kvDestroyVersions).toHaveBeenCalledWith(ref.vaultPath, [3]);
+
+      // Marker cleared via the raw-SQL NULL form (TypeORM update() skips
+      // `undefined` — svc-22-F1), org-scoped predicate.
+      expect(secretRefWrite.update).toHaveBeenCalledWith(
+        { secretRefId: ref.secretRefId, organizationId: ref.organizationId },
+        expect.objectContaining({ pendingKvDestroyVersion: expect.any(Function) as unknown }),
+      );
+      const updatePayload = (secretRefWrite.update.mock.calls[0] as [unknown, { pendingKvDestroyVersion: () => string }])[1];
+      expect(updatePayload.pendingKvDestroyVersion()).toBe('NULL');
+
+      expect(secretAccessLogWrite.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          organizationId: ref.organizationId,
+          actorType: SecretAccessActorTypeENUM.SYSTEM,
+          actorId: 'migration-sweeper',
+          action: SecretAccessActionENUM.MIGRATION_DESTROY,
+          source: SecretAccessSourceENUM.SVC,
+          secretRefId: ref.secretRefId,
+          succeeded: true,
+        }),
+      );
+    });
+
+    it('does not gate the destroy retry on K_derived being cached', async () => {
+      const ref = makePendingRef();
+      mockSweepQueries([], [ref]);
+      // K_derived NOT cached — the destroy is a pure Vault metadata op and
+      // must run anyway (unlike the MIGRATING rollback, which needs the key).
+      kDerivedCache.getForKekVersion.mockReturnValue(undefined);
+      vaultClient.kvDestroyVersions.mockResolvedValue(undefined);
+      secretRefWrite.update.mockResolvedValue({ affected: 1 });
+      secretAccessLogWrite.save.mockResolvedValue({});
+
+      await sweeper.sweep();
+
+      expect(vaultClient.kvDestroyVersions).toHaveBeenCalledWith(ref.vaultPath, [3]);
+      expect(secretRefWrite.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the marker and writes a failed MIGRATION_DESTROY audit row when the Vault destroy throws', async () => {
+      const ref = makePendingRef();
+      mockSweepQueries([], [ref]);
+      vaultClient.kvDestroyVersions.mockRejectedValue(new Error('Vault unavailable'));
+      secretAccessLogWrite.save.mockResolvedValue({});
+
+      await sweeper.sweep();
+
+      // Marker NOT cleared — the sweeper retries on the next tick.
+      expect(secretRefWrite.update).not.toHaveBeenCalled();
+
+      expect(secretAccessLogWrite.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          secretRefId: ref.secretRefId,
+          action: SecretAccessActionENUM.MIGRATION_DESTROY,
+          succeeded: false,
+          errorReason: 'Vault unavailable',
+        }),
+      );
+    });
+
+    it('continues to the next pending ref after one fails', async () => {
+      const ref1 = makePendingRef({ secretRefId: 'sr-1', vaultPath: 'orgs/org-1/sr-1', pendingKvDestroyVersion: 2 });
+      const ref2 = makePendingRef({ secretRefId: 'sr-2', vaultPath: 'orgs/org-1/sr-2', pendingKvDestroyVersion: 5 });
+      mockSweepQueries([], [ref1, ref2]);
+
+      vaultClient.kvDestroyVersions.mockRejectedValueOnce(new Error('network error')).mockResolvedValueOnce(undefined);
+      secretRefWrite.update.mockResolvedValue({ affected: 1 });
+      secretAccessLogWrite.save.mockResolvedValue({});
+
+      await sweeper.sweep();
+
+      expect(vaultClient.kvDestroyVersions).toHaveBeenCalledWith(ref2.vaultPath, [5]);
+      expect(secretRefWrite.update).toHaveBeenCalledTimes(1);
+      expect(secretRefWrite.update).toHaveBeenCalledWith({ secretRefId: 'sr-2', organizationId: ref2.organizationId }, expect.objectContaining({ pendingKvDestroyVersion: expect.any(Function) as unknown }));
+
+      // Two audit rows — one failed, one succeeded.
+      expect(secretAccessLogWrite.save).toHaveBeenCalledTimes(2);
+    });
+
+    it('defensively skips rows without a pending version', async () => {
+      // Should never match the query in production (IS NOT NULL predicate),
+      // but the loop must not destroy anything on a null/undefined version.
+      const ref = makePendingRef({ pendingKvDestroyVersion: null });
+      mockSweepQueries([], [ref]);
+
+      await sweeper.sweep();
+
+      expect(vaultClient.kvDestroyVersions).not.toHaveBeenCalled();
+      expect(secretRefWrite.update).not.toHaveBeenCalled();
+      expect(secretAccessLogWrite.save).not.toHaveBeenCalled();
+    });
+  });
 
   // -------------------------------------------------------------------------
   // Case 5: Multiple stuck refs — all processed

@@ -1637,23 +1637,51 @@ export class OrgVaultService {
               // Step 3e — Write ciphertext to Vault KV (creates a new version).
               await this.vaultClient.kvWriteVersion(ref.vaultPath, valueCtPacked);
 
-              // Step 3f — Persist PHASE2 + wrappedDek + kekVersion to DB.
+              // Step 3f — Persist PHASE2 + wrappedDek + kekVersion to DB, and
+              // durably mark the retained plaintext KV version as awaiting
+              // destroy in the SAME atomic UPDATE — if we crash before step 3g
+              // confirms the destroy, the sweeper reads this marker and retries
+              // (spec §8.5 step 3).
               await this.secretRefWrite.update(
                 { secretRefId: ref.secretRefId, organizationId: orgId, migrationState: SecretRefMigrationStateENUM.MIGRATING },
                 {
                   migrationState: SecretRefMigrationStateENUM.PHASE2,
                   wrappedDek,
                   kekVersion: orgVault.kekVersion,
+                  ...(prevVersion != null ? { pendingKvDestroyVersion: prevVersion } : {}),
                 },
               );
 
-              // Step 3g — Best-effort destroy of the prior plaintext version (sweeper retries on failure).
+              // Step 3g — Best-effort destroy of the prior plaintext version.
+              // On success, clear the pending marker and audit the retirement;
+              // on failure the marker stays and the sweeper retries next tick.
               if (prevVersion != null) {
-                this.vaultClient.kvDestroyVersions(ref.vaultPath, [prevVersion]).catch((destroyErr: unknown) => {
-                  // Sweeper handles the retry; log so the dangling-version condition is observable.
-                  // Identifiers + error only — never key material (PATTERN-NOLOG-SECRET).
-                  this.logger.warn('runMigrationTask: best-effort destroy of prior plaintext version failed (sweeper will retry)', { orgId, secretRefId: ref.secretRefId, prevVersion, err: destroyErr });
-                });
+                const retainedVersion = prevVersion;
+                this.vaultClient
+                  .kvDestroyVersions(ref.vaultPath, [retainedVersion])
+                  .then(async () => {
+                    // Org-scoped clear via the raw-SQL NULL form (TypeORM
+                    // update() skips `undefined` values — svc-22-F1).
+                    await this.secretRefWrite.update(
+                      { secretRefId: ref.secretRefId, organizationId: orgId },
+                      { pendingKvDestroyVersion: () => 'NULL' },
+                    );
+                    await this.secretAccessLogWrite.save({
+                      organizationId: orgId,
+                      secretRefId: ref.secretRefId,
+                      actorType: SecretAccessActorTypeENUM.USER,
+                      actorId: userId,
+                      action: SecretAccessActionENUM.MIGRATION_DESTROY,
+                      source: SecretAccessSourceENUM.SVC,
+                      succeeded: true,
+                    });
+                  })
+                  .catch((destroyErr: unknown) => {
+                    // Marker stays set (unless only the audit write failed) —
+                    // the sweeper's PHASE2 destroy-retry picks it up.
+                    // Identifiers + error only — never key material (PATTERN-NOLOG-SECRET).
+                    this.logger.warn('runMigrationTask: destroy of prior plaintext version failed or its marker could not be cleared (sweeper will retry)', { orgId, secretRefId: ref.secretRefId, prevVersion: retainedVersion, err: destroyErr });
+                  });
               }
 
               // Step 3h — Audit log success.
@@ -1683,6 +1711,10 @@ export class OrgVaultService {
                   migrationState: SecretRefMigrationStateENUM.PHASE1,
                   wrappedDek: () => 'NULL',
                   kekVersion: () => 'NULL',
+                  // The row may already be PHASE2 + pendingKvDestroyVersion set
+                  // (error after step 3f) — CK_secret_refs_pending_destroy_phase2
+                  // forbids a PHASE1 row with the marker, so clear it here.
+                  pendingKvDestroyVersion: () => 'NULL',
                 },
               );
 
