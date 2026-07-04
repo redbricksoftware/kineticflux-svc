@@ -15,12 +15,6 @@ import {
   PreviewConnectorTestResultDTO,
   UpdateConnectorInstanceDTO,
 } from '@kineticflux/shared-dto';
-import { MarketoTokenService } from './marketoToken.service.js';
-import { PaypalTokenService } from './paypalToken.service.js';
-import { SfmcTokenService } from './sfmcToken.service.js';
-import { PaylocityTokenService } from './paylocityToken.service.js';
-import { CventTokenService } from './cventToken.service.js';
-import { CoupaTokenService } from './coupaToken.service.js';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { DataSource, In, Repository } from 'typeorm';
@@ -29,7 +23,6 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { StringUtil } from '../../utils/string.util.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { ConnectorRegistryService } from './connectorRegistry.service.js';
-import { GoogleOauthService } from './googleOauth.service.js';
 import { CredentialSsrfGuardService } from './credentialSsrfGuard.service.js';
 import { CredentialValidationService } from './credentialValidation.service.js';
 import { isVaultField } from '../utils/vaultField.util.js';
@@ -54,14 +47,7 @@ export class ConnectorInstanceService {
     private readonly usageRead: Repository<ConnectorInstanceUsage>,
     private readonly events: KFEventEmitterV2,
     private readonly secretRefService: SecretRefService,
-    private readonly googleOauth: GoogleOauthService,
     private readonly connectorRegistry: ConnectorRegistryService,
-    private readonly marketoToken: MarketoTokenService,
-    private readonly paypalToken: PaypalTokenService,
-    private readonly sfmcToken: SfmcTokenService,
-    private readonly paylocityToken: PaylocityTokenService,
-    private readonly cventToken: CventTokenService,
-    private readonly coupaToken: CoupaTokenService,
     private readonly ssrfGuard: CredentialSsrfGuardService,
     // Credential shape/format validation + vault/metadata split were extracted
     // from this service (svc-qual-003 Task 11); create/update/test delegate here.

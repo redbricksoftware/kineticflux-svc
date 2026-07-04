@@ -417,25 +417,7 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
   // when this logic lived inline on ConnectorInstanceService (svc-qual-003 T11).
   const credentialValidation = new CredentialValidationService(connectorRegistry, ssrfGuard, googleOauth, marketoToken, paypalToken, sfmcToken, paylocityToken, cventToken, coupaToken);
 
-  const svc = new ConnectorInstanceService(
-    instanceRead,
-    instanceWrite,
-    connectorRead,
-    usageRead,
-    events,
-    secretRefService,
-    googleOauth,
-    connectorRegistry,
-    marketoToken,
-    paypalToken,
-    sfmcToken,
-    paylocityToken,
-    cventToken,
-    coupaToken,
-    ssrfGuard,
-    credentialValidation,
-    dataSource,
-  );
+  const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, connectorRegistry, ssrfGuard, credentialValidation, dataSource);
   return { svc, instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, googleOauth, connectorRegistry, dataSource, ssrfGuard, credentialValidation };
 }
 
