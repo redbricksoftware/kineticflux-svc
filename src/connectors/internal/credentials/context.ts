@@ -21,9 +21,7 @@ import type { QuickbooksTokenService } from '../../services/quickbooksToken.serv
 import type { ZoomTokenService } from '../../services/zoomToken.service.js';
 import type { XeroTokenService } from '../../services/xeroToken.service.js';
 import type { ZohoTokenService } from '../../services/zohoToken.service.js';
-// Until Task 8 (cutover) the envelope union still lives on the old service file.
-// Task 8 flips this import to './envelope.js'.
-import type { ResolvedConnectorCredentialsEnvelope } from '../connectorInstanceInternal.service.js';
+import type { ResolvedConnectorCredentialsEnvelope } from './envelope.js';
 
 /**
  * Collaborators available to materialisers. Property names are IDENTICAL to

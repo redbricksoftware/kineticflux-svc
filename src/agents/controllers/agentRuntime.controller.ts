@@ -10,7 +10,7 @@ import { AgentBearerGuard } from '../guards/agentBearer.guard.js';
 import type { RequestWithAgent } from '../guards/agentBearer.guard.js';
 import { AgentRuntimeService } from '../services/agentRuntime.service.js';
 import type { AgentLogEntry } from '../services/agentRuntime.service.js';
-import type { ResolvedConnectorCredentialsEnvelope } from '../../connectors/internal/connectorInstanceInternal.service.js';
+import type { ResolvedConnectorCredentialsEnvelope } from '../../connectors/internal/credentials/envelope.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 
 // ---------------------------------------------------------------------------

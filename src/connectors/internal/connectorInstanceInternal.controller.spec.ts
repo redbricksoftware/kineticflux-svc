@@ -3,7 +3,8 @@ import { Test } from '@nestjs/testing';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
 import { ConnectorInstanceInternalController } from './connectorInstanceInternal.controller.js';
-import { ConnectorInstanceInternalService, type ResolvedConnectorCredentialsEnvelope } from './connectorInstanceInternal.service.js';
+import { ConnectorInstanceInternalService } from './connectorInstanceInternal.service.js';
+import type { ResolvedConnectorCredentialsEnvelope } from './credentials/envelope.js';
 import { AdpProxyService } from './adpProxy.service.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 

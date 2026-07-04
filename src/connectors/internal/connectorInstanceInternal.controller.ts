@@ -2,7 +2,8 @@ import { BadRequestException, Body, Controller, Get, Headers, Param, ParseUUIDPi
 import { ApiBadRequestResponse, ApiBearerAuth, ApiBody, ApiExtraModels, ApiHeader, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProperty, ApiPropertyOptional, ApiTags, ApiUnauthorizedResponse, getSchemaPath } from '@nestjs/swagger';
 import { isUUID } from 'class-validator';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
-import { ConnectorInstanceInternalService, type ResolvedConnectorCredentialsEnvelope, type ResolvedS3Credentials, type ResolvedSftpCredentials } from './connectorInstanceInternal.service.js';
+import { ConnectorInstanceInternalService } from './connectorInstanceInternal.service.js';
+import type { ResolvedConnectorCredentialsEnvelope, ResolvedS3Credentials, ResolvedSftpCredentials } from './credentials/envelope.js';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { AdpProxyService } from './adpProxy.service.js';
 import { AdpProxyRequestDTO } from './adpProxy.request.dto.js';

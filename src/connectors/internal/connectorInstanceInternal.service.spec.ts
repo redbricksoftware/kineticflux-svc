@@ -2,7 +2,9 @@ import type { Repository } from 'typeorm';
 import { BadRequestException, Logger, NotFoundException } from '@nestjs/common';
 import { Connector, ConnectorAuthTypeENUM, ConnectorInstance, FlowRun, SecretRef, StandardFields } from '@kineticflux/shared-dto';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
-import { ConnectorInstanceInternalService, SUPPORTED_AUTH_TYPES } from './connectorInstanceInternal.service.js';
+import { ConnectorInstanceInternalService } from './connectorInstanceInternal.service.js';
+import { SUPPORTED_AUTH_TYPES } from './credentials/envelope.js';
+import { ALL_MATERIALISER_ENTRIES } from './credentials/vendors/index.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
 import { MarketoTokenService } from '../services/marketoToken.service.js';
@@ -2418,14 +2420,15 @@ describe('ConnectorInstanceInternalService', () => {
       [ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS]: 'generic_http',
     };
 
-    function spyAllMaterialisers(svc: ConnectorInstanceInternalService): void {
-      const proto = Object.getPrototypeOf(svc) as Record<string, unknown>;
-      for (const name of Object.getOwnPropertyNames(proto)) {
-        if (name.startsWith('materialise') && typeof proto[name] === 'function') {
-          jest.spyOn(svc as unknown as Record<string, () => unknown>, name).mockReturnValue({ stub: true });
-        }
+    function spyAllMaterialisers(): void {
+      for (const entry of ALL_MATERIALISER_ENTRIES) {
+        jest.spyOn(entry as { materialise: (...a: unknown[]) => unknown }, 'materialise').mockReturnValue({ stub: true });
       }
     }
+
+    // Registry entries are shared module singletons; restore between iterations so
+    // the stub never leaks into another test.
+    afterEach(() => jest.restoreAllMocks());
 
     it.each([...SUPPORTED_AUTH_TYPES])('authType %s reaches a real dispatch arm (not the default throw)', async (authType) => {
       const vendor = VENDOR_BY_AUTH[authType] ?? 'somevendor';
@@ -2437,7 +2440,7 @@ describe('ConnectorInstanceInternalService', () => {
         authType: authType as ConnectorAuthTypeENUM,
       });
       const { svc } = build({ instance, vaultValue: JSON.stringify({ token: 't', apiKey: 'k', accessToken: 'a' }) });
-      spyAllMaterialisers(svc);
+      spyAllMaterialisers();
 
       // The ONLY acceptable failure is NOT the "not supported" default arm. Any
       // other rejection (e.g. a vendor-coupled arm wanting a different vendor) is

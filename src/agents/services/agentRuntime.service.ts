@@ -13,7 +13,7 @@ import type { AgentContext } from './agentAuth.service.js';
 import { mapStatusToEventName } from '../../runs/runStatusEvent.util.js';
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
 import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
-import type { ResolvedConnectorCredentialsEnvelope } from '../../connectors/internal/connectorInstanceInternal.service.js';
+import type { ResolvedConnectorCredentialsEnvelope } from '../../connectors/internal/credentials/envelope.js';
 import { RUN_EVENTS_STREAM_KEY } from '../../runEvents/runEvents.constants.js';
 
 export const AGENT_STREAM_REDIS_CLIENT = 'AGENT_STREAM_REDIS_CLIENT';
