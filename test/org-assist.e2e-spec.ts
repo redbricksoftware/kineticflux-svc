@@ -1,21 +1,25 @@
 /**
- * E2E + integration tests: org-level Assist surface (O4).
+ * E2E + integration tests: org-level Assist surface (O4 + org conversation history).
  *
  * Architecture note
  * -----------------
  * The existing assist e2e harness (assist-flow-level.e2e-spec.ts) drives the
- * full HTTP→SSE turn loop via FakeAnthropic.  We follow the SAME pattern here
- * for the conversation/greet/reset routes (pure HTTP, no LLM) and for SSE
- * turns that need tool dispatch (list_flows, list_runs_across_flows,
- * start_flow_build via the turn loop, publish confirmation flow, RBAC negative).
+ * full HTTP→SSE turn loop via FakeAnthropic.  We follow the SAME pattern here.
  *
- * Scenarios 3-8 that require tool invocation are exercised at two levels:
- *   a) HTTP level (SSE via FakeAnthropic) for scenarios 3 (list_flows SSE),
- *      4 (list_runs_across_flows SSE), 5 (publish_flow_by_id confirmation SSE),
- *      and 7 (start_flow_build SSE) — verified against the SSE event stream.
- *   b) Handler-direct integration level (real services, real DB) for scenario 6
- *      (cross-flow rerun_run) and scenario 8 (FLOW_READ-only publish denial) —
- *      to isolate the RBAC gate and cross-org rerun semantics from the LLM loop.
+ * As of the org-assist chat-history feature, the old single-active-conversation
+ * routes (`GET /conversation`, `POST /greet`, `POST /reset`) are RETIRED. The
+ * ORG surface is now multi-conversation: `GET/DELETE /conversations[/:id]` list,
+ * load, and soft-delete a caller's own conversations, and `POST /messages`
+ * lazily creates a conversation on first turn (its id arrives via the first
+ * `conversation-meta` SSE frame) or appends to one named by `conversationId`.
+ *
+ * Tool-dispatch scenarios that require an LLM turn are exercised at two levels:
+ *   a) HTTP level (SSE via FakeAnthropic) for list_flows, list_runs_across_flows,
+ *      publish_flow_by_id confirmation, start_flow_build, and the FLOW_READ-only
+ *      publish-denied RBAC negative — verified against the SSE event stream.
+ *   b) Handler-direct integration level (real services, real DB) for cross-flow
+ *      rerun_run and the FLOW_READ-only publish denial — isolating the RBAC gate
+ *      and cross-org semantics from the LLM loop.
  *
  * No real Anthropic calls — FakeAnthropic is the same stub the existing tests use.
  */
@@ -25,7 +29,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { AssistConversationKindENUM, AssistMessageRoleENUM, Flow, FlowRun, PermissionENUM, RoleENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { AssistConversationKindENUM, AssistMessageRoleENUM, Flow, FlowRun, PermissionENUM, RoleENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { AssistConversation } from '../src/assist/entities/assist-conversation.entity.js';
 import { AssistMessage } from '../src/assist/entities/assist-message.entity.js';
@@ -49,20 +53,71 @@ import { FakeAnthropic, textDelta, toolUse, stop } from './helpers/anthropic-moc
 
 // ─── DTO shapes ──────────────────────────────────────────────────────────────
 
+interface MessageResponseDTO {
+  id: string;
+  role: string;
+  createdAt: string;
+}
+
 interface ConversationResponseDTO {
   id: string;
   organizationId: string;
   kind: string;
+  title: string | null;
   flowId: string | null;
   ownerUserId: string | null;
+  createdByUserId: string;
   greeted: boolean;
   archived: boolean;
-  messages: unknown[];
+  createdAt: string;
+  updatedAt: string;
+  messages: MessageResponseDTO[];
+}
+
+interface ConversationSummaryDTO {
+  id: string;
+  title: string | null;
+  updatedAt: string;
+}
+
+interface ListConversationsResponseDTO {
+  items: ConversationSummaryDTO[];
+  nextCursor: string | null;
+}
+
+// ─── SSE parsing helper ──────────────────────────────────────────────────────
+
+interface SseFrame {
+  event: string;
+  data: Record<string, unknown>;
+}
+
+/** Split a raw SSE body (`event: x\ndata: {...}\n\n` repeated) into typed frames. */
+function parseSseFrames(sseText: string): SseFrame[] {
+  return sseText
+    .split('\n\n')
+    .filter((chunk) => chunk.trim().length > 0)
+    .map((chunk) => {
+      const lines = chunk.split('\n');
+      const eventLine = lines.find((l) => l.startsWith('event: '));
+      const dataLine = lines.find((l) => l.startsWith('data: '));
+      return {
+        event: eventLine ? eventLine.slice('event: '.length) : '',
+        data: dataLine ? (JSON.parse(dataLine.slice('data: '.length)) as Record<string, unknown>) : {},
+      };
+    });
+}
+
+/** Pull `conversationId` off the first `conversation-meta` frame (asserts it exists). */
+function extractConversationId(sseText: string): string {
+  const meta = parseSseFrames(sseText).find((f) => f.event === 'conversation-meta');
+  expect(meta).toBeDefined();
+  return meta!.data.conversationId as string;
 }
 
 // ─── Suite ───────────────────────────────────────────────────────────────────
 
-describe('Org Assist (e2e + integration) — O4', () => {
+describe('Org Assist (e2e + integration) — O4 + conversation history', () => {
   let app: INestApplication;
   let ds: DataSource;
   let jwt: JwtService;
@@ -161,10 +216,7 @@ describe('Org Assist (e2e + integration) — O4', () => {
    * Point a flow's draftVersionId at a NEW (publishable) FlowVersion so
    * draftVersionId !== publishedVersionId. A successful publish then ADVANCES
    * publishedVersionId to this new draft (rather than hitting FlowService.publish's
-   * idempotent same-id short-circuit). Returns the new draft version id.
-   *
-   * The new version uses EMPTY_FLOW_GRAPH (no nodes/edges) which validateCompleteness
-   * accepts, so the publish completeness gate passes.
+   * idempotent draft===published short-circuit). Returns the new draft version id.
    */
   async function divergeDraftVersion(organizationId: string, flowId: string, seedUserId: string): Promise<string> {
     const versionRepo = ds.getRepository(FlowVersion);
@@ -243,6 +295,32 @@ describe('Org Assist (e2e + integration) — O4', () => {
     );
   }
 
+  /**
+   * Directly INSERT an ORG assist_conversations row, bypassing AssistService's
+   * private createOrgConversation. `updatedAt` is forced via a follow-up
+   * .update() call because @UpdateDateColumn overwrites it on .save() — this is
+   * how the pagination-ordering tests get deterministic, non-flaky timestamps.
+   */
+  async function seedConversationRow(orgId: string, ownerUserId: string, title: string, updatedAt: Date, opts: { deletedAt?: Date | null } = {}): Promise<AssistConversation> {
+    const repo = ds.getRepository(AssistConversation);
+    const saved = await repo.save(
+      repo.create({
+        id: uuidv7(),
+        organizationId: orgId,
+        ownerUserId,
+        createdByUserId: ownerUserId,
+        kind: AssistConversationKindENUM.ORG,
+        flowId: null,
+        greeted: false,
+        archived: false,
+        title,
+        deletedAt: opts.deletedAt ?? null,
+      }),
+    );
+    await repo.update({ id: saved.id }, { updatedAt });
+    return repo.findOneOrFail({ where: { id: saved.id } });
+  }
+
   // ── Setup / teardown ──────────────────────────────────────────────────────
 
   beforeAll(async () => {
@@ -313,90 +391,264 @@ describe('Org Assist (e2e + integration) — O4', () => {
   });
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // Scenario 1 — GET conversation: auto-creates ORG conv; second GET is idempotent
+  // GET /conversations — history pane list
   // ═══════════════════════════════════════════════════════════════════════════
 
-  describe('GET /organizations/:orgId/assist/conversation', () => {
-    it('auto-creates an ORG conversation with kind=ORG, flowId=null, ownerUserId=<actor>', async () => {
+  describe('GET /organizations/:orgId/assist/conversations', () => {
+    it("lists only the caller's own non-deleted, non-archived ORG conversations, newest-updatedAt first", async () => {
       const { orgId, token, userId } = await seedWithAdmin();
+      const otherActor = await bootstrapTestUser(ds, orgId, jwt, [], RoleENUM.ADMIN);
+      seededUsers.push(otherActor);
 
-      const res = await request(httpServer(app)).get(`/organizations/${orgId}/assist/conversation`).set('Authorization', `Bearer ${token}`);
+      const now = Date.now();
+      const cOldest = await seedConversationRow(orgId, userId, 'A oldest', new Date(now - 3 * 60_000));
+      const cMiddle = await seedConversationRow(orgId, userId, 'A middle', new Date(now - 2 * 60_000));
+      const cNewest = await seedConversationRow(orgId, userId, 'A newest', new Date(now - 1 * 60_000));
+      await seedConversationRow(orgId, otherActor.user.userId, 'B conv', new Date(now));
+      await seedConversationRow(orgId, userId, 'A deleted', new Date(now), { deletedAt: new Date() });
+
+      const res = await request(httpServer(app)).get(`/organizations/${orgId}/assist/conversations`).set('Authorization', `Bearer ${token}`);
+
+      expect(res.status).toBe(200);
+      const body = jsonBody<ListConversationsResponseDTO>(res);
+      expect(body.items.map((i) => i.id)).toEqual([cNewest.id, cMiddle.id, cOldest.id]);
+      expect(body.nextCursor).toBeNull();
+    });
+
+    it('limit=2 paginates: 2 items + nextCursor, follow-up returns the 3rd with nextCursor null', async () => {
+      const { orgId, token, userId } = await seedWithAdmin();
+      const now = Date.now();
+      const c1 = await seedConversationRow(orgId, userId, 'c1', new Date(now - 3 * 60_000));
+      const c2 = await seedConversationRow(orgId, userId, 'c2', new Date(now - 2 * 60_000));
+      const c3 = await seedConversationRow(orgId, userId, 'c3', new Date(now - 1 * 60_000));
+
+      const page1 = await request(httpServer(app)).get(`/organizations/${orgId}/assist/conversations`).query({ limit: 2 }).set('Authorization', `Bearer ${token}`);
+      expect(page1.status).toBe(200);
+      const body1 = jsonBody<ListConversationsResponseDTO>(page1);
+      expect(body1.items.map((i) => i.id)).toEqual([c3.id, c2.id]);
+      expect(body1.nextCursor).not.toBeNull();
+
+      const page2 = await request(httpServer(app)).get(`/organizations/${orgId}/assist/conversations`).query({ limit: 2, cursor: body1.nextCursor! }).set('Authorization', `Bearer ${token}`);
+      expect(page2.status).toBe(200);
+      const body2 = jsonBody<ListConversationsResponseDTO>(page2);
+      expect(body2.items.map((i) => i.id)).toEqual([c1.id]);
+      expect(body2.nextCursor).toBeNull();
+    });
+
+    it('keyset pagination walks every page via nextCursor with a tie-break, no duplicates or omissions', async () => {
+      const { orgId, token, userId } = await seedWithAdmin();
+      const now = Date.now();
+      const tieTs = new Date(now - 60_000);
+      const seeded = [
+        await seedConversationRow(orgId, userId, 'row-0', new Date(now - 5 * 60_000)),
+        await seedConversationRow(orgId, userId, 'row-1', new Date(now - 4 * 60_000)),
+        await seedConversationRow(orgId, userId, 'row-2-tie', tieTs),
+        await seedConversationRow(orgId, userId, 'row-3-tie', tieTs),
+        await seedConversationRow(orgId, userId, 'row-4-newest', new Date(now)),
+      ];
+
+      // Ground truth: the exact ORDER BY the service uses, computed via a plain
+      // (unpaginated) query — proves the cursor walk reconstructs it exactly,
+      // including the (updatedAt, id) tie-break for the two identical-updatedAt rows.
+      const dbOrdered = await ds
+        .getRepository(AssistConversation)
+        .createQueryBuilder('c')
+        .where('c."organizationId" = :orgId', { orgId })
+        .andWhere('c."ownerUserId" = :userId', { userId })
+        .andWhere('c.kind = :kind', { kind: AssistConversationKindENUM.ORG })
+        .andWhere('c.archived = false')
+        .andWhere('c."deletedAt" IS NULL')
+        .orderBy('c."updatedAt"', 'DESC')
+        .addOrderBy('c.id', 'DESC')
+        .getMany();
+      const expectedOrder = dbOrdered.map((r) => r.id);
+      expect(expectedOrder).toHaveLength(seeded.length);
+
+      const seen: string[] = [];
+      let cursor: string | undefined;
+      let pages = 0;
+      do {
+        const query: Record<string, string> = { limit: '2' };
+        if (cursor) query.cursor = cursor;
+        const res = await request(httpServer(app)).get(`/organizations/${orgId}/assist/conversations`).query(query).set('Authorization', `Bearer ${token}`);
+        expect(res.status).toBe(200);
+        const body = jsonBody<ListConversationsResponseDTO>(res);
+        expect(body.items.length).toBeLessThanOrEqual(2);
+        seen.push(...body.items.map((i) => i.id));
+        cursor = body.nextCursor ?? undefined;
+        pages += 1;
+        expect(pages).toBeLessThan(10); // guards against an infinite loop if pagination regresses
+      } while (cursor);
+
+      expect(seen).toEqual(expectedOrder);
+      expect(new Set(seen).size).toBe(expectedOrder.length);
+    });
+  });
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // GET /conversations/:conversationId — resume a single conversation
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  describe('GET /organizations/:orgId/assist/conversations/:conversationId', () => {
+    it("returns the caller's own conversation with messages ascending and its title", async () => {
+      const { orgId, token, userId } = await seedWithAdmin();
+      const conv = await seedConversationRow(orgId, userId, 'my title', new Date());
+      const msgRepo = ds.getRepository(AssistMessage);
+      const base = Date.now();
+      const m1 = await msgRepo.save(msgRepo.create({ id: uuidv7(), conversationId: conv.id, organizationId: orgId, role: AssistMessageRoleENUM.USER, blocks: [{ kind: 'text', text: 'hi' }] }));
+      await msgRepo.update({ id: m1.id }, { createdAt: new Date(base) });
+      const m2 = await msgRepo.save(msgRepo.create({ id: uuidv7(), conversationId: conv.id, organizationId: orgId, role: AssistMessageRoleENUM.ASSISTANT, blocks: [{ kind: 'text', text: 'hello back' }] }));
+      await msgRepo.update({ id: m2.id }, { createdAt: new Date(base + 1000) });
+
+      const res = await request(httpServer(app)).get(`/organizations/${orgId}/assist/conversations/${conv.id}`).set('Authorization', `Bearer ${token}`);
 
       expect(res.status).toBe(200);
       const body = jsonBody<ConversationResponseDTO>(res);
-      expect(body.kind).toBe(AssistConversationKindENUM.ORG);
-      expect(body.flowId).toBeNull();
-      expect(body.ownerUserId).toBe(userId);
-      expect(body.organizationId).toBe(orgId);
-      expect(body.greeted).toBe(false);
-      expect(body.archived).toBe(false);
+      expect(body.id).toBe(conv.id);
+      expect(body.title).toBe('my title');
+      expect(body.messages.map((m) => m.id)).toEqual([m1.id, m2.id]);
     });
 
-    it('second GET for the same (org, user) returns the SAME conversation id (idempotent)', async () => {
+    it("404s when the conversation belongs to another user in the same org", async () => {
       const { orgId, token } = await seedWithAdmin();
+      const otherActor = await bootstrapTestUser(ds, orgId, jwt, [], RoleENUM.ADMIN);
+      seededUsers.push(otherActor);
+      const foreignConv = await seedConversationRow(orgId, otherActor.user.userId, 'foreign', new Date());
 
-      const res1 = await request(httpServer(app)).get(`/organizations/${orgId}/assist/conversation`).set('Authorization', `Bearer ${token}`);
-      const res2 = await request(httpServer(app)).get(`/organizations/${orgId}/assist/conversation`).set('Authorization', `Bearer ${token}`);
-
-      expect(res1.status).toBe(200);
-      expect(res2.status).toBe(200);
-      const id1 = jsonBody<ConversationResponseDTO>(res1).id;
-      const id2 = jsonBody<ConversationResponseDTO>(res2).id;
-      expect(id1).toBe(id2);
+      const res = await request(httpServer(app)).get(`/organizations/${orgId}/assist/conversations/${foreignConv.id}`).set('Authorization', `Bearer ${token}`);
+      expect(res.status).toBe(404);
     });
 
-    it('two users in the same org each get their OWN ORG conversation (personal thread)', async () => {
-      const fixture = await seedOrgAndFlow(ds, { flowGraph: EMPTY_FLOW_GRAPH });
-      seededOrgs.push(fixture.org.organizationId);
-      const orgId = fixture.org.organizationId;
-      const actorA = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_READ], RoleENUM.ADMIN);
-      const actorB = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.FLOW_READ], RoleENUM.ADMIN);
-      seededUsers.push(actorA, actorB);
+    it('404s for a soft-deleted conversation', async () => {
+      const { orgId, token, userId } = await seedWithAdmin();
+      const conv = await seedConversationRow(orgId, userId, 'to delete', new Date(), { deletedAt: new Date() });
 
-      const resA = await request(httpServer(app)).get(`/organizations/${orgId}/assist/conversation`).set('Authorization', `Bearer ${actorA.accessToken}`);
-      const resB = await request(httpServer(app)).get(`/organizations/${orgId}/assist/conversation`).set('Authorization', `Bearer ${actorB.accessToken}`);
-
-      expect(resA.status).toBe(200);
-      expect(resB.status).toBe(200);
-      const bodyA = jsonBody<ConversationResponseDTO>(resA);
-      const bodyB = jsonBody<ConversationResponseDTO>(resB);
-      // Different conversations for different users in the same org.
-      expect(bodyA.id).not.toBe(bodyB.id);
-      expect(bodyA.ownerUserId).toBe(actorA.user.userId);
-      expect(bodyB.ownerUserId).toBe(actorB.user.userId);
+      const res = await request(httpServer(app)).get(`/organizations/${orgId}/assist/conversations/${conv.id}`).set('Authorization', `Bearer ${token}`);
+      expect(res.status).toBe(404);
     });
   });
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // Scenario 2 — POST greet: idempotency + 409
+  // DELETE /conversations/:conversationId — soft delete
   // ═══════════════════════════════════════════════════════════════════════════
 
-  describe('POST /organizations/:orgId/assist/greet', () => {
-    it('first greet returns 201 with an AssistMessage; second greet returns 409', async () => {
-      const { orgId, token } = await seedWithAdmin();
+  describe('DELETE /organizations/:orgId/assist/conversations/:conversationId', () => {
+    it('204s, sets deletedAt in the DB, and 404s on a repeat delete', async () => {
+      const { orgId, token, userId } = await seedWithAdmin();
+      const conv = await seedConversationRow(orgId, userId, 'to delete', new Date());
 
-      const res1 = await request(httpServer(app)).post(`/organizations/${orgId}/assist/greet`).set('Authorization', `Bearer ${token}`);
-      expect(res1.status).toBe(201);
+      const res1 = await request(httpServer(app)).delete(`/organizations/${orgId}/assist/conversations/${conv.id}`).set('Authorization', `Bearer ${token}`);
+      expect(res1.status).toBe(204);
 
-      const res2 = await request(httpServer(app)).post(`/organizations/${orgId}/assist/greet`).set('Authorization', `Bearer ${token}`);
-      expect(res2.status).toBe(409);
+      const row = await ds.getRepository(AssistConversation).findOneOrFail({ where: { id: conv.id } });
+      expect(row.deletedAt).not.toBeNull();
+
+      const res2 = await request(httpServer(app)).delete(`/organizations/${orgId}/assist/conversations/${conv.id}`).set('Authorization', `Bearer ${token}`);
+      expect(res2.status).toBe(404);
     });
 
-    it('after reset, greet succeeds again (greeted flag cleared on fresh conversation)', async () => {
+    it("404s when deleting another user's conversation, and leaves it untouched", async () => {
       const { orgId, token } = await seedWithAdmin();
+      const otherActor = await bootstrapTestUser(ds, orgId, jwt, [], RoleENUM.ADMIN);
+      seededUsers.push(otherActor);
+      const foreignConv = await seedConversationRow(orgId, otherActor.user.userId, 'foreign', new Date());
 
-      await request(httpServer(app)).post(`/organizations/${orgId}/assist/greet`).set('Authorization', `Bearer ${token}`);
+      const res = await request(httpServer(app)).delete(`/organizations/${orgId}/assist/conversations/${foreignConv.id}`).set('Authorization', `Bearer ${token}`);
+      expect(res.status).toBe(404);
 
-      const resetRes = await request(httpServer(app)).post(`/organizations/${orgId}/assist/reset`).set('Authorization', `Bearer ${token}`);
-      expect(resetRes.status).toBe(201);
-
-      const greetRes = await request(httpServer(app)).post(`/organizations/${orgId}/assist/greet`).set('Authorization', `Bearer ${token}`);
-      expect(greetRes.status).toBe(201);
+      const row = await ds.getRepository(AssistConversation).findOneOrFail({ where: { id: foreignConv.id } });
+      expect(row.deletedAt).toBeNull();
     });
   });
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // Scenario 3 (SSE) — list_flows tool returns org's seeded flows
+  // POST /messages — lazy conversation create / append (ORG surface)
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  describe('POST /organizations/:orgId/assist/messages — lazy conversation create', () => {
+    it('without conversationId, lazily creates one: first SSE frame is conversation-meta, DB row has the fallback title', async () => {
+      const { orgId, token, userId } = await seedWithAdmin();
+      anthropic.enqueue([textDelta('Hello there.'), stop(30, 5)]);
+
+      const res = await request(httpServer(app)).post(`/organizations/${orgId}/assist/messages`).set('Authorization', `Bearer ${token}`).send({ text: 'What can you do for me today?' });
+
+      expect(res.status).toBe(201);
+      const frames = parseSseFrames(res.text);
+      expect(frames[0]!.event).toBe('conversation-meta');
+      const conversationId = extractConversationId(res.text);
+
+      const row = await ds.getRepository(AssistConversation).findOneOrFail({ where: { id: conversationId } });
+      expect(row.organizationId).toBe(orgId);
+      expect(row.ownerUserId).toBe(userId);
+      expect(row.kind).toBe(AssistConversationKindENUM.ORG);
+      // Fallback title = truncated first user message. FakeAnthropic has no
+      // messages.create, so the concurrent LLM-title generation fails silently
+      // (caught internally) and the fallback stands — see org-conversation-title.service.ts.
+      expect(row.title).toBe('What can you do for me today?');
+    });
+
+    it('POST with that conversationId appends to the SAME conversation (no second row created)', async () => {
+      const { orgId, token, userId } = await seedWithAdmin();
+      anthropic.enqueue([textDelta('First reply.'), stop(30, 5)]);
+      const first = await request(httpServer(app)).post(`/organizations/${orgId}/assist/messages`).set('Authorization', `Bearer ${token}`).send({ text: 'first message' });
+      const conversationId = extractConversationId(first.text);
+
+      anthropic.enqueue([textDelta('Second reply.'), stop(30, 5)]);
+      const second = await request(httpServer(app)).post(`/organizations/${orgId}/assist/messages`).set('Authorization', `Bearer ${token}`).send({ text: 'second message', conversationId });
+
+      expect(second.status).toBe(201);
+      expect(extractConversationId(second.text)).toBe(conversationId);
+
+      const convCount = await ds.getRepository(AssistConversation).count({ where: { organizationId: orgId, ownerUserId: userId, kind: AssistConversationKindENUM.ORG } });
+      expect(convCount).toBe(1);
+
+      const userMessages = await ds.getRepository(AssistMessage).find({ where: { conversationId, role: AssistMessageRoleENUM.USER } });
+      expect(userMessages).toHaveLength(2);
+    });
+
+    it('POST with a foreign conversationId does not append and does not succeed', async () => {
+      const { orgId, token } = await seedWithAdmin();
+      const otherActor = await bootstrapTestUser(ds, orgId, jwt, [], RoleENUM.ADMIN);
+      seededUsers.push(otherActor);
+      const foreignConv = await seedConversationRow(orgId, otherActor.user.userId, 'foreign', new Date());
+
+      const res = await request(httpServer(app)).post(`/organizations/${orgId}/assist/messages`).set('Authorization', `Bearer ${token}`).send({ text: 'hi', conversationId: foreignConv.id });
+
+      // NOTE (see task-5 report): the controller flushes SSE headers before
+      // AssistService validates conversationId ownership, so a "not found"
+      // here surfaces as a 2xx SSE `error` frame (generic dispatch_error) —
+      // never a real HTTP 404. Asserting the ACTUAL wire behavior, not the
+      // originally-planned one, so this suite doesn't lie.
+      expect(res.status).toBe(201);
+      expect(res.text).toContain('event: error');
+      expect(res.text).toContain('"dispatch_error"');
+
+      const messages = await ds.getRepository(AssistMessage).find({ where: { conversationId: foreignConv.id } });
+      expect(messages).toHaveLength(0);
+    });
+
+    it('formSubmission without conversationId is rejected, not treated as a new conversation', async () => {
+      const { orgId, token } = await seedWithAdmin();
+
+      const res = await request(httpServer(app))
+        .post(`/organizations/${orgId}/assist/messages`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ formSubmission: { callId: 'orphan-call', values: { __confirmation: true, confirmed: true } } });
+
+      // Same gap as above: AssistService throws BadRequestException, but SSE
+      // headers are already flushed by then, so it surfaces as a 2xx SSE
+      // error frame rather than an HTTP 400.
+      expect(res.status).toBe(201);
+      expect(res.text).toContain('event: error');
+      expect(res.text).toContain('"dispatch_error"');
+
+      const anyOrgConv = await ds.getRepository(AssistConversation).count({ where: { organizationId: orgId, kind: AssistConversationKindENUM.ORG } });
+      expect(anyOrgConv).toBe(0);
+    });
+  });
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // POST /messages — list_flows tool returns org's seeded flows (SSE)
   // ═══════════════════════════════════════════════════════════════════════════
 
   describe('POST /organizations/:orgId/assist/messages — list_flows tool (SSE)', () => {
@@ -432,7 +684,7 @@ describe('Org Assist (e2e + integration) — O4', () => {
   });
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // Scenario 4 (integration) — list_runs_across_flows returns runs from ≥2 flows
+  // list_runs_across_flows returns runs from ≥2 flows (integration, handler-level)
   // ═══════════════════════════════════════════════════════════════════════════
 
   describe('listRunsAcrossFlowsTool.handler — cross-flow runs (integration)', () => {
@@ -479,7 +731,7 @@ describe('Org Assist (e2e + integration) — O4', () => {
   });
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // Scenario 5 (SSE) — publish_flow_by_id confirmation flow advances publishedVersionId
+  // publish_flow_by_id confirmation flow advances publishedVersionId (SSE)
   // ═══════════════════════════════════════════════════════════════════════════
 
   describe('POST /organizations/:orgId/assist/messages — publish_flow_by_id confirmation (SSE)', () => {
@@ -499,7 +751,8 @@ describe('Org Assist (e2e + integration) — O4', () => {
 
       const toolUseId = 'toolu_publish_confirm_01';
 
-      // Turn 1: LLM emits publish_flow_by_id → consequential → suspend.
+      // Turn 1: LLM emits publish_flow_by_id → consequential → suspend. This is
+      // also the turn that lazily creates the conversation (no conversationId yet).
       anthropic.enqueue([toolUse(toolUseId, 'publish_flow_by_id', { flowId }), stop(100, 5)]);
       const turn1 = await request(httpServer(app))
         .post(`/organizations/${orgId}/assist/messages`)
@@ -509,6 +762,7 @@ describe('Org Assist (e2e + integration) — O4', () => {
       expect(turn1.status).toBe(201);
       // Must have triggered a confirmation-required event.
       expect(turn1.text).toContain('event: confirmation-required');
+      const conversationId = extractConversationId(turn1.text);
 
       // O4 HIGH-1 (confirm-resume root cause): the suspended tool-call's args are
       // PERSISTED redacted (assist.service.ts L889) and the resume turn rebuilds the
@@ -525,13 +779,16 @@ describe('Org Assist (e2e + integration) — O4', () => {
       expect(persistedArgs.flowId).toBe(flowId);
       expect(persistedArgs.flowId).not.toBe('[REDACTED]');
 
-      // Turn 2: resume with confirmed=true. LLM is re-invoked after tool executes.
+      // Turn 2: resume with confirmed=true, carrying the conversationId the
+      // client learned from turn1's conversation-meta frame (the ORG surface's
+      // lazy-create model requires it — a formSubmission never lazily creates).
       anthropic.enqueue([textDelta('Flow published successfully.'), stop(50, 10)]);
 
       const turn2 = await request(httpServer(app))
         .post(`/organizations/${orgId}/assist/messages`)
         .set('Authorization', `Bearer ${token}`)
         .send({
+          conversationId,
           formSubmission: {
             callId: toolUseId,
             values: { __confirmation: true, confirmed: true },
@@ -557,7 +814,7 @@ describe('Org Assist (e2e + integration) — O4', () => {
   });
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // Scenario 6 (integration) — rerun_run across flows (cross-flow, org-scoped)
+  // rerun_run across flows (cross-flow, org-scoped) — integration, handler-level
   // ═══════════════════════════════════════════════════════════════════════════
 
   describe('rerunRunTool.handler — cross-flow rerun (integration)', () => {
@@ -598,7 +855,7 @@ describe('Org Assist (e2e + integration) — O4', () => {
   });
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // Scenario 7 (SSE) — start_flow_build creates a new flows row
+  // start_flow_build creates a new flows row (SSE) + handler-level
   // ═══════════════════════════════════════════════════════════════════════════
 
   describe('POST /organizations/:orgId/assist/messages — start_flow_build (SSE)', () => {
@@ -633,10 +890,6 @@ describe('Org Assist (e2e + integration) — O4', () => {
     });
   });
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  // Scenario 7 also covered at handler level (belt-and-suspenders)
-  // ═══════════════════════════════════════════════════════════════════════════
-
   describe('startFlowBuildTool.handler — creates a new flow (integration)', () => {
     it('creates a Flow row with the given name for the org', async () => {
       const { orgId, userId } = await seedWithAdmin();
@@ -659,7 +912,7 @@ describe('Org Assist (e2e + integration) — O4', () => {
   });
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // Scenario 8 — NEGATIVE: FLOW_READ-only user's publish_flow_by_id is denied
+  // NEGATIVE: FLOW_READ-only user's publish_flow_by_id is denied (SSE + handler)
   // ═══════════════════════════════════════════════════════════════════════════
 
   describe('POST /organizations/:orgId/assist/messages — publish denied for FLOW_READ-only actor (SSE)', () => {
@@ -696,10 +949,6 @@ describe('Org Assist (e2e + integration) — O4', () => {
     });
   });
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  // Scenario 8 also at handler level — publishFlowByIdTool RBAC isolation proof
-  // ═══════════════════════════════════════════════════════════════════════════
-
   describe('publishFlowByIdTool.handler — FLOW_READ-only actor direct invocation (integration)', () => {
     it('the handler itself publishes when invoked (RBAC gate is above the handler; this confirms the gate is the only barrier)', async () => {
       // NOTE: this test calls the handler directly, bypassing the dispatcher RBAC
@@ -721,46 +970,28 @@ describe('Org Assist (e2e + integration) — O4', () => {
   });
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // POST reset — archives active conv and creates fresh one
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  describe('POST /organizations/:orgId/assist/reset', () => {
-    it('archives the old conversation and returns a fresh empty one', async () => {
-      const { orgId, token, userId } = await seedWithAdmin();
-
-      const beforeRes = await request(httpServer(app)).get(`/organizations/${orgId}/assist/conversation`).set('Authorization', `Bearer ${token}`);
-      const beforeId = jsonBody<ConversationResponseDTO>(beforeRes).id;
-
-      const resetRes = await request(httpServer(app)).post(`/organizations/${orgId}/assist/reset`).set('Authorization', `Bearer ${token}`);
-      expect(resetRes.status).toBe(201);
-
-      const afterRes = await request(httpServer(app)).get(`/organizations/${orgId}/assist/conversation`).set('Authorization', `Bearer ${token}`);
-      const afterBody = jsonBody<ConversationResponseDTO>(afterRes);
-
-      // New conversation id (old one was archived).
-      expect(afterBody.id).not.toBe(beforeId);
-      expect(afterBody.kind).toBe(AssistConversationKindENUM.ORG);
-      expect(afterBody.ownerUserId).toBe(userId);
-      expect(afterBody.greeted).toBe(false);
-
-      // Old conversation must be archived in the DB.
-      const old = await ds.getRepository(AssistConversation).findOneOrFail({ where: { id: beforeId } });
-      expect(old.archived).toBe(true);
-    });
-  });
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // Auth guard: FLOW_READ missing → 403 on all org assist routes
+  // Auth guard enforcement on the new routes
   // ═══════════════════════════════════════════════════════════════════════════
 
   describe('auth guard enforcement', () => {
-    it('unauthenticated GET /conversation → 401', async () => {
-      const { orgId } = await seedWithAdmin();
-      const res = await request(httpServer(app)).get(`/organizations/${orgId}/assist/conversation`);
-      expect(res.status).toBe(401);
+    it('unauthenticated → 401 on list/get/delete/messages', async () => {
+      const { orgId, userId } = await seedWithAdmin();
+      const conv = await seedConversationRow(orgId, userId, 'x', new Date());
+
+      const listRes = await request(httpServer(app)).get(`/organizations/${orgId}/assist/conversations`);
+      expect(listRes.status).toBe(401);
+
+      const getRes = await request(httpServer(app)).get(`/organizations/${orgId}/assist/conversations/${conv.id}`);
+      expect(getRes.status).toBe(401);
+
+      const delRes = await request(httpServer(app)).delete(`/organizations/${orgId}/assist/conversations/${conv.id}`);
+      expect(delRes.status).toBe(401);
+
+      const msgRes = await request(httpServer(app)).post(`/organizations/${orgId}/assist/messages`).send({ text: 'hi' });
+      expect(msgRes.status).toBe(401);
     });
 
-    it('user with no permissions → 403 on GET /conversation', async () => {
+    it('user with no permissions → 403 on GET /conversations (list)', async () => {
       const fixture = await seedOrgAndFlow(ds, { flowGraph: EMPTY_FLOW_GRAPH });
       seededOrgs.push(fixture.org.organizationId);
       const noPermsUser = await bootstrapTestUser(
@@ -772,7 +1003,7 @@ describe('Org Assist (e2e + integration) — O4', () => {
       );
       seededUsers.push(noPermsUser);
 
-      const res = await request(httpServer(app)).get(`/organizations/${fixture.org.organizationId}/assist/conversation`).set('Authorization', `Bearer ${noPermsUser.accessToken}`);
+      const res = await request(httpServer(app)).get(`/organizations/${fixture.org.organizationId}/assist/conversations`).set('Authorization', `Bearer ${noPermsUser.accessToken}`);
       expect(res.status).toBe(403);
     });
   });
