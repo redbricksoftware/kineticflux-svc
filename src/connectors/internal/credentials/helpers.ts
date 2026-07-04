@@ -9,8 +9,7 @@ import { isVaultField } from '../../utils/vaultField.util.js';
  * value is `unknown` — this narrows it to `string | undefined`, returning
  * undefined for null metadata, a missing key, or a non-string value. Lets the
  * caller throw its own actionable error instead of trusting an `as string` that
- * will crash at runtime if the svc-authored metadata is wrong or an attacker
- * sent a non-string value.
+ * would silently coerce e.g. a number to a bad URL.
  */
 export function readMetadataString(metadata: Record<string, unknown> | null, key: string): string | undefined {
   const value = metadata?.[key];
@@ -18,10 +17,15 @@ export function readMetadataString(metadata: Record<string, unknown> | null, key
 }
 
 /**
- * Verify a merged credential field exists and is a non-empty string, throwing
- * if not. Infer the source location (vault secret vs. metadata vs. credsJson)
- * from the credential schema for a clearer error message. Used to fail fast on
- * common missing-field bugs when materialising credentials.
+ * Pull a required string field out of the merged metadata + vault view. If
+ * the value is absent or empty, throw `BadRequestException` naming both the
+ * field key and the expected storage location ('metadata' vs 'vault secret').
+ * Location is DERIVED from the schema's field `type` so new vendors do NOT
+ * need a hand-coded location map — the schema is the single source of truth.
+ *
+ * If the field key isn't found in the schema at all (regression / drift),
+ * the location falls back to the generic 'credsJson' so the error is still
+ * actionable.
  */
 export function requireFieldFromMerged(connectorInstanceId: string, schema: CredentialSchemaDTO, merged: Record<string, unknown>, key: string): string {
   const value = merged[key];
@@ -33,6 +37,18 @@ export function requireFieldFromMerged(connectorInstanceId: string, schema: Cred
   return value;
 }
 
+/**
+ * Classify a JIT token-mint failure (M16). The token services throw a plain
+ * Error whose message encodes the failure cause:
+ *   - "Unable to reach …"          → transport/network failure (transient)
+ *   - "returned HTTP 5xx"          → upstream IdP outage           (transient)
+ *   - "returned HTTP 4xx" / other  → genuine invalid-cred / config (caller's fault)
+ *
+ * Transient failures must surface as 503 (retryable) so a downstream run
+ * retries rather than permanently failing on a momentary IdP blip; genuine
+ * credential problems stay 400. Never reuses `err` as the cause (it may carry
+ * the secret in its message) — we rebuild a redacted message upstream already.
+ */
 export function throwClassifiedMintError(vendor: string, connectorInstanceId: string, err: unknown): never {
   const msg = err instanceof Error ? err.message : String(err);
   if (isTransientMintError(err)) {
@@ -41,6 +57,7 @@ export function throwClassifiedMintError(vendor: string, connectorInstanceId: st
   throw new BadRequestException(`${vendor} token mint failed for ConnectorInstance ${connectorInstanceId}: ${msg}`);
 }
 
+/** Coerce a stored `accessTokenExpiresAt` (epoch ms number, or ISO/number string) to epoch ms. */
 export function parseEpochMs(value: unknown): number | undefined {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (typeof value === 'string' && value) {
