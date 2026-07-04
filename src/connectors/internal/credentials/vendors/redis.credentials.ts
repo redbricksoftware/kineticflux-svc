@@ -84,6 +84,13 @@ export const redisValidationEntries: ValidationEntry[] = [
     authType: ConnectorAuthTypeENUM.REDIS_CONNECTION,
     dtoClass: RedisConnectionCredentialsDTO,
     label: 'Redis connection',
+    // Opted out of the format role (SVC-QUAL-005): the DTO declares ssl as @IsBoolean,
+    // but the redis-streams schema types it `select` and the schema gate requires select
+    // values to be strings — the DTO can never pass when ssl is present (this entry's
+    // presence in the old patch switch made ssl patches impossible). Host publicness is
+    // enforced by enforceSchemaRegisteredUrlSsrfGuard (case 'redis-streams') on create
+    // AND patch; presence/type by the schema gate.
+    formatDto: null,
     postValidate: async (dto, ctx) => {
       const instance = dto as RedisConnectionCredentialsDTO;
       // SSRF guard: block loopback / RFC-1918 / link-local / metadata hosts (H1)

@@ -19,7 +19,6 @@ import {
   S3CredentialsDTO,
   SalesforceUserpassCredentialsDTO,
   SendgridCredentialsDTO,
-  SftpCredentialsDTO,
   SlackBotTokenCredentialsDTO,
   TwilioCredentialsDTO,
   ZendeskApiTokenCredentialsDTO,
@@ -45,20 +44,13 @@ import { JiraApiTokenCredentialsDTO } from '@kineticflux/shared-dto/connectors/c
 import { JiraOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/jira-oauth2-credentials.dto';
 import { LinearApiKeyCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/linear-api-key-credentials.dto';
 import { LinearOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/linear-oauth2-credentials.dto';
-import { RedisConnectionCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/redis-connection-credentials.dto';
-import { RabbitMqUserpassCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/rabbitmq-userpass-credentials.dto';
 import { OllamaCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/ollama-credentials.dto';
 import { XeroOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/xero-oauth2-credentials.dto';
 import { QuickbooksOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/quickbooks-oauth2-credentials.dto';
 import { LinkedinOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/linkedin-oauth2-credentials.dto';
 import { ZoomOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/zoom-oauth2-credentials.dto';
-import { MarketoOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/marketo-oauth2-credentials.dto';
 import { RingcentralOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/ringcentral-oauth2-credentials.dto';
 import { PinterestOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/pinterest-oauth2-credentials.dto';
-import { SfmcOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/sfmc-oauth2-credentials.dto';
-import { PaylocityOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/paylocity-oauth2-credentials.dto';
-import { CventOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/cvent-oauth2-credentials.dto';
-import { CoupaOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/coupa-oauth2-credentials.dto';
 import { AzureCosmosKeyCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/azure-cosmos-key-credentials.dto';
 import { MongoDbConnectionStringCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/mongodb-connection-string-credentials.dto';
 import { WoocommerceApiKeyCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/woocommerce-api-key-credentials.dto';
@@ -76,52 +68,43 @@ import { SfmcTokenService } from './sfmcToken.service.js';
 import { PaylocityTokenService } from './paylocityToken.service.js';
 import { CventTokenService } from './cventToken.service.js';
 import { CoupaTokenService } from './coupaToken.service.js';
-import type { ValidationDeps, ValidationEntry } from '../internal/credentials/validation.types.js';
+import type { FormatOnlyEntry, ValidationDeps, ValidationEntry } from '../internal/credentials/validation.types.js';
 import { ALL_VALIDATION_ENTRIES } from '../internal/credentials/vendors/index.js';
 
-// authType → credential DTO that carries field-FORMAT decorators (@Matches / @IsPublicUrl).
-// The schema-registered validation path enforces presence/type via validateCredsViaSchema but
-// otherwise bypasses these DTOs; this map lets it re-apply the authoritative FORMAT rules
-// (single source of truth — same DTOs the switch-case path uses) without duplicating regexes.
-// NOTE: the legacy switch-case in validateCredsShape and getCredsDTOClass still hard-code
-// the same authType→DTO pairs; unifying them onto a single registry consumed by all three
-// call sites is a tracked follow-up (svc-13-F3) — keep the three in sync for now.
-const CREDS_FORMAT_DTO_BY_AUTH_TYPE: Partial<Record<ConnectorAuthTypeENUM, new () => object>> = {
-  [ConnectorAuthTypeENUM.SFTP]: SftpCredentialsDTO,
-  [ConnectorAuthTypeENUM.S3_ACCESS_KEY]: S3CredentialsDTO,
-  [ConnectorAuthTypeENUM.BOT_TOKEN]: SlackBotTokenCredentialsDTO,
-  [ConnectorAuthTypeENUM.MTLS_OAUTH2]: AdpMTLSOAuth2CredentialsDTO,
-  [ConnectorAuthTypeENUM.API_KEY]: GenericHttpApiKeyCredentialsDTO,
-  [ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS]: GenericHttpOAuth2ClientCredentialsCredentialsDTO,
-  [ConnectorAuthTypeENUM.SALESFORCE_USERPASS]: SalesforceUserpassCredentialsDTO,
-  [ConnectorAuthTypeENUM.ZENDESK_API_TOKEN]: ZendeskApiTokenCredentialsDTO,
-  [ConnectorAuthTypeENUM.ZENDESK_OAUTH2]: ZendeskOAuth2CredentialsDTO,
-  [ConnectorAuthTypeENUM.GITHUB_APP]: GitHubAppCredentialsDTO,
-  [ConnectorAuthTypeENUM.MICROSOFT_OAUTH2]: MicrosoftOAuth2CredentialsDTO,
-  [ConnectorAuthTypeENUM.AWS_ACCESS_KEY]: AwsAccessKeyCredentialsDTO,
-  [ConnectorAuthTypeENUM.AWS_SNS]: AwsSnsCredentialsDTO,
-  [ConnectorAuthTypeENUM.NOTION_INTERNAL]: NotionInternalCredentialsDTO,
-  [ConnectorAuthTypeENUM.SHOPIFY_ACCESS_TOKEN]: ShopifyAccessTokenCredentialsDTO,
-  [ConnectorAuthTypeENUM.JIRA_API_TOKEN]: JiraApiTokenCredentialsDTO,
-  [ConnectorAuthTypeENUM.XERO_OAUTH2]: XeroOAuth2CredentialsDTO,
-  [ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2]: QuickbooksOAuth2CredentialsDTO,
-  [ConnectorAuthTypeENUM.LINKEDIN_OAUTH2]: LinkedinOAuth2CredentialsDTO,
-  [ConnectorAuthTypeENUM.MARKETO_OAUTH2]: MarketoOAuth2CredentialsDTO,
-  [ConnectorAuthTypeENUM.LINEAR_API_KEY]: LinearApiKeyCredentialsDTO,
-  [ConnectorAuthTypeENUM.OLLAMA_CONNECTION]: OllamaCredentialsDTO,
-  [ConnectorAuthTypeENUM.SFMC_OAUTH2]: SfmcOAuth2CredentialsDTO,
-  [ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2]: PaylocityOAuth2CredentialsDTO,
-  [ConnectorAuthTypeENUM.AZURE_COSMOS_KEY]: AzureCosmosKeyCredentialsDTO,
-  [ConnectorAuthTypeENUM.COUPA_OAUTH2]: CoupaOAuth2CredentialsDTO,
-  [ConnectorAuthTypeENUM.TWILIO]: TwilioCredentialsDTO,
-  [ConnectorAuthTypeENUM.DISCORD_WEBHOOK]: DiscordWebhookCredentialsDTO,
-  [ConnectorAuthTypeENUM.SENDGRID_API_KEY]: SendgridCredentialsDTO,
-  [ConnectorAuthTypeENUM.SUGARCRM_OAUTH2]: SugarcrmOAuth2CredentialsDTO,
-  // LDAP: url field uses @IsUrl with ldap/ldaps protocol restriction
-  [ConnectorAuthTypeENUM.LDAP_BIND]: LdapBindCredentialsDTO,
+// Single source of truth for the five generic_http auth modes. Consumed by BOTH
+// validateGenericHttpCredsShape (strict per-mode validation) and getCredsDTOClass's
+// generic_http branch (tolerant metadata-patch check) — pre-SVC-QUAL-005 these were
+// two hand-synced switches.
+export const GENERIC_HTTP_DTO_BY_AUTH_TYPE: ReadonlyMap<ConnectorAuthTypeENUM, new () => object> = new Map<ConnectorAuthTypeENUM, new () => object>([
+  [ConnectorAuthTypeENUM.NONE, GenericHttpNoneCredentialsDTO],
+  [ConnectorAuthTypeENUM.BEARER, GenericHttpBearerCredentialsDTO],
+  [ConnectorAuthTypeENUM.BASIC, GenericHttpBasicCredentialsDTO],
+  [ConnectorAuthTypeENUM.API_KEY, GenericHttpApiKeyCredentialsDTO],
+  [ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS, GenericHttpOAuth2ClientCredentialsCredentialsDTO],
+]);
+
+// Format-only registry rows: authTypes that exist only on schema-registered vendors,
+// so they have no strict (non-schema-path) arm — the strict path is unreachable for
+// them — but DO get the tolerant format DTO on the schema create/rotate path and the
+// metadata-patch path. Pre-SVC-QUAL-005 these lived only in CREDS_FORMAT_DTO_BY_AUTH_TYPE,
+// so their format decorators ran at create but NOT on a metadata patch; the unified
+// registry closes that gap (same DTO, same tolerant options, so nothing storable at
+// create becomes un-patchable).
+const FORMAT_ONLY_ENTRIES: readonly FormatOnlyEntry[] = [
+  { authType: ConnectorAuthTypeENUM.TWILIO, formatDto: TwilioCredentialsDTO },
+  { authType: ConnectorAuthTypeENUM.DISCORD_WEBHOOK, formatDto: DiscordWebhookCredentialsDTO },
+  { authType: ConnectorAuthTypeENUM.SENDGRID_API_KEY, formatDto: SendgridCredentialsDTO },
+  { authType: ConnectorAuthTypeENUM.AWS_SNS, formatDto: AwsSnsCredentialsDTO },
+  // LDAP: url field uses @IsPublicUrl with ldap/ldaps protocol restriction
+  { authType: ConnectorAuthTypeENUM.LDAP_BIND, formatDto: LdapBindCredentialsDTO },
   // OneLogin: subdomain field uses @Matches regex (SSRF guard at DTO layer)
-  [ConnectorAuthTypeENUM.ONELOGIN_OAUTH2]: OneloginOAuth2CredentialsDTO,
-};
+  { authType: ConnectorAuthTypeENUM.ONELOGIN_OAUTH2, formatDto: OneloginOAuth2CredentialsDTO },
+  { authType: ConnectorAuthTypeENUM.SUGARCRM_OAUTH2, formatDto: SugarcrmOAuth2CredentialsDTO },
+  // No non-generic_http vendor row uses this authType today (generic_http never reaches
+  // the schema path), so this row is currently unreachable — kept for parity with the
+  // pre-unification format map.
+  { authType: ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS, formatDto: GenericHttpOAuth2ClientCredentialsCredentialsDTO },
+];
 
 // Pure-boilerplate validation arms: plainToInstance(dtoClass) → validate → throw
 // `Invalid ${label} credentials`. Arms whose body deviates (a `postValidate` hook or a
@@ -136,6 +119,10 @@ const GENERIC_VALIDATION_ENTRIES: ValidationEntry[] = [
     // Generic api-key shape — every vendor-specific format check
     // (Stripe sk_*, HubSpot pat-*, etc.) runs in make<Vendor>Client at
     // the runner runtime. The DTO only enforces non-empty + length cap.
+    // NOTE (SVC-QUAL-005): the pre-unification format map pointed API_KEY at
+    // GenericHttpApiKeyCredentialsDTO — drift from the Bug-C commit. That DTO
+    // shares zero field names with the {apiKey} shape, so the schema-path format
+    // check was a silent no-op; deriving it from this row fixes it.
     authType: ConnectorAuthTypeENUM.API_KEY,
     dtoClass: ApiKeyCredentialsDTO,
     label: 'API key',
@@ -161,7 +148,16 @@ const GENERIC_VALIDATION_ENTRIES: ValidationEntry[] = [
   { authType: ConnectorAuthTypeENUM.SNOWFLAKE_PASSWORD, dtoClass: SnowflakePasswordCredentialsDTO, label: 'Snowflake password' },
   { authType: ConnectorAuthTypeENUM.DATABRICKS_PAT, dtoClass: DatabricksPatCredentialsDTO, label: 'Databricks PAT' },
   { authType: ConnectorAuthTypeENUM.AWS_ACCESS_KEY, dtoClass: AwsAccessKeyCredentialsDTO, label: 'AWS SQS' },
-  { authType: ConnectorAuthTypeENUM.KAFKA_SASL, dtoClass: KafkaSaslCredentialsDTO, label: 'Kafka SASL' },
+  {
+    authType: ConnectorAuthTypeENUM.KAFKA_SASL,
+    dtoClass: KafkaSaslCredentialsDTO,
+    label: 'Kafka SASL',
+    // The DTO declares ssl as @IsBoolean() but the kafka schema declares ssl as a
+    // `select` field, and validateCredsViaSchema requires select values to be strings —
+    // the DTO can never pass on the schema path when ssl is present. brokers/host safety
+    // is covered by enforceSchemaRegisteredUrlSsrfGuard (case 'kafka') on create AND patch.
+    formatDto: null,
+  },
   { authType: ConnectorAuthTypeENUM.AIRTABLE_PAT, dtoClass: AirtablePatCredentialsDTO, label: 'Airtable' },
   { authType: ConnectorAuthTypeENUM.AIRTABLE_OAUTH2, dtoClass: AirtableOAuth2CredentialsDTO, label: 'Airtable OAuth2' },
   { authType: ConnectorAuthTypeENUM.NOTION_INTERNAL, dtoClass: NotionInternalCredentialsDTO, label: 'Notion' },
@@ -226,22 +222,54 @@ const GENERIC_VALIDATION_ENTRIES: ValidationEntry[] = [
 ];
 
 /**
- * Builds the authType-keyed validation table, throwing on a duplicate authType
- * registration (mirrors buildRegistry in the materialiser registry.ts). Runs at
- * module load so a table-definition mistake fails fast, not per-request.
+ * Builds BOTH derived lookups from the single registry (SVC-QUAL-005):
+ *   - `validationTable`: authType → strict arm for the non-schema path
+ *     (byte-parity with the pre-unification VALIDATION_TABLE);
+ *   - `formatDtoByAuthType`: authType → tolerant format DTO shared by the
+ *     schema-registered create/rotate path AND the metadata-patch path.
+ *     Boilerplate rows contribute their dtoClass unless `formatDto` overrides
+ *     (null = opted out); format-only rows contribute their formatDto.
+ * Throws on ANY duplicate authType across strict and format-only rows (mirrors
+ * buildRegistry in the materialiser registry.ts). Runs at module load so a
+ * table-definition mistake fails fast, not per-request.
  */
-function buildValidationTable(entries: readonly ValidationEntry[]): ReadonlyMap<ConnectorAuthTypeENUM, ValidationEntry> {
-  const map = new Map<ConnectorAuthTypeENUM, ValidationEntry>();
+export function buildCredentialValidationRegistry(
+  entries: readonly ValidationEntry[],
+  formatOnlyEntries: readonly FormatOnlyEntry[],
+): {
+  validationTable: ReadonlyMap<ConnectorAuthTypeENUM, ValidationEntry>;
+  formatDtoByAuthType: ReadonlyMap<ConnectorAuthTypeENUM, new () => object>;
+} {
+  const validationTable = new Map<ConnectorAuthTypeENUM, ValidationEntry>();
+  const formatDtoByAuthType = new Map<ConnectorAuthTypeENUM, new () => object>();
   for (const entry of entries) {
-    if (map.has(entry.authType)) {
+    if (validationTable.has(entry.authType)) {
       throw new Error(`Credential validation table: duplicate registration for '${entry.authType}'`);
     }
-    map.set(entry.authType, entry);
+    validationTable.set(entry.authType, entry);
+    const formatDto = entry.formatDto === undefined ? ('dtoClass' in entry ? entry.dtoClass : null) : entry.formatDto;
+    if (formatDto) formatDtoByAuthType.set(entry.authType, formatDto);
   }
-  return map;
+  for (const entry of formatOnlyEntries) {
+    if (validationTable.has(entry.authType) || formatDtoByAuthType.has(entry.authType)) {
+      throw new Error(`Credential validation table: duplicate registration for '${entry.authType}'`);
+    }
+    formatDtoByAuthType.set(entry.authType, entry.formatDto);
+  }
+  return { validationTable, formatDtoByAuthType };
 }
 
-const VALIDATION_TABLE = buildValidationTable([...GENERIC_VALIDATION_ENTRIES, ...ALL_VALIDATION_ENTRIES]);
+const REGISTRY = buildCredentialValidationRegistry([...GENERIC_VALIDATION_ENTRIES, ...ALL_VALIDATION_ENTRIES], FORMAT_ONLY_ENTRIES);
+/** Strict arms for the non-schema path. Exported for the SVC-QUAL-005 parity spec. */
+export const VALIDATION_TABLE = REGISTRY.validationTable;
+/**
+ * authType → credential DTO that carries field-FORMAT decorators (@Matches / @IsPublicUrl).
+ * The schema-registered validation path enforces presence/type via validateCredsViaSchema
+ * but otherwise bypasses the DTOs; this map re-applies the authoritative FORMAT rules
+ * tolerantly (skipMissingProperties) on the schema create/rotate path, and getCredsDTOClass
+ * serves the same map to the metadata-patch path — one registry, no drift.
+ */
+export const FORMAT_DTO_BY_AUTH_TYPE = REGISTRY.formatDtoByAuthType;
 
 @Injectable()
 export class CredentialValidationService {
@@ -302,7 +330,7 @@ export class CredentialValidationService {
       // and requiredWhen; this layer adds FORMAT on present, declared fields only.
       // skipMissingProperties tolerates vendor-divergent missing fields; forbidNonWhitelisted:false
       // tolerates legitimate metadata fields the DTO doesn't declare.
-      const FormatDto = CREDS_FORMAT_DTO_BY_AUTH_TYPE[authType];
+      const FormatDto = FORMAT_DTO_BY_AUTH_TYPE.get(authType);
       if (FormatDto) {
         const instance = plainToInstance(FormatDto, credsJson);
         const formatErrors = await validate(instance, { skipMissingProperties: true, forbidNonWhitelisted: false, whitelist: true });
@@ -451,117 +479,9 @@ export class CredentialValidationService {
    */
   getCredsDTOClass(connector: Connector, authType: ConnectorAuthTypeENUM): (new () => object) | null {
     if (connector.vendor === 'generic_http') {
-      switch (authType) {
-        case ConnectorAuthTypeENUM.NONE:
-          return GenericHttpNoneCredentialsDTO;
-        case ConnectorAuthTypeENUM.BEARER:
-          return GenericHttpBearerCredentialsDTO;
-        case ConnectorAuthTypeENUM.BASIC:
-          return GenericHttpBasicCredentialsDTO;
-        case ConnectorAuthTypeENUM.API_KEY:
-          return GenericHttpApiKeyCredentialsDTO;
-        case ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS:
-          return GenericHttpOAuth2ClientCredentialsCredentialsDTO;
-        default:
-          return null;
-      }
+      return GENERIC_HTTP_DTO_BY_AUTH_TYPE.get(authType) ?? null;
     }
-    switch (authType) {
-      case ConnectorAuthTypeENUM.SFTP:
-        return SftpCredentialsDTO;
-      case ConnectorAuthTypeENUM.S3_ACCESS_KEY:
-        return S3CredentialsDTO;
-      case ConnectorAuthTypeENUM.BOT_TOKEN:
-        return SlackBotTokenCredentialsDTO;
-      case ConnectorAuthTypeENUM.MTLS_OAUTH2:
-        return AdpMTLSOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.API_KEY:
-        return ApiKeyCredentialsDTO;
-      case ConnectorAuthTypeENUM.AZURE_BLOB_KEY:
-        return AzureBlobCredentialsDTO;
-      case ConnectorAuthTypeENUM.SALESFORCE_USERPASS:
-        return SalesforceUserpassCredentialsDTO;
-      case ConnectorAuthTypeENUM.GOOGLE_OAUTH2:
-        return GoogleOAuth2CredentialsInputDTO;
-      case ConnectorAuthTypeENUM.GOOGLE_SERVICE_ACCOUNT:
-        return GoogleServiceAccountCredentialsDTO;
-      case ConnectorAuthTypeENUM.ZENDESK_API_TOKEN:
-        return ZendeskApiTokenCredentialsDTO;
-      case ConnectorAuthTypeENUM.ZENDESK_OAUTH2:
-        return ZendeskOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.GITHUB_PAT:
-        return GitHubPatCredentialsDTO;
-      case ConnectorAuthTypeENUM.GITHUB_APP:
-        return GitHubAppCredentialsDTO;
-      case ConnectorAuthTypeENUM.MICROSOFT_OAUTH2:
-        return MicrosoftOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.SNOWFLAKE_KEYPAIR:
-        return SnowflakeKeypairCredentialsDTO;
-      case ConnectorAuthTypeENUM.SNOWFLAKE_PASSWORD:
-        return SnowflakePasswordCredentialsDTO;
-      case ConnectorAuthTypeENUM.DATABRICKS_PAT:
-        return DatabricksPatCredentialsDTO;
-      case ConnectorAuthTypeENUM.AIRTABLE_PAT:
-        return AirtablePatCredentialsDTO;
-      case ConnectorAuthTypeENUM.AIRTABLE_OAUTH2:
-        return AirtableOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.NOTION_INTERNAL:
-        return NotionInternalCredentialsDTO;
-      case ConnectorAuthTypeENUM.NOTION_OAUTH2:
-        return NotionOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.INTERCOM_ACCESS_TOKEN:
-        return IntercomAccessTokenCredentialsDTO;
-      case ConnectorAuthTypeENUM.INTERCOM_OAUTH2:
-        return IntercomOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.SHOPIFY_ACCESS_TOKEN:
-        return ShopifyAccessTokenCredentialsDTO;
-      case ConnectorAuthTypeENUM.SHOPIFY_OAUTH2:
-        return ShopifyOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.JIRA_API_TOKEN:
-        return JiraApiTokenCredentialsDTO;
-      case ConnectorAuthTypeENUM.JIRA_OAUTH2:
-        return JiraOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.XERO_OAUTH2:
-        return XeroOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2:
-        return QuickbooksOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.LINKEDIN_OAUTH2:
-        return LinkedinOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.ZOOM_OAUTH2:
-        return ZoomOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.MARKETO_OAUTH2:
-        return MarketoOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.LINEAR_API_KEY:
-        return LinearApiKeyCredentialsDTO;
-      case ConnectorAuthTypeENUM.LINEAR_OAUTH2:
-        return LinearOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.REDIS_CONNECTION:
-        return RedisConnectionCredentialsDTO;
-      case ConnectorAuthTypeENUM.RABBITMQ_USERPASS:
-        return RabbitMqUserpassCredentialsDTO;
-      case ConnectorAuthTypeENUM.OLLAMA_CONNECTION:
-        return OllamaCredentialsDTO;
-      case ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2:
-        return RingcentralOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.PINTEREST_OAUTH2:
-        return PinterestOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.SFMC_OAUTH2:
-        return SfmcOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2:
-        return PaylocityOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.CVENT_OAUTH2:
-        return CventOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.COUPA_OAUTH2:
-        return CoupaOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.AZURE_COSMOS_KEY:
-        return AzureCosmosKeyCredentialsDTO;
-      case ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING:
-        return MongoDbConnectionStringCredentialsDTO;
-      case ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY:
-        return WoocommerceApiKeyCredentialsDTO;
-      default:
-        return null;
-    }
+    return FORMAT_DTO_BY_AUTH_TYPE.get(authType) ?? null;
   }
 
   /**
@@ -627,28 +547,14 @@ export class CredentialValidationService {
       }
     };
 
-    switch (authType) {
-      case ConnectorAuthTypeENUM.NONE:
-        await throwInvalid(GenericHttpNoneCredentialsDTO);
-        return;
-      case ConnectorAuthTypeENUM.BEARER:
-        await throwInvalid(GenericHttpBearerCredentialsDTO);
-        return;
-      case ConnectorAuthTypeENUM.BASIC:
-        await throwInvalid(GenericHttpBasicCredentialsDTO);
-        return;
-      case ConnectorAuthTypeENUM.API_KEY:
-        await throwInvalid(GenericHttpApiKeyCredentialsDTO);
-        return;
-      case ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS:
-        await throwInvalid(GenericHttpOAuth2ClientCredentialsCredentialsDTO);
-        return;
-      default:
-        throw new BadRequestException({
-          message: `generic_http does not support authType='${authType}'`,
-          code: 'GENERIC_HTTP_AUTHTYPE_NOT_SUPPORTED',
-        });
+    const DtoClass = GENERIC_HTTP_DTO_BY_AUTH_TYPE.get(authType);
+    if (!DtoClass) {
+      throw new BadRequestException({
+        message: `generic_http does not support authType='${authType}'`,
+        code: 'GENERIC_HTTP_AUTHTYPE_NOT_SUPPORTED',
+      });
     }
+    await throwInvalid(DtoClass);
   }
 
   /**

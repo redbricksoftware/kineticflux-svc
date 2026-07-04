@@ -621,7 +621,9 @@ describe('ConnectorInstanceService', () => {
           const dto: CreateConnectorInstanceDTO = {
             connectorId: POSTGRES_CONNECTOR_ID,
             name: 'New Postgres',
-            credsJson: { host: '10.0.0.1', port: '5432', database: 'app', username: 'svc', password: 'p', ssl: 'true' },
+            // ssl must be a declared schema option ('require' | 'disable') — the unified
+            // format DTO (@IsIn) now enforces option membership on the schema path.
+            credsJson: { host: '10.0.0.1', port: '5432', database: 'app', username: 'svc', password: 'p', ssl: 'require' },
             environment: ConnectorEnvironmentENUM.PRODUCTION,
           };
           await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
@@ -633,7 +635,9 @@ describe('ConnectorInstanceService', () => {
           const dto: CreateConnectorInstanceDTO = {
             connectorId: POSTGRES_CONNECTOR_ID,
             name: 'New Postgres',
-            credsJson: { host: 'db.example.com', port: '5432', database: 'app', username: 'svc', password: 'p', ssl: 'false' },
+            // ssl must be a declared schema option ('require' | 'disable') — the unified
+            // format DTO (@IsIn) now enforces option membership on the schema path.
+            credsJson: { host: 'db.example.com', port: '5432', database: 'app', username: 'svc', password: 'p', ssl: 'disable' },
             environment: ConnectorEnvironmentENUM.PRODUCTION,
           };
           const res = await svc.create(ORG_A, dto, ACTOR);
