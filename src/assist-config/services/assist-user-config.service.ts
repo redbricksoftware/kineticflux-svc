@@ -5,7 +5,7 @@ import { AssistModeENUM, AssistProviderENUM, Organization, SecretAccessActorType
 import type { AssistUserConfigViewDTO, UpdateAssistUserConfigDTO } from '@kineticflux/shared-dto/assist/assistUserConfig.dto';
 import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
 import { AssistUserConfig } from '../entities/assist-user-config.entity.js';
-import { VaultClient } from '../../secretRefs/services/vault.client.js';
+import { VaultClient, VaultOperationError } from '../../secretRefs/services/vault.client.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { AssistConfigService, type ResolvedAssistConfig } from './assist-config.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -46,7 +46,22 @@ export class AssistUserConfigService {
         return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey: 'ollama', baseUrl, source: 'user' };
       }
 
-      const apiKey = await this.readUserKey(cfg, orgId);
+      // SVC-BUG-009: if the SecretRef row exists but its Vault value is gone (e.g. a
+      // dev-vault reset), readUserKey throws VaultOperationError(404). Mirror
+      // resolveForOrg's degradation: treat a vault-missing user key as "no usable user
+      // key" and fall through to the org/platform config instead of surfacing a 500 on
+      // every Assist turn.
+      let apiKey: string | null;
+      try {
+        apiKey = await this.readUserKey(cfg, orgId);
+      } catch (err) {
+        if (err instanceof VaultOperationError && err.vaultStatus === 404) {
+          this.logger.warn(`resolveForUser: user BYO key secret missing in Vault (SecretRef ${cfg.apiKeySecretRefId} row exists but no value) for org=${orgId} user=${userId} — falling back to org config`);
+          apiKey = null;
+        } else {
+          throw err;
+        }
+      }
       if (apiKey !== null) {
         return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey, baseUrl: null, source: 'user' };
       }

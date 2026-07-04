@@ -216,6 +216,33 @@ describe('AssistUserConfigService.resolveForUser', () => {
     expect(result).toEqual(sentinel);
   });
 
+  it('SVC-BUG-009: falls back to resolveForOrg when the user-key SecretRef row exists but its Vault value is gone', async () => {
+    const { VaultOperationError } = await import('../../secretRefs/services/vault.client.js');
+    const userConfig = makeConfig({ apiKeySecretRefId: 'ref-1' });
+    const secretRef = { secretRefId: 'ref-1', vaultPath: 'assist/user/org/user/some-uuid', organizationId: orgId, isActive: true };
+    // Row present, but resolve throws vault-missing (404) — must degrade, not 500.
+    const secretRefResolve = jest.fn().mockRejectedValue(new VaultOperationError('secret missing', 404));
+    const { svc, assistConfig } = buildSvc({ userConfig, secretRef, secretRefResolve });
+    const sentinel = { status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-3', apiKey: 'org-key', baseUrl: null, source: 'org' };
+    (assistConfig.resolveForOrg as jest.Mock).mockResolvedValue(sentinel);
+
+    const result = await svc.resolveForUser(orgId, userId);
+
+    expect(secretRefResolve).toHaveBeenCalled();
+    expect(assistConfig.resolveForOrg).toHaveBeenCalledWith(orgId);
+    expect(result).toEqual(sentinel);
+  });
+
+  it('SVC-BUG-009: a non-vault-missing resolve error still propagates (not swallowed)', async () => {
+    const userConfig = makeConfig({ apiKeySecretRefId: 'ref-1' });
+    const secretRef = { secretRefId: 'ref-1', vaultPath: 'assist/user/org/user/some-uuid', organizationId: orgId, isActive: true };
+    const secretRefResolve = jest.fn().mockRejectedValue(new Error('vault connection refused'));
+    const { svc, assistConfig } = buildSvc({ userConfig, secretRef, secretRefResolve });
+
+    await expect(svc.resolveForUser(orgId, userId)).rejects.toThrow(/connection refused/);
+    expect(assistConfig.resolveForOrg).not.toHaveBeenCalled();
+  });
+
   it('uses Ollama default baseUrl when baseUrl is null', async () => {
     const userConfig = makeConfig({
       provider: AssistProviderENUM.OLLAMA,
