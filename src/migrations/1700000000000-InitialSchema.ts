@@ -242,7 +242,8 @@ CREATE TYPE public.flow_runs_triggeredby_enum AS ENUM (
     'SCHEDULE',
     'MCP',
     'TEMPLATE_TEST',
-    'POLLING'
+    'POLLING',
+    'STREAMING'
 );
 
 CREATE TYPE public.org_vault_status_enum AS ENUM (
@@ -376,7 +377,8 @@ CREATE TYPE public.triggers_kind_enum AS ENUM (
     'SCHEDULE',
     'QUEUE',
     'MANUAL',
-    'POLLING'
+    'POLLING',
+    'STREAMING'
 );
 
 CREATE TYPE public.webhook_deliveries_result_enum AS ENUM (
