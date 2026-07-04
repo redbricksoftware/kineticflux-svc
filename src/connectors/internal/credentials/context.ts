@@ -1,0 +1,75 @@
+import type { Logger } from '@nestjs/common';
+import type { ConnectorAuthTypeENUM, ConnectorInstance, SecretRef } from '@kineticflux/shared-dto';
+import type { SecretRefService } from '../../../secretRefs/services/secretRef.service.js';
+import type { ConnectorRegistryService } from '../../services/connectorRegistry.service.js';
+import type { MarketoTokenService } from '../../services/marketoToken.service.js';
+import type { PaypalTokenService } from '../../services/paypalToken.service.js';
+import type { SfmcTokenService } from '../../services/sfmcToken.service.js';
+import type { PaylocityTokenService } from '../../services/paylocityToken.service.js';
+import type { CventTokenService } from '../../services/cventToken.service.js';
+import type { CoupaTokenService } from '../../services/coupaToken.service.js';
+import type { DomoTokenService } from '../../services/domoToken.service.js';
+import type { SugarcrmTokenService } from '../../services/sugarcrmToken.service.js';
+import type { ZoominfoTokenService } from '../../services/zoominfoToken.service.js';
+import type { AnaplanTokenService } from '../../services/anaplanToken.service.js';
+import type { OneloginTokenService } from '../../services/oneloginToken.service.js';
+import type { MicrosoftTokenService } from '../../services/microsoftToken.service.js';
+import type { GenericHttpTokenService } from '../../services/genericHttpToken.service.js';
+import type { GoogleTokenService } from '../../services/googleToken.service.js';
+import type { JiraTokenService } from '../../services/jiraToken.service.js';
+import type { QuickbooksTokenService } from '../../services/quickbooksToken.service.js';
+import type { ZoomTokenService } from '../../services/zoomToken.service.js';
+import type { XeroTokenService } from '../../services/xeroToken.service.js';
+import type { ZohoTokenService } from '../../services/zohoToken.service.js';
+// Until Task 8 (cutover) the envelope union still lives on the old service file.
+// Task 8 flips this import to './envelope.js'.
+import type { ResolvedConnectorCredentialsEnvelope } from '../connectorInstanceInternal.service.js';
+
+/**
+ * Collaborators available to materialisers. Property names are IDENTICAL to
+ * ConnectorInstanceInternalService's constructor properties so moved bodies
+ * only substitute `this.` → `deps.`.
+ */
+export interface MaterialiserDeps {
+  readonly logger: Logger;
+  readonly secretRefService: SecretRefService;
+  readonly connectorRegistry: ConnectorRegistryService;
+  readonly marketoToken: MarketoTokenService;
+  readonly paypalToken: PaypalTokenService;
+  readonly sfmcToken: SfmcTokenService;
+  readonly paylocityToken: PaylocityTokenService;
+  readonly cventToken: CventTokenService;
+  readonly coupaToken: CoupaTokenService;
+  readonly domoToken: DomoTokenService;
+  readonly sugarcrmToken: SugarcrmTokenService;
+  readonly zoominfoToken: ZoominfoTokenService;
+  readonly anaplanToken: AnaplanTokenService;
+  readonly oneloginToken: OneloginTokenService;
+  readonly microsoftToken: MicrosoftTokenService;
+  readonly genericHttpToken: GenericHttpTokenService;
+  readonly googleToken: GoogleTokenService;
+  readonly jiraToken: JiraTokenService;
+  readonly quickbooksToken: QuickbooksTokenService;
+  readonly zoomToken: ZoomTokenService;
+  readonly xeroToken: XeroTokenService;
+  readonly zohoToken: ZohoTokenService;
+}
+
+export interface MaterialiseContext {
+  readonly connectorInstanceId: string;
+  readonly organizationId: string;
+  readonly instance: ConnectorInstance;
+  /** Decrypted + JSON.parsed Vault payload. */
+  readonly parsed: Record<string, unknown>;
+  readonly secretRef: SecretRef;
+  readonly vendor: string | undefined;
+  readonly authType: ConnectorAuthTypeENUM;
+  readonly deps: MaterialiserDeps;
+}
+
+export interface MaterialiserEntry {
+  readonly authType: ConnectorAuthTypeENUM;
+  /** Vendor override — wins over the generic authType entry (e.g. API_KEY + 'trello'). */
+  readonly vendor?: string;
+  readonly materialise: (ctx: MaterialiseContext) => ResolvedConnectorCredentialsEnvelope | Promise<ResolvedConnectorCredentialsEnvelope>;
+}
