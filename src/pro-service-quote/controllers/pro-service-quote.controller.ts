@@ -87,7 +87,10 @@ export class ProServiceQuoteController {
   @ApiResponse({ status: 403, description: 'Cannot close this quote.' })
   @ApiResponse({ status: 404, description: 'Quote not found.' })
   @ApiResponse({ status: 409, description: 'Illegal state transition.' })
-  @RequirePermissions(PermissionENUM.PRO_SERVICE_QUOTE_VIEW)
+  // SVC-ARCH-007: this is a mutating route (orgNotes edit / close), so it must
+  // require the requester write-class permission used by this controller's POST
+  // create/preview endpoints — not the read-only PRO_SERVICE_QUOTE_VIEW.
+  @RequirePermissions(PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT)
   @Patch('pro-service-quotes/:id')
   async patch(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('id', ParseUUIDPipe) id: string, @Body() body: UpdateProServiceQuoteDTO, @CurrentUser() user: RequestUser): Promise<ProServiceQuoteRead> {
     // org-surface PATCH only accepts orgNotes + status=CLOSED
