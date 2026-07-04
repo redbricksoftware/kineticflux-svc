@@ -771,6 +771,22 @@ describe('AgentRuntimeService', () => {
       expect(payload.meta?._reason).toBe('too_deep');
     });
 
+    it('SVC-BUG-008: counts nesting inside arrays so array-wrapped depth cannot bypass the too_deep guard', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+      // Object graph nested INSIDE arrays. Previously objectDepth returned 0 for
+      // arrays and never recursed, so this measured as shallow and slipped past the
+      // depth cap. Depth here well exceeds MAX_META_DEPTH (5) once arrays count.
+      const arrayDeepMeta = { a: [{ b: [{ c: [{ d: [{ e: [{ f: 'deep' }] }] }] }] }] };
+
+      await svc.batchLog('run-1', agentCtx, [{ vertexId: 'v1', level: 'info', message: 'arr-deep', meta: arrayDeepMeta }]);
+      await new Promise((r) => setImmediate(r));
+
+      const call = streamRedis.xadd.mock.calls[0] as string[];
+      const payload = JSON.parse(call[call.length - 1]) as { meta?: { _truncated?: boolean; _reason?: string } };
+      expect(payload.meta?._truncated).toBe(true);
+      expect(payload.meta?._reason).toBe('too_deep');
+    });
+
     it('passes shallow well-formed meta through unchanged', async () => {
       flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
       const goodMeta = { rowCount: 42, durationMs: 120, status: 'ok' };

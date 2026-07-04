@@ -174,7 +174,17 @@ export class AgentAuthService implements OnModuleInit, OnModuleDestroy {
 
   private checkIp(allowlist: string[] | null, sourceIp: string): void {
     if (!allowlist || allowlist.length === 0) return;
-    const addr = ipaddr.parse(sourceIp);
+    // SVC-BUG-007: ipaddr.parse throws on an empty/malformed sourceIp (e.g. Express
+    // could not resolve the peer, or a malformed X-Forwarded-For under a misconfigured
+    // trust proxy). Treat an unparseable source IP as not-in-allowlist and surface the
+    // same 401 as any other denied IP, rather than letting a generic Error escape the
+    // guard as an opaque 500.
+    let addr: ReturnType<typeof ipaddr.parse>;
+    try {
+      addr = ipaddr.parse(sourceIp);
+    } catch {
+      throw new UnauthorizedException('ip not in allowlist');
+    }
     for (const cidr of allowlist) {
       try {
         const [range, bits] = ipaddr.parseCIDR(cidr);

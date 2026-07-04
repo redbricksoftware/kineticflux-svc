@@ -689,10 +689,14 @@ function normalizeMeta(meta: Record<string, unknown>, maxDepth: number, maxKeys:
  */
 function objectDepth(value: unknown, limit: number): number {
   if (limit <= 0) return limit; // early-exit sentinel
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return 0;
-  const obj = value as Record<string, unknown>;
+  if (value === null || typeof value !== 'object') return 0;
+  // SVC-BUG-008: treat an array as a nesting level and recurse into its elements.
+  // Previously arrays returned 0 and were never traversed, so an object graph nested
+  // inside arrays (e.g. {a:[{b:[{c:…}]}]}) measured as shallow depth and bypassed the
+  // too_deep DoS guard. Iterating array items with depth+1 closes that bypass.
+  const children = Array.isArray(value) ? value : Object.values(value as Record<string, unknown>);
   let max = 0;
-  for (const v of Object.values(obj)) {
+  for (const v of children) {
     const d = objectDepth(v, limit - 1);
     if (d + 1 > max) max = d + 1;
     if (max >= limit) return max; // hit the cap — stop scanning

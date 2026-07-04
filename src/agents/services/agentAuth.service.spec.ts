@@ -177,6 +177,19 @@ describe('AgentAuthService', () => {
     expect(() => check([], '8.8.8.8')).not.toThrow();
   });
 
+  it('SVC-BUG-007: an unparseable source IP is denied (401), not surfaced as a 500', () => {
+    const svcWithCheckIp = svc as unknown as { checkIp: (a: string[] | null, ip: string) => void };
+    const check = (a: string[] | null, ip: string): void => {
+      svcWithCheckIp.checkIp(a, ip);
+    };
+    // With a non-empty allowlist, an empty/malformed source IP must throw the same
+    // 'ip not in allowlist' UnauthorizedException rather than an opaque ipaddr error.
+    expect(() => check(['10.0.0.0/8'], '')).toThrow(/allowlist/i);
+    expect(() => check(['10.0.0.0/8'], 'not-an-ip')).toThrow(/allowlist/i);
+    // ...but only when there IS an allowlist — an empty allowlist stays a no-op.
+    expect(() => check(null, '')).not.toThrow();
+  });
+
   it('deriveLookupKey is deterministic and keyed (not a plain hash of the token)', () => {
     const token = 'k'.repeat(64);
     const k1 = deriveLookupKey(token);
