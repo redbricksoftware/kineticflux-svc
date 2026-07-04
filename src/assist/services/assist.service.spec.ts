@@ -4010,6 +4010,12 @@ describe('AssistService — org conversation list/get/delete (Task 3)', () => {
       await expect(svc.getOrgConversationById('org-1', 'user-1', 'c-1')).rejects.toThrow(NotFoundException);
     });
 
+    it('throws NotFoundException when the conversation is archived', async () => {
+      const svc = buildSvc();
+      repos.conversations.push(makeConvFixture({ id: 'c-1', archived: true }));
+      await expect(svc.getOrgConversationById('org-1', 'user-1', 'c-1')).rejects.toThrow(NotFoundException);
+    });
+
     it('throws NotFoundException when no conversation with that id exists', async () => {
       const svc = buildSvc();
       await expect(svc.getOrgConversationById('org-1', 'user-1', 'does-not-exist')).rejects.toThrow(NotFoundException);
@@ -4039,6 +4045,15 @@ describe('AssistService — org conversation list/get/delete (Task 3)', () => {
       const svc = buildSvc();
       repos.conversations.push(makeConvFixture({ id: 'c-1', deletedAt: new Date('2026-07-01T00:00:00.000Z') }));
       await expect(svc.deleteOrgConversation('org-1', 'user-1', 'c-1')).rejects.toThrow(NotFoundException);
+    });
+
+    it('throws NotFoundException for an archived row, and makes no changes (no update, no event)', async () => {
+      const svc = buildSvc();
+      repos.conversations.push(makeConvFixture({ id: 'c-1', archived: true }));
+      await expect(svc.deleteOrgConversation('org-1', 'user-1', 'c-1')).rejects.toThrow(NotFoundException);
+      const stored = repos.conversations.find((c) => c.id === 'c-1');
+      expect(stored?.deletedAt).toBeNull();
+      expect(events.find((e) => e.name === ASSIST_EVENTS.CONVERSATION_DELETED)).toBeUndefined();
     });
 
     it('throws NotFoundException for a missing row', async () => {
