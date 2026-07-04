@@ -6,7 +6,6 @@ import { Queue } from 'bullmq';
 import { Flow, Trigger, TriggerKindENUM, TriggerPollCursor } from '@kineticflux/shared-dto';
 import { RunTriggerENUM } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
 import { TriggerMessageIngest } from './triggerMessageIngest.service.js';
 
@@ -104,7 +103,6 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
     private readonly cursorsWrite: Repository<TriggerPollCursor>,
     @InjectQueue(TRIGGER_POLL_QUEUE)
     private readonly pollQueue: Queue<PollJobData>,
-    private readonly enqueue: RunsEnqueueService,
     private readonly connectorInstanceInternal: ConnectorInstanceInternalService,
     private readonly events: KFEventEmitterV2,
     private readonly ingest: TriggerMessageIngest,

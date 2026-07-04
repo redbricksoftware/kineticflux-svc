@@ -1,8 +1,7 @@
 /**
- * RunsEnqueueService and ConnectorInstanceInternalService are mocked at module
- * level with factory functions because their transitive deps
- * (@kineticflux/runner → @octokit/rest) are pure-ESM and cannot be required
- * by Jest's CommonJS transform pipeline.
+ * ConnectorInstanceInternalService is mocked at module level with a factory
+ * function because its transitive deps (@kineticflux/runner → @octokit/rest)
+ * are pure-ESM and cannot be required by Jest's CommonJS transform pipeline.
  *
  * Under native ESM, jest.unstable_mockModule + dynamic import is used so that
  * mocks are registered before the SUT is imported.
@@ -15,7 +14,6 @@ import { Repository } from 'typeorm';
 import { Trigger, TriggerKindENUM, TriggerPollCursor } from '@kineticflux/shared-dto';
 import { RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import type { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import type { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
 import type { TriggerMessageIngest } from './triggerMessageIngest.service.js';
 import type { PollFunction, TriggerPollScheduler as TriggerPollSchedulerType } from './triggerPollScheduler.service.js';
@@ -25,11 +23,9 @@ import type { PollFunction, TriggerPollScheduler as TriggerPollSchedulerType } f
 // from the setup-file context, not from the spec file.  We construct the
 // absolute path at spec-evaluation time via import.meta.url so the URL is
 // always correct regardless of where jest resolves from.
-jestEsm.unstable_mockModule(new URL('../../runs/services/runsEnqueue.service.ts', import.meta.url).href, () => ({ RunsEnqueueService: jest.fn() }));
 jestEsm.unstable_mockModule(new URL('../../connectors/internal/connectorInstanceInternal.service.ts', import.meta.url).href, () => ({ ConnectorInstanceInternalService: jest.fn() }));
 
 const { TriggerPollScheduler, TRIGGER_POLL_QUEUE } = await import('./triggerPollScheduler.service.js');
-const { RunsEnqueueService: RunsEnqueueServiceCls } = await import('../../runs/services/runsEnqueue.service.js');
 const { ConnectorInstanceInternalService: ConnectorInstanceInternalServiceCls } = await import('../../connectors/internal/connectorInstanceInternal.service.js');
 const { KFEventEmitterV2: KFEventEmitterV2Cls } = await import('../../shared/events/kfEventEmitterV2.service.js');
 const { TriggerMessageIngest: TriggerMessageIngestCls } = await import('./triggerMessageIngest.service.js');
@@ -78,7 +74,6 @@ describe('TriggerPollScheduler', () => {
     getRepeatableJobs: jest.Mock;
     removeRepeatableByKey: jest.Mock;
   };
-  let enqueueService: jest.Mocked<Pick<RunsEnqueueService, 'enqueue'>>;
   let connectorInternal: jest.Mocked<Pick<ConnectorInstanceInternalService, 'resolveCredentialsEnvelope'>>;
   let events: jest.Mocked<Pick<KFEventEmitterV2, 'sendMessage'>>;
   let ingestService: jest.Mocked<Pick<TriggerMessageIngest, 'ingest'>>;
@@ -110,7 +105,6 @@ describe('TriggerPollScheduler', () => {
       removeRepeatableByKey: jest.fn().mockResolvedValue(undefined),
     };
 
-    enqueueService = { enqueue: jest.fn().mockResolvedValue({ flowRunId: 'run-1', status: 'QUEUED', enqueuedAt: new Date() }) };
     connectorInternal = { resolveCredentialsEnvelope: jest.fn().mockResolvedValue({ authType: 'API_KEY', creds: { apiKey: 'test-key' } }) };
     events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
     // Default: every message ingest succeeds. The dedup/enqueue-failure
@@ -127,7 +121,6 @@ describe('TriggerPollScheduler', () => {
         { provide: getRepositoryToken(TriggerPollCursor, 'read'), useValue: cursorsRead },
         { provide: getRepositoryToken(TriggerPollCursor), useValue: cursorsWrite },
         { provide: getQueueToken(TRIGGER_POLL_QUEUE), useValue: pollQueue },
-        { provide: RunsEnqueueServiceCls, useValue: enqueueService },
         { provide: ConnectorInstanceInternalServiceCls, useValue: connectorInternal },
         { provide: KFEventEmitterV2Cls, useValue: events },
         { provide: TriggerMessageIngestCls, useValue: ingestService },

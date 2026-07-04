@@ -132,6 +132,26 @@ describe('TriggerStreamRuntime', () => {
     expect(fn).toHaveBeenCalledTimes(1);
   });
 
+  it('clears the stranded restartAttempts entry when the trigger is deleted during its backoff window', async () => {
+    jest.useFakeTimers();
+    const { runtime, qb } = makeDeps();
+    let rejectDone!: (e: Error) => void;
+    const crashy: StreamSession = { stop: jest.fn(), done: new Promise<void>((_r, rej) => (rejectDone = rej)) };
+    const fn = jest.fn().mockResolvedValueOnce(crashy);
+    runtime.registerStreamFunction('kafka', 'kafka-consume', fn);
+    await runtime.reconcile();
+    rejectDone(new Error('broker gone'));
+    await Promise.resolve(); // let the rejection handler run scheduleRestart()
+    expect((runtime as unknown as { restartAttempts: Map<string, number> }).restartAttempts.has('trg-1')).toBe(true);
+
+    // Trigger deleted/disabled while it sits in its backoff window.
+    qb.getRawMany.mockResolvedValue([]);
+    await jest.advanceTimersByTimeAsync(10_000); // > base backoff (5s + jitter); fires the restart timer
+
+    expect(fn).toHaveBeenCalledTimes(1); // never restarted — it's gone from desired
+    expect((runtime as unknown as { restartAttempts: Map<string, number> }).restartAttempts.has('trg-1')).toBe(false);
+  });
+
   it('shutdown stops every session and suppresses restarts', async () => {
     const { runtime } = makeDeps();
     const session = makeSession();

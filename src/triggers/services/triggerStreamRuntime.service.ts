@@ -253,7 +253,19 @@ export class TriggerStreamRuntime implements OnApplicationBootstrap, OnApplicati
     this.logger.warn('Scheduling stream session restart', { triggerId, attempt: attempts + 1, delayMs: delay });
     const timer = setTimeout(() => {
       this.pendingRestarts.delete(triggerId);
-      void this.reconcile().catch((err: unknown) => this.logger.error('Restart-driven stream reconcile failed', { err, triggerId }));
+      void this.reconcile()
+        .catch((err: unknown) => this.logger.error('Restart-driven stream reconcile failed', { err, triggerId }))
+        .finally(() => {
+          // If the trigger disappeared (deleted/disabled) while it sat in its
+          // backoff window, reconcile() just found it in neither sessions nor
+          // desired — nothing else will ever clear its counter. Only clear it
+          // when no NEW restart was scheduled during this reconcile: a fresh
+          // scheduleRestart() call (crash-loop-on-start) already re-armed
+          // restartAttempts with the escalated value, which must survive.
+          if (!this.sessions.has(triggerId) && !this.pendingRestarts.has(triggerId)) {
+            this.restartAttempts.delete(triggerId);
+          }
+        });
     }, delay);
     timer.unref?.();
     this.pendingRestarts.set(triggerId, timer);
