@@ -3,6 +3,16 @@ import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { ConnectorInstance } from '@kineticflux/shared-dto';
 import type { MaterialiserEntry } from '../context.js';
 
+/**
+ * Shape returned for S3 connector instances. The runner stores this in a
+ * per-worker-process Map keyed by `connectorInstanceId` so only one fetch
+ * occurs per unique destination per process lifetime.
+ *
+ * Non-secret fields (region, bucket, endpoint) come from
+ * `ConnectorInstance.metadata` jsonb. The secret fields
+ * (accessKeyId, secretAccessKey) are decrypted from Vault via the
+ * connected SecretRef.
+ */
 export interface ResolvedS3Credentials {
   readonly accessKeyId: string;
   readonly secretAccessKey: string;
