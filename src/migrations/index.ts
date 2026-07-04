@@ -35,6 +35,7 @@ import { FlowDependencyEdgeSourceVertexIdText1780235891000 } from './17802358910
 import { ConsolidateAssistProviderEnum1780235892000 } from './1780235892000-ConsolidateAssistProviderEnum.js';
 import { AssistOrgConversationHistory1780235893000 } from './1780235893000-AssistOrgConversationHistory.js';
 import { AddStreamingTriggerEnums1780235894000 } from './1780235894000-AddStreamingTriggerEnums.js';
+import { AddSecretRefPendingKvDestroy1780235895000 } from './1780235895000-AddSecretRefPendingKvDestroy.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -80,4 +81,5 @@ export const MIGRATIONS = [
   ConsolidateAssistProviderEnum1780235892000,
   AssistOrgConversationHistory1780235893000,
   AddStreamingTriggerEnums1780235894000,
+  AddSecretRefPendingKvDestroy1780235895000,
 ];
