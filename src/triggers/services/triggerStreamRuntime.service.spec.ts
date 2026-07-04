@@ -1,0 +1,143 @@
+import { TriggerStreamRuntime, type StreamSession } from './triggerStreamRuntime.service.js';
+
+const ROW = {
+  trigger_triggerId: 'trg-1',
+  trigger_organizationId: 'org-1',
+  trigger_flowId: 'flow-1',
+  trigger_vertexId: 'vx-1',
+  trigger_config: { vendor: 'kafka', componentName: 'kafka-consume', topic: 't', connectorInstanceId: 'ci-1' },
+};
+
+function makeSession(): StreamSession & { stop: jest.Mock } {
+  let resolveDone!: () => void;
+  const done = new Promise<void>((res) => (resolveDone = res));
+  return {
+    stop: jest.fn().mockImplementation(() => {
+      resolveDone();
+      return Promise.resolve();
+    }),
+    done,
+  };
+}
+
+function makeDeps(rows: Array<typeof ROW> = [ROW]) {
+  const qb = {
+    comment: jest.fn().mockReturnThis(),
+    innerJoin: jest.fn().mockReturnThis(),
+    where: jest.fn().mockReturnThis(),
+    andWhere: jest.fn().mockReturnThis(),
+    select: jest.fn().mockReturnThis(),
+    getRawMany: jest.fn().mockResolvedValue(rows),
+  };
+  const triggersRead = { createQueryBuilder: jest.fn().mockReturnValue(qb) };
+  const connectorInternal = { resolveCredentialsEnvelope: jest.fn().mockResolvedValue({ authType: 'KAFKA_SASL', creds: {} }) };
+  const ingest = { ingest: jest.fn().mockResolvedValue('ENQUEUED') };
+  const runtime = new TriggerStreamRuntime(triggersRead as never, connectorInternal as never, ingest as never);
+  return { qb, triggersRead, connectorInternal, ingest, runtime };
+}
+
+describe('TriggerStreamRuntime', () => {
+  afterEach(() => jest.useRealTimers());
+
+  it('reconcile starts one session per enabled STREAMING trigger via the registered stream function', async () => {
+    const { runtime, connectorInternal } = makeDeps();
+    const session = makeSession();
+    const fn = jest.fn().mockResolvedValue(session);
+    runtime.registerStreamFunction('kafka', 'kafka-consume', fn);
+    await runtime.reconcile();
+    expect(fn).toHaveBeenCalledTimes(1);
+    expect(connectorInternal.resolveCredentialsEnvelope).toHaveBeenCalledWith('ci-1', 'org-1');
+    const [cfg, , opts] = fn.mock.calls[0] as [Record<string, unknown>, unknown, { signal: AbortSignal }];
+    expect(cfg).toMatchObject({ vendor: 'kafka', componentName: 'kafka-consume' });
+    expect(opts.signal.aborted).toBe(false);
+  });
+
+  it('reconcile is idempotent — an unchanged trigger keeps its session', async () => {
+    const { runtime } = makeDeps();
+    const fn = jest.fn().mockResolvedValue(makeSession());
+    runtime.registerStreamFunction('kafka', 'kafka-consume', fn);
+    await runtime.reconcile();
+    await runtime.reconcile();
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it('reconcile stops sessions whose trigger disappeared', async () => {
+    const { runtime, qb } = makeDeps();
+    const session = makeSession();
+    const fn = jest.fn().mockResolvedValue(session);
+    runtime.registerStreamFunction('kafka', 'kafka-consume', fn);
+    await runtime.reconcile();
+    qb.getRawMany.mockResolvedValue([]);
+    await runtime.reconcile();
+    expect(session.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('reconcile restarts sessions whose config changed', async () => {
+    const { runtime, qb } = makeDeps();
+    const s1 = makeSession();
+    const s2 = makeSession();
+    const fn = jest.fn().mockResolvedValueOnce(s1).mockResolvedValueOnce(s2);
+    runtime.registerStreamFunction('kafka', 'kafka-consume', fn);
+    await runtime.reconcile();
+    qb.getRawMany.mockResolvedValue([{ ...ROW, trigger_config: { ...ROW.trigger_config, topic: 't2' } }]);
+    await runtime.reconcile();
+    expect(s1.stop).toHaveBeenCalledTimes(1);
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
+  it('skips triggers with no registered stream function', async () => {
+    const { runtime } = makeDeps();
+    await expect(runtime.reconcile()).resolves.toBeUndefined();
+  });
+
+  it('routes onMessage through the ingest path with triggeredBy=STREAMING', async () => {
+    const { runtime, ingest } = makeDeps();
+    let captured!: (msg: { id: string; body: unknown }) => Promise<void>;
+    const fn = jest.fn().mockImplementation((_c: unknown, _cr: unknown, opts: { onMessage: typeof captured }) => {
+      captured = opts.onMessage;
+      return Promise.resolve(makeSession());
+    });
+    runtime.registerStreamFunction('kafka', 'kafka-consume', fn);
+    await runtime.reconcile();
+    await captured({ id: 'm-1', body: { x: 1 } });
+    expect(ingest.ingest).toHaveBeenCalledWith({ triggerId: 'trg-1', organizationId: 'org-1', flowId: 'flow-1', vertexId: 'vx-1' }, { id: 'm-1', body: { x: 1 } }, 'STREAMING');
+  });
+
+  it('a crashed session (done rejects) is restarted after backoff via reconcile', async () => {
+    jest.useFakeTimers();
+    const { runtime } = makeDeps();
+    let rejectDone!: (e: Error) => void;
+    const crashy: StreamSession = { stop: jest.fn(), done: new Promise<void>((_r, rej) => (rejectDone = rej)) };
+    const healthy = makeSession();
+    const fn = jest.fn().mockResolvedValueOnce(crashy).mockResolvedValueOnce(healthy);
+    runtime.registerStreamFunction('kafka', 'kafka-consume', fn);
+    await runtime.reconcile();
+    rejectDone(new Error('broker gone'));
+    await Promise.resolve(); // let the rejection handler run
+    await jest.advanceTimersByTimeAsync(10_000); // > base backoff (5s + jitter)
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
+  it('a pending restart backoff blocks reconcile from restarting early', async () => {
+    jest.useFakeTimers();
+    const { runtime } = makeDeps();
+    let rejectDone!: (e: Error) => void;
+    const crashy: StreamSession = { stop: jest.fn(), done: new Promise<void>((_r, rej) => (rejectDone = rej)) };
+    const fn = jest.fn().mockResolvedValueOnce(crashy).mockResolvedValue(makeSession());
+    runtime.registerStreamFunction('kafka', 'kafka-consume', fn);
+    await runtime.reconcile();
+    rejectDone(new Error('x'));
+    await Promise.resolve();
+    await runtime.reconcile(); // during backoff window
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it('shutdown stops every session and suppresses restarts', async () => {
+    const { runtime } = makeDeps();
+    const session = makeSession();
+    runtime.registerStreamFunction('kafka', 'kafka-consume', jest.fn().mockResolvedValue(session));
+    await runtime.reconcile();
+    await runtime.onApplicationShutdown();
+    expect(session.stop).toHaveBeenCalledTimes(1);
+  });
+});

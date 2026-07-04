@@ -21,6 +21,7 @@ import { WebhookRateLimitGuard } from './guards/webhook-rate-limit.guard.js';
 import { TriggerCrudService } from './services/triggerCrud.service.js';
 import { TriggerPollScheduler, TRIGGER_POLL_QUEUE } from './services/triggerPollScheduler.service.js';
 import { TriggerMessageIngest } from './services/triggerMessageIngest.service.js';
+import { TriggerStreamRuntime } from './services/triggerStreamRuntime.service.js';
 import { TriggerSignatureService } from './services/triggerSignature.service.js';
 import { TriggerSyncService } from './services/triggerSync.service.js';
 import { WebhookDeliveryService } from './services/webhookDelivery.service.js';
@@ -61,6 +62,7 @@ const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion
     TriggerCrudService,
     TriggerPollScheduler,
     TriggerMessageIngest,
+    TriggerStreamRuntime,
     TriggerPollProcessor,
     TriggerSyncService,
     KFEventEmitterV2,
@@ -81,6 +83,6 @@ const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion
         }),
     },
   ],
-  exports: [TriggerCrudService, TriggerPollScheduler, TriggerMessageIngest, TriggerSyncService, WebhookIngressService],
+  exports: [TriggerCrudService, TriggerPollScheduler, TriggerMessageIngest, TriggerStreamRuntime, TriggerSyncService, WebhookIngressService],
 })
 export class TriggersModule {}
