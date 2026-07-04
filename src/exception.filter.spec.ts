@@ -209,6 +209,57 @@ describe('GlobalExceptionFilter — message UUID redaction', () => {
   });
 });
 
+/**
+ * SVC-XUX-008: staging must behave like production, not like dev. The isDev
+ * gate is derived from isProductionLike() (production OR staging), so staging
+ * redacts internal UUIDs and suppresses 4xx WARN logs identically to prod.
+ * Under the old `NODE_ENV !== 'production'` gate, staging leaked ids and spammed
+ * 4xx warnings.
+ */
+describe('GlobalExceptionFilter — staging behaves like production (SVC-XUX-008)', () => {
+  const UUID = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
+
+  function mkFilter(env: string): GlobalExceptionFilter {
+    const prev = process.env.NODE_ENV;
+    process.env.NODE_ENV = env;
+    const f = new GlobalExceptionFilter();
+    process.env.NODE_ENV = prev;
+    return f;
+  }
+
+  function runCatch(filter: GlobalExceptionFilter, err: unknown): { body: ErrorResponseBody; errorSpy: jest.SpyInstance; warnSpy: jest.SpyInstance } {
+    const jsonFn = jest.fn<unknown, [ErrorResponseBody]>();
+    const host = {
+      switchToHttp: () => ({
+        getResponse: () => ({ status: jest.fn().mockReturnThis(), json: jsonFn }),
+        getRequest: () => ({ method: 'GET', originalUrl: '/api/test' }),
+      }),
+    } as unknown as ArgumentsHost;
+    const logger = (filter as unknown as { logger: Logger }).logger;
+    const errorSpy = jest.spyOn(logger, 'error').mockImplementation(() => undefined);
+    const warnSpy = jest.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    filter.catch(err, host);
+    return { body: jsonFn.mock.calls[0][0], errorSpy, warnSpy };
+  }
+
+  it('[staging] redacts a UUID in an HttpException message (like prod, unlike dev)', () => {
+    const { body } = runCatch(mkFilter('staging'), new HttpException(`ConnectorInstance ${UUID} not found`, HttpStatus.NOT_FOUND));
+    expect(body.message).toBe('ConnectorInstance [id] not found');
+    expect(body.message).not.toContain(UUID);
+  });
+
+  it('[staging] redacts a UUID in a KFHttpError fallback message', () => {
+    const { body } = runCatch(mkFilter('staging'), new KFHttpError(HttpErrorCodeENUM.HTTP_NOT_FOUND, `SecretRef ${UUID} missing`));
+    expect(body.message).toBe('SecretRef [id] missing');
+  });
+
+  it('[staging] 4xx is suppressed from WARN logs (like prod)', () => {
+    const { warnSpy, errorSpy } = runCatch(mkFilter('staging'), new HttpException('not found', HttpStatus.NOT_FOUND));
+    expect(warnSpy).not.toHaveBeenCalled();
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+});
+
 describe('GlobalExceptionFilter — dev logging behaviour', () => {
   let devFilter: GlobalExceptionFilter;
   let errorSpy: jest.SpyInstance;

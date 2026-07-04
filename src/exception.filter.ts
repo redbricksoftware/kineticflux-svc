@@ -2,11 +2,17 @@ import { ArgumentsHost, Catch, ExceptionFilter, HttpException, HttpStatus, Logge
 import type { Request, Response } from 'express';
 import { STATUS_CODES } from 'node:http';
 import { isKFError } from '@kineticflux/shared-dto/errors/kf-error';
+import { isProductionLike } from '@kineticflux/shared-dto/env/isProductionLike';
 
 @Catch()
 export class GlobalExceptionFilter implements ExceptionFilter {
   private readonly logger = new Logger(GlobalExceptionFilter.name);
-  private readonly isDev = process.env.NODE_ENV !== 'production';
+  // SVC-XUX-008: gate on isProductionLike() (production OR staging) rather than
+  // a raw NODE_ENV !== 'production' check, so staging redacts internal UUIDs and
+  // suppresses 4xx WARN spam identically to production. Under the old check
+  // staging behaved like dev and leaked ids into caller-facing error bodies.
+  // Matches main.ts / authStartupAssertions, which gate on the same helper.
+  private readonly isDev = !isProductionLike();
 
   // UUID v1–v8 anywhere in a string — the internal-identifier shape that leaked
   // into authenticated 404/409 bodies (e.g. "ConnectorInstance <uuid> not
