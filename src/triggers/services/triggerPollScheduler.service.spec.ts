@@ -17,6 +17,7 @@ import { RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import type { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
+import type { TriggerMessageIngest } from './triggerMessageIngest.service.js';
 import type { PollFunction, TriggerPollScheduler as TriggerPollSchedulerType } from './triggerPollScheduler.service.js';
 
 // Under jest ESM + ts-jest, jest.unstable_mockModule for relative-path modules
@@ -31,6 +32,7 @@ const { TriggerPollScheduler, TRIGGER_POLL_QUEUE } = await import('./triggerPoll
 const { RunsEnqueueService: RunsEnqueueServiceCls } = await import('../../runs/services/runsEnqueue.service.js');
 const { ConnectorInstanceInternalService: ConnectorInstanceInternalServiceCls } = await import('../../connectors/internal/connectorInstanceInternal.service.js');
 const { KFEventEmitterV2: KFEventEmitterV2Cls } = await import('../../shared/events/kfEventEmitterV2.service.js');
+const { TriggerMessageIngest: TriggerMessageIngestCls } = await import('./triggerMessageIngest.service.js');
 
 const ORG_A = '11111111-1111-1111-1111-111111111111';
 const TRIGGER_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
@@ -75,12 +77,11 @@ describe('TriggerPollScheduler', () => {
     add: jest.Mock<unknown, [string, Record<string, unknown>, AddOpts]>;
     getRepeatableJobs: jest.Mock;
     removeRepeatableByKey: jest.Mock;
-    client: Promise<{ set: jest.Mock; del: jest.Mock }>;
   };
-  let redisClient: { set: jest.Mock; del: jest.Mock };
   let enqueueService: jest.Mocked<Pick<RunsEnqueueService, 'enqueue'>>;
   let connectorInternal: jest.Mocked<Pick<ConnectorInstanceInternalService, 'resolveCredentialsEnvelope'>>;
   let events: jest.Mocked<Pick<KFEventEmitterV2, 'sendMessage'>>;
+  let ingestService: jest.Mocked<Pick<TriggerMessageIngest, 'ingest'>>;
 
   // QueryBuilder mock used for reconcileRepeatableJobs
   const mockQb = {
@@ -103,21 +104,20 @@ describe('TriggerPollScheduler', () => {
     cursorsRead = { findOne: jest.fn().mockResolvedValue(null) };
     cursorsWrite = { upsert: jest.fn() };
 
-    // Default: SET NX returns 'OK' (first time seen) for every message.
-    redisClient = {
-      set: jest.fn().mockResolvedValue('OK'),
-      del: jest.fn().mockResolvedValue(1),
-    };
     pollQueue = {
       add: jest.fn<Promise<unknown>, [string, Record<string, unknown>, AddOpts]>().mockResolvedValue({}),
       getRepeatableJobs: jest.fn().mockResolvedValue([]),
       removeRepeatableByKey: jest.fn().mockResolvedValue(undefined),
-      client: Promise.resolve(redisClient),
     };
 
     enqueueService = { enqueue: jest.fn().mockResolvedValue({ flowRunId: 'run-1', status: 'QUEUED', enqueuedAt: new Date() }) };
     connectorInternal = { resolveCredentialsEnvelope: jest.fn().mockResolvedValue({ authType: 'API_KEY', creds: { apiKey: 'test-key' } }) };
     events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
+    // Default: every message ingest succeeds. The dedup/enqueue-failure
+    // semantics behind this outcome are unit-tested in TriggerMessageIngest's
+    // own spec — here we only assert the scheduler delegates correctly and
+    // reacts correctly to ENQUEUED / DUPLICATE / rejection.
+    ingestService = { ingest: jest.fn().mockResolvedValue('ENQUEUED') };
 
     const module = await Test.createTestingModule({
       providers: [
@@ -130,6 +130,7 @@ describe('TriggerPollScheduler', () => {
         { provide: RunsEnqueueServiceCls, useValue: enqueueService },
         { provide: ConnectorInstanceInternalServiceCls, useValue: connectorInternal },
         { provide: KFEventEmitterV2Cls, useValue: events },
+        { provide: TriggerMessageIngestCls, useValue: ingestService },
       ],
     }).compile();
 
@@ -139,8 +140,7 @@ describe('TriggerPollScheduler', () => {
     jest.clearAllMocks();
     triggersRead.createQueryBuilder = jest.fn().mockReturnValue(mockQb);
     mockQb.getRawMany.mockResolvedValue([]);
-    redisClient.set.mockResolvedValue('OK');
-    redisClient.del.mockResolvedValue(1);
+    ingestService.ingest.mockResolvedValue('ENQUEUED');
   });
 
   describe('onApplicationBootstrap / reconcileRepeatableJobs', () => {
@@ -254,7 +254,7 @@ describe('TriggerPollScheduler', () => {
 
       await scheduler.executePoll(TRIGGER_ID, ORG_A);
 
-      expect(enqueueService.enqueue).not.toHaveBeenCalled();
+      expect(ingestService.ingest).not.toHaveBeenCalled();
     });
 
     it('returns early when no poll function registered for vendor.componentName', async () => {
@@ -263,7 +263,7 @@ describe('TriggerPollScheduler', () => {
 
       await scheduler.executePoll(TRIGGER_ID, ORG_A);
 
-      expect(enqueueService.enqueue).not.toHaveBeenCalled();
+      expect(ingestService.ingest).not.toHaveBeenCalled();
       expect(cursorsWrite.upsert).not.toHaveBeenCalled();
     });
 
@@ -292,16 +292,10 @@ describe('TriggerPollScheduler', () => {
       expect(pollArgs[2].cursor).toBe('cursor-v1');
       expect(pollArgs[2].signal).toBeInstanceOf(AbortSignal);
 
-      // Two flow runs enqueued
-      expect(enqueueService.enqueue).toHaveBeenCalledTimes(2);
-      expect(enqueueService.enqueue).toHaveBeenCalledWith(
-        expect.objectContaining({
-          organizationId: ORG_A,
-          flowId: FLOW_ID,
-          triggeredBy: RunTriggerENUM.POLLING,
-          triggerId: TRIGGER_ID,
-        }),
-      );
+      // Two messages delegated to the shared ingest path, one per message.
+      expect(ingestService.ingest).toHaveBeenCalledTimes(2);
+      expect(ingestService.ingest).toHaveBeenCalledWith({ triggerId: TRIGGER_ID, organizationId: ORG_A, flowId: FLOW_ID, vertexId: VERTEX_ID }, pollResult.messages[0], RunTriggerENUM.POLLING);
+      expect(ingestService.ingest).toHaveBeenCalledWith({ triggerId: TRIGGER_ID, organizationId: ORG_A, flowId: FLOW_ID, vertexId: VERTEX_ID }, pollResult.messages[1], RunTriggerENUM.POLLING);
 
       // Cursor updated
       expect(cursorsWrite.upsert).toHaveBeenCalledWith({ triggerId: TRIGGER_ID, organizationId: ORG_A, cursorValue: 'cursor-v2' }, ['triggerId']);
@@ -315,7 +309,7 @@ describe('TriggerPollScheduler', () => {
 
       await scheduler.executePoll(TRIGGER_ID, ORG_A);
 
-      expect(enqueueService.enqueue).not.toHaveBeenCalled();
+      expect(ingestService.ingest).not.toHaveBeenCalled();
       expect(cursorsWrite.upsert).not.toHaveBeenCalled();
     });
 
@@ -339,31 +333,10 @@ describe('TriggerPollScheduler', () => {
       scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', mockPollFn);
 
       await expect(scheduler.executePoll(TRIGGER_ID, ORG_A)).resolves.toBeUndefined();
-      expect(enqueueService.enqueue).not.toHaveBeenCalled();
+      expect(ingestService.ingest).not.toHaveBeenCalled();
     });
 
-    it('dedups per-message: a re-fetched message (SET NX miss) is not re-enqueued', async () => {
-      triggersRead.findOne = jest.fn().mockResolvedValue(makeTrigger());
-      cursorsRead.findOne = jest.fn().mockResolvedValue(null);
-      (mockPollFn as jest.Mock).mockResolvedValue({
-        messages: [
-          { id: 'm1', body: {} },
-          { id: 'm2', body: {} },
-        ],
-      });
-      scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', mockPollFn);
-
-      // First poll: both messages are new (SET NX => 'OK').
-      await scheduler.executePoll(TRIGGER_ID, ORG_A);
-      // Second poll re-fetches the same two messages: SET NX now misses (null).
-      redisClient.set.mockResolvedValue(null);
-      await scheduler.executePoll(TRIGGER_ID, ORG_A);
-
-      // 2 enqueues total across both polls, not 4.
-      expect(enqueueService.enqueue).toHaveBeenCalledTimes(2);
-    });
-
-    it('claims a per-(trigger,message) dedup key with NX + TTL before enqueue', async () => {
+    it('delegates each message to TriggerMessageIngest with the trigger ref and RunTriggerENUM.POLLING', async () => {
       triggersRead.findOne = jest.fn().mockResolvedValue(makeTrigger());
       cursorsRead.findOne = jest.fn().mockResolvedValue(null);
       (mockPollFn as jest.Mock).mockResolvedValue({ messages: [{ id: 'm1', body: {} }] });
@@ -371,41 +344,14 @@ describe('TriggerPollScheduler', () => {
 
       await scheduler.executePoll(TRIGGER_ID, ORG_A);
 
-      expect(redisClient.set).toHaveBeenCalledWith(expect.stringContaining(`${TRIGGER_ID}:m1`), '1', 'EX', expect.any(Number), 'NX');
+      expect(ingestService.ingest).toHaveBeenCalledWith({ triggerId: TRIGGER_ID, organizationId: ORG_A, flowId: FLOW_ID, vertexId: VERTEX_ID }, { id: 'm1', body: {} }, RunTriggerENUM.POLLING);
     });
 
-    it('releases the dedup marker when enqueue fails so the next poll can retry', async () => {
-      triggersRead.findOne = jest.fn().mockResolvedValue(makeTrigger());
-      cursorsRead.findOne = jest.fn().mockResolvedValue(null);
-      (mockPollFn as jest.Mock).mockResolvedValue({ messages: [{ id: 'm1', body: {} }] });
-      enqueueService.enqueue = jest.fn().mockRejectedValue(new Error('budget exceeded'));
-      scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', mockPollFn);
-
-      await scheduler.executePoll(TRIGGER_ID, ORG_A);
-
-      expect(redisClient.del).toHaveBeenCalledWith(expect.stringContaining(`${TRIGGER_ID}:m1`));
-    });
-
-    // M22: a failed enqueue must hold the cursor. Advancing past the failed
-    // message would make the next poll start after it, so it is never
-    // re-delivered despite the dedup marker being released.
-    it('does NOT advance the cursor when an enqueue fails, even if nextCursor is present', async () => {
+    it('does not treat a DUPLICATE outcome from ingest as a failure (cursor still advances)', async () => {
       triggersRead.findOne = jest.fn().mockResolvedValue(makeTrigger());
       cursorsRead.findOne = jest.fn().mockResolvedValue(null);
       (mockPollFn as jest.Mock).mockResolvedValue({ messages: [{ id: 'm1', body: {} }], nextCursor: 'cursor-v2' });
-      enqueueService.enqueue = jest.fn().mockRejectedValue(new Error('budget exceeded'));
-      scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', mockPollFn);
-
-      await scheduler.executePoll(TRIGGER_ID, ORG_A);
-
-      expect(cursorsWrite.upsert).not.toHaveBeenCalled();
-    });
-
-    it('advances the cursor when every enqueue succeeds (M22 happy path)', async () => {
-      triggersRead.findOne = jest.fn().mockResolvedValue(makeTrigger());
-      cursorsRead.findOne = jest.fn().mockResolvedValue(null);
-      (mockPollFn as jest.Mock).mockResolvedValue({ messages: [{ id: 'm1', body: {} }], nextCursor: 'cursor-v2' });
-      enqueueService.enqueue = jest.fn().mockResolvedValue(undefined);
+      ingestService.ingest.mockResolvedValue('DUPLICATE');
       scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', mockPollFn);
 
       await scheduler.executePoll(TRIGGER_ID, ORG_A);
@@ -413,16 +359,33 @@ describe('TriggerPollScheduler', () => {
       expect(cursorsWrite.upsert).toHaveBeenCalledWith({ triggerId: TRIGGER_ID, organizationId: ORG_A, cursorValue: 'cursor-v2' }, ['triggerId']);
     });
 
-    it('enqueues anyway (at-least-once) when the dedup check itself errors', async () => {
+    // M22: a failed enqueue (surfaced here as ingest() rejecting) must hold
+    // the cursor. Advancing past the failed message would make the next poll
+    // start after it, so it is never re-delivered — even though
+    // TriggerMessageIngest released the dedup marker on its side (see its
+    // own spec for that behavior).
+    it('does NOT advance the cursor when ingest fails, even if nextCursor is present', async () => {
       triggersRead.findOne = jest.fn().mockResolvedValue(makeTrigger());
       cursorsRead.findOne = jest.fn().mockResolvedValue(null);
-      (mockPollFn as jest.Mock).mockResolvedValue({ messages: [{ id: 'm1', body: {} }] });
-      redisClient.set.mockRejectedValue(new Error('redis down'));
+      (mockPollFn as jest.Mock).mockResolvedValue({ messages: [{ id: 'm1', body: {} }], nextCursor: 'cursor-v2' });
+      ingestService.ingest.mockRejectedValue(new Error('budget exceeded'));
       scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', mockPollFn);
 
       await scheduler.executePoll(TRIGGER_ID, ORG_A);
 
-      expect(enqueueService.enqueue).toHaveBeenCalledTimes(1);
+      expect(cursorsWrite.upsert).not.toHaveBeenCalled();
+    });
+
+    it('advances the cursor when every ingest call succeeds (M22 happy path)', async () => {
+      triggersRead.findOne = jest.fn().mockResolvedValue(makeTrigger());
+      cursorsRead.findOne = jest.fn().mockResolvedValue(null);
+      (mockPollFn as jest.Mock).mockResolvedValue({ messages: [{ id: 'm1', body: {} }], nextCursor: 'cursor-v2' });
+      ingestService.ingest.mockResolvedValue('ENQUEUED');
+      scheduler.registerPollFunction('sqs', 'SqsReceiveMessages', mockPollFn);
+
+      await scheduler.executePoll(TRIGGER_ID, ORG_A);
+
+      expect(cursorsWrite.upsert).toHaveBeenCalledWith({ triggerId: TRIGGER_ID, organizationId: ORG_A, cursorValue: 'cursor-v2' }, ['triggerId']);
     });
 
     it('does not update cursor when nextCursor is absent', async () => {

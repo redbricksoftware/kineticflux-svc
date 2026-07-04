@@ -3,12 +3,12 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Repository } from 'typeorm';
 import { Queue } from 'bullmq';
-import type { Redis } from 'ioredis';
 import { Flow, Trigger, TriggerKindENUM, TriggerPollCursor } from '@kineticflux/shared-dto';
-import { RunTriggerENUM, RunPriorityTierENUM } from '@kineticflux/shared-dto';
+import { RunTriggerENUM } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
+import { TriggerMessageIngest } from './triggerMessageIngest.service.js';
 
 /**
  * Vendor poll function signature. Mirrors runner's PollFunction type — kept
@@ -49,23 +49,6 @@ export interface PollOptions {
 export type PollFunction = (config: TriggerPollConfig, creds: unknown, opts: PollOptions) => Promise<PollResult>;
 
 export const TRIGGER_POLL_QUEUE = 'trigger-poll';
-
-/**
- * Redis key prefix for per-message poll dedup markers. A SET NX on
- * `${POLL_DEDUP_KEY_PREFIX}${triggerId}:${messageId}` gates enqueue so a poll
- * that re-fetches the same message (overlapping polls, a crash before the
- * cursor advanced, or a vendor that re-delivers) does not create duplicate
- * FlowRuns. Env-overridable so a shared dev Redis can be namespaced.
- */
-export const POLL_DEDUP_KEY_PREFIX = process.env.POLL_DEDUP_KEY_PREFIX ?? 'kf:poll-dedup:';
-
-/**
- * TTL (seconds) for a poll dedup marker. Must comfortably exceed the longest
- * plausible poll interval so a message seen on poll N is still deduped on poll
- * N+1; capped so the keyspace self-cleans. 24h covers MAX_POLL_INTERVAL_MS
- * (5m) with wide margin.
- */
-export const POLL_DEDUP_TTL_SECONDS = 86_400;
 
 /** Default poll interval in milliseconds. */
 const DEFAULT_POLL_INTERVAL_MS = 30_000;
@@ -124,6 +107,7 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
     private readonly enqueue: RunsEnqueueService,
     private readonly connectorInstanceInternal: ConnectorInstanceInternalService,
     private readonly events: KFEventEmitterV2,
+    private readonly ingest: TriggerMessageIngest,
   ) {}
 
   /**
@@ -330,51 +314,18 @@ export class TriggerPollScheduler implements OnApplicationBootstrap, OnApplicati
       return;
     }
 
-    // 6. Enqueue one flow run per message, deduped per (trigger, message).
-    // A Redis SET NX marker makes re-fetching the same message idempotent:
-    // overlapping polls, a crash between enqueue and cursor advance, or a
-    // vendor that re-delivers a message will not spawn duplicate FlowRuns.
-    // bullmq's Queue.client getter resolves to bullmq's own IRedisClient,
-    // whose narrower `.set` overload rejects the EX/NX form; assert through
-    // unknown to the ioredis Redis it is at runtime.
-    const redis = (await this.pollQueue.client) as unknown as Redis;
+    // 6. Enqueue one flow run per message, deduped per (trigger, message) via
+    // the shared ingest path (TriggerMessageIngest).
     let anyEnqueueFailed = false;
     for (const message of result.messages) {
-      const dedupKey = `${POLL_DEDUP_KEY_PREFIX}${trigger.triggerId}:${message.id}`;
       try {
-        // NX => only sets (returns 'OK') the first time; null on a repeat.
-        const claimed = await redis.set(dedupKey, '1', 'EX', POLL_DEDUP_TTL_SECONDS, 'NX');
-        if (claimed !== 'OK') {
+        const outcome = await this.ingest.ingest({ triggerId: trigger.triggerId, organizationId, flowId: trigger.flowId, vertexId: trigger.vertexId }, message, RunTriggerENUM.POLLING);
+        if (outcome === 'DUPLICATE') {
           this.logger.debug('Skipping already-seen poll message', { triggerId, organizationId, messageId: message.id });
-          continue;
         }
-      } catch (err) {
-        // If the dedup check itself fails, fall through and enqueue: at-least-once
-        // delivery is safer than silently dropping a message on a Redis hiccup.
-        this.logger.warn('Poll dedup check failed; enqueuing without dedup', { err, triggerId, messageId: message.id });
-      }
-
-      try {
-        await this.enqueue.enqueue({
-          organizationId,
-          flowId: trigger.flowId,
-          triggeredBy: RunTriggerENUM.POLLING,
-          triggerId: trigger.triggerId,
-          inputs: {
-            [trigger.vertexId]: {
-              messageId: message.id,
-              body: message.body,
-              metadata: message.metadata ?? {},
-            },
-          },
-          priorityTier: RunPriorityTierENUM.DEFAULT,
-        });
       } catch (err) {
         this.logger.error('Failed to enqueue flow run for poll message', { err, triggerId, organizationId, messageId: message.id });
         anyEnqueueFailed = true;
-        // The dedup marker was already claimed; release it so the next poll can
-        // retry this message rather than treating the failed enqueue as "seen".
-        await redis.del(dedupKey).catch(() => undefined);
       }
     }
 
