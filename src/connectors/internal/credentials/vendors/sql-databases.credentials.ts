@@ -1,7 +1,11 @@
 import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { ConnectorInstance } from '@kineticflux/shared-dto';
+import { PostgresCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/postgres-credentials.dto';
+import { MysqlCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/mysql-credentials.dto';
+import { MssqlCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/mssql-credentials.dto';
 import type { MaterialiserEntry } from '../context.js';
+import type { ValidationEntry } from '../validation.types.js';
 
 /**
  * Postgres credentials. Six-field shape: host/port/database/username/ssl are
@@ -167,5 +171,38 @@ export const sqlDatabasesEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.MSSQL_USERPASS,
     materialise: (ctx) => ({ authType: ConnectorAuthTypeENUM.MSSQL_USERPASS, creds: materialiseMssql(ctx.connectorInstanceId, ctx.instance, ctx.parsed) }),
+  },
+];
+
+export const sqlDatabasesValidationEntries: ValidationEntry[] = [
+  {
+    authType: ConnectorAuthTypeENUM.POSTGRES_USERPASS,
+    dtoClass: PostgresCredentialsDTO,
+    label: 'Postgres',
+    postValidate: async (dto, ctx) => {
+      const instance = dto as PostgresCredentialsDTO;
+      // SSRF guard: these connectors open a raw TCP socket to the supplied host,
+      // so the loopback / RFC-1918 / link-local / metadata blocklist applies (R-1.4).
+      await ctx.deps.ssrfGuard.enforceHostSsrfGuard(instance.host, 'Postgres');
+    },
+  },
+  {
+    authType: ConnectorAuthTypeENUM.MYSQL_USERPASS,
+    dtoClass: MysqlCredentialsDTO,
+    label: 'MySQL',
+    postValidate: async (dto, ctx) => {
+      const instance = dto as MysqlCredentialsDTO;
+      await ctx.deps.ssrfGuard.enforceHostSsrfGuard(instance.host, 'MySQL');
+    },
+  },
+  {
+    authType: ConnectorAuthTypeENUM.MSSQL_USERPASS,
+    dtoClass: MssqlCredentialsDTO,
+    label: 'MSSQL',
+    postValidate: async (dto, ctx) => {
+      const instance = dto as MssqlCredentialsDTO;
+      // MSSQL DTO names the host field `server`, not `host`.
+      await ctx.deps.ssrfGuard.enforceHostSsrfGuard(instance.server, 'MSSQL');
+    },
   },
 ];

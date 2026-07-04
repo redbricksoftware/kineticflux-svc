@@ -1,7 +1,9 @@
 import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { ConnectorInstance } from '@kineticflux/shared-dto';
+import { CventOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/cvent-oauth2-credentials.dto';
 import type { MaterialiserDeps, MaterialiserEntry } from '../context.js';
+import type { ValidationEntry } from '../validation.types.js';
 import { throwClassifiedMintError } from '../helpers.js';
 
 /**
@@ -62,5 +64,26 @@ export const cventEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.CVENT_OAUTH2,
     materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.CVENT_OAUTH2, creds: await materialiseCventOAuth2(ctx.connectorInstanceId, ctx.instance, ctx.parsed, ctx.deps) }),
+  },
+];
+
+export const cventValidationEntries: ValidationEntry[] = [
+  {
+    // Cvent uses server-to-server client_credentials — no browser OAuth flow.
+    // Validate the two user-supplied fields: clientId (length) and
+    // clientSecret (length, stored in Vault only).
+    authType: ConnectorAuthTypeENUM.CVENT_OAUTH2,
+    dtoClass: CventOAuth2CredentialsDTO,
+    label: 'Cvent',
+    postValidate: async (_dto, ctx) => {
+      const { credsJson } = ctx;
+      // Verify credentials by minting a test token — proves clientId + clientSecret are valid.
+      const cventTestResult = await ctx.deps.cventToken.testCredentials(credsJson.clientId as string, credsJson.clientSecret as string);
+      if (!cventTestResult.ok) {
+        throw new BadRequestException({
+          message: `Cvent credentials test failed: ${cventTestResult.reason}`,
+        });
+      }
+    },
   },
 ];

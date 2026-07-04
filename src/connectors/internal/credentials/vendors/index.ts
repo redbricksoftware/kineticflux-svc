@@ -1,4 +1,5 @@
 import type { MaterialiserEntry } from '../context.js';
+import type { ValidationEntry } from '../validation.types.js';
 import { s3Entries } from './s3.credentials.js';
 import { slackEntries } from './slack.credentials.js';
 import { discordEntries } from './discord.credentials.js';
@@ -28,14 +29,14 @@ import { splunkEntries } from './splunk.credentials.js';
 import { zohoEntries } from './zoho.credentials.js';
 import { woocommerceEntries } from './woocommerce.credentials.js';
 import { salesforceEntries } from './salesforce.credentials.js';
-import { sftpEntries } from './sftp.credentials.js';
+import { sftpEntries, sftpValidationEntries } from './sftp.credentials.js';
 import { azureEntries } from './azure.credentials.js';
 import { mongodbEntries } from './mongodb.credentials.js';
-import { sqlDatabasesEntries } from './sql-databases.credentials.js';
+import { sqlDatabasesEntries, sqlDatabasesValidationEntries } from './sql-databases.credentials.js';
 import { snowflakeEntries } from './snowflake.credentials.js';
 import { databricksEntries } from './databricks.credentials.js';
-import { redisEntries } from './redis.credentials.js';
-import { rabbitmqEntries } from './rabbitmq.credentials.js';
+import { redisEntries, redisValidationEntries } from './redis.credentials.js';
+import { rabbitmqEntries, rabbitmqValidationEntries } from './rabbitmq.credentials.js';
 import { kafkaEntries } from './kafka.credentials.js';
 import { ldapEntries } from './ldap.credentials.js';
 import { googleEntries } from './google.credentials.js';
@@ -44,12 +45,12 @@ import { jiraEntries } from './jira.credentials.js';
 import { xeroEntries } from './xero.credentials.js';
 import { quickbooksEntries } from './quickbooks.credentials.js';
 import { zoomEntries } from './zoom.credentials.js';
-import { marketoEntries } from './marketo.credentials.js';
-import { paypalEntries } from './paypal.credentials.js';
-import { sfmcEntries } from './sfmc.credentials.js';
-import { paylocityEntries } from './paylocity.credentials.js';
-import { cventEntries } from './cvent.credentials.js';
-import { coupaEntries } from './coupa.credentials.js';
+import { marketoEntries, marketoValidationEntries } from './marketo.credentials.js';
+import { paypalEntries, paypalValidationEntries } from './paypal.credentials.js';
+import { sfmcEntries, sfmcValidationEntries } from './sfmc.credentials.js';
+import { paylocityEntries, paylocityValidationEntries } from './paylocity.credentials.js';
+import { cventEntries, cventValidationEntries } from './cvent.credentials.js';
+import { coupaEntries, coupaValidationEntries } from './coupa.credentials.js';
 import { domoEntries } from './domo.credentials.js';
 import { sugarcrmEntries } from './sugarcrm.credentials.js';
 import { zoominfoEntries } from './zoominfo.credentials.js';
@@ -118,4 +119,23 @@ export const ALL_MATERIALISER_ENTRIES: readonly MaterialiserEntry[] = [
   ...zoominfoEntries,
   ...anaplanEntries,
   ...oneloginEntries,
+];
+
+/**
+ * Vendor-file credential-validation entries whose arm deviates from the plain
+ * boilerplate (a `postValidate` hook or a full-custom `validate`). Pure-boilerplate
+ * arms live in `GENERIC_VALIDATION_ENTRIES` in credentialValidation.service.ts.
+ * Order is irrelevant — the validation table is keyed by authType (duplicate-checked).
+ */
+export const ALL_VALIDATION_ENTRIES: readonly ValidationEntry[] = [
+  ...sftpValidationEntries,
+  ...sqlDatabasesValidationEntries,
+  ...redisValidationEntries,
+  ...rabbitmqValidationEntries,
+  ...marketoValidationEntries,
+  ...paypalValidationEntries,
+  ...sfmcValidationEntries,
+  ...paylocityValidationEntries,
+  ...cventValidationEntries,
+  ...coupaValidationEntries,
 ];

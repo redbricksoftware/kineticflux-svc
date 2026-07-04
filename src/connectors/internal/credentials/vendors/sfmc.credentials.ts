@@ -1,7 +1,9 @@
 import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { ConnectorInstance } from '@kineticflux/shared-dto';
+import { SfmcOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/sfmc-oauth2-credentials.dto';
 import type { MaterialiserDeps, MaterialiserEntry } from '../context.js';
+import type { ValidationEntry } from '../validation.types.js';
 import { throwClassifiedMintError } from '../helpers.js';
 
 /**
@@ -65,5 +67,26 @@ export const sfmcEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.SFMC_OAUTH2,
     materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.SFMC_OAUTH2, creds: await materialiseSfmcOAuth2(ctx.connectorInstanceId, ctx.instance, ctx.parsed, ctx.deps) }),
+  },
+];
+
+export const sfmcValidationEntries: ValidationEntry[] = [
+  {
+    // SFMC uses server-to-server client_credentials — no browser OAuth flow.
+    // Validate the three user-supplied fields: subdomain (TSSD, format-validated),
+    // clientId (length), clientSecret (length, stored in Vault only).
+    authType: ConnectorAuthTypeENUM.SFMC_OAUTH2,
+    dtoClass: SfmcOAuth2CredentialsDTO,
+    label: 'SFMC',
+    postValidate: async (_dto, ctx) => {
+      const { credsJson } = ctx;
+      // Verify credentials by minting a test token — proves subdomain + client credentials are valid.
+      const testResult = await ctx.deps.sfmcToken.testCredentials(credsJson.subdomain as string, credsJson.clientId as string, credsJson.clientSecret as string);
+      if (!testResult.ok) {
+        throw new BadRequestException({
+          message: `SFMC credentials test failed: ${testResult.reason}`,
+        });
+      }
+    },
   },
 ];

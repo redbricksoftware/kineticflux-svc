@@ -1,7 +1,9 @@
 import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { ConnectorInstance } from '@kineticflux/shared-dto';
+import { RedisConnectionCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/redis-connection-credentials.dto';
 import type { MaterialiserEntry, MaterialiserDeps } from '../context.js';
+import type { ValidationEntry } from '../validation.types.js';
 import { requireFieldFromMerged } from '../helpers.js';
 
 /**
@@ -74,5 +76,18 @@ export const redisEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.REDIS_CONNECTION,
     materialise: (ctx) => ({ authType: ConnectorAuthTypeENUM.REDIS_CONNECTION, creds: materialiseRedisConnection(ctx.connectorInstanceId, ctx.instance, ctx.parsed, ctx.deps) }),
+  },
+];
+
+export const redisValidationEntries: ValidationEntry[] = [
+  {
+    authType: ConnectorAuthTypeENUM.REDIS_CONNECTION,
+    dtoClass: RedisConnectionCredentialsDTO,
+    label: 'Redis connection',
+    postValidate: async (dto, ctx) => {
+      const instance = dto as RedisConnectionCredentialsDTO;
+      // SSRF guard: block loopback / RFC-1918 / link-local / metadata hosts (H1)
+      await ctx.deps.ssrfGuard.enforceHostSsrfGuard(instance.host, 'Redis');
+    },
   },
 ];

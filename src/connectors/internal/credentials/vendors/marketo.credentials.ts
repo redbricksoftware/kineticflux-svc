@@ -1,7 +1,9 @@
 import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { ConnectorInstance } from '@kineticflux/shared-dto';
+import { MarketoOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/marketo-oauth2-credentials.dto';
 import type { MaterialiserDeps, MaterialiserEntry } from '../context.js';
+import type { ValidationEntry } from '../validation.types.js';
 import { throwClassifiedMintError } from '../helpers.js';
 
 /**
@@ -68,5 +70,27 @@ export const marketoEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.MARKETO_OAUTH2,
     materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.MARKETO_OAUTH2, creds: await materialiseMarketoOAuth2(ctx.connectorInstanceId, ctx.instance, ctx.parsed, ctx.deps) }),
+  },
+];
+
+export const marketoValidationEntries: ValidationEntry[] = [
+  {
+    // Marketo uses server-to-server client_credentials — no browser OAuth flow.
+    // Validate the three user-supplied fields: munchkinId (format-validated),
+    // clientId (length), clientSecret (length, stored in Vault only).
+    authType: ConnectorAuthTypeENUM.MARKETO_OAUTH2,
+    dtoClass: MarketoOAuth2CredentialsDTO,
+    label: 'Marketo',
+    postValidate: async (_dto, ctx) => {
+      const { credsJson } = ctx;
+      // Verify the credentials by minting a test token + probing leads/describe.
+      // This confirms both the munchkinId resolves and the client credentials are valid.
+      const testResult = await ctx.deps.marketoToken.testCredentials(credsJson.munchkinId as string, credsJson.clientId as string, credsJson.clientSecret as string);
+      if (!testResult.ok) {
+        throw new BadRequestException({
+          message: `Marketo credentials test failed: ${testResult.reason}`,
+        });
+      }
+    },
   },
 ];

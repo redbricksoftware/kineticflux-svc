@@ -1,7 +1,9 @@
 import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { ConnectorInstance } from '@kineticflux/shared-dto';
+import { RabbitMqUserpassCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/rabbitmq-userpass-credentials.dto';
 import type { MaterialiserEntry, MaterialiserDeps } from '../context.js';
+import type { ValidationEntry } from '../validation.types.js';
 import { requireFieldFromMerged } from '../helpers.js';
 
 /**
@@ -62,5 +64,18 @@ export const rabbitmqEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.RABBITMQ_USERPASS,
     materialise: (ctx) => ({ authType: ConnectorAuthTypeENUM.RABBITMQ_USERPASS, creds: materialiseRabbitMqUserpass(ctx.connectorInstanceId, ctx.instance, ctx.parsed, ctx.deps) }),
+  },
+];
+
+export const rabbitmqValidationEntries: ValidationEntry[] = [
+  {
+    authType: ConnectorAuthTypeENUM.RABBITMQ_USERPASS,
+    dtoClass: RabbitMqUserpassCredentialsDTO,
+    label: 'RabbitMQ',
+    postValidate: async (dto, ctx) => {
+      const instance = dto as RabbitMqUserpassCredentialsDTO;
+      // SSRF guard: block loopback / RFC-1918 / link-local / metadata hosts (H2)
+      await ctx.deps.ssrfGuard.enforceHostSsrfGuard(instance.host, 'RabbitMQ');
+    },
   },
 ];

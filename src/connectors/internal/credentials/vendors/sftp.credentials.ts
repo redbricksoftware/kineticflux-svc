@@ -1,7 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
-import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
+import { ConnectorAuthTypeENUM, SftpCredentialsDTO } from '@kineticflux/shared-dto';
 import type { ConnectorInstance } from '@kineticflux/shared-dto';
 import type { MaterialiserEntry, MaterialiserDeps } from '../context.js';
+import type { ValidationEntry } from '../validation.types.js';
 import { requireFieldFromMerged } from '../helpers.js';
 
 /**
@@ -77,5 +78,25 @@ export const sftpEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.SFTP,
     materialise: (ctx) => ({ authType: ConnectorAuthTypeENUM.SFTP, creds: materialiseSftp(ctx.connectorInstanceId, ctx.instance, ctx.parsed, ctx.deps) }),
+  },
+];
+
+export const sftpValidationEntries: ValidationEntry[] = [
+  {
+    authType: ConnectorAuthTypeENUM.SFTP,
+    dtoClass: SftpCredentialsDTO,
+    label: 'SFTP',
+    postValidate: async (dto, ctx) => {
+      const instance = dto as SftpCredentialsDTO;
+      // SSRF guard: reject hosts that resolve to loopback / RFC-1918 /
+      // link-local / metadata ranges so a flow author with
+      // CONNECTOR_INSTANCE_CREATE can't direct the runner to probe internal
+      // services. enforceSftpHostSsrfGuard is DNS-resolving and runs in EVERY
+      // env (the prod-only string-match gate + its DNS-rebinding hole were
+      // removed — Task 1.1 / sec G6). The thrown shape is shared with the
+      // fast-path credsJsonPatch validator so an edit touching `host` alone
+      // (without the full credsJson rotate) re-applies the same gate.
+      await ctx.deps.ssrfGuard.enforceSftpHostSsrfGuard(instance.host);
+    },
   },
 ];

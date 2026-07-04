@@ -1,7 +1,9 @@
 import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { ConnectorInstance } from '@kineticflux/shared-dto';
+import { CoupaOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/coupa-oauth2-credentials.dto';
 import type { MaterialiserDeps, MaterialiserEntry } from '../context.js';
+import type { ValidationEntry } from '../validation.types.js';
 import { throwClassifiedMintError } from '../helpers.js';
 
 /**
@@ -65,5 +67,27 @@ export const coupaEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.COUPA_OAUTH2,
     materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.COUPA_OAUTH2, creds: await materialiseCoupaOAuth2(ctx.connectorInstanceId, ctx.instance, ctx.parsed, ctx.deps) }),
+  },
+];
+
+export const coupaValidationEntries: ValidationEntry[] = [
+  {
+    // Coupa uses server-to-server client_credentials — no browser OAuth flow.
+    // Validate the three user-supplied fields: instanceName (subdomain regex, SSRF guard),
+    // clientId (length), clientSecret (length, stored in Vault only).
+    authType: ConnectorAuthTypeENUM.COUPA_OAUTH2,
+    dtoClass: CoupaOAuth2CredentialsDTO,
+    label: 'Coupa',
+    postValidate: async (_dto, ctx) => {
+      const { credsJson } = ctx;
+      // Verify credentials by minting a test token — proves instanceName subdomain is reachable
+      // and the clientId + clientSecret are valid.
+      const coupaTestResult = await ctx.deps.coupaToken.testCredentials(credsJson.instanceName as string, credsJson.clientId as string, credsJson.clientSecret as string);
+      if (!coupaTestResult.ok) {
+        throw new BadRequestException({
+          message: `Coupa credentials test failed: ${coupaTestResult.reason}`,
+        });
+      }
+    },
   },
 ];

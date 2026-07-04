@@ -118,6 +118,7 @@ jestEsm.unstable_mockModule('node:dns/promises', () => ({
 
 const { ConnectorInstanceService } = await import('./connectorInstance.service.js');
 const { CredentialSsrfGuardService, parseHostPort, parseMongoConnectionHosts } = await import('./credentialSsrfGuard.service.js');
+const { CredentialValidationService } = await import('./credentialValidation.service.js');
 
 const SFTP_CONNECTOR_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 const S3_CONNECTOR_ID = '11111111-1111-1111-1111-111111111111';
@@ -410,6 +411,12 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
   // instance (rather than a mock) is used directly.
   const ssrfGuard = new CredentialSsrfGuardService();
 
+  // Real CredentialValidationService — wired with the same real ssrfGuard +
+  // connectorRegistry and the same token-service stubs so credential-shape
+  // validation (delegated to by create/update/test) behaves identically to
+  // when this logic lived inline on ConnectorInstanceService (svc-qual-003 T11).
+  const credentialValidation = new CredentialValidationService(connectorRegistry, ssrfGuard, googleOauth, marketoToken, paypalToken, sfmcToken, paylocityToken, cventToken, coupaToken);
+
   const svc = new ConnectorInstanceService(
     instanceRead,
     instanceWrite,
@@ -426,9 +433,10 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
     cventToken,
     coupaToken,
     ssrfGuard,
+    credentialValidation,
     dataSource,
   );
-  return { svc, instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, googleOauth, connectorRegistry, dataSource, ssrfGuard };
+  return { svc, instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, googleOauth, connectorRegistry, dataSource, ssrfGuard, credentialValidation };
 }
 
 describe('ConnectorInstanceService', () => {

@@ -1,7 +1,9 @@
 import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { ConnectorInstance } from '@kineticflux/shared-dto';
+import { PaylocityOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/paylocity-oauth2-credentials.dto';
 import type { MaterialiserDeps, MaterialiserEntry } from '../context.js';
+import type { ValidationEntry } from '../validation.types.js';
 import { throwClassifiedMintError } from '../helpers.js';
 
 /**
@@ -68,5 +70,27 @@ export const paylocityEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2,
     materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2, creds: await materialisePaylocityOAuth2(ctx.connectorInstanceId, ctx.instance, ctx.parsed, ctx.deps) }),
+  },
+];
+
+export const paylocityValidationEntries: ValidationEntry[] = [
+  {
+    // Paylocity uses server-to-server client_credentials — no browser OAuth flow.
+    // Validate the three user-supplied fields: companyId (alphanumeric, path param),
+    // clientId (length), clientSecret (length, stored in Vault only).
+    authType: ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2,
+    dtoClass: PaylocityOAuth2CredentialsDTO,
+    label: 'Paylocity',
+    postValidate: async (_dto, ctx) => {
+      const { credsJson } = ctx;
+      // Verify credentials by minting a test token — proves clientId + clientSecret are valid
+      // for the WebLinkAPI scope.
+      const testResult = await ctx.deps.paylocityToken.testCredentials(credsJson.clientId as string, credsJson.clientSecret as string);
+      if (!testResult.ok) {
+        throw new BadRequestException({
+          message: `Paylocity credentials test failed: ${testResult.reason}`,
+        });
+      }
+    },
   },
 ];

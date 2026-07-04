@@ -1,7 +1,9 @@
 import { BadRequestException } from '@nestjs/common';
 import { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
 import type { ConnectorInstance } from '@kineticflux/shared-dto';
+import { PaypalOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/paypal-oauth2-credentials.dto';
 import type { MaterialiserDeps, MaterialiserEntry } from '../context.js';
+import type { ValidationEntry } from '../validation.types.js';
 import { throwClassifiedMintError } from '../helpers.js';
 
 /**
@@ -66,5 +68,19 @@ export const paypalEntries: MaterialiserEntry[] = [
   {
     authType: ConnectorAuthTypeENUM.PAYPAL_OAUTH2,
     materialise: async (ctx) => ({ authType: ConnectorAuthTypeENUM.PAYPAL_OAUTH2, creds: await materialisePaypalOAuth2(ctx.connectorInstanceId, ctx.instance, ctx.parsed, ctx.deps) }),
+  },
+];
+
+export const paypalValidationEntries: ValidationEntry[] = [
+  {
+    authType: ConnectorAuthTypeENUM.PAYPAL_OAUTH2,
+    dtoClass: PaypalOAuth2CredentialsDTO,
+    label: 'PayPal',
+    postValidate: async (dto, ctx) => {
+      const instance = dto as PaypalOAuth2CredentialsDTO;
+      // Validate by minting a test token — proves clientId + clientSecret are valid
+      // for the chosen environment. Token is discarded after validation.
+      await ctx.deps.paypalToken.mintToken(instance.environment, instance.clientId, instance.clientSecret);
+    },
   },
 ];

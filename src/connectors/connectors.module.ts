@@ -31,6 +31,7 @@ import { CredentialTestController } from './controllers/credentialTest.controlle
 import { ConnectorCatalogService } from './services/connectorCatalog.service.js';
 import { ConnectorInstanceService } from './services/connectorInstance.service.js';
 import { CredentialSsrfGuardService } from './services/credentialSsrfGuard.service.js';
+import { CredentialValidationService } from './services/credentialValidation.service.js';
 import { ConnectorInstanceInternalService } from './internal/connectorInstanceInternal.service.js';
 import { ConnectorSeedService } from './services/connectorSeed.service.js';
 import { SlackOauthService } from './services/slackOauth.service.js';
@@ -113,6 +114,7 @@ const ENTITIES = [Connector, ConnectorInstance, ConnectorInstanceUsage, FlowRun,
     ConnectorCatalogService,
     ConnectorInstanceService,
     CredentialSsrfGuardService,
+    CredentialValidationService,
     ConnectorSeedService,
     ConnectorInstanceInternalService,
     AdpProxyService,

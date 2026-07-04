@@ -1,10 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import {
-  AdpMTLSOAuth2CredentialsDTO,
-  ApiKeyCredentialsDTO,
-  AwsSnsCredentialsDTO,
-  AzureBlobCredentialsDTO,
   Connector,
   ConnectorEnvironmentENUM,
   ConnectorInstance,
@@ -13,74 +9,12 @@ import {
   ConnectorInstanceUsageDTO,
   ConnectorInstanceUsageFlowDTO,
   CreateConnectorInstanceDTO,
-  CredentialSchemaDTO,
   CredentialTestResponseDTO,
   discriminatorFieldKeys,
-  DiscordWebhookCredentialsDTO,
-  GenericHttpApiKeyCredentialsDTO,
-  GenericHttpBasicCredentialsDTO,
-  GenericHttpBearerCredentialsDTO,
-  GenericHttpNoneCredentialsDTO,
-  GenericHttpOAuth2ClientCredentialsCredentialsDTO,
-  GoogleOAuth2CredentialsInputDTO,
-  GoogleServiceAccountCredentialsDTO,
-  MicrosoftOAuth2CredentialsDTO,
   PreviewConnectorTestDTO,
   PreviewConnectorTestResultDTO,
-  S3CredentialsDTO,
-  SalesforceUserpassCredentialsDTO,
-  SendgridCredentialsDTO,
-  SftpCredentialsDTO,
-  SlackBotTokenCredentialsDTO,
-  TwilioCredentialsDTO,
   UpdateConnectorInstanceDTO,
-  ZendeskApiTokenCredentialsDTO,
-  ZendeskOAuth2CredentialsDTO,
-  GitHubPatCredentialsDTO,
-  GitHubAppCredentialsDTO,
-  SnowflakeKeypairCredentialsDTO,
-  SnowflakePasswordCredentialsDTO,
-  DatabricksPatCredentialsDTO,
-  AwsAccessKeyCredentialsDTO,
-  KafkaSaslCredentialsDTO,
-  AirtablePatCredentialsDTO,
-  AirtableOAuth2CredentialsDTO,
-  NotionInternalCredentialsDTO,
-  NotionOAuth2CredentialsDTO,
-  IntercomAccessTokenCredentialsDTO,
-  IntercomOAuth2CredentialsDTO,
-  splitCredsByClassification,
 } from '@kineticflux/shared-dto';
-import { ShopifyAccessTokenCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/shopify-access-token-credentials.dto';
-import { ShopifyOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/shopify-oauth2-credentials.dto';
-import { JiraApiTokenCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/jira-api-token-credentials.dto';
-import { JiraOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/jira-oauth2-credentials.dto';
-import { LinearApiKeyCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/linear-api-key-credentials.dto';
-import { LinearOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/linear-oauth2-credentials.dto';
-import { RedisConnectionCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/redis-connection-credentials.dto';
-import { PostgresCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/postgres-credentials.dto';
-import { MysqlCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/mysql-credentials.dto';
-import { MssqlCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/mssql-credentials.dto';
-import { RabbitMqUserpassCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/rabbitmq-userpass-credentials.dto';
-import { OllamaCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/ollama-credentials.dto';
-import { XeroOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/xero-oauth2-credentials.dto';
-import { QuickbooksOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/quickbooks-oauth2-credentials.dto';
-import { LinkedinOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/linkedin-oauth2-credentials.dto';
-import { ZoomOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/zoom-oauth2-credentials.dto';
-import { MarketoOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/marketo-oauth2-credentials.dto';
-import { PaypalOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/paypal-oauth2-credentials.dto';
-import { RingcentralOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/ringcentral-oauth2-credentials.dto';
-import { PinterestOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/pinterest-oauth2-credentials.dto';
-import { SfmcOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/sfmc-oauth2-credentials.dto';
-import { PaylocityOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/paylocity-oauth2-credentials.dto';
-import { CventOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/cvent-oauth2-credentials.dto';
-import { CoupaOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/coupa-oauth2-credentials.dto';
-import { AzureCosmosKeyCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/azure-cosmos-key-credentials.dto';
-import { MongoDbConnectionStringCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/mongodb-connection-string-credentials.dto';
-import { WoocommerceApiKeyCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/woocommerce-api-key-credentials.dto';
-import { SugarcrmOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/sugarcrm-oauth2-credentials.dto';
-import { LdapBindCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/ldap-bind-credentials.dto';
-import { OneloginOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/onelogin-oauth2-credentials.dto';
 import { MarketoTokenService } from './marketoToken.service.js';
 import { PaypalTokenService } from './paypalToken.service.js';
 import { SfmcTokenService } from './sfmcToken.service.js';
@@ -91,59 +25,14 @@ import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { DataSource, In, Repository } from 'typeorm';
 import { ConnectorStatusENUM } from '@kineticflux/shared-dto';
-import { plainToInstance } from 'class-transformer';
-import { validate } from 'class-validator';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { StringUtil } from '../../utils/string.util.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { GoogleOauthService } from './googleOauth.service.js';
 import { CredentialSsrfGuardService } from './credentialSsrfGuard.service.js';
+import { CredentialValidationService } from './credentialValidation.service.js';
 import { isVaultField } from '../utils/vaultField.util.js';
-
-// authType → credential DTO that carries field-FORMAT decorators (@Matches / @IsPublicUrl).
-// The schema-registered validation path enforces presence/type via validateCredsViaSchema but
-// otherwise bypasses these DTOs; this map lets it re-apply the authoritative FORMAT rules
-// (single source of truth — same DTOs the switch-case path uses) without duplicating regexes.
-// NOTE: the legacy switch-case in validateCredsShape and getCredsDTOClass still hard-code
-// the same authType→DTO pairs; unifying them onto a single registry consumed by all three
-// call sites is a tracked follow-up (svc-13-F3) — keep the three in sync for now.
-const CREDS_FORMAT_DTO_BY_AUTH_TYPE: Partial<Record<ConnectorAuthTypeENUM, new () => object>> = {
-  [ConnectorAuthTypeENUM.SFTP]: SftpCredentialsDTO,
-  [ConnectorAuthTypeENUM.S3_ACCESS_KEY]: S3CredentialsDTO,
-  [ConnectorAuthTypeENUM.BOT_TOKEN]: SlackBotTokenCredentialsDTO,
-  [ConnectorAuthTypeENUM.MTLS_OAUTH2]: AdpMTLSOAuth2CredentialsDTO,
-  [ConnectorAuthTypeENUM.API_KEY]: GenericHttpApiKeyCredentialsDTO,
-  [ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS]: GenericHttpOAuth2ClientCredentialsCredentialsDTO,
-  [ConnectorAuthTypeENUM.SALESFORCE_USERPASS]: SalesforceUserpassCredentialsDTO,
-  [ConnectorAuthTypeENUM.ZENDESK_API_TOKEN]: ZendeskApiTokenCredentialsDTO,
-  [ConnectorAuthTypeENUM.ZENDESK_OAUTH2]: ZendeskOAuth2CredentialsDTO,
-  [ConnectorAuthTypeENUM.GITHUB_APP]: GitHubAppCredentialsDTO,
-  [ConnectorAuthTypeENUM.MICROSOFT_OAUTH2]: MicrosoftOAuth2CredentialsDTO,
-  [ConnectorAuthTypeENUM.AWS_ACCESS_KEY]: AwsAccessKeyCredentialsDTO,
-  [ConnectorAuthTypeENUM.AWS_SNS]: AwsSnsCredentialsDTO,
-  [ConnectorAuthTypeENUM.NOTION_INTERNAL]: NotionInternalCredentialsDTO,
-  [ConnectorAuthTypeENUM.SHOPIFY_ACCESS_TOKEN]: ShopifyAccessTokenCredentialsDTO,
-  [ConnectorAuthTypeENUM.JIRA_API_TOKEN]: JiraApiTokenCredentialsDTO,
-  [ConnectorAuthTypeENUM.XERO_OAUTH2]: XeroOAuth2CredentialsDTO,
-  [ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2]: QuickbooksOAuth2CredentialsDTO,
-  [ConnectorAuthTypeENUM.LINKEDIN_OAUTH2]: LinkedinOAuth2CredentialsDTO,
-  [ConnectorAuthTypeENUM.MARKETO_OAUTH2]: MarketoOAuth2CredentialsDTO,
-  [ConnectorAuthTypeENUM.LINEAR_API_KEY]: LinearApiKeyCredentialsDTO,
-  [ConnectorAuthTypeENUM.OLLAMA_CONNECTION]: OllamaCredentialsDTO,
-  [ConnectorAuthTypeENUM.SFMC_OAUTH2]: SfmcOAuth2CredentialsDTO,
-  [ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2]: PaylocityOAuth2CredentialsDTO,
-  [ConnectorAuthTypeENUM.AZURE_COSMOS_KEY]: AzureCosmosKeyCredentialsDTO,
-  [ConnectorAuthTypeENUM.COUPA_OAUTH2]: CoupaOAuth2CredentialsDTO,
-  [ConnectorAuthTypeENUM.TWILIO]: TwilioCredentialsDTO,
-  [ConnectorAuthTypeENUM.DISCORD_WEBHOOK]: DiscordWebhookCredentialsDTO,
-  [ConnectorAuthTypeENUM.SENDGRID_API_KEY]: SendgridCredentialsDTO,
-  [ConnectorAuthTypeENUM.SUGARCRM_OAUTH2]: SugarcrmOAuth2CredentialsDTO,
-  // LDAP: url field uses @IsUrl with ldap/ldaps protocol restriction
-  [ConnectorAuthTypeENUM.LDAP_BIND]: LdapBindCredentialsDTO,
-  // OneLogin: subdomain field uses @Matches regex (SSRF guard at DTO layer)
-  [ConnectorAuthTypeENUM.ONELOGIN_OAUTH2]: OneloginOAuth2CredentialsDTO,
-};
 
 // Wall-clock bound for the best-effort provider-side OAuth token revocation on
 // instance delete. Revocation is fire-and-forget — a hung provider must NOT
@@ -174,6 +63,9 @@ export class ConnectorInstanceService {
     private readonly cventToken: CventTokenService,
     private readonly coupaToken: CoupaTokenService,
     private readonly ssrfGuard: CredentialSsrfGuardService,
+    // Credential shape/format validation + vault/metadata split were extracted
+    // from this service (svc-qual-003 Task 11); create/update/test delegate here.
+    private readonly credentialValidation: CredentialValidationService,
     // Last positional so test harnesses that constructed the service with the
     // pre-fix 10-arg signature still work when supplied with an 11th DataSource
     // mock; mocking out the DataSource is required because update() now wraps
@@ -258,7 +150,7 @@ export class ConnectorInstanceService {
 
     // Validate credentials shape when credsJson is provided
     if (dto.credsJson !== undefined) {
-      await this.validateCredsShape(connector, effectiveAuthType, dto.credsJson);
+      await this.credentialValidation.validateCredsShape(connector, effectiveAuthType, dto.credsJson);
     }
 
     // Google JSON-paste fallback: the user supplied (clientId, clientSecret,
@@ -267,7 +159,7 @@ export class ConnectorInstanceService {
     // persists directly through GoogleOauthService.completeCallback and never
     // reaches this method, so this hook only fires for the BYO path.
     if (dto.credsJson !== undefined && effectiveAuthType === ConnectorAuthTypeENUM.GOOGLE_OAUTH2) {
-      dto = { ...dto, credsJson: await this.expandGoogleOAuth2InputToEnvelope(dto.credsJson) };
+      dto = { ...dto, credsJson: await this.credentialValidation.expandGoogleOAuth2InputToEnvelope(dto.credsJson) };
     }
 
     // Persist credsJson to Vault and derive metadata split.
@@ -279,7 +171,7 @@ export class ConnectorInstanceService {
     const isNoneVaultlessMode = (connector.vendor === 'generic_http' && effectiveAuthType === ConnectorAuthTypeENUM.NONE) || effectiveAuthType === ConnectorAuthTypeENUM.OLLAMA_CONNECTION;
 
     if (dto.credsJson !== undefined && !isNoneVaultlessMode) {
-      const { vaultJson, metadata } = this.splitCredsJson(connector, effectiveAuthType, dto.credsJson);
+      const { vaultJson, metadata } = this.credentialValidation.splitCredsJson(connector, effectiveAuthType, dto.credsJson);
       const secretRef = await this.secretRefService.create(
         organizationId,
         {
@@ -295,7 +187,7 @@ export class ConnectorInstanceService {
     } else if (isNoneVaultlessMode && dto.credsJson !== undefined) {
       // NONE mode: validate the (empty) DTO shape but skip Vault write. Any
       // derived metadata from the split would be empty too; honour caller metadata as-is.
-      const { metadata } = this.splitCredsJson(connector, effectiveAuthType, dto.credsJson);
+      const { metadata } = this.credentialValidation.splitCredsJson(connector, effectiveAuthType, dto.credsJson);
       resolvedMetadata = { ...metadata, ...(resolvedMetadata ?? {}) };
     }
 
@@ -452,7 +344,7 @@ export class ConnectorInstanceService {
           organizationId,
           patchKeys: Object.keys(dto.credsJsonPatch),
         });
-        await this.validateMetadataPatch(connector, effectiveAuthType, schema, dto.credsJsonPatch);
+        await this.credentialValidation.validateMetadataPatch(connector, effectiveAuthType, schema, dto.credsJsonPatch);
         const mergedMetadata = { ...(instance.metadata ?? {}), ...dto.credsJsonPatch };
         metadataPatchIsNoOp = metadataUnchanged(instance.metadata, mergedMetadata);
         instance.metadata = mergedMetadata;
@@ -489,13 +381,13 @@ export class ConnectorInstanceService {
         const mergedCredsJson: Record<string, unknown> = { ...currentCredsJson, ...dto.credsJsonPatch };
 
         // Validate the merged shape — patch could produce an invalid combination.
-        await this.validateCredsShape(connector, effectiveAuthType, mergedCredsJson);
+        await this.credentialValidation.validateCredsShape(connector, effectiveAuthType, mergedCredsJson);
 
         // Rotate: split → stash vault payload for the txn → update in-memory
         // metadata. The actual SecretRef create + instance save run in the
         // txn block below so old.isActive=false and new INSERT land atomically
         // (the partial unique index would otherwise reject the new INSERT).
-        const { vaultJson, metadata } = this.splitCredsJson(connector, effectiveAuthType, mergedCredsJson);
+        const { vaultJson, metadata } = this.credentialValidation.splitCredsJson(connector, effectiveAuthType, mergedCredsJson);
         pendingRotation = { vaultJson };
         instance.metadata = { ...metadata };
       }
@@ -528,26 +420,26 @@ export class ConnectorInstanceService {
         effectiveCredsJson = { ...(instance.metadata ?? {}), ...existingEnvelope, ...dto.credsJson };
       }
 
-      await this.validateCredsShape(connector, effectiveAuthType, effectiveCredsJson);
+      await this.credentialValidation.validateCredsShape(connector, effectiveAuthType, effectiveCredsJson);
 
       // Same Google expansion hook as create(). On update, the user pasted a
       // fresh 3-field input; we exchange it for the full envelope before split.
       // Bound to a local because reassigning dto loses the !== undefined
       // narrowing TypeScript inferred at the if-statement.
-      const credsJsonForSplit: Record<string, unknown> = effectiveAuthType === ConnectorAuthTypeENUM.GOOGLE_OAUTH2 ? await this.expandGoogleOAuth2InputToEnvelope(dto.credsJson) : effectiveCredsJson;
+      const credsJsonForSplit: Record<string, unknown> = effectiveAuthType === ConnectorAuthTypeENUM.GOOGLE_OAUTH2 ? await this.credentialValidation.expandGoogleOAuth2InputToEnvelope(dto.credsJson) : effectiveCredsJson;
 
       const isNoneVaultlessMode = (connector.vendor === 'generic_http' && effectiveAuthType === ConnectorAuthTypeENUM.NONE) || effectiveAuthType === ConnectorAuthTypeENUM.OLLAMA_CONNECTION;
 
       if (isNoneVaultlessMode) {
         // Switching to NONE mode (or persisting a NONE update): no Vault write.
         // The old SecretRef is left for the soft-delete pass below.
-        const { metadata } = this.splitCredsJson(connector, effectiveAuthType, credsJsonForSplit);
+        const { metadata } = this.credentialValidation.splitCredsJson(connector, effectiveAuthType, credsJsonForSplit);
         instance.secretRefId = null;
         if (dto.metadata === undefined) {
           instance.metadata = { ...metadata, ...(instance.metadata ?? {}) };
         }
       } else {
-        const { vaultJson, metadata } = this.splitCredsJson(connector, effectiveAuthType, credsJsonForSplit);
+        const { vaultJson, metadata } = this.credentialValidation.splitCredsJson(connector, effectiveAuthType, credsJsonForSplit);
 
         // Stash for the rotation txn below. secretRefService.create + the
         // instance save + markInactive of the old ref all run atomically so
@@ -1051,13 +943,13 @@ export class ConnectorInstanceService {
     switch (connector.authType) {
       case ConnectorAuthTypeENUM.S3_ACCESS_KEY: {
         if (dto.credsJson !== undefined) {
-          await this.validateCredsShape(connector, connector.authType, dto.credsJson);
+          await this.credentialValidation.validateCredsShape(connector, connector.authType, dto.credsJson);
         }
         return this.probeS3(dto.credsJson ?? {}, dto.metadata ?? {});
       }
       case ConnectorAuthTypeENUM.SFTP: {
         if (dto.credsJson !== undefined) {
-          await this.validateCredsShape(connector, connector.authType, dto.credsJson);
+          await this.credentialValidation.validateCredsShape(connector, connector.authType, dto.credsJson);
         }
         return {
           ok: true,
@@ -1156,1152 +1048,6 @@ export class ConnectorInstanceService {
       });
     }
     return connector.authType;
-  }
-
-  /**
-   * Validates the shape of credsJson against the per-(vendor, authType) DTO.
-   * Multi-auth vendors (e.g. generic_http) dispatch by both connector.vendor
-   * AND authType because the credential shape varies by mode.
-   */
-  private async validateCredsShape(connector: Connector, authType: ConnectorAuthTypeENUM, credsJson: Record<string, unknown>): Promise<void> {
-    // Multi-auth vendor: generic_http
-    if (connector.vendor === 'generic_http') {
-      await this.validateGenericHttpCredsShape(authType, credsJson);
-      return;
-    }
-
-    // Schema-driven validation: connectors with a registered credential schema
-    // validate against the schema's field definitions rather than the per-auth-type
-    // DTO. The canvas auth modal sends both vault-bound (password) and metadata-bound
-    // (text) fields in credsJson — the per-auth-type DTOs only declare vault fields
-    // and would reject legitimate metadata fields via forbidNonWhitelisted.
-    // Additionally, auth types shared across vendors with different field sets
-    // (e.g. AWS_ACCESS_KEY for SQS vs Bedrock) have DTOs that reflect one vendor's
-    // shape and would reject another's.
-    const registeredSchema = this.connectorRegistry.tryGetSchema(connector.vendor);
-    if (registeredSchema) {
-      this.validateCredsViaSchema(registeredSchema, connector.vendor, credsJson);
-      // G7: SSRF guard for schema-registered connectors that accept user-supplied
-      // base URLs or hostnames. Runs after shape validation so format errors
-      // surface first. Uses DNS-resolving assertPublicUrlAsync (every env). Sec G7.
-      await this.ssrfGuard.enforceSchemaRegisteredUrlSsrfGuard(connector.vendor, credsJson);
-      // Field-FORMAT validation (@Matches / @IsPublicUrl) using the authType's DTO.
-      // Tolerant options: validateCredsViaSchema already owns presence/required/unknown-field
-      // and requiredWhen; this layer adds FORMAT on present, declared fields only.
-      // skipMissingProperties tolerates vendor-divergent missing fields; forbidNonWhitelisted:false
-      // tolerates legitimate metadata fields the DTO doesn't declare.
-      const FormatDto = CREDS_FORMAT_DTO_BY_AUTH_TYPE[authType];
-      if (FormatDto) {
-        const instance = plainToInstance(FormatDto, credsJson);
-        const formatErrors = await validate(instance, { skipMissingProperties: true, forbidNonWhitelisted: false, whitelist: true });
-        if (formatErrors.length > 0) {
-          throw new BadRequestException({
-            message: `Invalid credentials for '${connector.vendor}'`,
-            errors: formatErrors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-      }
-      return;
-    }
-
-    switch (authType) {
-      case ConnectorAuthTypeENUM.SFTP: {
-        const instance = plainToInstance(SftpCredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid SFTP credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        // SSRF guard: reject hosts that resolve to loopback / RFC-1918 /
-        // link-local / metadata ranges so a flow author with
-        // CONNECTOR_INSTANCE_CREATE can't direct the runner to probe internal
-        // services. enforceSftpHostSsrfGuard is DNS-resolving and runs in EVERY
-        // env (the prod-only string-match gate + its DNS-rebinding hole were
-        // removed — Task 1.1 / sec G6). The thrown shape is shared with the
-        // fast-path credsJsonPatch validator so an edit touching `host` alone
-        // (without the full credsJson rotate) re-applies the same gate.
-        await this.ssrfGuard.enforceSftpHostSsrfGuard(instance.host);
-        break;
-      }
-      case ConnectorAuthTypeENUM.S3_ACCESS_KEY: {
-        const instance = plainToInstance(S3CredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid S3 credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.BOT_TOKEN: {
-        const instance = plainToInstance(SlackBotTokenCredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Slack credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.MTLS_OAUTH2: {
-        const instance = plainToInstance(AdpMTLSOAuth2CredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid ADP credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.API_KEY: {
-        // Generic api-key shape — every vendor-specific format check
-        // (Stripe sk_*, HubSpot pat-*, etc.) runs in make<Vendor>Client at
-        // the runner runtime. The DTO only enforces non-empty + length cap.
-        const instance = plainToInstance(ApiKeyCredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid API key credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.AZURE_BLOB_KEY: {
-        const instance = plainToInstance(AzureBlobCredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Azure Blob credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.SALESFORCE_USERPASS: {
-        const instance = plainToInstance(SalesforceUserpassCredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Salesforce credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.GOOGLE_OAUTH2: {
-        // The JSON-paste fallback hits this path; the OAuth popup never does
-        // (it bypasses ConnectorInstanceService.create entirely). Validate
-        // the 3-field input shape — expandGoogleOAuth2InputToEnvelope will
-        // convert it to the full 4-field envelope before split.
-        const instance = plainToInstance(GoogleOAuth2CredentialsInputDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Google credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.GOOGLE_SERVICE_ACCOUNT: {
-        const instance = plainToInstance(GoogleServiceAccountCredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Google Service Account credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.ZENDESK_API_TOKEN: {
-        const instance = plainToInstance(ZendeskApiTokenCredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Zendesk credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.ZENDESK_OAUTH2: {
-        const instance = plainToInstance(ZendeskOAuth2CredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Zendesk OAuth2 credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.GITHUB_PAT: {
-        const instance = plainToInstance(GitHubPatCredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid GitHub PAT credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.GITHUB_APP: {
-        const instance = plainToInstance(GitHubAppCredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid GitHub App credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.MICROSOFT_OAUTH2: {
-        const instance = plainToInstance(MicrosoftOAuth2CredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Microsoft 365 credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.SNOWFLAKE_KEYPAIR: {
-        const instance = plainToInstance(SnowflakeKeypairCredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Snowflake key-pair credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.SNOWFLAKE_PASSWORD: {
-        const instance = plainToInstance(SnowflakePasswordCredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Snowflake password credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.DATABRICKS_PAT: {
-        const instance = plainToInstance(DatabricksPatCredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Databricks PAT credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.AWS_ACCESS_KEY: {
-        const instance = plainToInstance(AwsAccessKeyCredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid AWS SQS credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.KAFKA_SASL: {
-        const instance = plainToInstance(KafkaSaslCredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Kafka SASL credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.AIRTABLE_PAT: {
-        const instance = plainToInstance(AirtablePatCredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Airtable credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.AIRTABLE_OAUTH2: {
-        const instance = plainToInstance(AirtableOAuth2CredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Airtable OAuth2 credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.NOTION_INTERNAL: {
-        const instance = plainToInstance(NotionInternalCredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Notion credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.NOTION_OAUTH2: {
-        const instance = plainToInstance(NotionOAuth2CredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Notion OAuth2 credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.INTERCOM_ACCESS_TOKEN: {
-        const instance = plainToInstance(IntercomAccessTokenCredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Intercom credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.INTERCOM_OAUTH2: {
-        const instance = plainToInstance(IntercomOAuth2CredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Intercom OAuth2 credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.SHOPIFY_ACCESS_TOKEN: {
-        const instance = plainToInstance(ShopifyAccessTokenCredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Shopify credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.SHOPIFY_OAUTH2: {
-        const instance = plainToInstance(ShopifyOAuth2CredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Shopify OAuth2 credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.JIRA_API_TOKEN: {
-        const instance = plainToInstance(JiraApiTokenCredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Jira credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.JIRA_OAUTH2: {
-        const instance = plainToInstance(JiraOAuth2CredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Jira OAuth2 credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.XERO_OAUTH2: {
-        const instance = plainToInstance(XeroOAuth2CredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Xero OAuth2 credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2: {
-        const instance = plainToInstance(QuickbooksOAuth2CredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid QuickBooks Online OAuth2 credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.LINKEDIN_OAUTH2: {
-        const instance = plainToInstance(LinkedinOAuth2CredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid LinkedIn OAuth2 credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.ZOOM_OAUTH2: {
-        const instance = plainToInstance(ZoomOAuth2CredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Zoom OAuth2 credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.MARKETO_OAUTH2: {
-        // Marketo uses server-to-server client_credentials — no browser OAuth flow.
-        // Validate the three user-supplied fields: munchkinId (format-validated),
-        // clientId (length), clientSecret (length, stored in Vault only).
-        const instance = plainToInstance(MarketoOAuth2CredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Marketo credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        // Verify the credentials by minting a test token + probing leads/describe.
-        // This confirms both the munchkinId resolves and the client credentials are valid.
-        const testResult = await this.marketoToken.testCredentials(credsJson.munchkinId as string, credsJson.clientId as string, credsJson.clientSecret as string);
-        if (!testResult.ok) {
-          throw new BadRequestException({
-            message: `Marketo credentials test failed: ${testResult.reason}`,
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.LINEAR_API_KEY: {
-        const instance = plainToInstance(LinearApiKeyCredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Linear credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.LINEAR_OAUTH2: {
-        const instance = plainToInstance(LinearOAuth2CredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Linear OAuth2 credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.REDIS_CONNECTION: {
-        const instance = plainToInstance(RedisConnectionCredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Redis connection credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        // SSRF guard: block loopback / RFC-1918 / link-local / metadata hosts (H1)
-        await this.ssrfGuard.enforceHostSsrfGuard(instance.host, 'Redis');
-        break;
-      }
-      case ConnectorAuthTypeENUM.RABBITMQ_USERPASS: {
-        const instance = plainToInstance(RabbitMqUserpassCredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid RabbitMQ credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        // SSRF guard: block loopback / RFC-1918 / link-local / metadata hosts (H2)
-        await this.ssrfGuard.enforceHostSsrfGuard(instance.host, 'RabbitMQ');
-        break;
-      }
-      case ConnectorAuthTypeENUM.OLLAMA_CONNECTION: {
-        const instance = plainToInstance(OllamaCredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Ollama credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.PAYPAL_OAUTH2: {
-        const instance = plainToInstance(PaypalOAuth2CredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid PayPal credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        // Validate by minting a test token — proves clientId + clientSecret are valid
-        // for the chosen environment. Token is discarded after validation.
-        await this.paypalToken.mintToken(instance.environment, instance.clientId, instance.clientSecret);
-        break;
-      }
-      case ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2: {
-        // RingCentral uses authorization-code OAuth2 — no token-mint step here.
-        // Callback already completed the code exchange and stored tokens in Vault.
-        const instance = plainToInstance(RingcentralOAuth2CredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid RingCentral OAuth2 credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.PINTEREST_OAUTH2: {
-        // Pinterest uses authorization-code OAuth2 — no token-mint step here.
-        // Callback already completed the code exchange and stored tokens in Vault.
-        const instance = plainToInstance(PinterestOAuth2CredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Pinterest OAuth2 credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.SFMC_OAUTH2: {
-        // SFMC uses server-to-server client_credentials — no browser OAuth flow.
-        // Validate the three user-supplied fields: subdomain (TSSD, format-validated),
-        // clientId (length), clientSecret (length, stored in Vault only).
-        const instance = plainToInstance(SfmcOAuth2CredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid SFMC credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        // Verify credentials by minting a test token — proves subdomain + client credentials are valid.
-        const testResult = await this.sfmcToken.testCredentials(credsJson.subdomain as string, credsJson.clientId as string, credsJson.clientSecret as string);
-        if (!testResult.ok) {
-          throw new BadRequestException({
-            message: `SFMC credentials test failed: ${testResult.reason}`,
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2: {
-        // Paylocity uses server-to-server client_credentials — no browser OAuth flow.
-        // Validate the three user-supplied fields: companyId (alphanumeric, path param),
-        // clientId (length), clientSecret (length, stored in Vault only).
-        const instance = plainToInstance(PaylocityOAuth2CredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Paylocity credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        // Verify credentials by minting a test token — proves clientId + clientSecret are valid
-        // for the WebLinkAPI scope.
-        const testResult = await this.paylocityToken.testCredentials(credsJson.clientId as string, credsJson.clientSecret as string);
-        if (!testResult.ok) {
-          throw new BadRequestException({
-            message: `Paylocity credentials test failed: ${testResult.reason}`,
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.CVENT_OAUTH2: {
-        // Cvent uses server-to-server client_credentials — no browser OAuth flow.
-        // Validate the two user-supplied fields: clientId (length) and
-        // clientSecret (length, stored in Vault only).
-        const instance = plainToInstance(CventOAuth2CredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Cvent credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        // Verify credentials by minting a test token — proves clientId + clientSecret are valid.
-        const cventTestResult = await this.cventToken.testCredentials(credsJson.clientId as string, credsJson.clientSecret as string);
-        if (!cventTestResult.ok) {
-          throw new BadRequestException({
-            message: `Cvent credentials test failed: ${cventTestResult.reason}`,
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.AZURE_COSMOS_KEY: {
-        // Cosmos DB master-key auth — no browser OAuth flow, no JIT token mint.
-        // Validate endpoint (https://<account>.documents.azure.com:443/) and key (base64).
-        const cosmosInstance = plainToInstance(AzureCosmosKeyCredentialsDTO, credsJson);
-        const cosmosErrors = await validate(cosmosInstance, { whitelist: true, forbidNonWhitelisted: true });
-        if (cosmosErrors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Azure Cosmos DB credentials',
-            errors: cosmosErrors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.COUPA_OAUTH2: {
-        // Coupa uses server-to-server client_credentials — no browser OAuth flow.
-        // Validate the three user-supplied fields: instanceName (subdomain regex, SSRF guard),
-        // clientId (length), clientSecret (length, stored in Vault only).
-        const coupaInstance = plainToInstance(CoupaOAuth2CredentialsDTO, credsJson);
-        const coupaErrors = await validate(coupaInstance, { whitelist: true, forbidNonWhitelisted: true });
-        if (coupaErrors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Coupa credentials',
-            errors: coupaErrors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        // Verify credentials by minting a test token — proves instanceName subdomain is reachable
-        // and the clientId + clientSecret are valid.
-        const coupaTestResult = await this.coupaToken.testCredentials(credsJson.instanceName as string, credsJson.clientId as string, credsJson.clientSecret as string);
-        if (!coupaTestResult.ok) {
-          throw new BadRequestException({
-            message: `Coupa credentials test failed: ${coupaTestResult.reason}`,
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.POSTGRES_USERPASS: {
-        const instance = plainToInstance(PostgresCredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid Postgres credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        // SSRF guard: these connectors open a raw TCP socket to the supplied host,
-        // so the loopback / RFC-1918 / link-local / metadata blocklist applies (R-1.4).
-        await this.ssrfGuard.enforceHostSsrfGuard(instance.host, 'Postgres');
-        break;
-      }
-      case ConnectorAuthTypeENUM.MYSQL_USERPASS: {
-        const instance = plainToInstance(MysqlCredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid MySQL credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        await this.ssrfGuard.enforceHostSsrfGuard(instance.host, 'MySQL');
-        break;
-      }
-      case ConnectorAuthTypeENUM.MSSQL_USERPASS: {
-        const instance = plainToInstance(MssqlCredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid MSSQL credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        // MSSQL DTO names the host field `server`, not `host`.
-        await this.ssrfGuard.enforceHostSsrfGuard(instance.server, 'MSSQL');
-        break;
-      }
-      case ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING: {
-        // MongoDB credential — connectionString (Vault, password-typed) + optional database (metadata).
-        // Validates the shape via MongoDbConnectionStringCredentialsDTO.
-        // NOTE: `mongodb` is schema-registered, so this switch-case is UNREACHABLE for it
-        // (the schema path early-returns above). The connectionString SSRF guard now lives in
-        // enforceSchemaRegisteredUrlSsrfGuard (case 'mongodb', DNS-resolving) + the runner's
-        // makeMongoClient. See docs/security-audit/2026-05-31-connector-ssrf-completeness-findings.md.
-        const instance = plainToInstance(MongoDbConnectionStringCredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid MongoDB credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      case ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY: {
-        // WooCommerce credential — storeUrl (metadata, text-typed) + consumerKey (Vault) + consumerSecret (Vault).
-        // Validates the shape via WoocommerceApiKeyCredentialsDTO.
-        // SSRF on storeUrl is enforced on the schema-registered path above
-        // (enforceSchemaRegisteredUrlSsrfGuard, case 'woocommerce') — woocommerce
-        // has a registered schema, so this non-schema fallthrough arm is a
-        // belt-and-braces shape check. (S7 resolved — Task 1.1.)
-        // Audit ref: 2026-05-29-runner-connectors-security.md [CRITICAL]
-        const instance = plainToInstance(WoocommerceApiKeyCredentialsDTO, credsJson);
-        const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-        if (errors.length > 0) {
-          throw new BadRequestException({
-            message: 'Invalid WooCommerce credentials',
-            errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-          });
-        }
-        break;
-      }
-      default:
-        // credsJson supplied for an auth type not yet supported for inline credential
-        // entry (BEARER, BASIC_AUTH, NONE, etc.). Callers must use the secretRefId
-        // link path for these vendors during the Phase 4 transition.
-        throw new BadRequestException({
-          message: `Inline credsJson is not yet supported for authType='${authType}'. Use the secretRefId field to link an existing SecretRef instead.`,
-          code: 'CREDS_JSON_NOT_YET_SUPPORTED',
-        });
-    }
-  }
-
-  /**
-   * Validates a `credsJsonPatch` against the runner schema AND the vendor's
-   * class-validator DTO for the fast-path dispatch in `update`.
-   *
-   * Unlike `validateCredsShape`, this does NOT require every required field to
-   * be present — the patch is a partial overlay on `instance.metadata`, and
-   * vault-resident fields are by definition absent from a fast-path patch.
-   *
-   * The contract is:
-   *   1. Every key in the patch must be a declared schema field (the schema's
-   *      unknown-key gate). A typo from the modal must not silently land on
-   *      `metadata` and corrupt the row's shape.
-   *   2. Each value must match the declared schema field type's primitive
-   *      kind (string for text/url/password/pem/select; number for number).
-   *   3. Each present field must satisfy the per-vendor DTO's class-validator
-   *      decorators (`@Matches`, `@IsUrl`, `@Length`, etc.). `skipMissingProperties`
-   *      keeps a partial patch from failing on absent required fields — only
-   *      the keys actually present in the patch are validated.
-   *   4. For SFTP, when the patch contains `host`, re-apply the production
-   *      SSRF blocklist guard so a fast-path edit can't sneak a private IP
-   *      past the same gate `create` enforces.
-   *
-   * Caller has already ensured `patchTouchesSecretsOrDiscriminator === false`,
-   * so the patch contains only metadata-classified non-discriminator fields by
-   * construction.
-   */
-  private async validateMetadataPatch(connector: Connector, authType: ConnectorAuthTypeENUM, schema: CredentialSchemaDTO, patch: Record<string, unknown>): Promise<void> {
-    const fieldByKey = new Map(schema.fields.map((f) => [f.key, f]));
-    const errors: Array<{ property: string; constraints: Record<string, string> }> = [];
-    for (const [key, value] of Object.entries(patch)) {
-      const field = fieldByKey.get(key);
-      if (!field) {
-        errors.push({
-          property: key,
-          constraints: { unknown: `'${key}' is not a declared credential field for vendor '${schema.vendor}'` },
-        });
-        continue;
-      }
-      // Schema-driven primitive-kind check. Tighter format validation runs
-      // below via the per-vendor class-validator DTO.
-      const expected = field.type === 'number' ? 'number' : 'string';
-      if (typeof value !== expected) {
-        errors.push({
-          property: key,
-          constraints: { type: `'${key}' must be a ${expected} (schema type '${field.type}')` },
-        });
-      }
-    }
-    if (errors.length > 0) {
-      throw new BadRequestException({
-        message: 'Invalid credsJsonPatch',
-        errors,
-      });
-    }
-
-    // Class-validator pass: pick the per-vendor DTO and run its decorators
-    // against the partial patch. `skipMissingProperties: true` is load-bearing
-    // — decorators on properties NOT present in the patch are skipped so a
-    // partial overlay can't fail on absent required fields. Decorators on
-    // properties present in the patch (regex, URL parse, length) DO fire,
-    // which is what catches the post-Task-29 fast-path validation gap.
-    //
-    // `whitelist: true` is set WITHOUT `forbidNonWhitelisted: true` because
-    // the schema-driven unknown-key block above already rejects extra keys;
-    // adding the class-validator gate here would double-report on a typo.
-    const DtoClass = this.getCredsDTOClass(connector, authType);
-    if (DtoClass) {
-      const instance = plainToInstance(DtoClass, patch);
-      const dtoErrors = await validate(instance, {
-        whitelist: true,
-        skipMissingProperties: true,
-      });
-      if (dtoErrors.length > 0) {
-        throw new BadRequestException({
-          message: 'Invalid credsJsonPatch',
-          errors: dtoErrors.map((e) => ({ property: e.property, constraints: e.constraints })),
-        });
-      }
-    }
-
-    // SSRF guard on a fast-path metadata edit. A patch to a URL/host field
-    // (e.g. elasticsearch.baseUrl, woocommerce.storeUrl, sftp.host) must re-run
-    // the SAME DNS-resolving guard that `create` / the rotate path enforces —
-    // the class-validator DTO above only checks hostname FORMAT, not address
-    // class, so without this a fast-patch could repoint a saved connection at a
-    // private IP and slip past the create-time gate.
-    //
-    // Routes through the SINGLE central, schema-driven dispatcher rather than a
-    // per-vendor `if`-ladder (which silently drifted from the create-path switch
-    // every time a vendor was added). It no-ops on any vendor/field not present
-    // in the patch, so passing the partial patch is safe. (Task 1.1 PATTERN-SSRF)
-    await this.ssrfGuard.enforceSchemaRegisteredUrlSsrfGuard(connector.vendor, patch);
-  }
-
-  /**
-   * Returns the per-(vendor, authType) credentials DTO class used by
-   * class-validator, or null if no DTO is registered for the pair. Shared by
-   * `validateMetadataPatch` so the fast-path edit gets the same format
-   * decorators that `validateCredsShape` would have applied on a full rotate.
-   *
-   * Kept separate from `validateCredsShape` / `validateGenericHttpCredsShape`
-   * because those two methods carry per-vendor error messages
-   * (`'Invalid S3 credentials'`, `'Invalid Slack credentials'`, etc.) that
-   * external callers may pivot on. The picker returns just the class; the
-   * caller (here, validateMetadataPatch) supplies its own thrown shape.
-   */
-  private getCredsDTOClass(connector: Connector, authType: ConnectorAuthTypeENUM): (new () => object) | null {
-    if (connector.vendor === 'generic_http') {
-      switch (authType) {
-        case ConnectorAuthTypeENUM.NONE:
-          return GenericHttpNoneCredentialsDTO;
-        case ConnectorAuthTypeENUM.BEARER:
-          return GenericHttpBearerCredentialsDTO;
-        case ConnectorAuthTypeENUM.BASIC:
-          return GenericHttpBasicCredentialsDTO;
-        case ConnectorAuthTypeENUM.API_KEY:
-          return GenericHttpApiKeyCredentialsDTO;
-        case ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS:
-          return GenericHttpOAuth2ClientCredentialsCredentialsDTO;
-        default:
-          return null;
-      }
-    }
-    switch (authType) {
-      case ConnectorAuthTypeENUM.SFTP:
-        return SftpCredentialsDTO;
-      case ConnectorAuthTypeENUM.S3_ACCESS_KEY:
-        return S3CredentialsDTO;
-      case ConnectorAuthTypeENUM.BOT_TOKEN:
-        return SlackBotTokenCredentialsDTO;
-      case ConnectorAuthTypeENUM.MTLS_OAUTH2:
-        return AdpMTLSOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.API_KEY:
-        return ApiKeyCredentialsDTO;
-      case ConnectorAuthTypeENUM.AZURE_BLOB_KEY:
-        return AzureBlobCredentialsDTO;
-      case ConnectorAuthTypeENUM.SALESFORCE_USERPASS:
-        return SalesforceUserpassCredentialsDTO;
-      case ConnectorAuthTypeENUM.GOOGLE_OAUTH2:
-        return GoogleOAuth2CredentialsInputDTO;
-      case ConnectorAuthTypeENUM.GOOGLE_SERVICE_ACCOUNT:
-        return GoogleServiceAccountCredentialsDTO;
-      case ConnectorAuthTypeENUM.ZENDESK_API_TOKEN:
-        return ZendeskApiTokenCredentialsDTO;
-      case ConnectorAuthTypeENUM.ZENDESK_OAUTH2:
-        return ZendeskOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.GITHUB_PAT:
-        return GitHubPatCredentialsDTO;
-      case ConnectorAuthTypeENUM.GITHUB_APP:
-        return GitHubAppCredentialsDTO;
-      case ConnectorAuthTypeENUM.MICROSOFT_OAUTH2:
-        return MicrosoftOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.SNOWFLAKE_KEYPAIR:
-        return SnowflakeKeypairCredentialsDTO;
-      case ConnectorAuthTypeENUM.SNOWFLAKE_PASSWORD:
-        return SnowflakePasswordCredentialsDTO;
-      case ConnectorAuthTypeENUM.DATABRICKS_PAT:
-        return DatabricksPatCredentialsDTO;
-      case ConnectorAuthTypeENUM.AIRTABLE_PAT:
-        return AirtablePatCredentialsDTO;
-      case ConnectorAuthTypeENUM.AIRTABLE_OAUTH2:
-        return AirtableOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.NOTION_INTERNAL:
-        return NotionInternalCredentialsDTO;
-      case ConnectorAuthTypeENUM.NOTION_OAUTH2:
-        return NotionOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.INTERCOM_ACCESS_TOKEN:
-        return IntercomAccessTokenCredentialsDTO;
-      case ConnectorAuthTypeENUM.INTERCOM_OAUTH2:
-        return IntercomOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.SHOPIFY_ACCESS_TOKEN:
-        return ShopifyAccessTokenCredentialsDTO;
-      case ConnectorAuthTypeENUM.SHOPIFY_OAUTH2:
-        return ShopifyOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.JIRA_API_TOKEN:
-        return JiraApiTokenCredentialsDTO;
-      case ConnectorAuthTypeENUM.JIRA_OAUTH2:
-        return JiraOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.XERO_OAUTH2:
-        return XeroOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.QUICKBOOKS_OAUTH2:
-        return QuickbooksOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.LINKEDIN_OAUTH2:
-        return LinkedinOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.ZOOM_OAUTH2:
-        return ZoomOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.MARKETO_OAUTH2:
-        return MarketoOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.LINEAR_API_KEY:
-        return LinearApiKeyCredentialsDTO;
-      case ConnectorAuthTypeENUM.LINEAR_OAUTH2:
-        return LinearOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.REDIS_CONNECTION:
-        return RedisConnectionCredentialsDTO;
-      case ConnectorAuthTypeENUM.RABBITMQ_USERPASS:
-        return RabbitMqUserpassCredentialsDTO;
-      case ConnectorAuthTypeENUM.OLLAMA_CONNECTION:
-        return OllamaCredentialsDTO;
-      case ConnectorAuthTypeENUM.RINGCENTRAL_OAUTH2:
-        return RingcentralOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.PINTEREST_OAUTH2:
-        return PinterestOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.SFMC_OAUTH2:
-        return SfmcOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.PAYLOCITY_OAUTH2:
-        return PaylocityOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.CVENT_OAUTH2:
-        return CventOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.COUPA_OAUTH2:
-        return CoupaOAuth2CredentialsDTO;
-      case ConnectorAuthTypeENUM.AZURE_COSMOS_KEY:
-        return AzureCosmosKeyCredentialsDTO;
-      case ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING:
-        return MongoDbConnectionStringCredentialsDTO;
-      case ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY:
-        return WoocommerceApiKeyCredentialsDTO;
-      default:
-        return null;
-    }
-  }
-
-  /**
-   * Schema-driven credential validation. Checks that all required fields are
-   * present, no unknown fields are included, and field types match (string vs
-   * number). Mirrors ConnectorRegistryService.validateFieldsShape but runs at
-   * save time (not just test time).
-   */
-  private validateCredsViaSchema(schema: CredentialSchemaDTO, vendor: string, credsJson: Record<string, unknown>): void {
-    const byKey = new Map(schema.fields.map((f) => [f.key, f]));
-    const errors: Array<{ property: string; constraints: Record<string, string> }> = [];
-
-    for (const key of Object.keys(credsJson)) {
-      if (!byKey.has(key)) {
-        errors.push({ property: key, constraints: { unknown: `'${key}' is not a declared field for '${vendor}'` } });
-      }
-    }
-
-    for (const field of schema.fields) {
-      const value = credsJson[field.key];
-      // A field with `requiredWhen` is required only when its condition holds against
-      // the submitted creds. The condition's `equals` may be a scalar or an array of
-      // accepted values (CredentialFieldRequiredWhenDTO). Previously any `requiredWhen`
-      // field was treated as unconditionally optional, so e.g. an SFTP key passphrase
-      // went unenforced even when authMode demanded it.
-      let isRequired = field.required;
-      if (field.requiredWhen !== undefined) {
-        const target = field.requiredWhen.equals;
-        const actual = credsJson[field.requiredWhen.fieldKey];
-        isRequired = Array.isArray(target) ? typeof actual === 'string' && target.includes(actual) : actual === target;
-      }
-      if (isRequired && (value === undefined || value === null || value === '')) {
-        errors.push({ property: field.key, constraints: { required: `'${field.key}' is required` } });
-      }
-      if (value !== undefined && value !== null && value !== '') {
-        const expected = field.type === 'number' ? 'number' : 'string';
-        if (typeof value !== expected) {
-          errors.push({ property: field.key, constraints: { type: `'${field.key}' must be a ${expected}` } });
-        }
-      }
-    }
-
-    if (errors.length > 0) {
-      throw new BadRequestException({ message: `Invalid credentials for '${vendor}'`, errors });
-    }
-  }
-
-  /**
-   * Per-mode validation for the multi-auth generic_http vendor.
-   * Each mode (NONE / BEARER / BASIC / API_KEY / OAUTH2_CLIENT_CREDENTIALS)
-   * has its own credential DTO in shared-dto; this method picks the right one
-   * and applies class-validator decorators.
-   */
-  private async validateGenericHttpCredsShape(authType: ConnectorAuthTypeENUM, credsJson: Record<string, unknown>): Promise<void> {
-    const throwInvalid = async (DtoClass: new () => object): Promise<void> => {
-      const instance = plainToInstance(DtoClass, credsJson);
-      const errors = await validate(instance, { whitelist: true, forbidNonWhitelisted: true });
-      if (errors.length > 0) {
-        throw new BadRequestException({
-          message: 'Invalid generic_http credentials',
-          errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
-        });
-      }
-    };
-
-    switch (authType) {
-      case ConnectorAuthTypeENUM.NONE:
-        await throwInvalid(GenericHttpNoneCredentialsDTO);
-        return;
-      case ConnectorAuthTypeENUM.BEARER:
-        await throwInvalid(GenericHttpBearerCredentialsDTO);
-        return;
-      case ConnectorAuthTypeENUM.BASIC:
-        await throwInvalid(GenericHttpBasicCredentialsDTO);
-        return;
-      case ConnectorAuthTypeENUM.API_KEY:
-        await throwInvalid(GenericHttpApiKeyCredentialsDTO);
-        return;
-      case ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS:
-        await throwInvalid(GenericHttpOAuth2ClientCredentialsCredentialsDTO);
-        return;
-      default:
-        throw new BadRequestException({
-          message: `generic_http does not support authType='${authType}'`,
-          code: 'GENERIC_HTTP_AUTHTYPE_NOT_SUPPORTED',
-        });
-    }
-  }
-
-  /**
-   * Splits a validated credsJson into:
-   *   - `vaultJson`: the subset that is sensitive and goes to Vault as JSON string
-   *   - `metadata`: the non-sensitive defaults that live on `connector_instances.metadata`
-   *
-   * Classification is driven entirely by the runner's per-vendor
-   * `CredentialSchemaDTO` via `splitCredsByClassification` — field `type` is the
-   * single source of truth ('password' | 'file' | 'pem' → vault; everything else
-   * → metadata). This eliminates the duplication between the runner schema and a
-   * local svc switch that previously caused ADP `clientId` (declared `'text'`)
-   * to be miscategorised as a vault field.
-   *
-   * Fields that appear in the validated DTO but are NOT declared in the runner
-   * schema (e.g. ADP `tokenUrl`, S3 `forcePathStyle`) are routed to metadata —
-   * they are non-sensitive by construction (the DTO accepts them as primitives
-   * the schema doesn't yet model). When Task 5 widens the registry, these
-   * fields will be added to their respective schemas and the pre-strip step
-   * becomes a no-op.
-   */
-  private splitCredsJson(connector: Connector, authType: ConnectorAuthTypeENUM, credsJson: Record<string, unknown>): { vaultJson: Record<string, unknown>; metadata: Record<string, unknown> } {
-    const schema = this.connectorRegistry.tryGetSchema(connector.vendor);
-    if (schema) {
-      return this.splitViaSchema(schema, credsJson);
-    }
-
-    // Should not reach here — validateCredsShape rejects unsupported auth types before splitCredsJson is called
-    throw new BadRequestException(`splitCredsJson: unsupported authType='${authType}'`);
-  }
-
-  /**
-   * Schema-driven split. Fields whose key appears in `schema.fields` are
-   * partitioned by the shared-dto `splitCredsByClassification` util (which
-   * routes `'password' | 'file' | 'pem'` to vault, everything else to
-   * metadata). Fields NOT in the schema (e.g. ADP `tokenUrl`, S3
-   * `forcePathStyle`) are routed to metadata — they are accepted by the DTO
-   * but not yet modelled in the runner schema, and by construction are not
-   * the secret-typed primitives that belong in Vault. Task 5 widens the
-   * registry to cover these, at which point the extra-fields branch below
-   * becomes unreachable.
-   */
-  private splitViaSchema(schema: CredentialSchemaDTO, credsJson: Record<string, unknown>): { vaultJson: Record<string, unknown>; metadata: Record<string, unknown> } {
-    const knownKeys = new Set(schema.fields.map((f) => f.key));
-    const schemaFields: Record<string, unknown> = {};
-    const extraFields: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(credsJson)) {
-      if (knownKeys.has(key)) {
-        schemaFields[key] = value;
-      } else {
-        extraFields[key] = value;
-      }
-    }
-    const { metadata, vault } = splitCredsByClassification(schema, schemaFields);
-    return {
-      vaultJson: vault,
-      metadata: { ...metadata, ...extraFields },
-    };
-  }
-
-  /**
-   * Convert the 3-field GoogleOAuth2CredentialsInputDTO that arrives via the
-   * JSON-paste fallback into the persisted envelope shape by performing a
-   * one-shot refresh→access exchange against Google's token endpoint. The
-   * exchange is needed to capture `grantedScopes` (authoritative for the
-   * `requiredScopes ⊆ grantedScopes` runtime check) and the user's
-   * `googleAccountEmail` (for instance naming) before persistence.
-   *
-   * The post-expansion envelope contains only fields that survive on-disk:
-   * `refreshToken`, `clientId`, `clientSecret`, `grantedScopes`,
-   * `googleAccountEmail`. The exchange's `accessToken` /
-   * `accessTokenExpiresAt` are intentionally dropped — `toGoogleSdkCredentials`
-   * in the runner refreshes from `refreshToken` on every call, so caching the
-   * access token here was always dead code (DTO comment: "callers should never
-   * assume the access token is still valid").
-   *
-   * `splitViaSchema` then partitions the envelope by the Google schema:
-   *   - vault:    `clientSecret` (password), `refreshToken` (password)
-   *   - metadata: `clientId` (text), plus the non-schema extras
-   *               `grantedScopes` + `googleAccountEmail`
-   *
-   * The popup OAuth path persists directly via GoogleOauthService.completeCallback
-   * — that path never reaches this method.
-   */
-  private async expandGoogleOAuth2InputToEnvelope(input: Record<string, unknown>): Promise<Record<string, unknown>> {
-    const { clientId, clientSecret, refreshToken } = input as {
-      clientId: string;
-      clientSecret: string;
-      refreshToken: string;
-    };
-    const exchanged = await this.googleOauth.exchangeUserSuppliedRefresh({
-      clientId,
-      clientSecret,
-      refreshToken,
-    });
-    return {
-      refreshToken: exchanged.refreshToken,
-      // BYO path: carry the user's clientId + clientSecret on the envelope.
-      // splitViaSchema persists clientId to metadata (type='text') and
-      // clientSecret to vault (type='password'). The runner reads them back
-      // to refresh access tokens — the platform GOOGLE_CLIENT_ID env binds
-      // to a different Google project and Google would reject.
-      clientId: exchanged.clientId,
-      clientSecret: exchanged.clientSecret,
-      grantedScopes: exchanged.grantedScopes,
-      googleAccountEmail: exchanged.accountEmail,
-    };
   }
 }
 
