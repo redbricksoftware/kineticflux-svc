@@ -1,9 +1,8 @@
-import { Body, Controller, ForbiddenException, Headers, Logger, NotFoundException, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Logger, NotFoundException, Post, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { FlowRun } from '@kineticflux/shared-dto/runs/flowRun.entity';
-import { Flow } from '@kineticflux/shared-dto/runs/flow.entity';
 import { Conversation } from '@kineticflux/shared-dto/conversations/conversation.entity';
 import { ConversationAppendRequestDTO, ConversationSummaryRequestDTO, ConversationWindowRequestDTO } from '@kineticflux/shared-dto/conversations/internal-conversation.dto';
 import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
@@ -17,23 +16,20 @@ import { ConversationService } from '../services/conversation.service.js';
  * Auth: InternalRunnerGuard (bearer token from SVC_INTERNAL_TOKEN env var).
  *
  * SECURITY: organizationId is NEVER taken from the request body.
- * It is resolved server-side from a trusted row lookup:
- *   - append  → FlowRun.organizationId  (via flowRunId)
- *   - window  → Flow.organizationId     (via flowId + optional X-KF-Run-Id run-binding)
- *   - summary → Conversation.organizationId (via conversationId + optional X-KF-Run-Id run-binding)
+ * It is resolved server-side from the FlowRun row via the mandatory `flowRunId`
+ * on EVERY route, and the caller-supplied ids are validated against that run:
+ *   - append  → FlowRun.organizationId (via flowRunId)
+ *   - window  → FlowRun.organizationId (via flowRunId); rejects if body.flowId ≠ run.flowId
+ *   - summary → FlowRun.organizationId (via flowRunId); rejects if the conversation's org ≠ run's org
  *
- * XC-internal-channel-F1 run-binding: unlike other /internal/* endpoints, the
- * window and summary routes originally derived the org purely from the caller-supplied
- * flowId/conversationId with no check that the caller is executing a run that
- * BELONGS to that flow/conversation.  This allows any holder of SVC_INTERNAL_TOKEN
- * (every cloud worker) to read/tamper any org's conversation memory.
- *
- * Partial mitigation applied here: when the runner sends an X-KF-Run-Id header
- * (the same header used by artifact upload, resolve-secrets, etc.), the controller
- * looks up that run and asserts the supplied flowId/conversationId belongs to the
- * run's org.  A future full fix should add flowRunId to ConversationWindowRequestDTO
- * and ConversationSummaryRequestDTO in shared-dto so the binding is always enforced,
- * not just when the header is present.
+ * SVC-ARCH-002 / SVC-SEC-003 (run-binding now MANDATORY): the window and summary
+ * routes previously derived the org purely from the caller-supplied flowId/
+ * conversationId whenever the optional X-KF-Run-Id header was absent (and the
+ * worker never sent it) — so any holder of SVC_INTERNAL_TOKEN (every cloud worker)
+ * could read/tamper any org's conversation memory. Fixed by adding a required
+ * flowRunId to ConversationWindowRequestDTO/ConversationSummaryRequestDTO
+ * (shared-dto) and always binding the org to that run row here. There is no
+ * header-optional fallback and no caller-supplied-id-derived org path.
  */
 @ApiTags('conversations-internal')
 @ApiBearerAuth()
@@ -48,7 +44,6 @@ export class ConversationInternalController {
   constructor(
     private readonly conversations: ConversationService,
     @InjectRepository(FlowRun, 'read') private readonly runsRead: Repository<FlowRun>,
-    @InjectRepository(Flow, 'read') private readonly flowsRead: Repository<Flow>,
     @InjectRepository(Conversation, 'read') private readonly convoRead: Repository<Conversation>,
   ) {}
 
@@ -61,15 +56,6 @@ export class ConversationInternalController {
     });
     if (!run) throw new NotFoundException('run_not_found');
     return { organizationId: run.organizationId, flowId: run.flowId };
-  }
-
-  private async orgFromFlow(flowId: string): Promise<string> {
-    const flow = await this.flowsRead.findOne({
-      where: { flowId },
-      select: { flowId: true, organizationId: true },
-    });
-    if (!flow) throw new NotFoundException('flow_not_found');
-    return flow.organizationId;
   }
 
   private async orgFromConversation(conversationId: string): Promise<string> {
@@ -87,28 +73,22 @@ export class ConversationInternalController {
     summary: 'Load conversation window (runner only)',
     description:
       'Returns the recent message window and rolling summary for a (flowId, sessionId) conversation. ' +
-      'organizationId is resolved server-side from the Flow row — never trusted from the body. ' +
-      'When X-KF-Run-Id is present the flowId is additionally validated against that run.',
+      'organizationId is resolved server-side from the FlowRun row (via the mandatory flowRunId) — ' +
+      'never trusted from the body. The supplied flowId is validated against that run; a mismatch is rejected.',
   })
   @Post('window')
-  async window(@Body() body: ConversationWindowRequestDTO, @Headers('x-kf-run-id') runId?: string) {
-    let organizationId: string;
-
-    if (runId) {
-      // Run-binding: validate the supplied flowId belongs to the run the caller
-      // is executing (XC-internal-channel-F1 partial mitigation).
-      const run = await this.orgFromRun(runId);
-      if (run.flowId !== body.flowId) {
-        this.logger.error(`conversation/window: flowId mismatch for run ${runId} — supplied ${body.flowId}, run owns ${run.flowId}`);
-        throw new ForbiddenException('flow_mismatch');
-      }
-      organizationId = run.organizationId;
-    } else {
-      organizationId = await this.orgFromFlow(body.flowId);
+  async window(@Body() body: ConversationWindowRequestDTO) {
+    // Mandatory run-binding (SVC-ARCH-002/SEC-003): resolve the org from the run
+    // row and assert the supplied flowId belongs to it, so a worker executing
+    // org A's run cannot read org B's window by supplying org B's flowId.
+    const run = await this.orgFromRun(body.flowRunId);
+    if (run.flowId !== body.flowId) {
+      this.logger.error(`conversation/window: flowId mismatch for run ${body.flowRunId} — supplied ${body.flowId}, run owns ${run.flowId}`);
+      throw new ForbiddenException('flow_mismatch');
     }
 
     return this.conversations.loadWindow({
-      organizationId,
+      organizationId: run.organizationId,
       sessionId: body.sessionId,
       flowId: body.flowId,
       n: body.n,
@@ -130,28 +110,22 @@ export class ConversationInternalController {
     summary: 'Persist a rolling summary (runner only)',
     description:
       'Updates the conversation summary and high-water-mark seq. ' +
-      'organizationId is resolved server-side from the Conversation row — never trusted from the body. ' +
-      'When X-KF-Run-Id is present the conversationId is additionally validated against that run.',
+      'organizationId is resolved server-side from the FlowRun row (via the mandatory flowRunId) — ' +
+      'never trusted from the body. The conversation is validated to belong to that run\'s org; a mismatch is rejected.',
   })
   @Post('summary')
-  async summary(@Body() body: ConversationSummaryRequestDTO, @Headers('x-kf-run-id') runId?: string) {
-    let organizationId: string;
-
-    if (runId) {
-      // Run-binding: load the run's org and assert the conversation belongs to it
-      // (XC-internal-channel-F1 partial mitigation).
-      const run = await this.orgFromRun(runId);
-      const convoOrg = await this.orgFromConversation(body.conversationId);
-      if (run.organizationId !== convoOrg) {
-        this.logger.error(`conversation/summary: org mismatch for run ${runId} — conversation belongs to ${convoOrg}, run to ${run.organizationId}`);
-        throw new ForbiddenException('org_mismatch');
-      }
-      organizationId = run.organizationId;
-    } else {
-      organizationId = await this.orgFromConversation(body.conversationId);
+  async summary(@Body() body: ConversationSummaryRequestDTO) {
+    // Mandatory run-binding (SVC-ARCH-002/SEC-003): resolve the org from the run
+    // row and assert the conversation belongs to it, so a worker executing org A's
+    // run cannot overwrite org B's summary by supplying org B's conversationId.
+    const run = await this.orgFromRun(body.flowRunId);
+    const convoOrg = await this.orgFromConversation(body.conversationId);
+    if (run.organizationId !== convoOrg) {
+      this.logger.error(`conversation/summary: org mismatch for run ${body.flowRunId} — conversation belongs to ${convoOrg}, run to ${run.organizationId}`);
+      throw new ForbiddenException('org_mismatch');
     }
 
-    await this.conversations.saveSummary({ organizationId, ...body });
+    await this.conversations.saveSummary({ organizationId: run.organizationId, ...body });
     return { ok: true };
   }
 }

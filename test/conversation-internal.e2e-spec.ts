@@ -218,7 +218,7 @@ describe('ConversationInternalController (e2e)', () => {
 
       // Now fetch the window
       const windowPath = '/internal/conversations/window';
-      const windowBody = { sessionId, flowId, n: 10, order: 'ASC' };
+      const windowBody = { sessionId, flowId, flowRunId, n: 10, order: 'ASC' };
       const res = await request(httpServer(app))
         .post(windowPath)
         .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
@@ -267,7 +267,7 @@ describe('ConversationInternalController (e2e)', () => {
 
       // Save a summary
       const summaryPath = '/internal/conversations/summary';
-      const summaryBody = { conversationId, summary: 'A concise summary', summarizedThroughSeq: 1 };
+      const summaryBody = { conversationId, flowRunId, summary: 'A concise summary', summarizedThroughSeq: 1 };
       const res = await request(httpServer(app))
         .post(summaryPath)
         .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
@@ -335,18 +335,14 @@ describe('ConversationInternalController (e2e)', () => {
 });
 
 // ---------------------------------------------------------------------------
-// SVC-TEST-009: cross-org run-binding (XC-internal-channel-F1 partial
-// mitigation) — window()/summary() only enforce the flowId/org match when the
-// caller sends an X-KF-Run-Id header. That branch (controller lines ~97-108
-// for window, ~140-150 for summary) had zero e2e coverage: the suite above
-// never sends the header at all, so both the success path (header present +
-// matching) and the failure path (header present + mismatched) were entirely
-// untested. This does NOT change controller behavior (see SVC-ARCH-002 /
-// SVC-SEC-003 — making the header mandatory needs a shared-dto DTO change +
-// a runner caller change, reported separately as needs-coordination); it only
-// exercises the mitigation exactly as it exists today.
+// SVC-ARCH-002 / SVC-SEC-003: cross-org run-binding is now MANDATORY. window()
+// and summary() always resolve the org from the run row via the required
+// body.flowRunId (no X-KF-Run-Id header, no caller-supplied-id fallback), and
+// reject when the supplied flowId (window) or the conversation's org (summary)
+// does not match the run. These tests cover: mismatch → 403, match → 201,
+// missing flowRunId → 400 (DTO), and unknown flowRunId → 404.
 // ---------------------------------------------------------------------------
-describe('ConversationInternalController — run-binding (e2e, SVC-TEST-009)', () => {
+describe('ConversationInternalController — mandatory run-binding (e2e, SVC-ARCH-002/SEC-003)', () => {
   let app: INestApplication;
   let ds: DataSource;
 
@@ -455,58 +451,78 @@ describe('ConversationInternalController — run-binding (e2e, SVC-TEST-009)', (
     await app?.close();
   });
 
-  describe('POST /internal/conversations/window — X-KF-Run-Id mismatch', () => {
-    it('403 flow_mismatch when the header run does not own body.flowId', async () => {
+  describe('POST /internal/conversations/window — run-binding via body.flowRunId', () => {
+    it('403 flow_mismatch when the run does not own body.flowId', async () => {
       const path = '/internal/conversations/window';
-      const body = { sessionId: 'window-mismatch-session', flowId: flowBId, n: 10, order: 'ASC' as const };
+      // flowRunAId's run owns flowAId, not flowBId supplied in the body.
+      const body = { sessionId: 'window-mismatch-session', flowId: flowBId, flowRunId: flowRunAId, n: 10, order: 'ASC' as const };
 
       await request(httpServer(app))
         .post(path)
         .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
-        // flowRunAId's run owns flowAId, not flowBId supplied in the body.
-        .set('x-kf-run-id', flowRunAId)
         .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path, body))
         .send(body)
         .expect(403);
     });
 
-    it('succeeds when the header run DOES own body.flowId (matching run-binding)', async () => {
+    it('succeeds when the run DOES own body.flowId (matching run-binding)', async () => {
       const path = '/internal/conversations/window';
-      const body = { sessionId: 'window-match-session', flowId: flowAId, n: 10, order: 'ASC' as const };
+      const body = { sessionId: 'window-match-session', flowId: flowAId, flowRunId: flowRunAId, n: 10, order: 'ASC' as const };
 
       await request(httpServer(app))
         .post(path)
         .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
-        .set('x-kf-run-id', flowRunAId)
         .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path, body))
         .send(body)
         .expect(201);
     });
-  });
 
-  describe('POST /internal/conversations/summary — X-KF-Run-Id mismatch', () => {
-    it('403 org_mismatch when the header run belongs to a different org than the conversation', async () => {
-      const path = '/internal/conversations/summary';
-      const body = { conversationId: conversationBId, summary: 'cross-org summary attempt', summarizedThroughSeq: 1 };
+    it('400 when flowRunId is absent (now a required field)', async () => {
+      const path = '/internal/conversations/window';
+      const body = { sessionId: 'window-no-run-session', flowId: flowAId, n: 10, order: 'ASC' as const };
 
       await request(httpServer(app))
         .post(path)
         .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
-        // flowRunAId belongs to org A; conversationBId belongs to org B.
-        .set('x-kf-run-id', flowRunAId)
+        .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path, body))
+        .send(body)
+        .expect(400);
+    });
+
+    it('404 when flowRunId does not exist', async () => {
+      const path = '/internal/conversations/window';
+      const body = { sessionId: 'window-unknown-run-session', flowId: flowAId, flowRunId: '00000000-0000-4000-8000-0000000000aa', n: 10, order: 'ASC' as const };
+
+      await request(httpServer(app))
+        .post(path)
+        .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
+        .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path, body))
+        .send(body)
+        .expect(404);
+    });
+  });
+
+  describe('POST /internal/conversations/summary — run-binding via body.flowRunId', () => {
+    it('403 org_mismatch when the run belongs to a different org than the conversation', async () => {
+      const path = '/internal/conversations/summary';
+      // flowRunAId belongs to org A; conversationBId belongs to org B.
+      const body = { conversationId: conversationBId, flowRunId: flowRunAId, summary: 'cross-org summary attempt', summarizedThroughSeq: 1 };
+
+      await request(httpServer(app))
+        .post(path)
+        .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
         .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path, body))
         .send(body)
         .expect(403);
     });
 
-    it('succeeds when the header run belongs to the SAME org as the conversation (matching run-binding)', async () => {
+    it('succeeds when the run belongs to the SAME org as the conversation (matching run-binding)', async () => {
       const path = '/internal/conversations/summary';
-      const body = { conversationId: conversationBId, summary: 'same-org summary', summarizedThroughSeq: 1 };
+      const body = { conversationId: conversationBId, flowRunId: flowRunBId, summary: 'same-org summary', summarizedThroughSeq: 1 };
 
       await request(httpServer(app))
         .post(path)
         .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
-        .set('x-kf-run-id', flowRunBId)
         .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path, body))
         .send(body)
         .expect(201);
@@ -516,6 +532,18 @@ describe('ConversationInternalController — run-binding (e2e, SVC-TEST-009)', (
         select: { conversationId: true, summary: true },
       });
       expect(convoRow?.summary).toBe('same-org summary');
+    });
+
+    it('400 when flowRunId is absent (now a required field)', async () => {
+      const path = '/internal/conversations/summary';
+      const body = { conversationId: conversationBId, summary: 'no-run summary', summarizedThroughSeq: 1 };
+
+      await request(httpServer(app))
+        .post(path)
+        .set('Authorization', `Bearer ${INTERNAL_TOKEN}`)
+        .set(internalHmacHeaders(INTERNAL_TOKEN, 'POST', path, body))
+        .send(body)
+        .expect(400);
     });
   });
 });
