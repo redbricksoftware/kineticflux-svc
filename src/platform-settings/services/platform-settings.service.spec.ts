@@ -151,5 +151,38 @@ describe('PlatformSettingsService', () => {
       expect(readRepo.find).toHaveBeenCalledTimes(1);
       expect(writeRepo.createQueryBuilder).not.toHaveBeenCalled();
     });
+
+    // SVC-SEC-006: secret-designated values must be masked in the list projection.
+    it('masks the value when the key semantically names a credential', async () => {
+      const rows: Partial<PlatformSetting>[] = [{ key: 'openai_api_key', value: 'super-secret-value' }];
+      (readRepo.find as jest.Mock).mockResolvedValue(rows);
+
+      const result = await svc.list();
+
+      expect(result[0].value).toBe('[hidden]');
+      expect(JSON.stringify(result)).not.toContain('super-secret-value');
+    });
+
+    it('masks the value when the stored value is secret-shaped even for a benign key', async () => {
+      const rows: Partial<PlatformSetting>[] = [{ key: 'some_config', value: 'sk_live_abcdefghijklmnopqrstuvwxyz0123456789' }];
+      (readRepo.find as jest.Mock).mockResolvedValue(rows);
+
+      const result = await svc.list();
+
+      expect(result[0].value).toBe('[hidden]');
+      expect(JSON.stringify(result)).not.toContain('sk_live_abcdefghijklmnopqrstuvwxyz0123456789');
+    });
+
+    it('leaves non-secret values untouched (feature flags / retention ints)', async () => {
+      const rows: Partial<PlatformSetting>[] = [
+        { key: 'maintenance_mode', value: 'false' },
+        { key: 'vertex_payload_retention_days', value: '30' },
+      ];
+      (readRepo.find as jest.Mock).mockResolvedValue(rows);
+
+      const result = await svc.list();
+
+      expect(result).toEqual(rows);
+    });
   });
 });
