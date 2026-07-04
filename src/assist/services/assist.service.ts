@@ -433,6 +433,24 @@ export class AssistService {
   }
 
   /**
+   * Pre-stream existence check for the messages controller: called BEFORE any
+   * SSE header is flushed so an unresolvable conversationId surfaces as a real
+   * HTTP 404, not a 2xx SSE error frame. Reads the WRITER repo (not
+   * convRepoRead) — deliberately the same source sendOrgUserMessage's own
+   * internal check uses, so a conversation created moments ago can never be a
+   * false-404 here due to read-replica lag. sendOrgUserMessage's internal
+   * lookup stays in place as a second line of defense against the (vanishingly
+   * rare) race where the row is deleted between this check and the stream.
+   */
+  async assertOrgConversationSendable(orgId: string, actorUserId: string, conversationId: string): Promise<void> {
+    const conv = await this.convRepo.findOne({
+      where: { id: conversationId, organizationId: orgId, ownerUserId: actorUserId, kind: AssistConversationKindENUM.ORG, archived: false, deletedAt: IsNull() },
+      select: { id: true },
+    });
+    if (!conv) throw new NotFoundException('Conversation not found.');
+  }
+
+  /**
    * SVC-PERF-005: bounded history load for the TURN paths (sendUserMessage /
    * sendOrgUserMessage). The fetched rows here are consumed ONLY by
    * AssistCompactionService.maybeCompact, which itself only ever reads

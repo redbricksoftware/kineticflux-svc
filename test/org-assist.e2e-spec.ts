@@ -606,7 +606,7 @@ describe('Org Assist (e2e + integration) — O4 + conversation history', () => {
       expect(userMessages).toHaveLength(2);
     });
 
-    it('POST with a foreign conversationId does not append and does not succeed', async () => {
+    it('POST with a foreign conversationId 404s before the stream opens, with no SSE frames and no rows appended', async () => {
       const { orgId, token } = await seedWithAdmin();
       const otherActor = await bootstrapTestUser(ds, orgId, jwt, [], RoleENUM.ADMIN);
       seededUsers.push(otherActor);
@@ -614,14 +614,11 @@ describe('Org Assist (e2e + integration) — O4 + conversation history', () => {
 
       const res = await request(httpServer(app)).post(`/organizations/${orgId}/assist/messages`).set('Authorization', `Bearer ${token}`).send({ text: 'hi', conversationId: foreignConv.id });
 
-      // NOTE (see task-5 report): the controller flushes SSE headers before
-      // AssistService validates conversationId ownership, so a "not found"
-      // here surfaces as a 2xx SSE `error` frame (generic dispatch_error) —
-      // never a real HTTP 404. Asserting the ACTUAL wire behavior, not the
-      // originally-planned one, so this suite doesn't lie.
-      expect(res.status).toBe(201);
-      expect(res.text).toContain('event: error');
-      expect(res.text).toContain('"dispatch_error"');
+      // Fix round 1: assertOrgConversationSendable runs BEFORE res.flushHeaders(),
+      // so this is a genuine HTTP 404 with a plain JSON body — no SSE stream ever opens.
+      expect(res.status).toBe(404);
+      expect(res.text).not.toContain('event: error');
+      expect(res.headers['content-type']).not.toContain('text/event-stream');
 
       const messages = await ds.getRepository(AssistMessage).find({ where: { conversationId: foreignConv.id } });
       expect(messages).toHaveLength(0);
@@ -635,12 +632,11 @@ describe('Org Assist (e2e + integration) — O4 + conversation history', () => {
         .set('Authorization', `Bearer ${token}`)
         .send({ formSubmission: { callId: 'orphan-call', values: { __confirmation: true, confirmed: true } } });
 
-      // Same gap as above: AssistService throws BadRequestException, but SSE
-      // headers are already flushed by then, so it surfaces as a 2xx SSE
-      // error frame rather than an HTTP 400.
-      expect(res.status).toBe(201);
-      expect(res.text).toContain('event: error');
-      expect(res.text).toContain('"dispatch_error"');
+      // Fix round 1: the controller rejects this BEFORE res.flushHeaders() —
+      // a real HTTP 400, no SSE stream ever opens.
+      expect(res.status).toBe(400);
+      expect(res.text).not.toContain('event: error');
+      expect(res.headers['content-type']).not.toContain('text/event-stream');
 
       const anyOrgConv = await ds.getRepository(AssistConversation).count({ where: { organizationId: orgId, kind: AssistConversationKindENUM.ORG } });
       expect(anyOrgConv).toBe(0);

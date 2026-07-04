@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Body, Controller, Delete, Get, HttpCode, Logger, Param, ParseUUIDPipe, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, HttpCode, Logger, Param, ParseUUIDPipe, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiBody, ApiBearerAuth, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProduces, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
@@ -78,7 +78,7 @@ export class OrgAssistController {
       '',
       'Each SSE frame is an `AssistStreamEvent` JSON object emitted as `data: <json>\\n\\n`. The `type` field discriminates the variant. Requires FLOW_READ in the route org. Org-scoped by `orgId`.',
       '',
-      'Body may carry `conversationId` to append to an existing conversation; absent → a new conversation is lazily created (its id arrives in the first `conversation-meta` frame).',
+      'Body may carry `conversationId` to append to an existing conversation; absent → a new conversation is lazily created (its id arrives in the first `conversation-meta` frame). A `conversationId` that is not the caller\'s own, non-deleted ORG conversation returns 404 before the stream opens; a `formSubmission` without `conversationId` returns 400 (it can only resume an existing conversation, never create one).',
     ].join('\n'),
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Organization id.' })
@@ -92,10 +92,23 @@ export class OrgAssistController {
       },
     },
   })
-  @ApiBadRequestResponse({ description: 'Body validation failed (e.g., neither or both of text/formSubmission supplied).' })
+  @ApiBadRequestResponse({ description: 'Body validation failed (e.g., neither or both of text/formSubmission supplied, or formSubmission supplied without conversationId).' })
+  @ApiNotFoundResponse({ description: 'conversationId does not resolve to one of the caller\'s own, non-deleted ORG conversations.' })
   async messages(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: StartAssistMessageDTO, @CurrentUser() user: RequestUser, @Req() req: Request, @Res() res: Response): Promise<void> {
     const turnId = randomUUID().replaceAll('-', '').slice(0, 8);
     this.logger.log(`[${turnId}] messages: start orgId=${orgId} user=${user.sub} kind=${body.text ? 'text' : body.formSubmission ? 'formSubmission' : 'unknown'}`);
+    // Validate BEFORE any SSE header is sent: once res.flushHeaders() commits
+    // the response, a thrown exception can only surface as an in-stream
+    // `error` frame (still 2xx) — never a real HTTP status. A formSubmission
+    // never lazily creates a conversation (it always resumes one), and a
+    // conversationId that doesn't resolve to the caller's own conversation
+    // must 404 here so the web client's onopen-4xx handling actually fires.
+    if (body.formSubmission && !body.conversationId) {
+      throw new BadRequestException('formSubmission requires conversationId.');
+    }
+    if (body.conversationId) {
+      await this.assist.assertOrgConversationSendable(orgId, user.sub, body.conversationId);
+    }
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');

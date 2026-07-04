@@ -4150,6 +4150,42 @@ describe('AssistService — org conversation list/get/delete (Task 3)', () => {
       await expect(svc.deleteOrgConversation('org-1', 'user-1', 'c-1')).rejects.toThrow(NotFoundException);
     });
   });
+
+  // Fix round 1 (2026-07-04): pre-stream 404/400 validation on POST /messages.
+  // assertOrgConversationSendable is the controller's pre-flushHeaders existence
+  // check — reads the WRITER repo (same predicate as sendOrgUserMessage's own
+  // internal lookup) so a conversation created moments ago can't be a
+  // false-404 due to read-replica lag.
+  describe('assertOrgConversationSendable', () => {
+    it("resolves without throwing for the caller's own, non-deleted, non-archived ORG conversation", async () => {
+      const svc = buildSvc();
+      repos.conversations.push(makeConvFixture({ id: 'c-1' }));
+      await expect(svc.assertOrgConversationSendable('org-1', 'user-1', 'c-1')).resolves.toBeUndefined();
+    });
+
+    it('throws NotFoundException for a foreign-owner row', async () => {
+      const svc = buildSvc();
+      repos.conversations.push(makeConvFixture({ id: 'c-1', ownerUserId: 'user-2' }));
+      await expect(svc.assertOrgConversationSendable('org-1', 'user-1', 'c-1')).rejects.toThrow(NotFoundException);
+    });
+
+    it('throws NotFoundException for a soft-deleted row', async () => {
+      const svc = buildSvc();
+      repos.conversations.push(makeConvFixture({ id: 'c-1', deletedAt: new Date('2026-07-01T00:00:00.000Z') }));
+      await expect(svc.assertOrgConversationSendable('org-1', 'user-1', 'c-1')).rejects.toThrow(NotFoundException);
+    });
+
+    it('throws NotFoundException for an archived row', async () => {
+      const svc = buildSvc();
+      repos.conversations.push(makeConvFixture({ id: 'c-1', archived: true }));
+      await expect(svc.assertOrgConversationSendable('org-1', 'user-1', 'c-1')).rejects.toThrow(NotFoundException);
+    });
+
+    it('throws NotFoundException for a missing row', async () => {
+      const svc = buildSvc();
+      await expect(svc.assertOrgConversationSendable('org-1', 'user-1', 'does-not-exist')).rejects.toThrow(NotFoundException);
+    });
+  });
 });
 
 // ─── SVC-PERF-005: bounded per-turn history load ─────────────────────────────

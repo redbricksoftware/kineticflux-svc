@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Reflector } from '@nestjs/core';
 import type { Request, Response } from 'express';
@@ -214,5 +215,96 @@ describe('OrgAssistController — messages client-disconnect', () => {
     const writtenPayload = fakeRes.written.join('');
     expect(writtenPayload).toContain('"code":"dispatch_error"');
     expect(writtenPayload).not.toContain('some internal detail');
+  });
+});
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Fix round 1 (2026-07-04): pre-stream 404/400 validation. These must throw
+// BEFORE res.flushHeaders()/sendOrgUserMessage() run, so Nest's ordinary
+// exception layer returns a real HTTP 404/400 — not a 2xx SSE error frame.
+// ──────────────────────────────────────────────────────────────────────────────
+describe('OrgAssistController — messages pre-stream validation', () => {
+  let controller: OrgAssistController;
+  let assistService: jest.Mocked<Pick<AssistService, 'sendOrgUserMessage' | 'assertOrgConversationSendable'>>;
+
+  beforeEach(async () => {
+    assistService = {
+      sendOrgUserMessage: jest.fn().mockResolvedValue(undefined),
+      assertOrgConversationSendable: jest.fn().mockResolvedValue(undefined),
+    };
+
+    const module: TestingModule = await Test.createTestingModule({
+      controllers: [OrgAssistController],
+      providers: [{ provide: AssistService, useValue: assistService }, Reflector],
+    }).compile();
+
+    controller = module.get(OrgAssistController);
+  });
+
+  function makeFakeRes() {
+    const written: string[] = [];
+    return {
+      setHeader: jest.fn(),
+      flushHeaders: jest.fn(),
+      write: (s: string) => {
+        written.push(s);
+      },
+      end: jest.fn(),
+      get written() {
+        return written;
+      },
+    };
+  }
+
+  const user = { sub: 'user-1', organizationId: 'org-1' } as unknown as RequestUser;
+  const fakeReq = () => new EventEmitter() as NodeJS.EventEmitter & { on: (event: string, handler: () => void) => void };
+
+  it('formSubmission without conversationId throws BadRequestException before any header is flushed', async () => {
+    const fakeRes = makeFakeRes();
+
+    await expect(controller.messages('org-abc', { formSubmission: { callId: 'c1', values: {} } }, user, fakeReq() as unknown as Request, fakeRes as unknown as Response)).rejects.toThrow(BadRequestException);
+
+    expect(fakeRes.flushHeaders).not.toHaveBeenCalled();
+    expect(fakeRes.setHeader).not.toHaveBeenCalled();
+    expect(assistService.assertOrgConversationSendable).not.toHaveBeenCalled();
+    expect(assistService.sendOrgUserMessage).not.toHaveBeenCalled();
+  });
+
+  it('a conversationId in the body is validated via assertOrgConversationSendable BEFORE headers are flushed', async () => {
+    const fakeRes = makeFakeRes();
+    const callOrder: string[] = [];
+    assistService.assertOrgConversationSendable.mockImplementation(async () => {
+      callOrder.push('assert');
+    });
+    (fakeRes.flushHeaders as jest.Mock).mockImplementation(() => callOrder.push('flush'));
+    assistService.sendOrgUserMessage.mockImplementation(async () => {
+      callOrder.push('send');
+    });
+
+    await controller.messages('org-abc', { text: 'hi', conversationId: 'conv-1' }, user, fakeReq() as unknown as Request, fakeRes as unknown as Response);
+
+    expect(assistService.assertOrgConversationSendable).toHaveBeenCalledWith('org-abc', 'user-1', 'conv-1');
+    expect(callOrder).toEqual(['assert', 'flush', 'send']);
+  });
+
+  it('a conversationId that fails assertOrgConversationSendable (NotFoundException) propagates BEFORE any header is flushed', async () => {
+    const fakeRes = makeFakeRes();
+    assistService.assertOrgConversationSendable.mockRejectedValue(new NotFoundException('Conversation not found.'));
+
+    await expect(controller.messages('org-abc', { text: 'hi', conversationId: 'does-not-exist' }, user, fakeReq() as unknown as Request, fakeRes as unknown as Response)).rejects.toThrow(NotFoundException);
+
+    expect(fakeRes.flushHeaders).not.toHaveBeenCalled();
+    expect(fakeRes.setHeader).not.toHaveBeenCalled();
+    expect(assistService.sendOrgUserMessage).not.toHaveBeenCalled();
+  });
+
+  it('a text-only body with no conversationId (lazy create) skips the pre-check and streams normally', async () => {
+    const fakeRes = makeFakeRes();
+
+    await controller.messages('org-abc', { text: 'hi' }, user, fakeReq() as unknown as Request, fakeRes as unknown as Response);
+
+    expect(assistService.assertOrgConversationSendable).not.toHaveBeenCalled();
+    expect(fakeRes.flushHeaders).toHaveBeenCalled();
+    expect(assistService.sendOrgUserMessage).toHaveBeenCalledTimes(1);
   });
 });
