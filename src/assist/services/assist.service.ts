@@ -1,6 +1,6 @@
-import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { MoreThanOrEqual, Repository } from 'typeorm';
+import { IsNull, MoreThanOrEqual, Repository } from 'typeorm';
 import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import {
@@ -16,6 +16,7 @@ import {
   AssistStreamEvent,
   AssistToolNameENUM,
   FlowGraph,
+  ListOrgAssistConversationsResponseDTO,
   PermissionENUM,
   StartAssistMessageDTO,
   UserPermissionEntryDTO,
@@ -444,6 +445,73 @@ export class AssistService {
     }
     const fresh = await this.createOrgConversation(orgId, actorUserId);
     return this.toConversationDTO(fresh, []);
+  }
+
+  private encodeConversationCursor(c: AssistConversation): string {
+    const u = c.updatedAt instanceof Date ? c.updatedAt.toISOString() : String(c.updatedAt);
+    return Buffer.from(JSON.stringify({ u, id: c.id }), 'utf8').toString('base64url');
+  }
+
+  private parseConversationCursor(cursor: string): { updatedAt: string; id: string } {
+    try {
+      const parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as { u?: unknown; id?: unknown };
+      if (typeof parsed.u !== 'string' || typeof parsed.id !== 'string') throw new Error('bad shape');
+      return { updatedAt: parsed.u, id: parsed.id };
+    } catch {
+      throw new BadRequestException('Invalid cursor.');
+    }
+  }
+
+  /** History pane list: the requester's own ORG conversations, newest-activity first, keyset-paginated. */
+  async listOrgConversations(orgId: string, actorUserId: string, cursor?: string, limit = 30): Promise<ListOrgAssistConversationsResponseDTO> {
+    const take = Math.min(Math.max(Math.trunc(limit), 1), 100);
+    const qb = this.convRepoRead
+      .createQueryBuilder('c')
+      .where('c."organizationId" = :orgId', { orgId })
+      .andWhere('c."ownerUserId" = :actorUserId', { actorUserId })
+      .andWhere('c.kind = :kind', { kind: AssistConversationKindENUM.ORG })
+      .andWhere('c.archived = false')
+      .andWhere('c."deletedAt" IS NULL')
+      .orderBy('c."updatedAt"', 'DESC')
+      .addOrderBy('c.id', 'DESC')
+      .take(take + 1);
+    if (cursor) {
+      const k = this.parseConversationCursor(cursor);
+      qb.andWhere('(c."updatedAt", c.id) < (:cu::timestamptz, :cid::uuid)', { cu: k.updatedAt, cid: k.id });
+    }
+    const rows = await qb.getMany();
+    const page = rows.slice(0, take);
+    return {
+      items: page.map((c) => ({
+        id: c.id,
+        title: c.title,
+        updatedAt: c.updatedAt instanceof Date ? c.updatedAt.toISOString() : String(c.updatedAt),
+      })),
+      nextCursor: rows.length > take ? this.encodeConversationCursor(page.at(-1)!) : null,
+    };
+  }
+
+  /** Resume/read a specific ORG conversation. Owner-scoped; deleted/archived/foreign → 404. */
+  async getOrgConversationById(orgId: string, actorUserId: string, conversationId: string): Promise<AssistConversationDTO> {
+    const conv = await this.convRepoRead.findOne({
+      where: { id: conversationId, organizationId: orgId, ownerUserId: actorUserId, kind: AssistConversationKindENUM.ORG, archived: false, deletedAt: IsNull() },
+    });
+    if (!conv) throw new NotFoundException('Conversation not found.');
+    const msgs = await this.msgRepoRead.find({
+      where: { conversationId: conv.id, organizationId: orgId },
+      order: { createdAt: 'ASC' },
+    });
+    return this.toConversationDTO(conv, msgs);
+  }
+
+  /** Soft delete (history pane). Cost/audit rows survive; row never surfaces again. */
+  async deleteOrgConversation(orgId: string, actorUserId: string, conversationId: string): Promise<void> {
+    const conv = await this.convRepo.findOne({
+      where: { id: conversationId, organizationId: orgId, ownerUserId: actorUserId, kind: AssistConversationKindENUM.ORG, archived: false, deletedAt: IsNull() },
+    });
+    if (!conv) throw new NotFoundException('Conversation not found.');
+    await this.convRepo.update({ id: conv.id, organizationId: orgId }, { deletedAt: new Date() });
+    this.events.emit(ASSIST_EVENTS.CONVERSATION_DELETED, { conversationId: conv.id, organizationId: orgId, actorUserId });
   }
 
   /**

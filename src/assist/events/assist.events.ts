@@ -11,6 +11,8 @@ export const ASSIST_EVENTS = {
   // graph, but only one is the user undoing the prior turn).
   FLOW_REVERTED: 'assist.flow.reverted',
   SECRET_CREATED_FROM_FORM: 'assist.secret.created_from_form',
+  CONVERSATION_DELETED: 'assist.conversation.deleted',
+  CONVERSATION_TITLED: 'assist.conversation.titled',
 } as const;
 
 export type AssistEventName = (typeof ASSIST_EVENTS)[keyof typeof ASSIST_EVENTS];

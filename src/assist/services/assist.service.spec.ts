@@ -1,12 +1,12 @@
 import { jest as jestEsm } from '@jest/globals';
-import { ConflictException, ForbiddenException, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { z } from 'zod';
 import type Anthropic from '@anthropic-ai/sdk';
 import { AssistMessageRoleENUM, AssistProviderENUM, AssistToolNameENUM, InputTypeENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import type { AssistOrgConfig, UserPermissionEntryDTO } from '@kineticflux/shared-dto';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 import type { Repository } from 'typeorm';
-import { FindOperator } from 'typeorm';
+import { FindOperator, IsNull } from 'typeorm';
 import type { AssistService as AssistServiceType } from './assist.service.js';
 import type { ResolvedAssistConfig } from '../../assist-config/services/assist-config.service.js';
 import type { AssistUserConfigService } from '../../assist-config/services/assist-user-config.service.js';
@@ -185,6 +185,10 @@ interface ConvRow {
   createdByUserId: string;
   greeted: boolean;
   archived: boolean;
+  // Task 3: list-pane label + soft delete. Undefined on every pre-existing
+  // fixture (no test seeds them), matching summarizedThroughMessageId below.
+  title?: string | null;
+  deletedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
   // SVC-PERF-005: the compaction summary pointer. Undefined on every existing
@@ -219,6 +223,9 @@ function fakeRepoFactory() {
       // MoreThanOrEqual(createdAt) operator instead of a plain value.
       if (v instanceof FindOperator) {
         if (v.type === 'moreThanOrEqual') return (row[k] as Date).getTime() >= (v.value as Date).getTime();
+        // Task 3: getOrgConversationById/deleteOrgConversation scope on
+        // `deletedAt: IsNull()` — matches rows where the column is null/unset.
+        if (v.type === 'isNull') return row[k] === null || row[k] === undefined;
         return false;
       }
       return row[k] === v;
@@ -244,11 +251,19 @@ function fakeRepoFactory() {
         createdByUserId: row.createdByUserId ?? '',
         greeted: row.greeted ?? false,
         archived: row.archived ?? false,
+        title: row.title ?? null,
+        deletedAt: row.deletedAt ?? null,
         createdAt: new Date(),
         updatedAt: new Date(),
       };
       conversations.push(created);
       return Promise.resolve(created);
+    },
+    // Task 3: deleteOrgConversation's soft delete (`update({id, organizationId}, {deletedAt})`).
+    update: (where: { id: string; organizationId?: string }, partial: Partial<ConvRow>) => {
+      const row = conversations.find((c) => matchWhere(c as unknown as Record<string, unknown>, where));
+      if (row) Object.assign(row, partial);
+      return Promise.resolve({ affected: row ? 1 : 0 });
     },
     find: (opts: { where: Record<string, unknown>; order?: unknown }) => Promise.resolve(conversations.filter((c) => matchWhere(c as unknown as Record<string, unknown>, opts.where))),
   };
@@ -3789,6 +3804,253 @@ describe('AssistService — org surface (O4)', () => {
       await svc.sendOrgUserMessage('org-1', 'user-1', { text: 'status?' }, sink);
       const usageEvent = sink.events.find((e) => e.type === 'usage');
       expect(usageEvent).toMatchObject({ type: 'usage', inputTokens: 20, outputTokens: 6 });
+    });
+  });
+});
+
+// ─── Task 3: org conversation list/get/delete (keyset pagination + soft delete) ─
+//
+// listOrgConversations builds a raw createQueryBuilder query (Postgres-specific
+// composite keyset predicate `(updatedAt, id) < (:cu, :cid)`), so it's tested the
+// same way the codebase's other keyset-cursor list queries are (see
+// platformRuns.service.spec.ts): assert the exact predicate/order/params sent to
+// the builder, and feed getMany() a fixture standing in for what the DB would
+// already have filtered+sorted+limited. getOrgConversationById/deleteOrgConversation
+// use plain findOne/update, so they reuse the file's in-memory fakeRepoFactory for
+// genuine org/owner/kind/archived/deletedAt scoping behavior.
+
+interface ConvQbMock {
+  where: jest.Mock;
+  andWhere: jest.Mock;
+  orderBy: jest.Mock;
+  addOrderBy: jest.Mock;
+  take: jest.Mock;
+  getMany: jest.Mock;
+}
+
+function buildConvQb(rows: ConvRow[]): ConvQbMock {
+  return {
+    where: jest.fn().mockReturnThis(),
+    andWhere: jest.fn().mockReturnThis(),
+    orderBy: jest.fn().mockReturnThis(),
+    addOrderBy: jest.fn().mockReturnThis(),
+    take: jest.fn().mockReturnThis(),
+    getMany: jest.fn().mockResolvedValue(rows),
+  };
+}
+
+function makeConvFixture(overrides: Partial<ConvRow> = {}): ConvRow {
+  return {
+    id: 'c-1',
+    organizationId: 'org-1',
+    kind: 'ORG',
+    flowId: null,
+    ownerUserId: 'user-1',
+    createdByUserId: 'user-1',
+    greeted: true,
+    archived: false,
+    title: 'My chat',
+    deletedAt: null,
+    createdAt: new Date('2026-07-01T00:00:00.000Z'),
+    updatedAt: new Date('2026-07-01T00:00:00.000Z'),
+    ...overrides,
+  };
+}
+
+describe('AssistService — org conversation list/get/delete (Task 3)', () => {
+  let repos: ReturnType<typeof fakeRepoFactory>;
+  const events: Array<{ name: string; payload: unknown }> = [];
+  const eventEmitter = {
+    emit: (name: string, payload: unknown) => {
+      events.push({ name, payload });
+      return true;
+    },
+  };
+
+  function buildSvc(): AssistServiceType {
+    return new AssistService(
+      repos.conv as unknown as Repository<AssistConversation>, // convRepo (writer) — deleteOrgConversation's findOne/update go through this
+      repos.conv as unknown as Repository<AssistConversation>, // convRepoRead — listOrgConversations/getOrgConversationById read through this
+      repos.msg as unknown as Repository<AssistMessage>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      eventEmitter as unknown as KFEventEmitterV2,
+      {} as unknown as CostCalculatorService,
+      {} as unknown as CanvasSummaryService,
+      fakeFlowTemplateContext(),
+      {} as unknown as AssistStreamService,
+      fakeFlowsService(),
+      fakeTemplatesService(),
+      {} as unknown as SecretRefsServiceP,
+      {} as unknown as ComponentsServiceP,
+      {} as unknown as ComponentAIMetadataServiceP,
+      {} as unknown as ConnectorInstanceServiceP,
+      defaultOkUserResolver,
+      {} as unknown as ConnectorRegistryServiceP,
+      null as unknown as BudgetGate,
+      null as unknown as UserService,
+      null as unknown as RunsEnqueueService,
+      null as unknown as RunsQueryService,
+      null as unknown as RunsRerunService,
+      null as unknown as RunsCancelService,
+      null as unknown as RunInspectorService,
+      fakeAssistUndoService(),
+      fakeAssistCompaction(),
+      nullOrgConfigRead,
+    );
+  }
+
+  function mockConvQb(rows: ConvRow[]): ConvQbMock {
+    const qb = buildConvQb(rows);
+    (repos.conv as unknown as { createQueryBuilder: jest.Mock }).createQueryBuilder = jest.fn().mockReturnValue(qb);
+    return qb;
+  }
+
+  beforeEach(() => {
+    repos = fakeRepoFactory();
+    events.length = 0;
+  });
+
+  describe('listOrgConversations', () => {
+    it('scopes the query to org + owner + kind=ORG + archived=false + deletedAt IS NULL, ordered updatedAt DESC, id DESC', async () => {
+      const svc = buildSvc();
+      const qb = mockConvQb([]);
+      await svc.listOrgConversations('org-1', 'user-1');
+      expect((repos.conv as unknown as { createQueryBuilder: jest.Mock }).createQueryBuilder).toHaveBeenCalledWith('c');
+      expect(qb.where).toHaveBeenCalledWith('c."organizationId" = :orgId', { orgId: 'org-1' });
+      expect(qb.andWhere).toHaveBeenCalledWith('c."ownerUserId" = :actorUserId', { actorUserId: 'user-1' });
+      expect(qb.andWhere).toHaveBeenCalledWith('c.kind = :kind', { kind: 'ORG' });
+      expect(qb.andWhere).toHaveBeenCalledWith('c.archived = false');
+      expect(qb.andWhere).toHaveBeenCalledWith('c."deletedAt" IS NULL');
+      expect(qb.orderBy).toHaveBeenCalledWith('c."updatedAt"', 'DESC');
+      expect(qb.addOrderBy).toHaveBeenCalledWith('c.id', 'DESC');
+      // Default limit=30 → take(31) (limit+1, to detect a next page).
+      expect(qb.take).toHaveBeenCalledWith(31);
+    });
+
+    it('maps rows to {id, title, updatedAt} with no extra fields', async () => {
+      const svc = buildSvc();
+      mockConvQb([makeConvFixture({ id: 'c-1', title: 'My chat', updatedAt: new Date('2026-07-01T10:00:00.000Z') })]);
+      const result = await svc.listOrgConversations('org-1', 'user-1');
+      expect(result.items).toEqual([{ id: 'c-1', title: 'My chat', updatedAt: '2026-07-01T10:00:00.000Z' }]);
+      expect(result.nextCursor).toBeNull();
+    });
+
+    it('returns nextCursor + slices to `limit` when more than `limit` rows come back', async () => {
+      const svc = buildSvc();
+      const rows = [
+        makeConvFixture({ id: 'c-3', updatedAt: new Date('2026-07-03T00:00:00.000Z') }),
+        makeConvFixture({ id: 'c-2', updatedAt: new Date('2026-07-02T00:00:00.000Z') }),
+        makeConvFixture({ id: 'c-1', updatedAt: new Date('2026-07-01T00:00:00.000Z') }),
+      ];
+      const qb = mockConvQb(rows); // limit=2 → take(3); 3 rows back means there IS a next page
+      const result = await svc.listOrgConversations('org-1', 'user-1', undefined, 2);
+      expect(qb.take).toHaveBeenCalledWith(3);
+      expect(result.items.map((i) => i.id)).toEqual(['c-3', 'c-2']);
+      expect(result.nextCursor).not.toBeNull();
+    });
+
+    it('returns null nextCursor when rows.length <= limit', async () => {
+      const svc = buildSvc();
+      const rows = [makeConvFixture({ id: 'c-2', updatedAt: new Date('2026-07-02T00:00:00.000Z') }), makeConvFixture({ id: 'c-1', updatedAt: new Date('2026-07-01T00:00:00.000Z') })];
+      mockConvQb(rows);
+      const result = await svc.listOrgConversations('org-1', 'user-1', undefined, 2);
+      expect(result.items).toHaveLength(2);
+      expect(result.nextCursor).toBeNull();
+    });
+
+    it('a returned cursor round-trips: the second call applies the keyset predicate with matching params', async () => {
+      const svc = buildSvc();
+      const rows = [
+        makeConvFixture({ id: 'c-3', updatedAt: new Date('2026-07-03T00:00:00.000Z') }),
+        makeConvFixture({ id: 'c-2', updatedAt: new Date('2026-07-02T00:00:00.000Z') }),
+        makeConvFixture({ id: 'c-1', updatedAt: new Date('2026-07-01T00:00:00.000Z') }),
+      ];
+      mockConvQb(rows);
+      const first = await svc.listOrgConversations('org-1', 'user-1', undefined, 2);
+      expect(first.nextCursor).not.toBeNull();
+
+      const secondQb = mockConvQb([]);
+      await svc.listOrgConversations('org-1', 'user-1', first.nextCursor!, 2);
+      expect(secondQb.andWhere).toHaveBeenCalledWith('(c."updatedAt", c.id) < (:cu::timestamptz, :cid::uuid)', {
+        cu: '2026-07-02T00:00:00.000Z',
+        cid: 'c-2',
+      });
+    });
+
+    it('throws BadRequestException for a malformed cursor', async () => {
+      const svc = buildSvc();
+      mockConvQb([]);
+      await expect(svc.listOrgConversations('org-1', 'user-1', 'not-valid-base64url')).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  describe('getOrgConversationById', () => {
+    it('returns the DTO (including title) with its messages, oldest first', async () => {
+      const svc = buildSvc();
+      repos.conversations.push(makeConvFixture({ id: 'c-1', title: 'My chat' }));
+      repos.messages.push(
+        { id: 'm-2', conversationId: 'c-1', organizationId: 'org-1', role: AssistMessageRoleENUM.ASSISTANT, blocks: [], createdAt: new Date('2026-07-01T00:01:00.000Z'), inputTokens: null, outputTokens: null, costUsd: null, modelId: null },
+        { id: 'm-1', conversationId: 'c-1', organizationId: 'org-1', role: AssistMessageRoleENUM.USER, blocks: [], createdAt: new Date('2026-07-01T00:00:00.000Z'), inputTokens: null, outputTokens: null, costUsd: null, modelId: null },
+      );
+      const dto = await svc.getOrgConversationById('org-1', 'user-1', 'c-1');
+      expect(dto.id).toBe('c-1');
+      expect(dto.title).toBe('My chat');
+      expect(dto.messages.map((m) => m.id)).toEqual(['m-1', 'm-2']);
+    });
+
+    it('throws NotFoundException when the conversation is owned by a different user', async () => {
+      const svc = buildSvc();
+      repos.conversations.push(makeConvFixture({ id: 'c-1', ownerUserId: 'user-2' }));
+      await expect(svc.getOrgConversationById('org-1', 'user-1', 'c-1')).rejects.toThrow(NotFoundException);
+    });
+
+    it('throws NotFoundException when the conversation has been soft-deleted', async () => {
+      const svc = buildSvc();
+      repos.conversations.push(makeConvFixture({ id: 'c-1', deletedAt: new Date('2026-07-01T00:00:00.000Z') }));
+      await expect(svc.getOrgConversationById('org-1', 'user-1', 'c-1')).rejects.toThrow(NotFoundException);
+    });
+
+    it('throws NotFoundException when no conversation with that id exists', async () => {
+      const svc = buildSvc();
+      await expect(svc.getOrgConversationById('org-1', 'user-1', 'does-not-exist')).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  describe('deleteOrgConversation', () => {
+    it('soft-deletes via update({id, organizationId}, {deletedAt}) and emits CONVERSATION_DELETED', async () => {
+      const svc = buildSvc();
+      repos.conversations.push(makeConvFixture({ id: 'c-1' }));
+      await svc.deleteOrgConversation('org-1', 'user-1', 'c-1');
+      const stored = repos.conversations.find((c) => c.id === 'c-1');
+      expect(stored?.deletedAt).toBeInstanceOf(Date);
+      expect(events.find((e) => e.name === ASSIST_EVENTS.CONVERSATION_DELETED)).toMatchObject({
+        name: 'assist.conversation.deleted',
+        payload: { conversationId: 'c-1', organizationId: 'org-1', actorUserId: 'user-1' },
+      });
+    });
+
+    it('throws NotFoundException for a foreign-owner row', async () => {
+      const svc = buildSvc();
+      repos.conversations.push(makeConvFixture({ id: 'c-1', ownerUserId: 'user-2' }));
+      await expect(svc.deleteOrgConversation('org-1', 'user-1', 'c-1')).rejects.toThrow(NotFoundException);
+    });
+
+    it('throws NotFoundException for an already-deleted row', async () => {
+      const svc = buildSvc();
+      repos.conversations.push(makeConvFixture({ id: 'c-1', deletedAt: new Date('2026-07-01T00:00:00.000Z') }));
+      await expect(svc.deleteOrgConversation('org-1', 'user-1', 'c-1')).rejects.toThrow(NotFoundException);
+    });
+
+    it('throws NotFoundException for a missing row', async () => {
+      const svc = buildSvc();
+      await expect(svc.deleteOrgConversation('org-1', 'user-1', 'does-not-exist')).rejects.toThrow(NotFoundException);
+    });
+
+    it('throws NotFoundException on a second delete of the same row', async () => {
+      const svc = buildSvc();
+      repos.conversations.push(makeConvFixture({ id: 'c-1' }));
+      await svc.deleteOrgConversation('org-1', 'user-1', 'c-1');
+      await expect(svc.deleteOrgConversation('org-1', 'user-1', 'c-1')).rejects.toThrow(NotFoundException);
     });
   });
 });

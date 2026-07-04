@@ -8,9 +8,19 @@ describe('ASSIST_EVENTS', () => {
     }
   });
 
-  it('exhaustively covers the seven event names from the spec', () => {
+  it('exhaustively covers the nine event names from the spec', () => {
     expect(Object.values(ASSIST_EVENTS).sort()).toEqual(
-      ['assist.conversation.created', 'assist.conversation.reset', 'assist.flow.mutated', 'assist.flow.reverted', 'assist.message.completed', 'assist.message.created', 'assist.secret.created_from_form'].sort(),
+      [
+        'assist.conversation.created',
+        'assist.conversation.deleted',
+        'assist.conversation.reset',
+        'assist.conversation.titled',
+        'assist.flow.mutated',
+        'assist.flow.reverted',
+        'assist.message.completed',
+        'assist.message.created',
+        'assist.secret.created_from_form',
+      ].sort(),
     );
   });
 });
