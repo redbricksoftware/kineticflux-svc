@@ -116,7 +116,8 @@ jestEsm.unstable_mockModule('node:dns/promises', () => ({
   default: { resolveSrv: mockResolveSrv },
 }));
 
-const { ConnectorInstanceService, parseHostPort, parseMongoConnectionHosts } = await import('./connectorInstance.service.js');
+const { ConnectorInstanceService } = await import('./connectorInstance.service.js');
+const { CredentialSsrfGuardService, parseHostPort, parseMongoConnectionHosts } = await import('./credentialSsrfGuard.service.js');
 
 const SFTP_CONNECTOR_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 const S3_CONNECTOR_ID = '11111111-1111-1111-1111-111111111111';
@@ -405,8 +406,29 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
   const cventToken = {} as unknown as CventTokenService;
   const coupaToken = {} as unknown as CoupaTokenService;
 
-  const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, googleOauth, connectorRegistry, marketoToken, paypalToken, sfmcToken, paylocityToken, cventToken, coupaToken, dataSource);
-  return { svc, instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, googleOauth, connectorRegistry, dataSource };
+  // Real CredentialSsrfGuardService — it has no injected deps, so a real
+  // instance (rather than a mock) is used directly.
+  const ssrfGuard = new CredentialSsrfGuardService();
+
+  const svc = new ConnectorInstanceService(
+    instanceRead,
+    instanceWrite,
+    connectorRead,
+    usageRead,
+    events,
+    secretRefService,
+    googleOauth,
+    connectorRegistry,
+    marketoToken,
+    paypalToken,
+    sfmcToken,
+    paylocityToken,
+    cventToken,
+    coupaToken,
+    ssrfGuard,
+    dataSource,
+  );
+  return { svc, instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, googleOauth, connectorRegistry, dataSource, ssrfGuard };
 }
 
 describe('ConnectorInstanceService', () => {
@@ -4076,15 +4098,15 @@ describe('SSRF guarded on every surface for URL/host vendors (Task 1.1)', () => 
   describe.each(GUARDED)('credential-test surface — $vendor.$field', ({ vendor, field, priv, pub }) => {
     it('rejects a private-resolving value', async () => {
       assertPublicUrlAsync.mockRejectedValue(new Error('blocked'));
-      const { svc } = build([], []);
-      await expect(svc.enforceCredentialFieldsSsrfGuard(vendor, { [field]: priv })).rejects.toBeInstanceOf(BadRequestException);
+      const { ssrfGuard } = build([], []);
+      await expect(ssrfGuard.enforceCredentialFieldsSsrfGuard(vendor, { [field]: priv })).rejects.toBeInstanceOf(BadRequestException);
       expect(assertPublicUrlAsync).toHaveBeenCalled();
     });
 
     it('allows a public-resolving value', async () => {
       assertPublicUrlAsync.mockResolvedValue(undefined);
-      const { svc } = build([], []);
-      await expect(svc.enforceCredentialFieldsSsrfGuard(vendor, { [field]: pub })).resolves.toBeUndefined();
+      const { ssrfGuard } = build([], []);
+      await expect(ssrfGuard.enforceCredentialFieldsSsrfGuard(vendor, { [field]: pub })).resolves.toBeUndefined();
     });
   });
 

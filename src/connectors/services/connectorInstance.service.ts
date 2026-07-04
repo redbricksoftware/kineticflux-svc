@@ -1,5 +1,4 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { resolveSrv } from 'node:dns/promises';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import {
   AdpMTLSOAuth2CredentialsDTO,
@@ -82,7 +81,6 @@ import { WoocommerceApiKeyCredentialsDTO } from '@kineticflux/shared-dto/connect
 import { SugarcrmOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/sugarcrm-oauth2-credentials.dto';
 import { LdapBindCredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/ldap-bind-credentials.dto';
 import { OneloginOAuth2CredentialsDTO } from '@kineticflux/shared-dto/connectors/credentials/onelogin-oauth2-credentials.dto';
-import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
 import { MarketoTokenService } from './marketoToken.service.js';
 import { PaypalTokenService } from './paypalToken.service.js';
 import { SfmcTokenService } from './sfmcToken.service.js';
@@ -100,6 +98,7 @@ import { StringUtil } from '../../utils/string.util.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { GoogleOauthService } from './googleOauth.service.js';
+import { CredentialSsrfGuardService } from './credentialSsrfGuard.service.js';
 import { isVaultField } from '../utils/vaultField.util.js';
 
 // authType → credential DTO that carries field-FORMAT decorators (@Matches / @IsPublicUrl).
@@ -151,43 +150,6 @@ const CREDS_FORMAT_DTO_BY_AUTH_TYPE: Partial<Record<ConnectorAuthTypeENUM, new (
 // block the delete (PATTERN-ABORT). 5s is generous for a single POST/DELETE.
 const OAUTH_REVOKE_TIMEOUT_MS = 5_000;
 
-/**
- * Extract the bare host from a `host:port` authority token (or a bracketed IPv6
- * literal like `[::1]:27017`). Returns null for an empty token. The bracketed
- * form is preserved for IPv6 so `https://${host}` stays a valid URL downstream.
- */
-export function parseHostPort(hostPort: string): string | null {
-  const trimmed = hostPort.trim();
-  if (!trimmed) return null;
-  const v6 = /^\[([^\]]+)\]/.exec(trimmed);
-  if (v6) return `[${v6[1]}]`;
-  const idx = trimmed.lastIndexOf(':');
-  return idx > 0 ? trimmed.slice(0, idx) : trimmed;
-}
-
-/**
- * Extract the host(s) from a MongoDB connection string. Supports `mongodb://` (with
- * an optional `user:pass@` prefix and a comma-separated replica-set host list) and
- * `mongodb+srv://` (single host). Returns [] when the string is not a MongoDB URI.
- *
- * Userinfo is stripped via the LAST `@` in the authority — a host cannot contain `@`,
- * so everything up to and including the final `@` is user:pass. This matches WHATWG URL
- * parsing, the MongoDB driver, and the runner's parser; a naive "up to the first `@`"
- * approach is bypassable (`mongodb://decoy@public.host:27017@10.0.0.1/` would otherwise
- * resolve to `public.host` while the driver connects to `10.0.0.1`).
- */
-export function parseMongoConnectionHosts(connectionString: string): string[] {
-  const match = /^mongodb(?:\+srv)?:\/\/([^/?]+)/i.exec(connectionString);
-  if (!match) return [];
-  const authority = match[1];
-  const lastAt = authority.lastIndexOf('@');
-  const hostList = lastAt >= 0 ? authority.slice(lastAt + 1) : authority;
-  return hostList
-    .split(',')
-    .map((hostPort) => parseHostPort(hostPort))
-    .filter((host): host is string => host !== null && host.length > 0);
-}
-
 @Injectable()
 export class ConnectorInstanceService {
   private readonly logger = new Logger(ConnectorInstanceService.name);
@@ -211,6 +173,7 @@ export class ConnectorInstanceService {
     private readonly paylocityToken: PaylocityTokenService,
     private readonly cventToken: CventTokenService,
     private readonly coupaToken: CoupaTokenService,
+    private readonly ssrfGuard: CredentialSsrfGuardService,
     // Last positional so test harnesses that constructed the service with the
     // pre-fix 10-arg signature still work when supplied with an 11th DataSource
     // mock; mocking out the DataSource is required because update() now wraps
@@ -476,7 +439,7 @@ export class ConnectorInstanceService {
         // repoint that restores a private URL from a previously-safe value is
         // still caught. Runs before the metadataUnchanged check so validation
         // always fires even if the value wasn't changed by this patch.
-        await this.enforceSchemaRegisteredUrlSsrfGuard(connector.vendor, mergedMetadata);
+        await this.ssrfGuard.enforceSchemaRegisteredUrlSsrfGuard(connector.vendor, mergedMetadata);
         metadataPatchIsNoOp = metadataUnchanged(instance.metadata, mergedMetadata);
         instance.metadata = mergedMetadata;
       } else if (schema && !patchTouchesSecretsOrDiscriminator) {
@@ -1057,7 +1020,7 @@ export class ConnectorInstanceService {
     // opens a socket / HTTP request to the merged creds' host/URL — so a caller could
     // probe internal hosts via a crafted credsJsonPatch. Apply the same DNS-resolving
     // host/URL guard the create path runs, BEFORE dispatching to the adapter.
-    await this.enforceSchemaRegisteredUrlSsrfGuard(vendor, mergedCredsJson);
+    await this.ssrfGuard.enforceSchemaRegisteredUrlSsrfGuard(vendor, mergedCredsJson);
 
     // validateAndRun shape-validates then dispatches to the runner adapter.
     // The merged payload is NEVER logged (every field is a candidate secret).
@@ -1138,7 +1101,7 @@ export class ConnectorInstanceService {
     if (!bucket) return { ok: false, message: 'bucket is required for the S3 probe.' };
 
     if (endpoint) {
-      await this.enforceUrlSsrfGuard(endpoint, 'endpoint', 'S3');
+      await this.ssrfGuard.enforceUrlSsrfGuard(endpoint, 'endpoint', 'S3');
     }
 
     const client = new S3Client({
@@ -1221,7 +1184,7 @@ export class ConnectorInstanceService {
       // G7: SSRF guard for schema-registered connectors that accept user-supplied
       // base URLs or hostnames. Runs after shape validation so format errors
       // surface first. Uses DNS-resolving assertPublicUrlAsync (every env). Sec G7.
-      await this.enforceSchemaRegisteredUrlSsrfGuard(connector.vendor, credsJson);
+      await this.ssrfGuard.enforceSchemaRegisteredUrlSsrfGuard(connector.vendor, credsJson);
       // Field-FORMAT validation (@Matches / @IsPublicUrl) using the authType's DTO.
       // Tolerant options: validateCredsViaSchema already owns presence/required/unknown-field
       // and requiredWhen; this layer adds FORMAT on present, declared fields only.
@@ -1259,7 +1222,7 @@ export class ConnectorInstanceService {
         // removed — Task 1.1 / sec G6). The thrown shape is shared with the
         // fast-path credsJsonPatch validator so an edit touching `host` alone
         // (without the full credsJson rotate) re-applies the same gate.
-        await this.enforceSftpHostSsrfGuard(instance.host);
+        await this.ssrfGuard.enforceSftpHostSsrfGuard(instance.host);
         break;
       }
       case ConnectorAuthTypeENUM.S3_ACCESS_KEY: {
@@ -1675,7 +1638,7 @@ export class ConnectorInstanceService {
           });
         }
         // SSRF guard: block loopback / RFC-1918 / link-local / metadata hosts (H1)
-        await this.enforceHostSsrfGuard(instance.host, 'Redis');
+        await this.ssrfGuard.enforceHostSsrfGuard(instance.host, 'Redis');
         break;
       }
       case ConnectorAuthTypeENUM.RABBITMQ_USERPASS: {
@@ -1688,7 +1651,7 @@ export class ConnectorInstanceService {
           });
         }
         // SSRF guard: block loopback / RFC-1918 / link-local / metadata hosts (H2)
-        await this.enforceHostSsrfGuard(instance.host, 'RabbitMQ');
+        await this.ssrfGuard.enforceHostSsrfGuard(instance.host, 'RabbitMQ');
         break;
       }
       case ConnectorAuthTypeENUM.OLLAMA_CONNECTION: {
@@ -1852,7 +1815,7 @@ export class ConnectorInstanceService {
         }
         // SSRF guard: these connectors open a raw TCP socket to the supplied host,
         // so the loopback / RFC-1918 / link-local / metadata blocklist applies (R-1.4).
-        await this.enforceHostSsrfGuard(instance.host, 'Postgres');
+        await this.ssrfGuard.enforceHostSsrfGuard(instance.host, 'Postgres');
         break;
       }
       case ConnectorAuthTypeENUM.MYSQL_USERPASS: {
@@ -1864,7 +1827,7 @@ export class ConnectorInstanceService {
             errors: errors.map((e) => ({ property: e.property, constraints: e.constraints })),
           });
         }
-        await this.enforceHostSsrfGuard(instance.host, 'MySQL');
+        await this.ssrfGuard.enforceHostSsrfGuard(instance.host, 'MySQL');
         break;
       }
       case ConnectorAuthTypeENUM.MSSQL_USERPASS: {
@@ -1877,7 +1840,7 @@ export class ConnectorInstanceService {
           });
         }
         // MSSQL DTO names the host field `server`, not `host`.
-        await this.enforceHostSsrfGuard(instance.server, 'MSSQL');
+        await this.ssrfGuard.enforceHostSsrfGuard(instance.server, 'MSSQL');
         break;
       }
       case ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING: {
@@ -2017,7 +1980,7 @@ export class ConnectorInstanceService {
     // per-vendor `if`-ladder (which silently drifted from the create-path switch
     // every time a vendor was added). It no-ops on any vendor/field not present
     // in the patch, so passing the partial patch is safe. (Task 1.1 PATTERN-SSRF)
-    await this.enforceSchemaRegisteredUrlSsrfGuard(connector.vendor, patch);
+    await this.ssrfGuard.enforceSchemaRegisteredUrlSsrfGuard(connector.vendor, patch);
   }
 
   /**
@@ -2189,438 +2152,6 @@ export class ConnectorInstanceService {
 
     if (errors.length > 0) {
       throw new BadRequestException({ message: `Invalid credentials for '${vendor}'`, errors });
-    }
-  }
-
-  /**
-   * DNS-resolving SSRF guard for SFTP `host`. Shared by `validateCredsShape`
-   * (full credsJson) and `validateMetadataPatch` (fast-path partial patch) so
-   * both code paths enforce the same gate.
-   *
-   * Uses `assertPublicUrlAsync` from `@kineticflux/shared-dto/network` — every
-   * environment, DNS-resolving (closes the DNS-rebinding hole). Replaces the
-   * legacy prod-only inline blocklist (sec G6).
-   */
-  private async enforceSftpHostSsrfGuard(host: unknown): Promise<void> {
-    if (typeof host !== 'string') return;
-    try {
-      await assertPublicUrlAsync(`https://${host}`, 'host');
-    } catch {
-      throw new BadRequestException({
-        message: 'Invalid SFTP credentials',
-        errors: [
-          {
-            property: 'host',
-            constraints: { ssrf: 'host must not be a loopback / private / link-local / metadata address' },
-          },
-        ],
-      });
-    }
-  }
-
-  /**
-   * DNS-resolving SSRF guard for host-bearing connector credentials. Applied to
-   * SFTP, Redis, RabbitMQ, Postgres, MySQL, MSSQL.
-   *
-   * Uses `assertPublicUrlAsync` from `@kineticflux/shared-dto/network` — every
-   * environment, DNS-resolving (closes the DNS-rebinding hole). Replaces the
-   * legacy prod-only `isBlockedSsrfHostname` (sec G6).
-   */
-  private async enforceHostSsrfGuard(host: unknown, vendorLabel: string): Promise<void> {
-    if (typeof host !== 'string') return;
-    try {
-      await assertPublicUrlAsync(`https://${host}`, 'host');
-    } catch {
-      throw new BadRequestException({
-        message: `Invalid ${vendorLabel} credentials`,
-        errors: [
-          {
-            property: 'host',
-            constraints: { ssrf: 'host must not be a loopback / private / link-local / metadata address' },
-          },
-        ],
-      });
-    }
-  }
-
-  /**
-   * Public entry point to the schema-driven SSRF guard, for callers OUTSIDE
-   * this service that forward user-supplied connector fields to a server-side
-   * fetch/socket (today: the vendor-level credential-test controller, which
-   * dispatches `fields` straight to the runner test adapter without persisting).
-   *
-   * Routes through the SAME single dispatcher the create / fast-patch / JIT
-   * paths use, so a credential-test can never reach the adapter with a private-
-   * IP / loopback / metadata host that the save path would have rejected
-   * (Task 1.1 PATTERN-SSRF). No-ops for vendors with no URL/host field.
-   */
-  async enforceCredentialFieldsSsrfGuard(vendor: string, fields: Record<string, unknown>): Promise<void> {
-    await this.enforceSchemaRegisteredUrlSsrfGuard(vendor, fields);
-  }
-
-  /**
-   * Dispatch SSRF guards for the G7 union of schema-registered connectors that
-   * carry user-supplied base URLs or hostnames. Called from `validateCredsShape`
-   * after `validateCredsViaSchema` confirms field shape. Sec G7.
-   */
-  private async enforceSchemaRegisteredUrlSsrfGuard(vendor: string, credsJson: Record<string, unknown>): Promise<void> {
-    switch (vendor) {
-      case 'elasticsearch':
-        await this.enforceUrlSsrfGuard(credsJson.baseUrl, 'baseUrl', 'Elasticsearch');
-        break;
-      case 'connectwise':
-        // siteUrl is a bare hostname (e.g. api-na.myconnectwise.net), not a full URL.
-        // enforceHostSsrfGuard prepends https:// internally to resolve the host.
-        // Mirrors the Magento/Okta pattern.
-        await this.enforceHostSsrfGuard(credsJson.siteUrl, 'ConnectWise');
-        break;
-      case 'magento':
-        await this.enforceHostSsrfGuard(credsJson.domain, 'Magento');
-        break;
-      case 'woocommerce':
-        await this.enforceUrlSsrfGuard(credsJson.storeUrl, 'storeUrl', 'WooCommerce');
-        break;
-      case 'splunk':
-        await this.enforceUrlSsrfGuard(credsJson.baseUrl, 'baseUrl', 'Splunk');
-        break;
-      case 'gitlab':
-        // baseUrl is optional — only guard when provided
-        if (credsJson.baseUrl) await this.enforceUrlSsrfGuard(credsJson.baseUrl, 'baseUrl', 'GitLab');
-        break;
-      case 'zuora':
-        await this.enforceUrlSsrfGuard(credsJson.baseUrl, 'baseUrl', 'Zuora');
-        break;
-      case 'shopware':
-        await this.enforceUrlSsrfGuard(credsJson.baseUrl, 'baseUrl', 'Shopware');
-        break;
-      case 'okta':
-        await this.enforceHostSsrfGuard(credsJson.domain, 'Okta');
-        break;
-      case 'databricks':
-        await this.enforceHostSsrfGuard(credsJson.host, 'Databricks');
-        break;
-      case 'canvas':
-        await this.enforceHostSsrfGuard(credsJson.domain, 'Canvas');
-        break;
-      case 'sftp':
-        await this.enforceSftpHostSsrfGuard(credsJson.host);
-        break;
-      // SQL/broker connectors: schema-registered, so they take this path and never
-      // reach the switch-case host guards in validateCredsShape. Without these cases a
-      // flow author could point the runner at a private-IP database/broker (SSRF).
-      // (redis is NOT schema-registered — its switch-case guard still applies.)
-      case 'postgres':
-        await this.enforceHostSsrfGuard(credsJson.host, 'Postgres');
-        break;
-      case 'mysql':
-        await this.enforceHostSsrfGuard(credsJson.host, 'MySQL');
-        break;
-      case 'mssql':
-        await this.enforceHostSsrfGuard(credsJson.server, 'MSSQL');
-        break;
-      case 'rabbitmq':
-        await this.enforceHostSsrfGuard(credsJson.host, 'RabbitMQ');
-        break;
-      // Bare-host connectors (schema-registered; switch-case guards were dead code).
-      case 'redis-streams':
-        await this.enforceHostSsrfGuard(credsJson.host, 'Redis Streams');
-        break;
-      case 'smtp':
-        await this.enforceHostSsrfGuard(credsJson.host, 'SMTP');
-        break;
-      case 'auth0':
-        await this.enforceHostSsrfGuard(credsJson.domain, 'Auth0');
-        break;
-      // URL-bearing connectors whose URL field is NOT declared on the generic
-      // authType DTO (so the format-DTO pass strips it) and which had no guard.
-      case 'mcp':
-        await this.enforceUrlSsrfGuard(credsJson.serverUrl, 'serverUrl', 'MCP');
-        break;
-      case 'azure-openai':
-        await this.enforceUrlSsrfGuard(credsJson.endpoint, 'endpoint', 'Azure OpenAI');
-        break;
-      case 'docusign':
-        await this.enforceUrlSsrfGuard(credsJson.baseUrl, 'baseUrl', 'DocuSign');
-        break;
-      case 'sugarcrm':
-        await this.enforceUrlSsrfGuard(credsJson.instanceUrl, 'instanceUrl', 'SugarCRM');
-        break;
-      // zoho-crm / zoho-books / zoho-desk: no user-supplied URL fields in the new
-      // Self-Client refresh-token schema. The accounts.zoho.{dc} token URL is derived
-      // from a closed dataCenter enum — no SSRF guard needed here.
-      case 'tableau':
-        await this.enforceUrlSsrfGuard(credsJson.serverUrl, 'serverUrl', 'Tableau');
-        break;
-      case 'ortto':
-        await this.enforceUrlSsrfGuard(credsJson.apiHost, 'apiHost', 'Ortto');
-        break;
-      case 'dynamics365':
-        await this.enforceUrlSsrfGuard(credsJson.dataverseUrl, 'dataverseUrl', 'Dynamics 365');
-        break;
-      case 'salesforce':
-        // loginUrl was only checked by @IsUrl (string-only, no DNS). DNS-resolving guard.
-        await this.enforceUrlSsrfGuard(credsJson.loginUrl, 'loginUrl', 'Salesforce');
-        break;
-      // P0.1 defense-in-depth: vendors added in Task 1.1 ─────────────────────
-      // activecampaign: tenant supplies a full account URL (e.g. https://myco.api-us1.com).
-      // Runner uses it as the base URL — validate it DNS-resolves to a public host.
-      case 'activecampaign':
-        await this.enforceUrlSsrfGuard(credsJson.accountUrl, 'accountUrl', 'ActiveCampaign');
-        break;
-      // datadog: tenant supplies a site hostname (e.g. datadoghq.com, datadoghq.eu).
-      // Runner builds https://api.${site} — validate the bare site host.
-      case 'datadog':
-        await this.enforceHostSsrfGuard(credsJson.site, 'Datadog');
-        break;
-      // freshdesk: tenant supplies a subdomain; runner builds https://${subdomain}.freshdesk.com.
-      // Validate the fully-qualified host so a DNS-rebinding attack on the constructed
-      // hostname is caught (same pattern as onelogin).
-      case 'freshdesk':
-        if (typeof credsJson.subdomain === 'string' && credsJson.subdomain) {
-          await this.enforceHostSsrfGuard(`${credsJson.subdomain}.freshdesk.com`, 'Freshdesk');
-        }
-        break;
-      // freshservice: tenant supplies a domain; runner builds https://${domain}.freshservice.com.
-      case 'freshservice':
-        if (typeof credsJson.domain === 'string' && credsJson.domain) {
-          await this.enforceHostSsrfGuard(`${credsJson.domain}.freshservice.com`, 'Freshservice');
-        }
-        break;
-      // servicenow: tenant supplies an instance name; runner builds https://${instance}.service-now.com.
-      case 'servicenow':
-        if (typeof credsJson.instance === 'string' && credsJson.instance) {
-          await this.enforceHostSsrfGuard(`${credsJson.instance}.service-now.com`, 'ServiceNow');
-        }
-        break;
-      // chargebee: tenant supplies a site name; runner builds https://${site}.chargebee.com.
-      case 'chargebee':
-        if (typeof credsJson.site === 'string' && credsJson.site) {
-          await this.enforceHostSsrfGuard(`${credsJson.site}.chargebee.com`, 'Chargebee');
-        }
-        break;
-      // maxio: tenant supplies a subdomain; runner builds https://${subdomain}.chargify.com.
-      case 'maxio':
-        if (typeof credsJson.subdomain === 'string' && credsJson.subdomain) {
-          await this.enforceHostSsrfGuard(`${credsJson.subdomain}.chargify.com`, 'Maxio');
-        }
-        break;
-      // wufoo: tenant supplies a subdomain; runner builds https://${subdomain}.wufoo.com.
-      case 'wufoo':
-        if (typeof credsJson.subdomain === 'string' && credsJson.subdomain) {
-          await this.enforceHostSsrfGuard(`${credsJson.subdomain}.wufoo.com`, 'Wufoo');
-        }
-        break;
-      // mailchimp: API key only; datacenter is extracted from the key suffix (e.g. -us21)
-      // by the runner — no tenant-supplied URL or host flows through svc. N/A.
-      // Connection-string / broker-list connectors need the host parsed out first.
-      case 'mongodb':
-        await this.enforceMongoConnectionStringSsrfGuard(credsJson.connectionString);
-        break;
-      case 'kafka':
-        await this.enforceKafkaBrokersSsrfGuard(credsJson.brokers);
-        break;
-      case 'ldap':
-        // LDAP url is tenant-supplied (ldap://host:port or ldaps://host:port).
-        // Rewrite to https:// so assertPublicUrlAsync can do DNS-resolving validation.
-        // Guard rejects private/loopback/link-local/metadata targets. (Wave-3 Batch 29b)
-        if (typeof credsJson.url === 'string' && credsJson.url) {
-          const normalised = credsJson.url.replace(/^ldaps?:\/\//i, 'https://');
-          await this.enforceUrlSsrfGuard(normalised, 'url', 'LDAP');
-        }
-        break;
-      case 'onelogin':
-        // subdomain is tenant-supplied (e.g. `acme` for acme.onelogin.com).
-        // Validate the subdomain FORMAT before building the host. The testInstance
-        // path reaches this guard before the DTO @Matches pass runs, so an
-        // unvalidated value like `evil.com#` would concatenate to
-        // `evil.com#.onelogin.com`, which `new URL` parses as host `evil.com`
-        // (the `.onelogin.com` suffix becomes a fragment) — silently bypassing the
-        // *.onelogin.com trust anchor (onelogin-secrev P1). Regex mirrors the DTO
-        // @Matches + runner ONELOGIN_SUBDOMAIN_RE.
-        if (typeof credsJson.subdomain === 'string' && credsJson.subdomain) {
-          if (!/^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$|^[a-z0-9]{2}$/i.test(credsJson.subdomain)) {
-            throw new BadRequestException({
-              code: 'INVALID_ONELOGIN_SUBDOMAIN',
-              message: 'OneLogin subdomain must contain only letters, numbers, and hyphens (and cannot start or end with a hyphen).',
-            });
-          }
-          await this.enforceHostSsrfGuard(`${credsJson.subdomain}.onelogin.com`, 'OneLogin');
-        }
-        break;
-      // workable: tenant supplies a subdomain → https://${subdomain}.workable.com.
-      // Validate the subdomain FORMAT first (reject #, /, :, dots that allow
-      // host-injection e.g. `169.254.169.254#` → host parses as 169.254.169.254).
-      // Then guard the fully-qualified constructed host. Mirrors the onelogin pattern.
-      case 'workable':
-        if (typeof credsJson.subdomain === 'string' && credsJson.subdomain) {
-          if (!/^[a-z0-9][a-z0-9-]*$/i.test(credsJson.subdomain)) {
-            throw new BadRequestException({
-              code: 'INVALID_WORKABLE_SUBDOMAIN',
-              message: 'Workable subdomain must contain only letters, numbers, and hyphens.',
-            });
-          }
-          await this.enforceHostSsrfGuard(`${credsJson.subdomain}.workable.com`, 'Workable');
-        }
-        break;
-      // sqs: queueUrl is a full tenant-supplied URL used by the AWS SDK to derive
-      // the request host and region. @IsPublicUrl is string-only (no DNS resolution);
-      // replace with DNS-resolving guard on every surface.
-      case 'sqs':
-        await this.enforceUrlSsrfGuard(credsJson.queueUrl, 'queueUrl', 'SQS');
-        break;
-      // ollama: baseUrl is the only credential — a self-hosted server URL.
-      // DNS-resolving guard replaces the prod-only NODE_ENV gate that was in
-      // ollamaTestWithSsrfGate.
-      case 'ollama':
-        await this.enforceUrlSsrfGuard(credsJson.baseUrl, 'baseUrl', 'Ollama');
-        break;
-      // zendesk: tenant supplies a subdomain → https://${subdomain}.zendesk.com.
-      // The runner validates format but NOT DNS — a DNS-rebinding attack via a
-      // real zendesk subdomain pointing at a private IP is still possible without
-      // this guard. Guard the fully-qualified constructed host.
-      case 'zendesk':
-        if (typeof credsJson.subdomain === 'string' && credsJson.subdomain) {
-          await this.enforceHostSsrfGuard(`${credsJson.subdomain}.zendesk.com`, 'Zendesk');
-        }
-        break;
-      // azure-blob: accountName constructs https://${accountName}.blob.core.windows.net.
-      // No runner-side DNS validation — guard the constructed host.
-      case 'azure-blob':
-        if (typeof credsJson.accountName === 'string' && credsJson.accountName) {
-          await this.enforceHostSsrfGuard(`${credsJson.accountName}.blob.core.windows.net`, 'Azure Blob');
-        }
-        break;
-      // generic_http (OAUTH2_CLIENT_CREDENTIALS): tokenUrl is tenant-supplied and
-      // is used as the token endpoint for every OAuth2 flow. The NONE auth-type
-      // fast path (isNoneVaultlessMode) has no URL field — only OAUTH2_CC does.
-      // Guard when the field is present.
-      case 'generic_http':
-        if (typeof credsJson.tokenUrl === 'string' && credsJson.tokenUrl) {
-          await this.enforceUrlSsrfGuard(credsJson.tokenUrl, 'tokenUrl', 'Generic HTTP');
-        }
-        break;
-      // s3 (SVC-SEC-002): endpoint is a tenant-supplied custom S3-compatible
-      // host (Minio/R2/etc). @IsPublicUrl on S3CredentialsDTO is string-only
-      // (no DNS resolution, literal-private-IP-only) — a public hostname whose
-      // A-record resolves to a private/loopback/metadata address passed it.
-      // DNS-resolving guard when the field is present (unset = AWS S3 itself).
-      case 's3':
-        if (typeof credsJson.endpoint === 'string' && credsJson.endpoint) {
-          await this.enforceUrlSsrfGuard(credsJson.endpoint, 'endpoint', 'S3');
-        }
-        break;
-      default:
-        break;
-    }
-  }
-
-  /**
-   * SSRF guard for a MongoDB connection string. The host(s) are embedded in the
-   * URI (standard `mongodb://` allows a comma-separated replica-set host list;
-   * `mongodb+srv://` a single host), so they must be parsed out before guarding.
-   * An unparseable connection string is rejected rather than failing open.
-   *
-   * `mongodb+srv://` gap (runner-26-F1 / H27): for SRV URIs the seed host may be
-   * a public DNS name while the _mongodb._tcp.<seed> SRV records point to private
-   * or internal targets that the driver will actually dial. The guard MUST resolve
-   * the SRV record and validate EACH target hostname independently. Fail closed:
-   * if the SRV lookup itself fails (ENOTFOUND, SERVFAIL, timeout) the URI is
-   * rejected — an unresolvable SRV name cannot be trusted.
-   */
-  private async enforceMongoConnectionStringSsrfGuard(connectionString: unknown): Promise<void> {
-    if (typeof connectionString !== 'string' || !connectionString) return;
-    const hosts = parseMongoConnectionHosts(connectionString);
-    if (hosts.length === 0) {
-      throw new BadRequestException({
-        message: 'Invalid MongoDB credentials',
-        errors: [{ property: 'connectionString', constraints: { format: 'connectionString is not a valid MongoDB URI' } }],
-      });
-    }
-    // Guard every seed host (standard mongodb:// replica-set list, or the single
-    // mongodb+srv:// seed).
-    for (const host of hosts) {
-      await this.enforceHostSsrfGuard(host, 'MongoDB');
-    }
-
-    // SRV-target guard: mongodb+srv:// URIs nominate a seed host whose
-    // _mongodb._tcp SRV record carries the real target hosts. The seed may be a
-    // public cloud DNS name while the SRV targets resolve to private/internal
-    // addresses — guarding only the seed is insufficient (H27 / runner-26-F1).
-    const isSrv = /^mongodb\+srv:\/\//i.test(connectionString);
-    if (!isSrv) return;
-
-    // hosts[0] is the single seed host for mongodb+srv:// (parseMongoConnectionHosts
-    // returns a 1-element array for +srv URIs — no comma-separated list).
-    const seed = hosts[0];
-    const srvName = `_mongodb._tcp.${seed}`;
-    let srvRecords: Array<{ name: string; port: number; priority: number; weight: number }>;
-    try {
-      srvRecords = await resolveSrv(srvName);
-    } catch {
-      // Fail closed: an unresolvable SRV record is treated like a blocked host.
-      // Do NOT log the seed hostname — SSRF oracle risk.
-      throw new BadRequestException({
-        message: 'Invalid MongoDB credentials',
-        errors: [{ property: 'connectionString', constraints: { ssrf: 'connectionString SRV record could not be resolved; host not allowed' } }],
-      });
-    }
-    for (const record of srvRecords) {
-      await this.enforceHostSsrfGuard(record.name, 'MongoDB');
-    }
-  }
-
-  /**
-   * SSRF guard for a Kafka bootstrap broker list (comma-separated `host:port`
-   * pairs). Each broker hostname is guarded individually.
-   */
-  private async enforceKafkaBrokersSsrfGuard(brokers: unknown): Promise<void> {
-    if (typeof brokers !== 'string' || !brokers) return;
-    for (const broker of brokers.split(',')) {
-      // Kafka broker addresses have no userinfo component. An '@' would let
-      // `https://${host}` parse the part after '@' as the host, checking the wrong
-      // target — reject it rather than guess (fail closed).
-      if (broker.includes('@')) {
-        throw new BadRequestException({
-          message: 'Invalid Kafka credentials',
-          errors: [{ property: 'brokers', constraints: { format: 'broker address must not contain "@"' } }],
-        });
-      }
-      const host = parseHostPort(broker);
-      if (host) await this.enforceHostSsrfGuard(host, 'Kafka');
-    }
-  }
-
-  /**
-   * DNS-resolving SSRF guard for URL-bearing connector credentials (full URL
-   * rather than bare hostname). Applied to Elasticsearch, ConnectWise, Magento,
-   * WooCommerce, Splunk, GitLab, Zuora, Shopware, Okta, Canvas at validate time.
-   *
-   * Sec G7.
-   */
-  private async enforceUrlSsrfGuard(rawUrl: unknown, field: string, vendorLabel: string): Promise<void> {
-    if (typeof rawUrl !== 'string' || !rawUrl) return;
-
-    // DNS-resolving guard in EVERY environment (no NODE_ENV gate) — matches
-    // enforceHostSsrfGuard / enforceSftpHostSsrfGuard. The previous prod-only
-    // gate fell back to the sync literal-IP check in dev/test, which could NOT
-    // catch a DNS-rebinding hostname that resolves to a private IP — so a
-    // URL-bearing vendor (elasticsearch, splunk, woocommerce, gitlab, zuora,
-    // shopware, connectwise, …) was under-guarded everywhere except prod. The
-    // single guard closes that divergence (Task 1.1 / sec G7). Tests mock
-    // assertPublicUrlAsync at the module boundary, so the every-env switch is
-    // transparent to them.
-    try {
-      await assertPublicUrlAsync(rawUrl, field);
-    } catch {
-      throw new BadRequestException({
-        message: `Invalid ${vendorLabel} credentials`,
-        errors: [
-          {
-            property: field,
-            constraints: { ssrf: `${field} must not resolve to a loopback / private / link-local / metadata address` },
-          },
-        ],
-      });
     }
   }
 

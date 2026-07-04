@@ -6,7 +6,7 @@ import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
-import { ConnectorInstanceService } from '../services/connectorInstance.service.js';
+import { CredentialSsrfGuardService } from '../services/credentialSsrfGuard.service.js';
 import { PerUserVendorThrottlerGuard } from '../guards/perUserVendor.throttler.guard.js';
 
 // Per-(user, vendor) throttle for the credential-test probe. Caps the
@@ -30,7 +30,7 @@ export class CredentialTestController {
 
   constructor(
     private readonly registry: ConnectorRegistryService,
-    private readonly instanceService: ConnectorInstanceService,
+    private readonly ssrfGuard: CredentialSsrfGuardService,
   ) {}
 
   @Post(':vendor/credential-test')
@@ -73,7 +73,7 @@ export class CredentialTestController {
     // these same fields; the test path must too). Routes through the SAME single
     // schema-driven dispatcher as the persistence paths — no per-vendor ladder —
     // and no-ops for vendors with no URL/host field. (Task 1.1 PATTERN-SSRF)
-    await this.instanceService.enforceCredentialFieldsSsrfGuard(vendor, body.fields);
+    await this.ssrfGuard.enforceCredentialFieldsSsrfGuard(vendor, body.fields);
     // `validateAndRun` shape-validates FIRST so the adapter can assume a
     // well-formed payload — a malformed body 400s here without ever burning a
     // vendor token endpoint call. The shape gate throws BadRequestException
