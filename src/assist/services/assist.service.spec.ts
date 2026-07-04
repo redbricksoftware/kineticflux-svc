@@ -3870,6 +3870,18 @@ describe('AssistService — org surface (O4)', () => {
       expect(repos.conversations).toHaveLength(0);
     });
 
+    it('a config-resolution failure (resolveOrThrow throws) creates NO orphan conversation row', async () => {
+      // Fix round 2 (2026-07-04): resolveOrThrow must run BEFORE the lazy-create
+      // path, so a disabled/unconfigured org never accretes an orphan history
+      // row (fallback title, no reply) per failed send attempt.
+      const { svc } = buildOrgSvc();
+      svc.setAssistUserConfigForTest({ resolveForUser: jest.fn().mockResolvedValue({ status: 'DISABLED' }) } as unknown as AssistUserConfigService);
+      const sink = fakeSink();
+      await expect(svc.sendOrgUserMessage('org-1', 'user-1', { text: 'hi' }, sink)).rejects.toThrow(ForbiddenException);
+      expect(sink.events).toHaveLength(0);
+      expect(repos.conversations).toHaveLength(0);
+    });
+
     it('starts title generation exactly once for a lazily-created conversation, never for a resumed one', async () => {
       const streamFn = jest.fn().mockReturnValueOnce(textStream()).mockReturnValueOnce(textStream());
       const anthropic: AnthropicLike = { messages: { stream: streamFn } };
@@ -3901,22 +3913,30 @@ describe('AssistService — org surface (O4)', () => {
 // genuine org/owner/kind/archived/deletedAt scoping behavior.
 
 interface ConvQbMock {
+  addSelect: jest.Mock;
   where: jest.Mock;
   andWhere: jest.Mock;
   orderBy: jest.Mock;
   addOrderBy: jest.Mock;
   take: jest.Mock;
-  getMany: jest.Mock;
+  getRawAndEntities: jest.Mock;
 }
 
 function buildConvQb(rows: ConvRow[]): ConvQbMock {
   return {
+    addSelect: jest.fn().mockReturnThis(),
     where: jest.fn().mockReturnThis(),
     andWhere: jest.fn().mockReturnThis(),
     orderBy: jest.fn().mockReturnThis(),
     addOrderBy: jest.fn().mockReturnThis(),
     take: jest.fn().mockReturnThis(),
-    getMany: jest.fn().mockResolvedValue(rows),
+    // listOrgConversations reads the cursor's timestamp from the raw ::text
+    // select (updatedAtRaw), not the entity's Date — see
+    // AssistService.encodeConversationCursor for why (Date is ms-only).
+    getRawAndEntities: jest.fn().mockResolvedValue({
+      entities: rows,
+      raw: rows.map((r) => ({ updatedAtRaw: r.updatedAt instanceof Date ? r.updatedAt.toISOString() : String(r.updatedAt) })),
+    }),
   };
 }
 
@@ -3998,6 +4018,9 @@ describe('AssistService — org conversation list/get/delete (Task 3)', () => {
       const qb = mockConvQb([]);
       await svc.listOrgConversations('org-1', 'user-1');
       expect((repos.conv as unknown as { createQueryBuilder: jest.Mock }).createQueryBuilder).toHaveBeenCalledWith('c');
+      // Raw ::text select feeding the cursor with full (µs) precision — see
+      // encodeConversationCursor for why a Date-derived cursor would be lossy.
+      expect(qb.addSelect).toHaveBeenCalledWith('c."updatedAt"::text', 'updatedAtRaw');
       expect(qb.where).toHaveBeenCalledWith('c."organizationId" = :orgId', { orgId: 'org-1' });
       expect(qb.andWhere).toHaveBeenCalledWith('c."ownerUserId" = :actorUserId', { actorUserId: 'user-1' });
       expect(qb.andWhere).toHaveBeenCalledWith('c.kind = :kind', { kind: 'ORG' });

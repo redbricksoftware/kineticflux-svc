@@ -365,9 +365,18 @@ export class AssistService {
 
   // ─── O4 org surface: sendOrgUserMessage + conversation history (list/get/delete) ─
 
-  private encodeConversationCursor(c: AssistConversation): string {
-    const u = c.updatedAt instanceof Date ? c.updatedAt.toISOString() : String(c.updatedAt);
-    return Buffer.from(JSON.stringify({ u, id: c.id }), 'utf8').toString('base64url');
+  /**
+   * `updatedAtRaw` MUST be the raw `::text` cast of the column (see
+   * listOrgConversations' `.addSelect`), never `Date#toISOString()` — a JS
+   * Date can only hold millisecond precision (verified: `new
+   * Date('...123456Z')` and `new Date('...123789Z')` collapse to the
+   * identical millisecond), so round-tripping the cursor through one would
+   * make it impossible to correctly resume a keyset walk when two rows share
+   * a millisecond but differ in the microseconds Postgres actually stores.
+   * Carrying the exact DB text keeps the cursor comparison lossless.
+   */
+  private encodeConversationCursor(id: string, updatedAtRaw: string): string {
+    return Buffer.from(JSON.stringify({ u: updatedAtRaw, id }), 'utf8').toString('base64url');
   }
 
   private parseConversationCursor(cursor: string): { updatedAt: string; id: string } {
@@ -385,6 +394,9 @@ export class AssistService {
     const take = Math.min(Math.max(Math.trunc(limit), 1), 100);
     const qb = this.convRepoRead
       .createQueryBuilder('c')
+      // Full-precision text form of the column, carried alongside the entity
+      // purely for the outgoing cursor — see encodeConversationCursor.
+      .addSelect('c."updatedAt"::text', 'updatedAtRaw')
       .where('c."organizationId" = :orgId', { orgId })
       .andWhere('c."ownerUserId" = :actorUserId', { actorUserId })
       .andWhere('c.kind = :kind', { kind: AssistConversationKindENUM.ORG })
@@ -395,17 +407,21 @@ export class AssistService {
       .take(take + 1);
     if (cursor) {
       const k = this.parseConversationCursor(cursor);
+      // k.updatedAt now carries the exact DB text (see encodeConversationCursor),
+      // so comparing it directly against the raw column is lossless — no
+      // truncation needed on either side.
       qb.andWhere('(c."updatedAt", c.id) < (:cu::timestamptz, :cid::uuid)', { cu: k.updatedAt, cid: k.id });
     }
-    const rows = await qb.getMany();
-    const page = rows.slice(0, take);
+    const { entities, raw } = await qb.getRawAndEntities<{ updatedAtRaw: string }>();
+    const page = entities.slice(0, take);
+    const rawPage = raw.slice(0, take);
     return {
       items: page.map((c) => ({
         id: c.id,
         title: c.title,
         updatedAt: c.updatedAt instanceof Date ? c.updatedAt.toISOString() : String(c.updatedAt),
       })),
-      nextCursor: rows.length > take ? this.encodeConversationCursor(page.at(-1)!) : null,
+      nextCursor: entities.length > take ? this.encodeConversationCursor(page.at(-1)!.id, rawPage.at(-1)!.updatedAtRaw) : null,
     };
   }
 
@@ -511,6 +527,16 @@ export class AssistService {
 
     this.logger.log(`sendOrgUserMessage: orgId=${orgId} kind=${body.text ? 'text' : 'formSubmission'} textLen=${body.text?.length ?? 0}`);
 
+    // Resolve the org's Assist config BEFORE creating/loading any conversation
+    // row: resolveOrThrow is the disabled/unconfigured-org gate, and it must
+    // run before the lazy-create path — otherwise a disabled/unconfigured org
+    // accretes one orphan history row (fallback title, no reply) per failed
+    // send attempt.
+    const resolved = await this.resolveOrThrow(orgId, actorUserId);
+    const userFunded = resolved.source === 'user';
+    this.logger.log(`sendOrgUserMessage: resolved provider=${resolved.provider} model=${resolved.modelId} source=${resolved.source}`);
+    const anthropic = await this.buildClient(resolved.apiKey, resolved.baseUrl ?? undefined);
+
     let conv: AssistConversation;
     let isNewConversation = false;
     if (body.conversationId) {
@@ -540,11 +566,6 @@ export class AssistService {
     // row in case the replica hasn't caught up (same lag guard as the flow path).
     const dbMessages = await this.loadMessagesForTurn(conv, orgId);
     const allMsgs = dbMessages.some((m) => m.id === persistedUserMessage.id) ? dbMessages : [...dbMessages, persistedUserMessage];
-
-    const resolved = await this.resolveOrThrow(orgId, actorUserId);
-    const userFunded = resolved.source === 'user';
-    this.logger.log(`sendOrgUserMessage: resolved provider=${resolved.provider} model=${resolved.modelId} source=${resolved.source}`);
-    const anthropic = await this.buildClient(resolved.apiKey, resolved.baseUrl ?? undefined);
 
     // Concurrent with the turn (NOT sequential): emitDone closes the sink at the
     // end of runTurn, so a title emitted after the turn would never reach the

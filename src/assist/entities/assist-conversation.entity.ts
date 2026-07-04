@@ -22,7 +22,7 @@ export class AssistConversation {
 
   @Column({ type: 'boolean', default: false }) greeted!: boolean;
   @Column({ type: 'boolean', default: false }) archived!: boolean;
-  /** List label. Fallback (truncated first user message) set at creation for ORG rows; LLM title overwrites it. Null only on legacy rows. */
+  /** List label. Fallback (truncated first user message) set at creation for ORG rows; LLM title overwrites it. Null on legacy/FLOW rows. */
   @Column({ type: 'varchar', nullable: true }) title!: string | null;
   /** Soft delete for ORG history. Deleted conversations never surface in any read path; rows retained for cost/audit. */
   @Column({ type: 'timestamp with time zone', nullable: true }) deletedAt!: Date | null;

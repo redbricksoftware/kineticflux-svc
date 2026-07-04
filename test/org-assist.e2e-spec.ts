@@ -321,6 +321,22 @@ describe('Org Assist (e2e + integration) — O4 + conversation history', () => {
     return repo.findOneOrFail({ where: { id: saved.id } });
   }
 
+  /**
+   * Force an EXACT microsecond-precision updatedAt via a raw SQL literal —
+   * `repo.update({}, { updatedAt: <JS Date> })` can't express this: a JS Date
+   * only holds millisecond precision (verified: `new Date('...123456Z')` and
+   * `new Date('...123789Z')` collapse to the identical millisecond value), so
+   * the ms-truncation regression test below needs to bypass Date entirely.
+   */
+  async function setRawUpdatedAt(id: string, isoWithMicroseconds: string): Promise<void> {
+    await ds
+      .createQueryBuilder()
+      .update(AssistConversation)
+      .set({ updatedAt: () => `'${isoWithMicroseconds}'::timestamptz` })
+      .where('id = :id', { id })
+      .execute();
+  }
+
   // ── Setup / teardown ──────────────────────────────────────────────────────
 
   beforeAll(async () => {
@@ -482,6 +498,35 @@ describe('Org Assist (e2e + integration) — O4 + conversation history', () => {
 
       expect(seen).toEqual(expectedOrder);
       expect(new Set(seen).size).toBe(expectedOrder.length);
+    });
+
+    it('a page boundary straddling two microsecond-distinct rows in the SAME millisecond skips neither (ms-truncation regression)', async () => {
+      const { orgId, token, userId } = await seedWithAdmin();
+
+      // rowHi/rowLo share the millisecond 123 but differ in the raw microsecond
+      // remainder — exactly the case a naive raw-vs-ms-truncated-cursor compare
+      // silently drops. Created in DESC-timestamp order (rowHi first, rowLo
+      // second) so their uuidv7 ids are ALSO in that order — the adversarial
+      // case for a fix that (wrongly) falls back to `id` as if it were a
+      // faithful tie-break for non-tied raw timestamps.
+      const rowHi = await seedConversationRow(orgId, userId, 'row-hi', new Date());
+      await setRawUpdatedAt(rowHi.id, '2026-01-01T12:00:00.123789+00');
+      const rowLo = await seedConversationRow(orgId, userId, 'row-lo', new Date());
+      await setRawUpdatedAt(rowLo.id, '2026-01-01T12:00:00.123456+00');
+
+      // take=1 forces the page boundary exactly between rowHi and rowLo.
+      const page1 = await request(httpServer(app)).get(`/organizations/${orgId}/assist/conversations`).query({ limit: 1 }).set('Authorization', `Bearer ${token}`);
+      expect(page1.status).toBe(200);
+      const body1 = jsonBody<ListConversationsResponseDTO>(page1);
+      expect(body1.items.map((i) => i.id)).toEqual([rowHi.id]);
+      expect(body1.nextCursor).not.toBeNull();
+
+      const page2 = await request(httpServer(app)).get(`/organizations/${orgId}/assist/conversations`).query({ limit: 1, cursor: body1.nextCursor! }).set('Authorization', `Bearer ${token}`);
+      expect(page2.status).toBe(200);
+      const body2 = jsonBody<ListConversationsResponseDTO>(page2);
+      // rowLo must appear on page 2 — NOT be silently skipped.
+      expect(body2.items.map((i) => i.id)).toEqual([rowLo.id]);
+      expect(body2.nextCursor).toBeNull();
     });
   });
 
