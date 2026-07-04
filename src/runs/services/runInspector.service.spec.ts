@@ -243,6 +243,33 @@ describe('RunInspectorService', () => {
       // nested sensitive key is redacted
       expect(details['token']).toBe(SECRET_REDACTION_SENTINEL);
     });
+
+    // WEB-SEC-006/007: a secret interpolated INLINE into the free-text message or
+    // stack is neither a secret-named key nor a whole-value secret, so
+    // redactSecretsDeep alone would let it through. getError also runs
+    // redactSecretsFromText over the message/stack fields to scrub such tokens.
+    it('scrubs inline secret-shaped tokens from the free-text message and stack', async () => {
+      qb.getOne.mockResolvedValueOnce({
+        flowRunId: 'fr-1',
+        organizationId: 'org-1',
+        error: {
+          type: 'ComponentExecutionError',
+          message: 'invalid credentials: xoxb-1234567890abcdefghij was rejected',
+          stack: 'Error: boom\n    at retry\n    key sk-ant-api03-abcdefghij0123456789 used',
+          details: { vertexId: 'v-2' },
+        },
+      });
+      const out = await service.getError('org-1', 'fr-1');
+      const e = out.error as { message: string; stack: string };
+      // the inline Slack token is gone; the surrounding prose is preserved
+      expect(e.message).not.toContain('xoxb-1234567890abcdefghij');
+      expect(e.message).toContain(SECRET_REDACTION_SENTINEL);
+      expect(e.message).toContain('invalid credentials:');
+      // the inline Anthropic key in the stack is gone; frame structure preserved
+      expect(e.stack).not.toContain('sk-ant-api03-abcdefghij0123456789');
+      expect(e.stack).toContain(SECRET_REDACTION_SENTINEL);
+      expect(e.stack).toContain('Error: boom');
+    });
   });
 
   describe('getLatestVertexOutput', () => {

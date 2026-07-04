@@ -5,7 +5,7 @@ import { Repository } from 'typeorm';
 import { RunErrorDTO } from '../dto/runError.dto.js';
 import { RunVertexInputDTO } from '../dto/runVertexInput.dto.js';
 import { RunVertexOutputDTO } from '../dto/runVertexOutput.dto.js';
-import { redactSecretsDeep } from '../../assist/tools/mutation/secret-pattern-detector.js';
+import { redactSecretsDeep, redactSecretsFromText } from '../../assist/tools/mutation/secret-pattern-detector.js';
 
 interface RunResult {
   outputs?: Record<string, unknown>;
@@ -89,6 +89,20 @@ export class RunInspectorService {
     // (apiKey, token, password, etc.) leaks to the caller via this endpoint.
     const rawError = row.error ?? null;
     const redactedError = rawError !== null ? (redactSecretsDeep(rawError) as Record<string, unknown>) : null;
+    // WEB-SEC-006/007: redactSecretsDeep only matches whole-value secret-shaped
+    // strings (and secret-named keys). A credential interpolated INLINE into a
+    // free-text error message or stack frame — e.g. "auth failed with token
+    // xoxb-…" — is neither, so it would survive. This endpoint feeds the run-error
+    // modal (rendered expanded to any run viewer) and the canvas vertex inspector,
+    // so scrub secret-shaped tokens out of the free-text fields too. Runner
+    // write-time redaction (redactErrorForDb → redactStack) already strips FS paths
+    // from the stack; this closes the inline-secret residual.
+    if (redactedError !== null) {
+      for (const field of ['message', 'stack'] as const) {
+        const value = redactedError[field];
+        if (typeof value === 'string') redactedError[field] = redactSecretsFromText(value);
+      }
+    }
     return { error: redactedError };
   }
 

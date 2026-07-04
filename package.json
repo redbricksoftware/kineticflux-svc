@@ -1,6 +1,6 @@
 {
   "name": "svc",
-  "version": "0.0.545",
+  "version": "0.0.546",
   "description": "kineticflux backend service — NestJS 11 + TypeORM + Postgres REST API",
   "author": "",
   "private": true,
