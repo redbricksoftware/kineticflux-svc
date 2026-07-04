@@ -17,6 +17,17 @@ import { pinterestEntries } from './pinterest.credentials.js';
 import { ringcentralEntries } from './ringcentral.credentials.js';
 import { shopifyEntries } from './shopify.credentials.js';
 import { zendeskEntries } from './zendesk.credentials.js';
+import { apiKeyEntries } from './api-key.credentials.js';
+import { jobviteEntries } from './jobvite.credentials.js';
+import { trelloEntries } from './trello.credentials.js';
+import { copperEntries } from './copper.credentials.js';
+import { connectwiseEntries } from './connectwise.credentials.js';
+import { contentfulEntries } from './contentful.credentials.js';
+import { sentryEntries } from './sentry.credentials.js';
+import { splunkEntries } from './splunk.credentials.js';
+import { zohoEntries } from './zoho.credentials.js';
+import { woocommerceEntries } from './woocommerce.credentials.js';
+import { salesforceEntries } from './salesforce.credentials.js';
 
 /** Every vendor file's entries, aggregated. Order is irrelevant — the registry is keyed. */
 export const ALL_MATERIALISER_ENTRIES: readonly MaterialiserEntry[] = [
@@ -38,4 +49,15 @@ export const ALL_MATERIALISER_ENTRIES: readonly MaterialiserEntry[] = [
   ...ringcentralEntries,
   ...shopifyEntries,
   ...zendeskEntries,
+  ...apiKeyEntries,
+  ...jobviteEntries,
+  ...trelloEntries,
+  ...copperEntries,
+  ...connectwiseEntries,
+  ...contentfulEntries,
+  ...sentryEntries,
+  ...splunkEntries,
+  ...zohoEntries,
+  ...woocommerceEntries,
+  ...salesforceEntries,
 ];
