@@ -28,6 +28,16 @@ import { splunkEntries } from './splunk.credentials.js';
 import { zohoEntries } from './zoho.credentials.js';
 import { woocommerceEntries } from './woocommerce.credentials.js';
 import { salesforceEntries } from './salesforce.credentials.js';
+import { sftpEntries } from './sftp.credentials.js';
+import { azureEntries } from './azure.credentials.js';
+import { mongodbEntries } from './mongodb.credentials.js';
+import { sqlDatabasesEntries } from './sql-databases.credentials.js';
+import { snowflakeEntries } from './snowflake.credentials.js';
+import { databricksEntries } from './databricks.credentials.js';
+import { redisEntries } from './redis.credentials.js';
+import { rabbitmqEntries } from './rabbitmq.credentials.js';
+import { kafkaEntries } from './kafka.credentials.js';
+import { ldapEntries } from './ldap.credentials.js';
 
 /** Every vendor file's entries, aggregated. Order is irrelevant — the registry is keyed. */
 export const ALL_MATERIALISER_ENTRIES: readonly MaterialiserEntry[] = [
@@ -60,4 +70,14 @@ export const ALL_MATERIALISER_ENTRIES: readonly MaterialiserEntry[] = [
   ...zohoEntries,
   ...woocommerceEntries,
   ...salesforceEntries,
+  ...sftpEntries,
+  ...azureEntries,
+  ...mongodbEntries,
+  ...sqlDatabasesEntries,
+  ...snowflakeEntries,
+  ...databricksEntries,
+  ...redisEntries,
+  ...rabbitmqEntries,
+  ...kafkaEntries,
+  ...ldapEntries,
 ];
