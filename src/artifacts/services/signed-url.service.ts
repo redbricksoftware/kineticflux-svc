@@ -249,8 +249,12 @@ export class SignedUrlService implements OnModuleDestroy {
 
       this.logger.warn(`Secret at ${secretRef.vaultPath} does not contain expected accessKeyId/secretAccessKey fields`);
       return null;
-    } catch (err) {
-      this.logger.error(`Failed to read S3 credentials from vault for artifact org=${orgId}: ${(err as Error).message}`);
+    } catch {
+      // SVC-XUX-004: do NOT interpolate the caught error's message. This catch
+      // wraps JSON.parse(rawValue) where rawValue is the DECRYPTED S3 credential
+      // blob — a non-JSON value makes V8's SyntaxError echo an input snippet (the
+      // secret) into the log. Log only non-sensitive identifiers.
+      this.logger.error(`S3 credential secret could not be resolved or parsed for org=${orgId} secretRef=${secretRef.secretRefId}`);
       return null;
     }
   }
