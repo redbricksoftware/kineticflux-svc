@@ -4,6 +4,7 @@ import { AssistToolNameENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
 import { AssistStreamService, SseSink } from '../../assist/services/assist-stream.service.js';
 import { xmlEscape } from '../../assist/services/canvas-summary.service.js';
+import { redactSecretsDeep, redactSecretsFromText } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { proposeConfigUpdateTool } from '../tools/propose-config-update.tool.js';
@@ -324,7 +325,11 @@ export class ComponentAssistService {
               proposedPatch = parsed.patch ?? proposedPatch;
               proposedRationale = parsed.rationale ?? proposedRationale;
             } catch (e) {
-              this.logger.warn(`failed to parse tool input JSON: ${(e as Error).message}; raw="${inputJsonAcc.slice(0, 500)}"`);
+              // svc-10-F2 / SVC-XUX-006: log structural metadata only. The raw
+              // accumulator is LLM-controlled text that may echo a credential
+              // typed into the prompt, and KFLogger does not scrub message
+              // strings — so log the length, never a prefix/snippet of content.
+              this.logger.warn(`failed to parse tool input JSON: ${(e as Error).message}; rawLen=${inputJsonAcc.length}`);
             }
           }
           activeToolName = '';
@@ -356,11 +361,20 @@ export class ComponentAssistService {
       }
 
       // Success — emit tool-call + tool-result + done and return.
+      // SVC-SEC-004: redact the STREAMED copy before it crosses the SSE
+      // boundary. The REAL patch was already validated against the manifest
+      // above and is not mutated; only the emitted copy is scrubbed so a secret
+      // the model echoed from the prompt/config never reaches the browser.
+      // Mirrors AssistService.dispatchOneTool — redactSecretsDeep on the tool
+      // args (whole-value / sensitive-key matches), redactSecretsFromText on the
+      // free-form rationale (inline token matches).
+      const redactedPatch = redactSecretsDeep(proposedPatch);
+      const redactedRationale = redactSecretsFromText(proposedRationale);
       this.logger.debug(`emitting proposal — keys=${Object.keys(proposedPatch).join(',')}`);
-      this.stream.emitToolCall(sink, messageId, toolUseId, AssistToolNameENUM.PROPOSE_CONFIG_UPDATE, { patch: proposedPatch, rationale: proposedRationale });
+      this.stream.emitToolCall(sink, messageId, toolUseId, AssistToolNameENUM.PROPOSE_CONFIG_UPDATE, { patch: redactedPatch, rationale: redactedRationale });
       this.stream.emitToolResult(sink, messageId, toolUseId, {
-        patch: proposedPatch,
-        rationale: proposedRationale,
+        patch: redactedPatch,
+        rationale: redactedRationale,
       });
       this.stream.emitDone(sink, messageId);
       return;

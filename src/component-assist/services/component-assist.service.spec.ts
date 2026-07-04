@@ -1,7 +1,8 @@
 import { jest as jestEsm } from '@jest/globals';
-import { ForbiddenException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { ForbiddenException, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { AssistStreamService } from '../../assist/services/assist-stream.service.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
+import { SECRET_REDACTION_SENTINEL } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import type { BudgetGate } from '../../budget/services/budgetGate.service.js';
 
 // ── ESM mock: assertPublicUrlAsync from shared-dto/network ───────────────────
@@ -184,6 +185,90 @@ describe('ComponentAssistService', () => {
     expect(toolResult!.result.patch).toEqual({ url: 'https://example.com' });
     expect(toolResult!.result.rationale).toBe('docs');
     expect(sink.events.find((e) => e.type === 'done')).toBeTruthy();
+  });
+
+  it('SVC-SEC-004: redacts secret-shaped values from the streamed proposal (patch + rationale)', async () => {
+    // The proposal crosses the SSE boundary to the browser. A secret the model
+    // echoed from the prompt/config (e.g. into a sensitive-key field or inline
+    // in the rationale) must be scrubbed before emit, mirroring AssistService.
+    const secretManifest = {
+      componentId: 'http.request',
+      displayName: 'HTTP',
+      inputs: [{ name: 'api_key', type: 'string' }],
+      outputs: [],
+      assistEnabled: true,
+    };
+    const componentsSecret = { listManifests: () => [secretManifest] };
+    const stream = new AssistStreamService();
+    const svc = new ComponentAssistService(stream, flows, componentsSecret, ai, okConfig, passingBudget);
+
+    const SECRET_VALUE = 'sk_live_abcdefghijklmnopqrstuvwxyz0123456789';
+    const INLINE_SECRET = 'AKIAIOSFODNN7EXAMPLE';
+    const anth = {
+      messages: {
+        stream: jest.fn().mockReturnValue(
+          asyncIter([
+            {
+              type: 'content_block_start',
+              content_block: {
+                type: 'tool_use',
+                id: 'tu-1',
+                name: 'propose_config_update',
+                input: { patch: { api_key: SECRET_VALUE }, rationale: `set the key to ${INLINE_SECRET} as shown` },
+              },
+            },
+          ]),
+        ),
+      },
+    };
+    svc.setAnthropicClientForTest(anth);
+
+    const sink = fakeSink();
+    await svc.stream$('org-1', 'flow-1', 'v-1', 'set the api key', sink);
+
+    const toolResult = sink.events.find((e) => e.type === 'tool-result') as { result: { patch: Record<string, unknown>; rationale: string } } | undefined;
+    expect(toolResult).toBeDefined();
+    // Neither the whole-value secret nor the inline token survive to the wire.
+    expect(JSON.stringify(toolResult!.result)).not.toContain(SECRET_VALUE);
+    expect(JSON.stringify(toolResult!.result)).not.toContain(INLINE_SECRET);
+    expect(toolResult!.result.patch.api_key).toBe(SECRET_REDACTION_SENTINEL);
+    expect(toolResult!.result.rationale).toContain(SECRET_REDACTION_SENTINEL);
+
+    // The tool-call event carries the same redacted copy.
+    const toolCall = sink.events.find((e) => e.type === 'tool-call') as { args: { patch: Record<string, unknown>; rationale: string } } | undefined;
+    expect(toolCall).toBeDefined();
+    expect(JSON.stringify(toolCall!.args)).not.toContain(SECRET_VALUE);
+    expect(JSON.stringify(toolCall!.args)).not.toContain(INLINE_SECRET);
+  });
+
+  it('SVC-XUX-006: logs only rawLen (never raw content) when streamed tool input fails to parse', async () => {
+    const stream = new AssistStreamService();
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget);
+    const warnSpy = jest.spyOn((svc as unknown as { logger: Logger }).logger, 'warn').mockImplementation(() => undefined);
+
+    // Non-JSON accumulator that echoes a prompt-supplied credential inline.
+    const secretishJunk = '{ not json AKIAIOSFODNN7EXAMPLE';
+    const anth = {
+      messages: {
+        stream: jest.fn().mockReturnValue(
+          asyncIter([
+            { type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-1', name: 'propose_config_update', input: {} } },
+            { type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: secretishJunk } },
+            { type: 'content_block_stop' },
+          ]),
+        ),
+      },
+    };
+    svc.setAnthropicClientForTest(anth);
+
+    await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
+
+    const parseWarn = warnSpy.mock.calls.map((c) => String(c[0])).find((m) => m.includes('failed to parse tool input JSON'));
+    expect(parseWarn).toBeDefined();
+    expect(parseWarn).toContain(`rawLen=${secretishJunk.length}`);
+    expect(parseWarn).not.toContain('AKIAIOSFODNN7EXAMPLE');
+    expect(parseWarn).not.toContain('not json');
+    warnSpy.mockRestore();
   });
 
   it('retries once on invalid field name and surfaces error on second failure', async () => {
