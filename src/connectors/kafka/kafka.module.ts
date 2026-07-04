@@ -1,12 +1,12 @@
 import { Module } from '@nestjs/common';
 import { TriggersModule } from '../../triggers/triggers.module.js';
-import { KafkaPollProvider } from './kafka-poll.provider.js';
+import { KafkaStreamProvider } from './kafka-stream.provider.js';
 
 /**
- * Wires the Kafka polling trigger into the trigger scheduler.
+ * Wires the Kafka streaming trigger into the trigger stream runtime.
  *
- * Imports `TriggersModule` (which exports `TriggerPollScheduler`) so
- * `KafkaPollProvider` can inject the scheduler and register the Kafka poll
+ * Imports `TriggersModule` (which exports `TriggerStreamRuntime`) so
+ * `KafkaStreamProvider` can inject the runtime and register the Kafka stream
  * function at boot time.
  *
  * NOTE: `KafkaModule` is registered in `AppModule` directly — NOT inside
@@ -15,6 +15,6 @@ import { KafkaPollProvider } from './kafka-poll.provider.js';
  */
 @Module({
   imports: [TriggersModule],
-  providers: [KafkaPollProvider],
+  providers: [KafkaStreamProvider],
 })
 export class KafkaModule {}
