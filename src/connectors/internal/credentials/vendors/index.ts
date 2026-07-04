@@ -38,6 +38,27 @@ import { redisEntries } from './redis.credentials.js';
 import { rabbitmqEntries } from './rabbitmq.credentials.js';
 import { kafkaEntries } from './kafka.credentials.js';
 import { ldapEntries } from './ldap.credentials.js';
+import { googleEntries } from './google.credentials.js';
+import { microsoftEntries } from './microsoft.credentials.js';
+import { jiraEntries } from './jira.credentials.js';
+import { xeroEntries } from './xero.credentials.js';
+import { quickbooksEntries } from './quickbooks.credentials.js';
+import { zoomEntries } from './zoom.credentials.js';
+import { marketoEntries } from './marketo.credentials.js';
+import { paypalEntries } from './paypal.credentials.js';
+import { sfmcEntries } from './sfmc.credentials.js';
+import { paylocityEntries } from './paylocity.credentials.js';
+import { cventEntries } from './cvent.credentials.js';
+import { coupaEntries } from './coupa.credentials.js';
+import { domoEntries } from './domo.credentials.js';
+import { sugarcrmEntries } from './sugarcrm.credentials.js';
+import { zoominfoEntries } from './zoominfo.credentials.js';
+import { anaplanEntries } from './anaplan.credentials.js';
+import { oneloginEntries } from './onelogin.credentials.js';
+// generic-http.credentials.ts exports its 4 materialise functions directly —
+// NOT spread into ALL_MATERIALISER_ENTRIES. The facade imports and calls them
+// directly for the vendor==='generic_http' dispatch branch (which precedes the
+// registry lookup in the old service and continues to do so after cutover).
 
 /** Every vendor file's entries, aggregated. Order is irrelevant — the registry is keyed. */
 export const ALL_MATERIALISER_ENTRIES: readonly MaterialiserEntry[] = [
@@ -80,4 +101,21 @@ export const ALL_MATERIALISER_ENTRIES: readonly MaterialiserEntry[] = [
   ...rabbitmqEntries,
   ...kafkaEntries,
   ...ldapEntries,
+  ...googleEntries,
+  ...microsoftEntries,
+  ...jiraEntries,
+  ...xeroEntries,
+  ...quickbooksEntries,
+  ...zoomEntries,
+  ...marketoEntries,
+  ...paypalEntries,
+  ...sfmcEntries,
+  ...paylocityEntries,
+  ...cventEntries,
+  ...coupaEntries,
+  ...domoEntries,
+  ...sugarcrmEntries,
+  ...zoominfoEntries,
+  ...anaplanEntries,
+  ...oneloginEntries,
 ];
