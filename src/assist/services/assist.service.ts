@@ -1585,6 +1585,7 @@ export class AssistService {
       id: c.id,
       organizationId: c.organizationId,
       kind: c.kind,
+      title: c.title,
       flowId: c.flowId,
       ownerUserId: c.ownerUserId,
       createdByUserId: c.createdByUserId,

@@ -8,10 +8,6 @@ import { AssistMessage } from './assist-message.entity.js';
   unique: true,
   where: '"flowId" IS NOT NULL AND archived = false',
 })
-@Index('assist_conversations_active_org_per_user', ['organizationId', 'ownerUserId'], {
-  unique: true,
-  where: "kind = 'ORG' AND archived = false",
-})
 export class AssistConversation {
   @PrimaryUuidV7Column() id!: string;
 
@@ -26,6 +22,10 @@ export class AssistConversation {
 
   @Column({ type: 'boolean', default: false }) greeted!: boolean;
   @Column({ type: 'boolean', default: false }) archived!: boolean;
+  /** List label. Fallback (truncated first user message) set at creation for ORG rows; LLM title overwrites it. Null only on legacy rows. */
+  @Column({ type: 'varchar', nullable: true }) title!: string | null;
+  /** Soft delete for ORG history. Deleted conversations never surface in any read path; rows retained for cost/audit. */
+  @Column({ type: 'timestamp with time zone', nullable: true }) deletedAt!: Date | null;
 
   /** T3 rolling-compaction summary of all turns folded in so far (null until first compaction). */
   @Column({ type: 'text', nullable: true }) summary!: string | null;
