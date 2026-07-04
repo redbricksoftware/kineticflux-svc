@@ -6,7 +6,7 @@ import { AssistMessageRoleENUM, AssistProviderENUM, AssistToolNameENUM, InputTyp
 import type { AssistOrgConfig, UserPermissionEntryDTO } from '@kineticflux/shared-dto';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 import type { Repository } from 'typeorm';
-import { FindOperator, IsNull } from 'typeorm';
+import { FindOperator } from 'typeorm';
 import type { AssistService as AssistServiceType } from './assist.service.js';
 import type { ResolvedAssistConfig } from '../../assist-config/services/assist-config.service.js';
 import type { AssistUserConfigService } from '../../assist-config/services/assist-user-config.service.js';
@@ -28,6 +28,7 @@ import type { RunsCancelService } from '../../runs/services/runsCancel.service.j
 import type { RunInspectorService } from '../../runs/services/runInspector.service.js';
 import type { AssistUndoService } from './assist-undo.service.js';
 import type { AssistCompactionService } from './assist-compaction.service.js';
+import type { OrgConversationTitleService } from './org-conversation-title.service.js';
 
 // A minimal Anthropic-client stand-in: only `messages.stream` is exercised.
 interface AnthropicLike {
@@ -135,7 +136,7 @@ type ConnectorRegistryServiceP = P[16];
 // Constructs a fully-stubbed AssistService (all 26 deps null) for tests that only
 // exercise buildClient / resolveOrThrow with a per-test injected config.
 function newStubSvc(): SvcWithSpies {
-  const nulls = Array.from({ length: 27 }, () => null) as unknown as ConstructorParameters<typeof AssistService>;
+  const nulls = Array.from({ length: 28 }, () => null) as unknown as ConstructorParameters<typeof AssistService>;
   return new AssistService(...nulls) as unknown as SvcWithSpies;
 }
 
@@ -156,6 +157,13 @@ function fakeAssistCompaction(): AssistCompactionService {
   return {
     maybeCompact: jest.fn((_conv: unknown, msgs: unknown[]) => Promise.resolve({ summary: null, verbatimMessages: msgs, summaryUsage: { inputTokens: 0, outputTokens: 0 } })),
   } as unknown as AssistCompactionService;
+}
+
+// Default no-op title-gen stub for describe blocks that don't exercise Task 4's
+// lazy-create/title behavior. The org-surface block below builds its own spy-able
+// instance so tests can assert invocation.
+function fakeOrgTitleService(): OrgConversationTitleService {
+  return { generateAndPersist: jest.fn().mockResolvedValue(undefined) } as unknown as OrgConversationTitleService;
 }
 
 function makeCache(): PricingCacheService {
@@ -407,6 +415,7 @@ describe('AssistService — greet/load/reset', () => {
       fakeAssistUndoService(),
       fakeAssistCompaction(),
       nullOrgConfigRead,
+      fakeOrgTitleService(),
     );
   });
 
@@ -478,6 +487,7 @@ describe('AssistService — greet/load/reset', () => {
         fakeAssistUndoService(),
         fakeAssistCompaction(),
         nullOrgConfigRead,
+        fakeOrgTitleService(),
       );
 
       // First greet creates the conversation.
@@ -542,6 +552,7 @@ describe('AssistService — greet/load/reset', () => {
         fakeAssistUndoService(),
         fakeAssistCompaction(),
         nullOrgConfigRead,
+        fakeOrgTitleService(),
       );
       await expect(svcWithReject.loadConversation('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
     });
@@ -578,6 +589,7 @@ describe('AssistService — greet/load/reset', () => {
         fakeAssistUndoService(),
         fakeAssistCompaction(),
         nullOrgConfigRead,
+        fakeOrgTitleService(),
       );
       await expect(svcWithReject.loadConversation('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
       expect(localRepos.conversations).toHaveLength(0);
@@ -622,6 +634,7 @@ describe('AssistService — greet/load/reset', () => {
         fakeAssistUndoService(),
         fakeAssistCompaction(),
         nullOrgConfigRead,
+        fakeOrgTitleService(),
       );
       await expect(svcWithReject.reset('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
     });
@@ -658,6 +671,7 @@ describe('AssistService — greet/load/reset', () => {
         fakeAssistUndoService(),
         fakeAssistCompaction(),
         nullOrgConfigRead,
+        fakeOrgTitleService(),
       );
       await expect(svcWithReject.reset('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
       expect(localRepos.conversations).toHaveLength(0);
@@ -783,6 +797,7 @@ describe('AssistService — sendUserMessage', () => {
       assistUndoMock,
       assistCompactionMock,
       nullOrgConfigRead,
+      fakeOrgTitleService(),
     );
     // Stub buildClient so tests control the Anthropic SDK mock without network.
     spyBuildClient(svc, anthropicMock);
@@ -940,6 +955,7 @@ describe('AssistService — sendUserMessage', () => {
       fakeAssistUndoService(),
       fakeAssistCompaction(),
       nullOrgConfigRead,
+      fakeOrgTitleService(),
     );
     spyBuildClient(svc2, anthropicMock);
     const sink = fakeSink();
@@ -1012,6 +1028,7 @@ describe('AssistService — sendUserMessage', () => {
       fakeAssistUndoService(),
       fakeAssistCompaction(),
       nullOrgConfigRead,
+      fakeOrgTitleService(),
     );
     spyBuildClient(svc2, anthropicMock);
     const sink = fakeSink();
@@ -1097,6 +1114,7 @@ describe('AssistService — sendUserMessage', () => {
       fakeAssistUndoService(),
       fakeAssistCompaction(),
       nullOrgConfigRead,
+      fakeOrgTitleService(),
     );
     spyBuildClient(svc2, anthropicMock);
 
@@ -1162,6 +1180,7 @@ describe('AssistService — sendUserMessage', () => {
       fakeAssistUndoService(),
       fakeAssistCompaction(),
       nullOrgConfigRead,
+      fakeOrgTitleService(),
     );
     spyBuildClient(svc2, anthropicMock);
     const sink = fakeSink();
@@ -1667,6 +1686,7 @@ describe('AssistService — sendUserMessage', () => {
         assistUndoMock,
         assistCompactionMock,
         nullOrgConfigRead,
+        fakeOrgTitleService(),
       );
       spyBuildClient(s, anthropicMock);
       return s;
@@ -1826,6 +1846,7 @@ describe('AssistService — outputSchema dispatch validation', () => {
       fakeAssistUndoService(),
       fakeAssistCompaction(),
       nullOrgConfigRead,
+      fakeOrgTitleService(),
     );
 
     const anthropicMock2 = {
@@ -1949,6 +1970,7 @@ describe('AssistService — tool-result redaction (P0.1 Phase 2)', () => {
       fakeAssistUndoService(),
       fakeAssistCompaction(),
       nullOrgConfigRead,
+      fakeOrgTitleService(),
     );
 
     const anthropicMockResult = {
@@ -2057,6 +2079,7 @@ describe('AssistService — config resolver gates', () => {
       fakeAssistUndoService(),
       fakeAssistCompaction(),
       nullOrgConfigRead,
+      fakeOrgTitleService(),
     );
   });
 
@@ -2175,6 +2198,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
       fakeAssistUndoService(),
       fakeAssistCompaction(),
       nullOrgConfigRead,
+      fakeOrgTitleService(),
     );
     spyBuildClient(svc, anthropicMock);
     return svc;
@@ -2558,6 +2582,7 @@ describe('AssistService — per-turn permission cache (Task 5)', () => {
       fakeAssistUndoService(),
       fakeAssistCompaction(),
       nullOrgConfigRead,
+      fakeOrgTitleService(),
     );
 
     const anthropicMockPerms = {
@@ -2659,6 +2684,7 @@ describe('AssistService — per-tool RBAC gate (Task 6)', () => {
         fakeAssistUndoService(),
         fakeAssistCompaction(),
         nullOrgConfigRead,
+        fakeOrgTitleService(),
       );
       return { localSvc, repos };
     });
@@ -2792,6 +2818,7 @@ describe('AssistService — getOrCreateActive uses the writer (ASMISC-3)', () =>
       fakeAssistUndoService(),
       fakeAssistCompaction(),
       nullOrgConfigRead,
+      fakeOrgTitleService(),
     );
 
     // greet() → getOrCreateActive() → findOne on the WRITER
@@ -2883,6 +2910,7 @@ describe('AssistService — consequence confirmation gate (U4)', () => {
       fakeAssistUndoService(),
       fakeAssistCompaction(),
       nullOrgConfigRead,
+      fakeOrgTitleService(),
     );
     return { localSvc, repos };
   }
@@ -3197,6 +3225,7 @@ describe('AssistService — autonomy backstop gate (B1)', () => {
       fakeAssistUndoService(),
       fakeAssistCompaction(),
       nullOrgConfigRead,
+      fakeOrgTitleService(),
     );
 
     // Fake LLM: emits run_flow{mode:'test'} 4 times (one per loop iteration).
@@ -3353,6 +3382,7 @@ describe('AssistService — B1 auto-apply bypass (Task 5)', () => {
       fakeAssistUndoService(),
       fakeAssistCompaction(),
       nullOrgConfigRead,
+      fakeOrgTitleService(),
     );
     return { localSvc, repos };
   }
@@ -3579,7 +3609,7 @@ describe('AssistService — B1 auto-apply bypass (Task 5)', () => {
   });
 });
 
-// ─── O4 org surface: loadOrgConversation / greetOrg / resetOrg / sendOrgUserMessage ─
+// ─── O4/Task 4 org surface: sendOrgUserMessage (lazy create + conversation-meta + title gen) ─
 
 describe('AssistService — org surface (O4)', () => {
   let repos: ReturnType<typeof fakeRepoFactory>;
@@ -3610,9 +3640,15 @@ describe('AssistService — org surface (O4)', () => {
     };
   }
 
-  function buildOrgSvc(opts?: { flowsService?: ReturnType<typeof spyFlowsService>; anthropic?: AnthropicLike; undo?: AssistUndoService }): { svc: AssistServiceType; flowsService: ReturnType<typeof spyFlowsService>; undo: AssistUndoService } {
+  function buildOrgSvc(opts?: { flowsService?: ReturnType<typeof spyFlowsService>; anthropic?: AnthropicLike; undo?: AssistUndoService; orgTitle?: OrgConversationTitleService }): {
+    svc: AssistServiceType;
+    flowsService: ReturnType<typeof spyFlowsService>;
+    undo: AssistUndoService;
+    orgTitle: OrgConversationTitleService;
+  } {
     const flowsService = opts?.flowsService ?? spyFlowsService();
     const undo = opts?.undo ?? fakeAssistUndoService();
+    const orgTitle = opts?.orgTitle ?? fakeOrgTitleService();
     const msg = repos.msg as unknown as {
       save: (row: Partial<MsgRow>) => Promise<unknown>;
       update: (where: { id: string }, partial: Record<string, unknown>) => Promise<unknown>;
@@ -3658,92 +3694,15 @@ describe('AssistService — org surface (O4)', () => {
       undo,
       fakeAssistCompaction(),
       nullOrgConfigRead,
+      orgTitle,
     );
     if (opts?.anthropic) spyBuildClient(svc, opts.anthropic);
-    return { svc, flowsService, undo };
+    return { svc, flowsService, undo, orgTitle };
   }
 
   beforeEach(() => {
     repos = fakeRepoFactory();
     events.length = 0;
-  });
-
-  describe('loadOrgConversation', () => {
-    it('auto-creates an ORG conversation (kind ORG, flowId null, owned by the user) when missing', async () => {
-      const { svc, flowsService } = buildOrgSvc();
-      const c = await svc.loadOrgConversation('org-1', 'user-1');
-      expect(c.kind).toBe('ORG');
-      expect(c.flowId).toBeNull();
-      expect(c.ownerUserId).toBe('user-1');
-      expect(c.messages).toEqual([]);
-      // ORG path is not flow-scoped — no flow lookup.
-      expect(flowsService.getById).not.toHaveBeenCalled();
-      // Exactly one active ORG row was created.
-      expect(repos.conversations.filter((r) => r.kind === 'ORG' && !r.archived)).toHaveLength(1);
-    });
-
-    it('returns the existing active ORG conversation on a second load (no duplicate create)', async () => {
-      const { svc } = buildOrgSvc();
-      const a = await svc.loadOrgConversation('org-1', 'user-1');
-      const b = await svc.loadOrgConversation('org-1', 'user-1');
-      expect(b.id).toBe(a.id);
-      expect(repos.conversations.filter((r) => r.kind === 'ORG' && !r.archived)).toHaveLength(1);
-    });
-
-    it('scopes the ORG conversation per owner (a different user gets a different conversation)', async () => {
-      const { svc } = buildOrgSvc();
-      const u1 = await svc.loadOrgConversation('org-1', 'user-1');
-      const u2 = await svc.loadOrgConversation('org-1', 'user-2');
-      expect(u2.id).not.toBe(u1.id);
-    });
-  });
-
-  describe('greetOrg', () => {
-    it('creates an ORG conversation + a static org greeting on first call', async () => {
-      const { svc, flowsService } = buildOrgSvc();
-      const m = await svc.greetOrg('org-1', 'user-1');
-      expect(m.role).toBe(AssistMessageRoleENUM.ASSISTANT);
-      expect(m.blocks[0]).toEqual(expect.objectContaining({ kind: 'text' }));
-      // The greeting is org-scoped (mentions all flows), not flow/template-scoped.
-      expect((m.blocks[0] as { text: string }).text).toMatch(/all your flows/i);
-      expect(flowsService.getById).not.toHaveBeenCalled();
-      expect(events.find((e) => e.name === 'assist.conversation.created')).toBeTruthy();
-      expect(events.find((e) => e.name === 'assist.message.created')).toBeTruthy();
-    });
-
-    it('throws ConflictException on a second greet (already greeted)', async () => {
-      const { svc } = buildOrgSvc();
-      await svc.greetOrg('org-1', 'user-1');
-      await expect(svc.greetOrg('org-1', 'user-1')).rejects.toThrow(ConflictException);
-    });
-
-    it('succeeds again after resetOrg', async () => {
-      const { svc } = buildOrgSvc();
-      await svc.greetOrg('org-1', 'user-1');
-      await svc.resetOrg('org-1', 'user-1');
-      await expect(svc.greetOrg('org-1', 'user-1')).resolves.toBeTruthy();
-    });
-  });
-
-  describe('resetOrg', () => {
-    it('succeeds even when no ORG conversation exists yet', async () => {
-      const { svc } = buildOrgSvc();
-      const fresh = await svc.resetOrg('org-1', 'user-1');
-      expect(fresh.kind).toBe('ORG');
-      expect(fresh.archived).toBe(false);
-    });
-
-    it('archives the active ORG conversation and creates a fresh one (CONVERSATION_RESET without flowId)', async () => {
-      const { svc } = buildOrgSvc();
-      const a = await svc.loadOrgConversation('org-1', 'user-1');
-      const fresh = await svc.resetOrg('org-1', 'user-1');
-      expect(fresh.id).not.toBe(a.id);
-      const resetEvent = events.find((e) => e.name === ASSIST_EVENTS.CONVERSATION_RESET);
-      expect(resetEvent).toBeTruthy();
-      expect((resetEvent!.payload as { flowId?: unknown }).flowId).toBeUndefined();
-      // The old row is archived; exactly one active ORG row remains.
-      expect(repos.conversations.filter((r) => r.kind === 'ORG' && !r.archived)).toHaveLength(1);
-    });
   });
 
   describe('sendOrgUserMessage', () => {
@@ -3804,6 +3763,128 @@ describe('AssistService — org surface (O4)', () => {
       await svc.sendOrgUserMessage('org-1', 'user-1', { text: 'status?' }, sink);
       const usageEvent = sink.events.find((e) => e.type === 'usage');
       expect(usageEvent).toMatchObject({ type: 'usage', inputTokens: 20, outputTokens: 6 });
+    });
+
+    // ─── Task 4: lazy create + conversation-meta + concurrent title generation ──
+
+    it('lazy-create: no conversationId + text creates a row with the fallback title and emits conversation-meta as the FIRST sink frame', async () => {
+      const anthropic: AnthropicLike = { messages: { stream: jest.fn().mockReturnValueOnce(textStream()) } };
+      const { svc } = buildOrgSvc({ anthropic });
+      const sink = fakeSink();
+      const longText = 'x'.repeat(80);
+      await svc.sendOrgUserMessage('org-1', 'user-1', { text: longText }, sink);
+
+      const orgConvs = repos.conversations.filter((r) => r.kind === 'ORG' && r.ownerUserId === 'user-1' && !r.archived);
+      expect(orgConvs).toHaveLength(1);
+      // fallbackTitleFromText: >60 chars → first 57 chars + ellipsis.
+      expect(orgConvs[0].title).toBe(`${'x'.repeat(57)}…`);
+
+      expect(sink.events[0]).toMatchObject({ type: 'conversation-meta', conversationId: orgConvs[0].id });
+      expect(events.find((e) => e.name === ASSIST_EVENTS.CONVERSATION_CREATED)).toBeTruthy();
+    });
+
+    it('append: an existing conversationId appends without creating a second row, and conversation-meta still carries that id', async () => {
+      const streamFn = jest.fn().mockReturnValueOnce(textStream()).mockReturnValueOnce(textStream());
+      const anthropic: AnthropicLike = { messages: { stream: streamFn } };
+      const { svc } = buildOrgSvc({ anthropic });
+
+      const sink1 = fakeSink();
+      await svc.sendOrgUserMessage('org-1', 'user-1', { text: 'first' }, sink1);
+      const conv = repos.conversations.find((r) => r.kind === 'ORG' && r.ownerUserId === 'user-1')!;
+      expect(repos.conversations.filter((r) => r.kind === 'ORG')).toHaveLength(1);
+
+      const sink2 = fakeSink();
+      await svc.sendOrgUserMessage('org-1', 'user-1', { text: 'second', conversationId: conv.id }, sink2);
+      expect(repos.conversations.filter((r) => r.kind === 'ORG')).toHaveLength(1);
+      expect(sink2.events[0]).toMatchObject({ type: 'conversation-meta', conversationId: conv.id });
+    });
+
+    it('append: a conversationId owned by a different user throws NotFoundException before any sink frames', async () => {
+      const { svc } = buildOrgSvc();
+      repos.conversations.push({
+        id: 'conv-foreign',
+        organizationId: 'org-1',
+        flowId: null,
+        kind: 'ORG',
+        ownerUserId: 'user-2',
+        createdByUserId: 'user-2',
+        greeted: false,
+        archived: false,
+        title: 'x',
+        deletedAt: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      const sink = fakeSink();
+      await expect(svc.sendOrgUserMessage('org-1', 'user-1', { text: 'hi', conversationId: 'conv-foreign' }, sink)).rejects.toThrow(NotFoundException);
+      expect(sink.events).toHaveLength(0);
+    });
+
+    it('append: a soft-deleted conversationId throws NotFoundException before any sink frames', async () => {
+      const { svc } = buildOrgSvc();
+      repos.conversations.push({
+        id: 'conv-deleted',
+        organizationId: 'org-1',
+        flowId: null,
+        kind: 'ORG',
+        ownerUserId: 'user-1',
+        createdByUserId: 'user-1',
+        greeted: false,
+        archived: false,
+        title: 'x',
+        deletedAt: new Date(),
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      const sink = fakeSink();
+      await expect(svc.sendOrgUserMessage('org-1', 'user-1', { text: 'hi', conversationId: 'conv-deleted' }, sink)).rejects.toThrow(NotFoundException);
+      expect(sink.events).toHaveLength(0);
+    });
+
+    it('append: an archived conversationId throws NotFoundException before any sink frames', async () => {
+      const { svc } = buildOrgSvc();
+      repos.conversations.push({
+        id: 'conv-archived',
+        organizationId: 'org-1',
+        flowId: null,
+        kind: 'ORG',
+        ownerUserId: 'user-1',
+        createdByUserId: 'user-1',
+        greeted: false,
+        archived: true,
+        title: 'x',
+        deletedAt: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      const sink = fakeSink();
+      await expect(svc.sendOrgUserMessage('org-1', 'user-1', { text: 'hi', conversationId: 'conv-archived' }, sink)).rejects.toThrow(NotFoundException);
+      expect(sink.events).toHaveLength(0);
+    });
+
+    it('formSubmission without conversationId throws BadRequestException (a resume must carry the conversation id)', async () => {
+      const { svc } = buildOrgSvc();
+      const sink = fakeSink();
+      await expect(svc.sendOrgUserMessage('org-1', 'user-1', { formSubmission: { callId: 'c1', values: { confirmed: true } } }, sink)).rejects.toThrow(BadRequestException);
+      expect(sink.events).toHaveLength(0);
+      expect(repos.conversations).toHaveLength(0);
+    });
+
+    it('starts title generation exactly once for a lazily-created conversation, never for a resumed one', async () => {
+      const streamFn = jest.fn().mockReturnValueOnce(textStream()).mockReturnValueOnce(textStream());
+      const anthropic: AnthropicLike = { messages: { stream: streamFn } };
+      const { svc, orgTitle } = buildOrgSvc({ anthropic });
+
+      const sink1 = fakeSink();
+      await svc.sendOrgUserMessage('org-1', 'user-1', { text: 'first' }, sink1);
+      // eslint-disable-next-line @typescript-eslint/unbound-method
+      const generateAndPersist = orgTitle.generateAndPersist as jest.Mock;
+      expect(generateAndPersist).toHaveBeenCalledTimes(1);
+      const conv = repos.conversations.find((r) => r.kind === 'ORG' && r.ownerUserId === 'user-1')!;
+
+      const sink2 = fakeSink();
+      await svc.sendOrgUserMessage('org-1', 'user-1', { text: 'second', conversationId: conv.id }, sink2);
+      expect(generateAndPersist).toHaveBeenCalledTimes(1);
     });
   });
 });
@@ -3896,6 +3977,7 @@ describe('AssistService — org conversation list/get/delete (Task 3)', () => {
       fakeAssistUndoService(),
       fakeAssistCompaction(),
       nullOrgConfigRead,
+      fakeOrgTitleService(),
     );
   }
 
@@ -4085,7 +4167,7 @@ interface SvcWithLoadMessagesForTurn {
 
 describe('AssistService — bounded history load for turns (SVC-PERF-005)', () => {
   function buildSvcWithMsgRepo(msgRepoRead: { find: jest.Mock; findOne: jest.Mock }): SvcWithLoadMessagesForTurn {
-    const nulls = Array.from({ length: 27 }, () => null) as unknown[];
+    const nulls = Array.from({ length: 28 }, () => null) as unknown[];
     nulls[3] = msgRepoRead; // constructor param index 3 = msgRepoRead
     return new AssistService(...(nulls as ConstructorParameters<typeof AssistService>)) as unknown as SvcWithLoadMessagesForTurn;
   }

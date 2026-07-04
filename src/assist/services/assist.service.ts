@@ -52,6 +52,7 @@ import { stableGraphHash } from './stable-graph-hash.js';
 import { fixRebindsConnectorInstance, fixTargetsSecretField } from '../tools/mutation/apply-set-field.js';
 import { AssistUndoService } from './assist-undo.service.js';
 import { AssistCompactionService } from './assist-compaction.service.js';
+import { OrgConversationTitleService } from './org-conversation-title.service.js';
 import { dropOrphanedToolResults, mergeAdjacentUserToolResultTurns, repairOrphanedToolUses } from './anthropic-message-repair.js';
 import type { TriggerSecretReveal } from '../../flows/services/flow.service.js';
 
@@ -269,6 +270,7 @@ export class AssistService {
     private readonly assistUndo: AssistUndoService,
     private readonly assistCompaction: AssistCompactionService,
     @InjectRepository(AssistOrgConfig, 'read') private readonly orgConfigRead: Repository<AssistOrgConfig>,
+    private readonly orgTitle: OrgConversationTitleService,
   ) {}
 
   // ─── public API: greet / loadConversation / reset ────────────────────────────
@@ -361,91 +363,7 @@ export class AssistService {
     return this.toConversationDTO(fresh, []);
   }
 
-  // ─── O4 org surface: loadOrgConversation / greetOrg / resetOrg / sendOrgUserMessage ─
-
-  /**
-   * O4 — ORG analogue of loadConversation. Read-only fetch of the user's
-   * personal org conversation (kind=ORG, keyed by ownerUserId). Like
-   * loadConversation it does NOT call resolveOrThrow (no LLM dispatch) and has
-   * NO flow context — there is no flowsService.getById and no working graph.
-   */
-  async loadOrgConversation(orgId: string, actorUserId: string): Promise<AssistConversationDTO> {
-    const conv = await this.getOrCreateActiveOrgConversation(orgId, actorUserId);
-    const msgs = await this.msgRepoRead.find({
-      where: { conversationId: conv.id, organizationId: orgId },
-      order: { createdAt: 'ASC' },
-    });
-    return this.toConversationDTO(conv, msgs);
-  }
-
-  /**
-   * O4 — ORG analogue of greet. Speaks first in the user's org conversation with
-   * a static org-scoped greeting (no flow/template context). Resolves the assist
-   * config first (so a disabled/unconfigured org is rejected like greet) and
-   * conflicts when the conversation has already been greeted.
-   */
-  async greetOrg(orgId: string, actorUserId: string): Promise<AssistMessageDTO> {
-    await this.resolveOrThrow(orgId, actorUserId);
-    const conv = await this.getOrCreateActiveOrgConversation(orgId, actorUserId);
-    const existing = await this.msgRepoRead.find({
-      where: {
-        conversationId: conv.id,
-        organizationId: orgId,
-        role: AssistMessageRoleENUM.ASSISTANT,
-      },
-    });
-    if (existing.length > 0) {
-      throw new ConflictException('Assistant has already greeted in this conversation. Reset to greet again.');
-    }
-    const greetingText = 'Hi! I can help across all your flows — find runs that failed, re-run or publish a flow, or start building a new one. What do you need?';
-    const blocks: AssistMessageBlock[] = [{ kind: 'text', text: greetingText }];
-    const msg = await this.msgRepo.save({
-      id: uuidv7(),
-      conversationId: conv.id,
-      organizationId: orgId,
-      role: AssistMessageRoleENUM.ASSISTANT,
-      blocks,
-      inputTokens: null,
-      outputTokens: null,
-      cacheCreationTokens: null,
-      cacheReadTokens: null,
-      costUsd: null,
-      modelId: null,
-    } as Partial<AssistMessage>);
-    await this.convRepo.save({ ...conv, greeted: true } as AssistConversation);
-    this.events.emit(ASSIST_EVENTS.MESSAGE_CREATED, {
-      messageId: msg.id,
-      conversationId: conv.id,
-      role: msg.role,
-      organizationId: orgId,
-    });
-    return this.toMessageDTO(msg);
-  }
-
-  /**
-   * O4 — ORG analogue of reset. Archives the active org conversation and creates
-   * a fresh one. Uses the WRITER for the pre-write active-row read (same
-   * partial-unique-index reasoning as reset(): the index here is
-   * (organizationId, ownerUserId) WHERE kind='ORG' AND archived=false). The
-   * CONVERSATION_RESET event carries no flowId (org conversations are not
-   * flow-scoped).
-   */
-  async resetOrg(orgId: string, actorUserId: string): Promise<AssistConversationDTO> {
-    const active = await this.convRepo.findOne({
-      where: { organizationId: orgId, ownerUserId: actorUserId, kind: AssistConversationKindENUM.ORG, archived: false },
-    });
-    if (active) {
-      await this.convRepo.save({ ...active, archived: true } as AssistConversation);
-      await this.assistUndo.clearForConversation(orgId, active.id);
-      this.events.emit(ASSIST_EVENTS.CONVERSATION_RESET, {
-        conversationId: active.id,
-        organizationId: orgId,
-        actorUserId,
-      });
-    }
-    const fresh = await this.createOrgConversation(orgId, actorUserId);
-    return this.toConversationDTO(fresh, []);
-  }
+  // ─── O4 org surface: sendOrgUserMessage + conversation history (list/get/delete) ─
 
   private encodeConversationCursor(c: AssistConversation): string {
     const u = c.updatedAt instanceof Date ? c.updatedAt.toISOString() : String(c.updatedAt);
@@ -528,10 +446,11 @@ export class AssistService {
    * pointer-not-found -> all fallback) so behavior is identical to the
    * unbounded query in every case — only the amount of data loaded changes.
    *
-   * NOT used by loadConversation/loadOrgConversation (the read-only panel-open
-   * GETs) — those return the full transcript to the client for display, which
-   * is a response-CONTRACT concern (would need real pagination, coordinated
-   * with the web client), not an internal compaction-input optimization.
+   * NOT used by loadConversation/getOrgConversationById (the read-only
+   * panel-open GETs) — those return the full transcript to the client for
+   * display, which is a response-CONTRACT concern (would need real
+   * pagination, coordinated with the web client), not an internal
+   * compaction-input optimization.
    */
   private async loadMessagesForTurn(conv: AssistConversation, orgId: string): Promise<AssistMessage[]> {
     if (!conv.summarizedThroughMessageId) {
@@ -573,7 +492,24 @@ export class AssistService {
     };
 
     this.logger.log(`sendOrgUserMessage: orgId=${orgId} kind=${body.text ? 'text' : 'formSubmission'} textLen=${body.text?.length ?? 0}`);
-    const conv = await this.getOrCreateActiveOrgConversation(orgId, actorUserId);
+
+    let conv: AssistConversation;
+    let isNewConversation = false;
+    if (body.conversationId) {
+      const existing = await this.convRepo.findOne({
+        where: { id: body.conversationId, organizationId: orgId, ownerUserId: actorUserId, kind: AssistConversationKindENUM.ORG, archived: false, deletedAt: IsNull() },
+      });
+      if (!existing) throw new NotFoundException('Conversation not found.');
+      conv = existing;
+    } else {
+      // Lazy create — the ONLY creation path; empty chats never hit the DB.
+      // A form submission always resumes an existing conversation, so it must carry the id.
+      if (!body.text) throw new BadRequestException('formSubmission requires conversationId.');
+      conv = await this.createOrgConversation(orgId, actorUserId, this.fallbackTitleFromText(body.text));
+      isNewConversation = true;
+    }
+    // First frame: lets the client claim the lazily created conversation id.
+    sink.emit({ type: 'conversation-meta', messageId: '', conversationId: conv.id });
     this.logger.log(`sendOrgUserMessage: conversation=${conv.id}`);
 
     // Compute the actor's permissions ONCE per turn (RBAC spine for in-dispatch tools).
@@ -591,6 +527,11 @@ export class AssistService {
     const userFunded = resolved.source === 'user';
     this.logger.log(`sendOrgUserMessage: resolved provider=${resolved.provider} model=${resolved.modelId} source=${resolved.source}`);
     const anthropic = await this.buildClient(resolved.apiKey, resolved.baseUrl ?? undefined);
+
+    // Concurrent with the turn (NOT sequential): emitDone closes the sink at the
+    // end of runTurn, so a title emitted after the turn would never reach the
+    // client. Starts only for a lazily-created conversation's first text turn.
+    const titlePromise = isNewConversation && body.text ? this.orgTitle.generateAndPersist({ client: anthropic, modelId: resolved.modelId, orgId, conversationId: conv.id, userText: body.text, sink }) : null;
 
     const assistantMsg = await this.persistMessage(conv.id, orgId, AssistMessageRoleENUM.ASSISTANT, []);
     const blocks: AssistMessageBlock[] = [];
@@ -614,6 +555,9 @@ export class AssistService {
       // No flowId, no workingFlowData, no flow-only persistence callbacks.
       buildSystemPromptFor: (priorSummary) => buildOrgSystemPrompt({ priorConversationSummary: priorSummary }),
     });
+
+    // Bounded by the title call's own 10s internal timeout — never dangles.
+    if (titlePromise) await titlePromise;
   }
 
   /**
@@ -1601,27 +1545,13 @@ export class AssistService {
   }
 
   /**
-   * O4 — ORG analogue of getOrCreateActive. Resolves the user's active org
-   * conversation (kind=ORG, keyed by ownerUserId), creating one when absent.
-   * Reads from the WRITER (NOT the replica): this read gates the
-   * uniqueness-constrained INSERT in createOrgConversation against the partial
-   * unique index (organizationId, ownerUserId) WHERE kind='ORG' AND
-   * archived=false — same constrained-insert reasoning as getOrCreateActive.
-   */
-  private async getOrCreateActiveOrgConversation(orgId: string, actorUserId: string): Promise<AssistConversation> {
-    const existing = await this.convRepo.findOne({
-      where: { organizationId: orgId, ownerUserId: actorUserId, kind: AssistConversationKindENUM.ORG, archived: false },
-    });
-    if (existing) return existing;
-    return this.createOrgConversation(orgId, actorUserId);
-  }
-
-  /**
    * O4 — ORG analogue of createConversation. Inserts a kind=ORG conversation
    * owned by `actorUserId` with flowId=null. Mirrors createConversation's
-   * field/save style and emits CONVERSATION_CREATED (no flowId).
+   * field/save style and emits CONVERSATION_CREATED (no flowId). `title` is the
+   * creation-time fallback label (truncated first user message); the LLM title
+   * call (OrgConversationTitleService) overwrites it best-effort, mid-turn.
    */
-  private async createOrgConversation(orgId: string, actorUserId: string): Promise<AssistConversation> {
+  private async createOrgConversation(orgId: string, actorUserId: string, title: string): Promise<AssistConversation> {
     const saved = await this.convRepo.save({
       id: uuidv7(),
       organizationId: orgId,
@@ -1631,6 +1561,7 @@ export class AssistService {
       flowId: null,
       greeted: false,
       archived: false,
+      title,
     } as Partial<AssistConversation>);
     const created = saved;
     this.events.emit(ASSIST_EVENTS.CONVERSATION_CREATED, {
@@ -1646,6 +1577,12 @@ export class AssistService {
       return `Hi! I see you started from a template:\n\n${templateContext}\n\nWhat would you like to change first? When you're happy with the flow, click Run to test it.`;
     }
     return `Hi! I'm Assist. Tell me what you want to build and I'll help wire it up. When you're ready, click Run to test the flow.`;
+  }
+
+  /** Creation-time fallback so history rows are never untitled. */
+  private fallbackTitleFromText(text: string): string {
+    const t = text.replace(/\s+/g, ' ').trim();
+    return t.length > 60 ? `${t.slice(0, 57)}…` : t;
   }
 
   private toConversationDTO(c: AssistConversation, messages: AssistMessage[]): AssistConversationDTO {

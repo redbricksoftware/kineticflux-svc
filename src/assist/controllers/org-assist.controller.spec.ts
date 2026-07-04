@@ -24,13 +24,13 @@ describe('OrgAssistController — throttle metadata', () => {
 // ──────────────────────────────────────────────────────────────────────────────
 describe('OrgAssistController — service delegation', () => {
   let controller: OrgAssistController;
-  let assistService: jest.Mocked<Pick<AssistService, 'loadOrgConversation' | 'greetOrg' | 'resetOrg' | 'sendOrgUserMessage'>>;
+  let assistService: jest.Mocked<Pick<AssistService, 'listOrgConversations' | 'getOrgConversationById' | 'deleteOrgConversation' | 'sendOrgUserMessage'>>;
 
   beforeEach(async () => {
     assistService = {
-      loadOrgConversation: jest.fn().mockResolvedValue({ id: 'conv-1', messages: [] }),
-      greetOrg: jest.fn().mockResolvedValue({ id: 'msg-1' }),
-      resetOrg: jest.fn().mockResolvedValue({ id: 'conv-2', messages: [] }),
+      listOrgConversations: jest.fn().mockResolvedValue({ items: [], nextCursor: null }),
+      getOrgConversationById: jest.fn().mockResolvedValue({ id: 'conv-1', messages: [] }),
+      deleteOrgConversation: jest.fn().mockResolvedValue(undefined),
       sendOrgUserMessage: jest.fn().mockResolvedValue(undefined),
     };
 
@@ -44,19 +44,24 @@ describe('OrgAssistController — service delegation', () => {
 
   const user = { sub: 'user-1', organizationId: 'org-1' } as unknown as RequestUser;
 
-  it('conversation() delegates to assist.loadOrgConversation(orgId, user.sub)', async () => {
-    await controller.conversation('org-abc', user);
-    expect(assistService.loadOrgConversation).toHaveBeenCalledWith('org-abc', 'user-1');
+  it('listConversations() delegates to assist.listOrgConversations(orgId, user.sub, cursor, limit)', async () => {
+    await controller.listConversations('org-abc', user, 'cursor-1', '10');
+    expect(assistService.listOrgConversations).toHaveBeenCalledWith('org-abc', 'user-1', 'cursor-1', 10);
   });
 
-  it('greet() delegates to assist.greetOrg(orgId, user.sub)', async () => {
-    await controller.greet('org-abc', user);
-    expect(assistService.greetOrg).toHaveBeenCalledWith('org-abc', 'user-1');
+  it('listConversations() passes cursor/limit through as undefined when omitted', async () => {
+    await controller.listConversations('org-abc', user);
+    expect(assistService.listOrgConversations).toHaveBeenCalledWith('org-abc', 'user-1', undefined, undefined);
   });
 
-  it('reset() delegates to assist.resetOrg(orgId, user.sub)', async () => {
-    await controller.reset('org-abc', user);
-    expect(assistService.resetOrg).toHaveBeenCalledWith('org-abc', 'user-1');
+  it('conversationById() delegates to assist.getOrgConversationById(orgId, user.sub, conversationId)', async () => {
+    await controller.conversationById('org-abc', 'conv-1', user);
+    expect(assistService.getOrgConversationById).toHaveBeenCalledWith('org-abc', 'user-1', 'conv-1');
+  });
+
+  it('deleteConversation() delegates to assist.deleteOrgConversation(orgId, user.sub, conversationId)', async () => {
+    await controller.deleteConversation('org-abc', 'conv-1', user);
+    expect(assistService.deleteOrgConversation).toHaveBeenCalledWith('org-abc', 'user-1', 'conv-1');
   });
 });
 

@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { Body, Controller, Get, Logger, Param, ParseUUIDPipe, Post, Req, Res, UseGuards } from '@nestjs/common';
-import { ApiBadRequestResponse, ApiBody, ApiBearerAuth, ApiForbiddenResponse, ApiCreatedResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProduces, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { Body, Controller, Delete, Get, HttpCode, Logger, Param, ParseUUIDPipe, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { ApiBadRequestResponse, ApiBody, ApiBearerAuth, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProduces, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
-import { AssistConversationDTO, AssistMessageDTO, PermissionENUM, StartAssistMessageDTO } from '@kineticflux/shared-dto';
+import { AssistConversationDTO, ListOrgAssistConversationsResponseDTO, PermissionENUM, StartAssistMessageDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
@@ -29,42 +29,43 @@ export class OrgAssistController {
 
   constructor(private readonly assist: AssistService) {}
 
-  @Get('conversation')
+  @Get('conversations')
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @ApiOperation({
-    summary: 'Load the active org-level Assist conversation.',
-    description:
-      'Returns the active (non-archived) org-level conversation with all messages in createdAt-ascending order. Auto-creates an empty conversation on first call so the client can render an empty state. Requires FLOW_READ in the route org. Org-scoped by `orgId`.',
+    summary: "List the caller's org-level Assist conversations (history pane).",
+    description: 'Owner-scoped (each user sees only their own ORG conversations), newest-activity first, keyset-paginated via an opaque cursor. Soft-deleted and legacy-archived rows are excluded. Org-scoped by `orgId`.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Organization id.' })
-  @ApiOkResponse({ type: AssistConversationDTO, description: 'Active org-level conversation with all messages.' })
-  async conversation(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser) {
-    return this.assist.loadOrgConversation(orgId, user.sub);
+  @ApiOkResponse({ type: ListOrgAssistConversationsResponseDTO })
+  async listConversations(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser, @Query('cursor') cursor?: string, @Query('limit') limit?: string) {
+    const parsed = limit === undefined ? undefined : Number.parseInt(limit, 10);
+    return this.assist.listOrgConversations(orgId, user.sub, cursor, Number.isFinite(parsed) ? parsed : undefined);
   }
 
-  @Post('greet')
+  @Get('conversations/:conversationId')
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @ApiOperation({
-    summary: 'Idempotent proactive greeting on the org-level Assist conversation.',
-    description:
-      'Emits the proactive greeting on the active org-level conversation if no assistant message has been written yet. Returns 409 if the conversation already has any assistant message (preventing accidental re-greeting). Requires FLOW_READ in the route org. Org-scoped by `orgId`.',
+    summary: 'Load one org-level Assist conversation with its full transcript.',
+    description: 'Owner-scoped: 404 when the conversation does not exist, belongs to another user, or was deleted. Org-scoped by `orgId`.',
   })
-  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Organization id.' })
-  @ApiCreatedResponse({ type: AssistMessageDTO, description: 'The freshly created assistant greeting message.' })
-  async greet(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser) {
-    return this.assist.greetOrg(orgId, user.sub);
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiParam({ name: 'conversationId', type: String, format: 'uuid' })
+  @ApiOkResponse({ type: AssistConversationDTO })
+  async conversationById(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('conversationId', ParseUUIDPipe) conversationId: string, @CurrentUser() user: RequestUser) {
+    return this.assist.getOrgConversationById(orgId, user.sub, conversationId);
   }
 
-  @Post('reset')
+  @Delete('conversations/:conversationId')
+  @HttpCode(204)
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @ApiOperation({
-    summary: 'Reset (archive + recreate) the org-level Assist conversation.',
-    description: 'Archives the current active org-level conversation and creates a fresh empty one. Re-enables the proactive greeting. Old messages are retained for audit but no longer surface in GET conversation. Requires FLOW_READ in the route org.',
+    summary: 'Soft-delete an org-level Assist conversation.',
+    description: 'Sets deletedAt; the row never surfaces again but is retained for cost/audit. Owner-scoped: 404 for foreign/missing/already-deleted rows.',
   })
-  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Organization id.' })
-  @ApiCreatedResponse({ type: AssistConversationDTO, description: 'Newly created empty org-level conversation.' })
-  async reset(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser) {
-    return this.assist.resetOrg(orgId, user.sub);
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiParam({ name: 'conversationId', type: String, format: 'uuid' })
+  async deleteConversation(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('conversationId', ParseUUIDPipe) conversationId: string, @CurrentUser() user: RequestUser): Promise<void> {
+    await this.assist.deleteOrgConversation(orgId, user.sub, conversationId);
   }
 
   @Post('messages')
@@ -76,6 +77,8 @@ export class OrgAssistController {
       'Append a user turn to the active org-level conversation and stream the assistant response over Server-Sent Events.',
       '',
       'Each SSE frame is an `AssistStreamEvent` JSON object emitted as `data: <json>\\n\\n`. The `type` field discriminates the variant. Requires FLOW_READ in the route org. Org-scoped by `orgId`.',
+      '',
+      'Body may carry `conversationId` to append to an existing conversation; absent → a new conversation is lazily created (its id arrives in the first `conversation-meta` frame).',
     ].join('\n'),
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Organization id.' })

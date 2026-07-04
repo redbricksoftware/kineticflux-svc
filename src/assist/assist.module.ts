@@ -34,6 +34,7 @@ import { CostCalculatorService } from './services/cost-calculator.service.js';
 import { FlowTemplateContextService } from './services/flow-template-context.service.js';
 import { SecretFromFormService } from './services/secret-from-form.service.js';
 import { AssistCompactionService } from './services/assist-compaction.service.js';
+import { OrgConversationTitleService } from './services/org-conversation-title.service.js';
 
 @Module({
   imports: [
@@ -61,6 +62,7 @@ import { AssistCompactionService } from './services/assist-compaction.service.js
     AssistService,
     AssistUndoService,
     AssistCompactionService,
+    OrgConversationTitleService,
     SecretFromFormService,
     // String-token bindings: AssistService injects cross-module services via
     // these tokens so the dependency edges live only in the module config —
