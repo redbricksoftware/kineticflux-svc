@@ -7,10 +7,12 @@ jest.mock('@kineticflux/runner', () => ({ ALL_MANIFESTS: [] }));
 
 import { RunsBulkRerunService } from './runsBulkRerun.service.js';
 import { RunsEnqueueService } from './runsEnqueue.service.js';
+import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 
 describe('RunsBulkRerunService', () => {
   let service: RunsBulkRerunService;
   const mockEnqueue = { enqueue: jest.fn() };
+  const mockPayloadOffload = { rehydrate: jest.fn() };
   const mockRepo = {
     find: jest.fn(),
     createQueryBuilder: jest.fn(),
@@ -18,8 +20,15 @@ describe('RunsBulkRerunService', () => {
 
   beforeEach(async () => {
     jest.resetAllMocks();
+    // Default: rehydrate is a pass-through (inputs were not offloaded).
+    mockPayloadOffload.rehydrate.mockImplementation((_org: string, v: unknown) => Promise.resolve(v));
     const module = await Test.createTestingModule({
-      providers: [RunsBulkRerunService, { provide: RunsEnqueueService, useValue: mockEnqueue }, { provide: getRepositoryToken(FlowRun, 'read'), useValue: mockRepo }],
+      providers: [
+        RunsBulkRerunService,
+        { provide: RunsEnqueueService, useValue: mockEnqueue },
+        { provide: getRepositoryToken(FlowRun, 'read'), useValue: mockRepo },
+        { provide: PayloadOffloadService, useValue: mockPayloadOffload },
+      ],
     }).compile();
     service = module.get(RunsBulkRerunService);
   });
@@ -48,6 +57,20 @@ describe('RunsBulkRerunService', () => {
     expect(result.accepted).toHaveLength(0);
     expect(result.rejected).toHaveLength(1);
     expect(result.rejected[0].reason).toContain('cannot rerun');
+  });
+
+  it('rehydrates offloaded inputs (a $ref marker) before re-enqueue (SVC-BUG-015)', async () => {
+    const offloaded = { $ref: 's3://bucket/payloads/org-1/nonce-9/inputs.json.gz', sizeBytes: 999_999 };
+    const fakeRun = { flowRunId: 'run-1', flowId: 'flow-1', inputs: offloaded, organizationId: 'org-1', status: RunStatusENUM.FAILED };
+    mockRepo.find.mockResolvedValue([fakeRun]);
+    mockPayloadOffload.rehydrate.mockResolvedValueOnce({ big: 'payload' });
+    mockEnqueue.enqueue.mockResolvedValue({ flowRunId: 'new-run-1' });
+
+    const result = await service.rerunBulk('org-1', ['run-1'], 'user-1');
+
+    expect(mockPayloadOffload.rehydrate).toHaveBeenCalledWith('org-1', offloaded);
+    expect(mockEnqueue.enqueue).toHaveBeenCalledWith(expect.objectContaining({ inputs: { big: 'payload' } }));
+    expect(result.accepted).toEqual(['new-run-1']);
   });
 
   it('handles a mix of valid and invalid runs', async () => {

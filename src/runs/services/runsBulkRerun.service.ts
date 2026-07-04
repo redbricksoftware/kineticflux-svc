@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { FlowRun, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { In, Repository } from 'typeorm';
 import { RunsEnqueueService } from './runsEnqueue.service.js';
+import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 
 const TERMINAL_STATUSES = [RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED];
 
@@ -14,6 +15,7 @@ export class RunsBulkRerunService {
     @InjectRepository(FlowRun, 'read')
     private readonly runsReadRepo: Repository<FlowRun>,
     private readonly enqueue: RunsEnqueueService,
+    private readonly payloadOffload: PayloadOffloadService,
   ) {}
 
   async rerunBulk(organizationId: string, flowRunIds: string[], actorUserId?: string): Promise<{ accepted: string[]; rejected: Array<{ flowRunId: string; reason: string }> }> {
@@ -49,11 +51,14 @@ export class RunsBulkRerunService {
         continue;
       }
       try {
+        // SVC-BUG-015: rehydrate offloaded inputs (a `{ $ref, sizeBytes }` marker) before
+        // re-enqueue so a callable flow's interface validation doesn't reject the marker.
+        const inputs = await this.payloadOffload.rehydrate(organizationId, run.inputs);
         const newRun = await this.enqueue.enqueue({
           organizationId,
           flowId: run.flowId,
           actorUserId,
-          inputs: run.inputs,
+          inputs,
           triggeredBy: RunTriggerENUM.MANUAL_RERUN,
           parentFlowRunId: run.flowRunId,
         });

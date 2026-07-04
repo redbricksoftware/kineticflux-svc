@@ -162,6 +162,24 @@ export class PayloadOffloadService {
     return JSON.parse(decompressed.toString());
   }
 
+  /**
+   * SVC-BUG-015: rehydrate a possibly-offloaded value back to its original payload.
+   * If `value` is an offload `$ref` marker, fetch + decompress it from S3; otherwise
+   * return it unchanged. Used by the rerun paths, which read `FlowRun.inputs` raw — an
+   * offloaded run stores a `{ $ref, sizeBytes }` marker there, and re-enqueuing that
+   * marker fails interface validation on callable flows.
+   *
+   * flowRunId is intentionally NOT passed to resolve(): offloaded inputs are keyed by
+   * the enqueueNonce (the FlowRun PK is not known pre-insert), so the run-segment check
+   * would reject a valid ref. Org ownership is still enforced by keyForOrg.
+   */
+  async rehydrate<T>(organizationId: string, value: T): Promise<T> {
+    if (!this.isOffloadedRef(value)) return value;
+    // The resolved payload is the original value that was offloaded, so its runtime
+    // shape matches T (e.g. the FlowRun.inputs object). resolve() returns `unknown`.
+    return (await this.resolve(organizationId, value)) as T;
+  }
+
   async presignedUrl(organizationId: string, ref: { [OFFLOAD_REF_KEY]: string }, flowRunId?: string): Promise<string> {
     if (!this.client || !this.bucket) {
       throw new Error('Payload offload not configured');
