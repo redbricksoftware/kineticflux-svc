@@ -273,6 +273,25 @@ describe('ConsentNoticeService', () => {
       expect(repo.save).not.toHaveBeenCalled();
     });
 
+    it('allows a same-value resend of a frozen field on an ACTIVE notice (no 400)', async () => {
+      const existing = makeNotice({ status: ConsentNoticeStatusENUM.ACTIVE, gateType: ConsentGateTypeENUM.FEATURE });
+      repo.findOne.mockResolvedValue(existing);
+      repo.save.mockImplementation((row: ConsentNotice) => Promise.resolve(row));
+
+      // Re-sending the SAME gateType value alongside a real title change must
+      // succeed — the guard rejects a CHANGE, not mere presence in the DTO.
+      const result = await service.update(NOTICE_ID, { gateType: ConsentGateTypeENUM.FEATURE, title: 'Refreshed title' }, ACTOR_ID);
+
+      expect(result.title).toBe('Refreshed title');
+      expect(repo.save).toHaveBeenCalled();
+      expect(events.sendMessage).toHaveBeenCalledWith(CONSENT_NOTICE_UPDATED, {
+        noticeId: existing.noticeId,
+        key: existing.key,
+        version: existing.version,
+        actorUserId: ACTOR_ID,
+      });
+    });
+
     it('allows changing gateType/featureKey/ackMode/frequency/minAckRole while still DRAFT', async () => {
       const existing = makeNotice({ status: ConsentNoticeStatusENUM.DRAFT });
       repo.findOne.mockResolvedValue(existing);

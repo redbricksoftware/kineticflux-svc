@@ -71,7 +71,7 @@ export class ConsentNoticeService {
 
     const isDraft = row.status === ConsentNoticeStatusENUM.DRAFT;
     for (const field of IMMUTABLE_AFTER_DRAFT) {
-      if (dto[field] !== undefined && !isDraft) {
+      if (dto[field] !== undefined && dto[field] !== row[field] && !isDraft) {
         throw new BadRequestException(`Cannot change ${field} once a notice has left DRAFT`);
       }
     }
