@@ -183,6 +183,18 @@ describe('AssistConfigService.resolveForOrg', () => {
     expect(secretRefResolve).toHaveBeenCalledWith(orgId, 'sec-1', 'assist-org-key');
   });
 
+  it('returns OK for an ORG_KEY OpenAI config — same api-key path, provider=OPENAI (org-BYO Phase 2)', async () => {
+    const secretRefResolve = jest.fn().mockResolvedValue('sk-openai-key');
+    const svc = build({
+      mode: AssistModeENUM.ORG_KEY,
+      platform: null,
+      org: { apiKeySecretRefId: 'sec-1', provider: AssistProviderENUM.OPENAI, modelId: 'gpt-5.5' },
+      secretRefResolve,
+    });
+    await expect(svc.resolveForOrg(orgId)).resolves.toEqual({ status: 'OK', provider: AssistProviderENUM.OPENAI, modelId: 'gpt-5.5', apiKey: 'sk-openai-key', baseUrl: null, source: 'org' });
+    expect(secretRefResolve).toHaveBeenCalledWith(orgId, 'sec-1', 'assist-org-key');
+  });
+
   // ── Vault 404: pointer exists (DB row/path), but the value is gone from Vault
   //    (e.g. a dev-vault reset). This is a data-integrity mismatch, not an
   //    internal fault — degrade to NOT_CONFIGURED so the caller returns a clean
