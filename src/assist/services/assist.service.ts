@@ -38,7 +38,7 @@ import { buildSystemPrompt, buildOrgSystemPrompt } from '../prompts/system-promp
 import { AssistUserConfigService } from '../../assist-config/services/assist-user-config.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
-import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
+import { assertAssistBaseUrlAllowed } from '../../shared/network/assertAssistBaseUrl.js';
 import { UserService } from '../../auth/services/user.service.js';
 import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
@@ -2048,12 +2048,13 @@ export class AssistService {
 
   private async buildClient(apiKey: string, baseUrl?: string): Promise<Anthropic> {
     // SSRF guard (P0.4): an admin-supplied baseUrl (Ollama / custom endpoint)
-    // is passed straight into the SDK's baseURL, so it must be validated with
-    // the DNS-resolving public-URL check (every environment, no NODE_ENV gate)
-    // BEFORE the client is constructed. Skipped when no baseUrl is set —
-    // provider defaults (api.anthropic.com) are not user-supplied.
+    // is passed straight into the SDK's baseURL, so it must be validated BEFORE
+    // the client is constructed. Strict public-URL check in production/staging;
+    // dev-carve-out permits a local Ollama (localhost/LAN) — see
+    // assertAssistBaseUrlAllowed (ASSIST-OLLAMA-LOCAL). Skipped when no baseUrl is
+    // set — provider defaults (api.anthropic.com) are not user-supplied.
     if (baseUrl) {
-      await assertPublicUrlAsync(baseUrl, 'baseUrl');
+      await assertAssistBaseUrlAllowed(baseUrl);
     }
     return this.testClient ?? new Anthropic({ apiKey, ...(baseUrl ? { baseURL: baseUrl } : {}) });
   }

@@ -642,10 +642,41 @@ describe('AssistConfigService.resolveForOrg — Ollama', () => {
     expect(vault.read).not.toHaveBeenCalled();
   });
 
-  it('PLATFORM_KEY + Ollama rejects a private-IP baseUrl via assertPublicUrlAsync (SSRF, P0.4)', async () => {
-    assertPublicUrlAsync.mockRejectedValueOnce(new Error('baseUrl: host not allowed'));
+  it('PLATFORM_KEY + Ollama rejects a private-IP baseUrl via assertPublicUrlAsync in a DEPLOYED env (SSRF, P0.4)', async () => {
+    // ASSIST-OLLAMA-LOCAL: the baseUrl SSRF gate is dev-carved-out, so the strict
+    // rejection only fires in production/staging. Force a deployed env for this test.
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      assertPublicUrlAsync.mockRejectedValueOnce(new Error('baseUrl: host not allowed'));
+      const orgRepoRead = { findOne: jest.fn().mockResolvedValue({ assistMode: AssistModeENUM.PLATFORM_KEY }) } as unknown as Repository<Organization>;
+      const platformRepoRead = { findOne: jest.fn().mockResolvedValue({ apiKeyVaultPath: null, provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest', baseUrl: 'http://169.254.169.254' }) } as unknown as Repository<AssistPlatformConfig>;
+      const svc = new AssistConfigService(
+        null as unknown as Repository<AssistPlatformConfig>,
+        platformRepoRead,
+        null as unknown as Repository<AssistOrgConfig>,
+        null as unknown as Repository<AssistOrgConfig>,
+        orgRepoRead,
+        null as unknown as KFEventEmitterV2,
+        null as unknown as VaultClient,
+        null as unknown as Repository<SecretRef>,
+        null as unknown as Repository<SecretRef>,
+        null as unknown as Repository<Organization>,
+        null as unknown as DataSource,
+        null as unknown as SecretRefService,
+      );
+      await expect(svc.resolveForOrg(orgId)).rejects.toThrow(/host not allowed/i);
+      expect(assertPublicUrlAsync).toHaveBeenCalledWith('http://169.254.169.254', 'baseUrl');
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+    }
+  });
+
+  it('PLATFORM_KEY + Ollama ALLOWS a localhost baseUrl in dev (assertPublicUrlAsync skipped — ASSIST-OLLAMA-LOCAL)', async () => {
+    // NODE_ENV=test (non-deployed): the dev carve-out skips the public-URL SSRF
+    // gate so a locally-running Ollama at localhost is reachable.
     const orgRepoRead = { findOne: jest.fn().mockResolvedValue({ assistMode: AssistModeENUM.PLATFORM_KEY }) } as unknown as Repository<Organization>;
-    const platformRepoRead = { findOne: jest.fn().mockResolvedValue({ apiKeyVaultPath: null, provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest', baseUrl: 'http://169.254.169.254' }) } as unknown as Repository<AssistPlatformConfig>;
+    const platformRepoRead = { findOne: jest.fn().mockResolvedValue({ apiKeyVaultPath: null, provider: AssistProviderENUM.OLLAMA, modelId: 'gemma4:latest', baseUrl: 'http://localhost:11434' }) } as unknown as Repository<AssistPlatformConfig>;
     const svc = new AssistConfigService(
       null as unknown as Repository<AssistPlatformConfig>,
       platformRepoRead,
@@ -660,8 +691,9 @@ describe('AssistConfigService.resolveForOrg — Ollama', () => {
       null as unknown as DataSource,
       null as unknown as SecretRefService,
     );
-    await expect(svc.resolveForOrg(orgId)).rejects.toThrow(/host not allowed/i);
-    expect(assertPublicUrlAsync).toHaveBeenCalledWith('http://169.254.169.254', 'baseUrl');
+    const result = await svc.resolveForOrg(orgId);
+    expect(result).toMatchObject({ status: 'OK', baseUrl: 'http://localhost:11434' });
+    expect(assertPublicUrlAsync).not.toHaveBeenCalled();
   });
 
   it('PLATFORM_KEY + Ollama with null baseUrl defaults to http://localhost:11434', async () => {

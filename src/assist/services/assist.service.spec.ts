@@ -2401,16 +2401,38 @@ describe('AssistService.buildClient', () => {
     expect((client as unknown as { baseURL: string }).baseURL).toContain('ollama.example.com:11434');
   });
 
-  it('validates the baseUrl via assertPublicUrlAsync before constructing the client', async () => {
-    const svc = newStubSvc();
-    await svc.buildClient('ollama', 'http://ollama.example.com:11434');
-    expect(assertPublicUrlAsyncMock).toHaveBeenCalledWith('http://ollama.example.com:11434', 'baseUrl');
+  it('validates the baseUrl via assertPublicUrlAsync in a DEPLOYED env before constructing the client', async () => {
+    // ASSIST-OLLAMA-LOCAL: the baseUrl SSRF gate is dev-carved-out, so it only runs
+    // in production/staging. Force a deployed env for this assertion.
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      const svc = newStubSvc();
+      await svc.buildClient('ollama', 'http://ollama.example.com:11434');
+      expect(assertPublicUrlAsyncMock).toHaveBeenCalledWith('http://ollama.example.com:11434', 'baseUrl');
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+    }
   });
 
-  it('rejects a private-IP baseUrl (SSRF, P0.4) before constructing the client', async () => {
-    assertPublicUrlAsyncMock.mockRejectedValueOnce(new Error('baseUrl: host not allowed'));
+  it('SKIPS the baseUrl SSRF gate in dev so a local Ollama is reachable (ASSIST-OLLAMA-LOCAL)', async () => {
+    // NODE_ENV=test (non-deployed): assertAssistBaseUrlAllowed skips the check.
     const svc = newStubSvc();
-    await expect(svc.buildClient('ollama', 'http://169.254.169.254')).rejects.toThrow(/host not allowed/i);
+    const client = await svc.buildClient('ollama', 'http://localhost:11434');
+    expect((client as unknown as { baseURL: string }).baseURL).toContain('localhost:11434');
+    expect(assertPublicUrlAsyncMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects a private-IP baseUrl in a DEPLOYED env (SSRF, P0.4) before constructing the client', async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      assertPublicUrlAsyncMock.mockRejectedValueOnce(new Error('baseUrl: host not allowed'));
+      const svc = newStubSvc();
+      await expect(svc.buildClient('ollama', 'http://169.254.169.254')).rejects.toThrow(/host not allowed/i);
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+    }
   });
 
   it('does NOT call assertPublicUrlAsync when no baseUrl is supplied (default provider host)', async () => {

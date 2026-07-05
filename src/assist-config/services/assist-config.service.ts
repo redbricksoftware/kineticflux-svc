@@ -22,7 +22,7 @@ import {
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { VaultClient, VaultOperationError } from '../../secretRefs/services/vault.client.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
-import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
+import { assertAssistBaseUrlAllowed } from '../../shared/network/assertAssistBaseUrl.js';
 import { fetchPinned } from '../../shared/network/fetchPinned.js';
 import { ASSIST_CONFIG_EVENTS } from '../events/assist-config.events.js';
 
@@ -162,10 +162,10 @@ export class AssistConfigService {
       if (cfg.provider === AssistProviderENUM.OLLAMA) {
         const baseUrl = cfg.baseUrl ?? 'http://localhost:11434';
         // SSRF guard (P0.4): the resolved Ollama baseUrl is admin-supplied and
-        // flows straight into the LLM SDK's baseURL. Validate it with the
-        // DNS-resolving public-URL check (every env, no NODE_ENV gate) before
-        // it leaves this resolver.
-        await assertPublicUrlAsync(baseUrl, 'baseUrl');
+        // flows straight into the LLM SDK's baseURL. Strict public-URL check in
+        // production/staging; dev-carve-out permits a local Ollama (localhost/LAN)
+        // — see assertAssistBaseUrlAllowed (ASSIST-OLLAMA-LOCAL).
+        await assertAssistBaseUrlAllowed(baseUrl);
         return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey: 'ollama', baseUrl, source: 'platform' };
       }
 
@@ -201,7 +201,7 @@ export class AssistConfigService {
     if (cfg.provider === AssistProviderENUM.OLLAMA) {
       const baseUrl = cfg.baseUrl ?? 'http://localhost:11434';
       // SSRF guard (P0.4): see the PLATFORM_KEY branch above.
-      await assertPublicUrlAsync(baseUrl, 'baseUrl');
+      await assertAssistBaseUrlAllowed(baseUrl);
       return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey: 'ollama', baseUrl, source: 'org' };
     }
 

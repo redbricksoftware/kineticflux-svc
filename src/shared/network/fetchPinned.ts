@@ -2,6 +2,7 @@ import { lookup as dnsLookup } from 'node:dns/promises';
 import { Agent, fetch as undiciFetchImpl } from 'undici';
 import ipaddr from 'ipaddr.js';
 import { isBlockedIp, normalizeNumericHost } from '@kineticflux/shared-dto/network';
+import { isDeployedEnv } from '../config/isDeployedEnv.js';
 
 /**
  * The version-matched `fetch` that MUST be used with a {@link buildPinnedAgent}
@@ -50,18 +51,6 @@ export const pinnedFetch: typeof fetch = undiciFetchImpl as unknown as typeof fe
  */
 
 const ALLOWED_SCHEMES = new Set(['http:', 'https:']);
-
-/**
- * A "deployed" environment is production or staging — the only envs where the SSRF
- * blocklist is a real defense (svc runs in the cloud, so loopback/RFC-1918 would
- * mean svc's own network). In dev/test svc runs on the developer's machine, so a
- * loopback/LAN target is a legitimate local integration (e.g. a local Ollama at
- * 127.0.0.1:11434), not an attack. The `allowPrivateTargets` carve-out is honored
- * ONLY when this returns false, so no relaxation is ever possible in the cloud.
- */
-function isDeployedEnv(): boolean {
-  return process.env.NODE_ENV === 'production' || process.env.NODE_ENV === 'staging';
-}
 
 /**
  * Thrown when a URL is rejected by SSRF policy (blocked scheme/userinfo, loopback

@@ -145,7 +145,7 @@ describe('AssistUserConfigService.resolveForUser', () => {
     expect(assistConfig.resolveForOrg).not.toHaveBeenCalled();
   });
 
-  it('returns source:user for a complete Ollama user config and calls assertPublicUrlAsync', async () => {
+  it('returns source:user for a complete Ollama user config; baseUrl SSRF gate skipped in dev (ASSIST-OLLAMA-LOCAL)', async () => {
     const userConfig = makeConfig({
       provider: AssistProviderENUM.OLLAMA,
       modelId: 'gemma4:latest',
@@ -164,21 +164,29 @@ describe('AssistUserConfigService.resolveForUser', () => {
       baseUrl: 'http://ollama.local:11434',
       source: 'user',
     });
-    expect(assertPublicUrlAsync).toHaveBeenCalledWith('http://ollama.local:11434', 'baseUrl');
+    // NODE_ENV=test is non-deployed → assertAssistBaseUrlAllowed skips the check.
+    expect(assertPublicUrlAsync).not.toHaveBeenCalled();
     expect(assistConfig.resolveForOrg).not.toHaveBeenCalled();
   });
 
-  it('propagates rejection from assertPublicUrlAsync for Ollama user config', async () => {
-    const userConfig = makeConfig({
-      provider: AssistProviderENUM.OLLAMA,
-      modelId: 'gemma4:latest',
-      apiKeySecretRefId: null,
-      baseUrl: 'http://169.254.169.254',
-    });
-    assertPublicUrlAsync.mockRejectedValueOnce(new Error('baseUrl: host not allowed'));
-    const { svc } = buildSvc({ userConfig });
+  it('propagates rejection from assertPublicUrlAsync for Ollama user config in a DEPLOYED env', async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      const userConfig = makeConfig({
+        provider: AssistProviderENUM.OLLAMA,
+        modelId: 'gemma4:latest',
+        apiKeySecretRefId: null,
+        baseUrl: 'http://169.254.169.254',
+      });
+      assertPublicUrlAsync.mockRejectedValueOnce(new Error('baseUrl: host not allowed'));
+      const { svc } = buildSvc({ userConfig });
 
-    await expect(svc.resolveForUser(orgId, userId)).rejects.toThrow(/host not allowed/i);
+      await expect(svc.resolveForUser(orgId, userId)).rejects.toThrow(/host not allowed/i);
+      expect(assertPublicUrlAsync).toHaveBeenCalledWith('http://169.254.169.254', 'baseUrl');
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+    }
   });
 
   it('falls back to resolveForOrg when no user config row exists', async () => {
@@ -255,7 +263,8 @@ describe('AssistUserConfigService.resolveForUser', () => {
     const result = await svc.resolveForUser(orgId, userId);
 
     expect(result).toMatchObject({ status: 'OK', baseUrl: 'http://localhost:11434' });
-    expect(assertPublicUrlAsync).toHaveBeenCalledWith('http://localhost:11434', 'baseUrl');
+    // Dev carve-out: the localhost baseUrl SSRF gate is skipped (ASSIST-OLLAMA-LOCAL).
+    expect(assertPublicUrlAsync).not.toHaveBeenCalled();
   });
 
   it('(Fix 1) returns DISABLED when org assistMode=DISABLED — user BYO key must not bypass the kill-switch', async () => {

@@ -3,7 +3,7 @@ import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import { AssistModeENUM, AssistProviderENUM, Organization, SecretAccessActorTypeENUM, SecretAccessSourceENUM, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
 import type { AssistUserConfigViewDTO, UpdateAssistUserConfigDTO } from '@kineticflux/shared-dto/assist/assistUserConfig.dto';
-import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
+import { assertAssistBaseUrlAllowed } from '../../shared/network/assertAssistBaseUrl.js';
 import { AssistUserConfig } from '../entities/assist-user-config.entity.js';
 import { VaultClient, VaultOperationError } from '../../secretRefs/services/vault.client.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
@@ -42,7 +42,9 @@ export class AssistUserConfigService {
 
       if (cfg.provider === AssistProviderENUM.OLLAMA) {
         const baseUrl = cfg.baseUrl ?? 'http://localhost:11434';
-        await assertPublicUrlAsync(baseUrl, 'baseUrl');
+        // Strict public-URL check in prod/staging; dev-carve-out permits a local
+        // Ollama (localhost/LAN) — see assertAssistBaseUrlAllowed (ASSIST-OLLAMA-LOCAL).
+        await assertAssistBaseUrlAllowed(baseUrl);
         return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey: 'ollama', baseUrl, source: 'user' };
       }
 
