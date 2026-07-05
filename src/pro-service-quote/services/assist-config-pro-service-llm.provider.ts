@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import Anthropic from '@anthropic-ai/sdk';
 import { AssistProviderENUM } from '@kineticflux/shared-dto';
+import { AnthropicProvider } from '../../assist/llm/anthropic.provider.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 import { ProServiceLLMProvider, QuoteText, QuoteTextInput } from './pro-service-llm-provider.interface.js';
 
@@ -46,28 +47,28 @@ export class AssistConfigProServiceLLMProvider implements ProServiceLLMProvider 
     const userPrompt = `Flow: ${input.flowName}\nBreakdown:\n${breakdownText}`;
 
     try {
-      const anthropic = new Anthropic({
-        apiKey: resolved.apiKey,
-        ...(resolved.baseUrl ? { baseURL: resolved.baseUrl } : {}),
-      });
+      // Route through the neutral LlmProvider (Anthropic adapter). Phase 1 is
+      // Anthropic-only; Phase 2 swaps this for ProviderFactory.forResolvedConfig
+      // so an OpenAI/Bedrock-configured org drafts quotes on its chosen provider.
+      // The adapter applies prompt caching on non-Ollama providers (cacheable).
+      const provider = new AnthropicProvider(
+        new Anthropic({
+          apiKey: resolved.apiKey,
+          ...(resolved.baseUrl ? { baseURL: resolved.baseUrl } : {}),
+        }),
+      );
 
-      // Use non-streaming messages API for a one-shot JSON response.
-      // Mirror AssistService: apply prompt caching on non-Ollama providers.
-      const systemContent = resolved.provider === AssistProviderENUM.OLLAMA ? ([{ type: 'text', text: SYSTEM_PROMPT }] as never) : ([{ type: 'text', text: SYSTEM_PROMPT, cache_control: { type: 'ephemeral' } }] as never);
+      const response = await provider.complete(
+        {
+          modelId: resolved.modelId,
+          system: { text: SYSTEM_PROMPT, cacheable: resolved.provider !== AssistProviderENUM.OLLAMA },
+          messages: [{ role: 'user', content: [{ kind: 'text', text: userPrompt }] }],
+          maxOutputTokens: 1024,
+        },
+        new AbortController().signal,
+      );
 
-      const response = await anthropic.messages.create({
-        model: resolved.modelId,
-        max_tokens: 1024,
-        system: systemContent,
-        messages: [{ role: 'user', content: userPrompt }],
-      });
-
-      const rawText = response.content
-        .filter((b): b is Anthropic.TextBlock => b.type === 'text')
-        .map((b) => b.text)
-        .join('');
-
-      return this.parseAndValidate(rawText);
+      return this.parseAndValidate(response.text);
     } catch (err) {
       this.logger.warn(`generateQuoteText: LLM call failed — returning canned fallback: ${(err as Error).message}`);
       return CANNED_FALLBACK;

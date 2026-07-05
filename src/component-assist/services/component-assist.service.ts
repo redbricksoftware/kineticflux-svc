@@ -3,6 +3,8 @@ import Anthropic from '@anthropic-ai/sdk';
 import { AssistToolNameENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
 import { AssistStreamService, SseSink } from '../../assist/services/assist-stream.service.js';
+import { AnthropicProvider } from '../../assist/llm/anthropic.provider.js';
+import type { LlmProvider, LlmMessage, LlmToolDef, LlmTurnRequest } from '../../assist/llm/types.js';
 import { xmlEscape } from '../../assist/services/canvas-summary.service.js';
 import { redactSecretsDeep, redactSecretsFromText } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
@@ -98,7 +100,7 @@ export class ComponentAssistService {
     this.testClient = client as Anthropic;
   }
 
-  private async buildClient(apiKey: string, baseUrl?: string | null): Promise<Anthropic> {
+  private async buildProvider(apiKey: string, baseUrl?: string | null): Promise<LlmProvider> {
     // SSRF guard (ASMISC-1): an admin-supplied baseUrl (Ollama / custom endpoint)
     // is passed straight into the SDK's baseURL, so it must be validated with the
     // DNS-resolving public-URL check (every environment, no NODE_ENV gate) BEFORE
@@ -109,7 +111,7 @@ export class ComponentAssistService {
     if (baseUrl) {
       await assertPublicUrlAsync(baseUrl, 'baseUrl');
     }
-    return this.testClient ?? new Anthropic({ apiKey, ...(baseUrl ? { baseURL: baseUrl } : {}) });
+    return new AnthropicProvider(this.testClient ?? new Anthropic({ apiKey, ...(baseUrl ? { baseURL: baseUrl } : {}) }));
   }
 
   private async resolveOrThrow(orgId: string): Promise<{ modelId: string; apiKey: string; baseUrl: string | null; source: 'user' | 'org' | 'platform' }> {
@@ -194,7 +196,7 @@ export class ComponentAssistService {
       await this.budgetGate.assertCanProceed(orgId);
     }
 
-    const anthropic = await this.buildClient(resolved.apiKey, resolved.baseUrl);
+    const provider = await this.buildProvider(resolved.apiKey, resolved.baseUrl);
     // svc-10-F2: log key metadata only; drop raw userPrompt value (user-controlled,
     // may contain a credential typed into the free-form prompt field).
     this.logger.debug(`stream$ org=${orgId} flow=${flowId} vertex=${vertexId} component=${componentId} model=${resolved.modelId} source=${resolved.source} promptLen=${userPrompt.length}`);
@@ -218,18 +220,18 @@ export class ComponentAssistService {
       // Build the messages array. On attempt 0 it is a plain user turn.
       // On retry (attempt > 0, priorAssistantToolUseBlock != null) we extend
       // the conversation with the prior assistant tool_use + a tool_result error.
-      let messages: unknown[];
+      let messages: LlmMessage[];
       if (attempt === 0 || !priorAssistantToolUseBlock) {
-        messages = [{ role: 'user', content: userPrompt }];
+        messages = [{ role: 'user', content: [{ kind: 'text', text: userPrompt }] }];
       } else {
         // Multi-turn retry: prior turn → assistant tool_use → user tool_result error.
         messages = [
-          { role: 'user', content: userPrompt },
+          { role: 'user', content: [{ kind: 'text', text: userPrompt }] },
           {
             role: 'assistant',
             content: [
               {
-                type: 'tool_use',
+                kind: 'tool_use',
                 id: priorAssistantToolUseBlock.id,
                 name: proposeConfigUpdateTool.name,
                 input: { patch: priorAssistantToolUseBlock.input, rationale: priorAssistantToolUseBlock.rationale },
@@ -240,9 +242,9 @@ export class ComponentAssistService {
             role: 'user',
             content: [
               {
-                type: 'tool_result',
-                tool_use_id: priorAssistantToolUseBlock.id,
-                is_error: true,
+                kind: 'tool_result',
+                toolUseId: priorAssistantToolUseBlock.id,
+                isError: true,
                 content: lastError ?? 'Validation failed',
               },
             ],
@@ -251,96 +253,50 @@ export class ComponentAssistService {
       }
       this.logger.debug(`attempt ${attempt + 1}/${MAX_VALIDATION_RETRIES} validFieldNames=${JSON.stringify(validFieldNames)}${lastError ? ` lastError="${lastError}"` : ''}`);
 
-      const llmStream = anthropic.messages.stream(
+      // Neutral turn request. The Anthropic adapter serializes the wire and applies
+      // no prompt caching (component-assist uses a plain system prompt), then emits
+      // a COMPLETE tool-call once propose_config_update's arguments are fully parsed.
+      const tools: LlmToolDef[] = [
         {
-          model: resolved.modelId,
-          max_tokens: 1024,
-          system: [{ type: 'text', text: systemPrompt }] as never,
-          tools: [
-            {
-              name: proposeConfigUpdateTool.name,
-              description: proposeConfigUpdateTool.description,
-              input_schema: {
-                type: 'object',
-                properties: {
-                  patch: { type: 'object' },
-                  rationale: { type: 'string' },
-                },
-                required: ['patch', 'rationale'],
-              },
+          name: proposeConfigUpdateTool.name,
+          description: proposeConfigUpdateTool.description,
+          parametersJsonSchema: {
+            type: 'object',
+            properties: {
+              patch: { type: 'object' },
+              rationale: { type: 'string' },
             },
-          ] as never,
-          messages: messages as never,
+            required: ['patch', 'rationale'],
+          },
         },
-        // Stream lifecycle (W15): wire the turn-level AbortController so a
-        // client disconnect terminates the Anthropic stream. The SDK timeout
-        // (60 s) caps per-attempt wall-clock to prevent zombie streams.
-        { signal: abortCtrl.signal, timeout: 60_000 },
-      );
+      ];
+      const req: LlmTurnRequest = {
+        modelId: resolved.modelId,
+        system: { text: systemPrompt, cacheable: false },
+        messages,
+        tools,
+        maxOutputTokens: 1024,
+      };
 
       let proposedPatch: Record<string, unknown> | null = null;
       let proposedRationale = '';
       let toolUseId = '';
-      // Per the Anthropic SSE protocol, `tool_use` arguments stream as
-      // `input_json_delta` chunks on `content_block_delta` and the `input`
-      // field on `content_block_start` is `{}`. We accumulate the partial
-      // JSON across deltas and parse at `content_block_stop`. The fallback
-      // path that reads `tu.input` directly only fires when the input is
-      // already populated at start (the unit-test mock shape) — production
-      // streams always go through the delta accumulator.
-      let activeToolName = '';
-      let inputJsonAcc = '';
-      let stopReason = '';
 
-      for await (const ev of llmStream as AsyncIterable<{
-        type: string;
-        [k: string]: unknown;
-      }>) {
-        if (ev.type === 'content_block_start') {
-          const cb = ev.content_block as {
-            type: string;
-            id?: string;
-            name?: string;
-            input?: { patch?: Record<string, unknown>; rationale?: string };
-          };
-          if (cb.type === 'tool_use' && cb.name === proposeConfigUpdateTool.name) {
-            activeToolName = cb.name;
-            toolUseId = cb.id ?? '';
-            inputJsonAcc = '';
-            // Test-mock compatibility: if input is already populated, capture it.
-            if (cb.input && Object.keys(cb.input).length > 0) {
-              proposedPatch = cb.input.patch ?? null;
-              proposedRationale = cb.input.rationale ?? '';
-            }
-          }
-        } else if (ev.type === 'content_block_delta') {
-          const delta = ev.delta as { type: string; partial_json?: string; text?: string };
-          if (delta.type === 'input_json_delta' && activeToolName === (proposeConfigUpdateTool.name as string)) {
-            inputJsonAcc += delta.partial_json ?? '';
-          }
-        } else if (ev.type === 'content_block_stop') {
-          if (activeToolName === (proposeConfigUpdateTool.name as string) && inputJsonAcc) {
-            try {
-              const parsed = JSON.parse(inputJsonAcc) as { patch?: Record<string, unknown>; rationale?: string };
-              proposedPatch = parsed.patch ?? proposedPatch;
-              proposedRationale = parsed.rationale ?? proposedRationale;
-            } catch (e) {
-              // svc-10-F2 / SVC-XUX-006: log structural metadata only. The raw
-              // accumulator is LLM-controlled text that may echo a credential
-              // typed into the prompt, and KFLogger does not scrub message
-              // strings — so log the length, never a prefix/snippet of content.
-              this.logger.warn(`failed to parse tool input JSON: ${(e as Error).message}; rawLen=${inputJsonAcc.length}`);
-            }
-          }
-          activeToolName = '';
-        } else if (ev.type === 'message_delta') {
-          const d = ev.delta as { stop_reason?: string };
-          if (d.stop_reason) stopReason = d.stop_reason;
+      // Stream lifecycle (W15): the turn-level AbortController is threaded into the
+      // provider so a client disconnect terminates the vendor stream. The adapter
+      // accumulates + parses the chunked tool arguments and emits one tool-call.
+      for await (const ev of provider.streamTurn(req, abortCtrl.signal)) {
+        if (ev.type === 'tool-call' && ev.name === proposeConfigUpdateTool.name) {
+          toolUseId = ev.id;
+          const input = (ev.input ?? {}) as { patch?: Record<string, unknown>; rationale?: string };
+          proposedPatch = input.patch ?? null;
+          proposedRationale = input.rationale ?? '';
         }
+        // text-delta / usage / stop: component-assist only consumes the tool call.
       }
       // svc-10-F2: log structural metadata only; drop raw patch values and
       // rationale text (LLM-controlled; may echo a credential from the prompt).
-      this.logger.debug(`turn complete stop_reason=${stopReason || '(none)'} toolUseId=${toolUseId || '(none)'} patchKeys=${proposedPatch ? JSON.stringify(Object.keys(proposedPatch)) : '(none)'}`);
+      this.logger.debug(`turn complete toolUseId=${toolUseId || '(none)'} patchKeys=${proposedPatch ? JSON.stringify(Object.keys(proposedPatch)) : '(none)'}`);
 
       if (!proposedPatch) {
         lastError = 'No proposal returned. Call propose_config_update.';

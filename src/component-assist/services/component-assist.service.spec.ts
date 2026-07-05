@@ -244,7 +244,9 @@ describe('ComponentAssistService', () => {
   it('SVC-XUX-006: logs only rawLen (never raw content) when streamed tool input fails to parse', async () => {
     const stream = new AssistStreamService();
     const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget);
-    const warnSpy = jest.spyOn((svc as unknown as { logger: Logger }).logger, 'warn').mockImplementation(() => undefined);
+    // Tool-input parse-fail logging now lives in the AnthropicProvider adapter (its
+    // own Logger instance), so spy on the Logger prototype to catch it end-to-end.
+    const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
 
     // Non-JSON accumulator that echoes a prompt-supplied credential inline.
     const secretishJunk = '{ not json AKIAIOSFODNN7EXAMPLE';
@@ -263,7 +265,7 @@ describe('ComponentAssistService', () => {
 
     await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
 
-    const parseWarn = warnSpy.mock.calls.map((c) => String(c[0])).find((m) => m.includes('failed to parse tool input JSON'));
+    const parseWarn = warnSpy.mock.calls.map((c) => String(c[0])).find((m) => m.includes('input_json_delta parse failed'));
     expect(parseWarn).toBeDefined();
     expect(parseWarn).toContain(`rawLen=${secretishJunk.length}`);
     expect(parseWarn).not.toContain('AKIAIOSFODNN7EXAMPLE');

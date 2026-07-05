@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { AnthropicProvider } from './anthropic.provider.js';
 import type { LlmStreamEvent } from './types.js';
 
@@ -47,6 +48,30 @@ describe('AnthropicProvider.streamTurn', () => {
     }
     const toolCall = events.find((e): e is Extract<LlmStreamEvent, { type: 'tool-call' }> => e.type === 'tool-call');
     expect(toolCall?.input).toEqual({ ready: true });
+  });
+});
+
+describe('AnthropicProvider — tool-input parse-fail logging (SVC-XUX-006)', () => {
+  it('logs rawLen only, never the raw tool-input content, on a JSON parse failure', async () => {
+    const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const secretish = '{ not json AKIAIOSFODNN7EXAMPLE';
+    const client = fakeStreamClient([
+      { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 't1', name: 'x', input: {} } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: secretish } },
+      { type: 'content_block_stop', index: 0 },
+    ]);
+    const p = new AnthropicProvider(client);
+    const events: LlmStreamEvent[] = [];
+    for await (const ev of p.streamTurn({ modelId: 'm', system: { text: 's', cacheable: false }, messages: [], tools: [], maxOutputTokens: 10 }, new AbortController().signal)) {
+      events.push(ev);
+    }
+    const toolCall = events.find((e): e is Extract<LlmStreamEvent, { type: 'tool-call' }> => e.type === 'tool-call');
+    expect(toolCall?.input).toEqual({}); // parse failed → empty object
+    const warn = warnSpy.mock.calls.map((c) => String(c[0])).find((m) => m.includes('input_json_delta parse failed'));
+    expect(warn).toContain(`rawLen=${secretish.length}`);
+    expect(warn).not.toContain('AKIAIOSFODNN7EXAMPLE');
+    expect(warn).not.toContain('not json');
+    warnSpy.mockRestore();
   });
 });
 
