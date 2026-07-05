@@ -49,9 +49,11 @@ export interface LlmSystem {
 
 export type LlmStreamEvent =
   | { type: 'text-delta'; text: string }
-  | { type: 'tool-call-start'; id: string; name: string }
-  | { type: 'tool-call-args-delta'; id: string; jsonChunk: string }
-  | { type: 'tool-call-stop'; id: string }
+  // A COMPLETE tool call. Each adapter accumulates + parses its vendor's chunked
+  // tool-argument JSON internally and emits this once the call is fully assembled,
+  // so the consumer (runTurn) stays vendor-neutral and never parses partial JSON.
+  // Mirrors today's SSE, which emits a tool call only on content_block_stop.
+  | { type: 'tool-call'; id: string; name: string; input: unknown }
   | { type: 'usage'; usage: LlmUsage }
   | { type: 'stop' };
 

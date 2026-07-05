@@ -1,0 +1,66 @@
+import { AnthropicProvider } from './anthropic.provider.js';
+import type { LlmStreamEvent } from './types.js';
+
+function fakeStreamClient(events: unknown[]): never {
+  return {
+    messages: {
+      stream: () => ({
+        async *[Symbol.asyncIterator]() {
+          for (const e of events) yield e;
+        },
+      }),
+    },
+  } as never;
+}
+
+describe('AnthropicProvider.streamTurn', () => {
+  it('normalizes text + tool_use + usage into LlmStreamEvents (complete tool-call)', async () => {
+    const client = fakeStreamClient([
+      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'hel' } },
+      { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 't1', name: 'add_node', input: {} } },
+      { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{"x":1}' } },
+      { type: 'content_block_stop', index: 1 },
+      { type: 'message_stop', usage: { input_tokens: 4, output_tokens: 2, cache_read_input_tokens: 1 } },
+    ]);
+    const p = new AnthropicProvider(client);
+    const events: LlmStreamEvent[] = [];
+    for await (const ev of p.streamTurn({ modelId: 'claude-x', system: { text: 's', cacheable: true }, messages: [], tools: [], maxOutputTokens: 4096 }, new AbortController().signal)) {
+      events.push(ev);
+    }
+    expect(events.map((e) => e.type)).toEqual(['text-delta', 'tool-call', 'usage', 'stop']);
+    const toolCall = events.find((e): e is Extract<LlmStreamEvent, { type: 'tool-call' }> => e.type === 'tool-call');
+    expect(toolCall).toEqual({ type: 'tool-call', id: 't1', name: 'add_node', input: { x: 1 } });
+    const usage = events.find((e): e is Extract<LlmStreamEvent, { type: 'usage' }> => e.type === 'usage');
+    expect(usage?.usage).toEqual({ inputTokens: 4, outputTokens: 2, cacheReadTokens: 1, cacheCreationTokens: 0, reasoningTokens: 0 });
+  });
+
+  it('falls back to seed input when no input_json_delta arrives', async () => {
+    const client = fakeStreamClient([
+      { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 't9', name: 'publish_flow', input: { ready: true } } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'message_stop', usage: { input_tokens: 1, output_tokens: 1 } },
+    ]);
+    const p = new AnthropicProvider(client);
+    const events: LlmStreamEvent[] = [];
+    for await (const ev of p.streamTurn({ modelId: 'claude-x', system: { text: 's', cacheable: false }, messages: [], tools: [], maxOutputTokens: 4096 }, new AbortController().signal)) {
+      events.push(ev);
+    }
+    const toolCall = events.find((e): e is Extract<LlmStreamEvent, { type: 'tool-call' }> => e.type === 'tool-call');
+    expect(toolCall?.input).toEqual({ ready: true });
+  });
+});
+
+describe('AnthropicProvider.complete', () => {
+  it('joins text blocks and maps usage', async () => {
+    const client = {
+      messages: {
+        create: () => Promise.resolve({ content: [{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }], usage: { input_tokens: 3, output_tokens: 1 } }),
+      },
+    } as never;
+    const p = new AnthropicProvider(client);
+    const res = await p.complete({ modelId: 'claude-x', messages: [], maxOutputTokens: 100 }, new AbortController().signal);
+    expect(res.text).toBe('ab');
+    expect(res.usage.inputTokens).toBe(3);
+    expect(res.usage.outputTokens).toBe(1);
+  });
+});
