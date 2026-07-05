@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { AssistProviderENUM } from '@kineticflux/shared-dto';
 import { ProviderFactory, apiKeyCredential } from './provider.factory.js';
 import { AnthropicProvider } from './anthropic.provider.js';
+import { OpenAiProvider } from './openai.provider.js';
 import type { LlmProvider, LlmCredential } from './types.js';
 
 const apiKeyCred = (baseUrl: string | null = null): LlmCredential => ({ kind: 'api_key', apiKey: 'k', baseUrl });
@@ -26,9 +27,15 @@ describe('ProviderFactory', () => {
     expect(p).toBeInstanceOf(AnthropicProvider);
   });
 
-  it('throws BadRequestException for a not-yet-supported provider', async () => {
+  it('builds an OpenAiProvider for OPENAI', async () => {
     const f = new ProviderFactory();
-    await expect(f.forResolvedConfig({ provider: 'OPENAI' as AssistProviderENUM, credential: apiKeyCred() })).rejects.toBeInstanceOf(BadRequestException);
+    const p = await f.forResolvedConfig({ provider: AssistProviderENUM.OPENAI, credential: apiKeyCred() });
+    expect(p).toBeInstanceOf(OpenAiProvider);
+  });
+
+  it('throws BadRequestException for a not-yet-supported provider (BEDROCK, Phase 3)', async () => {
+    const f = new ProviderFactory();
+    await expect(f.forResolvedConfig({ provider: 'BEDROCK' as AssistProviderENUM, credential: apiKeyCred() })).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('returns the injected test override when set', async () => {

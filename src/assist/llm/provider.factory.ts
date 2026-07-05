@@ -1,8 +1,10 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import Anthropic from '@anthropic-ai/sdk';
+import OpenAI from 'openai';
 import { AssistProviderENUM } from '@kineticflux/shared-dto';
 import type { LlmProvider, LlmCredential } from './types.js';
 import { AnthropicProvider } from './anthropic.provider.js';
+import { OpenAiProvider } from './openai.provider.js';
 import { assertAssistBaseUrlAllowed } from '../../shared/network/assertAssistBaseUrl.js';
 
 export interface ResolvedProviderConfig {
@@ -47,10 +49,25 @@ export class ProviderFactory {
         }
         return new AnthropicProvider(await this.buildAnthropicClient(cfg.credential));
       }
+      case AssistProviderENUM.OPENAI: {
+        if (cfg.credential.kind !== 'api_key') {
+          throw new BadRequestException(`Assist provider ${cfg.provider} requires an api_key credential`);
+        }
+        return new OpenAiProvider(await this.buildOpenAiClient(cfg.credential));
+      }
       default:
-        // OPENAI / BEDROCK are added in Phases 2/3. Fail closed for anything else.
+        // BEDROCK is added in Phase 3. Fail closed for anything else.
         throw new BadRequestException(`Assist provider ${cfg.provider} is not yet supported`);
     }
+  }
+
+  private async buildOpenAiClient(cred: Extract<LlmCredential, { kind: 'api_key' }>): Promise<OpenAI> {
+    // BYO OpenAI uses the default host (api.openai.com); baseUrl is reserved for a
+    // future Azure/custom endpoint. If ever set, gate it like the Anthropic path.
+    if (cred.baseUrl) {
+      await assertAssistBaseUrlAllowed(cred.baseUrl);
+    }
+    return new OpenAI({ apiKey: cred.apiKey, ...(cred.baseUrl ? { baseURL: cred.baseUrl } : {}) });
   }
 
   private async buildAnthropicClient(cred: Extract<LlmCredential, { kind: 'api_key' }>): Promise<Anthropic> {

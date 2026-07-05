@@ -36,6 +36,7 @@ import { ConsolidateAssistProviderEnum1780235892000 } from './1780235892000-Cons
 import { AssistOrgConversationHistory1780235893000 } from './1780235893000-AssistOrgConversationHistory.js';
 import { AddStreamingTriggerEnums1780235894000 } from './1780235894000-AddStreamingTriggerEnums.js';
 import { AddSecretRefPendingKvDestroy1780235895000 } from './1780235895000-AddSecretRefPendingKvDestroy.js';
+import { AddOpenaiAssistProviderEnumValue1780235900000 } from './1780235900000-AddOpenaiAssistProviderEnumValue.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -82,4 +83,5 @@ export const MIGRATIONS = [
   AssistOrgConversationHistory1780235893000,
   AddStreamingTriggerEnums1780235894000,
   AddSecretRefPendingKvDestroy1780235895000,
+  AddOpenaiAssistProviderEnumValue1780235900000,
 ];
