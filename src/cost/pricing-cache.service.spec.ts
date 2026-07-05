@@ -38,7 +38,7 @@ describe('PricingCacheService', () => {
     const cache = new PricingCacheService(client, { ttlMs: 60_000 });
     await cache.onModuleInit();
 
-    expect(cache.lookup('claude-opus-4-7')).toEqual(BOOTSTRAP_PRICING['claude-opus-4-7']);
+    expect(cache.lookup('claude-opus-4-8')).toEqual(BOOTSTRAP_PRICING['claude-opus-4-8']);
     expect(cache.isKnown('claude-haiku-4-5')).toBe(true);
 
     cache.onModuleDestroy();
@@ -120,7 +120,7 @@ describe('PricingCacheService', () => {
     await cache.onModuleInit();
 
     expect(fetch).not.toHaveBeenCalled();
-    expect(cache.lookup('claude-opus-4-7')).toEqual(BOOTSTRAP_PRICING['claude-opus-4-7']);
+    expect(cache.lookup('claude-opus-4-8')).toEqual(BOOTSTRAP_PRICING['claude-opus-4-8']);
 
     await jest.advanceTimersByTimeAsync(5000);
     expect(fetch).not.toHaveBeenCalled(); // no periodic ticks

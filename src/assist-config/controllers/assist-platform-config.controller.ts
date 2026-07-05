@@ -12,7 +12,7 @@ class AssistModelEntryDTO {
   @ApiProperty({ description: 'Provider this model entry belongs to.', example: 'ANTHROPIC', type: String })
   provider!: string;
 
-  @ApiProperty({ description: 'Curated model id used in API calls.', example: 'claude-opus-4-7', type: String })
+  @ApiProperty({ description: 'Curated model id used in API calls.', example: 'claude-opus-4-8', type: String })
   modelId!: string;
 
   @ApiProperty({ description: 'Human-readable label for UI.', example: 'Claude Opus 4.7', type: String })

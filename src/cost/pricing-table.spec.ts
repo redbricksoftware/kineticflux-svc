@@ -1,14 +1,14 @@
 import { BOOTSTRAP_PRICING } from './pricing-table.js';
 
 describe('BOOTSTRAP_PRICING', () => {
-  it('contains the three Anthropic rates with cache pricing', () => {
-    expect(BOOTSTRAP_PRICING['claude-opus-4-7']).toEqual({
-      inputPerMtok: 15.0,
-      outputPerMtok: 75.0,
-      cacheCreationPerMtok: 18.75,
-      cacheReadPerMtok: 1.5,
+  it('contains the current Anthropic lineup with cache pricing', () => {
+    expect(BOOTSTRAP_PRICING['claude-opus-4-8']).toEqual({
+      inputPerMtok: 5.0,
+      outputPerMtok: 25.0,
+      cacheCreationPerMtok: 6.25,
+      cacheReadPerMtok: 0.5,
     });
-    expect(BOOTSTRAP_PRICING['claude-sonnet-4-6']).toEqual({
+    expect(BOOTSTRAP_PRICING['claude-sonnet-5']).toEqual({
       inputPerMtok: 3.0,
       outputPerMtok: 15.0,
       cacheCreationPerMtok: 3.75,
@@ -19,6 +19,12 @@ describe('BOOTSTRAP_PRICING', () => {
       outputPerMtok: 5.0,
       cacheCreationPerMtok: 1.25,
       cacheReadPerMtok: 0.1,
+    });
+    expect(BOOTSTRAP_PRICING['claude-fable-5']).toEqual({
+      inputPerMtok: 10.0,
+      outputPerMtok: 50.0,
+      cacheCreationPerMtok: 12.5,
+      cacheReadPerMtok: 1.0,
     });
   });
 
@@ -47,7 +53,7 @@ describe('BOOTSTRAP_PRICING', () => {
     expect(BOOTSTRAP_PRICING['claude-foo']).toBeUndefined();
   });
 
-  it('has 12 model rows total (3 Anthropic + 9 OpenAI)', () => {
-    expect(Object.keys(BOOTSTRAP_PRICING)).toHaveLength(12);
+  it('has 13 model rows total (4 Anthropic + 9 dormant OpenAI)', () => {
+    expect(Object.keys(BOOTSTRAP_PRICING)).toHaveLength(13);
   });
 });

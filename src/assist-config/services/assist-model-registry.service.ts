@@ -2,9 +2,10 @@ import { Injectable } from '@nestjs/common';
 import { PricingCacheService } from '../../cost/pricing-cache.service.js';
 
 const LABELS: Record<string, string> = {
-  'claude-opus-4-7': 'Claude Opus 4.7',
-  'claude-sonnet-4-6': 'Claude Sonnet 4.6',
+  'claude-opus-4-8': 'Claude Opus 4.8',
+  'claude-sonnet-5': 'Claude Sonnet 5',
   'claude-haiku-4-5': 'Claude Haiku 4.5',
+  'claude-fable-5': 'Claude Fable 5',
 };
 
 export interface AssistModelEntry {
@@ -19,12 +20,20 @@ export class AssistModelRegistryService {
   constructor(private readonly cache: PricingCacheService) {}
 
   list(): AssistModelEntry[] {
-    return this.cache.list().map((m) => ({
-      id: m.id,
-      label: LABELS[m.id] ?? m.id,
-      inputPricePerMTok: m.inputPerMtok.toFixed(6),
-      outputPricePerMTok: m.outputPerMtok.toFixed(6),
-    }));
+    // Curated: only the current Assist lineup (LABELS is the allow-list) is
+    // offered in the picker, even though the pricing catalog also carries
+    // superseded Claude versions, dormant non-Anthropic rows (OpenAI/Gemini),
+    // and STT/TTS/embedding models. A catalog model with no LABELS entry is
+    // priceable but not an Assist option.
+    return this.cache
+      .list()
+      .filter((m) => m.id in LABELS)
+      .map((m) => ({
+        id: m.id,
+        label: LABELS[m.id],
+        inputPricePerMTok: m.inputPerMtok.toFixed(6),
+        outputPricePerMTok: m.outputPerMtok.toFixed(6),
+      }));
   }
 
   isKnown(modelId: string): boolean {

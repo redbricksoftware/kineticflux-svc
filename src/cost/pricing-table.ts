@@ -7,6 +7,13 @@
  * Verified 2026-05-10 against published rate cards. Spec:
  * meta/docs/superpowers/specs/2026-05-10-cost-estimator-accuracy-design.md §4.2
  *
+ * Anthropic lineup refreshed 2026-07-05 to the current models (Opus 4.8,
+ * Sonnet 5, Haiku 4.5, Fable 5) for the Assist model picker. Assist never bills
+ * the client for platform-key usage — these Anthropic rates feed token
+ * logging/reference and cost estimates only, so exact-to-the-cent isn't
+ * load-bearing. The OpenAI rows below are dormant (no OpenAI provider option in
+ * the UI as of 2026-07-05) but kept for the still-wired OpenAI adapter.
+ *
  * Cache fields:
  *   cacheCreationPerMtok — Anthropic 5-minute cache write rate (1.25× input).
  *     Null for OpenAI (no cache-write charge).
@@ -32,10 +39,11 @@ export interface ModelPricing {
 }
 
 export const BOOTSTRAP_PRICING: Readonly<Record<string, ModelPricing>> = Object.freeze({
-  // Anthropic
-  'claude-opus-4-7': { inputPerMtok: 15.0, outputPerMtok: 75.0, cacheCreationPerMtok: 18.75, cacheReadPerMtok: 1.5 },
-  'claude-sonnet-4-6': { inputPerMtok: 3.0, outputPerMtok: 15.0, cacheCreationPerMtok: 3.75, cacheReadPerMtok: 0.3 },
+  // Anthropic (cache-write = 1.25× input; cache-read = 0.1× input)
+  'claude-opus-4-8': { inputPerMtok: 5.0, outputPerMtok: 25.0, cacheCreationPerMtok: 6.25, cacheReadPerMtok: 0.5 },
+  'claude-sonnet-5': { inputPerMtok: 3.0, outputPerMtok: 15.0, cacheCreationPerMtok: 3.75, cacheReadPerMtok: 0.3 },
   'claude-haiku-4-5': { inputPerMtok: 1.0, outputPerMtok: 5.0, cacheCreationPerMtok: 1.25, cacheReadPerMtok: 0.1 },
+  'claude-fable-5': { inputPerMtok: 10.0, outputPerMtok: 50.0, cacheCreationPerMtok: 12.5, cacheReadPerMtok: 1.0 },
   // OpenAI gpt-5 family
   'gpt-5': { inputPerMtok: 1.25, outputPerMtok: 10.0, cacheReadPerMtok: 0.125 },
   'gpt-5-mini': { inputPerMtok: 0.25, outputPerMtok: 2.0, cacheReadPerMtok: 0.025 },
