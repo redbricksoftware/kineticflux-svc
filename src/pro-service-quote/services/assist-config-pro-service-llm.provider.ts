@@ -1,7 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
-import Anthropic from '@anthropic-ai/sdk';
 import { AssistProviderENUM } from '@kineticflux/shared-dto';
-import { AnthropicProvider } from '../../assist/llm/anthropic.provider.js';
+import { buildLlmProvider, apiKeyCredential } from '../../assist/llm/provider.factory.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 import { ProServiceLLMProvider, QuoteText, QuoteTextInput } from './pro-service-llm-provider.interface.js';
 
@@ -47,16 +46,10 @@ export class AssistConfigProServiceLLMProvider implements ProServiceLLMProvider 
     const userPrompt = `Flow: ${input.flowName}\nBreakdown:\n${breakdownText}`;
 
     try {
-      // Route through the neutral LlmProvider (Anthropic adapter). Phase 1 is
-      // Anthropic-only; Phase 2 swaps this for ProviderFactory.forResolvedConfig
-      // so an OpenAI/Bedrock-configured org drafts quotes on its chosen provider.
-      // The adapter applies prompt caching on non-Ollama providers (cacheable).
-      const provider = new AnthropicProvider(
-        new Anthropic({
-          apiKey: resolved.apiKey,
-          ...(resolved.baseUrl ? { baseURL: resolved.baseUrl } : {}),
-        }),
-      );
+      // Select the org's configured provider (Anthropic / OpenAI / Ollama) via the
+      // shared factory, so an OpenAI-configured org drafts quotes on OpenAI. The
+      // adapter applies prompt caching on non-Ollama providers (cacheable flag).
+      const provider = await buildLlmProvider({ provider: resolved.provider, credential: apiKeyCredential(resolved.apiKey, resolved.baseUrl) });
 
       const response = await provider.complete(
         {

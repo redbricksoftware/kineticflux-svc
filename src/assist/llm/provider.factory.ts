@@ -14,20 +14,57 @@ export interface ResolvedProviderConfig {
 
 /**
  * Build an `api_key` credential (Anthropic / OpenAI / Ollama) from a resolved
- * key + optional baseUrl. Consumers derive the factory's LlmCredential at the
- * call boundary in Phase 1 (Anthropic-only); Phase 3 moves credential
- * construction into the resolver once AWS (Bedrock) credentials exist.
+ * key + optional baseUrl. Consumers derive the LlmCredential at the call boundary
+ * (Phase 1/2); Phase 3 moves credential construction into the resolver once AWS
+ * (Bedrock) credentials exist.
  */
 export function apiKeyCredential(apiKey: string, baseUrl: string | null): Extract<LlmCredential, { kind: 'api_key' }> {
   return { kind: 'api_key', apiKey, baseUrl };
 }
 
+function requireApiKey(cfg: ResolvedProviderConfig): Extract<LlmCredential, { kind: 'api_key' }> {
+  if (cfg.credential.kind !== 'api_key') {
+    throw new BadRequestException(`Assist provider ${cfg.provider} requires an api_key credential`);
+  }
+  return cfg.credential;
+}
+
+/**
+ * SSRF gate for an admin/user-supplied baseUrl (Ollama / Azure / custom endpoint):
+ * strict DNS-resolving check in deployed envs, dev carve-out for localhost
+ * (ASSIST-OLLAMA-LOCAL). Skipped when no baseUrl (provider default host).
+ */
+async function buildApiKeyClient<T>(cred: Extract<LlmCredential, { kind: 'api_key' }>, make: (opts: { apiKey: string; baseURL?: string }) => T): Promise<T> {
+  if (cred.baseUrl) {
+    await assertAssistBaseUrlAllowed(cred.baseUrl);
+  }
+  return make({ apiKey: cred.apiKey, ...(cred.baseUrl ? { baseURL: cred.baseUrl } : {}) });
+}
+
 /**
  * Maps a resolved Assist config (provider + credential) to the concrete
- * {@link LlmProvider} that executes the turn. This replaces the two inline
- * `buildClient()` methods (AssistService, ComponentAssistService). Anthropic and
- * Ollama both run on the Anthropic SDK today (Ollama = the Anthropic client
- * pointed at an admin-supplied baseUrl); OpenAI + Bedrock land in Phases 2/3.
+ * {@link LlmProvider} that executes the turn. A plain function so every Assist LLM
+ * call site (AssistService, ComponentAssistService, pro-service-quote) can select
+ * the provider without DI/constructor wiring. Anthropic + Ollama run on the
+ * Anthropic SDK (Ollama = the Anthropic client pointed at a baseUrl); OpenAI runs
+ * the Responses API; Bedrock lands in Phase 3.
+ */
+export async function buildLlmProvider(cfg: ResolvedProviderConfig): Promise<LlmProvider> {
+  switch (cfg.provider) {
+    case AssistProviderENUM.ANTHROPIC:
+    case AssistProviderENUM.OLLAMA:
+      return new AnthropicProvider(await buildApiKeyClient(requireApiKey(cfg), (o) => new Anthropic(o)));
+    case AssistProviderENUM.OPENAI:
+      return new OpenAiProvider(await buildApiKeyClient(requireApiKey(cfg), (o) => new OpenAI(o)));
+    default:
+      // BEDROCK is added in Phase 3. Fail closed for anything else.
+      throw new BadRequestException(`Assist provider ${cfg.provider} is not yet supported`);
+  }
+}
+
+/**
+ * Thin injectable wrapper over {@link buildLlmProvider} with a test-override seam.
+ * Services call `buildLlmProvider` directly; this exists for DI consumers + tests.
  */
 @Injectable()
 export class ProviderFactory {
@@ -39,44 +76,6 @@ export class ProviderFactory {
   }
 
   async forResolvedConfig(cfg: ResolvedProviderConfig): Promise<LlmProvider> {
-    if (this.overrideForTest) return this.overrideForTest;
-
-    switch (cfg.provider) {
-      case AssistProviderENUM.ANTHROPIC:
-      case AssistProviderENUM.OLLAMA: {
-        if (cfg.credential.kind !== 'api_key') {
-          throw new BadRequestException(`Assist provider ${cfg.provider} requires an api_key credential`);
-        }
-        return new AnthropicProvider(await this.buildAnthropicClient(cfg.credential));
-      }
-      case AssistProviderENUM.OPENAI: {
-        if (cfg.credential.kind !== 'api_key') {
-          throw new BadRequestException(`Assist provider ${cfg.provider} requires an api_key credential`);
-        }
-        return new OpenAiProvider(await this.buildOpenAiClient(cfg.credential));
-      }
-      default:
-        // BEDROCK is added in Phase 3. Fail closed for anything else.
-        throw new BadRequestException(`Assist provider ${cfg.provider} is not yet supported`);
-    }
-  }
-
-  private async buildOpenAiClient(cred: Extract<LlmCredential, { kind: 'api_key' }>): Promise<OpenAI> {
-    // BYO OpenAI uses the default host (api.openai.com); baseUrl is reserved for a
-    // future Azure/custom endpoint. If ever set, gate it like the Anthropic path.
-    if (cred.baseUrl) {
-      await assertAssistBaseUrlAllowed(cred.baseUrl);
-    }
-    return new OpenAI({ apiKey: cred.apiKey, ...(cred.baseUrl ? { baseURL: cred.baseUrl } : {}) });
-  }
-
-  private async buildAnthropicClient(cred: Extract<LlmCredential, { kind: 'api_key' }>): Promise<Anthropic> {
-    // SSRF gate for an admin/user-supplied baseUrl (Ollama / custom endpoint):
-    // strict DNS-resolving check in deployed envs, dev carve-out for localhost —
-    // the same policy AssistService.buildClient used (ASSIST-OLLAMA-LOCAL).
-    if (cred.baseUrl) {
-      await assertAssistBaseUrlAllowed(cred.baseUrl);
-    }
-    return new Anthropic({ apiKey: cred.apiKey, ...(cred.baseUrl ? { baseURL: cred.baseUrl } : {}) });
+    return this.overrideForTest ?? (await buildLlmProvider(cfg));
   }
 }

@@ -40,7 +40,7 @@ interface AnthropicLike {
 // are private/internal on the SUT; a standalone view (NOT an intersection — intersecting
 // a public method onto a private one yields an error type) exposes them to the test.
 interface SvcWithSpies {
-  buildProvider: (apiKey: string, baseUrl?: string) => Promise<LlmProvider>;
+  buildProvider: (resolved: { provider: AssistProviderENUM; apiKey: string; baseUrl: string | null }) => Promise<LlmProvider>;
   resolveOrThrow: (orgId: string, userId: string) => Promise<unknown>;
   setAssistUserConfigForTest: (svc: AssistUserConfigService) => void;
 }
@@ -2402,7 +2402,7 @@ describe('AssistService.buildProvider', () => {
 
   it('returns an AnthropicProvider when a custom baseUrl is provided', async () => {
     const svc = newStubSvc();
-    const provider = await svc.buildProvider('ollama', 'http://ollama.example.com:11434');
+    const provider = await svc.buildProvider({ provider: AssistProviderENUM.OLLAMA, apiKey: 'ollama', baseUrl: 'http://ollama.example.com:11434' });
     expect(provider).toBeInstanceOf(AnthropicProvider);
   });
 
@@ -2413,7 +2413,7 @@ describe('AssistService.buildProvider', () => {
     process.env.NODE_ENV = 'production';
     try {
       const svc = newStubSvc();
-      await svc.buildProvider('ollama', 'http://ollama.example.com:11434');
+      await svc.buildProvider({ provider: AssistProviderENUM.OLLAMA, apiKey: 'ollama', baseUrl: 'http://ollama.example.com:11434' });
       expect(assertPublicUrlAsyncMock).toHaveBeenCalledWith('http://ollama.example.com:11434', 'baseUrl');
     } finally {
       process.env.NODE_ENV = prevNodeEnv;
@@ -2423,7 +2423,7 @@ describe('AssistService.buildProvider', () => {
   it('SKIPS the baseUrl SSRF gate in dev so a local Ollama is reachable (ASSIST-OLLAMA-LOCAL)', async () => {
     // NODE_ENV=test (non-deployed): assertAssistBaseUrlAllowed skips the check.
     const svc = newStubSvc();
-    const provider = await svc.buildProvider('ollama', 'http://localhost:11434');
+    const provider = await svc.buildProvider({ provider: AssistProviderENUM.OLLAMA, apiKey: 'ollama', baseUrl: 'http://localhost:11434' });
     expect(provider).toBeInstanceOf(AnthropicProvider);
     expect(assertPublicUrlAsyncMock).not.toHaveBeenCalled();
   });
@@ -2434,7 +2434,7 @@ describe('AssistService.buildProvider', () => {
     try {
       assertPublicUrlAsyncMock.mockRejectedValueOnce(new Error('baseUrl: host not allowed'));
       const svc = newStubSvc();
-      await expect(svc.buildProvider('ollama', 'http://169.254.169.254')).rejects.toThrow(/host not allowed/i);
+      await expect(svc.buildProvider({ provider: AssistProviderENUM.OLLAMA, apiKey: 'ollama', baseUrl: 'http://169.254.169.254' })).rejects.toThrow(/host not allowed/i);
     } finally {
       process.env.NODE_ENV = prevNodeEnv;
     }
@@ -2442,7 +2442,7 @@ describe('AssistService.buildProvider', () => {
 
   it('does NOT call assertPublicUrlAsync when no baseUrl is supplied (default provider host)', async () => {
     const svc = newStubSvc();
-    await svc.buildProvider('sk-ant-test');
+    await svc.buildProvider({ provider: AssistProviderENUM.ANTHROPIC, apiKey: 'sk-ant-test', baseUrl: null });
     expect(assertPublicUrlAsyncMock).not.toHaveBeenCalled();
   });
 });

@@ -16,6 +16,7 @@ import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from
 import { httpServer } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
 import { FakeAnthropic, toolUse } from './helpers/anthropic-mock.js';
+import { AnthropicProvider } from '../src/assist/llm/anthropic.provider.js';
 
 /**
  * End-to-end coverage for the per-vertex Assist surface.
@@ -129,7 +130,7 @@ describe('Component Assist (e2e)', () => {
     ds = module.get(DataSource);
     jwt = module.get(JwtService);
     anthropic = new FakeAnthropic();
-    app.get(ComponentAssistService).setAnthropicClientForTest(anthropic);
+    app.get(ComponentAssistService).setProviderForTest(new AnthropicProvider(anthropic as never));
   }, 60_000);
 
   afterAll(async () => {

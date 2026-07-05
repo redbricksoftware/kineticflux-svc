@@ -1,9 +1,8 @@
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull, MoreThanOrEqual, Repository } from 'typeorm';
-import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
-import { AnthropicProvider } from '../llm/anthropic.provider.js';
+import { buildLlmProvider, apiKeyCredential } from '../llm/provider.factory.js';
 import type { LlmProvider, LlmMessage, LlmBlock, LlmToolDef, LlmTurnRequest } from '../llm/types.js';
 import {
   AssistConversationDTO,
@@ -40,7 +39,6 @@ import { buildSystemPrompt, buildOrgSystemPrompt } from '../prompts/system-promp
 import { AssistUserConfigService } from '../../assist-config/services/assist-user-config.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
-import { assertAssistBaseUrlAllowed } from '../../shared/network/assertAssistBaseUrl.js';
 import { UserService } from '../../auth/services/user.service.js';
 import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
@@ -537,7 +535,7 @@ export class AssistService {
     const resolved = await this.resolveOrThrow(orgId, actorUserId);
     const userFunded = resolved.source === 'user';
     this.logger.log(`sendOrgUserMessage: resolved provider=${resolved.provider} model=${resolved.modelId} source=${resolved.source}`);
-    const provider = await this.buildProvider(resolved.apiKey, resolved.baseUrl ?? undefined);
+    const provider = await this.buildProvider(resolved);
 
     let conv: AssistConversation;
     let isNewConversation = false;
@@ -672,7 +670,7 @@ export class AssistService {
     const resolved = await this.resolveOrThrow(orgId, actorUserId);
     const userFunded = resolved.source === 'user';
     this.logger.log(`sendUserMessage: resolved provider=${resolved.provider} model=${resolved.modelId} apiKeyPresent=${Boolean(resolved.apiKey)} source=${resolved.source}`);
-    const provider = await this.buildProvider(resolved.apiKey, resolved.baseUrl ?? undefined);
+    const provider = await this.buildProvider(resolved);
 
     // Persist a placeholder ASSISTANT message we'll fill as the dispatch loop runs.
     const assistantMsg = await this.persistMessage(conv.id, orgId, AssistMessageRoleENUM.ASSISTANT, []);
@@ -1939,27 +1937,19 @@ export class AssistService {
     return evaluateUserPermissions({ sub: 'assist-tool-gate', userPermissions: actorPerms }, orgId, { requireAll: required });
   }
 
-  private testClient?: Anthropic;
+  private testProvider?: LlmProvider;
 
-  /** Test seam — inject a mocked client. NEVER call from production paths. */
-  public setAnthropicClientForTest(client: unknown): void {
-    this.testClient = client as Anthropic;
+  /** Test seam — inject a fake LlmProvider. NEVER call from production paths. */
+  public setProviderForTest(p: LlmProvider): void {
+    this.testProvider = p;
   }
 
-  private async buildProvider(apiKey: string, baseUrl?: string): Promise<LlmProvider> {
-    // SSRF guard (P0.4): an admin-supplied baseUrl (Ollama / custom endpoint)
-    // is passed straight into the SDK's baseURL, so it must be validated BEFORE
-    // the client is constructed. Strict public-URL check in production/staging;
-    // dev-carve-out permits a local Ollama (localhost/LAN) — see
-    // assertAssistBaseUrlAllowed (ASSIST-OLLAMA-LOCAL). Skipped when no baseUrl is
-    // set — provider defaults (api.anthropic.com) are not user-supplied.
-    //
-    // Phase 1 is Anthropic-only (Ollama runs on the Anthropic client pointed at a
-    // baseUrl); Phase 2 routes this through ProviderFactory to select OpenAI/Bedrock.
-    if (baseUrl) {
-      await assertAssistBaseUrlAllowed(baseUrl);
-    }
-    return new AnthropicProvider(this.testClient ?? new Anthropic({ apiKey, ...(baseUrl ? { baseURL: baseUrl } : {}) }));
+  private async buildProvider(resolved: { provider: AssistProviderENUM; apiKey: string; baseUrl: string | null }): Promise<LlmProvider> {
+    // Select + construct the vendor provider (Anthropic / Ollama / OpenAI) from the
+    // resolved config. SSRF gating of an admin/user-supplied baseUrl lives in
+    // buildLlmProvider (assertAssistBaseUrlAllowed — strict in cloud, dev carve-out
+    // for local Ollama). Provider selection makes org-BYO OpenAI actually run.
+    return this.testProvider ?? buildLlmProvider({ provider: resolved.provider, credential: apiKeyCredential(resolved.apiKey, resolved.baseUrl) });
   }
 
   private async resolveOrThrow(orgId: string, userId: string): Promise<{ provider: AssistProviderENUM; modelId: string; apiKey: string; baseUrl: string | null; source: 'user' | 'org' | 'platform' }> {

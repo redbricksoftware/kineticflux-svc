@@ -33,6 +33,7 @@ import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from
 import { httpServer } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg, type SeededFixture } from './helpers/seedFixtures.js';
 import { FakeAnthropic, toolUse, textDelta, stop } from './helpers/anthropic-mock.js';
+import { AnthropicProvider } from '../src/assist/llm/anthropic.provider.js';
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
@@ -142,7 +143,7 @@ describe('Assist fix-loop — propose_flow_fix confirm→apply + decline (e2e)',
     jwt = module.get(JwtService);
     assistService = module.get(AssistService);
     anthropic = new FakeAnthropic();
-    assistService.setAnthropicClientForTest(anthropic);
+    assistService.setProviderForTest(new AnthropicProvider(anthropic as never));
   }, 60_000);
 
   afterAll(async () => {

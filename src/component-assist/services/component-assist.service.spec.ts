@@ -21,6 +21,8 @@ jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
 
 // SUT imported dynamically after the mock so it picks up the intercepted guard.
 const { ComponentAssistService } = await import('./component-assist.service.js');
+// AnthropicProvider wraps the fake Anthropic client for the setProviderForTest seam.
+const { AnthropicProvider } = await import('../../assist/llm/anthropic.provider.js');
 
 /**
  * Unit-level coverage for the popover dispatch loop. The Anthropic SDK boundary
@@ -132,7 +134,7 @@ describe('ComponentAssistService', () => {
         ),
       },
     };
-    svc.setAnthropicClientForTest(anth);
+    svc.setProviderForTest(new AnthropicProvider(anth as never));
 
     const sink = fakeSink();
     await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', sink);
@@ -174,7 +176,7 @@ describe('ComponentAssistService', () => {
         ),
       },
     };
-    svc.setAnthropicClientForTest(anth);
+    svc.setProviderForTest(new AnthropicProvider(anth as never));
 
     const sink = fakeSink();
     await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', sink);
@@ -221,7 +223,7 @@ describe('ComponentAssistService', () => {
         ),
       },
     };
-    svc.setAnthropicClientForTest(anth);
+    svc.setProviderForTest(new AnthropicProvider(anth as never));
 
     const sink = fakeSink();
     await svc.stream$('org-1', 'flow-1', 'v-1', 'set the api key', sink);
@@ -261,7 +263,7 @@ describe('ComponentAssistService', () => {
         ),
       },
     };
-    svc.setAnthropicClientForTest(anth);
+    svc.setProviderForTest(new AnthropicProvider(anth as never));
 
     await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
 
@@ -309,7 +311,7 @@ describe('ComponentAssistService', () => {
           ),
       },
     };
-    svc.setAnthropicClientForTest(anth);
+    svc.setProviderForTest(new AnthropicProvider(anth as never));
 
     const sink = fakeSink();
     await svc.stream$('org-1', 'flow-1', 'v-1', 'set something', sink);
@@ -381,7 +383,7 @@ describe('ComponentAssistService', () => {
         ),
       },
     };
-    svc.setAnthropicClientForTest(anth);
+    svc.setProviderForTest(new AnthropicProvider(anth as never));
 
     const sink = fakeSink();
     await svc.stream$('org-1', 'flow-1', 'v-1', 'configure me', sink);
@@ -427,63 +429,11 @@ describe('ComponentAssistService', () => {
     await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', sink)).rejects.toThrow(ServiceUnavailableException);
   });
 
-  it('SSRF guard: validates an admin-supplied baseUrl before constructing the client', async () => {
-    const ollamaConfig = {
-      resolveForOrg: jest.fn().mockResolvedValue({
-        status: 'OK',
-        provider: 'OLLAMA',
-        modelId: 'llama3',
-        apiKey: 'sk-test',
-        baseUrl: 'http://ollama.example.com:11434',
-        source: 'platform',
-      }),
-    } as unknown as AssistConfigService;
-    const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, ollamaConfig, passingBudget);
-
-    const anth = {
-      messages: {
-        stream: jest.fn().mockReturnValue(
-          asyncIter([
-            {
-              type: 'content_block_start',
-              content_block: { type: 'tool_use', id: 'tu-1', name: 'propose_config_update', input: { patch: { url: 'https://x.com' }, rationale: 'r' } },
-            },
-          ]),
-        ),
-      },
-    };
-    svc.setAnthropicClientForTest(anth);
-
-    const sink = fakeSink();
-    await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', sink);
-
-    expect(assertPublicUrlAsyncMock).toHaveBeenCalledWith('http://ollama.example.com:11434', 'baseUrl');
-  });
-
-  it('SSRF guard: rejects when baseUrl points at an internal host (guard throws, SDK never reached)', async () => {
-    assertPublicUrlAsyncMock.mockRejectedValueOnce(new Error('baseUrl: host not allowed'));
-    const metadataConfig = {
-      resolveForOrg: jest.fn().mockResolvedValue({
-        status: 'OK',
-        provider: 'OLLAMA',
-        modelId: 'llama3',
-        apiKey: 'sk-test',
-        baseUrl: 'http://169.254.169.254/',
-        source: 'platform',
-      }),
-    } as unknown as AssistConfigService;
-    const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, metadataConfig, passingBudget);
-
-    const anth = { messages: { stream: jest.fn() } };
-    svc.setAnthropicClientForTest(anth);
-
-    const sink = fakeSink();
-    await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', sink)).rejects.toThrow('host not allowed');
-    // The guard threw before the LLM stream was ever invoked.
-    expect(anth.messages.stream).not.toHaveBeenCalled();
-  });
+  // SSRF guard for an admin-supplied baseUrl now lives in buildLlmProvider
+  // (assertAssistBaseUrlAllowed — strict in cloud, dev carve-out for local Ollama),
+  // shared by every Assist call site. Its coverage is the AssistService.buildProvider
+  // describe block (which delegates to buildLlmProvider) + the ProviderFactory spec;
+  // component-assist delegates client construction, so it no longer re-tests the gate.
 
   // ── XC-dos-limits-F1: budget gate coverage ────────────────────────────────
 
@@ -512,7 +462,7 @@ describe('ComponentAssistService', () => {
         ),
       },
     };
-    svc.setAnthropicClientForTest(anth);
+    svc.setProviderForTest(new AnthropicProvider(anth as never));
     await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
     // eslint-disable-next-line @typescript-eslint/unbound-method
     const assertCanProceedMock = budgetMock.assertCanProceed as jest.Mock;
@@ -544,7 +494,7 @@ describe('ComponentAssistService', () => {
         ),
       },
     };
-    svc.setAnthropicClientForTest(anth);
+    svc.setProviderForTest(new AnthropicProvider(anth as never));
     await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
     // eslint-disable-next-line @typescript-eslint/unbound-method
     const assertCanProceedPlatform = budgetMock2.assertCanProceed as jest.Mock;
@@ -576,7 +526,7 @@ describe('ComponentAssistService', () => {
         ),
       },
     };
-    svc.setAnthropicClientForTest(anth);
+    svc.setProviderForTest(new AnthropicProvider(anth as never));
     await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
     // User-funded: budget gate must NOT be consulted (T4 policy).
     // eslint-disable-next-line @typescript-eslint/unbound-method
@@ -602,7 +552,7 @@ describe('ComponentAssistService', () => {
     const stream = new AssistStreamService();
     const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, blockedBudget);
     const anth = { messages: { stream: jest.fn() } };
-    svc.setAnthropicClientForTest(anth);
+    svc.setProviderForTest(new AnthropicProvider(anth as never));
     await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink())).rejects.toBeInstanceOf(BudgetExceededException);
     // LLM stream must never be invoked when the org is over budget.
     expect(anth.messages.stream).not.toHaveBeenCalled();

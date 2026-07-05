@@ -50,6 +50,7 @@ import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from
 import { httpServer, jsonBody } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg, EMPTY_FLOW_GRAPH, type SeededFixture } from './helpers/seedFixtures.js';
 import { FakeAnthropic, textDelta, toolUse, stop } from './helpers/anthropic-mock.js';
+import { AnthropicProvider } from '../src/assist/llm/anthropic.provider.js';
 
 // ─── DTO shapes ──────────────────────────────────────────────────────────────
 
@@ -373,7 +374,7 @@ describe('Org Assist (e2e + integration) — O4 + conversation history', () => {
     runsRerun = module.get(RunsRerunService);
 
     anthropic = new FakeAnthropic();
-    assistService.setAnthropicClientForTest(anthropic);
+    assistService.setProviderForTest(new AnthropicProvider(anthropic as never));
   }, 60_000);
 
   afterAll(async () => {

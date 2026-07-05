@@ -40,6 +40,7 @@ import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from
 import { httpServer } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
 import { FakeAnthropic, toolUse, textDelta, stop } from './helpers/anthropic-mock.js';
+import { AnthropicProvider } from '../src/assist/llm/anthropic.provider.js';
 
 // Step-1 probe result:
 //   generic.manual_trigger → [] (no inputs, input-free, publishable)
@@ -103,7 +104,7 @@ describe('Assist publish + trigger tools (e2e)', () => {
     jwt = module.get(JwtService);
     assistService = module.get(AssistService);
     anthropic = new FakeAnthropic();
-    assistService.setAnthropicClientForTest(anthropic);
+    assistService.setProviderForTest(new AnthropicProvider(anthropic as never));
   }, 60_000);
 
   afterAll(async () => {

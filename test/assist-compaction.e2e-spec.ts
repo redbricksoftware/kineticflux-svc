@@ -15,6 +15,7 @@ import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from
 import { httpServer } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg, EMPTY_FLOW_GRAPH, type SeededFixture } from './helpers/seedFixtures.js';
 import { FakeAnthropic, textDelta, stop } from './helpers/anthropic-mock.js';
+import { AnthropicProvider } from '../src/assist/llm/anthropic.provider.js';
 
 /**
  * The FakeAnthropic helper only mocks `messages.stream`. AssistCompactionService
@@ -155,7 +156,7 @@ describe('Assist compaction (e2e) — auto-compaction fires on a long conversati
     jwt = module.get(JwtService);
     assistService = module.get(AssistService);
     anthropic = new FakeAnthropicWithCreate();
-    assistService.setAnthropicClientForTest(anthropic);
+    assistService.setProviderForTest(new AnthropicProvider(anthropic as never));
   }, 60_000);
 
   afterAll(async () => {

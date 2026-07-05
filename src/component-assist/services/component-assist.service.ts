@@ -1,9 +1,7 @@
 import { ForbiddenException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
-import Anthropic from '@anthropic-ai/sdk';
-import { AssistToolNameENUM, uuidv7 } from '@kineticflux/shared-dto';
-import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
+import { AssistProviderENUM, AssistToolNameENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { AssistStreamService, SseSink } from '../../assist/services/assist-stream.service.js';
-import { AnthropicProvider } from '../../assist/llm/anthropic.provider.js';
+import { buildLlmProvider, apiKeyCredential } from '../../assist/llm/provider.factory.js';
 import type { LlmProvider, LlmMessage, LlmToolDef, LlmTurnRequest } from '../../assist/llm/types.js';
 import { xmlEscape } from '../../assist/services/canvas-summary.service.js';
 import { redactSecretsDeep, redactSecretsFromText } from '../../assist/tools/mutation/secret-pattern-detector.js';
@@ -83,7 +81,7 @@ const MAX_VALIDATION_RETRIES = 2;
 @Injectable()
 export class ComponentAssistService {
   private readonly logger = new Logger(ComponentAssistService.name);
-  private testClient?: Anthropic;
+  private testProvider?: LlmProvider;
 
   constructor(
     private readonly stream: AssistStreamService,
@@ -95,26 +93,21 @@ export class ComponentAssistService {
     private readonly budgetGate: BudgetGate,
   ) {}
 
-  /** Test seam — inject a mocked client. NEVER call from production paths. */
-  setAnthropicClientForTest(client: unknown): void {
-    this.testClient = client as Anthropic;
+  /** Test seam — inject a fake LlmProvider. NEVER call from production paths. */
+  setProviderForTest(p: LlmProvider): void {
+    this.testProvider = p;
   }
 
-  private async buildProvider(apiKey: string, baseUrl?: string | null): Promise<LlmProvider> {
-    // SSRF guard (ASMISC-1): an admin-supplied baseUrl (Ollama / custom endpoint)
-    // is passed straight into the SDK's baseURL, so it must be validated with the
-    // DNS-resolving public-URL check (every environment, no NODE_ENV gate) BEFORE
-    // the client is constructed. resolveForOrg validates at config-resolve time,
-    // but the SDK call is the real network boundary — this is defence-in-depth,
-    // mirroring AssistService.buildClient. Skipped when no baseUrl (provider
-    // defaults like api.anthropic.com are not user-supplied).
-    if (baseUrl) {
-      await assertPublicUrlAsync(baseUrl, 'baseUrl');
-    }
-    return new AnthropicProvider(this.testClient ?? new Anthropic({ apiKey, ...(baseUrl ? { baseURL: baseUrl } : {}) }));
+  private async buildProvider(resolved: { provider: AssistProviderENUM; apiKey: string; baseUrl: string | null }): Promise<LlmProvider> {
+    // Select + construct the org's configured provider (Anthropic / Ollama /
+    // OpenAI) via the shared factory. SSRF gating of an admin-supplied baseUrl
+    // lives in buildLlmProvider (assertAssistBaseUrlAllowed — strict in cloud, dev
+    // carve-out for local Ollama). resolveForOrg validated it once already; this is
+    // the SDK network boundary.
+    return this.testProvider ?? buildLlmProvider({ provider: resolved.provider, credential: apiKeyCredential(resolved.apiKey, resolved.baseUrl) });
   }
 
-  private async resolveOrThrow(orgId: string): Promise<{ modelId: string; apiKey: string; baseUrl: string | null; source: 'user' | 'org' | 'platform' }> {
+  private async resolveOrThrow(orgId: string): Promise<{ provider: AssistProviderENUM; modelId: string; apiKey: string; baseUrl: string | null; source: 'user' | 'org' | 'platform' }> {
     const r = await this.assistConfig.resolveForOrg(orgId);
     if (r.status === 'DISABLED') {
       throw new ForbiddenException({ code: 'assist_disabled', message: 'Assist is disabled for this organization.' });
@@ -123,7 +116,7 @@ export class ComponentAssistService {
       const code = r.reason === 'platform_key_not_set' ? 'assist_platform_not_configured' : 'assist_org_not_configured';
       throw new ServiceUnavailableException({ code, message: 'Assist is not configured.' });
     }
-    return { modelId: r.modelId, apiKey: r.apiKey, baseUrl: r.baseUrl ?? null, source: r.source };
+    return { provider: r.provider, modelId: r.modelId, apiKey: r.apiKey, baseUrl: r.baseUrl ?? null, source: r.source };
   }
 
   async stream$(orgId: string, flowId: string, vertexId: string, userPrompt: string, sink: SseSink): Promise<void> {
@@ -196,7 +189,7 @@ export class ComponentAssistService {
       await this.budgetGate.assertCanProceed(orgId);
     }
 
-    const provider = await this.buildProvider(resolved.apiKey, resolved.baseUrl);
+    const provider = await this.buildProvider(resolved);
     // svc-10-F2: log key metadata only; drop raw userPrompt value (user-controlled,
     // may contain a credential typed into the free-form prompt field).
     this.logger.debug(`stream$ org=${orgId} flow=${flowId} vertex=${vertexId} component=${componentId} model=${resolved.modelId} source=${resolved.source} promptLen=${userPrompt.length}`);

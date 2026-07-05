@@ -52,6 +52,7 @@ import { httpServer } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg, EMPTY_FLOW_GRAPH } from './helpers/seedFixtures.js';
 import { FakeAnthropic, toolUse, textDelta, stop } from './helpers/anthropic-mock.js';
 import type { ReadinessReport } from '../src/assist/tools/mutation/readiness-report.js';
+import { AnthropicProvider } from '../src/assist/llm/anthropic.provider.js';
 
 const WEBHOOK_ID = 'generic.webhook_trigger';
 const LOGGER_ID = 'core.logger';
@@ -127,7 +128,7 @@ describe('Assist check_flow_readiness tool (e2e)', () => {
     jwt = module.get(JwtService);
     assistService = module.get(AssistService);
     anthropic = new FakeAnthropic();
-    assistService.setAnthropicClientForTest(anthropic);
+    assistService.setProviderForTest(new AnthropicProvider(anthropic as never));
   }, 60_000);
 
   afterAll(async () => {

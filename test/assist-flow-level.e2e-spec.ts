@@ -14,6 +14,7 @@ import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from
 import { httpServer, jsonBody } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg, EMPTY_FLOW_GRAPH, type SeededFixture } from './helpers/seedFixtures.js';
 import { FakeAnthropic, textDelta, toolUse, stop } from './helpers/anthropic-mock.js';
+import { AnthropicProvider } from '../src/assist/llm/anthropic.provider.js';
 
 /** SSE `form-prompt` event data payload (subset asserted by this suite). */
 interface FormPromptData {
@@ -109,7 +110,7 @@ describe('Assist (e2e) — flow level', () => {
     jwt = module.get(JwtService);
     assistService = module.get(AssistService);
     anthropic = new FakeAnthropic();
-    assistService.setAnthropicClientForTest(anthropic);
+    assistService.setProviderForTest(new AnthropicProvider(anthropic as never));
   }, 60_000);
 
   afterAll(async () => {
