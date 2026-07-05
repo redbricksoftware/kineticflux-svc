@@ -1,10 +1,17 @@
 import { BadRequestException } from '@nestjs/common';
 import { AssistProviderENUM } from '@kineticflux/shared-dto';
-import { ProviderFactory } from './provider.factory.js';
+import { ProviderFactory, apiKeyCredential } from './provider.factory.js';
 import { AnthropicProvider } from './anthropic.provider.js';
 import type { LlmProvider, LlmCredential } from './types.js';
 
 const apiKeyCred = (baseUrl: string | null = null): LlmCredential => ({ kind: 'api_key', apiKey: 'k', baseUrl });
+
+describe('apiKeyCredential', () => {
+  it('builds an api_key credential from key + baseUrl', () => {
+    expect(apiKeyCredential('sk', null)).toEqual({ kind: 'api_key', apiKey: 'sk', baseUrl: null });
+    expect(apiKeyCredential('sk', 'http://localhost:11434')).toEqual({ kind: 'api_key', apiKey: 'sk', baseUrl: 'http://localhost:11434' });
+  });
+});
 
 describe('ProviderFactory', () => {
   it('builds an AnthropicProvider for ANTHROPIC', async () => {

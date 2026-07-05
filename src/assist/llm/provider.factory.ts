@@ -11,6 +11,16 @@ export interface ResolvedProviderConfig {
 }
 
 /**
+ * Build an `api_key` credential (Anthropic / OpenAI / Ollama) from a resolved
+ * key + optional baseUrl. Consumers derive the factory's LlmCredential at the
+ * call boundary in Phase 1 (Anthropic-only); Phase 3 moves credential
+ * construction into the resolver once AWS (Bedrock) credentials exist.
+ */
+export function apiKeyCredential(apiKey: string, baseUrl: string | null): Extract<LlmCredential, { kind: 'api_key' }> {
+  return { kind: 'api_key', apiKey, baseUrl };
+}
+
+/**
  * Maps a resolved Assist config (provider + credential) to the concrete
  * {@link LlmProvider} that executes the turn. This replaces the two inline
  * `buildClient()` methods (AssistService, ComponentAssistService). Anthropic and
