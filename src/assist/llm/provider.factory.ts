@@ -1,0 +1,55 @@
+import { BadRequestException, Injectable } from '@nestjs/common';
+import Anthropic from '@anthropic-ai/sdk';
+import { AssistProviderENUM } from '@kineticflux/shared-dto';
+import type { LlmProvider, LlmCredential } from './types.js';
+import { AnthropicProvider } from './anthropic.provider.js';
+import { assertAssistBaseUrlAllowed } from '../../shared/network/assertAssistBaseUrl.js';
+
+export interface ResolvedProviderConfig {
+  provider: AssistProviderENUM;
+  credential: LlmCredential;
+}
+
+/**
+ * Maps a resolved Assist config (provider + credential) to the concrete
+ * {@link LlmProvider} that executes the turn. This replaces the two inline
+ * `buildClient()` methods (AssistService, ComponentAssistService). Anthropic and
+ * Ollama both run on the Anthropic SDK today (Ollama = the Anthropic client
+ * pointed at an admin-supplied baseUrl); OpenAI + Bedrock land in Phases 2/3.
+ */
+@Injectable()
+export class ProviderFactory {
+  private overrideForTest?: LlmProvider;
+
+  /** Test seam — inject a fake LlmProvider. NEVER call from production paths. */
+  setOverrideForTest(p: LlmProvider): void {
+    this.overrideForTest = p;
+  }
+
+  async forResolvedConfig(cfg: ResolvedProviderConfig): Promise<LlmProvider> {
+    if (this.overrideForTest) return this.overrideForTest;
+
+    switch (cfg.provider) {
+      case AssistProviderENUM.ANTHROPIC:
+      case AssistProviderENUM.OLLAMA: {
+        if (cfg.credential.kind !== 'api_key') {
+          throw new BadRequestException(`Assist provider ${cfg.provider} requires an api_key credential`);
+        }
+        return new AnthropicProvider(await this.buildAnthropicClient(cfg.credential));
+      }
+      default:
+        // OPENAI / BEDROCK are added in Phases 2/3. Fail closed for anything else.
+        throw new BadRequestException(`Assist provider ${cfg.provider} is not yet supported`);
+    }
+  }
+
+  private async buildAnthropicClient(cred: Extract<LlmCredential, { kind: 'api_key' }>): Promise<Anthropic> {
+    // SSRF gate for an admin/user-supplied baseUrl (Ollama / custom endpoint):
+    // strict DNS-resolving check in deployed envs, dev carve-out for localhost —
+    // the same policy AssistService.buildClient used (ASSIST-OLLAMA-LOCAL).
+    if (cred.baseUrl) {
+      await assertAssistBaseUrlAllowed(cred.baseUrl);
+    }
+    return new Anthropic({ apiKey: cred.apiKey, ...(cred.baseUrl ? { baseURL: cred.baseUrl } : {}) });
+  }
+}
