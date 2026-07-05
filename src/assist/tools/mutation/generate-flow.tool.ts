@@ -41,12 +41,39 @@ const Output = z.object({
   appliedVertexCount: z.number(),
   appliedEdgeCount: z.number(),
   setupChecklist: z.array(SetupChecklistItemSchema),
+  // ASSIST-NOTES-1: DB-merged aiSystemPromptNotes for each DISTINCT component in
+  // the applied plan (components without notes are omitted). The model receives
+  // every placed component's authoritative setup instructions in the result of
+  // the same call that built the flow — it never has to volunteer a separate
+  // get_component_schema lookup to learn, e.g., that a webhook trigger's payload
+  // shape is sender-determined and it should ask the user for a sample payload.
+  componentNotes: z.array(z.object({ componentId: z.string(), aiSystemPromptNotes: z.string() })),
 });
 type InputT = z.infer<typeof Input>;
 type OutputT = z.infer<typeof Output>;
 
 interface ComponentsLike {
   listManifests: () => Array<ManifestForHandleCheck & { componentId: string }>;
+}
+
+interface ComponentAiMetadataLike {
+  resolveForComponent: (id: string) => Promise<{ aiSummary: string | null; aiSystemPromptNotes: string | null }>;
+}
+
+// Resolve DB-merged aiSystemPromptNotes for each DISTINCT component id (order
+// preserved by first appearance), dropping components that have no notes. Never
+// throws: the plan is already committed to the working graph by the time this
+// runs, so an auxiliary metadata-read failure must degrade to an empty list
+// rather than reject a call whose mutation already happened.
+async function resolveComponentNotes(componentAiMetadata: unknown, componentIds: string[]): Promise<Array<{ componentId: string; aiSystemPromptNotes: string }>> {
+  try {
+    const distinct = [...new Set(componentIds)];
+    const svc = componentAiMetadata as ComponentAiMetadataLike;
+    const resolved = await Promise.all(distinct.map(async (componentId) => ({ componentId, notes: (await svc.resolveForComponent(componentId)).aiSystemPromptNotes })));
+    return resolved.filter((r): r is { componentId: string; notes: string } => r.notes != null).map((r) => ({ componentId: r.componentId, aiSystemPromptNotes: r.notes }));
+  } catch {
+    return [];
+  }
 }
 
 export const generateFlowTool: AssistToolDefinition<InputT, OutputT> = {
@@ -62,114 +89,120 @@ export const generateFlowTool: AssistToolDefinition<InputT, OutputT> = {
   mcpReadOnly: false,
   surfaces: ['flow'],
   requiredPermissions: PermissionENUM.FLOW_EDIT,
-  handler: (args, ctx) =>
-    Promise.resolve().then(() => {
-      const workingFlowData = ctx.workingFlowData!;
-      // 1. Empty-flow guard (graceful decline — not a retryable validation error).
-      if (workingFlowData.nodes.length > 0) {
-        throw new Error('generate_flow needs an empty flow — this flow already has components. Add to it with add_node/add_edge, or ask the user to reset the flow to a blank canvas and I will generate the whole thing.');
-      }
-      // 2. Size guard.
-      if (args.nodes.length > MAX_NODES) {
-        throw new Error(`generate_flow plan has ${args.nodes.length} nodes (max ${MAX_NODES}). That's a large flow — build it in smaller pieces.`);
-      }
-      // svc-06-F5: cap edge count as well — an unbounded edge list (with bounded
-      // nodes) is an asymmetric DoS vector since each edge runs validateHandleConnection.
-      if (args.edges.length > MAX_EDGES) {
-        throw new Error(`generate_flow plan has ${args.edges.length} edges (max ${MAX_EDGES}). Reduce the edge count.`);
-      }
+  handler: async (args, ctx) => {
+    const workingFlowData = ctx.workingFlowData!;
+    // 1. Empty-flow guard (graceful decline — not a retryable validation error).
+    if (workingFlowData.nodes.length > 0) {
+      throw new Error('generate_flow needs an empty flow — this flow already has components. Add to it with add_node/add_edge, or ask the user to reset the flow to a blank canvas and I will generate the whole thing.');
+    }
+    // 2. Size guard.
+    if (args.nodes.length > MAX_NODES) {
+      throw new Error(`generate_flow plan has ${args.nodes.length} nodes (max ${MAX_NODES}). That's a large flow — build it in smaller pieces.`);
+    }
+    // svc-06-F5: cap edge count as well — an unbounded edge list (with bounded
+    // nodes) is an asymmetric DoS vector since each edge runs validateHandleConnection.
+    if (args.edges.length > MAX_EDGES) {
+      throw new Error(`generate_flow plan has ${args.edges.length} edges (max ${MAX_EDGES}). Reduce the edge count.`);
+    }
 
-      const components = ctx.services.components as ComponentsLike;
-      const manifests = components.listManifests();
-      const manifestById = new Map(manifests.map((m) => [m.componentId, m]));
+    const components = ctx.services.components as ComponentsLike;
+    const manifests = components.listManifests();
+    const manifestById = new Map(manifests.map((m) => [m.componentId, m]));
 
-      // 3. Ref integrity (unique refs; edges resolve). Structural — fail fast.
-      const refToId = new Map<string, string>();
-      for (const n of args.nodes) {
-        if (refToId.has(n.ref)) throw new Error(`duplicate node ref "${n.ref}" — each node needs a unique ref.`);
-        refToId.set(n.ref, uuidv7());
-      }
-      for (const e of args.edges) {
-        if (!refToId.has(e.sourceRef)) throw new Error(`edge references unknown sourceRef "${e.sourceRef}".`);
-        if (!refToId.has(e.targetRef)) throw new Error(`edge references unknown targetRef "${e.targetRef}".`);
-      }
+    // 3. Ref integrity (unique refs; edges resolve). Structural — fail fast.
+    const refToId = new Map<string, string>();
+    for (const n of args.nodes) {
+      if (refToId.has(n.ref)) throw new Error(`duplicate node ref "${n.ref}" — each node needs a unique ref.`);
+      refToId.set(n.ref, uuidv7());
+    }
+    for (const e of args.edges) {
+      if (!refToId.has(e.sourceRef)) throw new Error(`edge references unknown sourceRef "${e.sourceRef}".`);
+      if (!refToId.has(e.targetRef)) throw new Error(`edge references unknown targetRef "${e.targetRef}".`);
+    }
 
-      // 4. Collect all semantic errors at once.
-      const errors: string[] = [];
+    // 4. Collect all semantic errors at once.
+    const errors: string[] = [];
 
-      // 4a. Component existence.
-      const knownRefs = new Set<string>();
-      for (const n of args.nodes) {
-        if (manifestById.has(n.componentId)) knownRefs.add(n.ref);
-        else errors.push(unknownComponentError(n.componentId, manifests));
-      }
+    // 4a. Component existence.
+    const knownRefs = new Set<string>();
+    for (const n of args.nodes) {
+      if (manifestById.has(n.componentId)) knownRefs.add(n.ref);
+      else errors.push(unknownComponentError(n.componentId, manifests));
+    }
 
-      // 4b. Trigger rule — exactly one supported trigger.
-      const triggerCount = args.nodes.filter((n) => isTriggerComponentId(n.componentId)).length;
-      if (triggerCount === 0) {
-        errors.push(
-          `a flow needs exactly one trigger. Supported triggers: [${TRIGGER_COMPONENT_IDS.join(', ')}]. For a recurring/scheduled flow use generic.schedule_trigger with config like { frequency, atTime, timezone } (no secret; fires after publish).`,
-        );
-      } else if (triggerCount > 1) {
-        errors.push(`a flow must have exactly one trigger, but the plan has ${triggerCount}. Remove the extras.`);
-      }
+    // 4b. Trigger rule — exactly one supported trigger.
+    const triggerCount = args.nodes.filter((n) => isTriggerComponentId(n.componentId)).length;
+    if (triggerCount === 0) {
+      errors.push(
+        `a flow needs exactly one trigger. Supported triggers: [${TRIGGER_COMPONENT_IDS.join(', ')}]. For a recurring/scheduled flow use generic.schedule_trigger with config like { frequency, atTime, timezone } (no secret; fires after publish).`,
+      );
+    } else if (triggerCount > 1) {
+      errors.push(`a flow must have exactly one trigger, but the plan has ${triggerCount}. Remove the extras.`);
+    }
 
-      // 4c. Scratch graph (every node gets an id so edges resolve; field values live on node.data).
-      const scratchNodes: FlowNode[] = args.nodes.map((n) => ({
-        id: refToId.get(n.ref)!,
-        type: COMPONENT_NODE_TYPE,
-        position: { x: 0, y: 0 },
-        data: { componentId: n.componentId },
-      }));
-      const scratchGraph: AssistToolWorkingFlowData = { nodes: scratchNodes, edges: [] };
+    // 4c. Scratch graph (every node gets an id so edges resolve; field values live on node.data).
+    const scratchNodes: FlowNode[] = args.nodes.map((n) => ({
+      id: refToId.get(n.ref)!,
+      type: COMPONENT_NODE_TYPE,
+      position: { x: 0, y: 0 },
+      data: { componentId: n.componentId },
+    }));
+    const scratchGraph: AssistToolWorkingFlowData = { nodes: scratchNodes, edges: [] };
 
-      // 4d. Field config validation via applySetField (known components only).
-      for (const n of args.nodes) {
-        if (!knownRefs.has(n.ref)) continue;
-        const id = refToId.get(n.ref)!;
-        for (const [fieldName, value] of Object.entries(n.config ?? {})) {
-          try {
-            // Rewrite plan `ref` aliases inside {{…}} templates to the minted
-            // UUIDs (same refToId map used for edges) so inline templates resolve
-            // to real node ids — not the dangling alias the validator rejects.
-            const rewritten = rewriteRefsInConfigValue(value, refToId);
-            applySetField(scratchGraph, components, { vertexId: id, fieldName, value: rewritten });
-          } catch (err) {
-            errors.push(`node "${n.ref}" (${n.componentId}): ${err instanceof Error ? err.message : String(err)}`);
-          }
-        }
-      }
-
-      // 4e. Edge handle validation (both endpoint components known).
-      const scratchEdges: FlowEdge[] = [];
-      for (const e of args.edges) {
-        const src = args.nodes.find((n) => n.ref === e.sourceRef)!;
-        const tgt = args.nodes.find((n) => n.ref === e.targetRef)!;
-        if (!knownRefs.has(e.sourceRef) || !knownRefs.has(e.targetRef)) continue;
-        if (e.sourceRef === e.targetRef) {
-          errors.push(`self-loop rejected on ref "${e.sourceRef}".`);
-          continue;
-        }
+    // 4d. Field config validation via applySetField (known components only).
+    for (const n of args.nodes) {
+      if (!knownRefs.has(n.ref)) continue;
+      const id = refToId.get(n.ref)!;
+      for (const [fieldName, value] of Object.entries(n.config ?? {})) {
         try {
-          validateHandleConnection(manifests, src.componentId, e.sourceOutput, tgt.componentId, e.targetInput);
-          scratchEdges.push({ id: uuidv7(), source: refToId.get(e.sourceRef)!, sourceHandle: e.sourceOutput, target: refToId.get(e.targetRef)!, targetHandle: e.targetInput });
+          // Rewrite plan `ref` aliases inside {{…}} templates to the minted
+          // UUIDs (same refToId map used for edges) so inline templates resolve
+          // to real node ids — not the dangling alias the validator rejects.
+          const rewritten = rewriteRefsInConfigValue(value, refToId);
+          applySetField(scratchGraph, components, { vertexId: id, fieldName, value: rewritten });
         } catch (err) {
-          errors.push(`edge ${e.sourceRef}.${e.sourceOutput} → ${e.targetRef}.${e.targetInput}: ${err instanceof Error ? err.message : String(err)}`);
+          errors.push(`node "${n.ref}" (${n.componentId}): ${err instanceof Error ? err.message : String(err)}`);
         }
       }
+    }
 
-      // 5. Any error → reject the WHOLE plan; nothing applied.
-      if (errors.length > 0) {
-        throw new Error(`generate_flow plan invalid — fix all of these and call again:\n${errors.map((e) => `- ${e}`).join('\n')}`);
+    // 4e. Edge handle validation (both endpoint components known).
+    const scratchEdges: FlowEdge[] = [];
+    for (const e of args.edges) {
+      const src = args.nodes.find((n) => n.ref === e.sourceRef)!;
+      const tgt = args.nodes.find((n) => n.ref === e.targetRef)!;
+      if (!knownRefs.has(e.sourceRef) || !knownRefs.has(e.targetRef)) continue;
+      if (e.sourceRef === e.targetRef) {
+        errors.push(`self-loop rejected on ref "${e.sourceRef}".`);
+        continue;
       }
+      try {
+        validateHandleConnection(manifests, src.componentId, e.sourceOutput, tgt.componentId, e.targetInput);
+        scratchEdges.push({ id: uuidv7(), source: refToId.get(e.sourceRef)!, sourceHandle: e.sourceOutput, target: refToId.get(e.targetRef)!, targetHandle: e.targetInput });
+      } catch (err) {
+        errors.push(`edge ${e.sourceRef}.${e.sourceOutput} → ${e.targetRef}.${e.targetInput}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
 
-      // 6. Auto-layout, then commit atomically.
-      layoutFlow(scratchNodes, scratchEdges);
-      workingFlowData.nodes.push(...scratchNodes);
-      workingFlowData.edges.push(...scratchEdges);
+    // 5. Any error → reject the WHOLE plan; nothing applied.
+    if (errors.length > 0) {
+      throw new Error(`generate_flow plan invalid — fix all of these and call again:\n${errors.map((e) => `- ${e}`).join('\n')}`);
+    }
 
-      // 7. Setup checklist for the guided credential pass.
-      const setupChecklist = buildSetupChecklist(scratchNodes, components);
-      return { appliedVertexCount: scratchNodes.length, appliedEdgeCount: scratchEdges.length, setupChecklist };
-    }),
+    // 6. Auto-layout, then commit atomically.
+    layoutFlow(scratchNodes, scratchEdges);
+    workingFlowData.nodes.push(...scratchNodes);
+    workingFlowData.edges.push(...scratchEdges);
+
+    // 7. Setup checklist for the guided credential pass.
+    const setupChecklist = buildSetupChecklist(scratchNodes, components);
+    // 8. Notes delivery (ASSIST-NOTES-1): resolve DB-merged aiSystemPromptNotes
+    // for the placed components AFTER the atomic commit, via a non-throwing
+    // helper — the flow is already applied, so this read is strictly additive.
+    const componentNotes = await resolveComponentNotes(
+      ctx.services.componentAiMetadata,
+      args.nodes.map((n) => n.componentId),
+    );
+    return { appliedVertexCount: scratchNodes.length, appliedEdgeCount: scratchEdges.length, setupChecklist, componentNotes };
+  },
 };

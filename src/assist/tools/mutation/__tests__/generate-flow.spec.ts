@@ -25,7 +25,7 @@ const manifests = [
   },
 ];
 
-function ctx(nodes: unknown[] = []): AssistToolContext {
+function ctx(nodes: unknown[] = [], resolveForComponent?: (id: string) => Promise<{ aiSummary: string | null; aiSystemPromptNotes: string | null }>): AssistToolContext {
   return {
     organizationId: 'org-1',
     actorUserId: 'u1',
@@ -34,7 +34,12 @@ function ctx(nodes: unknown[] = []): AssistToolContext {
     messageId: 'm1',
     workingFlowData: { nodes: nodes as never, edges: [] },
     emit: () => {},
-    services: { components: { listManifests: () => manifests } } as never,
+    services: {
+      components: { listManifests: () => manifests },
+      componentAiMetadata: {
+        resolveForComponent: resolveForComponent ?? ((_id: string) => Promise.resolve({ aiSummary: null, aiSystemPromptNotes: null })),
+      },
+    } as never,
   };
 }
 
@@ -227,6 +232,57 @@ describe('generate_flow', () => {
     const slackNode = c.workingFlowData!.nodes[1].data as { text: string };
     expect(slackNode.text).toBe(`Name: {{${triggerId}.body.name}}`);
     expect(slackNode.text).not.toContain('trigger');
+  });
+
+  // ASSIST-NOTES-1: the DB-merged aiSystemPromptNotes for every distinct
+  // component in the applied plan ride back in the result, so the model receives
+  // each placed component's authoritative setup instructions without having to
+  // volunteer a separate get_component_schema lookup.
+  it('returns componentNotes (DB-merged) for placed components that have notes, omitting those without', async () => {
+    const NOTES = '**Composition hints:** ask the user for a representative sample payload before wiring body mappings.';
+    const c = ctx([], (id: string) => Promise.resolve({ aiSummary: null, aiSystemPromptNotes: id === 'generic.webhook_trigger' ? NOTES : null }));
+    const out = (await generateFlowTool.handler(
+      {
+        nodes: [
+          { ref: 'trigger', componentId: 'generic.webhook_trigger' },
+          { ref: 'slack', componentId: 'slack.post', config: { text: 'hi' } },
+        ],
+        edges: [{ sourceRef: 'trigger', sourceOutput: 'body', targetRef: 'slack', targetInput: 'text' }],
+      },
+      c,
+    )) as { componentNotes: Array<{ componentId: string; aiSystemPromptNotes: string }> };
+    expect(out.componentNotes).toEqual([{ componentId: 'generic.webhook_trigger', aiSystemPromptNotes: NOTES }]);
+  });
+
+  it('dedupes componentNotes by componentId when a component is placed more than once', async () => {
+    const NOTES = 'slack notes';
+    const c = ctx([], (id: string) => Promise.resolve({ aiSummary: null, aiSystemPromptNotes: id === 'slack.post' ? NOTES : null }));
+    const out = (await generateFlowTool.handler(
+      {
+        nodes: [
+          { ref: 'trigger', componentId: 'generic.webhook_trigger' },
+          { ref: 's1', componentId: 'slack.post', config: { text: 'a' } },
+          { ref: 's2', componentId: 'slack.post', config: { text: 'b' } },
+        ],
+        edges: [],
+      },
+      c,
+    )) as { componentNotes: Array<{ componentId: string; aiSystemPromptNotes: string }> };
+    expect(out.componentNotes).toEqual([{ componentId: 'slack.post', aiSystemPromptNotes: NOTES }]);
+  });
+
+  it('still commits the flow (componentNotes empty) when notes resolution fails', async () => {
+    const c = ctx([], () => Promise.reject(new Error('replica down')));
+    const out = (await generateFlowTool.handler(
+      {
+        nodes: [{ ref: 'trigger', componentId: 'generic.webhook_trigger' }],
+        edges: [],
+      },
+      c,
+    )) as { appliedVertexCount: number; componentNotes: unknown[] };
+    expect(out.appliedVertexCount).toBe(1);
+    expect(out.componentNotes).toEqual([]);
+    expect(c.workingFlowData!.nodes).toHaveLength(1);
   });
 
   it('allows an edge into a templated input (edge = ordering) and rewrites the ref', async () => {

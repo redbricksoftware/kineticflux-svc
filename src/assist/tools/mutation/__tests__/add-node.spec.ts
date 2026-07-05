@@ -10,7 +10,7 @@ const MANIFESTS = [
   { componentId: 'core.data-mapper', displayName: 'Data Mapper' },
 ];
 
-function buildCtx(overrides?: Partial<AssistToolContext>): AssistToolContext {
+function buildCtx(overrides?: Partial<AssistToolContext>, resolveForComponent?: (id: string) => Promise<{ aiSummary: string | null; aiSystemPromptNotes: string | null }>): AssistToolContext {
   const nodes: unknown[] = [];
   const workingFlowData = { nodes, edges: [] };
   return {
@@ -23,7 +23,10 @@ function buildCtx(overrides?: Partial<AssistToolContext>): AssistToolContext {
     emit: jest.fn(),
     services: {
       components: { listManifests: () => MANIFESTS },
-    } as AssistToolContext['services'],
+      componentAiMetadata: {
+        resolveForComponent: resolveForComponent ?? ((_id: string) => Promise.resolve({ aiSummary: null, aiSystemPromptNotes: null })),
+      },
+    } as unknown as AssistToolContext['services'],
     ...overrides,
   };
 }
@@ -110,6 +113,35 @@ describe('addNodeTool', () => {
     await addNodeTool.handler({ componentId: 'http_request', position: { x: 0, y: 0 } }, ctx);
     const node = ctx.workingFlowData!.nodes[0] as { data: Record<string, unknown> };
     expect(node.data.config).toBeUndefined();
+  });
+
+  // ASSIST-NOTES-1: the DB-merged aiSystemPromptNotes for the placed component
+  // must ride back in the add_node result so the model receives a component's
+  // setup instructions the instant it places it — without having to volunteer a
+  // separate get_component_schema call (the root defect).
+  it('returns the DB-merged aiSystemPromptNotes for the placed component', async () => {
+    const NOTES = '**Composition hints:** ask the user for a representative sample payload before wiring body mappings.';
+    const ctx = buildCtx({}, (id: string) => Promise.resolve({ aiSummary: null, aiSystemPromptNotes: id === 'http_request' ? NOTES : null }));
+    const out = (await addNodeTool.handler({ componentId: 'http_request', position: { x: 0, y: 0 } }, ctx)) as { vertexId: string; aiSystemPromptNotes: string | null };
+    expect(out.vertexId).toBeTruthy();
+    expect(out.aiSystemPromptNotes).toBe(NOTES);
+  });
+
+  it('returns aiSystemPromptNotes null when the component has no notes', async () => {
+    const ctx = buildCtx();
+    const out = (await addNodeTool.handler({ componentId: 'http_request', position: { x: 0, y: 0 } }, ctx)) as { aiSystemPromptNotes: string | null };
+    expect(out.aiSystemPromptNotes).toBeNull();
+  });
+
+  // The node placement is the contract; the notes read is auxiliary. A transient
+  // metadata-resolution failure must NOT reject after the node was already pushed
+  // (which would leave the graph mutated but the caller told it failed).
+  it('still returns the vertexId (notes null) when notes resolution fails', async () => {
+    const ctx = buildCtx({}, () => Promise.reject(new Error('replica down')));
+    const out = (await addNodeTool.handler({ componentId: 'http_request', position: { x: 0, y: 0 } }, ctx)) as { vertexId: string; aiSystemPromptNotes: string | null };
+    expect(out.vertexId).toBeTruthy();
+    expect(out.aiSystemPromptNotes).toBeNull();
+    expect(ctx.workingFlowData!.nodes).toHaveLength(1);
   });
 });
 

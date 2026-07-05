@@ -2,7 +2,7 @@ import { listTriggersTool } from './list-triggers.tool.js';
 import { AssistToolContext } from '../types.js';
 import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
 
-function ctxWith(manifests: unknown[]): AssistToolContext {
+function ctxWith(manifests: unknown[], resolveForComponent?: (id: string) => Promise<{ aiSummary: string | null; aiSystemPromptNotes: string | null }>): AssistToolContext {
   return {
     organizationId: 'org',
     actorUserId: 'u',
@@ -11,7 +11,12 @@ function ctxWith(manifests: unknown[]): AssistToolContext {
     messageId: 'm',
     workingFlowData: { nodes: [], edges: [] },
     emit: jest.fn(),
-    services: { components: { listManifests: () => manifests } } as never,
+    services: {
+      components: { listManifests: () => manifests },
+      componentAiMetadata: {
+        resolveForComponent: resolveForComponent ?? ((_id: string) => Promise.resolve({ aiSummary: null, aiSystemPromptNotes: null })),
+      },
+    } as never,
   };
 }
 
@@ -53,5 +58,30 @@ describe('list_triggers tool', () => {
   it('excludes queue/polling triggers (absent from catalog) naturally', async () => {
     const out = (await listTriggersTool.handler({}, ctxWith([{ componentId: 'generic.queue_trigger', displayName: 'Queue', inputs: [], outputs: [] }]))) as { triggers: unknown[] };
     expect(out.triggers).toHaveLength(0);
+  });
+
+  // ASSIST-NOTES-1 fix #2: list_triggers must route through resolveForComponent so
+  // the component_ai_metadata DB override reaches this catalog-browse surface — a
+  // corrected DB summary must win over the raw manifest string.
+  it('uses the DB-merged aiSummary as the description (DB override wins over manifest)', async () => {
+    const resolve = (id: string) => Promise.resolve({ aiSummary: id === 'generic.webhook_trigger' ? 'DB OVERRIDE SUMMARY' : null, aiSystemPromptNotes: null });
+    const out = (await listTriggersTool.handler({}, ctxWith(MANIFESTS, resolve))) as { triggers: Array<{ componentId: string; description: string }> };
+    const webhook = out.triggers.find((t) => t.componentId === 'generic.webhook_trigger')!;
+    expect(webhook.description).toBe('DB OVERRIDE SUMMARY');
+  });
+
+  it('falls back to the manifest aiSummary when there is no DB override', async () => {
+    const out = (await listTriggersTool.handler({}, ctxWith(MANIFESTS))) as { triggers: Array<{ componentId: string; description: string }> };
+    const webhook = out.triggers.find((t) => t.componentId === 'generic.webhook_trigger')!;
+    expect(webhook.description).toBe('Receive HTTP calls');
+  });
+
+  it('falls back to the manifest aiSummary when the metadata read fails', async () => {
+    const out = (await listTriggersTool.handler(
+      {},
+      ctxWith(MANIFESTS, () => Promise.reject(new Error('replica down'))),
+    )) as { triggers: Array<{ componentId: string; description: string }> };
+    const webhook = out.triggers.find((t) => t.componentId === 'generic.webhook_trigger')!;
+    expect(webhook.description).toBe('Receive HTTP calls');
   });
 });

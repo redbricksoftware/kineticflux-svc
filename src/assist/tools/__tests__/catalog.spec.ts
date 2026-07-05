@@ -52,6 +52,27 @@ describe('catalog tools', () => {
     expect(r.results[0].componentId).toBe('slack.send');
   });
 
+  // ASSIST-NOTES-1 fix #2: search_components must route through resolveForComponent
+  // so the component_ai_metadata DB override reaches this catalog-browse surface.
+  it('search_components uses the DB-merged aiSummary (DB override wins over manifest)', async () => {
+    const ctx = buildCtx();
+    (ctx.services.componentAiMetadata as { resolveForComponent: jest.Mock }).resolveForComponent = jest.fn().mockImplementation((id: string) => Promise.resolve({ aiSummary: id === 'slack.send' ? 'DB SLACK SUMMARY' : null, aiSystemPromptNotes: null }));
+    const r = (await searchComponentsTool.handler({ query: 'slack' }, ctx)) as { results: Array<{ componentId: string; aiSummary?: string }> };
+    expect(r.results[0].aiSummary).toBe('DB SLACK SUMMARY');
+  });
+
+  it('search_components falls back to the manifest aiSummary when there is no DB override', async () => {
+    const r = (await searchComponentsTool.handler({ query: 'http' }, buildCtx())) as { results: Array<{ componentId: string; aiSummary?: string }> };
+    expect(r.results[0].aiSummary).toBe('Make HTTP requests');
+  });
+
+  it('search_components falls back to the manifest aiSummary when the metadata read fails', async () => {
+    const ctx = buildCtx();
+    (ctx.services.componentAiMetadata as { resolveForComponent: jest.Mock }).resolveForComponent = jest.fn().mockRejectedValue(new Error('replica down'));
+    const r = (await searchComponentsTool.handler({ query: 'http' }, ctx)) as { results: Array<{ componentId: string; aiSummary?: string }> };
+    expect(r.results[0].aiSummary).toBe('Make HTTP requests');
+  });
+
   it('get_component_schema returns inputs/outputs + AI metadata for known id', async () => {
     const r = (await getComponentSchemaTool.handler({ componentId: 'http.request' }, buildCtx())) as { componentId: string; inputs: unknown[]; aiSummary: string | null };
     expect(r.componentId).toBe('http.request');

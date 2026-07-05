@@ -180,6 +180,25 @@ describe('system prompt — generate_flow guidance', () => {
   });
 });
 
+describe('buildSystemPrompt — component notes + dynamic-payload guidance (ASSIST-NOTES-1)', () => {
+  const base = { canvasSummary: '', flowTemplateContext: '', availableTemplates: '' };
+
+  it('tells the model that add_node/generate_flow return aiSystemPromptNotes and to follow them', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/aiSystemPromptNotes/);
+    expect(p).toMatch(/add_node.*generate_flow|generate_flow.*add_node/);
+  });
+
+  it('instructs asking the user for a representative sample payload before wiring webhook body-path mappings (never invent one)', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/sample payload/i);
+    expect(p).toMatch(/samplePayload/);
+    expect(p).toMatch(/never invent|do not invent|not invent/i);
+    // The mapping form the model must not author before it knows the shape.
+    expect(p).toMatch(/\{\{.*body\./);
+  });
+});
+
 describe('buildOrgSystemPrompt', () => {
   it('has no canvas section and instructs list_flows-first', () => {
     const p = buildOrgSystemPrompt({});

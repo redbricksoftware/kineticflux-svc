@@ -20,7 +20,33 @@ const Input = z
     initialConfig: z.record(z.string(), z.unknown()).optional(),
   })
   .strict();
-const Output = z.object({ vertexId: z.string() });
+const Output = z.object({
+  vertexId: z.string(),
+  // ASSIST-NOTES-1: the DB-merged aiSystemPromptNotes for the placed component
+  // ride back with the result so the model receives the component's authoritative
+  // setup instructions the instant it places it — instead of relying on it to
+  // volunteer a separate get_component_schema lookup (the root defect). null when
+  // the component has no notes (or a transient metadata read failed — placement
+  // must still succeed).
+  aiSystemPromptNotes: z.string().nullable(),
+});
+
+interface ComponentAiMetadataLike {
+  resolveForComponent: (id: string) => Promise<{ aiSummary: string | null; aiSystemPromptNotes: string | null }>;
+}
+
+// Resolve a component's DB-merged aiSystemPromptNotes without ever throwing: the
+// notes are auxiliary to the mutation, so a metadata-read failure must degrade to
+// null, never reject a placement that already mutated the working graph.
+async function resolveNotesSafely(ctx: { services: { componentAiMetadata: unknown } }, componentId: string): Promise<string | null> {
+  try {
+    const svc = ctx.services.componentAiMetadata as ComponentAiMetadataLike;
+    const resolved = await svc.resolveForComponent(componentId);
+    return resolved.aiSystemPromptNotes;
+  } catch {
+    return null;
+  }
+}
 
 export const addNodeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
   name: AssistToolNameENUM.ADD_NODE,
@@ -30,39 +56,40 @@ export const addNodeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<ty
   mcpReadOnly: false,
   surfaces: ['flow'],
   requiredPermissions: PermissionENUM.FLOW_EDIT,
-  // Synchronous body wrapped so the unknown-componentId throw surfaces as a
-  // rejected Promise (handler contract) without a no-op async (require-await).
-  handler: (args, ctx) =>
-    Promise.resolve().then(() => {
-      const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string; displayName?: string }> }).listManifests();
-      if (!manifests.find((m) => m.componentId === args.componentId)) {
-        throw new Error(unknownComponentError(args.componentId, manifests));
-      }
-      // svc-06-F1: scan initialConfig for secret-shaped values before spreading
-      // them onto node.data — matches the defense-in-depth guard applied by
-      // create/update_connector_instance (deepScanForSecret) and set_field_value
-      // (looksLikeSecret). The model must use request_user_input for secrets.
-      if (args.initialConfig !== undefined && deepScanForSecret(args.initialConfig)) {
-        throw new Error('initialConfig contains a secret-shaped value. Use request_user_input to obtain secrets from the user instead of placing them directly in the flow graph.');
-      }
-      const id = uuidv7();
-      const data: Record<string, unknown> = { componentId: args.componentId, ...(args.initialConfig ?? {}) };
-      // Seed a structurally-valid default config for structured-config components
-      // (e.g. core.data-mapper) unless the caller already supplied one via
-      // initialConfig — an explicit config always wins.
-      const defaultConfigFor = DEFAULT_CONFIG_BY_COMPONENT_ID.get(args.componentId);
-      if (defaultConfigFor && data.config === undefined) {
-        data.config = defaultConfigFor();
-      }
-      const node: FlowNode = {
-        id,
-        type: COMPONENT_NODE_TYPE,
-        position: args.position,
-        data,
-      };
-      ctx.workingFlowData!.nodes.push(node);
-      return { vertexId: id };
-    }),
+  handler: async (args, ctx) => {
+    const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string; displayName?: string }> }).listManifests();
+    if (!manifests.find((m) => m.componentId === args.componentId)) {
+      throw new Error(unknownComponentError(args.componentId, manifests));
+    }
+    // svc-06-F1: scan initialConfig for secret-shaped values before spreading
+    // them onto node.data — matches the defense-in-depth guard applied by
+    // create/update_connector_instance (deepScanForSecret) and set_field_value
+    // (looksLikeSecret). The model must use request_user_input for secrets.
+    if (args.initialConfig !== undefined && deepScanForSecret(args.initialConfig)) {
+      throw new Error('initialConfig contains a secret-shaped value. Use request_user_input to obtain secrets from the user instead of placing them directly in the flow graph.');
+    }
+    const id = uuidv7();
+    const data: Record<string, unknown> = { componentId: args.componentId, ...(args.initialConfig ?? {}) };
+    // Seed a structurally-valid default config for structured-config components
+    // (e.g. core.data-mapper) unless the caller already supplied one via
+    // initialConfig — an explicit config always wins.
+    const defaultConfigFor = DEFAULT_CONFIG_BY_COMPONENT_ID.get(args.componentId);
+    if (defaultConfigFor && data.config === undefined) {
+      data.config = defaultConfigFor();
+    }
+    const node: FlowNode = {
+      id,
+      type: COMPONENT_NODE_TYPE,
+      position: args.position,
+      data,
+    };
+    ctx.workingFlowData!.nodes.push(node);
+    // Resolve AFTER the node is committed and via a non-throwing helper so an
+    // auxiliary metadata-read failure can never turn a successful placement into
+    // a rejected call.
+    const aiSystemPromptNotes = await resolveNotesSafely(ctx, args.componentId);
+    return { vertexId: id, aiSystemPromptNotes };
+  },
 };
 
 // Build a model-actionable error for unknown componentId. Includes up to 5
