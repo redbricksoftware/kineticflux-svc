@@ -1,0 +1,98 @@
+import { Logger } from '@nestjs/common';
+import type OpenAI from 'openai';
+import type { LlmProvider, LlmTurnRequest, LlmCompleteRequest, LlmCompleteResult, LlmStreamEvent } from './types.js';
+import { openaiResponsesUsage } from './usage.js';
+import { toResponsesInput, toResponsesTools } from './openai-serialize.js';
+
+/**
+ * OpenAI adapter — wraps the `openai` SDK **Responses API** behind the neutral
+ * {@link LlmProvider} contract. Used statelessly (`store: false`, full neutral
+ * history replayed each turn — Assist owns conversation state). The system prompt
+ * maps to `instructions`; OpenAI caches implicitly, so the `cacheable` hint is
+ * ignored. Reasoning-effort tuning is deferred to a per-model capability map
+ * (Task 13); temperature is omitted so reasoning-capable models don't 400.
+ */
+export class OpenAiProvider implements LlmProvider {
+  private readonly logger = new Logger(OpenAiProvider.name);
+
+  constructor(private readonly client: OpenAI) {}
+
+  async *streamTurn(req: LlmTurnRequest, signal: AbortSignal): AsyncIterable<LlmStreamEvent> {
+    const stream = await this.client.responses.create(
+      {
+        model: req.modelId,
+        instructions: req.system.text,
+        input: toResponsesInput(req.messages) as never,
+        tools: toResponsesTools(req.tools) as never,
+        max_output_tokens: req.maxOutputTokens,
+        store: false,
+        stream: true,
+      },
+      { signal },
+    );
+
+    // Accumulate each function_call's chunked argument JSON by its output-item id;
+    // emit a COMPLETE tool-call on the item's `done` event (neutral contract).
+    const pending = new Map<string, { callId: string; name: string; args: string }>();
+
+    for await (const ev of stream as AsyncIterable<{ type: string; [k: string]: unknown }>) {
+      if (ev.type === 'response.output_text.delta') {
+        yield { type: 'text-delta', text: (ev as unknown as { delta: string }).delta };
+      } else if (ev.type === 'response.output_item.added') {
+        const item = (ev as { item?: { type?: string; id?: string; call_id?: string; name?: string; arguments?: string } }).item;
+        if (item?.type === 'function_call' && item.id) {
+          pending.set(item.id, { callId: item.call_id ?? item.id, name: item.name ?? '', args: item.arguments ?? '' });
+        }
+      } else if (ev.type === 'response.function_call_arguments.delta') {
+        const e = ev as unknown as { item_id: string; delta: string };
+        const slot = pending.get(e.item_id);
+        if (slot) slot.args += e.delta;
+      } else if (ev.type === 'response.output_item.done') {
+        const item = (ev as { item?: { type?: string; id?: string; call_id?: string; name?: string; arguments?: string } }).item;
+        if (item?.type === 'function_call' && item.id) {
+          const slot = pending.get(item.id);
+          const argsStr = (slot?.args?.length ? slot.args : item.arguments) ?? '';
+          const callId = slot?.callId ?? item.call_id ?? item.id;
+          const name = slot?.name || item.name || '';
+          yield { type: 'tool-call', id: callId, name, input: this.parseArgs(argsStr, name) };
+          pending.delete(item.id);
+        }
+      } else if (ev.type === 'response.completed') {
+        const resp = (ev as { response?: { usage?: Parameters<typeof openaiResponsesUsage>[0] } }).response;
+        yield { type: 'usage', usage: openaiResponsesUsage(resp?.usage) };
+      } else if (ev.type === 'response.failed' || ev.type === 'response.incomplete') {
+        const resp = (ev as { response?: { error?: { message?: string }; incomplete_details?: { reason?: string } } }).response;
+        throw new Error(`OpenAI Responses stream ${ev.type}: ${resp?.error?.message ?? resp?.incomplete_details?.reason ?? 'unknown'}`);
+      }
+    }
+
+    yield { type: 'stop' };
+  }
+
+  async complete(req: LlmCompleteRequest, signal: AbortSignal): Promise<LlmCompleteResult> {
+    const res = await this.client.responses.create(
+      {
+        model: req.modelId,
+        ...(req.system ? { instructions: req.system.text } : {}),
+        input: toResponsesInput(req.messages) as never,
+        max_output_tokens: req.maxOutputTokens,
+        store: false,
+      },
+      { signal },
+    );
+    const r = res as { output_text?: string; usage?: Parameters<typeof openaiResponsesUsage>[0] };
+    return { text: r.output_text ?? '', usage: openaiResponsesUsage(r.usage) };
+  }
+
+  private parseArgs(s: string, name: string): unknown {
+    if (!s) return {};
+    try {
+      return JSON.parse(s);
+    } catch (e) {
+      // SVC-XUX-006: log length ONLY, never a content prefix (LLM-controlled args
+      // may echo a credential; KFLogger does not scrub message strings).
+      this.logger.warn(`function_call_arguments parse failed for ${name}: ${(e as Error).message}; rawLen=${s.length}`);
+      return {};
+    }
+  }
+}

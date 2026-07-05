@@ -1,6 +1,6 @@
 {
   "name": "svc",
-  "version": "0.0.596",
+  "version": "0.0.597",
   "description": "kineticflux backend service — NestJS 11 + TypeORM + Postgres REST API",
   "author": "",
   "private": true,
@@ -84,6 +84,7 @@
     "ipaddr.js": "^2.4.0",
     "js-tiktoken": "^1.0.21",
     "jsonwebtoken": "^9.0.3",
+    "openai": "^6.45.0",
     "passport": "^0.7.0",
     "passport-jwt": "^4.0.1",
     "pg": "^8.20.0",
