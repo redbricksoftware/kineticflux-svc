@@ -225,6 +225,11 @@ const PERMISSION_DEFS: Array<{
     name: 'Manage Org Budget',
     description: "Set the organization's token budget caps (per-period warning + cutoff thresholds) from the org settings page.",
   },
+  {
+    permissionENUM: PermissionENUM.CONSENT_NOTICE_MANAGE,
+    name: 'Manage consent notices',
+    description: 'Author, publish, version, and audit platform consent/acknowledgement notices.',
+  },
 ];
 
 // Permissions in PLATFORM_EXCLUDED_PERMISSIONS MUST NOT be granted to
@@ -341,6 +346,7 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.AGENT_READ,
     PermissionENUM.AGENT_UPDATE,
     PermissionENUM.AGENT_DELETE,
+    PermissionENUM.CONSENT_NOTICE_MANAGE,
   ],
   [RoleENUM.SUPER_ADMIN]: Object.values(PermissionENUM).filter((p) => !PLATFORM_EXCLUDED_PERMISSIONS.has(p)),
 };

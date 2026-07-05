@@ -11,6 +11,7 @@ import { PermissionsRESTGuard } from './auth/guards/permissionsREST.guard.js';
 import { ENTITIES } from './entities.js';
 import { MIGRATIONS } from './migrations/index.js';
 import { AgentsModule } from './agents/agents.module.js';
+import { ConsentModule } from './consent/consent.module.js';
 import { ConversationModule } from './conversations/conversations.module.js';
 import { AlertsModule } from './alerts/alerts.module.js';
 
@@ -190,6 +191,7 @@ function poolMin(raw: string | undefined, fallback: number): number {
     BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }, { name: 'usage-retry' }),
     AgentsModule,
     AlertsModule,
+    ConsentModule,
     ConversationModule,
     AssistConfigModule,
     AssistModule,
