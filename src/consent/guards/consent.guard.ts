@@ -1,0 +1,58 @@
+import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { REQUIRES_CONSENT_KEY, SKIP_CONSENT_KEY } from '../decorators/consent.decorators.js';
+import { IS_PUBLIC_KEY } from '../../auth/decorators/public.decorator.js';
+import { ConsentEvaluationService } from '../services/consentEvaluation.service.js';
+
+interface RequestUser {
+  sub: string;
+}
+
+/**
+ * Global consent gate (APP_GUARD in consent.module.ts): enforces APP_WIDE
+ * consent on every org-scoped route, plus any FEATURE consent declared via
+ * @RequiresConsent. Mirrors PermissionsRESTGuard's shape (Reflector-driven
+ * metadata lookups, org id from the path) but runs independently of
+ * permission checks — a route can be permission-allowed and consent-blocked.
+ *
+ * Fast path: ConsentEvaluationService caches the ACTIVE-notice list for 10s
+ * and both assert methods short-circuit on it, so a request with no pending
+ * notices costs zero DB queries here.
+ */
+@Injectable()
+export class ConsentGuard implements CanActivate {
+  constructor(
+    private readonly reflector: Reflector,
+    private readonly evaluation: ConsentEvaluationService,
+  ) {}
+
+  async canActivate(ctx: ExecutionContext): Promise<boolean> {
+    const isPublic = this.reflector.getAllAndOverride<boolean | undefined>(IS_PUBLIC_KEY, [ctx.getHandler(), ctx.getClass()]);
+    const skipConsent = this.reflector.getAllAndOverride<boolean | undefined>(SKIP_CONSENT_KEY, [ctx.getHandler(), ctx.getClass()]);
+    if (isPublic || skipConsent) return true;
+
+    const request = ctx.switchToHttp().getRequest<{ user?: RequestUser; params?: Record<string, string> }>();
+    const user = request.user;
+    // Unauthenticated requests are AccessTokenGuard's problem, not this guard's
+    // — order-independent w.r.t. the global guard chain.
+    if (!user?.sub) return true;
+
+    const orgId = request.params?.orgId ?? null;
+    if (orgId) {
+      await this.evaluation.assertAppWideConsent(orgId, user.sub);
+    }
+
+    const featureKey = this.reflector.getAllAndOverride<Parameters<ConsentEvaluationService['assertFeatureConsent']>[0] | undefined>(REQUIRES_CONSENT_KEY, [ctx.getHandler(), ctx.getClass()]);
+    if (featureKey) {
+      if (!orgId) {
+        // Dev-time misuse guard: @RequiresConsent presumes org context. A
+        // plain Error (not an HttpException) so this fails loudly in
+        // tests/CI rather than silently 200-ing in prod.
+        throw new Error('@RequiresConsent used on a route without :orgId');
+      }
+      await this.evaluation.assertFeatureConsent(featureKey, orgId, user.sub);
+    }
+
+    return true;
+  }
+}
