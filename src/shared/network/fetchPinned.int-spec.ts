@@ -146,6 +146,32 @@ describe('fetchPinned — real undici Agent (svc-33-F2)', () => {
     expect(resolvedOk).toBe(false);
   });
 
+  it('ASSIST-OLLAMA-LOCAL: successfully fetches a body over a REAL pinned socket', async () => {
+    // The unreachable-IP test above only asserts the DNS call count, so it passes
+    // even when the pinned connection is totally broken. THIS test asserts a real,
+    // SUCCESSFUL pinned fetch: it pins to the local echo server (127.0.0.1) via the
+    // dev-only allowPrivateTargets carve-out (honored because NODE_ENV=test is not a
+    // deployed env) and requires 'pong' to come back through the undici Agent.
+    //
+    // Regression guard: fetchPinned MUST use undici's own `fetch` (pinnedFetch), not
+    // globalThis.fetch — the latter is incompatible with an undici@8 package Agent on
+    // Node 24/25 and throws UND_ERR_INVALID_ARG at connect time. If someone reverts to
+    // global.fetch, this test fails loudly instead of silently degrading in prod.
+    const { port } = server.address() as AddressInfo;
+    const body = await fetchPinned(
+      `http://127.0.0.1:${port}/ping`,
+      { method: 'GET' },
+      async (resp) => {
+        expect(resp.ok).toBe(true);
+        return resp.text();
+      },
+      { field: 'baseUrl', allowPrivateTargets: true },
+    );
+    expect(body).toBe('pong');
+    // Literal-IP path resolves without DNS.
+    expect(dnsLookupMock).not.toHaveBeenCalled();
+  });
+
   it('svc-33-F2: real local server is reachable when using a raw fetch (sanity)', async () => {
     // Confirm the local server is actually up — otherwise the ECONNREFUSED above
     // might be a server-not-started issue rather than SSRF pinning.

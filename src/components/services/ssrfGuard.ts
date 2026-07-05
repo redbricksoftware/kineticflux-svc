@@ -51,7 +51,7 @@ import { isIP } from 'node:net';
 import { lookup } from 'node:dns/promises';
 import type { Agent } from 'undici';
 import { isBlockedIp as isBlockedIpSharedDto } from '@kineticflux/shared-dto/network';
-import { buildPinnedAgent, resolveAllAddresses } from '../../shared/network/fetchPinned.js';
+import { buildPinnedAgent, resolveAllAddresses, pinnedFetch } from '../../shared/network/fetchPinned.js';
 
 // ---------------------------------------------------------------------------
 // Error types
@@ -283,8 +283,10 @@ export async function ssrfFetch(url: string, opts: SsrfFetchOptions): Promise<Re
   } else {
     // Path A: pin the connection via the shared pinned-Agent builder
     // (SVC-QUAL-002 — same construction fetchPinned uses, not re-implemented here).
+    // Use pinnedFetch (undici's own fetch), version-matched to the package Agent —
+    // globalThis.fetch throws UND_ERR_INVALID_ARG with a package Agent on Node 24/25.
     pinnedAgent = buildPinnedAgent(pinnedAddresses);
-    fetchImpl = fetch;
+    fetchImpl = pinnedFetch;
   }
 
   try {

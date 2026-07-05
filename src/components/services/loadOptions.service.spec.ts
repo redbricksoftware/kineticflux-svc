@@ -31,9 +31,14 @@ class FakeAgent {
     this.connect = opts.connect;
   }
 }
+// ssrfFetch's production path fetches via undici's OWN `fetch` (pinnedFetch), NOT
+// globalThis.fetch — so the mock must export `fetch` and the Ollama test below stubs
+// THIS mock. Declared before the dynamic import so the factory doesn't hit the TDZ.
+const undiciFetchMock = jest.fn();
 jestEsm.unstable_mockModule('undici', () => ({
   Agent: FakeAgent,
-  default: { Agent: FakeAgent },
+  fetch: undiciFetchMock,
+  default: { Agent: FakeAgent, fetch: undiciFetchMock },
 }));
 
 // Dynamic imports AFTER mocks are registered (ESM requirement).
@@ -242,18 +247,16 @@ describe('LoadOptionsService', () => {
       const svc = new LoadOptionsService(localOpts);
 
       // dns.lookup already returns 127.0.0.1 from beforeEach (allowedHosts includes it).
-      // Stub global.fetch to return the mock Ollama payload — the pinned undici Agent
-      // will use this global fetch (FakeAgent stubs the Agent; real fetch is spied here).
+      // Stub undici's fetch (what the pinned Agent path actually calls) to return the
+      // mock Ollama payload. FakeAgent stubs the Agent; undiciFetchMock is the fetch.
       const mockTagsPayload = { models: [{ name: 'llama3.2:latest' }, { name: 'qwen2.5-coder:7b' }] };
       const mockResponse = new Response(JSON.stringify(mockTagsPayload), { status: 200 });
-      jest.spyOn(global, 'fetch').mockResolvedValueOnce(mockResponse);
+      undiciFetchMock.mockResolvedValueOnce(mockResponse);
 
       const out = await svc.invoke('org-1', 'kineticflux.llm-ollama', 'model', { provider: 'ollama' });
       expect(OllamaAwareLlmClass.loadOptions).toHaveBeenCalledWith('model', { provider: 'ollama' }, expect.objectContaining({ fetchFromConnectorInstance: expect.any(Function) as () => unknown }));
       // The component got models from the mock Ollama response
       expect(out.options.map((o) => o.value)).toEqual(['llama3.2:latest', 'qwen2.5-coder:7b']);
-
-      jest.spyOn(global, 'fetch').mockRestore();
     });
 
     it('returns undefined fetchFromConnectorInstance when no connectorInstanceInternalService is injected', async () => {

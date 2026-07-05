@@ -16,11 +16,14 @@ class FakeAgent {
     agentInstances.push(this);
   }
 }
-jestEsm.unstable_mockModule('undici', () => ({ Agent: FakeAgent }));
+// fetchPinned now uses undici's OWN `fetch` (pinnedFetch), version-matched to the
+// package Agent — NOT globalThis.fetch. So the mock must provide `fetch` too, and it
+// must be declared BEFORE the dynamic import below (the factory runs at import time —
+// referencing an as-yet-uninitialized const would hit the TDZ).
+const fetchMock = jest.fn();
+jestEsm.unstable_mockModule('undici', () => ({ Agent: FakeAgent, fetch: fetchMock }));
 
 const { fetchPinned, resolveAndValidatePinnedTarget, SsrfPolicyError } = await import('./fetchPinned.js');
-
-const fetchMock = jest.fn();
 
 describe('resolveAndValidatePinnedTarget', () => {
   beforeEach(() => {
@@ -72,11 +75,58 @@ describe('resolveAndValidatePinnedTarget', () => {
   });
 });
 
+describe('resolveAndValidatePinnedTarget — allowPrivateTargets dev carve-out (ASSIST-OLLAMA-LOCAL)', () => {
+  const originalNodeEnv = process.env.NODE_ENV;
+  beforeEach(() => {
+    jest.clearAllMocks();
+    agentInstances.length = 0;
+  });
+  afterEach(() => {
+    process.env.NODE_ENV = originalNodeEnv;
+  });
+
+  it('permits a literal loopback IP (no DNS) when the flag is set in a non-deployed env', async () => {
+    process.env.NODE_ENV = 'test';
+    const target = await resolveAndValidatePinnedTarget('http://127.0.0.1:11434/api/tags', 'baseUrl', true);
+    expect(dns.lookup).not.toHaveBeenCalled();
+    expect(target.addresses).toEqual([{ address: '127.0.0.1', family: 4 }]);
+  });
+
+  it('permits the localhost hostname (resolving + pinning to loopback) when the flag is set in dev', async () => {
+    process.env.NODE_ENV = 'development';
+    dns.lookup.mockResolvedValueOnce([{ address: '127.0.0.1', family: 4 }]);
+    const target = await resolveAndValidatePinnedTarget('http://localhost:11434/api/tags', 'baseUrl', true);
+    expect(dns.lookup).toHaveBeenCalledTimes(1);
+    expect(target.addresses).toEqual([{ address: '127.0.0.1', family: 4 }]);
+  });
+
+  it('permits an RFC-1918 LAN host when the flag is set in dev', async () => {
+    process.env.NODE_ENV = 'development';
+    const target = await resolveAndValidatePinnedTarget('http://192.168.1.50:11434/api/tags', 'baseUrl', true);
+    expect(target.addresses).toEqual([{ address: '192.168.1.50', family: 4 }]);
+  });
+
+  it('IGNORES the flag in a deployed env — loopback is still blocked in production', async () => {
+    process.env.NODE_ENV = 'production';
+    await expect(resolveAndValidatePinnedTarget('http://127.0.0.1:11434/api/tags', 'baseUrl', true)).rejects.toBeInstanceOf(SsrfPolicyError);
+  });
+
+  it('IGNORES the flag in a deployed env — loopback is still blocked in staging', async () => {
+    process.env.NODE_ENV = 'staging';
+    await expect(resolveAndValidatePinnedTarget('http://localhost:11434/api/tags', 'baseUrl', true)).rejects.toBeInstanceOf(SsrfPolicyError);
+  });
+
+  it('still blocks loopback in dev when the flag is NOT set (default strict)', async () => {
+    process.env.NODE_ENV = 'development';
+    await expect(resolveAndValidatePinnedTarget('http://127.0.0.1:11434/api/tags', 'baseUrl')).rejects.toBeInstanceOf(SsrfPolicyError);
+  });
+});
+
 describe('fetchPinned', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     agentInstances.length = 0;
-    global.fetch = fetchMock;
+    // fetchPinned calls undici's `fetch` (mocked above as fetchMock), not global.fetch.
     fetchMock.mockResolvedValue({ ok: true, status: 200, text: () => Promise.resolve('ok') });
   });
 

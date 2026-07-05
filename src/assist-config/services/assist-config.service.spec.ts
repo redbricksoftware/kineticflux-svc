@@ -811,6 +811,19 @@ describe('AssistConfigService.listOllamaModels — SSRF validation (DNS-resolvin
     expect(fetchPinnedMock).toHaveBeenCalledWith('http://10.0.0.1:11434/api/tags', expect.objectContaining({ redirect: 'manual' }), expect.any(Function), expect.objectContaining({ field: 'baseUrl' }));
   });
 
+  it('opts into allowPrivateTargets so a local Ollama (loopback/LAN) is reachable in dev (ASSIST-OLLAMA-LOCAL)', async () => {
+    // The carve-out is inert in production/staging (enforced inside fetchPinned); here
+    // we only assert listOllamaModels REQUESTS it, so local dev can probe localhost.
+    const svc = buildSvc();
+    await svc.listOllamaModels('http://localhost:11434');
+    expect(fetchPinnedMock).toHaveBeenCalledWith(
+      'http://localhost:11434/api/tags',
+      expect.objectContaining({ redirect: 'manual' }),
+      expect.any(Function),
+      expect.objectContaining({ field: 'baseUrl', allowPrivateTargets: true }),
+    );
+  });
+
   it('fetches from Ollama when fetchPinned resolves (public host)', async () => {
     fetchPinnedMock.mockImplementationOnce(async (_url, _init, consume) => {
       const resp = new Response(JSON.stringify({ models: [{ name: 'gemma4:latest' }] }), { status: 200 });

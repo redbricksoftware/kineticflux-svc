@@ -1,7 +1,23 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
-import { Agent } from 'undici';
+import { Agent, fetch as undiciFetchImpl } from 'undici';
 import ipaddr from 'ipaddr.js';
 import { isBlockedIp, normalizeNumericHost } from '@kineticflux/shared-dto/network';
+
+/**
+ * The version-matched `fetch` that MUST be used with a {@link buildPinnedAgent}
+ * `Agent`. The `Agent` comes from the `undici` PACKAGE (undici@8); `globalThis.fetch`
+ * on Node 24/25 is Node's INTERNAL, different-version undici. Passing a package Agent
+ * as `dispatcher` to the internal fetch throws `UND_ERR_INVALID_ARG` at connect time
+ * (the custom `connect.lookup` contract differs between the two undici versions), so
+ * every real pinned connection fails — silently, since callers catch and degrade.
+ * Using undici's OWN `fetch` keeps the fetch and the Agent on the same undici version.
+ *
+ * undici's `fetch` is runtime-identical to the standard fetch, so we expose it under
+ * the global `fetch` type to keep every call site + `consume` callback on the standard
+ * DOM `RequestInit`/`Response` types. Exported so `components/services/ssrfGuard.ts`
+ * (which builds the same pinned Agent) uses the exact same version-matched fetch.
+ */
+export const pinnedFetch: typeof fetch = undiciFetchImpl as unknown as typeof fetch;
 
 /**
  * SSRF-safe `fetch` that closes the DNS-rebinding TOCTOU window (svc-flows-runs-1
@@ -36,6 +52,18 @@ import { isBlockedIp, normalizeNumericHost } from '@kineticflux/shared-dto/netwo
 const ALLOWED_SCHEMES = new Set(['http:', 'https:']);
 
 /**
+ * A "deployed" environment is production or staging — the only envs where the SSRF
+ * blocklist is a real defense (svc runs in the cloud, so loopback/RFC-1918 would
+ * mean svc's own network). In dev/test svc runs on the developer's machine, so a
+ * loopback/LAN target is a legitimate local integration (e.g. a local Ollama at
+ * 127.0.0.1:11434), not an attack. The `allowPrivateTargets` carve-out is honored
+ * ONLY when this returns false, so no relaxation is ever possible in the cloud.
+ */
+function isDeployedEnv(): boolean {
+  return process.env.NODE_ENV === 'production' || process.env.NODE_ENV === 'staging';
+}
+
+/**
  * Thrown when a URL is rejected by SSRF policy (blocked scheme/userinfo, loopback
  * hostname, blocked IP, or unresolvable host) — i.e. BEFORE any socket is opened.
  * Callers distinguish this from transient network failures to classify retryability
@@ -50,6 +78,15 @@ export class SsrfPolicyError extends Error {
 
 export interface FetchPinnedOptions {
   field?: string;
+  /**
+   * Opt-in, dev-only escape hatch: permit loopback / RFC-1918 / other otherwise-
+   * blocked private targets. Honored ONLY when {@link isDeployedEnv} is false, so
+   * production/staging remain fully strict regardless of this flag. Set by the
+   * PLATFORM_ADMIN-gated local-Ollama probe (`listOllamaModels`) so a developer can
+   * point Assist at a locally-running Ollama during development. Scheme and userinfo
+   * checks are NOT relaxed. Defaults to false.
+   */
+  allowPrivateTargets?: boolean;
 }
 
 interface PinnedTarget {
@@ -84,8 +121,16 @@ export async function resolveAllAddresses(hostname: string): Promise<Array<{ add
  * Exported for unit testing the validation logic in isolation. Throws on any
  * policy violation (blocked scheme, userinfo, loopback hostname, blocked IP,
  * unresolvable host).
+ *
+ * `allowPrivateTargets` relaxes ONLY the loopback-hostname and blocked-IP checks,
+ * and ONLY in a non-deployed env (see {@link isDeployedEnv}). Scheme/userinfo checks
+ * and single-resolution IP pinning are always enforced.
  */
-export async function resolveAndValidatePinnedTarget(rawUrl: string, field = 'url'): Promise<PinnedTarget> {
+export async function resolveAndValidatePinnedTarget(rawUrl: string, field = 'url', allowPrivateTargets = false): Promise<PinnedTarget> {
+  // Effective allowance: the opt-in flag is inert in production/staging, so a
+  // relaxation is only ever possible on a developer's machine.
+  const allowPrivate = allowPrivateTargets && !isDeployedEnv();
+
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -98,7 +143,7 @@ export async function resolveAndValidatePinnedTarget(rawUrl: string, field = 'ur
   let hostname = parsed.hostname.toLowerCase();
   // strip IPv6 brackets that URL leaves on .hostname for [::1]
   if (hostname.startsWith('[') && hostname.endsWith(']')) hostname = hostname.slice(1, -1);
-  if (hostname === 'localhost' || hostname.endsWith('.localhost') || hostname === 'localhost.localdomain') {
+  if (!allowPrivate && (hostname === 'localhost' || hostname.endsWith('.localhost') || hostname === 'localhost.localdomain')) {
     throw new SsrfPolicyError(`${field}: host not allowed`);
   }
 
@@ -107,13 +152,15 @@ export async function resolveAndValidatePinnedTarget(rawUrl: string, field = 'ur
   // Literal IP (after numeric normalization / IPv6): validate directly, no DNS,
   // so there is no second-resolution window to rebind. Pin to the literal itself.
   if (ipaddr.isValid(normalized)) {
-    if (isBlockedIp(normalized)) throw new SsrfPolicyError(`${field}: host not allowed`);
+    if (!allowPrivate && isBlockedIp(normalized)) throw new SsrfPolicyError(`${field}: host not allowed`);
     const family = ipaddr.parse(normalized).kind() === 'ipv6' ? 6 : 4;
     return { url: rawUrl, addresses: [{ address: normalized, family }] };
   }
 
   // DNS name: resolve ALL addresses ONCE, reject if ANY is blocked (rebinding /
   // mixed records), and pin the connection to exactly these validated addresses.
+  // Even under the dev carve-out we still resolve exactly once and pin to the
+  // result, so DNS-rebinding is never reintroduced — we only skip the blocklist.
   let results: Array<{ address: string; family: number }>;
   try {
     results = await resolveAllAddresses(normalized);
@@ -121,8 +168,10 @@ export async function resolveAndValidatePinnedTarget(rawUrl: string, field = 'ur
     // Fail closed in the same generic shape (don't leak DNS existence).
     throw new SsrfPolicyError(`${field}: host not allowed`);
   }
-  for (const { address } of results) {
-    if (isBlockedIp(address)) throw new SsrfPolicyError(`${field}: host not allowed`);
+  if (!allowPrivate) {
+    for (const { address } of results) {
+      if (isBlockedIp(address)) throw new SsrfPolicyError(`${field}: host not allowed`);
+    }
   }
   return { url: rawUrl, addresses: results };
 }
@@ -160,10 +209,13 @@ export function buildPinnedAgent(addresses: ReadonlyArray<{ address: string; fam
  */
 export async function fetchPinned<T>(rawUrl: string, init: RequestInit, consume: (resp: Response) => Promise<T>, options: FetchPinnedOptions = {}): Promise<T> {
   const field = options.field ?? 'url';
-  const { url, addresses } = await resolveAndValidatePinnedTarget(rawUrl, field);
+  const { url, addresses } = await resolveAndValidatePinnedTarget(rawUrl, field, options.allowPrivateTargets ?? false);
   const agent = buildPinnedAgent(addresses);
   try {
-    const resp = await fetch(url, {
+    // pinnedFetch (undici's own fetch) — NOT globalThis.fetch — so the dispatcher
+    // Agent is version-matched (see pinnedFetch docs; global.fetch throws
+    // UND_ERR_INVALID_ARG with a package Agent on Node 24/25).
+    const resp = await pinnedFetch(url, {
       ...init,
       // undici dispatcher option is not yet in the standard fetch RequestInit type.
       dispatcher: agent,

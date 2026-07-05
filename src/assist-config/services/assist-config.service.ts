@@ -404,7 +404,12 @@ export class AssistConfigService {
             return null;
           }
         },
-        { field: 'baseUrl' },
+        // ASSIST-OLLAMA-LOCAL: allow loopback / LAN targets ONLY in dev — the whole
+        // point of the "Ollama (local)" provider is to reach a locally-running
+        // Ollama (default http://localhost:11434). The flag is inert in
+        // production/staging (fetchPinned's isDeployedEnv gate), where the strict
+        // public-only SSRF policy still applies.
+        { field: 'baseUrl', allowPrivateTargets: true },
       );
       if (data === null) return { models: [] };
       return { models: (data.models ?? []).map((m) => m.name) };

@@ -31,7 +31,13 @@ class FakeAgent {
     agentInstances.push(this);
   }
 }
-jestEsm.unstable_mockModule('undici', () => ({ Agent: FakeAgent, default: { Agent: FakeAgent } }));
+// ssrfGuard's production path (A) now fetches via undici's OWN `fetch` (pinnedFetch,
+// version-matched to the package Agent), NOT globalThis.fetch — global.fetch is
+// incompatible with an undici@8 Agent on Node 24/25. So the undici mock must export
+// `fetch`, and the GREEN tests below assert on THIS mock, not global.fetch. Declared
+// before the dynamic import so the factory doesn't hit the TDZ.
+const undiciFetchMock = jest.fn();
+jestEsm.unstable_mockModule('undici', () => ({ Agent: FakeAgent, fetch: undiciFetchMock, default: { Agent: FakeAgent, fetch: undiciFetchMock } }));
 
 // Dynamic import AFTER mocks are registered (ESM requirement).
 const { ssrfFetch, BlockedIpError } = await import('./ssrfGuard.js');
@@ -41,20 +47,15 @@ const { ssrfFetch, BlockedIpError } = await import('./ssrfGuard.js');
 const PUBLIC_IP = '8.8.8.8'; // public unicast (Google DNS), not in any blocked range
 const METADATA_IP = '169.254.169.254'; // AWS/GCP instance metadata — always blocked
 
-/**
- * Builds a minimal fetch mock that records calls but never performs real I/O.
- * Returns a 200 Response with an empty body.
- */
-function buildFetchMock(): jest.Mock {
-  return jest.fn().mockResolvedValue(new Response('ok', { status: 200 }));
-}
-
 // ── Tests ────────────────────────────────────────────────────────────────────
 
 describe('ssrfFetch — DNS-rebinding TOCTOU (svc-10-F1)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     agentInstances.length = 0;
+    // Fresh 200 Response per test (body is single-read); the production path (A)
+    // fetches via this undici mock.
+    undiciFetchMock.mockResolvedValue(new Response('ok', { status: 200 }));
   });
 
   it('test-injection path (fetchImpl supplied) bypasses undici Agent — no dispatcher needed because mock controls the connection', async () => {
@@ -115,21 +116,18 @@ describe('ssrfFetch — DNS-rebinding TOCTOU (svc-10-F1)', () => {
     // Production DNS lookup returns public IP (no resolveFn injection — uses real dns mock).
     dns.lookup.mockResolvedValueOnce([{ address: PUBLIC_IP, family: 4 }]);
 
-    const globalFetchMock = buildFetchMock();
-    global.fetch = globalFetchMock;
-
     // Call WITHOUT fetchImpl — forces the production undici path.
     await ssrfFetch('https://rebind.attacker.test/data', {
       allowedHosts: ['rebind.attacker.test'],
-      // No fetchImpl → production path, must use undici Agent
+      // No fetchImpl → production path, must use undici Agent + undici fetch
     });
 
     // (a) DNS resolved exactly once — no second resolution window.
     expect(dns.lookup).toHaveBeenCalledTimes(1);
 
-    // (b) fetch received a dispatcher.
-    expect(globalFetchMock).toHaveBeenCalledTimes(1);
-    const [, init] = globalFetchMock.mock.calls[0] as [string, RequestInit & { dispatcher?: unknown }];
+    // (b) undici fetch received a dispatcher.
+    expect(undiciFetchMock).toHaveBeenCalledTimes(1);
+    const [, init] = undiciFetchMock.mock.calls[0] as [string, RequestInit & { dispatcher?: unknown }];
     expect(init.dispatcher).toBeDefined();
 
     // (c) The pinned Agent's connect.lookup returns only the validated IP —
@@ -149,9 +147,6 @@ describe('ssrfFetch — DNS-rebinding TOCTOU (svc-10-F1)', () => {
     // DNS returns a private IP — must be blocked before any fetch is issued.
     dns.lookup.mockResolvedValueOnce([{ address: '10.0.0.5', family: 4 }]);
 
-    const globalFetchMock = buildFetchMock();
-    global.fetch = globalFetchMock;
-
     await expect(
       ssrfFetch('https://internal.company.test/api', {
         allowedHosts: ['internal.company.test'],
@@ -160,6 +155,6 @@ describe('ssrfFetch — DNS-rebinding TOCTOU (svc-10-F1)', () => {
     ).rejects.toBeInstanceOf(BlockedIpError);
 
     // No fetch must have been issued.
-    expect(globalFetchMock).not.toHaveBeenCalled();
+    expect(undiciFetchMock).not.toHaveBeenCalled();
   });
 });
