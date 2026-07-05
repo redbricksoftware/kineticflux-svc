@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import type Anthropic from '@anthropic-ai/sdk'; // type-only (the turn builds the client)
+import type { LlmProvider } from '../llm/types.js'; // the turn builds the provider
 import { AssistConversation } from '../entities/assist-conversation.entity.js';
 import type { AssistMessage } from '../entities/assist-message.entity.js';
 import { computeCompactionBoundary } from './compaction-boundary.js';
@@ -40,7 +40,7 @@ export class AssistCompactionService {
    * before calling this). Best-effort: any failure returns the prior summary + a
    * tool-pair-safe slice and never throws.
    */
-  async maybeCompact(conv: AssistConversation, allMessages: AssistMessage[], client: Anthropic, modelId: string, orgId: string, flowId: string): Promise<CompactionResult> {
+  async maybeCompact(conv: AssistConversation, allMessages: AssistMessage[], provider: LlmProvider, modelId: string, orgId: string, flowId: string): Promise<CompactionResult> {
     const window = this.verbatimWindow(allMessages, conv.summarizedThroughMessageId);
     if (window.length < COMPACT_TRIGGER) {
       return { summary: conv.summary ?? null, verbatimMessages: window, summaryUsage: ZERO_USAGE };
@@ -51,7 +51,7 @@ export class AssistCompactionService {
     }
     try {
       const transcript = serializeForSummary(toFold);
-      const { summary, usage } = await this.summarize(client, modelId, conv.summary ?? null, transcript);
+      const { summary, usage } = await this.summarize(provider, modelId, conv.summary ?? null, transcript);
       await this.convRepo.update({ id: conv.id, organizationId: orgId }, { summary, summarizedThroughMessageId: toFold[toFold.length - 1].id, summaryUpdatedAt: new Date() });
       return { summary, verbatimMessages: kept, summaryUsage: usage };
     } catch (e) {
@@ -67,22 +67,23 @@ export class AssistCompactionService {
     return idx >= 0 ? all.slice(idx + 1) : all;
   }
 
-  private async summarize(client: Anthropic, modelId: string, priorSummary: string | null, transcript: string): Promise<{ summary: string; usage: { inputTokens: number; outputTokens: number } }> {
+  private async summarize(provider: LlmProvider, modelId: string, priorSummary: string | null, transcript: string): Promise<{ summary: string; usage: { inputTokens: number; outputTokens: number } }> {
     const userContent = `${priorSummary ? `PRIOR SUMMARY:\n${priorSummary}\n\n` : ''}CONVERSATION TO FOLD IN:\n${transcript}`;
-    const res = await client.messages.create({
-      model: modelId,
-      max_tokens: MAX_SUMMARY_TOKENS,
-      system: SUMMARY_SYSTEM,
-      messages: [{ role: 'user', content: userContent }],
-    });
-    const summary = (res.content as Array<{ type: string; text?: string }>)
-      .filter((b) => b.type === 'text')
-      .map((b) => b.text ?? '')
-      .join('')
-      .trim();
+    // Non-aborting signal — the summary call had no timeout before the provider
+    // abstraction and must stay behavior-identical (the turn's own abort covers
+    // the streaming call, not this best-effort summary).
+    const res = await provider.complete(
+      {
+        modelId,
+        system: { text: SUMMARY_SYSTEM, cacheable: false },
+        messages: [{ role: 'user', content: [{ kind: 'text', text: userContent }] }],
+        maxOutputTokens: MAX_SUMMARY_TOKENS,
+      },
+      new AbortController().signal,
+    );
     return {
-      summary,
-      usage: { inputTokens: res.usage?.input_tokens ?? 0, outputTokens: res.usage?.output_tokens ?? 0 },
+      summary: res.text.trim(),
+      usage: { inputTokens: res.usage.inputTokens, outputTokens: res.usage.outputTokens },
     };
   }
 }

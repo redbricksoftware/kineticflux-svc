@@ -1,4 +1,5 @@
 import { AssistCompactionService, serializeForSummary, COMPACT_TRIGGER } from './assist-compaction.service.js';
+import { AnthropicProvider } from '../llm/anthropic.provider.js';
 import { AssistMessageRoleENUM } from '@kineticflux/shared-dto';
 import type { AssistMessage } from '../entities/assist-message.entity.js';
 import type { AssistConversation } from '../entities/assist-conversation.entity.js';
@@ -20,7 +21,9 @@ function build(convPatch: Partial<AssistConversation> = {}) {
   const conv = { id: CONV, organizationId: ORG, flowId: FLOW, summary: null, summarizedThroughMessageId: null, ...convPatch } as AssistConversation;
   const convRepo = { update: jest.fn(() => Promise.resolve(undefined)) };
   const create = jest.fn(() => Promise.resolve({ content: [{ type: 'text', text: 'NEW SUMMARY' }], usage: { input_tokens: 100, output_tokens: 20 } }));
-  const client = { messages: { create } } as never;
+  // Wrap the fake Anthropic client in a real AnthropicProvider — maybeCompact now
+  // takes an LlmProvider and calls provider.complete() (which calls messages.create).
+  const client = new AnthropicProvider({ messages: { create } } as never);
   const svc = new AssistCompactionService(convRepo as never);
   return { svc, conv, convRepo, create, client };
 }

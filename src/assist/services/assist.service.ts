@@ -3,6 +3,8 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull, MoreThanOrEqual, Repository } from 'typeorm';
 import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
+import { AnthropicProvider } from '../llm/anthropic.provider.js';
+import type { LlmProvider, LlmMessage, LlmBlock, LlmToolDef, LlmTurnRequest } from '../llm/types.js';
 import {
   AssistConversationDTO,
   AssistConversationKindENUM,
@@ -53,7 +55,7 @@ import { fixRebindsConnectorInstance, fixTargetsSecretField } from '../tools/mut
 import { AssistUndoService } from './assist-undo.service.js';
 import { AssistCompactionService } from './assist-compaction.service.js';
 import { OrgConversationTitleService } from './org-conversation-title.service.js';
-import { dropOrphanedToolResults, mergeAdjacentUserToolResultTurns, repairOrphanedToolUses } from './anthropic-message-repair.js';
+// Message-repair passes (tool_use<->tool_result pairing) moved into AnthropicProvider.
 import type { TriggerSecretReveal } from '../../flows/services/flow.service.js';
 
 /**
@@ -207,7 +209,7 @@ interface RunTurnParams {
   blocks: AssistMessageBlock[];
   /** Uncompacted message history (runTurn runs maybeCompact internally). */
   allMsgs: AssistMessage[];
-  anthropic: Anthropic;
+  provider: LlmProvider;
   resolved: { provider: AssistProviderENUM; modelId: string; apiKey: string; baseUrl: string | null; source: 'user' | 'org' | 'platform' };
   userFunded: boolean;
   body: StartAssistMessageDTO;
@@ -240,7 +242,7 @@ export class AssistService {
   // schema never change at runtime) — memoize per surface for the service's
   // lifetime instead of re-running z.toJSONSchema() for every tool on every
   // dispatch-loop iteration (up to MAX_DISPATCH_LOOPS=16× per turn).
-  private readonly toolsManifestCache = new Map<AssistSurface, unknown[]>();
+  private readonly toolsManifestCache = new Map<AssistSurface, LlmToolDef[]>();
 
   constructor(
     @InjectRepository(AssistConversation) private readonly convRepo: Repository<AssistConversation>,
@@ -535,7 +537,7 @@ export class AssistService {
     const resolved = await this.resolveOrThrow(orgId, actorUserId);
     const userFunded = resolved.source === 'user';
     this.logger.log(`sendOrgUserMessage: resolved provider=${resolved.provider} model=${resolved.modelId} source=${resolved.source}`);
-    const anthropic = await this.buildClient(resolved.apiKey, resolved.baseUrl ?? undefined);
+    const provider = await this.buildProvider(resolved.apiKey, resolved.baseUrl ?? undefined);
 
     let conv: AssistConversation;
     let isNewConversation = false;
@@ -570,7 +572,7 @@ export class AssistService {
     // Concurrent with the turn (NOT sequential): emitDone closes the sink at the
     // end of runTurn, so a title emitted after the turn would never reach the
     // client. Starts only for a lazily-created conversation's first text turn.
-    const titlePromise = isNewConversation && body.text ? this.orgTitle.generateAndPersist({ client: anthropic, modelId: resolved.modelId, orgId, conversationId: conv.id, userText: body.text, sink }) : null;
+    const titlePromise = isNewConversation && body.text ? this.orgTitle.generateAndPersist({ provider, modelId: resolved.modelId, orgId, conversationId: conv.id, userText: body.text, sink }) : null;
 
     const assistantMsg = await this.persistMessage(conv.id, orgId, AssistMessageRoleENUM.ASSISTANT, []);
     const blocks: AssistMessageBlock[] = [];
@@ -581,7 +583,7 @@ export class AssistService {
       assistantMsg,
       blocks,
       allMsgs,
-      anthropic,
+      provider,
       resolved,
       userFunded,
       body,
@@ -670,7 +672,7 @@ export class AssistService {
     const resolved = await this.resolveOrThrow(orgId, actorUserId);
     const userFunded = resolved.source === 'user';
     this.logger.log(`sendUserMessage: resolved provider=${resolved.provider} model=${resolved.modelId} apiKeyPresent=${Boolean(resolved.apiKey)} source=${resolved.source}`);
-    const anthropic = await this.buildClient(resolved.apiKey, resolved.baseUrl ?? undefined);
+    const provider = await this.buildProvider(resolved.apiKey, resolved.baseUrl ?? undefined);
 
     // Persist a placeholder ASSISTANT message we'll fill as the dispatch loop runs.
     const assistantMsg = await this.persistMessage(conv.id, orgId, AssistMessageRoleENUM.ASSISTANT, []);
@@ -687,7 +689,7 @@ export class AssistService {
       assistantMsg,
       blocks,
       allMsgs,
-      anthropic,
+      provider,
       resolved,
       userFunded,
       body,
@@ -767,7 +769,7 @@ export class AssistService {
       conv,
       assistantMsg,
       blocks,
-      anthropic,
+      provider,
       resolved,
       userFunded,
       body,
@@ -828,7 +830,7 @@ export class AssistService {
     // an over-budget org never pays a summary-call cost. maybeCompact's flowId
     // arg is purely diagnostic (a log line); the ORG surface passes conv.id so
     // the log still ties to a concrete entity.
-    const { summary: priorSummary, verbatimMessages, summaryUsage } = await this.assistCompaction.maybeCompact(conv, allMsgs, anthropic, resolved.modelId, orgId, flowId ?? conv.id);
+    const { summary: priorSummary, verbatimMessages, summaryUsage } = await this.assistCompaction.maybeCompact(conv, allMsgs, provider, resolved.modelId, orgId, flowId ?? conv.id);
     allMsgs = verbatimMessages;
 
     // Seed the token totals with the compaction summary call's usage so the
@@ -851,7 +853,7 @@ export class AssistService {
     // path. Success was the previously-missing case.
     try {
       // Tool dispatch loop
-      let pendingMessages = this.toAnthropicMessages(allMsgs);
+      let pendingMessages: LlmMessage[] = this.toNeutralMessages(allMsgs);
 
       // ─── Confirmation resume pre-step ───────────────────────────────────────
       // When this turn resumes a confirmation (formSubmission carrying
@@ -884,7 +886,7 @@ export class AssistService {
               ...pendingMessages,
               {
                 role: 'user',
-                content: [{ type: 'tool_result', tool_use_id: suspended.id, content: outcome.content, ...(outcome.isError ? { is_error: true } : {}) }],
+                content: [{ kind: 'tool_result', toolUseId: suspended.id, content: outcome.content, ...(outcome.isError ? { isError: true } : {}) }],
               },
             ];
           }
@@ -892,114 +894,45 @@ export class AssistService {
       }
 
       for (let loop = 0; loop < MAX_DISPATCH_LOOPS; loop++) {
-        this.logger.log(`runTurn[${surface}]: anthropic stream iter=${loop} pendingMessages=${pendingMessages.length}`);
-        const systemContent = resolved.provider === AssistProviderENUM.OLLAMA ? ([{ type: 'text', text: systemPrompt }] as never) : ([{ type: 'text', text: systemPrompt, cache_control: { type: 'ephemeral' } }] as never);
-        // Defense-in-depth: backstop broken tool_use ↔ tool_result pairings in
-        // BOTH directions so a wedge degrades gracefully instead of 400ing every
-        // turn and permanently un-sending the conversation. Applied here (the
-        // send boundary, after the resume pre-step has paired any legitimately-
-        // suspended call) so well-formed turns are untouched.
-        //   0. mergeAdjacentUserToolResultTurns: fold two consecutive user
-        //      tool_result turns into one. These arise when the model parallel-
-        //      calls a tool that resolves inline alongside one that SUSPENDS for a
-        //      form/confirmation (whose result lands in a later, separate turn —
-        //      e.g. the SFTP-credential request_user_input). Runs FIRST so the two
-        //      orphan repairs below see the merged (complete) coverage; otherwise
-        //      repairOrphanedToolUses treats the suspended tool as orphaned and
-        //      synthesizes a duplicate result → Anthropic 400 "each tool_use must
-        //      have a single result".
-        //   1. dropOrphanedToolResults: remove a tool_result whose tool_use was
-        //      never persisted (e.g. an errored suspend-persist skipped the
-        //      assistant-message finalize) — else Anthropic 400s with "unexpected
-        //      tool_use_id found in tool_result blocks".
-        //   2. repairOrphanedToolUses: synthesize a placeholder result for any
-        //      tool_use left without one, telling the model the action didn't
-        //      complete. Runs last so a dropped orphan can't leave a dangling use.
-        const messagesToSend = repairOrphanedToolUses(dropOrphanedToolResults(mergeAdjacentUserToolResultTurns(pendingMessages)));
-        const stream = anthropic.messages.stream(
-          {
-            model: resolved.modelId,
-            max_tokens: 4096,
-            system: systemContent,
-            tools: this.buildAnthropicToolsManifest(surface) as never,
-            messages: messagesToSend as never,
-          },
-          // Stream lifecycle (W15): wire the turn-level AbortController so a
-          // client disconnect (sink.close → abortCtrl.abort) terminates the
-          // Anthropic stream without exhausting tokens. The SDK timeout (90 s)
-          // caps wall-clock per-loop-iteration to prevent zombie streams when
-          // Anthropic is slow.
-          { signal: abortCtrl.signal, timeout: 90_000 },
-        );
+        this.logger.log(`runTurn[${surface}]: provider stream iter=${loop} pendingMessages=${pendingMessages.length}`);
+        // The provider adapter owns wire serialization, tool_use/tool_result
+        // pairing repair, and (Anthropic-only) the ephemeral cache_control system
+        // block. runTurn passes the neutral turn request and consumes normalized
+        // LlmStreamEvents. `cacheable` lets the Anthropic adapter mark the system
+        // prompt for caching; Ollama and other adapters ignore it.
+        const req: LlmTurnRequest = {
+          modelId: resolved.modelId,
+          system: { text: systemPrompt, cacheable: resolved.provider !== AssistProviderENUM.OLLAMA },
+          messages: pendingMessages,
+          tools: this.buildNeutralToolsManifest(surface),
+          maxOutputTokens: 4096,
+        };
 
         let currentText = '';
         const toolUsesThisLoop: Array<{ id: string; name: string; input: unknown }> = [];
-        // For tool_use blocks, content_block_start carries `input: {}`; the real
-        // payload arrives chunked via content_block_delta { type: 'input_json_delta' }.
-        // We accumulate per-index, parse on content_block_stop, then emit + dispatch.
-        // Some test fakes still pass the full input on content_block_start — we
-        // honor that by treating it as a seed and only parsing the accumulated
-        // JSON when at least one delta was received.
-        const pendingToolUses = new Map<number, { id: string; name: string; seedInput: unknown; partialJson: string; emitted: boolean }>();
 
         try {
-          for await (const ev of stream as AsyncIterable<{
-            type: string;
-            [k: string]: unknown;
-          }>) {
-            if (ev.type === 'content_block_delta' && (ev.delta as { type: string; text?: string }).type === 'text_delta') {
-              const delta = (ev.delta as { text: string }).text;
-              currentText += delta;
-              this.stream.emitTextDelta(sink, assistantMsg.id, delta);
-            } else if (ev.type === 'content_block_delta' && (ev.delta as { type: string }).type === 'input_json_delta') {
-              const idx = (ev.index as number | undefined) ?? 0;
-              const slot = pendingToolUses.get(idx);
-              if (slot) {
-                slot.partialJson += (ev.delta as { partial_json?: string }).partial_json ?? '';
-              }
-            } else if (ev.type === 'content_block_start' && (ev.content_block as { type: string }).type === 'tool_use') {
-              const tu = ev.content_block as { id: string; name: string; input: unknown };
-              const idx = (ev.index as number | undefined) ?? pendingToolUses.size;
-              pendingToolUses.set(idx, { id: tu.id, name: tu.name, seedInput: tu.input, partialJson: '', emitted: false });
-            } else if (ev.type === 'content_block_stop') {
-              const idx = (ev.index as number | undefined) ?? -1;
-              const slot = pendingToolUses.get(idx);
-              if (slot && !slot.emitted) {
-                slot.emitted = true;
-                const input = slot.partialJson.length > 0 ? this.safeParseToolInput(slot.partialJson, slot.name) : slot.seedInput;
-                toolUsesThisLoop.push({ id: slot.id, name: slot.name, input });
-                // Defense-in-depth (P0.1): a misbehaving model can put a raw
-                // secret-shaped string in a tool argument (e.g. credsJson.apiKey).
-                // Scrub those leaves before the value reaches the browser SSE
-                // channel — the REAL `input` stays in toolUsesThisLoop for dispatch.
-                this.stream.emitToolCall(sink, assistantMsg.id, slot.id, slot.name as AssistToolNameENUM, redactSecretsDeep(input));
-              }
-            } else if (ev.type === 'message_stop') {
-              const usage = ev.usage as
-                | {
-                    input_tokens: number;
-                    output_tokens: number;
-                    cache_creation_input_tokens?: number;
-                    cache_read_input_tokens?: number;
-                  }
-                | undefined;
-              if (usage) {
-                totalInputTokens += usage.input_tokens;
-                totalOutputTokens += usage.output_tokens;
-                totalCacheCreationTokens += usage.cache_creation_input_tokens ?? 0;
-                totalCacheReadTokens += usage.cache_read_input_tokens ?? 0;
-              }
+          // Stream lifecycle (W15): the turn-level AbortController is threaded into
+          // the provider so a client disconnect terminates the vendor stream
+          // without exhausting tokens. The adapter accumulates + parses chunked
+          // tool arguments internally and emits a COMPLETE tool-call event.
+          for await (const ev of provider.streamTurn(req, abortCtrl.signal)) {
+            if (ev.type === 'text-delta') {
+              currentText += ev.text;
+              this.stream.emitTextDelta(sink, assistantMsg.id, ev.text);
+            } else if (ev.type === 'tool-call') {
+              toolUsesThisLoop.push({ id: ev.id, name: ev.name, input: ev.input });
+              // Defense-in-depth (P0.1): a misbehaving model can put a raw
+              // secret-shaped string in a tool argument. Scrub those leaves before
+              // the value reaches the browser SSE channel; the REAL `input` stays
+              // in toolUsesThisLoop for dispatch.
+              this.stream.emitToolCall(sink, assistantMsg.id, ev.id, ev.name as AssistToolNameENUM, redactSecretsDeep(ev.input));
+            } else if (ev.type === 'usage') {
+              totalInputTokens += ev.usage.inputTokens;
+              totalOutputTokens += ev.usage.outputTokens;
+              totalCacheCreationTokens += ev.usage.cacheCreationTokens;
+              totalCacheReadTokens += ev.usage.cacheReadTokens;
             }
-          }
-          // Some streams omit content_block_stop in the synthetic event list.
-          // Flush any pending tool_uses that haven't been emitted yet.
-          for (const slot of pendingToolUses.values()) {
-            if (slot.emitted) continue;
-            const input = slot.partialJson.length > 0 ? this.safeParseToolInput(slot.partialJson, slot.name) : slot.seedInput;
-            toolUsesThisLoop.push({ id: slot.id, name: slot.name, input });
-            // See note above — redact secret-shaped leaves before the SSE emit.
-            this.stream.emitToolCall(sink, assistantMsg.id, slot.id, slot.name as AssistToolNameENUM, redactSecretsDeep(input));
-            slot.emitted = true;
           }
         } catch (e) {
           const err = e instanceof Error ? e : new Error(String(e));
@@ -1027,7 +960,7 @@ export class AssistService {
           // ASMISC-2 / ASMISC-2-GAP2: stream error before usage was recorded —
           // the enclosing finally releases the reservation so a transient
           // Anthropic failure doesn't leak cap.
-          this.logger.error(`runTurn[${surface}]: anthropic stream error iter=${loop} model=${resolved.modelId} msg=${err.message}`, err.stack);
+          this.logger.error(`runTurn[${surface}]: provider stream error iter=${loop} model=${resolved.modelId} msg=${err.message}`, err.stack);
           throw err;
         }
 
@@ -1051,7 +984,7 @@ export class AssistService {
 
         // Dispatch each tool call.
         const dctx: DispatchContext = { turnPerms, orgId, actorUserId, flowId, conversationId: conv.id, assistantMessageId: assistantMsg.id, workingFlowData, sink, blocks, history: allMsgs, autonomyOverrides };
-        const toolResults: Array<{ tool_use_id: string; content: unknown; isError?: boolean }> = [];
+        const toolResults: Array<{ tool_use_id: string; content: string; isError?: boolean }> = [];
         for (const tu of toolUsesThisLoop) {
           const outcome = await this.dispatchOneTool(tu, dctx);
           if (outcome.kind === 'suspend') {
@@ -1078,13 +1011,14 @@ export class AssistService {
           toolResults.push({ tool_use_id: tu.id, content: outcome.content, isError: outcome.isError });
         }
 
-        // Append the assistant's tool_use turn + the tool_result turn for next loop.
+        // Append the assistant's tool_use turn + the tool_result turn for next loop
+        // (neutral blocks; the adapter serializes to its wire format).
         pendingMessages = [
           ...pendingMessages,
           {
             role: 'assistant',
             content: toolUsesThisLoop.map((tu) => ({
-              type: 'tool_use',
+              kind: 'tool_use' as const,
               id: tu.id,
               name: tu.name,
               input: tu.input,
@@ -1093,10 +1027,10 @@ export class AssistService {
           {
             role: 'user',
             content: toolResults.map((tr) => ({
-              type: 'tool_result',
-              tool_use_id: tr.tool_use_id,
+              kind: 'tool_result' as const,
+              toolUseId: tr.tool_use_id,
               content: tr.content,
-              ...(tr.isError ? { is_error: true } : {}),
+              ...(tr.isError ? { isError: true } : {}),
             })),
           },
         ];
@@ -1751,25 +1685,19 @@ export class AssistService {
     return m;
   }
 
-  private toAnthropicMessages(rows: AssistMessage[]): Array<{ role: string; content: unknown }> {
-    // A single ASSISTANT row in our DB carries the entire dispatch-loop trace
-    // for one turn — interleaved text / tool-call / tool-result blocks — so
-    // we must split it into Anthropic's required alternating shape:
-    //   assistant: [text, tool_use, ...] → user: [tool_result, ...] → assistant: [text]
-    // Otherwise the next turn 400s with `tool_use ids were found without
-    // tool_result blocks immediately after`.
-    const out: Array<{ role: string; content: unknown }> = [];
+  private toNeutralMessages(rows: AssistMessage[]): LlmMessage[] {
+    // A single ASSISTANT row carries the whole dispatch-loop trace for one turn —
+    // interleaved text / tool-call / tool-result blocks — split into the neutral
+    // alternating shape (assistant: [text, tool_use] then user: [tool_result]).
+    // The adapter serializes this to each vendor's wire format (and, for Anthropic,
+    // applies the tool_use/tool_result pairing repair).
+    const out: LlmMessage[] = [];
 
-    // #9: a `request_user_input` form uses its own uuid as the form callId,
-    // distinct from the request_user_input call's `tool_use` id (the tool-call
-    // block at ~L883 carries `tu.id`). The form-prompt block is always persisted
-    // IMMEDIATELY after that tool-call within the same ASSISTANT row, so map each
-    // form callId → the preceding tool-call's id. Replaying the form-submission's
-    // tool_result under the real tool_use id (in the TOOL-row branch below) is
-    // what pairs it with the request_user_input tool_use — otherwise the next
-    // turn's reconstruction 400s with "tool_result blocks without a corresponding
-    // tool_use" (the form-submission's uuid matches no tool_use), and the dangling
-    // request_user_input tool_use is left without its tool_result.
+    // #9: a request_user_input form uses its own uuid as the form callId, distinct
+    // from the request_user_input tool_use id. The form-prompt block is persisted
+    // immediately after that tool-call in the same ASSISTANT row, so map each form
+    // callId to the preceding tool-call's id; replaying the form-submission's
+    // tool_result under the real tool_use id (TOOL-row branch) pairs it correctly.
     const formCallIdToToolUseId = new Map<string, string>();
     for (const r of rows) {
       if (r.role !== AssistMessageRoleENUM.ASSISTANT) continue;
@@ -1784,20 +1712,17 @@ export class AssistService {
 
     for (const r of rows) {
       if (r.role === AssistMessageRoleENUM.USER) {
-        // svc-04-F8: concatenate ALL text blocks rather than taking only the
-        // first. Persisted USER rows currently carry a single text block, but
-        // future multi-block user messages would be silently truncated under the
-        // prior find(). Mirror the ASSISTANT-row logic which joins all blocks.
+        // svc-04-F8: concatenate ALL text blocks (future multi-block user messages).
         const textContent = r.blocks
           .filter((b) => b.kind === 'text')
           .map((b) => (b as { text: string }).text)
           .join('\n');
-        out.push({ role: 'user', content: textContent });
+        out.push({ role: 'user', content: [{ kind: 'text', text: textContent }] });
         continue;
       }
       if (r.role === AssistMessageRoleENUM.ASSISTANT) {
-        let assistantBuf: unknown[] = [];
-        let toolResultBuf: Array<{ type: 'tool_result'; tool_use_id: string; content: string; is_error?: boolean }> = [];
+        let assistantBuf: LlmBlock[] = [];
+        let toolResultBuf: LlmBlock[] = [];
         const flushAssistant = (): void => {
           if (assistantBuf.length === 0) return;
           out.push({ role: 'assistant', content: assistantBuf });
@@ -1811,95 +1736,70 @@ export class AssistService {
         for (const b of r.blocks) {
           if (b.kind === 'text') {
             flushToolResults();
-            assistantBuf.push({ type: 'text', text: b.text });
+            assistantBuf.push({ kind: 'text', text: b.text });
           } else if (b.kind === 'tool-call') {
             flushToolResults();
-            assistantBuf.push({ type: 'tool_use', id: b.callId, name: b.toolName, input: b.args });
+            assistantBuf.push({ kind: 'tool_use', id: b.callId, name: b.toolName, input: b.args });
           } else if (b.kind === 'tool-result') {
             flushAssistant();
             toolResultBuf.push({
-              type: 'tool_result',
-              tool_use_id: b.callId,
+              kind: 'tool_result',
+              toolUseId: b.callId,
               content: JSON.stringify(b.result),
-              ...(b.isError === true ? { is_error: true } : {}),
+              ...(b.isError === true ? { isError: true } : {}),
             });
           }
-          // form-prompt: skip — its matching `tool-call` is already emitted as
-          //   the tool_use; the tool_result lands in the next TOOL row.
-          // form-submission: only valid in TOOL rows, ignore here defensively.
-          // error: skip — not part of the LLM contract. The dispatch error
-          //   paths persist a synthesized `tool-result` block alongside the
-          //   error so replay still satisfies Anthropic's pairing rule.
+          // form-prompt / form-submission / error: skipped — not part of the LLM
+          // contract (dispatch error paths persist a synthesized tool-result so
+          // replay still satisfies the pairing rule). Same policy as before.
         }
         flushAssistant();
         flushToolResults();
         continue;
       }
       if (r.role === AssistMessageRoleENUM.TOOL) {
-        const content: unknown[] = [];
+        const content: LlmBlock[] = [];
         for (const b of r.blocks) {
           if (b.kind === 'tool-result')
             content.push({
-              type: 'tool_result',
-              tool_use_id: b.callId,
+              kind: 'tool_result',
+              toolUseId: b.callId,
               content: JSON.stringify(b.result),
-              ...(b.isError === true ? { is_error: true } : {}),
+              ...(b.isError === true ? { isError: true } : {}),
             });
           else if (b.kind === 'form-submission') {
-            // A confirmation submission ({ __confirmation: true, confirmed })
-            // is NOT a tool_result — the suspended consequential tool is
-            // re-dispatched in the confirmation-resume pre-step and produces the
-            // REAL tool_result for this callId there. Replaying it here as a
-            // tool_result would double-pair the tool_use AND feed the model the
-            // useless { __confirmation } object instead of the tool's output. Skip.
+            // A confirmation submission is NOT a tool_result — the suspended tool is
+            // re-dispatched in the confirmation-resume pre-step and produces the REAL
+            // tool_result there. Skip (replaying it would double-pair the tool_use).
             if (this.isConfirmationSubmission(b.values)) continue;
             content.push({
-              type: 'tool_result',
-              // #9: pair with the request_user_input tool_use, not the form's own
-              // uuid — otherwise this tool_result has no matching tool_use.
-              tool_use_id: formCallIdToToolUseId.get(b.callId) ?? b.callId,
+              kind: 'tool_result',
+              // #9: pair with the request_user_input tool_use, not the form's uuid.
+              toolUseId: formCallIdToToolUseId.get(b.callId) ?? b.callId,
               content: JSON.stringify(b.values),
             });
           }
         }
-        // ASMISC-14: a TOOL row whose only content is error block(s) yields an
-        // EMPTY content array — Anthropic 400s on empty user content, which
-        // surfaced as an unhandled 500 that wedged the conversation until reset.
-        // Skip the row entirely rather than push an empty user message.
+        // ASMISC-14: skip a TOOL row that yields empty content (else an empty user
+        // message 400s and wedges the conversation until reset).
         if (content.length > 0) out.push({ role: 'user', content });
         continue;
       }
-      out.push({ role: 'user', content: '' });
+      out.push({ role: 'user', content: [{ kind: 'text', text: '' }] });
     }
     return out;
   }
 
-  private buildAnthropicToolsManifest(surface: AssistSurface): unknown[] {
+  private buildNeutralToolsManifest(surface: AssistSurface): LlmToolDef[] {
     const cached = this.toolsManifestCache.get(surface);
     if (cached) return cached;
     const manifest = ASSIST_TOOLS.filter((t) => t.surfaces.includes(surface)).map((t: AssistToolDefinition) => ({
       name: t.name,
       description: t.description,
-      input_schema: this.zodToJsonSchema(t.inputSchema),
+      parametersJsonSchema: this.zodToJsonSchema(t.inputSchema) as Record<string, unknown>,
     }));
     this.toolsManifestCache.set(surface, manifest);
     return manifest;
-  }
-
-  /**
-   * Tool input arrives chunked as input_json_delta partial JSON strings.
-   * We concatenate those strings and parse here. If the stream ended before
-   * the JSON object closed, JSON.parse throws — surface a structured warning
-   * and fall back to an empty object so the dispatcher's outputSchema check
-   * produces a meaningful tool_error rather than a stack trace.
-   */
-  private safeParseToolInput(partialJson: string, toolName: string): unknown {
-    try {
-      return JSON.parse(partialJson);
-    } catch (e) {
-      this.logger.warn(`tool_use input_json_delta parse failed for ${toolName}: ${(e as Error).message}; raw=${partialJson.slice(0, 200)}`);
-      return {};
-    }
   }
 
   // Zod v4 ships its own JSON Schema converter; the older `zod-to-json-schema`
@@ -2046,17 +1946,20 @@ export class AssistService {
     this.testClient = client as Anthropic;
   }
 
-  private async buildClient(apiKey: string, baseUrl?: string): Promise<Anthropic> {
+  private async buildProvider(apiKey: string, baseUrl?: string): Promise<LlmProvider> {
     // SSRF guard (P0.4): an admin-supplied baseUrl (Ollama / custom endpoint)
     // is passed straight into the SDK's baseURL, so it must be validated BEFORE
     // the client is constructed. Strict public-URL check in production/staging;
     // dev-carve-out permits a local Ollama (localhost/LAN) — see
     // assertAssistBaseUrlAllowed (ASSIST-OLLAMA-LOCAL). Skipped when no baseUrl is
     // set — provider defaults (api.anthropic.com) are not user-supplied.
+    //
+    // Phase 1 is Anthropic-only (Ollama runs on the Anthropic client pointed at a
+    // baseUrl); Phase 2 routes this through ProviderFactory to select OpenAI/Bedrock.
     if (baseUrl) {
       await assertAssistBaseUrlAllowed(baseUrl);
     }
-    return this.testClient ?? new Anthropic({ apiKey, ...(baseUrl ? { baseURL: baseUrl } : {}) });
+    return new AnthropicProvider(this.testClient ?? new Anthropic({ apiKey, ...(baseUrl ? { baseURL: baseUrl } : {}) }));
   }
 
   private async resolveOrThrow(orgId: string, userId: string): Promise<{ provider: AssistProviderENUM; modelId: string; apiKey: string; baseUrl: string | null; source: 'user' | 'org' | 'platform' }> {

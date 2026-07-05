@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import type Anthropic from '@anthropic-ai/sdk';
+import type { LlmProvider } from '../llm/types.js';
 import { AssistConversation } from '../entities/assist-conversation.entity.js';
 import { ASSIST_EVENTS } from '../events/assist.events.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -37,26 +37,22 @@ export class OrgConversationTitleService {
    * mid-stream). Never throws — the creation-time fallback title stands on
    * any failure. Timeout-bounded so the caller's post-turn await is cheap.
    */
-  async generateAndPersist(params: { client: Anthropic; modelId: string; orgId: string; conversationId: string; userText: string; sink: SseSink }): Promise<void> {
+  async generateAndPersist(params: { provider: LlmProvider; modelId: string; orgId: string; conversationId: string; userText: string; sink: SseSink }): Promise<void> {
     try {
-      const res = await params.client.messages.create(
+      const res = await params.provider.complete(
         {
-          model: params.modelId,
-          max_tokens: 32,
-          system: TITLE_SYSTEM_PROMPT,
-          messages: [{ role: 'user', content: params.userText.slice(0, 2000) }],
+          modelId: params.modelId,
+          system: { text: TITLE_SYSTEM_PROMPT, cacheable: false },
+          messages: [{ role: 'user', content: [{ kind: 'text', text: params.userText.slice(0, 2000) }] }],
+          maxOutputTokens: 32,
         },
-        { signal: AbortSignal.timeout(10_000) },
+        AbortSignal.timeout(10_000),
       );
-      const raw = res.content
-        .filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text')
-        .map((b) => b.text)
-        .join(' ');
-      const title = sanitizeTitle(raw);
+      const title = sanitizeTitle(res.text);
       if (!title) return;
       await this.convRepo.update({ id: params.conversationId, organizationId: params.orgId }, { title });
-      const inputTokens = res.usage?.input_tokens ?? 0;
-      const outputTokens = res.usage?.output_tokens ?? 0;
+      const inputTokens = res.usage.inputTokens;
+      const outputTokens = res.usage.outputTokens;
       const costUsd = this.cost.isKnownModel(params.modelId) ? this.cost.calculate({ modelId: params.modelId, inputTokens, outputTokens, cacheCreationTokens: 0, cacheReadTokens: 0 }).costUsd : '0.000000';
       this.events.emit(ASSIST_EVENTS.CONVERSATION_TITLED, { conversationId: params.conversationId, organizationId: params.orgId, title, inputTokens, outputTokens, costUsd, modelId: params.modelId });
       params.sink.emit({ type: 'conversation-title', messageId: '', conversationId: params.conversationId, title });

@@ -29,21 +29,26 @@ import type { RunInspectorService } from '../../runs/services/runInspector.servi
 import type { AssistUndoService } from './assist-undo.service.js';
 import type { AssistCompactionService } from './assist-compaction.service.js';
 import type { OrgConversationTitleService } from './org-conversation-title.service.js';
+import { AnthropicProvider } from '../llm/anthropic.provider.js';
+import type { LlmProvider } from '../llm/types.js';
 
 // A minimal Anthropic-client stand-in: only `messages.stream` is exercised.
 interface AnthropicLike {
   messages: { stream: jest.Mock };
 }
-// `buildClient`/`resolveOrThrow`/`setAssistUserConfigForTest`
+// `buildProvider`/`resolveOrThrow`/`setAssistUserConfigForTest`
 // are private/internal on the SUT; a standalone view (NOT an intersection — intersecting
 // a public method onto a private one yields an error type) exposes them to the test.
 interface SvcWithSpies {
-  buildClient: (apiKey: string, baseUrl?: string) => Promise<Anthropic>;
+  buildProvider: (apiKey: string, baseUrl?: string) => Promise<LlmProvider>;
   resolveOrThrow: (orgId: string, userId: string) => Promise<unknown>;
   setAssistUserConfigForTest: (svc: AssistUserConfigService) => void;
 }
+// The fake Anthropic client (messages.stream/.create mocks) is wrapped in a real
+// AnthropicProvider, so every existing raw-Anthropic-event mock flows through the
+// adapter unchanged and runTurn consumes the normalized LlmStreamEvents.
 function spyBuildClient(svc: AssistServiceType, client: AnthropicLike): void {
-  jest.spyOn(svc as unknown as SvcWithSpies, 'buildClient').mockResolvedValue(client as unknown as Anthropic);
+  jest.spyOn(svc as unknown as SvcWithSpies, 'buildProvider').mockResolvedValue(new AnthropicProvider(client as unknown as Anthropic));
 }
 
 // ─── ESM mock setup ───────────────────────────────────────────────────────────
@@ -2389,16 +2394,16 @@ describe('AssistService — sendUserMessage budget gate', () => {
   });
 });
 
-describe('AssistService.buildClient', () => {
+describe('AssistService.buildProvider', () => {
   beforeEach(() => {
     assertPublicUrlAsyncMock.mockReset();
     assertPublicUrlAsyncMock.mockResolvedValue(undefined);
   });
 
-  it('uses custom baseURL when provided', async () => {
+  it('returns an AnthropicProvider when a custom baseUrl is provided', async () => {
     const svc = newStubSvc();
-    const client = await svc.buildClient('ollama', 'http://ollama.example.com:11434');
-    expect((client as unknown as { baseURL: string }).baseURL).toContain('ollama.example.com:11434');
+    const provider = await svc.buildProvider('ollama', 'http://ollama.example.com:11434');
+    expect(provider).toBeInstanceOf(AnthropicProvider);
   });
 
   it('validates the baseUrl via assertPublicUrlAsync in a DEPLOYED env before constructing the client', async () => {
@@ -2408,7 +2413,7 @@ describe('AssistService.buildClient', () => {
     process.env.NODE_ENV = 'production';
     try {
       const svc = newStubSvc();
-      await svc.buildClient('ollama', 'http://ollama.example.com:11434');
+      await svc.buildProvider('ollama', 'http://ollama.example.com:11434');
       expect(assertPublicUrlAsyncMock).toHaveBeenCalledWith('http://ollama.example.com:11434', 'baseUrl');
     } finally {
       process.env.NODE_ENV = prevNodeEnv;
@@ -2418,8 +2423,8 @@ describe('AssistService.buildClient', () => {
   it('SKIPS the baseUrl SSRF gate in dev so a local Ollama is reachable (ASSIST-OLLAMA-LOCAL)', async () => {
     // NODE_ENV=test (non-deployed): assertAssistBaseUrlAllowed skips the check.
     const svc = newStubSvc();
-    const client = await svc.buildClient('ollama', 'http://localhost:11434');
-    expect((client as unknown as { baseURL: string }).baseURL).toContain('localhost:11434');
+    const provider = await svc.buildProvider('ollama', 'http://localhost:11434');
+    expect(provider).toBeInstanceOf(AnthropicProvider);
     expect(assertPublicUrlAsyncMock).not.toHaveBeenCalled();
   });
 
@@ -2429,7 +2434,7 @@ describe('AssistService.buildClient', () => {
     try {
       assertPublicUrlAsyncMock.mockRejectedValueOnce(new Error('baseUrl: host not allowed'));
       const svc = newStubSvc();
-      await expect(svc.buildClient('ollama', 'http://169.254.169.254')).rejects.toThrow(/host not allowed/i);
+      await expect(svc.buildProvider('ollama', 'http://169.254.169.254')).rejects.toThrow(/host not allowed/i);
     } finally {
       process.env.NODE_ENV = prevNodeEnv;
     }
@@ -2437,7 +2442,7 @@ describe('AssistService.buildClient', () => {
 
   it('does NOT call assertPublicUrlAsync when no baseUrl is supplied (default provider host)', async () => {
     const svc = newStubSvc();
-    await svc.buildClient('sk-ant-test');
+    await svc.buildProvider('sk-ant-test');
     expect(assertPublicUrlAsyncMock).not.toHaveBeenCalled();
   });
 });
@@ -2461,13 +2466,13 @@ describe('AssistService — resolveOrThrow returns baseUrl for Ollama', () => {
   });
 });
 
-// ─── toAnthropicMessages omits empty user content (ASMISC-14) ────────────────
-describe('AssistService — toAnthropicMessages (ASMISC-14)', () => {
+// ─── toNeutralMessages omits empty user content (ASMISC-14) ──────────────────
+describe('AssistService — toNeutralMessages (ASMISC-14)', () => {
   // Private method; cast a stub service to reach it.
-  type WithToAnthropic = { toAnthropicMessages: (rows: AssistMessage[]) => Array<{ role: string; content: unknown }> };
+  type WithToNeutral = { toNeutralMessages: (rows: AssistMessage[]) => Array<{ role: string; content: unknown }> };
   function toMessages(rows: AssistMessage[]): Array<{ role: string; content: unknown }> {
-    const svc = newStubSvc() as unknown as WithToAnthropic;
-    return svc.toAnthropicMessages(rows);
+    const svc = newStubSvc() as unknown as WithToNeutral;
+    return svc.toNeutralMessages(rows);
   }
 
   it('skips a TOOL row whose only block is an error (no empty user message)', () => {
@@ -2476,9 +2481,9 @@ describe('AssistService — toAnthropicMessages (ASMISC-14)', () => {
       { role: AssistMessageRoleENUM.TOOL, blocks: [{ kind: 'error', code: 'x', message: 'boom' }] },
     ] as unknown as AssistMessage[];
     const out = toMessages(rows);
-    // The user text survives; the error-only TOOL row produces NO message.
-    expect(out).toEqual([{ role: 'user', content: 'hi' }]);
-    // Specifically: no empty-content user message that would 400 at Anthropic.
+    // The user text survives (as a neutral text block); the error-only TOOL row produces NO message.
+    expect(out).toEqual([{ role: 'user', content: [{ kind: 'text', text: 'hi' }] }]);
+    // Specifically: no empty-content message that would 400 once serialized to the wire.
     expect(out.some((m) => Array.isArray(m.content) && (m.content as unknown[]).length === 0)).toBe(false);
   });
 
@@ -2496,7 +2501,7 @@ describe('AssistService — toAnthropicMessages (ASMISC-14)', () => {
       {
         role: AssistMessageRoleENUM.ASSISTANT,
         blocks: [
-          // request_user_input tool_use — its id is what Anthropic must pair against
+          // request_user_input tool_use — its id is what the wire must pair against
           { kind: 'tool-call', callId: 'tu-1', toolName: 'request_user_input', args: {} },
           // the form-prompt carries its OWN uuid, distinct from the tool_use id
           { kind: 'form-prompt', callId: 'form-uuid', form: { title: 't', description: 'd', submitLabel: 's', fields: [] } },
@@ -2508,27 +2513,27 @@ describe('AssistService — toAnthropicMessages (ASMISC-14)', () => {
     const out = toMessages(rows);
 
     const assistant = out.find((m) => m.role === 'assistant');
-    const toolUse = (assistant?.content as Array<{ type: string; id?: string }>).find((b) => b.type === 'tool_use');
+    const toolUse = (assistant?.content as Array<{ kind: string; id?: string }>).find((b) => b.kind === 'tool_use');
     expect(toolUse?.id).toBe('tu-1');
 
-    // The form-submission's tool_result MUST pair with the tool_use id (tu-1),
-    // not the form's own uuid — otherwise Anthropic 400s on an orphaned tool_result.
-    const toolResultMsg = out.find((m) => m.role === 'user' && Array.isArray(m.content) && (m.content as Array<{ type: string }>).some((b) => b.type === 'tool_result'));
-    const toolResult = (toolResultMsg?.content as Array<{ type: string; tool_use_id?: string }>).find((b) => b.type === 'tool_result');
-    expect(toolResult?.tool_use_id).toBe('tu-1');
+    // The form-submission's tool_result MUST pair with the tool_use id (tu-1), not
+    // the form's own uuid — otherwise the serialized wire has an orphaned tool_result.
+    const toolResultMsg = out.find((m) => m.role === 'user' && Array.isArray(m.content) && (m.content as Array<{ kind: string }>).some((b) => b.kind === 'tool_result'));
+    const toolResult = (toolResultMsg?.content as Array<{ kind: string; toolUseId?: string }>).find((b) => b.kind === 'tool_result');
+    expect(toolResult?.toolUseId).toBe('tu-1');
   });
 
-  it('replays a failed tool-result with is_error:true and a success without it', () => {
+  it('replays a failed tool-result with isError:true and a success without it', () => {
     const rows = [
       { role: AssistMessageRoleENUM.TOOL, blocks: [{ kind: 'tool-result', callId: 'c-fail', result: { error: { code: 'tool_error', message: 'boom' } }, isError: true }] },
       { role: AssistMessageRoleENUM.TOOL, blocks: [{ kind: 'tool-result', callId: 'c-ok', result: { ok: true } }] },
     ] as unknown as AssistMessage[];
     const out = toMessages(rows);
-    const results = out.flatMap((m) => (Array.isArray(m.content) ? (m.content as Array<{ type: string; tool_use_id?: string; is_error?: boolean }>) : [])).filter((b) => b.type === 'tool_result');
-    const fail = results.find((b) => b.tool_use_id === 'c-fail');
-    const ok = results.find((b) => b.tool_use_id === 'c-ok');
-    expect(fail?.is_error).toBe(true);
-    expect(ok?.is_error).toBeUndefined();
+    const results = out.flatMap((m) => (Array.isArray(m.content) ? (m.content as Array<{ kind: string; toolUseId?: string; isError?: boolean }>) : [])).filter((b) => b.kind === 'tool_result');
+    const fail = results.find((b) => b.toolUseId === 'c-fail');
+    const ok = results.find((b) => b.toolUseId === 'c-ok');
+    expect(fail?.isError).toBe(true);
+    expect(ok?.isError).toBeUndefined();
   });
 });
 
@@ -4303,24 +4308,24 @@ describe('AssistService — bounded history load for turns (SVC-PERF-005)', () =
 
 // ─── SVC-PERF-006: tools-manifest memoized per surface ───────────────────────
 
-interface SvcWithBuildAnthropicToolsManifest {
-  buildAnthropicToolsManifest: (surface: 'flow' | 'org' | 'popover') => unknown[];
+interface SvcWithBuildNeutralToolsManifest {
+  buildNeutralToolsManifest: (surface: 'flow' | 'org' | 'popover') => unknown[];
 }
 
 describe('AssistService — tools manifest memoized per surface (SVC-PERF-006)', () => {
   it('returns the SAME array instance (no rebuild) on a second call for the same surface', () => {
-    const svc = newStubSvc() as unknown as SvcWithBuildAnthropicToolsManifest;
-    const first = svc.buildAnthropicToolsManifest('flow');
-    const second = svc.buildAnthropicToolsManifest('flow');
+    const svc = newStubSvc() as unknown as SvcWithBuildNeutralToolsManifest;
+    const first = svc.buildNeutralToolsManifest('flow');
+    const second = svc.buildNeutralToolsManifest('flow');
     expect(second).toBe(first);
   });
 
   it('builds independent manifests per surface (not sharing one cache slot)', () => {
-    const svc = newStubSvc() as unknown as SvcWithBuildAnthropicToolsManifest;
-    const flowManifest = svc.buildAnthropicToolsManifest('flow');
-    const orgManifest = svc.buildAnthropicToolsManifest('org');
+    const svc = newStubSvc() as unknown as SvcWithBuildNeutralToolsManifest;
+    const flowManifest = svc.buildNeutralToolsManifest('flow');
+    const orgManifest = svc.buildNeutralToolsManifest('org');
     // Re-fetching 'flow' still returns the cached flow instance, not the org one.
-    expect(svc.buildAnthropicToolsManifest('flow')).toBe(flowManifest);
-    expect(svc.buildAnthropicToolsManifest('org')).toBe(orgManifest);
+    expect(svc.buildNeutralToolsManifest('flow')).toBe(flowManifest);
+    expect(svc.buildNeutralToolsManifest('org')).toBe(orgManifest);
   });
 });
