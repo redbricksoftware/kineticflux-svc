@@ -1,0 +1,97 @@
+import type { AssistToolNameENUM } from '@kineticflux/shared-dto';
+
+/**
+ * Vendor-neutral LLM contract for Assist. Every provider adapter (Anthropic,
+ * OpenAI, Bedrock) translates these types to/from its own wire format at the
+ * boundary; the Assist core (dispatch loop, compaction, titles, cost) speaks
+ * only this contract. Spec: docs/superpowers/specs/2026-07-05-assist-multi-provider-llm-design.md
+ */
+
+export type LlmBlock =
+  | { kind: 'text'; text: string }
+  | { kind: 'tool_use'; id: string; name: string; input: unknown }
+  | { kind: 'tool_result'; toolUseId: string; content: string; isError?: boolean };
+
+export interface LlmMessage {
+  role: 'user' | 'assistant';
+  content: LlmBlock[];
+}
+
+export interface LlmToolDef {
+  name: string;
+  description: string;
+  parametersJsonSchema: Record<string, unknown>;
+}
+
+export interface LlmUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheCreationTokens: number;
+  reasoningTokens: number;
+}
+
+/**
+ * Discriminated credential. `api_key` covers Anthropic/OpenAI/Ollama (a single
+ * key + optional custom baseUrl); `aws` covers Bedrock (region + optional
+ * explicit IAM keys or an assumed-role ARN — absent creds fall back to the
+ * default AWS credential chain, i.e. IRSA / instance role in prod).
+ */
+export type LlmCredential =
+  | { kind: 'api_key'; apiKey: string; baseUrl: string | null }
+  | { kind: 'aws'; region: string; accessKeyId?: string; secretAccessKey?: string; sessionToken?: string; roleArn?: string };
+
+export interface LlmSystem {
+  text: string;
+  /** Adapter hint — Anthropic sets ephemeral cache_control; others ignore it. */
+  cacheable: boolean;
+}
+
+export type LlmStreamEvent =
+  | { type: 'text-delta'; text: string }
+  | { type: 'tool-call-start'; id: string; name: string }
+  | { type: 'tool-call-args-delta'; id: string; jsonChunk: string }
+  | { type: 'tool-call-stop'; id: string }
+  | { type: 'usage'; usage: LlmUsage }
+  | { type: 'stop' };
+
+export interface LlmTurnRequest {
+  modelId: string;
+  system: LlmSystem;
+  messages: LlmMessage[];
+  tools: LlmToolDef[];
+  maxOutputTokens: number;
+}
+
+export interface LlmCompleteRequest {
+  modelId: string;
+  system?: LlmSystem;
+  messages: LlmMessage[];
+  maxOutputTokens: number;
+}
+
+export interface LlmCompleteResult {
+  text: string;
+  usage: LlmUsage;
+}
+
+/**
+ * The provider abstraction. `streamTurn` drives the tool-dispatch loop (main
+ * Assist turn, component-assist); `complete` serves the non-streaming callers
+ * (compaction summary, org-conversation titles, pro-service quote).
+ */
+export interface LlmProvider {
+  streamTurn(req: LlmTurnRequest, signal: AbortSignal): AsyncIterable<LlmStreamEvent>;
+  complete(req: LlmCompleteRequest, signal: AbortSignal): Promise<LlmCompleteResult>;
+}
+
+export function emptyUsage(): LlmUsage {
+  return { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, reasoningTokens: 0 };
+}
+
+export function isToolUseBlock(b: LlmBlock): b is Extract<LlmBlock, { kind: 'tool_use' }> {
+  return b.kind === 'tool_use';
+}
+
+/** Tool-name domain shared across layers (accepts the enum or a raw string). */
+export type LlmToolName = AssistToolNameENUM | string;
