@@ -9,7 +9,7 @@
   "transform": {
     "^.+\\.tsx?$": ["ts-jest", { "useESM": true, "tsconfig": "<rootDir>/../tsconfig.test.json" }]
   },
-  "testTimeout": 90000,
+  "testTimeout": 180000,
   "setupFiles": ["dotenv/config", "<rootDir>/setup-env.ts"],
   "setupFilesAfterEnv": ["<rootDir>/../test-support/jest-esm-globals.ts", "<rootDir>/clean-run-events-stream.ts"],
   "globalSetup": "<rootDir>/global-setup-vault.ts",

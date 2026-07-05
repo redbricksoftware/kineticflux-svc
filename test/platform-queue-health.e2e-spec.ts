@@ -217,28 +217,43 @@ describe('GET /platform/queue-health (e2e)', () => {
   });
 
   afterAll(async () => {
-    // Clean Redis.
-    await redis.del(HB_KEY_A);
-    await redis.del(HB_KEY_B);
-
-    // Drain the test queue.
-    await queue.drain();
-
-    // Delete FlowRuns created by this suite (org-scoped delete covers both).
-    for (const org of seeded.orgs) {
-      await ds.getRepository(FlowRun).delete({ organizationId: org.organizationId });
+    // ROBUST TEARDOWN (e2e-flake hardening): every ref here is assigned inside a
+    // heavy `beforeAll` (full-app boot). If that hook is slow enough to trip the
+    // jest hook timeout, it aborts part-way and these refs can be undefined —
+    // the old unguarded `redis.del(...)` then threw a *second* error in afterAll,
+    // compounding the failure and, worse, leaving the half-booted DataSource's
+    // pg pool alive past env teardown ("require after Jest env torn down"), which
+    // corrupts the reused jest worker and cascades a load-failure into the NEXT
+    // suite. Guard each step and ALWAYS close the app so the pool is released.
+    try {
+      await redis?.del(HB_KEY_A, HB_KEY_B);
+    } catch {
+      /* best-effort */
     }
-
-    // Clean platform admin membership + user.
-    if (platformMembership?.roleMembershipId) {
-      await ds.getRepository(RoleMembership).delete({ roleMembershipId: platformMembership.roleMembershipId });
+    try {
+      await queue?.drain();
+    } catch {
+      /* best-effort */
     }
-    if (platformAdmin?.user?.userId) {
-      await ds.getRepository(User).delete({ userId: platformAdmin.user.userId });
+    try {
+      // Delete FlowRuns created by this suite (org-scoped delete covers both).
+      for (const org of seeded?.orgs ?? []) {
+        await ds?.getRepository(FlowRun).delete({ organizationId: org.organizationId });
+      }
+      // Clean platform admin membership + user.
+      if (platformMembership?.roleMembershipId) {
+        await ds?.getRepository(RoleMembership).delete({ roleMembershipId: platformMembership.roleMembershipId });
+      }
+      if (platformAdmin?.user?.userId) {
+        await ds?.getRepository(User).delete({ userId: platformAdmin.user.userId });
+      }
+      await seeded?.cleanup();
+    } catch {
+      /* best-effort */
     }
-
-    await seeded.cleanup();
-    await app.close();
+    // Always close the app LAST so the TypeORM pool + Redis/BullMQ handles are
+    // released even when the body above threw or beforeAll aborted mid-boot.
+    await app?.close();
   });
 
   // ---------------------------------------------------------------------------
