@@ -178,7 +178,12 @@ export class ConsentEvaluationService {
   }
 
   private computeCanSign(notice: ConsentNotice, callerRole: RoleENUM | null): boolean {
-    if (notice.ackMode === ConsentAckModeENUM.PER_USER) return true;
+    // Mirrors acknowledge()'s membership check: a caller with no active org
+    // role (callerRole === null) gets 403'd there regardless of ackMode, so
+    // canSign must report false for them too — a targeted-but-unbound
+    // PER_USER notice would otherwise report canSign: true only to 403 on
+    // the actual ack call.
+    if (notice.ackMode === ConsentAckModeENUM.PER_USER) return callerRole !== null;
     return callerRole !== null && orgRoleAtLeast(callerRole, notice.minAckRole!);
   }
 

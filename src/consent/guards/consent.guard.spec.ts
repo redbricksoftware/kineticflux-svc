@@ -70,10 +70,10 @@ describe('ConsentGuard', () => {
     expect(evaluation.assertAppWideConsent).not.toHaveBeenCalled();
   });
 
-  it("passes an unauthenticated request through (AccessTokenGuard's problem, not this guard's)", async () => {
+  it('fails closed (returns false) on a non-public, non-skip-consent route with no request.user — a guard-wiring bug (AccessTokenGuard should have run first), never a silent consent bypass', async () => {
     const { ctx, reflector } = buildScenario({ user: undefined, params: { orgId: 'org-A' } });
     const guard = new ConsentGuard(reflector, evaluation as unknown as ConsentEvaluationService);
-    await expect(guard.canActivate(ctx)).resolves.toBe(true);
+    await expect(guard.canActivate(ctx)).resolves.toBe(false);
     expect(evaluation.assertAppWideConsent).not.toHaveBeenCalled();
   });
 

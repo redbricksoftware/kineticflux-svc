@@ -33,9 +33,12 @@ export class ConsentGuard implements CanActivate {
 
     const request = ctx.switchToHttp().getRequest<{ user?: RequestUser; params?: Record<string, string> }>();
     const user = request.user;
-    // Unauthenticated requests are AccessTokenGuard's problem, not this guard's
-    // — order-independent w.r.t. the global guard chain.
-    if (!user?.sub) return true;
+    // A route that is neither @Public() nor @SkipConsent() but has no
+    // request.user means AccessTokenGuard (the global APP_GUARD ordered
+    // ahead of this one) never ran or never populated the request — a
+    // guard-wiring bug, not a legitimate anonymous request. Fail closed so a
+    // future guard-reorder can't silently bypass consent enforcement.
+    if (!user?.sub) return false;
 
     const orgId = request.params?.orgId ?? null;
     if (orgId) {
