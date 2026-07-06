@@ -38,6 +38,7 @@ import { AddStreamingTriggerEnums1780235894000 } from './1780235894000-AddStream
 import { AddSecretRefPendingKvDestroy1780235895000 } from './1780235895000-AddSecretRefPendingKvDestroy.js';
 import { ConsentNotices1780235896000 } from './1780235896000-ConsentNotices.js';
 import { AddOpenaiAssistProviderEnumValue1780235900000 } from './1780235900000-AddOpenaiAssistProviderEnumValue.js';
+import { AddConsentNoticeManagePermissionEnum1780235901000 } from './1780235901000-AddConsentNoticeManagePermissionEnum.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -86,4 +87,5 @@ export const MIGRATIONS = [
   AddSecretRefPendingKvDestroy1780235895000,
   ConsentNotices1780235896000,
   AddOpenaiAssistProviderEnumValue1780235900000,
+  AddConsentNoticeManagePermissionEnum1780235901000,
 ];
