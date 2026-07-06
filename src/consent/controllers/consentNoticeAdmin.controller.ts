@@ -1,5 +1,5 @@
 import { Body, Controller, DefaultValuePipe, Get, Param, ParseIntPipe, ParseUUIDPipe, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
-import { ApiBearerAuth, ApiBody, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiBody, ApiCreatedResponse, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { ConsentAcknowledgement, ConsentNotice, CreateConsentNoticeDTO, PermissionENUM, UpdateConsentNoticeDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
@@ -23,7 +23,7 @@ export class ConsentNoticeAdminController {
   @Post()
   @ApiOperation({ summary: 'Create a consent notice', description: 'Creates a new DRAFT consent notice. Requires CONSENT_NOTICE_MANAGE.' })
   @ApiBody({ type: CreateConsentNoticeDTO })
-  @ApiOkResponse({ type: ConsentNotice, description: 'Notice created (DRAFT).' })
+  @ApiCreatedResponse({ type: ConsentNotice, description: 'Notice created (DRAFT).' })
   async create(@Body() body: CreateConsentNoticeDTO, @CurrentUser() user: RequestUser): Promise<ConsentNotice> {
     return this.service.create(body, user.sub);
   }
