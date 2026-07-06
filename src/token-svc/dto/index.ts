@@ -44,3 +44,4 @@ export {
 } from '@kineticflux/shared-dto/token-svc/index';
 
 export * from './system.dto.js';
+export * from './credit.dto.js';

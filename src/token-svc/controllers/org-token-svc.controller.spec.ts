@@ -15,6 +15,9 @@ import { Readable } from 'node:stream';
 import type { AxiosResponse } from 'axios';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { UsageBreakdownDimensionENUM } from '@kineticflux/shared-dto/enums/usageBreakdownDimension.enum';
+import type { CreditBalanceDTO } from '@kineticflux/shared-dto/credit/creditBalance.dto';
+import type { CreditRateCardDTO } from '@kineticflux/shared-dto/credit/creditRateCard.dto';
+import { TierKeyENUM } from '@kineticflux/shared-dto/enums/tierKey.enum';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import type { UpdateOrgBudgetConfigDTO } from '../dto/index.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
@@ -399,6 +402,62 @@ describe('OrgTokenSvcController', () => {
       const reflector = new Reflector();
       const proto = OrgTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
       const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.usageCsv);
+      expect(perms).toEqual([PermissionENUM.FLOW_READ]);
+    });
+  });
+
+  // ─── Task 17b: GET credit/balance ───────────────────────────────────────────
+
+  describe('GET credit/balance', () => {
+    it('proxies to the org-scoped token-svc credit balance endpoint', async () => {
+      const balance: CreditBalanceDTO = { grantedCredits: '10000', spentMicro: '2500000', spentCredits: '2.5', remainingCredits: '9997.5' };
+      clientMock.adminGet.mockResolvedValueOnce(balance);
+
+      const result = await controller.creditBalance(ORG);
+
+      expect(result).toBe(balance);
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/organizations/${ORG}/credit/balance`);
+    });
+
+    it('calls assertOrgKnown before proxying', async () => {
+      clientMock.adminGet.mockResolvedValueOnce({});
+      await controller.creditBalance(ORG);
+      expect(resolverMock.verifyOrgKnown).toHaveBeenCalledWith(ORG);
+    });
+
+    it('is decorated with FLOW_READ permission', () => {
+      const reflector = new Reflector();
+      const proto = OrgTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.creditBalance);
+      expect(perms).toEqual([PermissionENUM.FLOW_READ]);
+    });
+  });
+
+  // ─── Task 17b: GET credit/rate-card ─────────────────────────────────────────
+
+  describe('GET credit/rate-card', () => {
+    it('proxies to the public (non-org-scoped) token-svc rate-card endpoint', async () => {
+      const rateCard: CreditRateCardDTO = {
+        items: [{ tierKey: TierKeyENUM.FOCUS, version: '1.0', provider: 'anthropic', modelSlug: 'claude-sonnet-4-6', inPerCredit: 1000, outPerCredit: 200, cacheReadPerCredit: 4000, cacheWritePerCredit: 800 }],
+      };
+      clientMock.adminGet.mockResolvedValueOnce(rateCard);
+
+      const result = await controller.creditRateCard();
+
+      expect(result).toBe(rateCard);
+      expect(clientMock.adminGet).toHaveBeenCalledWith('/v1/credit/rate-card');
+    });
+
+    it('does NOT call assertOrgKnown — rate card is not org-scoped on token-svc', async () => {
+      clientMock.adminGet.mockResolvedValueOnce({ items: [] });
+      await controller.creditRateCard();
+      expect(resolverMock.verifyOrgKnown).not.toHaveBeenCalled();
+    });
+
+    it('is decorated with FLOW_READ permission', () => {
+      const reflector = new Reflector();
+      const proto = OrgTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.creditRateCard);
       expect(perms).toEqual([PermissionENUM.FLOW_READ]);
     });
   });

@@ -214,6 +214,34 @@ describe('dependency-graph + budget grants', () => {
   });
 });
 
+// ─── Flux Credit Core pricing grants — Task 17b ──────────────────────────────
+// FLUX_PRICING_CONFIGURE/VIEW gate the token-svc credit-pricing proxy routes
+// (peg authoring, tier-rate authoring/publish, margin readout, reconciliation).
+// These are normal platform-admin config permissions (NOT vault/crypto-class),
+// so they are NOT in PLATFORM_EXCLUDED_PERMISSIONS and DO flow to PLATFORM_ADMIN
+// (and SUPER_ADMIN via the wildcard, same as the other platform-admin grants above).
+describe('Flux Credit Core pricing grants (Task 17b)', () => {
+  it('grants FLUX_PRICING_CONFIGURE and FLUX_PRICING_VIEW to PLATFORM_ADMIN', async () => {
+    const { rpRows } = await seedAndGetGrants();
+    expect(hasGrant(rpRows, RoleENUM.PLATFORM_ADMIN, PermissionENUM.FLUX_PRICING_CONFIGURE)).toBe(true);
+    expect(hasGrant(rpRows, RoleENUM.PLATFORM_ADMIN, PermissionENUM.FLUX_PRICING_VIEW)).toBe(true);
+  });
+
+  it('grants FLUX_PRICING_CONFIGURE and FLUX_PRICING_VIEW to SUPER_ADMIN via the wildcard', async () => {
+    const { rpRows } = await seedAndGetGrants();
+    expect(hasGrant(rpRows, RoleENUM.SUPER_ADMIN, PermissionENUM.FLUX_PRICING_CONFIGURE)).toBe(true);
+    expect(hasGrant(rpRows, RoleENUM.SUPER_ADMIN, PermissionENUM.FLUX_PRICING_VIEW)).toBe(true);
+  });
+
+  it('does NOT grant FLUX_PRICING_CONFIGURE or FLUX_PRICING_VIEW to org-scoped roles', async () => {
+    const { rpRows } = await seedAndGetGrants();
+    for (const role of [RoleENUM.VIEWER, RoleENUM.MEMBER, RoleENUM.OPERATOR, RoleENUM.ADMIN, RoleENUM.OWNER]) {
+      expect(hasGrant(rpRows, role, PermissionENUM.FLUX_PRICING_CONFIGURE)).toBe(false);
+      expect(hasGrant(rpRows, role, PermissionENUM.FLUX_PRICING_VIEW)).toBe(false);
+    }
+  });
+});
+
 describe('RbacSeedService', () => {
   it('seeds the expected permission, role, and grant counts', async () => {
     const roleRepo = buildRepoMock<Role>();

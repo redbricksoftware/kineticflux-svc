@@ -230,6 +230,18 @@ const PERMISSION_DEFS: Array<{
     name: 'Manage consent notices',
     description: 'Author, publish, version, and audit platform consent/acknowledgement notices.',
   },
+  // Flux Credit Core pricing — Task 17b. Normal platform-admin config perms
+  // (NOT vault/crypto-class) — intentionally absent from PLATFORM_EXCLUDED_PERMISSIONS.
+  {
+    permissionENUM: PermissionENUM.FLUX_PRICING_CONFIGURE,
+    name: 'Configure Flux Credit Pricing',
+    description: 'Author the credit-value peg and tier rate cards, and publish a rate card once its margin readout looks right.',
+  },
+  {
+    permissionENUM: PermissionENUM.FLUX_PRICING_VIEW,
+    name: 'View Flux Credit Pricing',
+    description: 'View the credit peg, tier-rate margin readouts, and realized-margin reconciliation.',
+  },
 ];
 
 // Permissions in PLATFORM_EXCLUDED_PERMISSIONS MUST NOT be granted to
@@ -347,6 +359,8 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.AGENT_UPDATE,
     PermissionENUM.AGENT_DELETE,
     PermissionENUM.CONSENT_NOTICE_MANAGE,
+    PermissionENUM.FLUX_PRICING_CONFIGURE,
+    PermissionENUM.FLUX_PRICING_VIEW,
   ],
   [RoleENUM.SUPER_ADMIN]: Object.values(PermissionENUM).filter((p) => !PLATFORM_EXCLUDED_PERMISSIONS.has(p)),
 };

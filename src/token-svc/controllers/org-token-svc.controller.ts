@@ -6,6 +6,8 @@ import { DailyUsageRollupResponseDTO } from '@kineticflux/shared-dto/cost/usageR
 import { UsageBreakdownResponseDTO } from '@kineticflux/shared-dto/cost/usageBreakdown.dto';
 import { TopFlowsResponseDTO } from '@kineticflux/shared-dto/cost/topFlows.dto';
 import { UsageBreakdownDimensionENUM } from '@kineticflux/shared-dto/enums/usageBreakdownDimension.enum';
+import { CreditBalanceDTO } from '@kineticflux/shared-dto/credit/creditBalance.dto';
+import { CreditRateCardDTO } from '@kineticflux/shared-dto/credit/creditRateCard.dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
@@ -249,5 +251,29 @@ export class OrgTokenSvcController {
     const topN = Math.max(1, Math.min(50, Number(limit) || 5));
     const raw = await this.client.adminGet<TokenSvcTopFlowRunsResponse>(`/v1/admin/usage/${orgId}/top-flow-runs`, { from, to, limit: OVER_FETCH });
     return this.enrichment.enrich(orgId, raw, topN);
+  }
+
+  // ─── Task 17b: credit balance + public rate card ────────────────────────────
+
+  @Get('credit/balance')
+  @RequirePermissions(PermissionENUM.FLOW_READ)
+  @ApiOperation({ summary: 'Org credit balance (grants − spent, floored)' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiOkResponse({ type: CreditBalanceDTO })
+  async creditBalance(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<CreditBalanceDTO> {
+    await this.assertOrgKnown(orgId);
+    return this.client.adminGet<CreditBalanceDTO>(`/v1/organizations/${orgId}/credit/balance`);
+  }
+
+  @Get('credit/rate-card')
+  @RequirePermissions(PermissionENUM.FLOW_READ)
+  @ApiOperation({ summary: 'Published credit rate card — tokens per credit for every PUBLISHED tier/version' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiOkResponse({ type: CreditRateCardDTO })
+  async creditRateCard(): Promise<CreditRateCardDTO> {
+    // Not org-scoped on token-svc (public rate card, readable by any org member) —
+    // no assertOrgKnown; :orgId stays in the route purely for URL-shape consistency
+    // with the rest of this controller.
+    return this.client.adminGet<CreditRateCardDTO>('/v1/credit/rate-card');
   }
 }

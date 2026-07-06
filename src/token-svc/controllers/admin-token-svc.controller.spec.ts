@@ -8,6 +8,7 @@
  * org-token-svc.controller.spec.ts).
  */
 import { Test, TestingModule } from '@nestjs/testing';
+import { BadRequestException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
 import { PermissionENUM } from '@kineticflux/shared-dto';
@@ -18,6 +19,10 @@ import { AdminTokenSvcController } from './admin-token-svc.controller.js';
 import { TokenSvcClientService } from '../services/token-svc-client.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { ModelPriceRowDTO, PublicLlmDTO, PublicModelDTO, PublicModelPriceDTO } from '../dto/index.js';
+import { TierKeyENUM } from '@kineticflux/shared-dto/enums/tierKey.enum';
+import type { TierCreditRateDTO, PublishTierRateResponseDTO } from '@kineticflux/shared-dto/credit/tierCreditRate.dto';
+import type { MarginReadoutDTO } from '@kineticflux/shared-dto/credit/marginReadout.dto';
+import type { CreditReconciliationRowDTO } from '@kineticflux/shared-dto/credit/creditReconciliation.dto';
 
 describe('AdminTokenSvcController — catalog routes', () => {
   let controller: AdminTokenSvcController;
@@ -172,6 +177,207 @@ describe('AdminTokenSvcController — catalog routes', () => {
       const result = await controller.modelPriceHistory('model-1');
 
       expect(result).toEqual({ items: [], nextCursor: 'cursor-abc' });
+    });
+  });
+
+  // ─── Task 17b: POST admin/token-svc/credit/peg ─────────────────────────────
+
+  describe('POST credit/peg', () => {
+    it('forwards the body untouched and returns the created peg row', async () => {
+      const body = { creditValueMicroCents: '990000', effectiveFrom: '2026-07-01T00:00:00.000Z', createdBy: 'ops' };
+      const row = { id: 'peg-1', creditValueMicroCents: '990000', effectiveFrom: '2026-07-01T00:00:00.000Z', createdBy: 'ops', createdAt: '2026-07-06T00:00:00.000Z' };
+      clientMock.adminPost.mockResolvedValueOnce(row);
+
+      const result = await controller.setCreditPeg(body);
+
+      expect(result).toBe(row);
+      expect(clientMock.adminPost).toHaveBeenCalledWith('/v1/admin/credit/peg', body);
+    });
+
+    it('is decorated with FLUX_PRICING_CONFIGURE permission', () => {
+      const reflector = new Reflector();
+      const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.setCreditPeg);
+      expect(perms).toEqual([PermissionENUM.FLUX_PRICING_CONFIGURE]);
+    });
+  });
+
+  // ─── Task 17b: GET admin/token-svc/credit/peg ──────────────────────────────
+
+  describe('GET credit/peg', () => {
+    it('proxies to the currently-effective peg endpoint', async () => {
+      clientMock.adminGet.mockResolvedValueOnce({ creditValueMicroCents: '990000' });
+
+      const result = await controller.getCreditPeg();
+
+      expect(result).toEqual({ creditValueMicroCents: '990000' });
+      expect(clientMock.adminGet).toHaveBeenCalledWith('/v1/admin/credit/peg');
+    });
+
+    it('is decorated with FLUX_PRICING_VIEW permission', () => {
+      const reflector = new Reflector();
+      const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.getCreditPeg);
+      expect(perms).toEqual([PermissionENUM.FLUX_PRICING_VIEW]);
+    });
+  });
+
+  // ─── Task 17b: POST admin/token-svc/credit/tier-rates ──────────────────────
+
+  describe('POST credit/tier-rates', () => {
+    const draftRate: TierCreditRateDTO = {
+      id: 'rate-1',
+      tierKey: TierKeyENUM.FOCUS,
+      version: '1.0',
+      status: 'DRAFT',
+      provider: 'anthropic',
+      modelSlug: 'claude-sonnet-4-6',
+      inPerCredit: 1000,
+      outPerCredit: 200,
+      cacheReadPerCredit: 4000,
+      cacheWritePerCredit: 800,
+      marginTargetBps: 3000,
+      marginFloorBps: 1500,
+      computedBlendedMarginBps: null,
+      modelPriceIdAtPublish: null,
+      notifyTenants: false,
+      rateChangeNote: null,
+      publishedAt: null,
+      publishedBy: null,
+      createdAt: '2026-07-06T00:00:00.000Z',
+    };
+
+    it('forwards the body untouched and returns the created draft rate', async () => {
+      const body = { tierKey: TierKeyENUM.FOCUS, version: '1.0', provider: 'anthropic', modelSlug: 'claude-sonnet-4-6', inPerCredit: 1000, outPerCredit: 200, cacheReadPerCredit: 4000, cacheWritePerCredit: 800 };
+      clientMock.adminPost.mockResolvedValueOnce(draftRate);
+
+      const result = await controller.createTierRate(body);
+
+      expect(result).toBe(draftRate);
+      expect(clientMock.adminPost).toHaveBeenCalledWith('/v1/admin/credit/tier-rates', body);
+    });
+
+    it('is decorated with FLUX_PRICING_CONFIGURE permission', () => {
+      const reflector = new Reflector();
+      const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.createTierRate);
+      expect(perms).toEqual([PermissionENUM.FLUX_PRICING_CONFIGURE]);
+    });
+  });
+
+  // ─── Task 17b: POST admin/token-svc/credit/tier-rates/:id/publish ──────────
+
+  describe('POST credit/tier-rates/:id/publish', () => {
+    it('forwards the body untouched and returns { rate, marginReadout }', async () => {
+      const body = { publishedBy: 'ops@kineticflux.com' };
+      const response: PublishTierRateResponseDTO = {
+        rate: {
+          id: 'rate-1',
+          tierKey: TierKeyENUM.FOCUS,
+          version: '1.0',
+          status: 'PUBLISHED',
+          provider: 'anthropic',
+          modelSlug: 'claude-sonnet-4-6',
+          inPerCredit: 1000,
+          outPerCredit: 200,
+          cacheReadPerCredit: 4000,
+          cacheWritePerCredit: 800,
+          marginTargetBps: 3000,
+          marginFloorBps: 1500,
+          computedBlendedMarginBps: 3200,
+          modelPriceIdAtPublish: 'price-1',
+          notifyTenants: false,
+          rateChangeNote: null,
+          publishedAt: '2026-07-06T00:00:00.000Z',
+          publishedBy: 'ops@kineticflux.com',
+          createdAt: '2026-07-05T00:00:00.000Z',
+        },
+        marginReadout: {
+          costPerCreditMicroCents: { input: 100, output: 500, cacheRead: 10, cacheWrite: 200 },
+          perTypeMarginBps: { input: 3000, output: 3200, cacheRead: 2900, cacheWrite: 3100 },
+          blendedMarginBps: 3200,
+          hasPrice: true,
+        },
+      };
+      clientMock.adminPost.mockResolvedValueOnce(response);
+
+      const result = await controller.publishTierRate('rate-1', body);
+
+      expect(result).toBe(response);
+      expect(clientMock.adminPost).toHaveBeenCalledWith('/v1/admin/credit/tier-rates/rate-1/publish', body);
+    });
+
+    it('is decorated with FLUX_PRICING_CONFIGURE permission', () => {
+      const reflector = new Reflector();
+      const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.publishTierRate);
+      expect(perms).toEqual([PermissionENUM.FLUX_PRICING_CONFIGURE]);
+    });
+  });
+
+  // ─── Task 17b: GET admin/token-svc/credit/tier-rates/:id/margin-readout ────
+
+  describe('GET credit/tier-rates/:id/margin-readout', () => {
+    it('proxies to the margin-readout endpoint for the given tier rate id', async () => {
+      const readout: MarginReadoutDTO = {
+        costPerCreditMicroCents: { input: 100, output: 500, cacheRead: 10, cacheWrite: 200 },
+        perTypeMarginBps: { input: 3000, output: 3200, cacheRead: 2900, cacheWrite: 3100 },
+        blendedMarginBps: 3200,
+        hasPrice: true,
+      };
+      clientMock.adminGet.mockResolvedValueOnce(readout);
+
+      const result = await controller.tierRateMarginReadout('rate-1');
+
+      expect(result).toBe(readout);
+      expect(clientMock.adminGet).toHaveBeenCalledWith('/v1/admin/credit/tier-rates/rate-1/margin-readout');
+    });
+
+    it('is decorated with FLUX_PRICING_VIEW permission', () => {
+      const reflector = new Reflector();
+      const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.tierRateMarginReadout);
+      expect(perms).toEqual([PermissionENUM.FLUX_PRICING_VIEW]);
+    });
+  });
+
+  // ─── Task 17b: GET admin/token-svc/credit/reconciliation ───────────────────
+
+  describe('GET credit/reconciliation', () => {
+    const rows: CreditReconciliationRowDTO[] = [{ key: 'FOCUS', creditsMicro: '1000000', costCents: '500', revenueMicroCents: '990000', realizedMarginBps: 3200 }];
+
+    it('forwards orgId/from/to/groupBy as query params', async () => {
+      clientMock.adminGet.mockResolvedValueOnce(rows);
+
+      const result = await controller.creditReconciliation('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', '2026-06-01T00:00:00.000Z', '2026-07-01T00:00:00.000Z', 'tier');
+
+      expect(result).toBe(rows);
+      expect(clientMock.adminGet).toHaveBeenCalledWith('/v1/admin/credit/reconciliation', { orgId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', from: '2026-06-01T00:00:00.000Z', to: '2026-07-01T00:00:00.000Z', groupBy: 'tier' });
+    });
+
+    it('allows all query params to be omitted', async () => {
+      clientMock.adminGet.mockResolvedValueOnce(rows);
+
+      await controller.creditReconciliation(undefined, undefined, undefined, undefined);
+
+      expect(clientMock.adminGet).toHaveBeenCalledWith('/v1/admin/credit/reconciliation', { orgId: undefined, from: undefined, to: undefined, groupBy: undefined });
+    });
+
+    it('throws BadRequestException when from is not a valid ISO date — does not proxy', async () => {
+      await expect(controller.creditReconciliation(undefined, 'not-a-date', undefined, undefined)).rejects.toBeInstanceOf(BadRequestException);
+      expect(clientMock.adminGet).not.toHaveBeenCalled();
+    });
+
+    it('throws BadRequestException when to is not a valid ISO date — does not proxy', async () => {
+      await expect(controller.creditReconciliation(undefined, undefined, 'not-a-date', undefined)).rejects.toBeInstanceOf(BadRequestException);
+      expect(clientMock.adminGet).not.toHaveBeenCalled();
+    });
+
+    it('is decorated with FLUX_PRICING_VIEW permission', () => {
+      const reflector = new Reflector();
+      const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.creditReconciliation);
+      expect(perms).toEqual([PermissionENUM.FLUX_PRICING_VIEW]);
     });
   });
 });

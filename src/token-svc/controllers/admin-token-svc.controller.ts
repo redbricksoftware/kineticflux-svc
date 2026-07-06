@@ -3,6 +3,9 @@ import { ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentRe
 import { ConfigService } from '@nestjs/config';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import type { Response } from 'express';
+import { TierCreditRateDTO, PublishTierRateResponseDTO } from '@kineticflux/shared-dto/credit/tierCreditRate.dto';
+import { MarginReadoutDTO } from '@kineticflux/shared-dto/credit/marginReadout.dto';
+import { CreditReconciliationRowDTO } from '@kineticflux/shared-dto/credit/creditReconciliation.dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
@@ -14,6 +17,8 @@ import {
   CreateModelDTO,
   CreateOrgApiKeyDTO,
   CreateOrgDTO,
+  CreditPegCurrentDTO,
+  CreditPegRowDTO,
   LlmRowDTO,
   ModelPriceRowDTO,
   ModelRowDTO,
@@ -29,6 +34,20 @@ import {
   UpdateOrgDTO,
   UpdateOrgWebhooksDTO,
 } from '../dto/index.js';
+
+/**
+ * Task 17b — mirrors org-token-svc.controller.ts's ISO-date guard for the
+ * reconciliation route's optional from/to. Duplicated (rather than imported
+ * from the sibling controller) because that helper is file-private there and
+ * importing across controller files would create an unwanted coupling.
+ */
+const ISO_DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d{1,3})?)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d))?$/;
+
+function assertIsoDate(value: string, paramName: string): void {
+  if (!ISO_DATE_RE.test(value)) {
+    throw new BadRequestException(`${paramName} must be an ISO-8601 date (YYYY-MM-DD) or datetime`);
+  }
+}
 
 /**
  * Admin proxy routes — gated by PLATFORM_ADMIN. Routes added by Plan 3 batch A.
@@ -329,5 +348,68 @@ export class AdminTokenSvcController {
 
     // Node Readable (axios responseType: 'stream') → express response.
     upstream.data.pipe(res);
+  }
+
+  // ─── Task 17b: credit pricing — peg / tier-rate authoring / publish / margin readout / reconciliation ───
+
+  @Post('credit/peg')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionENUM.FLUX_PRICING_CONFIGURE)
+  @ApiOperation({ summary: 'Set a new effective-dated credit peg (append-only — never updates an existing row)' })
+  @ApiCreatedResponse({ type: CreditPegRowDTO })
+  async setCreditPeg(@Body() body: Record<string, unknown>): Promise<CreditPegRowDTO> {
+    // Thin passthrough: token-svc's SetPegDTO validates the body shape — this proxy
+    // does not duplicate that validation.
+    return this.client.adminPost<CreditPegRowDTO>('/v1/admin/credit/peg', body);
+  }
+
+  @Get('credit/peg')
+  @RequirePermissions(PermissionENUM.FLUX_PRICING_VIEW)
+  @ApiOperation({ summary: 'Currently-effective credit peg' })
+  @ApiOkResponse({ type: CreditPegCurrentDTO })
+  async getCreditPeg(): Promise<CreditPegCurrentDTO> {
+    return this.client.adminGet<CreditPegCurrentDTO>('/v1/admin/credit/peg');
+  }
+
+  @Post('credit/tier-rates')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionENUM.FLUX_PRICING_CONFIGURE)
+  @ApiOperation({ summary: 'Create a DRAFT tier rate card' })
+  @ApiCreatedResponse({ type: TierCreditRateDTO })
+  async createTierRate(@Body() body: Record<string, unknown>): Promise<TierCreditRateDTO> {
+    return this.client.adminPost<TierCreditRateDTO>('/v1/admin/credit/tier-rates', body);
+  }
+
+  @Post('credit/tier-rates/:id/publish')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionENUM.FLUX_PRICING_CONFIGURE)
+  @ApiOperation({ summary: 'Publish a DRAFT tier rate card — snapshots the blended margin + model price id (immutable thereafter)' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiCreatedResponse({ type: PublishTierRateResponseDTO })
+  async publishTierRate(@Param('id', ParseUUIDPipe) id: string, @Body() body: Record<string, unknown>): Promise<PublishTierRateResponseDTO> {
+    return this.client.adminPost<PublishTierRateResponseDTO>(`/v1/admin/credit/tier-rates/${id}/publish`, body);
+  }
+
+  @Get('credit/tier-rates/:id/margin-readout')
+  @RequirePermissions(PermissionENUM.FLUX_PRICING_VIEW)
+  @ApiOperation({ summary: 'Margin readout for a tier rate card (works both pre- and post-publish)' })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiOkResponse({ type: MarginReadoutDTO })
+  async tierRateMarginReadout(@Param('id', ParseUUIDPipe) id: string): Promise<MarginReadoutDTO> {
+    return this.client.adminGet<MarginReadoutDTO>(`/v1/admin/credit/tier-rates/${id}/margin-readout`);
+  }
+
+  @Get('credit/reconciliation')
+  @RequirePermissions(PermissionENUM.FLUX_PRICING_VIEW)
+  @ApiOperation({ summary: 'Realized-margin reconciliation: revenue (credits at peg) vs. actual provider cost, optionally grouped' })
+  @ApiQuery({ name: 'orgId', required: false, type: String, format: 'uuid' })
+  @ApiQuery({ name: 'from', required: false, type: String, description: 'ISO-8601 lower bound (inclusive)' })
+  @ApiQuery({ name: 'to', required: false, type: String, description: 'ISO-8601 upper bound (exclusive)' })
+  @ApiQuery({ name: 'groupBy', required: false, enum: ['tier', 'org', 'period'] })
+  @ApiOkResponse({ type: [CreditReconciliationRowDTO] })
+  async creditReconciliation(@Query('orgId', new ParseUUIDPipe({ optional: true })) orgId?: string, @Query('from') from?: string, @Query('to') to?: string, @Query('groupBy') groupBy?: string): Promise<CreditReconciliationRowDTO[]> {
+    if (from) assertIsoDate(from, 'from');
+    if (to) assertIsoDate(to, 'to');
+    return this.client.adminGet<CreditReconciliationRowDTO[]>('/v1/admin/credit/reconciliation', { orgId, from, to, groupBy });
   }
 }
