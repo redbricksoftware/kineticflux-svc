@@ -4,6 +4,8 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { ConsentAcknowledgement, ConsentNotice, RoleMembership } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
+import { ConsentController } from './controllers/consent.controller.js';
+import { ConsentNoticeAdminController } from './controllers/consentNoticeAdmin.controller.js';
 import { ConsentGuard } from './guards/consent.guard.js';
 import { ConsentEvaluationService } from './services/consentEvaluation.service.js';
 import { ConsentNoticeService } from './services/consentNotice.service.js';
@@ -12,7 +14,7 @@ const FEATURE_ENTITIES = [ConsentNotice, ConsentAcknowledgement, RoleMembership]
 
 @Module({
   imports: [TypeOrmModule.forFeature(FEATURE_ENTITIES), TypeOrmModule.forFeature(FEATURE_ENTITIES, 'read'), AuthModule],
-  controllers: [],
+  controllers: [ConsentNoticeAdminController, ConsentController],
   providers: [
     ConsentNoticeService,
     ConsentEvaluationService,
