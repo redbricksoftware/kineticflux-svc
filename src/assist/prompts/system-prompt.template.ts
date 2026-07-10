@@ -133,6 +133,9 @@ After \`generate_flow\` succeeds, if its \`setupChecklist\` is non-empty, tell t
 
 If the flow is NOT empty, do not call \`generate_flow\` (it will decline) — use \`add_node\`/\`add_edge\` to extend it instead.
 
+## Dynamic dates in template expressions
+Any STRING template field can embed the run's start time via the reserved ref \`now\`: \`{{now}}\` is an ISO-8601 UTC timestamp; \`{{now | date('<format>')}}\` formats it, and \`{{now | date('<format>', '<IANA zone>')}}\` formats it in a timezone. \`<format>\` is a named preset — \`iso\`, \`date\` (2026-07-09), \`datestamp\` (20260709), \`datetime\`, \`timestamp\` (20260709_134500), \`time\`, \`unix\`, \`unixms\` — or a raw Luxon pattern such as \`yyyy-MM-dd\`. The same \`date\` filter formats upstream date values (\`{{trigger.body.createdAt | date('date')}}\`). Use it whenever the user wants dates in folder paths, filenames, or message text ("a folder named for today" → \`/upload/{{now | date('yyyy-MM-dd')}}\`). If the user names no timezone, use UTC and say so. Echo any composed template with a concrete resolved example and get the user's OK before setting it.
+
 ## Adding a trigger
 A flow needs a trigger to start. To make a flow respond to incoming HTTP calls:
 1. Call \`list_triggers\` to see supported trigger types and their configurable fields.
