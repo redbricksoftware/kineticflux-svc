@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
-import { TEMPLATE_ARCHIVED, TEMPLATE_CREATED, TEMPLATE_DELETED, TEMPLATE_UNARCHIVED, TEMPLATE_UPDATED, type TemplateMutationPayload } from '../events/template.events.js';
+import { TEMPLATE_ARCHIVED, TEMPLATE_COMMUNITY_PUBLISHED, TEMPLATE_CREATED, TEMPLATE_DELETED, TEMPLATE_UNARCHIVED, TEMPLATE_UPDATED, type CommunityTemplatePublishedPayload, type TemplateMutationPayload } from '../events/template.events.js';
+import { CommunityTemplateScanService } from '../services/communityTemplateScan.service.js';
 
 /**
  * Stub event controller for template mutations.
@@ -14,6 +15,18 @@ import { TEMPLATE_ARCHIVED, TEMPLATE_CREATED, TEMPLATE_DELETED, TEMPLATE_UNARCHI
 @Injectable()
 export class TemplateEventsController {
   private readonly logger = new Logger(TemplateEventsController.name);
+
+  constructor(private readonly scanService: CommunityTemplateScanService) {}
+
+  /**
+   * Community-template moderation trigger (spec §4.2): a template lands in
+   * SCANNING (or pendingReviewStatus=SCANNING for an update) at publish time
+   * and this handler runs the scan pipeline in-process. `scan()` never throws.
+   */
+  @OnEvent(TEMPLATE_COMMUNITY_PUBLISHED)
+  async handleCommunityPublished(payload: CommunityTemplatePublishedPayload): Promise<void> {
+    await this.scanService.scan(payload.templateId);
+  }
 
   @OnEvent(TEMPLATE_CREATED)
   onCreated(payload: TemplateMutationPayload): void {

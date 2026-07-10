@@ -12,6 +12,24 @@ export const TEMPLATE_DELETED = 'template.deleted';
 export const TEMPLATE_PLATFORM_INGESTED_FROM_ORG = 'template.platform_ingested_from_org';
 export const TEMPLATE_TEST_RUN_STARTED = 'template.test_run_started';
 
+// ----- COMMUNITY scope events (spec 2026-07-04-community-templates-design.md) -----
+export const TEMPLATE_COMMUNITY_PUBLISHED = 'template.community_published';
+export const TEMPLATE_SCAN_COMPLETED = 'template.scan_completed';
+export const TEMPLATE_APPROVED = 'template.approved';
+export const TEMPLATE_REJECTED = 'template.rejected';
+export const TEMPLATE_SUSPENDED = 'template.suspended';
+export const TEMPLATE_REINSTATED = 'template.reinstated';
+export const TEMPLATE_REPORTED = 'template.reported';
+export const TEMPLATE_RATED = 'template.rated';
+export const TEMPLATE_INSTALLED = 'template.installed';
+
+export interface CommunityTemplatePublishedPayload {
+  templateId: string;
+  organizationId: string;
+  /** INITIAL = first publish (primary graph); UPDATE = staged pending graph. */
+  mode: 'INITIAL' | 'UPDATE';
+}
+
 export interface TemplateTestRunStartedPayload {
   templateId: string;
   runId: string;

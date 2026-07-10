@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ScheduleModule } from '@nestjs/schedule';
 import { Category, Flow, FlowRun, FlowVersion, Template, TemplateRating, TemplateReport } from '@kineticflux/shared-dto';
+import { AssistConfigModule } from '../assist-config/assist-config.module.js';
 import { AuthModule } from '../auth/auth.module.js';
 import { RunsModule } from '../runs/runs.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
@@ -9,6 +10,8 @@ import { OrgTemplateController } from './controllers/orgTemplate.controller.js';
 import { PlatformTemplateController } from './controllers/platformTemplate.controller.js';
 import { PlatformTemplateReadController } from './controllers/platformTemplateRead.controller.js';
 import { TemplateTestRunController } from './controllers/templateTestRun.controller.js';
+import { CommunityTemplateLlmScreen } from './services/communityTemplateLlmScreen.service.js';
+import { CommunityTemplateScanService } from './services/communityTemplateScan.service.js';
 import { TemplateService } from './services/template.service.js';
 import { TemplateTestRunService } from './services/templateTestRun.service.js';
 import { TemplateEventsController } from './eventControllers/template.events.controller.js';
@@ -16,9 +19,9 @@ import { TemplateEventsController } from './eventControllers/template.events.con
 const ENTITIES = [Template, TemplateReport, TemplateRating, Category, Flow, FlowVersion, FlowRun];
 
 @Module({
-  imports: [TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), ScheduleModule.forRoot(), AuthModule, RunsModule],
+  imports: [TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), ScheduleModule.forRoot(), AuthModule, RunsModule, AssistConfigModule],
   controllers: [PlatformTemplateController, PlatformTemplateReadController, OrgTemplateController, TemplateTestRunController],
-  providers: [TemplateService, TemplateTestRunService, KFEventEmitterV2, TemplateEventsController],
+  providers: [TemplateService, TemplateTestRunService, KFEventEmitterV2, TemplateEventsController, CommunityTemplateLlmScreen, CommunityTemplateScanService],
   exports: [TemplateService, TemplateTestRunService],
 })
 export class TemplatesModule {}
