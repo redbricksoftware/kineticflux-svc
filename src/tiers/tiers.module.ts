@@ -7,11 +7,12 @@ import { OrgTierConfigController } from './controllers/orgTierConfig.controller.
 import { TierOrgConfigService } from './services/tier-org-config.service.js';
 import { ProviderAllowlistService } from './services/provider-allowlist.service.js';
 import { PlatformLlmCredentialService } from './services/platform-llm-credential.service.js';
+import { TierResolutionService } from './services/tier-resolution.service.js';
 
 @Module({
   imports: [TypeOrmModule.forFeature([TierOrgConfig, Organization]), TypeOrmModule.forFeature([TierOrgConfig, Organization], 'read'), TokenSvcModule],
-  providers: [TierOrgConfigService, ProviderAllowlistService, PlatformLlmCredentialService, KFEventEmitterV2],
+  providers: [TierOrgConfigService, ProviderAllowlistService, PlatformLlmCredentialService, TierResolutionService, KFEventEmitterV2],
   controllers: [OrgTierConfigController],
-  exports: [TierOrgConfigService, ProviderAllowlistService, PlatformLlmCredentialService],
+  exports: [TierOrgConfigService, ProviderAllowlistService, PlatformLlmCredentialService, TierResolutionService],
 })
 export class TiersModule {}

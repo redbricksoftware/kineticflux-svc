@@ -20,6 +20,8 @@ import type { Readable } from 'node:stream';
 import type { PostAdminUsageDTO } from '../dto/index.js';
 import type { PostConnectorUsageDTO } from '@kineticflux/shared-dto/token-svc/postConnectorUsage.dto';
 import type { CrossOrgCostSummaryDTO } from '@kineticflux/shared-dto/cost/platformCostUsage.dto';
+import type { TierRoutingViewDTO } from '@kineticflux/shared-dto/tiers/tierRouting.dto';
+import type { ModelCapabilityDTO } from '@kineticflux/shared-dto/tiers/modelCapability.dto';
 
 export interface RecordUsageAdminResponse {
   id: string;
@@ -145,6 +147,27 @@ export class TokenSvcClientService implements OnModuleDestroy {
       asOf: asOf?.toISOString(),
       ...(cursor ? { cursor } : {}),
     });
+  }
+
+  /**
+   * The PUBLISHED tier-routing view (latest, or a pinned version). token-svc's
+   * `TierReadController` 404s when no PUBLISHED version resolves, which `run()`
+   * would otherwise surface as a generic NotFoundException; translate that one
+   * case to `null` here (same catch-and-sentinel idiom as
+   * `OrgKeyResolverService.verifyOrgKnown`) so `TierResolutionService` can throw
+   * its own richer `TierNotPublishedError` instead of the bare upstream 404.
+   */
+  async resolveTierRouting(tierKey: string, versionPin?: string): Promise<TierRoutingViewDTO | null> {
+    try {
+      return await this.adminGet<TierRoutingViewDTO>(`/v1/tier-routing/${tierKey}/resolve`, versionPin ? { versionPin } : undefined);
+    } catch (err) {
+      if (err instanceof NotFoundException) return null;
+      throw err;
+    }
+  }
+
+  resolveModelCapabilities(provider: string, modelSlug: string): Promise<ModelCapabilityDTO> {
+    return this.adminGet<ModelCapabilityDTO>('/v1/catalog/models/capabilities', { provider, modelSlug });
   }
 
   orgGet<T = unknown>(path: string, orgKey: string, params?: Record<string, unknown>): Promise<T> {
