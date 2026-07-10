@@ -1,11 +1,13 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Category, CreateTemplateDTO, Flow, FlowEdge, FlowNode, FlowVersion, PatchTemplateDTO, PermissionENUM, RoleENUM, Template, TemplateScopeENUM, TemplateStatusENUM, UpdateTemplateDTO } from '@kineticflux/shared-dto';
-import { DataSource, OptimisticLockVersionMismatchError, QueryFailedError, Repository, In } from 'typeorm';
+import { DataSource, OptimisticLockVersionMismatchError, Repository, In } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TEMPLATE_ARCHIVED, TEMPLATE_CREATED, TEMPLATE_DELETED, TEMPLATE_PLATFORM_INGESTED_FROM_ORG, TEMPLATE_UNARCHIVED, TEMPLATE_UPDATED } from '../events/template.events.js';
 import { applyBlanking } from './templateBlanking.js';
 import { canEditTemplate } from './templatePermissions.js';
+import { loadOrgFlowGraph } from './templateGraphSource.js';
+import { rethrowIfNameCollision } from './templateNameCollision.js';
 
 // ─── Caller interface ──────────────────────────────────────────────────────────
 
@@ -24,10 +26,6 @@ export interface ListTemplatesArgs {
   createdByMe?: boolean;
   includeArchived?: boolean;
 }
-
-// ─── Unique-constraint key used in migration ──────────────────────────────────
-
-const UQ_NAME_SCOPE = 'uq_template_name_per_scope';
 
 @Injectable()
 export class TemplateService {
@@ -225,9 +223,19 @@ export class TemplateService {
       }
     }
 
-    // Load source flow
-    const flow = await this._loadSourceFlow(dto.sourceFlowId, dto.scope === TemplateScopeENUM.ORG ? dto.organizationId : undefined, caller);
-    const graph = await this._loadPublishedGraph(flow);
+    // Load source flow. ORG-scope templates use the shared org-scoped
+    // loader (community-templates Task 6 extraction); PLATFORM-scope keeps
+    // the cross-org lookup + caller-membership check below.
+    let flow: Flow;
+    let graph: { nodes: FlowNode[]; edges: FlowEdge[] };
+    if (dto.scope === TemplateScopeENUM.ORG) {
+      const loaded = await loadOrgFlowGraph(this.flowRead, this.flowVersionRead, dto.sourceFlowId, dto.organizationId!);
+      flow = loaded.flow;
+      graph = { nodes: loaded.nodes, edges: loaded.edges };
+    } else {
+      flow = await this._loadSourceFlow(dto.sourceFlowId, caller);
+      graph = await this._loadPublishedGraph(flow);
+    }
 
     // Apply blanking
     const nodes = applyBlanking(graph.nodes ?? [], dto.blankedFields ?? []);
@@ -255,7 +263,7 @@ export class TemplateService {
       try {
         return await em.save(Template, template);
       } catch (err) {
-        this._rethrowIfNameCollision(err);
+        rethrowIfNameCollision(err);
         throw err;
       }
     });
@@ -297,9 +305,19 @@ export class TemplateService {
     const template = await this._loadAndCheckEditable(templateId, caller);
     this._assertLockVersion(template, dto.lockVersion);
 
-    // Load source flow
-    const flow = await this._loadSourceFlow(dto.sourceFlowId!, template.scope === TemplateScopeENUM.ORG ? (template.organizationId ?? undefined) : undefined, caller);
-    const graph = await this._loadPublishedGraph(flow);
+    // Load source flow. ORG-scope templates use the shared org-scoped loader
+    // (community-templates Task 6 extraction); PLATFORM-scope keeps the
+    // cross-org lookup + caller-membership check below.
+    let flow: Flow;
+    let graph: { nodes: FlowNode[]; edges: FlowEdge[] };
+    if (template.scope === TemplateScopeENUM.ORG) {
+      const loaded = await loadOrgFlowGraph(this.flowRead, this.flowVersionRead, dto.sourceFlowId!, template.organizationId!);
+      flow = loaded.flow;
+      graph = { nodes: loaded.nodes, edges: loaded.edges };
+    } else {
+      flow = await this._loadSourceFlow(dto.sourceFlowId!, caller);
+      graph = await this._loadPublishedGraph(flow);
+    }
 
     const nodes = applyBlanking(graph.nodes ?? [], dto.blankedFields ?? []);
     const edges = graph.edges ?? [];
@@ -423,7 +441,7 @@ export class TemplateService {
     try {
       await this.templateWrite.save(template);
     } catch (err) {
-      this._rethrowIfNameCollision(err);
+      rethrowIfNameCollision(err);
       throw err;
     }
 
@@ -540,31 +558,20 @@ export class TemplateService {
   }
 
   /**
-   * Load a flow by id and authorize the caller against its owning org.
+   * Load a PLATFORM-scope source flow and authorize the caller against its
+   * owning org. (The ORG-scope equivalent lives in the shared
+   * `loadOrgFlowGraph` helper — community-templates Task 6 extraction — and
+   * is called directly by `create`/`updateFromSource` for that path.)
    *
-   * - For ORG-scoped templates, the source flow MUST belong to the same org
-   *   as the template (returns 404 on mismatch — preserves existence parity).
-   * - For PLATFORM-scoped templates (orgId === undefined), the caller MUST
-   *   be a member of the source flow's org. PLATFORM_ADMIN does NOT bypass
-   *   this check — the goal is to prevent a platform admin from silently
-   *   ingesting an org's flow data into a globally-visible template row
-   *   without that org having any record of an admin presence.
+   * The caller MUST be a member of the source flow's org. PLATFORM_ADMIN
+   * does NOT bypass this check — the goal is to prevent a platform admin
+   * from silently ingesting an org's flow data into a globally-visible
+   * template row without that org having any record of an admin presence.
    *
    * Both authorization failures return 404 (not 403) to avoid leaking flow
    * existence to non-members.
    */
-  private async _loadSourceFlow(sourceFlowId: string, orgId: string | undefined, caller: TemplateCaller): Promise<Flow> {
-    if (orgId !== undefined) {
-      // ORG-scoped template: scope the lookup itself, so the MissingOrgFilter
-      // guard sees an organizationId predicate and a cross-org row never
-      // reaches application code in the first place. A miss collapses both
-      // "wrong org" and "no such flow" into the same 404.
-      const flow = await this.flowRead.findOne({ where: { flowId: sourceFlowId, organizationId: orgId } });
-      if (!flow) {
-        throw new NotFoundException(`Source flow ${sourceFlowId} not found`);
-      }
-      return flow;
-    }
+  private async _loadSourceFlow(sourceFlowId: string, caller: TemplateCaller): Promise<Flow> {
     // PLATFORM-scoped template: the lookup is intentionally cross-org so we
     // can read the flow's owning org and then verify the caller is a member.
     // The `@cross-org:` marker opts this query out of the MissingOrgFilter
@@ -649,13 +656,7 @@ export class TemplateService {
         lastUpdatedByUserId: fresh!.updatedBy,
       });
     }
-    this._rethrowIfNameCollision(err);
+    rethrowIfNameCollision(err);
     throw err;
-  }
-
-  private _rethrowIfNameCollision(err: unknown): void {
-    if (err instanceof QueryFailedError && err.message.includes(UQ_NAME_SCOPE)) {
-      throw new ConflictException('Template name already exists in this scope');
-    }
   }
 }
