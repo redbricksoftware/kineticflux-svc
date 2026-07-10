@@ -6,11 +6,12 @@ import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { OrgTierConfigController } from './controllers/orgTierConfig.controller.js';
 import { TierOrgConfigService } from './services/tier-org-config.service.js';
 import { ProviderAllowlistService } from './services/provider-allowlist.service.js';
+import { PlatformLlmCredentialService } from './services/platform-llm-credential.service.js';
 
 @Module({
   imports: [TypeOrmModule.forFeature([TierOrgConfig, Organization]), TypeOrmModule.forFeature([TierOrgConfig, Organization], 'read'), TokenSvcModule],
-  providers: [TierOrgConfigService, ProviderAllowlistService, KFEventEmitterV2],
+  providers: [TierOrgConfigService, ProviderAllowlistService, PlatformLlmCredentialService, KFEventEmitterV2],
   controllers: [OrgTierConfigController],
-  exports: [TierOrgConfigService, ProviderAllowlistService],
+  exports: [TierOrgConfigService, ProviderAllowlistService, PlatformLlmCredentialService],
 })
 export class TiersModule {}
