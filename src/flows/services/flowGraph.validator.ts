@@ -3,6 +3,7 @@ import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { COMPONENT_NODE_TYPE, type ComponentManifestDTO, type ComponentNodeData, DataMapperConfigDTO, FlowGraph, type InputDefinitionDTO, InputTypeENUM, SecretRef, type SecretRefRow, ValidationError } from '@kineticflux/shared-dto';
 import { parseTemplate } from '@kineticflux/shared-dto/template-expressions/parser';
 import type { RefSegment } from '@kineticflux/shared-dto/template-expressions/grammar';
+import { RESERVED_NOW_REF } from '@kineticflux/shared-dto/template-expressions/date-presets';
 import { plainToInstance } from 'class-transformer';
 import { validateSync, type ValidationError as ClassValidationError } from 'class-validator';
 import { EntityManager, In } from 'typeorm';
@@ -67,6 +68,12 @@ export class FlowGraphValidator {
 
     const componentNodeIds = new Set<string>();
     for (const node of graph.nodes) {
+      // `now` is reserved for the date/time template token (RESERVED_NOW_REF)
+      // — no vertex, of any node type, may claim it as an id. Mirrors the
+      // runner engine's Graph constructor check (src/engine/graph.ts).
+      if (node.id === RESERVED_NOW_REF) {
+        errors.push({ code: 'RESERVED_NODE_ID', nodeId: node.id });
+      }
       if (node.type !== COMPONENT_NODE_TYPE) {
         errors.push({
           code: 'UNKNOWN_COMPONENT_ID',
@@ -252,6 +259,13 @@ export class FlowGraphValidator {
               continue;
             }
 
+            continue;
+          }
+
+          // `now` reserved date/time token — always valid at save time: the
+          // parser already rejects `now.<path>` and enforces date-filter arg
+          // counts; zone validity is a runtime concern (INVALID_TIMEZONE).
+          if (ref.nodeId === RESERVED_NOW_REF) {
             continue;
           }
 

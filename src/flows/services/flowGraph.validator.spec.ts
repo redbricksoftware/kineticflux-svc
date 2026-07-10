@@ -1412,3 +1412,48 @@ describe('FlowGraphValidator — sanitizeForTemplate', () => {
     expect(errors).toEqual([]);
   });
 });
+
+// ─── Reserved `now` date/time template token (date/time token feature, Task 7) ────
+
+describe('FlowGraphValidator — validateTemplates — reserved now token', () => {
+  const v = new FlowGraphValidator(MANIFESTS);
+
+  it('accepts {{now}} without a node-ref error', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('n1', 'test.full', { sReq: 'x', sOpt: 'report_{{now}}.csv' })];
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(errs.filter((e) => e.code === 'TEMPLATE_UNKNOWN_NODE_REF')).toEqual([]);
+  });
+
+  it('accepts {{now | date(...)}} with preset + zone', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('n1', 'test.full', { sReq: 'x', sOpt: "{{now | date('datestamp', 'America/New_York')}}" })];
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(errs.filter((e) => e.code.startsWith('TEMPLATE_'))).toEqual([]);
+  });
+
+  it('rejects {{now.foo}} as a parse error', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('n1', 'test.full', { sReq: 'x', sOpt: '{{now.foo}}' })];
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(errs.some((e) => e.code === 'TEMPLATE_PARSE_ERROR')).toBe(true);
+  });
+
+  it('still rejects an unknown node ref', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('n1', 'test.full', { sReq: 'x', sOpt: '{{nosuch.value}}' })];
+    const errs = await v.validateCompleteness(g, ORG, buildEntityManager([]));
+    expect(errs.some((e) => e.code === 'TEMPLATE_UNKNOWN_NODE_REF')).toBe(true);
+  });
+});
+
+describe('FlowGraphValidator — validateStructure — reserved node id', () => {
+  const v = new FlowGraphValidator(MANIFESTS);
+
+  it('flags a node whose id is literally "now"', () => {
+    const g = emptyGraph();
+    g.nodes = [node('now', 'test.producer')];
+    const errs = v.validateStructure(g);
+    expect(errs.some((e) => e.code === 'RESERVED_NODE_ID' && e.nodeId === 'now')).toBe(true);
+  });
+});
