@@ -27,9 +27,24 @@ describe('runDeterministicScan', () => {
     expect(findings.filter((f) => f.code === 'credential_in_url')).toHaveLength(2);
   });
 
+  it('flags broadened credential query-param shapes (Fix wave 1 minor finding)', () => {
+    const findings = runDeterministicScan([nodeWith({ a: 'https://x.com/y?client_secret=abc' })]);
+    expect(findings.some((f) => f.code === 'credential_in_url' && f.field === 'a')).toBe(true);
+  });
+
   it('flags private-IP / metadata / localhost targets', () => {
     const findings = runDeterministicScan([nodeWith({ a: 'http://169.254.169.254/latest/meta-data', b: 'http://10.0.0.5/hook', c: 'http://localhost:11434' })]);
     expect(findings.filter((f) => f.code === 'private_target')).toHaveLength(3);
+  });
+
+  it('flags IPv6-bracketed private targets (Fix wave 1 critical finding)', () => {
+    const findings = runDeterministicScan([nodeWith({ a: 'http://[::1]/', b: 'http://[fe80::1]/', c: 'http://[fc00::1]/internal' })]);
+    expect(findings.filter((f) => f.code === 'private_target')).toHaveLength(3);
+  });
+
+  it('flags numeric-encoded IPv4 private targets', () => {
+    const findings = runDeterministicScan([nodeWith({ a: 'http://2130706433/' })]);
+    expect(findings.some((f) => f.code === 'private_target' && f.field === 'a')).toBe(true);
   });
 
   it('flags email addresses in default values', () => {
