@@ -5,7 +5,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { TypeOrmModule, getRepositoryToken } from '@nestjs/typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Repository } from 'typeorm';
-import { Organization, TierOrgConfig } from '@kineticflux/shared-dto';
+import { Organization, TierOrgConfig, User } from '@kineticflux/shared-dto';
 import { ENTITIES } from '../../app.module.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TierOrgConfigService } from './tier-org-config.service.js';
@@ -23,7 +23,9 @@ describe('TierOrgConfigService — config round-trip (real DB)', () => {
   let moduleRef: TestingModule;
   let orgRepo: Repository<Organization>;
   let cfgRepo: Repository<TierOrgConfig>;
+  let userRepo: Repository<User>;
   let service: TierOrgConfigService;
+  let actorUserId: string;
   const createdOrgIds: string[] = [];
 
   beforeAll(async () => {
@@ -40,15 +42,27 @@ describe('TierOrgConfigService — config round-trip (real DB)', () => {
           synchronize: false,
           logging: false,
         }),
-        TypeOrmModule.forFeature([TierOrgConfig, Organization]),
+        TypeOrmModule.forFeature([TierOrgConfig, Organization, User]),
       ],
     }).compile();
 
     orgRepo = moduleRef.get(getRepositoryToken(Organization));
     cfgRepo = moduleRef.get(getRepositoryToken(TierOrgConfig));
+    userRepo = moduleRef.get(getRepositoryToken(User));
     // Single test DB, no separate read replica here — the same repo instance
     // stands in for both the write and 'read' injection points.
     service = new TierOrgConfigService(cfgRepo, cfgRepo, orgRepo, new KFEventEmitterV2(new EventEmitter2()));
+
+    // updatedByUserId is a uuid column — a real User row (not a bare literal
+    // like 'user-1') is required for the value to pass Postgres's uuid syntax
+    // check, mirroring schedulePoller.int-spec.ts's fixture-user convention.
+    const actor = await userRepo.save(
+      userRepo.create({
+        emailOrUserName: `tier-org-config-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@example.test`,
+        name: 'Tier Config Tester',
+      }),
+    );
+    actorUserId = actor.userId;
   });
 
   afterAll(async () => {
@@ -56,6 +70,7 @@ describe('TierOrgConfigService — config round-trip (real DB)', () => {
       await cfgRepo.delete(createdOrgIds);
       await orgRepo.delete(createdOrgIds);
     }
+    if (actorUserId) await userRepo.delete(actorUserId);
     await moduleRef?.close();
   });
 
@@ -74,7 +89,7 @@ describe('TierOrgConfigService — config round-trip (real DB)', () => {
 
   it('update persists a patch and getForOrg reflects it', async () => {
     const orgId = await makeOrg();
-    const updated = await service.update(orgId, { providerAllowlist: ['anthropic', 'openai'], modelDisclosure: true }, 'user-1');
+    const updated = await service.update(orgId, { providerAllowlist: ['anthropic', 'openai'], modelDisclosure: true }, actorUserId);
     expect(updated.providerAllowlist).toEqual(['anthropic', 'openai']);
     expect(updated.modelDisclosure).toBe(true);
     expect(updated.updatedAt).not.toBeNull();
@@ -85,8 +100,8 @@ describe('TierOrgConfigService — config round-trip (real DB)', () => {
 
   it('update is a partial patch — an omitted field keeps its previously persisted value', async () => {
     const orgId = await makeOrg();
-    await service.update(orgId, { providerAllowlist: ['anthropic'] }, 'user-1');
-    const after = await service.update(orgId, { modelDisclosure: true }, 'user-1');
+    await service.update(orgId, { providerAllowlist: ['anthropic'] }, actorUserId);
+    const after = await service.update(orgId, { modelDisclosure: true }, actorUserId);
     expect(after.providerAllowlist).toEqual(['anthropic']);
     expect(after.modelDisclosure).toBe(true);
   });
