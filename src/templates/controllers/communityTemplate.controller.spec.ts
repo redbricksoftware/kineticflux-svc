@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { Reflector } from '@nestjs/core';
 import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { HTTP_CODE_METADATA } from '@nestjs/common/constants.js';
 import {
   PermissionENUM,
   Template,
@@ -177,18 +178,21 @@ describe('CommunityTemplateController', () => {
       expect(reflector.get(NO_PERMISSION_CHECK_KEY, proto.rate)).toBe(true);
       expect(reflector.get(REQUIRES_CONSENT_KEY, proto.rate)).toBe('COMMUNITY_TEMPLATES');
       expect(reflector.get(PERMISSIONS_KEY, proto.rate)).toBeUndefined();
+      expect(reflector.get(HTTP_CODE_METADATA, proto.rate)).toBe(204);
     });
 
     it('DELETE /:templateId/rating carries @NoPermissionCheck() (audited) and requires COMMUNITY_TEMPLATES consent — no @RequirePermissions', () => {
       expect(reflector.get(NO_PERMISSION_CHECK_KEY, proto.unrate)).toBe(true);
       expect(reflector.get(REQUIRES_CONSENT_KEY, proto.unrate)).toBe('COMMUNITY_TEMPLATES');
       expect(reflector.get(PERMISSIONS_KEY, proto.unrate)).toBeUndefined();
+      expect(reflector.get(HTTP_CODE_METADATA, proto.unrate)).toBe(204);
     });
 
     it('POST /:templateId/report carries @NoPermissionCheck() (audited) and requires COMMUNITY_TEMPLATES consent — no @RequirePermissions', () => {
       expect(reflector.get(NO_PERMISSION_CHECK_KEY, proto.reportTemplate)).toBe(true);
       expect(reflector.get(REQUIRES_CONSENT_KEY, proto.reportTemplate)).toBe('COMMUNITY_TEMPLATES');
       expect(reflector.get(PERMISSIONS_KEY, proto.reportTemplate)).toBeUndefined();
+      expect(reflector.get(HTTP_CODE_METADATA, proto.reportTemplate)).toBe(201);
     });
   });
 

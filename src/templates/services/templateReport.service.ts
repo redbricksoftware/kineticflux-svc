@@ -42,6 +42,32 @@ export class TemplateReportService {
     let suspended = false;
 
     await this.dataSource.transaction(async (em) => {
+      // Serialize concurrent report() calls for THIS templateId (M25 / svc-02-F4
+      // precedent — see alerts.service.ts's findMergeCandidateForUpdate /
+      // findIncidentForRecovery). Without this lock, two concurrent reports
+      // from different orgs each run under Postgres's default READ COMMITTED
+      // isolation: org B's and org C's transactions can each execute their own
+      // `SELECT COUNT(DISTINCT organizationId)` before the OTHER's INSERT has
+      // committed, so both see e.g. {A, self} = 2 < 3 and both skip the
+      // suspend write — even though the fully-committed state is 3 distinct
+      // orgs. A `pessimistic_write` lock (`SELECT ... FOR UPDATE`) on the
+      // Template row as the FIRST statement in the transaction makes the
+      // second reporter's transaction block until the first commits, so its
+      // own COUNT(DISTINCT ...) is guaranteed to see the first's committed
+      // insert. Real-Postgres regression coverage (incl. a concurrent-report
+      // Promise.all case that fails without this lock): templateReport.service.int-spec.ts.
+      const locked = await em.getRepository(Template).findOne({
+        where: { templateId },
+        lock: { mode: 'pessimistic_write' },
+        comment: '@cross-org: community report pessimistic lock (serializes concurrent reports for the 3-distinct-org threshold)',
+      });
+      if (!locked) {
+        // Row vanished between the pre-transaction LIVE-community check and
+        // acquiring the lock (e.g. hard-deleted concurrently) — 404, same as
+        // the pre-check above.
+        throw new NotFoundException(`Community template ${templateId} not found`);
+      }
+
       try {
         await em.getRepository(TemplateReport).insert({
           templateId,

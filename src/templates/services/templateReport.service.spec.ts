@@ -96,10 +96,18 @@ interface FakeEm {
 }
 
 /** Builds a fake EntityManager used inside `dataSource.transaction(async (em) => ...)`. */
-function makeFakeEm(opts: { insertImpl?: () => Promise<unknown>; orgCount: number; openCount: number; counterQb?: ReturnType<typeof makeUpdateQb>; suspendQb?: ReturnType<typeof makeUpdateQb> }): {
+function makeFakeEm(opts: {
+  insertImpl?: () => Promise<unknown>;
+  orgCount: number;
+  openCount: number;
+  counterQb?: ReturnType<typeof makeUpdateQb>;
+  suspendQb?: ReturnType<typeof makeUpdateQb>;
+  /** The row returned by the pessimistic_write lock `findOne`. `undefined` (default) = a live template; pass `null` to simulate the row vanishing before the lock is acquired. */
+  lockedTemplate?: Template | null;
+}): {
   em: FakeEm;
   reportRepo: { insert: jest.Mock };
-  templateRepo: { createQueryBuilder: jest.Mock };
+  templateRepo: { createQueryBuilder: jest.Mock; findOne: jest.Mock };
   counterQb: ReturnType<typeof makeUpdateQb>;
   suspendQb: ReturnType<typeof makeUpdateQb>;
 } {
@@ -108,6 +116,7 @@ function makeFakeEm(opts: { insertImpl?: () => Promise<unknown>; orgCount: numbe
   const suspendQb = opts.suspendQb ?? makeUpdateQb({ affected: 1 });
   let templateQbCallCount = 0;
   const templateRepo = {
+    findOne: jest.fn().mockResolvedValue(opts.lockedTemplate === undefined ? makeTemplate() : opts.lockedTemplate),
     createQueryBuilder: jest.fn(() => {
       templateQbCallCount += 1;
       return templateQbCallCount === 1 ? counterQb : suspendQb;
@@ -171,6 +180,51 @@ describe('TemplateReportService', () => {
     const comments = findOneCalls.map((args) => (args[0] as { comment?: unknown }).comment);
     expect(comments.some((c) => typeof c === 'string' && c.startsWith('@cross-org:'))).toBe(true);
     expect(dataSource.transaction).not.toHaveBeenCalled();
+  });
+
+  it('acquires a pessimistic_write lock on the Template row as the FIRST statement in the transaction, before the report insert and the COUNT (concurrency fix)', async () => {
+    // Regression guard for the 3-distinct-org race: without this lock (and
+    // acquiring it BEFORE the insert/count), two concurrent report() calls
+    // for the same templateId can each compute COUNT(DISTINCT organizationId)
+    // against a state that doesn't yet include the other's committed insert.
+    // See templateReport.service.int-spec.ts for the real-Postgres proof.
+    const callOrder: string[] = [];
+    const { em, reportRepo, templateRepo } = makeFakeEm({ orgCount: 1, openCount: 1 });
+    templateRepo.findOne.mockImplementation(() => {
+      callOrder.push('lock');
+      return Promise.resolve(makeTemplate());
+    });
+    reportRepo.insert.mockImplementation(() => {
+      callOrder.push('insert');
+      return Promise.resolve({ identifiers: [{ reportId: 'rep-1' }] });
+    });
+    em.query.mockImplementation(() => {
+      callOrder.push('count');
+      return Promise.resolve([{ orgCount: 1, openCount: 1 }]);
+    });
+    dataSource.transaction.mockImplementation(async (cb: (em: unknown) => Promise<unknown>) => cb(em));
+
+    await service.report(ORG_A, makeCaller(), TPL_ID, makeDTO());
+
+    expect(templateRepo.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { templateId: TPL_ID },
+        lock: { mode: 'pessimistic_write' },
+      }),
+    );
+    const findOneCalls = templateRepo.findOne.mock.calls as unknown[][];
+    const comments = findOneCalls.map((args) => (args[0] as { comment?: unknown }).comment);
+    expect(comments.some((c) => typeof c === 'string' && c.startsWith('@cross-org:'))).toBe(true);
+    expect(callOrder).toEqual(['lock', 'insert', 'count']);
+  });
+
+  it('the locked row vanishing between the pre-check and the lock (e.g. hard-deleted concurrently) → 404, no report insert, no events', async () => {
+    const { em, reportRepo } = makeFakeEm({ orgCount: 0, openCount: 0, lockedTemplate: null });
+    dataSource.transaction.mockImplementation(async (cb: (em: unknown) => Promise<unknown>) => cb(em));
+
+    await expect(service.report(ORG_A, makeCaller(), TPL_ID, makeDTO())).rejects.toBeInstanceOf(NotFoundException);
+    expect(reportRepo.insert).not.toHaveBeenCalled();
+    expect(events.sendMessage).not.toHaveBeenCalled();
   });
 
   it('inserts an OPEN report with the reporter org, reason, note', async () => {
