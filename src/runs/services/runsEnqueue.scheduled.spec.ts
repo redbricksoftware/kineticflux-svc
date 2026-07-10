@@ -44,6 +44,13 @@ const LLM_FLOW_DATA = {
   viewport: { x: 0, y: 0, zoom: 1 },
 };
 
+/** A KF-tier LLM node — must be rejected when the flow targets an on-prem agent. */
+const KF_TIER_LLM_FLOW_DATA = {
+  nodes: [{ id: 'n-llm', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', modelSource: 'KF_TIER' } }],
+  edges: [],
+  viewport: { x: 0, y: 0, zoom: 1 },
+};
+
 function buildOrg(overrides: Partial<Organization> = {}): Organization {
   return {
     organizationId: ORG_ID,
@@ -324,5 +331,32 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
     if (result.fire) {
       expect(result.input.executionTargetAgentId).toBe(agentId);
     }
+  });
+
+  // -------------------------------------------------------------------------
+  // KF-tier / on-prem guardrail — cron bypass-path fix. Previously this method
+  // built + returned {fire:true, input} for ANY combination, including a
+  // KF-tier LLM vertex targeting an on-prem agent — the poller would then call
+  // kickoffWithinTransaction with that input and queue a run no on-prem agent
+  // can actually service. Non-throwing (mirrors every other skip reason above)
+  // so a misconfigured scheduled flow does not roll back the poller's claim
+  // transaction — see the class-level doc comment on resolveScheduledKickoffInput.
+  // -------------------------------------------------------------------------
+
+  it('returns KF_TIER_ON_PREM_AGENT when a KF-tier LLM vertex targets an on-prem agent', async () => {
+    const em = buildEmMock({ org: buildOrg(), flow: buildFlow({ executionTargetAgentId: 'agent-1' }), version: buildVersion({ data: KF_TIER_LLM_FLOW_DATA }) });
+
+    const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+
+    expect(result).toEqual({ fire: false, reason: 'KF_TIER_ON_PREM_AGENT' });
+    expect(budgetGateMock.assertCanProceed).not.toHaveBeenCalled();
+  });
+
+  it('fires for a KF-tier LLM vertex when the flow has no on-prem target (cloud run)', async () => {
+    const em = buildEmMock({ org: buildOrg(), flow: buildFlow({ executionTargetAgentId: null }), version: buildVersion({ data: KF_TIER_LLM_FLOW_DATA }) });
+
+    const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+
+    expect(result.fire).toBe(true);
   });
 });

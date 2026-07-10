@@ -34,9 +34,9 @@ export class TierRegistryAdminController {
   @Get('tier-routing/published')
   @RequirePermissions(PermissionENUM.TIER_VIEW)
   @ApiOperation({ summary: 'Every PUBLISHED tier-version across all tier keys.' })
-  @ApiOkResponse({ description: 'NOTE: token-svc returns a bare array here (not the {items,nextCursor} envelope) — passthrough, not svc’s doing.', type: [TierRoutingViewDTO] })
-  async listPublished(): Promise<TierRoutingViewDTO[]> {
-    return this.client.adminGet<TierRoutingViewDTO[]>('/v1/admin/tier-routing/published');
+  @ApiOkResponse({ description: 'token-svc {items,nextCursor} list envelope, passed through unchanged.' })
+  async listPublished(): Promise<{ items: TierRoutingViewDTO[]; nextCursor: string | null }> {
+    return this.client.adminGet<{ items: TierRoutingViewDTO[]; nextCursor: string | null }>('/v1/admin/tier-routing/published');
   }
 
   @Get('tier-routing/:id/margin-readout')

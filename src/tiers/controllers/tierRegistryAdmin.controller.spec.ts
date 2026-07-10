@@ -56,11 +56,11 @@ describe('TierRegistryAdminController', () => {
         capabilityFloor: { minContextTokens: 0, requiresToolCalling: false, requiresStructuredOutput: false, requiresVision: false } as never,
         slaProfile: { maxLatencyMs: 5000 } as never,
       };
-      clientMock.adminGet.mockResolvedValueOnce([view]);
+      clientMock.adminGet.mockResolvedValueOnce({ items: [view], nextCursor: null });
 
       const result = await controller.listPublished();
 
-      expect(result).toEqual([view]);
+      expect(result).toEqual({ items: [view], nextCursor: null });
       expect(clientMock.adminGet).toHaveBeenCalledWith('/v1/admin/tier-routing/published');
     });
 

@@ -114,16 +114,19 @@ describe('TierOrgConfigService — config round-trip (real DB)', () => {
 describe('ProviderAllowlistService.assertChangeKeepsCoverage — >=2/no-starve invariant (stubbed token-svc)', () => {
   it('rejects a patch that would starve a published tier of failover coverage', async () => {
     const tokenSvc = {
-      adminGet: jest.fn().mockResolvedValue([
-        {
-          tierKey: 'SWIFT',
-          version: '1.0.0',
-          candidates: [
-            { provider: 'anthropic', modelSlug: 'x' },
-            { provider: 'openai', modelSlug: 'y' },
-          ],
-        },
-      ]),
+      adminGet: jest.fn().mockResolvedValue({
+        items: [
+          {
+            tierKey: 'SWIFT',
+            version: '1.0.0',
+            candidates: [
+              { provider: 'anthropic', modelSlug: 'x' },
+              { provider: 'openai', modelSlug: 'y' },
+            ],
+          },
+        ],
+        nextCursor: null,
+      }),
     };
     const svc = new ProviderAllowlistService(tokenSvc as unknown as TokenSvcClientService);
 
@@ -133,17 +136,20 @@ describe('ProviderAllowlistService.assertChangeKeepsCoverage — >=2/no-starve i
 
   it('allows a patch that keeps every published tier at >=2 serviceable providers', async () => {
     const tokenSvc = {
-      adminGet: jest.fn().mockResolvedValue([
-        {
-          tierKey: 'SWIFT',
-          version: '1.0.0',
-          candidates: [
-            { provider: 'anthropic', modelSlug: 'x' },
-            { provider: 'openai', modelSlug: 'y' },
-            { provider: 'bedrock', modelSlug: 'z' },
-          ],
-        },
-      ]),
+      adminGet: jest.fn().mockResolvedValue({
+        items: [
+          {
+            tierKey: 'SWIFT',
+            version: '1.0.0',
+            candidates: [
+              { provider: 'anthropic', modelSlug: 'x' },
+              { provider: 'openai', modelSlug: 'y' },
+              { provider: 'bedrock', modelSlug: 'z' },
+            ],
+          },
+        ],
+        nextCursor: null,
+      }),
     };
     const svc = new ProviderAllowlistService(tokenSvc as unknown as TokenSvcClientService);
 
@@ -152,16 +158,19 @@ describe('ProviderAllowlistService.assertChangeKeepsCoverage — >=2/no-starve i
 
   it('an empty (all-providers) allowlist never starves any published tier', async () => {
     const tokenSvc = {
-      adminGet: jest.fn().mockResolvedValue([
-        {
-          tierKey: 'SWIFT',
-          version: '1.0.0',
-          candidates: [
-            { provider: 'anthropic', modelSlug: 'x' },
-            { provider: 'openai', modelSlug: 'y' },
-          ],
-        },
-      ]),
+      adminGet: jest.fn().mockResolvedValue({
+        items: [
+          {
+            tierKey: 'SWIFT',
+            version: '1.0.0',
+            candidates: [
+              { provider: 'anthropic', modelSlug: 'x' },
+              { provider: 'openai', modelSlug: 'y' },
+            ],
+          },
+        ],
+        nextCursor: null,
+      }),
     };
     const svc = new ProviderAllowlistService(tokenSvc as unknown as TokenSvcClientService);
 

@@ -65,6 +65,21 @@ export function graphHasKfTierLlmVertex(data: FlowGraph): boolean {
   return false;
 }
 
+/** User-facing message for the KF-tier / on-prem guardrail — shared by every rejection site so the wording never drifts. */
+export const KF_TIER_ON_PREM_MESSAGE = 'This flow uses a KF capability tier on an LLM step, which runs in the cloud only. Set that step to BYO to run on an on-prem agent.';
+
+/**
+ * True iff `executionTargetAgentId` targets an on-prem agent AND the graph
+ * contains a KF-tier LLM vertex — the one combination no on-prem agent can
+ * ever service (KF tiers resolve JIT platform credentials the cloud worker
+ * holds). Single predicate shared by every run-creation entry point
+ * (enqueue, enqueuePartial, kickoffWithinTransaction, resolveScheduledKickoffInput)
+ * so the condition can never drift between call sites.
+ */
+export function violatesKfTierOnPremGuard(executionTargetAgentId: string | null | undefined, data: FlowGraph): boolean {
+  return Boolean(executionTargetAgentId) && graphHasKfTierLlmVertex(data);
+}
+
 const RECENT_RUN_LIMIT = 10;
 
 export interface PreviewReuseInput {
@@ -256,10 +271,12 @@ export class RunsEnqueueService {
       await this.budgetGate.assertCanProceed(input.organizationId);
     }
 
-    // KF-tier / on-prem guardrail: KF capability tiers resolve JIT platform
-    // credentials the cloud worker holds — an on-prem agent can never reach them.
-    if (flow.executionTargetAgentId && graphHasKfTierLlmVertex(version.data)) {
-      throw new BadRequestException('This flow uses a KF capability tier on an LLM step, which runs in the cloud only. Set that step to BYO to run on an on-prem agent.');
+    // KF-tier / on-prem guardrail: fail fast, before any transaction opens, so
+    // a rejected enqueue never touches the DB. kickoffWithinTransaction below
+    // re-checks the same condition as a backstop for callers that reach it
+    // directly (TemplateTestRunService, the schedule poller).
+    if (violatesKfTierOnPremGuard(flow.executionTargetAgentId, version.data)) {
+      throw new BadRequestException(KF_TIER_ON_PREM_MESSAGE);
     }
 
     // Artifact destination validation at enqueue time (§13.1 rule 2).
@@ -334,6 +351,16 @@ export class RunsEnqueueService {
    * + FlowRun, then calls enqueueRun() post-commit.
    */
   async kickoffWithinTransaction(em: EntityManager, input: KickoffTransactionInput): Promise<{ run: FlowRun; queueDescriptor: QueueDescriptor }> {
+    // KF-tier / on-prem guardrail (backstop): enqueue()/enqueuePartial() already
+    // reject before opening a transaction, but this is the single choke point
+    // EVERY run-creation path funnels through — TemplateTestRunService.kickoff()
+    // and the schedule poller's claimAndFire() both call this directly, bypassing
+    // those pre-transaction checks entirely. Checked again here, first, before
+    // any row is written or side effect (payload offload) runs.
+    if (violatesKfTierOnPremGuard(input.executionTargetAgentId, input.flowSnapshot as FlowGraph)) {
+      throw new BadRequestException(KF_TIER_ON_PREM_MESSAGE);
+    }
+
     const enqueueNonce = randomUUID();
 
     // Offload large inputs to S3 when configured, storing a $ref marker in the jsonb column.
@@ -434,8 +461,8 @@ export class RunsEnqueueService {
     }
 
     // KF-tier / on-prem guardrail: see enqueue() for rationale.
-    if (flow.executionTargetAgentId && graphHasKfTierLlmVertex(version.data)) {
-      throw new BadRequestException('This flow uses a KF capability tier on an LLM step, which runs in the cloud only. Set that step to BYO to run on an on-prem agent.');
+    if (violatesKfTierOnPremGuard(flow.executionTargetAgentId, version.data)) {
+      throw new BadRequestException(KF_TIER_ON_PREM_MESSAGE);
     }
 
     const graphData = version.data;
@@ -664,6 +691,16 @@ export class RunsEnqueueService {
 
     const version = await em.getRepository(FlowVersion).findOne({ where: { flowVersionId: flow.publishedVersionId, organizationId } });
     if (!version) return { fire: false, reason: 'FLOW_VERSION_MISSING' };
+
+    // KF-tier / on-prem guardrail: a KF-tier LLM vertex resolves JIT platform
+    // credentials only the cloud worker can reach — never fire a scheduled run
+    // for that combination. Non-throwing (same skip-reason pattern as every
+    // other check here) so a misconfigured schedule doesn't roll back the
+    // poller's claim transaction; kickoffWithinTransaction still backstops this
+    // for any caller that skips resolveScheduledKickoffInput's gate.
+    if (violatesKfTierOnPremGuard(flow.executionTargetAgentId, version.data)) {
+      return { fire: false, reason: 'KF_TIER_ON_PREM_AGENT' };
+    }
 
     // If the flow declares a typed I/O contract, verify that a schedule-triggered
     // run (which carries no caller-supplied inputs) can satisfy it with defaults only.

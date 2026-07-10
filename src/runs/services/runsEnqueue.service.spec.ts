@@ -853,6 +853,46 @@ describe('RunsEnqueueService', () => {
 
       expect(run.flowRunId).toBe('fr-1');
     });
+
+    describe('kickoffWithinTransaction backstop (bypass-path regression)', () => {
+      // enqueue()/enqueuePartial() reject BEFORE opening a transaction (asserted
+      // above via `mockDataSource.transaction` not being called), but
+      // TemplateTestRunService.kickoff() and SchedulePollerService's
+      // claimAndFire() both call kickoffWithinTransaction directly — bypassing
+      // those pre-transaction checks entirely. The guard must also live at this
+      // single choke point every run-creation path funnels through, so a
+      // KF-tier LLM vertex can never execute against an on-prem agent target no
+      // matter which caller reaches it.
+      it('rejects a direct kickoffWithinTransaction call (the TemplateTestRunService/scheduler bypass shape) carrying a KF-tier LLM vertex + an on-prem executionTargetAgentId, before any row is written', async () => {
+        await expect(
+          service.kickoffWithinTransaction(mockTransactionEm as unknown as EntityManager, {
+            organizationId: 'org-1',
+            flowId: 'flow-1',
+            triggeredBy: RunTriggerENUM.TEMPLATE_TEST,
+            priorityTier: RunPriorityTierENUM.DEFAULT,
+            maxRetries: 0,
+            flowSnapshot: KF_TIER_LLM_FLOW_DATA,
+            executionTargetAgentId: 'agent-1',
+          }),
+        ).rejects.toThrow(/KF capability tier.*cloud only/);
+
+        expect(mockTransactionEm.save).not.toHaveBeenCalled();
+      });
+
+      it('still allows a direct kickoffWithinTransaction call for a BYO LLM vertex targeting an on-prem agent', async () => {
+        const { run } = await service.kickoffWithinTransaction(mockTransactionEm as unknown as EntityManager, {
+          organizationId: 'org-1',
+          flowId: 'flow-1',
+          triggeredBy: RunTriggerENUM.TEMPLATE_TEST,
+          priorityTier: RunPriorityTierENUM.DEFAULT,
+          maxRetries: 0,
+          flowSnapshot: BYO_LLM_FLOW_DATA,
+          executionTargetAgentId: 'agent-1',
+        });
+
+        expect(run.flowRunId).toBe('fr-1');
+      });
+    });
   });
 
   describe('enqueuePartial with reuseStrategy=REUSE', () => {
