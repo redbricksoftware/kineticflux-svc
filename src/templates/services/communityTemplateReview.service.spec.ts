@@ -295,11 +295,34 @@ describe('CommunityTemplateReviewService', () => {
       expect(set.pendingScanVerdict).toBeNull();
       expect(set.pendingReviewStatus).toBeNull();
       expect(set.reviewStatus).toBeUndefined();
+      expect(whereArg(qb)).toContain(`"reviewStatus" = 'LIVE'`);
       expect(whereArg(qb)).toContain(`"pendingReviewStatus" = 'PENDING_REVIEW'`);
     });
 
     it('409 when neither reviewStatus=PENDING_REVIEW nor pending-mode', async () => {
       const row = makeTemplate({ reviewStatus: TemplateReviewStatusENUM.LIVE, pendingReviewStatus: null });
+      templateWrite.findOne.mockResolvedValue(row);
+
+      await expect(service.approve(TPL_ID, ADMIN_ID)).rejects.toBeInstanceOf(ConflictException);
+      expect(templateWrite.createQueryBuilder).not.toHaveBeenCalled();
+      expect(events.sendMessage).not.toHaveBeenCalled();
+    });
+
+    // Critical fix (Task 9 review, wave 1): a LIVE row with a staged update
+    // can drift to SUSPENDED without its pendingReviewStatus being cleared —
+    // either via this service's own suspend() or Task 8's 3-org report
+    // auto-suspend (templateReport.service.ts), both of which flip only
+    // reviewStatus. Before this fix, pendingMode was computed from
+    // pendingReviewStatus ALONE, so approve() would silently promote the
+    // staged graph onto a SUSPENDED row. The coherent flow is
+    // reinstate() (SUSPENDED -> LIVE, pending cols untouched) THEN approve/reject.
+    it('409 when the row drifted to SUSPENDED while a pending update was staged (no promotion, no event)', async () => {
+      const row = makeTemplate({
+        reviewStatus: TemplateReviewStatusENUM.SUSPENDED,
+        pendingReviewStatus: TemplateReviewStatusENUM.PENDING_REVIEW,
+        pendingNodes: [{ id: 'staged' }] as never,
+        pendingEdges: [] as never,
+      });
       templateWrite.findOne.mockResolvedValue(row);
 
       await expect(service.approve(TPL_ID, ADMIN_ID)).rejects.toBeInstanceOf(ConflictException);
@@ -372,6 +395,7 @@ describe('CommunityTemplateReviewService', () => {
       expect(set.pendingReviewStatus).toBeNull();
       expect(set.reviewNote).toBe('stale credentials in the update');
       expect(set.reviewStatus).toBeUndefined();
+      expect(whereArg(qb)).toContain(`"reviewStatus" = 'LIVE'`);
       expect(whereArg(qb)).toContain(`"pendingReviewStatus" = 'PENDING_REVIEW'`);
     });
 
@@ -381,6 +405,24 @@ describe('CommunityTemplateReviewService', () => {
 
       await expect(service.reject(TPL_ID, ADMIN_ID, 'x')).rejects.toBeInstanceOf(ConflictException);
       expect(templateWrite.createQueryBuilder).not.toHaveBeenCalled();
+    });
+
+    // Critical fix (Task 9 review, wave 1) — mirror of the approve() case:
+    // a row suspended out from under a staged update must 409, not silently
+    // discard the pending update (and emit template.rejected) on a row that
+    // isn't actually LIVE.
+    it('409 when the row drifted to SUSPENDED while a pending update was staged (no discard, no event)', async () => {
+      const row = makeTemplate({
+        reviewStatus: TemplateReviewStatusENUM.SUSPENDED,
+        pendingReviewStatus: TemplateReviewStatusENUM.PENDING_REVIEW,
+        pendingNodes: [{ id: 'staged' }] as never,
+        pendingEdges: [] as never,
+      });
+      templateWrite.findOne.mockResolvedValue(row);
+
+      await expect(service.reject(TPL_ID, ADMIN_ID, 'x')).rejects.toBeInstanceOf(ConflictException);
+      expect(templateWrite.createQueryBuilder).not.toHaveBeenCalled();
+      expect(events.sendMessage).not.toHaveBeenCalled();
     });
 
     it('404 when the template does not exist', async () => {

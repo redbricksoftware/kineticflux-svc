@@ -99,15 +99,23 @@ export class CommunityTemplateReviewService {
    * awaiting review): promotes pendingNodes/pendingEdges/pendingScanVerdict
    * onto the live columns, stamps approvedAt, clears every pending column.
    * `reviewStatus` itself is untouched — it was already LIVE (`publishUpdate`
-   * only stages a `pendingReviewStatus` onto an already-LIVE row, per the
-   * `ck_template_community_moderation`-adjacent invariant that
-   * `pendingReviewStatus` is only ever set while `reviewStatus === LIVE`).
+   * only stages a `pendingReviewStatus` onto an already-LIVE row).
+   *
+   * That "only stages while LIVE" invariant holds at STAGE time, but nothing
+   * stops the row from drifting to SUSPENDED afterward (this service's own
+   * `suspend()`, or Task 8's 3-org report auto-suspend in
+   * `templateReport.service.ts`, both flip `reviewStatus` alone and leave
+   * `pendingReviewStatus` untouched) — so `pendingMode` here checks BOTH
+   * columns, not just `pendingReviewStatus`. A row with a staged update that
+   * got suspended out from under it 409s here instead of being silently
+   * promoted; the coherent admin flow is `reinstate()` (SUSPENDED → LIVE,
+   * pending columns untouched) THEN `approve()`/`reject()` the pending update.
    *
    * initial mode (first-publish row flagged for review): PENDING_REVIEW → LIVE.
    */
   async approve(templateId: string, adminUserId: string): Promise<Template> {
     const row = await this.loadOrThrow(templateId);
-    const pendingMode = row.pendingReviewStatus === TemplateReviewStatusENUM.PENDING_REVIEW;
+    const pendingMode = row.pendingReviewStatus === TemplateReviewStatusENUM.PENDING_REVIEW && row.reviewStatus === TemplateReviewStatusENUM.LIVE;
     if (!pendingMode && row.reviewStatus !== TemplateReviewStatusENUM.PENDING_REVIEW) {
       throw this.wrongStateConflict(templateId, row);
     }
@@ -128,7 +136,7 @@ export class CommunityTemplateReviewService {
             pendingScanVerdict: null,
             pendingReviewStatus: null,
           } as unknown as QueryDeepPartialEntity<Template>)
-          .where(`"templateId" = :templateId AND "scope" = 'COMMUNITY' AND "pendingReviewStatus" = 'PENDING_REVIEW'`, { templateId })
+          .where(`"templateId" = :templateId AND "scope" = 'COMMUNITY' AND "reviewStatus" = 'LIVE' AND "pendingReviewStatus" = 'PENDING_REVIEW'`, { templateId })
           .execute()
       : await this.templateWrite
           .createQueryBuilder()
@@ -157,10 +165,16 @@ export class CommunityTemplateReviewService {
    * pending-update mode: discards the staged update (pending cols cleared) —
    * the row STAYS LIVE with its existing (old) graph, `reviewStatus` untouched.
    * initial mode: PENDING_REVIEW → REJECTED. Both modes stamp reviewNote=reason.
+   *
+   * Same drift guard as `approve()`: `pendingMode` requires `reviewStatus ===
+   * LIVE` in addition to `pendingReviewStatus === PENDING_REVIEW`, so a row
+   * suspended out from under a staged update 409s instead of silently
+   * discarding the update (and emitting `template.rejected`) on a row that
+   * isn't actually LIVE.
    */
   async reject(templateId: string, adminUserId: string, reason: string): Promise<Template> {
     const row = await this.loadOrThrow(templateId);
-    const pendingMode = row.pendingReviewStatus === TemplateReviewStatusENUM.PENDING_REVIEW;
+    const pendingMode = row.pendingReviewStatus === TemplateReviewStatusENUM.PENDING_REVIEW && row.reviewStatus === TemplateReviewStatusENUM.LIVE;
     if (!pendingMode && row.reviewStatus !== TemplateReviewStatusENUM.PENDING_REVIEW) {
       throw this.wrongStateConflict(templateId, row);
     }
@@ -171,7 +185,7 @@ export class CommunityTemplateReviewService {
           .comment('@cross-org: platform-admin community review reject (pending-update discard)')
           .update(Template)
           .set({ pendingNodes: null, pendingEdges: null, pendingScanVerdict: null, pendingReviewStatus: null, reviewNote: reason } as unknown as QueryDeepPartialEntity<Template>)
-          .where(`"templateId" = :templateId AND "scope" = 'COMMUNITY' AND "pendingReviewStatus" = 'PENDING_REVIEW'`, { templateId })
+          .where(`"templateId" = :templateId AND "scope" = 'COMMUNITY' AND "reviewStatus" = 'LIVE' AND "pendingReviewStatus" = 'PENDING_REVIEW'`, { templateId })
           .execute()
       : await this.templateWrite
           .createQueryBuilder()
@@ -360,6 +374,9 @@ export class CommunityTemplateReviewService {
   }
 
   private async reload(templateId: string): Promise<Template> {
-    return (await this.templateWrite.findOne({ where: { templateId } }))!;
+    return (await this.templateWrite.findOne({
+      where: { templateId },
+      comment: '@cross-org: platform-admin community review — post-mutation reload',
+    }))!;
   }
 }
