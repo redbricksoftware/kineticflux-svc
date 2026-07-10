@@ -1,7 +1,7 @@
 import { jest as jestEsm } from '@jest/globals';
 import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { In, QueryFailedError, Relation, Repository } from 'typeorm';
-import type { Category, Flow, FlowVersion, Organization, PublishCommunityTemplateDTO, StandardFields, Template, User } from '@kineticflux/shared-dto';
+import type { Category, Flow, FlowVersion, Organization, PublishCommunityTemplateDTO, StandardFields, Template, TemplateRating, User } from '@kineticflux/shared-dto';
 import { TemplateAttributionENUM, TemplateReviewStatusENUM, TemplateScopeENUM, TemplateStatusENUM } from '@kineticflux/shared-dto';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { CommunityTemplateService as CommunityTemplateServiceType } from './communityTemplate.service.js';
@@ -160,6 +160,21 @@ function makeCommunityQb(entities: Template[] = [], raw: Array<Record<string, un
   return qb;
 }
 
+/** Chainable QueryBuilder mock for `loadThumbsUpCounts` (grouped bulk count over template_ratings). */
+function makeRatingCountQb(rows: Array<{ templateId: string; count: string }> = []) {
+  const qb: Record<string, jest.Mock> = {
+    select: jest.fn(),
+    addSelect: jest.fn(),
+    where: jest.fn(),
+    groupBy: jest.fn(),
+    getRawMany: jest.fn().mockResolvedValue(rows),
+  };
+  for (const key of Object.keys(qb)) {
+    if (key !== 'getRawMany') qb[key].mockReturnValue(qb);
+  }
+  return qb;
+}
+
 // ─── Test suite ───────────────────────────────────────────────────────────────
 
 interface MockTemplateWrite {
@@ -179,6 +194,9 @@ interface MockFlowVersionRead {
 interface MockCategoryRead {
   findBy: jest.Mock;
 }
+interface MockRatingRead {
+  createQueryBuilder: jest.Mock;
+}
 interface MockEvents {
   sendMessage: jest.Mock;
 }
@@ -190,6 +208,7 @@ describe('CommunityTemplateService', () => {
   let flowRead: MockFlowRead;
   let flowVersionRead: MockFlowVersionRead;
   let categoryRead: MockCategoryRead;
+  let ratingRead: MockRatingRead;
   let events: MockEvents;
 
   beforeEach(() => {
@@ -201,6 +220,7 @@ describe('CommunityTemplateService', () => {
     flowRead = { findOne: jest.fn().mockResolvedValue(makeFlow()) };
     flowVersionRead = { findOne: jest.fn().mockResolvedValue(makeFlowVersion()) };
     categoryRead = { findBy: jest.fn().mockResolvedValue([]) };
+    ratingRead = { createQueryBuilder: jest.fn().mockReturnValue(makeRatingCountQb([])) };
     events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
 
     service = new CommunityTemplateService(
@@ -209,6 +229,7 @@ describe('CommunityTemplateService', () => {
       flowRead as unknown as Repository<Flow>,
       flowVersionRead as unknown as Repository<FlowVersion>,
       categoryRead as unknown as Repository<Category>,
+      ratingRead as unknown as Repository<TemplateRating>,
       events as unknown as KFEventEmitterV2,
     );
   });
@@ -483,6 +504,44 @@ describe('CommunityTemplateService', () => {
       });
       expect(result[0]).not.toHaveProperty('scanVerdict');
     });
+
+    it('backfills thumbsUpCount with a REAL grouped COUNT over template_ratings, per templateId (not the 0 placeholder)', async () => {
+      const rowA = makeTemplate({ templateId: 'tpl-aaaa-0000-0000-000000000001' });
+      const rowB = makeTemplate({ templateId: 'tpl-bbbb-0000-0000-000000000002' });
+      templateRead.find.mockResolvedValue([rowA, rowB]);
+      const ratingQb = makeRatingCountQb([
+        { templateId: rowA.templateId, count: '5' },
+        { templateId: rowB.templateId, count: '0' },
+      ]);
+      ratingRead.createQueryBuilder.mockReturnValue(ratingQb);
+
+      const result = await service.listMine(ORG_A);
+
+      expect(ratingQb.where).toHaveBeenCalledWith('r."templateId" IN (:...templateIds)', { templateIds: [rowA.templateId, rowB.templateId] });
+      expect(ratingQb.groupBy).toHaveBeenCalledWith('r."templateId"');
+      const byId = new Map(result.map((r) => [r.templateId, r.thumbsUpCount]));
+      expect(byId.get(rowA.templateId)).toBe(5);
+      expect(byId.get(rowB.templateId)).toBe(0);
+    });
+
+    it('a templateId with no rating rows at all defaults to 0 (not present in the grouped result)', async () => {
+      const row = makeTemplate({ templateId: 'tpl-cccc-0000-0000-000000000003' });
+      templateRead.find.mockResolvedValue([row]);
+      ratingRead.createQueryBuilder.mockReturnValue(makeRatingCountQb([]));
+
+      const result = await service.listMine(ORG_A);
+
+      expect(result[0].thumbsUpCount).toBe(0);
+    });
+
+    it('empty template list short-circuits without querying template_ratings', async () => {
+      templateRead.find.mockResolvedValue([]);
+
+      const result = await service.listMine(ORG_A);
+
+      expect(result).toEqual([]);
+      expect(ratingRead.createQueryBuilder).not.toHaveBeenCalled();
+    });
   });
 
   // ─── listCommunity() ─────────────────────────────────────────────────────
@@ -518,6 +577,19 @@ describe('CommunityTemplateService', () => {
 
       expect(result.items).toHaveLength(1);
       expect(result.nextCursor).toBeNull();
+    });
+
+    it("loadCategoriesByTemplateId's bulk find() carries an @cross-org comment marker (Task 7 consistency nit, closed in Task 8)", async () => {
+      const row = makeTemplate({ templateId: 'tpl-1' });
+      const qb = makeCommunityQb([row], [{ orgName: null, thumbsUpCount: '0', viewerThumb: '0' }]);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
+      templateRead.find.mockResolvedValue([]);
+
+      await service.listCommunity(ORG_A, makeCaller());
+
+      const findCalls = templateRead.find.mock.calls as unknown[][];
+      const comments = findCalls.map((args) => (args[0] as { comment?: unknown }).comment);
+      expect(comments.some((c) => typeof c === 'string' && c.startsWith('@cross-org:'))).toBe(true);
     });
 
     it('nextCursor non-null when more rows than limit (take+1 pattern)', async () => {

@@ -14,6 +14,8 @@ import { TemplateTestRunController } from './controllers/templateTestRun.control
 import { CommunityTemplateLlmScreen } from './services/communityTemplateLlmScreen.service.js';
 import { CommunityTemplateScanService } from './services/communityTemplateScan.service.js';
 import { CommunityTemplateService } from './services/communityTemplate.service.js';
+import { TemplateRatingService } from './services/templateRating.service.js';
+import { TemplateReportService } from './services/templateReport.service.js';
 import { TemplateService } from './services/template.service.js';
 import { TemplateTestRunService } from './services/templateTestRun.service.js';
 import { TemplateEventsController } from './eventControllers/template.events.controller.js';
@@ -23,7 +25,7 @@ const ENTITIES = [Template, TemplateReport, TemplateRating, Category, Flow, Flow
 @Module({
   imports: [TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), ScheduleModule.forRoot(), AuthModule, RunsModule, AssistConfigModule],
   controllers: [PlatformTemplateController, PlatformTemplateReadController, OrgTemplateController, TemplateTestRunController, CommunityTemplateController],
-  providers: [TemplateService, TemplateTestRunService, KFEventEmitterV2, TemplateEventsController, CommunityTemplateLlmScreen, CommunityTemplateScanService, CommunityTemplateService],
+  providers: [TemplateService, TemplateTestRunService, KFEventEmitterV2, TemplateEventsController, CommunityTemplateLlmScreen, CommunityTemplateScanService, CommunityTemplateService, TemplateRatingService, TemplateReportService],
   exports: [TemplateService, TemplateTestRunService],
 })
 export class TemplatesModule {}

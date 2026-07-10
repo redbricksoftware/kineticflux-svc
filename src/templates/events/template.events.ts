@@ -1,4 +1,4 @@
-import type { TemplateScopeENUM } from '@kineticflux/shared-dto';
+import type { TemplateReportReasonENUM, TemplateScopeENUM } from '@kineticflux/shared-dto';
 
 /**
  * Event names emitted by TemplateService.
@@ -44,4 +44,30 @@ export interface TemplateMutationPayload {
   organizationId: string | null;
   name?: string;
   actorUserId: string;
+}
+
+// ----- Rating / report payloads (community-templates Task 8, spec §6) -----
+
+export interface TemplateRatedPayload {
+  templateId: string;
+  organizationId: string;
+  userId: string;
+}
+
+export interface TemplateReportedPayload {
+  templateId: string;
+  organizationId: string;
+  reason: TemplateReportReasonENUM;
+}
+
+/**
+ * Emitted only when the 3-distinct-org auto-suspend threshold flips a LIVE
+ * row to SUSPENDED (spec §6) — `organizationId` is always `null` because the
+ * suspend is triggered by reports aggregated across multiple orgs, not
+ * attributable to any single one.
+ */
+export interface TemplateSuspendedPayload {
+  templateId: string;
+  organizationId: null;
+  trigger: 'REPORT_THRESHOLD';
 }

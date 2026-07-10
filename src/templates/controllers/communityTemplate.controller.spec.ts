@@ -5,6 +5,7 @@ import {
   PermissionENUM,
   Template,
   TemplateAttributionENUM,
+  TemplateReportReasonENUM,
   TemplateReviewStatusENUM,
   TemplateScopeENUM,
   TemplateStatusENUM,
@@ -12,11 +13,14 @@ import {
   type CommunityTemplateListResponseDTO,
   type MyCommunityTemplateRowDTO,
   type PublishCommunityTemplateDTO,
+  type ReportTemplateDTO,
 } from '@kineticflux/shared-dto';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { NO_PERMISSION_CHECK_KEY, PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator.js';
 import { REQUIRES_CONSENT_KEY } from '../../consent/decorators/consent.decorators.js';
 import { CommunityTemplateService } from '../services/communityTemplate.service.js';
+import { TemplateRatingService } from '../services/templateRating.service.js';
+import { TemplateReportService } from '../services/templateReport.service.js';
 import { CommunityTemplateController } from './communityTemplate.controller.js';
 import type { AuthedRequest } from './buildTemplateCaller.js';
 
@@ -93,6 +97,13 @@ describe('CommunityTemplateController', () => {
     listCommunity: jest.Mock;
     getDetail: jest.Mock;
   };
+  let ratingService: {
+    rate: jest.Mock;
+    unrate: jest.Mock;
+  };
+  let reportService: {
+    report: jest.Mock;
+  };
   let reflector: Reflector;
 
   beforeEach(async () => {
@@ -104,10 +115,17 @@ describe('CommunityTemplateController', () => {
       listCommunity: jest.fn(),
       getDetail: jest.fn(),
     };
+    ratingService = {
+      rate: jest.fn(),
+      unrate: jest.fn(),
+    };
+    reportService = {
+      report: jest.fn(),
+    };
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [CommunityTemplateController],
-      providers: [{ provide: CommunityTemplateService, useValue: service }, Reflector],
+      providers: [{ provide: CommunityTemplateService, useValue: service }, { provide: TemplateRatingService, useValue: ratingService }, { provide: TemplateReportService, useValue: reportService }, Reflector],
     }).compile();
 
     controller = module.get(CommunityTemplateController);
@@ -153,6 +171,24 @@ describe('CommunityTemplateController', () => {
       expect(reflector.get(NO_PERMISSION_CHECK_KEY, proto.detail)).toBe(true);
       expect(reflector.get(REQUIRES_CONSENT_KEY, proto.detail)).toBe('COMMUNITY_TEMPLATES');
       expect(reflector.get(PERMISSIONS_KEY, proto.detail)).toBeUndefined();
+    });
+
+    it('PUT /:templateId/rating carries @NoPermissionCheck() (audited) and requires COMMUNITY_TEMPLATES consent — no @RequirePermissions (gated by service-level membership assertion)', () => {
+      expect(reflector.get(NO_PERMISSION_CHECK_KEY, proto.rate)).toBe(true);
+      expect(reflector.get(REQUIRES_CONSENT_KEY, proto.rate)).toBe('COMMUNITY_TEMPLATES');
+      expect(reflector.get(PERMISSIONS_KEY, proto.rate)).toBeUndefined();
+    });
+
+    it('DELETE /:templateId/rating carries @NoPermissionCheck() (audited) and requires COMMUNITY_TEMPLATES consent — no @RequirePermissions', () => {
+      expect(reflector.get(NO_PERMISSION_CHECK_KEY, proto.unrate)).toBe(true);
+      expect(reflector.get(REQUIRES_CONSENT_KEY, proto.unrate)).toBe('COMMUNITY_TEMPLATES');
+      expect(reflector.get(PERMISSIONS_KEY, proto.unrate)).toBeUndefined();
+    });
+
+    it('POST /:templateId/report carries @NoPermissionCheck() (audited) and requires COMMUNITY_TEMPLATES consent — no @RequirePermissions', () => {
+      expect(reflector.get(NO_PERMISSION_CHECK_KEY, proto.reportTemplate)).toBe(true);
+      expect(reflector.get(REQUIRES_CONSENT_KEY, proto.reportTemplate)).toBe('COMMUNITY_TEMPLATES');
+      expect(reflector.get(PERMISSIONS_KEY, proto.reportTemplate)).toBeUndefined();
     });
   });
 
@@ -305,6 +341,83 @@ describe('CommunityTemplateController', () => {
     it('propagates NotFoundException from the service (not LIVE / missing)', async () => {
       service.getDetail.mockRejectedValue(new NotFoundException());
       await expect(controller.detail(ORG_ID, TEMPLATE_ID, makeAuthedReq())).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  // ─── rate() ──────────────────────────────────────────────────────────────
+
+  describe('rate()', () => {
+    it('delegates to ratingService.rate(orgId, caller, templateId) and returns void', async () => {
+      ratingService.rate.mockResolvedValue(undefined);
+      const req = makeAuthedReq(ACTOR_ID);
+
+      const result = await controller.rate(ORG_ID, TEMPLATE_ID, req);
+
+      expect(ratingService.rate).toHaveBeenCalledWith(ORG_ID, expect.objectContaining({ userId: ACTOR_ID }), TEMPLATE_ID);
+      expect(result).toBeUndefined();
+    });
+
+    it('propagates ForbiddenException from the service (non-member org)', async () => {
+      ratingService.rate.mockRejectedValue(new ForbiddenException());
+      await expect(controller.rate(ORG_ID, TEMPLATE_ID, makeAuthedReq())).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('propagates NotFoundException from the service (not a LIVE community template)', async () => {
+      ratingService.rate.mockRejectedValue(new NotFoundException());
+      await expect(controller.rate(ORG_ID, TEMPLATE_ID, makeAuthedReq())).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  // ─── unrate() ────────────────────────────────────────────────────────────
+
+  describe('unrate()', () => {
+    it('delegates to ratingService.unrate(orgId, caller, templateId) and returns void', async () => {
+      ratingService.unrate.mockResolvedValue(undefined);
+      const req = makeAuthedReq(ACTOR_ID);
+
+      const result = await controller.unrate(ORG_ID, TEMPLATE_ID, req);
+
+      expect(ratingService.unrate).toHaveBeenCalledWith(ORG_ID, expect.objectContaining({ userId: ACTOR_ID }), TEMPLATE_ID);
+      expect(result).toBeUndefined();
+    });
+
+    it('propagates ForbiddenException from the service (non-member org)', async () => {
+      ratingService.unrate.mockRejectedValue(new ForbiddenException());
+      await expect(controller.unrate(ORG_ID, TEMPLATE_ID, makeAuthedReq())).rejects.toBeInstanceOf(ForbiddenException);
+    });
+  });
+
+  // ─── reportTemplate() ────────────────────────────────────────────────────
+
+  describe('reportTemplate()', () => {
+    function makeReportDTO(overrides: Partial<ReportTemplateDTO> = {}): ReportTemplateDTO {
+      return { reason: TemplateReportReasonENUM.MALICIOUS, note: 'sketchy', ...overrides };
+    }
+
+    it('delegates to reportService.report(orgId, caller, templateId, dto) and returns void', async () => {
+      reportService.report.mockResolvedValue(undefined);
+      const req = makeAuthedReq(ACTOR_ID);
+      const dto = makeReportDTO();
+
+      const result = await controller.reportTemplate(ORG_ID, TEMPLATE_ID, dto, req);
+
+      expect(reportService.report).toHaveBeenCalledWith(ORG_ID, expect.objectContaining({ userId: ACTOR_ID }), TEMPLATE_ID, dto);
+      expect(result).toBeUndefined();
+    });
+
+    it('propagates ForbiddenException from the service (non-member org)', async () => {
+      reportService.report.mockRejectedValue(new ForbiddenException());
+      await expect(controller.reportTemplate(ORG_ID, TEMPLATE_ID, makeReportDTO(), makeAuthedReq())).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('propagates NotFoundException from the service (not a LIVE community template)', async () => {
+      reportService.report.mockRejectedValue(new NotFoundException());
+      await expect(controller.reportTemplate(ORG_ID, TEMPLATE_ID, makeReportDTO(), makeAuthedReq())).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('propagates ConflictException from the service (duplicate open report)', async () => {
+      reportService.report.mockRejectedValue(new ConflictException());
+      await expect(controller.reportTemplate(ORG_ID, TEMPLATE_ID, makeReportDTO(), makeAuthedReq())).rejects.toBeInstanceOf(ConflictException);
     });
   });
 });

@@ -56,6 +56,8 @@ export class CommunityTemplateService {
     private readonly flowVersionRead: Repository<FlowVersion>,
     @InjectRepository(Category, 'read')
     private readonly categoryRead: Repository<Category>,
+    @InjectRepository(TemplateRating, 'read')
+    private readonly ratingRead: Repository<TemplateRating>,
     private readonly events: KFEventEmitterV2,
   ) {}
 
@@ -233,7 +235,8 @@ export class CommunityTemplateService {
       where: { organizationId: orgId, scope: TemplateScopeENUM.COMMUNITY },
       order: { createdAt: 'DESC' },
     });
-    return rows.map((t) => this.toMyRowDTO(t));
+    const thumbsUpByTemplateId = await this.loadThumbsUpCounts(rows.map((t) => t.templateId));
+    return rows.map((t) => this.toMyRowDTO(t, thumbsUpByTemplateId.get(t.templateId) ?? 0));
   }
 
   // ─── listCommunity ───────────────────────────────────────────────────────
@@ -356,7 +359,18 @@ export class CommunityTemplateService {
     }
   }
 
-  /** Bulk categories fetch for a page of templateIds — see listCommunity's doc for why this is separate from the main paginated query. */
+  /**
+   * Bulk categories fetch for a page of templateIds — see listCommunity's doc
+   * for why this is separate from the main paginated query.
+   *
+   * `templates` reads cross-org here (a page can span any org's published
+   * templates), same as the QueryBuilder reads above. `find()` accepts a
+   * `comment` option (TypeORM's `FindOneOptions.comment`, inherited by
+   * `FindManyOptions`) that is threaded into the generated SQL exactly like
+   * `QueryBuilder.comment()` — confirmed via
+   * `typeorm/find-options/FindOptionsUtils.js` — so the `@cross-org` marker
+   * works here without dropping to a QueryBuilder.
+   */
   private async loadCategoriesByTemplateId(templateIds: string[]): Promise<Map<string, Category[]>> {
     const map = new Map<string, Category[]>();
     if (templateIds.length === 0) return map;
@@ -364,6 +378,7 @@ export class CommunityTemplateService {
     const rows = await this.templateRead.find({
       where: { templateId: In(templateIds) },
       relations: { categories: true },
+      comment: '@cross-org: community catalog category hydration',
     });
     for (const row of rows) {
       map.set(row.templateId, row.categories ?? []);
@@ -371,7 +386,32 @@ export class CommunityTemplateService {
     return map;
   }
 
-  private toMyRowDTO(t: Template): MyCommunityTemplateRowDTO {
+  /**
+   * Bulk thumbs-up counts for a set of templateIds (community-templates Task
+   * 8 backfill — `listMine` previously returned a `0` placeholder here).
+   * `template_ratings` has no `organizationId` column (cross-org by design —
+   * see the `TemplateRating` entity doc), so no `@cross-org` marker applies;
+   * it is not in `MissingOrgFilterGuard`'s `TENANT_SCOPED_TABLES` list.
+   */
+  private async loadThumbsUpCounts(templateIds: string[]): Promise<Map<string, number>> {
+    const map = new Map<string, number>();
+    if (templateIds.length === 0) return map;
+
+    const rows = await this.ratingRead
+      .createQueryBuilder('r')
+      .select('r."templateId"', 'templateId')
+      .addSelect('COUNT(*)', 'count')
+      .where('r."templateId" IN (:...templateIds)', { templateIds })
+      .groupBy('r."templateId"')
+      .getRawMany<{ templateId: string; count: string }>();
+
+    for (const row of rows) {
+      map.set(row.templateId, Number(row.count));
+    }
+    return map;
+  }
+
+  private toMyRowDTO(t: Template, thumbsUpCount: number): MyCommunityTemplateRowDTO {
     return {
       templateId: t.templateId,
       name: t.name,
@@ -383,9 +423,7 @@ export class CommunityTemplateService {
       attribution: t.attribution!,
       installCount: t.installCount,
       reportCount: t.reportCount,
-      // Live rating aggregation lands in Task 8 (COUNT over template_ratings);
-      // the Template entity carries no denormalized thumbsUpCount column.
-      thumbsUpCount: 0,
+      thumbsUpCount,
       createdAt: t.createdAt.toISOString(),
       updatedAt: t.updatedAt.toISOString(),
     };
