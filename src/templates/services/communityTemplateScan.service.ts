@@ -88,7 +88,7 @@ export class CommunityTemplateScanService implements OnApplicationBootstrap {
           ? { reviewStatus: TemplateReviewStatusENUM.LIVE, scanVerdict: verdict, approvedAt: new Date() }
           : { reviewStatus: TemplateReviewStatusENUM.PENDING_REVIEW, scanVerdict: verdict };
 
-      await this.templateWrite
+      const writeResult = await this.templateWrite
         .createQueryBuilder()
         .comment('@cross-org: community-template scan verdict write')
         .update(Template)
@@ -100,9 +100,26 @@ export class CommunityTemplateScanService implements OnApplicationBootstrap {
         // conversation.service.ts / rbacSeed.service.ts).
         .set(set as unknown as QueryDeepPartialEntity<Template>)
         .where('"templateId" = :templateId', { templateId })
+        // Durability guard (fix wave 1, Important 1): only complete the
+        // transition out of SCANNING if the row is STILL SCANNING on the
+        // column this scan owns. Without this, a straggler/duplicate scan()
+        // (an LLM call that outlives the 15-min reconciler window, or a
+        // duplicate `template.community_published` delivery) could complete
+        // CLEAN and clobber a reconciler-set PENDING_REVIEW, or a later admin
+        // REJECTED/SUSPENDED, with LIVE. affected===0 means the row already
+        // moved on under us — that is the correct no-op; never retry/force.
+        .andWhere(pendingMode ? `"pendingReviewStatus" = 'SCANNING'` : `"reviewStatus" = 'SCANNING'`)
         .execute();
 
-      await this.events.sendMessage(TEMPLATE_SCAN_COMPLETED, { templateId, organizationId: row.organizationId, clean, mode: pendingMode ? 'UPDATE' : 'INITIAL' });
+      // Gate the event on the guarded write actually landing — a 0-affected
+      // straggler means this scan's verdict was NOT applied, so emitting
+      // scan_completed (with a `clean` value describing a write that never
+      // happened) would misrepresent the row's true current state.
+      if ((writeResult.affected ?? 0) > 0) {
+        await this.events.sendMessage(TEMPLATE_SCAN_COMPLETED, { templateId, organizationId: row.organizationId, clean, mode: pendingMode ? 'UPDATE' : 'INITIAL' });
+      } else {
+        this.logger.warn(`scan(${templateId}) verdict write matched 0 rows (row already left SCANNING) — skipping scan_completed event`);
+      }
     } catch (err) {
       this.logger.error(`scan(${templateId}) failed — failing closed to PENDING_REVIEW`, err instanceof Error ? err.stack : String(err));
       try {

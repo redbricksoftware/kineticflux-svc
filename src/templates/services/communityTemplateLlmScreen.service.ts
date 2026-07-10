@@ -11,6 +11,18 @@ export interface LlmScreenResult {
   findings: TemplateScanFinding[];
 }
 
+/**
+ * Bounds the LLM screen call (fix wave 1, Minor). `complete()` providers only
+ * wire the caller's `signal` through to the SDK (no built-in HTTP timeout —
+ * unlike `streamTurn`'s 90s SDK-level timeout in anthropic.provider.ts), so an
+ * un-timed AbortController never fires and a hung provider call can sit
+ * indefinitely — well past the 15-minute stale-SCANNING reconciler window.
+ * This is the precondition for the orchestrator's fail-closed guarantee: an
+ * abort here rejects `provider.complete`, which the catch below turns into
+ * outcome ERROR, which the orchestrator routes to PENDING_REVIEW.
+ */
+const LLM_SCREEN_TIMEOUT_MS = 60_000;
+
 const SYSTEM_PROMPT = `You are a trust-and-safety reviewer for a workflow-automation template marketplace.
 You receive a template's name, description, and its flow-graph JSON (secrets already blanked).
 Look for: (1) leftover secrets or personal data the deterministic scan may have missed,
@@ -35,6 +47,8 @@ export class CommunityTemplateLlmScreen {
         findings: [{ code: 'llm_unavailable', detail: 'LLM screen unavailable — routed to human review (fail-closed).' }],
       };
     }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), LLM_SCREEN_TIMEOUT_MS);
     try {
       const provider = await this.buildProvider(resolved);
       const user = JSON.stringify({ name: meta.name, description: meta.description, graph });
@@ -45,11 +59,13 @@ export class CommunityTemplateLlmScreen {
           messages: [{ role: 'user', content: [{ kind: 'text', text: user }] }],
           maxOutputTokens: 1024,
         },
-        new AbortController().signal,
+        controller.signal,
       );
       return this.parseVerdict(result.text);
     } catch {
       return { outcome: 'ERROR', findings: [{ code: 'scan_error', detail: 'LLM screen failed — routed to human review.' }] };
+    } finally {
+      clearTimeout(timer);
     }
   }
 

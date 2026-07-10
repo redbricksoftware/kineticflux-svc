@@ -55,4 +55,35 @@ describe('CommunityTemplateLlmScreen', () => {
     const res = await svc.screen(graph, meta, 'org-1');
     expect(res.outcome).toBe('ERROR');
   });
+
+  // Fix wave 1, Minor: bound the LLM call so a hung provider can't sit past
+  // the 15-min stale-SCANNING reconciler window — the precondition for the
+  // orchestrator's success-write durability guard (Important 1) to matter.
+  it('hung provider call times out (60s) and aborts → outcome ERROR (fail-closed)', async () => {
+    jest.useFakeTimers();
+    try {
+      const hangingComplete = jest.fn(
+        (_req: unknown, signal: AbortSignal) =>
+          new Promise<never>((_resolve, reject) => {
+            signal.addEventListener('abort', () => reject(new Error('aborted')));
+          }),
+      );
+      const svc = screenWith({ status: 'OK', provider: 'ANTHROPIC', modelId: 'm', apiKey: 'k', baseUrl: null }, hangingComplete);
+      const resultPromise = svc.screen(graph, meta, 'org-1');
+      await jest.advanceTimersByTimeAsync(60_000);
+      const res = await resultPromise;
+      expect(res.outcome).toBe('ERROR');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('clears the timeout timer after a normal completion (no leaked timer)', async () => {
+    const clearSpy = jest.spyOn(global, 'clearTimeout');
+    const complete = jest.fn().mockResolvedValue({ text: '{"verdict":"CLEAN","findings":[]}' });
+    const svc = screenWith({ status: 'OK', provider: 'ANTHROPIC', modelId: 'm', apiKey: 'k', baseUrl: null }, complete);
+    await svc.screen(graph, meta, 'org-1');
+    expect(clearSpy).toHaveBeenCalled();
+    clearSpy.mockRestore();
+  });
 });
