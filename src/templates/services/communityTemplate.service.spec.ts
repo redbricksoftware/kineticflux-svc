@@ -1,6 +1,6 @@
 import { jest as jestEsm } from '@jest/globals';
 import { ConflictException, NotFoundException } from '@nestjs/common';
-import { QueryFailedError, Relation, Repository } from 'typeorm';
+import { In, QueryFailedError, Relation, Repository } from 'typeorm';
 import type { Category, Flow, FlowVersion, Organization, PublishCommunityTemplateDTO, StandardFields, Template, User } from '@kineticflux/shared-dto';
 import { TemplateAttributionENUM, TemplateReviewStatusENUM, TemplateScopeENUM, TemplateStatusENUM } from '@kineticflux/shared-dto';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -107,6 +107,19 @@ function makeDTO(overrides: Partial<PublishCommunityTemplateDTO> = {}): PublishC
     blankedFields: [],
     categoryIds: [],
     ...overrides,
+  };
+}
+
+function makeCategory(id: string): Category {
+  return {
+    categoryId: id,
+    name: `Category ${id}`,
+    icon: 'tag',
+    color: 'BLUE',
+    description: null,
+    createdBy: null,
+    createdAt: new Date('2026-01-01'),
+    updatedAt: new Date('2026-01-01'),
   };
 }
 
@@ -270,6 +283,52 @@ describe('CommunityTemplateService', () => {
       });
     });
 
+    it('blanking throws → publishUpdate rejects, NO save, NO event, row left untouched (fail-closed, spec §4.1)', async () => {
+      const live = makeTemplate({ reviewStatus: TemplateReviewStatusENUM.LIVE, pendingReviewStatus: null, name: 'Untouched Name' });
+      templateWrite.findOne.mockResolvedValue(live);
+      applyBlanking.mockImplementation(() => {
+        throw new Error('blanking exploded');
+      });
+
+      await expect(service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO())).rejects.toThrow('blanking exploded');
+
+      expect(templateWrite.save).not.toHaveBeenCalled();
+      expect(events.sendMessage).not.toHaveBeenCalled();
+      // Mutation only starts after blanking succeeds — the loaded row itself
+      // (same object reference the mock returned) must be left unmutated.
+      expect(live.name).toBe('Untouched Name');
+      expect(live.pendingReviewStatus).toBeNull();
+      expect(live.pendingNodes).toBeNull();
+    });
+
+    it('categoryIds omitted → preserves existing categories (does not wipe them)', async () => {
+      const existingCategory = makeCategory('cat-existing');
+      const live = makeTemplate({ reviewStatus: TemplateReviewStatusENUM.LIVE, pendingReviewStatus: null, categories: [existingCategory] });
+      templateWrite.findOne.mockResolvedValue(live);
+      templateWrite.save.mockImplementation((entity: Template) => Promise.resolve(entity));
+
+      const dto = makeDTO({ categoryIds: undefined });
+      const result = await service.publishUpdate(ORG_A, USER_ID, TPL_ID, dto);
+
+      expect(categoryRead.findBy).not.toHaveBeenCalled();
+      expect(result.categories).toEqual([existingCategory]);
+    });
+
+    it('categoryIds provided → replaces existing categories', async () => {
+      const existingCategory = makeCategory('cat-existing');
+      const newCategory = makeCategory('cat-new');
+      const live = makeTemplate({ reviewStatus: TemplateReviewStatusENUM.LIVE, pendingReviewStatus: null, categories: [existingCategory] });
+      templateWrite.findOne.mockResolvedValue(live);
+      categoryRead.findBy.mockResolvedValue([newCategory]);
+      templateWrite.save.mockImplementation((entity: Template) => Promise.resolve(entity));
+
+      const dto = makeDTO({ categoryIds: ['cat-new'] });
+      const result = await service.publishUpdate(ORG_A, USER_ID, TPL_ID, dto);
+
+      expect(categoryRead.findBy).toHaveBeenCalledWith({ categoryId: In(['cat-new']) });
+      expect(result.categories).toEqual([newCategory]);
+    });
+
     it('REJECTED row: replaces primary nodes/edges, reviewStatus=SCANNING, reviewNote=null; emits {mode: INITIAL}', async () => {
       const rejected = makeTemplate({ reviewStatus: TemplateReviewStatusENUM.REJECTED, pendingReviewStatus: null, reviewNote: 'contained a secret-shaped string' });
       templateWrite.findOne.mockResolvedValue(rejected);
@@ -289,6 +348,14 @@ describe('CommunityTemplateService', () => {
         organizationId: ORG_A,
         mode: 'INITIAL',
       });
+    });
+
+    it('ARCHIVED (unpublished) row → ConflictException (must be republished, not updated)', async () => {
+      templateWrite.findOne.mockResolvedValue(makeTemplate({ status: TemplateStatusENUM.ARCHIVED, reviewStatus: TemplateReviewStatusENUM.LIVE, pendingReviewStatus: null }));
+
+      await expect(service.publishUpdate(ORG_A, USER_ID, TPL_ID, makeDTO())).rejects.toBeInstanceOf(ConflictException);
+      expect(templateWrite.save).not.toHaveBeenCalled();
+      expect(events.sendMessage).not.toHaveBeenCalled();
     });
 
     it('row already SCANNING → ConflictException', async () => {

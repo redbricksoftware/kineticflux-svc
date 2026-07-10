@@ -98,8 +98,13 @@ export class CommunityTemplateService {
    * - REJECTED row: no live graph to protect, so this is a full in-place
    *   republish — the PRIMARY nodes/edges/metadata are replaced directly and
    *   the row re-enters SCANNING with reviewNote/scanVerdict cleared.
-   * - Any other state (already SCANNING, or a pending update already staged)
-   *   is rejected with 409 — only one update may be in flight at a time.
+   * - Any other state (ARCHIVED/unpublished, already SCANNING, or a pending
+   *   update already staged) is rejected with 409 — only one update may be
+   *   in flight at a time, and an unpublished row must be republished (not
+   *   updated) first.
+   * - `categoryIds` is optional on the DTO; when omitted the row's existing
+   *   categories are preserved (only replaced when explicitly supplied) —
+   *   an omitted list must never silently wipe them.
    */
   async publishUpdate(orgId: string, userId: string, templateId: string, dto: PublishCommunityTemplateDTO): Promise<Template> {
     const template = await this.templateWrite.findOne({
@@ -110,6 +115,9 @@ export class CommunityTemplateService {
       throw new NotFoundException(`Community template ${templateId} not found`);
     }
 
+    if (template.status === TemplateStatusENUM.ARCHIVED) {
+      throw new ConflictException('Cannot update an unpublished (archived) community template — republish it first');
+    }
     if (template.reviewStatus === TemplateReviewStatusENUM.SCANNING || template.pendingReviewStatus !== null) {
       throw new ConflictException('An update is already in progress for this community template');
     }
@@ -120,7 +128,10 @@ export class CommunityTemplateService {
 
     const { nodes, edges } = await loadOrgFlowGraph(this.flowRead, this.flowVersionRead, dto.sourceFlowId, orgId);
     const blanked = applyBlanking(nodes, dto.blankedFields ?? []);
-    const categories = await this.loadCategories(dto.categoryIds ?? []);
+    // categoryIds is @IsOptional() — an omitted list means "leave categories alone",
+    // not "clear them". Only replace when the publisher explicitly sent a list
+    // (mirrors TemplateService.updateFromSource's identical guard).
+    const categories = dto.categoryIds !== undefined ? await this.loadCategories(dto.categoryIds) : template.categories;
 
     template.name = dto.name;
     template.description = dto.description ?? null;
