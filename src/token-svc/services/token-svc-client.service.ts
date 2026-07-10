@@ -106,8 +106,8 @@ export class TokenSvcClientService implements OnModuleDestroy {
   adminPost<T = unknown>(path: string, body?: unknown, params?: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
     return this.run<T>('POST', path, { data: body, params, headers: this.adminHeaders(), signal });
   }
-  adminPatch<T = unknown>(path: string, body?: unknown): Promise<T> {
-    return this.run<T>('PATCH', path, { data: body, headers: this.adminHeaders() });
+  adminPatch<T = unknown>(path: string, body?: unknown, params?: Record<string, unknown>): Promise<T> {
+    return this.run<T>('PATCH', path, { data: body, params, headers: this.adminHeaders() });
   }
   adminPut<T = unknown>(path: string, body?: unknown): Promise<T> {
     return this.run<T>('PUT', path, { data: body, headers: this.adminHeaders() });

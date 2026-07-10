@@ -144,6 +144,10 @@ describe('RunsEnqueueService', () => {
   let mockTransactionEm: Partial<DataSource['manager']> = {};
   const mockDataSource = {
     transaction: jest.fn((cb: (em: unknown) => Promise<unknown>) => cb(mockTransactionEm)),
+    // enqueueRun's on-prem-agent branch calls dataSource.query() directly (pg_notify)
+    // instead of adding to a BullMQ queue — needed by the KF-tier-guardrail happy-path
+    // tests, which exercise a flow with executionTargetAgentId set.
+    query: jest.fn().mockResolvedValue(undefined),
   };
 
   // Reads the entity passed as the 2nd arg to the transaction em's save() mock.
@@ -790,6 +794,64 @@ describe('RunsEnqueueService', () => {
       });
 
       expect(budgetGateMock.assertCanProceed).toHaveBeenCalledWith('org-1');
+    });
+  });
+
+  describe('KF-tier on-prem guardrail', () => {
+    // KF-tier LLM vertex — must be rejected when the flow targets an on-prem agent.
+    const KF_TIER_LLM_FLOW_DATA = {
+      nodes: [{ id: 'n-llm', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', modelSource: 'KF_TIER' } }],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    // BYO LLM vertex — same componentId, but no cloud-only credential involved.
+    const BYO_LLM_FLOW_DATA = {
+      nodes: [{ id: 'n-llm', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', modelSource: 'BYO' } }],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+
+    it('rejects enqueue() with 400 when a KF-tier LLM vertex targets an on-prem agent', async () => {
+      flowReadRepo.findOne.mockResolvedValueOnce(buildFlow({ executionTargetAgentId: 'agent-1' }));
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: KF_TIER_LLM_FLOW_DATA }));
+
+      await expect(service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API })).rejects.toThrow(/KF capability tier.*cloud only/);
+      expect(mockDataSource.transaction).not.toHaveBeenCalled();
+    });
+
+    it('allows enqueue() when the LLM vertex is BYO even though the flow targets an on-prem agent (happy path)', async () => {
+      flowReadRepo.findOne.mockResolvedValueOnce(buildFlow({ executionTargetAgentId: 'agent-1' }));
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: BYO_LLM_FLOW_DATA }));
+
+      const run = await service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API });
+
+      expect(run.flowRunId).toBe('fr-1');
+    });
+
+    it('allows enqueue() with a KF-tier LLM vertex when the flow has no on-prem target (cloud run)', async () => {
+      flowReadRepo.findOne.mockResolvedValueOnce(buildFlow({ executionTargetAgentId: null }));
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: KF_TIER_LLM_FLOW_DATA }));
+
+      const run = await service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API });
+
+      expect(run.flowRunId).toBe('fr-1');
+    });
+
+    it('rejects enqueuePartial() with 400 when a KF-tier LLM vertex targets an on-prem agent', async () => {
+      flowReadRepo.findOne.mockResolvedValueOnce(buildFlow({ executionTargetAgentId: 'agent-1' }));
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: KF_TIER_LLM_FLOW_DATA }));
+
+      await expect(service.enqueuePartial({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'n-llm' })).rejects.toThrow(/KF capability tier.*cloud only/);
+      expect(mockDataSource.transaction).not.toHaveBeenCalled();
+    });
+
+    it('allows enqueuePartial() when the LLM vertex is BYO even though the flow targets an on-prem agent (happy path)', async () => {
+      flowReadRepo.findOne.mockResolvedValueOnce(buildFlow({ executionTargetAgentId: 'agent-1' }));
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: BYO_LLM_FLOW_DATA }));
+
+      const run = await service.enqueuePartial({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'n-llm' });
+
+      expect(run.flowRunId).toBe('fr-1');
     });
   });
 

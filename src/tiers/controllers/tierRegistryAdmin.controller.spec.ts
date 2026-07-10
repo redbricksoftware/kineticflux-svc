@@ -1,0 +1,141 @@
+/**
+ * Unit tests for TierRegistryAdminController — the PLATFORM_ADMIN proxy onto
+ * token-svc's tier-routing + catalog-capability admin surface. Mirrors
+ * admin-token-svc.controller.spec.ts's strategy: mock TokenSvcClientService +
+ * KFEventEmitterV2, bypass guards, call controller methods directly, and
+ * verify @RequirePermissions metadata via Reflect.getMetadata.
+ */
+import { Test, TestingModule } from '@nestjs/testing';
+import { Reflector } from '@nestjs/core';
+import { PermissionENUM } from '@kineticflux/shared-dto';
+import type { TierRoutingViewDTO } from '@kineticflux/shared-dto/tiers/tierRouting.dto';
+import type { ModelCapabilityDTO } from '@kineticflux/shared-dto/tiers/modelCapability.dto';
+import { TierKeyENUM } from '@kineticflux/shared-dto/enums/tierKey.enum';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator.js';
+import { TierRegistryAdminController } from './tierRegistryAdmin.controller.js';
+import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+
+describe('TierRegistryAdminController', () => {
+  let controller: TierRegistryAdminController;
+  let clientMock: jest.Mocked<Pick<TokenSvcClientService, 'adminGet' | 'adminPost' | 'adminPatch'>>;
+  let eventsMock: { emit: jest.Mock };
+
+  const proto = TierRegistryAdminController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+  const permsOf = (fn: (...args: unknown[]) => unknown) => new Reflector().get<PermissionENUM[]>(PERMISSIONS_KEY, fn);
+
+  beforeEach(async () => {
+    clientMock = { adminGet: jest.fn(), adminPost: jest.fn(), adminPatch: jest.fn() };
+    eventsMock = { emit: jest.fn() };
+
+    const module: TestingModule = await Test.createTestingModule({
+      controllers: [TierRegistryAdminController],
+      providers: [
+        { provide: TokenSvcClientService, useValue: clientMock },
+        { provide: KFEventEmitterV2, useValue: eventsMock },
+      ],
+    })
+      .overrideGuard(AccessTokenGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(PermissionsRESTGuard)
+      .useValue({ canActivate: () => true })
+      .compile();
+
+    controller = module.get(TierRegistryAdminController);
+  });
+
+  describe('GET tier-routing/published', () => {
+    it('proxies to the published tier-routing list', async () => {
+      const view: TierRoutingViewDTO = {
+        tierKey: TierKeyENUM.FOCUS,
+        version: '1.0',
+        status: 'PUBLISHED',
+        candidates: [{ provider: 'anthropic', modelSlug: 'sonnet' }],
+        capabilityFloor: { minContextTokens: 0, requiresToolCalling: false, requiresStructuredOutput: false, requiresVision: false } as never,
+        slaProfile: { maxLatencyMs: 5000 } as never,
+      };
+      clientMock.adminGet.mockResolvedValueOnce([view]);
+
+      const result = await controller.listPublished();
+
+      expect(result).toEqual([view]);
+      expect(clientMock.adminGet).toHaveBeenCalledWith('/v1/admin/tier-routing/published');
+    });
+
+    it('is decorated with TIER_VIEW permission', () => {
+      expect(permsOf(proto.listPublished)).toEqual([PermissionENUM.TIER_VIEW]);
+    });
+  });
+
+  describe('GET tier-routing/:id/margin-readout', () => {
+    it('proxies to the margin-readout endpoint for the given id', async () => {
+      const readout = [{ provider: 'anthropic', modelSlug: 'sonnet', capability: { ok: true }, margin: { blendedMarginBps: 4000, admissible: true } }];
+      clientMock.adminGet.mockResolvedValueOnce(readout);
+
+      const result = await controller.marginReadout('routing-1');
+
+      expect(result).toBe(readout);
+      expect(clientMock.adminGet).toHaveBeenCalledWith('/v1/admin/tier-routing/routing-1/margin-readout');
+    });
+
+    it('is decorated with TIER_VIEW permission', () => {
+      expect(permsOf(proto.marginReadout)).toEqual([PermissionENUM.TIER_VIEW]);
+    });
+  });
+
+  describe('POST tier-routing', () => {
+    it('forwards the body untouched and returns the created draft', async () => {
+      const body = { tierKey: TierKeyENUM.FOCUS, version: '1.0', candidates: [{ provider: 'anthropic', modelSlug: 'sonnet' }], capabilityFloor: {}, slaProfile: {} };
+      const created = { id: 'routing-1', ...body, status: 'DRAFT' };
+      clientMock.adminPost.mockResolvedValueOnce(created);
+
+      const result = await controller.createDraft(body);
+
+      expect(result).toBe(created);
+      expect(clientMock.adminPost).toHaveBeenCalledWith('/v1/admin/tier-routing', body);
+      expect(eventsMock.emit).toHaveBeenCalledWith('tier_registry.draft_created', { tierKey: body.tierKey, version: body.version });
+    });
+
+    it('is decorated with TIER_CONFIGURE permission', () => {
+      expect(permsOf(proto.createDraft)).toEqual([PermissionENUM.TIER_CONFIGURE]);
+    });
+  });
+
+  describe('POST tier-routing/:id/publish', () => {
+    it('forwards the body and returns the published row', async () => {
+      const body = { publishedBy: 'admin@kineticflux.com' };
+      const published = { id: 'routing-1', status: 'PUBLISHED', publishedBy: body.publishedBy };
+      clientMock.adminPost.mockResolvedValueOnce(published);
+
+      const result = await controller.publish('routing-1', body);
+
+      expect(result).toBe(published);
+      expect(clientMock.adminPost).toHaveBeenCalledWith('/v1/admin/tier-routing/routing-1/publish', body);
+      expect(eventsMock.emit).toHaveBeenCalledWith('tier_registry.published', { id: 'routing-1' });
+    });
+
+    it('is decorated with TIER_CONFIGURE permission', () => {
+      expect(permsOf(proto.publish)).toEqual([PermissionENUM.TIER_CONFIGURE]);
+    });
+  });
+
+  describe('PATCH catalog/models/capabilities', () => {
+    it('forwards provider/modelSlug as query params and the body, and returns the updated capabilities', async () => {
+      const body = { maxContextTokens: 200000, supportsToolCalling: true, supportsStructuredOutput: true, supportsStreaming: true, supportsVision: true };
+      const updated: ModelCapabilityDTO = { ...body };
+      clientMock.adminPatch.mockResolvedValueOnce(updated);
+
+      const result = await controller.updateModelCapabilities('anthropic', 'claude-sonnet-4-6', body);
+
+      expect(result).toBe(updated);
+      expect(clientMock.adminPatch).toHaveBeenCalledWith('/v1/admin/catalog/models/capabilities', body, { provider: 'anthropic', modelSlug: 'claude-sonnet-4-6' });
+      expect(eventsMock.emit).toHaveBeenCalledWith('tier_registry.model_capabilities.updated', { provider: 'anthropic', modelSlug: 'claude-sonnet-4-6' });
+    });
+
+    it('is decorated with TIER_CONFIGURE permission', () => {
+      expect(permsOf(proto.updateModelCapabilities)).toEqual([PermissionENUM.TIER_CONFIGURE]);
+    });
+  });
+});

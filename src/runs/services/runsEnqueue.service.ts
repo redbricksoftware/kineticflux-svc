@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { InjectQueue } from '@nestjs/bullmq';
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowRunKindENUM, FlowVersion, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
+import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowRunKindENUM, FlowVersion, ModelSourceENUM, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, computeVertexConfigHash } from '@kineticflux/shared-dto';
 import type { ComponentManifestDTO, FlowGraph } from '@kineticflux/shared-dto';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { Queue } from 'bullmq';
@@ -31,6 +31,36 @@ function graphHasCostIncurringComponent(data: FlowGraph): boolean {
     // FlowNodeData is Record<string, unknown>; componentId is a well-known key.
     const id = typeof n.data['componentId'] === 'string' ? n.data['componentId'] : undefined;
     if (id && MANIFEST_BY_ID.get(id)?.costContract != null) return true;
+  }
+  return false;
+}
+
+/**
+ * The `llm` component's manifest componentId is `${vendor}.${componentName}`
+ * (see runner's manifestOf()) — `kineticflux.llm`, NOT the bare `llm` used in
+ * earlier drafts of this guard. Kept as a local constant (same duplication-over-
+ * cross-file-coupling convention as WEBHOOK_TRIGGER_COMPONENT_ID in
+ * triggerSync.service.ts) rather than imported, since there is no shared
+ * "well-known component id" module.
+ */
+const LLM_COMPONENT_ID = 'kineticflux.llm';
+
+/**
+ * Returns true iff the flow graph contains an `llm` vertex configured to use a
+ * KF capability tier (vertex config `modelSource === ModelSourceENUM.KF_TIER`)
+ * rather than a BYO credential. KF tiers resolve JIT platform credentials that
+ * only the cloud worker can reach — such a flow must never be allowed to run on
+ * an on-prem agent (see the `executionTargetAgentId` check in enqueue/enqueuePartial).
+ *
+ * NOTE: as of this writing the shipped `llm` component (runner/src/components/llm)
+ * has no `modelSource` field yet — that lands with the Phase 3 worker-execution +
+ * failover work. This guard is forward-compatible scaffolding: it is a no-op today
+ * (no vertex can carry `modelSource`) and activates the moment that field ships.
+ */
+export function graphHasKfTierLlmVertex(data: FlowGraph): boolean {
+  for (const n of data.nodes ?? []) {
+    if (n.type !== COMPONENT_NODE_TYPE) continue;
+    if (n.data?.['componentId'] === LLM_COMPONENT_ID && n.data?.['modelSource'] === ModelSourceENUM.KF_TIER) return true;
   }
   return false;
 }
@@ -226,6 +256,12 @@ export class RunsEnqueueService {
       await this.budgetGate.assertCanProceed(input.organizationId);
     }
 
+    // KF-tier / on-prem guardrail: KF capability tiers resolve JIT platform
+    // credentials the cloud worker holds — an on-prem agent can never reach them.
+    if (flow.executionTargetAgentId && graphHasKfTierLlmVertex(version.data)) {
+      throw new BadRequestException('This flow uses a KF capability tier on an LLM step, which runs in the cloud only. Set that step to BYO to run on an on-prem agent.');
+    }
+
     // Artifact destination validation at enqueue time (§13.1 rule 2).
     // Phase 1: no-op because IsDestination rejects LOCAL_FS at the DTO layer.
     // Errors here mean destination_capability_missing (e.g. LOCAL_FS on cloud runner).
@@ -395,6 +431,11 @@ export class RunsEnqueueService {
     // Budget gate: only enforce for flows that actually incur LLM/AI cost.
     if (graphHasCostIncurringComponent(version.data)) {
       await this.budgetGate.assertCanProceed(input.organizationId);
+    }
+
+    // KF-tier / on-prem guardrail: see enqueue() for rationale.
+    if (flow.executionTargetAgentId && graphHasKfTierLlmVertex(version.data)) {
+      throw new BadRequestException('This flow uses a KF capability tier on an LLM step, which runs in the cloud only. Set that step to BYO to run on an on-prem agent.');
     }
 
     const graphData = version.data;
