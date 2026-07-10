@@ -61,13 +61,38 @@ export interface TemplateReportedPayload {
 }
 
 /**
- * Emitted only when the 3-distinct-org auto-suspend threshold flips a LIVE
- * row to SUSPENDED (spec §6) — `organizationId` is always `null` because the
- * suspend is triggered by reports aggregated across multiple orgs, not
- * attributable to any single one.
+ * Emitted when a LIVE row is suspended — either the 3-distinct-org
+ * auto-suspend threshold (spec §6, `trigger: 'REPORT_THRESHOLD'`,
+ * `organizationId: null` because the suspend is triggered by reports
+ * aggregated across multiple orgs, not attributable to any single one) or a
+ * PLATFORM_ADMIN manual suspend (community-templates Task 9, spec §9,
+ * `trigger: 'ADMIN'`, `organizationId` is the template's owning org and
+ * `actorUserId` is the admin who acted).
  */
 export interface TemplateSuspendedPayload {
   templateId: string;
-  organizationId: null;
-  trigger: 'REPORT_THRESHOLD';
+  organizationId: string | null;
+  trigger: 'ADMIN' | 'REPORT_THRESHOLD';
+  actorUserId?: string;
+}
+
+// ----- PLATFORM_ADMIN review-queue payloads (community-templates Task 9, spec §9) -----
+
+export interface TemplateApprovedPayload {
+  templateId: string;
+  organizationId: string;
+  actorUserId: string;
+}
+
+export interface TemplateRejectedPayload {
+  templateId: string;
+  organizationId: string;
+  reason: string;
+  actorUserId: string;
+}
+
+export interface TemplateReinstatedPayload {
+  templateId: string;
+  organizationId: string;
+  actorUserId: string;
 }

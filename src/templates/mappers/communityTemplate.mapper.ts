@@ -1,4 +1,4 @@
-import { TemplateAttributionENUM, type CommunityTemplateDetailDTO, type CommunityTemplateRowDTO, type Template } from '@kineticflux/shared-dto';
+import { TemplateAttributionENUM, type AdminCommunityTemplateRowDTO, type CommunityTemplateDetailDTO, type CommunityTemplateRowDTO, type Template, type TemplateReport, type TemplateReportRowDTO } from '@kineticflux/shared-dto';
 import { toCategoryRowDTO } from '../../categories/mappers/category.mapper.js';
 
 /**
@@ -57,5 +57,63 @@ export function toCommunityTemplateDetailDTO(t: Template, extras: CommunityTempl
     ...toCommunityTemplateRowDTO(t, extras),
     nodes: t.nodes,
     edges: t.edges,
+  };
+}
+
+/**
+ * Extra per-row values the admin mapper cannot derive from the `Template`
+ * entity alone: the publishing org's display name (raw-select JOIN — see
+ * CommunityTemplateReviewService.listQueue) and the per-row correlated
+ * COUNT(DISTINCT organizationId) over OPEN reports.
+ */
+export interface AdminCommunityTemplateRowExtras {
+  organizationName: string;
+  openReportOrgCount: number;
+}
+
+/**
+ * Entity→DTO mapper for the PLATFORM_ADMIN review queue row
+ * (community-templates Task 9, spec §9).
+ *
+ * SECURITY-CRITICAL, in the OPPOSITE direction from `toCommunityTemplateRowDTO`:
+ * this is the ONE mapper allowed to carry `scanVerdict` / `pendingScanVerdict`
+ * / `organizationId` / `publishedByUserId` — every field the consumer-facing
+ * mapper above whitelists OUT. Never reuse this mapper on an org-facing route;
+ * never reuse the consumer mapper on the admin review queue.
+ */
+export function toAdminCommunityTemplateRowDTO(t: Template, extras: AdminCommunityTemplateRowExtras): AdminCommunityTemplateRowDTO {
+  return {
+    templateId: t.templateId,
+    name: t.name,
+    description: t.description,
+    organizationId: t.organizationId!,
+    organizationName: extras.organizationName,
+    publishedByUserId: t.publishedByUserId!,
+    attribution: t.attribution!,
+    reviewStatus: t.reviewStatus!,
+    pendingReviewStatus: t.pendingReviewStatus,
+    scanVerdict: t.scanVerdict,
+    pendingScanVerdict: t.pendingScanVerdict,
+    reviewNote: t.reviewNote,
+    installCount: t.installCount,
+    reportCount: t.reportCount,
+    openReportOrgCount: extras.openReportOrgCount,
+    createdAt: t.createdAt.toISOString(),
+    updatedAt: t.updatedAt.toISOString(),
+  };
+}
+
+/** Entity→DTO mapper for a single report row on the admin review queue (Task 9, spec §9). */
+export function toTemplateReportRowDTO(r: TemplateReport): TemplateReportRowDTO {
+  return {
+    reportId: r.reportId,
+    templateId: r.templateId,
+    reportedByUserId: r.reportedByUserId,
+    organizationId: r.organizationId,
+    reason: r.reason,
+    note: r.note,
+    status: r.status,
+    resolvedByUserId: r.resolvedByUserId,
+    createdAt: r.createdAt.toISOString(),
   };
 }
