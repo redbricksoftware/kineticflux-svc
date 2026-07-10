@@ -242,6 +242,28 @@ const PERMISSION_DEFS: Array<{
     name: 'View Flux Credit Pricing',
     description: 'View the credit peg, tier-rate margin readouts, and realized-margin reconciliation.',
   },
+  // Tier routing — Task 6. Org-scoped policy perms (allowlist + disclosure) for
+  // OWNER/ADMIN; platform-wide tier authorship/visibility for PLATFORM_ADMIN.
+  {
+    permissionENUM: PermissionENUM.PROVIDER_ALLOWLIST_MANAGE,
+    name: 'Manage Provider Allowlist',
+    description: "Configure own org's tier-routing provider allowlist and model-disclosure flag.",
+  },
+  {
+    permissionENUM: PermissionENUM.TIER_MODEL_DISCLOSE,
+    name: 'Disclose Tier Model',
+    description: 'Toggle whether org users see the resolved model/provider for a tier, instead of only the tier name.',
+  },
+  {
+    permissionENUM: PermissionENUM.TIER_CONFIGURE,
+    name: 'Configure Tier Routing',
+    description: 'Author and publish platform-wide tier-version routing (candidates, capability floor, SLA profile).',
+  },
+  {
+    permissionENUM: PermissionENUM.TIER_VIEW,
+    name: 'View Tier Routing',
+    description: 'View platform-wide tier-version routing definitions.',
+  },
 ];
 
 // Permissions in PLATFORM_EXCLUDED_PERMISSIONS MUST NOT be granted to
@@ -303,6 +325,8 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.ORG_DEPENDENCY_GRAPH_READ,
     PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN,
     PermissionENUM.ORG_BUDGET_MANAGE,
+    PermissionENUM.PROVIDER_ALLOWLIST_MANAGE,
+    PermissionENUM.TIER_MODEL_DISCLOSE,
   ],
   [RoleENUM.OWNER]: [
     PermissionENUM.ORGANIZATION_READ,
@@ -330,6 +354,8 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.ORG_DEPENDENCY_GRAPH_READ,
     PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN,
     PermissionENUM.ORG_BUDGET_MANAGE,
+    PermissionENUM.PROVIDER_ALLOWLIST_MANAGE,
+    PermissionENUM.TIER_MODEL_DISCLOSE,
   ],
   [RoleENUM.PLATFORM_ADMIN]: [
     PermissionENUM.PLATFORM_ADMIN,
@@ -361,6 +387,8 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.CONSENT_NOTICE_MANAGE,
     PermissionENUM.FLUX_PRICING_CONFIGURE,
     PermissionENUM.FLUX_PRICING_VIEW,
+    PermissionENUM.TIER_CONFIGURE,
+    PermissionENUM.TIER_VIEW,
   ],
   [RoleENUM.SUPER_ADMIN]: Object.values(PermissionENUM).filter((p) => !PLATFORM_EXCLUDED_PERMISSIONS.has(p)),
 };

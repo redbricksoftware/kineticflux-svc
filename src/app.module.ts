@@ -60,6 +60,7 @@ import { KafkaModule } from './connectors/kafka/kafka.module.js';
 import { PubSubModule } from './connectors/pubsub/pubsub.module.js';
 import { PlatformSettingsModule } from './platform-settings/platform-settings.module.js';
 import { RateLimitsModule } from './rateLimits/rateLimits.module.js';
+import { TiersModule } from './tiers/tiers.module.js';
 import { SharedModule } from './shared/shared.module.js';
 import { ThrottlerRedisStorage } from './shared/throttlerRedisStorage.js';
 
@@ -236,6 +237,7 @@ function poolMin(raw: string | undefined, fallback: number): number {
     PubSubModule,
     PlatformSettingsModule,
     RateLimitsModule,
+    TiersModule,
   ],
   controllers: [AppController],
   providers: [
