@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ScheduleModule } from '@nestjs/schedule';
-import { Category, Flow, FlowRun, FlowVersion, Template } from '@kineticflux/shared-dto';
+import { Category, Flow, FlowRun, FlowVersion, Template, TemplateRating, TemplateReport } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module.js';
 import { RunsModule } from '../runs/runs.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
@@ -13,7 +13,7 @@ import { TemplateService } from './services/template.service.js';
 import { TemplateTestRunService } from './services/templateTestRun.service.js';
 import { TemplateEventsController } from './eventControllers/template.events.controller.js';
 
-const ENTITIES = [Template, Category, Flow, FlowVersion, FlowRun];
+const ENTITIES = [Template, TemplateReport, TemplateRating, Category, Flow, FlowVersion, FlowRun];
 
 @Module({
   imports: [TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), ScheduleModule.forRoot(), AuthModule, RunsModule],
