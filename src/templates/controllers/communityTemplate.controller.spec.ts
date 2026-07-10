@@ -1,12 +1,24 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { Reflector } from '@nestjs/core';
-import { ConflictException, NotFoundException } from '@nestjs/common';
-import { PermissionENUM, Template, TemplateAttributionENUM, TemplateReviewStatusENUM, TemplateScopeENUM, TemplateStatusENUM, type MyCommunityTemplateRowDTO, type PublishCommunityTemplateDTO } from '@kineticflux/shared-dto';
+import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import {
+  PermissionENUM,
+  Template,
+  TemplateAttributionENUM,
+  TemplateReviewStatusENUM,
+  TemplateScopeENUM,
+  TemplateStatusENUM,
+  type CommunityTemplateDetailDTO,
+  type CommunityTemplateListResponseDTO,
+  type MyCommunityTemplateRowDTO,
+  type PublishCommunityTemplateDTO,
+} from '@kineticflux/shared-dto';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
-import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator.js';
+import { NO_PERMISSION_CHECK_KEY, PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator.js';
 import { REQUIRES_CONSENT_KEY } from '../../consent/decorators/consent.decorators.js';
 import { CommunityTemplateService } from '../services/communityTemplate.service.js';
 import { CommunityTemplateController } from './communityTemplate.controller.js';
+import type { AuthedRequest } from './buildTemplateCaller.js';
 
 // ─── Fixtures ──────────────────────────────────────────────────────────────────
 
@@ -65,6 +77,10 @@ function makeDTO(overrides: Partial<PublishCommunityTemplateDTO> = {}): PublishC
   };
 }
 
+function makeAuthedReq(userId = ACTOR_ID): AuthedRequest {
+  return { user: { sub: userId, userPermissions: [] } } as unknown as AuthedRequest;
+}
+
 // ─── CommunityTemplateController ──────────────────────────────────────────────
 
 describe('CommunityTemplateController', () => {
@@ -74,6 +90,8 @@ describe('CommunityTemplateController', () => {
     publishUpdate: jest.Mock;
     archive: jest.Mock;
     listMine: jest.Mock;
+    listCommunity: jest.Mock;
+    getDetail: jest.Mock;
   };
   let reflector: Reflector;
 
@@ -83,6 +101,8 @@ describe('CommunityTemplateController', () => {
       publishUpdate: jest.fn(),
       archive: jest.fn(),
       listMine: jest.fn(),
+      listCommunity: jest.fn(),
+      getDetail: jest.fn(),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -121,6 +141,18 @@ describe('CommunityTemplateController', () => {
       const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.archive);
       expect(perms).toContain(PermissionENUM.TEMPLATE_CREATE_ORG);
       expect(reflector.get(REQUIRES_CONSENT_KEY, proto.archive)).toBeUndefined();
+    });
+
+    it("GET '' (list, catalog) carries @NoPermissionCheck() (audited) and requires COMMUNITY_TEMPLATES consent — no @RequirePermissions (gated by service-level membership assertion instead)", () => {
+      expect(reflector.get(NO_PERMISSION_CHECK_KEY, proto.list)).toBe(true);
+      expect(reflector.get(REQUIRES_CONSENT_KEY, proto.list)).toBe('COMMUNITY_TEMPLATES');
+      expect(reflector.get(PERMISSIONS_KEY, proto.list)).toBeUndefined();
+    });
+
+    it('GET /:templateId (detail, catalog) carries @NoPermissionCheck() (audited) and requires COMMUNITY_TEMPLATES consent — no @RequirePermissions', () => {
+      expect(reflector.get(NO_PERMISSION_CHECK_KEY, proto.detail)).toBe(true);
+      expect(reflector.get(REQUIRES_CONSENT_KEY, proto.detail)).toBe('COMMUNITY_TEMPLATES');
+      expect(reflector.get(PERMISSIONS_KEY, proto.detail)).toBeUndefined();
     });
   });
 
@@ -218,6 +250,61 @@ describe('CommunityTemplateController', () => {
     it('propagates NotFoundException from the service', async () => {
       service.archive.mockRejectedValue(new NotFoundException());
       await expect(controller.archive(ORG_ID, TEMPLATE_ID, USER)).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  // ─── list() ──────────────────────────────────────────────────────────────
+
+  describe('list()', () => {
+    it('delegates to service.listCommunity(orgId, caller, limit, cursor) and returns its result verbatim', async () => {
+      const response: CommunityTemplateListResponseDTO = { items: [], nextCursor: null };
+      service.listCommunity.mockResolvedValue(response);
+      const req = makeAuthedReq(ACTOR_ID);
+
+      const result = await controller.list(ORG_ID, req, { limit: 10, cursor: 'abc' });
+
+      expect(service.listCommunity).toHaveBeenCalledWith(ORG_ID, expect.objectContaining({ userId: ACTOR_ID }), 10, 'abc');
+      expect(result).toEqual(response);
+    });
+
+    it('propagates ForbiddenException from the service (non-member org)', async () => {
+      service.listCommunity.mockRejectedValue(new ForbiddenException());
+      await expect(controller.list(ORG_ID, makeAuthedReq(), {})).rejects.toBeInstanceOf(ForbiddenException);
+    });
+  });
+
+  // ─── detail() ────────────────────────────────────────────────────────────
+
+  describe('detail()', () => {
+    it('delegates to service.getDetail(orgId, caller, templateId) and returns its result verbatim', async () => {
+      const detail: CommunityTemplateDetailDTO = {
+        templateId: TEMPLATE_ID,
+        name: 'X',
+        description: null,
+        icon: null,
+        gradient: null,
+        categories: [],
+        attributionLabel: null,
+        installCount: 0,
+        thumbsUpCount: 0,
+        viewerHasThumbsUp: false,
+        approvedAt: null,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        nodes: [],
+        edges: [],
+      };
+      service.getDetail.mockResolvedValue(detail);
+      const req = makeAuthedReq(ACTOR_ID);
+
+      const result = await controller.detail(ORG_ID, TEMPLATE_ID, req);
+
+      expect(service.getDetail).toHaveBeenCalledWith(ORG_ID, expect.objectContaining({ userId: ACTOR_ID }), TEMPLATE_ID);
+      expect(result).toEqual(detail);
+    });
+
+    it('propagates NotFoundException from the service (not LIVE / missing)', async () => {
+      service.getDetail.mockRejectedValue(new NotFoundException());
+      await expect(controller.detail(ORG_ID, TEMPLATE_ID, makeAuthedReq())).rejects.toBeInstanceOf(NotFoundException);
     });
   });
 });

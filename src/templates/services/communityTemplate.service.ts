@@ -1,12 +1,35 @@
-import { ConflictException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
-import { Category, Flow, FlowVersion, MyCommunityTemplateRowDTO, PublishCommunityTemplateDTO, Template, TemplateReviewStatusENUM, TemplateScopeENUM, TemplateStatusENUM } from '@kineticflux/shared-dto';
+import {
+  Category,
+  CommunityTemplateDetailDTO,
+  CommunityTemplateListResponseDTO,
+  Flow,
+  FlowVersion,
+  MyCommunityTemplateRowDTO,
+  Organization,
+  PublishCommunityTemplateDTO,
+  Template,
+  TemplateRating,
+  TemplateReviewStatusENUM,
+  TemplateScopeENUM,
+  TemplateStatusENUM,
+} from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TEMPLATE_ARCHIVED, TEMPLATE_COMMUNITY_PUBLISHED, type CommunityTemplatePublishedPayload } from '../events/template.events.js';
+import { toCommunityTemplateDetailDTO, toCommunityTemplateRowDTO } from '../mappers/communityTemplate.mapper.js';
 import { applyBlanking } from './templateBlanking.js';
 import { loadOrgFlowGraph } from './templateGraphSource.js';
 import { rethrowIfNameCollision } from './templateNameCollision.js';
+import type { TemplateCaller } from './template.service.js';
+
+/** Raw row shape shared by the listCommunity/getDetail QueryBuilder's addSelect() aliases. */
+interface CommunityRawRow {
+  orgName: string | null;
+  thumbsUpCount: string | number | null;
+  viewerThumb: string | number | null;
+}
 
 /**
  * Publisher-facing surface for COMMUNITY-scope templates (community-templates
@@ -213,7 +236,140 @@ export class CommunityTemplateService {
     return rows.map((t) => this.toMyRowDTO(t));
   }
 
+  // ─── listCommunity ───────────────────────────────────────────────────────
+
+  /**
+   * Cross-org catalog feed — LIVE + ACTIVE community rows only, paginated with
+   * a base64-offset cursor (mirrors `FlowService.listForOrg`). Reachable by
+   * any org member (spec §5); `assertMembership` is the gate since these
+   * routes carry `@NoPermissionCheck()` (no single-permission model fits
+   * "any org member may browse").
+   *
+   * DELIBERATE DEVIATION from a naive `leftJoinAndSelect('t.categories', ...)`
+   * on this paginated query: `categories` is a many-to-many (to-many) relation,
+   * and combining a to-many `leftJoinAndSelect` with SQL-level `.skip()/.take()`
+   * is a known TypeORM footgun — LIMIT/OFFSET applies to the joined (row-per-
+   * category) result set, not to distinct templates, silently corrupting both
+   * the page contents and `nextCursor` once any template in range has more
+   * than one category. Categories are instead loaded in a second, unpaginated
+   * bulk fetch keyed by the page's templateIds (same pattern FlowService.listForOrg
+   * uses for draftVersion) and merged in before mapping.
+   */
+  async listCommunity(orgId: string, caller: TemplateCaller, limit?: number, cursor?: string): Promise<CommunityTemplateListResponseDTO> {
+    this.assertMembership(orgId, caller);
+
+    const take = Math.min(Math.max(limit ?? 30, 1), 100);
+    const offset = cursor ? parseInt(Buffer.from(cursor, 'base64').toString('utf8'), 10) : 0;
+    const safeOffset = Number.isFinite(offset) && offset > 0 ? offset : 0;
+
+    const qb = this.templateRead
+      .createQueryBuilder('t')
+      .comment('@cross-org: community catalog is global-by-design (spec §5)')
+      .leftJoin(Organization, 'org', 'org."organizationId" = t."organizationId"')
+      .addSelect('org.name', 'orgName')
+      .addSelect((sub) => sub.select('COUNT(*)').from(TemplateRating, 'r').where('r."templateId" = t."templateId"'), 'thumbsUpCount')
+      .addSelect((sub) => sub.select('COUNT(*)').from(TemplateRating, 'r2').where('r2."templateId" = t."templateId" AND r2."userId" = :viewerId'), 'viewerThumb')
+      .setParameter('viewerId', caller.userId)
+      .where(`t."scope" = 'COMMUNITY' AND t."status" = 'ACTIVE' AND t."reviewStatus" = 'LIVE' AND t."deletedDate" IS NULL`)
+      .orderBy('t."createdAt"', 'DESC')
+      .addOrderBy('t."templateId"', 'DESC')
+      .skip(safeOffset)
+      .take(take + 1);
+
+    const { entities, raw } = await qb.getRawAndEntities<CommunityRawRow>();
+
+    const hasMore = entities.length > take;
+    const pageEntities = hasMore ? entities.slice(0, take) : entities;
+    const pageRaw = hasMore ? raw.slice(0, take) : raw;
+    const nextCursor = hasMore ? Buffer.from(String(safeOffset + take), 'utf8').toString('base64') : null;
+
+    const categoriesByTemplateId = await this.loadCategoriesByTemplateId(pageEntities.map((t) => t.templateId));
+
+    const items = pageEntities.map((t, i) => {
+      const r = pageRaw[i];
+      return toCommunityTemplateRowDTO(
+        { ...t, categories: categoriesByTemplateId.get(t.templateId) ?? [] },
+        {
+          thumbsUpCount: Number(r.thumbsUpCount ?? 0),
+          viewerHasThumbsUp: Number(r.viewerThumb ?? 0) > 0,
+          orgName: r.orgName ?? null,
+        },
+      );
+    });
+
+    return { items, nextCursor };
+  }
+
+  // ─── getDetail ───────────────────────────────────────────────────────────
+
+  /**
+   * Single LIVE community template, with its (already-blanked) graph. Filters
+   * by reviewStatus=LIVE unconditionally — a pending/rejected/suspended row
+   * 404s for every caller, including the publisher's own org (the publisher
+   * reads their in-flight state via `listMine`, not this route).
+   *
+   * No pagination here, so (unlike listCommunity) it's safe to
+   * `leftJoinAndSelect('t.categories', ...)` directly — a single WHERE
+   * templateId=:id can only ever hydrate one entity, so TypeORM's raw→entity
+   * grouping correctly merges every category-joined raw row into that one
+   * entity with no risk of the skip/take corruption listCommunity avoids.
+   */
+  async getDetail(orgId: string, caller: TemplateCaller, templateId: string): Promise<CommunityTemplateDetailDTO> {
+    this.assertMembership(orgId, caller);
+
+    const qb = this.templateRead
+      .createQueryBuilder('t')
+      .comment('@cross-org: community catalog detail is global-by-design (spec §5)')
+      .leftJoinAndSelect('t.categories', 'cat')
+      .leftJoin(Organization, 'org', 'org."organizationId" = t."organizationId"')
+      .addSelect('org.name', 'orgName')
+      .addSelect((sub) => sub.select('COUNT(*)').from(TemplateRating, 'r').where('r."templateId" = t."templateId"'), 'thumbsUpCount')
+      .addSelect((sub) => sub.select('COUNT(*)').from(TemplateRating, 'r2').where('r2."templateId" = t."templateId" AND r2."userId" = :viewerId'), 'viewerThumb')
+      .setParameter('viewerId', caller.userId)
+      .where(`t."templateId" = :templateId AND t."scope" = 'COMMUNITY' AND t."status" = 'ACTIVE' AND t."reviewStatus" = 'LIVE' AND t."deletedDate" IS NULL`, { templateId });
+
+    const { entities, raw } = await qb.getRawAndEntities<CommunityRawRow>();
+    const t = entities[0];
+    if (!t) {
+      throw new NotFoundException(`Community template ${templateId} not found`);
+    }
+    const r = raw[0];
+
+    return toCommunityTemplateDetailDTO(t, {
+      thumbsUpCount: Number(r.thumbsUpCount ?? 0),
+      viewerHasThumbsUp: Number(r.viewerThumb ?? 0) > 0,
+      orgName: r.orgName ?? null,
+    });
+  }
+
   // ─── Private helpers ─────────────────────────────────────────────────────
+
+  /**
+   * Gate for the cross-org catalog/detail routes (`@NoPermissionCheck()` —
+   * see class doc / controller). Any org member may browse; a caller with no
+   * membership in `orgId` is refused. No PLATFORM_ADMIN bypass (plan decision 7
+   * is unconditional on membership).
+   */
+  private assertMembership(orgId: string, caller: TemplateCaller): void {
+    if (!caller.membershipOrgIds.includes(orgId)) {
+      throw new ForbiddenException('Caller is not a member of this organization');
+    }
+  }
+
+  /** Bulk categories fetch for a page of templateIds — see listCommunity's doc for why this is separate from the main paginated query. */
+  private async loadCategoriesByTemplateId(templateIds: string[]): Promise<Map<string, Category[]>> {
+    const map = new Map<string, Category[]>();
+    if (templateIds.length === 0) return map;
+
+    const rows = await this.templateRead.find({
+      where: { templateId: In(templateIds) },
+      relations: { categories: true },
+    });
+    for (const row of rows) {
+      map.set(row.templateId, row.categories ?? []);
+    }
+    return map;
+  }
 
   private toMyRowDTO(t: Template): MyCommunityTemplateRowDTO {
     return {

@@ -1,10 +1,11 @@
 import { jest as jestEsm } from '@jest/globals';
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { In, QueryFailedError, Relation, Repository } from 'typeorm';
 import type { Category, Flow, FlowVersion, Organization, PublishCommunityTemplateDTO, StandardFields, Template, User } from '@kineticflux/shared-dto';
 import { TemplateAttributionENUM, TemplateReviewStatusENUM, TemplateScopeENUM, TemplateStatusENUM } from '@kineticflux/shared-dto';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { CommunityTemplateService as CommunityTemplateServiceType } from './communityTemplate.service.js';
+import type { TemplateCaller } from './template.service.js';
 import { TEMPLATE_ARCHIVED, TEMPLATE_COMMUNITY_PUBLISHED } from '../events/template.events.js';
 
 // ─── ESM mock setup ─────────────────────────────────────────────────────────
@@ -123,6 +124,42 @@ function makeCategory(id: string): Category {
   };
 }
 
+function makeCaller(overrides: Partial<TemplateCaller> = {}): TemplateCaller {
+  return {
+    userId: USER_ID,
+    hasPlatformPermission: jest.fn().mockReturnValue(false),
+    hasOrgRole: jest.fn().mockReturnValue(false),
+    membershipOrgIds: [ORG_A],
+    ...overrides,
+  };
+}
+
+/**
+ * Chainable QueryBuilder mock for listCommunity/getDetail. Mirrors the shape
+ * exercised: comment/leftJoin/leftJoinAndSelect/addSelect/setParameter/where/
+ * orderBy/addOrderBy/skip/take all return `this`; getRawAndEntities resolves
+ * to the configured { entities, raw } pair.
+ */
+function makeCommunityQb(entities: Template[] = [], raw: Array<Record<string, unknown>> = []) {
+  const qb: Record<string, jest.Mock> = {
+    comment: jest.fn(),
+    leftJoin: jest.fn(),
+    leftJoinAndSelect: jest.fn(),
+    addSelect: jest.fn(),
+    setParameter: jest.fn(),
+    where: jest.fn(),
+    orderBy: jest.fn(),
+    addOrderBy: jest.fn(),
+    skip: jest.fn(),
+    take: jest.fn(),
+    getRawAndEntities: jest.fn().mockResolvedValue({ entities, raw }),
+  };
+  for (const key of Object.keys(qb)) {
+    if (key !== 'getRawAndEntities') qb[key].mockReturnValue(qb);
+  }
+  return qb;
+}
+
 // ─── Test suite ───────────────────────────────────────────────────────────────
 
 interface MockTemplateWrite {
@@ -131,6 +168,7 @@ interface MockTemplateWrite {
 }
 interface MockTemplateRead {
   find: jest.Mock;
+  createQueryBuilder: jest.Mock;
 }
 interface MockFlowRead {
   findOne: jest.Mock;
@@ -159,7 +197,7 @@ describe('CommunityTemplateService', () => {
     applyBlanking.mockImplementation((nodes: unknown) => nodes);
 
     templateWrite = { findOne: jest.fn(), save: jest.fn() };
-    templateRead = { find: jest.fn() };
+    templateRead = { find: jest.fn(), createQueryBuilder: jest.fn() };
     flowRead = { findOne: jest.fn().mockResolvedValue(makeFlow()) };
     flowVersionRead = { findOne: jest.fn().mockResolvedValue(makeFlowVersion()) };
     categoryRead = { findBy: jest.fn().mockResolvedValue([]) };
@@ -444,6 +482,172 @@ describe('CommunityTemplateService', () => {
         pendingReviewStatus: TemplateReviewStatusENUM.SCANNING,
       });
       expect(result[0]).not.toHaveProperty('scanVerdict');
+    });
+  });
+
+  // ─── listCommunity() ─────────────────────────────────────────────────────
+
+  describe('listCommunity()', () => {
+    it('403 when caller.membershipOrgIds does not include orgId (plan decision 7)', async () => {
+      const caller = makeCaller({ membershipOrgIds: ['some-other-org'] });
+
+      await expect(service.listCommunity(ORG_A, caller)).rejects.toBeInstanceOf(ForbiddenException);
+      expect(templateRead.createQueryBuilder).not.toHaveBeenCalled();
+    });
+
+    it('filters scope=COMMUNITY AND status=ACTIVE AND reviewStatus=LIVE AND deletedDate IS NULL, carries the @cross-org comment', async () => {
+      const qb = makeCommunityQb([], []);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
+
+      await service.listCommunity(ORG_A, makeCaller());
+
+      const whereCalls = (qb.where.mock.calls as unknown[][]).map((args) => args[0]);
+      expect(whereCalls.some((sql) => typeof sql === 'string' && sql.includes('t."scope" = \'COMMUNITY\'') && sql.includes('t."status" = \'ACTIVE\'') && sql.includes('t."reviewStatus" = \'LIVE\'') && sql.includes('t."deletedDate" IS NULL'))).toBe(true);
+
+      const commentCalls = (qb.comment.mock.calls as unknown[][]).map((args) => args[0]);
+      expect(commentCalls.some((c) => typeof c === 'string' && c.startsWith('@cross-org:'))).toBe(true);
+    });
+
+    it('returns { items, nextCursor }; nextCursor null when rows <= limit', async () => {
+      const row = makeTemplate({ templateId: 'tpl-1' });
+      const qb = makeCommunityQb([row], [{ orgName: null, thumbsUpCount: '0', viewerThumb: '0' }]);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
+      templateRead.find.mockResolvedValue([]);
+
+      const result = await service.listCommunity(ORG_A, makeCaller());
+
+      expect(result.items).toHaveLength(1);
+      expect(result.nextCursor).toBeNull();
+    });
+
+    it('nextCursor non-null when more rows than limit (take+1 pattern)', async () => {
+      const limit = 2;
+      const rows = [makeTemplate({ templateId: 'tpl-1' }), makeTemplate({ templateId: 'tpl-2' }), makeTemplate({ templateId: 'tpl-3' })];
+      const raw = rows.map(() => ({ orgName: null, thumbsUpCount: '0', viewerThumb: '0' }));
+      const qb = makeCommunityQb(rows, raw);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
+      templateRead.find.mockResolvedValue([]);
+
+      const result = await service.listCommunity(ORG_A, makeCaller(), limit);
+
+      expect(qb.take).toHaveBeenCalledWith(limit + 1);
+      expect(result.items).toHaveLength(limit);
+      expect(result.nextCursor).not.toBeNull();
+    });
+
+    it('limit defaults to 30 and caps at 100', async () => {
+      const qb = makeCommunityQb([], []);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
+
+      await service.listCommunity(ORG_A, makeCaller());
+      expect(qb.take).toHaveBeenCalledWith(31);
+
+      qb.take.mockClear();
+      await service.listCommunity(ORG_A, makeCaller(), 500);
+      expect(qb.take).toHaveBeenCalledWith(101);
+    });
+
+    it('thumbsUpCount / viewerHasThumbsUp are wired from the ratings subquery raw columns', async () => {
+      const row = makeTemplate({ templateId: 'tpl-1', attribution: TemplateAttributionENUM.ORG_NAME });
+      const qb = makeCommunityQb([row], [{ orgName: 'Acme', thumbsUpCount: '5', viewerThumb: '1' }]);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
+      templateRead.find.mockResolvedValue([]);
+
+      const result = await service.listCommunity(ORG_A, makeCaller());
+
+      expect(result.items[0]).toMatchObject({
+        thumbsUpCount: 5,
+        viewerHasThumbsUp: true,
+        attributionLabel: 'Acme',
+      });
+    });
+
+    it('viewerHasThumbsUp is false when the viewer-rating subquery raw column is 0', async () => {
+      const row = makeTemplate({ templateId: 'tpl-1' });
+      const qb = makeCommunityQb([row], [{ orgName: null, thumbsUpCount: '3', viewerThumb: '0' }]);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
+      templateRead.find.mockResolvedValue([]);
+
+      const result = await service.listCommunity(ORG_A, makeCaller());
+
+      expect(result.items[0]).toMatchObject({ thumbsUpCount: 3, viewerHasThumbsUp: false });
+    });
+
+    it('anonymity invariant: rows never carry organizationId / publishedByUserId / scanVerdict / sourceFlowId', async () => {
+      const row = makeTemplate({
+        templateId: 'tpl-1',
+        organizationId: ORG_A,
+        publishedByUserId: USER_ID,
+        sourceFlowId: FLOW_ID,
+        scanVerdict: { findings: ['x'] } as unknown as Template['scanVerdict'],
+      });
+      const qb = makeCommunityQb([row], [{ orgName: null, thumbsUpCount: '0', viewerThumb: '0' }]);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
+      templateRead.find.mockResolvedValue([]);
+
+      const result = await service.listCommunity(ORG_A, makeCaller());
+
+      const json = JSON.stringify(result);
+      expect(json).not.toContain(ORG_A);
+      expect(json).not.toContain(USER_ID);
+      expect(json).not.toContain(FLOW_ID);
+      expect(json).not.toContain('scanVerdict');
+    });
+  });
+
+  // ─── getDetail() ─────────────────────────────────────────────────────────
+
+  describe('getDetail()', () => {
+    it('403 when caller.membershipOrgIds does not include orgId', async () => {
+      const caller = makeCaller({ membershipOrgIds: ['some-other-org'] });
+
+      await expect(service.getDetail(ORG_A, caller, TPL_ID)).rejects.toBeInstanceOf(ForbiddenException);
+      expect(templateRead.createQueryBuilder).not.toHaveBeenCalled();
+    });
+
+    it('LIVE community row → CommunityTemplateDetailDTO with nodes/edges, carries @cross-org comment', async () => {
+      const row = makeTemplate({ templateId: TPL_ID, reviewStatus: TemplateReviewStatusENUM.LIVE, nodes: [{ id: 'n1' }] as never, edges: [{ id: 'e1' }] as never });
+      const qb = makeCommunityQb([row], [{ orgName: null, thumbsUpCount: '2', viewerThumb: '0' }]);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
+
+      const result = await service.getDetail(ORG_A, makeCaller(), TPL_ID);
+
+      expect(result.templateId).toBe(TPL_ID);
+      expect(result.nodes).toEqual([{ id: 'n1' }]);
+      expect(result.edges).toEqual([{ id: 'e1' }]);
+      expect(result.thumbsUpCount).toBe(2);
+
+      const whereCalls = (qb.where.mock.calls as unknown[][]).map((args) => args[0]);
+      expect(whereCalls.some((sql) => typeof sql === 'string' && sql.includes('t."reviewStatus" = \'LIVE\''))).toBe(true);
+      const commentCalls = (qb.comment.mock.calls as unknown[][]).map((args) => args[0]);
+      expect(commentCalls.some((c) => typeof c === 'string' && c.startsWith('@cross-org:'))).toBe(true);
+    });
+
+    it('no matching LIVE community row (PENDING_REVIEW/SUSPENDED/REJECTED, or missing) → NotFoundException', async () => {
+      const qb = makeCommunityQb([], []);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
+
+      await expect(service.getDetail(ORG_A, makeCaller(), TPL_ID)).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('anonymity invariant: detail never carries organizationId / publishedByUserId / scanVerdict / sourceFlowId', async () => {
+      const row = makeTemplate({
+        templateId: TPL_ID,
+        organizationId: ORG_A,
+        publishedByUserId: USER_ID,
+        sourceFlowId: FLOW_ID,
+        scanVerdict: { findings: ['x'] } as unknown as Template['scanVerdict'],
+      });
+      const qb = makeCommunityQb([row], [{ orgName: null, thumbsUpCount: '0', viewerThumb: '0' }]);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
+
+      const result = await service.getDetail(ORG_A, makeCaller(), TPL_ID);
+
+      const json = JSON.stringify(result);
+      expect(json).not.toContain(ORG_A);
+      expect(json).not.toContain(USER_ID);
+      expect(json).not.toContain(FLOW_ID);
+      expect(json).not.toContain('scanVerdict');
     });
   });
 });

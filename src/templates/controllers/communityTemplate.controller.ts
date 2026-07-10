@@ -1,23 +1,28 @@
-import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiBody, ApiForbiddenResponse, ApiNoContentResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
-import { ConsentFeatureKeyENUM, MyCommunityTemplateRowDTO, PermissionENUM, PublishCommunityTemplateDTO, TemplateRowDTO } from '@kineticflux/shared-dto';
+import { CommunityTemplateDetailDTO, CommunityTemplateListResponseDTO, ConsentFeatureKeyENUM, MyCommunityTemplateRowDTO, PermissionENUM, PublishCommunityTemplateDTO, TemplateRowDTO } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
-import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { NoPermissionCheck, RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { RequiresConsent } from '../../consent/decorators/consent.decorators.js';
 import { CommunityTemplateService } from '../services/communityTemplate.service.js';
 import { toTemplateRowDTO } from '../mappers/template.mapper.js';
+import { buildTemplateCaller, type AuthedRequest } from './buildTemplateCaller.js';
+import { ListCommunityTemplatesQueryDTO } from '../dto/listCommunityTemplates.dto.js';
 
 /**
  * Publisher-facing community-template routes (community-templates Task 6):
  * publish, publish-update, archive (unpublish), and the publisher's own
- * "my community templates" list. Catalog list/detail (Task 7) and
- * report/rating (Task 8) routes land on this SAME controller later.
+ * "my community templates" list. The cross-org catalog list/detail (Task 7)
+ * land on this SAME controller; report/rating (Task 8) land later.
  *
- * `mine` MUST stay declared before any `:templateId` route — Nest matches
- * routes in declaration order, so `:templateId` would otherwise swallow the
- * literal `mine` segment.
+ * Route declaration order matters — Nest/Express matches literal segments
+ * before param segments only when a literal route is declared FIRST; a
+ * `:templateId` route declared before a literal one would swallow it as a
+ * param value. Order here: `mine` (literal), `list` (`GET ''`, no extra
+ * segment — never ambiguous with `:templateId`), the `:templateId/...`
+ * action routes, then the bare `GET :templateId` detail route LAST.
  */
 @ApiTags('Community Templates')
 @ApiBearerAuth()
@@ -56,6 +61,20 @@ export class CommunityTemplateController {
   }
 
   @ApiOperation({
+    summary: 'Browse the cross-org community template catalog',
+    description:
+      'Paginated feed of LIVE + ACTIVE community templates from every org — attribution-safe (never carries organizationId/publishedByUserId/scanVerdict/sourceFlowId). Reachable by any org member: gated by org membership + a fresh COMMUNITY_TEMPLATES consent acknowledgement, not by a single permission.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiOkResponse({ type: CommunityTemplateListResponseDTO })
+  @NoPermissionCheck()
+  @RequiresConsent(ConsentFeatureKeyENUM.COMMUNITY_TEMPLATES)
+  @Get()
+  async list(@Param('orgId', ParseUUIDPipe) orgId: string, @Req() req: AuthedRequest, @Query() query: ListCommunityTemplatesQueryDTO): Promise<CommunityTemplateListResponseDTO> {
+    return this.community.listCommunity(orgId, buildTemplateCaller(req), query.limit, query.cursor);
+  }
+
+  @ApiOperation({
     summary: 'Publish an update to an existing community template',
     description: 'LIVE row: stages the new graph as pending (re-scanned; old graph stays live/visible until it clears). REJECTED row: republishes the primary graph in place and re-scans. Any other state 409s.',
   })
@@ -82,5 +101,25 @@ export class CommunityTemplateController {
   @Post(':templateId/archive')
   async archive(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('templateId', ParseUUIDPipe) templateId: string, @CurrentUser() user: RequestUser): Promise<void> {
     await this.community.archive(orgId, user.sub, templateId);
+  }
+
+  /**
+   * IMPORTANT: declared LAST — see class doc. A bare `:templateId` param
+   * route declared before any literal segment (`mine`, `:templateId/publish-
+   * update`, `:templateId/archive`) would swallow those literal segments as
+   * param values.
+   */
+  @ApiOperation({
+    summary: 'Get a single community template (catalog detail)',
+    description: 'LIVE community row only — PENDING_REVIEW/SUSPENDED/REJECTED/missing all 404, for every caller (the publisher reads in-flight state via GET .../mine, not this route). Attribution-safe, same guarantees as the list route.',
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiParam({ name: 'templateId', type: String, format: 'uuid' })
+  @ApiOkResponse({ type: CommunityTemplateDetailDTO })
+  @NoPermissionCheck()
+  @RequiresConsent(ConsentFeatureKeyENUM.COMMUNITY_TEMPLATES)
+  @Get(':templateId')
+  async detail(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('templateId', ParseUUIDPipe) templateId: string, @Req() req: AuthedRequest): Promise<CommunityTemplateDetailDTO> {
+    return this.community.getDetail(orgId, buildTemplateCaller(req), templateId);
   }
 }
