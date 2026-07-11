@@ -274,8 +274,8 @@ export class CommunityTemplateService {
       .addSelect((sub) => sub.select('COUNT(*)').from(TemplateRating, 'r2').where('r2."templateId" = t."templateId" AND r2."userId" = :viewerId'), 'viewerThumb')
       .setParameter('viewerId', caller.userId)
       .where(`t."scope" = 'COMMUNITY' AND t."status" = 'ACTIVE' AND t."reviewStatus" = 'LIVE' AND t."deletedDate" IS NULL`)
-      .orderBy('t."createdAt"', 'DESC')
-      .addOrderBy('t."templateId"', 'DESC')
+      .orderBy('t.createdAt', 'DESC')
+      .addOrderBy('t.templateId', 'DESC')
       .skip(safeOffset)
       .take(take + 1);
 
