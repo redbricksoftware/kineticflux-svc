@@ -142,12 +142,12 @@ function findHandleInputByAccepts(manifest: ComponentManifestDTO | undefined, ac
 /**
  * Forward-compatible, currently-inert check: no shipped component declares a
  * HANDLE input whose `accepts` names an image/vision type yet (verified
- * against ALL_MANIFESTS as of this writing — `[[kf:image]]` vision-content
- * marker support exists only as a forward-looking hook in runner's
- * `messagesCarryVision`, engine/llm.ts). This is therefore a no-op today,
- * same "scaffolding that activates the moment the field ships" pattern as
- * `graphHasKfTierLlmVertex` in runsEnqueue.service.ts. Scoped to the llm
- * node's DIRECT consumers only — same single-hop scope as the tools/
+ * against ALL_MANIFESTS as of this writing — runtime vision detection is
+ * `LlmMessage.images` (runner's `messagesCarryVision`, engine/llm.ts), which
+ * has no static-graph equivalent to check here yet). This is therefore a
+ * no-op today, same "scaffolding that activates the moment the field ships"
+ * pattern as `graphHasKfTierLlmVertex` in runsEnqueue.service.ts. Scoped to
+ * the llm node's DIRECT consumers only — same single-hop scope as the tools/
  * structuredOutput checks below — since there is no concrete image-carrying
  * component yet to validate a deeper subgraph walk against.
  */

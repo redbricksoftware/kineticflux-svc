@@ -286,6 +286,10 @@ export class OrgTokenSvcController {
     // Not org-scoped on token-svc (public rate card, readable by any org member) —
     // no assertOrgKnown; :orgId stays in the route purely for URL-shape consistency
     // with the rest of this controller.
-    return this.client.adminGet<CreditRateCardDTO>('/v1/credit/rate-card');
+    // IMPORTANT-2 (Flux B final whole-branch review): this org-facing proxy ALWAYS
+    // requests reference-identity masking — each PUBLISHED tier's provider/model is
+    // opaque badge-adjacent data, not something a FLOW_READ org member should see.
+    // Same enforcement point as the breakdown/usage.csv/usage siblings (SEC-B-01c/-04).
+    return this.client.adminGet<CreditRateCardDTO>('/v1/credit/rate-card', { maskTierServed: true });
   }
 }

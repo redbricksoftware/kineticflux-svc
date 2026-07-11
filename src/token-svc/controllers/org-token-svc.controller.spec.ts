@@ -466,7 +466,10 @@ describe('OrgTokenSvcController', () => {
       const result = await controller.creditRateCard();
 
       expect(result).toBe(rateCard);
-      expect(clientMock.adminGet).toHaveBeenCalledWith('/v1/credit/rate-card');
+      // IMPORTANT-2 (Flux B final whole-branch review): always requests
+      // maskTierServed=true — the reference provider/model per tier must not
+      // reach org users, same enforcement point as breakdown/CSV/usage.
+      expect(clientMock.adminGet).toHaveBeenCalledWith('/v1/credit/rate-card', { maskTierServed: true });
     });
 
     it('does NOT call assertOrgKnown — rate card is not org-scoped on token-svc', async () => {

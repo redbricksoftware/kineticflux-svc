@@ -62,7 +62,18 @@ export class TierResolutionService {
         modelSlug: cand.modelSlug,
         config: cand.config ?? {},
         capabilities: cap,
-        credential: this.creds.resolveFor(cand.provider) as unknown as Record<string, unknown>,
+        // Mirrors runner's tierModelResolver.ts:mapResolveTierResponse cast, in
+        // the opposite direction: `this.creds.resolveFor` returns svc's own
+        // typed `LlmCredential` discriminated union, but `ResolvedCandidateDTO
+        // .credential` is `Record<string, unknown>` on the wire (shared-dto has
+        // no dependency on either side's concrete union) — every `LlmCredential`
+        // variant is a plain object of string/optional-string fields, so it's
+        // structurally assignable without a cast (no `as` needed here, unlike
+        // the runner's read-side `credential as LlmCredential`, which DOES need
+        // one — narrowing `Record<string, unknown>` to a concrete union isn't
+        // structural, so a shape mismatch there surfaces loudly at the first
+        // vendor-client construction call instead).
+        credential: this.creds.resolveFor(cand.provider),
       });
     }
 
