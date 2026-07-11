@@ -74,6 +74,12 @@ describe('EmailTemplateService', () => {
       const { html } = svc.render('does-not-exist', { orgName: 'Acme' });
       expect(html).toBe('');
     });
+
+    it('HTML-escapes interpolated context values (Handlebars double-stache auto-escaping — regression pin, not a grep)', () => {
+      const { html } = svc.render('credit-threshold', { orgName: '<b>&Co</b>', periodKey: '2026-07' });
+      expect(html).toContain('&lt;b&gt;');
+      expect(html).not.toContain('<b>&Co</b>');
+    });
   });
 
   describe('hasTemplate / listTemplates', () => {

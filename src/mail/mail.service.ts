@@ -6,4 +6,15 @@ export interface SendMailParams {
 
 export abstract class MailService {
   abstract send(params: SendMailParams): Promise<void>;
+
+  /**
+   * Render `templateName` (via EmailTemplateService) and deliver it. Every
+   * provider implements this — not just SesMailerService — so consumers can
+   * depend on the abstract `MailService` token alone (never a concrete
+   * class) and still reach the branded MJML/Handlebars templates regardless
+   * of which provider is selected. LogMailerService renders for validation
+   * but logs only identifying metadata, matching send()'s existing
+   * body-omission convention.
+   */
+  abstract sendTemplate(to: string, subject: string, templateName: string, context: Record<string, unknown>): Promise<void>;
 }

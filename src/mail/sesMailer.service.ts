@@ -13,12 +13,11 @@ import { stripCrLf } from './safe-mail-text.helper.js';
  *  - the default AWS credential provider chain (IAM role) instead of
  *    explicit accessKey/secretAccessKey — no long-lived keys stored anywhere.
  *
- * `sendTemplate()` is additive: it uses the injected EmailTemplateService to
- * render a compiled MJML/Handlebars template and deliver it as a proper
- * multipart (Html + Text) SES message. Callers that want the branded credit
- * templates (threshold/cutoff/overage) should inject the concrete
- * SesMailerService and call this method rather than the abstract `send()`,
- * which only ever carries a single Text part.
+ * `sendTemplate()` implements the abstract `MailService.sendTemplate()`
+ * contract: it uses the injected EmailTemplateService to render a compiled
+ * MJML/Handlebars template and deliver it as a proper multipart (Html +
+ * Text) SES message. Consumers reach this through the abstract MailService
+ * token like any other method — no concrete-class injection needed.
  */
 @Injectable()
 export class SesMailerService extends MailService {

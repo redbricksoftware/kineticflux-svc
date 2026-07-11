@@ -13,7 +13,7 @@ import { SesMailerService } from './sesMailer.service.js';
         const provider = (process.env.MAILER_PROVIDER ?? 'log').toLowerCase().trim();
         switch (provider) {
           case 'log':
-            return new LogMailerService();
+            return new LogMailerService(templateService);
           case 'ses':
             return new SesMailerService(templateService);
           // Future: case 'smtp': return new SmtpMailerService(...);
