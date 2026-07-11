@@ -156,7 +156,11 @@ export class OrgTokenSvcController {
     assertDateOrder(from, to);
     await this.assertOrgKnown(orgId);
 
-    const upstream = await this.client.adminStream(`/v1/admin/organizations/${orgId}/usage.csv`, { from, to });
+    // SEC-B-01c (security review, Flux B Task 21): this org-facing proxy ALWAYS
+    // requests KF-tier identity masking — the org's own TIER_MODEL_DISCLOSE-gated
+    // served-models endpoint is the only sanctioned reveal path, regardless of the
+    // org's model-disclosure toggle. Never omit this on this route.
+    const upstream = await this.client.adminStream(`/v1/admin/organizations/${orgId}/usage.csv`, { from, to, maskTierServed: true });
     const contentType = (upstream.headers['content-type'] as string | undefined) ?? 'text/csv; charset=utf-8';
     const disposition = (upstream.headers['content-disposition'] as string | undefined) ?? `attachment; filename="usage-${orgId}-${from}-${to}.csv"`;
     res.setHeader('Content-Type', contentType);
@@ -234,7 +238,11 @@ export class OrgTokenSvcController {
       throw new BadRequestException(`"by" must be one of: ${[...Object.keys(BY_ALIAS), ...VALID_BY_VALUES].join(', ')}`);
     }
     await this.assertOrgKnown(orgId);
-    return this.client.adminGet<UsageBreakdownResponseDTO>(`/v1/admin/usage/${orgId}/breakdown`, { from, to, by: mappedBy });
+    // SEC-B-01c (security review, Flux B Task 21): this org-facing proxy ALWAYS
+    // requests KF-tier identity masking — the org's own TIER_MODEL_DISCLOSE-gated
+    // served-models endpoint is the only sanctioned reveal path, regardless of the
+    // org's model-disclosure toggle. Never omit this on this route.
+    return this.client.adminGet<UsageBreakdownResponseDTO>(`/v1/admin/usage/${orgId}/breakdown`, { from, to, by: mappedBy, maskTierServed: true });
   }
 
   @Get('usage/top-flows')

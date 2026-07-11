@@ -214,6 +214,16 @@ describe('OrgTokenSvcController', () => {
       await expect(controller.getBreakdown(ORG, 'bad-date', '2026-06-01', UsageBreakdownDimensionENUM.FLOW_RUN_ID)).rejects.toBeInstanceOf(BadRequestException);
       expect(clientMock.adminGet).not.toHaveBeenCalled();
     });
+
+    // SEC-B-01c (security review, Flux B Task 21): this org-facing proxy must
+    // ALWAYS request KF-tier identity masking from token-svc — the org's own
+    // TIER_MODEL_DISCLOSE-gated served-models endpoint is the only sanctioned
+    // reveal path, even when the org has model disclosure turned on.
+    it('always requests maskTierServed=true from token-svc, regardless of dimension', async () => {
+      clientMock.adminGet.mockResolvedValueOnce({ items: [] });
+      await controller.getBreakdown(ORG, '2026-05-01', '2026-06-01', UsageBreakdownDimensionENUM.VENDOR);
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/usage/${ORG}/breakdown`, expect.objectContaining({ maskTierServed: true }));
+    });
   });
 
   describe('GET usage/top-flows', () => {
@@ -338,7 +348,8 @@ describe('OrgTokenSvcController', () => {
       await controller.usageCsv(ORG, FROM, TO, res as never);
       await once(csv, 'end');
 
-      expect(clientMock.adminStream).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/usage.csv`, { from: FROM, to: TO });
+      // SEC-B-01c: this org-facing proxy always requests maskTierServed=true.
+      expect(clientMock.adminStream).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/usage.csv`, { from: FROM, to: TO, maskTierServed: true });
       expect(res.setHeader).toHaveBeenCalledWith('Content-Type', 'text/csv; charset=utf-8');
       expect(res.setHeader).toHaveBeenCalledWith('Content-Disposition', 'attachment; filename="usage-x.csv"');
       const written = (res.write.mock.calls as [Buffer | string][]).map(([chunk]) => chunk.toString()).join('');
