@@ -7,6 +7,7 @@ import type { TriggerSyncService } from '../../triggers/services/triggerSync.ser
 import type { FlowGraphValidator } from './flowGraph.validator.js';
 import type { FlowVersionService } from './flowVersion.service.js';
 import type { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
+import type { StaticNeedValidationService } from '../../tiers/services/static-need-validation.service.js';
 
 // Inject a fake manifest with a SECRET input so the unit test can exercise the
 // rebuildBindings event-emission path without depending on runner's real manifests.
@@ -213,6 +214,10 @@ function build(savedEntity: Flow, draftVersion?: FlowVersion) {
     rebuildForFlow: jest.fn().mockResolvedValue([]),
   };
 
+  const staticNeedValidation = {
+    validateForPublish: jest.fn().mockResolvedValue([]),
+  };
+
   const sut = new FlowService(
     flowReadRepo as unknown as Repository<Flow>,
     versionRead as unknown as Repository<FlowVersion>,
@@ -222,9 +227,10 @@ function build(savedEntity: Flow, draftVersion?: FlowVersion) {
     flowVersionService as unknown as FlowVersionService,
     mockArtifactValidation,
     triggerSync as unknown as TriggerSyncService,
+    staticNeedValidation as unknown as StaticNeedValidationService,
   );
 
-  return { sut, dataSource, em, flowReadRepo, versionRead, owningOrgQb, events, validator, flowVersionService, triggerSync, installQb };
+  return { sut, dataSource, em, flowReadRepo, versionRead, owningOrgQb, events, validator, flowVersionService, triggerSync, staticNeedValidation, installQb };
 }
 
 // ─── FlowService.create ───────────────────────────────────────────────────────
@@ -544,6 +550,7 @@ describe('FlowService.update scalar-only patch', () => {
       flowVersionService as unknown as FlowVersionService,
       mockArtifactValidation,
       triggerSync as unknown as TriggerSyncService,
+      { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
     );
 
     await expect(sut.update(ORG, FLOW_ID, { name: 'x' }, ACTOR)).rejects.toBeInstanceOf(NotFoundException);
@@ -636,6 +643,22 @@ describe('FlowService.publish', () => {
     for (const [, opts] of versionLookups) {
       expect(opts?.where).toMatchObject({ organizationId: ORG });
     }
+  });
+
+  it('blocks publish (422) when the static KF-tier capability gate reports an error, and never touches the Flow/FlowVersion pointers', async () => {
+    const newDraftVersionId = 'new-draft-version-id';
+    const flow = buildFlow({ publishedVersionId: PUB_VERSION_ID, draftVersionId: newDraftVersionId });
+    const { sut, em, staticNeedValidation } = build(flow);
+    em.findOne.mockImplementation((cls) => {
+      if (cls === FlowVersion) return Promise.resolve(buildVersion({ flowVersionId: newDraftVersionId, versionNumber: 2 }));
+      return Promise.resolve(flow);
+    });
+    staticNeedValidation.validateForPublish.mockResolvedValueOnce([
+      { code: 'TIER_STATIC_CAPABILITY_MISS', vertexId: 'llm-1', tierKey: 'FOCUS', tierVersion: '1.0', missing: ['tools'], message: "FOCUS 1.0 can't serve this step — it requires tool calling..." },
+    ]);
+
+    await expect(sut.publish(ORG, FLOW_ID, ACTOR)).rejects.toBeInstanceOf(UnprocessableEntityException);
+    expect(em.update).not.toHaveBeenCalled();
   });
 });
 
@@ -831,6 +854,7 @@ describe('FlowService.disable', () => {
       flowVersionService as unknown as FlowVersionService,
       mockArtifactValidation,
       triggerSyncStub as unknown as TriggerSyncService,
+      { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
     );
 
     const result = await sut.disable(ORG, FLOW_ID, ACTOR);
@@ -857,6 +881,7 @@ describe('FlowService.disable', () => {
       flowVersionService as unknown as FlowVersionService,
       mockArtifactValidation,
       triggerSyncStub as unknown as TriggerSyncService,
+      { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
     );
 
     const result = await sut.disable(ORG, FLOW_ID, ACTOR);
@@ -887,6 +912,7 @@ describe('FlowService.enable', () => {
       flowVersionService as unknown as FlowVersionService,
       mockArtifactValidation,
       triggerSyncStub as unknown as TriggerSyncService,
+      { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
     );
 
     const result = await sut.enable(ORG, FLOW_ID, ACTOR);
@@ -989,6 +1015,7 @@ describe('FlowService.listForOrg', () => {
       flowVersionService as unknown as FlowVersionService,
       mockArtifactValidation,
       triggerSync as unknown as TriggerSyncService,
+      { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
     );
 
     const result = await sut.listForOrg(ORG);
@@ -1110,6 +1137,7 @@ describe('FlowService.deleteFlow', () => {
       flowVersionService as unknown as FlowVersionService,
       mockArtifactValidation,
       triggerSync as unknown as TriggerSyncService,
+      { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
     );
 
     await sut.deleteFlow(ORG, FLOW_ID, ACTOR);
@@ -1140,6 +1168,7 @@ describe('FlowService.deleteFlow', () => {
       flowVersionService as unknown as FlowVersionService,
       mockArtifactValidation,
       triggerSync as unknown as TriggerSyncService,
+      { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
     );
 
     await expect(sut.deleteFlow(ORG, FLOW_ID, ACTOR)).rejects.toBeInstanceOf(NotFoundException);
@@ -1171,6 +1200,7 @@ describe('FlowService.deleteFlow', () => {
       flowVersionService as unknown as FlowVersionService,
       mockArtifactValidation,
       triggerSync as unknown as TriggerSyncService,
+      { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
     );
 
     await sut.deleteFlow(ORG, FLOW_ID, ACTOR);
@@ -1193,6 +1223,7 @@ describe('FlowService.deleteFlow', () => {
       flowVersionService as unknown as FlowVersionService,
       mockArtifactValidation,
       triggerSync as unknown as TriggerSyncService,
+      { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
     );
 
     const OTHER_ORG = '12345678-1234-1234-1234-123456789012';
@@ -1267,6 +1298,7 @@ describe('read paths rely on the deletedDate auto-filter (N3)', () => {
       flowVersionService as unknown as FlowVersionService,
       mockArtifactValidation,
       triggerSync as unknown as TriggerSyncService,
+      { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
     );
 
     await sut.disable(ORG, FLOW_ID, ACTOR);
@@ -1296,6 +1328,7 @@ describe('read paths rely on the deletedDate auto-filter (N3)', () => {
       flowVersionService as unknown as FlowVersionService,
       mockArtifactValidation,
       triggerSync as unknown as TriggerSyncService,
+      { validateForPublish: jest.fn().mockResolvedValue([]) } as unknown as StaticNeedValidationService,
     );
 
     await sut.enable(ORG, FLOW_ID, ACTOR);

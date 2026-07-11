@@ -27,6 +27,7 @@ import { FlowGraphValidator } from './flowGraph.validator.js';
 import { FlowVersionService } from './flowVersion.service.js';
 import { computeDuplicateName } from './flowNaming.js';
 import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
+import { StaticNeedValidationService } from '../../tiers/services/static-need-validation.service.js';
 
 export interface PublishResult {
   flowId: string;
@@ -65,6 +66,7 @@ export class FlowService {
     private readonly flowVersionService: FlowVersionService,
     private readonly artifactValidation: ArtifactValidationService,
     private readonly triggerSync: TriggerSyncService,
+    private readonly staticNeedValidation: StaticNeedValidationService,
   ) {}
 
   async create(organizationId: string, dto: CreateFlowDTO, actorUserId: string): Promise<Flow> {
@@ -739,6 +741,19 @@ export class FlowService {
       throw new UnprocessableEntityException({
         message: 'Flow graph invalid',
         errors: completenessErrors,
+      });
+    }
+
+    // Build-time static-need gate (Flux Credits Workstream B, Task 16): for every
+    // KF_TIER `llm` vertex, block publish when its statically-knowable downstream
+    // needs (tools/structuredOutput/vision) exceed what the pinned tier-version's
+    // capability floor guarantees. Publish-only (not the save-time
+    // validateGraphStructure pass) — a draft may reference a tier mid-edit.
+    const tierErrors = await this.staticNeedValidation.validateForPublish(data);
+    if (tierErrors.length) {
+      throw new UnprocessableEntityException({
+        message: 'Flow graph has unmet KF-tier capability requirements',
+        errors: tierErrors,
       });
     }
   }

@@ -10,11 +10,12 @@ import { TierOrgConfigService } from './services/tier-org-config.service.js';
 import { ProviderAllowlistService } from './services/provider-allowlist.service.js';
 import { PlatformLlmCredentialService } from './services/platform-llm-credential.service.js';
 import { TierResolutionService } from './services/tier-resolution.service.js';
+import { StaticNeedValidationService } from './services/static-need-validation.service.js';
 
 @Module({
   imports: [TypeOrmModule.forFeature([TierOrgConfig, Organization]), TypeOrmModule.forFeature([TierOrgConfig, Organization], 'read'), TypeOrmModule.forFeature([FlowRun], 'read'), TokenSvcModule],
-  providers: [TierOrgConfigService, ProviderAllowlistService, PlatformLlmCredentialService, TierResolutionService, KFEventEmitterV2],
+  providers: [TierOrgConfigService, ProviderAllowlistService, PlatformLlmCredentialService, TierResolutionService, StaticNeedValidationService, KFEventEmitterV2],
   controllers: [OrgTierConfigController, InternalResolveTierController, TierRegistryAdminController],
-  exports: [TierOrgConfigService, ProviderAllowlistService, PlatformLlmCredentialService, TierResolutionService],
+  exports: [TierOrgConfigService, ProviderAllowlistService, PlatformLlmCredentialService, TierResolutionService, StaticNeedValidationService],
 })
 export class TiersModule {}
