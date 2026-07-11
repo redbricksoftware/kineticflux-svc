@@ -46,6 +46,7 @@ import { AddMissingPermissionEnumValues1780235905000 } from './1780235905000-Add
 import { CreateTemplateInstalls1780235906000 } from './1780235906000-CreateTemplateInstalls.js';
 import { AddTemplateInstallsOrgFk1780235907000 } from './1780235907000-AddTemplateInstallsOrgFk.js';
 import { TierOrgConfigs1780236000000 } from './1780236000000-TierOrgConfigs.js';
+import { AddFlowRunVertexResultProviderSource1780236001000 } from './1780236001000-AddFlowRunVertexResultProviderSource.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -102,4 +103,5 @@ export const MIGRATIONS = [
   CreateTemplateInstalls1780235906000,
   AddTemplateInstallsOrgFk1780235907000,
   TierOrgConfigs1780236000000,
+  AddFlowRunVertexResultProviderSource1780236001000,
 ];

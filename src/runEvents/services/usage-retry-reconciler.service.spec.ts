@@ -2,6 +2,7 @@ import type { Repository } from 'typeorm';
 import type { Queue } from 'bullmq';
 import { FlowRunVertexResult } from '@kineticflux/shared-dto';
 import { UsageRetryReconciler } from './usage-retry-reconciler.service.js';
+import type { UsageRetryJobData } from '../processors/usage-retry.processor.js';
 
 // svc-31-F4: TokenSvcClientService was unused in UsageRetryReconciler (the actual
 // token-svc POST happens in the processor, not here).  Removed from constructor.
@@ -12,9 +13,9 @@ function makeRepo(rows: unknown[] = []) {
   };
 }
 
-function makeQueue() {
+function makeQueue(): { add: jest.Mock<Promise<void>, [string, UsageRetryJobData, Record<string, unknown>]> } {
   return {
-    add: jest.fn().mockResolvedValue(undefined),
+    add: jest.fn<Promise<void>, [string, UsageRetryJobData, Record<string, unknown>]>().mockResolvedValue(undefined),
   };
 }
 
@@ -99,5 +100,43 @@ describe('UsageRetryReconciler', () => {
     expect(queue.add).toHaveBeenCalledTimes(1);
     expect(queue.add).toHaveBeenCalledWith('usage-retry', expect.objectContaining({ flowRunId: 'run-single' }), expect.anything());
     expect(queue.add).not.toHaveBeenCalledWith('usage-retry', expect.objectContaining({ flowRunId: 'run-agg' }), expect.anything());
+  });
+
+  // SEC-B-01 (security review, Flux B Task 21): the read-side masking added
+  // in FlowRunVertexResultService.toDTO (which nulls modelSlug/providerSlug
+  // for a KF_TIER row) must NEVER affect this boot-time reconciler — the
+  // retry job body it enqueues requires full-fidelity billing identity
+  // regardless of the row's providerSource. This reconciler's TypeORM
+  // `select` does not include providerSource and never calls toDTO, so
+  // masking cannot reach it structurally — this test pins that invariant
+  // against regression.
+  it('SEC-B-01 pin: enqueues the REAL (unmasked) modelSlug/providerSlug even for a row that would be masked on read (providerSource=KF_TIER)', async () => {
+    const orphanedRows = [
+      {
+        flowRunId: 'run-kf',
+        vertexId: 'v-kf',
+        organizationId: 'org-1',
+        costMicros: '9000',
+        eventSeq: '3',
+        modelSlug: 'claude-sonnet-4-6',
+        providerSlug: 'anthropic',
+        providerSource: 'KF_TIER',
+        inputTokens: '10',
+        outputTokens: '5',
+        cacheCreationTokens: '0',
+        cacheReadTokens: '0',
+        usageOccurredAt: new Date('2026-05-24T00:00:00Z'),
+      },
+    ];
+    const repo = makeRepo(orphanedRows);
+    const queue = makeQueue();
+    const reconciler = new UsageRetryReconciler(repo as unknown as Repository<FlowRunVertexResult>, queue as unknown as Queue);
+
+    await reconciler.onApplicationBootstrap();
+
+    expect(queue.add).toHaveBeenCalledTimes(1);
+    const jobData = queue.add.mock.calls[0][1];
+    expect(jobData.body['llm']).toBe('anthropic');
+    expect(jobData.body['model']).toBe('claude-sonnet-4-6');
   });
 });

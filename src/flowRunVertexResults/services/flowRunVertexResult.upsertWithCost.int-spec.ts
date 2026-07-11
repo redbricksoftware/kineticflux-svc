@@ -70,6 +70,7 @@ const CREATE_SCHEMA_SQL = `
     "usageEventId"          uuid,
     "modelSlug"             text,
     "providerSlug"          text,
+    "providerSource"        text,
     "usageOccurredAt"       timestamptz,
     "loopVertexId"          text,
     "iterationIndex"        integer,
@@ -99,6 +100,9 @@ interface VertexRow {
   usageEventId: string | null;
   componentVersion: number | null;
   durationMs: number | null;
+  modelSlug?: string | null;
+  providerSlug?: string | null;
+  providerSource?: string | null;
 }
 
 interface RunRow {
@@ -107,7 +111,8 @@ interface RunRow {
 
 async function readVertexRow(ds: DataSource, flowRunId: string, vertexId: string): Promise<VertexRow | null> {
   const rows: VertexRow[] = await ds.query(
-    `SELECT "appliedEventSeqs", "costMicros"::text, "inputTokens"::text, "usageEventId", "componentVersion", "durationMs"
+    `SELECT "appliedEventSeqs", "costMicros"::text, "inputTokens"::text, "usageEventId", "componentVersion", "durationMs",
+            "modelSlug", "providerSlug", "providerSource"
      FROM "flow_run_vertex_results" WHERE "flowRunId" = $1 AND "vertexId" = $2`,
     [flowRunId, vertexId],
   );
@@ -212,7 +217,7 @@ function baseInput(vertexId: string, eventSeq: string): VertexResultUpsertInput 
   };
 }
 
-function makeUsage(costMicros: bigint, usageEventId: string | null = null): UsageResultInput {
+function makeUsage(costMicros: bigint, usageEventId: string | null = null, providerSource: string | null = 'BYO'): UsageResultInput {
   return {
     costMicros,
     usageEventId,
@@ -222,6 +227,7 @@ function makeUsage(costMicros: bigint, usageEventId: string | null = null): Usag
     cacheReadTokens: 0,
     modelSlug: 'claude-sonnet-4-6',
     providerSlug: 'anthropic',
+    providerSource,
     usageOccurredAt: now,
   };
 }
@@ -245,6 +251,44 @@ describe('FlowRunVertexResultService.upsertWithCost', () => {
 
     const run = await readFlowRun(ds, flowRunId);
     expect(BigInt(run!.totalCostMicros)).toBe(5000n);
+  });
+
+  // SEC-B-01 (security review, Flux B Task 21): providerSource round-trips
+  // through the real raw-SQL upsert (INSERT column list + UPDATE COALESCE),
+  // proving the manually-renumbered positional SQL params ($29 new column,
+  // $30 shifted WHERE-clause PK) are wired correctly end-to-end.
+  it('SEC-B-01: INSERT persists providerSource alongside modelSlug/providerSlug', async () => {
+    const vertexId = 'v-kf-insert';
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(5000n, null, 'KF_TIER') });
+
+    const row = await readVertexRow(ds, flowRunId, vertexId);
+    expect(row!.providerSource).toBe('KF_TIER');
+    expect(row!.modelSlug).toBe('claude-sonnet-4-6');
+    expect(row!.providerSlug).toBe('anthropic');
+  });
+
+  it('SEC-B-01: UPDATE COALESCEs providerSource the same way as modelSlug/providerSlug — a later non-null value overwrites', async () => {
+    const vertexId = 'v-kf-overwrite';
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(1000n, null, 'KF_TIER') });
+    expect((await readVertexRow(ds, flowRunId, vertexId))!.providerSource).toBe('KF_TIER');
+
+    // A second, later event for the SAME vertex (different eventSeq) with a
+    // different providerSource overwrites — matching modelSlug/providerSlug's
+    // existing COALESCE($N, "col") semantics exactly (last non-null wins).
+    await svc.upsertWithCost({ ...baseInput(vertexId, '200'), usage: makeUsage(2000n, null, 'BYO') });
+    expect((await readVertexRow(ds, flowRunId, vertexId))!.providerSource).toBe('BYO');
+  });
+
+  it('SEC-B-01: an update with no usage (usage=undefined) leaves a previously-persisted providerSource unchanged', async () => {
+    const vertexId = 'v-kf-preserve';
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(1000n, null, 'KF_TIER') });
+    expect((await readVertexRow(ds, flowRunId, vertexId))!.providerSource).toBe('KF_TIER');
+
+    // A later lifecycle event for the same vertex with NO usage payload
+    // (e.g. a status-only update) must not clobber the already-persisted
+    // providerSource — COALESCE(null, "providerSource") preserves it.
+    await svc.upsertWithCost({ ...baseInput(vertexId, '200'), status: VertexResultStatusENUM.BUILT });
+    expect((await readVertexRow(ds, flowRunId, vertexId))!.providerSource).toBe('KF_TIER');
   });
 
   it('durationMs is a STORED generated column derived from finishedAt - startedAt (P4)', async () => {

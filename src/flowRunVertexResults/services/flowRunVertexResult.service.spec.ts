@@ -631,4 +631,51 @@ describe('toDTO', () => {
     expect(dto.eventSeq).toBe('999');
     expect(dto.createdAt).toBe('2026-01-01T00:00:00.500Z');
   });
+
+  // SEC-B-01 (security review, Flux B Task 21): the actual-served
+  // provider/model of a KF-tier vertex must reach org users ONLY through the
+  // TIER_MODEL_DISCLOSE-gated served-models endpoint — never this general
+  // vertex-results DTO.
+  function baseRow(overrides: Partial<FlowRunVertexResult> = {}): FlowRunVertexResult {
+    return {
+      flowRunVertexResultId: 'rv',
+      organizationId: 'org',
+      flowRunId: 'r',
+      vertexId: 'v',
+      componentId: 'kineticflux.llm',
+      vendor: null,
+      status: VertexResultStatusENUM.BUILT,
+      startedAt: new Date('2026-01-01T00:00:00.000Z'),
+      finishedAt: new Date('2026-01-01T00:00:01.000Z'),
+      durationMs: 1000,
+      inputSummary: null,
+      outputSummary: null,
+      error: null,
+      skipReason: null,
+      reusedFromRunId: null,
+      eventSeq: '1',
+      createdAt: new Date('2026-01-01T00:00:00.500Z'),
+      modelSlug: 'claude-sonnet-4-6',
+      providerSlug: 'anthropic',
+      ...overrides,
+    } as unknown as FlowRunVertexResult;
+  }
+
+  it('SEC-B-01: masks modelSlug/providerSlug to null when providerSource is KF_TIER', () => {
+    const dto = toDTO(baseRow({ providerSource: 'KF_TIER' }));
+    expect(dto.modelSlug).toBeNull();
+    expect(dto.providerSlug).toBeNull();
+  });
+
+  it('SEC-B-01: leaves modelSlug/providerSlug unmasked when providerSource is BYO', () => {
+    const dto = toDTO(baseRow({ providerSource: 'BYO' }));
+    expect(dto.modelSlug).toBe('claude-sonnet-4-6');
+    expect(dto.providerSlug).toBe('anthropic');
+  });
+
+  it('SEC-B-01: treats a null providerSource (legacy row predating the column, or a multi-model aggregate) as unmasked/BYO', () => {
+    const dto = toDTO(baseRow({ providerSource: null }));
+    expect(dto.modelSlug).toBe('claude-sonnet-4-6');
+    expect(dto.providerSlug).toBe('anthropic');
+  });
 });

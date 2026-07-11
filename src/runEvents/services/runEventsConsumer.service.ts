@@ -378,6 +378,10 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       cacheReadTokens: wire.cacheReadTokens ?? 0,
       modelSlug: wire.model,
       providerSlug: wire.provider,
+      // SEC-B-01: persisted alongside (never replacing) modelSlug/providerSlug
+      // — same value already computed for the token-svc billing POST above,
+      // so the persisted masking signal can never drift from what was billed.
+      providerSource: usageBody.providerSource,
       usageOccurredAt: new Date(eventTs),
     };
   }
@@ -510,6 +514,11 @@ function aggregateUsageResults(records: UsageResultInput[]): UsageResultInput {
     // No single representative model across distinct billable calls → null.
     modelSlug: null,
     providerSlug: null,
+    // SEC-B-01: same "no single representative value" reasoning as
+    // modelSlug/providerSlug above — null here means toDTO's masking check
+    // finds nothing to mask anyway (modelSlug/providerSlug are already
+    // null), so this has no observable read-side effect either way.
+    providerSource: null,
     usageOccurredAt: records[0].usageOccurredAt,
   };
 }

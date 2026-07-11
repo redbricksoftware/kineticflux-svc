@@ -72,6 +72,7 @@ const CREATE_SCHEMA_SQL = `
     "usageEventId"          uuid,
     "modelSlug"             text,
     "providerSlug"          text,
+    "providerSource"        text,
     "usageOccurredAt"       timestamptz,
     "loopVertexId"          text,
     "iterationIndex"        integer,
@@ -201,6 +202,7 @@ function makeUsage(costMicros: bigint, usageEventId: string | null = null): Usag
     cacheReadTokens: 0,
     modelSlug: 'claude-sonnet-4-6',
     providerSlug: 'anthropic',
+    providerSource: 'BYO',
     usageOccurredAt: now,
   };
 }

@@ -3,6 +3,7 @@ import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm';
 import { FlowRun, FlowRunVertexResult, FlowRunVertexResultDTO, type LoopIterationFields, RunEvent, VertexErrorPayload, VertexIOSummary, VertexResultStatusENUM, VertexSkipReason } from '@kineticflux/shared-dto';
+import { ProviderSourceENUM } from '@kineticflux/shared-dto/enums/providerSource.enum';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
 /** Narrow an unknown thrown value to a Postgres unique-violation (SQLSTATE 23505). */
@@ -215,6 +216,14 @@ export interface UsageResultInput {
   // representative model; the per-model line items live in token-svc.
   modelSlug: string | null;
   providerSlug: string | null;
+  // SEC-B-01 (security review, Flux B Task 21): billing source of this
+  // record — 'KF_TIER' or 'BYO' (ProviderSourceENUM's string values, kept
+  // as plain string here to match the entity column). Null for the same
+  // multi-record-ambiguity reason as modelSlug/providerSlug above, and for
+  // legacy rows written before this field existed. Read-side masking
+  // (FlowRunVertexResultService.toDTO) treats null as unmasked/BYO —
+  // acceptable pre-launch (test data, DB resettable).
+  providerSource: string | null;
   usageOccurredAt: Date | null;
 }
 
@@ -441,6 +450,9 @@ export class FlowRunVertexResultService {
         eventSeqText,
         // $28: componentVersion from the frozen flow snapshot
         input.componentVersion,
+        // $29: SEC-B-01 masking signal — appended at the END so every
+        // existing $1-$28 reference above is untouched.
+        usage?.providerSource ?? null,
       ];
 
       if (!rowExists) {
@@ -456,7 +468,8 @@ export class FlowRunVertexResultService {
             "inputTokens", "outputTokens", "cacheCreationTokens", "cacheReadTokens",
             "costMicros", "usageEventId", "modelSlug", "providerSlug", "usageOccurredAt",
             "appliedEventSeqs",
-            "componentVersion"
+            "componentVersion",
+            "providerSource"
           ) VALUES (
             gen_random_uuid(),
             $1, $2, $3, $4, $5, $6,
@@ -467,7 +480,8 @@ export class FlowRunVertexResultService {
             $18, $19, $20, $21,
             $22, $23, $24, $25, $26,
             CASE WHEN $22::bigint > 0 THEN ARRAY[$27::bigint]::bigint[] ELSE ARRAY[]::bigint[] END,
-            $28
+            $28,
+            $29
           )
           `,
           upsertParams,
@@ -531,8 +545,9 @@ export class FlowRunVertexResultService {
               THEN array_append("appliedEventSeqs", $27::bigint)
               ELSE "appliedEventSeqs"
             END,
-            "componentVersion" = COALESCE($28, "componentVersion")
-          WHERE "flowRunVertexResultId" = $29
+            "componentVersion" = COALESCE($28, "componentVersion"),
+            "providerSource"   = COALESCE($29, "providerSource")
+          WHERE "flowRunVertexResultId" = $30
             AND "organizationId" = $1::uuid
             AND "flowRunId" = $2::uuid
             AND "vertexId" = $3::text
@@ -900,7 +915,18 @@ export class FlowRunVertexResultService {
   }
 }
 
+/**
+ * SEC-B-01 (security review, Flux B Task 21): the actual-served
+ * provider/model of a KF-tier vertex must reach org users ONLY through the
+ * TIER_MODEL_DISCLOSE-gated served-models endpoint — never this general
+ * vertex-results read. Null `providerSource` (rows written before this
+ * column existed, or a multi-record/multi-model vertex where
+ * `aggregateUsageResults` already nulls modelSlug/providerSlug for the same
+ * "no single representative identity" reason) is treated as unmasked/BYO —
+ * acceptable pre-launch (test data, DB resettable).
+ */
 export function toDTO(row: FlowRunVertexResult): FlowRunVertexResultDTO {
+  const maskServedIdentity = row.providerSource === ProviderSourceENUM.KF_TIER;
   return {
     flowRunVertexResultId: row.flowRunVertexResultId,
     organizationId: row.organizationId,
@@ -929,8 +955,8 @@ export function toDTO(row: FlowRunVertexResult): FlowRunVertexResultDTO {
     cacheReadTokens: String(row.cacheReadTokens ?? '0'),
     costMicros: String(row.costMicros ?? '0'),
     usageEventId: row.usageEventId ?? null,
-    modelSlug: row.modelSlug ?? null,
-    providerSlug: row.providerSlug ?? null,
+    modelSlug: maskServedIdentity ? null : (row.modelSlug ?? null),
+    providerSlug: maskServedIdentity ? null : (row.providerSlug ?? null),
     usageOccurredAt: row.usageOccurredAt ? row.usageOccurredAt.toISOString() : null,
   };
 }

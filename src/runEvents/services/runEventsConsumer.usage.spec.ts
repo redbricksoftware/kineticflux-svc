@@ -392,6 +392,11 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
     await consumer.processEntry(id, fields);
 
     expect(tokenSvcClient.recordUsageAdmin).toHaveBeenCalledWith(expect.objectContaining({ providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1.0', llm: 'openai', model: 'gpt5' }));
+    // SEC-B-01 (security review, Flux B Task 21): providerSource is ALSO
+    // persisted alongside modelSlug/providerSlug — the read-side masking
+    // signal — using the exact same value already computed for the
+    // token-svc billing POST above, so it can never drift from what was billed.
+    expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.anything(), EVENT_SEQ, expect.objectContaining({ providerSource: 'KF_TIER', modelSlug: 'gpt5', providerSlug: 'openai' }));
   });
 
   it('defaults providerSource to BYO and omits tierKey/tierVersion when the wire record carries none', async () => {
@@ -413,5 +418,7 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
     expect(body.providerSource).toBe('BYO');
     expect('tierKey' in body).toBe(false);
     expect('tierVersion' in body).toBe(false);
+    // SEC-B-01: the defaulted 'BYO' is ALSO persisted (never masked on read).
+    expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.anything(), EVENT_SEQ, expect.objectContaining({ providerSource: 'BYO' }));
   });
 });

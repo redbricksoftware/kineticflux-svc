@@ -193,6 +193,25 @@ describe('UsageEventRetrySchedule', () => {
     expect(repo.update).not.toHaveBeenCalled();
   });
 
+  // SEC-B-01 (security review, Flux B Task 21): the read-side masking added
+  // in FlowRunVertexResultService.toDTO (which nulls modelSlug/providerSlug
+  // for a KF_TIER row) must NEVER affect this retry path — the retry POST to
+  // token-svc requires full-fidelity billing identity regardless of whether
+  // the row's providerSource is KF_TIER or BYO. This schedule reads
+  // modelSlug/providerSlug via its own raw SQL SELECT (it does not select
+  // providerSource and does not call toDTO at all), so masking cannot reach
+  // it structurally — this test pins that invariant against regression.
+  it('SEC-B-01 pin: forwards the REAL (unmasked) modelSlug/providerSlug to token-svc even for a row that would be masked on read (providerSource=KF_TIER)', async () => {
+    const row = makeRow({ modelSlug: 'claude-sonnet-4-6', providerSlug: 'anthropic', providerSource: 'KF_TIER' } as unknown as Partial<ReturnType<typeof baseRow>>);
+    const { sched, tokenSvc } = makeSchedule([row]);
+    await sched.sweep();
+
+    expect(tokenSvc.recordUsageAdmin).toHaveBeenCalledTimes(1);
+    const call = tokenSvc.recordUsageAdmin.mock.calls[0][0];
+    expect(call.llm).toBe('anthropic');
+    expect(call.model).toBe('claude-sonnet-4-6');
+  });
+
   it('falls back to createdAt when usageOccurredAt is null', async () => {
     const row = makeRow({ usageOccurredAt: null, createdAt: new Date('2026-05-21T09:00:00Z') });
     const { sched, tokenSvc } = makeSchedule([row]);
