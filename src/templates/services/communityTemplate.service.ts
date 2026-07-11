@@ -1,0 +1,451 @@
+import { ConflictException, ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { In, Repository } from 'typeorm';
+import {
+  Category,
+  CommunityTemplateDetailDTO,
+  CommunityTemplateListResponseDTO,
+  Flow,
+  FlowVersion,
+  MyCommunityTemplateRowDTO,
+  Organization,
+  PublishCommunityTemplateDTO,
+  Template,
+  TemplateRating,
+  TemplateReviewStatusENUM,
+  TemplateScopeENUM,
+  TemplateStatusENUM,
+} from '@kineticflux/shared-dto';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { TEMPLATE_ARCHIVED, TEMPLATE_COMMUNITY_PUBLISHED, type CommunityTemplatePublishedPayload } from '../events/template.events.js';
+import { toCommunityTemplateDetailDTO, toCommunityTemplateRowDTO } from '../mappers/communityTemplate.mapper.js';
+import { applyBlanking } from './templateBlanking.js';
+import { loadOrgFlowGraph } from './templateGraphSource.js';
+import { rethrowIfNameCollision } from './templateNameCollision.js';
+import type { TemplateCaller } from './template.service.js';
+
+/** Raw row shape shared by the listCommunity/getDetail QueryBuilder's addSelect() aliases. */
+interface CommunityRawRow {
+  orgName: string | null;
+  thumbsUpCount: string | number | null;
+  viewerThumb: string | number | null;
+}
+
+/**
+ * Publisher-facing surface for COMMUNITY-scope templates (community-templates
+ * Task 6, spec 2026-07-04-community-templates-design.md §4): publish a new
+ * community template, stage/re-run an update, unpublish (archive), and list
+ * the caller's own community rows across every review status.
+ *
+ * The catalog list/detail (cross-org, attribution-safe) and report/rating
+ * routes land on the same controller in Tasks 7-8; this service owns only
+ * the publisher-side mutation paths, all org-scoped by construction (every
+ * lookup carries `{ organizationId, scope: COMMUNITY }` — no @cross-org
+ * marker needed here).
+ */
+@Injectable()
+export class CommunityTemplateService {
+  constructor(
+    @InjectRepository(Template)
+    private readonly templateWrite: Repository<Template>,
+    @InjectRepository(Template, 'read')
+    private readonly templateRead: Repository<Template>,
+    @InjectRepository(Flow, 'read')
+    private readonly flowRead: Repository<Flow>,
+    @InjectRepository(FlowVersion, 'read')
+    private readonly flowVersionRead: Repository<FlowVersion>,
+    @InjectRepository(Category, 'read')
+    private readonly categoryRead: Repository<Category>,
+    @InjectRepository(TemplateRating, 'read')
+    private readonly ratingRead: Repository<TemplateRating>,
+    private readonly events: KFEventEmitterV2,
+  ) {}
+
+  // ─── publish ─────────────────────────────────────────────────────────────
+
+  /**
+   * First publish of a flow as a community template. Inserts a SCANNING row
+   * and emits `template.community_published` (mode INITIAL) so the Task 5
+   * scan pipeline picks it up.
+   *
+   * Blanking is fail-closed (spec §4.1): applyBlanking runs BEFORE any row is
+   * written — a throw here aborts the whole publish with no save, no event.
+   */
+  async publish(orgId: string, userId: string, dto: PublishCommunityTemplateDTO): Promise<Template> {
+    const { nodes, edges } = await loadOrgFlowGraph(this.flowRead, this.flowVersionRead, dto.sourceFlowId, orgId);
+    const blanked = applyBlanking(nodes, dto.blankedFields ?? []);
+    const categories = await this.loadCategories(dto.categoryIds ?? []);
+
+    let saved: Template;
+    try {
+      saved = await this.templateWrite.save({
+        scope: TemplateScopeENUM.COMMUNITY,
+        organizationId: orgId,
+        name: dto.name,
+        description: dto.description ?? null,
+        icon: dto.icon ?? null,
+        gradient: dto.gradient ?? null,
+        nodes: blanked,
+        edges,
+        categories,
+        createdBy: userId,
+        publishedByUserId: userId,
+        attribution: dto.attribution,
+        reviewStatus: TemplateReviewStatusENUM.SCANNING,
+        reviewNote: null,
+        sourceFlowId: dto.sourceFlowId,
+      });
+    } catch (err) {
+      rethrowIfNameCollision(err);
+      throw err;
+    }
+
+    await this.events.sendMessage(TEMPLATE_COMMUNITY_PUBLISHED, {
+      templateId: saved.templateId,
+      organizationId: orgId,
+      mode: 'INITIAL',
+    } satisfies CommunityTemplatePublishedPayload);
+
+    return saved;
+  }
+
+  // ─── publishUpdate ───────────────────────────────────────────────────────
+
+  /**
+   * Publisher-initiated update to an existing community template.
+   *
+   * - LIVE row: stages the new (blanked) graph on `pendingNodes`/`pendingEdges`
+   *   and sets `pendingReviewStatus=SCANNING` — the old graph stays LIVE and
+   *   visible in the catalog until the new one clears scan/review (spec §4,
+   *   "publisher update path"). Metadata (name/description/icon/gradient) and
+   *   categories/attribution — none of which need re-scanning — apply
+   *   immediately; there is no staging column for them.
+   * - REJECTED row: no live graph to protect, so this is a full in-place
+   *   republish — the PRIMARY nodes/edges/metadata are replaced directly and
+   *   the row re-enters SCANNING with reviewNote/scanVerdict cleared.
+   * - Any other state (ARCHIVED/unpublished, already SCANNING, or a pending
+   *   update already staged) is rejected with 409 — only one update may be
+   *   in flight at a time, and an unpublished row must be republished (not
+   *   updated) first.
+   * - `categoryIds` is optional on the DTO; when omitted the row's existing
+   *   categories are preserved (only replaced when explicitly supplied) —
+   *   an omitted list must never silently wipe them.
+   */
+  async publishUpdate(orgId: string, userId: string, templateId: string, dto: PublishCommunityTemplateDTO): Promise<Template> {
+    const template = await this.templateWrite.findOne({
+      where: { templateId, organizationId: orgId, scope: TemplateScopeENUM.COMMUNITY },
+      relations: { categories: true },
+    });
+    if (!template) {
+      throw new NotFoundException(`Community template ${templateId} not found`);
+    }
+
+    if (template.status === TemplateStatusENUM.ARCHIVED) {
+      throw new ConflictException('Cannot update an unpublished (archived) community template — republish it first');
+    }
+    if (template.reviewStatus === TemplateReviewStatusENUM.SCANNING || template.pendingReviewStatus !== null) {
+      throw new ConflictException('An update is already in progress for this community template');
+    }
+    const isRejected = template.reviewStatus === TemplateReviewStatusENUM.REJECTED;
+    if (!isRejected && template.reviewStatus !== TemplateReviewStatusENUM.LIVE) {
+      throw new ConflictException(`Cannot publish an update while reviewStatus is ${String(template.reviewStatus)}`);
+    }
+
+    const { nodes, edges } = await loadOrgFlowGraph(this.flowRead, this.flowVersionRead, dto.sourceFlowId, orgId);
+    const blanked = applyBlanking(nodes, dto.blankedFields ?? []);
+    // categoryIds is @IsOptional() — an omitted list means "leave categories alone",
+    // not "clear them". Only replace when the publisher explicitly sent a list
+    // (mirrors TemplateService.updateFromSource's identical guard).
+    const categories = dto.categoryIds !== undefined ? await this.loadCategories(dto.categoryIds) : template.categories;
+
+    template.name = dto.name;
+    template.description = dto.description ?? null;
+    template.icon = dto.icon ?? null;
+    template.gradient = dto.gradient ?? null;
+    template.categories = categories;
+    template.attribution = dto.attribution;
+    template.updatedBy = userId;
+
+    const mode: CommunityTemplatePublishedPayload['mode'] = isRejected ? 'INITIAL' : 'UPDATE';
+    if (isRejected) {
+      // Full republish in place: no live graph to protect.
+      template.nodes = blanked;
+      template.edges = edges;
+      template.sourceFlowId = dto.sourceFlowId;
+      template.reviewStatus = TemplateReviewStatusENUM.SCANNING;
+      template.reviewNote = null;
+      template.scanVerdict = null;
+    } else {
+      // LIVE: stage the update; the old graph stays live until the new one clears scan/review.
+      template.pendingNodes = blanked;
+      template.pendingEdges = edges;
+      template.pendingReviewStatus = TemplateReviewStatusENUM.SCANNING;
+      template.pendingScanVerdict = null;
+    }
+
+    let saved: Template;
+    try {
+      saved = await this.templateWrite.save(template);
+    } catch (err) {
+      rethrowIfNameCollision(err);
+      throw err;
+    }
+
+    await this.events.sendMessage(TEMPLATE_COMMUNITY_PUBLISHED, {
+      templateId: saved.templateId,
+      organizationId: orgId,
+      mode,
+    } satisfies CommunityTemplatePublishedPayload);
+
+    return saved;
+  }
+
+  // ─── archive ─────────────────────────────────────────────────────────────
+
+  /** Publisher unpublish — archives their own community template (spec §4, "Unpublish"). */
+  async archive(orgId: string, userId: string, templateId: string): Promise<void> {
+    const template = await this.templateWrite.findOne({
+      where: { templateId, organizationId: orgId, scope: TemplateScopeENUM.COMMUNITY },
+    });
+    if (!template) {
+      throw new NotFoundException(`Community template ${templateId} not found`);
+    }
+
+    template.status = TemplateStatusENUM.ARCHIVED;
+    const saved = await this.templateWrite.save(template);
+
+    await this.events.sendMessage(TEMPLATE_ARCHIVED, {
+      templateId: saved.templateId,
+      scope: saved.scope,
+      organizationId: saved.organizationId,
+      name: saved.name,
+      actorUserId: userId,
+    });
+  }
+
+  // ─── listMine ────────────────────────────────────────────────────────────
+
+  /**
+   * The publisher's own community rows, across every review status
+   * (including REJECTED/SUSPENDED — spec §4/§6). Read-replica query, org- +
+   * scope-filtered. Never carries `scanVerdict` (spec §9 — admin-read-only).
+   */
+  async listMine(orgId: string): Promise<MyCommunityTemplateRowDTO[]> {
+    const rows = await this.templateRead.find({
+      where: { organizationId: orgId, scope: TemplateScopeENUM.COMMUNITY },
+      order: { createdAt: 'DESC' },
+    });
+    const thumbsUpByTemplateId = await this.loadThumbsUpCounts(rows.map((t) => t.templateId));
+    return rows.map((t) => this.toMyRowDTO(t, thumbsUpByTemplateId.get(t.templateId) ?? 0));
+  }
+
+  // ─── listCommunity ───────────────────────────────────────────────────────
+
+  /**
+   * Cross-org catalog feed — LIVE + ACTIVE community rows only, paginated with
+   * a base64-offset cursor (mirrors `FlowService.listForOrg`). Reachable by
+   * any org member (spec §5); `assertMembership` is the gate since these
+   * routes carry `@NoPermissionCheck()` (no single-permission model fits
+   * "any org member may browse").
+   *
+   * DELIBERATE DEVIATION from a naive `leftJoinAndSelect('t.categories', ...)`
+   * on this paginated query: `categories` is a many-to-many (to-many) relation,
+   * and combining a to-many `leftJoinAndSelect` with SQL-level `.skip()/.take()`
+   * is a known TypeORM footgun — LIMIT/OFFSET applies to the joined (row-per-
+   * category) result set, not to distinct templates, silently corrupting both
+   * the page contents and `nextCursor` once any template in range has more
+   * than one category. Categories are instead loaded in a second, unpaginated
+   * bulk fetch keyed by the page's templateIds (same pattern FlowService.listForOrg
+   * uses for draftVersion) and merged in before mapping.
+   */
+  async listCommunity(orgId: string, caller: TemplateCaller, limit?: number, cursor?: string): Promise<CommunityTemplateListResponseDTO> {
+    this.assertMembership(orgId, caller);
+
+    const take = Math.min(Math.max(limit ?? 30, 1), 100);
+    const offset = cursor ? parseInt(Buffer.from(cursor, 'base64').toString('utf8'), 10) : 0;
+    const safeOffset = Number.isFinite(offset) && offset > 0 ? offset : 0;
+
+    const qb = this.templateRead
+      .createQueryBuilder('t')
+      .comment('@cross-org: community catalog is global-by-design (spec §5)')
+      .leftJoin(Organization, 'org', 'org."organizationId" = t."organizationId"')
+      .addSelect('org.name', 'orgName')
+      .addSelect((sub) => sub.select('COUNT(*)').from(TemplateRating, 'r').where('r."templateId" = t."templateId"'), 'thumbsUpCount')
+      .addSelect((sub) => sub.select('COUNT(*)').from(TemplateRating, 'r2').where('r2."templateId" = t."templateId" AND r2."userId" = :viewerId'), 'viewerThumb')
+      .setParameter('viewerId', caller.userId)
+      .where(`t."scope" = 'COMMUNITY' AND t."status" = 'ACTIVE' AND t."reviewStatus" = 'LIVE' AND t."deletedDate" IS NULL`)
+      .orderBy('t.createdAt', 'DESC')
+      .addOrderBy('t.templateId', 'DESC')
+      .skip(safeOffset)
+      .take(take + 1);
+
+    const { entities, raw } = await qb.getRawAndEntities<CommunityRawRow>();
+
+    const hasMore = entities.length > take;
+    const pageEntities = hasMore ? entities.slice(0, take) : entities;
+    const pageRaw = hasMore ? raw.slice(0, take) : raw;
+    const nextCursor = hasMore ? Buffer.from(String(safeOffset + take), 'utf8').toString('base64') : null;
+
+    const categoriesByTemplateId = await this.loadCategoriesByTemplateId(pageEntities.map((t) => t.templateId));
+
+    const items = pageEntities.map((t, i) => {
+      const r = pageRaw[i];
+      return toCommunityTemplateRowDTO(
+        { ...t, categories: categoriesByTemplateId.get(t.templateId) ?? [] },
+        {
+          thumbsUpCount: Number(r.thumbsUpCount ?? 0),
+          viewerHasThumbsUp: Number(r.viewerThumb ?? 0) > 0,
+          orgName: r.orgName ?? null,
+        },
+      );
+    });
+
+    return { items, nextCursor };
+  }
+
+  // ─── getDetail ───────────────────────────────────────────────────────────
+
+  /**
+   * Single LIVE community template, with its (already-blanked) graph. Filters
+   * by reviewStatus=LIVE unconditionally — a pending/rejected/suspended row
+   * 404s for every caller, including the publisher's own org (the publisher
+   * reads their in-flight state via `listMine`, not this route).
+   *
+   * No pagination here, so (unlike listCommunity) it's safe to
+   * `leftJoinAndSelect('t.categories', ...)` directly — a single WHERE
+   * templateId=:id can only ever hydrate one entity, so TypeORM's raw→entity
+   * grouping correctly merges every category-joined raw row into that one
+   * entity with no risk of the skip/take corruption listCommunity avoids.
+   */
+  async getDetail(orgId: string, caller: TemplateCaller, templateId: string): Promise<CommunityTemplateDetailDTO> {
+    this.assertMembership(orgId, caller);
+
+    const qb = this.templateRead
+      .createQueryBuilder('t')
+      .comment('@cross-org: community catalog detail is global-by-design (spec §5)')
+      .leftJoinAndSelect('t.categories', 'cat')
+      .leftJoin(Organization, 'org', 'org."organizationId" = t."organizationId"')
+      .addSelect('org.name', 'orgName')
+      .addSelect((sub) => sub.select('COUNT(*)').from(TemplateRating, 'r').where('r."templateId" = t."templateId"'), 'thumbsUpCount')
+      .addSelect((sub) => sub.select('COUNT(*)').from(TemplateRating, 'r2').where('r2."templateId" = t."templateId" AND r2."userId" = :viewerId'), 'viewerThumb')
+      .setParameter('viewerId', caller.userId)
+      .where(`t."templateId" = :templateId AND t."scope" = 'COMMUNITY' AND t."status" = 'ACTIVE' AND t."reviewStatus" = 'LIVE' AND t."deletedDate" IS NULL`, { templateId });
+
+    const { entities, raw } = await qb.getRawAndEntities<CommunityRawRow>();
+    const t = entities[0];
+    if (!t) {
+      throw new NotFoundException(`Community template ${templateId} not found`);
+    }
+    const r = raw[0];
+
+    return toCommunityTemplateDetailDTO(t, {
+      thumbsUpCount: Number(r.thumbsUpCount ?? 0),
+      viewerHasThumbsUp: Number(r.viewerThumb ?? 0) > 0,
+      orgName: r.orgName ?? null,
+    });
+  }
+
+  // ─── Private helpers ─────────────────────────────────────────────────────
+
+  /**
+   * Gate for the cross-org catalog/detail routes (`@NoPermissionCheck()` —
+   * see class doc / controller). Any org member may browse; a caller with no
+   * membership in `orgId` is refused. No PLATFORM_ADMIN bypass (plan decision 7
+   * is unconditional on membership).
+   */
+  private assertMembership(orgId: string, caller: TemplateCaller): void {
+    if (!caller.membershipOrgIds.includes(orgId)) {
+      throw new ForbiddenException('Caller is not a member of this organization');
+    }
+  }
+
+  /**
+   * Bulk categories fetch for a page of templateIds — see listCommunity's doc
+   * for why this is separate from the main paginated query.
+   *
+   * `templates` reads cross-org here (a page can span any org's published
+   * templates), same as the QueryBuilder reads above. `find()` accepts a
+   * `comment` option (TypeORM's `FindOneOptions.comment`, inherited by
+   * `FindManyOptions`) that is threaded into the generated SQL exactly like
+   * `QueryBuilder.comment()` — confirmed via
+   * `typeorm/find-options/FindOptionsUtils.js` — so the `@cross-org` marker
+   * works here without dropping to a QueryBuilder.
+   */
+  private async loadCategoriesByTemplateId(templateIds: string[]): Promise<Map<string, Category[]>> {
+    const map = new Map<string, Category[]>();
+    if (templateIds.length === 0) return map;
+
+    const rows = await this.templateRead.find({
+      where: { templateId: In(templateIds) },
+      relations: { categories: true },
+      comment: '@cross-org: community catalog category hydration',
+    });
+    for (const row of rows) {
+      map.set(row.templateId, row.categories ?? []);
+    }
+    return map;
+  }
+
+  /**
+   * Bulk thumbs-up counts for a set of templateIds (community-templates Task
+   * 8 backfill — `listMine` previously returned a `0` placeholder here).
+   * `template_ratings` has no `organizationId` column (cross-org by design —
+   * see the `TemplateRating` entity doc), so no `@cross-org` marker applies;
+   * it is not in `MissingOrgFilterGuard`'s `TENANT_SCOPED_TABLES` list.
+   */
+  private async loadThumbsUpCounts(templateIds: string[]): Promise<Map<string, number>> {
+    const map = new Map<string, number>();
+    if (templateIds.length === 0) return map;
+
+    const rows = await this.ratingRead
+      .createQueryBuilder('r')
+      .select('r."templateId"', 'templateId')
+      .addSelect('COUNT(*)', 'count')
+      .where('r."templateId" IN (:...templateIds)', { templateIds })
+      .groupBy('r."templateId"')
+      .getRawMany<{ templateId: string; count: string }>();
+
+    for (const row of rows) {
+      map.set(row.templateId, Number(row.count));
+    }
+    return map;
+  }
+
+  private toMyRowDTO(t: Template, thumbsUpCount: number): MyCommunityTemplateRowDTO {
+    return {
+      templateId: t.templateId,
+      name: t.name,
+      description: t.description,
+      status: t.status,
+      reviewStatus: t.reviewStatus!,
+      pendingReviewStatus: t.pendingReviewStatus,
+      reviewNote: t.reviewNote,
+      attribution: t.attribution!,
+      installCount: t.installCount,
+      reportCount: t.reportCount,
+      thumbsUpCount,
+      createdAt: t.createdAt.toISOString(),
+      updatedAt: t.updatedAt.toISOString(),
+    };
+  }
+
+  /**
+   * Verify each categoryId exists; throw 422 with the unknown IDs if any are
+   * missing. Mirrors TemplateService's private `_validateAndLoadCategories`
+   * (not extracted — small enough to duplicate rather than couple the two
+   * services on a third shared helper).
+   */
+  private async loadCategories(categoryIds: string[]): Promise<Category[]> {
+    if (categoryIds.length === 0) return [];
+
+    const found = await this.categoryRead.findBy({ categoryId: In(categoryIds) });
+    const foundIds = new Set(found.map((c) => c.categoryId));
+    const unknownCategoryIds = categoryIds.filter((id) => !foundIds.has(id));
+
+    if (unknownCategoryIds.length > 0) {
+      throw new UnprocessableEntityException({ message: 'Some category IDs do not exist', unknownCategoryIds });
+    }
+
+    return found;
+  }
+}

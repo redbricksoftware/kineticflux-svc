@@ -39,6 +39,10 @@ import { AddSecretRefPendingKvDestroy1780235895000 } from './1780235895000-AddSe
 import { ConsentNotices1780235896000 } from './1780235896000-ConsentNotices.js';
 import { AddOpenaiAssistProviderEnumValue1780235900000 } from './1780235900000-AddOpenaiAssistProviderEnumValue.js';
 import { AddConsentNoticeManagePermissionEnum1780235901000 } from './1780235901000-AddConsentNoticeManagePermissionEnum.js';
+import { AddCommunityTemplateScopeEnumValue1780235902000 } from './1780235902000-AddCommunityTemplateScopeEnumValue.js';
+import { CommunityTemplates1780235903000 } from './1780235903000-CommunityTemplates.js';
+import { SeedCommunityTemplatesDisclaimer1780235904000 } from './1780235904000-SeedCommunityTemplatesDisclaimer.js';
+import { AddMissingPermissionEnumValues1780235905000 } from './1780235905000-AddMissingPermissionEnumValues.js';
 import { TierOrgConfigs1780236000000 } from './1780236000000-TierOrgConfigs.js';
 
 /**
@@ -89,5 +93,9 @@ export const MIGRATIONS = [
   ConsentNotices1780235896000,
   AddOpenaiAssistProviderEnumValue1780235900000,
   AddConsentNoticeManagePermissionEnum1780235901000,
+  AddCommunityTemplateScopeEnumValue1780235902000,
+  CommunityTemplates1780235903000,
+  SeedCommunityTemplatesDisclaimer1780235904000,
+  AddMissingPermissionEnumValues1780235905000,
   TierOrgConfigs1780236000000,
 ];

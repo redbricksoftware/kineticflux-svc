@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException, PayloadTooLargeException, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, PayloadTooLargeException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
   type ComponentManifestDTO,
@@ -12,6 +12,7 @@ import {
   FlowSecretBinding,
   InputTypeENUM,
   SecretRef,
+  Template,
   UpdateFlowDTO,
   type FlowInterfaceDTO,
   type ValidationError,
@@ -21,6 +22,7 @@ import { DataSource, EntityManager, Repository, In } from 'typeorm';
 import { getFlowSizeLimits } from '../dto/sizeLimits.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TriggerSyncService } from '../../triggers/services/triggerSync.service.js';
+import { TEMPLATE_INSTALLED } from '../../templates/events/template.events.js';
 import { FlowGraphValidator } from './flowGraph.validator.js';
 import { FlowVersionService } from './flowVersion.service.js';
 import { computeDuplicateName } from './flowNaming.js';
@@ -50,6 +52,8 @@ export interface UpdateFlowResult {
 
 @Injectable()
 export class FlowService {
+  private readonly logger = new Logger(FlowService.name);
+
   constructor(
     @InjectRepository(Flow, 'read')
     private readonly flowReadRepo: Repository<Flow>,
@@ -94,7 +98,39 @@ export class FlowService {
       createdBy: actorUserId,
     });
 
+    if (dto.basedOnTemplateId) {
+      await this.recordCommunityInstall(dto.basedOnTemplateId, organizationId);
+    }
+
     return flow;
+  }
+
+  /**
+   * Best-effort community-template install counter (community-templates
+   * Task 7, plan decision 8): a counter/event failure must NEVER fail flow
+   * creation, so every error is caught and logged, never re-thrown. The
+   * atomic `UPDATE ... WHERE scope='COMMUNITY' AND reviewStatus='LIVE'` is
+   * itself the "is this actually a LIVE community template" check — a
+   * `basedOnTemplateId` pointing at a non-community (PLATFORM/ORG) template,
+   * an unreviewed community template, or a nonexistent id all no-op via
+   * `affected === 0`, with no separate lookup required. Fires
+   * `template.installed` only when a row was actually incremented.
+   */
+  private async recordCommunityInstall(templateId: string, installingOrgId: string): Promise<void> {
+    try {
+      const res = await this.dataSource
+        .createQueryBuilder()
+        .comment('@cross-org: community-template install counter (LIVE community rows only)')
+        .update(Template)
+        .set({ installCount: () => '"installCount" + 1' })
+        .where(`"templateId" = :templateId AND "scope" = 'COMMUNITY' AND "reviewStatus" = 'LIVE'`, { templateId })
+        .execute();
+      if ((res.affected ?? 0) > 0) {
+        await this.events.sendMessage(TEMPLATE_INSTALLED, { templateId, organizationId: installingOrgId });
+      }
+    } catch (err) {
+      this.logger.warn(`community install counter failed for template ${templateId}: ${String(err)}`);
+    }
   }
 
   /**

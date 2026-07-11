@@ -1,0 +1,97 @@
+import { Body, Controller, Get, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiBody, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { AdminCommunityTemplateRowDTO, PermissionENUM, RejectCommunityTemplateDTO, Template, TemplateReportRowDTO } from '@kineticflux/shared-dto';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
+import { CommunityTemplateReviewService } from '../services/communityTemplateReview.service.js';
+
+/**
+ * PLATFORM_ADMIN community-template review queue (community-templates Task 9,
+ * spec §9) — the ONLY surface allowed to expose `scanVerdict`/
+ * `pendingScanVerdict` and publisher identity. Mirrors
+ * `ConsentNoticeAdminController`'s shape: class-level auth + permission
+ * guards, no `:orgId` on the route. Deliberately carries NO
+ * `@RequiresConsent` — that decorator requires an `:orgId` path param and
+ * throws when used on a route without one (see consent.decorators.ts); this
+ * controller lives under `/admin/*`, which never has one.
+ */
+@ApiTags('Admin — Community Template Review')
+@ApiBearerAuth()
+@ApiUnauthorizedResponse({ description: 'Missing or invalid auth cookie.' })
+@ApiForbiddenResponse({ description: 'Caller lacks PLATFORM_ADMIN.' })
+@UseGuards(AccessTokenGuard, PermissionsRESTGuard)
+@RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+@Controller('admin/templates/review')
+export class CommunityTemplateAdminController {
+  constructor(private readonly review: CommunityTemplateReviewService) {}
+
+  @Get()
+  @ApiOperation({
+    summary: 'List the community-template review queue',
+    description: 'Rows needing attention: PENDING_REVIEW, SUSPENDED, or a LIVE row with a staged update flagged PENDING_REVIEW. Carries scanVerdict + publisher identity (admin-only).',
+  })
+  @ApiOkResponse({ type: [AdminCommunityTemplateRowDTO] })
+  async list(): Promise<AdminCommunityTemplateRowDTO[]> {
+    return this.review.listQueue();
+  }
+
+  @Post(':templateId/approve')
+  @ApiOperation({
+    summary: 'Approve a community template',
+    description: 'Initial mode: PENDING_REVIEW -> LIVE. Pending-update mode: promotes the staged graph onto the live one and clears the pending columns.',
+  })
+  @ApiParam({ name: 'templateId', type: String, format: 'uuid' })
+  @ApiOkResponse({ type: Template })
+  async approve(@Param('templateId', ParseUUIDPipe) templateId: string, @CurrentUser() user: RequestUser): Promise<Template> {
+    return this.review.approve(templateId, user.sub);
+  }
+
+  @Post(':templateId/reject')
+  @ApiOperation({
+    summary: 'Reject a community template',
+    description: 'Initial mode: PENDING_REVIEW -> REJECTED. Pending-update mode: discards the staged update; the row stays LIVE with its existing graph.',
+  })
+  @ApiParam({ name: 'templateId', type: String, format: 'uuid' })
+  @ApiBody({ type: RejectCommunityTemplateDTO })
+  @ApiOkResponse({ type: Template })
+  async reject(@Param('templateId', ParseUUIDPipe) templateId: string, @Body() body: RejectCommunityTemplateDTO, @CurrentUser() user: RequestUser): Promise<Template> {
+    return this.review.reject(templateId, user.sub, body.reason);
+  }
+
+  @Post(':templateId/suspend')
+  @ApiOperation({ summary: 'Suspend a LIVE community template' })
+  @ApiParam({ name: 'templateId', type: String, format: 'uuid' })
+  @ApiOkResponse({ type: Template })
+  async suspend(@Param('templateId', ParseUUIDPipe) templateId: string, @CurrentUser() user: RequestUser): Promise<Template> {
+    return this.review.suspend(templateId, user.sub);
+  }
+
+  @Post(':templateId/reinstate')
+  @ApiOperation({ summary: 'Reinstate a SUSPENDED community template' })
+  @ApiParam({ name: 'templateId', type: String, format: 'uuid' })
+  @ApiOkResponse({ type: Template })
+  async reinstate(@Param('templateId', ParseUUIDPipe) templateId: string, @CurrentUser() user: RequestUser): Promise<Template> {
+    return this.review.reinstate(templateId, user.sub);
+  }
+
+  @Get(':templateId/reports')
+  @ApiOperation({ summary: 'List reports filed against a community template' })
+  @ApiParam({ name: 'templateId', type: String, format: 'uuid' })
+  @ApiOkResponse({ type: [TemplateReportRowDTO] })
+  async listReports(@Param('templateId', ParseUUIDPipe) templateId: string): Promise<TemplateReportRowDTO[]> {
+    return this.review.listReports(templateId);
+  }
+
+  @Post('reports/:reportId/resolve')
+  @ApiOperation({
+    summary: 'Resolve a report',
+    description: 'Marks the report RESOLVED and recomputes the parent template reportCount from the remaining OPEN reports.',
+  })
+  @ApiParam({ name: 'reportId', type: String, format: 'uuid' })
+  @ApiOkResponse({ type: TemplateReportRowDTO })
+  async resolveReport(@Param('reportId', ParseUUIDPipe) reportId: string, @CurrentUser() user: RequestUser): Promise<TemplateReportRowDTO> {
+    return this.review.resolveReport(reportId, user.sub);
+  }
+}

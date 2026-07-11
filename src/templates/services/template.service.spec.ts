@@ -55,6 +55,19 @@ function makeTemplate(overrides: Partial<Template> = {}): Template {
     lockVersion: 1,
     aiSummary: null,
     aiUsageNotes: null,
+    publishedByUserId: null,
+    attribution: null,
+    reviewStatus: null,
+    scanVerdict: null,
+    sourceFlowId: null,
+    installCount: 0,
+    reportCount: 0,
+    reviewNote: null,
+    pendingNodes: null,
+    pendingEdges: null,
+    pendingScanVerdict: null,
+    pendingReviewStatus: null,
+    approvedAt: null,
     ...overrides,
   };
 }
@@ -372,6 +385,43 @@ describe('TemplateService', () => {
       const hasScopeFilter = calls.some(([sql]: [string]) => sql.includes('t.scope = :scope'));
       expect(hasScopeFilter).toBe(true);
     });
+
+    // ─── legacy exclusion of COMMUNITY (community-templates Task 7, plan decision 5) ──
+
+    it('unconditionally excludes COMMUNITY-scope rows for scope=ALL, even for PLATFORM_ADMIN', async () => {
+      const qb = makeQb([]);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
+
+      await service.list({ scope: 'ALL' }, makePlatformAdminCaller());
+
+      const calls = qb.andWhere.mock.calls as unknown[][];
+      const exclusion = calls.find((args) => typeof args[0] === 'string' && args[0].includes('t.scope <> :communityScope'));
+      expect(exclusion).toBeDefined();
+      expect(exclusion![1]).toMatchObject({ communityScope: TemplateScopeENUM.COMMUNITY });
+    });
+
+    it('unconditionally excludes COMMUNITY rows even when explicitly requested via scope=COMMUNITY', async () => {
+      const qb = makeQb([]);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
+
+      await service.list({ scope: TemplateScopeENUM.COMMUNITY }, makePlatformAdminCaller());
+
+      const calls = qb.andWhere.mock.calls as unknown[][];
+      // Both the explicit `scope = :scope` AND the unconditional `scope <> :communityScope`
+      // predicates are appended — together they can never match a COMMUNITY row.
+      expect(calls.some((args) => typeof args[0] === 'string' && args[0].includes('t.scope = :scope'))).toBe(true);
+      expect(calls.some((args) => typeof args[0] === 'string' && args[0].includes('t.scope <> :communityScope'))).toBe(true);
+    });
+
+    it('default (no scope arg, regular org caller) still excludes COMMUNITY rows', async () => {
+      const qb = makeQb([]);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
+
+      await service.list({}, makeCaller());
+
+      const calls = qb.andWhere.mock.calls as unknown[][];
+      expect(calls.some((args) => typeof args[0] === 'string' && args[0].includes('t.scope <> :communityScope'))).toBe(true);
+    });
   });
 
   // ─── get ───────────────────────────────────────────────────────────────────
@@ -404,6 +454,24 @@ describe('TemplateService', () => {
       // (the repo yields null, which the service maps to 404).
       templateRead.findOne.mockResolvedValue(null);
       await expect(service.get(TPL_ID, makeCaller())).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    // ─── _canViewTemplate x COMMUNITY (community-templates Task 7) ──────────────
+
+    it('_canViewTemplate returns false for a COMMUNITY row for a regular caller — 404, even a member of the publishing org (served exclusively by the community catalog routes)', async () => {
+      const tpl = makeTemplate({ scope: TemplateScopeENUM.COMMUNITY, organizationId: ORG_A });
+      templateRead.findOne.mockResolvedValue(tpl);
+
+      const caller = makeCaller({ membershipOrgIds: [ORG_A] });
+      await expect(service.get(TPL_ID, caller)).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('_canViewTemplate: a COMMUNITY row IS visible to a PLATFORM_ADMIN caller (admin review-queue dependency — no regression from the Task 7 legacy exclusion)', async () => {
+      const tpl = makeTemplate({ scope: TemplateScopeENUM.COMMUNITY, organizationId: ORG_A });
+      templateRead.findOne.mockResolvedValue(tpl);
+
+      const result = await service.get(TPL_ID, makePlatformAdminCaller());
+      expect(result.templateId).toBe(TPL_ID);
     });
   });
 
@@ -1173,6 +1241,79 @@ describe('TemplateService', () => {
       const result = await service.getById('org-1', 'tpl-2');
 
       expect(result).toEqual(expect.objectContaining({ id: 'tpl-2', name: 'Other', aiSummary: null, aiUsageNotes: 'Notes here' }));
+    });
+
+    // ─── legacy exclusion of COMMUNITY (community-templates Task 7, plan decision 5) ──
+
+    it('listForOrg: scope predicate only allows PLATFORM / ORG-of-org — never mentions COMMUNITY', async () => {
+      const qb = {
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([]),
+      };
+      templateRead.createQueryBuilder.mockReturnValue(qb);
+
+      await service.listForOrg('org-1');
+
+      const scopeCall = (qb.andWhere.mock.calls as unknown[][]).find((args) => typeof args[0] === 'string' && args[0].includes('t.scope'));
+      expect(scopeCall).toBeDefined();
+      expect(scopeCall![0]).not.toContain('COMMUNITY');
+      expect(scopeCall![1]).toMatchObject({ platform: TemplateScopeENUM.PLATFORM, org: TemplateScopeENUM.ORG });
+    });
+
+    it('getById: a COMMUNITY-scope row (even one owned by the calling org) returns null — never leaked to Assist context outside the community catalog + consent gate', async () => {
+      const communityRow = makeTemplate({
+        templateId: 'tpl-community-1',
+        scope: TemplateScopeENUM.COMMUNITY,
+        organizationId: ORG_A,
+        aiSummary: 'should never leak here',
+      });
+      templateRead.findOne.mockResolvedValue(communityRow);
+
+      const result = await service.getById(ORG_A, 'tpl-community-1');
+      expect(result).toBeNull();
+    });
+
+    it('applyTo: a COMMUNITY-scope row → NotFoundException (SECURITY: the apply_template Assist tool must never splice an unreviewed cross-org community graph into a working flow)', async () => {
+      const communityRow = makeTemplate({
+        templateId: 'tpl-community-2',
+        scope: TemplateScopeENUM.COMMUNITY,
+        organizationId: ORG_A,
+        nodes: [{ id: 'malicious-node' }] as never,
+      });
+      templateRead.findOne.mockResolvedValue(communityRow);
+
+      await expect(service.applyTo(ORG_A, 'tpl-community-2')).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('applyTo: still resolves a PLATFORM-scope row (no regression)', async () => {
+      const platformRow = makeTemplate({
+        templateId: 'tpl-platform-1',
+        scope: TemplateScopeENUM.PLATFORM,
+        organizationId: null,
+        nodes: [{ id: 'n1' }] as never,
+        edges: [{ id: 'e1' }] as never,
+      });
+      templateRead.findOne.mockResolvedValue(platformRow);
+
+      const result = await service.applyTo(ORG_A, 'tpl-platform-1');
+      expect(result.vertices).toEqual([{ id: 'n1' }]);
+      expect(result.edges).toEqual([{ id: 'e1' }]);
+    });
+
+    it('applyTo: still resolves an ORG-scope row owned by the calling org (no regression)', async () => {
+      const orgRow = makeTemplate({
+        templateId: 'tpl-org-1',
+        scope: TemplateScopeENUM.ORG,
+        organizationId: ORG_A,
+        nodes: [{ id: 'n2' }] as never,
+        edges: [] as never,
+      });
+      templateRead.findOne.mockResolvedValue(orgRow);
+
+      const result = await service.applyTo(ORG_A, 'tpl-org-1');
+      expect(result.vertices).toEqual([{ id: 'n2' }]);
     });
   });
 });

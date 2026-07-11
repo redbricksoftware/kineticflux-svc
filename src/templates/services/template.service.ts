@@ -1,11 +1,13 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Category, CreateTemplateDTO, Flow, FlowEdge, FlowNode, FlowVersion, PatchTemplateDTO, PermissionENUM, RoleENUM, Template, TemplateScopeENUM, TemplateStatusENUM, UpdateTemplateDTO } from '@kineticflux/shared-dto';
-import { DataSource, OptimisticLockVersionMismatchError, QueryFailedError, Repository, In } from 'typeorm';
+import { DataSource, OptimisticLockVersionMismatchError, Repository, In } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TEMPLATE_ARCHIVED, TEMPLATE_CREATED, TEMPLATE_DELETED, TEMPLATE_PLATFORM_INGESTED_FROM_ORG, TEMPLATE_UNARCHIVED, TEMPLATE_UPDATED } from '../events/template.events.js';
 import { applyBlanking } from './templateBlanking.js';
 import { canEditTemplate } from './templatePermissions.js';
+import { loadOrgFlowGraph } from './templateGraphSource.js';
+import { rethrowIfNameCollision } from './templateNameCollision.js';
 
 // ─── Caller interface ──────────────────────────────────────────────────────────
 
@@ -24,10 +26,6 @@ export interface ListTemplatesArgs {
   createdByMe?: boolean;
   includeArchived?: boolean;
 }
-
-// ─── Unique-constraint key used in migration ──────────────────────────────────
-
-const UQ_NAME_SCOPE = 'uq_template_name_per_scope';
 
 @Injectable()
 export class TemplateService {
@@ -63,6 +61,14 @@ export class TemplateService {
     // only auto-filters it on find()/findOne() and entity JOINs — NOT on a
     // QueryBuilder's main entity — so the predicate is explicit here.
     qb.andWhere('t.deletedDate IS NULL');
+
+    // COMMUNITY rows are served EXCLUSIVELY by the community catalog routes
+    // (CommunityTemplateController, community-templates Task 7, plan decision 5)
+    // — never by this legacy admin/org listing, even for PLATFORM_ADMIN with
+    // scope=ALL. Unconditional (applied regardless of `args.scope`) so an
+    // explicit `scope=COMMUNITY` request also yields zero rows here rather than
+    // bypassing the COMMUNITY_TEMPLATES consent gate + scan/review pipeline.
+    qb.andWhere('t.scope <> :communityScope', { communityScope: TemplateScopeENUM.COMMUNITY });
 
     // Archive filter
     if (args.includeArchived !== true) {
@@ -133,9 +139,9 @@ export class TemplateService {
 
   /**
    * Org-scoped fetch by id. Returns null when the template is not visible
-   * to the org (does not exist, archived/deleted, or org-scoped to another
-   * tenant). No throw — callers (AssistService) treat missing templates as
-   * "no template context."
+   * to the org (does not exist, archived/deleted, org-scoped to another
+   * tenant, or COMMUNITY-scope — see the `_isAssistVisible` doc). No throw —
+   * callers (AssistService) treat missing templates as "no template context."
    */
   async getById(orgId: string, templateId: string): Promise<{ id: string; name: string; aiSummary: string | null; aiUsageNotes: string | null } | null> {
     // findOne auto-appends `WHERE deletedDate IS NULL` (@DeleteDateColumn), so a
@@ -143,7 +149,7 @@ export class TemplateService {
     // explicit status check (archived templates exist but aren't AI context).
     const t = await this.templateRead.findOne({ where: { templateId } });
     if (!t || t.status === TemplateStatusENUM.ARCHIVED) return null;
-    if (t.scope === TemplateScopeENUM.ORG && t.organizationId !== orgId) return null;
+    if (!this._isAssistVisible(t, orgId)) return null;
     return {
       id: t.templateId,
       name: t.name,
@@ -157,6 +163,15 @@ export class TemplateService {
    * into a working flow graph. Same visibility rules as `getById`. Throws
    * NotFoundException when the template is not visible — callers expect a
    * resolved graph.
+   *
+   * SECURITY (community-templates Task 7): this is the Assist `apply_template`
+   * tool's data source (`src/assist/tools/mutation/apply-template.tool.ts`),
+   * reachable with an arbitrary caller-supplied `templateId` and NO other
+   * scope check upstream. Without the COMMUNITY exclusion below, any org's
+   * Assist session could splice ANOTHER org's still-unreviewed (SCANNING /
+   * PENDING_REVIEW / REJECTED / SUSPENDED) community template graph directly
+   * into a working flow — bypassing both the COMMUNITY_TEMPLATES consent gate
+   * and the entire scan/review pipeline those rows exist to enforce.
    */
   async applyTo(orgId: string, templateId: string): Promise<{ vertices: unknown[]; edges: unknown[] }> {
     // Soft-deleted templates are auto-filtered by findOne (@DeleteDateColumn);
@@ -165,13 +180,29 @@ export class TemplateService {
     if (!t || t.status === TemplateStatusENUM.ARCHIVED) {
       throw new NotFoundException(`Template ${templateId} not found`);
     }
-    if (t.scope === TemplateScopeENUM.ORG && t.organizationId !== orgId) {
+    if (!this._isAssistVisible(t, orgId)) {
       throw new NotFoundException(`Template ${templateId} not found`);
     }
     return {
       vertices: t.nodes ?? [],
       edges: t.edges ?? [],
     };
+  }
+
+  /**
+   * Shared visibility predicate for the assist-facing wrappers (`getById`,
+   * `applyTo`) — mirrors `listForOrg`'s SQL predicate
+   * `(scope=PLATFORM OR (scope=ORG AND organizationId=orgId))`, i.e. PLATFORM-
+   * scoped templates, or ORG-scoped templates owned by the caller's own org.
+   * COMMUNITY-scope templates are ALWAYS excluded here — they are served
+   * exclusively by the community catalog (`CommunityTemplateService`), which
+   * enforces the LIVE-only + consent + cross-org-attribution-safe contract
+   * these two callers do not implement (community-templates Task 7).
+   */
+  private _isAssistVisible(t: Template, orgId: string): boolean {
+    if (t.scope === TemplateScopeENUM.PLATFORM) return true;
+    if (t.scope === TemplateScopeENUM.ORG) return t.organizationId === orgId;
+    return false; // COMMUNITY (and any future non-PLATFORM/ORG scope)
   }
 
   // ─── get ─────────────────────────────────────────────────────────────────────
@@ -225,9 +256,19 @@ export class TemplateService {
       }
     }
 
-    // Load source flow
-    const flow = await this._loadSourceFlow(dto.sourceFlowId, dto.scope === TemplateScopeENUM.ORG ? dto.organizationId : undefined, caller);
-    const graph = await this._loadPublishedGraph(flow);
+    // Load source flow. ORG-scope templates use the shared org-scoped
+    // loader (community-templates Task 6 extraction); PLATFORM-scope keeps
+    // the cross-org lookup + caller-membership check below.
+    let flow: Flow;
+    let graph: { nodes: FlowNode[]; edges: FlowEdge[] };
+    if (dto.scope === TemplateScopeENUM.ORG) {
+      const loaded = await loadOrgFlowGraph(this.flowRead, this.flowVersionRead, dto.sourceFlowId, dto.organizationId!);
+      flow = loaded.flow;
+      graph = { nodes: loaded.nodes, edges: loaded.edges };
+    } else {
+      flow = await this._loadSourceFlow(dto.sourceFlowId, caller);
+      graph = await this._loadPublishedGraph(flow);
+    }
 
     // Apply blanking
     const nodes = applyBlanking(graph.nodes ?? [], dto.blankedFields ?? []);
@@ -255,7 +296,7 @@ export class TemplateService {
       try {
         return await em.save(Template, template);
       } catch (err) {
-        this._rethrowIfNameCollision(err);
+        rethrowIfNameCollision(err);
         throw err;
       }
     });
@@ -297,9 +338,19 @@ export class TemplateService {
     const template = await this._loadAndCheckEditable(templateId, caller);
     this._assertLockVersion(template, dto.lockVersion);
 
-    // Load source flow
-    const flow = await this._loadSourceFlow(dto.sourceFlowId!, template.scope === TemplateScopeENUM.ORG ? (template.organizationId ?? undefined) : undefined, caller);
-    const graph = await this._loadPublishedGraph(flow);
+    // Load source flow. ORG-scope templates use the shared org-scoped loader
+    // (community-templates Task 6 extraction); PLATFORM-scope keeps the
+    // cross-org lookup + caller-membership check below.
+    let flow: Flow;
+    let graph: { nodes: FlowNode[]; edges: FlowEdge[] };
+    if (template.scope === TemplateScopeENUM.ORG) {
+      const loaded = await loadOrgFlowGraph(this.flowRead, this.flowVersionRead, dto.sourceFlowId!, template.organizationId!);
+      flow = loaded.flow;
+      graph = { nodes: loaded.nodes, edges: loaded.edges };
+    } else {
+      flow = await this._loadSourceFlow(dto.sourceFlowId!, caller);
+      graph = await this._loadPublishedGraph(flow);
+    }
 
     const nodes = applyBlanking(graph.nodes ?? [], dto.blankedFields ?? []);
     const edges = graph.edges ?? [];
@@ -423,7 +474,7 @@ export class TemplateService {
     try {
       await this.templateWrite.save(template);
     } catch (err) {
-      this._rethrowIfNameCollision(err);
+      rethrowIfNameCollision(err);
       throw err;
     }
 
@@ -540,31 +591,20 @@ export class TemplateService {
   }
 
   /**
-   * Load a flow by id and authorize the caller against its owning org.
+   * Load a PLATFORM-scope source flow and authorize the caller against its
+   * owning org. (The ORG-scope equivalent lives in the shared
+   * `loadOrgFlowGraph` helper — community-templates Task 6 extraction — and
+   * is called directly by `create`/`updateFromSource` for that path.)
    *
-   * - For ORG-scoped templates, the source flow MUST belong to the same org
-   *   as the template (returns 404 on mismatch — preserves existence parity).
-   * - For PLATFORM-scoped templates (orgId === undefined), the caller MUST
-   *   be a member of the source flow's org. PLATFORM_ADMIN does NOT bypass
-   *   this check — the goal is to prevent a platform admin from silently
-   *   ingesting an org's flow data into a globally-visible template row
-   *   without that org having any record of an admin presence.
+   * The caller MUST be a member of the source flow's org. PLATFORM_ADMIN
+   * does NOT bypass this check — the goal is to prevent a platform admin
+   * from silently ingesting an org's flow data into a globally-visible
+   * template row without that org having any record of an admin presence.
    *
    * Both authorization failures return 404 (not 403) to avoid leaking flow
    * existence to non-members.
    */
-  private async _loadSourceFlow(sourceFlowId: string, orgId: string | undefined, caller: TemplateCaller): Promise<Flow> {
-    if (orgId !== undefined) {
-      // ORG-scoped template: scope the lookup itself, so the MissingOrgFilter
-      // guard sees an organizationId predicate and a cross-org row never
-      // reaches application code in the first place. A miss collapses both
-      // "wrong org" and "no such flow" into the same 404.
-      const flow = await this.flowRead.findOne({ where: { flowId: sourceFlowId, organizationId: orgId } });
-      if (!flow) {
-        throw new NotFoundException(`Source flow ${sourceFlowId} not found`);
-      }
-      return flow;
-    }
+  private async _loadSourceFlow(sourceFlowId: string, caller: TemplateCaller): Promise<Flow> {
     // PLATFORM-scoped template: the lookup is intentionally cross-org so we
     // can read the flow's owning org and then verify the caller is a member.
     // The `@cross-org:` marker opts this query out of the MissingOrgFilter
@@ -649,13 +689,7 @@ export class TemplateService {
         lastUpdatedByUserId: fresh!.updatedBy,
       });
     }
-    this._rethrowIfNameCollision(err);
+    rethrowIfNameCollision(err);
     throw err;
-  }
-
-  private _rethrowIfNameCollision(err: unknown): void {
-    if (err instanceof QueryFailedError && err.message.includes(UQ_NAME_SCOPE)) {
-      throw new ConflictException('Template name already exists in this scope');
-    }
   }
 }

@@ -1,0 +1,216 @@
+import { TemplateReviewStatusENUM } from '@kineticflux/shared-dto/enums/templateReviewStatus.enum';
+import { CommunityTemplateScanService } from './communityTemplateScan.service.js';
+import type { LlmScreenResult } from './communityTemplateLlmScreen.service.js';
+
+/**
+ * jest's `mock.calls` is typed `any[][]`, so reading the QB mock's recorded
+ * `.set()` argument without a cast trips @typescript-eslint/no-unsafe-*
+ * (same friction as assist-user-config.service.spec.ts / runsEnqueue.service.spec.ts).
+ * Only the fields the assertions below touch are declared.
+ */
+interface SetCallShape {
+  reviewStatus?: TemplateReviewStatusENUM;
+  pendingReviewStatus?: TemplateReviewStatusENUM | null;
+  approvedAt?: Date;
+  scanVerdict?: { llm: string };
+  nodes?: unknown;
+  pendingNodes?: unknown;
+}
+
+function setArg(qb: { set: jest.Mock }): SetCallShape {
+  // Cast the whole `calls` array (not the indexed result) — indexing into an
+  // `any`-typed intermediate still trips no-unsafe-member-access even when the
+  // final expression is cast.
+  const calls = qb.set.mock.calls as unknown as SetCallShape[][];
+  return calls[0][0];
+}
+
+// Explicit annotation — without it TS infers the default value's literal type
+// ({ outcome: 'CLEAN'; findings: never[] }) for the parameter itself, rejecting
+// every other-outcome call site (e.g. `{ outcome: 'FLAGGED', ... }`) at tsc time
+// even though jest happily runs the (type-unchecked) test.
+function makeSvc(row: Record<string, unknown>, screenResult: LlmScreenResult = { outcome: 'CLEAN', findings: [] }) {
+  const qb = {
+    comment: jest.fn().mockReturnThis(),
+    where: jest.fn().mockReturnThis(),
+    andWhere: jest.fn().mockReturnThis(),
+    getOne: jest.fn().mockResolvedValue(row),
+    update: jest.fn().mockReturnThis(),
+    set: jest.fn().mockReturnThis(),
+    execute: jest.fn().mockResolvedValue({ affected: 1 }),
+  };
+  const writeRepo = { createQueryBuilder: jest.fn().mockReturnValue(qb) };
+  const screen = { screen: jest.fn().mockResolvedValue(screenResult) };
+  const events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
+  const svc = new CommunityTemplateScanService(writeRepo as never, screen as never, events as never);
+  return { svc, qb, screen, events };
+}
+
+const base = {
+  templateId: 't1',
+  organizationId: 'org1',
+  name: 'T',
+  description: null,
+  nodes: [],
+  edges: [],
+  pendingNodes: null,
+  pendingEdges: null,
+  reviewStatus: TemplateReviewStatusENUM.SCANNING,
+  pendingReviewStatus: null,
+};
+
+describe('CommunityTemplateScanService.scan', () => {
+  it('clean initial scan → LIVE + approvedAt + scan_completed event', async () => {
+    const { svc, qb, events } = makeSvc({ ...base });
+    await svc.scan('t1');
+    const set = setArg(qb);
+    expect(set.reviewStatus).toBe(TemplateReviewStatusENUM.LIVE);
+    expect(set.approvedAt).toBeInstanceOf(Date);
+    expect(set.scanVerdict?.llm).toBe('CLEAN');
+    expect(events.sendMessage).toHaveBeenCalledWith('template.scan_completed', expect.objectContaining({ templateId: 't1', clean: true }));
+  });
+
+  it('deterministic finding → PENDING_REVIEW even when LLM is clean', async () => {
+    const { svc, qb } = makeSvc({
+      ...base,
+      nodes: [{ id: 'n1', data: { node: { template: { k: { value: 'https://u:p@x.com', _input_type: 'StrInput' } } } } }],
+    });
+    await svc.scan('t1');
+    expect(setArg(qb).reviewStatus).toBe(TemplateReviewStatusENUM.PENDING_REVIEW);
+  });
+
+  it('LLM UNAVAILABLE → PENDING_REVIEW (never LIVE, fail-closed)', async () => {
+    const { svc, qb } = makeSvc({ ...base }, { outcome: 'UNAVAILABLE', findings: [{ code: 'llm_unavailable', detail: 'x' }] });
+    await svc.scan('t1');
+    expect(setArg(qb).reviewStatus).toBe(TemplateReviewStatusENUM.PENDING_REVIEW);
+  });
+
+  it('pending-update clean scan → promotes pending graph, stays LIVE', async () => {
+    const { svc, qb } = makeSvc({
+      ...base,
+      reviewStatus: TemplateReviewStatusENUM.LIVE,
+      pendingReviewStatus: TemplateReviewStatusENUM.SCANNING,
+      pendingNodes: [{ id: 'new' }],
+      pendingEdges: [],
+    });
+    await svc.scan('t1');
+    const set = setArg(qb);
+    expect(set.nodes).toEqual([{ id: 'new' }]);
+    expect(set.pendingNodes).toBeNull();
+    expect(set.pendingReviewStatus).toBeNull();
+  });
+
+  it('pending-update flagged scan → pendingReviewStatus=PENDING_REVIEW, live graph untouched', async () => {
+    const { svc, qb } = makeSvc(
+      {
+        ...base,
+        reviewStatus: TemplateReviewStatusENUM.LIVE,
+        pendingReviewStatus: TemplateReviewStatusENUM.SCANNING,
+        pendingNodes: [{ id: 'new' }],
+        pendingEdges: [],
+      },
+      { outcome: 'FLAGGED', findings: [{ code: 'llm_flag', detail: 'x' }] },
+    );
+    await svc.scan('t1');
+    const set = setArg(qb);
+    expect(set.pendingReviewStatus).toBe(TemplateReviewStatusENUM.PENDING_REVIEW);
+    expect(set.nodes).toBeUndefined();
+  });
+
+  it('any internal throw → marks PENDING_REVIEW, never rethrows', async () => {
+    const { svc, qb, screen } = makeSvc({ ...base });
+    screen.screen.mockRejectedValue(new Error('kaboom'));
+    await expect(svc.scan('t1')).resolves.toBeUndefined();
+    expect(setArg(qb).reviewStatus).toBe(TemplateReviewStatusENUM.PENDING_REVIEW);
+  });
+
+  // Fix wave 1, Important 1: the success write must guard on the row still
+  // being SCANNING on the column this scan owns, so a straggler/duplicate
+  // scan() can't clobber a reconciler-set PENDING_REVIEW or a later admin
+  // decision with LIVE.
+  it('success write guards on reviewStatus=SCANNING in initial mode', async () => {
+    const { svc, qb } = makeSvc({ ...base });
+    await svc.scan('t1');
+    expect(qb.andWhere).toHaveBeenCalledWith(`"reviewStatus" = 'SCANNING'`);
+  });
+
+  it('success write guards on pendingReviewStatus=SCANNING in pending-update mode', async () => {
+    const { svc, qb } = makeSvc({
+      ...base,
+      reviewStatus: TemplateReviewStatusENUM.LIVE,
+      pendingReviewStatus: TemplateReviewStatusENUM.SCANNING,
+      pendingNodes: [{ id: 'new' }],
+      pendingEdges: [],
+    });
+    await svc.scan('t1');
+    expect(qb.andWhere).toHaveBeenCalledWith(`"pendingReviewStatus" = 'SCANNING'`);
+  });
+
+  it('straggler write (guarded update matches 0 rows) resolves without throwing and skips scan_completed', async () => {
+    const { svc, qb, events } = makeSvc({ ...base });
+    qb.execute.mockResolvedValueOnce({ affected: 0 }); // the verdict write itself
+    await expect(svc.scan('t1')).resolves.toBeUndefined();
+    expect(events.sendMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe('CommunityTemplateScanService.reconcileStaleScanning', () => {
+  type WhereCall = [string, { scanning: TemplateReviewStatusENUM; cutoff: Date }];
+
+  // Same any-indexing friction as setArg() above — cast the whole `calls`
+  // array before indexing into it.
+  function commentAt(qb: { comment: jest.Mock }, callIndex: number): string {
+    const calls = qb.comment.mock.calls as unknown as string[][];
+    return calls[callIndex][0];
+  }
+
+  function makeReconcilerSvc(executeResults: Array<{ affected: number }> = [{ affected: 0 }, { affected: 0 }]) {
+    const qb = {
+      comment: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      update: jest.fn().mockReturnThis(),
+      set: jest.fn().mockReturnThis(),
+      execute: jest.fn(),
+    };
+    for (const r of executeResults) qb.execute.mockResolvedValueOnce(r);
+    const writeRepo = { createQueryBuilder: jest.fn().mockReturnValue(qb) };
+    const screen = { screen: jest.fn() };
+    const events = { sendMessage: jest.fn().mockResolvedValue(undefined) };
+    const svc = new CommunityTemplateScanService(writeRepo as never, screen as never, events as never);
+    return { svc, qb };
+  }
+
+  it('issues two guarded, @cross-org-commented updates (reviewStatus + pendingReviewStatus), both scoped to COMMUNITY + the 15-min cutoff, and returns the summed affected count', async () => {
+    const { svc, qb } = makeReconcilerSvc([{ affected: 2 }, { affected: 3 }]);
+
+    const total = await svc.reconcileStaleScanning();
+
+    expect(total).toBe(5);
+    expect(qb.set.mock.calls).toEqual([[{ reviewStatus: TemplateReviewStatusENUM.PENDING_REVIEW }], [{ pendingReviewStatus: TemplateReviewStatusENUM.PENDING_REVIEW }]]);
+
+    expect(commentAt(qb, 0)).toMatch(/^@cross-org:/);
+    expect(commentAt(qb, 1)).toMatch(/^@cross-org:/);
+
+    const whereCalls = qb.where.mock.calls as unknown as WhereCall[];
+    const [firstSql, firstParams] = whereCalls[0];
+    expect(firstSql).toContain(`"scope" = 'COMMUNITY'`);
+    expect(firstSql).toContain('"reviewStatus" = :scanning');
+    expect(firstSql).toContain('"updatedAt" < :cutoff');
+    expect(firstParams.scanning).toBe(TemplateReviewStatusENUM.SCANNING);
+    expect(firstParams.cutoff).toBeInstanceOf(Date);
+
+    const [secondSql, secondParams] = whereCalls[1];
+    expect(secondSql).toContain(`"scope" = 'COMMUNITY'`);
+    expect(secondSql).toContain('"pendingReviewStatus" = :scanning');
+    expect(secondSql).toContain('"updatedAt" < :cutoff');
+    expect(secondParams.scanning).toBe(TemplateReviewStatusENUM.SCANNING);
+    expect(secondParams.cutoff).toBeInstanceOf(Date);
+  });
+
+  it('onApplicationBootstrap() triggers reconcileStaleScanning()', async () => {
+    const { svc } = makeReconcilerSvc();
+    const spy = jest.spyOn(svc, 'reconcileStaleScanning');
+    await svc.onApplicationBootstrap();
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+});
