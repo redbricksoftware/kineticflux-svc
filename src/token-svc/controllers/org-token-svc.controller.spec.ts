@@ -15,13 +15,15 @@ import { Readable } from 'node:stream';
 import type { AxiosResponse } from 'axios';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { UsageBreakdownDimensionENUM } from '@kineticflux/shared-dto/enums/usageBreakdownDimension.enum';
-import type { CreditBalanceDTO } from '@kineticflux/shared-dto/credit/creditBalance.dto';
+import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
+import { BillingModeENUM } from '@kineticflux/shared-dto/enums/billingMode.enum';
 import type { CreditRateCardDTO } from '@kineticflux/shared-dto/credit/creditRateCard.dto';
 import { TierKeyENUM } from '@kineticflux/shared-dto/enums/tierKey.enum';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import type { UpdateOrgBudgetConfigDTO } from '../dto/index.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { OrgTokenSvcController } from './org-token-svc.controller.js';
 import { TokenSvcClientService } from '../services/token-svc-client.service.js';
 import { OrgKeyResolverService } from '../services/org-key-resolver.service.js';
@@ -53,21 +55,24 @@ function mockRes() {
 
 describe('OrgTokenSvcController', () => {
   let controller: OrgTokenSvcController;
-  let clientMock: jest.Mocked<Pick<TokenSvcClientService, 'adminGet' | 'adminPost' | 'adminPut' | 'adminStream'>>;
+  let clientMock: jest.Mocked<Pick<TokenSvcClientService, 'adminGet' | 'adminPost' | 'adminPut' | 'adminPatch' | 'adminStream'>>;
   let resolverMock: jest.Mocked<Pick<OrgKeyResolverService, 'verifyOrgKnown'>>;
   let provisioningMock: jest.Mocked<Pick<TokenSvcProvisioningService, 'provisionByOrgId'>>;
   const enrichmentMock = { enrich: jest.fn() };
+  const eventsMock = { emit: jest.fn() };
 
   beforeEach(async () => {
     clientMock = {
       adminGet: jest.fn(),
       adminPost: jest.fn(),
       adminPut: jest.fn(),
+      adminPatch: jest.fn(),
       adminStream: jest.fn(),
     };
     resolverMock = { verifyOrgKnown: jest.fn().mockResolvedValue(true) };
     provisioningMock = { provisionByOrgId: jest.fn() };
     enrichmentMock.enrich.mockReset();
+    eventsMock.emit.mockReset();
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [OrgTokenSvcController],
@@ -76,6 +81,7 @@ describe('OrgTokenSvcController', () => {
         { provide: OrgKeyResolverService, useValue: resolverMock },
         { provide: TokenSvcProvisioningService, useValue: provisioningMock },
         { provide: TopFlowsEnrichmentService, useValue: enrichmentMock },
+        { provide: KFEventEmitterV2, useValue: eventsMock },
       ],
     })
       .overrideGuard(AccessTokenGuard)
@@ -431,7 +437,21 @@ describe('OrgTokenSvcController', () => {
 
   describe('GET credit/balance', () => {
     it('proxies to the org-scoped token-svc credit balance endpoint', async () => {
-      const balance: CreditBalanceDTO = { grantedCredits: '10000', spentMicro: '2500000', spentCredits: '2.5', remainingCredits: '9997.5' };
+      // Retyped to CreditVerdictDTO (Flux D Task 9, Task 6 consolidation) — the
+      // upstream route now returns the period-scoped verdict, not the retired
+      // 4-field CreditBalanceDTO (spentMicro is gone from the wire).
+      const balance: CreditVerdictDTO = {
+        configured: true,
+        canProceed: true,
+        blockedBy: null,
+        billingMode: BillingModeENUM.PREPAID,
+        allotmentCredits: '10000',
+        grantedCredits: '10000',
+        spentCredits: '2',
+        remainingCredits: '9998',
+        overageCapCredits: null,
+        effectiveLimitCredits: '10000',
+      };
       clientMock.adminGet.mockResolvedValueOnce(balance);
 
       const result = await controller.creditBalance(ORG);

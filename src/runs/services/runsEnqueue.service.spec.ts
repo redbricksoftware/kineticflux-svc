@@ -137,7 +137,7 @@ describe('RunsEnqueueService', () => {
     'runs-low': { add: jest.fn() },
   };
   const events = { sendMessage: jest.fn() };
-  const budgetGateMock = { assertCanProceed: jest.fn() };
+  const budgetGateMock = { assertCanProceed: jest.fn(), assertCreditsAvailable: jest.fn() };
 
   // DataSource mock: transaction() just calls the callback with a minimal em.
   // Individual tests can override `mockTransactionEm` before calling enqueue().
@@ -165,6 +165,8 @@ describe('RunsEnqueueService', () => {
     mockDataSource.transaction.mockReset();
     budgetGateMock.assertCanProceed.mockReset();
     budgetGateMock.assertCanProceed.mockResolvedValue(undefined);
+    budgetGateMock.assertCreditsAvailable.mockReset();
+    budgetGateMock.assertCreditsAvailable.mockResolvedValue(undefined);
 
     // Default transaction em — proxies save/create with flowRunId='fr-1'.
     // The kickoffWithinTransaction tests override this with their own em.

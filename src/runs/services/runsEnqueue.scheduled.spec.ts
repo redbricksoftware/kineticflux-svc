@@ -117,7 +117,7 @@ function buildEmMock(entityResults: { org?: Organization | null; flow?: Flow | n
 
 describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
   let service: RunsEnqueueService;
-  const budgetGateMock = { assertCanProceed: jest.fn() };
+  const budgetGateMock = { assertCanProceed: jest.fn(), assertCreditsAvailable: jest.fn() };
 
   const queues = {
     'runs-default': { add: jest.fn() },
@@ -133,6 +133,8 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
   beforeEach(async () => {
     budgetGateMock.assertCanProceed.mockReset();
     budgetGateMock.assertCanProceed.mockResolvedValue(undefined);
+    budgetGateMock.assertCreditsAvailable.mockReset();
+    budgetGateMock.assertCreditsAvailable.mockResolvedValue(undefined);
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       providers: [

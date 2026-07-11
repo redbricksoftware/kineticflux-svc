@@ -27,6 +27,7 @@ import type { CreditReconciliationRowDTO } from '@kineticflux/shared-dto/credit/
 describe('AdminTokenSvcController — catalog routes', () => {
   let controller: AdminTokenSvcController;
   let clientMock: jest.Mocked<Pick<TokenSvcClientService, 'adminGet' | 'adminPost' | 'adminPut' | 'adminDelete' | 'adminPatch' | 'adminStream'>>;
+  const eventsMock = { emit: jest.fn() };
 
   beforeEach(async () => {
     clientMock = {
@@ -37,12 +38,13 @@ describe('AdminTokenSvcController — catalog routes', () => {
       adminPatch: jest.fn(),
       adminStream: jest.fn(),
     };
+    eventsMock.emit.mockReset();
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [AdminTokenSvcController],
       providers: [
         { provide: TokenSvcClientService, useValue: clientMock },
-        { provide: KFEventEmitterV2, useValue: { emit: jest.fn() } },
+        { provide: KFEventEmitterV2, useValue: eventsMock },
         { provide: ConfigService, useValue: { get: jest.fn().mockReturnValue('') } },
       ],
     })
@@ -219,6 +221,31 @@ describe('AdminTokenSvcController — catalog routes', () => {
       const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
       const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.getCreditPeg);
       expect(perms).toEqual([PermissionENUM.FLUX_PRICING_VIEW]);
+    });
+  });
+
+  // ─── Flux D Task 9: PATCH admin/token-svc/orgs/:id/credit/policy ───────────
+
+  describe('PATCH orgs/:id/credit/policy', () => {
+    const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+
+    it('forwards the full body (no field-level split — PLATFORM_ADMIN may set everything) and emits token_svc.credit_policy.updated', async () => {
+      const body = { billingMode: 'POSTPAID', overageCapCredits: '500', thresholdPercents: [50, 80] };
+      const row = { orgId: ORG, billingMode: 'POSTPAID', billingPeriod: 'MONTHLY', allotmentCredits: '1000', overageCapCredits: '500', rolloverPercent: 0, thresholdPercents: [50, 80], negotiatedOverageRateMicroCents: null };
+      clientMock.adminPatch.mockResolvedValueOnce(row);
+
+      const result = await controller.updateCreditPolicy(ORG, body as never);
+
+      expect(result).toBe(row);
+      expect(clientMock.adminPatch).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/credit/policy`, body);
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.credit_policy.updated', { orgId: ORG });
+    });
+
+    it('is decorated with PLATFORM_ADMIN permission', () => {
+      const reflector = new Reflector();
+      const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.updateCreditPolicy);
+      expect(perms).toEqual([PermissionENUM.PLATFORM_ADMIN]);
     });
   });
 

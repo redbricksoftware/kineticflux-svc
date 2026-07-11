@@ -1,0 +1,341 @@
+/**
+ * Unit tests for Flux D Task 9's wiring of BudgetGate.assertCreditsAvailable
+ * (Task 8) into RunsEnqueueService's enqueue/enqueuePartial/
+ * resolveScheduledKickoffInput — the read-only credit check that runs
+ * alongside the existing cents-denominated assertCanProceed gate. Kept in a
+ * standalone spec file (rather than extending runsEnqueue.service.spec.ts /
+ * runsEnqueue.scheduled.spec.ts directly) to avoid merge collisions with other
+ * concurrent Flux D/B work on those shared files — same rationale as
+ * budgetGate.credit.spec.ts sitting alongside budgetGate.service.spec.ts.
+ *
+ * Mocking strategy for enqueue/enqueuePartial mirrors runsEnqueue.service.spec.ts;
+ * resolveScheduledKickoffInput mirrors runsEnqueue.scheduled.spec.ts (it reads via
+ * em.getRepository(...), not the injected read repos).
+ */
+import { getQueueToken } from '@nestjs/bullmq';
+import { Test, TestingModule } from '@nestjs/testing';
+import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
+import { COMPONENT_NODE_TYPE, Flow, FlowRun, FlowVersion, Organization, RunPriorityTierENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import type { StandardFields } from '@kineticflux/shared-dto/shared/models/standardField.entity';
+import { DataSource, EntityManager, Repository } from 'typeorm';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { RunsEnqueueService } from './runsEnqueue.service.js';
+import { ArtifactValidationService } from '../../artifacts/services/artifact-validation.service.js';
+import { BudgetGate } from '../../budget/services/budgetGate.service.js';
+import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
+import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
+import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
+
+const ORG_ID = 'org-credit-1';
+const FLOW_ID = 'flow-credit-1';
+const PUB_VERSION_ID = 'pub-version-credit-1';
+const DRAFT_VERSION_ID = 'draft-version-credit-1';
+
+/** A graph with a cost-incurring LLM node — both budget gates MUST fire. */
+const LLM_FLOW_DATA = {
+  nodes: [{ id: 'n-llm', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm' } }],
+  edges: [],
+  viewport: { x: 0, y: 0, zoom: 1 },
+};
+
+/** A graph with no cost-incurring component — neither gate should fire. */
+const NON_COST_FLOW_DATA = {
+  nodes: [{ id: 'n-halt', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'core.halt' } }],
+  edges: [],
+  viewport: { x: 0, y: 0, zoom: 1 },
+};
+
+function buildVersion(overrides: Partial<FlowVersion> = {}): FlowVersion {
+  return {
+    flowVersionId: PUB_VERSION_ID,
+    organizationId: ORG_ID,
+    flowId: FLOW_ID,
+    versionNumber: 1,
+    data: LLM_FLOW_DATA,
+    publishedAt: new Date(),
+    createdByUserId: 'user-1',
+    standardFields: {} as unknown as StandardFields,
+    ...overrides,
+  } as FlowVersion;
+}
+
+function buildFlow(overrides: Partial<Flow> = {}): Flow {
+  return {
+    flowId: FLOW_ID,
+    organizationId: ORG_ID,
+    isActive: true,
+    publishedVersionId: PUB_VERSION_ID,
+    draftVersionId: DRAFT_VERSION_ID,
+    isLocked: false,
+    lockedByUserId: null,
+    lockedAt: null,
+    deletedAt: null,
+    deletedByUserId: null,
+    ...overrides,
+  } as unknown as Flow;
+}
+
+const creditsExceeded = new BudgetExceededException({
+  code: 'BUDGET_EXCEEDED',
+  blockedBy: TokenBudgetBlockerENUM.CREDITS,
+  remaining: { day: null, week: null, month: null, year: '0' },
+  cap: { day: null, week: null, month: null, year: '1000' },
+  currency: 'CREDITS',
+  message: 'Credit balance exhausted',
+});
+
+describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
+  describe('enqueue / enqueuePartial', () => {
+    let service: RunsEnqueueService;
+    let runsRepo: jest.Mocked<Pick<Repository<FlowRun>, 'create' | 'save'>>;
+    let orgReadRepo: jest.Mocked<Pick<Repository<Organization>, 'findOne'>>;
+    let flowReadRepo: jest.Mocked<Pick<Repository<Flow>, 'findOne'>>;
+    let flowVersionReadRepo: jest.Mocked<Pick<Repository<FlowVersion>, 'findOne'>>;
+
+    const queues = {
+      'runs-default': { add: jest.fn() },
+      'runs-high': { add: jest.fn() },
+      'runs-low': { add: jest.fn() },
+    };
+    const events = { sendMessage: jest.fn() };
+    const budgetGateMock = { assertCanProceed: jest.fn(), assertCreditsAvailable: jest.fn() };
+
+    let mockTransactionEm: Partial<DataSource['manager']> = {};
+    const mockDataSource = {
+      transaction: jest.fn((cb: (em: unknown) => Promise<unknown>) => cb(mockTransactionEm)),
+      query: jest.fn().mockResolvedValue(undefined),
+    };
+
+    beforeEach(async () => {
+      queues['runs-default'].add.mockReset();
+      queues['runs-high'].add.mockReset();
+      queues['runs-low'].add.mockReset();
+      events.sendMessage.mockReset();
+      mockDataSource.transaction.mockReset();
+      budgetGateMock.assertCanProceed.mockReset();
+      budgetGateMock.assertCanProceed.mockResolvedValue(undefined);
+      budgetGateMock.assertCreditsAvailable.mockReset();
+      budgetGateMock.assertCreditsAvailable.mockResolvedValue(undefined);
+
+      mockTransactionEm = {
+        save: jest.fn((_entity: unknown, data: unknown) => Promise.resolve({ ...(data as object), flowRunId: 'fr-credit-1' })),
+        create: jest.fn((_entity: unknown, data: unknown) => data),
+      } as unknown as Partial<DataSource['manager']>;
+      mockDataSource.transaction.mockImplementation(async (cb: (em: unknown) => Promise<unknown>) => cb(mockTransactionEm));
+
+      runsRepo = {
+        create: jest.fn((x) => x as FlowRun),
+        save: jest.fn((x) => Promise.resolve({ ...x, flowRunId: 'fr-credit-1' }) as Promise<FlowRun>),
+      } as unknown as jest.Mocked<Pick<Repository<FlowRun>, 'create' | 'save'>>;
+      orgReadRepo = {
+        findOne: jest.fn(() => Promise.resolve({ organizationId: ORG_ID, runsPriorityTier: RunPriorityTierENUM.DEFAULT, runsMaxConcurrent: 5 } as Organization)),
+      } as unknown as jest.Mocked<Pick<Repository<Organization>, 'findOne'>>;
+      flowReadRepo = {
+        findOne: jest.fn(() => Promise.resolve(buildFlow())),
+      } as unknown as jest.Mocked<Pick<Repository<Flow>, 'findOne'>>;
+      flowVersionReadRepo = {
+        findOne: jest.fn(() => Promise.resolve(buildVersion())),
+      } as unknown as jest.Mocked<Pick<Repository<FlowVersion>, 'findOne'>>;
+
+      const moduleRef: TestingModule = await Test.createTestingModule({
+        providers: [
+          RunsEnqueueService,
+          { provide: getRepositoryToken(FlowRun), useValue: runsRepo },
+          { provide: getRepositoryToken(FlowRun, 'read'), useValue: { createQueryBuilder: jest.fn() } },
+          { provide: getRepositoryToken(Organization, 'read'), useValue: orgReadRepo },
+          { provide: getRepositoryToken(Flow, 'read'), useValue: flowReadRepo },
+          { provide: getRepositoryToken(FlowVersion, 'read'), useValue: flowVersionReadRepo },
+          { provide: getQueueToken('runs-default'), useValue: queues['runs-default'] },
+          { provide: getQueueToken('runs-high'), useValue: queues['runs-high'] },
+          { provide: getQueueToken('runs-low'), useValue: queues['runs-low'] },
+          { provide: KFEventEmitterV2, useValue: events },
+          { provide: BudgetGate, useValue: budgetGateMock },
+          {
+            provide: ArtifactValidationService,
+            useValue: {
+              validateForSave: jest.fn().mockResolvedValue({ errors: [], warnings: [] }),
+              validateForEnqueue: jest.fn().mockResolvedValue({ errors: [] }),
+            },
+          },
+          { provide: getDataSourceToken(), useValue: mockDataSource },
+          { provide: PayloadOffloadService, useValue: { maybeOffload: jest.fn((_, __, ___, payload: unknown) => Promise.resolve(payload)) } },
+        ],
+      }).compile();
+
+      service = moduleRef.get(RunsEnqueueService);
+    });
+
+    it('enqueue calls assertCreditsAvailable exactly once, alongside assertCanProceed, for a cost-incurring flow', async () => {
+      const run = await service.enqueue({ organizationId: ORG_ID, flowId: FLOW_ID, triggeredBy: RunTriggerENUM.API });
+
+      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledTimes(1);
+      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID);
+      expect(budgetGateMock.assertCanProceed).toHaveBeenCalledWith(ORG_ID);
+      expect(run.flowRunId).toBe('fr-credit-1');
+    });
+
+    it('enqueue skips assertCreditsAvailable for an LLM-free flow (mirrors assertCanProceed skip)', async () => {
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: NON_COST_FLOW_DATA }));
+
+      await service.enqueue({ organizationId: ORG_ID, flowId: FLOW_ID, triggeredBy: RunTriggerENUM.API });
+
+      expect(budgetGateMock.assertCreditsAvailable).not.toHaveBeenCalled();
+      expect(budgetGateMock.assertCanProceed).not.toHaveBeenCalled();
+    });
+
+    it('enqueue propagates BudgetExceededException (blockedBy=CREDITS) from assertCreditsAvailable and creates no FlowRun row', async () => {
+      budgetGateMock.assertCreditsAvailable.mockRejectedValueOnce(creditsExceeded);
+
+      await expect(service.enqueue({ organizationId: ORG_ID, flowId: FLOW_ID, triggeredBy: RunTriggerENUM.API })).rejects.toThrow(BudgetExceededException);
+
+      expect(mockDataSource.transaction).not.toHaveBeenCalled();
+    });
+
+    it('enqueue still calls assertCanProceed even when it is the cents gate (not credits) that runs first — ordering: cents before credits', async () => {
+      // Both gates are awaited in sequence inside the same `if` block; assertCanProceed
+      // must be attempted before assertCreditsAvailable is reached.
+      const callOrder: string[] = [];
+      budgetGateMock.assertCanProceed.mockImplementationOnce(() => {
+        callOrder.push('cents');
+        return Promise.resolve();
+      });
+      budgetGateMock.assertCreditsAvailable.mockImplementationOnce(() => {
+        callOrder.push('credits');
+        return Promise.resolve();
+      });
+
+      await service.enqueue({ organizationId: ORG_ID, flowId: FLOW_ID, triggeredBy: RunTriggerENUM.API });
+
+      expect(callOrder).toEqual(['cents', 'credits']);
+    });
+
+    it('enqueuePartial calls assertCreditsAvailable exactly once for a cost-incurring flow', async () => {
+      const graphData = {
+        nodes: [{ id: 'v-llm', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm' } }],
+        edges: [],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      };
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: graphData }));
+
+      await service.enqueuePartial({ organizationId: ORG_ID, flowId: FLOW_ID, targetVertexId: 'v-llm' });
+
+      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledTimes(1);
+      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID);
+    });
+
+    it('enqueuePartial skips assertCreditsAvailable for an LLM-free flow', async () => {
+      const graphData = {
+        nodes: [{ id: 'v-halt', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'core.halt' } }],
+        edges: [],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      };
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: graphData }));
+
+      await service.enqueuePartial({ organizationId: ORG_ID, flowId: FLOW_ID, targetVertexId: 'v-halt' });
+
+      expect(budgetGateMock.assertCreditsAvailable).not.toHaveBeenCalled();
+    });
+
+    it('enqueuePartial propagates BudgetExceededException (blockedBy=CREDITS) and creates no FlowRun row', async () => {
+      budgetGateMock.assertCreditsAvailable.mockRejectedValueOnce(creditsExceeded);
+      const graphData = {
+        nodes: [{ id: 'v-llm', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm' } }],
+        edges: [],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      };
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: graphData }));
+
+      await expect(service.enqueuePartial({ organizationId: ORG_ID, flowId: FLOW_ID, targetVertexId: 'v-llm' })).rejects.toThrow(BudgetExceededException);
+
+      expect(mockDataSource.transaction).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('resolveScheduledKickoffInput', () => {
+    let service: RunsEnqueueService;
+    const budgetGateMock = { assertCanProceed: jest.fn(), assertCreditsAvailable: jest.fn() };
+    const queues = {
+      'runs-default': { add: jest.fn() },
+      'runs-high': { add: jest.fn() },
+      'runs-low': { add: jest.fn() },
+    };
+    const events = { sendMessage: jest.fn() };
+    const mockDataSource = { transaction: jest.fn(), query: jest.fn() };
+    const stubRepo = { findOne: jest.fn(), createQueryBuilder: jest.fn() };
+    const TRIGGER_ID = 'trigger-credit-1';
+    const VERTEX_ID = 'vertex-credit-1';
+    const SCHEDULED_FOR = new Date('2026-07-10T12:00:00Z');
+    const TIMEZONE = 'UTC';
+
+    function buildEmMock(entityResults: { org?: Organization | null; flow?: Flow | null; version?: FlowVersion | null }): EntityManager {
+      const repoMock = (entity: unknown) => {
+        if (entity === Organization) return { findOne: jest.fn().mockResolvedValue(entityResults.org ?? null) };
+        if (entity === Flow) return { findOne: jest.fn().mockResolvedValue(entityResults.flow ?? null) };
+        if (entity === FlowVersion) return { findOne: jest.fn().mockResolvedValue(entityResults.version ?? null) };
+        return { findOne: jest.fn().mockResolvedValue(null) };
+      };
+      return { getRepository: jest.fn(repoMock) } as unknown as EntityManager;
+    }
+
+    beforeEach(async () => {
+      budgetGateMock.assertCanProceed.mockReset();
+      budgetGateMock.assertCanProceed.mockResolvedValue(undefined);
+      budgetGateMock.assertCreditsAvailable.mockReset();
+      budgetGateMock.assertCreditsAvailable.mockResolvedValue(undefined);
+
+      const moduleRef: TestingModule = await Test.createTestingModule({
+        providers: [
+          RunsEnqueueService,
+          { provide: getRepositoryToken(FlowRun), useValue: stubRepo },
+          { provide: getRepositoryToken(FlowRun, 'read'), useValue: stubRepo },
+          { provide: getRepositoryToken(Organization, 'read'), useValue: stubRepo },
+          { provide: getRepositoryToken(Flow, 'read'), useValue: stubRepo },
+          { provide: getRepositoryToken(FlowVersion, 'read'), useValue: stubRepo },
+          { provide: getQueueToken('runs-default'), useValue: queues['runs-default'] },
+          { provide: getQueueToken('runs-high'), useValue: queues['runs-high'] },
+          { provide: getQueueToken('runs-low'), useValue: queues['runs-low'] },
+          { provide: KFEventEmitterV2, useValue: events },
+          { provide: BudgetGate, useValue: budgetGateMock },
+          {
+            provide: ArtifactValidationService,
+            useValue: {
+              validateForSave: jest.fn().mockResolvedValue({ errors: [], warnings: [] }),
+              validateForEnqueue: jest.fn().mockResolvedValue({ errors: [] }),
+            },
+          },
+          { provide: getDataSourceToken(), useValue: mockDataSource },
+          { provide: PayloadOffloadService, useValue: { maybeOffload: jest.fn((_, __, ___, payload: unknown) => Promise.resolve(payload)) } },
+        ],
+      }).compile();
+
+      service = moduleRef.get(RunsEnqueueService);
+    });
+
+    it('calls assertCreditsAvailable exactly once, after assertCanProceed, for a cost-incurring flow on the fire path', async () => {
+      const em = buildEmMock({ org: { organizationId: ORG_ID, runsPriorityTier: RunPriorityTierENUM.DEFAULT } as unknown as Organization, flow: buildFlow(), version: buildVersion({ data: LLM_FLOW_DATA }) });
+
+      const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+
+      expect(result.fire).toBe(true);
+      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledTimes(1);
+      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID);
+    });
+
+    it('does not call assertCreditsAvailable for a non-cost-incurring flow', async () => {
+      const em = buildEmMock({ org: { organizationId: ORG_ID, runsPriorityTier: RunPriorityTierENUM.DEFAULT } as unknown as Organization, flow: buildFlow(), version: buildVersion({ data: NON_COST_FLOW_DATA }) });
+
+      await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+
+      expect(budgetGateMock.assertCreditsAvailable).not.toHaveBeenCalled();
+    });
+
+    it('returns fire:false reason:OVER_BUDGET (non-throwing) when assertCreditsAvailable rejects on a cost-incurring flow', async () => {
+      budgetGateMock.assertCreditsAvailable.mockRejectedValueOnce(creditsExceeded);
+      const em = buildEmMock({ org: { organizationId: ORG_ID, runsPriorityTier: RunPriorityTierENUM.DEFAULT } as unknown as Organization, flow: buildFlow(), version: buildVersion({ data: LLM_FLOW_DATA }) });
+
+      const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+
+      expect(result).toEqual({ fire: false, reason: 'OVER_BUDGET' });
+    });
+  });
+});

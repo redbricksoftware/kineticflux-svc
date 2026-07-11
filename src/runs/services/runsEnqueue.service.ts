@@ -269,6 +269,10 @@ export class RunsEnqueueService {
     // Budget gate: only enforce for flows that actually incur LLM/AI cost.
     if (graphHasCostIncurringComponent(version.data)) {
       await this.budgetGate.assertCanProceed(input.organizationId);
+      // Flux D Task 9: read-only credit-balance check alongside the cents
+      // guardrail above. Fail-open + bounded-overshoot semantics live entirely
+      // in BudgetGate.assertCreditsAvailable (Task 8) — not re-wrapped here.
+      await this.budgetGate.assertCreditsAvailable(input.organizationId);
     }
 
     // KF-tier / on-prem guardrail: fail fast, before any transaction opens, so
@@ -458,6 +462,8 @@ export class RunsEnqueueService {
     // Budget gate: only enforce for flows that actually incur LLM/AI cost.
     if (graphHasCostIncurringComponent(version.data)) {
       await this.budgetGate.assertCanProceed(input.organizationId);
+      // Flux D Task 9: read-only credit-balance check — see enqueue() for rationale.
+      await this.budgetGate.assertCreditsAvailable(input.organizationId);
     }
 
     // KF-tier / on-prem guardrail: see enqueue() for rationale.
@@ -717,6 +723,8 @@ export class RunsEnqueueService {
     if (graphHasCostIncurringComponent(version.data)) {
       try {
         await this.budgetGate.assertCanProceed(organizationId);
+        // Flux D Task 9: read-only credit-balance check — see enqueue() for rationale.
+        await this.budgetGate.assertCreditsAvailable(organizationId);
       } catch {
         return { fire: false, reason: 'OVER_BUDGET' };
       }

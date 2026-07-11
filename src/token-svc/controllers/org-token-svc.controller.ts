@@ -1,21 +1,33 @@
-import { BadRequestException, Body, Controller, ForbiddenException, Get, HttpCode, Logger, Param, ParseUUIDPipe, Post, Put, Query, Res, UseGuards } from '@nestjs/common';
-import { ApiBearerAuth, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { BadRequestException, Body, Controller, ForbiddenException, Get, HttpCode, Logger, Param, ParseUUIDPipe, Patch, Post, Put, Query, Res, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiBody, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { DailyUsageRollupResponseDTO } from '@kineticflux/shared-dto/cost/usageRollup.dto';
 import { UsageBreakdownResponseDTO } from '@kineticflux/shared-dto/cost/usageBreakdown.dto';
 import { TopFlowsResponseDTO } from '@kineticflux/shared-dto/cost/topFlows.dto';
 import { UsageBreakdownDimensionENUM } from '@kineticflux/shared-dto/enums/usageBreakdownDimension.enum';
-import { CreditBalanceDTO } from '@kineticflux/shared-dto/credit/creditBalance.dto';
+import { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
+import { CreditPolicyDTO, UpdateCreditPolicyDTO } from '@kineticflux/shared-dto/token-svc/creditPolicy.dto';
 import { CreditRateCardDTO } from '@kineticflux/shared-dto/credit/creditRateCard.dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TokenSvcClientService } from '../services/token-svc-client.service.js';
 import { OrgKeyResolverService } from '../services/org-key-resolver.service.js';
 import { TokenSvcProvisioningService } from '../services/token-svc-provisioning.service.js';
 import { TopFlowsEnrichmentService, TokenSvcTopFlowRunsResponse } from '../services/topFlowsEnrichment.service.js';
 import { BudgetCheckDTO, BudgetVerdictDTO, OrgBudgetConfigDTO, UpdateOrgBudgetConfigDTO } from '../dto/index.js';
+
+/**
+ * Flux D Task 9 — billing-terms fields on UpdateCreditPolicyDTO that are
+ * PLATFORM_ADMIN-only via this org-scoped proxy (thresholdPercents is the one
+ * field an ORG_BUDGET_MANAGE caller may set). token-svc's UpdateCreditPolicyDTO
+ * accepts the full shape unconditionally — its doc comment says the split is
+ * enforced by svc's proxy layer, which is this constant + the check below.
+ */
+const PLATFORM_ONLY_CREDIT_POLICY_FIELDS = ['billingMode', 'billingPeriod', 'allotmentCredits', 'overageCapCredits', 'rolloverPercent', 'negotiatedOverageRateMicroCents'] as const satisfies ReadonlyArray<keyof UpdateCreditPolicyDTO>;
 
 /** Over-fetch from token-svc so the post-enrichment re-aggregation has enough flowRunIds
  *  to deduplicate when multiple recent runs map to the same flow. Spec §4. */
@@ -79,6 +91,7 @@ export class OrgTokenSvcController {
     protected readonly resolver: OrgKeyResolverService,
     protected readonly provisioning: TokenSvcProvisioningService,
     protected readonly enrichment: TopFlowsEnrichmentService,
+    protected readonly events: KFEventEmitterV2,
   ) {}
 
   private async assertOrgKnown(orgId: string): Promise<void> {
@@ -269,12 +282,56 @@ export class OrgTokenSvcController {
 
   @Get('credit/balance')
   @RequirePermissions(PermissionENUM.FLOW_READ)
-  @ApiOperation({ summary: 'Org credit balance (grants − spent, floored)' })
+  @ApiOperation({ summary: 'Org credit verdict for the current billing period (grants, period-scoped spend, canProceed)' })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
-  @ApiOkResponse({ type: CreditBalanceDTO })
-  async creditBalance(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<CreditBalanceDTO> {
+  @ApiOkResponse({ type: CreditVerdictDTO })
+  async creditBalance(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<CreditVerdictDTO> {
     await this.assertOrgKnown(orgId);
-    return this.client.adminGet<CreditBalanceDTO>(`/v1/organizations/${orgId}/credit/balance`);
+    return this.client.adminGet<CreditVerdictDTO>(`/v1/organizations/${orgId}/credit/balance`);
+  }
+
+  // ─── Task 9: credit policy read + RBAC-split write ──────────────────────────
+
+  @Get('credit/policy')
+  @RequirePermissions(PermissionENUM.FLOW_READ)
+  @ApiOperation({ summary: 'Effective credit policy for the org (billing terms + notification thresholds)' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiOkResponse({ type: CreditPolicyDTO })
+  async creditPolicy(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<CreditPolicyDTO> {
+    await this.assertOrgKnown(orgId);
+    return this.client.adminGet<CreditPolicyDTO>(`/v1/admin/organizations/${orgId}/credit/policy`);
+  }
+
+  /**
+   * Base gate accepts EITHER permission — an ORG_BUDGET_MANAGE caller must
+   * still reach this route to set thresholdPercents, and a PLATFORM_ADMIN who
+   * holds no org-scoped grant in :orgId must still reach it to set billing
+   * terms (same dual-permission shape as AssistOrgConfigController.patch).
+   * The finer-grained field-level split is enforced below: a body carrying any
+   * PLATFORM_ONLY_CREDIT_POLICY_FIELDS entry is rejected unless the caller
+   * holds a platform-level (organizationId=null) PLATFORM_ADMIN grant.
+   */
+  @Patch('credit/policy')
+  @RequirePermissions([PermissionENUM.ORG_BUDGET_MANAGE, PermissionENUM.PLATFORM_ADMIN])
+  @ApiOperation({
+    summary: "Update the org's credit policy. thresholdPercents requires ORG_BUDGET_MANAGE; billing-terms fields (billingMode/billingPeriod/allotmentCredits/overageCapCredits/rolloverPercent/negotiatedOverageRateMicroCents) require PLATFORM_ADMIN.",
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiBody({ type: UpdateCreditPolicyDTO })
+  @ApiOkResponse({ type: CreditPolicyDTO })
+  @ApiForbiddenResponse({ description: 'Body contains a billing-terms field and the caller lacks a platform-level PLATFORM_ADMIN grant.' })
+  async updateCreditPolicy(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser, @Body() body: UpdateCreditPolicyDTO): Promise<CreditPolicyDTO> {
+    const touchesPlatformOnly = PLATFORM_ONLY_CREDIT_POLICY_FIELDS.some((f) => body[f] !== undefined);
+    if (touchesPlatformOnly) {
+      const isPlatformAdmin = (user.userPermissions ?? []).some((e) => e.organizationId === null && e.permissions.includes(PermissionENUM.PLATFORM_ADMIN));
+      if (!isPlatformAdmin) {
+        throw new ForbiddenException('Only PLATFORM_ADMIN may set billing-terms fields on the credit policy');
+      }
+    }
+    await this.assertOrgKnown(orgId);
+    const updated = await this.client.adminPatch<CreditPolicyDTO>(`/v1/admin/organizations/${orgId}/credit/policy`, body);
+    this.events.emit('token_svc.credit_policy.updated', { orgId, platformFieldsTouched: touchesPlatformOnly });
+    return updated;
   }
 
   @Get('credit/rate-card')

@@ -1,11 +1,12 @@
 import { BadRequestException, Body, Controller, Delete, Get, HttpCode, HttpStatus, Logger, Param, ParseUUIDPipe, Patch, Post, Put, Query, Res, UseGuards } from '@nestjs/common';
-import { ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiBody, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { ConfigService } from '@nestjs/config';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import type { Response } from 'express';
 import { TierCreditRateDTO, PublishTierRateResponseDTO } from '@kineticflux/shared-dto/credit/tierCreditRate.dto';
 import { MarginReadoutDTO } from '@kineticflux/shared-dto/credit/marginReadout.dto';
 import { CreditReconciliationRowDTO } from '@kineticflux/shared-dto/credit/creditReconciliation.dto';
+import { CreditPolicyDTO, UpdateCreditPolicyDTO } from '@kineticflux/shared-dto/token-svc/creditPolicy.dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
@@ -159,6 +160,25 @@ export class AdminTokenSvcController {
   async putBudgetConfig(@Param('id', ParseUUIDPipe) id: string, @Body() body: UpdateOrgBudgetConfigDTO): Promise<OrgBudgetConfigDTO> {
     const row = await this.client.adminPut<OrgBudgetConfigDTO>(`/v1/admin/organizations/${id}/budget-config`, body);
     this.events.emit('token_svc.budget_config.updated', { orgId: id });
+    return row;
+  }
+
+  /**
+   * Flux D Task 9 — full-body credit-policy write (plan "route C"): the
+   * PLATFORM_ADMIN-only counterpart to OrgTokenSvcController.updateCreditPolicy,
+   * which enforces the same field split at the org-scoped route instead. Unlike
+   * that proxy, no field-level split is needed here — PLATFORM_ADMIN may set
+   * every UpdateCreditPolicyDTO field, including thresholdPercents.
+   */
+  @Patch('orgs/:id/credit/policy')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: "Update an org's credit policy (full billing-terms + thresholdPercents write)" })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiBody({ type: UpdateCreditPolicyDTO })
+  @ApiOkResponse({ type: CreditPolicyDTO })
+  async updateCreditPolicy(@Param('id', ParseUUIDPipe) id: string, @Body() body: UpdateCreditPolicyDTO): Promise<CreditPolicyDTO> {
+    const row = await this.client.adminPatch<CreditPolicyDTO>(`/v1/admin/organizations/${id}/credit/policy`, body);
+    this.events.emit('token_svc.credit_policy.updated', { orgId: id });
     return row;
   }
 
