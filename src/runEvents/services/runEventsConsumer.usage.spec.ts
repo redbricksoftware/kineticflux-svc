@@ -23,13 +23,14 @@ const EVENT_SEQ = parseEventSeqFromStreamId(STREAM_ID);
 // ---------------------------------------------------------------------------
 // Helpers / mocks
 // ---------------------------------------------------------------------------
-function makeRedisMock(): jest.Mocked<Pick<Redis, 'xgroup' | 'xreadgroup' | 'xack' | 'xadd' | 'xrange'>> {
+function makeRedisMock(): jest.Mocked<Pick<Redis, 'xgroup' | 'xreadgroup' | 'xack' | 'xadd' | 'xrange' | 'hdel'>> {
   return {
     xgroup: jest.fn().mockResolvedValue('OK'),
     xreadgroup: jest.fn().mockResolvedValue(null),
     xack: jest.fn().mockResolvedValue(1),
     xadd: jest.fn().mockResolvedValue('0-0'),
     xrange: jest.fn().mockResolvedValue([]),
+    hdel: jest.fn().mockResolvedValue(1),
   };
 }
 
@@ -76,6 +77,12 @@ function makeUsageRetryQueueMock() {
   };
 }
 
+function makeDroppedUsageMock() {
+  return {
+    insertMany: jest.fn().mockResolvedValue(0),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Test suite
 // ---------------------------------------------------------------------------
@@ -86,6 +93,7 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
   let tokenSvcClient: ReturnType<typeof makeTokenSvcMock>;
   let redis: ReturnType<typeof makeRedisMock>;
   let stepTraceFlush: ReturnType<typeof makeStepTraceFlushMock>;
+  let droppedUsage: ReturnType<typeof makeDroppedUsageMock>;
   let usageRetryQueue: ReturnType<typeof makeUsageRetryQueueMock>;
 
   beforeEach(() => {
@@ -94,16 +102,21 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
     pricingCache = makePricingCacheMock();
     tokenSvcClient = makeTokenSvcMock();
     stepTraceFlush = makeStepTraceFlushMock();
+    droppedUsage = makeDroppedUsageMock();
     usageRetryQueue = makeUsageRetryQueueMock();
 
     // Use Reflect to bypass NestJS DI and construct directly with our mocks.
-    // Pass all 6 constructor args so usageRetryQueue.add is reachable from enqueueRetry.
-    consumer = new (RunEventsConsumerService as unknown as new (redis: unknown, results: unknown, pricingCache: unknown, tokenSvc: unknown, stepTraceFlush: unknown, usageRetryQueue: unknown) => RunEventsConsumerService)(
+    // Pass all 7 constructor args, in the real constructor's order, so
+    // droppedUsage and usageRetryQueue land in their own slots instead of
+    // shifting into each other (see runEventsConsumer.service.spec.ts for the
+    // matching convention).
+    consumer = new (RunEventsConsumerService as unknown as new (redis: unknown, results: unknown, pricingCache: unknown, tokenSvc: unknown, stepTraceFlush: unknown, droppedUsage: unknown, usageRetryQueue: unknown) => RunEventsConsumerService)(
       redis,
       results,
       pricingCache,
       tokenSvcClient,
       stepTraceFlush,
+      droppedUsage,
       usageRetryQueue,
     );
   });
