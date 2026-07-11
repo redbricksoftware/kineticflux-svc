@@ -115,7 +115,11 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     }
 
     if (exception instanceof Error) {
-      this.logger.error(exception.stack);
+      // Pass the Error itself, not exception.stack as the message: KFLogger
+      // promotes a bare Error to the `err` field, where the stack is length-
+      // capped and Axios diagnostics are credential-scrubbed. A raw stack
+      // string as the msg would bypass both.
+      this.logger.error(exception);
     }
 
     // Both `message` ('Internal server error') and `error` (the status reason
