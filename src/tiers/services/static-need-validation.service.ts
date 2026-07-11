@@ -4,6 +4,10 @@ import type { ComponentManifestDTO, FlowGraph, FlowNode } from '@kineticflux/sha
 import type { ModelCapabilityDTO, TierRoutingViewDTO } from '@kineticflux/shared-dto/tiers/index';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import { candidateCapabilityKey, fetchCapabilitiesByCandidate } from './candidate-capabilities.util.js';
+
+// Re-exported for back-compat: existing tests/consumers import this from here.
+export { candidateCapabilityKey };
 
 const MANIFEST_BY_ID: ReadonlyMap<string, ComponentManifestDTO> = new Map(ALL_MANIFESTS.map((m) => [m.componentId, m] as const));
 
@@ -57,11 +61,6 @@ export function candidateMeetsStaticNeeds(cap: ModelCapabilityDTO, needs: Static
   if (needs.structuredOutput && !cap.supportsStructuredOutput) return false;
   if (needs.vision && !cap.supportsVision) return false;
   return true;
-}
-
-/** `capabilitiesByCandidate` lookup key — provider + modelSlug, matching the pair `TokenSvcClientService.resolveModelCapabilities` is called with. */
-export function candidateCapabilityKey(provider: string, modelSlug: string): string {
-  return `${provider}::${modelSlug}`;
 }
 
 /**
@@ -273,21 +272,6 @@ export function validateStaticTierNeeds(graph: FlowGraph, tierViews: readonly Ti
   return errors;
 }
 
-/** Every distinct (provider, modelSlug) pair across every candidate of every view in `views`. */
-function collectDistinctCandidates(views: readonly TierRoutingViewDTO[]): Array<{ provider: string; modelSlug: string }> {
-  const seen = new Set<string>();
-  const out: Array<{ provider: string; modelSlug: string }> = [];
-  for (const view of views) {
-    for (const c of view.candidates) {
-      const key = candidateCapabilityKey(c.provider, c.modelSlug);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push({ provider: c.provider, modelSlug: c.modelSlug });
-    }
-  }
-  return out;
-}
-
 @Injectable()
 export class StaticNeedValidationService {
   constructor(private readonly tokenSvc: TokenSvcClientService) {}
@@ -310,9 +294,7 @@ export class StaticNeedValidationService {
     const resolvedViews = await Promise.all(pins.map((p) => this.tokenSvc.resolveTierRouting(p.tierKey, p.versionPin)));
     const views = resolvedViews.filter((v): v is TierRoutingViewDTO => v !== null);
 
-    const candidates = collectDistinctCandidates(views);
-    const capabilities = await Promise.all(candidates.map((c) => this.tokenSvc.resolveModelCapabilities(c.provider, c.modelSlug)));
-    const capabilitiesByCandidate = new Map(candidates.map((c, i) => [candidateCapabilityKey(c.provider, c.modelSlug), capabilities[i]]));
+    const capabilitiesByCandidate = await fetchCapabilitiesByCandidate(this.tokenSvc, views);
 
     return validateStaticTierNeeds(graph, views, capabilitiesByCandidate);
   }
