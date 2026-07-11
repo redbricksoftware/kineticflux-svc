@@ -139,6 +139,16 @@ describe('GlobalExceptionFilter — production logging behaviour', () => {
     expect(errorSpy).not.toHaveBeenCalled();
     expect(warnSpy).not.toHaveBeenCalled();
   });
+
+  it('[prod] unexpected Error logs the Error OBJECT, not the stack string as msg', () => {
+    // KFLogger promotes a bare Error to its `err` field (length-capped stack,
+    // Axios credential scrub). Passing exception.stack as the message would
+    // land the full stack in `msg`, bypassing both.
+    const err = new Error('unexpected boom');
+    prodFilter.catch(err, mockHost());
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(errorSpy).toHaveBeenCalledWith(err);
+  });
 });
 
 /**
