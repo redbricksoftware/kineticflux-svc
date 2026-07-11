@@ -1,0 +1,8 @@
+<!-- Shared email header with Kinetic Flux branding -->
+<mj-section background-color="#0f4a32" padding="24px 20px 20px">
+  <mj-column>
+    <mj-text align="center" color="#f6fbf8" font-size="26px" font-weight="700" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" letter-spacing="0.3px" padding="0">
+      Kinetic Flux
+    </mj-text>
+  </mj-column>
+</mj-section>

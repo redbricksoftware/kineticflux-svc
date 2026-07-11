@@ -1,0 +1,53 @@
+<!--
+  Context: { orgName, periodKey, spentCredits, allotmentCredits, overageCredits, manageUrl? }
+  Fired for postpaid overage (OVERAGE_CAP kind) or recorded when
+  PeriodCloseService.closePeriod computes a credit_overage row (PENDING,
+  later stamped INVOICED by C's Stripe webhook).
+-->
+<mjml>
+  <mj-head>
+    <mj-attributes>
+      <mj-all font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" />
+      <mj-text font-size="16px" color="#18181b" line-height="24px" />
+      <mj-body background-color="#f4f4f5" />
+    </mj-attributes>
+    <mj-style>
+      a { color: #0f4a32; }
+    </mj-style>
+  </mj-head>
+  <mj-body background-color="#f4f4f5">
+    <mj-section padding="20px 0 0" />
+    <mj-include path="./partials/header.mjml" />
+
+    <mj-section background-color="#ffffff" padding="40px 32px 16px">
+      <mj-column>
+        <mj-text font-size="24px" font-weight="700" color="#18181b" padding="0 0 8px" align="center">
+          Credit overage recorded
+        </mj-text>
+        <mj-text color="#71717a" font-size="15px" padding="0 0 24px" align="center">
+          {{orgName}} exceeded its credit allotment for {{periodKey}}
+        </mj-text>
+      </mj-column>
+    </mj-section>
+
+    <mj-section background-color="#ffffff" padding="0 32px">
+      <mj-column>
+        <mj-divider border-color="#e4e4e7" border-width="1px" padding="0 0 24px" />
+        <mj-text padding="0 0 16px">
+          <strong>{{orgName}}</strong> spent <strong>{{spentCredits}}</strong> credits against an allotment of <strong>{{allotmentCredits}}</strong> for {{periodKey}} — an overage of <strong>{{overageCredits}}</strong> credits.
+        </mj-text>
+        <mj-text color="#71717a" font-size="14px" padding="0 0 24px">
+          This overage will be included on your next invoice. No action is required now, but you may want to review usage or raise your plan's allotment to avoid future overage charges.
+        </mj-text>
+        {{#if manageUrl}}
+        <mj-button background-color="#e9c46a" color="#0b2a1b" font-size="16px" font-weight="600" border-radius="8px" inner-padding="14px 32px" href="{{manageUrl}}" padding="0 0 24px">
+          Review usage
+        </mj-button>
+        {{/if}}
+      </mj-column>
+    </mj-section>
+
+    <mj-include path="./partials/footer.mjml" />
+    <mj-section padding="0 0 20px" />
+  </mj-body>
+</mjml>

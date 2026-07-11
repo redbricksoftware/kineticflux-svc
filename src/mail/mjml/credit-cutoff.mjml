@@ -1,0 +1,53 @@
+<!--
+  Context: { orgName, periodKey, spentCredits, allotmentCredits, manageUrl? }
+  Fired by CreditThresholdEvaluatorService (token-svc) when remainingCredits
+  reaches zero (kind CUTOFF) — new flow runs are blocked by BudgetGate until
+  the next period or a top-up.
+-->
+<mjml>
+  <mj-head>
+    <mj-attributes>
+      <mj-all font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" />
+      <mj-text font-size="16px" color="#18181b" line-height="24px" />
+      <mj-body background-color="#f4f4f5" />
+    </mj-attributes>
+    <mj-style>
+      a { color: #0f4a32; }
+    </mj-style>
+  </mj-head>
+  <mj-body background-color="#f4f4f5">
+    <mj-section padding="20px 0 0" />
+    <mj-include path="./partials/header.mjml" />
+
+    <mj-section background-color="#ffffff" padding="40px 32px 16px">
+      <mj-column>
+        <mj-text font-size="24px" font-weight="700" color="#b91c1c" padding="0 0 8px" align="center">
+          Credits exhausted
+        </mj-text>
+        <mj-text color="#71717a" font-size="15px" padding="0 0 24px" align="center">
+          {{orgName}} has used all available credits for {{periodKey}}
+        </mj-text>
+      </mj-column>
+    </mj-section>
+
+    <mj-section background-color="#ffffff" padding="0 32px">
+      <mj-column>
+        <mj-divider border-color="#e4e4e7" border-width="1px" padding="0 0 24px" />
+        <mj-text padding="0 0 16px">
+          <strong>{{orgName}}</strong> has spent <strong>{{spentCredits}}</strong> of its <strong>{{allotmentCredits}}</strong> credits for {{periodKey}}. New flow runs are blocked until the next billing period starts or you add a top-up.
+        </mj-text>
+        <mj-text color="#71717a" font-size="14px" padding="0 0 24px">
+          Flows already in progress are not affected. Scheduled and manually-triggered runs will resume automatically once credits are available.
+        </mj-text>
+        {{#if manageUrl}}
+        <mj-button background-color="#e9c46a" color="#0b2a1b" font-size="16px" font-weight="600" border-radius="8px" inner-padding="14px 32px" href="{{manageUrl}}" padding="0 0 24px">
+          Add credits
+        </mj-button>
+        {{/if}}
+      </mj-column>
+    </mj-section>
+
+    <mj-include path="./partials/footer.mjml" />
+    <mj-section padding="0 0 20px" />
+  </mj-body>
+</mjml>
