@@ -373,6 +373,72 @@ describe('RunEventsService', () => {
   });
 
   // ---------------------------------------------------------------------------
+  // SEC-B-01 (security review, Flux B Task 21) — surface A2: the direct
+  // shared-stream SSE fallback (used when SSE_GATEWAY_DEPLOYED is off) is a
+  // SECOND leak carrier for the same usage[] identity the pub/sub bridge
+  // fixes — it reads from the same shared Redis Stream and writes straight
+  // to the HTTP response, independent of the bridge.
+  // ---------------------------------------------------------------------------
+  describe('SEC-B-01 — masks KF-tier served provider/model in usage[] before writing', () => {
+    it('masks provider/model on a KF_TIER usage record, preserving tierKey/tierVersion/providerSource', async () => {
+      const orgId = 'org-1';
+      const flowRunId = 'run-kf-sse';
+      const res = makeRes();
+
+      const payload = JSON.stringify({
+        type: 'vertex-built',
+        runId: flowRunId,
+        vertexId: 'v1',
+        ts: '',
+        usage: [
+          {
+            inputTokens: 100,
+            outputTokens: 50,
+            provider: 'anthropic',
+            model: 'claude-sonnet-4-6',
+            providerSource: 'KF_TIER',
+            tierKey: 'FOCUS',
+            tierVersion: '1.0.0',
+          },
+        ],
+      });
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['1-0', ['event', payload]]]]]);
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['2-0', ['event', JSON.stringify({ type: 'run-finished', runId: flowRunId, ts: '', status: 'SUCCEEDED' })]]]]]);
+
+      await svc.pipeStream(orgId, flowRunId, undefined, res as unknown as Response);
+
+      const written = (res.writes as string[]).find((w) => w.includes('vertex-built'));
+      expect(written).toBeDefined();
+      expect(written).not.toContain('anthropic');
+      expect(written).not.toContain('claude-sonnet-4-6');
+      expect(written).toContain('KF_TIER');
+      expect(written).toContain('FOCUS');
+      expect(written).toContain('1.0.0');
+    });
+
+    it('leaves a BYO usage record (no providerSource) completely unchanged', async () => {
+      const orgId = 'org-1';
+      const flowRunId = 'run-byo-sse';
+      const res = makeRes();
+
+      const payload = JSON.stringify({
+        type: 'vertex-built',
+        runId: flowRunId,
+        vertexId: 'v1',
+        ts: '',
+        usage: [{ inputTokens: 10, outputTokens: 5, provider: 'openai', model: 'gpt-5' }],
+      });
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['1-0', ['event', payload]]]]]);
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['2-0', ['event', JSON.stringify({ type: 'run-finished', runId: flowRunId, ts: '', status: 'SUCCEEDED' })]]]]]);
+
+      await svc.pipeStream(orgId, flowRunId, undefined, res as unknown as Response);
+
+      const written = (res.writes as string[]).find((w) => w.includes('vertex-built'));
+      expect(written).toContain(payload);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
   // per-org concurrent SSE cap
   // ---------------------------------------------------------------------------
 

@@ -14,6 +14,7 @@ import { RUN_EVENTS_STREAM_KEY } from '../runEvents.constants.js';
 import { redactSecrets } from '@kineticflux/runner/dist/engine/content-blocks/redactor.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { xread as xreadHelper, xrevrange as xrevrangeHelper } from './redisStreamHelpers.js';
+import { maskKfTierUsageIdentity } from './kfTierUsageMasking.js';
 // Re-export so streamToPubSubBridge can share the already-loaded runner module
 // rather than importing runner a second time (avoids duplicate module load cost).
 export { redactSecrets };
@@ -147,7 +148,10 @@ export class RunEventsService {
           // resolved secretValues) is the PRIMARY gate. A custom non-prefixed secret
           // relies on that first pass — svc has no secretValues so only vendor-prefixed
           // formats are caught here. Follow-up R1-FU1: propagate secretValues to svc.
-          const safePayload = redactSecrets(payload);
+          // SEC-B-01: mask KF-tier served provider/model in usage[] — see
+          // maskKfTierUsageIdentity's doc comment (this is the direct-SSE sibling of
+          // StreamToPubSubBridge's same fix; billing fidelity is untouched upstream).
+          const safePayload = maskKfTierUsageIdentity(redactSecrets(payload));
           res.write(`id: ${id}\nevent: ${parsed.type}\ndata: ${safePayload}\n\n`);
           if (parsed.type === 'run-finished') {
             res.end();

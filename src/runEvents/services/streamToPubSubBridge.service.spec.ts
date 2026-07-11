@@ -288,5 +288,111 @@ describe('StreamToPubSubBridge', () => {
       expect(publishRedis.publish).toHaveBeenCalledWith('kf:run:run-good', goodPayload);
       expect(streamRedis.xack).toHaveBeenCalledWith('kf:run-events', 'sse-bridge', '1-0', '2-0');
     });
+
+    // ---------------------------------------------------------------------------
+    // SEC-B-01 (security review, Flux B Task 21): a KF-tier vertex-built/failed
+    // event's usage[] carries the actual-served provider/model (post-failover
+    // identity). That must reach org users ONLY through the TIER_MODEL_DISCLOSE
+    // -gated served-models endpoint, never the general SSE run stream — this is
+    // the choke point for that leak (surface A of SEC-B-01; surface B is the
+    // persisted vertex-results DTO, fixed separately).
+    // ---------------------------------------------------------------------------
+    describe('SEC-B-01 — masks KF-tier served provider/model in usage[] before publish', () => {
+      it('masks provider/model on a KF_TIER usage record, preserving tierKey/tierVersion/providerSource and token fields', async () => {
+        const payload = JSON.stringify({
+          runId: 'run-kf',
+          type: 'vertex-built',
+          vertexId: 'v-1',
+          usage: [
+            {
+              inputTokens: 100,
+              outputTokens: 50,
+              provider: 'anthropic',
+              model: 'claude-sonnet-4-6',
+              providerSource: 'KF_TIER',
+              tierKey: 'FOCUS',
+              tierVersion: '1.0.0',
+            },
+          ],
+        });
+        streamRedis.xreadgroup.mockResolvedValueOnce([['kf:run-events', [['1-0', ['event', payload]]]]]);
+
+        await bridge.poll();
+
+        expect(publishRedis.publish).toHaveBeenCalledTimes(1);
+        const [channel, published] = publishRedis.publish.mock.calls[0] as [string, string];
+        expect(channel).toBe('kf:run:run-kf');
+        const body = JSON.parse(published) as { usage: Array<Record<string, unknown>> };
+        expect(body.usage[0]['provider']).not.toBe('anthropic');
+        expect(body.usage[0]['model']).not.toBe('claude-sonnet-4-6');
+        expect(published).not.toContain('anthropic');
+        expect(published).not.toContain('claude-sonnet-4-6');
+        // Opaque badge data + billing-source flag pass through unmasked.
+        expect(body.usage[0]['providerSource']).toBe('KF_TIER');
+        expect(body.usage[0]['tierKey']).toBe('FOCUS');
+        expect(body.usage[0]['tierVersion']).toBe('1.0.0');
+        // Non-identity fields untouched.
+        expect(body.usage[0]['inputTokens']).toBe(100);
+        expect(body.usage[0]['outputTokens']).toBe(50);
+      });
+
+      it('leaves a BYO usage record (no providerSource) completely unchanged', async () => {
+        const payload = JSON.stringify({
+          runId: 'run-byo',
+          type: 'vertex-built',
+          usage: [{ inputTokens: 10, outputTokens: 5, provider: 'openai', model: 'gpt-5' }],
+        });
+        streamRedis.xreadgroup.mockResolvedValueOnce([['kf:run-events', [['1-0', ['event', payload]]]]]);
+
+        await bridge.poll();
+
+        expect(publishRedis.publish).toHaveBeenCalledWith('kf:run:run-byo', payload);
+      });
+
+      it('masks only the KF_TIER record in a mixed usage[] array (multi-model vertex)', async () => {
+        const payload = JSON.stringify({
+          runId: 'run-mixed',
+          type: 'vertex-built',
+          usage: [
+            { inputTokens: 1, outputTokens: 1, provider: 'openai', model: 'gpt-5', providerSource: 'BYO' },
+            { inputTokens: 2, outputTokens: 2, provider: 'anthropic', model: 'claude-sonnet-4-6', providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1.0.0' },
+          ],
+        });
+        streamRedis.xreadgroup.mockResolvedValueOnce([['kf:run-events', [['1-0', ['event', payload]]]]]);
+
+        await bridge.poll();
+
+        const [, published] = publishRedis.publish.mock.calls[0] as [string, string];
+        const body = JSON.parse(published) as { usage: Array<Record<string, unknown>> };
+        expect(body.usage[0]['provider']).toBe('openai'); // BYO untouched
+        expect(body.usage[0]['model']).toBe('gpt-5');
+        expect(body.usage[1]['provider']).not.toBe('anthropic'); // KF_TIER masked
+        expect(body.usage[1]['model']).not.toBe('claude-sonnet-4-6');
+      });
+
+      it('publishes an event with no usage[] field byte-identical to the original (fast path)', async () => {
+        const payload = JSON.stringify({ runId: 'run-plain', type: 'vertex-started', vertexId: 'v-1' });
+        streamRedis.xreadgroup.mockResolvedValueOnce([['kf:run-events', [['1-0', ['event', payload]]]]]);
+
+        await bridge.poll();
+
+        expect(publishRedis.publish).toHaveBeenCalledWith('kf:run:run-plain', payload);
+      });
+
+      it('applies masking on vertex-failed events too (usage[] can be present on a failed call)', async () => {
+        const payload = JSON.stringify({
+          runId: 'run-kf-failed',
+          type: 'vertex-failed',
+          error: { errorType: 'Unknown', code: null, message: 'boom', retryable: false, userMessage: null },
+          usage: [{ inputTokens: 5, outputTokens: 0, provider: 'anthropic', model: 'claude-sonnet-4-6', providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1.0.0' }],
+        });
+        streamRedis.xreadgroup.mockResolvedValueOnce([['kf:run-events', [['1-0', ['event', payload]]]]]);
+
+        await bridge.poll();
+
+        const [, published] = publishRedis.publish.mock.calls[0] as [string, string];
+        expect(published).not.toContain('claude-sonnet-4-6');
+      });
+    });
   });
 });

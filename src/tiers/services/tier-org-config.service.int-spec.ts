@@ -51,7 +51,14 @@ describe('TierOrgConfigService — config round-trip (real DB)', () => {
     userRepo = moduleRef.get(getRepositoryToken(User));
     // Single test DB, no separate read replica here — the same repo instance
     // stands in for both the write and 'read' injection points.
-    service = new TierOrgConfigService(cfgRepo, cfgRepo, orgRepo, new KFEventEmitterV2(new EventEmitter2()));
+    // SEC-B-03: TierOrgConfigService now owns the >=2/no-starve invariant
+    // (moved out of the controller), so it needs a ProviderAllowlistService.
+    // Stub token-svc to return zero published tiers — the persistence tests
+    // below are not exercising the invariant itself (that has its own
+    // dedicated describe block further down), so an empty tier list makes
+    // the coverage check a no-op regardless of the allowlist under test.
+    const stubTokenSvc = { adminGet: jest.fn().mockResolvedValue({ items: [], nextCursor: null }) };
+    service = new TierOrgConfigService(cfgRepo, cfgRepo, orgRepo, new KFEventEmitterV2(new EventEmitter2()), new ProviderAllowlistService(stubTokenSvc as unknown as TokenSvcClientService));
 
     // updatedByUserId is a uuid column — a real User row (not a bare literal
     // like 'user-1') is required for the value to pass Postgres's uuid syntax

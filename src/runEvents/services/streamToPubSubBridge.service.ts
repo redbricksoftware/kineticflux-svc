@@ -4,6 +4,7 @@ import { runEventsChannel } from '@kineticflux/shared-dto/run-events';
 import { SHARED_RUN_EVENTS_STREAM_KEY, STREAM_REDIS_CLIENT, redactSecrets } from './runEvents.service.js';
 import { xreadgroup, xack } from './redisStreamHelpers.js';
 import { isRunEventsConsumerEnabled } from '../runEvents.constants.js';
+import { maskKfTierUsageIdentity } from './kfTierUsageMasking.js';
 
 export const PUBLISH_REDIS_CLIENT = 'PUBLISH_REDIS_CLIENT';
 
@@ -129,7 +130,10 @@ export class StreamToPubSubBridge implements OnModuleInit, OnModuleDestroy {
         // resolved secretValues) is the PRIMARY gate. A custom non-prefixed secret
         // relies on that first pass — svc has no secretValues so only vendor-prefixed
         // formats are caught here. Follow-up R1-FU1: propagate secretValues to svc.
-        const safePayload = redactSecrets(rawPayload);
+        // SEC-B-01: mask KF-tier served provider/model in usage[] — see
+        // maskKfTierUsageIdentity's doc comment for why this is a read-path-only
+        // redaction (billing fidelity is untouched upstream of this point).
+        const safePayload = maskKfTierUsageIdentity(redactSecrets(rawPayload));
         await this.publishRedis.publish(runEventsChannel(parsed.runId), safePayload);
       } catch {
         this.logger.warn(`Bridge: unparseable event at ${id}`);

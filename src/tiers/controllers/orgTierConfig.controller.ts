@@ -7,7 +7,6 @@ import { RequirePermissions } from '../../auth/decorators/permissions.decorator.
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
 import { UpdateTierOrgConfigDTO } from '../dto/updateTierOrgConfig.dto.js';
 import { TierOrgConfigService } from '../services/tier-org-config.service.js';
-import { ProviderAllowlistService } from '../services/provider-allowlist.service.js';
 
 @ApiTags('Tiers — Org Policy')
 @ApiBearerAuth()
@@ -17,10 +16,7 @@ import { ProviderAllowlistService } from '../services/provider-allowlist.service
 @Controller('organizations/:orgId')
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 export class OrgTierConfigController {
-  constructor(
-    private readonly tierOrgConfig: TierOrgConfigService,
-    private readonly providerAllowlist: ProviderAllowlistService,
-  ) {}
+  constructor(private readonly tierOrgConfig: TierOrgConfigService) {}
 
   @ApiOperation({
     summary: "Get the org's tier-routing policy.",
@@ -49,9 +45,9 @@ export class OrgTierConfigController {
   @Patch('tier-policy')
   @RequirePermissions(PermissionENUM.PROVIDER_ALLOWLIST_MANAGE)
   async patch(@Param('orgId', ParseUUIDPipe) orgId: string, @CurrentUser() user: RequestUser, @Body() body: UpdateTierOrgConfigDTO): Promise<TierOrgConfigViewDTO> {
-    if (body.providerAllowlist !== undefined) {
-      await this.providerAllowlist.assertChangeKeepsCoverage(body.providerAllowlist);
-    }
+    // SEC-B-03: the >=2/no-starve invariant is enforced inside
+    // TierOrgConfigService.update() so it travels with every write path, not
+    // just this route.
     return this.tierOrgConfig.update(orgId, body, user.sub);
   }
 }
