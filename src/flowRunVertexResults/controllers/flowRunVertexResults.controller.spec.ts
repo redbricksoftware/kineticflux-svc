@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { FlowRunVertexResultDTO, VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import { FlowRunVertexResultsController } from './flowRunVertexResults.controller.js';
 import { FlowRunVertexResultService } from '../services/flowRunVertexResult.service.js';
+import { DroppedLlmUsageService } from '../services/droppedLlmUsage.service.js';
 
 describe('FlowRunVertexResultsController', () => {
   let controller: FlowRunVertexResultsController;
@@ -11,7 +12,10 @@ describe('FlowRunVertexResultsController', () => {
     svc = { findByRunId: jest.fn() };
     const module: TestingModule = await Test.createTestingModule({
       controllers: [FlowRunVertexResultsController],
-      providers: [{ provide: FlowRunVertexResultService, useValue: svc }],
+      providers: [
+        { provide: FlowRunVertexResultService, useValue: svc },
+        { provide: DroppedLlmUsageService, useValue: { findByRunId: jest.fn() } },
+      ],
     }).compile();
     controller = module.get(FlowRunVertexResultsController);
   });
