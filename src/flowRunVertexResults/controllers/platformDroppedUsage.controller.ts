@@ -1,0 +1,40 @@
+import { BadRequestException, Controller, Get, Query, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiForbiddenResponse, ApiOperation, ApiResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { PermissionENUM } from '@kineticflux/shared-dto';
+import type { DroppedLlmUsageAggregateRowDTO } from '@kineticflux/shared-dto/runs/droppedLlmUsage.dto';
+import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { PlatformAdminGuard } from '../../platform/guards/platformAdmin.guard.js';
+import { DroppedLlmUsageService } from '../services/droppedLlmUsage.service.js';
+
+/**
+ * GET /admin/metering/dropped-usage
+ *
+ * Cross-org rollup of unbillable (dropped) LLM usage, grouped by
+ * org/flow/component over a time window. Platform-admin only — the per-run
+ * view (`FlowRunVertexResultsController.droppedUsageList`, FLOW_READ) is the
+ * org-scoped counterpart.
+ */
+@ApiTags('Platform — Metering')
+@ApiBearerAuth()
+@ApiUnauthorizedResponse({ description: 'Missing or invalid auth.' })
+@ApiForbiddenResponse({ description: 'Caller lacks platform-admin role.' })
+@Controller('admin/metering')
+@UseGuards(AccessTokenGuard, PermissionsRESTGuard, PlatformAdminGuard)
+@RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+export class PlatformDroppedUsageController {
+  constructor(private readonly svc: DroppedLlmUsageService) {}
+
+  @ApiOperation({ summary: 'Aggregate dropped (unbillable) LLM usage by org/flow/component over a time window' })
+  @ApiResponse({ status: 200, description: 'Array of DroppedLlmUsageAggregateRowDTO ordered by droppedCount DESC.' })
+  @ApiResponse({ status: 400, description: 'from/to must be valid ISO-8601 dates.' })
+  @Get('dropped-usage')
+  aggregate(@Query('from') from: string, @Query('to') to: string, @Query('orgId') orgId?: string): Promise<DroppedLlmUsageAggregateRowDTO[]> {
+    const fromD = new Date(from);
+    const toD = new Date(to);
+    if (Number.isNaN(fromD.getTime())) throw new BadRequestException('from must be a valid ISO-8601 date');
+    if (Number.isNaN(toD.getTime())) throw new BadRequestException('to must be a valid ISO-8601 date');
+    return this.svc.aggregate(fromD, toD, orgId);
+  }
+}
