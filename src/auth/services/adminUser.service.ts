@@ -59,6 +59,7 @@ function toUserSummary(u: User): UserSummaryDTO {
     preferredLanguage: u.preferredLanguage ?? undefined,
     preferredTheme: u.preferredTheme ?? undefined,
     isAccountActive: u.isAccountActive,
+    mustChangePassword: u.mustChangePassword,
   };
 }
 
@@ -206,11 +207,15 @@ export class AdminUserService {
       userVerified: true,
       isAccountActive: true,
       tokenVersion: 0,
+      // PL-1: admin-created accounts always start with a temporary password —
+      // force a change on first sign-in rather than letting the admin-chosen
+      // password persist indefinitely.
+      mustChangePassword: true,
     });
     const saved = await this.userRepo.save(entity);
     // SECURITY/AUDIT (audit M4): admin user mutations must emit domain events so
     // the platform audit log and downstream consumers see who/what changed.
-    this.events.emit('user.created', { userId: saved.userId, emailOrUserName: saved.emailOrUserName });
+    this.events.emit('user.created', { userId: saved.userId, emailOrUserName: saved.emailOrUserName, mustChangePassword: true });
     return toUserSummary(saved);
   }
 

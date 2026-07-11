@@ -320,6 +320,20 @@ describe('AdminUserService', () => {
     expect(out.emailOrUserName).toBe('new@b');
   });
 
+  it('sets mustChangePassword on the created user and event payload', async () => {
+    // arrange per the existing create() happy-path test above.
+    const { sut, userRepo, events } = build();
+
+    await sut.create({
+      emailOrUserName: 'new@acme.com',
+      name: 'New User',
+      temporaryPassword: 'Str0ng!Passw0rd',
+    });
+
+    expect(userRepo.create).toHaveBeenCalledWith(expect.objectContaining({ mustChangePassword: true }));
+    expect(events.emit as jest.Mock).toHaveBeenCalledWith('user.created', expect.objectContaining({ mustChangePassword: true }));
+  });
+
   it('create throws Conflict on duplicate email, case-insensitively (H3)', async () => {
     const existing: User = {
       userId: 'u-existing',
@@ -637,7 +651,7 @@ describe('AdminUserService', () => {
 
     const SUMMARY_KEYS = ['userId', 'emailOrUserName', 'name', 'isAccountActive', 'preferredLanguage', 'preferredTheme', 'createdAt', 'platformRole'];
     const DETAIL_KEYS = [...SUMMARY_KEYS, 'memberships'];
-    const USER_SUMMARY_KEYS = ['userId', 'emailOrUserName', 'name', 'preferredLanguage', 'preferredTheme', 'isAccountActive'];
+    const USER_SUMMARY_KEYS = ['userId', 'emailOrUserName', 'name', 'preferredLanguage', 'preferredTheme', 'isAccountActive', 'mustChangePassword'];
 
     // A row with EVERY sensitive column populated, so any leak is visible.
     function secretUser(): User {
