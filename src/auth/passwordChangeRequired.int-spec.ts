@@ -113,11 +113,7 @@ describe('PL-1 forced password-change lifecycle (int)', () => {
 
     // 5. POST /auth/change-password { oldPassword: temp, newPassword: strong } ->
     //    200; body.user.mustChangePassword === false; new accessToken present.
-    const changeRes = await request(httpServer(app))
-      .post('/auth/change-password')
-      .set('Authorization', `Bearer ${oldToken}`)
-      .send({ oldPassword: TEMP_PASSWORD, newPassword: NEW_PASSWORD })
-      .expect(200);
+    const changeRes = await request(httpServer(app)).post('/auth/change-password').set('Authorization', `Bearer ${oldToken}`).send({ oldPassword: TEMP_PASSWORD, newPassword: NEW_PASSWORD }).expect(200);
     const changeBody = jsonBody<{ accessToken: string; user: { mustChangePassword: boolean } }>(changeRes);
     expect(changeBody.user.mustChangePassword).toBe(false);
     expect(typeof changeBody.accessToken).toBe('string');
