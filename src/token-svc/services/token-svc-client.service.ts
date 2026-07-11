@@ -160,6 +160,21 @@ export class TokenSvcClientService implements OnModuleDestroy {
     return this.adminPost('/v1/admin/connector-usage', body);
   }
 
+  /**
+   * Flux Credit Core Workstream C, Task 9 — forwards Stripe's webhook to
+   * token-svc verbatim. `rawBody` MUST be the exact bytes Stripe signed
+   * (svc's `captureRawBody` verify hook, not `JSON.stringify(req.body)`);
+   * token-svc recomputes the HMAC over these bytes, so any re-encoding here
+   * would break signature verification. Passing a `Buffer` as axios `data`
+   * sends it as raw bytes — it is not run through JSON.stringify.
+   */
+  forwardStripeWebhook(rawBody: Buffer, signature: string): Promise<unknown> {
+    return this.run<unknown>('POST', '/v1/admin/billing/stripe/webhook', {
+      data: rawBody,
+      headers: { ...this.adminHeaders(), 'content-type': 'application/json', 'stripe-signature': signature },
+    });
+  }
+
   adminGetCrossOrgCostSummary(asOf?: Date, cursor?: string): Promise<CrossOrgCostSummaryDTO> {
     return this.adminGet<CrossOrgCostSummaryDTO>('/v1/admin/cost/cross-org-summary', {
       asOf: asOf?.toISOString(),

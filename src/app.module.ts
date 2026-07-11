@@ -14,6 +14,7 @@ import { AgentsModule } from './agents/agents.module.js';
 import { ConsentModule } from './consent/consent.module.js';
 import { ConversationModule } from './conversations/conversations.module.js';
 import { AlertsModule } from './alerts/alerts.module.js';
+import { BillingModule } from './billing/billing.module.js';
 
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
@@ -193,6 +194,7 @@ function poolMin(raw: string | undefined, fallback: number): number {
     BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }, { name: 'usage-retry' }),
     AgentsModule,
     AlertsModule,
+    BillingModule,
     ConsentModule,
     ConversationModule,
     AssistConfigModule,
