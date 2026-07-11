@@ -54,7 +54,7 @@ function makePricingCacheMock() {
 
 function makeTokenSvcMock() {
   return {
-    recordUsageAdmin: jest.fn(),
+    recordUsageAdmin: jest.fn<Promise<RecordUsageAdminResponse>, [Record<string, unknown>]>(),
   };
 }
 
@@ -372,5 +372,46 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
 
     expect(tokenSvcClient.recordUsageAdmin).toHaveBeenCalledWith(expect.objectContaining({ model: 'tts-1', characterCount: '2000' }));
     expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.anything(), EVENT_SEQ, expect.objectContaining({ costMicros: 30000n, modelSlug: 'tts-1' }));
+  });
+
+  // Task 15 — actual-served providerSource/tierKey/tierVersion forwarded from
+  // the runner's LlmUsageWireDTO onto the token-svc admin usage POST body.
+  it('forwards providerSource/tierKey/tierVersion for a KF_TIER record served by a failover backup', async () => {
+    pricingCache.lookup.mockReturnValue({ inputPerMtok: 3.0, outputPerMtok: 15.0 });
+    tokenSvcClient.recordUsageAdmin.mockResolvedValue({ id: 'evt-tier', replayed: false, costCents: '5', costUsd: '$0.05' });
+
+    const event: RunEvent = {
+      type: 'vertex-built',
+      runId: 'fr-tier',
+      vertexId: 'v-tier',
+      ts: '2026-05-21T00:00:00Z',
+      usage: [{ inputTokens: 100, outputTokens: 200, provider: 'openai', model: 'gpt5', providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1.0' }],
+      category: 'terminal',
+    };
+    const [id, fields] = makeEntry(event);
+    await consumer.processEntry(id, fields);
+
+    expect(tokenSvcClient.recordUsageAdmin).toHaveBeenCalledWith(expect.objectContaining({ providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1.0', llm: 'openai', model: 'gpt5' }));
+  });
+
+  it('defaults providerSource to BYO and omits tierKey/tierVersion when the wire record carries none', async () => {
+    pricingCache.lookup.mockReturnValue({ inputPerMtok: 3.0, outputPerMtok: 15.0 });
+    tokenSvcClient.recordUsageAdmin.mockResolvedValue({ id: 'evt-byo', replayed: false, costCents: '5', costUsd: '$0.05' });
+
+    const event: RunEvent = {
+      type: 'vertex-built',
+      runId: 'fr-byo',
+      vertexId: 'v-byo',
+      ts: '2026-05-21T00:00:00Z',
+      usage: [{ inputTokens: 100, outputTokens: 200, provider: 'anthropic', model: 'claude-sonnet-4-6' }],
+      category: 'terminal',
+    };
+    const [id, fields] = makeEntry(event);
+    await consumer.processEntry(id, fields);
+
+    const body = tokenSvcClient.recordUsageAdmin.mock.calls[0][0];
+    expect(body.providerSource).toBe('BYO');
+    expect('tierKey' in body).toBe(false);
+    expect('tierVersion' in body).toBe(false);
   });
 });

@@ -67,4 +67,26 @@ describe('svc → token-svc usageBody ⟷ PostAdminUsageDTO contract', () => {
     const dto = plainToInstance(PostAdminUsageDTO, tokenUsageBody({ characterCount: 'not-a-number' }));
     expect(validateSync(dto, VALIDATION_OPTS).length).toBeGreaterThan(0);
   });
+
+  // Task 15 — actual-served providerSource/tierKey/tierVersion forwarded from
+  // the runner's LlmUsageWireDTO onto the token-svc admin usage POST body.
+  it('validates a KF_TIER body carrying providerSource/tierKey/tierVersion', () => {
+    const dto = plainToInstance(PostAdminUsageDTO, tokenUsageBody({ providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1.0' }));
+    expect(validateSync(dto, VALIDATION_OPTS)).toHaveLength(0);
+  });
+
+  it('validates a BYO body carrying only the defaulted providerSource', () => {
+    const dto = plainToInstance(PostAdminUsageDTO, tokenUsageBody({ providerSource: 'BYO' }));
+    expect(validateSync(dto, VALIDATION_OPTS)).toHaveLength(0);
+  });
+
+  it('rejects an unknown providerSource value', () => {
+    const dto = plainToInstance(PostAdminUsageDTO, tokenUsageBody({ providerSource: 'NOT_A_SOURCE' }));
+    expect(validateSync(dto, VALIDATION_OPTS).length).toBeGreaterThan(0);
+  });
+
+  it('rejects an unknown tierKey value', () => {
+    const dto = plainToInstance(PostAdminUsageDTO, tokenUsageBody({ providerSource: 'KF_TIER', tierKey: 'NOT_A_TIER' }));
+    expect(validateSync(dto, VALIDATION_OPTS).length).toBeGreaterThan(0);
+  });
 });

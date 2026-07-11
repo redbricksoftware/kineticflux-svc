@@ -7,6 +7,8 @@ import * as opentelemetry from '@opentelemetry/api';
 import type { Counter } from '@opentelemetry/api';
 import type { LlmUsageWireDTO, RunEvent } from '@kineticflux/shared-dto';
 import type { ConnectorApiCallWireDTO } from '@kineticflux/shared-dto/runs/connectorApiCallWire.dto';
+import { ProviderSourceENUM } from '@kineticflux/shared-dto/enums/providerSource.enum';
+import type { TierKeyENUM } from '@kineticflux/shared-dto/enums/tierKey.enum';
 import { computeCostMicrosLocal } from '../../cost/compute-cost-micros.js';
 import { PricingCacheService } from '../../cost/pricing-cache.service.js';
 import { FlowRunVertexResultService, UsageResultInput } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
@@ -345,6 +347,14 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       // Non-token billable units (STT per audio-second, TTS per character).
       ...(wire.durationSec !== undefined ? { durationSec: String(wire.durationSec) } : {}),
       ...(wire.characterCount !== undefined ? { characterCount: String(wire.characterCount) } : {}),
+      // Actual-served billing identity (Task 15, spec §9) — the runner stamps
+      // these from the TierLlmClient candidate that actually served the
+      // request after failover. A record with no providerSource is a BYO
+      // (client-supplied key) call; default it explicitly so token-svc always
+      // sees an explicit billing source rather than inferring one.
+      providerSource: (wire.providerSource as ProviderSourceENUM | undefined) ?? ProviderSourceENUM.BYO,
+      ...(wire.tierKey !== undefined ? { tierKey: wire.tierKey as TierKeyENUM } : {}),
+      ...(wire.tierVersion !== undefined ? { tierVersion: wire.tierVersion } : {}),
       idempotencyKey,
       metadata: { flowRunId: runId, vertexId },
     };
