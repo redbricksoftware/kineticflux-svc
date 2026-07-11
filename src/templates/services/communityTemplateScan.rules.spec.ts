@@ -75,6 +75,27 @@ describe('runDeterministicScan', () => {
     expect(findings.some((f) => f.code === 'secret_shaped_value' && f.nodeId === 'edge:e1')).toBe(true);
   });
 
+  it('flags a secret in a field whose NAME collides with a manifest-prose key (title/description)', () => {
+    // Regression guard: many connectors declare inputs literally named `title`
+    // or `description`. The prose skip must gate on the value TYPE (string) not
+    // the key name, so a field OBJECT named `title` is still descended into and
+    // its `.value` scanned. (A bare key-name skip silently re-hid these.)
+    const node = {
+      id: 'n5',
+      data: {
+        node: {
+          template: {
+            title: { value: 'sk-ant-api03-Zx9kQ2mP4vL8nR5tW7yB3cD6fH1jK0aS', display_name: 'Title', _input_type: 'StrInput' },
+            description: { value: 'http://169.254.169.254/latest/meta-data', _input_type: 'StrInput' },
+          },
+        },
+      },
+    } as unknown as FlowNode;
+    const findings = runDeterministicScan([node]);
+    expect(findings.some((f) => f.code === 'secret_shaped_value' && f.field?.includes('title'))).toBe(true);
+    expect(findings.some((f) => f.code === 'private_target' && f.field?.includes('description'))).toBe(true);
+  });
+
   it('does NOT flag developer-authored manifest prose (info/display_name/description)', () => {
     // A real saved graph embeds the component manifest; its prose commonly holds
     // example emails/URLs. Scanning it would flood PENDING_REVIEW and defeat the

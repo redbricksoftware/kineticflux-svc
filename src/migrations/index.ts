@@ -44,6 +44,7 @@ import { CommunityTemplates1780235903000 } from './1780235903000-CommunityTempla
 import { SeedCommunityTemplatesDisclaimer1780235904000 } from './1780235904000-SeedCommunityTemplatesDisclaimer.js';
 import { AddMissingPermissionEnumValues1780235905000 } from './1780235905000-AddMissingPermissionEnumValues.js';
 import { CreateTemplateInstalls1780235906000 } from './1780235906000-CreateTemplateInstalls.js';
+import { AddTemplateInstallsOrgFk1780235907000 } from './1780235907000-AddTemplateInstallsOrgFk.js';
 import { TierOrgConfigs1780236000000 } from './1780236000000-TierOrgConfigs.js';
 
 /**
@@ -99,5 +100,6 @@ export const MIGRATIONS = [
   SeedCommunityTemplatesDisclaimer1780235904000,
   AddMissingPermissionEnumValues1780235905000,
   CreateTemplateInstalls1780235906000,
+  AddTemplateInstallsOrgFk1780235907000,
   TierOrgConfigs1780236000000,
 ];

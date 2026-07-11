@@ -110,7 +110,16 @@ function walk(value: unknown, nodeId: string, path: string, findings: TemplateSc
   }
   if (typeof value === 'object') {
     for (const [key, inner] of Object.entries(value as Record<string, unknown>)) {
-      if (MANIFEST_PROSE_KEYS.has(key)) continue;
+      // Skip developer-authored manifest PROSE, but only a STRING leaf under a
+      // prose key (a field's `display_name`/`info` text, a component's
+      // `description`, etc.). Crucially we gate on the value's TYPE, not just the
+      // key name: many connectors declare input fields literally named `title`
+      // or `description` (GitLab/Linear/PagerDuty create-issue, …). Such a field
+      // is an OBJECT (`{ value, display_name, … }`), not a string, so it is NOT
+      // skipped — we still descend and scan its user-supplied `.value`. Only the
+      // prose STRING attributes inside get suppressed, which is what keeps the
+      // clean→LIVE fast path free of manifest-prose false positives.
+      if (MANIFEST_PROSE_KEYS.has(key) && typeof inner === 'string') continue;
       walk(inner, nodeId, path ? `${path}.${key}` : key, findings, depth + 1);
     }
   }
