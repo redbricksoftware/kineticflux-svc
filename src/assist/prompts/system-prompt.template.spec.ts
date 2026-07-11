@@ -199,6 +199,39 @@ describe('buildSystemPrompt — component notes + dynamic-payload guidance (ASSI
   });
 });
 
+describe('buildSystemPrompt — dynamic dates in template expressions', () => {
+  const base = { canvasSummary: '', flowTemplateContext: '', availableTemplates: '' };
+
+  it('documents the reserved now ref and the date filter signature', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toContain('{{now}}');
+    expect(p).toContain("date('<format>'");
+    expect(p).toContain("'<IANA zone>'");
+  });
+
+  it('lists all 8 date presets', () => {
+    const p = buildSystemPrompt(base);
+    for (const preset of ['`iso`', '`date`', '`datestamp`', '`datetime`', '`timestamp`', '`time`', '`unix`', '`unixms`']) {
+      expect(p).toContain(preset);
+    }
+  });
+
+  it('shows the dated-folder example', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toContain("/upload/{{now | date('yyyy-MM-dd')}}");
+  });
+
+  it('instructs UTC default with disclosure when the user names no timezone', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/no timezone, use UTC and say so/i);
+  });
+
+  it('instructs confirming composed templates with a resolved example before setting', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/resolved example/i);
+  });
+});
+
 describe('buildOrgSystemPrompt', () => {
   it('has no canvas section and instructs list_flows-first', () => {
     const p = buildOrgSystemPrompt({});
