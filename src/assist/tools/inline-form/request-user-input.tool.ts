@@ -59,6 +59,10 @@ const Input = z
     title: z.string().optional(),
     description: z.string().optional(),
     submitLabel: z.string().optional(),
+    // Connector vendor slug when this form collects connector credentials.
+    // Threaded into the form-prompt descriptor so the client can render the
+    // vendor's credential setup-guide link (helpUrl). Never model-visible output.
+    vendor: z.string().min(1).optional(),
     fields: z.array(Field).min(1).max(10),
   })
   .strict();
@@ -87,6 +91,7 @@ export const requestUserInputTool: AssistToolDefinition<z.infer<typeof Input>, z
         title: args.title,
         description: args.description,
         submitLabel: args.submitLabel,
+        vendor: args.vendor,
         fields: args.fields,
       },
     });

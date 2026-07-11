@@ -1386,6 +1386,7 @@ export class AssistService {
             title: form.title,
             description: form.description,
             submitLabel: form.submitLabel,
+            vendor: form.vendor,
             fields: form.fields,
           },
         });

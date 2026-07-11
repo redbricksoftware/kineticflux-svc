@@ -75,4 +75,27 @@ describe('request_user_input', () => {
     ).rejects.toThrow();
     expect(emit).not.toHaveBeenCalled();
   });
+
+  it('threads the optional vendor slug into the emitted form-prompt', async () => {
+    const emit = jest.fn();
+    const ctx = buildCtx(emit);
+    await requestUserInputTool.handler(
+      { vendor: 'adp', fields: [{ name: 'clientId', label: 'Client ID', kind: 'secret', required: true }] },
+      ctx,
+    );
+    expect(emit).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'form-prompt', form: expect.objectContaining({ vendor: 'adp' }) }),
+    );
+  });
+
+  it('emits form without vendor when not provided (backward compatible)', async () => {
+    const emit = jest.fn();
+    const ctx = buildCtx(emit);
+    await requestUserInputTool.handler(
+      { fields: [{ name: 'x', label: 'X', kind: 'text' }] },
+      ctx,
+    );
+    const form = (emit.mock.calls[0][0] as { form: { vendor?: string } }).form;
+    expect(form.vendor).toBeUndefined();
+  });
 });

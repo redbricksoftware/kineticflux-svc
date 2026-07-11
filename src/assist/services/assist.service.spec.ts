@@ -1224,6 +1224,33 @@ describe('AssistService — sendUserMessage', () => {
     expect(assistantMsg).toMatchObject({ inputTokens: 200, outputTokens: 50, cacheCreationTokens: 25, cacheReadTokens: 0 });
   });
 
+  it('threads request_user_input vendor through the persisted form-prompt block on suspend (credential guide link)', async () => {
+    anthropicMock.messages.stream.mockReturnValueOnce(
+      asyncIterable([
+        {
+          type: 'content_block_start',
+          content_block: {
+            type: 'tool_use',
+            id: 'tu-1',
+            name: AssistToolNameENUM.REQUEST_USER_INPUT,
+            input: { vendor: 'adp', fields: [{ name: 'clientId', label: 'Client ID', kind: 'secret', required: true }] },
+          },
+        },
+        { type: 'message_stop', usage: { input_tokens: 200, output_tokens: 50, cache_creation_input_tokens: 25, cache_read_input_tokens: 0 } },
+      ]),
+    );
+    const sink = fakeSink();
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'connect to adp' }, sink);
+    const formPrompt = sink.events.find((e) => e.type === 'form-prompt') as { form: { vendor?: string } } | undefined;
+    expect(formPrompt?.form.vendor).toBe('adp');
+    // The persisted (reload-time) form-prompt block must carry vendor too — it's
+    // reconstructed independently from the parsed tool input, not from the SSE event.
+    const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+    const persistedBlocks = assistantMsg?.blocks as Array<{ kind: string; form?: { vendor?: string } }>;
+    const persistedFormPrompt = persistedBlocks.find((b) => b.kind === 'form-prompt');
+    expect(persistedFormPrompt?.form?.vendor).toBe('adp');
+  });
+
   describe('redactSecretValues field-kind-aware (ASMISC-15)', () => {
     it('passes through short strings (≤32 chars) unchanged', async () => {
       // 32-char string must NOT be redacted
