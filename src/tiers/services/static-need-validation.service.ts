@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { COMPONENT_NODE_TYPE, InputTypeENUM, ModelSourceENUM, TierKeyENUM } from '@kineticflux/shared-dto';
 import type { ComponentManifestDTO, FlowGraph, FlowNode } from '@kineticflux/shared-dto';
-import type { CapabilityFloorDTO, TierRoutingViewDTO } from '@kineticflux/shared-dto/tiers/index';
+import type { ModelCapabilityDTO, TierRoutingViewDTO } from '@kineticflux/shared-dto/tiers/index';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 
@@ -41,35 +41,62 @@ const NEED_LABELS: Record<TierValidationError['missing'][number], string> = {
 
 function buildStaticMissMessage(tierKey: string, version: string, missing: TierValidationError['missing']): string {
   const labels = missing.map((m) => NEED_LABELS[m]);
-  const guarantee = labels.length > 1 ? 'all of that' : 'it';
-  return `${tierKey} ${version} can't serve this step — it requires ${labels.join(' + ')}, and this tier-version's capability floor doesn't guarantee ${guarantee} for every candidate. Choose a capable tier or switch this step to BYO.`;
+  return `${tierKey} ${version} can't serve this step — it requires ${labels.join(' + ')}. Choose a capable tier or switch this step to BYO.`;
 }
 
 /**
- * True when a tier-version's capability FLOOR guarantees every one of its
- * published candidates meets `needs`. Mirrors runner's `candidateMeetsNeeds`
- * (runner/src/engine/llm.ts) and token-svc's `capabilityMeetsFloor`
- * (capability-floor.helpers.ts) — duplicated here per the brief rather than
- * imported (svc never imports runner's engine internals).
- *
- * Checking the FLOOR rather than any single candidate's capabilities is the
- * deliberate, only-sound choice for a build-time gate: `capabilityMeetsFloor`
- * is enforced on every candidate at tier-version PUBLISH time
- * (token-svc TierRoutingService.publish), so `floor.requiresX === true` means
- * every published candidate supports X — the runtime routing/allowlist gate
- * can never strand a request on a candidate that lacks it. `floor.requiresX
- * === false` means at least one candidate MIGHT lack X, so a flow statically
- * requiring X could fail at runtime depending on which candidate the
- * allowlist/failover logic actually lands on — that possibility is exactly
- * what must block publish. `minContextTokens` is intentionally not checked
- * here: prompt size is not statically knowable pre-run (Task 11/TierLlmClient
- * is the runtime backstop for that one).
+ * True when a single candidate's declared capabilities satisfy `needs`.
+ * Mirrors runner's `candidateMeetsNeeds` (runner/src/engine/llm.ts) —
+ * duplicated here per the brief rather than imported (svc never imports
+ * runner's engine internals). `minContextTokens` is intentionally not
+ * checked: prompt size is not statically knowable pre-run (Task 11/
+ * TierLlmClient is the runtime backstop for that one).
  */
-export function floorMeetsStaticNeeds(floor: CapabilityFloorDTO, needs: StaticTierNeeds): boolean {
-  if (needs.tools && !floor.requiresToolCalling) return false;
-  if (needs.structuredOutput && !floor.requiresStructuredOutput) return false;
-  if (needs.vision && !floor.requiresVision) return false;
+export function candidateMeetsStaticNeeds(cap: ModelCapabilityDTO, needs: StaticTierNeeds): boolean {
+  if (needs.tools && !cap.supportsToolCalling) return false;
+  if (needs.structuredOutput && !cap.supportsStructuredOutput) return false;
+  if (needs.vision && !cap.supportsVision) return false;
   return true;
+}
+
+/** `capabilitiesByCandidate` lookup key — provider + modelSlug, matching the pair `TokenSvcClientService.resolveModelCapabilities` is called with. */
+export function candidateCapabilityKey(provider: string, modelSlug: string): string {
+  return `${provider}::${modelSlug}`;
+}
+
+/**
+ * True when AT LEAST ONE of `view`'s published candidates satisfies `needs`
+ * — the build-time mirror of `TierResolutionService.resolveTier`'s runtime
+ * gate (tier-resolution.service.ts:52-67), which filters a tier-version's
+ * candidates down to whichever ones individually meet the request's needs
+ * and only hard-fails when that surviving set is empty. It does NOT require
+ * every candidate to meet the need.
+ *
+ * This is deliberately NOT a check against `view.capabilityFloor`: the floor
+ * is only a minimum ADMISSION bar every candidate must clear to be published
+ * (token-svc TierRoutingService.publish → capabilityMeetsFloor) — a tier can
+ * validly publish with `capabilityFloor.requiresToolCalling === false` while
+ * its primary candidate fully supports tool calling, and at run time
+ * `resolveTier` succeeds off that one candidate. A floor-based check would
+ * over-block that entirely normal "capable primary + weaker backup"
+ * authoring pattern. A candidate with no entry in `capabilitiesByCandidate`
+ * (capability lookup failed/unknown) counts as not meeting `needs` — we
+ * cannot prove a candidate we couldn't resolve is viable.
+ */
+function anyCandidateMeetsNeeds(view: TierRoutingViewDTO, needs: StaticTierNeeds, capabilitiesByCandidate: ReadonlyMap<string, ModelCapabilityDTO>): boolean {
+  return view.candidates.some((c) => {
+    const cap = capabilitiesByCandidate.get(candidateCapabilityKey(c.provider, c.modelSlug));
+    return cap !== undefined && candidateMeetsStaticNeeds(cap, needs);
+  });
+}
+
+/** The need keys that are `true` on `needs`, in report order. Derived once and reused both for the early-exit check and the error's `missing` field. */
+function neededLabels(needs: StaticTierNeeds): TierValidationError['missing'] {
+  const missing: TierValidationError['missing'] = [];
+  if (needs.tools) missing.push('tools');
+  if (needs.structuredOutput) missing.push('structuredOutput');
+  if (needs.vision) missing.push('vision');
+  return missing;
 }
 
 interface KfTierPin {
@@ -203,17 +230,20 @@ function collectDistinctKfTierPins(graph: FlowGraph): KfTierPin[] {
  * Task 16). Pure function: for every `llm` vertex configured for a KF
  * capability tier, derives its statically-knowable downstream needs
  * (tools/structuredOutput/vision — see `deriveStaticNeedsForLlmVertex`) and
- * checks them against the matching entry in `tierViews` (the caller's
- * responsibility to fetch — see `StaticNeedValidationService.validateForPublish`).
+ * checks whether AT LEAST ONE candidate of the matching entry in `tierViews`
+ * can serve them (`anyCandidateMeetsNeeds`), using `capabilitiesByCandidate`
+ * (the caller's responsibility to fetch per candidate, mirroring
+ * `TierResolutionService.resolveTier`'s own per-candidate capability read —
+ * see `StaticNeedValidationService.validateForPublish`).
  *
  * A KF_TIER vertex with no matching entry in `tierViews` (tier not published,
  * or the caller didn't fetch it) is silently skipped — that is a DIFFERENT
  * failure mode (`TierNotPublishedError`, surfaced when the run actually tries
  * to resolve the tier) than a capability mismatch on an already-published
  * tier, which is this gate's only concern. A BYO `llm` vertex is always
- * skipped (`extractKfTierPin` returns null) — BYO has no tier floor to check.
+ * skipped (`extractKfTierPin` returns null) — BYO has no tier to check.
  */
-export function validateStaticTierNeeds(graph: FlowGraph, tierViews: readonly TierRoutingViewDTO[]): TierValidationError[] {
+export function validateStaticTierNeeds(graph: FlowGraph, tierViews: readonly TierRoutingViewDTO[], capabilitiesByCandidate: ReadonlyMap<string, ModelCapabilityDTO>): TierValidationError[] {
   const errors: TierValidationError[] = [];
   const nodeById = new Map(graph.nodes.map((n) => [n.id, n] as const));
 
@@ -222,17 +252,13 @@ export function validateStaticTierNeeds(graph: FlowGraph, tierViews: readonly Ti
     if (!pin) continue;
 
     const needs = deriveStaticNeedsForLlmVertex(graph, node.id, nodeById);
-    if (!needs.tools && !needs.structuredOutput && !needs.vision) continue;
+    const missing = neededLabels(needs);
+    if (missing.length === 0) continue; // nothing statically knowable to check
 
     const view = tierViews.find((v) => v.tierKey === pin.tierKey && (!pin.versionPin || v.version === pin.versionPin));
     if (!view) continue;
 
-    if (floorMeetsStaticNeeds(view.capabilityFloor, needs)) continue;
-
-    const missing: TierValidationError['missing'] = [];
-    if (needs.tools && !view.capabilityFloor.requiresToolCalling) missing.push('tools');
-    if (needs.structuredOutput && !view.capabilityFloor.requiresStructuredOutput) missing.push('structuredOutput');
-    if (needs.vision && !view.capabilityFloor.requiresVision) missing.push('vision');
+    if (anyCandidateMeetsNeeds(view, needs, capabilitiesByCandidate)) continue;
 
     errors.push({
       code: 'TIER_STATIC_CAPABILITY_MISS',
@@ -247,6 +273,21 @@ export function validateStaticTierNeeds(graph: FlowGraph, tierViews: readonly Ti
   return errors;
 }
 
+/** Every distinct (provider, modelSlug) pair across every candidate of every view in `views`. */
+function collectDistinctCandidates(views: readonly TierRoutingViewDTO[]): Array<{ provider: string; modelSlug: string }> {
+  const seen = new Set<string>();
+  const out: Array<{ provider: string; modelSlug: string }> = [];
+  for (const view of views) {
+    for (const c of view.candidates) {
+      const key = candidateCapabilityKey(c.provider, c.modelSlug);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ provider: c.provider, modelSlug: c.modelSlug });
+    }
+  }
+  return out;
+}
+
 @Injectable()
 export class StaticNeedValidationService {
   constructor(private readonly tokenSvc: TokenSvcClientService) {}
@@ -255,15 +296,24 @@ export class StaticNeedValidationService {
    * Fetches the published tier-routing view for every distinct (tierKey,
    * versionPin) referenced by a KF_TIER `llm` vertex in `graph` (one
    * `resolveTierRouting` call per distinct pair — the same read
-   * `TierResolutionService.resolveTier` performs at run time), then delegates
-   * to the pure `validateStaticTierNeeds`. Intended to be called from the
-   * flow-publish validation path (`FlowService.validateGraphFull`).
+   * `TierResolutionService.resolveTier` performs at run time), then the
+   * declared capabilities of every distinct candidate across those views (one
+   * `resolveModelCapabilities` call per distinct provider+modelSlug — again
+   * mirroring `TierResolutionService.resolveTier`'s own per-candidate read),
+   * then delegates to the pure `validateStaticTierNeeds`. Intended to be
+   * called from the flow-publish validation path (`FlowService.validateGraphFull`).
    */
   async validateForPublish(graph: FlowGraph): Promise<TierValidationError[]> {
     const pins = collectDistinctKfTierPins(graph);
     if (pins.length === 0) return [];
-    const resolved = await Promise.all(pins.map((p) => this.tokenSvc.resolveTierRouting(p.tierKey, p.versionPin)));
-    const views = resolved.filter((v): v is TierRoutingViewDTO => v !== null);
-    return validateStaticTierNeeds(graph, views);
+
+    const resolvedViews = await Promise.all(pins.map((p) => this.tokenSvc.resolveTierRouting(p.tierKey, p.versionPin)));
+    const views = resolvedViews.filter((v): v is TierRoutingViewDTO => v !== null);
+
+    const candidates = collectDistinctCandidates(views);
+    const capabilities = await Promise.all(candidates.map((c) => this.tokenSvc.resolveModelCapabilities(c.provider, c.modelSlug)));
+    const capabilitiesByCandidate = new Map(candidates.map((c, i) => [candidateCapabilityKey(c.provider, c.modelSlug), capabilities[i]]));
+
+    return validateStaticTierNeeds(graph, views, capabilitiesByCandidate);
   }
 }
