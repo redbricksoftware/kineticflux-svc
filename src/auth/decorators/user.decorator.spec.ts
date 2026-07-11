@@ -30,6 +30,7 @@ describe('@CurrentUser', () => {
     username: 'a@b',
     tokenVersion: 0,
     userPermissions: [],
+    mustChangePassword: false,
   };
 
   it('returns the entire request.user when called without a key', () => {

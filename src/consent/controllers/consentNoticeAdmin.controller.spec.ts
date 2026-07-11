@@ -14,7 +14,7 @@ const USER_A = '00000000-0000-0000-0000-000000000004';
 const USER_B = '00000000-0000-0000-0000-000000000005';
 
 function makeUser(userId = ACTOR_ID): RequestUser {
-  return { sub: userId, username: 'admin', tokenVersion: 1, userPermissions: [] };
+  return { sub: userId, username: 'admin', tokenVersion: 1, userPermissions: [], mustChangePassword: false };
 }
 
 function makeNotice(overrides: Partial<ConsentNotice> = {}): ConsentNotice {

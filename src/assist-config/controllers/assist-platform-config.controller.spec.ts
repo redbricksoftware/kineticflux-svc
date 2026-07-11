@@ -30,6 +30,7 @@ describe('AssistPlatformConfigController', () => {
       username: 'test@example.com',
       tokenVersion: 1,
       userPermissions: [{ organizationId: null, permissions: [PermissionENUM.ASSIST_PLATFORM_CONFIGURE] }],
+      mustChangePassword: false,
     };
     await ctrl.patch(user, { apiKey: 'sk-ant-1' });
     expect(svc.updatePlatformConfig).toHaveBeenCalledWith('user-1', [PermissionENUM.ASSIST_PLATFORM_CONFIGURE], { apiKey: 'sk-ant-1' });
@@ -46,6 +47,7 @@ describe('AssistPlatformConfigController', () => {
         { organizationId: 'org-abc', permissions: [PermissionENUM.FLOW_EDIT] },
         { organizationId: null, permissions: [PermissionENUM.ASSIST_PLATFORM_CONFIGURE] },
       ],
+      mustChangePassword: false,
     };
     await ctrl.patch(user, { modelId: 'claude-sonnet-4-6' });
     expect(svc.updatePlatformConfig).toHaveBeenCalledWith('user-2', [PermissionENUM.ASSIST_PLATFORM_CONFIGURE], { modelId: 'claude-sonnet-4-6' });
@@ -55,7 +57,13 @@ describe('AssistPlatformConfigController', () => {
     svc.updatePlatformConfig.mockResolvedValue(undefined);
     const view = { provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', hasApiKey: true, updatedAt: '2026-05-04T00:00:00.000Z' };
     svc.getPlatformConfigView.mockResolvedValue(view);
-    const user: RequestUser = { sub: 'user-1', username: 'u', tokenVersion: 1, userPermissions: [{ organizationId: null, permissions: [PermissionENUM.ASSIST_PLATFORM_CONFIGURE] }] };
+    const user: RequestUser = {
+      sub: 'user-1',
+      username: 'u',
+      tokenVersion: 1,
+      userPermissions: [{ organizationId: null, permissions: [PermissionENUM.ASSIST_PLATFORM_CONFIGURE] }],
+      mustChangePassword: false,
+    };
     const result = await ctrl.patch(user, { apiKey: 'sk-ant-1' });
     expect(result).toBe(view);
   });

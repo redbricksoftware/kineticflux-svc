@@ -14,7 +14,7 @@ const NOTICE_ID = '00000000-0000-0000-0000-000000000012';
 const USER_ID = '00000000-0000-0000-0000-000000000013';
 
 function makeUser(userId = USER_ID): RequestUser {
-  return { sub: userId, username: 'member', tokenVersion: 1, userPermissions: [] };
+  return { sub: userId, username: 'member', tokenVersion: 1, userPermissions: [], mustChangePassword: false };
 }
 
 function makePending(): PendingConsentNoticeDTO {

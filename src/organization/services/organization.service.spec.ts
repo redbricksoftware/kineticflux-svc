@@ -243,6 +243,7 @@ describe('OrganizationService', () => {
     username: 'admin@example.com',
     tokenVersion: 0,
     userPermissions: [{ organizationId: null, permissions: [PermissionENUM.PLATFORM_ADMIN] }],
+    mustChangePassword: false,
   };
 
   /** A super-admin actor */
@@ -251,6 +252,7 @@ describe('OrganizationService', () => {
     username: 'super@example.com',
     tokenVersion: 0,
     userPermissions: [{ organizationId: null, permissions: [PermissionENUM.SUPER_ADMIN_SUPER_ADMIN] }],
+    mustChangePassword: false,
   };
 
   /** A regular org-scoped actor (no platform-level entry) */
@@ -259,6 +261,7 @@ describe('OrganizationService', () => {
     username: 'user@example.com',
     tokenVersion: 0,
     userPermissions: [{ organizationId: 'org-A', permissions: [PermissionENUM.ORGANIZATION_UPDATE] }],
+    mustChangePassword: false,
   };
 
   it('list returns ALL orgs when user has PLATFORM_ADMIN platform-level perm', async () => {
@@ -268,6 +271,7 @@ describe('OrganizationService', () => {
       username: 'a@b',
       tokenVersion: 0,
       userPermissions: [{ organizationId: null, permissions: [PermissionENUM.PLATFORM_ADMIN] }],
+      mustChangePassword: false,
     });
     expect(out.items.map((o) => o.organizationId)).toEqual(['org-A', 'org-B']);
     expect(out.total).toBe(2);
@@ -301,6 +305,7 @@ describe('OrganizationService', () => {
           permissions: [PermissionENUM.ORGANIZATION_READ],
         },
       ],
+      mustChangePassword: false,
     });
     expect(out.items.map((o) => o.organizationId)).toEqual(['org-B']);
     const orgListQb = orgReadRepo.qbCalls[0];
@@ -331,6 +336,7 @@ describe('OrganizationService', () => {
       username: 'a@b',
       tokenVersion: 0,
       userPermissions: [{ organizationId: 'org-A', permissions: [PermissionENUM.ORGANIZATION_READ] }],
+      mustChangePassword: false,
     });
     expect(out.items.map((o) => o.organizationId).sort()).toEqual(['org-A', 'org-B']);
     expect(out.items.map((o) => o.organizationId)).not.toContain('org-C');
@@ -347,6 +353,7 @@ describe('OrganizationService', () => {
       username: 'x@y',
       tokenVersion: 0,
       userPermissions: [],
+      mustChangePassword: false,
     });
     expect(out).toEqual({ items: [], total: 0, page: 1, pageSize: 20 });
     expect(orgReadRepo.qbCalls).toHaveLength(0);
@@ -360,6 +367,7 @@ describe('OrganizationService', () => {
         username: 'p@p',
         tokenVersion: 0,
         userPermissions: [{ organizationId: null, permissions: [PermissionENUM.PLATFORM_ADMIN] }],
+        mustChangePassword: false,
       },
       { search: 'AcMe', isActive: 'true', page: 2, pageSize: 5 },
     );
@@ -380,6 +388,7 @@ describe('OrganizationService', () => {
       username: 'p@p',
       tokenVersion: 0,
       userPermissions: [{ organizationId: null, permissions: [PermissionENUM.PLATFORM_ADMIN] }],
+      mustChangePassword: false,
     });
     const a = out.items.find((i) => i.organizationId === 'org-A');
     const b = out.items.find((i) => i.organizationId === 'org-B');

@@ -16,6 +16,7 @@ const USER = {
   username: 'test',
   tokenVersion: 1,
   userPermissions: [],
+  mustChangePassword: false,
 };
 
 function makeTrigger(overrides: Partial<Trigger> = {}): Trigger {

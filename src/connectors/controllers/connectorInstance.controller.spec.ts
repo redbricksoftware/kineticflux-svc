@@ -86,6 +86,7 @@ function build() {
     username: 'tester',
     tokenVersion: 0,
     userPermissions: [{ organizationId: ORG_A, permissions: [PermissionENUM.CONNECTOR_MANAGE] }],
+    mustChangePassword: false,
   };
   return { ctrl, instanceService, dependencyGraph, mockUser };
 }
@@ -189,6 +190,7 @@ describe('ConnectorInstanceController', () => {
         username: 'admin',
         tokenVersion: 0,
         userPermissions: [{ organizationId: null, permissions: [PermissionENUM.CONNECTOR_MANAGE, PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN] }],
+        mustChangePassword: false,
       };
       instanceService.delete = jest.fn().mockResolvedValue(undefined);
       await ctrl.delete(ORG_A, INSTANCE_ID, 'true', adminUser);
@@ -214,6 +216,7 @@ describe('ConnectorInstanceController', () => {
           // Admin permission is for a DIFFERENT org — must NOT satisfy the org-scoped check
           { organizationId: 'org-other', permissions: [PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN] },
         ],
+        mustChangePassword: false,
       };
       await expect(ctrl.delete(ORG_A, INSTANCE_ID, 'true', user)).rejects.toThrow(ConflictException);
       expect(instanceService.delete).not.toHaveBeenCalled();

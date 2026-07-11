@@ -16,6 +16,7 @@ const USER = {
   username: 'test',
   tokenVersion: 1,
   userPermissions: [],
+  mustChangePassword: false,
 };
 
 function buildFlow(overrides: Partial<Flow> = {}): Flow {

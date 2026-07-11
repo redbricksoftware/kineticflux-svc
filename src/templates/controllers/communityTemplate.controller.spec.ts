@@ -69,7 +69,7 @@ function makeTemplate(overrides: Partial<Template> = {}): Template {
   } as unknown as Template;
 }
 
-const USER: RequestUser = { sub: ACTOR_ID, username: 'tester', tokenVersion: 1, userPermissions: [] };
+const USER: RequestUser = { sub: ACTOR_ID, username: 'tester', tokenVersion: 1, userPermissions: [], mustChangePassword: false };
 
 function makeDTO(overrides: Partial<PublishCommunityTemplateDTO> = {}): PublishCommunityTemplateDTO {
   return {

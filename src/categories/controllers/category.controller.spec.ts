@@ -27,7 +27,7 @@ function makeCategory(overrides: Partial<Category> = {}): Category {
 
 // svc-09-F5: controller now receives a RequestUser from the @CurrentUser() decorator.
 function makeUser(userId = ACTOR_ID): RequestUser {
-  return { sub: userId, username: 'test', tokenVersion: 1, userPermissions: [] };
+  return { sub: userId, username: 'test', tokenVersion: 1, userPermissions: [], mustChangePassword: false };
 }
 
 interface CategoryServiceMock {

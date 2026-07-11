@@ -30,11 +30,11 @@ import { TopFlowsEnrichmentService } from '../services/topFlowsEnrichment.servic
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 
 function orgBudgetManageUser(orgId: string): RequestUser {
-  return { sub: 'org-admin-1', username: 'org-admin', tokenVersion: 1, userPermissions: [{ organizationId: orgId, permissions: [PermissionENUM.ORG_BUDGET_MANAGE] }] };
+  return { sub: 'org-admin-1', username: 'org-admin', tokenVersion: 1, userPermissions: [{ organizationId: orgId, permissions: [PermissionENUM.ORG_BUDGET_MANAGE] }], mustChangePassword: false };
 }
 
 function platformAdminUser(): RequestUser {
-  return { sub: 'platform-admin-1', username: 'platform-admin', tokenVersion: 1, userPermissions: [{ organizationId: null, permissions: [PermissionENUM.PLATFORM_ADMIN] }] };
+  return { sub: 'platform-admin-1', username: 'platform-admin', tokenVersion: 1, userPermissions: [{ organizationId: null, permissions: [PermissionENUM.PLATFORM_ADMIN] }], mustChangePassword: false };
 }
 
 function policyFixture(overrides: Partial<CreditPolicyDTO> = {}): CreditPolicyDTO {
@@ -160,7 +160,7 @@ describe('OrgTokenSvcController — credit policy (Flux D Task 9)', () => {
       // RBAC model: PLATFORM_ADMIN is always granted platform-wide (organizationId
       // null) — an entry that carries PLATFORM_ADMIN scoped to a specific org would
       // be a malformed/forged claim, and must not be honored as platform authority.
-      const forgedUser: RequestUser = { sub: 'forged', username: 'forged', tokenVersion: 1, userPermissions: [{ organizationId: ORG, permissions: [PermissionENUM.PLATFORM_ADMIN] }] };
+      const forgedUser: RequestUser = { sub: 'forged', username: 'forged', tokenVersion: 1, userPermissions: [{ organizationId: ORG, permissions: [PermissionENUM.PLATFORM_ADMIN] }], mustChangePassword: false };
       const body: UpdateCreditPolicyDTO = { billingMode: BillingModeENUM.POSTPAID };
 
       await expect(controller.updateCreditPolicy(ORG, forgedUser, body)).rejects.toBeInstanceOf(ForbiddenException);

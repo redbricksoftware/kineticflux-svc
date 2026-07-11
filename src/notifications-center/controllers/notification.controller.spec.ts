@@ -4,7 +4,7 @@ import { NotificationSseService } from '../services/notificationSse.service.js';
 import type { NotificationService } from '../services/notification.service.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 
-const USER_A: RequestUser = { sub: '11111111-1111-1111-1111-111111111111', username: 'user-a', tokenVersion: 1, userPermissions: [] };
+const USER_A: RequestUser = { sub: '11111111-1111-1111-1111-111111111111', username: 'user-a', tokenVersion: 1, userPermissions: [], mustChangePassword: false };
 
 describe('NotificationController.stream', () => {
   it('streams SSE events with type inside the data payload', async () => {

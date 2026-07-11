@@ -11,6 +11,7 @@ export interface RequestUser {
   username: string;
   tokenVersion: number;
   userPermissions: UserPermissionEntry[];
+  mustChangePassword: boolean;
   iat?: number;
   exp?: number;
 }

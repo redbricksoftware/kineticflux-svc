@@ -53,6 +53,7 @@ export class AccessTokenStrategy extends PassportStrategy(Strategy, 'jwt') {
       username: payload.username,
       tokenVersion: payload.tokenVersion,
       userPermissions: payload.userPermissions ?? [],
+      mustChangePassword: user.mustChangePassword,
       iat: payload.iat,
       exp: payload.exp,
     };

@@ -57,4 +57,14 @@ describe('AccessTokenStrategy.validate', () => {
     const sut = new AccessTokenStrategy(userSvc as unknown as UserService, 'test-secret');
     await expect(sut.validate(payload)).rejects.toBeInstanceOf(UnauthorizedException);
   });
+
+  it('copies mustChangePassword from the DB user onto RequestUser', async () => {
+    const userSvc = new FakeUserService();
+    userSvc.rows = [{ userId: 'u1', tokenVersion: 7, isAccountActive: true, mustChangePassword: true }];
+    const sut = new AccessTokenStrategy(userSvc as unknown as UserService, 'test-secret');
+
+    const out = await sut.validate(payload);
+
+    expect(out.mustChangePassword).toBe(true);
+  });
 });

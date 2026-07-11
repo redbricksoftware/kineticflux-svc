@@ -28,7 +28,7 @@ const REPORT_ID = '00000000-0000-0000-0000-000000000004';
 const PUBLISHER_ID = '00000000-0000-0000-0000-000000000005';
 
 function makeUser(userId = ADMIN_ID): RequestUser {
-  return { sub: userId, username: 'admin', tokenVersion: 1, userPermissions: [] };
+  return { sub: userId, username: 'admin', tokenVersion: 1, userPermissions: [], mustChangePassword: false };
 }
 
 function makeAdminRow(overrides: Partial<AdminCommunityTemplateRowDTO> = {}): AdminCommunityTemplateRowDTO {

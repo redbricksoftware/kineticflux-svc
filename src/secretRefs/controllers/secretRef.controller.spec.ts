@@ -18,6 +18,7 @@ function makeUser(overrides: Partial<RequestUser> = {}): RequestUser {
     username: 'test@example.com',
     tokenVersion: 1,
     userPermissions: [],
+    mustChangePassword: false,
     ...overrides,
   };
 }

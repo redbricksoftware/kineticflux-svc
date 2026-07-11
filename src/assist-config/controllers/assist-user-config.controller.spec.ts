@@ -20,6 +20,7 @@ function makeUser(sub: string): RequestUser {
     username: 'test@test.com',
     tokenVersion: 1,
     userPermissions: [],
+    mustChangePassword: false,
   };
 }
 
