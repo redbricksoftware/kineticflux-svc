@@ -1,11 +1,19 @@
+import { isDeployedEnv } from '../shared/config/isDeployedEnv.js';
+
 /**
- * Refuse to boot in production if no real mail provider is selected.
- * The default LogMailerService writes email metadata to stdout — and
- * historically wrote bodies (including password-reset tokens). Even with
- * bodies stripped, the log mailer is dev-only and must not run in prod.
+ * Refuse to boot in a deployed env (production or staging) if no real mail
+ * provider is selected. The default LogMailerService writes email metadata to
+ * stdout — and historically wrote bodies (including password-reset tokens).
+ * Even with bodies stripped, the log mailer is dev-only and must not run in a
+ * deployed env.
+ *
+ * Widened from production-only to isDeployedEnv() per Flux D Task 27 review
+ * (SEV-L1): a staging deploy could previously boot with MAILER_PROVIDER='log'
+ * (or unset), silently routing password-reset and credit-alert mail to stdout
+ * instead of a real provider, with no boot-time signal.
  */
 export function assertMailProductionConfig(): void {
-  if (process.env.NODE_ENV !== 'production') return;
+  if (!isDeployedEnv()) return;
   const provider = (process.env.MAILER_PROVIDER ?? '').toLowerCase().trim();
   if (!provider) {
     throw new Error(`FATAL: MAILER_PROVIDER must be set in production (got: <unset>).`);

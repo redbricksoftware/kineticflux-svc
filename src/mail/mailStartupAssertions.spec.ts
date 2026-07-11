@@ -44,4 +44,36 @@ describe('assertMailProductionConfig', () => {
     delete process.env.MAILER_PROVIDER;
     expect(() => assertMailProductionConfig()).not.toThrow();
   });
+
+  // Flux D Task 27 review (SEV-L1): staging is a deployed env just like
+  // production — it must not be able to silently boot with the dev log
+  // mailer. Mirrors the production cases above via isDeployedEnv().
+  describe('staging (deployed env, same posture as production)', () => {
+    it('staging + unset MAILER_PROVIDER throws', () => {
+      process.env = { ...orig, NODE_ENV: 'staging' };
+      delete process.env.MAILER_PROVIDER;
+      expect(() => assertMailProductionConfig()).toThrow(/MAILER_PROVIDER/);
+    });
+
+    it('staging + MAILER_PROVIDER=log throws', () => {
+      process.env = { ...orig, NODE_ENV: 'staging', MAILER_PROVIDER: 'log' };
+      expect(() => assertMailProductionConfig()).toThrow(/log mailer/i);
+    });
+
+    it('staging + MAILER_PROVIDER=smtp passes', () => {
+      process.env = { ...orig, NODE_ENV: 'staging', MAILER_PROVIDER: 'smtp' };
+      expect(() => assertMailProductionConfig()).not.toThrow();
+    });
+
+    it('staging + MAILER_PROVIDER=ses + AWS_REGION unset throws', () => {
+      process.env = { ...orig, NODE_ENV: 'staging', MAILER_PROVIDER: 'ses', MAIL_FROM_ADDRESS: 'noreply@kineticflux.com' };
+      delete process.env.AWS_REGION;
+      expect(() => assertMailProductionConfig()).toThrow(/AWS_REGION/);
+    });
+
+    it('staging + MAILER_PROVIDER=ses + both AWS_REGION and MAIL_FROM_ADDRESS set passes', () => {
+      process.env = { ...orig, NODE_ENV: 'staging', MAILER_PROVIDER: 'ses', AWS_REGION: 'us-east-1', MAIL_FROM_ADDRESS: 'noreply@kineticflux.com' };
+      expect(() => assertMailProductionConfig()).not.toThrow();
+    });
+  });
 });
