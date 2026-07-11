@@ -18,6 +18,27 @@ const PRIVATE_HOSTNAME_RE = /^(localhost|.*\.local|.*\.internal|metadata\.google
 /** KF template expressions are references, not literals — exempt from all rules. */
 const TEMPLATE_EXPR_RE = /\{\{[^}]+\}\}/;
 
+// Object keys whose STRING values are developer-authored component-manifest
+// prose (langflow field metadata), NOT user-supplied config. A saved graph
+// embeds the full component definition per node, so these routinely carry
+// example emails/URLs ("e.g. https://api.example.com", "notify ops@acme.com").
+// Scanning them would push nearly every legitimate template to PENDING_REVIEW
+// and defeat the spec §2 clean→LIVE fast path. We skip RECURSION under these
+// keys only — everything the publisher actually controls (field `.value`, node
+// label, edge data, and any arbitrary key a crafted-JSON publish injects) is
+// still walked. Skipping is fail-SAFE: a missed prose secret is developer-,
+// not user-, authored, and the LLM screen still sees the full graph.
+const MANIFEST_PROSE_KEYS = new Set([
+  'display_name',
+  'displayName',
+  'info',
+  'description',
+  'documentation',
+  'placeholder',
+  'title',
+  '_input_type',
+]);
+
 function isPrivateTarget(raw: string): boolean {
   let url: URL;
   try {
@@ -71,36 +92,56 @@ function checkString(value: string, nodeId: string, field: string, findings: Tem
   }
 }
 
-function walk(value: unknown, nodeId: string, field: string, findings: TemplateScanFinding[], depth = 0): void {
+/**
+ * Recursively scan every string leaf reachable from `value`, tracking a dotted
+ * `path` for finding attribution. Recursion into a key listed in
+ * MANIFEST_PROSE_KEYS is skipped (developer-authored component-manifest prose,
+ * not user config — see the constant's note).
+ */
+function walk(value: unknown, nodeId: string, path: string, findings: TemplateScanFinding[], depth = 0): void {
   if (depth > 32 || value == null) return;
   if (typeof value === 'string') {
-    checkString(value, nodeId, field, findings);
+    checkString(value, nodeId, path, findings);
     return;
   }
   if (Array.isArray(value)) {
-    for (const item of value) walk(item, nodeId, field, findings, depth + 1);
+    for (let i = 0; i < value.length; i++) walk(value[i], nodeId, `${path}[${i}]`, findings, depth + 1);
     return;
   }
   if (typeof value === 'object') {
-    for (const inner of Object.values(value as Record<string, unknown>)) walk(inner, nodeId, field, findings, depth + 1);
+    for (const [key, inner] of Object.entries(value as Record<string, unknown>)) {
+      // Skip developer-authored manifest PROSE, but only a STRING leaf under a
+      // prose key (a field's `display_name`/`info` text, a component's
+      // `description`, etc.). Crucially we gate on the value's TYPE, not just the
+      // key name: many connectors declare input fields literally named `title`
+      // or `description` (GitLab/Linear/PagerDuty create-issue, …). Such a field
+      // is an OBJECT (`{ value, display_name, … }`), not a string, so it is NOT
+      // skipped — we still descend and scan its user-supplied `.value`. Only the
+      // prose STRING attributes inside get suppressed, which is what keeps the
+      // clean→LIVE fast path free of manifest-prose false positives.
+      if (MANIFEST_PROSE_KEYS.has(key) && typeof inner === 'string') continue;
+      walk(inner, nodeId, path ? `${path}.${key}` : key, findings, depth + 1);
+    }
   }
 }
 
 /**
  * Deterministic pass of the community-template scan (spec §4.2): secret-shaped
- * strings, credentials in URLs, private-IP/metadata targets, and email PII in
- * default values, anywhere in the (already-blanked) graph JSON.
+ * strings, credentials in URLs, private-IP/metadata targets, and email PII
+ * ANYWHERE in the (already-blanked) graph JSON — every node (field values, the
+ * node label, and any other publisher-controlled key) and every edge — except
+ * developer-authored component-manifest prose (MANIFEST_PROSE_KEYS). Widened
+ * from the original template[field].value-only pass (spec-2 §12 hardening:
+ * secrets hidden in a node label, a field's non-`value` sub-key, or an edge
+ * were previously invisible to the deterministic pass).
  */
-export function runDeterministicScan(nodes: FlowNode[]): TemplateScanFinding[] {
+export function runDeterministicScan(nodes: FlowNode[], edges: unknown[] = []): TemplateScanFinding[] {
   const findings: TemplateScanFinding[] = [];
-  for (const node of nodes as Array<{ id?: string; data?: { node?: { template?: Record<string, unknown> } } }>) {
-    const template = node?.data?.node?.template;
-    if (!template || typeof template !== 'object') continue;
-    const nodeId = node.id ?? 'unknown';
-    for (const [field, cfg] of Object.entries(template)) {
-      const value = (cfg as { value?: unknown } | null)?.value;
-      walk(value, nodeId, field, findings);
-    }
+  for (const node of nodes as Array<{ id?: string }>) {
+    walk(node, node?.id ?? 'unknown', '', findings);
+  }
+  for (const edge of edges as Array<{ id?: string }>) {
+    walk(edge, edge?.id ? `edge:${edge.id}` : 'edge', '', findings);
   }
   return findings;
 }

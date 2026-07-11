@@ -783,17 +783,41 @@ describe('Community Templates (e2e)', () => {
   // ─── 9. Install counter ───────────────────────────────────────────────────
 
   describe('9. Install counter', () => {
-    it('org B creates a flow with basedOnTemplateId = the LIVE community template -> installCount becomes 1', async () => {
+    const installedCount = async (): Promise<number | undefined> => {
+      const mineRes = await request(httpServer(app)).get(communityUrl(orgA.org.organizationId, '/mine')).set('Authorization', `Bearer ${publisherA.accessToken}`).expect(200);
+      return jsonBody<MyCommunityTemplateRowDTO[]>(mineRes).find((r) => r.templateId === primaryLiveTemplateId)?.installCount;
+    };
+
+    it('org B installs the LIVE community template -> installCount becomes 1; a REPEAT install by org B does NOT double-count (per-org dedupe)', async () => {
       const res = await request(httpServer(app))
         .post(`/organizations/${orgB.org.organizationId}/flows`)
         .set('Authorization', `Bearer ${memberB.accessToken}`)
         .send({ name: `e2e-installed-from-community-${Date.now()}`, basedOnTemplateId: primaryLiveTemplateId })
         .expect(201);
       expect(jsonBody<{ flowId: string }>(res).flowId).toBeTruthy();
+      expect(await installedCount()).toBe(1);
 
-      const mineRes = await request(httpServer(app)).get(communityUrl(orgA.org.organizationId, '/mine')).set('Authorization', `Bearer ${publisherA.accessToken}`).expect(200);
-      const row = jsonBody<MyCommunityTemplateRowDTO[]>(mineRes).find((r) => r.templateId === primaryLiveTemplateId);
-      expect(row?.installCount).toBe(1);
+      // Same org installs the same template again — the template_installs unique
+      // (templateId, organizationId) makes the counter idempotent per org.
+      await request(httpServer(app))
+        .post(`/organizations/${orgB.org.organizationId}/flows`)
+        .set('Authorization', `Bearer ${memberB.accessToken}`)
+        .send({ name: `e2e-installed-from-community-again-${Date.now()}`, basedOnTemplateId: primaryLiveTemplateId })
+        .expect(201);
+      expect(await installedCount()).toBe(1); // still 1, not 2
+    });
+
+    it('a DISTINCT org installing the same template increments installCount to 2', async () => {
+      // A flow-capable member of org A (distinct from org B) → counts as +1.
+      // publisherA holds only TEMPLATE_CREATE_ORG, not FLOW_EDIT, so bootstrap a
+      // real org-A member who can POST /flows.
+      const memberA = await bootstrapTestUser(ds, orgA.org.organizationId, jwt, [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ], RoleENUM.MEMBER);
+      await request(httpServer(app))
+        .post(`/organizations/${orgA.org.organizationId}/flows`)
+        .set('Authorization', `Bearer ${memberA.accessToken}`)
+        .send({ name: `e2e-installed-from-community-orgA-${Date.now()}`, basedOnTemplateId: primaryLiveTemplateId })
+        .expect(201);
+      expect(await installedCount()).toBe(2);
     });
 
     it('creating a flow from a PLATFORM template does not touch its installCount', async () => {
