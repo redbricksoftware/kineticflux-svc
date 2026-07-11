@@ -121,4 +121,34 @@ describe('BudgetGate.assertCreditsAvailable', () => {
     await gate.assertCreditsAvailable('org-1');
     expect(tokenSvc.creditCheck).toHaveBeenCalledWith('org-1', expect.any(AbortSignal));
   });
+
+  it('passes a negative remainingCredits (postpaid overage) through unmangled on the blocked path', async () => {
+    tokenSvc.creditCheck.mockResolvedValue(
+      makeCreditVerdict({
+        billingMode: 'POSTPAID',
+        canProceed: false,
+        blockedBy: 'CREDITS',
+        allotmentCredits: '100',
+        grantedCredits: '100',
+        spentCredits: '110',
+        remainingCredits: '-10',
+        overageCapCredits: '20',
+        effectiveLimitCredits: '120',
+      }),
+    );
+
+    let thrown: unknown;
+    try {
+      await gate.assertCreditsAvailable('org-1');
+    } catch (e) {
+      thrown = e;
+    }
+
+    expect(thrown).toBeInstanceOf(BudgetExceededException);
+    const body = (thrown as BudgetExceededException).getResponse() as Record<string, unknown>;
+    const remaining = body.remaining as { day: string | null; week: string | null; month: string | null; year: string | null };
+    const cap = body.cap as { day: string | null; week: string | null; month: string | null; year: string | null };
+    expect(remaining.year).toBe('-10');
+    expect(cap.year).toBe('120');
+  });
 });
