@@ -50,6 +50,7 @@ import { AddFlowRunVertexResultProviderSource1780236001000 } from './17802360010
 import { Notifications1780236002000 } from './1780236002000-Notifications.js';
 import { AddBillingManagePermissionEnumValue1780236010000 } from './1780236010000-AddBillingManagePermissionEnumValue.js';
 import { AddDroppedLlmUsageRecords1780250000000 } from './1780250000000-AddDroppedLlmUsageRecords.js';
+import { AddUsersMustChangePassword1780260000000 } from './1780260000000-AddUsersMustChangePassword.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -110,4 +111,5 @@ export const MIGRATIONS = [
   Notifications1780236002000,
   AddBillingManagePermissionEnumValue1780236010000,
   AddDroppedLlmUsageRecords1780250000000,
+  AddUsersMustChangePassword1780260000000,
 ];
