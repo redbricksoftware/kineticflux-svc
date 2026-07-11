@@ -140,18 +140,23 @@ export class AuthController {
 
   @Post('change-password')
   @NoPermissionCheck()
-  @HttpCode(HttpStatus.NO_CONTENT)
+  // NOTE (PL-1 Task 6): @AllowedDuringPasswordChange() lands here once the
+  // forced-password-change enforcement guard is added — this route is the one
+  // exception that must remain reachable while mustChangePassword is true.
+  @HttpCode(HttpStatus.OK)
   @UseGuards(AccessTokenGuard)
   @ApiBearerAuth()
   @ApiOperation({
     summary: "Change the current user's password",
-    description: 'Verifies the supplied old password and updates to the new one. Bumps tokenVersion which invalidates all other sessions.',
+    description: 'Verifies the supplied old password and updates to the new one. Bumps tokenVersion (invalidating all other sessions), clears mustChangePassword, and returns a fresh session for the caller (rotated refresh cookie + new access token).',
   })
-  @ApiNoContentResponse({ description: 'Password changed; other sessions invalidated.' })
-  @ApiBadRequestResponse({ description: 'Validation failure or old password mismatch.' })
-  @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
-  async changePassword(@CurrentUser() user: RequestUser, @Body() dto: ChangePasswordDTO): Promise<void> {
-    await this.auth.changePassword(user.sub, dto);
+  @ApiOkResponse({ type: LoginResponseDTO, description: 'Password changed; fresh session issued; other sessions invalidated.' })
+  @ApiBadRequestResponse({ description: 'Validation failure or password-strength rejection.' })
+  @ApiUnauthorizedResponse({ description: 'Missing/invalid access token or old password mismatch.' })
+  async changePassword(@CurrentUser() user: RequestUser, @Body() dto: ChangePasswordDTO, @Req() req: Request, @Res({ passthrough: true }) res: Response): Promise<LoginResponseDTO> {
+    const session = await this.auth.changePassword(user.sub, dto);
+    setRefreshCookie(res, req, session);
+    return session.response;
   }
 
   @Post('password-reset/request')

@@ -150,7 +150,7 @@ export class AuthService {
     return this.buildSession(user);
   }
 
-  async changePassword(userId: string, dto: ChangePasswordDTO): Promise<void> {
+  async changePassword(userId: string, dto: ChangePasswordDTO): Promise<BuiltSession> {
     const user = await this.userService.findActiveById(userId);
     if (!user || !user.hashedPassword) throw new UnauthorizedException();
     const ok = await bcrypt.compare(dto.oldPassword, user.hashedPassword);
@@ -158,8 +158,15 @@ export class AuthService {
 
     assertPasswordStrength(dto.newPassword, [user.emailOrUserName, user.name]);
     const hashedPassword = await bcrypt.hash(dto.newPassword, REFRESH_BCRYPT_ROUNDS);
-    await this.userRepo.update({ userId }, { hashedPassword, tokenVersion: user.tokenVersion + 1 });
+    await this.userRepo.update({ userId }, { hashedPassword, tokenVersion: user.tokenVersion + 1, mustChangePassword: false });
     await this.sessionRepo.createQueryBuilder().delete().where('"userId" = :userId', { userId }).execute();
+    // D5: the caller just proved the new password in an authenticated request —
+    // mint them a fresh session on the spot. Every OTHER session stays dead
+    // (tokenVersion bump + purge above). MUST re-read the user so the new
+    // access token carries tokenVersion+1, or the strategy's DB check rejects it.
+    const refreshed = await this.userService.findActiveById(userId);
+    if (!refreshed) throw new UnauthorizedException();
+    return this.buildSession(refreshed);
   }
 
   private parseResetToken(token: string): {
@@ -241,6 +248,7 @@ export class AuthService {
         tokenVersion: user.tokenVersion + 1,
         passwordResetCodeHash: null,
         passwordResetCodeExpiresAt: null,
+        mustChangePassword: false,
       },
     );
     await this.sessionRepo.createQueryBuilder().delete().where('"userId" = :userId', { userId }).execute();
@@ -367,6 +375,7 @@ export class AuthService {
       preferredLanguage: user.preferredLanguage,
       preferredTheme: user.preferredTheme,
       isAccountActive: user.isAccountActive,
+      mustChangePassword: user.mustChangePassword,
     };
   }
 }

@@ -424,18 +424,23 @@ describe('AuthService.changePassword', () => {
     hashedPassword: 'bc(old-pw)',
     tokenVersion: 3,
     isAccountActive: true,
+    mustChangePassword: true,
   } as User;
 
-  it('updates hashedPassword, bumps tokenVersion, deletes sessions', async () => {
+  it('clears mustChangePassword, bumps tokenVersion, purges sessions, and returns a fresh session (PL-1 D5)', async () => {
     const userSvc = new FakeUserService();
     userSvc.user = u;
+    const findSpy = jest.spyOn(userSvc, 'findActiveById');
     const userRepo = repoStub<User>([u]);
     const sessionRepo = repoStub<RefreshTokenSession>([]);
+    const jwt = {
+      signAsync: jest.fn(() => Promise.resolve('new-access-token')),
+    } as unknown as JwtService;
     const sut = new AuthService(
       userSvc as unknown as UserService,
       userRepo,
       sessionRepo,
-      { signAsync: jest.fn() } as unknown as JwtService,
+      jwt,
       'a',
       'r',
       '15m',
@@ -445,14 +450,23 @@ describe('AuthService.changePassword', () => {
       'http://test.local', // 11th: webBaseUrl
     );
 
-    await sut.changePassword('u1', {
+    const session = await sut.changePassword('u1', {
       oldPassword: 'old-pw',
       newPassword: 'correct-horse-battery-staple-92',
     });
 
-    expect(userRepo.update).toHaveBeenCalledWith({ userId: 'u1' }, { hashedPassword: 'bc(correct-horse-battery-staple-92)', tokenVersion: 4 });
+    expect(userRepo.update).toHaveBeenCalledWith({ userId: 'u1' }, { hashedPassword: 'bc(correct-horse-battery-staple-92)', tokenVersion: 4, mustChangePassword: false });
     expect(sessionRepo.deleteQueryBuilder.where).toHaveBeenCalledWith('"userId" = :userId', { userId: 'u1' });
     expect(sessionRepo.deleteQueryBuilder.execute).toHaveBeenCalled();
+    // D5: the caller just proved the new password — mint them a fresh session
+    // rather than forcing a separate login round-trip.
+    expect(session.response.accessToken).toBeDefined();
+    expect(session.response.accessToken).toBe('new-access-token');
+    // The user MUST be re-read after the tokenVersion-bumping update, or the
+    // minted access token carries the stale tokenVersion and the strategy's
+    // DB check rejects every subsequent request. Collapsing this into a
+    // single read (an "optimization") is the regression this guards against.
+    expect(findSpy).toHaveBeenCalledTimes(2);
   });
 
   it('throws BadRequest when new password is too weak (zxcvbn gate, R-6.3)', async () => {
@@ -805,7 +819,7 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
     return { sut, userSvc, userRepo, sessionRepo, mailer };
   }
 
-  it('writes the new password, bumps tokenVersion, clears reset cols, and deletes all sessions', async () => {
+  it('writes the new password, bumps tokenVersion, clears reset cols + mustChangePassword, and deletes all sessions', async () => {
     const { sut, userSvc, userRepo, sessionRepo } = build();
     userSvc.user = {
       userId: 'u1',
@@ -815,6 +829,7 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
       isAccountActive: true,
       passwordResetCodeHash: 'bc(real-uuid)',
       passwordResetCodeExpiresAt: new Date(Date.now() + 60 * 1000),
+      mustChangePassword: true,
     } as User;
 
     await sut.confirmPasswordReset({
@@ -827,20 +842,60 @@ describe('AuthService.confirmPasswordReset (happy path)', () => {
     // bcrypt.hash called once for the new password with the standard rounds
     expect(fakeBcrypt.hash).toHaveBeenCalledWith('correct-horse-battery-staple-92', 12);
 
-    // exactly one userRepo.update with the four expected fields
+    // exactly one userRepo.update with the five expected fields
     expect(userRepo.update).toHaveBeenCalledTimes(1);
     const where = callArg<Record<string, unknown>>(userRepo.update, 0);
-    const payload = callArg<{ hashedPassword: string; tokenVersion: number; passwordResetCodeHash: null; passwordResetCodeExpiresAt: null }>(userRepo.update, 1);
+    const payload = callArg<{ hashedPassword: string; tokenVersion: number; passwordResetCodeHash: null; passwordResetCodeExpiresAt: null; mustChangePassword: boolean }>(userRepo.update, 1);
     expect(where).toEqual({ userId: 'u1' });
     expect(payload.hashedPassword).toBe('bc(correct-horse-battery-staple-92)');
     expect(payload.tokenVersion).toBe(8);
     expect(payload.passwordResetCodeHash).toBeNull();
     expect(payload.passwordResetCodeExpiresAt).toBeNull();
+    // PL-1 D5: a completed password reset also clears the forced-change flag —
+    // the user just set a real password, so there's nothing left to force.
+    expect(payload.mustChangePassword).toBe(false);
 
     // all refresh sessions for this user are deleted
     expect(sessionRepo.createQueryBuilder).toHaveBeenCalledTimes(1);
     expect(sessionRepo.deleteQueryBuilder.where).toHaveBeenCalledWith('"userId" = :userId', { userId: 'u1' });
     expect(sessionRepo.deleteQueryBuilder.execute).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('AuthService.toSummary', () => {
+  function build() {
+    const sut = new AuthService(
+      new FakeUserService() as unknown as UserService,
+      repoStub<User>([]),
+      repoStub<RefreshTokenSession>([]),
+      { signAsync: jest.fn() } as unknown as JwtService,
+      'a',
+      'r',
+      '15m',
+      '30d',
+      repoStub<RoleMembership>([]),
+      fakeMailer(),
+      'http://test.local',
+    );
+    return { sut };
+  }
+
+  const baseUser: User = {
+    userId: 'u1',
+    emailOrUserName: 'a@b',
+    name: 'A',
+    tokenVersion: 0,
+    isAccountActive: true,
+  } as User;
+
+  it('surfaces mustChangePassword: true', () => {
+    const { sut } = build();
+    expect(sut.toSummary({ ...baseUser, mustChangePassword: true }).mustChangePassword).toBe(true);
+  });
+
+  it('surfaces mustChangePassword: false', () => {
+    const { sut } = build();
+    expect(sut.toSummary({ ...baseUser, mustChangePassword: false }).mustChangePassword).toBe(false);
   });
 });
 
