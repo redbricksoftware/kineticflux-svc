@@ -109,6 +109,20 @@ describe('Notifications (e2e)', () => {
       expect(body.items.some((n) => n.notificationId === crossOrgRow.notificationId)).toBe(false);
     });
 
+    it("userId isolation: userA2 (same org, no notifications of their own) sees an EMPTY list despite userA's rows existing", async () => {
+      const res = await request(httpServer(app)).get(listUrl(orgA.org.organizationId)).set('Authorization', `Bearer ${userA2.accessToken}`).expect(200);
+      const body = jsonBody<NotificationListDTO>(res);
+      expect(body.items).toEqual([]);
+    });
+
+    it("userId isolation: userA2's unread-count is 0 while userA has unread notifications in the same org", async () => {
+      const userACount = jsonBody<{ count: number }>(await request(httpServer(app)).get(unreadCountUrl(orgA.org.organizationId)).set('Authorization', `Bearer ${userA.accessToken}`).expect(200));
+      expect(userACount.count).toBeGreaterThan(0);
+
+      const userA2Count = jsonBody<{ count: number }>(await request(httpServer(app)).get(unreadCountUrl(orgA.org.organizationId)).set('Authorization', `Bearer ${userA2.accessToken}`).expect(200));
+      expect(userA2Count.count).toBe(0);
+    });
+
     it('user with no FLOW_READ permission in orgA → 403', async () => {
       await request(httpServer(app)).get(listUrl(orgA.org.organizationId)).set('Authorization', `Bearer ${userNoPerm.accessToken}`).expect(403);
     });
