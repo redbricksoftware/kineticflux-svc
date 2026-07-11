@@ -1,10 +1,12 @@
 import { Controller, DefaultValuePipe, Get, Header, Param, ParseIntPipe, ParseUUIDPipe, Query, UseFilters, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { FlowRunVertexResultDTO, PermissionENUM } from '@kineticflux/shared-dto';
+import type { DroppedLlmUsageRecordDTO } from '@kineticflux/shared-dto/runs/droppedLlmUsage.dto';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { GlobalExceptionFilter } from '../../exception.filter.js';
+import { DroppedLlmUsageService } from '../services/droppedLlmUsage.service.js';
 import { FlowRunVertexResultService } from '../services/flowRunVertexResult.service.js';
 
 /**
@@ -25,7 +27,10 @@ import { FlowRunVertexResultService } from '../services/flowRunVertexResult.serv
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 @Controller('organizations/:orgId/runs/:flowRunId')
 export class FlowRunVertexResultsController {
-  constructor(private readonly svc: FlowRunVertexResultService) {}
+  constructor(
+    private readonly svc: FlowRunVertexResultService,
+    private readonly droppedUsage: DroppedLlmUsageService,
+  ) {}
 
   @ApiOperation({ summary: 'List durable per-vertex execution metadata for a run' })
   @ApiResponse({ status: 200, type: [FlowRunVertexResultDTO], description: 'Array of FlowRunVertexResultDTO ordered by eventSeq ASC.' })
@@ -35,6 +40,19 @@ export class FlowRunVertexResultsController {
   @Get('vertex-results')
   list(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string): Promise<FlowRunVertexResultDTO[]> {
     return this.svc.findByRunId(orgId, flowRunId);
+  }
+
+  @ApiOperation({ summary: 'List LLM-usage records dropped (unbillable) during a run' })
+  @ApiResponse({ status: 200, description: 'Array of DroppedLlmUsageRecordDTO ordered by occurredAt ASC.' })
+  @ApiResponse({ status: 403, description: 'Forbidden — run not in org or no FLOW_READ.' })
+  @RequirePermissions(PermissionENUM.FLOW_READ)
+  @Header('Cache-Control', 'private, max-age=15')
+  @Get('dropped-usage')
+  droppedUsageList(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Param('flowRunId', ParseUUIDPipe) flowRunId: string,
+  ): Promise<DroppedLlmUsageRecordDTO[]> {
+    return this.droppedUsage.findByRunId(orgId, flowRunId);
   }
 
   @ApiOperation({ summary: 'Get full I/O payload for a single vertex in a run' })
