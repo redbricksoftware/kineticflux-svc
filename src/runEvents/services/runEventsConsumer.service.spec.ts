@@ -1,6 +1,7 @@
 import type { Redis } from 'ioredis';
 import type { Queue } from 'bullmq';
 import { RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_DLQ_STREAM_KEY, RUN_EVENTS_STREAM_KEY, RunEventsConsumerService, parseEventSeqFromStreamId } from './runEventsConsumer.service.js';
+import type { DroppedLlmUsageService } from '../../flowRunVertexResults/services/droppedLlmUsage.service.js';
 import type { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 import type { PricingCacheService } from '../../cost/pricing-cache.service.js';
 import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
@@ -59,12 +60,14 @@ function makeService(redis: ReturnType<typeof makeRedis>, results: { upsertFromE
     resolveFlowId: jest.fn().mockResolvedValue('flow-1'),
   };
   const usageRetryQueue = { add: jest.fn().mockResolvedValue(undefined) };
+  const droppedUsage = { insertMany: jest.fn().mockResolvedValue(0) };
   return new RunEventsConsumerService(
     redis as unknown as Redis,
     results as unknown as FlowRunVertexResultService,
     pricingCache as unknown as PricingCacheService,
     tokenSvc as unknown as TokenSvcClientService,
     stepTraceFlush as unknown as StepTraceFlushService,
+    droppedUsage as unknown as DroppedLlmUsageService,
     usageRetryQueue as unknown as Queue,
   );
 }
@@ -164,12 +167,14 @@ describe('RunEventsConsumerService.processEntry — run-finished triggers StepTr
       resolveFlowId: jest.fn().mockResolvedValue('flow-1'),
     };
     const usageRetryQueue = { add: jest.fn().mockResolvedValue(undefined) };
+    const droppedUsage = { insertMany: jest.fn().mockResolvedValue(0) };
     const svc = new RunEventsConsumerService(
       redis as unknown as Redis,
       results as unknown as FlowRunVertexResultService,
       pricingCache as unknown as PricingCacheService,
       tokenSvc as unknown as TokenSvcClientService,
       stepTraceFlush as unknown as StepTraceFlushService,
+      droppedUsage as unknown as DroppedLlmUsageService,
       usageRetryQueue as unknown as Queue,
     );
 
@@ -192,12 +197,14 @@ describe('RunEventsConsumerService.processEntry — run-finished triggers StepTr
     const pricingCache = { lookup: jest.fn().mockReturnValue(null) };
     const tokenSvc = { recordUsageAdmin: jest.fn() };
     const usageRetryQueue = { add: jest.fn().mockResolvedValue(undefined) };
+    const droppedUsage = { insertMany: jest.fn().mockResolvedValue(0) };
     const svc = new RunEventsConsumerService(
       redis as unknown as Redis,
       { upsertFromEvent: upsert } as unknown as FlowRunVertexResultService,
       pricingCache as unknown as PricingCacheService,
       tokenSvc as unknown as TokenSvcClientService,
       stepTraceFlush as unknown as StepTraceFlushService,
+      droppedUsage as unknown as DroppedLlmUsageService,
       usageRetryQueue as unknown as Queue,
     );
 
@@ -219,12 +226,14 @@ describe('RunEventsConsumerService.processEntry — run-finished triggers StepTr
       resolveFlowId: jest.fn().mockResolvedValue(null),
     };
     const usageRetryQueue = { add: jest.fn().mockResolvedValue(undefined) };
+    const droppedUsage = { insertMany: jest.fn().mockResolvedValue(0) };
     const svc = new RunEventsConsumerService(
       redis as unknown as Redis,
       results as unknown as FlowRunVertexResultService,
       pricingCache as unknown as PricingCacheService,
       tokenSvc as unknown as TokenSvcClientService,
       stepTraceFlush as unknown as StepTraceFlushService,
+      droppedUsage as unknown as DroppedLlmUsageService,
       usageRetryQueue as unknown as Queue,
     );
 
@@ -327,12 +336,14 @@ describe('RunEventsConsumerService.resolveConnectorUsage', () => {
     const pricingCache = { lookup: jest.fn().mockReturnValue(null) };
     const stepTraceFlush = { flushIfPresent: jest.fn(), resolveFlowId: jest.fn() };
     const usageRetryQueue = { add: jest.fn().mockResolvedValue(undefined) };
+    const droppedUsage = { insertMany: jest.fn().mockResolvedValue(0) };
     const svc = new RunEventsConsumerService(
       redis as unknown as Redis,
       { upsertFromEvent: jest.fn() } as unknown as FlowRunVertexResultService,
       pricingCache as unknown as PricingCacheService,
       tokenSvc as unknown as TokenSvcClientService,
       stepTraceFlush as unknown as StepTraceFlushService,
+      droppedUsage as unknown as DroppedLlmUsageService,
       usageRetryQueue as unknown as Queue,
     );
 
@@ -358,12 +369,14 @@ describe('RunEventsConsumerService.resolveConnectorUsage', () => {
     const pricingCache = { lookup: jest.fn().mockReturnValue(null) };
     const stepTraceFlush = { flushIfPresent: jest.fn(), resolveFlowId: jest.fn() };
     const usageRetryQueue = { add: jest.fn().mockResolvedValue(undefined) };
+    const droppedUsage = { insertMany: jest.fn().mockResolvedValue(0) };
     const svc = new RunEventsConsumerService(
       redis as unknown as Redis,
       { upsertFromEvent: jest.fn() } as unknown as FlowRunVertexResultService,
       pricingCache as unknown as PricingCacheService,
       tokenSvc as unknown as TokenSvcClientService,
       stepTraceFlush as unknown as StepTraceFlushService,
+      droppedUsage as unknown as DroppedLlmUsageService,
       usageRetryQueue as unknown as Queue,
     );
 

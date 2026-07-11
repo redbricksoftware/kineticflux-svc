@@ -8,19 +8,22 @@ import { TokenSvcModule } from '../token-svc/token-svc.module.js';
 import { PlatformSettingsModule } from '../platform-settings/platform-settings.module.js';
 import { FlowRunVertexResultsController } from './controllers/flowRunVertexResults.controller.js';
 import { VertexPayloadsInternalController } from './controllers/vertexPayloads-internal.controller.js';
+import { DroppedLlmUsageRecord } from './entities/droppedLlmUsageRecord.entity.js';
+import { DroppedLlmUsageService } from './services/droppedLlmUsage.service.js';
 import { FlowRunVertexResultService } from './services/flowRunVertexResult.service.js';
 import { FlowRunVertexResultPruneSchedule, VERTEX_RESULT_PRUNE_REDIS_TOKEN, VERTEX_RESULT_RETENTION_DAYS_TOKEN, clampRetentionDays } from './services/flowRunVertexResultPrune.schedule.js';
 import { UsageEventRetrySchedule } from './services/usage-event-retry.schedule.js';
 import { VertexPayloadPurgeSchedule, VERTEX_PAYLOAD_PURGE_REDIS_TOKEN } from './services/vertexPayloadPurge.schedule.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 
-const ENTITIES = [FlowRunVertexResult, FlowRun];
+const ENTITIES = [FlowRunVertexResult, FlowRun, DroppedLlmUsageRecord];
 
 @Module({
   imports: [AuthModule, TokenSvcModule, PlatformSettingsModule, ScheduleModule.forRoot(), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
   controllers: [FlowRunVertexResultsController, VertexPayloadsInternalController],
   providers: [
     KFEventEmitterV2,
+    DroppedLlmUsageService,
     FlowRunVertexResultService,
     FlowRunVertexResultPruneSchedule,
     UsageEventRetrySchedule,
@@ -44,6 +47,6 @@ const ENTITIES = [FlowRunVertexResult, FlowRun];
       useFactory: () => new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379', { maxRetriesPerRequest: null }),
     },
   ],
-  exports: [FlowRunVertexResultService],
+  exports: [FlowRunVertexResultService, DroppedLlmUsageService],
 })
 export class FlowRunVertexResultsModule {}

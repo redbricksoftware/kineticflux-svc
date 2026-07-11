@@ -7,10 +7,12 @@ import * as opentelemetry from '@opentelemetry/api';
 import type { Counter } from '@opentelemetry/api';
 import type { LlmUsageWireDTO, RunEvent } from '@kineticflux/shared-dto';
 import type { ConnectorApiCallWireDTO } from '@kineticflux/shared-dto/runs/connectorApiCallWire.dto';
+import type { DroppedLlmUsageWireDTO } from '@kineticflux/shared-dto/runs/runEvent.dto';
 import { ProviderSourceENUM } from '@kineticflux/shared-dto/enums/providerSource.enum';
 import type { TierKeyENUM } from '@kineticflux/shared-dto/enums/tierKey.enum';
 import { computeCostMicrosLocal } from '../../cost/compute-cost-micros.js';
 import { PricingCacheService } from '../../cost/pricing-cache.service.js';
+import { DroppedLlmUsageService } from '../../flowRunVertexResults/services/droppedLlmUsage.service.js';
 import { FlowRunVertexResultService, UsageResultInput } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { STREAM_REDIS_CLIENT } from './runEvents.service.js';
@@ -62,6 +64,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
     private readonly pricingCache: PricingCacheService,
     private readonly tokenSvc: TokenSvcClientService,
     private readonly stepTraceFlush: StepTraceFlushService,
+    private readonly droppedUsage: DroppedLlmUsageService,
     @InjectQueue('usage-retry') private readonly usageRetryQueue: Queue,
   ) {
     this.consumerName = process.env.POD_NAME ?? hostname();
@@ -225,6 +228,23 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
         const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
         if (orgId) {
           await this.resolveConnectorUsage(connectorEvent.connectorApiCalls, orgId, event.runId);
+        }
+      }
+
+      // Persist any billable LLM calls the runner couldn't emit for want of
+      // provider/model (spec 2026-07-10-metering-silent-drop-observability).
+      // Same terminal-event set as the usage branch above.
+      const droppedEvent = event as RunEvent & { droppedUsage?: DroppedLlmUsageWireDTO[] };
+      if ((event.type === 'vertex-built' || event.type === 'vertex-failed' || event.type === 'vertex-failed-handled') && droppedEvent.droppedUsage && droppedEvent.droppedUsage.length > 0) {
+        const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);
+        if (orgId) {
+          try {
+            await this.droppedUsage.insertMany(orgId, event.runId, droppedEvent.droppedUsage);
+          } catch (err) {
+            // Never block the run-event ACK on a drop-persist failure; the record
+            // will re-arrive on redelivery and dedupe on the unique constraint.
+            this.logger.warn(`dropped-usage persist failed run=${event.runId}: ${(err as Error).message}`);
+          }
         }
       }
 
