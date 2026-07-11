@@ -6,6 +6,7 @@ import type { DroppedLlmUsageWireDTO } from '@kineticflux/shared-dto/runs/runEve
 import type { DroppedLlmUsageRecordDTO, DroppedLlmUsageAggregateRowDTO } from '@kineticflux/shared-dto/runs/droppedLlmUsage.dto';
 import { DroppedLlmUsageRecord } from '../entities/droppedLlmUsageRecord.entity.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { withPlatformContext } from '../../platform/helpers/withPlatformContext.js';
 
 @Injectable()
 export class DroppedLlmUsageService {
@@ -78,7 +79,11 @@ export class DroppedLlmUsageService {
       .addGroupBy('d.componentType')
       .orderBy('"droppedCount"', 'DESC');
     if (organizationId) qb.andWhere('d.organizationId = :organizationId', { organizationId });
-    const raw = await qb.getRawMany<Record<string, string>>();
+    // Cross-org path (organizationId omitted) has no organizationId predicate
+    // on the joined tenant-scoped FlowRun table by design — this IS the
+    // platform-admin rollup. withPlatformContext exempts it from the dev/CI
+    // missing-org-filter guard, mirroring costUsageSnapshot.service.ts.
+    const raw = await withPlatformContext({ actorUserId: '__dropped_usage_rollup__', actorRole: 'PLATFORM_ADMIN' }, () => qb.getRawMany<Record<string, string>>());
     return raw.map((r) => ({
       organizationId: r.organizationId,
       flowId: r.flowId ?? null,

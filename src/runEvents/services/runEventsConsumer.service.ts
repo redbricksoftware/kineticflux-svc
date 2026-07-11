@@ -233,7 +233,10 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
 
       // Persist any billable LLM calls the runner couldn't emit for want of
       // provider/model (spec 2026-07-10-metering-silent-drop-observability).
-      // Same terminal-event set as the usage branch above.
+      // Same terminal-event set as the usage branch above. Deliberately NOT
+      // gated on isCostTrackingEnabled() (unlike the usage branch above) —
+      // dropped-usage persistence is diagnostic observability, independent of
+      // whether billing forwarding is on. Do not add the gate here.
       const droppedEvent = event as RunEvent & { droppedUsage?: DroppedLlmUsageWireDTO[] };
       if ((event.type === 'vertex-built' || event.type === 'vertex-failed' || event.type === 'vertex-failed-handled') && droppedEvent.droppedUsage && droppedEvent.droppedUsage.length > 0) {
         const orgId = await this.results.getSnapshotCache().getOrganizationId(event.runId);

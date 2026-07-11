@@ -3,13 +3,14 @@ loadEnv();
 
 import { randomUUID } from 'node:crypto';
 import { Test, TestingModule } from '@nestjs/testing';
-import { TypeOrmModule, getRepositoryToken } from '@nestjs/typeorm';
+import { TypeOrmModule, getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { Repository } from 'typeorm';
-import { FlowRun } from '@kineticflux/shared-dto';
+import { DataSource, Repository } from 'typeorm';
+import { Flow, FlowRun, Organization, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { DroppedLlmUsageWireDTO } from '@kineticflux/shared-dto/runs/runEvent.dto';
 import { ENTITIES } from '../../app.module.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { installMissingOrgFilterGuard } from '../../assist/guards/missing-org-filter.guard.js';
 import { DroppedLlmUsageRecord } from '../entities/droppedLlmUsageRecord.entity.js';
 import { DroppedLlmUsageService } from './droppedLlmUsage.service.js';
 
@@ -23,6 +24,8 @@ describe('DroppedLlmUsageService — insertMany idempotency (real DB)', () => {
   let moduleRef: TestingModule;
   let repo: Repository<DroppedLlmUsageRecord>;
   let flowRunRepo: Repository<FlowRun>;
+  let orgRepo: Repository<Organization>;
+  let flowRepo: Repository<Flow>;
   let svc: DroppedLlmUsageService;
   let orgId: string;
   let runId: string;
@@ -41,16 +44,25 @@ describe('DroppedLlmUsageService — insertMany idempotency (real DB)', () => {
           synchronize: false,
           logging: false,
         }),
-        TypeOrmModule.forFeature([DroppedLlmUsageRecord, FlowRun]),
+        TypeOrmModule.forFeature([DroppedLlmUsageRecord, FlowRun, Organization, Flow]),
       ],
     }).compile();
 
     repo = moduleRef.get(getRepositoryToken(DroppedLlmUsageRecord));
     flowRunRepo = moduleRef.get(getRepositoryToken(FlowRun));
+    orgRepo = moduleRef.get(getRepositoryToken(Organization));
+    flowRepo = moduleRef.get(getRepositoryToken(Flow));
     // Single test DB, no separate read replica here — the same repo instance
     // stands in for both the write and 'read' injection points (matches
     // tier-org-config.service.int-spec.ts's identical convention).
     svc = new DroppedLlmUsageService(repo, repo, flowRunRepo, new KFEventEmitterV2(new EventEmitter2()));
+
+    // Install the dev-only org-filter guard on the (single) DataSource —
+    // exactly what app boot does in dev/CI/staging (src/main.ts). This is
+    // the regression guard for the aggregate() cross-org query below: without
+    // it, a missing organizationId predicate on a tenant-scoped table would
+    // silently pass here but throw in real dev/staging.
+    installMissingOrgFilterGuard(moduleRef.get<DataSource>(getDataSourceToken()));
   });
 
   afterAll(async () => {
@@ -75,5 +87,97 @@ describe('DroppedLlmUsageService — insertMany idempotency (real DB)', () => {
     expect(await svc.insertMany(orgId, runId, recs)).toBe(2);
     expect(await svc.insertMany(orgId, runId, recs)).toBe(0);
     expect(await repo.count({ where: { flowRunId: runId } })).toBe(2);
+  });
+
+  it('insertMany with a mixed batch (one already-seen + one new) inserts only the new record', async () => {
+    const seen: DroppedLlmUsageWireDTO = {
+      vertexId: 'v1',
+      componentType: 'llm-extract',
+      dropSeq: 0,
+      reason: 'missing-provider-or-model',
+      inputTokens: 10,
+      outputTokens: 2,
+      occurredAt: new Date().toISOString(),
+    };
+    expect(await svc.insertMany(orgId, runId, [seen])).toBe(1);
+
+    const mixed: DroppedLlmUsageWireDTO[] = [
+      seen, // already-seen -> orIgnore no-ops this one
+      { vertexId: 'v2', componentType: 'llm-extract', dropSeq: 0, reason: 'missing-provider-or-model', inputTokens: 4, outputTokens: 1, occurredAt: new Date().toISOString() },
+    ];
+    expect(await svc.insertMany(orgId, runId, mixed)).toBe(1);
+    expect(await repo.count({ where: { flowRunId: runId } })).toBe(2);
+  });
+
+  /**
+   * Real-DB org + flow + flow_run parent rows for the aggregate() join below.
+   * aggregate() leftJoins FlowRun (a TENANT_SCOPED table per the org-filter
+   * guard), so we need real matching rows to exercise that join and to prove
+   * the flowId grouping resolves correctly (not just a NULL fallback).
+   */
+  async function seedOrgFlowRun(): Promise<{ orgId: string; flowId: string; flowRunId: string }> {
+    const org = await orgRepo.save(orgRepo.create({ name: 'metering-org', slug: `metering-${Date.now()}-${Math.random().toString(36).slice(2, 8)}` }));
+    const flow = await flowRepo.save(flowRepo.create({ organizationId: org.organizationId, name: 'metering-flow', isActive: true }));
+    const run = await flowRunRepo.save(
+      flowRunRepo.create({
+        organizationId: org.organizationId,
+        flowId: flow.flowId,
+        status: RunStatusENUM.SUCCEEDED,
+        triggeredBy: RunTriggerENUM.API,
+        priorityTier: RunPriorityTierENUM.DEFAULT,
+        attempt: 1,
+        maxRetries: 3,
+        autoRetry: true,
+        inputs: {},
+        flowSnapshot: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+      }),
+    );
+    return { orgId: org.organizationId, flowId: flow.flowId, flowRunId: run.flowRunId };
+  }
+
+  async function teardownOrgFlowRun(ids: { orgId: string; flowId: string; flowRunId: string }): Promise<void> {
+    await repo.delete({ flowRunId: ids.flowRunId });
+    await flowRunRepo.delete({ flowRunId: ids.flowRunId, organizationId: ids.orgId });
+    await flowRepo.delete({ flowId: ids.flowId, organizationId: ids.orgId });
+    await orgRepo.delete({ organizationId: ids.orgId });
+  }
+
+  it('aggregate() cross-org (organizationId omitted) resolves under the missing-org-filter guard and groups correctly', async () => {
+    const orgA = await seedOrgFlowRun();
+    const orgB = await seedOrgFlowRun();
+    try {
+      const occurredAt = new Date().toISOString();
+      await svc.insertMany(orgA.orgId, orgA.flowRunId, [
+        { vertexId: 'v1', componentType: 'llm-extract', dropSeq: 0, reason: 'missing-provider-or-model', inputTokens: 10, outputTokens: 5, occurredAt },
+        { vertexId: 'v1', componentType: 'llm-extract', dropSeq: 1, reason: 'missing-provider-or-model', inputTokens: 7, outputTokens: 3, occurredAt },
+      ]);
+      await svc.insertMany(orgB.orgId, orgB.flowRunId, [
+        { vertexId: 'v9', componentType: 'llm-summarize', dropSeq: 0, reason: 'missing-provider-or-model', inputTokens: 20, outputTokens: 8, occurredAt },
+      ]);
+
+      const from = new Date(Date.now() - 60 * 60 * 1000);
+      const to = new Date(Date.now() + 60 * 60 * 1000);
+
+      // Cross-org: organizationId omitted — the headline platform-admin path.
+      const rows = await svc.aggregate(from, to);
+
+      const rowA = rows.find((r) => r.organizationId === orgA.orgId);
+      const rowB = rows.find((r) => r.organizationId === orgB.orgId);
+      expect(rowA).toBeDefined();
+      expect(rowB).toBeDefined();
+      expect(rowA!.flowId).toBe(orgA.flowId);
+      expect(rowA!.componentType).toBe('llm-extract');
+      expect(rowA!.droppedCount).toBe(2);
+      expect(rowA!.totalInputTokens).toBe(17);
+      expect(rowA!.totalOutputTokens).toBe(8);
+      expect(rowB!.flowId).toBe(orgB.flowId);
+      expect(rowB!.componentType).toBe('llm-summarize');
+      expect(rowB!.droppedCount).toBe(1);
+      expect(rowB!.totalInputTokens).toBe(20);
+      expect(rowB!.totalOutputTokens).toBe(8);
+    } finally {
+      await teardownOrgFlowRun(orgA);
+      await teardownOrgFlowRun(orgB);
+    }
   });
 });

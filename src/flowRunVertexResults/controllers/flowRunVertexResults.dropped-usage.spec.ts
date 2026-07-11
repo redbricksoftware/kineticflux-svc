@@ -29,7 +29,7 @@ describe('FlowRunVertexResultsController — dropped-usage', () => {
       vertexId: 'v1',
       componentType: 'anthropic.chat',
       dropSeq: 0,
-      reason: 'budget_exceeded',
+      reason: 'missing-provider-or-model',
       inputTokens: 100,
       outputTokens: 50,
       cacheCreationTokens: 0,
