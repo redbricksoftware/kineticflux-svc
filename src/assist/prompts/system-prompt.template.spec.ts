@@ -64,6 +64,13 @@ describe('buildSystemPrompt — credential→connection flow guidance', () => {
     const p = buildSystemPrompt(base);
     expect(p).toContain('__assist_create_new_connection__');
   });
+
+  it('teaches the helpUrl guide link: pass vendor to request_user_input, reference the guide only when the user is stuck', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/helpUrl/);
+    expect(p).toMatch(/pass the vendor slug as the 'vendor' argument to request_user_input/i);
+    expect(p).toMatch(/do NOT recite full vendor setup steps unprompted/);
+  });
 });
 
 describe('buildSystemPrompt — debugging-loop protocol', () => {
