@@ -229,9 +229,20 @@ export class NotificationService {
    * no associated user — they carry no preferences to honor, so they are
    * always emailed (this is the DTO's own contract: "in addition to any
    * in-app recipients"). The webhook channel is token-svc-side (Task 22).
+   *
+   * DEFENSE-IN-DEPTH (review follow-up): an explicit `dto.recipientUserIds`
+   * is NEVER trusted at face value — `NotifyInternalGuard` authenticates the
+   * *caller* (token-svc), not the org-membership of the userIds it supplies.
+   * A misbehaving/compromised caller or a multi-org mixup upstream could
+   * otherwise route another org's billing event to an unrelated user's
+   * on-file email. `filterToOrgMembers` drops any supplied id that isn't an
+   * active `RoleMembership` of `dto.organizationId` before rows are created
+   * or emails resolved — non-members are silently excluded (warn-logged by
+   * count only, no userIds/PII), the remaining valid recipients are still
+   * served in full.
    */
   async emitBillingEvent(dto: BillingEventDTO): Promise<EmitBillingEventResult> {
-    const recipientUserIds = dto.recipientUserIds && dto.recipientUserIds.length > 0 ? dto.recipientUserIds : await this.resolveDefaultBillingEventRecipients(dto.organizationId);
+    const recipientUserIds = dto.recipientUserIds && dto.recipientUserIds.length > 0 ? await this.filterToOrgMembers(dto.organizationId, dto.recipientUserIds) : await this.resolveDefaultBillingEventRecipients(dto.organizationId);
 
     for (const userId of recipientUserIds) {
       await this.create({
@@ -269,6 +280,34 @@ export class NotificationService {
       .getRawMany<{ userId: string }>();
 
     return rows.map((row) => row.userId);
+  }
+
+  /**
+   * Defense-in-depth org-scoping for `BillingEventDTO.recipientUserIds`
+   * (review follow-up on Task 20): validates that every explicitly-supplied
+   * userId actually holds an active `RoleMembership` in `organizationId`
+   * before it's allowed to receive an in-app row or email. Non-members are
+   * dropped silently (the request as a whole still succeeds for the valid
+   * recipients) — only the drop *count* is logged, never the userIds
+   * themselves.
+   */
+  private async filterToOrgMembers(organizationId: string, userIds: string[]): Promise<string[]> {
+    const requested = [...new Set(userIds)];
+    const rows = await this.roleMembershipReadRepo
+      .createQueryBuilder('rm')
+      .where('rm."organizationId" = :organizationId', { organizationId })
+      .andWhere('rm."isActive" = true')
+      .andWhere('rm."userId" IN (:...userIds)', { userIds: requested })
+      .select('DISTINCT rm."userId"', 'userId')
+      .getRawMany<{ userId: string }>();
+
+    const validUserIds = rows.map((row) => row.userId);
+    const droppedCount = requested.length - validUserIds.length;
+    if (droppedCount > 0) {
+      this.logger.warn(`emitBillingEvent: dropped ${droppedCount} of ${requested.length} explicit recipientUserIds — not an active member of organization ${organizationId}`);
+    }
+
+    return validUserIds;
   }
 
   private async sendBillingEventEmails(dto: BillingEventDTO, recipientUserIds: string[]): Promise<void> {

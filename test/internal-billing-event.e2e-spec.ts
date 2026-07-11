@@ -25,6 +25,8 @@ describe('POST /internal/notifications/billing-event (e2e)', () => {
 
   let org: SeededFixture;
   let budgetManager: BootstrappedUser; // ADMIN role — holds ORG_BUDGET_MANAGE at the DB level
+  let otherOrg: SeededFixture;
+  let otherOrgUser: BootstrappedUser; // real user, but a member of otherOrg, NOT org
 
   beforeAll(async () => {
     process.env['NOTIFY_INTERNAL_TOKEN'] = NOTIFY_TOKEN;
@@ -48,6 +50,8 @@ describe('POST /internal/notifications/billing-event (e2e)', () => {
 
     org = await seedOrgAndFlow(ds);
     budgetManager = await bootstrapTestUser(ds, org.org.organizationId, moduleRef.get(JwtService));
+    otherOrg = await seedOrgAndFlow(ds);
+    otherOrgUser = await bootstrapTestUser(ds, otherOrg.org.organizationId, moduleRef.get(JwtService));
   }, 60_000);
 
   afterEach(() => {
@@ -57,7 +61,11 @@ describe('POST /internal/notifications/billing-event (e2e)', () => {
   afterAll(async () => {
     await ds.getRepository(Notification).delete({ organizationId: org.org.organizationId });
     await deleteBootstrappedUser(ds, budgetManager);
+    await deleteBootstrappedUser(ds, otherOrgUser);
     await deleteSeededOrg(ds, org.org.organizationId).catch(() => {
+      /* best-effort */
+    });
+    await deleteSeededOrg(ds, otherOrg.org.organizationId).catch(() => {
       /* best-effort */
     });
     await app?.close();
@@ -149,6 +157,20 @@ describe('POST /internal/notifications/billing-event (e2e)', () => {
       const headers = internalHmacHeaders(NOTIFY_TOKEN, 'POST', PATH, reqBody);
       await request(httpServer(app)).post(PATH).set('Authorization', `Bearer ${NOTIFY_TOKEN}`).set(headers).send(reqBody).expect(201);
       expect(mailSend).toHaveBeenCalledWith(expect.objectContaining({ to: 'ops-explicit@example.com' }));
+    });
+
+    it('drops an explicit recipientUserIds entry that is a real user but NOT a member of dto.organizationId (defense-in-depth org-scoping) — no row, no email for them — while the valid member in the same list is still served', async () => {
+      const reqBody = body({ title: 'cross-org-recipient-case', recipientUserIds: [budgetManager.user.userId, otherOrgUser.user.userId], emailRecipients: [] });
+      const headers = internalHmacHeaders(NOTIFY_TOKEN, 'POST', PATH, reqBody);
+      const res = await request(httpServer(app)).post(PATH).set('Authorization', `Bearer ${NOTIFY_TOKEN}`).set(headers).send(reqBody).expect(201);
+      // Only the valid member counts — the non-member is silently dropped, not 4xx'd.
+      expect(jsonBody<{ created: number }>(res).created).toBe(1);
+
+      const validRow = await ds.getRepository(Notification).findOne({ where: { organizationId: org.org.organizationId, userId: budgetManager.user.userId, title: 'cross-org-recipient-case' } });
+      expect(validRow).not.toBeNull();
+
+      const droppedRow = await ds.getRepository(Notification).findOne({ where: { organizationId: org.org.organizationId, userId: otherOrgUser.user.userId, title: 'cross-org-recipient-case' } });
+      expect(droppedRow).toBeNull();
     });
 
     it('400 when the body fails BillingEventDTO validation (missing required fields)', async () => {

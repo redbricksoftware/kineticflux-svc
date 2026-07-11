@@ -1,4 +1,4 @@
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { Notification } from '@kineticflux/shared-dto/notification/notification.entity';
 import { NotificationTypeENUM } from '@kineticflux/shared-dto/enums/notificationType.enum';
 import type { BillingEventDTO } from '@kineticflux/shared-dto/notification/billingEvent.dto';
@@ -39,6 +39,11 @@ function makeUser(overrides: Partial<User> = {}): User {
   } as User;
 }
 
+/** Convenience: the shape `filterToOrgMembers`/`resolveDefaultBillingEventRecipients` read off `getRawMany()`. */
+function memberRows(...userIds: string[]): { userId: string }[] {
+  return userIds.map((userId) => ({ userId }));
+}
+
 function build() {
   const writeRepo: WriteRepoMock = {
     save: jest.fn().mockImplementation((e: Partial<Notification>) => Promise.resolve({ notificationId: `notif-${Math.random()}`, createdAt: new Date(), readAt: null, ...e })),
@@ -51,6 +56,10 @@ function build() {
     where: jest.fn(),
     andWhere: jest.fn(),
     select: jest.fn(),
+    // Default: no rows. Every test that supplies explicit recipientUserIds and
+    // expects them to be TREATED AS VALID must mock getRawMany to echo them
+    // back — this is `filterToOrgMembers`'s "is an active org member" check,
+    // which every explicit-recipientUserIds call now goes through.
     getRawMany: jest.fn().mockResolvedValue([]),
   };
   roleMembershipQb.innerJoin.mockReturnValue(roleMembershipQb);
@@ -78,19 +87,20 @@ function build() {
 }
 
 describe('NotificationService.emitBillingEvent', () => {
-  it('creates one in-app row per explicit recipientUserIds entry and does not query default recipients', async () => {
-    const { svc, writeRepo, roleMembershipReadRepo } = build();
+  it('creates one in-app row per explicit recipientUserIds entry that is a validated org member', async () => {
+    const { svc, writeRepo, roleMembershipReadRepo, roleMembershipQb } = build();
+    roleMembershipQb.getRawMany.mockResolvedValueOnce(memberRows(USER_1, USER_2));
 
     const result = await svc.emitBillingEvent(makeDto({ recipientUserIds: [USER_1, USER_2] }));
 
     expect(result.created).toBe(2);
     expect(writeRepo.save).toHaveBeenCalledTimes(2);
-    expect(roleMembershipReadRepo.createQueryBuilder).not.toHaveBeenCalled();
+    expect(roleMembershipReadRepo.createQueryBuilder).toHaveBeenCalledWith('rm');
   });
 
   it('when recipientUserIds is omitted, resolves the default recipient set (org ORG_BUDGET_MANAGE holders) and creates a row for each', async () => {
     const { svc, writeRepo, roleMembershipReadRepo, roleMembershipQb } = build();
-    roleMembershipQb.getRawMany.mockResolvedValueOnce([{ userId: USER_1 }, { userId: USER_2 }]);
+    roleMembershipQb.getRawMany.mockResolvedValueOnce(memberRows(USER_1, USER_2));
 
     const result = await svc.emitBillingEvent(makeDto());
 
@@ -102,7 +112,7 @@ describe('NotificationService.emitBillingEvent', () => {
 
   it('when recipientUserIds is an empty array, still resolves the default recipient set', async () => {
     const { svc, roleMembershipReadRepo, roleMembershipQb } = build();
-    roleMembershipQb.getRawMany.mockResolvedValueOnce([{ userId: USER_1 }]);
+    roleMembershipQb.getRawMany.mockResolvedValueOnce(memberRows(USER_1));
 
     const result = await svc.emitBillingEvent(makeDto({ recipientUserIds: [] }));
 
@@ -110,8 +120,53 @@ describe('NotificationService.emitBillingEvent', () => {
     expect(result.created).toBe(1);
   });
 
+  describe('org-membership defense-in-depth (explicit recipientUserIds)', () => {
+    it('drops an explicit recipientUserIds entry that is NOT an active member of dto.organizationId — no row, no email — while serving the valid member in the same list', async () => {
+      const { svc, writeRepo, userReadRepo, mailer, roleMembershipQb } = build();
+      // Only USER_1 comes back as an active member of ORG_A; USER_2 is a real
+      // user (e.g. a member of a different org, or a compromised/mixed-up
+      // caller input) but is NOT a member here.
+      roleMembershipQb.getRawMany.mockResolvedValueOnce(memberRows(USER_1));
+      userReadRepo.find.mockResolvedValueOnce([makeUser({ userId: USER_1, emailOrUserName: 'member@example.com', notificationPreferences: { emailEnabled: true, disabledTypes: [] } })]);
+
+      const result = await svc.emitBillingEvent(makeDto({ recipientUserIds: [USER_1, USER_2] }));
+
+      expect(result.created).toBe(1);
+      expect(writeRepo.save).toHaveBeenCalledTimes(1);
+      expect(writeRepo.create).toHaveBeenCalledWith(expect.objectContaining({ userId: USER_1 }));
+      expect(writeRepo.create).not.toHaveBeenCalledWith(expect.objectContaining({ userId: USER_2 }));
+      // The email lookup only ever sees the validated (post-filter) set.
+      expect(userReadRepo.find).toHaveBeenCalledWith({ where: { userId: In([USER_1]) } });
+      expect(mailer.send).toHaveBeenCalledTimes(1);
+      expect(mailer.send).toHaveBeenCalledWith(expect.objectContaining({ to: 'member@example.com' }));
+    });
+
+    it('queries membership scoped to dto.organizationId with the exact requested userIds', async () => {
+      const { svc, roleMembershipQb } = build();
+      roleMembershipQb.getRawMany.mockResolvedValueOnce(memberRows(USER_1));
+
+      await svc.emitBillingEvent(makeDto({ organizationId: ORG_A, recipientUserIds: [USER_1, USER_2] }));
+
+      expect(roleMembershipQb.where).toHaveBeenCalledWith(expect.stringContaining('organizationId'), { organizationId: ORG_A });
+      expect(roleMembershipQb.andWhere).toHaveBeenCalledWith(expect.stringContaining('isActive'));
+      expect(roleMembershipQb.andWhere).toHaveBeenCalledWith(expect.stringContaining('userId'), { userIds: [USER_1, USER_2] });
+    });
+
+    it('every explicit recipientUserIds entry being a non-member results in zero rows and zero emails (request still succeeds)', async () => {
+      const { svc, writeRepo, mailer, roleMembershipQb } = build();
+      roleMembershipQb.getRawMany.mockResolvedValueOnce([]); // neither is a member
+
+      const result = await svc.emitBillingEvent(makeDto({ recipientUserIds: [USER_1, USER_2] }));
+
+      expect(result.created).toBe(0);
+      expect(writeRepo.save).not.toHaveBeenCalled();
+      expect(mailer.send).not.toHaveBeenCalled();
+    });
+  });
+
   it('sends email to a resolved recipient only when their NotificationPreferences.emailEnabled is true', async () => {
-    const { svc, userReadRepo, mailer } = build();
+    const { svc, userReadRepo, mailer, roleMembershipQb } = build();
+    roleMembershipQb.getRawMany.mockResolvedValueOnce(memberRows(USER_1));
     userReadRepo.find.mockResolvedValueOnce([makeUser({ userId: USER_1, emailOrUserName: 'enabled@example.com', notificationPreferences: { emailEnabled: true, disabledTypes: [] } })]);
 
     await svc.emitBillingEvent(makeDto({ recipientUserIds: [USER_1] }));
@@ -121,7 +176,8 @@ describe('NotificationService.emitBillingEvent', () => {
   });
 
   it('does NOT send email when NotificationPreferences.emailEnabled is missing (sane default = opt-out per spec)', async () => {
-    const { svc, userReadRepo, mailer } = build();
+    const { svc, userReadRepo, mailer, roleMembershipQb } = build();
+    roleMembershipQb.getRawMany.mockResolvedValueOnce(memberRows(USER_1));
     userReadRepo.find.mockResolvedValueOnce([makeUser({ userId: USER_1, notificationPreferences: undefined })]);
 
     await svc.emitBillingEvent(makeDto({ recipientUserIds: [USER_1] }));
@@ -130,7 +186,8 @@ describe('NotificationService.emitBillingEvent', () => {
   });
 
   it('does NOT send email when NotificationPreferences.emailEnabled is explicitly false', async () => {
-    const { svc, userReadRepo, mailer } = build();
+    const { svc, userReadRepo, mailer, roleMembershipQb } = build();
+    roleMembershipQb.getRawMany.mockResolvedValueOnce(memberRows(USER_1));
     userReadRepo.find.mockResolvedValueOnce([makeUser({ userId: USER_1, notificationPreferences: { emailEnabled: false } })]);
 
     await svc.emitBillingEvent(makeDto({ recipientUserIds: [USER_1] }));
@@ -139,7 +196,8 @@ describe('NotificationService.emitBillingEvent', () => {
   });
 
   it('does NOT send email when the event type is in the recipient disabledTypes', async () => {
-    const { svc, userReadRepo, mailer } = build();
+    const { svc, userReadRepo, mailer, roleMembershipQb } = build();
+    roleMembershipQb.getRawMany.mockResolvedValueOnce(memberRows(USER_1));
     userReadRepo.find.mockResolvedValueOnce([makeUser({ userId: USER_1, notificationPreferences: { emailEnabled: true, disabledTypes: [NotificationTypeENUM.CREDIT_THRESHOLD] } })]);
 
     await svc.emitBillingEvent(makeDto({ recipientUserIds: [USER_1], type: NotificationTypeENUM.CREDIT_THRESHOLD }));
@@ -157,7 +215,8 @@ describe('NotificationService.emitBillingEvent', () => {
   });
 
   it('still creates in-app rows and returns a result when the mailer throws (best-effort email, never fails the fan-out)', async () => {
-    const { svc, writeRepo, userReadRepo, mailer } = build();
+    const { svc, writeRepo, userReadRepo, mailer, roleMembershipQb } = build();
+    roleMembershipQb.getRawMany.mockResolvedValueOnce(memberRows(USER_1));
     userReadRepo.find.mockResolvedValueOnce([makeUser({ userId: USER_1, notificationPreferences: { emailEnabled: true, disabledTypes: [] } })]);
     mailer.send.mockRejectedValueOnce(new Error('SES unavailable'));
 
@@ -168,7 +227,8 @@ describe('NotificationService.emitBillingEvent', () => {
   });
 
   it('deduplicates when a resolved recipient email address matches an explicit emailRecipients entry', async () => {
-    const { svc, userReadRepo, mailer } = build();
+    const { svc, userReadRepo, mailer, roleMembershipQb } = build();
+    roleMembershipQb.getRawMany.mockResolvedValueOnce(memberRows(USER_1));
     userReadRepo.find.mockResolvedValueOnce([makeUser({ userId: USER_1, emailOrUserName: 'dup@example.com', notificationPreferences: { emailEnabled: true, disabledTypes: [] } })]);
 
     await svc.emitBillingEvent(makeDto({ recipientUserIds: [USER_1], emailRecipients: ['dup@example.com'] }));
