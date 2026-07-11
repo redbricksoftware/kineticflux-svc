@@ -1,10 +1,13 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Notification } from '@kineticflux/shared-dto/notification/notification.entity';
 import type { NotificationDTO, NotificationListDTO } from '@kineticflux/shared-dto/notification/notification.dto';
 import type { NotificationTypeENUM } from '@kineticflux/shared-dto/enums/notificationType.enum';
-import { IsNull, Repository } from 'typeorm';
+import type { BillingEventDTO } from '@kineticflux/shared-dto/notification/billingEvent.dto';
+import { PermissionENUM, RoleMembership, User } from '@kineticflux/shared-dto';
+import { In, IsNull, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { MailService } from '../../mail/mail.service.js';
 import { NotificationSseService } from './notificationSse.service.js';
 
 export interface CreateNotificationInput {
@@ -49,6 +52,38 @@ function decodeCursor(cursor: string): NotificationCursorPayload {
   }
 }
 
+export interface EmitBillingEventResult {
+  /** Number of in-app Notification rows created (one per resolved recipient). */
+  created: number;
+}
+
+interface ResolvedNotificationPreferences {
+  emailEnabled: boolean;
+  disabledTypes: NotificationTypeENUM[];
+}
+
+// SPEC (2026-07-05-thresholds-trueup-and-notifications-design.md §"Channel
+// selection"): in-app is always on; email/webhook are opt-IN. Until the prefs
+// CRUD ships (tracked separately — see Task 20 brief note 3), every user's
+// `notificationPreferences` jsonb bag is unset, so the sane default here is
+// "no email" — a user must explicitly set emailEnabled:true to receive one.
+const DEFAULT_NOTIFICATION_PREFERENCES: ResolvedNotificationPreferences = { emailEnabled: false, disabledTypes: [] };
+
+/**
+ * Defensively parses `User.notificationPreferences` (free-form jsonb,
+ * `Record<string, unknown> | undefined`) into a well-typed preferences
+ * object. Any missing/malformed field falls back to the opt-out-safe default
+ * rather than throwing — this bag is producer-free-form storage, not a
+ * validated DTO on read.
+ */
+function parseNotificationPreferences(raw: Record<string, unknown> | null | undefined): ResolvedNotificationPreferences {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_NOTIFICATION_PREFERENCES };
+  const emailEnabled = typeof raw['emailEnabled'] === 'boolean' ? raw['emailEnabled'] : DEFAULT_NOTIFICATION_PREFERENCES.emailEnabled;
+  const rawDisabled = raw['disabledTypes'];
+  const disabledTypes = Array.isArray(rawDisabled) ? rawDisabled.filter((t): t is NotificationTypeENUM => typeof t === 'string') : [...DEFAULT_NOTIFICATION_PREFERENCES.disabledTypes];
+  return { emailEnabled, disabledTypes };
+}
+
 function clampLimit(limit?: number): number {
   if (typeof limit !== 'number' || !Number.isFinite(limit) || limit <= 0) return DEFAULT_LIST_LIMIT;
   return Math.min(Math.floor(limit), MAX_LIST_LIMIT);
@@ -83,11 +118,16 @@ export function toNotificationDTO(row: Notification): NotificationDTO {
  */
 @Injectable()
 export class NotificationService {
+  private readonly logger = new Logger(NotificationService.name);
+
   constructor(
     @InjectRepository(Notification) private readonly notificationsRepo: Repository<Notification>,
     @InjectRepository(Notification, 'read') private readonly notificationsReadRepo: Repository<Notification>,
+    @InjectRepository(RoleMembership, 'read') private readonly roleMembershipReadRepo: Repository<RoleMembership>,
+    @InjectRepository(User, 'read') private readonly userReadRepo: Repository<User>,
     private readonly events: KFEventEmitterV2,
     private readonly sse: NotificationSseService,
+    private readonly mailer: MailService,
   ) {}
 
   async create(input: CreateNotificationInput): Promise<Notification> {
@@ -175,5 +215,89 @@ export class NotificationService {
     }
 
     return { updated };
+  }
+
+  /**
+   * General billing-event fan-out (Flux D Task 20) — the target of
+   * `POST /internal/notifications/billing-event` (token-svc → svc bridge).
+   *
+   * In-app rows are created unconditionally for every resolved recipient
+   * (in-app is always on). Email is prefs-gated per §"Channel selection" of
+   * the design spec: each resolved recipient's own `NotificationPreferences`
+   * decide whether they also get an SES email (`emailEnabled` + not in
+   * `disabledTypes`). `dto.emailRecipients` are explicit raw addresses with
+   * no associated user — they carry no preferences to honor, so they are
+   * always emailed (this is the DTO's own contract: "in addition to any
+   * in-app recipients"). The webhook channel is token-svc-side (Task 22).
+   */
+  async emitBillingEvent(dto: BillingEventDTO): Promise<EmitBillingEventResult> {
+    const recipientUserIds = dto.recipientUserIds && dto.recipientUserIds.length > 0 ? dto.recipientUserIds : await this.resolveDefaultBillingEventRecipients(dto.organizationId);
+
+    for (const userId of recipientUserIds) {
+      await this.create({
+        organizationId: dto.organizationId,
+        userId,
+        type: dto.type,
+        title: dto.title,
+        body: dto.body,
+        data: dto.data,
+      });
+    }
+
+    await this.sendBillingEventEmails(dto, recipientUserIds);
+
+    return { created: recipientUserIds.length };
+  }
+
+  /**
+   * Default recipient set when `BillingEventDTO.recipientUserIds` is omitted:
+   * the org's active `ORG_BUDGET_MANAGE` holders. Direct DB join rather than
+   * importing auth infrastructure — mirrors `FlowLockService.actorHasPermission`
+   * (`src/flows/services/flowLock.service.ts`), extended here to return the
+   * full distinct userId set rather than a single actor's boolean grant.
+   */
+  private async resolveDefaultBillingEventRecipients(organizationId: string): Promise<string[]> {
+    const rows = await this.roleMembershipReadRepo
+      .createQueryBuilder('rm')
+      .innerJoin('rm.role', 'r')
+      .innerJoin('r.rolePermissions', 'rp')
+      .innerJoin('rp.permission', 'p')
+      .where('rm."organizationId" = :organizationId', { organizationId })
+      .andWhere('rm."isActive" = true')
+      .andWhere('p."permissionENUM" = :perm', { perm: PermissionENUM.ORG_BUDGET_MANAGE })
+      .select('DISTINCT rm."userId"', 'userId')
+      .getRawMany<{ userId: string }>();
+
+    return rows.map((row) => row.userId);
+  }
+
+  private async sendBillingEventEmails(dto: BillingEventDTO, recipientUserIds: string[]): Promise<void> {
+    const addresses = new Set<string>();
+
+    if (recipientUserIds.length > 0) {
+      const users = await this.userReadRepo.find({ where: { userId: In(recipientUserIds) } });
+      for (const user of users) {
+        const prefs = parseNotificationPreferences(user.notificationPreferences);
+        if (prefs.emailEnabled && !prefs.disabledTypes.includes(dto.type)) {
+          addresses.add(user.emailOrUserName);
+        }
+      }
+    }
+
+    for (const explicit of dto.emailRecipients ?? []) {
+      addresses.add(explicit);
+    }
+
+    for (const to of addresses) {
+      try {
+        await this.mailer.send({ to, subject: dto.title, body: dto.body });
+      } catch (err) {
+        // Best-effort: in-app delivery (the always-on primary channel) has
+        // already been persisted above; a transient mail-provider failure
+        // must not fail the whole bridge request. Mirrors SvcNotifyClient's
+        // (token-svc-side) warn-and-swallow posture for this same channel.
+        this.logger.warn(`emitBillingEvent: email send failed for org ${dto.organizationId}: ${(err as Error).message}`);
+      }
+    }
   }
 }
