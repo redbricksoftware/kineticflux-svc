@@ -13,6 +13,7 @@ import { CurrentUser } from '../decorators/user.decorator.js';
 import type { RequestUser } from '../decorators/user.decorator.js';
 import { NoPermissionCheck } from '../decorators/permissions.decorator.js';
 import { Public } from '../decorators/public.decorator.js';
+import { AllowedDuringPasswordChange } from '../decorators/allowedDuringPasswordChange.decorator.js';
 import { AccessTokenGuard } from '../guards/accessToken.guard.js';
 import { LoginUsernameThrottleGuard } from '../guards/login-username-throttle.guard.js';
 import { RefreshTokenGuard } from '../guards/refreshToken.guard.js';
@@ -140,9 +141,7 @@ export class AuthController {
 
   @Post('change-password')
   @NoPermissionCheck()
-  // NOTE (PL-1 Task 6): @AllowedDuringPasswordChange() lands here once the
-  // forced-password-change enforcement guard is added — this route is the one
-  // exception that must remain reachable while mustChangePassword is true.
+  @AllowedDuringPasswordChange()
   @HttpCode(HttpStatus.OK)
   @UseGuards(AccessTokenGuard)
   @ApiBearerAuth()
@@ -204,6 +203,7 @@ export class AuthController {
 
   @Get('profile')
   @NoPermissionCheck()
+  @AllowedDuringPasswordChange()
   @UseGuards(AccessTokenGuard)
   @ApiBearerAuth()
   @ApiOperation({
@@ -218,6 +218,7 @@ export class AuthController {
 
   @Get('useraccess')
   @NoPermissionCheck()
+  @AllowedDuringPasswordChange()
   @UseGuards(AccessTokenGuard)
   @ApiBearerAuth()
   @ApiOperation({

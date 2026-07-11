@@ -8,6 +8,7 @@ import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { BullModule } from '@nestjs/bullmq';
 import { AccessTokenGuard } from './auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from './auth/guards/permissionsREST.guard.js';
+import { PasswordChangeRequiredGuard } from './auth/guards/passwordChangeRequired.guard.js';
 import { ENTITIES } from './entities.js';
 import { MIGRATIONS } from './migrations/index.js';
 import { AgentsModule } from './agents/agents.module.js';
@@ -262,6 +263,9 @@ function poolMin(raw: string | undefined, fallback: number): number {
     //    both). AuthRouteAuditService asserts at boot that every route carries
     //    one of those, so a new guard-less route fails fast instead of leaking.
     { provide: APP_GUARD, useClass: PermissionsRESTGuard },
+    // 4) PasswordChangeRequiredGuard — PL-1. Runs last so request.user exists;
+    //    rejects flagged users everywhere except @AllowedDuringPasswordChange.
+    { provide: APP_GUARD, useClass: PasswordChangeRequiredGuard },
     // SECURITY (shared-dto MEDIUM-4): without a global ClassSerializerInterceptor
     // every @Exclude() on an entity/DTO is inert and would silently serialize
     // secret/PII columns (e.g. Agent.sessionTokenHash) into responses. Register
