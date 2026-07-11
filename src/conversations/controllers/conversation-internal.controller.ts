@@ -126,7 +126,7 @@ export class ConversationInternalController {
     description:
       'Updates the conversation summary and high-water-mark seq. ' +
       'organizationId is resolved server-side from the FlowRun row (via the mandatory flowRunId) — ' +
-      'never trusted from the body. The conversation is validated to belong to that run\'s org; a mismatch is rejected.',
+      "never trusted from the body. The conversation is validated to belong to that run's org; a mismatch is rejected.",
   })
   @Post('summary')
   async summary(@Body() body: ConversationSummaryRequestDTO) {
