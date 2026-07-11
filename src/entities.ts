@@ -63,7 +63,9 @@ import { PlatformHealthTransition } from '@kineticflux/shared-dto/platform/platf
 import { FlowDependencyEdge } from '@kineticflux/shared-dto/dependency-graph/flowDependencyEdge.entity';
 import { Conversation } from '@kineticflux/shared-dto/conversations/conversation.entity';
 import { ConversationMessage } from '@kineticflux/shared-dto/conversations/conversationMessage.entity';
+import { Notification } from '@kineticflux/shared-dto/notification/notification.entity';
 import { ComponentAIMetadata } from './component-ai-metadata/entities/component-ai-metadata.entity.js';
+import { DroppedLlmUsageRecord } from './flowRunVertexResults/entities/droppedLlmUsageRecord.entity.js';
 import { AssistConversation } from './assist/entities/assist-conversation.entity.js';
 import { AssistMessage } from './assist/entities/assist-message.entity.js';
 import { AssistUndoSnapshot } from './assist/entities/assist-undo-snapshot.entity.js';
@@ -90,6 +92,7 @@ export const ENTITIES = [
   ConsentNotice,
   Conversation,
   ConversationMessage,
+  DroppedLlmUsageRecord,
   Flow,
   FlowDependencyEdge,
   FlowRun,
@@ -98,6 +101,7 @@ export const ENTITIES = [
   FlowVersion,
   ImpersonationElevation,
   ImpersonationSession,
+  Notification,
   Organization,
   OrganizationVault,
   OrgProServiceConfig,

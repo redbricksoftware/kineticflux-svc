@@ -1,7 +1,7 @@
 {
   "name": "svc",
-  "version": "0.0.649",
-  "description": "kineticflux backend service — NestJS 11 + TypeORM + Postgres REST API",
+  "version": "0.0.650",
+  "description": "kineticflux backend service \u2014 NestJS 11 + TypeORM + Postgres REST API",
   "author": "",
   "private": true,
   "type": "module",
@@ -32,15 +32,13 @@
     "test:e2e:build-fixtures": "tsc --ignoreConfig --module nodenext --moduleResolution nodenext --ignoreDeprecations 6.0 --target ES2022 --esModuleInterop --skipLibCheck --outDir test/helpers test/helpers/echoComponent.ts test/helpers/adpStubComponent.ts test/helpers/vaultTestcontainer.ts",
     "pretest:e2e": "npm run test:e2e:build-fixtures",
     "pretest:int": "npm run test:e2e:build-fixtures",
-    "migration:generate": "echo 'migration:generate is disabled — hand-author migrations against the squashed baseline (see CLAUDE.md / processes). To override, run typeorm-ts-node-esm directly.' && exit 1",
+    "migration:generate": "echo 'migration:generate is disabled \u2014 hand-author migrations against the squashed baseline (see CLAUDE.md / processes). To override, run typeorm-ts-node-esm directly.' && exit 1",
     "migration:run": "typeorm-ts-node-esm migration:run -d src/data-source.ts",
-    "migration:revert": "typeorm-ts-node-esm migration:revert -d src/data-source.ts",
-    "build:emails": "node src/mail/scripts/compile-mjml.js"
+    "migration:revert": "typeorm-ts-node-esm migration:revert -d src/data-source.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.100.1",
     "@aws-sdk/client-s3": "^3.1057.0",
-    "@aws-sdk/client-ses": "^3.1057.0",
     "@aws-sdk/s3-request-presigner": "^3.1057.0",
     "@kineticflux/logger": "github:redbricksoftware/kineticflux-logger",
     "@kineticflux/runner": "github:redbricksoftware/kineticflux-runner#6e3c0a3ade8662b53a0e1e521a44d503c513e949",
@@ -81,13 +79,11 @@
     "cron-parser": "^5.5.0",
     "dotenv": "^17.4.2",
     "express-basic-auth": "^1.2.1",
-    "handlebars": "^4.7.8",
     "helmet": "^8.1.0",
     "ioredis": "^5.10.1",
     "ipaddr.js": "^2.4.0",
     "js-tiktoken": "^1.0.21",
     "jsonwebtoken": "^9.0.3",
-    "mjml": "^4.18.0",
     "openai": "^6.45.0",
     "passport": "^0.7.0",
     "passport-jwt": "^4.0.1",
@@ -97,7 +93,10 @@
     "rxjs": "^7.8.2",
     "shamir-secret-sharing": "0.0.4",
     "typeorm": "^1.0.0",
-    "undici": "^8.6.0"
+    "undici": "^8.6.0",
+    "@aws-sdk/client-ses": "^3.1057.0",
+    "handlebars": "^4.7.8",
+    "mjml": "^4.18.0"
   },
   "devDependencies": {
     "@kineticflux/eslint-config": "github:redbricksoftware/kineticflux-eslint-config",
