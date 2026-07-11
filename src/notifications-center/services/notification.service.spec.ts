@@ -2,6 +2,7 @@ import { NotFoundException } from '@nestjs/common';
 import { IsNull, Repository } from 'typeorm';
 import { Notification } from '@kineticflux/shared-dto/notification/notification.entity';
 import { NotificationTypeENUM } from '@kineticflux/shared-dto/enums/notificationType.enum';
+import type { RoleMembership, User } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { NotificationSseService } from './notificationSse.service.js';
 import { NotificationService } from './notification.service.js';
@@ -47,6 +48,9 @@ type ReadRepoMock = {
 };
 type EventsMock = { sendMessage: jest.Mock; emit: jest.Mock };
 type SseMock = { emit: jest.Mock; subscribe: jest.Mock; unsubscribe: jest.Mock };
+type RoleMembershipReadRepoMock = { createQueryBuilder: jest.Mock };
+type UserReadRepoMock = { find: jest.Mock };
+type MailerMock = { send: jest.Mock };
 
 function build() {
   const writeRepo: WriteRepoMock = {
@@ -81,9 +85,25 @@ function build() {
     subscribe: jest.fn(),
     unsubscribe: jest.fn(),
   };
+  const roleMembershipQb = { innerJoin: jest.fn(), where: jest.fn(), andWhere: jest.fn(), select: jest.fn(), getRawMany: jest.fn().mockResolvedValue([]) };
+  roleMembershipQb.innerJoin.mockReturnValue(roleMembershipQb);
+  roleMembershipQb.where.mockReturnValue(roleMembershipQb);
+  roleMembershipQb.andWhere.mockReturnValue(roleMembershipQb);
+  roleMembershipQb.select.mockReturnValue(roleMembershipQb);
+  const roleMembershipReadRepo: RoleMembershipReadRepoMock = { createQueryBuilder: jest.fn().mockReturnValue(roleMembershipQb) };
+  const userReadRepo: UserReadRepoMock = { find: jest.fn().mockResolvedValue([]) };
+  const mailer: MailerMock = { send: jest.fn().mockResolvedValue(undefined) };
 
-  const svc = new NotificationService(writeRepo as unknown as Repository<Notification>, readRepo as unknown as Repository<Notification>, events as unknown as KFEventEmitterV2, sse as unknown as NotificationSseService);
-  return { svc, writeRepo, readRepo, qb, events, sse };
+  const svc = new NotificationService(
+    writeRepo as unknown as Repository<Notification>,
+    readRepo as unknown as Repository<Notification>,
+    roleMembershipReadRepo as unknown as Repository<RoleMembership>,
+    userReadRepo as unknown as Repository<User>,
+    events as unknown as KFEventEmitterV2,
+    sse as unknown as NotificationSseService,
+    mailer,
+  );
+  return { svc, writeRepo, readRepo, qb, events, sse, roleMembershipReadRepo, roleMembershipQb, userReadRepo, mailer };
 }
 
 describe('NotificationService.create', () => {
