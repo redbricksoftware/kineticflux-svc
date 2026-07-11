@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import type { BudgetVerdictDTO, OrgBudgetConfigDTO, BudgetExceededErrorDTO } from '@kineticflux/shared-dto';
+import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 import { TokenSvcClientService, type BudgetCapCents, type ReserveBudgetResponse } from '../../token-svc/services/token-svc-client.service.js';
 import { BudgetExceededException } from '../exceptions/budgetExceeded.exception.js';
@@ -24,6 +25,11 @@ function periodLabel(p: TokenBudgetBlockerENUM): string {
     [TokenBudgetBlockerENUM.WEEK]: 'Weekly',
     [TokenBudgetBlockerENUM.MONTH]: 'Monthly',
     [TokenBudgetBlockerENUM.YEAR]: 'Yearly',
+    // Flux D Task 8: cents-dimension callers (assertCanProceed/reserve) never
+    // produce blockedBy=CREDITS — assertCreditsAvailable builds its own
+    // BudgetExceededException message directly and does not call periodLabel.
+    // This entry exists only to keep the map exhaustive against the enum.
+    [TokenBudgetBlockerENUM.CREDITS]: 'Credit',
   };
   return map[p];
 }
@@ -144,6 +150,34 @@ export class BudgetGate {
       cap,
       currency: v.currency,
       message: `${periodLabel(v.blockedBy!)} budget cap reached`,
+    });
+  }
+
+  /**
+   * Flux D Task 8 — credit-denominated counterpart to {@link assertCanProceed}.
+   * Read-only (no reservation): races `TokenSvcClientService.creditCheck`
+   * against the same 2s timeout and fails open on error/timeout/unconfigured
+   * org. Throws {@link BudgetExceededException} with `blockedBy=CREDITS` only
+   * on an explicit `canProceed=false` verdict from a healthy token-svc.
+   */
+  async assertCreditsAvailable(orgId: string): Promise<void> {
+    const ac = new AbortController();
+    let v: CreditVerdictDTO | null;
+    try {
+      v = await this.race(this.tokenSvc.creditCheck(orgId, ac.signal), BUDGET_CHECK_TIMEOUT_MS, 'credit/check', ac);
+    } catch (err) {
+      this.log.warn(`credit-check failed orgId=${orgId} err=${String(err)} — allowing (fail-open)`);
+      return;
+    }
+    if (!v.configured || v.canProceed) return;
+    throw new BudgetExceededException({
+      code: 'BUDGET_EXCEEDED',
+      blockedBy: TokenBudgetBlockerENUM.CREDITS,
+      // credit balance surfaces via remaining.year (reuse the existing string-cents slot) — web renders the credit toast off blockedBy=CREDITS
+      remaining: { day: null, week: null, month: null, year: v.remainingCredits },
+      cap: { day: null, week: null, month: null, year: v.effectiveLimitCredits },
+      currency: 'CREDITS',
+      message: 'Credit balance exhausted',
     });
   }
 

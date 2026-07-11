@@ -19,6 +19,7 @@ import https from 'node:https';
 import type { Readable } from 'node:stream';
 import type { PostAdminUsageDTO } from '../dto/index.js';
 import type { PostConnectorUsageDTO } from '@kineticflux/shared-dto/token-svc/postConnectorUsage.dto';
+import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
 import type { CrossOrgCostSummaryDTO } from '@kineticflux/shared-dto/cost/platformCostUsage.dto';
 import type { TierRoutingViewDTO } from '@kineticflux/shared-dto/tiers/tierRouting.dto';
 import type { ModelCapabilityDTO } from '@kineticflux/shared-dto/tiers/modelCapability.dto';
@@ -137,6 +138,17 @@ export class TokenSvcClientService implements OnModuleDestroy {
    */
   releaseBudget(orgId: string, reservationId: string): Promise<void> {
     return this.adminPost<void>(`/v1/admin/organizations/${orgId}/budget/release`, { reservationId });
+  }
+
+  /**
+   * Flux D Task 8 — read-only credit verdict for the org's current billing
+   * period (backed by `CreditGateService.creditVerdict`, Task 5). Mirrors the
+   * cents-denominated `verdict()`/`reserveBudget()` shape: no reservation, just
+   * a check. `remainingCredits` may be a negative string under postpaid
+   * overage — that is expected, not an error.
+   */
+  creditCheck(orgId: string, signal?: AbortSignal): Promise<CreditVerdictDTO> {
+    return this.adminPost<CreditVerdictDTO>(`/v1/admin/organizations/${orgId}/credit/check`, {}, undefined, signal);
   }
 
   recordConnectorUsageAdmin(body: PostConnectorUsageDTO): Promise<{ id?: string; replayed?: boolean; skipped?: boolean }> {

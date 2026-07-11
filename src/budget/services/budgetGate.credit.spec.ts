@@ -1,0 +1,124 @@
+import { Test, TestingModule } from '@nestjs/testing';
+import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import { BudgetGate } from './budgetGate.service.js';
+import { BudgetExceededException } from '../exceptions/budgetExceeded.exception.js';
+
+function makeCreditVerdict(overrides: Record<string, unknown> = {}) {
+  return {
+    configured: true,
+    canProceed: true,
+    blockedBy: null,
+    billingMode: 'PREPAID',
+    allotmentCredits: '100',
+    grantedCredits: '100',
+    spentCredits: '40',
+    remainingCredits: '60',
+    overageCapCredits: null,
+    effectiveLimitCredits: '100',
+    ...overrides,
+  };
+}
+
+describe('BudgetGate.assertCreditsAvailable', () => {
+  let gate: BudgetGate;
+  let tokenSvc: { creditCheck: jest.Mock; adminPost: jest.Mock; adminGet: jest.Mock; reserveBudget: jest.Mock; releaseBudget: jest.Mock };
+
+  beforeEach(async () => {
+    tokenSvc = {
+      creditCheck: jest.fn(),
+      adminPost: jest.fn(),
+      adminGet: jest.fn(),
+      reserveBudget: jest.fn(),
+      releaseBudget: jest.fn(),
+    };
+
+    const moduleRef: TestingModule = await Test.createTestingModule({
+      providers: [BudgetGate, { provide: TokenSvcClientService, useValue: tokenSvc }],
+    }).compile();
+
+    gate = moduleRef.get(BudgetGate);
+  });
+
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('throws BudgetExceededException (blockedBy=CREDITS) when over the credit limit', async () => {
+    tokenSvc.creditCheck.mockResolvedValue(
+      makeCreditVerdict({
+        canProceed: false,
+        blockedBy: 'CREDITS',
+        allotmentCredits: '100',
+        grantedCredits: '100',
+        spentCredits: '100',
+        remainingCredits: '0',
+        overageCapCredits: null,
+        effectiveLimitCredits: '100',
+      }),
+    );
+
+    let thrown: unknown;
+    try {
+      await gate.assertCreditsAvailable('org-1');
+    } catch (e) {
+      thrown = e;
+    }
+
+    expect(thrown).toBeInstanceOf(BudgetExceededException);
+    const err = thrown as BudgetExceededException;
+    expect(err.getStatus()).toBe(422);
+    const body = err.getResponse() as Record<string, unknown>;
+    expect(body.blockedBy).toBe('CREDITS');
+    expect(body.code).toBe('BUDGET_EXCEEDED');
+  });
+
+  it('allows when configured but under the limit', async () => {
+    tokenSvc.creditCheck.mockResolvedValue(
+      makeCreditVerdict({
+        canProceed: true,
+        blockedBy: null,
+        remainingCredits: '60',
+      }),
+    );
+
+    await expect(gate.assertCreditsAvailable('org-1')).resolves.toBeUndefined();
+  });
+
+  it('fail-opens (allows) when token-svc throws/times out', async () => {
+    tokenSvc.creditCheck.mockRejectedValue(new Error('ECONNREFUSED'));
+
+    await expect(gate.assertCreditsAvailable('org-1')).resolves.toBeUndefined();
+  });
+
+  it('allows when unconfigured (configured=false)', async () => {
+    tokenSvc.creditCheck.mockResolvedValue(
+      makeCreditVerdict({
+        configured: false,
+        canProceed: true,
+        blockedBy: null,
+      }),
+    );
+
+    await expect(gate.assertCreditsAvailable('org-1')).resolves.toBeUndefined();
+  });
+
+  it('fail-opens (allows) when token-svc credit/check times out (>2s)', async () => {
+    jest.useFakeTimers();
+    tokenSvc.creditCheck.mockImplementationOnce(
+      () =>
+        new Promise(() => {
+          /* never resolves */
+        }),
+    );
+    const promise = gate.assertCreditsAvailable('org-1');
+    jest.advanceTimersByTime(2_100);
+    await expect(promise).resolves.toBeUndefined();
+    jest.useRealTimers();
+  });
+
+  it('passes an AbortSignal to tokenSvc.creditCheck', async () => {
+    tokenSvc.creditCheck.mockResolvedValue(makeCreditVerdict());
+    await gate.assertCreditsAvailable('org-1');
+    expect(tokenSvc.creditCheck).toHaveBeenCalledWith('org-1', expect.any(AbortSignal));
+  });
+});
