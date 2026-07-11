@@ -13,9 +13,15 @@ import { NotificationSseService, type MessageEvent } from '../services/notificat
 /**
  * In-app notification bell: list/unread-count/mark-read + a live SSE stream.
  * Every route reads the CALLER's own notifications (userId comes from the
- * JWT `sub`, never a query param) — a user can only ever see their own rows
- * within an org they hold FLOW_READ in. Notification creation is
- * server-side only (`NotificationService.create`), not exposed via REST.
+ * JWT `sub`, never a query param). The REST routes (list/unread-count/
+ * mark-read/read-all) are org-scoped: a user can only ever see their own
+ * rows within the org on the `:orgId` path that they hold FLOW_READ in.
+ * The `stream()` SSE route is per-user only, NOT per-(user, org): opening
+ * it still requires FLOW_READ in the `:orgId` on the path, but the live
+ * frames it pushes are not filtered by that org — a connected user receives
+ * their own notifications across every org they belong to (no cross-user
+ * disclosure). Notification creation is server-side only
+ * (`NotificationService.create`), not exposed via REST.
  */
 @ApiTags('Notifications')
 @ApiBearerAuth()
