@@ -47,6 +47,7 @@ import { CreateTemplateInstalls1780235906000 } from './1780235906000-CreateTempl
 import { AddTemplateInstallsOrgFk1780235907000 } from './1780235907000-AddTemplateInstallsOrgFk.js';
 import { TierOrgConfigs1780236000000 } from './1780236000000-TierOrgConfigs.js';
 import { AddFlowRunVertexResultProviderSource1780236001000 } from './1780236001000-AddFlowRunVertexResultProviderSource.js';
+import { Notifications1780236002000 } from './1780236002000-Notifications.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -104,4 +105,5 @@ export const MIGRATIONS = [
   AddTemplateInstallsOrgFk1780235907000,
   TierOrgConfigs1780236000000,
   AddFlowRunVertexResultProviderSource1780236001000,
+  Notifications1780236002000,
 ];
