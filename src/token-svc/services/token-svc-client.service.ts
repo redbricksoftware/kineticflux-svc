@@ -22,6 +22,7 @@ import type { PostConnectorUsageDTO } from '@kineticflux/shared-dto/token-svc/po
 import type { CrossOrgCostSummaryDTO } from '@kineticflux/shared-dto/cost/platformCostUsage.dto';
 import type { TierRoutingViewDTO } from '@kineticflux/shared-dto/tiers/tierRouting.dto';
 import type { ModelCapabilityDTO } from '@kineticflux/shared-dto/tiers/modelCapability.dto';
+import type { ServedModelDTO } from '@kineticflux/shared-dto/tiers/servedModel.dto';
 
 export interface RecordUsageAdminResponse {
   id: string;
@@ -168,6 +169,19 @@ export class TokenSvcClientService implements OnModuleDestroy {
 
   resolveModelCapabilities(provider: string, modelSlug: string): Promise<ModelCapabilityDTO> {
     return this.adminGet<ModelCapabilityDTO>('/v1/catalog/models/capabilities', { provider, modelSlug });
+  }
+
+  /**
+   * Flux B Task 20 — per-vertex served-model disclosure rows for a run,
+   * sourced from usage_events' actual-served stamps (Task 15). Items are
+   * DISTINCT serve identities (vertexId, tierKey, tierVersion, servedProvider,
+   * servedModel); a vertex shed to a backup candidate (circuit-breaker) yields
+   * two rows — intentional shed observability (spec §10). BYO/non-tier-routed
+   * calls are excluded server-side. Caller (ServedModelService) is
+   * responsible for the org disclosure-setting gate before calling this.
+   */
+  getServedModelsForRun(orgId: string, flowRunId: string): Promise<{ items: ServedModelDTO[]; nextCursor: string | null }> {
+    return this.adminGet(`/v1/admin/organizations/${orgId}/usage/flow-runs/${flowRunId}/served-models`);
   }
 
   orgGet<T = unknown>(path: string, orgKey: string, params?: Record<string, unknown>): Promise<T> {
