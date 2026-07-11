@@ -13,6 +13,9 @@ import {
   InputTypeENUM,
   SecretRef,
   Template,
+  TemplateInstall,
+  TemplateReviewStatusENUM,
+  TemplateScopeENUM,
   UpdateFlowDTO,
   type FlowInterfaceDTO,
   type ValidationError,
@@ -109,25 +112,58 @@ export class FlowService {
 
   /**
    * Best-effort community-template install counter (community-templates
-   * Task 7, plan decision 8): a counter/event failure must NEVER fail flow
-   * creation, so every error is caught and logged, never re-thrown. The
-   * atomic `UPDATE ... WHERE scope='COMMUNITY' AND reviewStatus='LIVE'` is
-   * itself the "is this actually a LIVE community template" check — a
-   * `basedOnTemplateId` pointing at a non-community (PLATFORM/ORG) template,
-   * an unreviewed community template, or a nonexistent id all no-op via
-   * `affected === 0`, with no separate lookup required. Fires
-   * `template.installed` only when a row was actually incremented.
+   * Task 7, plan decision 8; per-org dedupe added spec-2 §12 hardening): a
+   * counter/event failure must NEVER fail flow creation, so every error is
+   * caught and logged, never re-thrown.
+   *
+   * `installCount` counts DISTINCT installing orgs, not raw instantiate events.
+   * A client can supply any `basedOnTemplateId`, so without dedupe a single
+   * `FLOW_CREATE` caller could replay it to inflate the public counter and spam
+   * `template.installed` (security review §12 finding). The `template_installs`
+   * row (unique `(templateId, organizationId)`) makes the increment idempotent
+   * per org: only the org's FIRST install of a LIVE community template counts.
+   *
+   * Ordering: a LIVE-community lookup gates the work so the common regular
+   * (PLATFORM/ORG) install path no-ops with no claim row and no warning; then
+   * an `orIgnore` insert claims the per-org slot — a conflict means this org
+   * already counted, so we neither re-increment nor re-emit. The
+   * `template.installed` event fires only AFTER the transaction commits.
    */
   private async recordCommunityInstall(templateId: string, installingOrgId: string): Promise<void> {
     try {
-      const res = await this.dataSource
-        .createQueryBuilder()
-        .comment('@cross-org: community-template install counter (LIVE community rows only)')
-        .update(Template)
-        .set({ installCount: () => '"installCount" + 1' })
-        .where(`"templateId" = :templateId AND "scope" = 'COMMUNITY' AND "reviewStatus" = 'LIVE'`, { templateId })
-        .execute();
-      if ((res.affected ?? 0) > 0) {
+      const counted = await this.dataSource.transaction(async (em) => {
+        // Only LIVE community templates have install-count semantics. A
+        // basedOnTemplateId pointing at a PLATFORM/ORG template, a non-LIVE
+        // community template, or a missing id is the regular-install common
+        // case → no-op with no claim row.
+        const live = await em.getRepository(Template).findOne({
+          where: { templateId, scope: TemplateScopeENUM.COMMUNITY, reviewStatus: TemplateReviewStatusENUM.LIVE },
+          select: { templateId: true },
+        });
+        if (!live) return false;
+
+        // Claim this org's install slot. orIgnore → a conflict (this org
+        // already installed) returns no identifiers, so we count nothing again.
+        const claim = await em
+          .createQueryBuilder()
+          .insert()
+          .into(TemplateInstall)
+          .values({ templateId, organizationId: installingOrgId })
+          .orIgnore()
+          .execute();
+        const firstInstallForOrg = (claim.identifiers?.[0]?.installId ?? null) !== null;
+        if (!firstInstallForOrg) return false;
+
+        await em
+          .createQueryBuilder()
+          .comment('@cross-org: community-template install counter (LIVE community rows only)')
+          .update(Template)
+          .set({ installCount: () => '"installCount" + 1' })
+          .where(`"templateId" = :templateId AND "scope" = 'COMMUNITY' AND "reviewStatus" = 'LIVE'`, { templateId })
+          .execute();
+        return true;
+      });
+      if (counted) {
         await this.events.sendMessage(TEMPLATE_INSTALLED, { templateId, organizationId: installingOrgId });
       }
     } catch (err) {

@@ -68,7 +68,7 @@ export class CommunityTemplateScanService implements OnApplicationBootstrap {
       const nodes = pendingMode ? (row.pendingNodes ?? []) : row.nodes;
       const edges = pendingMode ? (row.pendingEdges ?? []) : row.edges;
 
-      const findings = runDeterministicScan(nodes);
+      const findings = runDeterministicScan(nodes, edges);
       const llm = await this.llmScreen.screen({ nodes, edges }, { name: row.name, description: row.description }, row.organizationId!);
       findings.push(...llm.findings);
 

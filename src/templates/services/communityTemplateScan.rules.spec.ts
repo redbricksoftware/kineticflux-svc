@@ -19,7 +19,7 @@ describe('runDeterministicScan', () => {
 
   it('flags secret-shaped strings (vendor prefix and high entropy)', () => {
     const findings = runDeterministicScan([nodeWith({ apiKey: 'sk-ant-api03-Zx9kQ2mP4vL8nR5tW7yB3cD6fH1jK0aS' })]);
-    expect(findings.some((f) => f.code === 'secret_shaped_value' && f.nodeId === 'n1' && f.field === 'apiKey')).toBe(true);
+    expect(findings.some((f) => f.code === 'secret_shaped_value' && f.nodeId === 'n1' && f.field?.includes('apiKey'))).toBe(true);
   });
 
   it('flags credentials embedded in URLs (query param and userinfo)', () => {
@@ -29,7 +29,7 @@ describe('runDeterministicScan', () => {
 
   it('flags broadened credential query-param shapes (Fix wave 1 minor finding)', () => {
     const findings = runDeterministicScan([nodeWith({ a: 'https://x.com/y?client_secret=abc' })]);
-    expect(findings.some((f) => f.code === 'credential_in_url' && f.field === 'a')).toBe(true);
+    expect(findings.some((f) => f.code === 'credential_in_url' && f.field?.includes('.a.'))).toBe(true);
   });
 
   it('flags private-IP / metadata / localhost targets', () => {
@@ -44,7 +44,7 @@ describe('runDeterministicScan', () => {
 
   it('flags numeric-encoded IPv4 private targets', () => {
     const findings = runDeterministicScan([nodeWith({ a: 'http://2130706433/' })]);
-    expect(findings.some((f) => f.code === 'private_target' && f.field === 'a')).toBe(true);
+    expect(findings.some((f) => f.code === 'private_target' && f.field?.includes('.a.'))).toBe(true);
   });
 
   it('flags email addresses in default values', () => {
@@ -54,5 +54,47 @@ describe('runDeterministicScan', () => {
 
   it('does not flag KF template expressions or UUIDs', () => {
     expect(runDeterministicScan([nodeWith({ ref: '{{trigger.body.email}}', id: '0197d000-0000-7000-8000-000000000001' })])).toEqual([]);
+  });
+
+  // spec-2 §12 hardening: scan ANYWHERE in the graph, not just template[field].value.
+  it('flags a secret hidden in the node label (outside template)', () => {
+    const node = { id: 'n2', data: { label: 'sk-ant-api03-Zx9kQ2mP4vL8nR5tW7yB3cD6fH1jK0aS', node: { template: {} } } } as unknown as FlowNode;
+    const findings = runDeterministicScan([node]);
+    expect(findings.some((f) => f.code === 'secret_shaped_value' && f.nodeId === 'n2' && f.field?.includes('label'))).toBe(true);
+  });
+
+  it("flags a secret in a field's non-`value` sub-key", () => {
+    const node = { id: 'n3', data: { node: { template: { url: { value: 'https://ok.example.com', fallback: 'sk-ant-api03-Zx9kQ2mP4vL8nR5tW7yB3cD6fH1jK0aS' } } } } } as unknown as FlowNode;
+    const findings = runDeterministicScan([node]);
+    expect(findings.some((f) => f.code === 'secret_shaped_value' && f.field?.includes('fallback'))).toBe(true);
+  });
+
+  it('flags a secret carried on an edge', () => {
+    const edge = { id: 'e1', data: { note: 'sk-ant-api03-Zx9kQ2mP4vL8nR5tW7yB3cD6fH1jK0aS' } };
+    const findings = runDeterministicScan([], [edge]);
+    expect(findings.some((f) => f.code === 'secret_shaped_value' && f.nodeId === 'edge:e1')).toBe(true);
+  });
+
+  it('does NOT flag developer-authored manifest prose (info/display_name/description)', () => {
+    // A real saved graph embeds the component manifest; its prose commonly holds
+    // example emails/URLs. Scanning it would flood PENDING_REVIEW and defeat the
+    // clean→LIVE fast path, so MANIFEST_PROSE_KEYS are skipped.
+    const node = {
+      id: 'n4',
+      data: {
+        node: {
+          display_name: 'HTTP Request',
+          description: 'Calls an API, e.g. https://api.example.com — contact ops@example.com for help.',
+          template: {
+            url: {
+              value: 'https://public.example.com/v1',
+              info: 'Try http://10.0.0.1/internal or email admin@example.com',
+              display_name: 'URL',
+            },
+          },
+        },
+      },
+    } as unknown as FlowNode;
+    expect(runDeterministicScan([node])).toEqual([]);
   });
 });

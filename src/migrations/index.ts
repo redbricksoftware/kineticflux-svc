@@ -43,6 +43,7 @@ import { AddCommunityTemplateScopeEnumValue1780235902000 } from './1780235902000
 import { CommunityTemplates1780235903000 } from './1780235903000-CommunityTemplates.js';
 import { SeedCommunityTemplatesDisclaimer1780235904000 } from './1780235904000-SeedCommunityTemplatesDisclaimer.js';
 import { AddMissingPermissionEnumValues1780235905000 } from './1780235905000-AddMissingPermissionEnumValues.js';
+import { CreateTemplateInstalls1780235906000 } from './1780235906000-CreateTemplateInstalls.js';
 import { TierOrgConfigs1780236000000 } from './1780236000000-TierOrgConfigs.js';
 
 /**
@@ -97,5 +98,6 @@ export const MIGRATIONS = [
   CommunityTemplates1780235903000,
   SeedCommunityTemplatesDisclaimer1780235904000,
   AddMissingPermissionEnumValues1780235905000,
+  CreateTemplateInstalls1780235906000,
   TierOrgConfigs1780236000000,
 ];

@@ -94,24 +94,28 @@ type MockEntityManager = EntityManager & {
 };
 
 /**
- * Chainable mock for `dataSource.createQueryBuilder()` — the FlowService
- * community-install-counter path (`recordCommunityInstall`) calls this
- * directly on the DataSource (NOT via `getRepository(Template)`), distinct
- * from the `getRepository(Flow).createQueryBuilder()` chain `deleteFlow` uses
- * (see `makeDeleteDataSource` below). Defaults to `{ affected: 0 }` — i.e. "no
- * LIVE community row matched" — so every pre-existing `create()` test that
- * happens to pass a `basedOnTemplateId` (a plain placeholder UUID, not a real
- * community template) no-ops cleanly instead of emitting an unexpected
- * `template.installed` event or a real TypeError caught by the best-effort
- * try/catch.
+ * Chainable mock for the EntityManager QueryBuilder the FlowService
+ * community-install-counter path (`recordCommunityInstall`) runs inside its
+ * transaction. It backs BOTH chains the SUT calls on `em.createQueryBuilder()`:
+ * the per-org claim `.insert().into().values().orIgnore().execute()` and the
+ * counter `.comment().update().set().where().execute()`. `execute()` defaults
+ * to `{ identifiers: [], affected: 0 }` — i.e. a conflicting/empty claim — so a
+ * test that doesn't opt in never counts an install. The LIVE-community gate is
+ * a SEPARATE `em.getRepository(Template).findOne` (see `templateRepo`), which
+ * defaults to `null`, so every pre-existing `create()` test passing a
+ * placeholder `basedOnTemplateId` no-ops cleanly (no claim, no event, no throw).
  */
-function makeInstallCounterQb(affected = 0) {
+function makeInstallCounterQb() {
   const qb: Record<string, jest.Mock> = {
     comment: jest.fn(),
+    insert: jest.fn(),
+    into: jest.fn(),
+    values: jest.fn(),
+    orIgnore: jest.fn(),
     update: jest.fn(),
     set: jest.fn(),
     where: jest.fn(),
-    execute: jest.fn().mockResolvedValue({ affected }),
+    execute: jest.fn().mockResolvedValue({ identifiers: [], affected: 0 }),
   };
   for (const key of Object.keys(qb)) {
     if (key !== 'execute') qb[key].mockReturnValue(qb);
@@ -130,6 +134,8 @@ function makeDataSource(savedEntity: Flow): {
    * "Collaborator mocks" note on the `build()` helper below).
    */
   installQb: Record<string, jest.Mock>;
+  /** The `em.getRepository(Template)` stub — its `findOne` gates the LIVE-community check. */
+  templateRepo: { findOne: jest.Mock };
 } {
   const em = {
     save: jest.fn().mockResolvedValue(savedEntity),
@@ -142,14 +148,20 @@ function makeDataSource(savedEntity: Flow): {
     create: jest.fn().mockImplementation((_cls: unknown, data: unknown) => data),
   } as unknown as MockEntityManager;
 
-  const installQb = makeInstallCounterQb(0);
+  const installQb = makeInstallCounterQb();
+  // The LIVE-community gate: recordCommunityInstall does em.getRepository(Template)
+  // .findOne(...). Default null = "not a LIVE community template" → no-op.
+  const templateRepo = { findOne: jest.fn().mockResolvedValue(null) };
+  (em as unknown as { getRepository: jest.Mock }).getRepository = jest.fn().mockReturnValue(templateRepo);
+  (em as unknown as { createQueryBuilder: jest.Mock }).createQueryBuilder = jest.fn().mockReturnValue(installQb);
+
   const dataSource = {
     transaction: jest.fn().mockImplementation((fn: (em: EntityManager) => Promise<unknown>) => fn(em)),
     getRepository: jest.fn(),
     createQueryBuilder: jest.fn().mockReturnValue(installQb),
   } as unknown as DataSource;
 
-  return { dataSource, em, installQb };
+  return { dataSource, em, installQb, templateRepo };
 }
 
 /**
@@ -171,7 +183,7 @@ function makeDeleteDataSource(affected: number): { dataSource: DataSource; em: M
 }
 
 function build(savedEntity: Flow, draftVersion?: FlowVersion) {
-  const { dataSource, em, installQb } = makeDataSource(savedEntity);
+  const { dataSource, em, installQb, templateRepo } = makeDataSource(savedEntity);
   // getOwningOrgId() reads org via a QueryBuilder (so it can carry the
   // `@cross-org:` comment that opts out of the MissingOrgFilter guard). Expose a
   // chainable QB whose getRawOne resolves to the saved flow's org by default.
@@ -230,7 +242,7 @@ function build(savedEntity: Flow, draftVersion?: FlowVersion) {
     staticNeedValidation as unknown as StaticNeedValidationService,
   );
 
-  return { sut, dataSource, em, flowReadRepo, versionRead, owningOrgQb, events, validator, flowVersionService, triggerSync, staticNeedValidation, installQb };
+  return { sut, dataSource, em, flowReadRepo, versionRead, owningOrgQb, events, validator, flowVersionService, triggerSync, staticNeedValidation, installQb, templateRepo };
 }
 
 // ─── FlowService.create ───────────────────────────────────────────────────────
@@ -290,29 +302,47 @@ describe('FlowService.create', () => {
 // ─── FlowService.create — community install counter (community-templates Task 7) ──
 
 describe('FlowService.create — community install counter', () => {
-  it('basedOnTemplateId pointing at a LIVE community template → UPDATE installCount+1 executed + template.installed emitted', async () => {
+  it('first install by an org of a LIVE community template → claim + installCount+1 + template.installed emitted', async () => {
     const flow = buildFlow({ basedOnTemplateId: TEMPLATE_ID });
-    const { sut, dataSource, events } = build(flow);
-    const qb = makeInstallCounterQb(1);
-    (dataSource.createQueryBuilder as jest.Mock).mockReturnValue(qb);
+    const { sut, installQb, templateRepo, events } = build(flow);
+    templateRepo.findOne.mockResolvedValue({ templateId: TEMPLATE_ID }); // LIVE community row
+    // claim insert → fresh row (identifiers non-empty); then counter update.
+    installQb.execute
+      .mockResolvedValueOnce({ identifiers: [{ installId: 'inst-1' }] })
+      .mockResolvedValueOnce({ affected: 1 });
 
     await sut.create(ORG, { name: 'Test', basedOnTemplateId: TEMPLATE_ID }, ACTOR);
 
-    expect(qb.comment).toHaveBeenCalledWith(expect.stringContaining('@cross-org:'));
-    expect(qb.update).toHaveBeenCalledWith(Template);
-    expect(qb.set).toHaveBeenCalledTimes(1);
-    const setArg = (qb.set.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
+    // LIVE-community gate ran with the scope+reviewStatus predicate.
+    expect(templateRepo.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ templateId: TEMPLATE_ID, scope: 'COMMUNITY', reviewStatus: 'LIVE' }) }),
+    );
+    // per-org claim + counter increment both issued.
+    expect(installQb.orIgnore).toHaveBeenCalled();
+    expect(installQb.update).toHaveBeenCalledWith(Template);
+    const setArg = (installQb.set.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
     expect(typeof setArg.installCount).toBe('function');
-    expect(qb.where).toHaveBeenCalledWith(expect.stringContaining('"scope" = \'COMMUNITY\''), { templateId: TEMPLATE_ID });
+    expect(installQb.where).toHaveBeenCalledWith(expect.stringContaining('"scope" = \'COMMUNITY\''), { templateId: TEMPLATE_ID });
     expect(events.sendMessage).toHaveBeenCalledWith('template.installed', { templateId: TEMPLATE_ID, organizationId: ORG });
   });
 
-  it('counter UPDATE throwing does NOT fail the flow create (best-effort, plan decision 8)', async () => {
+  it('a repeat install by the SAME org → orIgnore conflict, no increment, no event (dedupe)', async () => {
     const flow = buildFlow({ basedOnTemplateId: TEMPLATE_ID });
-    const { sut, dataSource, events } = build(flow);
-    const qb = makeInstallCounterQb(0);
-    qb.execute.mockRejectedValue(new Error('db exploded'));
-    (dataSource.createQueryBuilder as jest.Mock).mockReturnValue(qb);
+    const { sut, installQb, templateRepo, events } = build(flow);
+    templateRepo.findOne.mockResolvedValue({ templateId: TEMPLATE_ID }); // LIVE community row
+    installQb.execute.mockResolvedValueOnce({ identifiers: [] }); // claim ignored — org already installed
+
+    await sut.create(ORG, { name: 'Test', basedOnTemplateId: TEMPLATE_ID }, ACTOR);
+
+    expect(installQb.orIgnore).toHaveBeenCalled();
+    expect(installQb.update).not.toHaveBeenCalled(); // no second (counter) execute
+    expect(events.sendMessage).not.toHaveBeenCalledWith('template.installed', expect.anything());
+  });
+
+  it('counter txn throwing does NOT fail the flow create (best-effort, plan decision 8)', async () => {
+    const flow = buildFlow({ basedOnTemplateId: TEMPLATE_ID });
+    const { sut, templateRepo, events } = build(flow);
+    templateRepo.findOne.mockRejectedValue(new Error('db exploded'));
 
     const result = await sut.create(ORG, { name: 'Test', basedOnTemplateId: TEMPLATE_ID }, ACTOR);
 
@@ -320,15 +350,15 @@ describe('FlowService.create — community install counter', () => {
     expect(events.sendMessage).not.toHaveBeenCalledWith('template.installed', expect.anything());
   });
 
-  it('non-community (or unreviewed) basedOnTemplateId — UPDATE matches zero rows → no increment event', async () => {
+  it('non-community (or unreviewed) basedOnTemplateId — LIVE-community gate misses → no claim, no event', async () => {
     const flow = buildFlow({ basedOnTemplateId: TEMPLATE_ID });
-    const { sut, dataSource, events } = build(flow);
-    const qb = makeInstallCounterQb(0); // WHERE scope=COMMUNITY AND reviewStatus=LIVE matched nothing
-    (dataSource.createQueryBuilder as jest.Mock).mockReturnValue(qb);
+    const { sut, installQb, templateRepo, events } = build(flow);
+    templateRepo.findOne.mockResolvedValue(null); // not a LIVE community template
 
     await sut.create(ORG, { name: 'Test', basedOnTemplateId: TEMPLATE_ID }, ACTOR);
 
-    expect(qb.execute).toHaveBeenCalled();
+    expect(templateRepo.findOne).toHaveBeenCalled();
+    expect(installQb.orIgnore).not.toHaveBeenCalled(); // never even claimed a slot
     expect(events.sendMessage).not.toHaveBeenCalledWith('template.installed', expect.anything());
   });
 
