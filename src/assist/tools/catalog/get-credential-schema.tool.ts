@@ -23,6 +23,7 @@ const Field = z.object({
 const Schema = z.object({
   vendor: z.string(),
   testable: z.boolean(),
+  helpUrl: z.string().optional(),
   fields: z.array(Field),
 });
 
@@ -39,6 +40,7 @@ interface ConnectorRegistryServiceLike {
   getSchema(vendor: string): {
     vendor: string;
     testable: boolean;
+    helpUrl?: string;
     fields: Array<{
       key: string;
       displayName: string;
@@ -53,7 +55,7 @@ interface ConnectorRegistryServiceLike {
 export const getCredentialSchemaTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
   name: AssistToolNameENUM.GET_CREDENTIAL_SCHEMA,
   description:
-    'Return the credential field schema (which keys, which types, which are required) the named vendor expects. Call this BEFORE asking the user for credentials via request_user_input so you know exactly which fields to collect, then pass the collected values to test_credentials and finally to create_connector_instance.',
+    'Return the credential field schema (which keys, which types, which are required) the named vendor expects. Call this BEFORE asking the user for credentials via request_user_input so you know exactly which fields to collect, then pass the collected values to test_credentials and finally to create_connector_instance. The response may include a helpUrl — a setup guide the user can open; see the credential→connection flow rules.',
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: true,
@@ -71,6 +73,7 @@ export const getCredentialSchemaTool: AssistToolDefinition<z.infer<typeof Input>
         return {
           vendor: schema.vendor,
           testable: schema.testable,
+          helpUrl: schema.helpUrl,
           fields: schema.fields.map((f) => ({
             key: f.key,
             displayName: f.displayName,

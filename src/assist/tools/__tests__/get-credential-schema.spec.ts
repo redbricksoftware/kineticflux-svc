@@ -32,6 +32,7 @@ function buildCtx(getSchemaMock: jest.Mock, orgId = 'org-abc'): AssistToolContex
 const adpSchema = {
   vendor: 'adp',
   testable: true,
+  helpUrl: '/manual/credentials/adp.html',
   fields: [
     { key: 'clientId', displayName: 'Client ID', type: 'text' as const, required: true },
     { key: 'clientSecret', displayName: 'Client Secret', type: 'password' as const, required: true, info: 'Treat as a password' },
@@ -65,6 +66,13 @@ describe('get_credential_schema', () => {
     expect(result.error).toBe(true);
     expect(result.code).toBe('UNKNOWN_VENDOR');
     expect(result.message).toContain('bogus');
+  });
+
+  it('forwards the schema-level helpUrl to the model', async () => {
+    const getSchema = jest.fn().mockReturnValue(adpSchema);
+    const ctx = buildCtx(getSchema);
+    const result = (await getCredentialSchemaTool.handler({ vendor: 'adp' }, ctx)) as { helpUrl?: string };
+    expect(result.helpUrl).toBe('/manual/credentials/adp.html');
   });
 
   it('rejects unknown extra keys (strict mode)', async () => {
