@@ -32,10 +32,18 @@ export class InternalRunOwnerController {
   @Get(':flowRunId/owner')
   @ApiOperation({ summary: 'Returns the organizationId that owns a flow run (sse-gateway ownership gate).' })
   async getOwner(@Param('flowRunId', new ParseUUIDPipe()) flowRunId: string): Promise<{ organizationId: string }> {
-    const row = await this.runsRepo.findOne({
-      where: { flowRunId },
-      select: { organizationId: true },
-    });
+    // Cross-org by design: the sse-gateway has no org context of its own — it
+    // calls this endpoint to RESOLVE the owning org from flowRunId, then
+    // compares it against the org in the SSE URL. The `@cross-org:` marker
+    // opts this QueryBuilder out of the dev/CI MissingOrgFilterGuard
+    // (installMissingOrgFilterGuard); findOne() emitted the same unscoped SQL
+    // but the guard only recognizes the marker on QueryBuilder-issued queries.
+    const row = await this.runsRepo
+      .createQueryBuilder('run')
+      .comment('@cross-org: internal run-owner lookup (sse-gateway ownership gate) resolves org from flowRunId; no org context available')
+      .select(['run.flowRunId', 'run.organizationId'])
+      .where('run.flowRunId = :flowRunId', { flowRunId })
+      .getOne();
     if (!row) {
       throw new NotFoundException(`FlowRun ${flowRunId} not found`);
     }

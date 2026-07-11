@@ -6,13 +6,23 @@ import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guar
 
 describe('InternalRunOwnerController', () => {
   let controller: InternalRunOwnerController;
-  let runsRepo: { findOne: jest.Mock };
+  let runsRepo: { createQueryBuilder: jest.Mock };
+  let qb: { comment: jest.Mock; select: jest.Mock; where: jest.Mock; getOne: jest.Mock };
 
   const flowRunId = '33333333-3333-3333-3333-333333333333';
   const organizationId = '11111111-1111-1111-1111-111111111111';
 
   beforeEach(async () => {
-    runsRepo = { findOne: jest.fn() };
+    // Chained QueryBuilder mock (createQueryBuilder().comment().select().where().getOne()) —
+    // mirrors the shape TypeORM's real QueryBuilder exposes and the convention used by
+    // run-artifacts-internal.controller.spec.ts for the same @cross-org PK-lookup pattern.
+    qb = {
+      comment: jest.fn().mockReturnThis(),
+      select: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      getOne: jest.fn(),
+    };
+    runsRepo = { createQueryBuilder: jest.fn().mockReturnValue(qb) };
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       controllers: [InternalRunOwnerController],
@@ -35,23 +45,29 @@ describe('InternalRunOwnerController', () => {
   });
 
   it('returns the organizationId of an existing run', async () => {
-    runsRepo.findOne.mockResolvedValueOnce({ organizationId });
+    qb.getOne.mockResolvedValueOnce({ flowRunId, organizationId });
     await expect(controller.getOwner(flowRunId)).resolves.toEqual({ organizationId });
   });
 
-  it('selects only organization_id, scoped by flowRunId', async () => {
-    runsRepo.findOne.mockResolvedValueOnce({ organizationId });
+  it('selects only flowRunId/organizationId, scoped by flowRunId', async () => {
+    qb.getOne.mockResolvedValueOnce({ flowRunId, organizationId });
     await controller.getOwner(flowRunId);
-    expect(runsRepo.findOne).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { flowRunId },
-        select: { organizationId: true },
-      }),
-    );
+    expect(qb.select).toHaveBeenCalledWith(['run.flowRunId', 'run.organizationId']);
+    expect(qb.where).toHaveBeenCalledWith('run.flowRunId = :flowRunId', { flowRunId });
+  });
+
+  it('carries the @cross-org marker so the query passes the dev/CI MissingOrgFilterGuard', async () => {
+    // installMissingOrgFilterGuard (missing-org-filter.guard.ts) throws
+    // MissingOrgFilterError for any SELECT on flow_runs lacking either an
+    // organizationId predicate or this marker. This is the by-design escape
+    // hatch — regression-proved for real by internalRunOwner.int-spec.ts.
+    qb.getOne.mockResolvedValueOnce({ flowRunId, organizationId });
+    await controller.getOwner(flowRunId);
+    expect(qb.comment).toHaveBeenCalledWith(expect.stringContaining('@cross-org:'));
   });
 
   it('404s when the run does not exist (no org leaked)', async () => {
-    runsRepo.findOne.mockResolvedValueOnce(null);
+    qb.getOne.mockResolvedValueOnce(null);
     await expect(controller.getOwner(flowRunId)).rejects.toMatchObject({ status: 404 });
   });
 });

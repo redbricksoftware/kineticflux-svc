@@ -9,12 +9,22 @@ import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
 describe('InternalRunTerminalController', () => {
   let controller: InternalRunTerminalController;
   let emitter: { sendMessage: jest.Mock };
-  let runsRepo: { findOne: jest.Mock<Promise<unknown>, [{ where?: Record<string, unknown>; relations?: Record<string, unknown> }]> };
+  let runsRepo: { createQueryBuilder: jest.Mock };
+  let qb: { comment: jest.Mock; leftJoinAndSelect: jest.Mock; where: jest.Mock; getOne: jest.Mock };
   let redis: { set: jest.Mock };
 
   beforeEach(async () => {
     emitter = { sendMessage: jest.fn().mockResolvedValue(undefined) };
-    runsRepo = { findOne: jest.fn<Promise<unknown>, [{ where?: Record<string, unknown>; relations?: Record<string, unknown> }]>() };
+    // Chained QueryBuilder mock (createQueryBuilder().comment().leftJoinAndSelect().where().getOne()) —
+    // mirrors the shape TypeORM's real QueryBuilder exposes and the convention used by
+    // run-artifacts-internal.controller.spec.ts for the same @cross-org PK-lookup pattern.
+    qb = {
+      comment: jest.fn().mockReturnThis(),
+      leftJoinAndSelect: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      getOne: jest.fn(),
+    };
+    runsRepo = { createQueryBuilder: jest.fn().mockReturnValue(qb) };
     // Default: SET NX returns 'OK' (marker newly set — proceed with emit)
     redis = { set: jest.fn().mockResolvedValue('OK') };
 
@@ -67,7 +77,7 @@ describe('InternalRunTerminalController', () => {
   }
 
   it('emits run.failed for status FAILED', async () => {
-    runsRepo.findOne.mockResolvedValueOnce(row());
+    qb.getOne.mockResolvedValueOnce(row());
     await controller.postTerminal(flowRunId, body('FAILED'));
     expect(emitter.sendMessage).toHaveBeenCalledWith('run.failed', {
       organizationId,
@@ -80,25 +90,25 @@ describe('InternalRunTerminalController', () => {
   });
 
   it('emits run.completed for status SUCCEEDED', async () => {
-    runsRepo.findOne.mockResolvedValueOnce(row());
+    qb.getOne.mockResolvedValueOnce(row());
     await controller.postTerminal(flowRunId, body('SUCCEEDED'));
     expect(emitter.sendMessage).toHaveBeenCalledWith('run.completed', expect.any(Object));
   });
 
   it('emits run.timed_out for status TIMED_OUT', async () => {
-    runsRepo.findOne.mockResolvedValueOnce(row());
+    qb.getOne.mockResolvedValueOnce(row());
     await controller.postTerminal(flowRunId, body('TIMED_OUT'));
     expect(emitter.sendMessage).toHaveBeenCalledWith('run.timed_out', expect.any(Object));
   });
 
   it('emits run.cancelled for status CANCELLED', async () => {
-    runsRepo.findOne.mockResolvedValueOnce(row());
+    qb.getOne.mockResolvedValueOnce(row());
     await controller.postTerminal(flowRunId, body('CANCELLED'));
     expect(emitter.sendMessage).toHaveBeenCalledWith('run.cancelled', expect.any(Object));
   });
 
   it('returns 404 when the FlowRun does not exist', async () => {
-    runsRepo.findOne.mockResolvedValueOnce(null);
+    qb.getOne.mockResolvedValueOnce(null);
     await expect(controller.postTerminal(flowRunId, body())).rejects.toMatchObject({
       status: 404,
     });
@@ -111,7 +121,7 @@ describe('InternalRunTerminalController', () => {
     // A mismatch surfaces as 404 so a compromised runner cannot use a wrong
     // body org to affect which run is found (previously body org was the predicate).
     const wrongOrgId = 'ffffffff-ffff-ffff-ffff-ffffffffffff';
-    runsRepo.findOne.mockResolvedValueOnce(row()); // returns the row (different org)
+    qb.getOne.mockResolvedValueOnce(row()); // returns the row (different org)
     await expect(
       controller.postTerminal(flowRunId, {
         ...body(),
@@ -123,13 +133,13 @@ describe('InternalRunTerminalController', () => {
 
   it('proceeds normally when body.organizationId matches the row org', async () => {
     // The correct org → lookup succeeds, event fires.
-    runsRepo.findOne.mockResolvedValueOnce(row());
+    qb.getOne.mockResolvedValueOnce(row());
     await controller.postTerminal(flowRunId, body('FAILED'));
     expect(emitter.sendMessage).toHaveBeenCalledWith('run.failed', expect.any(Object));
   });
 
   it('forwards optional fields as null when omitted', async () => {
-    runsRepo.findOne.mockResolvedValueOnce(row({ flow: { flowId, name: null } as unknown as FlowRun['flow'] }));
+    qb.getOne.mockResolvedValueOnce(row({ flow: { flowId, name: null } as unknown as FlowRun['flow'] }));
     await controller.postTerminal(flowRunId, {
       organizationId,
       flowId,
@@ -152,7 +162,7 @@ describe('InternalRunTerminalController', () => {
     // controller MUST resolve flowId and flowName from the DB row.
     const realFlowId = '22222222-2222-2222-2222-222222222222';
     const realFlowName = 'Real Customer Flow';
-    runsRepo.findOne.mockResolvedValueOnce(row({ flowId: realFlowId, flow: { flowId: realFlowId, name: realFlowName } as FlowRun['flow'] }));
+    qb.getOne.mockResolvedValueOnce(row({ flowId: realFlowId, flow: { flowId: realFlowId, name: realFlowName } as FlowRun['flow'] }));
 
     await controller.postTerminal(flowRunId, {
       organizationId,
@@ -172,21 +182,31 @@ describe('InternalRunTerminalController', () => {
     });
   });
 
-  it('uses relations: { flow: true } so flowName joins from Flow.name (audit svc-Vuln-3)', async () => {
-    runsRepo.findOne.mockResolvedValueOnce(row());
+  it('leftJoinAndSelects run.flow so flowName joins from Flow.name (audit svc-Vuln-3)', async () => {
+    qb.getOne.mockResolvedValueOnce(row());
     await controller.postTerminal(flowRunId, body('FAILED'));
-    const findOneArg = runsRepo.findOne.mock.calls[0][0];
     // XC-org-scoping-F2: lookup is by flowRunId ONLY (not organizationId predicate).
-    expect(findOneArg.where).toMatchObject({ flowRunId });
-    expect((findOneArg.where as Record<string, unknown>)['organizationId']).toBeUndefined();
-    expect(findOneArg.relations).toMatchObject({ flow: true });
+    expect(qb.where).toHaveBeenCalledWith('run.flowRunId = :flowRunId', { flowRunId });
+    const [whereClause] = qb.where.mock.calls[0] as [string, Record<string, unknown>];
+    expect(whereClause).not.toContain('organizationId');
+    expect(qb.leftJoinAndSelect).toHaveBeenCalledWith('run.flow', 'flow');
+  });
+
+  it('carries the @cross-org marker so the query passes the dev/CI MissingOrgFilterGuard', async () => {
+    // installMissingOrgFilterGuard (missing-org-filter.guard.ts) throws
+    // MissingOrgFilterError for any SELECT on flow_runs/flows lacking either an
+    // organizationId predicate or this marker. This is the by-design escape
+    // hatch — regression-proved for real by internalRunTerminal.int-spec.ts.
+    qb.getOne.mockResolvedValueOnce(row());
+    await controller.postTerminal(flowRunId, body('FAILED'));
+    expect(qb.comment).toHaveBeenCalledWith(expect.stringContaining('@cross-org:'));
   });
 
   it('reads the terminal row from the PRIMARY writer so a lagging replica does not 404 (M10)', async () => {
     // The repo is bound to the default (writer) token, not 'read'. The runner
     // writes the terminal row then immediately POSTs here; reading from the
     // writer guarantees the just-written row is visible and the event fires.
-    runsRepo.findOne.mockResolvedValueOnce(row());
+    qb.getOne.mockResolvedValueOnce(row());
     await expect(controller.postTerminal(flowRunId, body('FAILED'))).resolves.toBeUndefined();
     expect(emitter.sendMessage).toHaveBeenCalledWith('run.failed', expect.any(Object));
   });
@@ -197,7 +217,7 @@ describe('InternalRunTerminalController', () => {
 
   describe('emit-once idempotency marker', () => {
     it('calls redis.set with the correct marker key and NX semantics', async () => {
-      runsRepo.findOne.mockResolvedValueOnce(row());
+      qb.getOne.mockResolvedValueOnce(row());
       await controller.postTerminal(flowRunId, body('FAILED'));
 
       expect(redis.set).toHaveBeenCalledWith(`kf:run-terminal-emitted:${flowRunId}:FAILED`, '1', 'PX', expect.any(Number), 'NX');
@@ -205,7 +225,7 @@ describe('InternalRunTerminalController', () => {
 
     it('emits the event when redis.set returns OK (marker newly acquired)', async () => {
       redis.set.mockResolvedValueOnce('OK');
-      runsRepo.findOne.mockResolvedValueOnce(row());
+      qb.getOne.mockResolvedValueOnce(row());
 
       await controller.postTerminal(flowRunId, body('FAILED'));
 
@@ -215,7 +235,7 @@ describe('InternalRunTerminalController', () => {
     it('does NOT re-emit when redis.set returns null (marker already present — runner retry)', async () => {
       // SET NX on an existing key returns null (not 'OK').
       redis.set.mockResolvedValueOnce(null);
-      runsRepo.findOne.mockResolvedValueOnce(row());
+      qb.getOne.mockResolvedValueOnce(row());
 
       await controller.postTerminal(flowRunId, body('FAILED'));
 
@@ -224,14 +244,14 @@ describe('InternalRunTerminalController', () => {
 
     it('returns 204 (resolves undefined) even on a duplicate POST', async () => {
       redis.set.mockResolvedValueOnce(null);
-      runsRepo.findOne.mockResolvedValueOnce(row());
+      qb.getOne.mockResolvedValueOnce(row());
 
       await expect(controller.postTerminal(flowRunId, body('FAILED'))).resolves.toBeUndefined();
     });
 
     it('still reads the DB row before checking the marker (404 takes priority over idempotency skip)', async () => {
       // Row not found → should throw 404 before ever touching Redis
-      runsRepo.findOne.mockResolvedValueOnce(null);
+      qb.getOne.mockResolvedValueOnce(null);
 
       await expect(controller.postTerminal(flowRunId, body('FAILED'))).rejects.toMatchObject({ status: 404 });
       // redis.set must NOT have been called — the 404 path exits before the marker
@@ -242,7 +262,7 @@ describe('InternalRunTerminalController', () => {
       // Redis down → SET throws. Must NOT 500; must STILL emit so in-process
       // consumers don't miss a run-completed/failed notification.
       redis.set.mockRejectedValueOnce(new Error('Redis connection refused'));
-      runsRepo.findOne.mockResolvedValueOnce(row());
+      qb.getOne.mockResolvedValueOnce(row());
 
       // Should not throw (not a 500)
       await expect(controller.postTerminal(flowRunId, body('FAILED'))).resolves.toBeUndefined();
@@ -271,7 +291,7 @@ describe('InternalRunTerminalController', () => {
 
     it('two identical (flowRunId, status) terminal POSTs emit the event exactly ONCE', async () => {
       redis.set = statefulSetNx();
-      runsRepo.findOne.mockResolvedValue(row());
+      qb.getOne.mockResolvedValue(row());
 
       // Simulate the runner retrying the SAME terminal POST twice.
       await controller.postTerminal(flowRunId, body('FAILED'));
@@ -286,7 +306,7 @@ describe('InternalRunTerminalController', () => {
 
     it('a genuinely different terminal status for the same run is NOT suppressed (distinct marker key)', async () => {
       redis.set = statefulSetNx();
-      runsRepo.findOne.mockResolvedValue(row());
+      qb.getOne.mockResolvedValue(row());
 
       // run-recovered flow: a FAILED terminal already emitted, then a later
       // SUCCEEDED terminal for the same run id must STILL emit (different key).

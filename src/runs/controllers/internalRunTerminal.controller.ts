@@ -61,10 +61,21 @@ export class InternalRunTerminalController {
     // Resolve flowId and flowName from the DB row (not from the request body)
     // to prevent attacker-controlled values from reaching the event payload
     // (same DB-row-of-truth pattern as run-artifacts-internal.controller.ts).
-    const row = await this.runsRepo.findOne({
-      where: { flowRunId },
-      relations: { flow: true },
-    });
+    // Cross-org by design (see comment above): resolved by flowRunId ALONE.
+    // The `@cross-org:` marker opts this QueryBuilder out of the dev/CI
+    // MissingOrgFilterGuard (installMissingOrgFilterGuard) — findOne() with no
+    // organizationId predicate emits the exact same unscoped SQL, but the guard
+    // only recognizes the marker on QueryBuilder-issued queries, not findOne().
+    // createQueryBuilder().getOne() applies the same automatic
+    // `deletedDate IS NULL` filtering (main alias + leftJoinAndSelect-ed
+    // relations) that findOne()/relations:{flow:true} does, so soft-delete
+    // semantics are unchanged.
+    const row = await this.runsRepo
+      .createQueryBuilder('run')
+      .comment('@cross-org: internal runner terminal bridge — run resolved by PK per XC-org-scoping-F2; org cross-checked against row after fetch')
+      .leftJoinAndSelect('run.flow', 'flow')
+      .where('run.flowRunId = :flowRunId', { flowRunId })
+      .getOne();
     if (row && body.organizationId && row.organizationId !== body.organizationId) {
       // Log the mismatch server-side for diagnosability, but return 404 to the
       // caller — same "merge cross-org and not-found into a single opaque error"

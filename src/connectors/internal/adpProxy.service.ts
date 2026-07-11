@@ -310,9 +310,16 @@ export class AdpProxyService {
     assertSafePath(spec.path);
 
     // ── 3. Derive org from the run (G2 IDOR pattern) ─────────────────────────
+    // Cross-org by design: this is the bootstrap lookup that DISCOVERS the
+    // run's org from flowRunId — mirrors the identical bootstrap pattern in
+    // connectorInstanceInternal.resolveCredentialsEnvelopeForRun and
+    // orgVault.resolveSecretsForRun. The `@cross-org:` marker opts this query
+    // out of the dev/CI MissingOrgFilterGuard; without it every ADP proxy
+    // request 500s in dev/staging.
     const run = await this.flowRunRead.findOne({
       where: { flowRunId },
       select: { flowRunId: true, organizationId: true },
+      comment: '@cross-org: bootstrap lookup of org from runId (adp-request)',
     });
     if (!run) {
       throw new NotFoundException(`Run ${flowRunId} not found`);

@@ -50,18 +50,33 @@ export class ConversationInternalController {
   // ── Private org-resolution helpers ──────────────────────────────────────────
 
   private async orgFromRun(flowRunId: string): Promise<{ organizationId: string; flowId: string }> {
+    // Cross-org by design: this is the bootstrap lookup that DISCOVERS the
+    // run's org from flowRunId (see class doc above). The `@cross-org:`
+    // marker opts this query out of the dev/CI MissingOrgFilterGuard — mirrors
+    // the identical bootstrap pattern in orgVault.resolveSecretsForRun and
+    // connectorInstanceInternal.resolveCredentialsEnvelopeForRun. Without it,
+    // the guard throws in dev/staging and every conversation window/append/
+    // summary call 500s.
     const run = await this.runsRead.findOne({
       where: { flowRunId },
       select: { flowRunId: true, organizationId: true, flowId: true },
+      comment: '@cross-org: bootstrap lookup of org from runId (conversation-internal orgFromRun)',
     });
     if (!run) throw new NotFoundException('run_not_found');
     return { organizationId: run.organizationId, flowId: run.flowId };
   }
 
   private async orgFromConversation(conversationId: string): Promise<string> {
+    // Cross-org by design: same bootstrap shape as orgFromRun above — the org
+    // is not yet known when this runs (summary() cross-checks it against
+    // orgFromRun's result immediately after). `conversations` is not currently
+    // in the guard's TENANT_SCOPED_TABLES list, so this marker is inert today,
+    // but it documents the same by-design cross-org lookup and keeps this call
+    // site correct if that list is ever extended to cover it.
     const convo = await this.convoRead.findOne({
       where: { conversationId },
       select: { conversationId: true, organizationId: true },
+      comment: '@cross-org: bootstrap lookup of org from conversationId (conversation-internal orgFromConversation)',
     });
     if (!convo) throw new NotFoundException('conversation_not_found');
     return convo.organizationId;
