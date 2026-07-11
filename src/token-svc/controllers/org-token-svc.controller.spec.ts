@@ -296,6 +296,16 @@ describe('OrgTokenSvcController', () => {
       await expect(controller.usage(ORG, '2026-06-01T00:00:00.000')).rejects.toBeInstanceOf(BadRequestException);
       expect(clientMock.adminGet).not.toHaveBeenCalled();
     });
+
+    // SEC-B-04 (security review, Flux B Task 21): this org-facing proxy must
+    // ALWAYS request KF-tier identity masking from token-svc — the raw usage
+    // list's modelId otherwise lets any FLOW_READ org member reconstruct the
+    // served provider/model via the public catalog (modelId → slug → provider).
+    it('always requests maskTierServed=true from token-svc', async () => {
+      clientMock.adminGet.mockResolvedValueOnce({ items: [] });
+      await controller.usage(ORG);
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/usage`, expect.objectContaining({ maskTierServed: true }));
+    });
   });
 
   // ─── GET usage.csv (streaming export) ───────────────────────────────────────

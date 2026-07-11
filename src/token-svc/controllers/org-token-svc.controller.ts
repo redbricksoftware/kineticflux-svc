@@ -133,7 +133,11 @@ export class OrgTokenSvcController {
     if (from) assertIsoDate(from, 'from');
     if (to) assertIsoDate(to, 'to');
     await this.assertOrgKnown(orgId);
-    return this.client.adminGet(`/v1/admin/organizations/${orgId}/usage`, { from, to, cursor });
+    // SEC-B-04 (security review, Flux B Task 21): this org-facing proxy ALWAYS
+    // requests KF-tier identity masking — the raw modelId otherwise lets any
+    // FLOW_READ org member reconstruct served identity via the public catalog
+    // (modelId → slug → provider). Same enforcement point as breakdown/usage.csv.
+    return this.client.adminGet(`/v1/admin/organizations/${orgId}/usage`, { from, to, cursor, maskTierServed: true });
   }
 
   /**
