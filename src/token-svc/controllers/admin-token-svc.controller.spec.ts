@@ -23,6 +23,9 @@ import { TierKeyENUM } from '@kineticflux/shared-dto/enums/tierKey.enum';
 import type { TierCreditRateDTO, PublishTierRateResponseDTO } from '@kineticflux/shared-dto/credit/tierCreditRate.dto';
 import type { MarginReadoutDTO } from '@kineticflux/shared-dto/credit/marginReadout.dto';
 import type { CreditReconciliationRowDTO } from '@kineticflux/shared-dto/credit/creditReconciliation.dto';
+import { PlanKeyENUM } from '@kineticflux/shared-dto/enums/planKey.enum';
+import type { SetEnterpriseTermsDTO } from '@kineticflux/shared-dto/billing/enterpriseTerms.dto';
+import type { MintPromoCodeDTO } from '@kineticflux/shared-dto/billing/promoCode.dto';
 
 describe('AdminTokenSvcController — catalog routes', () => {
   let controller: AdminTokenSvcController;
@@ -405,6 +408,99 @@ describe('AdminTokenSvcController — catalog routes', () => {
       const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
       const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.creditReconciliation);
       expect(perms).toEqual([PermissionENUM.FLUX_PRICING_VIEW]);
+    });
+  });
+
+  // ─── Task 7 (Flux Credit C): billing platform-admin proxy ──────────────────
+
+  describe('GET billing/plans', () => {
+    it('proxies to /v1/admin/billing/plans', async () => {
+      const envelope = { items: [{ key: PlanKeyENUM.TEAM }, { key: PlanKeyENUM.ENTERPRISE }] };
+      clientMock.adminGet.mockResolvedValueOnce(envelope);
+
+      const result = await controller.billingPlans();
+
+      expect(result).toBe(envelope);
+      expect(clientMock.adminGet).toHaveBeenCalledWith('/v1/admin/billing/plans');
+    });
+
+    it('is decorated with PLATFORM_ADMIN permission', () => {
+      const reflector = new Reflector();
+      const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.billingPlans);
+      expect(perms).toEqual([PermissionENUM.PLATFORM_ADMIN]);
+    });
+  });
+
+  describe('PATCH billing/plans/:key', () => {
+    it('proxies the body to /v1/admin/billing/plans/:key and emits an event', async () => {
+      const updated = { key: PlanKeyENUM.TEAM, active: false };
+      clientMock.adminPatch.mockResolvedValueOnce(updated);
+
+      const result = await controller.updateBillingPlan(PlanKeyENUM.TEAM, { active: false });
+
+      expect(result).toBe(updated);
+      expect(clientMock.adminPatch).toHaveBeenCalledWith('/v1/admin/billing/plans/TEAM', { active: false });
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.billing_plan.updated', { key: PlanKeyENUM.TEAM });
+    });
+
+    it('is decorated with PLATFORM_ADMIN permission', () => {
+      const reflector = new Reflector();
+      const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.updateBillingPlan);
+      expect(perms).toEqual([PermissionENUM.PLATFORM_ADMIN]);
+    });
+  });
+
+  describe('PUT billing/organizations/:orgId/enterprise-terms', () => {
+    const orgId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    const body: SetEnterpriseTermsDTO = {
+      allotmentCredits: '1000000',
+      billingPeriod: 'ANNUALLY',
+      billingMode: 'PREPAID',
+      overageCapCredits: null,
+      negotiatedOverageRateMicroCents: null,
+      rolloverPercent: 10,
+      thresholdPercents: [80, 100],
+    };
+
+    it('proxies the body to /v1/admin/billing/organizations/:orgId/enterprise-terms and emits an event', async () => {
+      const updated = { ...body };
+      clientMock.adminPut.mockResolvedValueOnce(updated);
+
+      const result = await controller.setEnterpriseTerms(orgId, body);
+
+      expect(result).toBe(updated);
+      expect(clientMock.adminPut).toHaveBeenCalledWith(`/v1/admin/billing/organizations/${orgId}/enterprise-terms`, body);
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.enterprise_terms.updated', { orgId });
+    });
+
+    it('is decorated with PLATFORM_ADMIN permission', () => {
+      const reflector = new Reflector();
+      const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.setEnterpriseTerms);
+      expect(perms).toEqual([PermissionENUM.PLATFORM_ADMIN]);
+    });
+  });
+
+  describe('POST billing/promo-codes', () => {
+    it('proxies the body to /v1/admin/billing/promo-codes and emits an event carrying the code', async () => {
+      const body: MintPromoCodeDTO = { percentOff: 20, code: 'LAUNCH20' };
+      const created = { id: 'promo_1', code: 'LAUNCH20', couponId: 'coupon_1', active: true };
+      clientMock.adminPost.mockResolvedValueOnce(created);
+
+      const result = await controller.mintPromoCode(body);
+
+      expect(result).toBe(created);
+      expect(clientMock.adminPost).toHaveBeenCalledWith('/v1/admin/billing/promo-codes', body);
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.promo_code.minted', { code: 'LAUNCH20' });
+    });
+
+    it('is decorated with PLATFORM_ADMIN permission', () => {
+      const reflector = new Reflector();
+      const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.mintPromoCode);
+      expect(perms).toEqual([PermissionENUM.PLATFORM_ADMIN]);
     });
   });
 });

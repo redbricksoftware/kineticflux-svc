@@ -19,6 +19,10 @@ import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditC
 import { BillingModeENUM } from '@kineticflux/shared-dto/enums/billingMode.enum';
 import type { CreditRateCardDTO } from '@kineticflux/shared-dto/credit/creditRateCard.dto';
 import { TierKeyENUM } from '@kineticflux/shared-dto/enums/tierKey.enum';
+import type { SubscriptionDTO } from '@kineticflux/shared-dto/billing/subscription.dto';
+import type { InvoiceListDTO } from '@kineticflux/shared-dto/billing/invoiceSummary.dto';
+import type { CheckoutSessionDTO } from '@kineticflux/shared-dto/billing/checkoutSession.dto';
+import type { PortalSessionDTO } from '@kineticflux/shared-dto/billing/portalSession.dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import type { UpdateOrgBudgetConfigDTO } from '../dto/index.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
@@ -503,6 +507,187 @@ describe('OrgTokenSvcController', () => {
       const proto = OrgTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
       const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.creditRateCard);
       expect(perms).toEqual([PermissionENUM.FLOW_READ]);
+    });
+  });
+
+  // ─── Task 7 (Flux Credit C): billing self-serve proxy ───────────────────────
+
+  describe('GET billing/subscription', () => {
+    it('proxies to /v1/organizations/:orgId/billing/subscription after assertOrgKnown', async () => {
+      const sub = { planKey: 'TEAM', status: 'ACTIVE' } as unknown as SubscriptionDTO;
+      clientMock.adminGet.mockResolvedValueOnce(sub);
+
+      const result = await controller.billingSubscription(ORG);
+
+      expect(result).toBe(sub);
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/organizations/${ORG}/billing/subscription`);
+      expect(resolverMock.verifyOrgKnown).toHaveBeenCalledWith(ORG);
+    });
+
+    it('is decorated with BILLING_MANAGE permission', () => {
+      const reflector = new Reflector();
+      const proto = OrgTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.billingSubscription);
+      expect(perms).toEqual([PermissionENUM.BILLING_MANAGE]);
+    });
+  });
+
+  describe('GET billing/invoices', () => {
+    it('forwards cursor/limit as query params to the correct upstream path', async () => {
+      const envelope: InvoiceListDTO = { items: [], nextCursor: null };
+      clientMock.adminGet.mockResolvedValueOnce(envelope);
+
+      await controller.billingInvoices(ORG, 'cur1', '10');
+
+      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/organizations/${ORG}/billing/invoices`, { cursor: 'cur1', limit: '10' });
+    });
+
+    it('calls assertOrgKnown before proxying', async () => {
+      clientMock.adminGet.mockResolvedValueOnce({ items: [], nextCursor: null });
+      await controller.billingInvoices(ORG);
+      expect(resolverMock.verifyOrgKnown).toHaveBeenCalledWith(ORG);
+    });
+
+    it('is decorated with BILLING_MANAGE permission', () => {
+      const reflector = new Reflector();
+      const proto = OrgTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.billingInvoices);
+      expect(perms).toEqual([PermissionENUM.BILLING_MANAGE]);
+    });
+  });
+
+  describe('POST billing/top-up-session', () => {
+    const body = { successUrl: 'https://app.example.com/billing?success=1', cancelUrl: 'https://app.example.com/billing?canceled=1' };
+
+    it('forwards the body to the correct upstream path with no Idempotency-Key when absent', async () => {
+      const session: CheckoutSessionDTO = { url: 'https://checkout.stripe.com/session/abc' };
+      clientMock.adminPost.mockResolvedValueOnce(session);
+
+      const result = await controller.billingTopUp(ORG, body, undefined);
+
+      expect(result).toBe(session);
+      expect(clientMock.adminPost).toHaveBeenCalledWith(`/v1/organizations/${ORG}/billing/top-up-session`, body, undefined, undefined, undefined);
+    });
+
+    it('forwards a caller-supplied Idempotency-Key verbatim as an extra header', async () => {
+      clientMock.adminPost.mockResolvedValueOnce({ url: 'https://checkout.stripe.com/session/abc' });
+
+      await controller.billingTopUp(ORG, body, 'client-key-123');
+
+      expect(clientMock.adminPost).toHaveBeenCalledWith(`/v1/organizations/${ORG}/billing/top-up-session`, body, undefined, undefined, { 'Idempotency-Key': 'client-key-123' });
+    });
+
+    it('rejects an empty Idempotency-Key without proxying', async () => {
+      await expect(controller.billingTopUp(ORG, body, '')).rejects.toBeInstanceOf(BadRequestException);
+      expect(clientMock.adminPost).not.toHaveBeenCalled();
+    });
+
+    it('rejects an Idempotency-Key over 255 chars without proxying', async () => {
+      await expect(controller.billingTopUp(ORG, body, 'x'.repeat(256))).rejects.toBeInstanceOf(BadRequestException);
+      expect(clientMock.adminPost).not.toHaveBeenCalled();
+    });
+
+    it('calls assertOrgKnown before proxying', async () => {
+      clientMock.adminPost.mockResolvedValueOnce({ url: 'https://checkout.stripe.com/session/abc' });
+      await controller.billingTopUp(ORG, body, undefined);
+      expect(resolverMock.verifyOrgKnown).toHaveBeenCalledWith(ORG);
+    });
+
+    it('is decorated with BILLING_MANAGE permission', () => {
+      const reflector = new Reflector();
+      const proto = OrgTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.billingTopUp);
+      expect(perms).toEqual([PermissionENUM.BILLING_MANAGE]);
+    });
+  });
+
+  describe('POST billing/subscribe-session', () => {
+    const body = { successUrl: 'https://app.example.com/billing?success=1', cancelUrl: 'https://app.example.com/billing?canceled=1' };
+
+    it('forwards the body to the correct upstream path', async () => {
+      const session: CheckoutSessionDTO = { url: 'https://checkout.stripe.com/session/def' };
+      clientMock.adminPost.mockResolvedValueOnce(session);
+
+      const result = await controller.billingSubscribe(ORG, body, undefined);
+
+      expect(result).toBe(session);
+      expect(clientMock.adminPost).toHaveBeenCalledWith(`/v1/organizations/${ORG}/billing/subscribe-session`, body, undefined, undefined, undefined);
+    });
+
+    it('forwards a caller-supplied Idempotency-Key verbatim as an extra header', async () => {
+      clientMock.adminPost.mockResolvedValueOnce({ url: 'https://checkout.stripe.com/session/def' });
+
+      await controller.billingSubscribe(ORG, body, 'client-key-456');
+
+      expect(clientMock.adminPost).toHaveBeenCalledWith(`/v1/organizations/${ORG}/billing/subscribe-session`, body, undefined, undefined, { 'Idempotency-Key': 'client-key-456' });
+    });
+
+    it('rejects an invalid Idempotency-Key without proxying', async () => {
+      await expect(controller.billingSubscribe(ORG, body, '')).rejects.toBeInstanceOf(BadRequestException);
+      expect(clientMock.adminPost).not.toHaveBeenCalled();
+    });
+
+    it('calls assertOrgKnown before proxying', async () => {
+      clientMock.adminPost.mockResolvedValueOnce({ url: 'https://checkout.stripe.com/session/def' });
+      await controller.billingSubscribe(ORG, body, undefined);
+      expect(resolverMock.verifyOrgKnown).toHaveBeenCalledWith(ORG);
+    });
+
+    it('is decorated with BILLING_MANAGE permission', () => {
+      const reflector = new Reflector();
+      const proto = OrgTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.billingSubscribe);
+      expect(perms).toEqual([PermissionENUM.BILLING_MANAGE]);
+    });
+  });
+
+  describe('POST billing/portal-session', () => {
+    it('forwards the body to the correct upstream path (no Idempotency-Key support)', async () => {
+      const body = { returnUrl: 'https://app.example.com/billing' };
+      const session: PortalSessionDTO = { url: 'https://billing.stripe.com/session/xyz' };
+      clientMock.adminPost.mockResolvedValueOnce(session);
+
+      const result = await controller.billingPortal(ORG, body);
+
+      expect(result).toBe(session);
+      expect(clientMock.adminPost).toHaveBeenCalledWith(`/v1/organizations/${ORG}/billing/portal-session`, body);
+    });
+
+    it('calls assertOrgKnown before proxying', async () => {
+      clientMock.adminPost.mockResolvedValueOnce({ url: 'https://billing.stripe.com/session/xyz' });
+      await controller.billingPortal(ORG, { returnUrl: 'https://app.example.com/billing' });
+      expect(resolverMock.verifyOrgKnown).toHaveBeenCalledWith(ORG);
+    });
+
+    it('is decorated with BILLING_MANAGE permission', () => {
+      const reflector = new Reflector();
+      const proto = OrgTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.billingPortal);
+      expect(perms).toEqual([PermissionENUM.BILLING_MANAGE]);
+    });
+  });
+
+  describe('POST billing/cancel', () => {
+    it('proxies to /v1/organizations/:orgId/billing/cancel and returns the upstream result', async () => {
+      clientMock.adminPost.mockResolvedValueOnce({ canceled: true });
+
+      const result = await controller.billingCancel(ORG);
+
+      expect(result).toEqual({ canceled: true });
+      expect(clientMock.adminPost).toHaveBeenCalledWith(`/v1/organizations/${ORG}/billing/cancel`);
+    });
+
+    it('calls assertOrgKnown before proxying', async () => {
+      clientMock.adminPost.mockResolvedValueOnce({ canceled: true });
+      await controller.billingCancel(ORG);
+      expect(resolverMock.verifyOrgKnown).toHaveBeenCalledWith(ORG);
+    });
+
+    it('is decorated with BILLING_MANAGE permission', () => {
+      const reflector = new Reflector();
+      const proto = OrgTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.billingCancel);
+      expect(perms).toEqual([PermissionENUM.BILLING_MANAGE]);
     });
   });
 });

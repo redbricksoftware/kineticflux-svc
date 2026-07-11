@@ -1,5 +1,5 @@
-import { BadRequestException, Body, Controller, ForbiddenException, Get, HttpCode, Logger, Param, ParseUUIDPipe, Patch, Post, Put, Query, Res, UseGuards } from '@nestjs/common';
-import { ApiBearerAuth, ApiBody, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { BadRequestException, Body, Controller, ForbiddenException, Get, Headers, HttpCode, Logger, Param, ParseUUIDPipe, Patch, Post, Put, Query, Res, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiBody, ApiForbiddenResponse, ApiHeader, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { DailyUsageRollupResponseDTO } from '@kineticflux/shared-dto/cost/usageRollup.dto';
@@ -9,6 +9,10 @@ import { UsageBreakdownDimensionENUM } from '@kineticflux/shared-dto/enums/usage
 import { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
 import { CreditPolicyDTO, UpdateCreditPolicyDTO } from '@kineticflux/shared-dto/token-svc/creditPolicy.dto';
 import { CreditRateCardDTO } from '@kineticflux/shared-dto/credit/creditRateCard.dto';
+import type { SubscriptionDTO } from '@kineticflux/shared-dto/billing/subscription.dto';
+import type { InvoiceListDTO } from '@kineticflux/shared-dto/billing/invoiceSummary.dto';
+import type { CheckoutSessionDTO } from '@kineticflux/shared-dto/billing/checkoutSession.dto';
+import type { PortalSessionDTO } from '@kineticflux/shared-dto/billing/portalSession.dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
@@ -70,6 +74,33 @@ function assertIsoDate(value: string, paramName: string): void {
 function assertDateOrder(from: string, to: string): void {
   if (new Date(from).getTime() >= new Date(to).getTime()) {
     throw new BadRequestException(`from must be before to (got from='${from}', to='${to}')`);
+  }
+}
+
+/**
+ * Flux Credit Core Workstream C, Task 7 — request bodies for the checkout /
+ * portal session mints. No shared-dto request DTO exists for these (only the
+ * response shapes are shared); token-svc's own class-validator DTOs
+ * (`CreateCheckoutSessionDto`/`CreatePortalSessionDto`) do the real URL
+ * validation on the receiving end — this proxy forwards the body unmodified.
+ */
+interface CheckoutSessionRequestBody {
+  successUrl: string;
+  cancelUrl: string;
+}
+interface PortalSessionRequestBody {
+  returnUrl: string;
+}
+
+/**
+ * Loose validation for the optional client-supplied Idempotency-Key header on
+ * the two checkout-minting routes (top-up/subscribe). Threads end-to-end so a
+ * double-click or client retry mints exactly one Stripe Checkout Session
+ * instead of two (T5 finding, folded into T6/T7 as a controller requirement).
+ */
+function assertIdempotencyKey(value: string): void {
+  if (value.length === 0 || value.length > 255) {
+    throw new BadRequestException('Idempotency-Key header must be a non-empty string of at most 255 characters');
   }
 }
 
@@ -348,5 +379,77 @@ export class OrgTokenSvcController {
     // opaque badge-adjacent data, not something a FLOW_READ org member should see.
     // Same enforcement point as the breakdown/usage.csv/usage siblings (SEC-B-01c/-04).
     return this.client.adminGet<CreditRateCardDTO>('/v1/credit/rate-card', { maskTierServed: true });
+  }
+
+  // ─── Task 7 (Flux Credit C): billing self-serve proxy ──────────────────────
+
+  @Get('billing/subscription')
+  @RequirePermissions(PermissionENUM.BILLING_MANAGE)
+  @ApiOperation({ summary: 'Current plan + subscription status for the org' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiOkResponse({ description: 'SubscriptionDTO — planKey/status/period/(Enterprise) terms.' })
+  async billingSubscription(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<SubscriptionDTO> {
+    await this.assertOrgKnown(orgId);
+    return this.client.adminGet<SubscriptionDTO>(`/v1/organizations/${orgId}/billing/subscription`);
+  }
+
+  @Get('billing/invoices')
+  @RequirePermissions(PermissionENUM.BILLING_MANAGE)
+  @ApiOperation({ summary: 'Stripe invoice history for the org' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiQuery({ name: 'cursor', required: false, type: String })
+  @ApiQuery({ name: 'limit', required: false, type: Number })
+  @ApiOkResponse({ description: 'Envelope: { items: InvoiceSummaryDTO[], nextCursor }.' })
+  async billingInvoices(@Param('orgId', ParseUUIDPipe) orgId: string, @Query('cursor') cursor?: string, @Query('limit') limit?: string): Promise<InvoiceListDTO> {
+    await this.assertOrgKnown(orgId);
+    return this.client.adminGet<InvoiceListDTO>(`/v1/organizations/${orgId}/billing/invoices`, { cursor, limit });
+  }
+
+  @Post('billing/top-up-session')
+  @HttpCode(200)
+  @RequirePermissions(PermissionENUM.BILLING_MANAGE)
+  @ApiOperation({ summary: 'Mint a Stripe top-up Checkout redirect URL' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiHeader({ name: 'Idempotency-Key', required: false, description: 'Optional caller-supplied key; forwarded verbatim to token-svc so a retry mints exactly one Checkout Session.' })
+  @ApiOkResponse({ description: 'CheckoutSessionDTO — { url }.' })
+  async billingTopUp(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: CheckoutSessionRequestBody, @Headers('idempotency-key') idempotencyKey?: string): Promise<CheckoutSessionDTO> {
+    if (idempotencyKey !== undefined) assertIdempotencyKey(idempotencyKey);
+    await this.assertOrgKnown(orgId);
+    return this.client.adminPost<CheckoutSessionDTO>(`/v1/organizations/${orgId}/billing/top-up-session`, body, undefined, undefined, idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined);
+  }
+
+  @Post('billing/subscribe-session')
+  @HttpCode(200)
+  @RequirePermissions(PermissionENUM.BILLING_MANAGE)
+  @ApiOperation({ summary: 'Mint a Stripe subscription Checkout redirect URL (Team plan, card-required trial)' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiHeader({ name: 'Idempotency-Key', required: false, description: 'Optional caller-supplied key; forwarded verbatim to token-svc so a retry mints exactly one Checkout Session.' })
+  @ApiOkResponse({ description: 'CheckoutSessionDTO — { url }.' })
+  async billingSubscribe(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: CheckoutSessionRequestBody, @Headers('idempotency-key') idempotencyKey?: string): Promise<CheckoutSessionDTO> {
+    if (idempotencyKey !== undefined) assertIdempotencyKey(idempotencyKey);
+    await this.assertOrgKnown(orgId);
+    return this.client.adminPost<CheckoutSessionDTO>(`/v1/organizations/${orgId}/billing/subscribe-session`, body, undefined, undefined, idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined);
+  }
+
+  @Post('billing/portal-session')
+  @HttpCode(200)
+  @RequirePermissions(PermissionENUM.BILLING_MANAGE)
+  @ApiOperation({ summary: 'Mint a Stripe Customer Portal session (card + invoice self-service)' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiOkResponse({ description: 'PortalSessionDTO — { url }.' })
+  async billingPortal(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: PortalSessionRequestBody): Promise<PortalSessionDTO> {
+    await this.assertOrgKnown(orgId);
+    return this.client.adminPost<PortalSessionDTO>(`/v1/organizations/${orgId}/billing/portal-session`, body);
+  }
+
+  @Post('billing/cancel')
+  @HttpCode(200)
+  @RequirePermissions(PermissionENUM.BILLING_MANAGE)
+  @ApiOperation({ summary: 'Cancel the subscription at period end (no mid-period credit clawback)' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiOkResponse({ description: '{ canceled: true }' })
+  async billingCancel(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<{ canceled: true }> {
+    await this.assertOrgKnown(orgId);
+    return this.client.adminPost<{ canceled: true }>(`/v1/organizations/${orgId}/billing/cancel`);
   }
 }

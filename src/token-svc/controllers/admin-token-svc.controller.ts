@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, Get, HttpCode, HttpStatus, Logger, Param, ParseUUIDPipe, Patch, Post, Put, Query, Res, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, HttpCode, HttpStatus, Logger, Param, ParseEnumPipe, ParseUUIDPipe, Patch, Post, Put, Query, Res, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiBody, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { ConfigService } from '@nestjs/config';
 import { PermissionENUM } from '@kineticflux/shared-dto';
@@ -7,6 +7,9 @@ import { TierCreditRateDTO, PublishTierRateResponseDTO } from '@kineticflux/shar
 import { MarginReadoutDTO } from '@kineticflux/shared-dto/credit/marginReadout.dto';
 import { CreditReconciliationRowDTO } from '@kineticflux/shared-dto/credit/creditReconciliation.dto';
 import { CreditPolicyDTO, UpdateCreditPolicyDTO } from '@kineticflux/shared-dto/token-svc/creditPolicy.dto';
+import { PlanKeyENUM } from '@kineticflux/shared-dto/enums/planKey.enum';
+import type { SetEnterpriseTermsDTO } from '@kineticflux/shared-dto/billing/enterpriseTerms.dto';
+import type { MintPromoCodeDTO } from '@kineticflux/shared-dto/billing/promoCode.dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
@@ -431,5 +434,49 @@ export class AdminTokenSvcController {
     if (from) assertIsoDate(from, 'from');
     if (to) assertIsoDate(to, 'to');
     return this.client.adminGet<CreditReconciliationRowDTO[]>('/v1/admin/credit/reconciliation', { orgId, from, to, groupBy });
+  }
+
+  // ─── Task 7 (Flux Credit C): billing platform-admin proxy ──────────────────
+  // token-svc side (v1/admin/billing/*) is a separate controller from the
+  // org-scoped v1/organizations/:orgId/billing/* one — plan-catalog edits,
+  // Enterprise negotiated terms, and promo minting are all PLATFORM_ADMIN-only.
+
+  @Get('billing/plans')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'List the billing plan catalog (Team/Enterprise)' })
+  async billingPlans(): Promise<unknown> {
+    return this.client.adminGet('/v1/admin/billing/plans');
+  }
+
+  @Patch('billing/plans/:key')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Edit a billing plan catalog entry' })
+  @ApiParam({ name: 'key', enum: PlanKeyENUM })
+  async updateBillingPlan(@Param('key', new ParseEnumPipe(PlanKeyENUM)) key: PlanKeyENUM, @Body() body: Record<string, unknown>): Promise<unknown> {
+    const row = await this.client.adminPatch(`/v1/admin/billing/plans/${key}`, body);
+    this.events.emit('token_svc.billing_plan.updated', { key });
+    return row;
+  }
+
+  @Put('billing/organizations/:orgId/enterprise-terms')
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: "Set an org's Enterprise negotiated billing terms" })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiBody({ description: 'SetEnterpriseTermsDTO' })
+  async setEnterpriseTerms(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: SetEnterpriseTermsDTO): Promise<unknown> {
+    const row = await this.client.adminPut(`/v1/admin/billing/organizations/${orgId}/enterprise-terms`, body);
+    this.events.emit('token_svc.enterprise_terms.updated', { orgId });
+    return row;
+  }
+
+  @Post('billing/promo-codes')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: 'Mint a Stripe promo code (percent-off or amount-off)' })
+  @ApiBody({ description: 'MintPromoCodeDTO' })
+  async mintPromoCode(@Body() body: MintPromoCodeDTO): Promise<unknown> {
+    const row = await this.client.adminPost('/v1/admin/billing/promo-codes', body);
+    this.events.emit('token_svc.promo_code.minted', { code: body.code });
+    return row;
   }
 }

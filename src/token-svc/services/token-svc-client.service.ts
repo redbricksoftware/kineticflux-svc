@@ -105,8 +105,13 @@ export class TokenSvcClientService implements OnModuleDestroy {
   adminGet<T = unknown>(path: string, params?: Record<string, unknown>): Promise<T> {
     return this.run<T>('GET', path, { params, headers: this.adminHeaders() });
   }
-  adminPost<T = unknown>(path: string, body?: unknown, params?: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
-    return this.run<T>('POST', path, { data: body, params, headers: this.adminHeaders(), signal });
+  /**
+   * Flux Credit Core Workstream C, Task 7 — `extraHeaders` threads an
+   * optional caller-supplied header (e.g. `Idempotency-Key`) through to
+   * token-svc verbatim, merged alongside the admin-key header.
+   */
+  adminPost<T = unknown>(path: string, body?: unknown, params?: Record<string, unknown>, signal?: AbortSignal, extraHeaders?: Record<string, string>): Promise<T> {
+    return this.run<T>('POST', path, { data: body, params, headers: this.adminHeaders(extraHeaders), signal });
   }
   adminPatch<T = unknown>(path: string, body?: unknown, params?: Record<string, unknown>): Promise<T> {
     return this.run<T>('PATCH', path, { data: body, params, headers: this.adminHeaders() });
@@ -218,10 +223,10 @@ export class TokenSvcClientService implements OnModuleDestroy {
     }
   }
 
-  private adminHeaders(): Record<string, string> {
+  private adminHeaders(extra?: Record<string, string>): Record<string, string> {
     const key = this.config.get<string>('TOKEN_SVC_ADMIN_KEY');
     if (!key) throw new Error('TOKEN_SVC_ADMIN_KEY is required');
-    return { 'X-Admin-Key': key };
+    return { 'X-Admin-Key': key, ...extra };
   }
 
   private orgHeaders(orgKey: string): Record<string, string> {

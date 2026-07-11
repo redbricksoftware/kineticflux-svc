@@ -225,6 +225,13 @@ const PERMISSION_DEFS: Array<{
     name: 'Manage Org Budget',
     description: "Set the organization's token budget caps (per-period warning + cutoff thresholds) from the org settings page.",
   },
+  // Billing (Stripe self-serve) — Flux Credit Core Workstream C, Task 7. See
+  // 2026-07-05-plans-and-billing-C-implementation.md.
+  {
+    permissionENUM: PermissionENUM.BILLING_MANAGE,
+    name: 'Manage Billing',
+    description: "View the organization's plan/subscription status and invoice history, buy credit top-ups, open the Stripe Customer Portal, and cancel the subscription.",
+  },
   {
     permissionENUM: PermissionENUM.CONSENT_NOTICE_MANAGE,
     name: 'Manage consent notices',
@@ -325,6 +332,7 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.ORG_DEPENDENCY_GRAPH_READ,
     PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN,
     PermissionENUM.ORG_BUDGET_MANAGE,
+    PermissionENUM.BILLING_MANAGE,
     PermissionENUM.PROVIDER_ALLOWLIST_MANAGE,
     PermissionENUM.TIER_MODEL_DISCLOSE,
   ],
@@ -354,6 +362,7 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.ORG_DEPENDENCY_GRAPH_READ,
     PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN,
     PermissionENUM.ORG_BUDGET_MANAGE,
+    PermissionENUM.BILLING_MANAGE,
     PermissionENUM.PROVIDER_ALLOWLIST_MANAGE,
     PermissionENUM.TIER_MODEL_DISCLOSE,
   ],

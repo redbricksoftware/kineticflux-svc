@@ -242,6 +242,29 @@ describe('Flux Credit Core pricing grants (Task 17b)', () => {
   });
 });
 
+// ─── Billing grants — Flux Credit Core Workstream C, Task 7 ─────────────────
+// BILLING_MANAGE mirrors ORG_BUDGET_MANAGE's placement exactly: OWNER + ADMIN
+// only, no auto-grant to MEMBER/OPERATOR/VIEWER, and no direct PLATFORM_ADMIN
+// grant (the platform-admin billing routes are gated on PLATFORM_ADMIN
+// itself, not this org-scoped permission). SUPER_ADMIN gets it via the
+// Object.values(PermissionENUM) wildcard (not in PLATFORM_EXCLUDED_PERMISSIONS
+// — this is a normal org-admin config permission, not vault/crypto-class).
+describe('Billing grants (Task 7 — Flux Credit C)', () => {
+  it('grants BILLING_MANAGE to OWNER and ADMIN only (mirrors ORG_BUDGET_MANAGE)', async () => {
+    const { rpRows } = await seedAndGetGrants();
+    expect(hasGrant(rpRows, RoleENUM.OWNER, PermissionENUM.BILLING_MANAGE)).toBe(true);
+    expect(hasGrant(rpRows, RoleENUM.ADMIN, PermissionENUM.BILLING_MANAGE)).toBe(true);
+    for (const role of [RoleENUM.MEMBER, RoleENUM.OPERATOR, RoleENUM.VIEWER, RoleENUM.PLATFORM_ADMIN]) {
+      expect(hasGrant(rpRows, role, PermissionENUM.BILLING_MANAGE)).toBe(false);
+    }
+  });
+
+  it('grants BILLING_MANAGE to SUPER_ADMIN via the wildcard', async () => {
+    const { rpRows } = await seedAndGetGrants();
+    expect(hasGrant(rpRows, RoleENUM.SUPER_ADMIN, PermissionENUM.BILLING_MANAGE)).toBe(true);
+  });
+});
+
 describe('RbacSeedService', () => {
   it('seeds the expected permission, role, and grant counts', async () => {
     const roleRepo = buildRepoMock<Role>();
