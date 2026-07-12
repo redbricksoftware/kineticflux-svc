@@ -239,6 +239,52 @@ describe('buildSystemPrompt — dynamic dates in template expressions', () => {
   });
 });
 
+describe('buildSystemPrompt — no native connector: disclose + opt-in generic_http fallback (phase4-prework)', () => {
+  const base = { canvasSummary: '', flowTemplateContext: '', availableTemplates: '' };
+
+  it('instructs disclosing that no native connector exists before offering the generic_http fallback', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/no native connector/i);
+    expect(p).toContain('generic_http');
+    expect(p).toContain('kineticflux.http_request');
+  });
+
+  it('requires proceeding only after user confirmation; forbids both silent auto-build and flat refusal', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/ONLY after the user confirms/i);
+    expect(p).toMatch(/Silently auto-building.*and a flat refusal.*both failures/i);
+  });
+
+  it('mandates collecting the base URL via request_user_input kind text rather than guessing', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/NEVER guess the target base URL/i);
+    expect(p).toMatch(/request_user_input kind: 'text'/);
+    expect(p).toMatch(/tenant-scoped or self-hosted APIs/i);
+  });
+
+  it('requires echoing the composed base URL + endpoints back for confirmation even for well-known public APIs', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/echo the composed base URL/i);
+    expect(p).toMatch(/well-known public API/i);
+  });
+});
+
+describe('buildSystemPrompt — required non-secret fields after connector wiring (phase4-prework)', () => {
+  const base = { canvasSummary: '', flowTemplateContext: '', availableTemplates: '' };
+
+  it('instructs collecting required non-secret fields right after secret collection, via setupNeeded.missingFields', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/setupNeeded\[\]\.missingFields/);
+    expect(p).toMatch(/rather than hard-coding which fields matter per vendor/i);
+  });
+
+  it('uses request_user_input kind text/select for the non-secret fields, generalized beyond SFTP', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/kind: 'text'.*kind: 'select'/);
+    expect(p).toMatch(/remotePath/);
+  });
+});
+
 describe('buildOrgSystemPrompt', () => {
   it('has no canvas section and instructs list_flows-first', () => {
     const p = buildOrgSystemPrompt({});
