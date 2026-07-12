@@ -809,8 +809,15 @@ export class AssistService {
           // Graceful in-stream budget block (preserves the prior SSE UX): emit the
           // error, persist an error block + finalize so the placeholder assistant
           // message isn't left empty/orphaned. No reservation was held. (F7)
-          const errBody = e.getResponse() as { blockedBy?: string };
-          const budgetMsg = `${errBody.blockedBy ?? 'Budget'} cap reached — assistant paused.`;
+          const errBody = e.getResponse() as { blockedBy?: string; message?: string };
+          // F2 review: the raw blockedBy enum reads poorly for BILLING
+          // ("BILLING cap reached — assistant paused."). Prefer the richer
+          // human message BudgetGate already built (e.g. "Subscription
+          // inactive — billing period ended"), falling back to the old
+          // enum-based template only if the exception body carries no message.
+          const budgetMsg = errBody.message
+            ? `${errBody.message} — assistant paused.`
+            : `${errBody.blockedBy ?? 'Budget'} cap reached — assistant paused.`;
           this.stream.emitError(sink, assistantMsg.id, 'BUDGET_EXCEEDED', budgetMsg);
           blocks.push({ kind: 'error', code: 'BUDGET_EXCEEDED', message: budgetMsg });
           // Budget-exceeded path: token counters are 0 at this point (no compaction ran).

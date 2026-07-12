@@ -162,8 +162,11 @@ export class BudgetGate {
    * Flux D Task 8 — credit-denominated counterpart to {@link assertCanProceed}.
    * Read-only (no reservation): races `TokenSvcClientService.creditCheck`
    * against the same 2s timeout and fails open on error/timeout/unconfigured
-   * org. Throws {@link BudgetExceededException} with `blockedBy=CREDITS` only
-   * on an explicit `canProceed=false` verdict from a healthy token-svc.
+   * org. Throws {@link BudgetExceededException} on an explicit `canProceed=false`
+   * verdict from a healthy token-svc, with `blockedBy=CREDITS` for ordinary
+   * credit exhaustion OR `blockedBy=BILLING` (F2) when token-svc's verdict
+   * reports the org's subscription itself is inactive (SUSPENDED, or CANCELED
+   * past currentPeriodEnd) — propagated as-is from `CreditVerdictDTO.blockedBy`.
    */
   async assertCreditsAvailable(orgId: string): Promise<void> {
     const ac = new AbortController();

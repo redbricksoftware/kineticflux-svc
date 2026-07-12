@@ -2263,7 +2263,36 @@ describe('AssistService — sendUserMessage budget gate', () => {
     // The placeholder assistant message is finalized with a BUDGET_EXCEEDED error
     // block — not left empty/orphaned. (F7-budget-orphan)
     const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
-    expect(assistantMsg?.blocks).toEqual([{ kind: 'error', code: 'BUDGET_EXCEEDED', message: 'MONTH cap reached — assistant paused.' }]);
+    // F2 review: the pause copy now prefers the exception's own `message`
+    // field (built by BudgetGate) over the raw blockedBy enum template.
+    expect(assistantMsg?.blocks).toEqual([{ kind: 'error', code: 'BUDGET_EXCEEDED', message: 'Monthly budget cap reached — assistant paused.' }]);
+  });
+
+  // F2 review: blockedBy=BILLING previously rendered "BILLING cap reached —
+  // assistant paused." (the raw enum value). It must now render the richer
+  // human message BudgetGate.assertCreditsAvailable already built.
+  it('(a2) reserve blocked by BILLING → pause copy uses the exception message, not the raw blockedBy enum', async () => {
+    const budgetGate = {
+      reserve: jest.fn().mockRejectedValue(
+        new BudgetExceededException({
+          code: 'BUDGET_EXCEEDED',
+          blockedBy: TokenBudgetBlockerENUM.BILLING,
+          remaining: { day: null, week: null, month: null, year: '0' },
+          cap: { day: null, week: null, month: null, year: '0' },
+          currency: 'CREDITS',
+          message: 'Subscription inactive — billing period ended',
+        }),
+      ),
+    };
+    const svc = buildSvc(budgetGate);
+    const sink = fakeSink();
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink);
+    const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+    // toEqual (not toContain) proves the copy is the human message, not the
+    // old raw-enum template ("BILLING cap reached — assistant paused.").
+    expect(assistantMsg?.blocks).toEqual([
+      { kind: 'error', code: 'BUDGET_EXCEEDED', message: 'Subscription inactive — billing period ended — assistant paused.' },
+    ]);
   });
 
   it('(b) warningTriggered:true → exactly one warning event then proceeds', async () => {
