@@ -52,6 +52,7 @@ import { AddBillingManagePermissionEnumValue1780236010000 } from './178023601000
 import { AddDroppedLlmUsageRecords1780250000000 } from './1780250000000-AddDroppedLlmUsageRecords.js';
 import { AddUsersMustChangePassword1780260000000 } from './1780260000000-AddUsersMustChangePassword.js';
 import { AddSalesforceClientCredentialsAuthType1780270000000 } from './1780270000000-AddSalesforceClientCredentialsAuthType.js';
+import { McpServersAndOauth1780280000000 } from './1780280000000-McpServersAndOauth.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -114,4 +115,5 @@ export const MIGRATIONS = [
   AddDroppedLlmUsageRecords1780250000000,
   AddUsersMustChangePassword1780260000000,
   AddSalesforceClientCredentialsAuthType1780270000000,
+  McpServersAndOauth1780280000000,
 ];

@@ -64,6 +64,12 @@ import { FlowDependencyEdge } from '@kineticflux/shared-dto/dependency-graph/flo
 import { Conversation } from '@kineticflux/shared-dto/conversations/conversation.entity';
 import { ConversationMessage } from '@kineticflux/shared-dto/conversations/conversationMessage.entity';
 import { Notification } from '@kineticflux/shared-dto/notification/notification.entity';
+import { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
+import { OAuthClient } from '@kineticflux/shared-dto/oauth/oauthClient.entity';
+import { OAuthPendingAuthorization } from '@kineticflux/shared-dto/oauth/oauthPendingAuthorization.entity';
+import { OAuthAuthorizationCode } from '@kineticflux/shared-dto/oauth/oauthAuthorizationCode.entity';
+import { OAuthRefreshToken } from '@kineticflux/shared-dto/oauth/oauthRefreshToken.entity';
+import { OAuthConsentGrant } from '@kineticflux/shared-dto/oauth/oauthConsentGrant.entity';
 import { ComponentAIMetadata } from './component-ai-metadata/entities/component-ai-metadata.entity.js';
 import { DroppedLlmUsageRecord } from './flowRunVertexResults/entities/droppedLlmUsageRecord.entity.js';
 import { AssistConversation } from './assist/entities/assist-conversation.entity.js';
@@ -101,7 +107,13 @@ export const ENTITIES = [
   FlowVersion,
   ImpersonationElevation,
   ImpersonationSession,
+  McpServer,
   Notification,
+  OAuthAuthorizationCode,
+  OAuthClient,
+  OAuthConsentGrant,
+  OAuthPendingAuthorization,
+  OAuthRefreshToken,
   Organization,
   OrganizationVault,
   OrgProServiceConfig,
