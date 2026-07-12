@@ -236,7 +236,7 @@ describe('ConnectorRegistryService', () => {
       const result = svc.getSchema('salesforce');
       expect(result.vendor).toBe('salesforce');
       expect(result.testable).toBe(true);
-      expect(result.fields.map((f) => f.key)).toEqual(expect.arrayContaining(['loginUrl', 'username', 'password', 'securityToken']));
+      expect(result.fields.map((f) => f.key)).toEqual(expect.arrayContaining(['myDomainUrl', 'consumerKey', 'consumerSecret']));
     });
 
     it('returns the schema for anthropic', () => {
@@ -344,10 +344,9 @@ describe('ConnectorRegistryService', () => {
   const VALID_CALENDLY = { apiKey: 'eyJhAAAAAAAA.test.token' };
   const VALID_AZURE_BLOB = { accountName: 'mystorage', accountKey: 'EXAMPLE_BASE64_KEY_88_CHARS=' };
   const VALID_SALESFORCE = {
-    loginUrl: 'https://login.salesforce.com',
-    username: 'a@b.com',
-    password: 'pw',
-    securityToken: 'tok',
+    myDomainUrl: 'https://acme.my.salesforce.com',
+    consumerKey: 'k',
+    consumerSecret: 's',
   };
   const VALID_ANTHROPIC = { apiKey: 'sk-ant-aaa-bbb-ccc' };
   const VALID_OPENAI = { apiKey: 'sk-openai-aaa-bbb-ccc' };
