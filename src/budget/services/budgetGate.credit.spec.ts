@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { BudgetGate } from './budgetGate.service.js';
 import { BudgetExceededException } from '../exceptions/budgetExceeded.exception.js';
@@ -150,5 +151,56 @@ describe('BudgetGate.assertCreditsAvailable', () => {
     const cap = body.cap as { day: string | null; week: string | null; month: string | null; year: string | null };
     expect(remaining.year).toBe('-10');
     expect(cap.year).toBe('120');
+  });
+
+  // ─── F2: BILLING blocker (SUSPENDED / CANCELED-past-period-end orgs) ───────
+  it('throws blockedBy=BILLING with the billing message when the verdict says BILLING', async () => {
+    tokenSvc.creditCheck.mockResolvedValue(
+      makeCreditVerdict({
+        configured: true,
+        canProceed: false,
+        blockedBy: TokenBudgetBlockerENUM.BILLING,
+        remainingCredits: '0',
+        effectiveLimitCredits: '0',
+      }),
+    );
+
+    let thrown: unknown;
+    try {
+      await gate.assertCreditsAvailable('org-1');
+    } catch (e) {
+      thrown = e;
+    }
+
+    expect(thrown).toBeInstanceOf(BudgetExceededException);
+    const body = (thrown as BudgetExceededException).getResponse() as Record<string, unknown>;
+    expect(body.blockedBy).toBe(TokenBudgetBlockerENUM.BILLING);
+    expect(body.code).toBe('BUDGET_EXCEEDED');
+    expect(body.message).toBe('Subscription inactive — billing period ended');
+  });
+
+  it('keeps CREDITS behavior when blockedBy is CREDITS or null', async () => {
+    tokenSvc.creditCheck.mockResolvedValue(
+      makeCreditVerdict({
+        configured: true,
+        canProceed: false,
+        blockedBy: null,
+        remainingCredits: '0',
+        effectiveLimitCredits: '0',
+      }),
+    );
+
+    let thrown: unknown;
+    try {
+      await gate.assertCreditsAvailable('org-1');
+    } catch (e) {
+      thrown = e;
+    }
+
+    expect(thrown).toBeInstanceOf(BudgetExceededException);
+    const body = (thrown as BudgetExceededException).getResponse() as Record<string, unknown>;
+    expect(body.blockedBy).toBe(TokenBudgetBlockerENUM.CREDITS);
+    expect(body.code).toBe('BUDGET_EXCEEDED');
+    expect(body.message).toBe('Credit balance exhausted');
   });
 });

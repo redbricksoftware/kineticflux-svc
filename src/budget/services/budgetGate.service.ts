@@ -30,6 +30,11 @@ function periodLabel(p: TokenBudgetBlockerENUM): string {
     // BudgetExceededException message directly and does not call periodLabel.
     // This entry exists only to keep the map exhaustive against the enum.
     [TokenBudgetBlockerENUM.CREDITS]: 'Credit',
+    // F2: cents-dimension callers (assertCanProceed/reserve) never produce
+    // blockedBy=BILLING either — assertCreditsAvailable builds its own
+    // BudgetExceededException message directly and does not call periodLabel.
+    // This entry exists only to keep the map exhaustive against the enum.
+    [TokenBudgetBlockerENUM.BILLING]: 'Billing',
   };
   return map[p];
 }
@@ -170,14 +175,19 @@ export class BudgetGate {
       return;
     }
     if (!v.configured || v.canProceed) return;
+    // F2: token-svc's credit/check verdict carries blockedBy=BILLING for
+    // SUSPENDED orgs and CANCELED orgs past currentPeriodEnd (configured
+    // forced true in that case) — propagate it distinctly from an ordinary
+    // CREDITS exhaustion so the client can render the billing-specific copy.
+    const blocker = v.blockedBy ?? TokenBudgetBlockerENUM.CREDITS;
     throw new BudgetExceededException({
       code: 'BUDGET_EXCEEDED',
-      blockedBy: TokenBudgetBlockerENUM.CREDITS,
-      // credit balance surfaces via remaining.year (reuse the existing string-cents slot) — web renders the credit toast off blockedBy=CREDITS
+      blockedBy: blocker,
+      // credit balance surfaces via remaining.year (reuse the existing string-cents slot) — web renders the credit toast off blockedBy=CREDITS/BILLING
       remaining: { day: null, week: null, month: null, year: v.remainingCredits },
       cap: { day: null, week: null, month: null, year: v.effectiveLimitCredits },
       currency: 'CREDITS',
-      message: 'Credit balance exhausted',
+      message: blocker === TokenBudgetBlockerENUM.BILLING ? 'Subscription inactive — billing period ended' : 'Credit balance exhausted',
     });
   }
 
