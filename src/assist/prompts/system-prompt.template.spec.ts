@@ -272,16 +272,22 @@ describe('buildSystemPrompt — no native connector: disclose + opt-in generic_h
 describe('buildSystemPrompt — required non-secret fields after connector wiring (phase4-prework)', () => {
   const base = { canvasSummary: '', flowTemplateContext: '', availableTemplates: '' };
 
-  it('instructs collecting required non-secret fields right after secret collection, via setupNeeded.missingFields', () => {
+  it('instructs proactively filling required non-secret fields in the same pass as secrets, cross-referencing readiness rather than duplicating its mechanism', () => {
     const p = buildSystemPrompt(base);
-    expect(p).toMatch(/setupNeeded\[\]\.missingFields/);
-    expect(p).toMatch(/rather than hard-coding which fields matter per vendor/i);
+    expect(p).toMatch(/proactively fill any other REQUIRED non-secret inputs/i);
+    expect(p).toMatch(/Checking readiness before running/);
   });
 
-  it('uses request_user_input kind text/select for the non-secret fields, generalized beyond SFTP', () => {
+  it('uses request_user_input kind text/select for the non-secret fields, with no vendor/component named', () => {
     const p = buildSystemPrompt(base);
     expect(p).toMatch(/kind: 'text'.*kind: 'select'/);
-    expect(p).toMatch(/remotePath/);
+    expect(p).not.toMatch(/remotePath/);
+  });
+
+  it('lets a component-specific aiSystemPromptNotes collection style (e.g. plain-chat destination) override this general rule', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/aiSystemPromptNotes prescribe a different collection style/i);
+    expect(p).toMatch(/takes precedence/i);
   });
 });
 
