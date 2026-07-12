@@ -22,6 +22,7 @@ import { AppService } from './app.service.js';
 import { AssistConfigModule } from './assist-config/assist-config.module.js';
 import { AssistModule } from './assist/assist.module.js';
 import { McpModule } from './mcp/mcp.module.js';
+import { OauthModule } from './oauth/oauth.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { ConnectorsModule } from './connectors/connectors.module.js';
 import { CategoriesModule } from './categories/categories.module.js';
@@ -201,6 +202,7 @@ function poolMin(raw: string | undefined, fallback: number): number {
     AssistConfigModule,
     AssistModule,
     McpModule,
+    OauthModule,
     AuthModule,
     ConnectorsModule,
     CategoriesModule,

@@ -21,6 +21,7 @@ import { assertAuthProductionConfig } from './auth/services/authStartupAssertion
 import { assertPostgresVersion } from './db/assertPostgresVersion.js';
 import { assertDbProductionConfig } from './db/dbStartupAssertions.js';
 import { assertMailProductionConfig } from './mail/mailStartupAssertions.js';
+import { assertOauthProductionConfig } from './oauth/oauth.config.js';
 import { isProductionLike } from '@kineticflux/shared-dto/env/isProductionLike';
 import { assertVaultProductionConfig, logVaultAuthMethod } from './secretRefs/services/vaultStartupAssertions.js';
 import { installProcessGuards } from './process-guards.js';
@@ -47,6 +48,7 @@ assertVaultProductionConfig();
 assertAuthProductionConfig();
 assertMailProductionConfig();
 assertDbProductionConfig();
+assertOauthProductionConfig();
 
 // Browser origins allowed to call this API. Comma-separated; in dev the
 // default lets the Vite dev server in, in production/staging
