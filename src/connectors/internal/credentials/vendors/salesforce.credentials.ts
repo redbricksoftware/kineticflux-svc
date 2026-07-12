@@ -5,39 +5,33 @@ import type { MaterialiserEntry } from '../context.js';
 
 /**
  * Credential shape for a Salesforce ConnectorInstance
- * (authType=SALESFORCE_USERPASS). loginUrl is non-sensitive (stitched in
- * from metadata); username/password/securityToken come from Vault.
+ * (authType=SALESFORCE_CLIENT_CREDENTIALS). myDomainUrl + consumerKey are
+ * non-sensitive (stitched in from metadata); consumerSecret comes from Vault.
  */
 export interface ResolvedSalesforceCredentials {
-  readonly loginUrl: string;
-  readonly username: string;
-  readonly password: string;
-  readonly securityToken: string;
+  readonly myDomainUrl: string;
+  readonly consumerKey: string;
+  readonly consumerSecret: string;
 }
 
 function materialiseSalesforce(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>): ResolvedSalesforceCredentials {
-  const requireString = (field: 'username' | 'password' | 'securityToken'): string => {
-    const v = parsed[field];
-    if (typeof v !== 'string' || !v) {
-      throw new BadRequestException(`Salesforce vault secret for ConnectorInstance ${connectorInstanceId} is missing or invalid ${field}`);
-    }
-    return v;
-  };
-  const meta = (instance.metadata ?? {}) as { loginUrl?: unknown };
-  if (typeof meta.loginUrl !== 'string' || !meta.loginUrl) {
-    throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.loginUrl is missing or not a string`);
+  const meta = (instance.metadata ?? {}) as { myDomainUrl?: unknown; consumerKey?: unknown };
+  if (typeof meta.myDomainUrl !== 'string' || !meta.myDomainUrl) {
+    throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.myDomainUrl is missing or not a string`);
   }
-  return {
-    loginUrl: meta.loginUrl,
-    username: requireString('username'),
-    password: requireString('password'),
-    securityToken: requireString('securityToken'),
-  };
+  if (typeof meta.consumerKey !== 'string' || !meta.consumerKey) {
+    throw new BadRequestException(`ConnectorInstance ${connectorInstanceId} metadata.consumerKey is missing or not a string`);
+  }
+  const consumerSecret = parsed['consumerSecret'];
+  if (typeof consumerSecret !== 'string' || !consumerSecret) {
+    throw new BadRequestException(`Salesforce vault secret for ConnectorInstance ${connectorInstanceId} is missing or invalid consumerSecret`);
+  }
+  return { myDomainUrl: meta.myDomainUrl, consumerKey: meta.consumerKey, consumerSecret };
 }
 
 export const salesforceEntries: MaterialiserEntry[] = [
   {
-    authType: ConnectorAuthTypeENUM.SALESFORCE_USERPASS,
-    materialise: (ctx) => ({ authType: ConnectorAuthTypeENUM.SALESFORCE_USERPASS, creds: materialiseSalesforce(ctx.connectorInstanceId, ctx.instance, ctx.parsed) }),
+    authType: ConnectorAuthTypeENUM.SALESFORCE_CLIENT_CREDENTIALS,
+    materialise: (ctx) => ({ authType: ConnectorAuthTypeENUM.SALESFORCE_CLIENT_CREDENTIALS, creds: materialiseSalesforce(ctx.connectorInstanceId, ctx.instance, ctx.parsed) }),
   },
 ];

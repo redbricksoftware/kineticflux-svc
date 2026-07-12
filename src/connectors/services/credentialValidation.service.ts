@@ -17,7 +17,7 @@ import {
   GoogleServiceAccountCredentialsDTO,
   MicrosoftOAuth2CredentialsDTO,
   S3CredentialsDTO,
-  SalesforceUserpassCredentialsDTO,
+  SalesforceClientCredentialsDTO,
   SendgridCredentialsDTO,
   SlackBotTokenCredentialsDTO,
   TwilioCredentialsDTO,
@@ -128,7 +128,7 @@ const GENERIC_VALIDATION_ENTRIES: ValidationEntry[] = [
     label: 'API key',
   },
   { authType: ConnectorAuthTypeENUM.AZURE_BLOB_KEY, dtoClass: AzureBlobCredentialsDTO, label: 'Azure Blob' },
-  { authType: ConnectorAuthTypeENUM.SALESFORCE_USERPASS, dtoClass: SalesforceUserpassCredentialsDTO, label: 'Salesforce' },
+  { authType: ConnectorAuthTypeENUM.SALESFORCE_CLIENT_CREDENTIALS, dtoClass: SalesforceClientCredentialsDTO, label: 'Salesforce' },
   {
     // The JSON-paste fallback hits this path; the OAuth popup never does
     // (it bypasses ConnectorInstanceService.create entirely). Validate

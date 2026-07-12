@@ -120,7 +120,7 @@ export type ResolvedConnectorCredentialsEnvelope =
   // Phase 6 last-mile: vendor-specific multi-field arms for the final two
   // legacy connectors (Azure Blob Storage, Salesforce).
   | { authType: ConnectorAuthTypeENUM.AZURE_BLOB_KEY; creds: ResolvedAzureBlobCredentials }
-  | { authType: ConnectorAuthTypeENUM.SALESFORCE_USERPASS; creds: ResolvedSalesforceCredentials }
+  | { authType: ConnectorAuthTypeENUM.SALESFORCE_CLIENT_CREDENTIALS; creds: ResolvedSalesforceCredentials }
   // Phase 7: single Google vendor arm covers Gmail + Drive + future Google
   // products. Components dispatch by their own static `vendor='google'` and
   // their declared `requiredScopes`, not by sub-authType.
@@ -377,7 +377,7 @@ export const SUPPORTED_AUTH_TYPES: ReadonlySet<string> = new Set([
   ConnectorAuthTypeENUM.API_KEY,
   ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS,
   ConnectorAuthTypeENUM.AZURE_BLOB_KEY,
-  ConnectorAuthTypeENUM.SALESFORCE_USERPASS,
+  ConnectorAuthTypeENUM.SALESFORCE_CLIENT_CREDENTIALS,
   ConnectorAuthTypeENUM.GOOGLE_OAUTH2,
   ConnectorAuthTypeENUM.OLLAMA_CONNECTION,
   ConnectorAuthTypeENUM.TWILIO,

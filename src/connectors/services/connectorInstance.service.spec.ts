@@ -3512,7 +3512,7 @@ describe('schema-registered host/URL SSRF guards (svc validate gate)', () => {
     await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('rejects a salesforce loginUrl that resolves to a private address (URL case, was @IsUrl-only)', async () => {
+  it('rejects a salesforce myDomainUrl that resolves to a private address (URL case, was @IsUrl-only)', async () => {
     // enforceUrlSsrfGuard uses assertPublicUrlAsync in production and assertPublicUrlSync
     // in non-production. Set up both so the guard fires in the test environment.
     assertPublicUrlAsync.mockRejectedValue(new Error('blocked'));
@@ -3522,15 +3522,15 @@ describe('schema-registered host/URL SSRF guards (svc validate gate)', () => {
     const connector = buildConnector({
       connectorId: '0e0e0e0e-sfdc-sfdc-sfdc-0e0e0e0e0e0e',
       vendor: 'salesforce',
-      authType: ConnectorAuthTypeENUM.SALESFORCE_USERPASS,
-      allowedAuthTypes: [ConnectorAuthTypeENUM.SALESFORCE_USERPASS],
+      authType: ConnectorAuthTypeENUM.SALESFORCE_CLIENT_CREDENTIALS,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.SALESFORCE_CLIENT_CREDENTIALS],
     });
     const { svc, instanceWrite } = build([], [connector]);
     instanceWrite.findOne.mockResolvedValue(null);
     const dto: CreateConnectorInstanceDTO = {
       connectorId: connector.connectorId,
       name: 'SFDC',
-      credsJson: { loginUrl: 'https://10.0.0.1/', username: 'u', password: 'p', securityToken: 't' },
+      credsJson: { myDomainUrl: 'https://10.0.0.1/', consumerKey: 'k', consumerSecret: 's' },
       environment: ConnectorEnvironmentENUM.PRODUCTION,
     };
     await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
@@ -4048,7 +4048,7 @@ describe('SSRF guarded on every surface for URL/host vendors (Task 1.1)', () => 
     { vendor: 'tableau', field: 'serverUrl', priv: 'https://10.0.0.1/', pub: 'https://tableau.public.example' },
     { vendor: 'ortto', field: 'apiHost', priv: 'https://10.0.0.1/', pub: 'https://ortto.public.example' },
     { vendor: 'dynamics365', field: 'dataverseUrl', priv: 'https://10.0.0.1/', pub: 'https://contoso.crm.dynamics.com' },
-    { vendor: 'salesforce', field: 'loginUrl', priv: 'https://10.0.0.1/', pub: 'https://login.salesforce.com' },
+    { vendor: 'salesforce', field: 'myDomainUrl', priv: 'https://10.0.0.1/', pub: 'https://acme.my.salesforce.com' },
     { vendor: 'activecampaign', field: 'accountUrl', priv: 'https://10.0.0.1/', pub: 'https://myco.api-us1.com' },
     // host-field vendors
     { vendor: 'magento', field: 'domain', priv: '10.0.0.1', pub: 'shop.public.example' },
@@ -4154,8 +4154,10 @@ describe('SSRF guarded on every surface for URL/host vendors (Task 1.1)', () => 
 // queueUrl, subdomain, realm, account, site, accountName, apiHost, dataverseUrl,
 // loginUrl, accountUrl, siteUrl. Kept conservative: 'accountId', 'realmId',
 // 'cloudId', 'accountKey' are intentionally NOT matched (they are OAuth org IDs or
-// secret keys, not host-bearing fields).
-const URL_HOST_FIELD_RE = /^(url|host|baseUrl|serverUrl|instanceUrl|endpoint|domain|storeUrl|queueUrl|subdomain|realmHostname|accountName|apiHost|dataverseUrl|loginUrl|accountUrl|siteUrl|tokenUrl|instanceName|instance|site)$/i;
+// secret keys, not host-bearing fields). `myDomainUrl` added 2026-07-12: Salesforce
+// SOAP->OAuth cutover renamed the field (loginUrl retired, kept in the list above
+// as inert history — nothing registers it anymore).
+const URL_HOST_FIELD_RE = /^(url|host|baseUrl|serverUrl|instanceUrl|endpoint|domain|storeUrl|queueUrl|subdomain|realmHostname|accountName|apiHost|dataverseUrl|loginUrl|myDomainUrl|accountUrl|siteUrl|tokenUrl|instanceName|instance|site)$/i;
 
 /**
  * Vendors with a URL/host-bearing credential field that have a case in

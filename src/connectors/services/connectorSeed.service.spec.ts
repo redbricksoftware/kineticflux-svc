@@ -126,7 +126,7 @@ describe('ConnectorSeedService', () => {
       ['pipedrive', ConnectorAuthTypeENUM.API_KEY],
       ['calendly', ConnectorAuthTypeENUM.API_KEY],
       ['azure-blob', ConnectorAuthTypeENUM.AZURE_BLOB_KEY],
-      ['salesforce', ConnectorAuthTypeENUM.SALESFORCE_USERPASS],
+      ['salesforce', ConnectorAuthTypeENUM.SALESFORCE_CLIENT_CREDENTIALS],
     ])('seeds %s with the expected authType', async (vendor, authType) => {
       const { svc, upsert } = build();
       await svc.seedCatalog();

@@ -207,8 +207,9 @@ export class CredentialSsrfGuardService {
         await this.enforceUrlSsrfGuard(credsJson.dataverseUrl, 'dataverseUrl', 'Dynamics 365');
         break;
       case 'salesforce':
-        // loginUrl was only checked by @IsUrl (string-only, no DNS). DNS-resolving guard.
-        await this.enforceUrlSsrfGuard(credsJson.loginUrl, 'loginUrl', 'Salesforce');
+        // myDomainUrl (renamed from loginUrl in the 2026-07-12 SOAP->OAuth cutover)
+        // was only checked by @IsUrl (string-only, no DNS). DNS-resolving guard.
+        await this.enforceUrlSsrfGuard(credsJson.myDomainUrl, 'myDomainUrl', 'Salesforce');
         break;
       // P0.1 defense-in-depth: vendors added in Task 1.1 ─────────────────────
       // activecampaign: tenant supplies a full account URL (e.g. https://myco.api-us1.com).
