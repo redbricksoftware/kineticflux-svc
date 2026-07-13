@@ -25,15 +25,33 @@ const OAUTH_ROUTE_LIMITS: Readonly<Record<string, number>> = {
 };
 
 /**
+ * Atomic INCR-then-conditional-EXPIRE. A plain `INCR` followed by a separate
+ * `EXPIRE` call is NOT atomic: if the process crashes (or the EXPIRE call
+ * itself fails/drops) between the two, the key survives with an incremented
+ * count and NO TTL — that IP/route bucket is then throttled FOREVER with no
+ * self-heal. Running both inside one Lua script makes Redis execute them as a
+ * single atomic step, so an orphaned no-TTL key is impossible. Mirrors the
+ * check-and-del pattern in `RedisLeaderLockService`.
+ */
+const INCR_AND_EXPIRE_LUA = `
+  local n = redis.call('INCR', KEYS[1])
+  if n == 1 then
+    redis.call('EXPIRE', KEYS[1], ARGV[1])
+  end
+  return n
+`;
+
+/**
  * Per-IP fixed-window throttle for the four OAuth 2.1 endpoints. Runs BEFORE
  * the client_credentials branch and the mcpAuthRouter (whose own built-in
  * per-endpoint rate limiting we disable at mount time in favor of this
  * cluster-shared one).
  *
- * Window mechanics: `INCR <key>`, and on the first hit of a window (`=== 1`)
- * arm a `EXPIRE <key> 60`. Over the route's limit → `429 { error: 'slow_down' }`
- * (RFC 6749-style error JSON). Any non-OAuth path is passed straight through —
- * Redis is never consulted for it.
+ * Window mechanics: a single atomic `INCR_AND_EXPIRE_LUA` eval per request —
+ * increments the window counter and, on the first hit of a window (`=== 1`),
+ * arms a 60s `EXPIRE` in the same Redis step. Over the route's limit → `429
+ * { error: 'slow_down' }` (RFC 6749-style error JSON). Any non-OAuth path is
+ * passed straight through — Redis is never consulted for it.
  *
  * FAIL-OPEN on Redis errors: a throttle is a best-effort abuse control, and
  * taking the entire OAuth surface down during a Redis blip would be a
@@ -54,10 +72,7 @@ export function oauthThrottle(redis: Redis): RequestHandler {
     const key = `${OAUTH_THROTTLE_KEY_PREFIX}:${route}:${ip}`;
 
     void (async () => {
-      const hits = await redis.incr(key);
-      if (hits === 1) {
-        await redis.expire(key, WINDOW_SECONDS);
-      }
+      const hits = (await redis.eval(INCR_AND_EXPIRE_LUA, 1, key, WINDOW_SECONDS)) as number;
       if (hits > limit) {
         res.status(429).json({ error: 'slow_down', error_description: `rate limit exceeded for ${req.path}` });
         return;

@@ -7,20 +7,29 @@ import { OAUTH_THROTTLE_KEY_PREFIX, oauthThrottle } from './oauthThrottle.js';
 const errorOf = (res: SupertestResponse): string | undefined => (res.body as { error?: string }).error;
 
 /**
- * Map-backed ioredis fake with the exact INCR/EXPIRE surface the throttle uses
- * (svc has no ioredis-mock devDep — per-spec hand-rolled fakes are the repo
- * pattern, see redisLeaderLock.spec.ts / throttlerRedisStorage.spec.ts). No
- * window expiry is emulated: every request in a test lands inside one window.
+ * Map-backed ioredis fake with the exact `eval` surface the throttle uses (svc
+ * has no ioredis-mock devDep — per-spec hand-rolled fakes are the repo
+ * pattern, see redisLeaderLock.spec.ts / throttlerRedisStorage.spec.ts). The
+ * throttle issues ONE atomic INCR+conditional-EXPIRE Lua eval per request (see
+ * INCR_AND_EXPIRE_LUA in oauthThrottle.ts) — this fake hand-emulates that
+ * script's semantics rather than interpreting Lua. `hasTtl` records whether an
+ * expiry was armed on the same call as the first increment, so a test can
+ * prove no request can ever leave a hit-count with no TTL armed. No window
+ * expiry is emulated: every request in a test lands inside one window.
  */
 function makeRedis() {
-  const store = new Map<string, number>();
-  const incr = jest.fn((key: string): Promise<number> => {
-    const next = (store.get(key) ?? 0) + 1;
-    store.set(key, next);
-    return Promise.resolve(next);
+  const store = new Map<string, { hits: number; hasTtl: boolean }>();
+  const evalFn = jest.fn((_script: string, _numKeys: number, key: string, ttlSeconds: number): Promise<number> => {
+    const entry = store.get(key) ?? { hits: 0, hasTtl: false };
+    entry.hits += 1;
+    if (entry.hits === 1) {
+      entry.hasTtl = true; // armed atomically, in the same "call", as the increment
+    }
+    store.set(key, entry);
+    void ttlSeconds;
+    return Promise.resolve(entry.hits);
   });
-  const expire = jest.fn((_key: string, _seconds: number): Promise<number> => Promise.resolve(1));
-  return { store, incr, expire };
+  return { store, eval: evalFn };
 }
 
 describe('oauthThrottle', () => {
@@ -46,10 +55,9 @@ describe('oauthThrottle', () => {
     expect(sixth.status).toBe(429);
     expect(errorOf(sixth)).toBe('slow_down');
 
-    // Key shape: <prefix>:<route>:<ip>; EXPIRE armed on the FIRST hit only.
-    expect(redis.incr).toHaveBeenCalledWith(expect.stringContaining(`${OAUTH_THROTTLE_KEY_PREFIX}:register:`));
-    expect(redis.expire).toHaveBeenCalledTimes(1);
-    expect(redis.expire).toHaveBeenCalledWith(expect.stringContaining(`${OAUTH_THROTTLE_KEY_PREFIX}:register:`), 60);
+    // Key shape: <prefix>:<route>:<ip>; one eval per request, TTL arg is 60.
+    expect(redis.eval).toHaveBeenCalledWith(expect.any(String), 1, expect.stringContaining(`${OAUTH_THROTTLE_KEY_PREFIX}:register:`), 60);
+    expect(redis.eval).toHaveBeenCalledTimes(6);
   });
 
   it('keys /token independently from /register with its own 20/min limit', async () => {
@@ -66,7 +74,39 @@ describe('oauthThrottle', () => {
   it('passes non-OAuth paths through untouched (Redis never consulted)', async () => {
     const r = await request(app).get('/healthz');
     expect(r.status).toBe(200);
-    expect(redis.incr).not.toHaveBeenCalled();
-    expect(redis.expire).not.toHaveBeenCalled();
+    expect(redis.eval).not.toHaveBeenCalled();
+  });
+
+  it('self-heals the window atomically: a single eval call always arms the TTL on the first hit, so no key can be left orphaned with a hit-count but no expiry', async () => {
+    await request(app).post('/register').type('form').send({});
+
+    // Exactly ONE Redis round-trip for the whole increment+expire operation —
+    // there is no separate INCR-then-EXPIRE pair that could partially fail.
+    expect(redis.eval).toHaveBeenCalledTimes(1);
+    const [key] = redis.eval.mock.calls[0].slice(2) as [string];
+    const entry = redis.store.get(key);
+    expect(entry?.hits).toBe(1);
+    expect(entry?.hasTtl).toBe(true);
+  });
+
+  it('fails open on a Redis error: the request still reaches the route handler', async () => {
+    redis.eval.mockRejectedValueOnce(new Error('ECONNRESET'));
+
+    const r = await request(app).post('/register').type('form').send({});
+    expect(r.status).toBe(200);
+  });
+
+  it('keys the throttle on req.ip, not a spoofable X-Forwarded-For header', async () => {
+    // trust proxy is NOT configured on this app, so Express derives req.ip
+    // from the socket and ignores X-Forwarded-For entirely. Rotating the
+    // header on every request must NOT let a client dodge the bucket.
+    for (let i = 0; i < 5; i++) {
+      const r = await request(app).post('/register').type('form').set('X-Forwarded-For', `10.0.0.${i}`).send({});
+      expect(r.status).toBe(200);
+    }
+
+    const sixth = await request(app).post('/register').type('form').set('X-Forwarded-For', '10.0.0.99').send({});
+    expect(sixth.status).toBe(429);
+    expect(errorOf(sixth)).toBe('slow_down');
   });
 });

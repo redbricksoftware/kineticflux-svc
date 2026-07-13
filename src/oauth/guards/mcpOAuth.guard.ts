@@ -39,7 +39,8 @@ function bearerChallenge(prmUrl: string, error?: BearerError): string {
  *  4. path `orgId` === claim `organizationId`                       → else 403
  *  5. enabled server row exists AND its `mcpServerId` === claim     → else 403
  *  6. client row exists AND is not disabled (`disabledAt` null)     → else 403
- *  7. `user:` subjects: user exists AND `tokenVersion` matches      → else 403
+ *  7. `sub` scheme is `user:` or `client:` (else 403, fail-closed); for
+ *     `user:` subjects, user exists AND `tokenVersion` matches      → else 403
  *
  * Status split (RFC 6750): 401 for an unusable/invalid token (steps 1-2);
  * 403 (`insufficient_scope`) for a cryptographically-valid token pointed at the
@@ -49,13 +50,17 @@ function bearerChallenge(prmUrl: string, error?: BearerError): string {
  * returns true. It NEVER logs or echoes token material.
  *
  * SECURITY-CRITICAL — step 7 is the enforcement side of password-change
- * revocation. A `user:` token whose `tokenVersion` claim is ABSENT or STALE is
- * rejected: `mintAccessToken` embeds `tokenVersion` on every user token, so a
- * user token without one is malformed/forged, and a stale one predates a
- * password change (which bumps `users.tokenVersion`). Treating undefined as a
- * pass would make revocation bypassable, so undefined-on-a-user-token is a
- * mismatch. Client-subject tokens carry no version and skip this check (they
- * die at step 6 when the client row is disabled).
+ * revocation, AND the fail-closed subject-scheme check. A `sub` that starts
+ * with neither `user:` nor `client:` is denied outright rather than falling
+ * into the client bucket by default — a future/unexpected scheme must never
+ * silently gain client-level trust. A `user:` token whose `tokenVersion`
+ * claim is ABSENT or STALE is rejected: `mintAccessToken` embeds
+ * `tokenVersion` on every user token, so a user token without one is
+ * malformed/forged, and a stale one predates a password change (which bumps
+ * `users.tokenVersion`). Treating undefined as a pass would make revocation
+ * bypassable, so undefined-on-a-user-token is a mismatch. Client-subject
+ * tokens carry no version and skip this check (they die at step 6 when the
+ * client row is disabled).
  */
 @Injectable()
 export class McpOAuthGuard implements CanActivate {
@@ -118,8 +123,13 @@ export class McpOAuthGuard implements CanActivate {
     const client = await this.clientService.getClientRow(claims.client_id);
     if (!client || client.disabledAt !== null) deny();
 
-    // ── Step 7: user-subject tokenVersion re-check (revocation enforcement) ──
+    // ── Step 7: subject-scheme discrimination + tokenVersion re-check ───────
+    // Fail-closed: a `sub` must match a KNOWN scheme. Anything else (a future
+    // scheme, a malformed/forged claim) is rejected rather than silently
+    // falling into the client bucket.
     const isUser = claims.sub.startsWith('user:');
+    const isClient = claims.sub.startsWith('client:');
+    if (!isUser && !isClient) deny();
     let userId: string | undefined;
     if (isUser) {
       userId = claims.sub.slice('user:'.length);

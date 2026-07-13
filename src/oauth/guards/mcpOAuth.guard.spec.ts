@@ -214,8 +214,41 @@ describe('McpOAuthGuard', () => {
     });
   });
 
+  // ── Step 7: subject-scheme discrimination (fail-closed) ───────────────────
+  describe('step 7 — subject-scheme discrimination is fail-closed', () => {
+    it('rejects a sub with an unrecognized scheme (e.g. "service:abc") with 403, instead of silently bucketing as a client', async () => {
+      const { guard, ...f } = makeGuard();
+      // Cast: this deliberately exercises a sub scheme outside our own
+      // template-literal union — a forged/future token isn't bound by our types.
+      primeHappyPath(f, userClaims({ sub: 'service:abc' as McpOAuthClaims['sub'] }));
+      const { context } = makeCtx({ authorization: 'Bearer t' });
+
+      expect(await statusOf(() => guard.canActivate(context))).toBe(403);
+      expect(f.userService.findActiveById).not.toHaveBeenCalled();
+    });
+
+    it('rejects a bare sub with no scheme prefix at all (e.g. "abc123") with 403', async () => {
+      const { guard, ...f } = makeGuard();
+      primeHappyPath(f, userClaims({ sub: 'abc123' as McpOAuthClaims['sub'] }));
+      const { context } = makeCtx({ authorization: 'Bearer t' });
+
+      expect(await statusOf(() => guard.canActivate(context))).toBe(403);
+      expect(f.userService.findActiveById).not.toHaveBeenCalled();
+    });
+  });
+
   // ── Step 7: user-subject tokenVersion enforcement ─────────────────────────
   describe('step 7 — user-subject tokens re-check tokenVersion (revocation enforcement)', () => {
+    it('rejects an empty-user-id sub of exactly "user:" with 403 (findActiveById("") returns null)', async () => {
+      const { guard, ...f } = makeGuard();
+      primeHappyPath(f, userClaims({ sub: 'user:' }));
+      f.userService.findActiveById.mockResolvedValue(null);
+      const { context } = makeCtx({ authorization: 'Bearer t' });
+
+      expect(await statusOf(() => guard.canActivate(context))).toBe(403);
+      expect(f.userService.findActiveById).toHaveBeenCalledWith('');
+    });
+
     it('rejects when the user no longer exists / is inactive with 403', async () => {
       const { guard, ...f } = makeGuard();
       primeHappyPath(f, userClaims());
