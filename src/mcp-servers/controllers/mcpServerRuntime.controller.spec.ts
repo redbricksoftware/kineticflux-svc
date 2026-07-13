@@ -1,5 +1,6 @@
 // svc/src/mcp-servers/controllers/mcpServerRuntime.controller.spec.ts
 import { jest as jestEsm } from '@jest/globals';
+import { NotFoundException, UnauthorizedException } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { MCP_GET_RUN_RESULT_TOOL } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.constants';
 import type { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
@@ -83,10 +84,14 @@ function makeTool(overrides: Partial<ResolvedTool> = {}): ResolvedTool {
   return { toolName: 'greet', description: 'Greeter', inputSchema: { type: 'object' }, flowId: 'flow-1', publishedVersionId: 'ver-1', ...overrides };
 }
 
-function makeReqRes(actor: McpActor | undefined = makeUserActor()): { req: Request & { mcpActor?: McpActor }; res: Response; closeHandlers: Array<() => void> } {
+// `actor` defaults to a user actor when omitted. Pass the literal `null`
+// (NOT `undefined` — a default parameter still applies to an explicit
+// `undefined` argument) to build a request with no `mcpActor` at all, e.g. to
+// exercise the guard-chain-bypass fail-closed branch.
+function makeReqRes(actor: McpActor | null = makeUserActor()): { req: Request & { mcpActor?: McpActor }; res: Response; closeHandlers: Array<() => void> } {
   const closeHandlers: Array<() => void> = [];
   const req = {
-    mcpActor: actor,
+    mcpActor: actor ?? undefined,
     params: { orgId: ORG, slug: SLUG },
     body: { jsonrpc: '2.0', method: 'tools/list', id: 1 },
   } as unknown as Request & { mcpActor?: McpActor };
@@ -99,7 +104,7 @@ function makeReqRes(actor: McpActor | undefined = makeUserActor()): { req: Reque
 }
 
 function build() {
-  const serverLookup = { findByIdInOrg: jest.fn(() => Promise.resolve(makeServerRow())) };
+  const serverLookup = { findByIdInOrg: jest.fn((): Promise<McpServer | null> => Promise.resolve(makeServerRow())) };
   const toolset = { resolveToolset: jest.fn(() => Promise.resolve([makeTool()])) };
   const dispatch = {
     dispatchToolCall: jest.fn((): Promise<McpCallResult> => Promise.resolve({ isError: false, content: [{ type: 'text', text: '{}' }] })),
@@ -161,6 +166,28 @@ describe('McpServerRuntimeController', () => {
     });
   });
 
+  describe('loadContext — fail-closed branches', () => {
+    it('throws UnauthorizedException (not a raw crash) when req.mcpActor is missing (guard-chain bypass)', async () => {
+      const { controller } = build();
+      const { req, res } = makeReqRes(null);
+
+      await expect(controller.post(req, res)).rejects.toBeInstanceOf(UnauthorizedException);
+      // Fails BEFORE ever touching the SDK transport/server.
+      expect(transportInstances).toHaveLength(0);
+      expect(serverInstances).toHaveLength(0);
+    });
+
+    it('throws NotFoundException (not a raw crash) when McpServerLookupService.findByIdInOrg resolves null', async () => {
+      const { controller, serverLookup } = build();
+      serverLookup.findByIdInOrg.mockResolvedValueOnce(null);
+      const { req, res } = makeReqRes();
+
+      await expect(controller.post(req, res)).rejects.toBeInstanceOf(NotFoundException);
+      expect(transportInstances).toHaveLength(0);
+      expect(serverInstances).toHaveLength(0);
+    });
+  });
+
   describe('GET — SSE / capability negotiation', () => {
     it('omits the body arg to handleRequest (lets the SDK emit its own 405)', async () => {
       const { controller } = build();
@@ -183,6 +210,18 @@ describe('McpServerRuntimeController', () => {
 
       expect(transportInstances[0].opts).toEqual({ sessionIdGenerator: undefined });
       expect(serverInstances[0].connect).toHaveBeenCalledWith(transportInstances[0]);
+    });
+
+    it('wires res.on(close) to close both the transport and the server (symmetric with POST)', async () => {
+      const { controller } = build();
+      const { req, res, closeHandlers } = makeReqRes();
+
+      await controller.get(req, res);
+      expect(closeHandlers).toHaveLength(1);
+      closeHandlers[0]();
+
+      expect(transportInstances[0].close).toHaveBeenCalledTimes(1);
+      expect(serverInstances[0].close).toHaveBeenCalledTimes(1);
     });
   });
 

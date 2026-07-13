@@ -7,6 +7,7 @@ import { Repository } from 'typeorm';
 import { FLOW_OUTPUTS_KIND, PermissionENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { FlowRun } from '@kineticflux/shared-dto/runs/flowRun.entity';
 import type { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
+import { MCP_GET_RUN_RESULT_TOOL } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.constants';
 import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
 import { UserService } from '../../auth/services/user.service.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
@@ -16,9 +17,6 @@ import { McpServerToolsetService } from './mcpServerToolset.service.js';
 import { RunTerminalWaiter, type TerminalOutcome } from './runTerminalWaiter.service.js';
 import { McpServerAuditService } from './mcpServerAudit.service.js';
 import type { McpToolOutcome } from '../events/mcpServer.events.js';
-
-/** The companion polling tool advertised alongside every flow-as-tool server. */
-export const KF_GET_RUN_RESULT_TOOL = 'kf_get_run_result';
 
 /**
  * Note attached when a SUCCEEDED run produced no `FlowReturn`-typed outputs. A
@@ -148,7 +146,7 @@ export class McpServerDispatchService {
         const res = await this.waiter.waitForTerminal(run.flowRunId, server.organizationId, server.syncTimeoutMs);
         if (res.state === 'timeout') {
           outcome = 'running';
-          return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify({ runId: run.flowRunId, status: 'running', hint: `call ${KF_GET_RUN_RESULT_TOOL}` }) }] };
+          return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify({ runId: run.flowRunId, status: 'running', hint: `call ${MCP_GET_RUN_RESULT_TOOL}` }) }] };
         }
 
         const shaped = this.shapeTerminal(res.status, res.result, res.error);
@@ -186,7 +184,7 @@ export class McpServerDispatchService {
    * not-found, never a cross-tenant/cross-server leak.
    */
   async getRunResult(actor: McpActor, server: McpServer, runId: string): Promise<McpCallResult> {
-    return this.tracer.startActiveSpan(`mcp-server.tool.${KF_GET_RUN_RESULT_TOOL}`, async (span) => {
+    return this.tracer.startActiveSpan(`mcp-server.tool.${MCP_GET_RUN_RESULT_TOOL}`, async (span) => {
       const started = Date.now();
       let outcome: McpToolOutcome = 'internal_error';
       let flowRunId: string | undefined;
@@ -230,7 +228,7 @@ export class McpServerDispatchService {
         this.audit.record({
           organizationId: server.organizationId,
           mcpServerId: server.mcpServerId,
-          toolName: KF_GET_RUN_RESULT_TOOL,
+          toolName: MCP_GET_RUN_RESULT_TOOL,
           actorKind: actor.kind,
           actorId: actor.userId ?? actor.clientId,
           flowRunId,

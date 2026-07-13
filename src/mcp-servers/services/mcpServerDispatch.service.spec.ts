@@ -4,9 +4,10 @@ import { RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto/enums/flo
 import { FLOW_OUTPUTS_KIND } from '@kineticflux/shared-dto/runs/flowResult';
 import type { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
 import type { FlowRun } from '@kineticflux/shared-dto/runs/flowRun.entity';
+import { MCP_GET_RUN_RESULT_TOOL } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.constants';
 import type { McpActor } from '../../oauth/oauth.types.js';
 import type { ResolvedTool } from './mcpServerToolset.service.js';
-import { KF_GET_RUN_RESULT_TOOL, McpServerDispatchService, NO_FLOW_RETURN_NOTE } from './mcpServerDispatch.service.js';
+import { McpServerDispatchService, NO_FLOW_RETURN_NOTE } from './mcpServerDispatch.service.js';
 
 // --- fixtures -----------------------------------------------------------
 
@@ -166,7 +167,7 @@ describe('McpServerDispatchService', () => {
     waiter.waitForTerminal.mockResolvedValue({ state: 'timeout' });
     const res = await service.dispatchToolCall(makeUserActor(), makeServer(), 'greet', {});
     expect(res.isError).toBe(false);
-    expect(JSON.parse(res.content![0].text)).toEqual({ runId: RUN_ID, status: 'running', hint: `call ${KF_GET_RUN_RESULT_TOOL}` });
+    expect(JSON.parse(res.content![0].text)).toEqual({ runId: RUN_ID, status: 'running', hint: `call ${MCP_GET_RUN_RESULT_TOOL}` });
     expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'running', flowRunId: RUN_ID }));
   });
 
@@ -197,7 +198,7 @@ describe('McpServerDispatchService', () => {
     const res = await service.getRunResult(makeUserActor(), makeServer(), 'not-a-uuid');
     expect(res.jsonRpcError?.code).toBe(-32601);
     expect(runsRead.findOne).not.toHaveBeenCalled();
-    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'not_found', toolName: KF_GET_RUN_RESULT_TOOL }));
+    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'not_found', toolName: MCP_GET_RUN_RESULT_TOOL }));
   });
 
   it('getRunResult: foreign/unknown runId (scoped by org + mcpServerId) → not_found', async () => {
@@ -224,7 +225,7 @@ describe('McpServerDispatchService', () => {
     const res = await service.getRunResult(makeClientActor(), makeServer(), RUN_ID);
     expect(res.isError).toBe(false);
     expect(res.content).toEqual([{ type: 'text', text: JSON.stringify({ done: true }) }]);
-    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'success', toolName: KF_GET_RUN_RESULT_TOOL }));
+    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'success', toolName: MCP_GET_RUN_RESULT_TOOL }));
   });
 
   it('getRunResult: terminal FAILED → isError shaping, outcome failed', async () => {
