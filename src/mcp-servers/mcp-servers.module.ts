@@ -7,12 +7,16 @@ import { Flow } from '@kineticflux/shared-dto/runs/flow.entity';
 import { FlowVersion } from '@kineticflux/shared-dto/runs/flowVersion.entity';
 import { OauthModule } from '../oauth/oauth.module.js';
 import { McpServerToolsetService } from './services/mcpServerToolset.service.js';
+import { RunTerminalWaiter } from './services/runTerminalWaiter.service.js';
+import { mcpSubscribeRedisProvider } from './redis/mcpSubscribe.provider.js';
 
 /**
  * Program D (virtual MCP servers / flow-as-tool) management module —
- * skeleton (task 3) plus the toolset derivation service (task 4).
- * Services/controllers land in later program D tasks; this wiring exists
- * now so `McpServerFlow` (writer + 'read') is available to inject the
+ * skeleton (task 3), the toolset derivation service (task 4), and the
+ * DB-authoritative run terminal waiter / hybrid sync bridge (task 6:
+ * `RunTerminalWaiter` + its dedicated subscribe-mode Redis factory).
+ * Remaining services/controllers land in later program D tasks; this wiring
+ * exists now so `McpServerFlow` (writer + 'read') is available to inject the
  * moment they do.
  *
  * `McpServer`, `FlowRun`, `Flow`, `FlowVersion` are read-only here
@@ -22,8 +26,8 @@ import { McpServerToolsetService } from './services/mcpServerToolset.service.js'
  */
 @Module({
   imports: [TypeOrmModule.forFeature([McpServerFlow]), TypeOrmModule.forFeature([McpServerFlow, McpServer, FlowRun, Flow, FlowVersion], 'read'), OauthModule],
-  providers: [McpServerToolsetService],
+  providers: [McpServerToolsetService, RunTerminalWaiter, mcpSubscribeRedisProvider],
   controllers: [],
-  exports: [McpServerToolsetService],
+  exports: [McpServerToolsetService, RunTerminalWaiter],
 })
 export class McpServersModule {}
