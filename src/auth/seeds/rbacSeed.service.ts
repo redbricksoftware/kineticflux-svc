@@ -271,6 +271,17 @@ const PERMISSION_DEFS: Array<{
     name: 'View Tier Routing',
     description: 'View platform-wide tier-version routing definitions.',
   },
+  // Virtual MCP servers — Program D (2026-07-13-virtual-mcp-servers-flow-as-tool.md), Task 3.
+  {
+    permissionENUM: PermissionENUM.MCP_SERVER_READ,
+    name: 'Read MCP Servers',
+    description: 'View virtual MCP servers and their flow-as-tool exposure config.',
+  },
+  {
+    permissionENUM: PermissionENUM.MCP_SERVER_MANAGE,
+    name: 'Manage MCP Servers',
+    description: 'Create, update, and delete virtual MCP servers and their flow-as-tool exposure config.',
+  },
 ];
 
 // Permissions in PLATFORM_EXCLUDED_PERMISSIONS MUST NOT be granted to
@@ -304,7 +315,16 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT,
     PermissionENUM.PRO_SERVICE_QUOTE_VIEW,
   ],
-  [RoleENUM.OPERATOR]: [PermissionENUM.ORGANIZATION_READ, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE, PermissionENUM.DASHBOARD_VIEW, PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT, PermissionENUM.PRO_SERVICE_QUOTE_VIEW, PermissionENUM.AGENT_READ],
+  [RoleENUM.OPERATOR]: [
+    PermissionENUM.ORGANIZATION_READ,
+    PermissionENUM.FLOW_READ,
+    PermissionENUM.FLOW_EXECUTE,
+    PermissionENUM.DASHBOARD_VIEW,
+    PermissionENUM.PRO_SERVICE_QUOTE_SUBMIT,
+    PermissionENUM.PRO_SERVICE_QUOTE_VIEW,
+    PermissionENUM.AGENT_READ,
+    PermissionENUM.MCP_SERVER_READ,
+  ],
   [RoleENUM.ADMIN]: [
     PermissionENUM.ORGANIZATION_READ,
     PermissionENUM.ORGANIZATION_UPDATE,
@@ -326,6 +346,8 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.AGENT_READ,
     PermissionENUM.AGENT_UPDATE,
     PermissionENUM.AGENT_DELETE,
+    PermissionENUM.MCP_SERVER_READ,
+    PermissionENUM.MCP_SERVER_MANAGE,
     // Org-scoped administrative capabilities. Granted to ADMIN/OWNER per spec; intentionally
     // NOT auto-granted to MEMBER (FLOW_EDIT) — see 2026-05-22-org-knowledge-graph §RBAC and
     // 2026-05-23-budget-cap-enforcement §5.4. The platform-admin budget path is separately gated.
@@ -358,6 +380,8 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.AGENT_READ,
     PermissionENUM.AGENT_UPDATE,
     PermissionENUM.AGENT_DELETE,
+    PermissionENUM.MCP_SERVER_READ,
+    PermissionENUM.MCP_SERVER_MANAGE,
     // OWNER is a strict superset of ADMIN — mirror ADMIN's org-scoped admin grants.
     PermissionENUM.ORG_DEPENDENCY_GRAPH_READ,
     PermissionENUM.ORG_DEPENDENCY_GRAPH_ADMIN,
@@ -393,6 +417,8 @@ const GRANT_MATRIX: Record<RoleENUM, PermissionENUM[]> = {
     PermissionENUM.AGENT_READ,
     PermissionENUM.AGENT_UPDATE,
     PermissionENUM.AGENT_DELETE,
+    PermissionENUM.MCP_SERVER_READ,
+    PermissionENUM.MCP_SERVER_MANAGE,
     PermissionENUM.CONSENT_NOTICE_MANAGE,
     PermissionENUM.FLUX_PRICING_CONFIGURE,
     PermissionENUM.FLUX_PRICING_VIEW,

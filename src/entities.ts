@@ -65,6 +65,7 @@ import { Conversation } from '@kineticflux/shared-dto/conversations/conversation
 import { ConversationMessage } from '@kineticflux/shared-dto/conversations/conversationMessage.entity';
 import { Notification } from '@kineticflux/shared-dto/notification/notification.entity';
 import { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
+import { McpServerFlow } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.entity';
 import { OAuthClient } from '@kineticflux/shared-dto/oauth/oauthClient.entity';
 import { OAuthPendingAuthorization } from '@kineticflux/shared-dto/oauth/oauthPendingAuthorization.entity';
 import { OAuthAuthorizationCode } from '@kineticflux/shared-dto/oauth/oauthAuthorizationCode.entity';
@@ -108,6 +109,7 @@ export const ENTITIES = [
   ImpersonationElevation,
   ImpersonationSession,
   McpServer,
+  McpServerFlow,
   Notification,
   OAuthAuthorizationCode,
   OAuthClient,

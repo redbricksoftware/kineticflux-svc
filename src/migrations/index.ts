@@ -53,6 +53,9 @@ import { AddDroppedLlmUsageRecords1780250000000 } from './1780250000000-AddDropp
 import { AddUsersMustChangePassword1780260000000 } from './1780260000000-AddUsersMustChangePassword.js';
 import { AddSalesforceClientCredentialsAuthType1780270000000 } from './1780270000000-AddSalesforceClientCredentialsAuthType.js';
 import { McpServersAndOauth1780280000000 } from './1780280000000-McpServersAndOauth.js';
+import { AddMcpServerPermissions1780280001000 } from './1780280001000-AddMcpServerPermissions.js';
+import { CreateMcpServerFlows1780280002000 } from './1780280002000-CreateMcpServerFlows.js';
+import { AddFlowRunMcpServerId1780280003000 } from './1780280003000-AddFlowRunMcpServerId.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -116,4 +119,7 @@ export const MIGRATIONS = [
   AddUsersMustChangePassword1780260000000,
   AddSalesforceClientCredentialsAuthType1780270000000,
   McpServersAndOauth1780280000000,
+  AddMcpServerPermissions1780280001000,
+  CreateMcpServerFlows1780280002000,
+  AddFlowRunMcpServerId1780280003000,
 ];

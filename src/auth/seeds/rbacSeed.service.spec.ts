@@ -265,6 +265,42 @@ describe('Billing grants (Task 7 — Flux Credit C)', () => {
   });
 });
 
+// ─── MCP Server grants — Program D (virtual MCP servers), Task 3 ────────────
+// MCP_SERVER_READ / MCP_SERVER_MANAGE mirror the AGENT_READ / AGENT_* placement
+// exactly: OPERATOR gets read-only visibility (same as it does for AGENT_READ),
+// ADMIN/OWNER/PLATFORM_ADMIN get full read+manage. SUPER_ADMIN picks up both via
+// the Object.values(PermissionENUM) wildcard filter (neither permission is
+// vault/crypto-class, so neither belongs in PLATFORM_EXCLUDED_PERMISSIONS).
+describe('MCP Server grants (Program D, Task 3)', () => {
+  it('grants MCP_SERVER_READ and MCP_SERVER_MANAGE to ADMIN, OWNER, and PLATFORM_ADMIN', async () => {
+    const { rpRows } = await seedAndGetGrants();
+    for (const role of [RoleENUM.ADMIN, RoleENUM.OWNER, RoleENUM.PLATFORM_ADMIN]) {
+      expect(hasGrant(rpRows, role, PermissionENUM.MCP_SERVER_READ)).toBe(true);
+      expect(hasGrant(rpRows, role, PermissionENUM.MCP_SERVER_MANAGE)).toBe(true);
+    }
+  });
+
+  it('grants MCP_SERVER_READ but NOT MCP_SERVER_MANAGE to OPERATOR (mirrors AGENT_READ)', async () => {
+    const { rpRows } = await seedAndGetGrants();
+    expect(hasGrant(rpRows, RoleENUM.OPERATOR, PermissionENUM.MCP_SERVER_READ)).toBe(true);
+    expect(hasGrant(rpRows, RoleENUM.OPERATOR, PermissionENUM.MCP_SERVER_MANAGE)).toBe(false);
+  });
+
+  it('does NOT grant either MCP Server permission to VIEWER or MEMBER', async () => {
+    const { rpRows } = await seedAndGetGrants();
+    for (const role of [RoleENUM.VIEWER, RoleENUM.MEMBER]) {
+      expect(hasGrant(rpRows, role, PermissionENUM.MCP_SERVER_READ)).toBe(false);
+      expect(hasGrant(rpRows, role, PermissionENUM.MCP_SERVER_MANAGE)).toBe(false);
+    }
+  });
+
+  it('grants MCP_SERVER_READ and MCP_SERVER_MANAGE to SUPER_ADMIN via the wildcard', async () => {
+    const { rpRows } = await seedAndGetGrants();
+    expect(hasGrant(rpRows, RoleENUM.SUPER_ADMIN, PermissionENUM.MCP_SERVER_READ)).toBe(true);
+    expect(hasGrant(rpRows, RoleENUM.SUPER_ADMIN, PermissionENUM.MCP_SERVER_MANAGE)).toBe(true);
+  });
+});
+
 describe('RbacSeedService', () => {
   it('seeds the expected permission, role, and grant counts', async () => {
     const roleRepo = buildRepoMock<Role>();
