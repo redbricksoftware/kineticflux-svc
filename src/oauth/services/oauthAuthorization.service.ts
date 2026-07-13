@@ -11,6 +11,8 @@ import { OAuthConsentGrant } from '@kineticflux/shared-dto/oauth/oauthConsentGra
 import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
 import { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { McpServerLookupService } from './mcpServerLookup.service.js';
+import { OauthAuditService } from './oauthAudit.service.js';
+import { OAUTH_EVENTS } from '../events/oauth.events.js';
 
 /** Pending-authorization ticket lifetime — the window a user has to reach the consent page and act (spec C §6). */
 const PENDING_TICKET_TTL_MS = 10 * 60 * 1000; // 10 min
@@ -104,6 +106,7 @@ export class OAuthAuthorizationService {
     @InjectRepository(OAuthConsentGrant, 'read') private readonly grantsRead: Repository<OAuthConsentGrant>,
     private readonly serverLookup: McpServerLookupService,
     @Inject('MembershipService') private readonly membership: MembershipServiceLike,
+    private readonly audit: OauthAuditService,
   ) {}
 
   /**
@@ -226,6 +229,14 @@ export class OAuthAuthorizationService {
       expiresAt: new Date(Date.now() + AUTHORIZATION_CODE_TTL_MS),
     } as Partial<OAuthAuthorizationCode>);
 
+    this.audit.record(OAUTH_EVENTS.CONSENT_GRANTED, {
+      userId: user.sub,
+      clientId: consumed.clientId,
+      mcpServerId: consumed.mcpServerId,
+      organizationId: consumed.organizationId,
+      scopes: consumed.scopes,
+    });
+
     return { redirectTo: buildRedirect(consumed.redirectUri, { code: rawCode }, consumed.state) };
   }
 
@@ -235,11 +246,17 @@ export class OAuthAuthorizationService {
    * `error=access_denied` (+ echoed `state`). Denial requires no eligibility —
    * anyone holding the ticket may decline it.
    */
-  async deny(rawTicket: string, _user: RequestUser): Promise<{ redirectTo: string }> {
+  async deny(rawTicket: string, user: RequestUser): Promise<{ redirectTo: string }> {
     const consumed = await this.consumeTicket(sha256Hex(rawTicket));
     if (!consumed) {
       throw new NotFoundException('Authorization request not found or expired');
     }
+    this.audit.record(OAUTH_EVENTS.CONSENT_DENIED, {
+      userId: user.sub,
+      clientId: consumed.clientId,
+      mcpServerId: consumed.mcpServerId,
+      organizationId: consumed.organizationId,
+    });
     return { redirectTo: buildRedirect(consumed.redirectUri, { error: 'access_denied' }, consumed.state) };
   }
 

@@ -6,9 +6,9 @@ import { randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { OAuthRefreshToken } from '@kineticflux/shared-dto/oauth/oauthRefreshToken.entity';
 import { InvalidGrantError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { getMcpOauthSigningSecret, getPublicBaseUrl, canonicalServerUrl } from '../oauth.config.js';
 import { OAuthTokenService } from './oauthToken.service.js';
+import { OauthAuditService } from './oauthAudit.service.js';
 import { OAuthTokenInvalidError, type McpOAuthClaims } from '../oauth.types.js';
 
 /**
@@ -94,7 +94,7 @@ function makeRefreshRepoMock(store: Map<string, OAuthRefreshToken>) {
 describe('OAuthTokenService', () => {
   let service: OAuthTokenService;
   let store: Map<string, OAuthRefreshToken>;
-  let emitter: { emit: jest.Mock };
+  let audit: { record: jest.Mock };
 
   const secret = getMcpOauthSigningSecret();
   const iss = getPublicBaseUrl();
@@ -108,7 +108,7 @@ describe('OAuthTokenService', () => {
 
   beforeEach(async () => {
     store = new Map();
-    emitter = { emit: jest.fn() };
+    audit = { record: jest.fn() };
     const repo = makeRefreshRepoMock(store);
 
     const moduleRef = await Test.createTestingModule({
@@ -116,7 +116,7 @@ describe('OAuthTokenService', () => {
       providers: [
         OAuthTokenService,
         { provide: getRepositoryToken(OAuthRefreshToken), useValue: repo },
-        { provide: KFEventEmitterV2, useValue: emitter },
+        { provide: OauthAuditService, useValue: audit },
       ],
     }).compile();
     service = moduleRef.get(OAuthTokenService);
@@ -310,7 +310,7 @@ describe('OAuthTokenService', () => {
       expect(second.newRaw).not.toBe(newRaw);
     });
 
-    it('double-rotate of the SAME raw → InvalidGrantError, revokes the whole chain, and emits oauth.refresh.reuse_detected', async () => {
+    it('double-rotate of the SAME raw → InvalidGrantError, revokes the whole chain, and records oauth.refresh.reuse_detected', async () => {
       const raw1 = await mint();
       await service.rotateRefreshToken(raw1, CLIENT_ID); // legit first rotation
 
@@ -321,20 +321,21 @@ describe('OAuthTokenService', () => {
       const remaining = [...store.values()].filter((r) => r.clientId === CLIENT_ID && r.userId === USER_ID && r.mcpServerId === SERVER_ID);
       expect(remaining).toHaveLength(0);
 
-      expect(emitter.emit).toHaveBeenCalledWith('oauth.refresh.reuse_detected', {
+      // Routed through the audit sink (which enforces payload hygiene).
+      expect(audit.record).toHaveBeenCalledWith('oauth.refresh.reuse_detected', {
         clientId: CLIENT_ID,
         userId: USER_ID,
         mcpServerId: SERVER_ID,
         organizationId: ORG,
       });
       // The event payload must NEVER carry token material.
-      const payload = emitter.emit.mock.calls[0][1] as Record<string, unknown>;
+      const payload = audit.record.mock.calls[0][1] as Record<string, unknown>;
       expect(Object.keys(payload).sort()).toEqual(['clientId', 'mcpServerId', 'organizationId', 'userId']);
     });
 
     it('plain miss (unknown raw) → InvalidGrantError, no reuse event', async () => {
       await expect(service.rotateRefreshToken('never-issued', CLIENT_ID)).rejects.toBeInstanceOf(InvalidGrantError);
-      expect(emitter.emit).not.toHaveBeenCalled();
+      expect(audit.record).not.toHaveBeenCalled();
     });
 
     it('expired refresh token is not consumed → InvalidGrantError', async () => {
@@ -345,7 +346,7 @@ describe('OAuthTokenService', () => {
 
       await expect(service.rotateRefreshToken(raw, CLIENT_ID)).rejects.toBeInstanceOf(InvalidGrantError);
       // No successor minted, no reuse event (it was a plain expired miss, not a replay).
-      expect(emitter.emit).not.toHaveBeenCalled();
+      expect(audit.record).not.toHaveBeenCalled();
     });
   });
 });

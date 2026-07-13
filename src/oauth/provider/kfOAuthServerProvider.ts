@@ -9,10 +9,24 @@ import { getWebBaseUrl, parseCanonicalServerUrl } from '../oauth.config.js';
 import { OAuthClientService } from '../services/oauthClient.service.js';
 import { OAuthAuthorizationService } from '../services/oauthAuthorization.service.js';
 import { OAuthTokenService } from '../services/oauthToken.service.js';
+import { OauthAuditService } from '../services/oauthAudit.service.js';
+import { OAUTH_EVENTS } from '../events/oauth.events.js';
 import { UserService } from '../../auth/services/user.service.js';
 import { KfOAuthClientsStore } from './kfOAuthClientsStore.js';
 
 const TOKEN_TYPE = 'bearer';
+
+/**
+ * Machine-readable refusal reason for a TOKEN_REFUSED audit event — the OAuth
+ * `errorCode` (e.g. `invalid_grant`), never an error message (which could echo
+ * request input). Falls back to the error name, then a generic `error`.
+ */
+function refusalReason(err: unknown): string {
+  const e = err as { errorCode?: unknown; name?: unknown } | null;
+  if (e && typeof e.errorCode === 'string') return e.errorCode;
+  if (e && typeof e.name === 'string') return e.name;
+  return 'error';
+}
 
 /**
  * SDK bridge (spec C task 8): implements the MCP SDK's `OAuthServerProvider`
@@ -34,6 +48,7 @@ export class KfOAuthServerProvider implements OAuthServerProvider {
     private readonly authorization: OAuthAuthorizationService,
     private readonly tokens: OAuthTokenService,
     private readonly users: UserService,
+    private readonly audit: OauthAuditService,
   ) {}
 
   get clientsStore(): KfOAuthClientsStore {
@@ -96,46 +111,59 @@ export class KfOAuthServerProvider implements OAuthServerProvider {
     redirectUri?: string,
     resource?: URL,
   ): Promise<OAuthTokens> {
-    const row = await this.authorization.consumeCode(authorizationCode, client.client_id, redirectUri, resource?.href);
+    try {
+      const row = await this.authorization.consumeCode(authorizationCode, client.client_id, redirectUri, resource?.href);
 
-    const parsed = parseCanonicalServerUrl(row.resource);
-    if (!parsed) {
-      // Defensive: every code row stores a canonical server URL as its resource.
-      throw new InvalidGrantError('authorization code resource is not a canonical MCP server URL');
+      const parsed = parseCanonicalServerUrl(row.resource);
+      if (!parsed) {
+        // Defensive: every code row stores a canonical server URL as its resource.
+        throw new InvalidGrantError('authorization code resource is not a canonical MCP server URL');
+      }
+      const { slug } = parsed;
+
+      const user = await this.users.findActiveById(row.userId);
+      if (!user) {
+        throw new InvalidGrantError('user is no longer active');
+      }
+
+      const { accessToken, expiresIn } = await this.tokens.mintAccessToken({
+        sub: `user:${row.userId}`,
+        clientId: client.client_id,
+        organizationId: row.organizationId,
+        mcpServerId: row.mcpServerId,
+        slug,
+        scope: row.scopes.join(' '),
+        tokenVersion: user.tokenVersion,
+      });
+
+      const refreshToken = await this.tokens.mintRefreshToken({
+        clientId: client.client_id,
+        userId: row.userId,
+        organizationId: row.organizationId,
+        mcpServerId: row.mcpServerId,
+        scopes: row.scopes,
+        resource: row.resource,
+      });
+
+      this.audit.record(OAUTH_EVENTS.TOKEN_ISSUED, {
+        clientId: client.client_id,
+        subKind: 'user',
+        organizationId: row.organizationId,
+        mcpServerId: row.mcpServerId,
+        grantType: 'authorization_code',
+      });
+
+      return {
+        access_token: accessToken,
+        token_type: TOKEN_TYPE,
+        expires_in: expiresIn,
+        refresh_token: refreshToken,
+        scope: row.scopes.join(' '),
+      };
+    } catch (err) {
+      this.audit.record(OAUTH_EVENTS.TOKEN_REFUSED, { clientId: client.client_id, grantType: 'authorization_code', reason: refusalReason(err) });
+      throw err;
     }
-    const { slug } = parsed;
-
-    const user = await this.users.findActiveById(row.userId);
-    if (!user) {
-      throw new InvalidGrantError('user is no longer active');
-    }
-
-    const { accessToken, expiresIn } = await this.tokens.mintAccessToken({
-      sub: `user:${row.userId}`,
-      clientId: client.client_id,
-      organizationId: row.organizationId,
-      mcpServerId: row.mcpServerId,
-      slug,
-      scope: row.scopes.join(' '),
-      tokenVersion: user.tokenVersion,
-    });
-
-    const refreshToken = await this.tokens.mintRefreshToken({
-      clientId: client.client_id,
-      userId: row.userId,
-      organizationId: row.organizationId,
-      mcpServerId: row.mcpServerId,
-      scopes: row.scopes,
-      resource: row.resource,
-    });
-
-    return {
-      access_token: accessToken,
-      token_type: TOKEN_TYPE,
-      expires_in: expiresIn,
-      refresh_token: refreshToken,
-      scope: row.scopes.join(' '),
-    };
   }
 
   /**
@@ -175,56 +203,69 @@ export class KfOAuthServerProvider implements OAuthServerProvider {
    * return-existing-successor) is a spec-owner decision out of this scope.
    */
   async exchangeRefreshToken(client: OAuthClientInformationFull, refreshToken: string, _scopes?: string[], resource?: URL): Promise<OAuthTokens> {
-    // Validate BEFORE consuming, against a non-consuming peek of the live row.
-    const peeked = await this.tokens.peekRefreshRow(refreshToken, client.client_id);
-    let user = peeked ? await this.users.findActiveById(peeked.userId) : null;
-    if (peeked) {
+    try {
+      // Validate BEFORE consuming, against a non-consuming peek of the live row.
+      const peeked = await this.tokens.peekRefreshRow(refreshToken, client.client_id);
+      let user = peeked ? await this.users.findActiveById(peeked.userId) : null;
+      if (peeked) {
+        if (!user) {
+          throw new InvalidGrantError('user is no longer active');
+        }
+        if (!(await this.authorization.hasUnrevokedConsent(peeked.userId, client.client_id, peeked.mcpServerId))) {
+          throw new InvalidGrantError('consent has been revoked');
+        }
+        if (resource && resource.href !== peeked.resource) {
+          throw new InvalidGrantError('resource does not match the refresh token');
+        }
+      }
+
+      // Consume: single-use atomic CAS. Reached either after the checks passed, or
+      // on a peek-miss (which this call turns into a plain miss / reuse detection).
+      const { row, newRaw } = await this.tokens.rotateRefreshToken(refreshToken, client.client_id);
+
+      // Reuse the user fetched during the checks; the `?? fetch` covers only the
+      // (effectively impossible) peek-null-yet-rotate-success race so minting
+      // always has the owner's current tokenVersion.
+      user = user ?? (await this.users.findActiveById(row.userId));
       if (!user) {
         throw new InvalidGrantError('user is no longer active');
       }
-      if (!(await this.authorization.hasUnrevokedConsent(peeked.userId, client.client_id, peeked.mcpServerId))) {
-        throw new InvalidGrantError('consent has been revoked');
+
+      const parsed = parseCanonicalServerUrl(peeked?.resource ?? row.resource);
+      if (!parsed) {
+        throw new InvalidGrantError('refresh token resource is not a canonical MCP server URL');
       }
-      if (resource && resource.href !== peeked.resource) {
-        throw new InvalidGrantError('resource does not match the refresh token');
-      }
+      const { slug } = parsed;
+
+      const { accessToken, expiresIn } = await this.tokens.mintAccessToken({
+        sub: `user:${row.userId}`,
+        clientId: client.client_id,
+        organizationId: row.organizationId,
+        mcpServerId: row.mcpServerId,
+        slug,
+        scope: row.scopes.join(' '),
+        tokenVersion: user.tokenVersion,
+      });
+
+      this.audit.record(OAUTH_EVENTS.TOKEN_ISSUED, {
+        clientId: client.client_id,
+        subKind: 'user',
+        organizationId: row.organizationId,
+        mcpServerId: row.mcpServerId,
+        grantType: 'refresh_token',
+      });
+
+      return {
+        access_token: accessToken,
+        token_type: TOKEN_TYPE,
+        expires_in: expiresIn,
+        refresh_token: newRaw,
+        scope: row.scopes.join(' '),
+      };
+    } catch (err) {
+      this.audit.record(OAUTH_EVENTS.TOKEN_REFUSED, { clientId: client.client_id, grantType: 'refresh_token', reason: refusalReason(err) });
+      throw err;
     }
-
-    // Consume: single-use atomic CAS. Reached either after the checks passed, or
-    // on a peek-miss (which this call turns into a plain miss / reuse detection).
-    const { row, newRaw } = await this.tokens.rotateRefreshToken(refreshToken, client.client_id);
-
-    // Reuse the user fetched during the checks; the `?? fetch` covers only the
-    // (effectively impossible) peek-null-yet-rotate-success race so minting
-    // always has the owner's current tokenVersion.
-    user = user ?? (await this.users.findActiveById(row.userId));
-    if (!user) {
-      throw new InvalidGrantError('user is no longer active');
-    }
-
-    const parsed = parseCanonicalServerUrl(peeked?.resource ?? row.resource);
-    if (!parsed) {
-      throw new InvalidGrantError('refresh token resource is not a canonical MCP server URL');
-    }
-    const { slug } = parsed;
-
-    const { accessToken, expiresIn } = await this.tokens.mintAccessToken({
-      sub: `user:${row.userId}`,
-      clientId: client.client_id,
-      organizationId: row.organizationId,
-      mcpServerId: row.mcpServerId,
-      slug,
-      scope: row.scopes.join(' '),
-      tokenVersion: user.tokenVersion,
-    });
-
-    return {
-      access_token: accessToken,
-      token_type: TOKEN_TYPE,
-      expires_in: expiresIn,
-      refresh_token: newRaw,
-      scope: row.scopes.join(' '),
-    };
   }
 
   /**

@@ -11,6 +11,7 @@ import { canonicalServerUrl } from '../oauth.config.js';
 import type { OAuthClientService } from '../services/oauthClient.service.js';
 import type { OAuthAuthorizationService } from '../services/oauthAuthorization.service.js';
 import type { OAuthTokenService } from '../services/oauthToken.service.js';
+import type { OauthAuditService } from '../services/oauthAudit.service.js';
 import type { UserService } from '../../auth/services/user.service.js';
 import type { McpOAuthClaims } from '../oauth.types.js';
 import { KfOAuthClientsStore } from './kfOAuthClientsStore.js';
@@ -179,6 +180,7 @@ describe('KfOAuthServerProvider', () => {
       revokeRefreshToken: jest.fn().mockResolvedValue(undefined),
     };
     const users = { findActiveById: jest.fn().mockResolvedValue(makeUser()) };
+    const audit = { record: jest.fn() };
     const store = new KfOAuthClientsStore(clients as unknown as OAuthClientService);
     const provider = new KfOAuthServerProvider(
       store,
@@ -186,8 +188,9 @@ describe('KfOAuthServerProvider', () => {
       authorization as unknown as OAuthAuthorizationService,
       tokens as unknown as OAuthTokenService,
       users as unknown as UserService,
+      audit as unknown as OauthAuditService,
     );
-    return { provider, store, clients, authorization, tokens, users };
+    return { provider, store, clients, authorization, tokens, users, audit };
   }
 
   function makeRes() {
@@ -268,7 +271,7 @@ describe('KfOAuthServerProvider', () => {
 
   describe('exchangeAuthorizationCode', () => {
     it('consumes the code once, mints access+refresh, and returns the OAuthTokens shape', async () => {
-      const { provider, authorization, tokens, users } = build();
+      const { provider, authorization, tokens, users, audit } = build();
       authorization.consumeCode.mockResolvedValue(makeCodeRow());
 
       const result = await provider.exchangeAuthorizationCode(makeSdkClient(), 'the-code', 'verifier', REDIRECT, new URL(RESOURCE));
@@ -300,10 +303,19 @@ describe('KfOAuthServerProvider', () => {
         refresh_token: 'REFRESH',
         scope: 'mcp',
       });
+
+      // audit: TOKEN_ISSUED with grant + subject descriptors (no token material)
+      expect(audit.record).toHaveBeenCalledWith('oauth.token.issued', {
+        clientId: CLIENT_ID,
+        subKind: 'user',
+        organizationId: ORG,
+        mcpServerId: SERVER_ID,
+        grantType: 'authorization_code',
+      });
     });
 
-    it('throws InvalidGrantError when the code-row user no longer exists', async () => {
-      const { provider, authorization, users, tokens } = build();
+    it('throws InvalidGrantError when the code-row user no longer exists, and records TOKEN_REFUSED', async () => {
+      const { provider, authorization, users, tokens, audit } = build();
       authorization.consumeCode.mockResolvedValue(makeCodeRow());
       users.findActiveById.mockResolvedValue(null);
 
@@ -311,12 +323,14 @@ describe('KfOAuthServerProvider', () => {
         InvalidGrantError,
       );
       expect(tokens.mintAccessToken).not.toHaveBeenCalled();
+      expect(audit.record).toHaveBeenCalledWith('oauth.token.refused', { clientId: CLIENT_ID, grantType: 'authorization_code', reason: 'invalid_grant' });
+      expect(audit.record).not.toHaveBeenCalledWith('oauth.token.issued', expect.anything());
     });
   });
 
   describe('exchangeRefreshToken', () => {
     it('peeks, validates, THEN rotates, and returns a new access+refresh pair', async () => {
-      const { provider, tokens, authorization, users } = build();
+      const { provider, tokens, authorization, users, audit } = build();
       tokens.peekRefreshRow.mockResolvedValue(makeRefreshRow());
       tokens.rotateRefreshToken.mockResolvedValue({ row: makeRefreshRow(), newRaw: 'REFRESH2' });
       tokens.mintAccessToken.mockResolvedValue({ accessToken: 'ACCESS2', expiresIn: 3600 });
@@ -337,16 +351,27 @@ describe('KfOAuthServerProvider', () => {
         refresh_token: 'REFRESH2',
         scope: 'mcp',
       });
+
+      // audit: TOKEN_ISSUED for the refresh_token grant
+      expect(audit.record).toHaveBeenCalledWith('oauth.token.issued', {
+        clientId: CLIENT_ID,
+        subKind: 'user',
+        organizationId: ORG,
+        mcpServerId: SERVER_ID,
+        grantType: 'refresh_token',
+      });
     });
 
-    it('throws InvalidGrantError when consent has been revoked — WITHOUT consuming the token (no rotate)', async () => {
-      const { provider, tokens, authorization } = build();
+    it('throws InvalidGrantError when consent has been revoked — WITHOUT consuming the token (no rotate), and records TOKEN_REFUSED', async () => {
+      const { provider, tokens, authorization, audit } = build();
       tokens.peekRefreshRow.mockResolvedValue(makeRefreshRow());
       authorization.hasUnrevokedConsent.mockResolvedValue(false);
 
       await expect(provider.exchangeRefreshToken(makeSdkClient(), 'old-refresh')).rejects.toBeInstanceOf(InvalidGrantError);
       expect(tokens.rotateRefreshToken).not.toHaveBeenCalled();
       expect(tokens.mintAccessToken).not.toHaveBeenCalled();
+      expect(audit.record).toHaveBeenCalledWith('oauth.token.refused', { clientId: CLIENT_ID, grantType: 'refresh_token', reason: 'invalid_grant' });
+      expect(audit.record).not.toHaveBeenCalledWith('oauth.token.issued', expect.anything());
     });
 
     it('throws InvalidGrantError when the user no longer exists (treated as revoked) — no rotate', async () => {

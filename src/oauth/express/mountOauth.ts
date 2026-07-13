@@ -8,6 +8,7 @@ import { KfOAuthServerProvider } from '../provider/kfOAuthServerProvider.js';
 import { OAuthClientService } from '../services/oauthClient.service.js';
 import { OAuthTokenService } from '../services/oauthToken.service.js';
 import { McpServerLookupService } from '../services/mcpServerLookup.service.js';
+import { OauthAuditService } from '../services/oauthAudit.service.js';
 import { clientCredentialsBranch } from './clientCredentialsBranch.js';
 import { oauthThrottle } from './oauthThrottle.js';
 
@@ -47,13 +48,14 @@ export function mountOauth(app: INestApplication): void {
   const clientService = app.get(OAuthClientService);
   const tokenService = app.get(OAuthTokenService);
   const serverLookup = app.get(McpServerLookupService);
+  const auditService = app.get(OauthAuditService);
   const redis = app.get<Redis>(SHARED_REDIS_CLIENT);
 
   const expressApp = app.getHttpAdapter().getInstance() as express.Application;
 
   expressApp.use(OAUTH_FORM_ENCODED_PATHS, express.urlencoded({ extended: false }));
   expressApp.use(oauthThrottle(redis));
-  expressApp.use(clientCredentialsBranch(clientService, tokenService, serverLookup));
+  expressApp.use(clientCredentialsBranch(clientService, tokenService, serverLookup, auditService));
   expressApp.use(
     mcpAuthRouter({
       provider,

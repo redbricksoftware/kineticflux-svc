@@ -3,6 +3,8 @@ import { canonicalServerUrl } from '../oauth.config.js';
 import type { OAuthClientService } from '../services/oauthClient.service.js';
 import type { OAuthTokenService } from '../services/oauthToken.service.js';
 import type { McpServerLookupService } from '../services/mcpServerLookup.service.js';
+import type { OauthAuditService } from '../services/oauthAudit.service.js';
+import { OAUTH_EVENTS } from '../events/oauth.events.js';
 
 /** RFC 6749 §5.2 error response for a failed/absent client authentication. */
 function respondInvalidClient(res: Response, description: string): void {
@@ -45,9 +47,17 @@ function extractClientCredentials(req: Request): { clientId: string; clientSecre
   return null;
 }
 
-async function handleClientCredentials(req: Request, res: Response, clientService: OAuthClientService, tokenService: OAuthTokenService, serverLookup: McpServerLookupService): Promise<void> {
+async function handleClientCredentials(
+  req: Request,
+  res: Response,
+  clientService: OAuthClientService,
+  tokenService: OAuthTokenService,
+  serverLookup: McpServerLookupService,
+  auditService: OauthAuditService,
+): Promise<void> {
   const creds = extractClientCredentials(req);
   if (!creds) {
+    auditService.record(OAUTH_EVENTS.TOKEN_REFUSED, { grantType: 'client_credentials', reason: 'invalid_client' });
     respondInvalidClient(res, 'client authentication required (client_secret_basic or client_secret_post)');
     return;
   }
@@ -59,6 +69,7 @@ async function handleClientCredentials(req: Request, res: Response, clientServic
   try {
     client = await clientService.authenticateConfidential(creds.clientId, creds.clientSecret);
   } catch {
+    auditService.record(OAUTH_EVENTS.TOKEN_REFUSED, { clientId: creds.clientId, grantType: 'client_credentials', reason: 'invalid_client' });
     respondInvalidClient(res, 'client authentication failed');
     return;
   }
@@ -69,6 +80,7 @@ async function handleClientCredentials(req: Request, res: Response, clientServic
   // data-integrity impossibility — narrow to non-null and fail closed if it ever
   // occurs rather than mint an unbound token.
   if (!client.organizationId || !client.mcpServerId) {
+    auditService.record(OAUTH_EVENTS.TOKEN_REFUSED, { clientId: client.clientId, grantType: 'client_credentials', reason: 'invalid_client' });
     respondInvalidClient(res, 'confidential client is not bound to an organization/server');
     return;
   }
@@ -80,6 +92,7 @@ async function handleClientCredentials(req: Request, res: Response, clientServic
   if (!server) {
     // FK-protected in practice; defensive — without the bound server we cannot
     // establish the audience this client is entitled to.
+    auditService.record(OAUTH_EVENTS.TOKEN_REFUSED, { clientId: client.clientId, grantType: 'client_credentials', reason: 'invalid_target' });
     respondInvalidTarget(res, 'the MCP server bound to this client could not be resolved');
     return;
   }
@@ -87,6 +100,7 @@ async function handleClientCredentials(req: Request, res: Response, clientServic
   const expectedResource = canonicalServerUrl(organizationId, server.slug);
   const resource = (req.body as Record<string, unknown> | undefined)?.resource;
   if (typeof resource === 'string' && resource.length > 0 && resource !== expectedResource) {
+    auditService.record(OAUTH_EVENTS.TOKEN_REFUSED, { clientId: client.clientId, grantType: 'client_credentials', reason: 'invalid_target' });
     respondInvalidTarget(res, 'resource does not match the MCP server bound to this client');
     return;
   }
@@ -100,6 +114,14 @@ async function handleClientCredentials(req: Request, res: Response, clientServic
     scope: client.scope,
     // NO tokenVersion — client-subject tokens never carry one (they die when
     // the client row is disabled, checked at resource time).
+  });
+
+  auditService.record(OAUTH_EVENTS.TOKEN_ISSUED, {
+    clientId: client.clientId,
+    subKind: 'client',
+    organizationId,
+    mcpServerId,
+    grantType: 'client_credentials',
   });
 
   res.status(200).json({
@@ -123,7 +145,12 @@ async function handleClientCredentials(req: Request, res: Response, clientServic
  * token). Because express sits outside Nest's exception filter, every error
  * path writes its own RFC 6749 JSON response here.
  */
-export function clientCredentialsBranch(clientService: OAuthClientService, tokenService: OAuthTokenService, serverLookup: McpServerLookupService): RequestHandler {
+export function clientCredentialsBranch(
+  clientService: OAuthClientService,
+  tokenService: OAuthTokenService,
+  serverLookup: McpServerLookupService,
+  auditService: OauthAuditService,
+): RequestHandler {
   return (req, res, next) => {
     if (req.method !== 'POST' || req.path !== '/token') {
       next();
@@ -135,7 +162,7 @@ export function clientCredentialsBranch(clientService: OAuthClientService, token
       return;
     }
 
-    void handleClientCredentials(req, res, clientService, tokenService, serverLookup).catch((err: unknown) => {
+    void handleClientCredentials(req, res, clientService, tokenService, serverLookup, auditService).catch((err: unknown) => {
       // eslint-disable-next-line no-console -- no NestJS logger at express-mount time.
       console.warn('[clientCredentialsBranch] unexpected error:', err instanceof Error ? err.message : err);
       if (!res.headersSent) {

@@ -7,6 +7,8 @@ import * as argon2 from 'argon2';
 import { OAuthClient } from '@kineticflux/shared-dto/oauth/oauthClient.entity';
 import { OAuthClientKindENUM } from '@kineticflux/shared-dto/enums/oauthClient.enum';
 import type { OAuthClientInformationFull } from '@modelcontextprotocol/sdk/shared/auth.js';
+import { OauthAuditService } from './oauthAudit.service.js';
+import { OAUTH_EVENTS } from '../events/oauth.events.js';
 
 const OPAQUE_401 = () => new UnauthorizedException('invalid client credentials');
 
@@ -31,6 +33,7 @@ export class OAuthClientService {
   constructor(
     @InjectRepository(OAuthClient) private readonly clients: Repository<OAuthClient>,
     @InjectRepository(OAuthClient, 'read') private readonly clientsRead: Repository<OAuthClient>,
+    private readonly audit: OauthAuditService,
   ) {}
 
   /**
@@ -66,6 +69,8 @@ export class OAuthClientService {
       disabledAt: null,
       createdAt,
     } as Partial<OAuthClient>);
+
+    this.audit.record(OAUTH_EVENTS.CLIENT_REGISTERED, { clientId, kind: OAuthClientKindENUM.DYNAMIC });
 
     return {
       client_id: clientId,
@@ -105,6 +110,13 @@ export class OAuthClientService {
       lastUsedAt: null,
       disabledAt: null,
     } as Partial<OAuthClient>);
+
+    this.audit.record(OAUTH_EVENTS.CLIENT_MINTED, {
+      clientId,
+      organizationId: input.organizationId,
+      mcpServerId: input.mcpServerId,
+      createdBy: input.createdBy,
+    });
 
     return { clientId, clientSecret };
   }
@@ -162,5 +174,6 @@ export class OAuthClientService {
     const row = await this.clients.findOne({ where: { clientId } });
     if (!row || row.disabledAt) return;
     await this.clients.update({ clientId }, { disabledAt: new Date() });
+    this.audit.record(OAUTH_EVENTS.CLIENT_DISABLED, { clientId });
   }
 }

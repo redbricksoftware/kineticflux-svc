@@ -5,6 +5,7 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { OAuthClient } from '@kineticflux/shared-dto/oauth/oauthClient.entity';
 import { OAuthClientKindENUM } from '@kineticflux/shared-dto/enums/oauthClient.enum';
 import { jest as jestEsm } from '@jest/globals';
+import { OauthAuditService } from './oauthAudit.service.js';
 
 // Argon2 is slow — replace with a fast in-test stub, same pattern as
 // agents.service.spec.ts. `unstable_mockModule` lives on the '@jest/globals'
@@ -47,6 +48,7 @@ function makeRepoMock(store: Map<string, OAuthClient>) {
 describe('OAuthClientService', () => {
   let service: InstanceType<typeof OAuthClientService>;
   let store: Map<string, OAuthClient>;
+  let audit: { record: jest.Mock };
 
   const makeConfidentialRow = (overrides: Partial<OAuthClient> = {}): OAuthClient => ({
     clientId: 'client_confidential1',
@@ -71,11 +73,17 @@ describe('OAuthClientService', () => {
     argon2Hash.mockClear();
     argon2Verify.mockClear();
     store = new Map();
+    audit = { record: jest.fn() };
     const repo = makeRepoMock(store);
     const readRepo = makeRepoMock(store);
 
     const moduleRef = await Test.createTestingModule({
-      providers: [OAuthClientService, { provide: getRepositoryToken(OAuthClient), useValue: repo }, { provide: getRepositoryToken(OAuthClient, 'read'), useValue: readRepo }],
+      providers: [
+        OAuthClientService,
+        { provide: getRepositoryToken(OAuthClient), useValue: repo },
+        { provide: getRepositoryToken(OAuthClient, 'read'), useValue: readRepo },
+        { provide: OauthAuditService, useValue: audit },
+      ],
     }).compile();
     service = moduleRef.get(OAuthClientService);
   });
@@ -125,6 +133,11 @@ describe('OAuthClientService', () => {
       expect(row?.clientSecretHash).toBeNull();
       expect(row?.tokenEndpointAuthMethod).toBe('none');
     });
+
+    it('emits oauth.client.registered with the id + kind (no secret material)', async () => {
+      const result = await service.registerDynamicClient({ redirect_uris: ['https://example.com/callback'] });
+      expect(audit.record).toHaveBeenCalledWith('oauth.client.registered', { clientId: result.client_id, kind: OAuthClientKindENUM.DYNAMIC });
+    });
   });
 
   describe('mintConfidentialClient', () => {
@@ -164,6 +177,18 @@ describe('OAuthClientService', () => {
       expect(row?.mcpServerId).toBe('mcp-server-1');
       expect(row?.createdBy).toBe('user-1');
       expect(row?.clientName).toBe('Ops Console');
+    });
+
+    it('emits oauth.client.minted with the binding ids (never the secret)', async () => {
+      const result = await service.mintConfidentialClient({ organizationId: 'org-1', mcpServerId: 'mcp-server-1', clientName: 'Ops Console', createdBy: 'user-1' });
+      expect(audit.record).toHaveBeenCalledWith('oauth.client.minted', {
+        clientId: result.clientId,
+        organizationId: 'org-1',
+        mcpServerId: 'mcp-server-1',
+        createdBy: 'user-1',
+      });
+      const [, payload] = (audit.record.mock.calls.find((c) => c[0] === 'oauth.client.minted') ?? []) as [string, Record<string, unknown>];
+      expect(JSON.stringify(payload)).not.toContain(result.clientSecret);
     });
   });
 
@@ -247,26 +272,29 @@ describe('OAuthClientService', () => {
   });
 
   describe('disableClient', () => {
-    it('sets disabledAt on an active client', async () => {
+    it('sets disabledAt on an active client and emits oauth.client.disabled', async () => {
       const row = makeConfidentialRow({ disabledAt: null });
       store.set(row.clientId, row);
 
       await service.disableClient(row.clientId);
 
       expect(store.get(row.clientId)?.disabledAt).not.toBeNull();
+      expect(audit.record).toHaveBeenCalledWith('oauth.client.disabled', { clientId: row.clientId });
     });
 
-    it('is idempotent for an already-disabled client', async () => {
+    it('is idempotent for an already-disabled client — no second disable event', async () => {
       const disabledAt = new Date();
       const row = makeConfidentialRow({ disabledAt });
       store.set(row.clientId, row);
 
       await expect(service.disableClient(row.clientId)).resolves.toBeUndefined();
       expect(store.get(row.clientId)?.disabledAt).toEqual(disabledAt);
+      expect(audit.record).not.toHaveBeenCalledWith('oauth.client.disabled', expect.anything());
     });
 
-    it('is a no-op (does not throw) for an unknown client id', async () => {
+    it('is a no-op (does not throw, no event) for an unknown client id', async () => {
       await expect(service.disableClient('client_unknown')).resolves.toBeUndefined();
+      expect(audit.record).not.toHaveBeenCalledWith('oauth.client.disabled', expect.anything());
     });
   });
 });

@@ -6,9 +6,10 @@ import { MoreThan, Repository } from 'typeorm';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { InvalidGrantError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { OAuthRefreshToken } from '@kineticflux/shared-dto/oauth/oauthRefreshToken.entity';
-import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { canonicalServerUrl, getMcpOauthSigningSecret, getPublicBaseUrl } from '../oauth.config.js';
 import { McpOAuthClaims, OAuthTokenInvalidError } from '../oauth.types.js';
+import { OauthAuditService } from './oauthAudit.service.js';
+import { OAUTH_EVENTS } from '../events/oauth.events.js';
 
 const ACCESS_TOKEN_TTL_SECONDS = 3600; // 1h (spec C §6)
 const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30d (spec C §7)
@@ -41,7 +42,7 @@ export class OAuthTokenService {
   constructor(
     private readonly jwt: JwtService,
     @InjectRepository(OAuthRefreshToken) private readonly refresh: Repository<OAuthRefreshToken>,
-    private readonly events: KFEventEmitterV2,
+    private readonly audit: OauthAuditService,
   ) {}
 
   /**
@@ -203,7 +204,7 @@ export class OAuthTokenService {
         userId: successor.userId,
         mcpServerId: successor.mcpServerId,
       });
-      this.events.emit('oauth.refresh.reuse_detected', {
+      this.audit.record(OAUTH_EVENTS.REFRESH_REUSE_DETECTED, {
         clientId: successor.clientId,
         userId: successor.userId,
         mcpServerId: successor.mcpServerId,

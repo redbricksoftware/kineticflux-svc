@@ -6,6 +6,7 @@ import { canonicalServerUrl } from '../oauth.config.js';
 import type { OAuthClientService } from '../services/oauthClient.service.js';
 import type { OAuthTokenService } from '../services/oauthToken.service.js';
 import type { McpServerLookupService } from '../services/mcpServerLookup.service.js';
+import type { OauthAuditService } from '../services/oauthAudit.service.js';
 import { clientCredentialsBranch } from './clientCredentialsBranch.js';
 
 const CLIENT_ID = 'client_abc123';
@@ -35,6 +36,7 @@ describe('clientCredentialsBranch', () => {
   const clientService = { authenticateConfidential: jest.fn() };
   const tokenService = { mintAccessToken: jest.fn() };
   const serverLookup = { findByIdInOrg: jest.fn() };
+  const auditService = { record: jest.fn() };
 
   let app: express.Express;
   let sentinelHits: number;
@@ -48,7 +50,14 @@ describe('clientCredentialsBranch', () => {
 
     app = express();
     app.use(express.urlencoded({ extended: false }));
-    app.use(clientCredentialsBranch(clientService as unknown as OAuthClientService, tokenService as unknown as OAuthTokenService, serverLookup as unknown as McpServerLookupService));
+    app.use(
+      clientCredentialsBranch(
+        clientService as unknown as OAuthClientService,
+        tokenService as unknown as OAuthTokenService,
+        serverLookup as unknown as McpServerLookupService,
+        auditService as unknown as OauthAuditService,
+      ),
+    );
     // Sentinel proves the branch called next() and did NOT act.
     app.post('/token', (_req, res) => {
       sentinelHits += 1;
@@ -90,6 +99,15 @@ describe('clientCredentialsBranch', () => {
     expect(mintArg.organizationId).toBe(ORG_ID);
     expect(mintArg.mcpServerId).toBe(MCP_SERVER_ID);
     expect(mintArg).not.toHaveProperty('tokenVersion');
+
+    // audit: TOKEN_ISSUED for the client_credentials grant (client subject, ids only)
+    expect(auditService.record).toHaveBeenCalledWith('oauth.token.issued', {
+      clientId: CLIENT_ID,
+      subKind: 'client',
+      organizationId: ORG_ID,
+      mcpServerId: MCP_SERVER_ID,
+      grantType: 'client_credentials',
+    });
   });
 
   it('accepts client_secret_post (body client_id/client_secret) → 200', async () => {
@@ -111,6 +129,7 @@ describe('clientCredentialsBranch', () => {
     expect(body(res).error).toBe('invalid_client');
     expect(res.headers['www-authenticate']).toMatch(/Basic/);
     expect(tokenService.mintAccessToken).not.toHaveBeenCalled();
+    expect(auditService.record).toHaveBeenCalledWith('oauth.token.refused', { clientId: CLIENT_ID, grantType: 'client_credentials', reason: 'invalid_client' });
   });
 
   it('missing credentials on a client_credentials request → 401 invalid_client', async () => {
@@ -130,6 +149,7 @@ describe('clientCredentialsBranch', () => {
     expect(res.status).toBe(400);
     expect(body(res).error).toBe('invalid_target');
     expect(tokenService.mintAccessToken).not.toHaveBeenCalled();
+    expect(auditService.record).toHaveBeenCalledWith('oauth.token.refused', { clientId: CLIENT_ID, grantType: 'client_credentials', reason: 'invalid_target' });
   });
 
   it('matching resource (RFC 8707) → 200', async () => {

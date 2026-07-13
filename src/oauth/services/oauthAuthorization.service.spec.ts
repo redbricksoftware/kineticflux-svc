@@ -13,6 +13,7 @@ import { InvalidGrantError, InvalidTargetError, InvalidRequestError } from '@mod
 import { canonicalServerUrl } from '../oauth.config.js';
 import { McpServerLookupService } from './mcpServerLookup.service.js';
 import { OAuthAuthorizationService } from './oauthAuthorization.service.js';
+import { OauthAuditService } from './oauthAudit.service.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 
 function sha256Hex(raw: string): string {
@@ -209,6 +210,7 @@ describe('OAuthAuthorizationService', () => {
   let grantStore: Map<string, OAuthConsentGrant>;
   let resolveResource: jest.Mock;
   let isMember: jest.Mock;
+  let audit: { record: jest.Mock };
 
   beforeEach(async () => {
     pendingStore = new Map();
@@ -216,6 +218,7 @@ describe('OAuthAuthorizationService', () => {
     grantStore = new Map();
     resolveResource = jest.fn().mockResolvedValue(makeServer());
     isMember = jest.fn().mockResolvedValue(true);
+    audit = { record: jest.fn() };
 
     const pendingRepo = makePendingRepo(pendingStore);
     const codeRepo = makeCodeRepo(codeStore);
@@ -232,6 +235,7 @@ describe('OAuthAuthorizationService', () => {
         { provide: getRepositoryToken(OAuthConsentGrant, 'read'), useValue: grantRepo },
         { provide: McpServerLookupService, useValue: { resolveResource } },
         { provide: 'MembershipService', useValue: { isMember } },
+        { provide: OauthAuditService, useValue: audit },
       ],
     }).compile();
 
@@ -428,6 +432,15 @@ describe('OAuthAuthorizationService', () => {
       expect(grant).toBeDefined();
       expect(grant!.scopes).toEqual(SCOPES);
       expect(grant!.revokedAt).toBeNull();
+
+      // audit: consent granted (ids + scopes only, no ticket/code material)
+      expect(audit.record).toHaveBeenCalledWith('oauth.consent.granted', {
+        userId: USER_ID,
+        clientId: CLIENT_ID,
+        mcpServerId: SERVER_ID,
+        organizationId: ORG,
+        scopes: SCOPES,
+      });
     });
 
     it('omits state from the redirect when the ticket had none', async () => {
@@ -442,6 +455,7 @@ describe('OAuthAuthorizationService', () => {
       await expect(service.approve(raw, makeUser())).rejects.toBeInstanceOf(ForbiddenException);
       expect(pendingStore.get(sha256Hex(raw))!.consumedAt).toBeNull();
       expect(codeStore.size).toBe(0);
+      expect(audit.record).not.toHaveBeenCalledWith('oauth.consent.granted', expect.anything());
     });
 
     it('throws ConflictException (409) on a double-approve (CAS sees zero rows)', async () => {
@@ -491,6 +505,14 @@ describe('OAuthAuthorizationService', () => {
       expect(url.searchParams.get('error')).toBe('access_denied');
       expect(url.searchParams.get('state')).toBe('st-9');
       expect(pendingStore.get(sha256Hex(raw))!.consumedAt).not.toBeNull();
+
+      // audit: consent denied (ids only)
+      expect(audit.record).toHaveBeenCalledWith('oauth.consent.denied', {
+        userId: USER_ID,
+        clientId: CLIENT_ID,
+        mcpServerId: SERVER_ID,
+        organizationId: ORG,
+      });
     });
 
     it('omits state when the ticket had none', async () => {

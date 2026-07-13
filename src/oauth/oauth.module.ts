@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { JwtModule } from '@nestjs/jwt';
+import { ScheduleModule } from '@nestjs/schedule';
 import { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
 import { OAuthClient } from '@kineticflux/shared-dto/oauth/oauthClient.entity';
 import { OAuthPendingAuthorization } from '@kineticflux/shared-dto/oauth/oauthPendingAuthorization.entity';
@@ -20,6 +21,8 @@ import { KfOAuthServerProvider } from './provider/kfOAuthServerProvider.js';
 import { OAuthConsentController } from './controllers/oauthConsent.controller.js';
 import { ProtectedResourceMetadataController } from './controllers/protectedResourceMetadata.controller.js';
 import { McpOAuthGuard } from './guards/mcpOAuth.guard.js';
+import { OauthAuditService } from './services/oauthAudit.service.js';
+import { OauthGcService } from './services/oauthGc.service.js';
 
 const OAUTH_ENTITIES = [McpServer, OAuthClient, OAuthPendingAuthorization, OAuthAuthorizationCode, OAuthRefreshToken, OAuthConsentGrant];
 
@@ -40,6 +43,10 @@ const OAUTH_ENTITIES = [McpServer, OAuthClient, OAuthPendingAuthorization, OAuth
     // default secret is ever used. (EventEmitter2 for KFEventEmitterV2 comes
     // from the global EventEmitterModule.forRoot() in app.module.)
     JwtModule.register({}),
+    // ScheduleModule powers OauthGcService's daily @Cron sweep (cluster-leased via
+    // the @Global SharedModule's RedisLeaderLockService). forRoot() is the same
+    // per-feature-module convention every other cron host (auth, artifacts, …) uses.
+    ScheduleModule.forRoot(),
     // OrganizationModule provides MembershipService (re-exposed below under the
     // 'MembershipService' string token, mirroring McpModule) — OAuthAuthorizationService
     // uses it to confirm active org membership before serving/approving consent.
@@ -69,6 +76,11 @@ const OAUTH_ENTITIES = [McpServer, OAuthClient, OAuthPendingAuthorization, OAuth
     // in front of every virtual MCP server endpoint.
     McpOAuthGuard,
     KFEventEmitterV2,
+    // Audit sink (task 12) — the single choke point the client/authorization/token
+    // services + provider + client_credentials branch emit through, enforcing
+    // payload hygiene. OauthGcService is the daily @Cron garbage collector.
+    OauthAuditService,
+    OauthGcService,
     { provide: 'MembershipService', useExisting: MembershipService },
   ],
   // Everything spec D consumes off this module: the guard plus the three
