@@ -5,6 +5,7 @@ import { McpServerFlow } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.
 import { FlowRun } from '@kineticflux/shared-dto/runs/flowRun.entity';
 import { Flow } from '@kineticflux/shared-dto/runs/flow.entity';
 import { FlowVersion } from '@kineticflux/shared-dto/runs/flowVersion.entity';
+import { OAuthClient } from '@kineticflux/shared-dto/oauth/oauthClient.entity';
 import { MembershipService } from '../organization/services/membership.service.js';
 import { AuthModule } from '../auth/auth.module.js';
 import { OrganizationModule } from '../organization/organization.module.js';
@@ -15,8 +16,10 @@ import { McpServerToolsetService } from './services/mcpServerToolset.service.js'
 import { RunTerminalWaiter } from './services/runTerminalWaiter.service.js';
 import { McpServerDispatchService } from './services/mcpServerDispatch.service.js';
 import { McpServerAuditService } from './services/mcpServerAudit.service.js';
+import { McpServerManagementService } from './services/mcpServerManagement.service.js';
 import { mcpSubscribeRedisProvider } from './redis/mcpSubscribe.provider.js';
 import { McpServerRuntimeController } from './controllers/mcpServerRuntime.controller.js';
+import { McpServerManagementController } from './controllers/mcpServerManagement.controller.js';
 import { PerActorMcpThrottlerGuard } from './guards/perActorMcp.throttler.guard.js';
 
 /**
@@ -39,11 +42,28 @@ import { PerActorMcpThrottlerGuard } from './guards/perActorMcp.throttler.guard.
  * `PerActorMcpThrottlerGuard` is registered explicitly as a provider (unlike
  * its Assist-MCP sibling `PerUserMcpThrottlerGuard`, which relies on Nest's
  * implicit `@UseGuards()` component scanning) for clarity of intent.
+ *
+ * Task 9 (`McpServerManagementService`/`Controller`) needs a WRITER repo for
+ * `McpServer` (the skeleton only registered it on 'read') alongside the
+ * existing `McpServerFlow` writer, plus a READ-only `OAuthClient` repo — used
+ * only to enumerate clients bound to a server before `delete()` disables them
+ * via `OauthModule`'s exported `OAuthClientService` (never to write
+ * `OAuthClient` directly; that stays inside `OauthModule`).
  */
 @Module({
-  imports: [TypeOrmModule.forFeature([McpServerFlow]), TypeOrmModule.forFeature([McpServerFlow, McpServer, FlowRun, Flow, FlowVersion], 'read'), AuthModule, OrganizationModule, RunsModule, OauthModule],
-  providers: [McpServerToolsetService, RunTerminalWaiter, McpServerDispatchService, McpServerAuditService, KFEventEmitterV2, PerActorMcpThrottlerGuard, { provide: 'MembershipService', useExisting: MembershipService }, mcpSubscribeRedisProvider],
-  controllers: [McpServerRuntimeController],
-  exports: [McpServerToolsetService, RunTerminalWaiter, McpServerDispatchService, McpServerAuditService],
+  imports: [TypeOrmModule.forFeature([McpServerFlow, McpServer]), TypeOrmModule.forFeature([McpServerFlow, McpServer, FlowRun, Flow, FlowVersion, OAuthClient], 'read'), AuthModule, OrganizationModule, RunsModule, OauthModule],
+  providers: [
+    McpServerToolsetService,
+    RunTerminalWaiter,
+    McpServerDispatchService,
+    McpServerAuditService,
+    McpServerManagementService,
+    KFEventEmitterV2,
+    PerActorMcpThrottlerGuard,
+    { provide: 'MembershipService', useExisting: MembershipService },
+    mcpSubscribeRedisProvider,
+  ],
+  controllers: [McpServerRuntimeController, McpServerManagementController],
+  exports: [McpServerToolsetService, RunTerminalWaiter, McpServerDispatchService, McpServerAuditService, McpServerManagementService],
 })
 export class McpServersModule {}

@@ -1,0 +1,510 @@
+// svc/src/mcp-servers/services/mcpServerManagement.service.ts
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { In, Repository } from 'typeorm';
+import { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
+import { McpServerFlow } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.entity';
+import { MCP_SERVER_RESERVED_SLUGS, MCP_SERVER_SLUG_REGEX } from '@kineticflux/shared-dto/mcp-server/mcpServer.constants';
+import type { CreateMcpServerDTO } from '@kineticflux/shared-dto/mcp-server/dto/createMcpServer.dto';
+import type { UpdateMcpServerDTO } from '@kineticflux/shared-dto/mcp-server/dto/updateMcpServer.dto';
+import type { UpsertMcpServerFlowDTO } from '@kineticflux/shared-dto/mcp-server/dto/upsertMcpServerFlow.dto';
+import type { EligibleFlowDTO, McpServerFlowAssignmentDTO, McpServerResponseDTO, McpServerToolPreviewDTO } from '@kineticflux/shared-dto/mcp-server/dto/mcpServerResponse.dto';
+import { McpServerModeENUM } from '@kineticflux/shared-dto/enums/mcpServer.enum';
+import { McpServerFlowKindENUM } from '@kineticflux/shared-dto/enums/mcpServerFlow.enum';
+import { Flow } from '@kineticflux/shared-dto/runs/flow.entity';
+import { FlowVersion } from '@kineticflux/shared-dto/runs/flowVersion.entity';
+import { OAuthClient } from '@kineticflux/shared-dto/oauth/oauthClient.entity';
+import { canonicalServerUrl } from '../../oauth/oauth.config.js';
+import { OAuthClientService } from '../../oauth/services/oauthClient.service.js';
+import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { StringUtil } from '../../utils/string.util.js';
+import { MCP_SERVER_EVENTS } from '../events/mcpServer.events.js';
+import { McpServerToolsetService } from './mcpServerToolset.service.js';
+
+/** `GET /:id` response shape — the base row DTO plus the live toolset preview (spec D §8/§15). */
+export interface McpServerDetailDTO extends McpServerResponseDTO {
+  tools: McpServerToolPreviewDTO[];
+}
+
+const RESERVED_SLUGS: readonly string[] = MCP_SERVER_RESERVED_SLUGS;
+
+/**
+ * Lowercases + transliterates a display name into a slug BODY that already
+ * satisfies `MCP_SERVER_SLUG_REGEX`'s character class and length bounds
+ * (first-char letter, `[a-z0-9-]` afterwards, 2-64 chars total) — but does
+ * NOT check reserved words or collisions; callers layer that on.
+ */
+function baseSlugFromName(name: string): string {
+  const cleaned = name
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '') // strip combining diacritics after NFKD split (e.g. "café" -> "cafe", not "caf-e")
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  let base = cleaned.length > 0 ? cleaned : 'server';
+  // MCP_SERVER_SLUG_REGEX requires a letter-first slug; a name that's all
+  // digits/symbols (e.g. "123") would otherwise produce a digit-first slug.
+  if (!/^[a-z]/.test(base)) base = `s-${base}`;
+  return clampSlug(base);
+}
+
+/** Re-clamps a candidate slug to the regex's length bound after a suffix is appended. */
+function clampSlug(slug: string): string {
+  let s = slug.length > 64 ? slug.slice(0, 64).replace(/-+$/g, '') : slug;
+  if (s.length < 2) s = `${s}0`; // regex requires >= 2 chars total
+  return s;
+}
+
+/**
+ * Server-side slug suggestion (spec D §8/§15, task 9): slugify the display
+ * name, clamp to the regex, steer away from reserved words, then suffix
+ * `-2`, `-3`, … until it no longer collides with an existing slug in the
+ * same org. Only used when the caller omits `slug` on create — an
+ * explicitly-supplied slug is validated (reserved / collision) and rejected
+ * outright rather than silently mutated.
+ */
+export function suggestSlug(name: string, existingSlugs: ReadonlySet<string>): string {
+  let base = baseSlugFromName(name);
+  if (RESERVED_SLUGS.includes(base)) base = clampSlug(`${base}-server`);
+  if (!existingSlugs.has(base)) return base;
+  let n = 2;
+  let candidate = clampSlug(`${base}-${n}`);
+  while (existingSlugs.has(candidate)) {
+    n += 1;
+    candidate = clampSlug(`${base}-${n}`);
+  }
+  return candidate;
+}
+
+/**
+ * Management CRUD + flow-assignment service for virtual MCP servers (program
+ * D, spec §8/§15, task 9). Sibling to `McpServerToolsetService` (read-only
+ * toolset derivation, task 4) and `McpServerDispatchService` (runtime
+ * tools/call, task 7) — this service owns the admin-facing lifecycle: create/
+ * update/delete a server, attach/detach flows, and report eligibility.
+ *
+ * Org-scoping: `McpServer` carries `organizationId` directly, so every
+ * lookup filters on it. `McpServerFlow` has NO `organizationId` column (see
+ * its entity comment) — org integrity flows through the parent `McpServer`
+ * row, which is ALWAYS loaded org-scoped first before any child-assignment
+ * query runs. This mirrors `McpServerToolsetService.resolveToolset`, which
+ * takes an already-org-verified `McpServer` and queries `McpServerFlow` by
+ * `mcpServerId` alone.
+ */
+@Injectable()
+export class McpServerManagementService {
+  private readonly logger = new Logger(McpServerManagementService.name);
+
+  constructor(
+    @InjectRepository(McpServer) private readonly serverWrite: Repository<McpServer>,
+    @InjectRepository(McpServer, 'read') private readonly serverRead: Repository<McpServer>,
+    @InjectRepository(McpServerFlow) private readonly assignWrite: Repository<McpServerFlow>,
+    @InjectRepository(McpServerFlow, 'read') private readonly assignRead: Repository<McpServerFlow>,
+    @InjectRepository(Flow, 'read') private readonly flowRead: Repository<Flow>,
+    @InjectRepository(FlowVersion, 'read') private readonly versionRead: Repository<FlowVersion>,
+    @InjectRepository(OAuthClient, 'read') private readonly oauthClientRead: Repository<OAuthClient>,
+    private readonly toolset: McpServerToolsetService,
+    private readonly oauthClientService: OAuthClientService,
+    private readonly events: KFEventEmitterV2,
+  ) {}
+
+  // ---- list / detail ----------------------------------------------------
+
+  /**
+   * `GET /`. Tool count per row is an APPROXIMATION, not
+   * `McpServerToolsetService.resolveToolset(server).length` — resolveToolset
+   * does a batched-but-still-real flow+version load per server; running it
+   * once per row here would turn a single list request into an O(N) fan-out
+   * of sub-queries for orgs with many virtual servers. The approximation
+   * (see `estimateToolCount`) skips the published/callable filter, so it can
+   * overcount a server that includes a flow which has since been unpublished
+   * or made non-callable. `GET /:id` (findDetail) always uses the real
+   * `resolveToolset` — a single-row call pays that cost gladly for accuracy.
+   */
+  async list(organizationId: string): Promise<McpServerResponseDTO[]> {
+    const servers = await this.serverRead.find({ where: { organizationId }, order: { createdAt: 'DESC' } });
+    return Promise.all(servers.map(async (server) => this.toResponseDTO(server, await this.estimateToolCount(server))));
+  }
+
+  async findDetail(organizationId: string, mcpServerId: string): Promise<McpServerDetailDTO> {
+    const server = await this.getOrgScopedOrThrow(organizationId, mcpServerId);
+    const resolved = await this.toolset.resolveToolset(server);
+
+    const flowIds = [...new Set(resolved.map((t) => t.flowId))];
+    const flows = flowIds.length ? await this.flowRead.find({ where: { flowId: In(flowIds), organizationId } }) : [];
+    const flowNameById = new Map(flows.map((f) => [f.flowId, f.name]));
+
+    const tools: McpServerToolPreviewDTO[] = resolved.map((t) => ({
+      toolName: t.toolName,
+      description: t.description,
+      flowId: t.flowId,
+      flowName: flowNameById.get(t.flowId) ?? t.flowId,
+      inputFields: Object.keys((t.inputSchema as { properties?: Record<string, unknown> }).properties ?? {}),
+    }));
+
+    return { ...this.toResponseDTO(server, resolved.length), tools };
+  }
+
+  // ---- create / update / delete -----------------------------------------
+
+  async create(organizationId: string, dto: CreateMcpServerDTO, actorUserId: string): Promise<McpServerResponseDTO> {
+    if (StringUtil.isUndefinedOrBlank(dto.name)) throw new BadRequestException('name is required');
+
+    const existingSlugs = await this.orgSlugSet(organizationId);
+
+    let slug: string;
+    if (dto.slug) {
+      // Reserved-check is also enforced by CreateMcpServerDTO's @IsNotReservedSlug
+      // at the HTTP validation-pipe layer; re-checked here so direct service
+      // callers (tests, future internal callers) get the same guarantee.
+      if (RESERVED_SLUGS.includes(dto.slug)) {
+        throw new BadRequestException(`slug '${dto.slug}' is reserved`);
+      }
+      if (existingSlugs.has(dto.slug)) {
+        throw new ConflictException({ code: 'MCP_SERVER_SLUG_CONFLICT', message: `slug '${dto.slug}' is already in use in this organization` });
+      }
+      slug = dto.slug;
+    } else {
+      slug = suggestSlug(dto.name, existingSlugs);
+    }
+
+    const server = await this.serverWrite.save(
+      this.serverWrite.create({
+        organizationId,
+        name: dto.name,
+        slug,
+        description: dto.description ?? null,
+        mode: dto.mode ?? McpServerModeENUM.SELECTED,
+        syncTimeoutMs: dto.syncTimeoutMs ?? 30000,
+        isEnabled: true,
+        createdBy: actorUserId,
+      }),
+    );
+
+    this.events.emit(MCP_SERVER_EVENTS.CREATED, {
+      organizationId,
+      mcpServerId: server.mcpServerId,
+      actorUserId,
+      name: server.name,
+      slug: server.slug,
+      mode: server.mode,
+    });
+
+    // Single-row cost — a freshly-created ALL_EXCEPT server can already expose
+    // every published+callable org flow, so the accurate resolveToolset count
+    // (not the list-view approximation) is worth paying for here.
+    const tools = await this.toolset.resolveToolset(server);
+    return this.toResponseDTO(server, tools.length);
+  }
+
+  /**
+   * `PATCH /:id`. A slug change is a breaking change (it IS the canonical
+   * resource URL bound into every OAuth 2.1 access token audience for this
+   * server, per `canonicalServerUrl`) — rejected with 400 unless the caller
+   * passes `confirmBreakingSlugChange: true`.
+   */
+  async update(organizationId: string, mcpServerId: string, dto: UpdateMcpServerDTO, actorUserId: string): Promise<McpServerResponseDTO> {
+    const server = await this.getOrgScopedOrThrow(organizationId, mcpServerId, this.serverWrite);
+
+    const changedFields: string[] = [];
+
+    if (dto.slug !== undefined && dto.slug !== server.slug) {
+      if (dto.confirmBreakingSlugChange !== true) {
+        throw new BadRequestException({
+          code: 'SLUG_CHANGE_REQUIRES_CONFIRMATION',
+          message: 'Changing the slug changes the canonical MCP server URL and breaks existing client connections. Pass confirmBreakingSlugChange: true to proceed.',
+        });
+      }
+      if (RESERVED_SLUGS.includes(dto.slug)) {
+        throw new BadRequestException(`slug '${dto.slug}' is reserved`);
+      }
+      const conflict = await this.serverRead.findOne({ where: { organizationId, slug: dto.slug } });
+      if (conflict && conflict.mcpServerId !== mcpServerId) {
+        throw new ConflictException({ code: 'MCP_SERVER_SLUG_CONFLICT', message: `slug '${dto.slug}' is already in use in this organization` });
+      }
+      server.slug = dto.slug;
+      changedFields.push('slug');
+    }
+
+    if (dto.name !== undefined) {
+      if (StringUtil.isUndefinedOrBlank(dto.name)) throw new BadRequestException('name must not be blank');
+      server.name = dto.name;
+      changedFields.push('name');
+    }
+    if (dto.description !== undefined) {
+      server.description = dto.description;
+      changedFields.push('description');
+    }
+    if (dto.mode !== undefined) {
+      server.mode = dto.mode;
+      changedFields.push('mode');
+    }
+    if (dto.syncTimeoutMs !== undefined) {
+      server.syncTimeoutMs = dto.syncTimeoutMs;
+      changedFields.push('syncTimeoutMs');
+    }
+    if (dto.isEnabled !== undefined) {
+      server.isEnabled = dto.isEnabled;
+      changedFields.push('isEnabled');
+    }
+
+    const saved = await this.serverWrite.save(server);
+
+    this.events.emit(MCP_SERVER_EVENTS.UPDATED, {
+      organizationId,
+      mcpServerId: saved.mcpServerId,
+      actorUserId,
+      changedFields,
+    });
+
+    const tools = await this.toolset.resolveToolset(saved);
+    return this.toResponseDTO(saved, tools.length);
+  }
+
+  /**
+   * `DELETE /:id`. FK investigation (program C migration
+   * `1780280000000-McpServersAndOauth`): `oauth_clients.mcpServerId`,
+   * `oauth_consent_grants.mcpServerId`, `oauth_pending_authorizations`,
+   * `oauth_authorization_codes`, `oauth_refresh_tokens` (all `mcpServerId`)
+   * AND `mcp_server_flows.mcpServerId` are every one of them
+   * `REFERENCES … ON DELETE CASCADE`. So the DB alone guarantees no
+   * orphaned client/grant/assignment rows once the `mcp_servers` row is
+   * removed — cascade satisfies the "disabled/revoked" spec intent by
+   * construction.
+   *
+   * We still explicitly `OAuthClientService.disableClient` every bound
+   * client BEFORE the delete, for one reason that survives the cascade:
+   * `disableClient` also emits an `OAUTH_EVENTS.CLIENT_DISABLED` AUDIT
+   * event (via `OauthAuditService` → `KFEventEmitterV2`), which is NOT a row
+   * in a `mcpServerId`-FK'd table — it's an event-bus emission an audit-log
+   * consumer downstream may persist elsewhere. Without this step, a bound
+   * client would simply vanish with no audit trail explaining why. Setting
+   * `disabledAt` itself is moot (the row is deleted in the same call
+   * immediately after), but the audit breadcrumb is not.
+   *
+   * This is deliberately NOT wrapped in a single DB transaction with the
+   * server delete: `OAuthClientService.disableClient` reads/writes through
+   * its OWN injected repositories (from `OauthModule`'s `forFeature`), not
+   * an `EntityManager` this service could thread through — unlike e.g.
+   * `SecretRefService.markInactive(em, …)`, `OAuthClientService` has no
+   * transaction-aware entry point. Wrapping the two calls in
+   * `dataSource.transaction()` would NOT make them atomic (the disable
+   * writes would still autocommit on their own connection), so doing that
+   * would be a false sense of safety, not real one. Instead this follows
+   * the same "best-effort side-channel action before a hard delete" shape
+   * as `ConnectorInstanceService.revokeOAuthTokenIfApplicable`: a disable
+   * failure is logged and swallowed rather than aborting the delete,
+   * because the eventual state (client gone) is identical either way once
+   * the cascade fires.
+   */
+  async delete(organizationId: string, mcpServerId: string, actorUserId: string): Promise<void> {
+    const server = await this.getOrgScopedOrThrow(organizationId, mcpServerId, this.serverWrite);
+
+    const boundClients = await this.oauthClientRead.find({ where: { organizationId, mcpServerId } });
+    for (const client of boundClients) {
+      try {
+        await this.oauthClientService.disableClient(client.clientId);
+      } catch (err) {
+        this.logger.warn(`McpServerManagementService.delete: failed to disable bound OAuthClient ${client.clientId} before server delete (cascade will remove it regardless) — ${(err as Error).message}`, {
+          organizationId,
+          mcpServerId,
+          clientId: client.clientId,
+        });
+      }
+    }
+
+    // ON DELETE CASCADE (see class-level doc) removes mcp_server_flows,
+    // oauth_clients, oauth_consent_grants, oauth_pending_authorizations,
+    // oauth_authorization_codes, and oauth_refresh_tokens bound to this row.
+    await this.serverWrite.delete({ mcpServerId, organizationId });
+
+    this.events.emit(MCP_SERVER_EVENTS.DELETED, {
+      organizationId,
+      mcpServerId,
+      actorUserId,
+      slug: server.slug,
+      disabledClientCount: boundClients.length,
+    });
+  }
+
+  // ---- flow assignment ----------------------------------------------------
+
+  /**
+   * `PUT /:id/flows/:flowId`. Full-replace upsert semantics (a PUT, not a
+   * PATCH): every optional field defaults (`toolName`/`toolDescription` →
+   * null, `enabled` → true) on EVERY call, insert or update alike — matching
+   * "here is the complete desired assignment state", not a partial merge.
+   *
+   * Eligibility (spec D §15): only `kind: INCLUDE` requires the flow be
+   * published + callable — an INCLUDE row for a flow that IS published needs
+   * no further visibility check (org membership already gates read access;
+   * PUBLIC/PRIVATE `AccessTypeENUM` is irrelevant here). `EXCLUDE` never
+   * needs eligibility — you can always carve a flow out.
+   */
+  async assignFlow(organizationId: string, mcpServerId: string, flowId: string, dto: UpsertMcpServerFlowDTO, actorUserId: string): Promise<McpServerFlowAssignmentDTO> {
+    await this.getOrgScopedOrThrow(organizationId, mcpServerId);
+
+    const flow = await this.flowRead.findOne({ where: { flowId, organizationId } });
+    if (!flow) throw new NotFoundException(`Flow ${flowId} not found in this organization`);
+
+    if (dto.kind === McpServerFlowKindENUM.INCLUDE) {
+      await this.assertCallable(flow);
+    }
+
+    if (dto.toolName) {
+      const conflict = await this.assignRead.findOne({ where: { mcpServerId, toolName: dto.toolName } });
+      if (conflict && conflict.flowId !== flowId) {
+        throw new ConflictException({ code: 'MCP_TOOL_NAME_CONFLICT', message: `toolName '${dto.toolName}' is already used by another flow on this server.` });
+      }
+    }
+
+    const assignment: McpServerFlowAssignmentDTO = {
+      kind: dto.kind,
+      toolName: dto.toolName ?? null,
+      toolDescription: dto.toolDescription ?? null,
+      enabled: dto.enabled ?? true,
+    };
+
+    // ATOMIC upsert on the (mcpServerId, flowId) unique index — mirrors
+    // OAuthAuthorizationService.upsertConsentGrant's INSERT … ON CONFLICT DO
+    // UPDATE pattern (not read-then-write), so two concurrent PUTs for the
+    // same (server, flow) can't both read "none exists" and both INSERT.
+    // No `as Partial<McpServerFlow>` cast (unlike `.save`): `.upsert()` takes
+    // the stricter QueryDeepPartialEntity, which rejects an object typed to
+    // carry the entity's relation properties — this scalar/FK-only literal
+    // assigns directly.
+    await this.assignWrite.upsert(
+      {
+        mcpServerId,
+        flowId,
+        kind: assignment.kind,
+        toolName: assignment.toolName,
+        toolDescription: assignment.toolDescription,
+        enabled: assignment.enabled,
+      },
+      { conflictPaths: ['mcpServerId', 'flowId'] },
+    );
+
+    this.events.emit(MCP_SERVER_EVENTS.FLOW_ASSIGNED, {
+      organizationId,
+      mcpServerId,
+      flowId,
+      actorUserId,
+      kind: assignment.kind,
+      toolName: assignment.toolName,
+    });
+
+    return assignment;
+  }
+
+  /** `DELETE /:id/flows/:flowId`. */
+  async removeFlow(organizationId: string, mcpServerId: string, flowId: string, actorUserId: string): Promise<void> {
+    await this.getOrgScopedOrThrow(organizationId, mcpServerId);
+
+    const result = await this.assignWrite.delete({ mcpServerId, flowId });
+    if (!result.affected) throw new NotFoundException(`No flow assignment found for flow ${flowId} on this MCP server`);
+
+    this.events.emit(MCP_SERVER_EVENTS.FLOW_REMOVED, { organizationId, mcpServerId, flowId, actorUserId });
+  }
+
+  /**
+   * `GET /:id/eligible-flows`. Every org flow, annotated with whether it CAN
+   * be exposed as an MCP tool — `reason` is ONLY `NOT_PUBLISHED` or
+   * `NOT_CALLABLE` (spec D §15 explicitly has no `PRIVATE_NEEDS_EXPLICIT`
+   * variant; a flow's `AccessTypeENUM` visibility is not a gate here) —
+   * plus the flow's current assignment on THIS server, if any.
+   */
+  async eligibleFlows(organizationId: string, mcpServerId: string): Promise<EligibleFlowDTO[]> {
+    await this.getOrgScopedOrThrow(organizationId, mcpServerId);
+
+    const [flows, assignments] = await Promise.all([this.flowRead.find({ where: { organizationId } }), this.assignRead.find({ where: { mcpServerId } })]);
+    const assignmentByFlow = new Map(assignments.map((a) => [a.flowId, a]));
+
+    const versionIds = [...new Set(flows.map((f) => f.publishedVersionId).filter((id): id is string => !!id))];
+    const versions = versionIds.length ? await this.versionRead.find({ where: { flowVersionId: In(versionIds) } }) : [];
+    const versionById = new Map(versions.map((v) => [v.flowVersionId, v]));
+
+    return flows.map((flow) => {
+      const assignment = assignmentByFlow.get(flow.flowId);
+      const { eligible, reason } = this.evaluateEligibility(flow, versionById);
+      return {
+        flowId: flow.flowId,
+        flowName: flow.name,
+        eligible,
+        ...(reason ? { reason } : {}),
+        ...(assignment ? { assignment: { kind: assignment.kind, toolName: assignment.toolName, toolDescription: assignment.toolDescription, enabled: assignment.enabled } } : {}),
+      };
+    });
+  }
+
+  // ---- internals ----------------------------------------------------------
+
+  private evaluateEligibility(flow: Flow, versionById: Map<string, FlowVersion>): { eligible: boolean; reason?: 'NOT_PUBLISHED' | 'NOT_CALLABLE' } {
+    if (!flow.publishedVersionId) return { eligible: false, reason: 'NOT_PUBLISHED' };
+    const version = versionById.get(flow.publishedVersionId);
+    const iface = version?.flowInterface;
+    if (!version || !iface || iface.callable !== true) return { eligible: false, reason: 'NOT_CALLABLE' };
+    return { eligible: true };
+  }
+
+  /** Throws the same 422s `evaluateEligibility` would report, for the assignFlow INCLUDE path. */
+  private async assertCallable(flow: Flow): Promise<void> {
+    if (!flow.publishedVersionId) {
+      throw new UnprocessableEntityException({ code: 'NOT_PUBLISHED', message: 'Flow has no published version and cannot be exposed as an MCP tool.' });
+    }
+    const version = await this.versionRead.findOne({ where: { flowVersionId: flow.publishedVersionId } });
+    const iface = version?.flowInterface;
+    if (!version || !iface || iface.callable !== true) {
+      throw new UnprocessableEntityException({ code: 'NOT_CALLABLE', message: 'Flow interface is not callable (no FlowInputTrigger) and cannot be exposed as an MCP tool.' });
+    }
+  }
+
+  private async getOrgScopedOrThrow(organizationId: string, mcpServerId: string, repo: Repository<McpServer> = this.serverRead): Promise<McpServer> {
+    const server = await repo.findOne({ where: { mcpServerId, organizationId } });
+    if (!server) throw new NotFoundException(`MCP server ${mcpServerId} not found`);
+    return server;
+  }
+
+  private async orgSlugSet(organizationId: string): Promise<Set<string>> {
+    const rows = await this.serverRead.find({ where: { organizationId }, select: { slug: true } });
+    return new Set(rows.map((r) => r.slug));
+  }
+
+  /**
+   * Cheap list-view approximation of `resolveToolset(server).length` — see
+   * the `list()` doc comment for why this deliberately does NOT verify
+   * published/callable status per candidate flow.
+   */
+  private async estimateToolCount(server: McpServer): Promise<number> {
+    const assignments = await this.assignRead.find({ where: { mcpServerId: server.mcpServerId } });
+    if (server.mode === McpServerModeENUM.SELECTED) {
+      return assignments.filter((a) => a.kind === McpServerFlowKindENUM.INCLUDE && a.enabled).length;
+    }
+    const excludeCount = assignments.filter((a) => a.kind === McpServerFlowKindENUM.EXCLUDE).length;
+    const totalFlows = await this.flowRead.count({ where: { organizationId: server.organizationId } });
+    return Math.max(0, totalFlows - excludeCount);
+  }
+
+  private toResponseDTO(server: McpServer, toolCount: number): McpServerResponseDTO {
+    return {
+      mcpServerId: server.mcpServerId,
+      organizationId: server.organizationId,
+      name: server.name,
+      slug: server.slug,
+      canonicalUrl: canonicalServerUrl(server.organizationId, server.slug),
+      description: server.description,
+      mode: server.mode,
+      syncTimeoutMs: server.syncTimeoutMs,
+      isEnabled: server.isEnabled,
+      toolCount,
+      createdAt: server.createdAt,
+      updatedAt: server.updatedAt,
+    };
+  }
+}
+
+// Re-exported so the DTO-construction helpers above don't need a second
+// import of the regex the class-validator decorators already enforce at the
+// HTTP boundary — kept for callers that want to sanity-check a slug outside
+// the DTO pipe (e.g. a future admin script).
+export { MCP_SERVER_SLUG_REGEX };
