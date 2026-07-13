@@ -126,6 +126,13 @@ export interface EnqueueRunInput {
   sessionId?: string | null;
   /** The principal (Slack user/bot) that initiated the run; null otherwise. */
   principalId?: string | null;
+  /**
+   * Virtual-MCP-server attribution (program D / flow-as-tool). Set ONLY by the
+   * MCP `tools/call` dispatcher when `triggeredBy === MCP` so the run row (and
+   * `kf_get_run_result` polling, which scopes by it) can be tied back to the
+   * server that invoked it; null/omitted for every other trigger.
+   */
+  mcpServerId?: string | null;
 }
 
 /** Shared BullMQ job options. Exported so runsReconciler can reuse them without drift. */
@@ -176,6 +183,8 @@ export interface KickoffTransactionInput {
   sessionId?: string | null;
   /** The principal (Slack user/bot) that initiated the run; null otherwise. */
   principalId?: string | null;
+  /** Virtual-MCP-server attribution (program D); null for every non-MCP run. */
+  mcpServerId?: string | null;
   /** Partial-run fields — omit for full runs. */
   kind?: FlowRunKindENUM;
   targetVertexId?: string | null;
@@ -317,6 +326,7 @@ export class RunsEnqueueService {
         executionTargetAgentId: flow.executionTargetAgentId,
         sessionId: input.sessionId ?? null,
         principalId: input.principalId ?? null,
+        mcpServerId: input.mcpServerId ?? null,
       }),
     );
 
@@ -394,6 +404,7 @@ export class RunsEnqueueService {
         executionTargetAgentId: input.executionTargetAgentId ?? null,
         sessionId: input.sessionId ?? null,
         principalId: input.principalId ?? null,
+        mcpServerId: input.mcpServerId ?? null,
         // Partial-run fields (only set when provided)
         ...(input.kind !== undefined ? { kind: input.kind } : {}),
         ...(input.targetVertexId !== undefined ? { targetVertexId: input.targetVertexId } : {}),
