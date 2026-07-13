@@ -1,13 +1,16 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { JwtModule } from '@nestjs/jwt';
 import { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
 import { OAuthClient } from '@kineticflux/shared-dto/oauth/oauthClient.entity';
 import { OAuthPendingAuthorization } from '@kineticflux/shared-dto/oauth/oauthPendingAuthorization.entity';
 import { OAuthAuthorizationCode } from '@kineticflux/shared-dto/oauth/oauthAuthorizationCode.entity';
 import { OAuthRefreshToken } from '@kineticflux/shared-dto/oauth/oauthRefreshToken.entity';
 import { OAuthConsentGrant } from '@kineticflux/shared-dto/oauth/oauthConsentGrant.entity';
+import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { McpServerLookupService } from './services/mcpServerLookup.service.js';
 import { OAuthClientService } from './services/oauthClient.service.js';
+import { OAuthTokenService } from './services/oauthToken.service.js';
 
 const OAUTH_ENTITIES = [McpServer, OAuthClient, OAuthPendingAuthorization, OAuthAuthorizationCode, OAuthRefreshToken, OAuthConsentGrant];
 
@@ -20,8 +23,16 @@ const OAUTH_ENTITIES = [McpServer, OAuthClient, OAuthPendingAuthorization, OAuth
  * forFeature wiring again.
  */
 @Module({
-  imports: [TypeOrmModule.forFeature(OAUTH_ENTITIES), TypeOrmModule.forFeature(OAUTH_ENTITIES, 'read')],
-  providers: [McpServerLookupService, OAuthClientService],
-  exports: [McpServerLookupService, OAuthClientService],
+  imports: [
+    TypeOrmModule.forFeature(OAUTH_ENTITIES),
+    TypeOrmModule.forFeature(OAUTH_ENTITIES, 'read'),
+    // JwtModule with no ambient secret — OAuthTokenService always passes the
+    // dedicated MCP_OAUTH_SIGNING_SECRET explicitly on sign AND verify, so no
+    // default secret is ever used. (EventEmitter2 for KFEventEmitterV2 comes
+    // from the global EventEmitterModule.forRoot() in app.module.)
+    JwtModule.register({}),
+  ],
+  providers: [McpServerLookupService, OAuthClientService, OAuthTokenService, KFEventEmitterV2],
+  exports: [McpServerLookupService, OAuthClientService, OAuthTokenService],
 })
 export class OauthModule {}
