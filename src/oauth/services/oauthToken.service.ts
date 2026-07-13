@@ -2,7 +2,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { JwtService } from '@nestjs/jwt';
-import { Repository } from 'typeorm';
+import { MoreThan, Repository } from 'typeorm';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { InvalidGrantError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { OAuthRefreshToken } from '@kineticflux/shared-dto/oauth/oauthRefreshToken.entity';
@@ -131,6 +131,24 @@ export class OAuthTokenService {
       rotatedFromSha256: p.rotatedFromSha256 ?? null,
     } as Partial<OAuthRefreshToken>);
     return raw;
+  }
+
+  /**
+   * NON-consuming read of a live refresh row, scoped to the presenting client
+   * (miss / expired / wrong-client → null). The token endpoint uses this to run
+   * the user / consent / resource re-checks BEFORE the single-use
+   * `rotateRefreshToken` consume — so a rejected refresh (revoked consent,
+   * resource mismatch) or a transient error during those checks does NOT burn
+   * the token. Without this pre-check the client's retry would present an
+   * already-rotated token, trip reuse detection, and fire a FALSE
+   * stolen-token alarm + chain revocation on a benign transient.
+   *
+   * Reads via the WRITER repo (not a replica) so a just-minted token is visible
+   * without waiting for replication lag — same rationale as the confidential
+   * client auth path.
+   */
+  async peekRefreshRow(raw: string, clientId: string): Promise<OAuthRefreshToken | null> {
+    return this.refresh.findOne({ where: { tokenSha256: sha256Hex(raw), clientId, expiresAt: MoreThan(new Date()) } });
   }
 
   /**

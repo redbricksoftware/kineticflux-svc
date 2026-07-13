@@ -31,10 +31,24 @@ function makeRefreshRepoMock(store: Map<string, OAuthRefreshToken>) {
       store.set(saved.tokenSha256, saved);
       return Promise.resolve(saved);
     }),
-    findOne: jest.fn(({ where }: { where: Partial<OAuthRefreshToken> }) => {
+    // Models both the reuse-detection lookup (`{ rotatedFromSha256 }`) and the
+    // non-consuming peek (`{ tokenSha256, clientId, expiresAt: MoreThan(now) }`).
+    // For the peek, honors clientId AND the MoreThan(now) FindOperator so
+    // wrong-client / expired rows resolve to null.
+    findOne: jest.fn(({ where }: { where: Partial<OAuthRefreshToken> & { expiresAt?: unknown } }) => {
       for (const row of store.values()) {
         if (where.rotatedFromSha256 !== undefined && row.rotatedFromSha256 === where.rotatedFromSha256) return Promise.resolve(row);
-        if (where.tokenSha256 !== undefined && row.tokenSha256 === where.tokenSha256) return Promise.resolve(row);
+        if (where.tokenSha256 !== undefined) {
+          if (row.tokenSha256 !== where.tokenSha256) continue;
+          if (where.clientId !== undefined && row.clientId !== where.clientId) continue;
+          if (where.expiresAt !== undefined) {
+            // TypeORM MoreThan(date) → a FindOperator exposing `.value`; the row's
+            // expiry must be strictly after that bound.
+            const bound = (where.expiresAt as { value?: Date }).value ?? (where.expiresAt as Date);
+            if (!(row.expiresAt.getTime() > new Date(bound).getTime())) continue;
+          }
+          return Promise.resolve(row);
+        }
       }
       return Promise.resolve(null);
     }),
@@ -228,6 +242,47 @@ describe('OAuthTokenService', () => {
       const daysOut = (row.expiresAt.getTime() - Date.now()) / (24 * 60 * 60 * 1000);
       expect(daysOut).toBeGreaterThan(29);
       expect(daysOut).toBeLessThanOrEqual(30);
+    });
+  });
+
+  describe('peekRefreshRow', () => {
+    const mint = () =>
+      service.mintRefreshToken({
+        clientId: CLIENT_ID,
+        userId: USER_ID,
+        organizationId: ORG,
+        mcpServerId: SERVER_ID,
+        scopes: ['mcp'],
+        resource: RESOURCE,
+      });
+
+    it('returns the live row for the presenting client WITHOUT consuming it', async () => {
+      const raw = await mint();
+
+      const row = await service.peekRefreshRow(raw, CLIENT_ID);
+      expect(row).not.toBeNull();
+      expect(row?.clientId).toBe(CLIENT_ID);
+      expect(row?.userId).toBe(USER_ID);
+      // Non-consuming: the row is still there and still rotatable afterwards.
+      expect(store.size).toBe(1);
+      await expect(service.rotateRefreshToken(raw, CLIENT_ID)).resolves.toHaveProperty('newRaw');
+    });
+
+    it('returns null for an expired row', async () => {
+      const raw = await mint();
+      [...store.values()][0].expiresAt = new Date(Date.now() - 1000);
+
+      expect(await service.peekRefreshRow(raw, CLIENT_ID)).toBeNull();
+    });
+
+    it('returns null when the token belongs to a different client', async () => {
+      const raw = await mint();
+
+      expect(await service.peekRefreshRow(raw, 'client_other')).toBeNull();
+    });
+
+    it('returns null for an unknown token', async () => {
+      expect(await service.peekRefreshRow('never-issued', CLIENT_ID)).toBeNull();
     });
   });
 

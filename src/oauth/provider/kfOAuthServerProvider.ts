@@ -139,13 +139,25 @@ export class KfOAuthServerProvider implements OAuthServerProvider {
   }
 
   /**
-   * Rotates a refresh token and re-issues an access token. Rotation is
-   * single-use with reuse detection (`rotateRefreshToken`); after it we
-   * re-check the liveness gates that can revoke a grant between rotations:
+   * Rotates a refresh token and re-issues an access token.
+   *
+   * VALIDATE-BEFORE-CONSUME: we `peekRefreshRow` (non-consuming) FIRST and run
+   * the liveness gates that can revoke a grant between rotations against the
+   * peeked row:
    *  - the user still exists/active (gone → treat as revoked → InvalidGrant);
-   *  - the consent grant is still unrevoked (revoked → InvalidGrant — this is
-   *    the interactive kill switch);
+   *  - the consent grant is still unrevoked (revoked → InvalidGrant — the
+   *    interactive kill switch);
    *  - the requested `resource`, if supplied, matches the token's bound server.
+   * Only once those pass do we call `rotateRefreshToken` (the single-use atomic
+   * CAS). This ordering matters: if we rotated first and THEN a check failed (or
+   * hit a transient error), the old token would already be burned; the client's
+   * retry would present an already-rotated token, trip reuse detection, and fire
+   * a FALSE stolen-token alarm + revoke the whole chain on a benign transient.
+   *
+   * A peek-MISS (already-rotated / expired / absent) deliberately SKIPS the
+   * checks and still routes through `rotateRefreshToken`, so genuine
+   * refresh-token-REUSE detection + chain revocation is preserved for a real
+   * stolen/replayed token.
    *
    * The new access token is stamped with the user's CURRENT `tokenVersion`.
    *
@@ -156,24 +168,41 @@ export class KfOAuthServerProvider implements OAuthServerProvider {
    * once the stamped `tokenVersion` goes stale; consent-revoke
    * (`hasUnrevokedConsent`) is the durable kill switch for the whole chain. This
    * is deliberate, not a forgotten check; do NOT add a schema column to "fix" it.
+   *
+   * KNOWN residual (accepted, T6 Minor — do NOT try to fix here): a genuine
+   * CONCURRENT double-submit of the same still-valid token can lose the
+   * peek→rotate race and still trip reuse detection. The remedy (grace window /
+   * return-existing-successor) is a spec-owner decision out of this scope.
    */
   async exchangeRefreshToken(client: OAuthClientInformationFull, refreshToken: string, _scopes?: string[], resource?: URL): Promise<OAuthTokens> {
+    // Validate BEFORE consuming, against a non-consuming peek of the live row.
+    const peeked = await this.tokens.peekRefreshRow(refreshToken, client.client_id);
+    let user = peeked ? await this.users.findActiveById(peeked.userId) : null;
+    if (peeked) {
+      if (!user) {
+        throw new InvalidGrantError('user is no longer active');
+      }
+      if (!(await this.authorization.hasUnrevokedConsent(peeked.userId, client.client_id, peeked.mcpServerId))) {
+        throw new InvalidGrantError('consent has been revoked');
+      }
+      if (resource && resource.href !== peeked.resource) {
+        throw new InvalidGrantError('resource does not match the refresh token');
+      }
+    }
+
+    // Consume: single-use atomic CAS. Reached either after the checks passed, or
+    // on a peek-miss (which this call turns into a plain miss / reuse detection).
     const { row, newRaw } = await this.tokens.rotateRefreshToken(refreshToken, client.client_id);
 
-    const user = await this.users.findActiveById(row.userId);
+    // Reuse the user fetched during the checks; the `?? fetch` covers only the
+    // (effectively impossible) peek-null-yet-rotate-success race so minting
+    // always has the owner's current tokenVersion.
+    user = user ?? (await this.users.findActiveById(row.userId));
     if (!user) {
       throw new InvalidGrantError('user is no longer active');
     }
 
-    if (!(await this.authorization.hasUnrevokedConsent(row.userId, client.client_id, row.mcpServerId))) {
-      throw new InvalidGrantError('consent has been revoked');
-    }
-
-    if (resource && resource.href !== row.resource) {
-      throw new InvalidGrantError('resource does not match the refresh token');
-    }
-
-    const parsed = parseCanonicalServerUrl(row.resource);
+    const parsed = parseCanonicalServerUrl(peeked?.resource ?? row.resource);
     if (!parsed) {
       throw new InvalidGrantError('refresh token resource is not a canonical MCP server URL');
     }

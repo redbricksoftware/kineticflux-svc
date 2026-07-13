@@ -174,6 +174,7 @@ describe('KfOAuthServerProvider', () => {
       mintAccessToken: jest.fn().mockResolvedValue({ accessToken: 'ACCESS', expiresIn: 3600 }),
       mintRefreshToken: jest.fn().mockResolvedValue('REFRESH'),
       verifyAccessToken: jest.fn(),
+      peekRefreshRow: jest.fn().mockResolvedValue(makeRefreshRow()),
       rotateRefreshToken: jest.fn(),
       revokeRefreshToken: jest.fn().mockResolvedValue(undefined),
     };
@@ -314,15 +315,18 @@ describe('KfOAuthServerProvider', () => {
   });
 
   describe('exchangeRefreshToken', () => {
-    it('rotates, re-checks consent, and returns a new access+refresh pair', async () => {
+    it('peeks, validates, THEN rotates, and returns a new access+refresh pair', async () => {
       const { provider, tokens, authorization, users } = build();
+      tokens.peekRefreshRow.mockResolvedValue(makeRefreshRow());
       tokens.rotateRefreshToken.mockResolvedValue({ row: makeRefreshRow(), newRaw: 'REFRESH2' });
       tokens.mintAccessToken.mockResolvedValue({ accessToken: 'ACCESS2', expiresIn: 3600 });
 
       const result = await provider.exchangeRefreshToken(makeSdkClient(), 'old-refresh', undefined, new URL(RESOURCE));
 
-      expect(tokens.rotateRefreshToken).toHaveBeenCalledWith('old-refresh', CLIENT_ID);
+      expect(tokens.peekRefreshRow).toHaveBeenCalledWith('old-refresh', CLIENT_ID);
+      expect(users.findActiveById).toHaveBeenCalledWith(USER_ID);
       expect(authorization.hasUnrevokedConsent).toHaveBeenCalledWith(USER_ID, CLIENT_ID, SERVER_ID);
+      expect(tokens.rotateRefreshToken).toHaveBeenCalledWith('old-refresh', CLIENT_ID);
       expect(tokens.mintAccessToken).toHaveBeenCalledWith(
         expect.objectContaining({ sub: `user:${USER_ID}`, slug: SLUG, tokenVersion: 7, scope: 'mcp' }),
       );
@@ -333,34 +337,49 @@ describe('KfOAuthServerProvider', () => {
         refresh_token: 'REFRESH2',
         scope: 'mcp',
       });
-      void users;
     });
 
-    it('throws InvalidGrantError when consent has been revoked', async () => {
+    it('throws InvalidGrantError when consent has been revoked — WITHOUT consuming the token (no rotate)', async () => {
       const { provider, tokens, authorization } = build();
-      tokens.rotateRefreshToken.mockResolvedValue({ row: makeRefreshRow(), newRaw: 'REFRESH2' });
+      tokens.peekRefreshRow.mockResolvedValue(makeRefreshRow());
       authorization.hasUnrevokedConsent.mockResolvedValue(false);
 
       await expect(provider.exchangeRefreshToken(makeSdkClient(), 'old-refresh')).rejects.toBeInstanceOf(InvalidGrantError);
+      expect(tokens.rotateRefreshToken).not.toHaveBeenCalled();
       expect(tokens.mintAccessToken).not.toHaveBeenCalled();
     });
 
-    it('throws InvalidGrantError when the user no longer exists (treated as revoked)', async () => {
+    it('throws InvalidGrantError when the user no longer exists (treated as revoked) — no rotate', async () => {
       const { provider, tokens, users } = build();
-      tokens.rotateRefreshToken.mockResolvedValue({ row: makeRefreshRow(), newRaw: 'REFRESH2' });
+      tokens.peekRefreshRow.mockResolvedValue(makeRefreshRow());
       users.findActiveById.mockResolvedValue(null);
 
       await expect(provider.exchangeRefreshToken(makeSdkClient(), 'old-refresh')).rejects.toBeInstanceOf(InvalidGrantError);
+      expect(tokens.rotateRefreshToken).not.toHaveBeenCalled();
       expect(tokens.mintAccessToken).not.toHaveBeenCalled();
     });
 
-    it('throws InvalidGrantError when the requested resource does not match the stored resource', async () => {
+    it('throws InvalidGrantError when the requested resource does not match — no rotate (token not burned)', async () => {
       const { provider, tokens } = build();
-      tokens.rotateRefreshToken.mockResolvedValue({ row: makeRefreshRow(), newRaw: 'REFRESH2' });
+      tokens.peekRefreshRow.mockResolvedValue(makeRefreshRow());
 
       await expect(
         provider.exchangeRefreshToken(makeSdkClient(), 'old-refresh', undefined, new URL('http://localhost:3000/organizations/other/mcp/x')),
       ).rejects.toBeInstanceOf(InvalidGrantError);
+      expect(tokens.rotateRefreshToken).not.toHaveBeenCalled();
+      expect(tokens.mintAccessToken).not.toHaveBeenCalled();
+    });
+
+    it('a peek-miss (already-rotated/absent token) still routes through rotateRefreshToken so reuse detection is preserved', async () => {
+      const { provider, tokens, authorization, users } = build();
+      tokens.peekRefreshRow.mockResolvedValue(null);
+      tokens.rotateRefreshToken.mockRejectedValue(new InvalidGrantError('refresh token reuse detected'));
+
+      await expect(provider.exchangeRefreshToken(makeSdkClient(), 'stale-refresh')).rejects.toBeInstanceOf(InvalidGrantError);
+      // peek returned null → the pre-rotate checks are skipped and rotate still runs.
+      expect(tokens.rotateRefreshToken).toHaveBeenCalledWith('stale-refresh', CLIENT_ID);
+      expect(authorization.hasUnrevokedConsent).not.toHaveBeenCalled();
+      expect(users.findActiveById).not.toHaveBeenCalled();
       expect(tokens.mintAccessToken).not.toHaveBeenCalled();
     });
   });
