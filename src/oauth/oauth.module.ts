@@ -17,6 +17,8 @@ import { OAuthTokenService } from './services/oauthToken.service.js';
 import { OAuthAuthorizationService } from './services/oauthAuthorization.service.js';
 import { KfOAuthClientsStore } from './provider/kfOAuthClientsStore.js';
 import { KfOAuthServerProvider } from './provider/kfOAuthServerProvider.js';
+import { OAuthConsentController } from './controllers/oauthConsent.controller.js';
+import { ProtectedResourceMetadataController } from './controllers/protectedResourceMetadata.controller.js';
 
 const OAUTH_ENTITIES = [McpServer, OAuthClient, OAuthPendingAuthorization, OAuthAuthorizationCode, OAuthRefreshToken, OAuthConsentGrant];
 
@@ -44,6 +46,13 @@ const OAUTH_ENTITIES = [McpServer, OAuthClient, OAuthPendingAuthorization, OAuth
     // AuthModule exports UserService, which KfOAuthServerProvider injects to read
     // the token owner's current `tokenVersion` when minting user access tokens.
     AuthModule,
+  ],
+  controllers: [
+    // Consent REST API (Task 10) — the web consent page's backend, and the
+    // RFC 9728 protected-resource-metadata discovery endpoint for spec D's
+    // virtual MCP servers. Both live at ROOT; svc has no global prefix.
+    OAuthConsentController,
+    ProtectedResourceMetadataController,
   ],
   providers: [
     McpServerLookupService,
