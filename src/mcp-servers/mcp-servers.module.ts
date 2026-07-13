@@ -16,14 +16,16 @@ import { RunTerminalWaiter } from './services/runTerminalWaiter.service.js';
 import { McpServerDispatchService } from './services/mcpServerDispatch.service.js';
 import { McpServerAuditService } from './services/mcpServerAudit.service.js';
 import { mcpSubscribeRedisProvider } from './redis/mcpSubscribe.provider.js';
+import { McpServerRuntimeController } from './controllers/mcpServerRuntime.controller.js';
+import { PerActorMcpThrottlerGuard } from './guards/perActorMcp.throttler.guard.js';
 
 /**
  * Program D (virtual MCP servers / flow-as-tool) module — the toolset
  * derivation service (task 4), the DB-authoritative run terminal waiter /
- * hybrid sync bridge (task 6), and the `tools/call` dispatcher +
- * `kf_get_run_result` companion tool + audit (task 7). Remaining
- * controllers/transport land in later program D tasks; this wiring exists now
- * so those handlers can inject `McpServerDispatchService` the moment they do.
+ * hybrid sync bridge (task 6), the `tools/call` dispatcher +
+ * `kf_get_run_result` companion tool + audit (task 7), and the runtime
+ * transport controller + per-actor throttle (task 8) that mounts program C's
+ * `McpOAuthGuard` at `/organizations/:orgId/mcp/:slug`.
  *
  * `McpServer`, `FlowRun`, `Flow`, `FlowVersion` are read-only here
  * (list/attribution/toolset-derivation + run-result queries). Dependencies for
@@ -31,13 +33,17 @@ import { mcpSubscribeRedisProvider } from './redis/mcpSubscribe.provider.js';
  * for MCP user-actor permission derivation), `OrganizationModule`
  * (MembershipService, re-exposed under the 'MembershipService' string token
  * mirroring OauthModule/McpModule); `OauthModule` for its exported
- * `McpServerLookupService`. `KFEventEmitterV2` is the audit sink's event bus
- * (the global EventEmitterModule.forRoot() in app.module backs it).
+ * `McpOAuthGuard` + `McpServerLookupService` (both consumed by
+ * `McpServerRuntimeController`). `KFEventEmitterV2` is the audit sink's event
+ * bus (the global EventEmitterModule.forRoot() in app.module backs it).
+ * `PerActorMcpThrottlerGuard` is registered explicitly as a provider (unlike
+ * its Assist-MCP sibling `PerUserMcpThrottlerGuard`, which relies on Nest's
+ * implicit `@UseGuards()` component scanning) for clarity of intent.
  */
 @Module({
   imports: [TypeOrmModule.forFeature([McpServerFlow]), TypeOrmModule.forFeature([McpServerFlow, McpServer, FlowRun, Flow, FlowVersion], 'read'), AuthModule, OrganizationModule, RunsModule, OauthModule],
-  providers: [McpServerToolsetService, RunTerminalWaiter, McpServerDispatchService, McpServerAuditService, KFEventEmitterV2, { provide: 'MembershipService', useExisting: MembershipService }, mcpSubscribeRedisProvider],
-  controllers: [],
+  providers: [McpServerToolsetService, RunTerminalWaiter, McpServerDispatchService, McpServerAuditService, KFEventEmitterV2, PerActorMcpThrottlerGuard, { provide: 'MembershipService', useExisting: MembershipService }, mcpSubscribeRedisProvider],
+  controllers: [McpServerRuntimeController],
   exports: [McpServerToolsetService, RunTerminalWaiter, McpServerDispatchService, McpServerAuditService],
 })
 export class McpServersModule {}
