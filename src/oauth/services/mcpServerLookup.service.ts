@@ -22,6 +22,19 @@ export class McpServerLookupService {
   }
 
   /**
+   * Resolves a server by its id within an org — used by the client_credentials
+   * branch to recover the `slug` bound to a confidential client (whose row
+   * carries `mcpServerId` + `organizationId` but not the slug) so it can build
+   * the token `aud` / validate an RFC 8707 `resource`. Scoped by
+   * `organizationId` (not a bare PK lookup) so the dev org-filter guard is
+   * satisfied. Returns the row regardless of `isEnabled` — enablement is
+   * re-checked at resource time by the Task 11 guard, not at mint time.
+   */
+  async findByIdInOrg(mcpServerId: string, organizationId: string): Promise<McpServer | null> {
+    return this.mcpServerRead.findOne({ where: { mcpServerId, organizationId } });
+  }
+
+  /**
    * Resolves a `resource` parameter (RFC 8707) — typically the audience of an
    * incoming MCP OAuth token — back to the McpServer it names. Parses via
    * `parseCanonicalServerUrl` FIRST so a malformed/foreign URL never reaches

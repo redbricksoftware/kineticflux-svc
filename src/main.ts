@@ -22,6 +22,7 @@ import { assertPostgresVersion } from './db/assertPostgresVersion.js';
 import { assertDbProductionConfig } from './db/dbStartupAssertions.js';
 import { assertMailProductionConfig } from './mail/mailStartupAssertions.js';
 import { assertOauthProductionConfig } from './oauth/oauth.config.js';
+import { mountOauth } from './oauth/express/mountOauth.js';
 import { isProductionLike } from '@kineticflux/shared-dto/env/isProductionLike';
 import { assertVaultProductionConfig, logVaultAuthMethod } from './secretRefs/services/vaultStartupAssertions.js';
 import { installProcessGuards } from './process-guards.js';
@@ -256,6 +257,14 @@ async function bootstrap() {
       jsonDocumentUrl: 'api/docs/openapi.json',
     });
   }
+
+  // Program C: mount the OAuth 2.1 authorization server on the RAW express
+  // instance so its endpoints live at ROOT (/.well-known/oauth-authorization-server,
+  // /authorize, /token, /register, /revoke), bypassing any Nest global prefix as
+  // RFC 8414/9728 require. Runs after helmet/CORS/body-parser setup and before
+  // listen — the scoped urlencoded parser it adds handles the OAuth form-encoded
+  // POST bodies (the global express.json() above ignores those content types).
+  mountOauth(app);
 
   // SECURITY/RELIABILITY (audit H19): wire NestJS SIGTERM/SIGINT handling so a
   // rolling deploy or orchestrator stop triggers onModuleDestroy /

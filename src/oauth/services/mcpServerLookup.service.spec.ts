@@ -35,6 +35,23 @@ describe('McpServerLookupService', () => {
     });
   });
 
+  describe('findByIdInOrg', () => {
+    it('queries the read repo by id AND organizationId (org-scoped so the org-filter guard is satisfied)', async () => {
+      const fakeServer = { mcpServerId: 'srv-1', organizationId: ORG_ID, slug: SLUG, isEnabled: true } as McpServer;
+      mcpServerRead.findOne.mockResolvedValue(fakeServer);
+
+      const result = await service.findByIdInOrg('srv-1', ORG_ID);
+
+      expect(mcpServerRead.findOne).toHaveBeenCalledWith({ where: { mcpServerId: 'srv-1', organizationId: ORG_ID } });
+      expect(result).toBe(fakeServer);
+    });
+
+    it('returns null when the repo finds nothing', async () => {
+      mcpServerRead.findOne.mockResolvedValue(null);
+      expect(await service.findByIdInOrg('srv-missing', ORG_ID)).toBeNull();
+    });
+  });
+
   describe('resolveResource', () => {
     it('parses a canonical URL and delegates to findEnabled', async () => {
       const fakeServer = { mcpServerId: 'srv-1', organizationId: ORG_ID, slug: SLUG, isEnabled: true } as McpServer;
