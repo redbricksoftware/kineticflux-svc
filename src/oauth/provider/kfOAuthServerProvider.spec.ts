@@ -57,7 +57,7 @@ function makeClientRow(overrides: Partial<OAuthClient> = {}): OAuthClient {
     disabledAt: null,
     createdAt: new Date('2026-01-01T00:00:00Z'),
     ...overrides,
-  } as OAuthClient;
+  };
 }
 
 function makeCodeRow(overrides: Partial<OAuthAuthorizationCode> = {}): OAuthAuthorizationCode {
@@ -194,7 +194,7 @@ describe('KfOAuthServerProvider', () => {
   }
 
   function makeRes() {
-    return { redirect: jest.fn() } as unknown as Response & { redirect: jest.Mock };
+    return { redirect: jest.fn<void, [number, string]>() } as unknown as Response & { redirect: jest.Mock<void, [number, string]> };
   }
 
   it('clientsStore returns the injected store', () => {
@@ -208,11 +208,7 @@ describe('KfOAuthServerProvider', () => {
       authorization.createPendingAuthorization.mockResolvedValue('raw ticket/with+chars');
       const res = makeRes();
 
-      await provider.authorize(
-        makeSdkClient(),
-        { codeChallenge: CHALLENGE, redirectUri: REDIRECT, scopes: SCOPES, state: 'xyz', resource: new URL(RESOURCE) },
-        res,
-      );
+      await provider.authorize(makeSdkClient(), { codeChallenge: CHALLENGE, redirectUri: REDIRECT, scopes: SCOPES, state: 'xyz', resource: new URL(RESOURCE) }, res);
 
       expect(authorization.createPendingAuthorization).toHaveBeenCalledWith(makeClientRow(), {
         codeChallenge: CHALLENGE,
@@ -233,9 +229,7 @@ describe('KfOAuthServerProvider', () => {
       const { provider, authorization } = build();
       const res = makeRes();
 
-      await expect(
-        provider.authorize(makeSdkClient(), { codeChallenge: CHALLENGE, redirectUri: REDIRECT, scopes: SCOPES }, res),
-      ).rejects.toBeInstanceOf(InvalidTargetError);
+      await expect(provider.authorize(makeSdkClient(), { codeChallenge: CHALLENGE, redirectUri: REDIRECT, scopes: SCOPES }, res)).rejects.toBeInstanceOf(InvalidTargetError);
       expect(authorization.createPendingAuthorization).not.toHaveBeenCalled();
       expect(res.redirect).not.toHaveBeenCalled();
     });
@@ -244,16 +238,9 @@ describe('KfOAuthServerProvider', () => {
       const { provider, authorization } = build();
       authorization.createPendingAuthorization.mockResolvedValue('t');
 
-      await provider.authorize(
-        makeSdkClient(),
-        { codeChallenge: CHALLENGE, redirectUri: REDIRECT, resource: new URL(RESOURCE) },
-        makeRes(),
-      );
+      await provider.authorize(makeSdkClient(), { codeChallenge: CHALLENGE, redirectUri: REDIRECT, resource: new URL(RESOURCE) }, makeRes());
 
-      expect(authorization.createPendingAuthorization).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({ scopes: [] }),
-      );
+      expect(authorization.createPendingAuthorization).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ scopes: [] }));
     });
   });
 
@@ -319,9 +306,7 @@ describe('KfOAuthServerProvider', () => {
       authorization.consumeCode.mockResolvedValue(makeCodeRow());
       users.findActiveById.mockResolvedValue(null);
 
-      await expect(provider.exchangeAuthorizationCode(makeSdkClient(), 'the-code', undefined, REDIRECT, new URL(RESOURCE))).rejects.toBeInstanceOf(
-        InvalidGrantError,
-      );
+      await expect(provider.exchangeAuthorizationCode(makeSdkClient(), 'the-code', undefined, REDIRECT, new URL(RESOURCE))).rejects.toBeInstanceOf(InvalidGrantError);
       expect(tokens.mintAccessToken).not.toHaveBeenCalled();
       expect(audit.record).toHaveBeenCalledWith('oauth.token.refused', { clientId: CLIENT_ID, grantType: 'authorization_code', reason: 'invalid_grant' });
       expect(audit.record).not.toHaveBeenCalledWith('oauth.token.issued', expect.anything());
@@ -341,9 +326,7 @@ describe('KfOAuthServerProvider', () => {
       expect(users.findActiveById).toHaveBeenCalledWith(USER_ID);
       expect(authorization.hasUnrevokedConsent).toHaveBeenCalledWith(USER_ID, CLIENT_ID, SERVER_ID);
       expect(tokens.rotateRefreshToken).toHaveBeenCalledWith('old-refresh', CLIENT_ID);
-      expect(tokens.mintAccessToken).toHaveBeenCalledWith(
-        expect.objectContaining({ sub: `user:${USER_ID}`, slug: SLUG, tokenVersion: 7, scope: 'mcp' }),
-      );
+      expect(tokens.mintAccessToken).toHaveBeenCalledWith(expect.objectContaining({ sub: `user:${USER_ID}`, slug: SLUG, tokenVersion: 7, scope: 'mcp' }));
       expect(result).toEqual({
         access_token: 'ACCESS2',
         token_type: 'bearer',
@@ -388,9 +371,7 @@ describe('KfOAuthServerProvider', () => {
       const { provider, tokens } = build();
       tokens.peekRefreshRow.mockResolvedValue(makeRefreshRow());
 
-      await expect(
-        provider.exchangeRefreshToken(makeSdkClient(), 'old-refresh', undefined, new URL('http://localhost:3000/organizations/other/mcp/x')),
-      ).rejects.toBeInstanceOf(InvalidGrantError);
+      await expect(provider.exchangeRefreshToken(makeSdkClient(), 'old-refresh', undefined, new URL('http://localhost:3000/organizations/other/mcp/x'))).rejects.toBeInstanceOf(InvalidGrantError);
       expect(tokens.rotateRefreshToken).not.toHaveBeenCalled();
       expect(tokens.mintAccessToken).not.toHaveBeenCalled();
     });

@@ -104,13 +104,7 @@ export class KfOAuthServerProvider implements OAuthServerProvider {
    * `redirect_uri`/`resource` binding. PKCE is NOT re-verified here — the SDK
    * token handler already did that via `challengeForAuthorizationCode`.
    */
-  async exchangeAuthorizationCode(
-    client: OAuthClientInformationFull,
-    authorizationCode: string,
-    _codeVerifier?: string,
-    redirectUri?: string,
-    resource?: URL,
-  ): Promise<OAuthTokens> {
+  async exchangeAuthorizationCode(client: OAuthClientInformationFull, authorizationCode: string, _codeVerifier?: string, redirectUri?: string, resource?: URL): Promise<OAuthTokens> {
     try {
       const row = await this.authorization.consumeCode(authorizationCode, client.client_id, redirectUri, resource?.href);
 

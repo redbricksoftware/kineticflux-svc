@@ -48,7 +48,7 @@ function makeRepoMock(store: Map<string, OAuthClient>) {
 describe('OAuthClientService', () => {
   let service: InstanceType<typeof OAuthClientService>;
   let store: Map<string, OAuthClient>;
-  let audit: { record: jest.Mock };
+  let audit: { record: jest.Mock<void, [string, Record<string, unknown>]> };
 
   const makeConfidentialRow = (overrides: Partial<OAuthClient> = {}): OAuthClient => ({
     clientId: 'client_confidential1',
@@ -73,17 +73,12 @@ describe('OAuthClientService', () => {
     argon2Hash.mockClear();
     argon2Verify.mockClear();
     store = new Map();
-    audit = { record: jest.fn() };
+    audit = { record: jest.fn<void, [string, Record<string, unknown>]>() };
     const repo = makeRepoMock(store);
     const readRepo = makeRepoMock(store);
 
     const moduleRef = await Test.createTestingModule({
-      providers: [
-        OAuthClientService,
-        { provide: getRepositoryToken(OAuthClient), useValue: repo },
-        { provide: getRepositoryToken(OAuthClient, 'read'), useValue: readRepo },
-        { provide: OauthAuditService, useValue: audit },
-      ],
+      providers: [OAuthClientService, { provide: getRepositoryToken(OAuthClient), useValue: repo }, { provide: getRepositoryToken(OAuthClient, 'read'), useValue: readRepo }, { provide: OauthAuditService, useValue: audit }],
     }).compile();
     service = moduleRef.get(OAuthClientService);
   });

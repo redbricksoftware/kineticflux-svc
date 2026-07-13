@@ -101,15 +101,7 @@ describe('OauthGcService', () => {
     // summary keys pass the payload-hygiene guard (they would throw otherwise).
     const audit = new OauthAuditService(emitter as unknown as KFEventEmitterV2);
 
-    service = new OauthGcService(
-      makeRepo(codes) as never,
-      makeRepo(pending) as never,
-      makeRepo(refresh) as never,
-      makeRepo(clients) as never,
-      makeRepo(grants) as never,
-      leaderLock as unknown as RedisLeaderLockService,
-      audit,
-    );
+    service = new OauthGcService(makeRepo(codes) as never, makeRepo(pending) as never, makeRepo(refresh) as never, makeRepo(clients) as never, makeRepo(grants) as never, leaderLock as unknown as RedisLeaderLockService, audit);
   });
 
   describe('run', () => {

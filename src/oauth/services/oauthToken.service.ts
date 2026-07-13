@@ -3,21 +3,17 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { JwtService } from '@nestjs/jwt';
 import { MoreThan, Repository } from 'typeorm';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { InvalidGrantError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { OAuthRefreshToken } from '@kineticflux/shared-dto/oauth/oauthRefreshToken.entity';
 import { canonicalServerUrl, getMcpOauthSigningSecret, getPublicBaseUrl } from '../oauth.config.js';
+import { sha256Hex } from '../oauth.crypto.js';
 import { McpOAuthClaims, OAuthTokenInvalidError } from '../oauth.types.js';
 import { OauthAuditService } from './oauthAudit.service.js';
 import { OAUTH_EVENTS } from '../events/oauth.events.js';
 
 const ACCESS_TOKEN_TTL_SECONDS = 3600; // 1h (spec C §6)
 const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30d (spec C §7)
-
-/** Hex sha256 — the at-rest form of a refresh token (the raw is never persisted). */
-function sha256Hex(raw: string): string {
-  return createHash('sha256').update(raw).digest('hex');
-}
 
 /**
  * OAuth 2.1 token service (spec C §6/§7).
@@ -50,15 +46,7 @@ export class OAuthTokenService {
    * subjects (client tokens must never carry one). Signed HS256 with the
    * dedicated MCP secret; `iat`/`exp` are added by the 1h `expiresIn`.
    */
-  async mintAccessToken(p: {
-    sub: McpOAuthClaims['sub'];
-    clientId: string;
-    organizationId: string;
-    mcpServerId: string;
-    slug: string;
-    scope: string;
-    tokenVersion?: number;
-  }): Promise<{ accessToken: string; expiresIn: number }> {
+  async mintAccessToken(p: { sub: McpOAuthClaims['sub']; clientId: string; organizationId: string; mcpServerId: string; slug: string; scope: string; tokenVersion?: number }): Promise<{ accessToken: string; expiresIn: number }> {
     const isUser = p.sub.startsWith('user:');
     const claims: Omit<McpOAuthClaims, 'iat' | 'exp'> = {
       iss: getPublicBaseUrl(),
@@ -110,15 +98,7 @@ export class OAuthTokenService {
    * successor back to the token it replaced, forming the audit chain that
    * `rotateRefreshToken` uses for reuse detection.
    */
-  async mintRefreshToken(p: {
-    clientId: string;
-    userId: string;
-    organizationId: string;
-    mcpServerId: string;
-    scopes: string[];
-    resource: string;
-    rotatedFromSha256?: string;
-  }): Promise<string> {
+  async mintRefreshToken(p: { clientId: string; userId: string; organizationId: string; mcpServerId: string; scopes: string[]; resource: string; rotatedFromSha256?: string }): Promise<string> {
     const raw = randomBytes(32).toString('base64url');
     await this.refresh.save({
       tokenSha256: sha256Hex(raw),
@@ -174,13 +154,7 @@ export class OAuthTokenService {
   async rotateRefreshToken(raw: string, clientId: string): Promise<{ row: OAuthRefreshToken; newRaw: string }> {
     const sha = sha256Hex(raw);
 
-    const consumed = await this.refresh
-      .createQueryBuilder()
-      .delete()
-      .from(OAuthRefreshToken)
-      .where('"tokenSha256" = :sha AND "clientId" = :clientId AND "expiresAt" > now()', { sha, clientId })
-      .returning('*')
-      .execute();
+    const consumed = await this.refresh.createQueryBuilder().delete().from(OAuthRefreshToken).where('"tokenSha256" = :sha AND "clientId" = :clientId AND "expiresAt" > now()', { sha, clientId }).returning('*').execute();
 
     const deletedRows = (consumed.raw as OAuthRefreshToken[] | undefined) ?? [];
     if (deletedRows.length === 1) {

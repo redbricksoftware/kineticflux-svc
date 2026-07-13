@@ -75,7 +75,7 @@ interface CapturedOauthEvent {
  * The AS endpoints (/authorize, /token, /register, /revoke, and the
  * authorization-server metadata document) are NOT Nest routes; they are mounted
  * on the raw express instance by `mountOauth(app)` — which `main.ts` calls but
- * the e2e bootstrap must call itself, after `app.init()`. The protected-resource
+ * the e2e bootstrap must call itself, before `app.init()`. The protected-resource
  * -metadata + consent-REST controllers ARE Nest controllers and register
  * normally.
  *

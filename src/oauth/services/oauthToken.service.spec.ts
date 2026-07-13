@@ -44,7 +44,7 @@ function makeRefreshRepoMock(store: Map<string, OAuthRefreshToken>) {
           if (where.expiresAt !== undefined) {
             // TypeORM MoreThan(date) → a FindOperator exposing `.value`; the row's
             // expiry must be strictly after that bound.
-            const bound = (where.expiresAt as { value?: Date }).value ?? (where.expiresAt as Date);
+            const bound = (where.expiresAt as { value?: Date }).value ?? where.expiresAt;
             if (!(row.expiresAt.getTime() > new Date(bound).getTime())) continue;
           }
           return Promise.resolve(row);
@@ -94,7 +94,7 @@ function makeRefreshRepoMock(store: Map<string, OAuthRefreshToken>) {
 describe('OAuthTokenService', () => {
   let service: OAuthTokenService;
   let store: Map<string, OAuthRefreshToken>;
-  let audit: { record: jest.Mock };
+  let audit: { record: jest.Mock<void, [string, Record<string, unknown>]> };
 
   const secret = getMcpOauthSigningSecret();
   const iss = getPublicBaseUrl();
@@ -108,16 +108,12 @@ describe('OAuthTokenService', () => {
 
   beforeEach(async () => {
     store = new Map();
-    audit = { record: jest.fn() };
+    audit = { record: jest.fn<void, [string, Record<string, unknown>]>() };
     const repo = makeRefreshRepoMock(store);
 
     const moduleRef = await Test.createTestingModule({
       imports: [JwtModule.register({})],
-      providers: [
-        OAuthTokenService,
-        { provide: getRepositoryToken(OAuthRefreshToken), useValue: repo },
-        { provide: OauthAuditService, useValue: audit },
-      ],
+      providers: [OAuthTokenService, { provide: getRepositoryToken(OAuthRefreshToken), useValue: repo }, { provide: OauthAuditService, useValue: audit }],
     }).compile();
     service = moduleRef.get(OAuthTokenService);
   });
@@ -329,7 +325,7 @@ describe('OAuthTokenService', () => {
         organizationId: ORG,
       });
       // The event payload must NEVER carry token material.
-      const payload = audit.record.mock.calls[0][1] as Record<string, unknown>;
+      const payload = audit.record.mock.calls[0][1];
       expect(Object.keys(payload).sort()).toEqual(['clientId', 'mcpServerId', 'organizationId', 'userId']);
     });
 

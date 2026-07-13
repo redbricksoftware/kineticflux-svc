@@ -1,7 +1,4 @@
 import { ExecutionContext, ForbiddenException, UnauthorizedException } from '@nestjs/common';
-import type { OAuthClient } from '@kineticflux/shared-dto/oauth/oauthClient.entity';
-import type { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
-import type { User } from '@kineticflux/shared-dto';
 import { McpOAuthGuard } from './mcpOAuth.guard.js';
 import { canonicalServerUrl } from '../oauth.config.js';
 import type { McpActor, McpOAuthClaims } from '../oauth.types.js';
@@ -59,12 +56,7 @@ function makeGuard(): { guard: McpOAuthGuard } & Fakes {
   const serverLookup = { findEnabled: jest.fn() };
   const clientService = { getClientRow: jest.fn() };
   const userService = { findActiveById: jest.fn() };
-  const guard = new McpOAuthGuard(
-    tokenService as unknown as OAuthTokenService,
-    serverLookup as unknown as McpServerLookupService,
-    clientService as unknown as OAuthClientService,
-    userService as unknown as UserService,
-  );
+  const guard = new McpOAuthGuard(tokenService as unknown as OAuthTokenService, serverLookup as unknown as McpServerLookupService, clientService as unknown as OAuthClientService, userService as unknown as UserService);
   return { guard, tokenService, serverLookup, clientService, userService };
 }
 
@@ -88,9 +80,9 @@ function makeCtx(opts: { authorization?: string; orgId?: string; slug?: string }
 /** Wires every earlier step to PASS so a test can isolate one rejection branch. */
 function primeHappyPath(f: Fakes, claims: McpOAuthClaims): void {
   f.tokenService.verifyAccessToken.mockResolvedValue(claims);
-  f.serverLookup.findEnabled.mockResolvedValue({ mcpServerId: SERVER_ID, organizationId: ORG_ID, slug: SLUG, isEnabled: true } as McpServer);
-  f.clientService.getClientRow.mockResolvedValue({ clientId: CLIENT_ID, disabledAt: null } as OAuthClient);
-  f.userService.findActiveById.mockResolvedValue({ userId: USER_ID, tokenVersion: TOKEN_VERSION, isAccountActive: true } as User);
+  f.serverLookup.findEnabled.mockResolvedValue({ mcpServerId: SERVER_ID, organizationId: ORG_ID, slug: SLUG, isEnabled: true });
+  f.clientService.getClientRow.mockResolvedValue({ clientId: CLIENT_ID, disabledAt: null });
+  f.userService.findActiveById.mockResolvedValue({ userId: USER_ID, tokenVersion: TOKEN_VERSION, isAccountActive: true });
 }
 
 async function statusOf(fn: () => Promise<unknown>): Promise<number> {
@@ -186,7 +178,7 @@ describe('McpOAuthGuard', () => {
     it('rejects when the server row mcpServerId differs from the claim mcpServerId with 403', async () => {
       const { guard, ...f } = makeGuard();
       primeHappyPath(f, userClaims());
-      f.serverLookup.findEnabled.mockResolvedValue({ mcpServerId: 'a-different-server', organizationId: ORG_ID, slug: SLUG, isEnabled: true } as McpServer);
+      f.serverLookup.findEnabled.mockResolvedValue({ mcpServerId: 'a-different-server', organizationId: ORG_ID, slug: SLUG, isEnabled: true });
       const { context } = makeCtx({ authorization: 'Bearer t' });
 
       expect(await statusOf(() => guard.canActivate(context))).toBe(403);
@@ -207,7 +199,7 @@ describe('McpOAuthGuard', () => {
     it('rejects when the client row is disabled (disabledAt set) with 403', async () => {
       const { guard, ...f } = makeGuard();
       primeHappyPath(f, userClaims());
-      f.clientService.getClientRow.mockResolvedValue({ clientId: CLIENT_ID, disabledAt: new Date() } as OAuthClient);
+      f.clientService.getClientRow.mockResolvedValue({ clientId: CLIENT_ID, disabledAt: new Date() });
       const { context } = makeCtx({ authorization: 'Bearer t' });
 
       expect(await statusOf(() => guard.canActivate(context))).toBe(403);
@@ -263,7 +255,7 @@ describe('McpOAuthGuard', () => {
       const claims = userClaims();
       delete claims.tokenVersion; // user token with no version — must be treated as a mismatch
       primeHappyPath(f, claims);
-      f.userService.findActiveById.mockResolvedValue({ userId: USER_ID, tokenVersion: TOKEN_VERSION, isAccountActive: true } as User);
+      f.userService.findActiveById.mockResolvedValue({ userId: USER_ID, tokenVersion: TOKEN_VERSION, isAccountActive: true });
       const { context } = makeCtx({ authorization: 'Bearer t' });
 
       expect(await statusOf(() => guard.canActivate(context))).toBe(403);
@@ -272,7 +264,7 @@ describe('McpOAuthGuard', () => {
     it('rejects a user token whose tokenVersion is STALE (differs from the DB) with 403', async () => {
       const { guard, ...f } = makeGuard();
       primeHappyPath(f, userClaims({ tokenVersion: TOKEN_VERSION }));
-      f.userService.findActiveById.mockResolvedValue({ userId: USER_ID, tokenVersion: TOKEN_VERSION + 1, isAccountActive: true } as User);
+      f.userService.findActiveById.mockResolvedValue({ userId: USER_ID, tokenVersion: TOKEN_VERSION + 1, isAccountActive: true });
       const { context } = makeCtx({ authorization: 'Bearer t' });
 
       expect(await statusOf(() => guard.canActivate(context))).toBe(403);

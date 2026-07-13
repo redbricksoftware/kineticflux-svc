@@ -47,14 +47,7 @@ function extractClientCredentials(req: Request): { clientId: string; clientSecre
   return null;
 }
 
-async function handleClientCredentials(
-  req: Request,
-  res: Response,
-  clientService: OAuthClientService,
-  tokenService: OAuthTokenService,
-  serverLookup: McpServerLookupService,
-  auditService: OauthAuditService,
-): Promise<void> {
+async function handleClientCredentials(req: Request, res: Response, clientService: OAuthClientService, tokenService: OAuthTokenService, serverLookup: McpServerLookupService, auditService: OauthAuditService): Promise<void> {
   const creds = extractClientCredentials(req);
   if (!creds) {
     auditService.record(OAUTH_EVENTS.TOKEN_REFUSED, { grantType: 'client_credentials', reason: 'invalid_client' });
@@ -145,12 +138,7 @@ async function handleClientCredentials(
  * token). Because express sits outside Nest's exception filter, every error
  * path writes its own RFC 6749 JSON response here.
  */
-export function clientCredentialsBranch(
-  clientService: OAuthClientService,
-  tokenService: OAuthTokenService,
-  serverLookup: McpServerLookupService,
-  auditService: OauthAuditService,
-): RequestHandler {
+export function clientCredentialsBranch(clientService: OAuthClientService, tokenService: OAuthTokenService, serverLookup: McpServerLookupService, auditService: OauthAuditService): RequestHandler {
   return (req, res, next) => {
     if (req.method !== 'POST' || req.path !== '/token') {
       next();

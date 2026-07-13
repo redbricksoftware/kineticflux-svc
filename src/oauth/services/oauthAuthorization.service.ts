@@ -1,7 +1,7 @@
 import { ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { InvalidGrantError, InvalidRequestError, InvalidTargetError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { OAuthClient } from '@kineticflux/shared-dto/oauth/oauthClient.entity';
@@ -10,6 +10,7 @@ import { OAuthAuthorizationCode } from '@kineticflux/shared-dto/oauth/oauthAutho
 import { OAuthConsentGrant } from '@kineticflux/shared-dto/oauth/oauthConsentGrant.entity';
 import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
 import { RequestUser } from '../../auth/decorators/user.decorator.js';
+import { sha256Hex } from '../oauth.crypto.js';
 import { McpServerLookupService } from './mcpServerLookup.service.js';
 import { OauthAuditService } from './oauthAudit.service.js';
 import { OAUTH_EVENTS } from '../events/oauth.events.js';
@@ -20,11 +21,6 @@ const PENDING_TICKET_TTL_MS = 10 * 60 * 1000; // 10 min
 const AUTHORIZATION_CODE_TTL_MS = 60 * 1000; // 60 s
 /** The permission a user must hold in the target org to consent to an MCP client acting on their behalf. */
 const CONSENT_PERMISSION = PermissionENUM.FLOW_EXECUTE;
-
-/** Hex sha256 — the at-rest form of every opaque handle (ticket, code); the raw string is never persisted. */
-function sha256Hex(raw: string): string {
-  return createHash('sha256').update(raw).digest('hex');
-}
 
 /** 32 random bytes, base64url-encoded — the raw handle handed to the client; only its sha256 is stored. */
 function newOpaqueHandle(): string {
@@ -117,10 +113,7 @@ export class OAuthAuthorizationService {
    * would be an open-redirect) before persisting the 10-min ticket. Returns
    * the raw ticket; only its sha256 is stored.
    */
-  async createPendingAuthorization(
-    client: OAuthClient,
-    p: { codeChallenge: string; redirectUri: string; scopes: string[]; resource: string; state?: string },
-  ): Promise<string> {
+  async createPendingAuthorization(client: OAuthClient, p: { codeChallenge: string; redirectUri: string; scopes: string[]; resource: string; state?: string }): Promise<string> {
     const server = await this.serverLookup.resolveResource(p.resource);
     if (!server) {
       throw new InvalidTargetError(`Unknown or disabled resource: ${p.resource}`);

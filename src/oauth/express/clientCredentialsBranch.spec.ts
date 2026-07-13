@@ -50,14 +50,7 @@ describe('clientCredentialsBranch', () => {
 
     app = express();
     app.use(express.urlencoded({ extended: false }));
-    app.use(
-      clientCredentialsBranch(
-        clientService as unknown as OAuthClientService,
-        tokenService as unknown as OAuthTokenService,
-        serverLookup as unknown as McpServerLookupService,
-        auditService as unknown as OauthAuditService,
-      ),
-    );
+    app.use(clientCredentialsBranch(clientService as unknown as OAuthClientService, tokenService as unknown as OAuthTokenService, serverLookup as unknown as McpServerLookupService, auditService as unknown as OauthAuditService));
     // Sentinel proves the branch called next() and did NOT act.
     app.post('/token', (_req, res) => {
       sentinelHits += 1;

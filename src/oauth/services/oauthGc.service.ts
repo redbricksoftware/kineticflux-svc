@@ -123,10 +123,7 @@ export class OauthGcService {
     if (candidates.length === 0) return 0;
 
     const ids = candidates.map((row) => row.clientId);
-    const [granted, refreshed] = await Promise.all([
-      this.grants.find({ where: { clientId: In(ids) }, select: { clientId: true } }),
-      this.refresh.find({ where: { clientId: In(ids) }, select: { clientId: true } }),
-    ]);
+    const [granted, refreshed] = await Promise.all([this.grants.find({ where: { clientId: In(ids) }, select: { clientId: true } }), this.refresh.find({ where: { clientId: In(ids) }, select: { clientId: true } })]);
     // Keep any candidate that holds a consent grant OR a refresh token; an orphan
     // has neither.
     const keep = new Set<string>([...granted.map((row) => row.clientId), ...refreshed.map((row) => row.clientId)]);
