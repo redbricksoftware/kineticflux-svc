@@ -8,9 +8,12 @@ import { OAuthAuthorizationCode } from '@kineticflux/shared-dto/oauth/oauthAutho
 import { OAuthRefreshToken } from '@kineticflux/shared-dto/oauth/oauthRefreshToken.entity';
 import { OAuthConsentGrant } from '@kineticflux/shared-dto/oauth/oauthConsentGrant.entity';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
+import { OrganizationModule } from '../organization/organization.module.js';
+import { MembershipService } from '../organization/services/membership.service.js';
 import { McpServerLookupService } from './services/mcpServerLookup.service.js';
 import { OAuthClientService } from './services/oauthClient.service.js';
 import { OAuthTokenService } from './services/oauthToken.service.js';
+import { OAuthAuthorizationService } from './services/oauthAuthorization.service.js';
 
 const OAUTH_ENTITIES = [McpServer, OAuthClient, OAuthPendingAuthorization, OAuthAuthorizationCode, OAuthRefreshToken, OAuthConsentGrant];
 
@@ -31,8 +34,19 @@ const OAUTH_ENTITIES = [McpServer, OAuthClient, OAuthPendingAuthorization, OAuth
     // default secret is ever used. (EventEmitter2 for KFEventEmitterV2 comes
     // from the global EventEmitterModule.forRoot() in app.module.)
     JwtModule.register({}),
+    // OrganizationModule provides MembershipService (re-exposed below under the
+    // 'MembershipService' string token, mirroring McpModule) — OAuthAuthorizationService
+    // uses it to confirm active org membership before serving/approving consent.
+    OrganizationModule,
   ],
-  providers: [McpServerLookupService, OAuthClientService, OAuthTokenService, KFEventEmitterV2],
-  exports: [McpServerLookupService, OAuthClientService, OAuthTokenService],
+  providers: [
+    McpServerLookupService,
+    OAuthClientService,
+    OAuthTokenService,
+    OAuthAuthorizationService,
+    KFEventEmitterV2,
+    { provide: 'MembershipService', useExisting: MembershipService },
+  ],
+  exports: [McpServerLookupService, OAuthClientService, OAuthTokenService, OAuthAuthorizationService],
 })
 export class OauthModule {}
