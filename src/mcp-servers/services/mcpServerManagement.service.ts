@@ -28,6 +28,18 @@ export interface McpServerDetailDTO extends McpServerResponseDTO {
 
 const RESERVED_SLUGS: readonly string[] = MCP_SERVER_RESERVED_SLUGS;
 
+/** `MCP_SERVER_SLUG_REGEX`'s length bound: `^[a-z][a-z0-9-]{1,63}$` -> 2-64 chars total. */
+const MAX_SLUG_LEN = 64;
+const MIN_SLUG_LEN = 2;
+
+// Bounds the suggestion retry loop below (SEC fix, review wave 1: an
+// unbounded `while (existingSlugs.has(candidate))` combined with a
+// suffix-truncating clamp could spin forever -- see `appendSuffixSafely`
+// doc). 1000 collisions on one derived base is already a wildly pathological
+// org state; past that we ask the caller for an explicit slug instead of
+// hanging the event loop.
+const MAX_SUGGESTION_ATTEMPTS = 1000;
+
 /**
  * Lowercases + transliterates a display name into a slug BODY that already
  * satisfies `MCP_SERVER_SLUG_REGEX`'s character class and length bounds
@@ -48,11 +60,41 @@ function baseSlugFromName(name: string): string {
   return clampSlug(base);
 }
 
-/** Re-clamps a candidate slug to the regex's length bound after a suffix is appended. */
+/**
+ * Clamps a single, suffix-FREE candidate to the regex's length bound. Only
+ * safe on a string that never grows again afterward -- NEVER call this on
+ * `${base}-${n}` inside a retry loop (see `appendSuffixSafely`, which
+ * truncates the base instead so a numeric suffix always survives).
+ */
 function clampSlug(slug: string): string {
-  let s = slug.length > 64 ? slug.slice(0, 64).replace(/-+$/g, '') : slug;
-  if (s.length < 2) s = `${s}0`; // regex requires >= 2 chars total
+  let s = slug.length > MAX_SLUG_LEN ? slug.slice(0, MAX_SLUG_LEN).replace(/-+$/g, '') : slug;
+  if (s.length < MIN_SLUG_LEN) s = s.padEnd(MIN_SLUG_LEN, '0');
   return s;
+}
+
+/**
+ * Appends `suffix` (e.g. `-server`, `-2`, `-1000`) to `base`, truncating the
+ * BASE -- never the suffix -- so the result always fits `MAX_SLUG_LEN` AND
+ * the suffix is always fully present in the output.
+ *
+ * SEC fix (review wave 1, Critical DoS): the previous implementation built
+ * `${base}-${n}` and then clamped the WHOLE string to 64 chars. When `base`
+ * was already 63-64 chars (well within `CreateMcpServerDTO.name`'s 120-char
+ * budget), slicing the combined string back to 64 chars dropped the numeric
+ * suffix entirely (and any trailing `-` it left behind was then stripped
+ * too) -- so `candidate === base` on EVERY iteration of the caller's retry
+ * loop, and `while (existingSlugs.has(candidate))` never terminated. Node is
+ * single-threaded, so that hung the entire svc event loop for every tenant,
+ * reachable by any `MCP_SERVER_MANAGE` holder simply POSTing two servers
+ * with the same long `name` and no explicit `slug`. Truncating the base
+ * first (leaving deterministic headroom for the suffix) makes every `n`
+ * yield a syntactically distinct candidate, so the loop is guaranteed to
+ * make progress every iteration.
+ */
+function appendSuffixSafely(base: string, suffix: string): string {
+  const maxBaseLen = Math.max(1, MAX_SLUG_LEN - suffix.length);
+  const truncatedBase = base.length > maxBaseLen ? base.slice(0, maxBaseLen).replace(/-+$/g, '') : base;
+  return `${truncatedBase}${suffix}`;
 }
 
 /**
@@ -65,15 +107,22 @@ function clampSlug(slug: string): string {
  */
 export function suggestSlug(name: string, existingSlugs: ReadonlySet<string>): string {
   let base = baseSlugFromName(name);
-  if (RESERVED_SLUGS.includes(base)) base = clampSlug(`${base}-server`);
+  if (RESERVED_SLUGS.includes(base)) base = appendSuffixSafely(base, '-server');
   if (!existingSlugs.has(base)) return base;
-  let n = 2;
-  let candidate = clampSlug(`${base}-${n}`);
-  while (existingSlugs.has(candidate)) {
-    n += 1;
-    candidate = clampSlug(`${base}-${n}`);
+
+  // Bounded retry loop (see MAX_SUGGESTION_ATTEMPTS + appendSuffixSafely doc):
+  // every candidate is syntactically distinct because the suffix always
+  // survives truncation, so this always makes progress and always
+  // terminates -- either with a genuinely unique slug or the exception below.
+  for (let n = 2; n <= MAX_SUGGESTION_ATTEMPTS; n++) {
+    const candidate = appendSuffixSafely(base, `-${n}`);
+    if (!existingSlugs.has(candidate)) return candidate;
   }
-  return candidate;
+
+  throw new ConflictException({
+    code: 'SLUG_SUGGESTION_EXHAUSTED',
+    message: `Could not derive a unique slug from "${name}" after ${MAX_SUGGESTION_ATTEMPTS} attempts. Please supply an explicit slug.`,
+  });
 }
 
 /**

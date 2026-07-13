@@ -4,6 +4,7 @@ import { BadRequestException, ConflictException, NotFoundException, Unprocessabl
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
 import { McpServerFlow } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.entity';
+import { MCP_SERVER_SLUG_REGEX } from '@kineticflux/shared-dto/mcp-server/mcpServer.constants';
 import { McpServerModeENUM } from '@kineticflux/shared-dto/enums/mcpServer.enum';
 import { McpServerFlowKindENUM } from '@kineticflux/shared-dto/enums/mcpServerFlow.enum';
 import { Flow } from '@kineticflux/shared-dto/runs/flow.entity';
@@ -253,6 +254,77 @@ describe('McpServerManagementService', () => {
 
     it('prefixes a digit-first name so the slug stays letter-first', () => {
       expect(suggestSlug('123 Flows', new Set())).toMatch(/^[a-z]/);
+    });
+
+    // Regression coverage for the Critical DoS found in review wave 1: a
+    // slugified base at (or one under) MCP_SERVER_SLUG_REGEX's 64-char max,
+    // combined with a pre-existing collision, used to make the OLD
+    // implementation's `clampSlug(`${base}-${n}`)` truncate the numeric
+    // suffix clean off — `candidate === base` on every iteration, so
+    // `while (existingSlugs.has(candidate))` never terminated (a full
+    // svc-event-loop hang, since Node is single-threaded). These tests call
+    // the exported pure `suggestSlug` directly with a real collision at the
+    // exact boundary length and assert it RETURNS a genuinely distinct,
+    // suffix-preserving, regex-valid slug — the assertions (not just the
+    // fact that the test completes) are what would have caught the bug: the
+    // old code would have returned `base` unchanged forever (an infinite
+    // loop never reaches an assertion at all, so these tests would have
+    // hung the whole `jest` process rather than fail cleanly).
+    it('regression (Critical DoS, review wave 1): a 64-char base colliding with itself returns a distinct, suffix-preserving slug', () => {
+      const base = 'a'.repeat(64); // MCP_SERVER_SLUG_REGEX's exact max — slugifies 1:1, no transliteration needed
+      expect(base).toHaveLength(64);
+
+      const result = suggestSlug(base, new Set([base]));
+
+      expect(result).not.toBe(base);
+      expect(result).toMatch(/-2$/);
+      expect(result).toMatch(MCP_SERVER_SLUG_REGEX);
+      expect(result.length).toBeLessThanOrEqual(64);
+    });
+
+    it('regression (Critical DoS, review wave 1): a 63-char base colliding with itself returns a distinct, suffix-preserving slug', () => {
+      const base = 'a'.repeat(63); // one under the max — reproduced the same hang per the reviewer's report
+      expect(base).toHaveLength(63);
+
+      const result = suggestSlug(base, new Set([base]));
+
+      expect(result).not.toBe(base);
+      expect(result).toMatch(/-2$/);
+      expect(result).toMatch(MCP_SERVER_SLUG_REGEX);
+      expect(result.length).toBeLessThanOrEqual(64);
+    });
+
+    it('regression: keeps producing distinct, regex-valid suffixes across repeated boundary-length collisions (no repeats, no hang)', () => {
+      const base = 'a'.repeat(64);
+      const seen = new Set<string>([base]);
+      for (let i = 0; i < 10; i++) {
+        const next = suggestSlug(base, seen);
+        expect(seen.has(next)).toBe(false);
+        expect(next).toMatch(MCP_SERVER_SLUG_REGEX);
+        seen.add(next);
+      }
+    });
+
+    it('regression: exhausting MAX_SUGGESTION_ATTEMPTS throws a clean 409 (SLUG_SUGGESTION_EXHAUSTED) instead of looping forever', () => {
+      const base = 'a'.repeat(64);
+      const existing = new Set<string>([base]);
+      // Black-box exhaustion: repeatedly ask for a suggestion and block whatever
+      // comes back. Since suggestSlug always searches from n=2, this walks the
+      // full n=2..1000 range over exactly 999 calls without needing to know the
+      // internal truncation math.
+      for (let i = 0; i < 999; i++) {
+        const next = suggestSlug(base, existing);
+        existing.add(next);
+      }
+
+      let caught: unknown;
+      try {
+        suggestSlug(base, existing);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(ConflictException);
+      expect((caught as ConflictException).getResponse()).toMatchObject({ code: 'SLUG_SUGGESTION_EXHAUSTED' });
     });
   });
 
