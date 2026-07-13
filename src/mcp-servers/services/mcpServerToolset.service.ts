@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { z } from 'zod';
 import { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
 import { McpServerFlow } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.entity';
@@ -56,24 +56,31 @@ export class McpServerToolsetService {
       candidateFlows = (await this.flowRead.find({ where: { organizationId: server.organizationId } })).filter((f) => !excludeIds.has(f.flowId));
     }
 
-    // filter to published + callable, load the published interface
-    const eligible: Array<{ flow: Flow; version: FlowVersion; assignment?: McpServerFlow; publishedVersionId: string }> = [];
+    // Batch-load published interfaces in ONE query (spec §5: "two indexed reads" — this
+    // service runs on every tools/list + tools/call, and ALL_EXCEPT candidates = every
+    // org flow, so an N+1 findOne-per-flow loop is not acceptable).
+    const versionIds = [...new Set(candidateFlows.map((f) => f.publishedVersionId).filter((id): id is string => !!id))];
+    const versions = versionIds.length ? await this.versionRead.find({ where: { flowVersionId: In(versionIds) } }) : [];
+    const versionById = new Map(versions.map((v) => [v.flowVersionId, v]));
+
+    // filter to published + callable
+    const eligible: Array<{ flow: Flow; version: FlowVersion; iface: FlowInterfaceDTO; assignment?: McpServerFlow; publishedVersionId: string }> = [];
     for (const flow of candidateFlows) {
       const publishedVersionId = flow.publishedVersionId;
       if (!publishedVersionId) continue;
-      const version = await this.versionRead.findOne({ where: { flowVersionId: publishedVersionId } });
+      const version = versionById.get(publishedVersionId);
       const iface = version?.flowInterface;
       if (!version || !iface || iface.callable !== true) continue;
       const assignment = includeByFlow.get(flow.flowId);
       if (server.mode === McpServerModeENUM.SELECTED && assignment && !assignment.enabled) continue;
-      eligible.push({ flow, version, assignment, publishedVersionId });
+      eligible.push({ flow, version, iface, assignment, publishedVersionId });
     }
 
     // deterministic dedup by flowId asc
     eligible.sort((a, b) => a.flow.flowId.localeCompare(b.flow.flowId));
     const used = new Set<string>();
     const tools: ResolvedTool[] = [];
-    for (const { flow, version, assignment, publishedVersionId } of eligible) {
+    for (const { flow, iface, assignment, publishedVersionId } of eligible) {
       let name = assignment?.toolName ?? slugifyToolName(flow.name);
       if (used.has(name)) {
         let n = 2;
@@ -81,7 +88,6 @@ export class McpServerToolsetService {
         name = `${name}_${n}`;
       }
       used.add(name);
-      const iface = version.flowInterface as FlowInterfaceDTO;
       const inputSchema = z.toJSONSchema(flowInterfaceInputsToZod(iface.inputs), { target: 'draft-7' }) as Record<string, unknown>;
       tools.push({
         toolName: name,

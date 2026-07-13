@@ -61,7 +61,7 @@ function makeAssignment(overrides: Partial<McpServerFlow> = {}): McpServerFlow {
 describe('McpServerToolsetService', () => {
   const mockAssignRead = { find: jest.fn() };
   const mockFlowRead = { find: jest.fn() };
-  const mockVersionRead = { findOne: jest.fn() };
+  const mockVersionRead = { find: jest.fn() };
 
   let service: McpServerToolsetService;
 
@@ -89,8 +89,18 @@ describe('McpServerToolsetService', () => {
     });
   }
 
+  /**
+   * Mimics the batched `versionRead.find({ where: { flowVersionId: In([...]) } })` call —
+   * the service issues exactly ONE call per `resolveToolset` invocation (no N+1 findOne
+   * per candidate flow). `In(...)` from real `typeorm` produces a `FindOperator` whose
+   * `.value` getter exposes the id array, so we read through that rather than assuming
+   * a plain array/object shape.
+   */
   function wireVersionRead(allVersions: FlowVersion[]) {
-    mockVersionRead.findOne.mockImplementation(({ where: { flowVersionId } }: { where: { flowVersionId: string } }) => Promise.resolve(allVersions.find((v) => v.flowVersionId === flowVersionId) ?? null));
+    mockVersionRead.find.mockImplementation(({ where }: { where: { flowVersionId: { value: string[] } } }) => {
+      const ids = new Set(where.flowVersionId.value);
+      return Promise.resolve(allVersions.filter((v) => ids.has(v.flowVersionId)));
+    });
   }
 
   it('ALL_EXCEPT: all published+callable minus EXCLUDE, deterministic dedup', async () => {
@@ -106,7 +116,11 @@ describe('McpServerToolsetService', () => {
     const versionB = makeVersion({ flowVersionId: 'v-b', flowId: flowB.flowId });
     const versionC = makeVersion({ flowVersionId: 'v-c', flowId: flowC.flowId });
 
-    wireFlowRead([flowA, flowB, flowC]);
+    // Deliberately scrambled — B before A, C in the middle — so this test proves the
+    // service's explicit `.sort()` by flowId drives naming order, not incidental
+    // mock/DB row-return order. If the sort were ever removed, B (returned first)
+    // would claim the bare `get_worker` name and this assertion would flip/fail.
+    wireFlowRead([flowB, flowC, flowA]);
     wireVersionRead([versionA, versionB, versionC]);
     mockAssignRead.find.mockResolvedValue([makeAssignment({ mcpServerId: server.mcpServerId, flowId: flowC.flowId, kind: McpServerFlowKindENUM.EXCLUDE })]);
 
@@ -118,6 +132,8 @@ describe('McpServerToolsetService', () => {
     expect(tools[0].flowId).toBe(flowA.flowId);
     expect(tools[0].publishedVersionId).toBe('v-a');
     expect(tools[1].flowId).toBe(flowB.flowId);
+    // Kill the N+1: exactly one batched versionRead.find call regardless of candidate count.
+    expect(mockVersionRead.find).toHaveBeenCalledTimes(1);
   });
 
   it('SELECTED: only enabled INCLUDE rows, override toolName wins', async () => {
@@ -142,14 +158,22 @@ describe('McpServerToolsetService', () => {
     expect(overridden?.description).toBe('A custom description');
   });
 
-  it('drops non-callable / unpublished flows in both modes', async () => {
-    // ALL_EXCEPT: unpublished flow + non-callable flow both dropped, callable one survives.
+  it('drops non-callable / unpublished / interface-less flows in both modes', async () => {
+    // ALL_EXCEPT: unpublished, non-callable, AND a flow whose published version's
+    // `flowInterface` is literally `null` (distinct from `callable: false` — e.g. a
+    // version published before the FlowInputTrigger interface derivation existed)
+    // are all dropped; only the callable one survives.
     const allExceptServer = makeServer({ mcpServerId: 's-drop-allexcept', mode: McpServerModeENUM.ALL_EXCEPT });
     const unpublished = makeFlow({ flowId: 'flow-unpub', name: 'Unpublished', publishedVersionId: null });
     const nonCallable = makeFlow({ flowId: 'flow-noncallable', name: 'Non Callable', publishedVersionId: 'v-nc' });
+    const nullInterface = makeFlow({ flowId: 'flow-nullface', name: 'Null Interface', publishedVersionId: 'v-nullface' });
     const callable = makeFlow({ flowId: 'flow-callable', name: 'Callable', publishedVersionId: 'v-c' });
-    wireFlowRead([unpublished, nonCallable, callable]);
-    wireVersionRead([makeVersion({ flowVersionId: 'v-nc', flowId: nonCallable.flowId, flowInterface: { inputs: [], outputs: [], hash: 'h', callable: false } }), makeVersion({ flowVersionId: 'v-c', flowId: callable.flowId })]);
+    wireFlowRead([unpublished, nonCallable, nullInterface, callable]);
+    wireVersionRead([
+      makeVersion({ flowVersionId: 'v-nc', flowId: nonCallable.flowId, flowInterface: { inputs: [], outputs: [], hash: 'h', callable: false } }),
+      makeVersion({ flowVersionId: 'v-nullface', flowId: nullInterface.flowId, flowInterface: null }),
+      makeVersion({ flowVersionId: 'v-c', flowId: callable.flowId }),
+    ]);
     mockAssignRead.find.mockResolvedValue([]);
 
     const allExceptTools = await service.resolveToolset(allExceptServer);
@@ -164,5 +188,47 @@ describe('McpServerToolsetService', () => {
 
     const selectedTools = await service.resolveToolset(selectedServer);
     expect(selectedTools.map((t) => t.flowId)).toEqual([callable.flowId]);
+  });
+
+  it("ALL_EXCEPT: INCLUDE-row override applies regardless of the row's `enabled` flag", async () => {
+    // §15: on ALL_EXCEPT, INCLUDE rows are pure override carriers — eligibility is
+    // governed only by "published + callable, minus EXCLUDE"; `enabled` on an INCLUDE
+    // row must NOT gate whether the (already-eligible) flow appears.
+    const server = makeServer({ mcpServerId: 's-allexcept-override', mode: McpServerModeENUM.ALL_EXCEPT });
+    const flow = makeFlow({ flowId: 'flow-ov', name: 'Some Flow', publishedVersionId: 'v-ov' });
+    wireFlowRead([flow]);
+    wireVersionRead([makeVersion({ flowVersionId: 'v-ov', flowId: flow.flowId })]);
+    mockAssignRead.find.mockResolvedValue([
+      makeAssignment({
+        mcpServerId: server.mcpServerId,
+        flowId: flow.flowId,
+        kind: McpServerFlowKindENUM.INCLUDE,
+        enabled: false, // deliberately disabled — must not matter in ALL_EXCEPT mode
+        toolName: 'overridden_name',
+        toolDescription: 'Overridden description',
+      }),
+    ]);
+
+    const tools = await service.resolveToolset(server);
+
+    expect(tools).toHaveLength(1);
+    expect(tools[0].toolName).toBe('overridden_name');
+    expect(tools[0].description).toBe('Overridden description');
+  });
+
+  it('an explicit override that collides with an already-assigned default name gets suffixed', async () => {
+    const server = makeServer({ mcpServerId: 's-override-collision', mode: McpServerModeENUM.ALL_EXCEPT });
+    // flow-x1 sorts first and has no override, so it claims the default slug 'zeta'.
+    const flowDefault = makeFlow({ flowId: 'flow-x1', name: 'Zeta', publishedVersionId: 'v-x1' });
+    // flow-x2 sorts second and carries an explicit override that collides with flow-x1's default.
+    const flowOverride = makeFlow({ flowId: 'flow-x2', name: 'Totally Different Name', publishedVersionId: 'v-x2' });
+    wireFlowRead([flowDefault, flowOverride]);
+    wireVersionRead([makeVersion({ flowVersionId: 'v-x1', flowId: flowDefault.flowId }), makeVersion({ flowVersionId: 'v-x2', flowId: flowOverride.flowId })]);
+    mockAssignRead.find.mockResolvedValue([makeAssignment({ mcpServerId: server.mcpServerId, flowId: flowOverride.flowId, kind: McpServerFlowKindENUM.INCLUDE, enabled: true, toolName: 'zeta' })]);
+
+    const tools = await service.resolveToolset(server);
+
+    expect(tools.find((t) => t.flowId === flowDefault.flowId)?.toolName).toBe('zeta');
+    expect(tools.find((t) => t.flowId === flowOverride.flowId)?.toolName).toBe('zeta_2');
   });
 });
