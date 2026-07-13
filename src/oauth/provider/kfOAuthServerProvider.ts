@@ -1,0 +1,226 @@
+// svc/src/oauth/provider/kfOAuthServerProvider.ts
+import { Injectable } from '@nestjs/common';
+import type { Response } from 'express';
+import type { AuthorizationParams, OAuthServerProvider } from '@modelcontextprotocol/sdk/server/auth/provider.js';
+import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
+import { InvalidGrantError, InvalidTargetError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import type { OAuthClientInformationFull, OAuthTokens, OAuthTokenRevocationRequest } from '@modelcontextprotocol/sdk/shared/auth.js';
+import { getWebBaseUrl, parseCanonicalServerUrl } from '../oauth.config.js';
+import { OAuthClientService } from '../services/oauthClient.service.js';
+import { OAuthAuthorizationService } from '../services/oauthAuthorization.service.js';
+import { OAuthTokenService } from '../services/oauthToken.service.js';
+import { UserService } from '../../auth/services/user.service.js';
+import { KfOAuthClientsStore } from './kfOAuthClientsStore.js';
+
+const TOKEN_TYPE = 'bearer';
+
+/**
+ * SDK bridge (spec C task 8): implements the MCP SDK's `OAuthServerProvider`
+ * over the Nest OAuth services (tasks 5-7). The `mcpAuthRouter` (task 9) drives
+ * the entire OAuth 2.1 dance — /authorize, /token (both grants), /revoke,
+ * bearer verification — through the methods here, so this class is where the
+ * SDK's transport-layer contract meets our persistence + policy layer.
+ *
+ * Subject/audience shape: interactive grants issue USER tokens
+ * (`sub: user:<id>`) stamped with the user's current `tokenVersion`; the
+ * resource-side guard (task 11) re-checks that version so a password change
+ * kills outstanding access tokens.
+ */
+@Injectable()
+export class KfOAuthServerProvider implements OAuthServerProvider {
+  constructor(
+    private readonly store: KfOAuthClientsStore,
+    private readonly clients: OAuthClientService,
+    private readonly authorization: OAuthAuthorizationService,
+    private readonly tokens: OAuthTokenService,
+    private readonly users: UserService,
+  ) {}
+
+  get clientsStore(): KfOAuthClientsStore {
+    return this.store;
+  }
+
+  /**
+   * Begins the interactive authorization_code grant. `resource` (RFC 8707) is
+   * REQUIRED — a virtual MCP server audience must be pinned into the eventual
+   * token, so a missing `resource` is `invalid_target` (spec C §7.2). Opens a
+   * pending-authorization ticket (client/PKCE/redirect validation lives in
+   * `createPendingAuthorization`) then 302-redirects the user-agent to the web
+   * consent page carrying the raw ticket. The SDK has already resolved+validated
+   * `client` via `clientsStore.getClient`; we re-read the entity row here because
+   * `createPendingAuthorization` needs our persisted shape (camelCase columns),
+   * not the SDK's snake_case projection.
+   */
+  async authorize(client: OAuthClientInformationFull, params: AuthorizationParams, res: Response): Promise<void> {
+    if (!params.resource) {
+      throw new InvalidTargetError('resource parameter is required (RFC 8707)');
+    }
+
+    const row = await this.clients.getClientRow(client.client_id);
+    if (!row) {
+      // The SDK resolved this client moments ago; a miss here means it was
+      // deleted mid-flight. Fail closed rather than open a dangling ticket.
+      throw new InvalidGrantError('unknown client');
+    }
+
+    const rawTicket = await this.authorization.createPendingAuthorization(row, {
+      codeChallenge: params.codeChallenge,
+      redirectUri: params.redirectUri,
+      scopes: params.scopes ?? [],
+      state: params.state,
+      resource: params.resource.href,
+    });
+
+    res.redirect(302, `${getWebBaseUrl()}/oauth/consent?ticket=${encodeURIComponent(rawTicket)}`);
+  }
+
+  /**
+   * Returns the PKCE `code_challenge` recorded when this authorization began.
+   * The SDK's token handler calls this to verify the `code_verifier` BEFORE
+   * `exchangeAuthorizationCode`, so a failed PKCE check never burns the code.
+   */
+  challengeForAuthorizationCode(client: OAuthClientInformationFull, authorizationCode: string): Promise<string> {
+    return this.authorization.challengeForCode(authorizationCode, client.client_id);
+  }
+
+  /**
+   * Exchanges an authorization code for a token pair. `consumeCode` is
+   * single-use (atomic DELETE … RETURNING), and additionally enforces the
+   * `redirect_uri`/`resource` binding. PKCE is NOT re-verified here — the SDK
+   * token handler already did that via `challengeForAuthorizationCode`.
+   */
+  async exchangeAuthorizationCode(
+    client: OAuthClientInformationFull,
+    authorizationCode: string,
+    _codeVerifier?: string,
+    redirectUri?: string,
+    resource?: URL,
+  ): Promise<OAuthTokens> {
+    const row = await this.authorization.consumeCode(authorizationCode, client.client_id, redirectUri, resource?.href);
+
+    const parsed = parseCanonicalServerUrl(row.resource);
+    if (!parsed) {
+      // Defensive: every code row stores a canonical server URL as its resource.
+      throw new InvalidGrantError('authorization code resource is not a canonical MCP server URL');
+    }
+    const { slug } = parsed;
+
+    const user = await this.users.findActiveById(row.userId);
+    if (!user) {
+      throw new InvalidGrantError('user is no longer active');
+    }
+
+    const { accessToken, expiresIn } = await this.tokens.mintAccessToken({
+      sub: `user:${row.userId}`,
+      clientId: client.client_id,
+      organizationId: row.organizationId,
+      mcpServerId: row.mcpServerId,
+      slug,
+      scope: row.scopes.join(' '),
+      tokenVersion: user.tokenVersion,
+    });
+
+    const refreshToken = await this.tokens.mintRefreshToken({
+      clientId: client.client_id,
+      userId: row.userId,
+      organizationId: row.organizationId,
+      mcpServerId: row.mcpServerId,
+      scopes: row.scopes,
+      resource: row.resource,
+    });
+
+    return {
+      access_token: accessToken,
+      token_type: TOKEN_TYPE,
+      expires_in: expiresIn,
+      refresh_token: refreshToken,
+      scope: row.scopes.join(' '),
+    };
+  }
+
+  /**
+   * Rotates a refresh token and re-issues an access token. Rotation is
+   * single-use with reuse detection (`rotateRefreshToken`); after it we
+   * re-check the liveness gates that can revoke a grant between rotations:
+   *  - the user still exists/active (gone → treat as revoked → InvalidGrant);
+   *  - the consent grant is still unrevoked (revoked → InvalidGrant — this is
+   *    the interactive kill switch);
+   *  - the requested `resource`, if supplied, matches the token's bound server.
+   *
+   * The new access token is stamped with the user's CURRENT `tokenVersion`.
+   *
+   * DESIGN NOTE (intentional): the refresh row carries no `tokenVersion`
+   * baseline, so we do NOT kill the refresh chain on a password change here.
+   * This is standard OAuth — a refresh token survives a password change. Access
+   * tokens are the short-lived credential the resource guard (task 11) rejects
+   * once the stamped `tokenVersion` goes stale; consent-revoke
+   * (`hasUnrevokedConsent`) is the durable kill switch for the whole chain. This
+   * is deliberate, not a forgotten check; do NOT add a schema column to "fix" it.
+   */
+  async exchangeRefreshToken(client: OAuthClientInformationFull, refreshToken: string, _scopes?: string[], resource?: URL): Promise<OAuthTokens> {
+    const { row, newRaw } = await this.tokens.rotateRefreshToken(refreshToken, client.client_id);
+
+    const user = await this.users.findActiveById(row.userId);
+    if (!user) {
+      throw new InvalidGrantError('user is no longer active');
+    }
+
+    if (!(await this.authorization.hasUnrevokedConsent(row.userId, client.client_id, row.mcpServerId))) {
+      throw new InvalidGrantError('consent has been revoked');
+    }
+
+    if (resource && resource.href !== row.resource) {
+      throw new InvalidGrantError('resource does not match the refresh token');
+    }
+
+    const parsed = parseCanonicalServerUrl(row.resource);
+    if (!parsed) {
+      throw new InvalidGrantError('refresh token resource is not a canonical MCP server URL');
+    }
+    const { slug } = parsed;
+
+    const { accessToken, expiresIn } = await this.tokens.mintAccessToken({
+      sub: `user:${row.userId}`,
+      clientId: client.client_id,
+      organizationId: row.organizationId,
+      mcpServerId: row.mcpServerId,
+      slug,
+      scope: row.scopes.join(' '),
+      tokenVersion: user.tokenVersion,
+    });
+
+    return {
+      access_token: accessToken,
+      token_type: TOKEN_TYPE,
+      expires_in: expiresIn,
+      refresh_token: newRaw,
+      scope: row.scopes.join(' '),
+    };
+  }
+
+  /**
+   * Verifies an access token's signature/expiry/issuer and maps its claims to
+   * the SDK `AuthInfo`. Throws (via the token service) on any failure; the SDK
+   * bearer middleware turns that into a 401. Audience/user/server checks are
+   * NOT done here — the resource-side guard (task 11) owns them.
+   */
+  async verifyAccessToken(token: string): Promise<AuthInfo> {
+    const claims = await this.tokens.verifyAccessToken(token);
+    return {
+      token,
+      clientId: claims.client_id,
+      scopes: claims.scope ? claims.scope.split(' ') : [],
+      expiresAt: claims.exp,
+    };
+  }
+
+  /**
+   * RFC 7009 revocation. Only refresh tokens have a stored row; the delete is
+   * keyed by `sha256(token) + client_id`, so it revokes solely the presenting
+   * client's refresh token. Access tokens are stateless → nothing to delete
+   * (their sha never matches a refresh row) → an inherent no-op, per RFC 7009.
+   */
+  async revokeToken(client: OAuthClientInformationFull, request: OAuthTokenRevocationRequest): Promise<void> {
+    await this.tokens.revokeRefreshToken(request.token, client.client_id);
+  }
+}

@@ -196,4 +196,16 @@ export class OAuthTokenService {
 
     throw new InvalidGrantError('invalid refresh token');
   }
+
+  /**
+   * RFC 7009 revocation of a refresh token: deletes the row keyed by the raw
+   * token's sha256 AND the presenting client. Idempotent — a token that is
+   * unknown, already rotated/revoked, or is actually an ACCESS token (which has
+   * no stored row) matches zero rows and is a silent no-op, exactly as RFC 7009
+   * requires. Access tokens are stateless, so their "revocation" is inherently
+   * a no-op here; the 1h TTL bounds their lifetime.
+   */
+  async revokeRefreshToken(raw: string, clientId: string): Promise<void> {
+    await this.refresh.delete({ tokenSha256: sha256Hex(raw), clientId });
+  }
 }

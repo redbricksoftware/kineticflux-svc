@@ -10,10 +10,13 @@ import { OAuthConsentGrant } from '@kineticflux/shared-dto/oauth/oauthConsentGra
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { OrganizationModule } from '../organization/organization.module.js';
 import { MembershipService } from '../organization/services/membership.service.js';
+import { AuthModule } from '../auth/auth.module.js';
 import { McpServerLookupService } from './services/mcpServerLookup.service.js';
 import { OAuthClientService } from './services/oauthClient.service.js';
 import { OAuthTokenService } from './services/oauthToken.service.js';
 import { OAuthAuthorizationService } from './services/oauthAuthorization.service.js';
+import { KfOAuthClientsStore } from './provider/kfOAuthClientsStore.js';
+import { KfOAuthServerProvider } from './provider/kfOAuthServerProvider.js';
 
 const OAUTH_ENTITIES = [McpServer, OAuthClient, OAuthPendingAuthorization, OAuthAuthorizationCode, OAuthRefreshToken, OAuthConsentGrant];
 
@@ -38,15 +41,23 @@ const OAUTH_ENTITIES = [McpServer, OAuthClient, OAuthPendingAuthorization, OAuth
     // 'MembershipService' string token, mirroring McpModule) — OAuthAuthorizationService
     // uses it to confirm active org membership before serving/approving consent.
     OrganizationModule,
+    // AuthModule exports UserService, which KfOAuthServerProvider injects to read
+    // the token owner's current `tokenVersion` when minting user access tokens.
+    AuthModule,
   ],
   providers: [
     McpServerLookupService,
     OAuthClientService,
     OAuthTokenService,
     OAuthAuthorizationService,
+    // SDK bridge (task 8): the store + provider that adapt the services above to
+    // the MCP SDK's OAuthRegisteredClientsStore / OAuthServerProvider contracts,
+    // driven by the task-9 mcpAuthRouter.
+    KfOAuthClientsStore,
+    KfOAuthServerProvider,
     KFEventEmitterV2,
     { provide: 'MembershipService', useExisting: MembershipService },
   ],
-  exports: [McpServerLookupService, OAuthClientService, OAuthTokenService, OAuthAuthorizationService],
+  exports: [McpServerLookupService, OAuthClientService, OAuthTokenService, OAuthAuthorizationService, KfOAuthClientsStore, KfOAuthServerProvider],
 })
 export class OauthModule {}
