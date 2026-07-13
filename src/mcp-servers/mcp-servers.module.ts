@@ -20,6 +20,7 @@ import { McpServerManagementService } from './services/mcpServerManagement.servi
 import { mcpSubscribeRedisProvider } from './redis/mcpSubscribe.provider.js';
 import { McpServerRuntimeController } from './controllers/mcpServerRuntime.controller.js';
 import { McpServerManagementController } from './controllers/mcpServerManagement.controller.js';
+import { McpServerClientsController } from './controllers/mcpServerClients.controller.js';
 import { PerActorMcpThrottlerGuard } from './guards/perActorMcp.throttler.guard.js';
 
 /**
@@ -49,6 +50,13 @@ import { PerActorMcpThrottlerGuard } from './guards/perActorMcp.throttler.guard.
  * only to enumerate clients bound to a server before `delete()` disables them
  * via `OauthModule`'s exported `OAuthClientService` (never to write
  * `OAuthClient` directly; that stays inside `OauthModule`).
+ *
+ * Task 10 (`McpServerClientsController`, mounted at
+ * `/organizations/:orgId/mcp-servers/:id/clients`) reuses that same
+ * READ-only `OAuthClient` repo (list, and the org+server-scoped ownership
+ * check before revoke) plus `OAuthClientService` (mint/disable) — no new
+ * repo or provider registration needed, both were already wired for task 9's
+ * delete-cascade path.
  */
 @Module({
   imports: [TypeOrmModule.forFeature([McpServerFlow, McpServer]), TypeOrmModule.forFeature([McpServerFlow, McpServer, FlowRun, Flow, FlowVersion, OAuthClient], 'read'), AuthModule, OrganizationModule, RunsModule, OauthModule],
@@ -63,7 +71,7 @@ import { PerActorMcpThrottlerGuard } from './guards/perActorMcp.throttler.guard.
     { provide: 'MembershipService', useExisting: MembershipService },
     mcpSubscribeRedisProvider,
   ],
-  controllers: [McpServerRuntimeController, McpServerManagementController],
+  controllers: [McpServerRuntimeController, McpServerManagementController, McpServerClientsController],
   exports: [McpServerToolsetService, RunTerminalWaiter, McpServerDispatchService, McpServerAuditService, McpServerManagementService],
 })
 export class McpServersModule {}

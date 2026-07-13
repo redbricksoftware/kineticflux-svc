@@ -8,7 +8,8 @@ import { MCP_SERVER_RESERVED_SLUGS, MCP_SERVER_SLUG_REGEX } from '@kineticflux/s
 import type { CreateMcpServerDTO } from '@kineticflux/shared-dto/mcp-server/dto/createMcpServer.dto';
 import type { UpdateMcpServerDTO } from '@kineticflux/shared-dto/mcp-server/dto/updateMcpServer.dto';
 import type { UpsertMcpServerFlowDTO } from '@kineticflux/shared-dto/mcp-server/dto/upsertMcpServerFlow.dto';
-import type { EligibleFlowDTO, McpServerFlowAssignmentDTO, McpServerResponseDTO, McpServerToolPreviewDTO } from '@kineticflux/shared-dto/mcp-server/dto/mcpServerResponse.dto';
+import type { CreateMcpClientDTO } from '@kineticflux/shared-dto/mcp-server/dto/createMcpClient.dto';
+import type { EligibleFlowDTO, McpClientResponseDTO, McpClientSecretRevealDTO, McpServerFlowAssignmentDTO, McpServerResponseDTO, McpServerToolPreviewDTO } from '@kineticflux/shared-dto/mcp-server/dto/mcpServerResponse.dto';
 import { McpServerModeENUM } from '@kineticflux/shared-dto/enums/mcpServer.enum';
 import { McpServerFlowKindENUM } from '@kineticflux/shared-dto/enums/mcpServerFlow.enum';
 import { Flow } from '@kineticflux/shared-dto/runs/flow.entity';
@@ -483,6 +484,80 @@ export class McpServerManagementService {
         ...(reason ? { reason } : {}),
         ...(assignment ? { assignment: { kind: assignment.kind, toolName: assignment.toolName, toolDescription: assignment.toolDescription, enabled: assignment.enabled } } : {}),
       };
+    });
+  }
+
+  // ---- clients (M2M OAuth, program D task 10) ------------------------------
+
+  /**
+   * `POST /:id/clients`. Verifies the target server belongs to this org
+   * FIRST, then delegates to `OAuthClientService.mintConfidentialClient` for
+   * a CONFIDENTIAL client_credentials client. The plaintext secret returned
+   * here is the ONLY time it is ever available — only its argon2 hash is
+   * persisted (see `OAuthClientService.mintConfidentialClient`'s doc).
+   */
+  async mintClient(organizationId: string, mcpServerId: string, dto: CreateMcpClientDTO, actorUserId: string): Promise<McpClientSecretRevealDTO> {
+    await this.getOrgScopedOrThrow(organizationId, mcpServerId);
+
+    const { clientId, clientSecret } = await this.oauthClientService.mintConfidentialClient({
+      organizationId,
+      mcpServerId,
+      clientName: dto.clientName,
+      createdBy: actorUserId,
+    });
+
+    this.events.emit(MCP_SERVER_EVENTS.CLIENT_CREATED, {
+      organizationId,
+      mcpServerId,
+      actorUserId,
+      clientId,
+      clientName: dto.clientName,
+    });
+
+    return { clientId, clientSecret, clientName: dto.clientName };
+  }
+
+  /**
+   * `GET /:id/clients`. Metadata only — NEVER secret material. Scoped by
+   * BOTH `organizationId` AND `mcpServerId` in the same query (org-filter-
+   * guard discipline), then mapped field-by-field so `clientSecretHash`
+   * (already `@Exclude`d on the entity) can never leak even if that
+   * decorator were ever removed.
+   */
+  async listClients(organizationId: string, mcpServerId: string): Promise<McpClientResponseDTO[]> {
+    await this.getOrgScopedOrThrow(organizationId, mcpServerId);
+
+    const clients = await this.oauthClientRead.find({ where: { organizationId, mcpServerId }, order: { createdAt: 'DESC' } });
+    return clients.map((c) => ({
+      clientId: c.clientId,
+      clientName: c.clientName,
+      disabledAt: c.disabledAt,
+      lastUsedAt: c.lastUsedAt,
+      createdAt: c.createdAt,
+    }));
+  }
+
+  /**
+   * `DELETE /:id/clients/:clientId`. Ownership is checked with a SINGLE
+   * query scoped by `clientId` AND `mcpServerId` AND `organizationId` —
+   * never a PK-only lookup for an authorization decision. A client that
+   * exists but belongs to a different server or a different org 404s the
+   * same way an unknown client id would, so this route never reveals
+   * whether a foreign client id exists elsewhere.
+   */
+  async revokeClient(organizationId: string, mcpServerId: string, clientId: string, actorUserId: string): Promise<void> {
+    await this.getOrgScopedOrThrow(organizationId, mcpServerId);
+
+    const client = await this.oauthClientRead.findOne({ where: { clientId, mcpServerId, organizationId } });
+    if (!client) throw new NotFoundException(`OAuth client ${clientId} not found on this MCP server`);
+
+    await this.oauthClientService.disableClient(clientId);
+
+    this.events.emit(MCP_SERVER_EVENTS.CLIENT_REVOKED, {
+      organizationId,
+      mcpServerId,
+      actorUserId,
+      clientId,
     });
   }
 

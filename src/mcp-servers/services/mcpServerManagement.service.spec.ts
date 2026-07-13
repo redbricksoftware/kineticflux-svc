@@ -83,6 +83,7 @@ function makeClient(overrides: Partial<OAuthClient> = {}): OAuthClient {
     mcpServerId: 'server-1',
     kind: OAuthClientKindENUM.CONFIDENTIAL,
     disabledAt: null,
+    lastUsedAt: null,
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
     ...overrides,
   } as OAuthClient;
@@ -191,7 +192,7 @@ describe('McpServerManagementService', () => {
   let assignStore: Map<string, McpServerFlow>;
 
   let toolset: { resolveToolset: jest.Mock };
-  let oauthClientService: { disableClient: jest.Mock };
+  let oauthClientService: { disableClient: jest.Mock; mintConfidentialClient: jest.Mock };
   let events: { emit: jest.Mock };
 
   let service: McpServerManagementService;
@@ -204,7 +205,10 @@ describe('McpServerManagementService', () => {
     assignStore = new Map();
 
     toolset = { resolveToolset: jest.fn().mockResolvedValue([]) };
-    oauthClientService = { disableClient: jest.fn().mockResolvedValue(undefined) };
+    oauthClientService = {
+      disableClient: jest.fn().mockResolvedValue(undefined),
+      mintConfidentialClient: jest.fn().mockResolvedValue({ clientId: 'client-minted', clientSecret: 'plaintext-secret' }),
+    };
     events = { emit: jest.fn().mockReturnValue(true) };
 
     // save() must mutate the SAME backing array both the 'write' and 'read'
@@ -616,6 +620,101 @@ describe('McpServerManagementService', () => {
 
     it('404s org-scoped', async () => {
       await expect(service.findDetail(OTHER_ORG, 'server-1')).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  // ---- mintClient / listClients / revokeClient (program D task 10) --------
+
+  describe('mintClient', () => {
+    it('verifies the server belongs to the org, delegates to OAuthClientService.mintConfidentialClient, and returns the one-time secret', async () => {
+      const result = await service.mintClient(ORG, 'server-1', { clientName: 'Zapier-like bot' }, USER);
+
+      expect(oauthClientService.mintConfidentialClient).toHaveBeenCalledWith({
+        organizationId: ORG,
+        mcpServerId: 'server-1',
+        clientName: 'Zapier-like bot',
+        createdBy: USER,
+      });
+      expect(result).toEqual({ clientId: 'client-minted', clientSecret: 'plaintext-secret', clientName: 'Zapier-like bot' });
+    });
+
+    it('emits mcp_server.client.created with organizationId/mcpServerId/actorUserId/clientId', async () => {
+      const result = await service.mintClient(ORG, 'server-1', { clientName: 'Zapier-like bot' }, USER);
+
+      expect(events.emit).toHaveBeenCalledWith(MCP_SERVER_EVENTS.CLIENT_CREATED, expect.objectContaining({ organizationId: ORG, mcpServerId: 'server-1', actorUserId: USER, clientId: result.clientId, clientName: 'Zapier-like bot' }));
+    });
+
+    it('404s org-scoped — does not mint a client for a server in a different org', async () => {
+      await expect(service.mintClient(OTHER_ORG, 'server-1', { clientName: 'x' }, USER)).rejects.toBeInstanceOf(NotFoundException);
+      expect(oauthClientService.mintConfidentialClient).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('listClients', () => {
+    it('returns metadata only, scoped to this org + server, and NEVER includes secret material', async () => {
+      clientStore.push(makeClient({ clientId: 'client-a', clientName: 'Bot A' }));
+
+      const [row] = await service.listClients(ORG, 'server-1');
+
+      expect(row).toEqual({ clientId: 'client-a', clientName: 'Bot A', disabledAt: null, lastUsedAt: null, createdAt: row.createdAt });
+      expect(row).not.toHaveProperty('clientSecret');
+      expect(row).not.toHaveProperty('clientSecretHash');
+    });
+
+    it('excludes a client bound to a DIFFERENT server', async () => {
+      clientStore.push(makeClient({ clientId: 'client-other', mcpServerId: 'server-other' }));
+      const result = await service.listClients(ORG, 'server-1');
+      expect(result).toEqual([]);
+    });
+
+    it('excludes a client bound to the SAME server id but a DIFFERENT org', async () => {
+      clientStore.push(makeClient({ clientId: 'client-foreign-org', organizationId: OTHER_ORG }));
+      const result = await service.listClients(ORG, 'server-1');
+      expect(result).toEqual([]);
+    });
+
+    it('404s org-scoped — no such server in this org', async () => {
+      await expect(service.listClients(OTHER_ORG, 'server-1')).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  describe('revokeClient', () => {
+    it('disables the client and emits mcp_server.client.revoked', async () => {
+      clientStore.push(makeClient({ clientId: 'client-a' }));
+
+      await service.revokeClient(ORG, 'server-1', 'client-a', USER);
+
+      expect(oauthClientService.disableClient).toHaveBeenCalledWith('client-a');
+      expect(events.emit).toHaveBeenCalledWith(MCP_SERVER_EVENTS.CLIENT_REVOKED, expect.objectContaining({ organizationId: ORG, mcpServerId: 'server-1', actorUserId: USER, clientId: 'client-a' }));
+    });
+
+    it('a client bound to a DIFFERENT server on the SAME org 404s WITHOUT calling disableClient', async () => {
+      clientStore.push(makeClient({ clientId: 'client-foreign-server', mcpServerId: 'server-other' }));
+
+      await expect(service.revokeClient(ORG, 'server-1', 'client-foreign-server', USER)).rejects.toBeInstanceOf(NotFoundException);
+      expect(oauthClientService.disableClient).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('a client bound to the SAME server but a DIFFERENT org 404s WITHOUT calling disableClient (no cross-org revoke)', async () => {
+      clientStore.push(makeClient({ clientId: 'client-foreign-org', organizationId: OTHER_ORG }));
+
+      await expect(service.revokeClient(ORG, 'server-1', 'client-foreign-org', USER)).rejects.toBeInstanceOf(NotFoundException);
+      expect(oauthClientService.disableClient).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('an unknown clientId 404s WITHOUT calling disableClient', async () => {
+      await expect(service.revokeClient(ORG, 'server-1', 'client-does-not-exist', USER)).rejects.toBeInstanceOf(NotFoundException);
+      expect(oauthClientService.disableClient).not.toHaveBeenCalled();
+    });
+
+    it('404s org-scoped on the SERVER lookup — no such server in this org, no disable, no event', async () => {
+      clientStore.push(makeClient({ clientId: 'client-a' }));
+      await expect(service.revokeClient(OTHER_ORG, 'server-1', 'client-a', USER)).rejects.toBeInstanceOf(NotFoundException);
+      expect(oauthClientService.disableClient).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
     });
   });
 });
