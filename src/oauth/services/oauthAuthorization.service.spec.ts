@@ -171,30 +171,30 @@ function makeCodeRepo(store: Map<string, OAuthAuthorizationCode>) {
 
 /**
  * Map-backed fake for the consent-grant repository keyed by the
- * (userId,clientId,mcpServerId) unique triple. `save` inserts/replaces,
- * `update` patches by consentGrantId, `findOne` returns the single triple row.
+ * (userId,clientId,mcpServerId) unique triple. `upsert` models the atomic
+ * `INSERT … ON CONFLICT (triple) DO UPDATE`: on conflict it merges over the
+ * existing row (preserving its consentGrantId — so the "updated, not
+ * re-inserted" assertion is meaningful) and applies the new scopes/grantedAt/
+ * revokedAt from the payload; otherwise it inserts a fresh row. `findOne`
+ * returns the single triple row. (A shared-map fake cannot surface the real
+ * unique-constraint race two concurrent INSERTs would hit — Task 13 e2e
+ * exercises true concurrency; here we assert the ON-CONFLICT update semantics.)
  */
 function makeGrantRepo(store: Map<string, OAuthConsentGrant>) {
   const key = (userId: string, clientId: string, mcpServerId: string) => `${userId}|${clientId}|${mcpServerId}`;
   return {
-    save: jest.fn((row: Partial<OAuthConsentGrant>) => {
-      const saved = {
+    upsert: jest.fn((row: Partial<OAuthConsentGrant>, _opts: { conflictPaths: string[] }) => {
+      const k = key(row.userId!, row.clientId!, row.mcpServerId!);
+      const existing = store.get(k);
+      const merged = {
+        ...(existing ?? {}),
         ...row,
-        consentGrantId: row.consentGrantId ?? `cg-${store.size + 1}`,
+        consentGrantId: existing?.consentGrantId ?? `cg-${store.size + 1}`,
         revokedAt: row.revokedAt ?? null,
-        createdAt: row.createdAt ?? new Date(),
+        createdAt: existing?.createdAt ?? new Date(),
       } as OAuthConsentGrant;
-      store.set(key(saved.userId, saved.clientId, saved.mcpServerId), saved);
-      return Promise.resolve(saved);
-    }),
-    update: jest.fn((criteria: { consentGrantId: string }, patch: Partial<OAuthConsentGrant>) => {
-      for (const [k, row] of store.entries()) {
-        if (row.consentGrantId === criteria.consentGrantId) {
-          store.set(k, { ...row, ...patch });
-          return Promise.resolve({ affected: 1, raw: [], generatedMaps: [] });
-        }
-      }
-      return Promise.resolve({ affected: 0, raw: [], generatedMaps: [] });
+      store.set(k, merged);
+      return Promise.resolve({ identifiers: [{ consentGrantId: merged.consentGrantId }], generatedMaps: [], raw: [] });
     }),
     findOne: jest.fn(({ where }: { where: { userId: string; clientId: string; mcpServerId: string } }) => {
       return Promise.resolve(store.get(key(where.userId, where.clientId, where.mcpServerId)) ?? null);
@@ -450,14 +450,35 @@ describe('OAuthAuthorizationService', () => {
       await expect(service.approve(raw, makeUser())).rejects.toBeInstanceOf(ConflictException);
     });
 
-    it('refreshes an existing grant — clears revokedAt and updates scopes', async () => {
+    it('atomically upserts — a revoked grant is refreshed in place (revokedAt cleared, scopes updated, no new row)', async () => {
       seedGrant({ scopes: ['old'], revokedAt: new Date() });
       const raw = await createTicket({ scopes: ['mcp', 'new'] });
       await service.approve(raw, makeUser());
+      expect(grantStore.size).toBe(1); // ON CONFLICT update, not a second INSERT
       const grant = grantStore.get(`${USER_ID}|${CLIENT_ID}|${SERVER_ID}`)!;
       expect(grant.consentGrantId).toBe('cg-seed'); // same row, not a new insert
       expect(grant.revokedAt).toBeNull();
       expect(grant.scopes).toEqual(['mcp', 'new']);
+    });
+
+    it('preserves an existing query component in a registered redirect_uri (no double-?)', async () => {
+      const qUri = 'https://inspector.example.com/callback?foo=bar';
+      const client = makeClient({ redirectUris: [qUri] });
+      const raw = await service.createPendingAuthorization(client, {
+        codeChallenge: CHALLENGE,
+        redirectUri: qUri,
+        scopes: SCOPES,
+        resource: RESOURCE,
+        state: 'st-q',
+      });
+
+      const { redirectTo } = await service.approve(raw, makeUser());
+
+      expect(redirectTo.indexOf('?')).toBe(redirectTo.lastIndexOf('?')); // exactly one '?'
+      const url = new URL(redirectTo);
+      expect(url.searchParams.get('foo')).toBe('bar'); // original query preserved
+      expect(url.searchParams.get('code')).toBeTruthy();
+      expect(url.searchParams.get('state')).toBe('st-q');
     });
   });
 
@@ -489,6 +510,40 @@ describe('OAuthAuthorizationService', () => {
       const raw = await createTicket();
       await service.deny(raw, makeUser());
       await expect(service.deny(raw, makeUser())).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('preserves an existing query component in a registered redirect_uri (no double-?)', async () => {
+      const qUri = 'https://inspector.example.com/callback?foo=bar';
+      const client = makeClient({ redirectUris: [qUri] });
+      const raw = await service.createPendingAuthorization(client, {
+        codeChallenge: CHALLENGE,
+        redirectUri: qUri,
+        scopes: SCOPES,
+        resource: RESOURCE,
+        state: 'st-q',
+      });
+      const { redirectTo } = await service.deny(raw, makeUser());
+      expect(redirectTo.indexOf('?')).toBe(redirectTo.lastIndexOf('?'));
+      const url = new URL(redirectTo);
+      expect(url.searchParams.get('foo')).toBe('bar');
+      expect(url.searchParams.get('error')).toBe('access_denied');
+      expect(url.searchParams.get('state')).toBe('st-q');
+    });
+  });
+
+  describe('hasUnrevokedConsent', () => {
+    it('returns true when an unrevoked grant exists for the triple', async () => {
+      seedGrant();
+      await expect(service.hasUnrevokedConsent(USER_ID, CLIENT_ID, SERVER_ID)).resolves.toBe(true);
+    });
+
+    it('returns false when the grant is revoked', async () => {
+      seedGrant({ revokedAt: new Date() });
+      await expect(service.hasUnrevokedConsent(USER_ID, CLIENT_ID, SERVER_ID)).resolves.toBe(false);
+    });
+
+    it('returns false when no grant exists for the triple', async () => {
+      await expect(service.hasUnrevokedConsent(USER_ID, CLIENT_ID, SERVER_ID)).resolves.toBe(false);
     });
   });
 

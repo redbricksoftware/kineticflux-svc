@@ -31,14 +31,19 @@ function newOpaqueHandle(): string {
 
 /**
  * Builds a redirect back to the client's `redirect_uri` with `params` (and
- * `state`, when present) URL-encoded via URLSearchParams — never string
- * concatenation, so a `code`/`state`/`error` value containing reserved
- * characters can't break out of the query.
+ * `state`, when present) merged in via the URL API — correct-by-construction,
+ * never string concatenation. Using `new URL(...).searchParams` both
+ * URL-encodes the values (so a `code`/`state`/`error` containing reserved
+ * characters can't break out of the query) AND preserves any query component
+ * the registered `redirect_uri` already carries (RFC 6749 §3.1.2 permits one),
+ * so `https://cb?foo=bar` yields `https://cb?foo=bar&code=…` rather than a
+ * double-`?` the client can't parse.
  */
 function buildRedirect(redirectUri: string, params: Record<string, string>, state: string | null): string {
-  const search = new URLSearchParams(params);
-  if (state) search.set('state', state);
-  return `${redirectUri}?${search.toString()}`;
+  const url = new URL(redirectUri);
+  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+  if (state) url.searchParams.set('state', state);
+  return url.toString();
 }
 
 /** True when every requested scope is present in the granted set (grant ⊇ requested). */
@@ -298,6 +303,17 @@ export class OAuthAuthorizationService {
   }
 
   /**
+   * True iff a standing, unrevoked consent grant exists for the exact
+   * (user, client, server) triple — the liveness check the token endpoint
+   * (Task 8 `exchangeRefreshToken`) runs before rotating a refresh token, so a
+   * user who revoked consent cannot keep refreshing off an old grant.
+   */
+  async hasUnrevokedConsent(userId: string, clientId: string, mcpServerId: string): Promise<boolean> {
+    const grant = await this.grantsRead.findOne({ where: { userId, clientId, mcpServerId } });
+    return grant != null && grant.revokedAt == null;
+  }
+
+  /**
    * CAS-consumes a pending ticket: `UPDATE … SET consumedAt = now() WHERE
    * ticketSha256 AND consumedAt IS NULL AND expiresAt > now() [AND
    * organizationId] RETURNING *`. Returns the consumed row, or null when zero
@@ -322,24 +338,30 @@ export class OAuthAuthorizationService {
   }
 
   /**
-   * Upserts the standing consent grant for (user, client, server): refreshes
-   * scopes + `grantedAt` and clears `revokedAt` on an existing row, or inserts
-   * a fresh one. Keyed on the (userId, clientId, mcpServerId) unique triple.
+   * ATOMICALLY upserts the standing consent grant for (user, client, server).
+   * A single `INSERT … ON CONFLICT (userId,clientId,mcpServerId) DO UPDATE`
+   * (via TypeORM `upsert` on the existing composite unique index) — NOT a
+   * read-then-write — so two tickets for the same triple approved
+   * concurrently can't both read "none" and both INSERT (unique-constraint
+   * 500). On conflict it refreshes `scopes` + `grantedAt` and clears
+   * `revokedAt`, so re-consent reactivates a previously revoked grant.
    */
   private async upsertConsentGrant(p: { userId: string; clientId: string; mcpServerId: string; organizationId: string; scopes: string[] }): Promise<void> {
-    const existing = await this.grantsRead.findOne({ where: { userId: p.userId, clientId: p.clientId, mcpServerId: p.mcpServerId } });
-    if (existing) {
-      await this.grants.update({ consentGrantId: existing.consentGrantId }, { scopes: p.scopes, grantedAt: new Date(), revokedAt: null });
-      return;
-    }
-    await this.grants.save({
-      userId: p.userId,
-      clientId: p.clientId,
-      mcpServerId: p.mcpServerId,
-      organizationId: p.organizationId,
-      scopes: p.scopes,
-      grantedAt: new Date(),
-      revokedAt: null,
-    } as Partial<OAuthConsentGrant>);
+    // NOTE: no `as Partial<OAuthConsentGrant>` cast here (unlike `save`): `upsert`
+    // takes the stricter `QueryDeepPartialEntity`, which rejects an object typed
+    // to carry the entity's relation properties. This scalar/FK-only literal
+    // assigns directly.
+    await this.grants.upsert(
+      {
+        userId: p.userId,
+        clientId: p.clientId,
+        mcpServerId: p.mcpServerId,
+        organizationId: p.organizationId,
+        scopes: p.scopes,
+        grantedAt: new Date(),
+        revokedAt: null,
+      },
+      { conflictPaths: ['userId', 'clientId', 'mcpServerId'] },
+    );
   }
 }
