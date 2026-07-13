@@ -15,6 +15,7 @@ import { RunTerminalWaiter, type TerminalOutcome } from './runTerminalWaiter.ser
 // ---------------------------------------------------------------------------
 
 interface FakeQb {
+  select: jest.Mock;
   where: jest.Mock;
   andWhere: jest.Mock;
   addSelect: jest.Mock;
@@ -23,6 +24,7 @@ interface FakeQb {
 
 function makeQb(): FakeQb {
   const qb: FakeQb = {
+    select: jest.fn().mockReturnThis(),
     where: jest.fn().mockReturnThis(),
     andWhere: jest.fn().mockReturnThis(),
     addSelect: jest.fn().mockReturnThis(),
@@ -103,9 +105,13 @@ describe('RunTerminalWaiter', () => {
     jest.useRealTimers();
   });
 
-  it('org-scopes the DB read and addSelects the select:false result column', async () => {
+  it('org-scopes the DB read, narrows the projection, and addSelects the select:false result column', async () => {
     qb.getOne.mockResolvedValue({ status: RunStatusENUM.SUCCEEDED, result: { ok: true }, error: null });
     await waiter.waitForTerminal(RUN_ID, ORG_ID, 30_000);
+    // Narrowed projection (Fix 2): status + error explicit, result via addSelect
+    // (it's select:false on the entity) — NOT the full default projection,
+    // since this read fires on every poll tick / wake on the hot path.
+    expect(qb.select).toHaveBeenCalledWith(['run.status', 'run.error']);
     expect(qb.where).toHaveBeenCalledWith('run.flowRunId = :flowRunId', { flowRunId: RUN_ID });
     expect(qb.andWhere).toHaveBeenCalledWith('run.organizationId = :organizationId', { organizationId: ORG_ID });
     expect(qb.addSelect).toHaveBeenCalledWith('run.result');
@@ -161,6 +167,47 @@ describe('RunTerminalWaiter', () => {
     expect(qb.getOne).toHaveBeenCalledTimes(3);
     expect(fakeRedis.unsubscribe).toHaveBeenCalledWith(CHANNEL);
     expect(fakeRedis.quit).toHaveBeenCalled();
+  });
+
+  it('ignores non-run-finished pub/sub messages on our own channel (lifecycle/streaming noise), then resolves via poll', async () => {
+    // The bridge publishes EVERY run event on kf:run:<runId> — run-started,
+    // per-vertex started/built, LLM token/content-block events for a
+    // streaming component. Only `run-finished` should wake an early read.
+    qb.getOne
+      .mockResolvedValueOnce({ status: RunStatusENUM.RUNNING, result: null, error: null }) // entry
+      .mockResolvedValueOnce({ status: RunStatusENUM.RUNNING, result: null, error: null }) // post-subscribe
+      .mockResolvedValue({ status: RunStatusENUM.SUCCEEDED, result: { ok: true }, error: null }); // poll
+
+    const p = waiter.waitForTerminal(RUN_ID, ORG_ID, 30_000);
+    await jest.advanceTimersByTimeAsync(0); // entry + post-subscribe settle (both RUNNING)
+    const callsAfterSetup = qb.getOne.mock.calls.length;
+
+    fakeRedis.emit('message', CHANNEL, JSON.stringify({ type: 'run-started', runId: RUN_ID, ts: Date.now(), category: 'lifecycle' }));
+    await flushMicrotasks();
+    // A non-terminal-type message on OUR channel must NOT trigger a DB read.
+    expect(qb.getOne.mock.calls.length).toBe(callsAfterSetup);
+
+    // The run stays RUNNING until the 1s poll backstop fires and observes it.
+    await jest.advanceTimersByTimeAsync(1_000);
+    await expect(p).resolves.toEqual<TerminalOutcome>({ state: 'terminal', status: RunStatusENUM.SUCCEEDED, result: { ok: true }, error: null });
+  });
+
+  it('ignores malformed (non-JSON) pub/sub messages on our own channel — the poll remains the backstop', async () => {
+    qb.getOne
+      .mockResolvedValueOnce({ status: RunStatusENUM.RUNNING, result: null, error: null }) // entry
+      .mockResolvedValueOnce({ status: RunStatusENUM.RUNNING, result: null, error: null }) // post-subscribe
+      .mockResolvedValue({ status: RunStatusENUM.SUCCEEDED, result: null, error: null }); // poll
+
+    const p = waiter.waitForTerminal(RUN_ID, ORG_ID, 30_000);
+    await jest.advanceTimersByTimeAsync(0);
+    const callsAfterSetup = qb.getOne.mock.calls.length;
+
+    fakeRedis.emit('message', CHANNEL, 'not-json{{{');
+    await flushMicrotasks();
+    expect(qb.getOne.mock.calls.length).toBe(callsAfterSetup);
+
+    await jest.advanceTimersByTimeAsync(1_000);
+    await expect(p).resolves.toEqual<TerminalOutcome>({ state: 'terminal', status: RunStatusENUM.SUCCEEDED, result: null, error: null });
   });
 
   it('ignores pub/sub messages for OTHER channels', async () => {

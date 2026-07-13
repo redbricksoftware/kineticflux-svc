@@ -59,12 +59,21 @@ export class RunTerminalWaiter {
 
   /**
    * Authoritative read: returns the terminal outcome, or `null` if the run is
-   * not (yet) terminal. `result` is `select:false` on the entity (H5), so it is
-   * re-selected via `addSelect`; `status` and `error` are in the default
-   * projection.
+   * not (yet) terminal. Every wake on the hot path (poll tick or pub/sub
+   * message) re-runs this, so the projection is narrowed to exactly
+   * `status` + `error` + `result` via an explicit `.select(...)` — the entity's
+   * default projection would otherwise also pull `inputs` (jsonb, up to
+   * 512KB) on every single tick. `result` is `select:false` on the entity
+   * (H5), so it is re-selected via `addSelect`.
    */
   private async readTerminal(runId: string, organizationId: string): Promise<TerminalOutcome | null> {
-    const row = await this.runsRead.createQueryBuilder('run').where('run.flowRunId = :flowRunId', { flowRunId: runId }).andWhere('run.organizationId = :organizationId', { organizationId }).addSelect('run.result').getOne();
+    const row = await this.runsRead
+      .createQueryBuilder('run')
+      .select(['run.status', 'run.error'])
+      .addSelect('run.result')
+      .where('run.flowRunId = :flowRunId', { flowRunId: runId })
+      .andWhere('run.organizationId = :organizationId', { organizationId })
+      .getOne();
     if (row && TERMINAL_STATUSES.has(row.status)) {
       return { state: 'terminal', status: row.status, result: row.result ?? null, error: row.error ?? null };
     }
@@ -112,10 +121,26 @@ export class RunTerminalWaiter {
         fail(err);
       }
     };
-    // The message payload is a hint only; any message on our channel just
-    // triggers an early authoritative read.
-    const onMessage = (ch: string): void => {
-      if (ch === channel) void tick();
+    // The message payload is never trusted for status, but its `type` IS used
+    // to decide whether to wake early at all: the stream→pub-sub bridge
+    // publishes EVERY run event on this channel (run-started, per-vertex
+    // started/built, LLM content-block/token events for a streaming
+    // component), not just terminal ones. Without this filter, a single
+    // `tools/call` wait against a streaming flow would trigger dozens–hundreds
+    // of authoritative read-replica reads. Only `run-finished` is a wake hint;
+    // everything else is left to the 2s poll backstop. A parse failure is
+    // treated the same as an uninteresting message — do nothing, since the
+    // poll remains authoritative regardless.
+    const onMessage = (ch: string, message: string): void => {
+      if (ch !== channel) return;
+      try {
+        const parsed: unknown = JSON.parse(message);
+        if (typeof parsed === 'object' && parsed !== null && (parsed as { type?: unknown }).type === 'run-finished') {
+          void tick();
+        }
+      } catch {
+        /* malformed message — the poll is the backstop */
+      }
     };
 
     try {
