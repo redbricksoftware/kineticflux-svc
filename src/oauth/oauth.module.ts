@@ -19,6 +19,7 @@ import { KfOAuthClientsStore } from './provider/kfOAuthClientsStore.js';
 import { KfOAuthServerProvider } from './provider/kfOAuthServerProvider.js';
 import { OAuthConsentController } from './controllers/oauthConsent.controller.js';
 import { ProtectedResourceMetadataController } from './controllers/protectedResourceMetadata.controller.js';
+import { McpOAuthGuard } from './guards/mcpOAuth.guard.js';
 
 const OAUTH_ENTITIES = [McpServer, OAuthClient, OAuthPendingAuthorization, OAuthAuthorizationCode, OAuthRefreshToken, OAuthConsentGrant];
 
@@ -64,9 +65,14 @@ const OAUTH_ENTITIES = [McpServer, OAuthClient, OAuthPendingAuthorization, OAuth
     // driven by the task-9 mcpAuthRouter.
     KfOAuthClientsStore,
     KfOAuthServerProvider,
+    // Resource-side access-token verification guard (task 11) — spec D mounts it
+    // in front of every virtual MCP server endpoint.
+    McpOAuthGuard,
     KFEventEmitterV2,
     { provide: 'MembershipService', useExisting: MembershipService },
   ],
-  exports: [McpServerLookupService, OAuthClientService, OAuthTokenService, OAuthAuthorizationService, KfOAuthClientsStore, KfOAuthServerProvider],
+  // Everything spec D consumes off this module: the guard plus the three
+  // services it (and D's controllers) read at resource time.
+  exports: [McpOAuthGuard, McpServerLookupService, OAuthClientService, OAuthTokenService, OAuthAuthorizationService, KfOAuthClientsStore, KfOAuthServerProvider],
 })
 export class OauthModule {}
