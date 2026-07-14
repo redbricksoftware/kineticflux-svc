@@ -10,7 +10,6 @@ import { FlowRunKindENUM, FLOW_OUTPUTS_KIND, PermissionENUM, RoleENUM, RunPriori
 import { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
 import { McpServerFlow } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.entity';
 import { FlowRun } from '@kineticflux/shared-dto/runs/flowRun.entity';
-import { FlowVersion } from '@kineticflux/shared-dto/runs/flowVersion.entity';
 import { OAuthClient } from '@kineticflux/shared-dto/oauth/oauthClient.entity';
 import { McpServerModeENUM } from '@kineticflux/shared-dto/enums/mcpServer.enum';
 import { McpServerFlowKindENUM } from '@kineticflux/shared-dto/enums/mcpServerFlow.enum';
@@ -228,7 +227,12 @@ describe('Virtual MCP servers (e2e)', () => {
       hash: 'e2e-iface-hash',
       callable: true,
     };
-    await ds.getRepository(FlowVersion).update({ flowVersionId: fixture.flow.publishedVersionId as string }, { flowInterface: iface });
+    // Raw UPDATE (house pattern, see test/runs/enqueueInterface.e2e-spec.ts and
+    // test/flows/flowInterface.e2e-spec.ts's stampCallableInterface): TypeORM's
+    // `.update()` second arg is QueryDeepPartialEntity<FlowVersion>, which
+    // recursively deep-partials the jsonb `interface` column's array fields and
+    // rejects a concrete FlowInterfaceDTO literal. Raw SQL sidesteps that.
+    await ds.query(`UPDATE "flow_versions" SET "interface" = $1::jsonb WHERE "flowVersionId" = $2`, [JSON.stringify(iface), fixture.flow.publishedVersionId]);
 
     manager = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.MCP_SERVER_READ, PermissionENUM.MCP_SERVER_MANAGE, PermissionENUM.FLOW_READ], RoleENUM.ADMIN);
     reader = await bootstrapTestUser(ds, orgId, jwt, [PermissionENUM.MCP_SERVER_READ], RoleENUM.OPERATOR);
