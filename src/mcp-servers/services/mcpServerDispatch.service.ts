@@ -178,10 +178,12 @@ export class McpServerDispatchService {
 
   /**
    * Handle `kf_get_run_result(runId)`: a non-blocking poll for a previously
-   * dispatched run. The run is loaded scoped by BOTH `organizationId` AND
-   * `mcpServerId`, so a run belonging to another server (or another org, or a
-   * non-MCP run) is indistinguishable from a non-existent one — a uniform
-   * not-found, never a cross-tenant/cross-server leak.
+   * dispatched run. Authorizes the actor with the SAME live check
+   * `dispatchToolCall` uses (see `denyUserActor`) before touching the DB, so the
+   * two entry points never diverge. The run is loaded scoped by BOTH
+   * `organizationId` AND `mcpServerId`, so a run belonging to another server (or
+   * another org, or a non-MCP run) is indistinguishable from a non-existent one
+   * — a uniform not-found, never a cross-tenant/cross-server leak.
    */
   async getRunResult(actor: McpActor, server: McpServer, runId: string): Promise<McpCallResult> {
     return this.tracer.startActiveSpan(`mcp-server.tool.${MCP_GET_RUN_RESULT_TOOL}`, async (span) => {
@@ -190,6 +192,22 @@ export class McpServerDispatchService {
       let flowRunId: string | undefined;
       let errorId: string | undefined;
       try {
+        // Authorize identically to dispatchToolCall: a USER actor needs
+        // FLOW_EXECUTE + active org membership, re-checked live against the DB
+        // (the MCP OAuth access token carries no RBAC info and can outlive a
+        // permission revocation/org removal by up to its ~1h lifetime). A CLIENT
+        // actor's OAuth client<->server binding is itself the authorization, so
+        // it skips this — matching dispatch's client branch exactly. Without
+        // this, a de-permissioned/removed user could still poll run results here
+        // even though `dispatchToolCall` would refuse them.
+        if (actor.kind === 'user') {
+          const denied = await this.denyUserActor(actor, server);
+          if (denied) {
+            outcome = 'forbidden';
+            return denied;
+          }
+        }
+
         // Validate the id BEFORE touching the DB: a malformed value both avoids a
         // Postgres uuid cast error and is returned as the SAME opaque not-found
         // as a foreign id (never reveal whether an id exists).

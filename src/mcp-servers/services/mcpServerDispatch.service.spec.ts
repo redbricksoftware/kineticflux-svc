@@ -194,6 +194,34 @@ describe('McpServerDispatchService', () => {
 
   // ---- kf_get_run_result --------------------------------------------------
 
+  it('getRunResult: user actor lacking FLOW_EXECUTE → forbidden, no DB read (mirrors dispatch gate)', async () => {
+    userService.computeUserPermissions.mockResolvedValue([{ organizationId: ORG, permissions: [] }]);
+    const res = await service.getRunResult(makeUserActor(), makeServer(), RUN_ID);
+    expect(res.jsonRpcError?.code).toBe(-32000);
+    expect(res.jsonRpcError?.data).toEqual({ kind: 'forbidden' });
+    expect(runsRead.findOne).not.toHaveBeenCalled();
+    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'forbidden', toolName: MCP_GET_RUN_RESULT_TOOL, actorKind: 'user', actorId: USER_ID }));
+  });
+
+  it('getRunResult: user actor with FLOW_EXECUTE but NOT a member → forbidden, no DB read', async () => {
+    membership.isMember.mockResolvedValue(false);
+    const res = await service.getRunResult(makeUserActor(), makeServer(), RUN_ID);
+    expect(res.jsonRpcError?.code).toBe(-32000);
+    expect(res.jsonRpcError?.data).toEqual({ kind: 'forbidden' });
+    expect(runsRead.findOne).not.toHaveBeenCalled();
+    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'forbidden' }));
+  });
+
+  it('getRunResult: client actor SKIPS the RBAC check and proceeds to the DB read', async () => {
+    runsRead.findOne.mockResolvedValue(makeRun({ status: RunStatusENUM.SUCCEEDED, result: { kind: FLOW_OUTPUTS_KIND, outputs: { done: true } } }));
+    const res = await service.getRunResult(makeClientActor(), makeServer(), RUN_ID);
+    expect(userService.computeUserPermissions).not.toHaveBeenCalled();
+    expect(membership.isMember).not.toHaveBeenCalled();
+    expect(runsRead.findOne).toHaveBeenCalledTimes(1);
+    expect(res.isError).toBe(false);
+    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'success', actorKind: 'client', actorId: CLIENT_ID }));
+  });
+
   it('getRunResult: malformed runId → not_found (-32601), no DB read', async () => {
     const res = await service.getRunResult(makeUserActor(), makeServer(), 'not-a-uuid');
     expect(res.jsonRpcError?.code).toBe(-32601);
