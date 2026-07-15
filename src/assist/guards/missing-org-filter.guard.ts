@@ -118,7 +118,11 @@ export function installMissingOrgFilterGuard(ds: DataSource): void {
       const isMutativeOrSelect = stripped.startsWith('select') || stripped.startsWith('update') || stripped.startsWith('delete');
       if (isMutativeOrSelect && !CROSS_ORG_MARKER_RX.test(sql) && !isInPlatformContext() && !calledByTypeOrmInternalLoader()) {
         for (const table of TENANT_SCOPED_TABLES) {
-          if (lower.includes(table)) {
+          // Use \b word-boundary so e.g. "flows" does not false-positive on
+          // "mcp_server_flows" — underscores are word characters, so \bflows\b
+          // only matches when the identifier is not preceded/followed by [A-Za-z0-9_].
+          const tableRx = new RegExp(`\\b${table}\\b`);
+          if (tableRx.test(lower)) {
             const hasPredicate = ORG_PREDICATE_RX.test(sql);
             if (!hasPredicate) {
               throw new MissingOrgFilterError(table, sql);
