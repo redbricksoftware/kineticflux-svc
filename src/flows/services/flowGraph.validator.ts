@@ -678,7 +678,30 @@ function validateEdges(graph: FlowGraph, componentNodeIds: ReadonlySet<string>, 
 
     const out = srcM.outputs.find((o) => o.name === edge.sourceHandle);
     const inp = tgtM.inputs.find((i) => i.name === edge.targetHandle);
-    if (!out) {
+
+    // FlowInputTrigger exposes one source handle per declared input field
+    // (data.__inputs[].name) — these are dynamic and not in the static manifest.
+    const srcComponentId = (srcNode.data as ComponentNodeData).componentId;
+    const isDynamicFlowInputSource =
+      !out &&
+      srcComponentId === 'generic.flow_input_trigger' &&
+      !!(srcNode.data as Record<string, unknown>).__inputs &&
+      !!(srcNode.data as { __inputs?: Array<{ name: string }> }).__inputs?.some(
+        (f) => f.name === edge.sourceHandle,
+      );
+
+    // FlowReturn exposes one target handle per declared output field
+    // (data.__fields[].name) — these are dynamic and not in the static manifest.
+    const tgtComponentId = (tgtNode.data as ComponentNodeData).componentId;
+    const isDynamicFlowReturnTarget =
+      !inp &&
+      tgtComponentId === 'core.flow_return' &&
+      !!(tgtNode.data as Record<string, unknown>).__fields &&
+      !!(tgtNode.data as { __fields?: Array<{ name: string }> }).__fields?.some(
+        (f) => f.name === edge.targetHandle,
+      );
+
+    if (!out && !isDynamicFlowInputSource) {
       errors.push({
         code: 'UNKNOWN_OUTPUT_HANDLE',
         edgeId: edge.id,
@@ -687,7 +710,7 @@ function validateEdges(graph: FlowGraph, componentNodeIds: ReadonlySet<string>, 
       });
       continue;
     }
-    if (!inp) {
+    if (!inp && !isDynamicFlowReturnTarget) {
       errors.push({
         code: 'UNKNOWN_INPUT_HANDLE',
         edgeId: edge.id,
@@ -696,6 +719,10 @@ function validateEdges(graph: FlowGraph, componentNodeIds: ReadonlySet<string>, 
       });
       continue;
     }
+
+    // Dynamic FlowInput→FlowReturn edges: both ends are 'json' data type.
+    // Skip the detailed type-compatibility check — runtime Zod handles it.
+    if (isDynamicFlowInputSource || isDynamicFlowReturnTarget) continue;
     // Per-input handle compatibility (spec 2026-05-08).
     const inputIsHandle = inp.type === InputTypeENUM.HANDLE;
     const inputIsSecret = inp.type === InputTypeENUM.SECRET || inp.type === InputTypeENUM.SECRET_FILE;
