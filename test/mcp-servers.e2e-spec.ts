@@ -14,7 +14,7 @@ import { OAuthClient } from '@kineticflux/shared-dto/oauth/oauthClient.entity';
 import { McpServerModeENUM } from '@kineticflux/shared-dto/enums/mcpServer.enum';
 import { McpServerFlowKindENUM } from '@kineticflux/shared-dto/enums/mcpServerFlow.enum';
 import { FlowIoTypeENUM } from '@kineticflux/shared-dto/enums/flowIo.enum';
-import { MCP_GET_RUN_RESULT_TOOL } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.constants';
+import { MCP_GET_RUN_RESULT_TOOL, MCP_LIST_FLOWS_TOOL, MCP_LIST_RUNS_TOOL } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.constants';
 import type { FlowInterfaceDTO } from '@kineticflux/shared-dto/runs/flowInterface.dto';
 import { AppModule } from '../src/app.module.js';
 import { OAuthTokenService } from '../src/oauth/services/oauthToken.service.js';
@@ -322,7 +322,7 @@ describe('Virtual MCP servers (e2e)', () => {
       try {
         const list = await client.listTools();
         const names = list.tools.map((t) => t.name).sort();
-        expect(names).toEqual(['run_onboarding', MCP_GET_RUN_RESULT_TOOL].sort());
+        expect(names).toEqual(['run_onboarding', MCP_GET_RUN_RESULT_TOOL, MCP_LIST_FLOWS_TOOL, MCP_LIST_RUNS_TOOL].sort());
         const tool = list.tools.find((t) => t.name === 'run_onboarding');
         const props = (tool?.inputSchema as { properties?: Record<string, unknown> }).properties ?? {};
         expect(Object.keys(props).sort()).toEqual(['amount', 'note']);
@@ -337,7 +337,7 @@ describe('Virtual MCP servers (e2e)', () => {
         const list = await client.listTools();
         const names = list.tools.map((t) => t.name).sort();
         // seedOrgAndFlow names the flow 'e2e-flow' → slugified 'e2e_flow'.
-        expect(names).toEqual(['e2e_flow', MCP_GET_RUN_RESULT_TOOL].sort());
+        expect(names).toEqual(['e2e_flow', MCP_GET_RUN_RESULT_TOOL, MCP_LIST_FLOWS_TOOL, MCP_LIST_RUNS_TOOL].sort());
       } finally {
         await client.close();
       }
