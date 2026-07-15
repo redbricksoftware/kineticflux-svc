@@ -3,11 +3,11 @@ import { Inject, Injectable, Logger, UnprocessableEntityException } from '@nestj
 import { InjectRepository } from '@nestjs/typeorm';
 import { isUUID } from 'class-validator';
 import { trace } from '@opentelemetry/api';
-import { Repository } from 'typeorm';
+import { MoreThanOrEqual, Repository } from 'typeorm';
 import { FLOW_OUTPUTS_KIND, PermissionENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { FlowRun } from '@kineticflux/shared-dto/runs/flowRun.entity';
 import type { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
-import { MCP_GET_RUN_RESULT_TOOL } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.constants';
+import { MCP_GET_RUN_RESULT_TOOL, MCP_LIST_FLOWS_TOOL, MCP_LIST_RUNS_TOOL } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.constants';
 import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
 import { UserService } from '../../auth/services/user.service.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
@@ -259,7 +259,136 @@ export class McpServerDispatchService {
   }
 
   /**
-   * USER-actor authorization: returns a forbidden McpCallResult when the user
+   * Handle `kf_list_flows`: returns the current toolset as a flat agent-readable
+   * array — a complement to `tools/list` (which returns raw JSON Schema) for
+   * agents that want prose summaries of available tools and their input shapes.
+   */
+  async listFlows(actor: McpActor, server: McpServer): Promise<McpCallResult> {
+    return this.tracer.startActiveSpan(`mcp-server.tool.${MCP_LIST_FLOWS_TOOL}`, async (span) => {
+      const started = Date.now();
+      let outcome: McpToolOutcome = 'internal_error';
+      try {
+        if (actor.kind === 'user') {
+          const denied = await this.denyUserActor(actor, server);
+          if (denied) { outcome = 'forbidden'; return denied; }
+        }
+
+        const tools = await this.toolset.resolveToolset(server);
+        const payload = tools.map((t) => ({
+          toolName: t.toolName,
+          description: t.description,
+          inputFields: Object.entries(t.inputSchema?.properties ?? {}).map(([name, prop]) => ({
+            name,
+            type: (prop as Record<string, unknown>).type as string,
+            required: (t.inputSchema?.required ?? []).includes(name),
+          })),
+        }));
+
+        outcome = 'success';
+        const scanned = deepScanForbiddenKeys(payload);
+        if (scanned) {
+          outcome = 'internal_error';
+          const errorId = randomUUID();
+          this.logger.error(`kf_list_flows: forbidden key in payload. errorId=${errorId}`);
+          return this.rpc(-32000, 'internal error', { kind: 'internal', errorId });
+        }
+        return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify(payload) }] };
+      } catch (err) {
+        const errorId = randomUUID();
+        this.logger.error(`kf_list_flows failed. errorId=${errorId}`, err instanceof Error ? err.stack : String(err));
+        outcome = 'internal_error';
+        return this.rpc(-32000, 'internal error', { kind: 'internal', errorId });
+      } finally {
+        span.setAttribute('mcp.outcome', outcome);
+        span.end();
+        this.audit.record({
+          organizationId: server.organizationId,
+          mcpServerId: server.mcpServerId,
+          toolName: MCP_LIST_FLOWS_TOOL,
+          actorKind: actor.kind,
+          actorId: actor.userId ?? actor.clientId,
+          outcome,
+          durationMs: Date.now() - started,
+        });
+      }
+    });
+  }
+
+  /**
+   * Handle `kf_list_runs`: returns the 50 most recent runs on this server
+   * within the specified time window, newest-first.
+   */
+  async listRuns(actor: McpActor, server: McpServer, minutesAgo: number | undefined): Promise<McpCallResult> {
+    return this.tracer.startActiveSpan(`mcp-server.tool.${MCP_LIST_RUNS_TOOL}`, async (span) => {
+      const started = Date.now();
+      let outcome: McpToolOutcome = 'internal_error';
+      try {
+        if (actor.kind === 'user') {
+          const denied = await this.denyUserActor(actor, server);
+          if (denied) { outcome = 'forbidden'; return denied; }
+        }
+
+        const clampedMinutes = Math.min(Math.max(Math.round(minutesAgo ?? 60), 1), 1440);
+        const since = new Date(Date.now() - clampedMinutes * 60 * 1000);
+
+        const rows = await this.runsRead.find({
+          where: {
+            organizationId: server.organizationId,
+            mcpServerId: server.mcpServerId,
+            enqueuedAt: MoreThanOrEqual(since),
+          },
+          select: { flowRunId: true, flowId: true, status: true, enqueuedAt: true, startedAt: true, finishedAt: true },
+          order: { enqueuedAt: 'DESC' },
+          take: 50,
+        });
+
+        // Resolve flowId → toolName via the current toolset; fall back to flowId
+        // for runs from flows that were detached since the run executed.
+        const tools = await this.toolset.resolveToolset(server);
+        const toolByFlowId = new Map(tools.map((t) => [t.flowId, t.toolName]));
+
+        const payload = rows.map((r) => {
+          const entry: Record<string, unknown> = {
+            runId: r.flowRunId,
+            toolName: toolByFlowId.get(r.flowId) ?? r.flowId,
+            status: r.status,
+            startedAt: r.enqueuedAt.toISOString(),
+          };
+          if (r.finishedAt) entry.finishedAt = r.finishedAt.toISOString();
+          return entry;
+        });
+
+        outcome = 'success';
+        const scanned = deepScanForbiddenKeys(payload);
+        if (scanned) {
+          outcome = 'internal_error';
+          const errorId = randomUUID();
+          this.logger.error(`kf_list_runs: forbidden key in payload. errorId=${errorId}`);
+          return this.rpc(-32000, 'internal error', { kind: 'internal', errorId });
+        }
+        return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify(payload) }] };
+      } catch (err) {
+        const errorId = randomUUID();
+        this.logger.error(`kf_list_runs failed. errorId=${errorId}`, err instanceof Error ? err.stack : String(err));
+        outcome = 'internal_error';
+        return this.rpc(-32000, 'internal error', { kind: 'internal', errorId });
+      } finally {
+        span.setAttribute('mcp.outcome', outcome);
+        span.end();
+        this.audit.record({
+          organizationId: server.organizationId,
+          mcpServerId: server.mcpServerId,
+          toolName: MCP_LIST_RUNS_TOOL,
+          actorKind: actor.kind,
+          actorId: actor.userId ?? actor.clientId,
+          outcome,
+          durationMs: Date.now() - started,
+        });
+      }
+    });
+  }
+
+  /**
    * lacks FLOW_EXECUTE in this org OR is not an active member; `null` when
    * authorized. The MCP OAuth access token carries only scopes (not the RBAC
    * permission set), so the user's effective permissions are re-derived from

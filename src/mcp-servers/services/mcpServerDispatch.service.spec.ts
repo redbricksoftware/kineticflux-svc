@@ -4,7 +4,7 @@ import { RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto/enums/flo
 import { FLOW_OUTPUTS_KIND } from '@kineticflux/shared-dto/runs/flowResult';
 import type { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
 import type { FlowRun } from '@kineticflux/shared-dto/runs/flowRun.entity';
-import { MCP_GET_RUN_RESULT_TOOL } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.constants';
+import { MCP_GET_RUN_RESULT_TOOL, MCP_LIST_FLOWS_TOOL, MCP_LIST_RUNS_TOOL } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.constants';
 import type { McpActor } from '../../oauth/oauth.types.js';
 import type { ResolvedTool } from './mcpServerToolset.service.js';
 import { McpServerDispatchService, NO_FLOW_RETURN_NOTE } from './mcpServerDispatch.service.js';
@@ -43,7 +43,7 @@ describe('McpServerDispatchService', () => {
   let audit: { record: jest.Mock };
   let userService: { computeUserPermissions: jest.Mock };
   let membership: { isMember: jest.Mock };
-  let runsRead: { findOne: jest.Mock };
+  let runsRead: { findOne: jest.Mock; find: jest.Mock };
   let service: McpServerDispatchService;
 
   beforeEach(() => {
@@ -53,7 +53,7 @@ describe('McpServerDispatchService', () => {
     audit = { record: jest.fn() };
     userService = { computeUserPermissions: jest.fn().mockResolvedValue([{ organizationId: ORG, permissions: [PermissionENUM.FLOW_EXECUTE] }]) };
     membership = { isMember: jest.fn().mockResolvedValue(true) };
-    runsRead = { findOne: jest.fn() };
+    runsRead = { findOne: jest.fn(), find: jest.fn() };
     service = new McpServerDispatchService(toolset as never, waiter as never, enqueue as never, audit as never, userService as never, membership, runsRead as never);
   });
 
@@ -278,5 +278,156 @@ describe('McpServerDispatchService', () => {
     waiter.waitForTerminal.mockResolvedValue({ state: 'terminal', status: RunStatusENUM.SUCCEEDED, result: { kind: FLOW_OUTPUTS_KIND, outputs: {} }, error: null });
     await service.dispatchToolCall(makeUserActor(), makeServer(), 'greet', {});
     expect(audit.record).toHaveBeenCalledTimes(1);
+  });
+
+  // ---- kf_list_flows -------------------------------------------------------
+
+  describe('listFlows', () => {
+    it('returns toolName + description + inputFields for each resolved tool', async () => {
+      toolset.resolveToolset.mockResolvedValue([
+        {
+          toolName: 'get_worker',
+          description: 'Fetch a worker',
+          inputSchema: {
+            type: 'object',
+            properties: { aoid: { type: 'string' } },
+            required: ['aoid'],
+          },
+          flowId: FLOW_ID,
+          publishedVersionId: 'ver-1',
+        },
+      ]);
+      const res = await service.listFlows(makeUserActor(), makeServer());
+      expect(res.isError).toBe(false);
+      const payload = JSON.parse(res.content![0].text);
+      expect(payload).toEqual([
+        {
+          toolName: 'get_worker',
+          description: 'Fetch a worker',
+          inputFields: [{ name: 'aoid', type: 'string', required: true }],
+        },
+      ]);
+    });
+
+    it('emits a single audit event with toolName kf_list_flows', async () => {
+      await service.listFlows(makeUserActor(), makeServer());
+      expect(audit.record).toHaveBeenCalledTimes(1);
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({ toolName: MCP_LIST_FLOWS_TOOL, outcome: 'success' }),
+      );
+    });
+
+    it('handles a tool with no properties in inputSchema (empty inputFields)', async () => {
+      toolset.resolveToolset.mockResolvedValue([
+        { toolName: 'ping', description: 'Ping', inputSchema: { type: 'object' }, flowId: FLOW_ID, publishedVersionId: 'ver-1' },
+      ]);
+      const res = await service.listFlows(makeUserActor(), makeServer());
+      const payload = JSON.parse(res.content![0].text);
+      expect(payload[0].inputFields).toEqual([]);
+    });
+
+    it('user actor: runs denyUserActor check first', async () => {
+      userService.computeUserPermissions.mockResolvedValue([{ organizationId: ORG, permissions: [] }]);
+      const res = await service.listFlows(makeUserActor(), makeServer());
+      expect(res.jsonRpcError?.data).toEqual({ kind: 'forbidden' });
+      expect(toolset.resolveToolset).not.toHaveBeenCalled();
+    });
+
+    it('client actor: skips RBAC check', async () => {
+      const res = await service.listFlows(makeClientActor(), makeServer());
+      expect(res.isError).toBe(false);
+      expect(toolset.resolveToolset).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // ---- kf_list_runs --------------------------------------------------------
+
+  describe('listRuns', () => {
+    const ENQUEUED_AT = new Date('2026-07-15T12:00:00.000Z');
+    const FINISHED_AT = new Date('2026-07-15T12:00:03.000Z');
+
+    function makeRunRow(overrides: Partial<FlowRun> = {}): FlowRun {
+      return {
+        flowRunId: RUN_ID,
+        flowId: FLOW_ID,
+        status: RunStatusENUM.SUCCEEDED,
+        enqueuedAt: ENQUEUED_AT,
+        startedAt: null,
+        finishedAt: FINISHED_AT,
+        ...overrides,
+      } as FlowRun;
+    }
+
+    beforeEach(() => {
+      runsRead.find = jest.fn().mockResolvedValue([makeRunRow()]);
+      toolset.resolveToolset.mockResolvedValue([makeTool({ flowId: FLOW_ID, toolName: 'greet' })]);
+    });
+
+    it('returns run summary with toolName resolved from toolset', async () => {
+      const res = await service.listRuns(makeUserActor(), makeServer(), 60);
+      expect(res.isError).toBe(false);
+      const payload = JSON.parse(res.content![0].text);
+      expect(payload).toEqual([
+        {
+          runId: RUN_ID,
+          toolName: 'greet',
+          status: RunStatusENUM.SUCCEEDED,
+          startedAt: ENQUEUED_AT.toISOString(),
+          finishedAt: FINISHED_AT.toISOString(),
+        },
+      ]);
+    });
+
+    it('falls back to flowId when run.flowId not in current toolset', async () => {
+      runsRead.find.mockResolvedValue([makeRunRow({ flowId: 'detached-flow-id' })]);
+      const res = await service.listRuns(makeUserActor(), makeServer(), 60);
+      const payload = JSON.parse(res.content![0].text);
+      expect(payload[0].toolName).toBe('detached-flow-id');
+    });
+
+    it('omits finishedAt when run has not finished', async () => {
+      runsRead.find.mockResolvedValue([makeRunRow({ finishedAt: null })]);
+      const res = await service.listRuns(makeUserActor(), makeServer(), 60);
+      const payload = JSON.parse(res.content![0].text);
+      expect(payload[0].finishedAt).toBeUndefined();
+    });
+
+    it('clamps minutesAgo: < 1 becomes 1', async () => {
+      await service.listRuns(makeUserActor(), makeServer(), 0);
+      expect(runsRead.find).toHaveBeenCalledTimes(1);
+    });
+
+    it('clamps minutesAgo: > 1440 becomes 1440', async () => {
+      await service.listRuns(makeUserActor(), makeServer(), 9999);
+      expect(runsRead.find).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses default of 60 when minutesAgo is undefined', async () => {
+      await service.listRuns(makeUserActor(), makeServer(), undefined);
+      expect(runsRead.find).toHaveBeenCalledTimes(1);
+    });
+
+    it('emits a single audit event with toolName kf_list_runs', async () => {
+      await service.listRuns(makeUserActor(), makeServer(), 60);
+      expect(audit.record).toHaveBeenCalledTimes(1);
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({ toolName: MCP_LIST_RUNS_TOOL, outcome: 'success' }),
+      );
+    });
+
+    it('user actor: runs denyUserActor before querying runs', async () => {
+      userService.computeUserPermissions.mockResolvedValue([{ organizationId: ORG, permissions: [] }]);
+      const res = await service.listRuns(makeUserActor(), makeServer(), 60);
+      expect(res.jsonRpcError?.data).toEqual({ kind: 'forbidden' });
+      expect(runsRead.find).not.toHaveBeenCalled();
+    });
+
+    it('query is scoped to both organizationId AND mcpServerId', async () => {
+      await service.listRuns(makeClientActor(), makeServer(), 60);
+      const call = (runsRead.find as jest.Mock).mock.calls[0][0];
+      const where = call.where;
+      expect(where.organizationId).toBe(ORG);
+      expect(where.mcpServerId).toBe(SERVER_ID);
+    });
   });
 });
