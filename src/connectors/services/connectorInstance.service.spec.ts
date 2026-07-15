@@ -1532,6 +1532,38 @@ describe('ConnectorInstanceService', () => {
         const written = JSON.parse(createCall.value) as Record<string, unknown>;
         expect(written).toMatchObject({ clientSecret: 'new-shh' });
       });
+
+      it('Vault 404 on credsJsonPatch path: treats existing vault as empty so caller can restore credentials', async () => {
+        // Regression guard: PATCH with a vault-field patch should succeed even when
+        // Vault 404s. Treats the existing vault as empty so the patch fully repopulates
+        // the secret instead of blocking the re-save with 500.
+        const adpInstance = buildInstance({
+          connectorId: CONNECTOR_ID,
+          secretRefId: SECRET_REF_ID,
+          metadata: { clientId: 'old-cid' },
+        });
+        const { svc, secretRefService } = build([adpInstance], [buildConnector()]);
+        (secretRefService.resolve as jest.Mock).mockRejectedValueOnce(new VaultOperationError('Vault READ failed (404)', 404));
+
+        await expect(
+          svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { clientSecret: 'new-secret', certificatePem: VALID_PEM_CERT, privateKeyPem: VALID_PEM_KEY } }, ACTOR),
+        ).resolves.toBeDefined();
+      });
+
+      it('non-404 Vault errors on credsJsonPatch path still propagate', async () => {
+        const adpInstance = buildInstance({
+          connectorId: CONNECTOR_ID,
+          secretRefId: SECRET_REF_ID,
+          metadata: { clientId: 'old-cid' },
+        });
+        const { svc, secretRefService } = build([adpInstance], [buildConnector()]);
+        const vaultErr = new VaultOperationError('Vault READ failed (503)', 503);
+        (secretRefService.resolve as jest.Mock).mockRejectedValueOnce(vaultErr);
+
+        await expect(
+          svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { clientSecret: 'new-secret', certificatePem: VALID_PEM_CERT, privateKeyPem: VALID_PEM_KEY } }, ACTOR),
+        ).rejects.toBe(vaultErr);
+      });
     });
   });
 
@@ -2571,6 +2603,40 @@ describe('ConnectorInstanceService', () => {
       expect(meta.accessKeyId).toBe(NEW_AKID);
       expect(meta.region).toBe('us-east-2');
       expect(meta.bucket).toBe('new-bucket');
+    });
+
+    it('Vault 404 on credsJson path: treats existing vault as empty so caller can re-save credentials', async () => {
+      // Regression guard: if Vault has no data at the SecretRef path (e.g. dev-vault reset),
+      // PATCH /connectors/:id should succeed rather than returning 500 "Vault READ failed (404)".
+      // The new credentials from dto.credsJson win outright — no merge needed from a missing vault.
+      const adpInstance = buildInstance({
+        connectorId: CONNECTOR_ID,
+        secretRefId: SECRET_REF_ID,
+        metadata: { clientId: 'old-cid' },
+      });
+      const { svc, secretRefService } = build([adpInstance], [buildConnector()]);
+
+      (secretRefService.resolve as jest.Mock).mockRejectedValueOnce(new VaultOperationError('Vault READ failed (404)', 404));
+
+      const CERT = `-----BEGIN CERTIFICATE-----\n${'A'.repeat(80)}\n-----END CERTIFICATE-----`;
+      const KEY = `-----BEGIN PRIVATE KEY-----\n${'B'.repeat(80)}\n-----END PRIVATE KEY-----`;
+      await expect(svc.update(ORG_A, INSTANCE_ID, { credsJson: { clientId: 'new-cid', clientSecret: 'new-secret', certificatePem: CERT, privateKeyPem: KEY } }, ACTOR)).resolves.toBeDefined();
+    });
+
+    it('non-404 Vault errors on credsJson path still propagate', async () => {
+      const adpInstance = buildInstance({
+        connectorId: CONNECTOR_ID,
+        secretRefId: SECRET_REF_ID,
+        metadata: { clientId: 'old-cid' },
+      });
+      const { svc, secretRefService } = build([adpInstance], [buildConnector()]);
+
+      const vaultErr = new VaultOperationError('Vault READ failed (503)', 503);
+      (secretRefService.resolve as jest.Mock).mockRejectedValueOnce(vaultErr);
+
+      const CERT = `-----BEGIN CERTIFICATE-----\n${'A'.repeat(80)}\n-----END CERTIFICATE-----`;
+      const KEY = `-----BEGIN PRIVATE KEY-----\n${'B'.repeat(80)}\n-----END PRIVATE KEY-----`;
+      await expect(svc.update(ORG_A, INSTANCE_ID, { credsJson: { clientId: 'new-cid', clientSecret: 'new-secret', certificatePem: CERT, privateKeyPem: KEY } }, ACTOR)).rejects.toBe(vaultErr);
     });
   });
 

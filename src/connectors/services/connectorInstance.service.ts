@@ -354,8 +354,21 @@ export class ConnectorInstanceService {
           patchKeys,
           reason: rotateReason,
         });
-        const existingVaultJsonRaw = await this.secretRefService.resolve(organizationId, instance.secretRefId!);
-        const existingVaultJson = JSON.parse(existingVaultJsonRaw) as Record<string, unknown>;
+        let existingVaultJson: Record<string, unknown>;
+        try {
+          const existingVaultJsonRaw = await this.secretRefService.resolve(organizationId, instance.secretRefId!);
+          existingVaultJson = JSON.parse(existingVaultJsonRaw) as Record<string, unknown>;
+        } catch (err) {
+          // Vault 404 = secret missing (e.g. dev-vault reset). Treat the stored
+          // vault as empty so the caller's patch can fully repopulate the secret
+          // instead of blocking the re-save with an opaque 500.
+          if (err instanceof VaultOperationError && err.vaultStatus === 404) {
+            this.logger.warn(`update: Vault 404 on credsJsonPatch path for instance ${connectorInstanceId} — treating existing vault as empty so caller can restore credentials`);
+            existingVaultJson = {};
+          } else {
+            throw err;
+          }
+        }
 
         // Reconstruct full credsJson: metadata fields first, vault fields override
         // (vault is authoritative for fields that appear in both halves, e.g. SFTP host).
@@ -402,8 +415,20 @@ export class ConnectorInstanceService {
       // that gets expanded wholesale (merging a prior envelope would corrupt it).
       let effectiveCredsJson: Record<string, unknown> = dto.credsJson;
       if (instance.secretRefId && effectiveAuthType !== ConnectorAuthTypeENUM.GOOGLE_OAUTH2) {
-        const existingEnvelopeRaw = await this.secretRefService.resolve(organizationId, instance.secretRefId);
-        const existingEnvelope = JSON.parse(existingEnvelopeRaw) as Record<string, unknown>;
+        let existingEnvelope: Record<string, unknown>;
+        try {
+          const existingEnvelopeRaw = await this.secretRefService.resolve(organizationId, instance.secretRefId);
+          existingEnvelope = JSON.parse(existingEnvelopeRaw) as Record<string, unknown>;
+        } catch (err) {
+          // Vault 404 = secret missing. Treat stored vault as empty so the
+          // caller can re-save credentials without an opaque 500 blocking them.
+          if (err instanceof VaultOperationError && err.vaultStatus === 404) {
+            this.logger.warn(`update: Vault 404 on credsJson path for instance ${connectorInstanceId} — treating existing vault as empty so caller can restore credentials`);
+            existingEnvelope = {};
+          } else {
+            throw err;
+          }
+        }
         effectiveCredsJson = { ...(instance.metadata ?? {}), ...existingEnvelope, ...dto.credsJson };
       }
 
