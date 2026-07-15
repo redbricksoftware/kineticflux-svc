@@ -7,7 +7,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, McpError } from '@modelcontextprotocol/sdk/types.js';
 import type { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
-import { MCP_GET_RUN_RESULT_TOOL } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.constants';
+import { MCP_GET_RUN_RESULT_TOOL, MCP_LIST_FLOWS_TOOL, MCP_LIST_RUNS_TOOL } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.constants';
 import { Public } from '../../auth/decorators/public.decorator.js';
 import { McpOAuthGuard } from '../../oauth/guards/mcpOAuth.guard.js';
 import { McpServerLookupService } from '../../oauth/services/mcpServerLookup.service.js';
@@ -34,6 +34,23 @@ const GET_RUN_RESULT_TOOL_DEF: SdkToolDef = {
   name: MCP_GET_RUN_RESULT_TOOL,
   description: 'Poll for the result of a previously dispatched flow run that has not yet finished synchronously.',
   inputSchema: { type: 'object', properties: { runId: { type: 'string' } }, required: ['runId'] },
+};
+
+const LIST_FLOWS_TOOL_DEF: SdkToolDef = {
+  name: MCP_LIST_FLOWS_TOOL,
+  description: 'List the tools exposed on this MCP server with their input field shapes.',
+  inputSchema: { type: 'object', properties: {} },
+};
+
+const LIST_RUNS_TOOL_DEF: SdkToolDef = {
+  name: MCP_LIST_RUNS_TOOL,
+  description: 'List recent flow runs on this server. Use minutesAgo (default 60, max 1440) to control how far back to look.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      minutesAgo: { type: 'number', description: 'How far back to look in minutes. Default: 60. Max: 1440.' },
+    },
+  },
 };
 
 interface RequestWithActor extends Request {
@@ -150,12 +167,22 @@ export class McpServerRuntimeController {
 
   private async listTools(server: McpServer): Promise<SdkToolDef[]> {
     const tools = await this.toolset.resolveToolset(server);
-    return [...tools.map(toSdkTool), GET_RUN_RESULT_TOOL_DEF];
+    return [...tools.map(toSdkTool), GET_RUN_RESULT_TOOL_DEF, LIST_FLOWS_TOOL_DEF, LIST_RUNS_TOOL_DEF];
   }
 
   private async callTool(actor: McpActor, server: McpServer, params: { name: string; arguments?: Record<string, unknown> }): Promise<{ content: Array<{ type: 'text'; text: string }>; isError?: boolean }> {
     const args = params.arguments ?? {};
-    const result: McpCallResult = params.name === MCP_GET_RUN_RESULT_TOOL ? await this.dispatch.getRunResult(actor, server, readRunId(args)) : await this.dispatch.dispatchToolCall(actor, server, params.name, args);
+    let result: McpCallResult;
+    if (params.name === MCP_GET_RUN_RESULT_TOOL) {
+      result = await this.dispatch.getRunResult(actor, server, readRunId(args));
+    } else if (params.name === MCP_LIST_FLOWS_TOOL) {
+      result = await this.dispatch.listFlows(actor, server);
+    } else if (params.name === MCP_LIST_RUNS_TOOL) {
+      const minutesAgo = typeof args['minutesAgo'] === 'number' ? args['minutesAgo'] : undefined;
+      result = await this.dispatch.listRuns(actor, server, minutesAgo);
+    } else {
+      result = await this.dispatch.dispatchToolCall(actor, server, params.name, args);
+    }
 
     if (result.jsonRpcError) {
       throw new McpError(result.jsonRpcError.code, result.jsonRpcError.message, result.jsonRpcError.data);

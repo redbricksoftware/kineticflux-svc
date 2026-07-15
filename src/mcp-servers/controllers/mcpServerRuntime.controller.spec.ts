@@ -2,7 +2,7 @@
 import { jest as jestEsm } from '@jest/globals';
 import { NotFoundException, UnauthorizedException } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import { MCP_GET_RUN_RESULT_TOOL } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.constants';
+import { MCP_GET_RUN_RESULT_TOOL, MCP_LIST_FLOWS_TOOL, MCP_LIST_RUNS_TOOL } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.constants';
 import type { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
 import type { McpActor } from '../../oauth/oauth.types.js';
 import type { ResolvedTool } from '../services/mcpServerToolset.service.js';
@@ -109,6 +109,8 @@ function build() {
   const dispatch = {
     dispatchToolCall: jest.fn((): Promise<McpCallResult> => Promise.resolve({ isError: false, content: [{ type: 'text', text: '{}' }] })),
     getRunResult: jest.fn((): Promise<McpCallResult> => Promise.resolve({ isError: false, content: [{ type: 'text', text: '{}' }] })),
+    listFlows: jest.fn((): Promise<McpCallResult> => Promise.resolve({ isError: false, content: [{ type: 'text', text: '[]' }] })),
+    listRuns: jest.fn((): Promise<McpCallResult> => Promise.resolve({ isError: false, content: [{ type: 'text', text: '[]' }] })),
   };
   const controller = new McpServerRuntimeController(serverLookup as never, toolset as never, dispatch as never);
   return { controller, serverLookup, toolset, dispatch };
@@ -235,7 +237,7 @@ describe('McpServerRuntimeController', () => {
       const result = (await handler({})) as { tools: Array<{ name: string; description: string; inputSchema: Record<string, unknown> }> };
 
       expect(toolset.resolveToolset).toHaveBeenCalledWith(expect.objectContaining({ mcpServerId: SERVER_ID }));
-      expect(result.tools).toHaveLength(2);
+      expect(result.tools).toHaveLength(4);
       expect(result.tools[0]).toEqual({ name: 'greet', description: 'Greeter', inputSchema: { type: 'object' } });
       const runResultDef = result.tools.find((t) => t.name === MCP_GET_RUN_RESULT_TOOL);
       expect(runResultDef).toBeDefined();
@@ -305,6 +307,60 @@ describe('McpServerRuntimeController', () => {
         expect((err as InstanceType<typeof McpError>).code).toBe(-32000);
         expect((err as InstanceType<typeof McpError>).data).toEqual({ kind: 'internal', errorId: 'e-1' });
       }
+    });
+  });
+
+  describe('tools/list — companion tools present', () => {
+    it('includes kf_list_flows and kf_list_runs in the tool list alongside kf_get_run_result', async () => {
+      const { controller } = build();
+      const { req, res } = makeReqRes();
+      await controller.post(req, res);
+
+      const server = serverInstances[0];
+      const listHandler = server.handlers.get(ListToolsRequestSchema);
+      expect(listHandler).toBeDefined();
+      const result = (await listHandler!({})) as { tools: Array<{ name: string }> };
+      const names = result.tools.map((t) => t.name);
+      expect(names).toContain(MCP_GET_RUN_RESULT_TOOL);
+      expect(names).toContain(MCP_LIST_FLOWS_TOOL);
+      expect(names).toContain(MCP_LIST_RUNS_TOOL);
+    });
+  });
+
+  describe('tools/call — routing for new companion tools', () => {
+    it('routes kf_list_flows to dispatch.listFlows', async () => {
+      const { controller, dispatch } = build();
+      const { req, res } = makeReqRes();
+      await controller.post(req, res);
+
+      const server = serverInstances[0];
+      const callHandler = server.handlers.get(CallToolRequestSchema);
+      await callHandler!({ params: { name: MCP_LIST_FLOWS_TOOL, arguments: {} } });
+      expect(dispatch.listFlows).toHaveBeenCalledTimes(1);
+      expect(dispatch.dispatchToolCall).not.toHaveBeenCalled();
+    });
+
+    it('routes kf_list_runs to dispatch.listRuns with parsed minutesAgo', async () => {
+      const { controller, dispatch } = build();
+      const { req, res } = makeReqRes();
+      await controller.post(req, res);
+
+      const server = serverInstances[0];
+      const callHandler = server.handlers.get(CallToolRequestSchema);
+      await callHandler!({ params: { name: MCP_LIST_RUNS_TOOL, arguments: { minutesAgo: 30 } } });
+      expect(dispatch.listRuns).toHaveBeenCalledWith(expect.any(Object), expect.any(Object), 30);
+      expect(dispatch.dispatchToolCall).not.toHaveBeenCalled();
+    });
+
+    it('passes undefined minutesAgo to listRuns when argument is absent', async () => {
+      const { controller, dispatch } = build();
+      const { req, res } = makeReqRes();
+      await controller.post(req, res);
+
+      const server = serverInstances[0];
+      const callHandler = server.handlers.get(CallToolRequestSchema);
+      await callHandler!({ params: { name: MCP_LIST_RUNS_TOOL, arguments: {} } });
+      expect(dispatch.listRuns).toHaveBeenCalledWith(expect.any(Object), expect.any(Object), undefined);
     });
   });
 });
