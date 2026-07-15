@@ -9,6 +9,7 @@ import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { VaultOperationError } from '../../secretRefs/services/vault.client.js';
 import { GoogleOauthService } from './googleOauth.service.js';
 import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { MarketoTokenService } from './marketoToken.service.js';
@@ -3066,6 +3067,33 @@ describe('ConnectorInstanceService', () => {
       const { svc } = build([stripeInstance], [buildStripeConnector()]);
 
       await expect(svc.testInstance(ORG_B, INSTANCE_ID, {})).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('Vault 404 (secret missing) surfaces as NotFoundException — not a 500 ISE', async () => {
+      // Regression guard for the production error:
+      // "Vault READ failed (404)" → 500 InternalServerErrorException
+      // when the SecretRef row exists in Postgres but Vault holds no value at the path
+      // (e.g. after a dev-vault reset, or a failed create that wrote the DB row before
+      // the Vault write completed). Should surface as a 404 NotFoundException so the
+      // caller (canvas Edit-modal) can prompt the user to re-configure the connector.
+      const stripeInstance = buildStripeInstance();
+      const { svc, secretRefService } = build([stripeInstance], [buildStripeConnector()]);
+
+      (secretRefService.resolve as jest.Mock).mockRejectedValueOnce(new VaultOperationError('Vault READ failed (404)', 404));
+
+      await expect(svc.testInstance(ORG_A, INSTANCE_ID, {})).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('non-404 Vault errors (e.g. 503) propagate as-is — not swallowed', async () => {
+      // Only "secret missing" (404) is mapped to NotFoundException. A 503 outage
+      // or auth failure must still propagate so the caller sees the real error.
+      const stripeInstance = buildStripeInstance();
+      const { svc, secretRefService } = build([stripeInstance], [buildStripeConnector()]);
+
+      const vaultErr = new VaultOperationError('Vault READ failed (503)', 503);
+      (secretRefService.resolve as jest.Mock).mockRejectedValueOnce(vaultErr);
+
+      await expect(svc.testInstance(ORG_A, INSTANCE_ID, {})).rejects.toBe(vaultErr);
     });
 
     it('vaultless NONE-mode instance: no vault resolve, merges metadata + patch', async () => {

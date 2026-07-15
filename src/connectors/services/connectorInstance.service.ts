@@ -22,6 +22,7 @@ import { ConnectorStatusENUM } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { StringUtil } from '../../utils/string.util.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { VaultOperationError } from '../../secretRefs/services/vault.client.js';
 import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { CredentialSsrfGuardService } from './credentialSsrfGuard.service.js';
 import { CredentialValidationService } from './credentialValidation.service.js';
@@ -877,7 +878,20 @@ export class ConnectorInstanceService {
     let mergedCredsJson: Record<string, unknown>;
 
     if (instance.secretRefId) {
-      const vaultRaw = await this.secretRefService.resolve(organizationId, instance.secretRefId);
+      let vaultRaw: string;
+      try {
+        vaultRaw = await this.secretRefService.resolve(organizationId, instance.secretRefId);
+      } catch (err) {
+        // A Vault 404 means the SecretRef row exists in Postgres but Vault holds
+        // no value at that path (e.g. dev-vault reset, or a failed create that
+        // wrote the DB row before the Vault write completed). Surface this as a
+        // 404 NotFoundException so the caller gets a meaningful error instead of
+        // an opaque 500. Any other Vault fault is a genuine error and must propagate.
+        if (err instanceof VaultOperationError && err.vaultStatus === 404) {
+          throw new NotFoundException(`Stored credentials for connector instance ${connectorInstanceId} are missing from Vault — re-configure the connector to restore the secret.`);
+        }
+        throw err;
+      }
       const vaultJson = JSON.parse(vaultRaw) as Record<string, unknown>;
       mergedCredsJson = {
         ...(instance.metadata ?? {}),
