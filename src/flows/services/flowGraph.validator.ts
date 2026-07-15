@@ -723,10 +723,16 @@ function validateEdges(graph: FlowGraph, componentNodeIds: ReadonlySet<string>, 
     // Dynamic FlowInput→FlowReturn edges: both ends are 'json' data type.
     // Skip the detailed type-compatibility check — runtime Zod handles it.
     if (isDynamicFlowInputSource || isDynamicFlowReturnTarget) continue;
+
+    // At this point both out and inp are guaranteed defined: any path where
+    // either was absent has already continued above.
+    const resolvedOut = out!;
+    const resolvedInp = inp!;
+
     // Per-input handle compatibility (spec 2026-05-08).
-    const inputIsHandle = inp.type === InputTypeENUM.HANDLE;
-    const inputIsSecret = inp.type === InputTypeENUM.SECRET || inp.type === InputTypeENUM.SECRET_FILE;
-    const inputIsNoHandle = 'noHandle' in inp && inp.noHandle === true;
+    const inputIsHandle = resolvedInp.type === InputTypeENUM.HANDLE;
+    const inputIsSecret = resolvedInp.type === InputTypeENUM.SECRET || resolvedInp.type === InputTypeENUM.SECRET_FILE;
+    const inputIsNoHandle = 'noHandle' in resolvedInp && resolvedInp.noHandle === true;
 
     if (inputIsSecret || inputIsNoHandle) {
       errors.push({
@@ -748,20 +754,20 @@ function validateEdges(graph: FlowGraph, componentNodeIds: ReadonlySet<string>, 
     // override expansion (shared-dto commit b2941a7). Cast until the local
     // shared-dto dist is rebuilt + npm-updated in svc; the runtime field is
     // present (runner Output.data factory always sets it).
-    const sourceHandleType = out.type === 'HANDLE' ? out.handleType : ((out as { handleType?: string }).handleType ?? 'json');
+    const sourceHandleType = resolvedOut.type === 'HANDLE' ? resolvedOut.handleType : ((resolvedOut as { handleType?: string }).handleType ?? 'json');
 
     let accepts: string[];
     if (inputIsHandle) {
-      accepts = Array.isArray(inp.accepts) ? [...inp.accepts] : [inp.accepts];
+      accepts = Array.isArray(resolvedInp.accepts) ? [...resolvedInp.accepts] : [resolvedInp.accepts];
     } else {
-      accepts = effectiveAcceptsForNonHandleInput(inp.type);
+      accepts = effectiveAcceptsForNonHandleInput(resolvedInp.type);
     }
 
-    if (!accepts.includes(sourceHandleType)) {
+    if (!accepts.includes(sourceHandleType as string)) {
       errors.push({
         code: 'HANDLE_TYPE_MISMATCH',
         edgeId: edge.id,
-        sourceHandleType,
+        sourceHandleType: sourceHandleType as string,
         targetAccepts: accepts,
       });
     }
