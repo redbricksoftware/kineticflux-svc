@@ -11,6 +11,13 @@
  * without Docker. The three orgVault suites will detect this and call
  * `describe.skip` cleanly.
  */
+// globalSetup runs in jest's MAIN process, where the `dotenv/config` setupFile
+// (which runs per-worker) has NOT executed — so the real local DB_USER/DB_PASSWORD
+// from .env aren't in process.env yet, and createWorkerDatabases would fall back
+// to postgres/postgres and fail auth against the dev Postgres. Load .env here too
+// (non-overriding: the npm script's DB_NAME=kineticflux_svc_test still wins; a
+// no-op in CI, which has no .env and supplies DB creds via the workflow env).
+import 'dotenv/config';
 import pg from 'pg';
 import { startVault, type VaultHandle } from './helpers/vaultTestcontainer.js';
 

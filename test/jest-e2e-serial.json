@@ -1,18 +1,17 @@
 {
-  "//": "SERIAL residual e2e pass (TRTO Task C). Runs ONLY the two suites that spawn a REAL runner CLI worker via test/helpers/spawnWorker.ts. The runner CLI registers its BullMQ Queue/Worker with no `prefix`, so it uses BullMQ's default `bull`; svc must match, so the `test:e2e` script runs this config with KF_E2E_SERIAL=1, which makes test/setup-env-vars.ts SUPPRESS the per-worker BULL_QUEUE_PREFIX (keeps default `bull`). maxWorkers:1 because both suites share those default-prefix queues. Keep this testMatch and jest-e2e.json's testPathIgnorePatterns in sync.",
   "preset": "ts-jest/presets/default-esm",
   "extensionsToTreatAsEsm": [".ts"],
   "moduleFileExtensions": ["js", "json", "ts"],
   "rootDir": ".",
   "testEnvironment": "node",
-  "testMatch": ["<rootDir>/connectors/credentialFlow.e2e-spec.ts", "<rootDir>/runs/enqueue.e2e-spec.ts"],
+  "testMatch": ["<rootDir>/connectors/credentialFlow.e2e-spec.ts", "<rootDir>/runs/enqueue.e2e-spec.ts", "<rootDir>/platform-queue-health.e2e-spec.ts", "<rootDir>/platformHealth.e2e-spec.ts"],
   "moduleNameMapper": { "^(\\.{1,2}/.*)\\.js$": "$1" },
   "transform": {
     "^.+\\.tsx?$": ["ts-jest", { "useESM": true, "tsconfig": "<rootDir>/../tsconfig.test.json" }]
   },
   "testTimeout": 180000,
   "setupFiles": ["dotenv/config", "<rootDir>/setup-env.ts"],
-  "setupFilesAfterEnv": ["<rootDir>/../test-support/jest-esm-globals.ts", "<rootDir>/clean-run-events-stream.ts"],
+  "setupFilesAfterEnv": ["<rootDir>/../test-support/jest-esm-globals.ts", "<rootDir>/clean-run-events-stream.ts", "<rootDir>/reset-nock-between-files.ts"],
   "globalSetup": "<rootDir>/global-setup-vault.ts",
   "globalTeardown": "<rootDir>/global-teardown-vault.ts",
   "transformIgnorePatterns": ["node_modules/(?!(@kineticflux/runner|@mistralai/mistralai|@octokit|universal-user-agent|universal-github-app-jwt|before-after-hook))"],

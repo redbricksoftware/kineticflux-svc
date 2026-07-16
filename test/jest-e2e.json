@@ -5,20 +5,18 @@
   "rootDir": ".",
   "testEnvironment": "node",
   "testRegex": ".e2e-spec.ts$",
-  "//_serial_residual": "credentialFlow + enqueue spawn a REAL runner CLI worker over the default `bull` BullMQ prefix; they cannot use a per-worker prefix and must run serially — see test/jest-e2e-serial.json. Keep this ignore list and that config's testMatch in sync.",
-  "testPathIgnorePatterns": ["/node_modules/", "connectors/credentialFlow.e2e-spec.ts", "runs/enqueue.e2e-spec.ts"],
+  "testPathIgnorePatterns": ["/node_modules/", "connectors/credentialFlow.e2e-spec.ts", "runs/enqueue.e2e-spec.ts", "platform-queue-health.e2e-spec.ts", "platformHealth.e2e-spec.ts"],
   "moduleNameMapper": { "^(\\.{1,2}/.*)\\.js$": "$1" },
   "transform": {
     "^.+\\.tsx?$": ["ts-jest", { "useESM": true, "tsconfig": "<rootDir>/../tsconfig.test.json" }]
   },
   "testTimeout": 180000,
   "setupFiles": ["dotenv/config", "<rootDir>/setup-env.ts"],
-  "setupFilesAfterEnv": ["<rootDir>/../test-support/jest-esm-globals.ts", "<rootDir>/clean-run-events-stream.ts"],
+  "setupFilesAfterEnv": ["<rootDir>/../test-support/jest-esm-globals.ts", "<rootDir>/clean-run-events-stream.ts", "<rootDir>/reset-nock-between-files.ts"],
   "globalSetup": "<rootDir>/global-setup-vault.ts",
   "globalTeardown": "<rootDir>/global-teardown-vault.ts",
   "transformIgnorePatterns": ["node_modules/(?!(@kineticflux/runner|@mistralai/mistralai|@octokit|universal-user-agent|universal-github-app-jwt|before-after-hook))"],
   "forceExit": true,
-  "//_maxWorkers": "Fixed 4 (JSON config can't read env). Each worker gets its own _wN DB + Redis/BullMQ namespace (test/setup-env-vars.ts + test/global-setup-vault.ts). If CI (2-vCPU/7GB ubuntu-latest) OOMs, lower to 2 — memory is the only reason to reduce.",
   "maxWorkers": 4,
   "workerIdleMemoryLimit": "1500MB"
 }
