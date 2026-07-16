@@ -205,5 +205,92 @@ describe('runDeterministicScan', () => {
       expect(dns.lookup).toHaveBeenCalledTimes(MAX_DNS_LOOKUPS_PER_SCAN);
       expect(findings.filter((f) => f.code === 'dns_lookup_budget_exceeded')).toHaveLength(5);
     });
+
+    // --- security-review Fix 1 (push-blocker): dns.lookup() has no AbortSignal
+    // (cannot be cancelled), so orphaned lookups keep occupying libuv's shared
+    // threadpool until they finish on their own. Lookups within a scan must run
+    // CONCURRENTLY (not serially), and a module-global cap must bound the TOTAL
+    // number of real in-flight lookups across every concurrent scan() call.
+
+    it('resolves lookups within one scan CONCURRENTLY, not serially', async () => {
+      const pending: Array<(v: unknown) => void> = [];
+      dns.lookup.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            pending.push(resolve);
+          }),
+      );
+      const scanPromise = runDeterministicScan([nodeWith({ a: 'https://one.example.com/x', b: 'https://two.example.com/x', c: 'https://three.example.com/x' })]);
+      // Flush microtasks without letting any lookup resolve — a SERIAL
+      // implementation would only have called dns.lookup once by now (awaiting
+      // the first before starting the second).
+      await new Promise((r) => setImmediate(r));
+      expect(dns.lookup).toHaveBeenCalledTimes(3);
+      pending.forEach((resolve) => resolve([PUBLIC_IP]));
+      await expect(scanPromise).resolves.toEqual([]);
+    });
+
+    it('caps total in-flight DNS lookups at 4 across MULTIPLE CONCURRENT scans (threadpool-exhaustion guard)', async () => {
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const pending: Array<() => void> = [];
+      dns.lookup.mockImplementation(() => {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        return new Promise((resolve) => {
+          pending.push(() => {
+            inFlight--;
+            resolve([PUBLIC_IP]);
+          });
+        });
+      });
+
+      const fieldsA: Record<string, unknown> = {};
+      const fieldsB: Record<string, unknown> = {};
+      for (let i = 0; i < 6; i++) {
+        fieldsA[`a${i}`] = `https://scan-a-host${i}.example.com/x`;
+        fieldsB[`b${i}`] = `https://scan-b-host${i}.example.com/x`;
+      }
+      const scanA = runDeterministicScan([nodeWith(fieldsA, 'nA')]);
+      const scanB = runDeterministicScan([nodeWith(fieldsB, 'nB')]);
+
+      await new Promise((r) => setImmediate(r));
+      // Only the module-global cap's worth of REAL dns.lookup calls may be in
+      // flight at once, no matter how many candidates across how many
+      // concurrent scans are waiting.
+      expect(maxInFlight).toBeLessThanOrEqual(4);
+      expect(inFlight).toBeLessThanOrEqual(4);
+
+      // Drain one slot at a time and confirm the cap holds for the WHOLE
+      // lifetime of both scans, including as freed slots refill from the queue.
+      while (pending.length > 0) {
+        const next = pending.shift();
+        next?.();
+        // eslint-disable-next-line no-await-in-loop -- draining a queue that grows as slots refill; sequential drain is the point of the assertion.
+        await new Promise((r) => setImmediate(r));
+        expect(maxInFlight).toBeLessThanOrEqual(4);
+      }
+
+      await Promise.all([scanA, scanB]);
+      expect(maxInFlight).toBeLessThanOrEqual(4);
+    });
+
+    it('a candidate that cannot get a DNS slot within the timeout window fails toward review, never waits unboundedly', async () => {
+      jest.useFakeTimers();
+      try {
+        dns.lookup.mockImplementation(() => new Promise(() => {})); // every real lookup that DOES get a slot hangs forever
+        const fields: Record<string, unknown> = {};
+        for (let i = 0; i < 6; i++) fields[`h${i}`] = `https://starved-host${i}.example.com/x`; // 6 candidates, only 4 concurrency slots
+        const scanPromise = runDeterministicScan([nodeWith(fields)]);
+        await jest.advanceTimersByTimeAsync(3_100);
+        const findings = await scanPromise;
+        // Every candidate — whether it got a real slot or was still queued —
+        // is accounted for exactly once, and NONE are silently treated as clean.
+        expect(findings.filter((f) => f.code === 'dns_unresolvable_target')).toHaveLength(6);
+        expect(findings.some((f) => f.code === 'private_target')).toBe(false);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
   });
 });

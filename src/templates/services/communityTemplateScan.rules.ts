@@ -107,12 +107,67 @@ function isDnsName(hostname: string): boolean {
   return !ipaddr.isValid(normalizeNumericHost(hostname));
 }
 
-/** Resolves `hostname` once (reusing fetchPinned's canonical single-resolution helper), bounded by DNS_LOOKUP_TIMEOUT_MS so a blackholed resolver can't stall a scan. */
-function resolveWithTimeout(hostname: string): Promise<Array<{ address: string; family: number }>> {
+/**
+ * Module-global concurrency limiter shared across EVERY concurrent scan()
+ * call (security-review Fix 1, push-blocker). `dns.lookup()` has no
+ * cancellation mechanism (no AbortSignal support in Node's `dns` module) — a
+ * `Promise.race` against a timeout only bounds how long a CALLER waits, it
+ * cannot stop the underlying OS-level lookup, which keeps occupying a libuv
+ * threadpool slot (shared with bcrypt/argon2 login hashing and the runtime
+ * `fetchPinned` SSRF guard) until it completes on its own, however long that
+ * takes. Without a cap, one template with MAX_DNS_LOOKUPS_PER_SCAN
+ * attacker-controlled slow hostnames, scanned concurrently with other
+ * publishes, could orphan dozens of lookups onto that shared pool.
+ *
+ * Capped at DNS_CONCURRENCY_LIMIT rather than eliminated (the underlying call
+ * cannot be aborted); each individual candidate's WAIT is still bounded by
+ * DNS_LOOKUP_TIMEOUT_MS via the outer race in `resolveHostnameVerdict`, so
+ * slot contention degrades to `dns_unresolvable_target` (fail-toward-review)
+ * rather than an unbounded wait — a candidate that cannot acquire a slot (or
+ * complete its lookup) within the timeout window is treated as unresolvable
+ * even though the real lookup, once it does get a slot, keeps running
+ * independently in the background and still releases its slot on settling.
+ */
+const DNS_CONCURRENCY_LIMIT = 4; // <= default UV_THREADPOOL_SIZE — never size higher; orphaned lookups can outlive their timeout
+let dnsSlotsInUse = 0;
+const dnsSlotWaiters: Array<() => void> = [];
+
+function acquireDnsSlot(): Promise<() => void> {
+  return new Promise((resolve) => {
+    const grant = (): void => {
+      dnsSlotsInUse++;
+      resolve(() => {
+        dnsSlotsInUse--;
+        const next = dnsSlotWaiters.shift();
+        if (next) next();
+      });
+    };
+    if (dnsSlotsInUse < DNS_CONCURRENCY_LIMIT) grant();
+    else dnsSlotWaiters.push(grant);
+  });
+}
+
+/**
+ * Resolves a single candidate hostname to a blocked/clean/unresolvable
+ * verdict, gated by the module-global concurrency slot above. The ENTIRE
+ * operation — time spent waiting for a slot PLUS the actual lookup — is
+ * bounded by ONE DNS_LOOKUP_TIMEOUT_MS-wide race, so a candidate stuck behind
+ * a deep queue counts that wait against its own per-lookup timeout budget
+ * instead of waiting unboundedly for a slot to free up. Never rejects — every
+ * failure path (resolution error, timeout, slot starvation) resolves to
+ * 'unresolvable' so a caller can safely `Promise.allSettled` a batch of these.
+ */
+function resolveHostnameVerdict(hostname: string): Promise<'blocked' | 'clean' | 'unresolvable'> {
+  const acquireAndResolve = acquireDnsSlot().then((release) =>
+    resolveAllAddresses(hostname)
+      .then((addresses): 'blocked' | 'clean' => (addresses.some((a) => isBlockedIp(a.address)) ? 'blocked' : 'clean'))
+      .catch((): 'unresolvable' => 'unresolvable')
+      .finally(release),
+  );
   return Promise.race([
-    resolveAllAddresses(hostname),
-    new Promise<never>((_resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`DNS lookup timed out for ${hostname}`)), DNS_LOOKUP_TIMEOUT_MS);
+    acquireAndResolve,
+    new Promise<'unresolvable'>((resolve) => {
+      const timer = setTimeout(() => resolve('unresolvable'), DNS_LOOKUP_TIMEOUT_MS);
       timer.unref?.();
     }),
   ]);
@@ -208,19 +263,20 @@ async function checkDnsCandidates(dnsCandidates: DnsCandidate[], findings: Templ
   const withinBudget = uniqueHostnames.slice(0, MAX_DNS_LOOKUPS_PER_SCAN);
   const overBudget = new Set(uniqueHostnames.slice(MAX_DNS_LOOKUPS_PER_SCAN));
 
+  // Fix 1 (security review, push-blocker): launch every within-budget lookup
+  // CONCURRENTLY (bounded by the module-global DNS_CONCURRENCY_LIMIT slot
+  // pool inside resolveHostnameVerdict, not by this loop) instead of a serial
+  // await-per-hostname loop — collapses worst-case scan wall-clock from
+  // N * DNS_LOOKUP_TIMEOUT_MS down to ~DNS_LOOKUP_TIMEOUT_MS regardless of N.
+  // allSettled (not all) because resolveHostnameVerdict is designed to never
+  // reject, but this is a defensive backstop: an unexpected rejection still
+  // fails a single hostname toward review instead of crashing the whole scan.
+  const results = await Promise.allSettled(withinBudget.map((hostname) => resolveHostnameVerdict(hostname)));
   const verdicts = new Map<string, 'blocked' | 'clean' | 'unresolvable'>();
-  for (const hostname of withinBudget) {
-    try {
-      const addresses = await resolveWithTimeout(hostname);
-      verdicts.set(hostname, addresses.some((a) => isBlockedIp(a.address)) ? 'blocked' : 'clean');
-    } catch {
-      // NXDOMAIN, resolver error, or the timeout above — an unverifiable
-      // egress target in a community template is exactly what human review is
-      // for (spec-2 §12 hardening decision), so this fails TOWARD review, not
-      // silently clean.
-      verdicts.set(hostname, 'unresolvable');
-    }
-  }
+  withinBudget.forEach((hostname, i) => {
+    const r = results[i];
+    verdicts.set(hostname, r.status === 'fulfilled' ? r.value : 'unresolvable');
+  });
 
   for (const candidate of dnsCandidates) {
     if (overBudget.has(candidate.hostname)) {
