@@ -89,6 +89,7 @@ describe('GET /organizations/:orgId/flow-drift-summary (e2e)', () => {
   it('200 returns { items } for a reader, including org A\'s genuine drifted row', async () => {
     const res = await request(httpServer(app)).get(`/organizations/${orgA.org.organizationId}/flow-drift-summary`).set('Authorization', `Bearer ${readerA.accessToken}`);
     expect(res.status).toBe(200);
+    expect(res.headers['cache-control']).toBe('private, max-age=0');
     const body = jsonBody<OrgFlowDriftSummaryDTO>(res);
     expect(Array.isArray(body.items)).toBe(true);
     const row = body.items.find((r) => r.flowId === orgA.flow.flowId);

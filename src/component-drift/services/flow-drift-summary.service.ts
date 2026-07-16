@@ -21,7 +21,8 @@ export class FlowDriftSummaryService {
   async summarizeOrg(organizationId: string): Promise<OrgFlowDriftSummaryDTO> {
     const flows = await this.flowRepo.find({
       where: { organizationId },
-      select: { flowId: true, publishedVersionId: true, draftVersionId: true },
+      select: { flowId: true, publishedVersionId: true, draftVersionId: true, standardFields: { updatedDate: true } },
+      order: { standardFields: { updatedDate: 'DESC' } },
       take: MAX_SUMMARY_FLOWS,
     });
     if (flows.length === 0) return { items: [] };

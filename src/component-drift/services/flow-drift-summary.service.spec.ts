@@ -15,6 +15,16 @@ function node(componentId: string, componentVersion?: number) {
 function fv(flowVersionId: string, componentId: string, componentVersion: number): Partial<FlowVersion> {
   return { flowVersionId, data: { nodes: [node(componentId, componentVersion)], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } };
 }
+function fvMulti(flowVersionId: string, comps: Array<[componentId: string, componentVersion: number]>): Partial<FlowVersion> {
+  return {
+    flowVersionId,
+    data: {
+      nodes: comps.map(([componentId, componentVersion], i) => ({ ...node(componentId, componentVersion), id: `v${i + 1}` })),
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    },
+  };
+}
 
 function make(flows: Array<Partial<Flow>>, versions: Array<Partial<FlowVersion>>, manifests: ComponentManifestDTO[]) {
   const flowFind = jest.fn().mockResolvedValue(flows);
@@ -32,6 +42,7 @@ describe('FlowDriftSummaryService', () => {
     { version: 2, breaking: false, summary: 'a', releasedAt: '2026-05-15' },
     { version: 3, breaking: true, summary: 'b', releasedAt: '2026-05-15' },
   ]);
+  const nonBreakingManifest = manifest('test.y', 2, [{ version: 2, breaking: false, summary: 'a', releasedAt: '2026-05-15' }]);
 
   it('returns { items: [] } for an org with no flows', async () => {
     const { svc, versionFind } = make([], [], [breakingManifest]);
@@ -60,5 +71,44 @@ describe('FlowDriftSummaryService', () => {
     expect(versionFind).toHaveBeenCalledTimes(1);
     // versions loaded via a single IN over the distinct version ids.
     expect(versionFind).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: ORG, flowVersionId: In(['PV_CLEAN', 'PV_DRIFT', 'DV_DRIFT']) }) }));
+  });
+
+  it('reports publishedCount 0 and publishedBreaking false when publishedVersionId is null but the draft has drifted', async () => {
+    const flows: Array<Partial<Flow>> = [{ flowId: 'F_DRAFTONLY', publishedVersionId: null, draftVersionId: 'DV_ONLY' }];
+    const versions: Array<Partial<FlowVersion>> = [
+      fv('DV_ONLY', 'test.x', 1), // stamped 1 < 3, breaking changelog present — but only the draft arm
+    ];
+    const { svc } = make(flows, versions, [breakingManifest]);
+
+    const out = await svc.summarizeOrg(ORG);
+
+    expect(out.items).toEqual([{ flowId: 'F_DRAFTONLY', draftCount: 1, publishedCount: 0, publishedBreaking: false }]);
+  });
+
+  it('reports publishedBreaking false for a drifted-but-non-breaking published version', async () => {
+    const flows: Array<Partial<Flow>> = [{ flowId: 'F_NONBREAKING', publishedVersionId: 'PV_NONBREAKING', draftVersionId: null }];
+    const versions: Array<Partial<FlowVersion>> = [
+      fv('PV_NONBREAKING', 'test.y', 1), // stamped 1 < 2, changelog entry at v2 is non-breaking
+    ];
+    const { svc } = make(flows, versions, [nonBreakingManifest]);
+
+    const out = await svc.summarizeOrg(ORG);
+
+    expect(out.items).toEqual([{ flowId: 'F_NONBREAKING', draftCount: 0, publishedCount: 1, publishedBreaking: false }]);
+  });
+
+  it('counts drift across every node in a multi-node graph', async () => {
+    const flows: Array<Partial<Flow>> = [{ flowId: 'F_MULTI', publishedVersionId: 'PV_MULTI', draftVersionId: null }];
+    const versions: Array<Partial<FlowVersion>> = [
+      fvMulti('PV_MULTI', [
+        ['test.x', 1], // stamped 1 < 3, breaking
+        ['test.y', 1], // stamped 1 < 2, non-breaking
+      ]),
+    ];
+    const { svc } = make(flows, versions, [breakingManifest, nonBreakingManifest]);
+
+    const out = await svc.summarizeOrg(ORG);
+
+    expect(out.items).toEqual([{ flowId: 'F_MULTI', draftCount: 0, publishedCount: 2, publishedBreaking: true }]);
   });
 });
