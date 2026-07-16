@@ -1,0 +1,64 @@
+import { In, type Repository } from 'typeorm';
+import { FlowDriftSummaryService } from './flow-drift-summary.service.js';
+import { ComponentCategoryENUM, ComponentKindENUM, type ComponentManifestDTO, type Flow, type FlowVersion } from '@kineticflux/shared-dto';
+import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto/components/component-node.dto';
+
+const ORG = '00000000-0000-0000-0000-000000000001';
+
+function manifest(componentId: string, version: number, changelog: ComponentManifestDTO['changelog']): ComponentManifestDTO {
+  const [vendor, name] = componentId.split('.');
+  return { componentId, vendor, name, displayName: name, description: '', icon: '', category: ComponentCategoryENUM.DEVELOPER_TOOLS, kind: ComponentKindENUM.ACTION, version, changelog, inputs: [], outputs: [] };
+}
+function node(componentId: string, componentVersion?: number) {
+  return { id: 'v1', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: componentVersion === undefined ? { componentId } : { componentId, componentVersion } };
+}
+function fv(flowVersionId: string, componentId: string, componentVersion: number): Partial<FlowVersion> {
+  return { flowVersionId, data: { nodes: [node(componentId, componentVersion)], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } };
+}
+
+function make(flows: Array<Partial<Flow>>, versions: Array<Partial<FlowVersion>>, manifests: ComponentManifestDTO[]) {
+  const flowFind = jest.fn().mockResolvedValue(flows);
+  const versionFind = jest.fn().mockResolvedValue(versions);
+  const svc = new FlowDriftSummaryService(
+    { find: flowFind } as unknown as Repository<Flow>,
+    { find: versionFind } as unknown as Repository<FlowVersion>,
+    manifests,
+  );
+  return { svc, flowFind, versionFind };
+}
+
+describe('FlowDriftSummaryService', () => {
+  const breakingManifest = manifest('test.x', 3, [
+    { version: 2, breaking: false, summary: 'a', releasedAt: '2026-05-15' },
+    { version: 3, breaking: true, summary: 'b', releasedAt: '2026-05-15' },
+  ]);
+
+  it('returns { items: [] } for an org with no flows', async () => {
+    const { svc, versionFind } = make([], [], [breakingManifest]);
+    const out = await svc.summarizeOrg(ORG);
+    expect(out).toEqual({ items: [] });
+    expect(versionFind).not.toHaveBeenCalled(); // no versions to load
+  });
+
+  it('omits up-to-date flows and reports counts + publishedBreaking for drifted ones', async () => {
+    const flows: Array<Partial<Flow>> = [
+      { flowId: 'F_CLEAN', publishedVersionId: 'PV_CLEAN', draftVersionId: null },
+      { flowId: 'F_DRIFT', publishedVersionId: 'PV_DRIFT', draftVersionId: 'DV_DRIFT' },
+    ];
+    const versions: Array<Partial<FlowVersion>> = [
+      fv('PV_CLEAN', 'test.x', 3),  // stamped 3 == live 3 → clean
+      fv('PV_DRIFT', 'test.x', 1),  // stamped 1 < 3, changelog has breaking → publishedBreaking
+      fv('DV_DRIFT', 'test.x', 2),  // stamped 2 < 3 → draftCount 1
+    ];
+    const { svc, flowFind, versionFind } = make(flows, versions, [breakingManifest]);
+
+    const out = await svc.summarizeOrg(ORG);
+
+    expect(out.items).toEqual([{ flowId: 'F_DRIFT', draftCount: 1, publishedCount: 1, publishedBreaking: true }]);
+    // Two queries total: one flows.find, one versions.find (no N+1).
+    expect(flowFind).toHaveBeenCalledTimes(1);
+    expect(versionFind).toHaveBeenCalledTimes(1);
+    // versions loaded via a single IN over the distinct version ids.
+    expect(versionFind).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: ORG, flowVersionId: In(['PV_CLEAN', 'PV_DRIFT', 'DV_DRIFT']) }) }));
+  });
+});
