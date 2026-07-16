@@ -14,7 +14,7 @@ import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { deepScanForbiddenKeys } from '../../mcp/shared/outputSecretScan.js';
 import type { McpActor } from '../../oauth/oauth.types.js';
 import { McpServerToolsetService } from './mcpServerToolset.service.js';
-import { RunTerminalWaiter, type TerminalOutcome } from './runTerminalWaiter.service.js';
+import { RunTerminalWaiter, TERMINAL_STATUSES, type TerminalOutcome } from './runTerminalWaiter.service.js';
 import { McpServerAuditService } from './mcpServerAudit.service.js';
 import type { McpToolOutcome } from '../events/mcpServer.events.js';
 
@@ -25,9 +25,6 @@ import type { McpToolOutcome } from '../events/mcpServer.events.js';
  * to hand back, so the tool result is `{}` plus this explanatory note.
  */
 export const NO_FLOW_RETURN_NOTE = 'This flow completed successfully but has no FlowReturn (typed output) step, so it produced no tool outputs.';
-
-/** Statuses that end a run's lifecycle. Mirrors RunTerminalWaiter's set. */
-const TERMINAL_STATUSES: ReadonlySet<RunStatusENUM> = new Set<RunStatusENUM>([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED]);
 
 /**
  * Result of a virtual-MCP-server tool invocation, shaped for the Task 8/9

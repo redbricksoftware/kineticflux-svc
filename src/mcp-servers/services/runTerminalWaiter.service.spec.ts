@@ -45,6 +45,7 @@ interface FakeRedis {
   subscribe: jest.Mock;
   unsubscribe: jest.Mock;
   quit: jest.Mock;
+  disconnect: jest.Mock;
   /** test helper: fire an event to every registered listener */
   emit: (event: string, ...args: unknown[]) => void;
 }
@@ -61,13 +62,37 @@ function makeFakeRedis(): FakeRedis {
       return redis;
     }),
     subscribe: jest.fn().mockResolvedValue(1),
+    // unsubscribe/quit are real ioredis methods but production code no
+    // longer awaits them in teardown (see disconnect() rationale below) —
+    // kept here only so a test can still simulate "these never settle" for
+    // the regression test that proves we no longer wait on them.
     unsubscribe: jest.fn().mockResolvedValue(undefined),
     quit: jest.fn().mockResolvedValue('OK'),
+    disconnect: jest.fn(),
     emit: (event: string, ...args: unknown[]) => {
       for (const h of handlers[event] ?? []) h(...args);
     },
   };
   return redis;
+}
+
+/**
+ * Resolves once the given promise settles (fulfilled OR rejected), WITHOUT
+ * ever awaiting the promise itself — awaiting `p` directly would hang the
+ * test forever if `p` never settles, which is exactly the bug case under
+ * test. Callers advance fake timers, then check `settled` after this.
+ */
+function trackSettled(p: Promise<unknown>): { settled: () => boolean } {
+  let settled = false;
+  p.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+  return { settled: () => settled };
 }
 
 const RUN_ID = 'run-1';
@@ -143,9 +168,8 @@ describe('RunTerminalWaiter', () => {
 
     await expect(p).resolves.toEqual<TerminalOutcome>({ state: 'terminal', status: RunStatusENUM.FAILED, result: null, error: { message: 'boom' } });
     // finally cleanup ran on the terminal path.
-    expect(fakeRedis.unsubscribe).toHaveBeenCalledWith(CHANNEL);
+    expect(fakeRedis.disconnect).toHaveBeenCalled();
     expect(fakeRedis.off).toHaveBeenCalledWith('message', expect.any(Function));
-    expect(fakeRedis.quit).toHaveBeenCalled();
   });
 
   it('wakes an EARLY authoritative DB read on a run-finished pub/sub message (before the 1s poll)', async () => {
@@ -165,8 +189,7 @@ describe('RunTerminalWaiter', () => {
     await expect(p).resolves.toEqual<TerminalOutcome>({ state: 'terminal', status: RunStatusENUM.SUCCEEDED, result: { rows: 3 }, error: null });
     // Resolved via the message wake — the 1s poll timer never had to fire.
     expect(qb.getOne).toHaveBeenCalledTimes(3);
-    expect(fakeRedis.unsubscribe).toHaveBeenCalledWith(CHANNEL);
-    expect(fakeRedis.quit).toHaveBeenCalled();
+    expect(fakeRedis.disconnect).toHaveBeenCalled();
   });
 
   it('ignores non-run-finished pub/sub messages on our own channel (lifecycle/streaming noise), then resolves via poll', async () => {
@@ -236,9 +259,8 @@ describe('RunTerminalWaiter', () => {
 
     await expect(p).resolves.toEqual<TerminalOutcome>({ state: 'timeout' });
     // finally cleanup ran on the timeout path too.
-    expect(fakeRedis.unsubscribe).toHaveBeenCalledWith(CHANNEL);
+    expect(fakeRedis.disconnect).toHaveBeenCalled();
     expect(fakeRedis.off).toHaveBeenCalledWith('message', expect.any(Function));
-    expect(fakeRedis.quit).toHaveBeenCalled();
   });
 
   it('cleans up (unsubscribe + quit) even when a poll DB read throws', async () => {
@@ -255,9 +277,8 @@ describe('RunTerminalWaiter', () => {
     await jest.advanceTimersByTimeAsync(1_000); // trigger the throwing poll
 
     await assertion;
-    expect(fakeRedis.unsubscribe).toHaveBeenCalledWith(CHANNEL);
+    expect(fakeRedis.disconnect).toHaveBeenCalled();
     expect(fakeRedis.off).toHaveBeenCalledWith('message', expect.any(Function));
-    expect(fakeRedis.quit).toHaveBeenCalled();
   });
 
   it('degrades to poll-only (does NOT fail) when SUBSCRIBE errors, since pub/sub is only a hint', async () => {
@@ -271,7 +292,7 @@ describe('RunTerminalWaiter', () => {
     await jest.advanceTimersByTimeAsync(1_000); // first poll finds it terminal
 
     await expect(p).resolves.toEqual<TerminalOutcome>({ state: 'terminal', status: RunStatusENUM.SUCCEEDED, result: { ok: true }, error: null });
-    expect(fakeRedis.quit).toHaveBeenCalled();
+    expect(fakeRedis.disconnect).toHaveBeenCalled();
   });
 
   it('propagates an entry-read error without ever subscribing (nothing to clean up)', async () => {
@@ -286,7 +307,7 @@ describe('RunTerminalWaiter', () => {
     for (const status of [RunStatusENUM.QUEUED, RunStatusENUM.RUNNING]) {
       qb.getOne.mockReset();
       qb.getOne.mockResolvedValue({ status, result: null, error: null });
-      fakeRedis.unsubscribe.mockClear();
+      fakeRedis.disconnect.mockClear();
       const p = waiter.waitForTerminal(RUN_ID, ORG_ID, 3_000);
       await jest.advanceTimersByTimeAsync(3_000);
       await expect(p).resolves.toEqual<TerminalOutcome>({ state: 'timeout' });
@@ -298,5 +319,56 @@ describe('RunTerminalWaiter', () => {
     const outcome = await waiter.waitForTerminal(RUN_ID, ORG_ID, 30_000);
     expect(outcome).toEqual<TerminalOutcome>({ state: 'terminal', status, result: null, error: null });
     expect(factory).not.toHaveBeenCalled();
+  });
+
+  // -------------------------------------------------------------------------
+  // Redis-outage regression (review finding #2): a connection created with
+  // `maxRetriesPerRequest: null` + ioredis's default forever retry strategy +
+  // the offline command queue means `unsubscribe`/`quit` NEVER settle while
+  // Redis is unreachable — if `finally` awaits them, `waitForTerminal` never
+  // returns even after its own deadline fired, and every MCP `tools/call`
+  // hangs forever. These tests simulate that "never settles" Redis and prove
+  // the wait still resolves at the deadline via `disconnect()` (synchronous
+  // socket teardown — no round trip, so it can't hang, and it stops ioredis's
+  // retry loop).
+  // -------------------------------------------------------------------------
+
+  it('does not hang past the deadline when unsubscribe/quit never resolve (Redis unreachable) — teardown uses disconnect(), not awaited unsubscribe/quit', async () => {
+    fakeRedis.unsubscribe.mockReturnValue(new Promise(() => {})); // never settles
+    fakeRedis.quit.mockReturnValue(new Promise(() => {})); // never settles
+    qb.getOne.mockResolvedValue({ status: RunStatusENUM.RUNNING, result: null, error: null }); // never terminal
+
+    const p = waiter.waitForTerminal(RUN_ID, ORG_ID, 5_000);
+    // Never `await p` directly here — on the pre-fix code this promise never
+    // settles, and awaiting it would hang the test itself. Track settlement
+    // via a side-channel flag instead.
+    const tracker = trackSettled(p);
+
+    await jest.advanceTimersByTimeAsync(5_000); // fire the deadline
+    await flushMicrotasks();
+
+    expect(tracker.settled()).toBe(true); // the key regression check: NOT stuck in `finally`
+    await expect(p).resolves.toEqual<TerminalOutcome>({ state: 'timeout' });
+    expect(fakeRedis.disconnect).toHaveBeenCalled();
+    // Locks in the fix: teardown no longer awaits these at all.
+    expect(fakeRedis.unsubscribe).not.toHaveBeenCalled();
+    expect(fakeRedis.quit).not.toHaveBeenCalled();
+  });
+
+  it('cleans up via disconnect() even when subscribe() itself never resolves (connection never established)', async () => {
+    fakeRedis.subscribe.mockReturnValue(new Promise(() => {})); // simulates an offline-queued SUBSCRIBE that never settles
+    qb.getOne.mockResolvedValue({ status: RunStatusENUM.RUNNING, result: null, error: null }); // never terminal
+
+    const p = waiter.waitForTerminal(RUN_ID, ORG_ID, 3_000);
+    const tracker = trackSettled(p);
+
+    await jest.advanceTimersByTimeAsync(3_000); // fire the deadline
+    await flushMicrotasks();
+
+    expect(tracker.settled()).toBe(true);
+    await expect(p).resolves.toEqual<TerminalOutcome>({ state: 'timeout' });
+    // No leaked retry loop: disconnect() runs in `finally` regardless of
+    // whether the initial SUBSCRIBE ever established.
+    expect(fakeRedis.disconnect).toHaveBeenCalled();
   });
 });

@@ -6,8 +6,15 @@ import { RunStatusENUM } from '@kineticflux/shared-dto/enums/flowRun.enum';
 import { runEventsChannel } from '@kineticflux/shared-dto/run-events/keys';
 import { MCP_SUBSCRIBE_REDIS_FACTORY, type McpSubscribeRedisFactory } from '../redis/mcpSubscribe.provider.js';
 
-/** Statuses that end a run's lifecycle — nothing more will be written. */
-const TERMINAL_STATUSES: ReadonlySet<RunStatusENUM> = new Set<RunStatusENUM>([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED]);
+/**
+ * Statuses that end a run's lifecycle — nothing more will be written.
+ * shared-dto does not export a consolidated terminal-status set (checked
+ * `node_modules/@kineticflux/shared-dto/src/shared/enums/flowRun.enum.ts` —
+ * it only exports the bare `RunStatusENUM`), so this is the single shared
+ * local declaration; `mcpServerDispatch.service.ts` imports it from here
+ * rather than hand-declaring its own copy.
+ */
+export const TERMINAL_STATUSES: ReadonlySet<RunStatusENUM> = new Set<RunStatusENUM>([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED]);
 
 /**
  * Outcome of a wait. `result`/`error` are the raw `FlowRun.result` (jsonb) and
@@ -40,9 +47,20 @@ const POLL_INTERVAL_MS = 2_000;
  *    observed.
  *  - Returns the first terminal DB read, or `{state:'timeout'}` at `timeoutMs`.
  *  - A `finally` ALWAYS removes the listener, clears every timer, and
- *    unsubscribes + `quit()`s the dedicated connection — on every exit path
- *    (immediate return excepted, since it never subscribed), including when a
- *    read throws.
+ *    `disconnect()`s the dedicated connection — on every exit path (immediate
+ *    return excepted, since it never subscribed), including when a read
+ *    throws. Teardown deliberately does NOT await `unsubscribe`/`quit`: with
+ *    `maxRetriesPerRequest: null` + ioredis's default forever retry strategy
+ *    + the offline command queue (`mcpSubscribe.provider.ts`), those commands
+ *    never settle while Redis is unreachable, which would hang this
+ *    `finally` — and therefore every MCP `tools/call` request — forever, even
+ *    past `timeoutMs`. `disconnect()` is synchronous local socket teardown:
+ *    no round trip, so it can't hang; it also sets ioredis's
+ *    `manuallyClosing` flag (skips the reconnect loop) and flushes any
+ *    still-pending offline-queued command (e.g. a SUBSCRIBE issued while
+ *    disconnected) with a rejection that the fire-and-forget `.catch()` below
+ *    already swallows — so a connection that never established is cleaned up
+ *    exactly the same way as one that did.
  *
  * The lookup is org-scoped (`flowRunId` + `organizationId`) exactly like every
  * other by-run read in svc (see `runInspector.service.ts`): `flow_runs` is a
@@ -179,18 +197,17 @@ export class RunTerminalWaiter {
       if (firstPoll) clearTimeout(firstPoll);
       if (poll) clearInterval(poll);
       if (deadline) clearTimeout(deadline);
-      // Best-effort teardown of the dedicated connection; never let a cleanup
-      // error mask the real outcome/timeout/read-error.
-      try {
-        await sub.unsubscribe(channel);
-      } catch {
-        /* ignore */
-      }
-      try {
-        await sub.quit();
-      } catch {
-        /* ignore */
-      }
+      // Teardown must NEVER block the wait result. `unsubscribe`/`quit` are
+      // regular commands: with `maxRetriesPerRequest: null` + ioredis's
+      // default forever retry strategy + the offline command queue, an
+      // unreachable Redis means those NEVER settle — an awaited
+      // `unsubscribe`/`quit` here would hang this `finally` (and thus every
+      // MCP `tools/call` request) forever, even though the wait itself
+      // already resolved/timed out. `disconnect()` is synchronous, local
+      // socket teardown — no round trip, so it cannot hang — and it stops
+      // the retry loop (`manuallyClosing`) regardless of whether the
+      // connection ever finished establishing.
+      sub.disconnect();
     }
   }
 }
