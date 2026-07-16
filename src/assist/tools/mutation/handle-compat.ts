@@ -1,5 +1,5 @@
 import { InputTypeENUM } from '@kineticflux/shared-dto';
-import { effectiveAcceptsForNonHandleInput } from '../../../flows/services/handle-accepts.js';
+import { effectiveAcceptsForNonHandleInput, wireTypeSatisfies } from '../../../flows/services/handle-accepts.js';
 
 export interface ManifestOutputForHandle {
   name: string;
@@ -90,7 +90,7 @@ export function validateHandleConnection(manifests: ManifestForHandleCheck[], so
       );
     }
 
-    if (sourceType && !accepts.includes(sourceType)) {
+    if (sourceType && !wireTypeSatisfies(sourceType, accepts)) {
       const acceptsStr = accepts.join(', ');
       if (sourceType === 'json' && accepts.includes('file')) {
         throw new Error(

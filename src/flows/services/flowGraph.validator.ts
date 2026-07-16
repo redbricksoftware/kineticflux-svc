@@ -8,7 +8,7 @@ import { plainToInstance } from 'class-transformer';
 import { validateSync, type ValidationError as ClassValidationError } from 'class-validator';
 import { EntityManager, In } from 'typeorm';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
-import { effectiveAcceptsForNonHandleInput } from './handle-accepts.js';
+import { effectiveAcceptsForNonHandleInput, wireTypeSatisfies } from './handle-accepts.js';
 
 @Injectable()
 export class FlowGraphValidator {
@@ -751,7 +751,7 @@ function validateEdges(graph: FlowGraph, componentNodeIds: ReadonlySet<string>, 
       accepts = effectiveAcceptsForNonHandleInput(resolvedInp.type);
     }
 
-    if (!accepts.includes(sourceHandleType)) {
+    if (!wireTypeSatisfies(sourceHandleType, accepts)) {
       errors.push({
         code: 'HANDLE_TYPE_MISMATCH',
         edgeId: edge.id,

@@ -45,4 +45,15 @@ describe('validateHandleConnection', () => {
   it('passes a json wire into the data-mapper source HANDLE input', () => {
     expect(() => validateHandleConnection(manifests, 'src.comp', 'out', 'core.data-mapper', 'source')).not.toThrow();
   });
+
+  // W5 scalar⊂json: schema-derived scalar outputs stay wirable into
+  // json-accepting HANDLE inputs (and gain INTEGER/BOOLEAN wirability).
+  it('passes a number wire into a json-accepting HANDLE input (scalar⊂json)', () => {
+    const withNumber: ManifestForHandleCheck[] = [...manifests, { componentId: 'num.comp', inputs: [], outputs: [{ name: 'count', type: 'DATA', handleType: 'number' }] }];
+    expect(() => validateHandleConnection(withNumber, 'num.comp', 'count', 'core.data-mapper', 'source')).not.toThrow();
+  });
+  it('still rejects a runtime-handle wire into a json-accepting input (file ⊄ json)', () => {
+    const withFile: ManifestForHandleCheck[] = [...manifests, { componentId: 'file.comp', inputs: [], outputs: [{ name: 'file', type: 'HANDLE', handleType: 'file' }] }];
+    expect(() => validateHandleConnection(withFile, 'file.comp', 'file', 'core.data-mapper', 'source')).toThrow(/handle-type mismatch/);
+  });
 });

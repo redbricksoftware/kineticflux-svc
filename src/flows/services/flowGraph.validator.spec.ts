@@ -635,6 +635,48 @@ describe('FlowGraphValidator — edges (component-only)', () => {
   });
 });
 
+describe('FlowGraphValidator — scalar wire types (audit W5)', () => {
+  // A producer with a schema-derived 'number' DATA output (runner manifestOf
+  // types z.number() outputs) and consumers covering INTEGER + json-HANDLE.
+  const NUMBER_PRODUCER: ComponentManifestDTO = {
+    ...PRODUCER,
+    componentId: 'test.num_producer',
+    name: 'num_producer',
+    outputs: [{ type: 'DATA', name: 'count', displayName: 'Count', handleType: 'number' }],
+  };
+  const JSON_HANDLE_CONSUMER: ComponentManifestDTO = {
+    ...PRODUCER,
+    componentId: 'test.json_handle',
+    name: 'json_handle',
+    inputs: [{ type: InputTypeENUM.HANDLE, name: 'source', displayName: 'Source', accepts: 'json' }],
+    outputs: [],
+  };
+  const v = new FlowGraphValidator([...MANIFESTS, NUMBER_PRODUCER, JSON_HANDLE_CONSUMER]);
+
+  it('accepts number → INTEGER input (the W5 payoff)', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('p', 'test.num_producer'), node('c', 'test.full', { sReq: 'ok' })];
+    g.edges = [{ id: 'e', source: 'p', target: 'c', sourceHandle: 'count', targetHandle: 'it' }];
+    expect(await v.validate(g, ORG, buildEntityManager([]))).toEqual([]);
+  });
+
+  it('accepts number → json-accepting HANDLE input (scalar⊂json, no regression)', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('p', 'test.num_producer'), node('c', 'test.json_handle')];
+    g.edges = [{ id: 'e', source: 'p', target: 'c', sourceHandle: 'count', targetHandle: 'source' }];
+    expect(await v.validate(g, ORG, buildEntityManager([]))).toEqual([]);
+  });
+
+  it('still rejects a non-scalar handle type into a json-accepting HANDLE input', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('p', 'test.producer'), node('c', 'test.json_handle')];
+    g.edges = [{ id: 'e', source: 'p', target: 'c', sourceHandle: 'out', targetHandle: 'source' }];
+    expect(await v.validate(g, ORG, buildEntityManager([]))).toContainEqual(
+      expect.objectContaining({ code: 'HANDLE_TYPE_MISMATCH', sourceHandleType: 'X' }),
+    );
+  });
+});
+
 describe('FlowGraphValidator — error edges (__error__ / RunError, audit W1+W2)', () => {
   // Mirrors what ComponentsModule's ManifestsProvider now serves: every ACTION
   // manifest carries the executor-injected __error__ port. The fixtures declare

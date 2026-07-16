@@ -25,6 +25,28 @@ import { InputTypeENUM } from '@kineticflux/shared-dto';
  * Mirrors web/src/pages/FlowsCanvasPage/handle-compat.ts — keep the two in sync
  * (separate package, cannot share the symbol directly).
  */
+/**
+ * Wire types that are plain JSON scalar values. An input that accepts 'json'
+ * (meaning: any JSON value) also accepts these — schema-derived scalar outputs
+ * (runner manifestOf types `z.number()` DATA outputs as 'number', wiring audit
+ * 2026-07-16 W5) must stay wirable into json-accepting HANDLE inputs (filter,
+ * data-mapper, merge…). Runtime handle types (LlmClient, Tool[], RunError,
+ * file…) are deliberately NOT json-subtypes.
+ * Mirrors web/src/pages/FlowsCanvasPage/handle-compat.ts — keep in sync.
+ */
+const JSON_SCALAR_TYPES: ReadonlySet<string> = new Set(['string', 'number', 'boolean']);
+
+/**
+ * True when an output of wire type `sourceType` may feed an input whose
+ * effective accepts list is `accepts`: exact membership, or the scalar⊂json
+ * rule above. Use this everywhere instead of raw `accepts.includes(...)` —
+ * imported by BOTH the persist validator (validateEdges) and the assist
+ * mutation tools so they can never disagree.
+ */
+export function wireTypeSatisfies(sourceType: string, accepts: readonly string[]): boolean {
+  return accepts.includes(sourceType) || (accepts.includes('json') && JSON_SCALAR_TYPES.has(sourceType));
+}
+
 export function effectiveAcceptsForNonHandleInput(inputType: InputTypeENUM | string): string[] {
   // inputType is intentionally InputTypeENUM | string (callers may pass a raw wire
   // value); the switch below compares by string value regardless, so this cast is
