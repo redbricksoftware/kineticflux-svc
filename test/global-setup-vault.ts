@@ -11,13 +11,53 @@
  * without Docker. The three orgVault suites will detect this and call
  * `describe.skip` cleanly.
  */
+import pg from 'pg';
 import { startVault, type VaultHandle } from './helpers/vaultTestcontainer.js';
 
 declare global {
   var __KF_VAULT_HANDLE: VaultHandle | undefined;
 }
 
+/**
+ * Pre-create the per-jest-worker test databases (`<base>_w1.._w4`) for the
+ * parallel e2e tier (TRTO Task C). Runs in jest's MAIN process BEFORE any
+ * setupFile, so `process.env.DB_NAME` here is still the un-suffixed base — the
+ * worker suffix is applied later, per worker, in setup-env-vars.ts.
+ *
+ * Drop-and-recreate every run = a deterministic clean slate; app.module.ts's
+ * `migrationsRun: true` rebuilds the schema on each worker's first AppModule
+ * boot. Connects to the admin `postgres` database using the exact DB_* env
+ * defaults app.module.ts reads (DB_HOST/DB_PORT/DB_USER/DB_PASSWORD). Four DBs
+ * cover jest-e2e.json's `maxWorkers: 4`; the serial residual pass uses `_w1`.
+ */
+async function createWorkerDatabases(): Promise<void> {
+  const base = process.env.DB_NAME ?? 'kineticflux_svc_test';
+  const admin = new pg.Client({
+    host: process.env.DB_HOST ?? 'localhost',
+    port: Number(process.env.DB_PORT ?? 5432),
+    user: process.env.DB_USER ?? 'postgres',
+    password: process.env.DB_PASSWORD ?? 'postgres',
+    database: 'postgres',
+  });
+  await admin.connect();
+  try {
+    for (let w = 1; w <= 4; w++) {
+      const name = `${base}_w${w}`;
+      // FORCE terminates any lingering connections (e.g. a pool a prior run
+      // failed to drain) so the DROP can't hang. Requires Postgres 13+.
+      await admin.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+      await admin.query(`CREATE DATABASE "${name}"`);
+    }
+    console.log(`[e2e-dbs] (re)created ${base}_w1..${base}_w4`);
+  } finally {
+    await admin.end();
+  }
+}
+
 export default async function setup(): Promise<void> {
+  // Worker DBs first — needed even when Vault is skipped (KF_E2E_VAULT=skip).
+  await createWorkerDatabases();
+
   if (process.env.KF_E2E_VAULT === 'skip') {
     // Explicit skip — leave env vars unset so suites short-circuit cleanly.
 

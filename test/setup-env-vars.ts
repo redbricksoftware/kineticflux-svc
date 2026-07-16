@@ -17,6 +17,32 @@
 // time this module evaluates.
 import './helpers/assertTestDb.js';
 
+// ---------------------------------------------------------------------------
+// Per-worker isolation (parallel e2e — TRTO Task C). assertTestDb (imported
+// above) has just validated/defaulted the BASE test DB name; each jest worker
+// now gets its OWN database + its own run-events Redis namespace + its own
+// BullMQ queue prefix, so the e2e suites can run at maxWorkers > 1 without
+// sharing DB rows / Redis streams / queue keys (the shared-state contention that
+// forced maxWorkers:1). test/global-setup-vault.ts pre-creates the _w1.._w4
+// databases before any worker boots; app.module.ts's migrationsRun:true migrates
+// each on the worker's first AppModule boot. JEST_WORKER_ID is always set (it is
+// '1' even at maxWorkers:1).
+const kfWorker = process.env.JEST_WORKER_ID;
+if (kfWorker) {
+  process.env.DB_NAME = `${process.env.DB_NAME}_w${kfWorker}`;
+  process.env.DB_READ_NAME = process.env.DB_NAME;
+}
+// BullMQ queue prefix: env-gated + prod-inert. app.module.ts only sets a BullMQ
+// `prefix` when BULL_QUEUE_PREFIX is present, so dev/prod (env absent) keep
+// BullMQ's default `bull` and runtime behavior is byte-identical. SUPPRESSED
+// under KF_E2E_SERIAL=1 (the serial residual pass in test/jest-e2e-serial.json):
+// those two suites spawn a REAL runner CLI worker, which uses BullMQ's default
+// `bull` prefix (runner/src/worker/worker-cli.ts registers Queue/Worker with no
+// prefix) — svc must match it, so serial keeps the default.
+if (process.env.KF_E2E_SERIAL !== '1') {
+  process.env.BULL_QUEUE_PREFIX ??= `bull:w${kfWorker ?? '1'}`;
+}
+
 process.env.JWT_ACCESS_SECRET ??= 'e2e-access-secret-with-enough-entropy-for-prod-check';
 process.env.JWT_REFRESH_SECRET ??= 'e2e-refresh-secret-with-enough-entropy-for-prod-check';
 process.env.REDIS_URL ??= 'redis://localhost:6379';
@@ -36,9 +62,12 @@ process.env.PRO_SERVICE_WEBHOOK_KEY ??= 'a'.repeat(64);
 // namespace. Without this, a running dev svc instance would race the test
 // consumer for events on the shared `kf:run-events` stream, causing events to be
 // delivered to the wrong consumer and test assertions to time out.
-process.env.RUN_EVENTS_STREAM_KEY ??= 'kf:run-events:e2e-test';
-process.env.RUN_EVENTS_CONSUMER_GROUP ??= 'vertex-results-persistence:e2e-test';
-process.env.RUN_EVENTS_DLQ_STREAM_KEY ??= 'kf:run-events:dlq:e2e-test';
+// Per-worker suffix (`:w<id>`) so parallel workers never share a stream, a
+// consumer group, or a DLQ — a leaked usage entry or a lingering consumer in one
+// worker cannot steal another worker's cost events.
+process.env.RUN_EVENTS_STREAM_KEY ??= `kf:run-events:e2e-test:w${process.env.JEST_WORKER_ID ?? '1'}`;
+process.env.RUN_EVENTS_CONSUMER_GROUP ??= `vertex-results-persistence:e2e-test:w${process.env.JEST_WORKER_ID ?? '1'}`;
+process.env.RUN_EVENTS_DLQ_STREAM_KEY ??= `kf:run-events:dlq:e2e-test:w${process.env.JEST_WORKER_ID ?? '1'}`;
 // Run-events metering consumer subsystem OFF by default for every suite that
 // boots AppModule. Most e2e/int suites are route/HTTP tests that never assert
 // metering; with the read loop + reconciler live, a cross-suite-leaked usage

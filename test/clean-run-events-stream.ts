@@ -58,8 +58,11 @@ beforeAll(async () => {
     // those outlive its suite and, picked up by a later suite's always-on
     // UsageRetryProcessor worker, POST to a nock-disabled token-svc → NetConnect.
     // The consumer read loop + reconciler are gated off per-suite, but the
-    // processor worker is not, so clear its backlog here (default 'bull' prefix).
-    const bullKeys = await redis.keys('bull:usage-retry:*');
+    // processor worker is not, so clear its backlog here. Honors the per-worker
+    // BullMQ prefix (TRTO Task C: `bull:w<id>` in parallel e2e; default `bull`
+    // in the serial residual / when BULL_QUEUE_PREFIX is unset).
+    const bullPrefix = process.env.BULL_QUEUE_PREFIX ?? 'bull';
+    const bullKeys = await redis.keys(`${bullPrefix}:usage-retry:*`);
     if (bullKeys.length > 0) await redis.del(...bullKeys);
   } catch {
     /* best-effort */

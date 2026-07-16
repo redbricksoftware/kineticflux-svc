@@ -18,6 +18,10 @@ const dbName = (process.env.DB_NAME ??= 'kineticflux_svc_test');
 process.env.DB_READ_NAME ??= dbName;
 process.env.NODE_ENV ??= 'test';
 
-if (!dbName.endsWith('_test')) {
-  throw new Error(`[assertTestDb] Refusing to run real-DB tests against non-test database "${dbName}" ` + `(would migrate/wipe its data). Run via "npm run test:e2e" / "npm run test:int", ` + `or set DB_NAME to a *_test database.`);
+// Accept the base `*_test` name AND the per-worker `*_test_wN` suffix that
+// setup-env-vars.ts appends for parallel e2e (TRTO Task C). This guard runs
+// BEFORE the suffix is applied in the normal path, but stays robust to a direct
+// `jest --config …` that inherits an already-suffixed DB_NAME.
+if (!/_test(_w\d+)?$/.test(dbName)) {
+  throw new Error(`[assertTestDb] Refusing to run real-DB tests against non-test database "${dbName}" ` + `(would migrate/wipe its data). Run via "npm run test:e2e" / "npm run test:int", ` + `or set DB_NAME to a *_test (or *_test_wN) database.`);
 }

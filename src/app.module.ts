@@ -192,6 +192,13 @@ function poolMin(raw: string | undefined, fallback: number): number {
           // BullMQ requires this when sharing a connection across producers.
           maxRetriesPerRequest: null,
         },
+        // Test-only BullMQ key namespace (TRTO Task C). Absent in dev/prod, so
+        // the `prefix` key is omitted entirely and BullMQ falls back to its
+        // default `bull` — runtime behavior is byte-identical. The parallel-e2e
+        // harness (test/setup-env-vars.ts) sets `bull:w<jestWorkerId>` so
+        // concurrent workers never cross-consume each other's jobs; @nestjs/bullmq
+        // propagates this shared-root prefix to every registerQueue().
+        ...(process.env.BULL_QUEUE_PREFIX ? { prefix: process.env.BULL_QUEUE_PREFIX } : {}),
       }),
     }),
     BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }, { name: 'usage-retry' }),
