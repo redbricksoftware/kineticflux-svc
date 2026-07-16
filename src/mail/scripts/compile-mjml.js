@@ -19,7 +19,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import mjml from 'mjml';
+// mjml v5 renamed/exposes the compiler as `mjml2html` (still the default export)
+// and it is now ASYNC — it returns a Promise<{ html, errors }> rather than the
+// synchronous `{ html, errors }` object v4 returned. See the `await` below.
+import mjml2html from 'mjml';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MJML_DIR = path.join(__dirname, '..', 'mjml');
@@ -62,10 +65,18 @@ for (const file of mjmlFiles) {
 
     mjmlContent = encodeHandlebarsBlocks(mjmlContent);
 
-    const result = mjml(mjmlContent, {
+    // mjml v5 changes vs v4, both handled here:
+    //  - mjml2html is async → await the Promise (v4 returned the object directly).
+    //  - `ignoreIncludes` now DEFAULTS to `true` (it defaulted to `false` in v4),
+    //    so <mj-include> partials (header/footer) would silently drop unless we
+    //    opt back in. `filePath` keeps the include allowlist rooted at the
+    //    template's own directory, so ./partials/*.mjml resolve without an
+    //    explicit `includePath`.
+    const result = await mjml2html(mjmlContent, {
       filePath: inputPath,
       minify: false,
       validationLevel: 'soft',
+      ignoreIncludes: false,
     });
 
     if (result.errors && result.errors.length > 0) {
