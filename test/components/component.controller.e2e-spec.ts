@@ -70,6 +70,18 @@ describe('GET /organizations/:orgId/components (e2e)', () => {
     expect(res.headers['cache-control']).toBe('private, max-age=300');
   });
 
+  it('serves error-port-augmented manifests: every ACTION carries __error__ (W1)', async () => {
+    const res = await request(httpServer(app)).get(`/organizations/${orgA.org.organizationId}/components`).set('Authorization', `Bearer ${userReadA.accessToken}`).expect(200);
+    const body = jsonBody<ComponentManifestDTO[]>(res);
+    const actions = body.filter((m) => m.kind === 'ACTION');
+    expect(actions.length).toBeGreaterThan(0);
+    const missing = actions.filter((m) => !m.outputs.some((o) => o.type === 'HANDLE' && o.errorPort === true));
+    expect(missing.map((m) => m.componentId)).toEqual([]);
+    // TRIGGER/TERMINATOR manifests must NOT gain one.
+    const nonActions = body.filter((m) => m.kind !== 'ACTION');
+    expect(nonActions.some((m) => m.outputs.some((o) => o.type === 'HANDLE' && o.errorPort === true))).toBe(false);
+  });
+
   it('returns identical body across two different orgs', async () => {
     const r1 = await request(httpServer(app)).get(`/organizations/${orgA.org.organizationId}/components`).set('Authorization', `Bearer ${userReadA.accessToken}`).expect(200);
     const r2 = await request(httpServer(app)).get(`/organizations/${orgB.org.organizationId}/components`).set('Authorization', `Bearer ${userReadB.accessToken}`).expect(200);

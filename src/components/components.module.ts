@@ -1,5 +1,5 @@
 import { Module } from '@nestjs/common';
-import { ALL_MANIFESTS, CORE_COMPONENTS } from '@kineticflux/runner';
+import { ALL_MANIFESTS, CORE_COMPONENTS, augmentAllManifestsWithErrorPort } from '@kineticflux/runner';
 import { AuthModule } from '../auth/auth.module.js';
 import { ConnectorsModule } from '../connectors/connectors.module.js';
 import { ConnectorInstanceInternalService } from '../connectors/internal/connectorInstanceInternal.service.js';
@@ -10,9 +10,15 @@ import { COMPONENT_MANIFESTS_TOKEN, COMPONENT_CLASS_REGISTRY_TOKEN } from './com
 
 export { COMPONENT_MANIFESTS_TOKEN, COMPONENT_CLASS_REGISTRY_TOKEN } from './component.constants.js';
 
+// Error-port augmentation happens HERE — the one spot that feeds the served
+// catalog (web canvas), FlowGraphValidator, Assist, and component-drift — so
+// every ACTION manifest carries the same `__error__` output the executor
+// injects at run time (spec 2026-05-24). Without this the error channel was
+// authoring-dead: no red handle rendered and validateEdges 422'd any error
+// edge as UNKNOWN_OUTPUT_HANDLE (wiring audit 2026-07-16, W1).
 const ManifestsProvider = {
   provide: COMPONENT_MANIFESTS_TOKEN,
-  useValue: ALL_MANIFESTS,
+  useValue: augmentAllManifestsWithErrorPort(ALL_MANIFESTS),
 };
 
 const ClassRegistryProvider = {

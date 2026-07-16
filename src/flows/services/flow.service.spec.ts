@@ -19,6 +19,7 @@ jestEsm.unstable_mockModule('@kineticflux/runner', () => ({
       inputs: [{ name: 'apiKey', type: 'SECRET' }],
     },
   ],
+  augmentAllManifestsWithErrorPort: (m: ReadonlyArray<unknown>) => m,
 }));
 
 const { FlowService } = await import('./flow.service.js');
@@ -307,16 +308,13 @@ describe('FlowService.create — community install counter', () => {
     const { sut, installQb, templateRepo, events } = build(flow);
     templateRepo.findOne.mockResolvedValue({ templateId: TEMPLATE_ID }); // LIVE community row
     // claim insert → fresh row (identifiers non-empty); then counter update.
-    installQb.execute
-      .mockResolvedValueOnce({ identifiers: [{ installId: 'inst-1' }] })
-      .mockResolvedValueOnce({ affected: 1 });
+    installQb.execute.mockResolvedValueOnce({ identifiers: [{ installId: 'inst-1' }] }).mockResolvedValueOnce({ affected: 1 });
 
     await sut.create(ORG, { name: 'Test', basedOnTemplateId: TEMPLATE_ID }, ACTOR);
 
     // LIVE-community gate ran with the scope+reviewStatus predicate.
-    expect(templateRepo.findOne).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ templateId: TEMPLATE_ID, scope: 'COMMUNITY', reviewStatus: 'LIVE' }) }),
-    );
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
+    expect(templateRepo.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ templateId: TEMPLATE_ID, scope: 'COMMUNITY', reviewStatus: 'LIVE' }) }) as unknown);
     // per-org claim + counter increment both issued.
     expect(installQb.orIgnore).toHaveBeenCalled();
     expect(installQb.update).toHaveBeenCalledWith(Template);

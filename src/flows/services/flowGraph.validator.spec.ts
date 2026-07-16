@@ -1,5 +1,6 @@
 jest.mock('@kineticflux/runner', () => ({
   ALL_MANIFESTS: [],
+  augmentAllManifestsWithErrorPort: (m: ReadonlyArray<unknown>) => m,
 }));
 
 import { EntityManager, FindOperator } from 'typeorm';
@@ -629,7 +630,60 @@ describe('FlowGraphValidator — edges (component-only)', () => {
       code: 'HANDLE_TYPE_MISMATCH',
       edgeId: 'e',
       sourceHandleType: 'X',
-      targetAccepts: ['string', 'json', 'number', 'boolean'],
+      targetAccepts: ['string', 'json', 'number', 'boolean', 'RunError'],
+    });
+  });
+});
+
+describe('FlowGraphValidator — error edges (__error__ / RunError, audit W1+W2)', () => {
+  // Mirrors what ComponentsModule's ManifestsProvider now serves: every ACTION
+  // manifest carries the executor-injected __error__ port. The fixtures declare
+  // it explicitly (the augmentation itself is runner-tested).
+  const ERROR_PRODUCER: ComponentManifestDTO = {
+    ...PRODUCER,
+    componentId: 'test.err_producer',
+    name: 'err_producer',
+    outputs: [...PRODUCER.outputs, { type: 'HANDLE', name: '__error__', displayName: 'Error', handleType: 'RunError', errorPort: true }],
+  };
+  const ERROR_HANDLER: ComponentManifestDTO = {
+    ...PRODUCER,
+    componentId: 'test.err_handler',
+    name: 'err_handler',
+    inputs: [{ type: InputTypeENUM.HANDLE, name: 'caughtError', displayName: 'Caught Error', accepts: 'RunError' }],
+    outputs: [],
+  };
+  const v = new FlowGraphValidator([...MANIFESTS, ERROR_PRODUCER, ERROR_HANDLER]);
+
+  it('accepts __error__ → error-handler caughtError (RunError HANDLE input)', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('p', 'test.err_producer'), node('h', 'test.err_handler')];
+    g.edges = [{ id: 'e', source: 'p', target: 'h', sourceHandle: '__error__', targetHandle: 'caughtError' }];
+    expect(await v.validate(g, ORG, buildEntityManager([]))).toEqual([]);
+  });
+
+  it('accepts __error__ → STRING input (RunError is stringifiable, W2 parity with web)', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('p', 'test.err_producer'), node('c', 'test.full', { sReq: 'ok' })];
+    g.edges = [{ id: 'e', source: 'p', target: 'c', sourceHandle: '__error__', targetHandle: 'sReq' }];
+    expect(await v.validate(g, ORG, buildEntityManager([]))).toEqual([]);
+  });
+
+  it('accepts __error__ → DATA input (W2 parity with web)', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('p', 'test.err_producer'), node('c', 'test.full', { sReq: 'ok' })];
+    g.edges = [{ id: 'e', source: 'p', target: 'c', sourceHandle: '__error__', targetHandle: 'dt' }];
+    expect(await v.validate(g, ORG, buildEntityManager([]))).toEqual([]);
+  });
+
+  it('still rejects __error__ → INTEGER input (RunError not coercible to a number)', async () => {
+    const g = emptyGraph();
+    g.nodes = [node('p', 'test.err_producer'), node('c', 'test.full', { sReq: 'ok' })];
+    g.edges = [{ id: 'e', source: 'p', target: 'c', sourceHandle: '__error__', targetHandle: 'it' }];
+    expect(await v.validate(g, ORG, buildEntityManager([]))).toContainEqual({
+      code: 'HANDLE_TYPE_MISMATCH',
+      edgeId: 'e',
+      sourceHandleType: 'RunError',
+      targetAccepts: ['number', 'string'],
     });
   });
 });

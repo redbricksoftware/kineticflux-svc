@@ -22,7 +22,7 @@ import { InputTypeENUM } from '@kineticflux/shared-dto';
  * handled separately by the callers (they are non-wirable for a different
  * reason). HANDLE inputs use their own declared `accepts` and never call this.
  *
- * Mirrors web/src/pages/FlowsCanvasPage/canvasHelpers.ts — keep the two in sync
+ * Mirrors web/src/pages/FlowsCanvasPage/handle-compat.ts — keep the two in sync
  * (separate package, cannot share the symbol directly).
  */
 export function effectiveAcceptsForNonHandleInput(inputType: InputTypeENUM | string): string[] {
@@ -30,9 +30,14 @@ export function effectiveAcceptsForNonHandleInput(inputType: InputTypeENUM | str
   // value); the switch below compares by string value regardless, so this cast is
   // a type-only widening — not a behavior change — to satisfy strict enum-comparison.
   switch (inputType as InputTypeENUM) {
+    // 'RunError' on STRING/MULTILINE/DATA matches web handle-compat.ts and the
+    // error-edge spec (2026-05-24): an error payload is wirable into any
+    // stringifiable sink (e.g. a Slack message text), not just error-handler's
+    // typed HANDLE input. Before this the two tables had drifted — canvas
+    // allowed the wire, save 422'd HANDLE_TYPE_MISMATCH (audit W2).
     case InputTypeENUM.STRING:
     case InputTypeENUM.MULTILINE_STRING:
-      return ['string', 'json', 'number', 'boolean'];
+      return ['string', 'json', 'number', 'boolean', 'RunError'];
     case InputTypeENUM.INTEGER:
       return ['number', 'string'];
     case InputTypeENUM.BOOLEAN:
@@ -41,7 +46,7 @@ export function effectiveAcceptsForNonHandleInput(inputType: InputTypeENUM | str
     case InputTypeENUM.MULTISELECT:
       return ['string', 'json'];
     case InputTypeENUM.DATA:
-      return ['json', 'string', 'number', 'boolean'];
+      return ['json', 'string', 'number', 'boolean', 'RunError'];
     default:
       return [];
   }

@@ -109,6 +109,7 @@ jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
 // flows/services/flow.service.spec.ts.)
 jestEsm.unstable_mockModule('@kineticflux/runner', () => ({
   ALL_MANIFESTS: [],
+  augmentAllManifestsWithErrorPort: (m: ReadonlyArray<unknown>) => m,
 }));
 
 // Import the real registry BEFORE registering the mock so jest hasn't yet
@@ -2290,9 +2291,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
     const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
     // toEqual (not toContain) proves the copy is the human message, not the
     // old raw-enum template ("BILLING cap reached — assistant paused.").
-    expect(assistantMsg?.blocks).toEqual([
-      { kind: 'error', code: 'BUDGET_EXCEEDED', message: 'Subscription inactive — billing period ended — assistant paused.' },
-    ]);
+    expect(assistantMsg?.blocks).toEqual([{ kind: 'error', code: 'BUDGET_EXCEEDED', message: 'Subscription inactive — billing period ended — assistant paused.' }]);
   });
 
   it('(b) warningTriggered:true → exactly one warning event then proceeds', async () => {

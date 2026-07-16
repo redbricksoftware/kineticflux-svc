@@ -382,6 +382,51 @@ describe('Flows CRUD (e2e)', () => {
   });
 
   // ---------------------------------------------------------------------------
+  // 6b. Error-edge wiring (audit W1+W2): the served/validated manifests carry
+  // the executor-injected __error__ port, so an error edge SAVES cleanly.
+  // ---------------------------------------------------------------------------
+
+  describe('error-edge save (W1+W2)', () => {
+    const errorEdgeGraph = (targetHandle: string) => ({
+      nodes: [
+        { id: 'src', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.http_request' } },
+        { id: 'h', type: 'component', position: { x: 300, y: 0 }, data: { componentId: 'core.error-handler' } },
+      ],
+      edges: [{ id: 'e1', source: 'src', target: 'h', sourceHandle: '__error__', targetHandle }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    });
+
+    it('POST /flows with __error__ → error-handler.caughtError saves (201, not UNKNOWN_OUTPUT_HANDLE)', async () => {
+      await request(httpServer(app))
+        .post(`/organizations/${orgAId}/flows`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .send({ name: 'error-edge-flow', data: errorEdgeGraph('caughtError') })
+        .expect(201);
+    });
+
+    it('POST /flows with __error__ → DATA input saves (RunError stringifiable, W2)', async () => {
+      await request(httpServer(app))
+        .post(`/organizations/${orgAId}/flows`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .send({ name: 'error-edge-into-data-flow', data: errorEdgeGraph('fallbackValue') })
+        .expect(201);
+    });
+
+    it('POST /flows with __error__ → INTEGER input still 422s (HANDLE_TYPE_MISMATCH)', async () => {
+      const graph = errorEdgeGraph('caughtError');
+      // Rewire the error edge into http_request's own INTEGER input on a second node.
+      graph.nodes.push({ id: 'sink', type: 'component', position: { x: 600, y: 0 }, data: { componentId: 'kineticflux.http_request' } });
+      graph.edges = [{ id: 'e1', source: 'src', target: 'sink', sourceHandle: '__error__', targetHandle: 'timeoutSeconds' }];
+      const res = await request(httpServer(app))
+        .post(`/organizations/${orgAId}/flows`)
+        .set('Authorization', `Bearer ${editorA.accessToken}`)
+        .send({ name: 'error-edge-mismatch-flow', data: graph })
+        .expect(422);
+      expect(JSON.stringify(res.body)).toContain('HANDLE_TYPE_MISMATCH');
+    });
+  });
+
+  // ---------------------------------------------------------------------------
   // 7. Event emission
   // ---------------------------------------------------------------------------
 

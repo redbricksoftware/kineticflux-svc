@@ -3,7 +3,7 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
 
 // Mock @kineticflux/runner to avoid ESM transitive resolution issues
-jest.mock('@kineticflux/runner', () => ({ ALL_MANIFESTS: [] }));
+jest.mock('@kineticflux/runner', () => ({ ALL_MANIFESTS: [], augmentAllManifestsWithErrorPort: (m: ReadonlyArray<unknown>) => m }));
 
 import { RunsBulkRerunService } from './runsBulkRerun.service.js';
 import { RunsEnqueueService } from './runsEnqueue.service.js';
@@ -23,12 +23,7 @@ describe('RunsBulkRerunService', () => {
     // Default: rehydrate is a pass-through (inputs were not offloaded).
     mockPayloadOffload.rehydrate.mockImplementation((_org: string, v: unknown) => Promise.resolve(v));
     const module = await Test.createTestingModule({
-      providers: [
-        RunsBulkRerunService,
-        { provide: RunsEnqueueService, useValue: mockEnqueue },
-        { provide: getRepositoryToken(FlowRun, 'read'), useValue: mockRepo },
-        { provide: PayloadOffloadService, useValue: mockPayloadOffload },
-      ],
+      providers: [RunsBulkRerunService, { provide: RunsEnqueueService, useValue: mockEnqueue }, { provide: getRepositoryToken(FlowRun, 'read'), useValue: mockRepo }, { provide: PayloadOffloadService, useValue: mockPayloadOffload }],
     }).compile();
     service = module.get(RunsBulkRerunService);
   });

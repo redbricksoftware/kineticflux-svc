@@ -1,5 +1,5 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
-import { ALL_MANIFESTS } from '@kineticflux/runner';
+import { ALL_MANIFESTS, augmentAllManifestsWithErrorPort } from '@kineticflux/runner';
 import { COMPONENT_NODE_TYPE, type ComponentManifestDTO, type ComponentNodeData, DataMapperConfigDTO, FlowGraph, type InputDefinitionDTO, InputTypeENUM, SecretRef, type SecretRefRow, ValidationError } from '@kineticflux/shared-dto';
 import { parseTemplate } from '@kineticflux/shared-dto/template-expressions/parser';
 import type { RefSegment } from '@kineticflux/shared-dto/template-expressions/grammar';
@@ -19,7 +19,10 @@ export class FlowGraphValidator {
     @Inject(COMPONENT_MANIFESTS_TOKEN)
     manifests?: ReadonlyArray<ComponentManifestDTO>,
   ) {
-    this.manifestById = new Map((manifests ?? ALL_MANIFESTS).map((m) => [m.componentId, m]));
+    // The DI-injected value (ComponentsModule's ManifestsProvider) is already
+    // error-port-augmented; augment the no-DI fallback too so tests that
+    // construct the validator directly validate the same manifests prod does.
+    this.manifestById = new Map((manifests ?? augmentAllManifestsWithErrorPort(ALL_MANIFESTS)).map((m) => [m.componentId, m]));
   }
 
   /**
@@ -683,23 +686,12 @@ function validateEdges(graph: FlowGraph, componentNodeIds: ReadonlySet<string>, 
     // (data.__inputs[].name) — these are dynamic and not in the static manifest.
     const srcComponentId = (srcNode.data as ComponentNodeData).componentId;
     const isDynamicFlowInputSource =
-      !out &&
-      srcComponentId === 'generic.flow_input_trigger' &&
-      !!(srcNode.data as Record<string, unknown>).__inputs &&
-      !!(srcNode.data as { __inputs?: Array<{ name: string }> }).__inputs?.some(
-        (f) => f.name === edge.sourceHandle,
-      );
+      !out && srcComponentId === 'generic.flow_input_trigger' && !!(srcNode.data as Record<string, unknown>).__inputs && !!(srcNode.data as { __inputs?: Array<{ name: string }> }).__inputs?.some((f) => f.name === edge.sourceHandle);
 
     // FlowReturn exposes one target handle per declared output field
     // (data.__fields[].name) — these are dynamic and not in the static manifest.
     const tgtComponentId = (tgtNode.data as ComponentNodeData).componentId;
-    const isDynamicFlowReturnTarget =
-      !inp &&
-      tgtComponentId === 'core.flow_return' &&
-      !!(tgtNode.data as Record<string, unknown>).__fields &&
-      !!(tgtNode.data as { __fields?: Array<{ name: string }> }).__fields?.some(
-        (f) => f.name === edge.targetHandle,
-      );
+    const isDynamicFlowReturnTarget = !inp && tgtComponentId === 'core.flow_return' && !!(tgtNode.data as Record<string, unknown>).__fields && !!(tgtNode.data as { __fields?: Array<{ name: string }> }).__fields?.some((f) => f.name === edge.targetHandle);
 
     if (!out && !isDynamicFlowInputSource) {
       errors.push({
@@ -750,11 +742,7 @@ function validateEdges(graph: FlowGraph, componentNodeIds: ReadonlySet<string>, 
     // gatherInputsForVertex). HANDLE inputs use their declared accepts;
     // non-HANDLE inputs fall back to the per-type table below. SECRET +
     // noHandle are still excluded (handled above).
-    // DataOutputDTO gained an optional handleType in the per-input-handle-
-    // override expansion (shared-dto commit b2941a7). Cast until the local
-    // shared-dto dist is rebuilt + npm-updated in svc; the runtime field is
-    // present (runner Output.data factory always sets it).
-    const sourceHandleType = resolvedOut.type === 'HANDLE' ? resolvedOut.handleType : ((resolvedOut as { handleType?: string }).handleType ?? 'json');
+    const sourceHandleType = resolvedOut.type === 'HANDLE' ? resolvedOut.handleType : (resolvedOut.handleType ?? 'json');
 
     let accepts: string[];
     if (inputIsHandle) {
@@ -763,11 +751,11 @@ function validateEdges(graph: FlowGraph, componentNodeIds: ReadonlySet<string>, 
       accepts = effectiveAcceptsForNonHandleInput(resolvedInp.type);
     }
 
-    if (!accepts.includes(sourceHandleType as string)) {
+    if (!accepts.includes(sourceHandleType)) {
       errors.push({
         code: 'HANDLE_TYPE_MISMATCH',
         edgeId: edge.id,
-        sourceHandleType: sourceHandleType as string,
+        sourceHandleType,
         targetAccepts: accepts,
       });
     }
