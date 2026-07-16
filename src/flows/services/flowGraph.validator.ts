@@ -712,6 +712,29 @@ function validateEdges(graph: FlowGraph, componentNodeIds: ReadonlySet<string>, 
       continue;
     }
 
+    // SECRET/SECRET_FILE and noHandle inputs must ALWAYS be rejected when the
+    // target resolves to a real manifest input (`inp` defined) — regardless
+    // of whether the edge's SOURCE is a dynamic FlowInputTrigger handle. This
+    // runs ahead of the dynamic-source carve-out below so a caller-supplied
+    // MCP tool argument can never be wired into a secret-typed or noHandle
+    // input. A dynamic FlowReturn TARGET has no resolved `inp` (there's no
+    // static input definition for a user-declared field, and its runtime
+    // type is always plain JSON — see FlowIoTypeENUM, which has no SECRET
+    // variant), so it's exempt from this check — there's nothing to inspect.
+    if (inp) {
+      const inputIsSecret = inp.type === InputTypeENUM.SECRET || inp.type === InputTypeENUM.SECRET_FILE;
+      const inputIsNoHandle = 'noHandle' in inp && inp.noHandle === true;
+      if (inputIsSecret || inputIsNoHandle) {
+        errors.push({
+          code: 'INPUT_TYPE_INCOMPATIBLE',
+          edgeId: edge.id,
+          targetNodeId: edge.target,
+          targetHandle: String(edge.targetHandle),
+        });
+        continue;
+      }
+    }
+
     // Dynamic FlowInput→FlowReturn edges: both ends are 'json' data type.
     // Skip the detailed type-compatibility check — runtime Zod handles it.
     if (isDynamicFlowInputSource || isDynamicFlowReturnTarget) continue;
@@ -723,18 +746,6 @@ function validateEdges(graph: FlowGraph, componentNodeIds: ReadonlySet<string>, 
 
     // Per-input handle compatibility (spec 2026-05-08).
     const inputIsHandle = resolvedInp.type === InputTypeENUM.HANDLE;
-    const inputIsSecret = resolvedInp.type === InputTypeENUM.SECRET || resolvedInp.type === InputTypeENUM.SECRET_FILE;
-    const inputIsNoHandle = 'noHandle' in resolvedInp && resolvedInp.noHandle === true;
-
-    if (inputIsSecret || inputIsNoHandle) {
-      errors.push({
-        code: 'INPUT_TYPE_INCOMPATIBLE',
-        edgeId: edge.id,
-        targetNodeId: edge.target,
-        targetHandle: String(edge.targetHandle),
-      });
-      continue;
-    }
 
     // Per-input-handle-override pattern (langflow-style): every input has
     // an effective accepts list. DATA outputs default to handleType 'json'

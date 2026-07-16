@@ -4,7 +4,7 @@ jest.mock('@kineticflux/runner', () => ({
 }));
 
 import { EntityManager, FindOperator } from 'typeorm';
-import { COMPONENT_NODE_TYPE, ComponentCategoryENUM, ComponentKindENUM, type ComponentManifestDTO, FlowGraph, InputTypeENUM, SecretRef } from '@kineticflux/shared-dto';
+import { COMPONENT_NODE_TYPE, ComponentCategoryENUM, ComponentKindENUM, type ComponentManifestDTO, FlowGraph, FlowIoTypeENUM, InputTypeENUM, SecretRef } from '@kineticflux/shared-dto';
 import { FlowGraphValidator } from './flowGraph.validator.js';
 
 const ORG = '11111111-1111-1111-1111-111111111111';
@@ -1055,6 +1055,158 @@ describe('FlowGraphValidator — per-input handle compatibility (spec §3.4)', (
     });
     const v = new FlowGraphValidator([producer, consumer]);
     const errs = await v.validate(buildGraph('llm', 'llm'), ORG, buildEntityManager([]));
+    expect(errs).toEqual([]);
+  });
+});
+
+// ─── Dynamic-handle carve-out (flow-as-MCP-tool, spec 2026-07-13) ─────────
+// FlowInputTrigger exposes one dynamic OUTPUT handle per caller-declared MCP
+// tool argument, and FlowReturn exposes one dynamic INPUT handle per declared
+// return field — neither exists in the component's static manifest, so
+// validateEdges() carves them out of the normal out/inp lookup to avoid a
+// spurious UNKNOWN_*_HANDLE. That carve-out must never let an edge reach a
+// SECRET/SECRET_FILE or noHandle input on the OTHER (non-dynamic) side.
+describe('FlowGraphValidator — dynamic-handle carve-out (flow-as-MCP-tool)', () => {
+  const FLOW_INPUT_TRIGGER_MANIFEST: ComponentManifestDTO = {
+    componentId: 'generic.flow_input_trigger',
+    vendor: 'generic',
+    name: 'flow_input_trigger',
+    displayName: 'Flow Input',
+    description: '',
+    icon: '',
+    category: ComponentCategoryENUM.TRIGGER,
+    kind: ComponentKindENUM.TRIGGER,
+    version: 1,
+    changelog: [],
+    inputs: [
+      { type: InputTypeENUM.DATA, name: '__inputs', displayName: '__inputs', noHandle: true },
+      { type: InputTypeENUM.DATA, name: '__outputs', displayName: '__outputs', noHandle: true },
+    ],
+    outputs: [],
+  };
+
+  const FLOW_RETURN_MANIFEST: ComponentManifestDTO = {
+    componentId: 'core.flow_return',
+    vendor: 'core',
+    name: 'flow_return',
+    displayName: 'Flow Return',
+    description: '',
+    icon: '',
+    category: ComponentCategoryENUM.LOGIC,
+    kind: ComponentKindENUM.ACTION,
+    version: 1,
+    changelog: [],
+    inputs: [{ type: InputTypeENUM.DATA, name: '__fields', displayName: '__fields', noHandle: true }],
+    outputs: [],
+  };
+
+  // Mirrors FlowIoFieldDTO (shared-dto runs/flowInterface.dto.ts) — the shape
+  // of one caller-declared entry in __inputs/__outputs/__fields.
+  const dynamicField = (name: string) => ({ name, type: FlowIoTypeENUM.STRING, required: false });
+
+  const triggerNode = (id: string, fieldName: string): FlowGraph['nodes'][number] => ({
+    id,
+    type: COMPONENT_NODE_TYPE,
+    position: { x: 0, y: 0 },
+    data: { componentId: 'generic.flow_input_trigger', __inputs: [dynamicField(fieldName)], __outputs: [] },
+  });
+
+  const returnNode = (id: string, fieldName: string): FlowGraph['nodes'][number] => ({
+    id,
+    type: COMPONENT_NODE_TYPE,
+    position: { x: 0, y: 0 },
+    data: { componentId: 'core.flow_return', __fields: [dynamicField(fieldName)] },
+  });
+
+  it('rejects an edge from a dynamic FlowInputTrigger output into a SECRET input', async () => {
+    const consumer: ComponentManifestDTO = {
+      componentId: 'test.secretConsumer',
+      vendor: 'test',
+      name: 'secretConsumer',
+      displayName: 'Secret Consumer',
+      description: '',
+      icon: '',
+      category: ComponentCategoryENUM.CONNECTOR,
+      kind: ComponentKindENUM.ACTION,
+      version: 1,
+      changelog: [],
+      inputs: [{ type: InputTypeENUM.SECRET, name: 'apiKey', displayName: 'API Key' }],
+      outputs: [],
+    };
+    const v = new FlowGraphValidator([FLOW_INPUT_TRIGGER_MANIFEST, consumer]);
+    const g = emptyGraph();
+    g.nodes = [triggerNode('trig', 'callerArg'), node('c', 'test.secretConsumer')];
+    g.edges = [{ id: 'e', source: 'trig', target: 'c', sourceHandle: 'callerArg', targetHandle: 'apiKey' }];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual(expect.objectContaining({ code: 'INPUT_TYPE_INCOMPATIBLE', edgeId: 'e' }));
+  });
+
+  it('rejects an edge from a dynamic FlowInputTrigger output into a noHandle: true input', async () => {
+    const consumer: ComponentManifestDTO = {
+      componentId: 'test.noHandleConsumer',
+      vendor: 'test',
+      name: 'noHandleConsumer',
+      displayName: 'NoHandle Consumer',
+      description: '',
+      icon: '',
+      category: ComponentCategoryENUM.CONNECTOR,
+      kind: ComponentKindENUM.ACTION,
+      version: 1,
+      changelog: [],
+      inputs: [{ type: InputTypeENUM.STRING, name: 'locked', displayName: 'Locked', noHandle: true }],
+      outputs: [],
+    };
+    const v = new FlowGraphValidator([FLOW_INPUT_TRIGGER_MANIFEST, consumer]);
+    const g = emptyGraph();
+    g.nodes = [triggerNode('trig', 'callerArg'), node('c', 'test.noHandleConsumer')];
+    g.edges = [{ id: 'e', source: 'trig', target: 'c', sourceHandle: 'callerArg', targetHandle: 'locked' }];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs).toContainEqual(expect.objectContaining({ code: 'INPUT_TYPE_INCOMPATIBLE', edgeId: 'e' }));
+  });
+
+  it('regression: dynamic FlowInputTrigger output into a normal (non-secret, non-noHandle) input remains valid', async () => {
+    const consumer: ComponentManifestDTO = {
+      componentId: 'test.normalConsumer',
+      vendor: 'test',
+      name: 'normalConsumer',
+      displayName: 'Normal Consumer',
+      description: '',
+      icon: '',
+      category: ComponentCategoryENUM.CONNECTOR,
+      kind: ComponentKindENUM.ACTION,
+      version: 1,
+      changelog: [],
+      inputs: [{ type: InputTypeENUM.STRING, name: 'greeting', displayName: 'Greeting' }],
+      outputs: [],
+    };
+    const v = new FlowGraphValidator([FLOW_INPUT_TRIGGER_MANIFEST, consumer]);
+    const g = emptyGraph();
+    g.nodes = [triggerNode('trig', 'callerArg'), node('c', 'test.normalConsumer')];
+    g.edges = [{ id: 'e', source: 'trig', target: 'c', sourceHandle: 'callerArg', targetHandle: 'greeting' }];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
+    expect(errs).toEqual([]);
+  });
+
+  it('regression: any output wired into a dynamic FlowReturn target remains valid', async () => {
+    const producer: ComponentManifestDTO = {
+      componentId: 'test.resultProducer',
+      vendor: 'test',
+      name: 'resultProducer',
+      displayName: 'Result Producer',
+      description: '',
+      icon: '',
+      category: ComponentCategoryENUM.CONNECTOR,
+      kind: ComponentKindENUM.ACTION,
+      version: 1,
+      changelog: [],
+      inputs: [],
+      outputs: [{ type: 'DATA', name: 'result', displayName: 'Result' }],
+    };
+    const v = new FlowGraphValidator([producer, FLOW_RETURN_MANIFEST]);
+    const g = emptyGraph();
+    g.nodes = [node('p', 'test.resultProducer'), returnNode('ret', 'output1')];
+    g.edges = [{ id: 'e', source: 'p', target: 'ret', sourceHandle: 'result', targetHandle: 'output1' }];
+    const errs = await v.validate(g, ORG, buildEntityManager([]));
     expect(errs).toEqual([]);
   });
 });
