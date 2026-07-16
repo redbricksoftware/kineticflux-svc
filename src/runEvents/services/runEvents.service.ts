@@ -83,6 +83,9 @@ export class RunEventsService {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
+    // roulette 5-2: disable proxy buffering so heartbeats/events reach the client
+    // promptly and quiet streams aren't cut by a buffering reverse proxy.
+    res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders();
 
     try {
@@ -121,12 +124,52 @@ export class RunEventsService {
         const tail = await xrevrangeHelper(this.redis, streamKey, '+', '-', 1);
         cursor = tail.length > 0 ? tail[0][0] : '0';
       }
-      const startedAt = Date.now();
+      let lastEventAt = Date.now();
 
-      while (!res.writableEnded && Date.now() - startedAt < IDLE_TIMEOUT_MS) {
-        const result = await xreadHelper(this.redis, streamKey, cursor, 50, 30000);
+      // roulette 5-2: detect client disconnect (dropped TCP without run-finished)
+      // so the loop stops holding a per-org cap slot for the full idle window.
+      // Race the 30s BLOCK read against this signal so a disconnect breaks the
+      // loop IMMEDIATELY rather than after the current BLOCK cycle elapses.
+      let clientClosed = false;
+      const closed = new Promise<'closed'>((resolve) => {
+        res.on('close', () => {
+          clientClosed = true;
+          resolve('closed');
+        });
+      });
 
-        if (!result) continue;
+      while (!res.writableEnded && !clientClosed && Date.now() - lastEventAt < IDLE_TIMEOUT_MS) {
+        let result: Awaited<ReturnType<typeof xreadHelper>>;
+        try {
+          const readPromise = xreadHelper(this.redis, streamKey, cursor, 50, 30000);
+          const raced = await Promise.race([readPromise, closed]);
+          if (raced === 'closed') {
+            // Swallow a later rejection of the now-orphaned BLOCK read (the
+            // connection may error after we've stopped awaiting it) so it can't
+            // surface as an unhandledRejection.
+            readPromise.catch(() => {});
+            break;
+          }
+          result = raced;
+        } catch (err) {
+          // roulette 5-4: a transient Redis condition (failover, idle-connection
+          // reset during BLOCK) must not 500 after headers are flushed. Mirror
+          // streamToPubSubBridge.pollLoop: log, back off 1s, retry.
+          this.logger.error('SSE stream read error — backing off before retry', { err: String(err) });
+          await new Promise((r) => setTimeout(r, 1000));
+          continue;
+        }
+
+        if (clientClosed || res.writableEnded) break;
+
+        if (!result) {
+          // roulette 5-2: idle tick — write a heartbeat comment. Surfaces dead
+          // sockets (write to a closed socket triggers 'close') and keeps
+          // buffering proxies from cutting a quiet stream. Does NOT reset the
+          // idle window (heartbeats are keepalive, not activity).
+          if (!(await this.writeSse(res, ': heartbeat\n\n'))) break;
+          continue;
+        }
 
         const entries = result[0][1];
         let done = false;
@@ -152,7 +195,14 @@ export class RunEventsService {
           // maskKfTierUsageIdentity's doc comment (this is the direct-SSE sibling of
           // StreamToPubSubBridge's same fix; billing fidelity is untouched upstream).
           const safePayload = maskKfTierUsageIdentity(redactSecrets(payload));
-          res.write(`id: ${id}\nevent: ${parsed.type}\ndata: ${safePayload}\n\n`);
+          const wrote = await this.writeSse(res, `id: ${id}\nevent: ${parsed.type}\ndata: ${safePayload}\n\n`);
+          // roulette 5-1: reset the idle window on each written event so the
+          // 5-minute bound is a TRUE idle timeout, not an absolute lifetime cap.
+          lastEventAt = Date.now();
+          if (!wrote) {
+            done = true;
+            break;
+          }
           if (parsed.type === 'run-finished') {
             res.end();
             done = true;
@@ -170,6 +220,26 @@ export class RunEventsService {
       else this.orgConnections.set(orgId, next);
       KFMetrics.sseConnections.add(-1, { org_id: orgId });
     }
+  }
+
+  /**
+   * roulette 5-5: write an SSE chunk honoring backpressure. If res.write() signals
+   * a full buffer, wait for 'drain' (or 'close') before returning so a slow
+   * consumer on the busy shared stream can't accumulate unbounded buffered writes.
+   */
+  private async writeSse(res: Response, chunk: string): Promise<boolean> {
+    if (res.writableEnded) return false;
+    if (res.write(chunk)) return true;
+    await new Promise<void>((resolve) => {
+      const done = (): void => {
+        res.off('drain', done);
+        res.off('close', done);
+        resolve();
+      };
+      res.once('drain', done);
+      res.once('close', done);
+    });
+    return !res.writableEnded;
   }
 }
 

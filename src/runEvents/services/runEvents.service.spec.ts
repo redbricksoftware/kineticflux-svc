@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
@@ -24,16 +25,31 @@ function makeRedis() {
 
 function makeRes(overrides: Record<string, unknown> = {}) {
   const writes: string[] = [];
+  const emitter = new EventEmitter();
   const obj: Record<string, unknown> = {
     writes,
     writableEnded: false,
     statusCode: 200,
     write: jest.fn((chunk: string) => {
       writes.push(chunk);
+      return true; // no backpressure by default
     }),
     end: jest.fn(),
     setHeader: jest.fn(),
     flushHeaders: jest.fn(),
+    on: (ev: string, cb: (...a: unknown[]) => void) => {
+      emitter.on(ev, cb);
+      return obj;
+    },
+    once: (ev: string, cb: (...a: unknown[]) => void) => {
+      emitter.once(ev, cb);
+      return obj;
+    },
+    off: (ev: string, cb: (...a: unknown[]) => void) => {
+      emitter.off(ev, cb);
+      return obj;
+    },
+    emit: (ev: string, ...args: unknown[]) => emitter.emit(ev, ...args),
     ...overrides,
   };
   // When end() is called, mark writableEnded = true on the object
@@ -519,6 +535,65 @@ describe('RunEventsService', () => {
       // xread was called at least once (the loop ran at least one iteration)
       expect(redis.xread).toHaveBeenCalled();
 
+      jest.useRealTimers();
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // pipeStream resilience (roulette 5-1/5-2/5-4)
+  // ---------------------------------------------------------------------------
+
+  describe('pipeStream resilience (roulette 5-1/5-2/5-4)', () => {
+    // Re-declare local helpers via the module-level makeRepo/makeRedis/makeRes.
+    it('breaks the loop and releases the org slot when the client disconnects', async () => {
+      const orgId = 'org-close';
+      const flowRunId = 'run-close';
+      // xread blocks (never-resolving promise) so ONLY a client 'close' can end the
+      // loop — proving the close-race breaks immediately instead of waiting out the
+      // 30s BLOCK. (Without the Promise.race in E1 Step 4 this test would hang.)
+      redis.xread.mockImplementation(() => new Promise(() => {}));
+      const res = makeRes();
+      const p = svc.pipeStream(orgId, flowRunId, undefined, res as unknown as Response);
+      await Promise.resolve(); // let pipeStream reach the await
+      (res.emit as (ev: string) => void)('close'); // browser drops the connection
+      await p;
+      const connections = (svc as unknown as { orgConnections: Map<string, number> }).orgConnections;
+      expect(connections.get(orgId)).toBeUndefined();
+    });
+
+    it('retries after a transient XREAD error instead of throwing', async () => {
+      jest.useFakeTimers();
+      const orgId = 'org-xread-err';
+      const flowRunId = 'run-xread-err';
+      const finished = JSON.stringify({ type: 'run-finished', runId: flowRunId, ts: '', status: 'SUCCEEDED' });
+      let call = 0;
+      redis.xread.mockImplementation(() => {
+        call++;
+        if (call === 1) return Promise.reject(new Error('ECONNRESET'));
+        return Promise.resolve([[SHARED_RUN_EVENTS_STREAM_KEY, [['2-0', ['event', finished]]]]]);
+      });
+      const res = makeRes();
+      const p = svc.pipeStream(orgId, flowRunId, undefined, res as unknown as Response);
+      await jest.advanceTimersByTimeAsync(1000); // the backoff before retry
+      await p;
+      expect(res.write).toHaveBeenCalledWith(`id: 2-0\nevent: run-finished\ndata: ${finished}\n\n`);
+      jest.useRealTimers();
+    });
+
+    it('writes a heartbeat comment on an idle tick', async () => {
+      jest.useFakeTimers();
+      const orgId = 'org-hb';
+      const flowRunId = 'run-hb';
+      let call = 0;
+      redis.xread.mockImplementation(() => {
+        call++;
+        if (call === 1) return Promise.resolve(null); // idle
+        jest.advanceTimersByTime(5 * 60 * 1000 + 100); // then time out
+        return Promise.resolve(null);
+      });
+      const res = makeRes();
+      await svc.pipeStream(orgId, flowRunId, undefined, res as unknown as Response);
+      expect((res.writes as string[]).some((w) => w.includes(': heartbeat'))).toBe(true);
       jest.useRealTimers();
     });
   });
