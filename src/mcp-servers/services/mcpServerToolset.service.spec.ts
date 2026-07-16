@@ -7,6 +7,7 @@ import { McpServerFlowKindENUM } from '@kineticflux/shared-dto/enums/mcpServerFl
 import { Flow } from '@kineticflux/shared-dto/runs/flow.entity';
 import { FlowVersion } from '@kineticflux/shared-dto/runs/flowVersion.entity';
 import { FlowIoTypeENUM } from '@kineticflux/shared-dto/enums/flowIo.enum';
+import { MCP_GET_RUN_RESULT_TOOL, MCP_LIST_FLOWS_TOOL, MCP_LIST_RUNS_TOOL } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.constants';
 import { McpServerToolsetService } from './mcpServerToolset.service.js';
 
 // --- fixture builders -------------------------------------------------
@@ -230,5 +231,61 @@ describe('McpServerToolsetService', () => {
 
     expect(tools.find((t) => t.flowId === flowDefault.flowId)?.toolName).toBe('zeta');
     expect(tools.find((t) => t.flowId === flowOverride.flowId)?.toolName).toBe('zeta_2');
+  });
+
+  // ---- reserved companion tool names (finding #5) --------------------------
+  //
+  // McpServerRuntimeController routes kf_get_run_result / kf_list_flows /
+  // kf_list_runs to the companion handlers BEFORE any flow-tool lookup
+  // (mcpServerRuntime.controller.ts `callTool`). If `resolveToolset` ever
+  // emitted one of those names for a flow tool, `tools/list` would advertise
+  // a duplicate name (MCP protocol violation) AND the flow tool would be
+  // permanently unreachable — every `tools/call` for that name would always
+  // route to the companion handler instead.
+
+  it.each([
+    ['KF Get Run Result', MCP_GET_RUN_RESULT_TOOL],
+    ['KF List Flows', MCP_LIST_FLOWS_TOOL],
+    ['KF List Runs', MCP_LIST_RUNS_TOOL],
+  ])('a flow named %p (derives to a reserved companion name) is suffixed, never shadows %s', async (flowName, reserved) => {
+    const server = makeServer({ mcpServerId: 's-reserved', mode: McpServerModeENUM.ALL_EXCEPT });
+    const flow = makeFlow({ flowId: 'flow-reserved', name: flowName, publishedVersionId: 'v-r' });
+    wireFlowRead([flow]);
+    wireVersionRead([makeVersion({ flowVersionId: 'v-r', flowId: flow.flowId })]);
+    mockAssignRead.find.mockResolvedValue([]);
+
+    const tools = await service.resolveToolset(server);
+
+    expect(tools).toHaveLength(1);
+    expect(tools[0].toolName).not.toBe(reserved);
+    expect(tools[0].toolName).toBe(`${reserved}_2`);
+  });
+
+  it('an explicit override equal to a reserved companion name is ALSO suffixed by the dedup (defense in depth — assignFlow is the primary gate)', async () => {
+    const server = makeServer({ mcpServerId: 's-reserved-override', mode: McpServerModeENUM.ALL_EXCEPT });
+    const flow = makeFlow({ flowId: 'flow-ov-reserved', name: 'Totally Unrelated Name', publishedVersionId: 'v-ovr' });
+    wireFlowRead([flow]);
+    wireVersionRead([makeVersion({ flowVersionId: 'v-ovr', flowId: flow.flowId })]);
+    mockAssignRead.find.mockResolvedValue([makeAssignment({ mcpServerId: server.mcpServerId, flowId: flow.flowId, kind: McpServerFlowKindENUM.INCLUDE, enabled: true, toolName: MCP_LIST_RUNS_TOOL })]);
+
+    const tools = await service.resolveToolset(server);
+
+    expect(tools[0].toolName).not.toBe(MCP_LIST_RUNS_TOOL);
+    expect(tools[0].toolName).toBe(`${MCP_LIST_RUNS_TOOL}_2`);
+  });
+
+  it('two flows that both derive to the same reserved name get distinct sequential suffixes, ordered by flowId', async () => {
+    const server = makeServer({ mcpServerId: 's-reserved-multi', mode: McpServerModeENUM.ALL_EXCEPT });
+    const flowA = makeFlow({ flowId: 'flow-a1', name: 'KF List Runs', publishedVersionId: 'v-a1' });
+    const flowB = makeFlow({ flowId: 'flow-a2', name: 'Kf List Runs', publishedVersionId: 'v-a2' }); // different case, same slug
+    // Scrambled input order — proves the flowId sort (not incidental return order) drives naming.
+    wireFlowRead([flowB, flowA]);
+    wireVersionRead([makeVersion({ flowVersionId: 'v-a1', flowId: flowA.flowId }), makeVersion({ flowVersionId: 'v-a2', flowId: flowB.flowId })]);
+    mockAssignRead.find.mockResolvedValue([]);
+
+    const tools = await service.resolveToolset(server);
+
+    expect(tools.find((t) => t.flowId === flowA.flowId)?.toolName).toBe('kf_list_runs_2');
+    expect(tools.find((t) => t.flowId === flowB.flowId)?.toolName).toBe('kf_list_runs_3');
   });
 });

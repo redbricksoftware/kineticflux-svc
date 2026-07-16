@@ -20,7 +20,7 @@ import { OAuthClientService } from '../../oauth/services/oauthClient.service.js'
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { StringUtil } from '../../utils/string.util.js';
 import { MCP_SERVER_EVENTS } from '../events/mcpServer.events.js';
-import { McpServerToolsetService } from './mcpServerToolset.service.js';
+import { McpServerToolsetService, RESERVED_TOOL_NAMES } from './mcpServerToolset.service.js';
 
 /** `GET /:id` response shape — the base row DTO plus the live toolset preview (spec D §8/§15). */
 export interface McpServerDetailDTO extends McpServerResponseDTO {
@@ -392,7 +392,7 @@ export class McpServerManagementService {
    * needs eligibility — you can always carve a flow out.
    */
   async assignFlow(organizationId: string, mcpServerId: string, flowId: string, dto: UpsertMcpServerFlowDTO, actorUserId: string): Promise<McpServerFlowAssignmentDTO> {
-    await this.getOrgScopedOrThrow(organizationId, mcpServerId);
+    const server = await this.getOrgScopedOrThrow(organizationId, mcpServerId);
 
     const flow = await this.flowRead.findOne({ where: { flowId, organizationId } });
     if (!flow) throw new NotFoundException(`Flow ${flowId} not found in this organization`);
@@ -402,9 +402,36 @@ export class McpServerManagementService {
     }
 
     if (dto.toolName) {
+      // Finding #5: an override can't claim a name McpServerRuntimeController
+      // routes to a companion handler (kf_get_run_result/kf_list_flows/
+      // kf_list_runs) BEFORE any flow-tool lookup — that would either shadow
+      // the flow tool outright or (once resolveToolset's dedup suffixes it
+      // away, see mcpServerToolset.service.ts) silently rename this flow's
+      // tool out from under the admin who just set it.
+      if (RESERVED_TOOL_NAMES.has(dto.toolName)) {
+        throw new ConflictException({ code: 'MCP_TOOL_NAME_RESERVED', message: `toolName '${dto.toolName}' is reserved for a built-in MCP tool and cannot be used as an override.` });
+      }
+
       const conflict = await this.assignRead.findOne({ where: { mcpServerId, toolName: dto.toolName } });
       if (conflict && conflict.flowId !== flowId) {
         throw new ConflictException({ code: 'MCP_TOOL_NAME_CONFLICT', message: `toolName '${dto.toolName}' is already used by another flow on this server.` });
+      }
+
+      // Finding #4: the check above only sees flows with a PERSISTED
+      // McpServerFlow row carrying an explicit toolName. A flow exposed
+      // under its slugified DEFAULT name (no row, or a row with toolName
+      // null — e.g. any ALL_EXCEPT candidate) has no row to find, so it
+      // would pass the check above and then get silently renamed to
+      // `<name>_2` by resolveToolset's dedup once both flows resolve —
+      // hijacking whichever flow sorts second (flowId order) out from under
+      // existing MCP clients calling it by name. resolveToolset is the
+      // single source of truth for effective names (mirrors tools/list
+      // exactly, incl. mode-dependent eligibility) — reusing it here rather
+      // than re-deriving slugs keeps this check from drifting out of sync.
+      const resolved = await this.toolset.resolveToolset(server);
+      const derivedConflict = resolved.find((t) => t.toolName === dto.toolName && t.flowId !== flowId);
+      if (derivedConflict) {
+        throw new ConflictException({ code: 'MCP_TOOL_NAME_CONFLICT', message: `toolName '${dto.toolName}' is already used by another flow's derived name on this server.` });
       }
     }
 
@@ -471,7 +498,9 @@ export class McpServerManagementService {
     const assignmentByFlow = new Map(assignments.map((a) => [a.flowId, a]));
 
     const versionIds = [...new Set(flows.map((f) => f.publishedVersionId).filter((id): id is string => !!id))];
-    const versions = versionIds.length ? await this.versionRead.find({ where: { flowVersionId: In(versionIds) } }) : [];
+    // select projection: `evaluateEligibility` below only reads `flowInterface`
+    // (plus the map key `flowVersionId`) — never the full jsonb flow graph.
+    const versions = versionIds.length ? await this.versionRead.find({ where: { flowVersionId: In(versionIds) }, select: { flowVersionId: true, flowInterface: true } }) : [];
     const versionById = new Map(versions.map((v) => [v.flowVersionId, v]));
 
     return flows.map((flow) => {

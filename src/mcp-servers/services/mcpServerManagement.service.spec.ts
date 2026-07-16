@@ -11,6 +11,7 @@ import { Flow } from '@kineticflux/shared-dto/runs/flow.entity';
 import { FlowVersion } from '@kineticflux/shared-dto/runs/flowVersion.entity';
 import { OAuthClient } from '@kineticflux/shared-dto/oauth/oauthClient.entity';
 import { OAuthClientKindENUM } from '@kineticflux/shared-dto/enums/oauthClient.enum';
+import { MCP_GET_RUN_RESULT_TOOL, MCP_LIST_RUNS_TOOL } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.constants';
 import { MCP_SERVER_EVENTS } from '../events/mcpServer.events.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { OAuthClientService } from '../../oauth/services/oauthClient.service.js';
@@ -495,6 +496,79 @@ describe('McpServerManagementService', () => {
       assignStore.set('server-1|flow-1', makeAssignment({ flowId: 'flow-1', toolName: 'get_worker' }));
 
       await expect(service.assignFlow(ORG, 'server-1', 'flow-2', { kind: McpServerFlowKindENUM.INCLUDE, toolName: 'get_worker' }, USER)).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    // ---- reserved companion tool names (finding #5) ------------------------
+
+    it('rejects an override toolName that collides with a reserved companion tool name', async () => {
+      flowStore.push(makeFlow({ flowId: 'flow-1', publishedVersionId: 'version-1' }));
+      versionStore.push(makeVersion({ flowVersionId: 'version-1' }));
+
+      const call = service.assignFlow(ORG, 'server-1', 'flow-1', { kind: McpServerFlowKindENUM.INCLUDE, toolName: MCP_GET_RUN_RESULT_TOOL }, USER);
+
+      await expect(call).rejects.toBeInstanceOf(ConflictException);
+      await expect(call).rejects.toMatchObject({ response: expect.objectContaining({ code: 'MCP_TOOL_NAME_RESERVED' }) as Record<string, unknown> });
+      expect(assignStore.size).toBe(0);
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('rejects a reserved override even when it would otherwise be a no-op re-submission for the same flow', async () => {
+      flowStore.push(makeFlow({ flowId: 'flow-1', publishedVersionId: 'version-1' }));
+      versionStore.push(makeVersion({ flowVersionId: 'version-1' }));
+      assignStore.set('server-1|flow-1', makeAssignment({ flowId: 'flow-1', toolName: MCP_LIST_RUNS_TOOL }));
+
+      const call = service.assignFlow(ORG, 'server-1', 'flow-1', { kind: McpServerFlowKindENUM.INCLUDE, toolName: MCP_LIST_RUNS_TOOL }, USER);
+
+      await expect(call).rejects.toBeInstanceOf(ConflictException);
+      await expect(call).rejects.toMatchObject({ response: expect.objectContaining({ code: 'MCP_TOOL_NAME_RESERVED' }) as Record<string, unknown> });
+    });
+
+    // ---- derived-slug conflicts (finding #4) --------------------------------
+
+    it("409s an override toolName that collides with another flow's current DERIVED (non-overridden) name — no persisted row exists for that name, so the naive persisted-row check alone would miss it", async () => {
+      flowStore.push(makeFlow({ flowId: 'flow-1', publishedVersionId: 'version-1' }));
+      versionStore.push(makeVersion({ flowVersionId: 'version-1' }));
+      // flow-2 has NO McpServerFlow row at all — it's exposed purely via its
+      // derived slug (e.g. ALL_EXCEPT mode). resolveToolset is the only source
+      // of truth for that effective name.
+      toolset.resolveToolset.mockResolvedValue([{ toolName: 'get_worker', description: 'Get Worker', flowId: 'flow-2', publishedVersionId: 'version-2', inputSchema: {} }]);
+
+      const call = service.assignFlow(ORG, 'server-1', 'flow-1', { kind: McpServerFlowKindENUM.INCLUDE, toolName: 'get_worker' }, USER);
+
+      await expect(call).rejects.toBeInstanceOf(ConflictException);
+      await expect(call).rejects.toMatchObject({ response: expect.objectContaining({ code: 'MCP_TOOL_NAME_CONFLICT' }) as Record<string, unknown> });
+      expect(assignStore.size).toBe(0);
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('does not conflict with its OWN current derived/effective name — resubmitting the name resolveToolset already attributes to this flowId succeeds', async () => {
+      flowStore.push(makeFlow({ flowId: 'flow-1', publishedVersionId: 'version-1' }));
+      versionStore.push(makeVersion({ flowVersionId: 'version-1' }));
+      toolset.resolveToolset.mockResolvedValue([{ toolName: 'get_worker', description: 'Get Worker', flowId: 'flow-1', publishedVersionId: 'version-1', inputSchema: {} }]);
+
+      const result = await service.assignFlow(ORG, 'server-1', 'flow-1', { kind: McpServerFlowKindENUM.INCLUDE, toolName: 'get_worker' }, USER);
+
+      expect(result.toolName).toBe('get_worker');
+    });
+
+    it('does not call resolveToolset (no extra query cost) when no toolName override is supplied', async () => {
+      flowStore.push(makeFlow({ flowId: 'flow-1', publishedVersionId: 'version-1' }));
+      versionStore.push(makeVersion({ flowVersionId: 'version-1' }));
+
+      await service.assignFlow(ORG, 'server-1', 'flow-1', { kind: McpServerFlowKindENUM.INCLUDE }, USER);
+
+      expect(toolset.resolveToolset).not.toHaveBeenCalled();
+    });
+
+    it('a legitimate, non-colliding override still resolves normally alongside other flows exposed under their derived names', async () => {
+      flowStore.push(makeFlow({ flowId: 'flow-1', publishedVersionId: 'version-1' }));
+      versionStore.push(makeVersion({ flowVersionId: 'version-1' }));
+      toolset.resolveToolset.mockResolvedValue([{ toolName: 'some_other_flow', description: 'x', flowId: 'flow-2', publishedVersionId: 'version-2', inputSchema: {} }]);
+
+      const result = await service.assignFlow(ORG, 'server-1', 'flow-1', { kind: McpServerFlowKindENUM.INCLUDE, toolName: 'my_custom_name' }, USER);
+
+      expect(result.toolName).toBe('my_custom_name');
+      expect(events.emit).toHaveBeenCalledWith(MCP_SERVER_EVENTS.FLOW_ASSIGNED, expect.objectContaining({ toolName: 'my_custom_name' }));
     });
 
     it('allows re-submitting the same toolName for the SAME flow (upsert, not a conflict)', async () => {

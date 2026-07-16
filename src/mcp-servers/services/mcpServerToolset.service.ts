@@ -4,6 +4,7 @@ import { In, Repository } from 'typeorm';
 import { z } from 'zod';
 import { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
 import { McpServerFlow } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.entity';
+import { MCP_GET_RUN_RESULT_TOOL, MCP_LIST_FLOWS_TOOL, MCP_LIST_RUNS_TOOL } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.constants';
 import { McpServerModeENUM } from '@kineticflux/shared-dto/enums/mcpServer.enum';
 import { McpServerFlowKindENUM } from '@kineticflux/shared-dto/enums/mcpServerFlow.enum';
 import { Flow } from '@kineticflux/shared-dto/runs/flow.entity';
@@ -27,6 +28,21 @@ export function slugifyToolName(name: string): string {
     .replace(/^([0-9])/, 't$1');
   return base.length ? base : 'tool';
 }
+
+/**
+ * Companion tool names `McpServerRuntimeController.callTool` routes directly
+ * to `McpServerDispatchService` BEFORE any flow-derived tool lookup (finding
+ * #5). A flow whose derived slug or admin-set override collides with one of
+ * these would make `tools/list` advertise a duplicate name (MCP protocol
+ * violation) and permanently shadow the flow tool — every `tools/call` for
+ * that name would resolve to the companion handler, not the flow, with no
+ * admin-facing error. Seeded into `resolveToolset`'s dedup `used` set below
+ * so a colliding DERIVED name gets suffixed like any other collision;
+ * `McpServerManagementService.assignFlow` additionally REJECTS an explicit
+ * override equal to one of these outright (belt-and-suspenders — the dedup
+ * here is a safety net, not the primary gate).
+ */
+export const RESERVED_TOOL_NAMES: ReadonlySet<string> = new Set([MCP_GET_RUN_RESULT_TOOL, MCP_LIST_FLOWS_TOOL, MCP_LIST_RUNS_TOOL]);
 
 /**
  * Single source of truth for a virtual MCP server's advertised toolset.
@@ -60,7 +76,11 @@ export class McpServerToolsetService {
     // service runs on every tools/list + tools/call, and ALL_EXCEPT candidates = every
     // org flow, so an N+1 findOne-per-flow loop is not acceptable).
     const versionIds = [...new Set(candidateFlows.map((f) => f.publishedVersionId).filter((id): id is string => !!id))];
-    const versions = versionIds.length ? await this.versionRead.find({ where: { flowVersionId: In(versionIds) } }) : [];
+    // select projection: only `flowVersionId` (map key) and `flowInterface`
+    // (the eligibility/schema source below) are ever read from these rows —
+    // `data` is the full jsonb flow graph and is never touched here, so
+    // fetching it on every tools/list + tools/call would be pure waste.
+    const versions = versionIds.length ? await this.versionRead.find({ where: { flowVersionId: In(versionIds) }, select: { flowVersionId: true, flowInterface: true } }) : [];
     const versionById = new Map(versions.map((v) => [v.flowVersionId, v]));
 
     // filter to published + callable
@@ -78,7 +98,11 @@ export class McpServerToolsetService {
 
     // deterministic dedup by flowId asc
     eligible.sort((a, b) => a.flow.flowId.localeCompare(b.flow.flowId));
-    const used = new Set<string>();
+    // Pre-seed with the reserved companion names (finding #5) so a derived or
+    // overridden name that collides with one is treated exactly like any
+    // other collision — suffixed away, never allowed to shadow the companion
+    // handler.
+    const used = new Set<string>(RESERVED_TOOL_NAMES);
     const tools: ResolvedTool[] = [];
     for (const { flow, iface, assignment, publishedVersionId } of eligible) {
       let name = assignment?.toolName ?? slugifyToolName(flow.name);
