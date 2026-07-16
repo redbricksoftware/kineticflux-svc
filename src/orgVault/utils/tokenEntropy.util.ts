@@ -1,10 +1,12 @@
 import { BadRequestException } from '@nestjs/common';
-import { zxcvbn, zxcvbnOptions } from '@zxcvbn-ts/core';
+import { ZxcvbnFactory } from '@zxcvbn-ts/core';
 import zxcvbnCommonPackage from '@zxcvbn-ts/language-common';
 import zxcvbnEnPackage from '@zxcvbn-ts/language-en';
 
-// Configure zxcvbn once at module load time
-zxcvbnOptions.setOptions({
+// Configure zxcvbn once at module load time. @zxcvbn-ts v4: class-based factory
+// replaces the v3 zxcvbnOptions.setOptions() + zxcvbn() singleton (scoring +
+// ZxcvbnResult.score semantics unchanged).
+const zxcvbnInstance = new ZxcvbnFactory({
   translations: zxcvbnEnPackage.translations,
   graphs: zxcvbnCommonPackage.adjacencyGraphs,
   dictionary: {
@@ -40,7 +42,7 @@ export function assertOrgTokenEntropy(token: string): void {
     throw new BadRequestException(ERROR_MESSAGE);
   }
 
-  const result = zxcvbn(token);
+  const result = zxcvbnInstance.check(token);
   if (result.score < 4) {
     throw new BadRequestException(ERROR_MESSAGE);
   }

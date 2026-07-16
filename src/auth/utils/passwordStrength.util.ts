@@ -1,10 +1,13 @@
 import { BadRequestException } from '@nestjs/common';
-import { zxcvbn, zxcvbnOptions } from '@zxcvbn-ts/core';
+import { ZxcvbnFactory } from '@zxcvbn-ts/core';
 import zxcvbnCommonPackage from '@zxcvbn-ts/language-common';
 import zxcvbnEnPackage from '@zxcvbn-ts/language-en';
 
-// Configure zxcvbn once at module load time.
-zxcvbnOptions.setOptions({
+// Configure zxcvbn once at module load time. @zxcvbn-ts v4 replaced the v3
+// zxcvbnOptions.setOptions() + zxcvbn() singleton with a class-based factory;
+// options move to the constructor and evaluation is instance.check(). Scoring
+// algorithm + ZxcvbnResult.score semantics are unchanged.
+const zxcvbnInstance = new ZxcvbnFactory({
   translations: zxcvbnEnPackage.translations,
   graphs: zxcvbnCommonPackage.adjacencyGraphs,
   dictionary: {
@@ -38,7 +41,7 @@ export function assertPasswordStrength(password: string, userInputs: string[] = 
   }
 
   const sanitizedInputs = userInputs.filter((v): v is string => typeof v === 'string' && v.length > 0);
-  const result = zxcvbn(password, sanitizedInputs);
+  const result = zxcvbnInstance.check(password, sanitizedInputs);
   if (result.score < PASSWORD_MIN_ZXCVBN_SCORE) {
     throw new BadRequestException(ERROR_MESSAGE);
   }
