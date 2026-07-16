@@ -596,5 +596,34 @@ describe('RunEventsService', () => {
       expect((res.writes as string[]).some((w) => w.includes(': heartbeat'))).toBe(true);
       jest.useRealTimers();
     });
+
+    it('resets the idle window on a written event (true idle timeout, not absolute cap)', async () => {
+      jest.useFakeTimers();
+      const orgId = 'org-reset';
+      const flowRunId = 'run-reset';
+      const ev = (id: string, type: string) =>
+        [[SHARED_RUN_EVENTS_STREAM_KEY, [[id, ['event', JSON.stringify({ type, runId: flowRunId, ts: '', status: 'RUNNING' })]]]]];
+      let call = 0;
+      redis.xread.mockImplementation(() => {
+        call++;
+        if (call === 1) {
+          // 4 minutes pass, then an event arrives — resets the window.
+          jest.advanceTimersByTime(4 * 60 * 1000);
+          return Promise.resolve(ev('1-0', 'vertex-built'));
+        }
+        if (call === 2) {
+          // another 4 minutes (8 total) — would have exceeded a 5-min ABSOLUTE cap,
+          // but the window reset at call 1, so the run-finished still streams.
+          jest.advanceTimersByTime(4 * 60 * 1000);
+          return Promise.resolve(ev('2-0', 'run-finished'));
+        }
+        return Promise.resolve(null);
+      });
+      const res = makeRes();
+      await svc.pipeStream(orgId, flowRunId, undefined, res as unknown as Response);
+      const writes = res.writes as string[];
+      expect(writes.some((w) => w.includes('event: run-finished'))).toBe(true);
+      jest.useRealTimers();
+    });
   });
 });
