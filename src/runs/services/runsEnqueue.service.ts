@@ -13,6 +13,7 @@ import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { flowInterfaceInputsToZod } from '@kineticflux/shared-dto/utils/flowIoToZod';
+import { findFlowInputTriggerVertexId } from '../../flows/services/flowInterface.util.js';
 
 const MANIFEST_BY_ID: ReadonlyMap<string, ComponentManifestDTO> = new Map(ALL_MANIFESTS.map((m) => [m.componentId, m] as const));
 
@@ -250,10 +251,28 @@ export class RunsEnqueueService {
       throw new NotFoundException(`FlowVersion ${targetVersionId} not found.`);
     }
 
+    // A callable flow's inputs are STORED keyed by the FlowInputTrigger vertex id
+    // — the same vertex-keyed shape webhook/schedule triggers use — so the runner's
+    // strict `rootInputs[vertex.id]` lookup seeds the trigger (no whole-map fallback,
+    // no foreign-payload leak). `flowInputTriggerVertexId` is null for a non-callable
+    // flow (and for the rare stamped-interface flow whose snapshot carries no trigger
+    // node); those keep their inputs shape unchanged.
+    const flowInputTriggerVertexId = findFlowInputTriggerVertexId(version.data);
+
     // Coercive interface validation: if the flow declares a typed I/O contract
     // (callable=true), validate + coerce the caller's inputs against it now —
     // before any transaction opens — so a mismatch returns 422 with no run created.
     let effectiveInputs: Record<string, unknown> = (input.inputs as Record<string, unknown> | undefined) ?? {};
+    // Rerun idempotency: RunsRerunService / bulk rerun replay a prior run's STORED
+    // inputs, already keyed by the trigger vertex id. Unwrap back to the flat
+    // declared-field map before validation — the validator keys on the declared
+    // fields, so the wrapper key would otherwise be stripped and the inputs lost.
+    if (flowInputTriggerVertexId && isSoleKeyedBy(effectiveInputs, flowInputTriggerVertexId)) {
+      const inner = effectiveInputs[flowInputTriggerVertexId];
+      if (inner !== null && typeof inner === 'object' && !Array.isArray(inner)) {
+        effectiveInputs = inner as Record<string, unknown>;
+      }
+    }
     if (version.flowInterface?.callable) {
       let schema;
       try {
@@ -274,6 +293,9 @@ export class RunsEnqueueService {
       }
       effectiveInputs = parsed.data;
     }
+    // Normalize storage to the vertex-keyed shape for callable flows so the
+    // executor seeds the FlowInputTrigger via `rootInputs[vertex.id]`.
+    const inputsForRun: Record<string, unknown> = flowInputTriggerVertexId ? { [flowInputTriggerVertexId]: effectiveInputs } : effectiveInputs;
 
     // Budget gate: only enforce for flows that actually incur LLM/AI cost.
     if (graphHasCostIncurringComponent(version.data)) {
@@ -317,7 +339,7 @@ export class RunsEnqueueService {
         triggerId: input.triggerId ?? null,
         actorUserId: input.actorUserId,
         parentFlowRunId: input.parentFlowRunId,
-        inputs: effectiveInputs,
+        inputs: inputsForRun,
         priorityTier: tier,
         maxRetries,
         timeoutSeconds: input.timeoutSeconds,
@@ -768,6 +790,12 @@ export class RunsEnqueueService {
         return this.defaultQueue;
     }
   }
+}
+
+/** True iff `obj` is a plain object whose only own enumerable key is `key`. */
+function isSoleKeyedBy(obj: Record<string, unknown>, key: string): boolean {
+  const keys = Object.keys(obj);
+  return keys.length === 1 && keys[0] === key;
 }
 
 /**

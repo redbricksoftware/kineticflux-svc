@@ -54,6 +54,30 @@ function buildVersion(overrides: Partial<FlowVersion> = {}): FlowVersion {
   } as FlowVersion;
 }
 
+const FLOW_INPUT_TRIGGER_VERTEX = 'fit-vertex-1';
+
+/**
+ * A published version for a CALLABLE flow: its snapshot carries a
+ * FlowInputTrigger node (so findFlowInputTriggerVertexId locates the vertex id)
+ * and its stored interface declares a single required NUMBER input `count`.
+ */
+function buildCallableVersion(overrides: Partial<FlowVersion> = {}): FlowVersion {
+  return buildVersion({
+    data: {
+      nodes: [{ id: FLOW_INPUT_TRIGGER_VERTEX, type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'generic.flow_input_trigger', __inputs: [{ name: 'count', type: FlowIoTypeENUM.NUMBER, required: true }] } }],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    },
+    flowInterface: {
+      callable: true,
+      inputs: [{ name: 'count', type: FlowIoTypeENUM.NUMBER, required: true }],
+      outputs: [],
+      hash: 'callable-hash',
+    },
+    ...overrides,
+  } as Partial<FlowVersion>);
+}
+
 function buildFlow(overrides: Partial<Flow> = {}): Flow {
   return {
     flowId: 'flow-1',
@@ -305,6 +329,58 @@ describe('RunsEnqueueService', () => {
     });
     const saved = savedFlowRun();
     expect(saved.flowSnapshot).toEqual(draftData);
+  });
+
+  describe('callable-flow input keying', () => {
+    it('stores a callable flow\'s validated inputs keyed by the FlowInputTrigger vertex id', async () => {
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildCallableVersion());
+
+      await service.enqueue({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        triggeredBy: RunTriggerENUM.MCP,
+        inputs: { count: '5' }, // flat field map (string coerces to number 5)
+      });
+
+      // Persisted inputs are keyed by the trigger vertex id so the executor's
+      // strict rootInputs[vertex.id] lookup seeds the FlowInputTrigger.
+      expect(savedFlowRun().inputs).toEqual({ [FLOW_INPUT_TRIGGER_VERTEX]: { count: 5 } });
+    });
+
+    it('round-trips already-keyed inputs on rerun (idempotent unwrap before validation)', async () => {
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildCallableVersion());
+
+      // A rerun replays the STORED (already vertex-keyed) inputs.
+      await service.enqueue({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        triggeredBy: RunTriggerENUM.MANUAL_RERUN,
+        inputs: { [FLOW_INPUT_TRIGGER_VERTEX]: { count: 7 } },
+      });
+
+      // The inputs survive re-validation (not stripped) and stay keyed.
+      expect(savedFlowRun().inputs).toEqual({ [FLOW_INPUT_TRIGGER_VERTEX]: { count: 7 } });
+    });
+
+    it('rejects invalid callable inputs with 422 and creates no run', async () => {
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildCallableVersion());
+
+      await expect(
+        service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.MCP, inputs: { count: 'not-a-number' } }),
+      ).rejects.toMatchObject({ status: 422, response: { code: 'FLOW_INPUT_VALIDATION_FAILED' } });
+    });
+
+    it('leaves inputs flat (unkeyed) for a non-callable flow with no FlowInputTrigger node', async () => {
+      // Default buildVersion() → SAMPLE_FLOW_DATA (echo node, no trigger, no interface).
+      await service.enqueue({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        triggeredBy: RunTriggerENUM.API,
+        inputs: { anything: 'passthrough' },
+      });
+
+      expect(savedFlowRun().inputs).toEqual({ anything: 'passthrough' });
+    });
   });
 
   it('throws 409 FLOW_NOT_PUBLISHED when no publishedVersionId (mode=prod)', async () => {

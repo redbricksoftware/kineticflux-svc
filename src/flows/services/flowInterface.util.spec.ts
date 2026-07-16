@@ -1,10 +1,25 @@
 import { UnprocessableEntityException } from '@nestjs/common';
-import { computeFlowInterface } from './flowInterface.util.js';
+import { computeFlowInterface, findFlowInputTriggerVertexId } from './flowInterface.util.js';
 import type { FlowGraph } from '@kineticflux/shared-dto';
 
 function graph(nodes: unknown[]): FlowGraph {
   return { nodes: nodes as never, edges: [] };
 }
+
+describe('findFlowInputTriggerVertexId', () => {
+  it('returns the FlowInputTrigger vertex id when present', () => {
+    const g = graph([
+      { id: 'wh', data: { componentId: 'generic.webhook_trigger' } },
+      { id: 'fit-7', data: { componentId: 'generic.flow_input_trigger', __inputs: [] } },
+    ]);
+    expect(findFlowInputTriggerVertexId(g)).toBe('fit-7');
+  });
+
+  it('returns null when the graph has no FlowInputTrigger', () => {
+    const g = graph([{ id: 'a', data: { componentId: 'core.halt' } }]);
+    expect(findFlowInputTriggerVertexId(g)).toBeNull();
+  });
+});
 
 describe('computeFlowInterface', () => {
   it('returns non-callable for a graph with no FlowInputTrigger', () => {

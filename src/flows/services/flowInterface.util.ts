@@ -20,6 +20,19 @@ function componentId(node: FlowNode): string {
   return typeof raw === 'string' ? raw : '';
 }
 
+/**
+ * The vertex id of the graph's FlowInputTrigger, or null when the flow has none.
+ * A callable flow has exactly one (computeFlowInterface rejects >1), so this
+ * returns the first match. Used at enqueue time to key a callable run's inputs
+ * under the trigger vertex id, so the executor's strict `rootInputs[vertex.id]`
+ * lookup seeds the trigger — the same vertex-keyed shape webhook/schedule triggers
+ * already use.
+ */
+export function findFlowInputTriggerVertexId(graph: FlowGraph): string | null {
+  const trigger = graph.nodes.find((n) => componentId(n) === FLOW_INPUT_TRIGGER_ID);
+  return trigger ? trigger.id : null;
+}
+
 function normalizeFields(raw: unknown, nodeId: string): FlowIoFieldDTO[] {
   const arr = Array.isArray(raw) ? raw : [];
   const seen = new Set<string>();
