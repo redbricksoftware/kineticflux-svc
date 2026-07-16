@@ -6,6 +6,7 @@ import type { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.ent
 import type { FlowRun } from '@kineticflux/shared-dto/runs/flowRun.entity';
 import { MCP_GET_RUN_RESULT_TOOL, MCP_LIST_FLOWS_TOOL, MCP_LIST_RUNS_TOOL } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.constants';
 import type { McpActor } from '../../oauth/oauth.types.js';
+import { MCP_OUTPUT_REDACTION_MARKER } from '../../mcp/shared/outputSecretScan.js';
 import type { ResolvedTool } from './mcpServerToolset.service.js';
 import { McpServerDispatchService, NO_FLOW_RETURN_NOTE } from './mcpServerDispatch.service.js';
 
@@ -171,16 +172,33 @@ describe('McpServerDispatchService', () => {
     expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'running', flowRunId: RUN_ID }));
   });
 
-  // ---- tools/call: secret-scan gate ---------------------------------------
+  // ---- tools/call: per-field secret redaction -----------------------------
+  // (Behavioral change from the old withhold-all gate: an offending field is
+  // now redacted in place and the rest of the payload is still returned, so a
+  // single false-positive field no longer makes the whole result unretrievable.)
 
-  it('outbound secret in SUCCEEDED outputs → -32000 {kind:internal, errorId}, payload withheld, outcome internal_error', async () => {
-    waiter.waitForTerminal.mockResolvedValue({ state: 'terminal', status: RunStatusENUM.SUCCEEDED, result: { kind: FLOW_OUTPUTS_KIND, outputs: { password: 'hunter2' } }, error: null });
+  it('outbound secret in SUCCEEDED outputs → offending field redacted, rest returned, outcome success', async () => {
+    waiter.waitForTerminal.mockResolvedValue({ state: 'terminal', status: RunStatusENUM.SUCCEEDED, result: { kind: FLOW_OUTPUTS_KIND, outputs: { password: 'hunter2', greeting: 'hi Ada' } }, error: null });
     const res = await service.dispatchToolCall(makeUserActor(), makeServer(), 'greet', {});
-    expect(res.jsonRpcError?.code).toBe(-32000);
-    expect((res.jsonRpcError?.data as { kind?: string }).kind).toBe('internal');
-    expect((res.jsonRpcError?.data as { errorId?: string }).errorId).toEqual(expect.any(String));
-    expect(res.content).toBeUndefined();
-    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'internal_error' }));
+    expect(res.isError).toBe(false);
+    expect(res.jsonRpcError).toBeUndefined();
+    expect(JSON.parse(res.content![0].text)).toEqual({ password: MCP_OUTPUT_REDACTION_MARKER, greeting: 'hi Ada' });
+    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'success' }));
+  });
+
+  it('logs one redaction record per offending field (path + detector, NEVER the value)', async () => {
+    const warnSpy = jest.spyOn((service as unknown as { logger: { warn: (m: string) => void } }).logger, 'warn').mockImplementation(() => undefined);
+    waiter.waitForTerminal.mockResolvedValue({ state: 'terminal', status: RunStatusENUM.SUCCEEDED, result: { kind: FLOW_OUTPUTS_KIND, outputs: { password: 'hunter2', config: { apiKey: 'super-secret-value' } } }, error: null });
+    await service.dispatchToolCall(makeUserActor(), makeServer(), 'greet', {});
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+    const messages = warnSpy.mock.calls.map((c) => String(c[0]));
+    expect(messages).toEqual(expect.arrayContaining([expect.stringContaining("path 'password'"), expect.stringContaining("path 'config.apiKey'")]));
+    for (const m of messages) {
+      expect(m).toContain('detector=');
+      expect(m).not.toContain('hunter2');
+      expect(m).not.toContain('super-secret-value');
+    }
+    warnSpy.mockRestore();
   });
 
   it('internal error (uncaught) → -32000 {kind:internal}, outcome internal_error, audit still emitted', async () => {
@@ -264,12 +282,12 @@ describe('McpServerDispatchService', () => {
     expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'failed' }));
   });
 
-  it('getRunResult: terminal SUCCEEDED whose outputs contain a secret → withheld internal_error', async () => {
-    runsRead.findOne.mockResolvedValue(makeRun({ status: RunStatusENUM.SUCCEEDED, result: { kind: FLOW_OUTPUTS_KIND, outputs: { apiKey: 'sk-live-123' } } }));
+  it('getRunResult: terminal SUCCEEDED whose outputs contain a secret → offending field redacted, rest returned, outcome success', async () => {
+    runsRead.findOne.mockResolvedValue(makeRun({ status: RunStatusENUM.SUCCEEDED, result: { kind: FLOW_OUTPUTS_KIND, outputs: { apiKey: 'sk-live-123', done: true } } }));
     const res = await service.getRunResult(makeUserActor(), makeServer(), RUN_ID);
-    expect(res.jsonRpcError?.code).toBe(-32000);
-    expect(res.content).toBeUndefined();
-    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'internal_error' }));
+    expect(res.isError).toBe(false);
+    expect(JSON.parse(res.content![0].text)).toEqual({ apiKey: MCP_OUTPUT_REDACTION_MARKER, done: true });
+    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'success' }));
   });
 
   // ---- audit-in-finally invariant -----------------------------------------
@@ -278,6 +296,61 @@ describe('McpServerDispatchService', () => {
     waiter.waitForTerminal.mockResolvedValue({ state: 'terminal', status: RunStatusENUM.SUCCEEDED, result: { kind: FLOW_OUTPUTS_KIND, outputs: {} }, error: null });
     await service.dispatchToolCall(makeUserActor(), makeServer(), 'greet', {});
     expect(audit.record).toHaveBeenCalledTimes(1);
+  });
+
+  // ---- audit invariant: exactly one event WITH errorId, success AND failure ----
+  // Every one of the four tools must route through withToolInvocation and emit
+  // exactly one audit event carrying an errorId (a per-invocation correlation id),
+  // on the success path as well as the uncaught-failure path. Fixes the companion
+  // tools' prior drift (they omitted errorId from their audit events entirely).
+
+  describe('audit invariant across all four tools', () => {
+    function succeed() {
+      waiter.waitForTerminal.mockResolvedValue({ state: 'terminal', status: RunStatusENUM.SUCCEEDED, result: { kind: FLOW_OUTPUTS_KIND, outputs: {} }, error: null });
+      runsRead.findOne.mockResolvedValue(makeRun({ status: RunStatusENUM.SUCCEEDED, result: { kind: FLOW_OUTPUTS_KIND, outputs: {} } }));
+      runsRead.find.mockResolvedValue([]);
+      toolset.resolveToolset.mockResolvedValue([makeTool()]);
+    }
+
+    const invocations: Array<{ name: string; run: () => Promise<unknown>; breakIt: () => void }> = [
+      {
+        name: 'dispatchToolCall',
+        run: () => service.dispatchToolCall(makeClientActor(), makeServer(), 'greet', {}),
+        breakIt: () => toolset.resolveToolset.mockRejectedValue(new Error('db down')),
+      },
+      {
+        name: 'getRunResult',
+        run: () => service.getRunResult(makeClientActor(), makeServer(), RUN_ID),
+        breakIt: () => runsRead.findOne.mockRejectedValue(new Error('db down')),
+      },
+      {
+        name: 'listFlows',
+        run: () => service.listFlows(makeClientActor(), makeServer()),
+        breakIt: () => toolset.resolveToolset.mockRejectedValue(new Error('db down')),
+      },
+      {
+        name: 'listRuns',
+        run: () => service.listRuns(makeClientActor(), makeServer(), 60),
+        breakIt: () => runsRead.find.mockRejectedValue(new Error('db down')),
+      },
+    ];
+
+    for (const { name, run, breakIt } of invocations) {
+      it(`${name}: SUCCESS path emits exactly one audit event WITH an errorId`, async () => {
+        succeed();
+        await run();
+        expect(audit.record).toHaveBeenCalledTimes(1);
+        expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ errorId: expect.any(String) }));
+      });
+
+      it(`${name}: FAILURE path emits exactly one audit event WITH an errorId, outcome internal_error`, async () => {
+        succeed();
+        breakIt();
+        await run();
+        expect(audit.record).toHaveBeenCalledTimes(1);
+        expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'internal_error', errorId: expect.any(String) }));
+      });
+    }
   });
 
   // ---- kf_list_flows -------------------------------------------------------
@@ -312,15 +385,11 @@ describe('McpServerDispatchService', () => {
     it('emits a single audit event with toolName kf_list_flows', async () => {
       await service.listFlows(makeUserActor(), makeServer());
       expect(audit.record).toHaveBeenCalledTimes(1);
-      expect(audit.record).toHaveBeenCalledWith(
-        expect.objectContaining({ toolName: MCP_LIST_FLOWS_TOOL, outcome: 'success' }),
-      );
+      expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ toolName: MCP_LIST_FLOWS_TOOL, outcome: 'success' }));
     });
 
     it('handles a tool with no properties in inputSchema (empty inputFields)', async () => {
-      toolset.resolveToolset.mockResolvedValue([
-        { toolName: 'ping', description: 'Ping', inputSchema: { type: 'object' }, flowId: FLOW_ID, publishedVersionId: 'ver-1' },
-      ]);
+      toolset.resolveToolset.mockResolvedValue([{ toolName: 'ping', description: 'Ping', inputSchema: { type: 'object' }, flowId: FLOW_ID, publishedVersionId: 'ver-1' }]);
       const res = await service.listFlows(makeUserActor(), makeServer());
       const payload = JSON.parse(res.content![0].text);
       expect(payload[0].inputFields).toEqual([]);
@@ -344,6 +413,7 @@ describe('McpServerDispatchService', () => {
 
   describe('listRuns', () => {
     const ENQUEUED_AT = new Date('2026-07-15T12:00:00.000Z');
+    const STARTED_AT = new Date('2026-07-15T12:00:01.000Z');
     const FINISHED_AT = new Date('2026-07-15T12:00:03.000Z');
 
     function makeRunRow(overrides: Partial<FlowRun> = {}): FlowRun {
@@ -352,7 +422,7 @@ describe('McpServerDispatchService', () => {
         flowId: FLOW_ID,
         status: RunStatusENUM.SUCCEEDED,
         enqueuedAt: ENQUEUED_AT,
-        startedAt: null,
+        startedAt: STARTED_AT,
         finishedAt: FINISHED_AT,
         ...overrides,
       } as FlowRun;
@@ -363,7 +433,7 @@ describe('McpServerDispatchService', () => {
       toolset.resolveToolset.mockResolvedValue([makeTool({ flowId: FLOW_ID, toolName: 'greet' })]);
     });
 
-    it('returns run summary with toolName resolved from toolset', async () => {
+    it('returns run summary with the REAL startedAt and a separate enqueuedAt field', async () => {
       const res = await service.listRuns(makeUserActor(), makeServer(), 60);
       expect(res.isError).toBe(false);
       const payload = JSON.parse(res.content![0].text);
@@ -372,10 +442,20 @@ describe('McpServerDispatchService', () => {
           runId: RUN_ID,
           toolName: 'greet',
           status: RunStatusENUM.SUCCEEDED,
-          startedAt: ENQUEUED_AT.toISOString(),
+          enqueuedAt: ENQUEUED_AT.toISOString(),
+          startedAt: STARTED_AT.toISOString(),
           finishedAt: FINISHED_AT.toISOString(),
         },
       ]);
+    });
+
+    it('emits startedAt: null for a QUEUED run that has not started (still reports enqueuedAt)', async () => {
+      runsRead.find.mockResolvedValue([makeRunRow({ status: RunStatusENUM.QUEUED, startedAt: null, finishedAt: null })]);
+      const res = await service.listRuns(makeUserActor(), makeServer(), 60);
+      const payload = JSON.parse(res.content![0].text);
+      expect(payload[0].startedAt).toBeNull();
+      expect(payload[0].enqueuedAt).toBe(ENQUEUED_AT.toISOString());
+      expect(payload[0].finishedAt).toBeUndefined();
     });
 
     it('falls back to flowId when run.flowId not in current toolset', async () => {
@@ -410,9 +490,7 @@ describe('McpServerDispatchService', () => {
     it('emits a single audit event with toolName kf_list_runs', async () => {
       await service.listRuns(makeUserActor(), makeServer(), 60);
       expect(audit.record).toHaveBeenCalledTimes(1);
-      expect(audit.record).toHaveBeenCalledWith(
-        expect.objectContaining({ toolName: MCP_LIST_RUNS_TOOL, outcome: 'success' }),
-      );
+      expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ toolName: MCP_LIST_RUNS_TOOL, outcome: 'success' }));
     });
 
     it('user actor: runs denyUserActor before querying runs', async () => {
@@ -424,7 +502,7 @@ describe('McpServerDispatchService', () => {
 
     it('query is scoped to both organizationId AND mcpServerId', async () => {
       await service.listRuns(makeClientActor(), makeServer(), 60);
-      const call = (runsRead.find as jest.Mock).mock.calls[0][0];
+      const call = runsRead.find.mock.calls[0][0];
       const where = call.where;
       expect(where.organizationId).toBe(ORG);
       expect(where.mcpServerId).toBe(SERVER_ID);

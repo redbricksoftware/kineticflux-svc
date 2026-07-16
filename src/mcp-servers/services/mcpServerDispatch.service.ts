@@ -11,7 +11,7 @@ import { MCP_GET_RUN_RESULT_TOOL, MCP_LIST_FLOWS_TOOL, MCP_LIST_RUNS_TOOL } from
 import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
 import { UserService } from '../../auth/services/user.service.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
-import { deepScanForbiddenKeys } from '../../mcp/shared/outputSecretScan.js';
+import { redactForbiddenValues, type OutputRedaction } from '../../mcp/shared/outputSecretScan.js';
 import type { McpActor } from '../../oauth/oauth.types.js';
 import { McpServerToolsetService } from './mcpServerToolset.service.js';
 import { RunTerminalWaiter, TERMINAL_STATUSES, type TerminalOutcome } from './runTerminalWaiter.service.js';
@@ -47,7 +47,18 @@ interface MembershipServiceLike {
 interface ShapedTerminal {
   mcpResult: McpCallResult;
   outcome: McpToolOutcome;
-  errorId?: string;
+}
+
+/**
+ * Mutable per-invocation context handed to the body running inside
+ * `withToolInvocation`. The body sets `outcome` (and, where relevant,
+ * `flowRunId`) as it makes progress; the wrapper reads them in its `finally` to
+ * build the single audit event. `outcome` defaults to `internal_error` so a body
+ * that throws before setting anything is audited as an internal error.
+ */
+interface ToolInvocationContext {
+  outcome: McpToolOutcome;
+  flowRunId?: string;
 }
 
 /**
@@ -65,9 +76,12 @@ interface ShapedTerminal {
  * run id for the client to poll via `kf_get_run_result`.
  *
  * Two cross-cutting invariants (both stronger than the Assist MCP dispatcher):
- *  - EVERY outbound payload (success outputs, failure-shaped errors,
- *    `kf_get_run_result` bodies) is run through `deepScanForbiddenKeys`; any hit
- *    withholds the payload and returns an opaque `internal_error`.
+ *  - EVERY outbound payload (success outputs, failure-shaped errors, companion
+ *    tool bodies) is run through `redactForbiddenValues`; each offending value is
+ *    replaced in place with a marker (per-field redaction) and the rest of the
+ *    payload is still returned, so a single false-positive field can no longer
+ *    withhold a whole legitimate result. Each redaction is logged (path +
+ *    detector, never the value).
  *  - EXACTLY ONE audit event fires per invocation, emitted from a `finally` so
  *    no branch — including an uncaught throw — can skip it. NO inputs/outputs
  *    are ever recorded.
@@ -89,87 +103,62 @@ export class McpServerDispatchService {
 
   /**
    * Handle a `tools/call`: resolve → authorize → enqueue → wait → shape.
-   * Wrapped in an OTel child span; audit emitted in `finally` on every path.
+   * Wrapped in `withToolInvocation` (OTel span + single finally-audit on every
+   * path — including an uncaught throw).
    */
   async dispatchToolCall(actor: McpActor, server: McpServer, toolName: string, args: unknown): Promise<McpCallResult> {
-    return this.tracer.startActiveSpan(`mcp-server.tool.${toolName}`, async (span) => {
-      const started = Date.now();
-      let outcome: McpToolOutcome = 'internal_error';
-      let flowRunId: string | undefined;
-      let errorId: string | undefined;
-      try {
-        // Resolve toolName -> flow through the SAME derivation tools/list uses.
-        const tools = await this.toolset.resolveToolset(server);
-        const tool = tools.find((t) => t.toolName === toolName);
-        if (!tool) {
-          outcome = 'not_found';
-          return this.rpc(-32601, `unknown tool: ${toolName}`);
-        }
-
-        // Authorize. USER actor: FLOW_EXECUTE + active org membership. CLIENT
-        // actor: the OAuth client<->server binding IS the authorization — skip.
-        if (actor.kind === 'user') {
-          const denied = await this.denyUserActor(actor, server);
-          if (denied) {
-            outcome = 'forbidden';
-            return denied;
-          }
-        }
-
-        // Enqueue. A flow-interface validation failure surfaces as a 422 with
-        // NO run row created — map it straight to -32602 and return WITHOUT
-        // waiting (there is nothing to wait on).
-        let run: FlowRun;
-        try {
-          run = await this.enqueue.enqueue({
-            organizationId: server.organizationId,
-            flowId: tool.flowId,
-            triggeredBy: RunTriggerENUM.MCP,
-            actorUserId: actor.userId,
-            inputs: args ?? {},
-            mcpServerId: server.mcpServerId,
-          });
-        } catch (err) {
-          const issues = extractInputValidationIssues(err);
-          if (issues) {
-            outcome = 'invalid_params';
-            return this.rpc(-32602, 'flow input validation failed', { errors: issues });
-          }
-          throw err;
-        }
-        flowRunId = run.flowRunId;
-
-        // Block until terminal, or until the server's per-call sync budget.
-        const res = await this.waiter.waitForTerminal(run.flowRunId, server.organizationId, server.syncTimeoutMs);
-        if (res.state === 'timeout') {
-          outcome = 'running';
-          return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify({ runId: run.flowRunId, status: 'running', hint: `call ${MCP_GET_RUN_RESULT_TOOL}` }) }] };
-        }
-
-        const shaped = this.shapeTerminal(res.status, res.result, res.error);
-        outcome = shaped.outcome;
-        errorId = shaped.errorId;
-        return shaped.mcpResult;
-      } catch (err) {
-        errorId = randomUUID();
-        this.logger.error(`mcp-server tool dispatch failed. errorId=${errorId}`, err instanceof Error ? err.stack : String(err));
-        outcome = 'internal_error';
-        return this.rpc(-32000, 'internal error', { kind: 'internal', errorId });
-      } finally {
-        span.setAttribute('mcp.outcome', outcome);
-        span.end();
-        this.audit.record({
-          organizationId: server.organizationId,
-          mcpServerId: server.mcpServerId,
-          toolName,
-          actorKind: actor.kind,
-          actorId: actor.userId ?? actor.clientId,
-          flowRunId,
-          outcome,
-          durationMs: Date.now() - started,
-          errorId,
-        });
+    return this.withToolInvocation(toolName, actor, server, async (ctx) => {
+      // Resolve toolName -> flow through the SAME derivation tools/list uses.
+      const tools = await this.toolset.resolveToolset(server);
+      const tool = tools.find((t) => t.toolName === toolName);
+      if (!tool) {
+        ctx.outcome = 'not_found';
+        return this.rpc(-32601, `unknown tool: ${toolName}`);
       }
+
+      // Authorize. USER actor: FLOW_EXECUTE + active org membership. CLIENT
+      // actor: the OAuth client<->server binding IS the authorization — skip.
+      if (actor.kind === 'user') {
+        const denied = await this.denyUserActor(actor, server);
+        if (denied) {
+          ctx.outcome = 'forbidden';
+          return denied;
+        }
+      }
+
+      // Enqueue. A flow-interface validation failure surfaces as a 422 with
+      // NO run row created — map it straight to -32602 and return WITHOUT
+      // waiting (there is nothing to wait on).
+      let run: FlowRun;
+      try {
+        run = await this.enqueue.enqueue({
+          organizationId: server.organizationId,
+          flowId: tool.flowId,
+          triggeredBy: RunTriggerENUM.MCP,
+          actorUserId: actor.userId,
+          inputs: args ?? {},
+          mcpServerId: server.mcpServerId,
+        });
+      } catch (err) {
+        const issues = extractInputValidationIssues(err);
+        if (issues) {
+          ctx.outcome = 'invalid_params';
+          return this.rpc(-32602, 'flow input validation failed', { errors: issues });
+        }
+        throw err;
+      }
+      ctx.flowRunId = run.flowRunId;
+
+      // Block until terminal, or until the server's per-call sync budget.
+      const res = await this.waiter.waitForTerminal(run.flowRunId, server.organizationId, server.syncTimeoutMs);
+      if (res.state === 'timeout') {
+        ctx.outcome = 'running';
+        return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify({ runId: run.flowRunId, status: 'running', hint: `call ${MCP_GET_RUN_RESULT_TOOL}` }) }] };
+      }
+
+      const shaped = this.shapeTerminal(res.status, res.result, res.error);
+      ctx.outcome = shaped.outcome;
+      return shaped.mcpResult;
     });
   }
 
@@ -183,75 +172,49 @@ export class McpServerDispatchService {
    * — a uniform not-found, never a cross-tenant/cross-server leak.
    */
   async getRunResult(actor: McpActor, server: McpServer, runId: string): Promise<McpCallResult> {
-    return this.tracer.startActiveSpan(`mcp-server.tool.${MCP_GET_RUN_RESULT_TOOL}`, async (span) => {
-      const started = Date.now();
-      let outcome: McpToolOutcome = 'internal_error';
-      let flowRunId: string | undefined;
-      let errorId: string | undefined;
-      try {
-        // Authorize identically to dispatchToolCall: a USER actor needs
-        // FLOW_EXECUTE + active org membership, re-checked live against the DB
-        // (the MCP OAuth access token carries no RBAC info and can outlive a
-        // permission revocation/org removal by up to its ~1h lifetime). A CLIENT
-        // actor's OAuth client<->server binding is itself the authorization, so
-        // it skips this — matching dispatch's client branch exactly. Without
-        // this, a de-permissioned/removed user could still poll run results here
-        // even though `dispatchToolCall` would refuse them.
-        if (actor.kind === 'user') {
-          const denied = await this.denyUserActor(actor, server);
-          if (denied) {
-            outcome = 'forbidden';
-            return denied;
-          }
+    return this.withToolInvocation(MCP_GET_RUN_RESULT_TOOL, actor, server, async (ctx) => {
+      // Authorize identically to dispatchToolCall: a USER actor needs
+      // FLOW_EXECUTE + active org membership, re-checked live against the DB
+      // (the MCP OAuth access token carries no RBAC info and can outlive a
+      // permission revocation/org removal by up to its ~1h lifetime). A CLIENT
+      // actor's OAuth client<->server binding is itself the authorization, so
+      // it skips this — matching dispatch's client branch exactly. Without
+      // this, a de-permissioned/removed user could still poll run results here
+      // even though `dispatchToolCall` would refuse them.
+      if (actor.kind === 'user') {
+        const denied = await this.denyUserActor(actor, server);
+        if (denied) {
+          ctx.outcome = 'forbidden';
+          return denied;
         }
-
-        // Validate the id BEFORE touching the DB: a malformed value both avoids a
-        // Postgres uuid cast error and is returned as the SAME opaque not-found
-        // as a foreign id (never reveal whether an id exists).
-        if (!isUUID(runId)) {
-          outcome = 'not_found';
-          return this.rpc(-32601, 'run not found');
-        }
-
-        const row = await this.runsRead.findOne({
-          where: { flowRunId: runId, organizationId: server.organizationId, mcpServerId: server.mcpServerId },
-          select: { flowRunId: true, status: true, error: true, result: true },
-        });
-        if (!row) {
-          outcome = 'not_found';
-          return this.rpc(-32601, 'run not found');
-        }
-        flowRunId = row.flowRunId;
-
-        if (!TERMINAL_STATUSES.has(row.status)) {
-          outcome = 'running';
-          return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify({ runId, status: row.status }) }] };
-        }
-
-        const shaped = this.shapeTerminal(row.status, row.result, row.error);
-        outcome = shaped.outcome;
-        errorId = shaped.errorId;
-        return shaped.mcpResult;
-      } catch (err) {
-        errorId = randomUUID();
-        this.logger.error(`kf_get_run_result failed. errorId=${errorId}`, err instanceof Error ? err.stack : String(err));
-        outcome = 'internal_error';
-        return this.rpc(-32000, 'internal error', { kind: 'internal', errorId });
-      } finally {
-        span.setAttribute('mcp.outcome', outcome);
-        span.end();
-        this.audit.record({
-          organizationId: server.organizationId,
-          mcpServerId: server.mcpServerId,
-          toolName: MCP_GET_RUN_RESULT_TOOL,
-          actorKind: actor.kind,
-          actorId: actor.userId ?? actor.clientId,
-          flowRunId,
-          outcome,
-          durationMs: Date.now() - started,
-          errorId,
-        });
       }
+
+      // Validate the id BEFORE touching the DB: a malformed value both avoids a
+      // Postgres uuid cast error and is returned as the SAME opaque not-found
+      // as a foreign id (never reveal whether an id exists).
+      if (!isUUID(runId)) {
+        ctx.outcome = 'not_found';
+        return this.rpc(-32601, 'run not found');
+      }
+
+      const row = await this.runsRead.findOne({
+        where: { flowRunId: runId, organizationId: server.organizationId, mcpServerId: server.mcpServerId },
+        select: { flowRunId: true, status: true, error: true, result: true },
+      });
+      if (!row) {
+        ctx.outcome = 'not_found';
+        return this.rpc(-32601, 'run not found');
+      }
+      ctx.flowRunId = row.flowRunId;
+
+      if (!TERMINAL_STATUSES.has(row.status)) {
+        ctx.outcome = 'running';
+        return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify({ runId, status: row.status }) }] };
+      }
+
+      const shaped = this.shapeTerminal(row.status, row.result, row.error);
+      ctx.outcome = shaped.outcome;
+      return shaped.mcpResult;
     });
   }
 
@@ -261,53 +224,30 @@ export class McpServerDispatchService {
    * agents that want prose summaries of available tools and their input shapes.
    */
   async listFlows(actor: McpActor, server: McpServer): Promise<McpCallResult> {
-    return this.tracer.startActiveSpan(`mcp-server.tool.${MCP_LIST_FLOWS_TOOL}`, async (span) => {
-      const started = Date.now();
-      let outcome: McpToolOutcome = 'internal_error';
-      try {
-        if (actor.kind === 'user') {
-          const denied = await this.denyUserActor(actor, server);
-          if (denied) { outcome = 'forbidden'; return denied; }
+    return this.withToolInvocation(MCP_LIST_FLOWS_TOOL, actor, server, async (ctx) => {
+      if (actor.kind === 'user') {
+        const denied = await this.denyUserActor(actor, server);
+        if (denied) {
+          ctx.outcome = 'forbidden';
+          return denied;
         }
-
-        const tools = await this.toolset.resolveToolset(server);
-        const payload = tools.map((t) => ({
-          toolName: t.toolName,
-          description: t.description,
-          inputFields: Object.entries(t.inputSchema?.properties ?? {}).map(([name, prop]) => ({
-            name,
-            type: (prop as Record<string, unknown>).type as string,
-            required: (t.inputSchema?.required ?? []).includes(name),
-          })),
-        }));
-
-        outcome = 'success';
-        const scanned = deepScanForbiddenKeys(payload);
-        if (scanned) {
-          outcome = 'internal_error';
-          const errorId = randomUUID();
-          this.logger.error(`kf_list_flows: forbidden key in payload. errorId=${errorId}`);
-          return this.rpc(-32000, 'internal error', { kind: 'internal', errorId });
-        }
-        return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify(payload) }] };
-      } catch (err) {
-        const errorId = randomUUID();
-        this.logger.error(`kf_list_flows failed. errorId=${errorId}`, err instanceof Error ? err.stack : String(err));
-        outcome = 'internal_error';
-        return this.rpc(-32000, 'internal error', { kind: 'internal', errorId });
-      } finally {
-        span.setAttribute('mcp.outcome', outcome);
-        span.end();
-        this.audit.record({
-          organizationId: server.organizationId,
-          mcpServerId: server.mcpServerId,
-          toolName: MCP_LIST_FLOWS_TOOL,
-          actorKind: actor.kind,
-          actorId: actor.userId ?? actor.clientId,
-          outcome,
-          durationMs: Date.now() - started,
-        });
       }
+
+      const tools = await this.toolset.resolveToolset(server);
+      const payload = tools.map((t) => ({
+        toolName: t.toolName,
+        description: t.description,
+        inputFields: Object.entries(t.inputSchema?.properties ?? {}).map(([name, prop]) => ({
+          name,
+          type: (prop as Record<string, unknown>).type as string,
+          required: ((t.inputSchema?.required as string[] | undefined) ?? []).includes(name),
+        })),
+      }));
+
+      ctx.outcome = 'success';
+      const { sanitized, redactions } = redactForbiddenValues(payload);
+      this.recordRedactions(redactions);
+      return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify(sanitized) }] };
     });
   }
 
@@ -316,70 +256,91 @@ export class McpServerDispatchService {
    * within the specified time window, newest-first.
    */
   async listRuns(actor: McpActor, server: McpServer, minutesAgo: number | undefined): Promise<McpCallResult> {
-    return this.tracer.startActiveSpan(`mcp-server.tool.${MCP_LIST_RUNS_TOOL}`, async (span) => {
+    return this.withToolInvocation(MCP_LIST_RUNS_TOOL, actor, server, async (ctx) => {
+      if (actor.kind === 'user') {
+        const denied = await this.denyUserActor(actor, server);
+        if (denied) {
+          ctx.outcome = 'forbidden';
+          return denied;
+        }
+      }
+
+      const clampedMinutes = Math.min(Math.max(Math.round(minutesAgo ?? 60), 1), 1440);
+      const since = new Date(Date.now() - clampedMinutes * 60 * 1000);
+
+      const rows = await this.runsRead.find({
+        where: {
+          organizationId: server.organizationId,
+          mcpServerId: server.mcpServerId,
+          enqueuedAt: MoreThanOrEqual(since),
+        },
+        select: { flowRunId: true, flowId: true, status: true, enqueuedAt: true, startedAt: true, finishedAt: true },
+        order: { enqueuedAt: 'DESC' },
+        take: 50,
+      });
+
+      // Resolve flowId → toolName via the current toolset; fall back to flowId
+      // for runs from flows that were detached since the run executed.
+      const tools = await this.toolset.resolveToolset(server);
+      const toolByFlowId = new Map(tools.map((t) => [t.flowId, t.toolName]));
+
+      const payload = rows.map((r) => {
+        const entry: Record<string, unknown> = {
+          runId: r.flowRunId,
+          toolName: toolByFlowId.get(r.flowId) ?? r.flowId,
+          status: r.status,
+          enqueuedAt: r.enqueuedAt.toISOString(),
+          startedAt: r.startedAt?.toISOString() ?? null,
+        };
+        if (r.finishedAt) entry.finishedAt = r.finishedAt.toISOString();
+        return entry;
+      });
+
+      ctx.outcome = 'success';
+      const { sanitized, redactions } = redactForbiddenValues(payload);
+      this.recordRedactions(redactions);
+      return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify(sanitized) }] };
+    });
+  }
+
+  /**
+   * The one place that owns the cross-cutting scaffolding shared by all four
+   * tool methods: opening/closing the OTel child span, timing, outcome tracking,
+   * per-invocation `errorId` generation, error → RPC-error mapping, and the
+   * EXACTLY-ONE audit event emitted from `finally` (so no branch — including an
+   * uncaught throw — can skip it, and none can emit twice).
+   *
+   * `errorId` is a per-invocation correlation id present on EVERY audit event
+   * (success and failure alike) — not just error paths — so any invocation can
+   * be correlated between the audit trail and the logs; on an uncaught throw the
+   * SAME id is logged and handed back to the caller in the opaque `-32000`
+   * payload. The body sets `ctx.outcome` (and `ctx.flowRunId` where relevant) as
+   * it progresses; anything the body throws is mapped to `internal_error` here.
+   */
+  private async withToolInvocation(toolName: string, actor: McpActor, server: McpServer, fn: (ctx: ToolInvocationContext) => Promise<McpCallResult>): Promise<McpCallResult> {
+    return this.tracer.startActiveSpan(`mcp-server.tool.${toolName}`, async (span) => {
       const started = Date.now();
-      let outcome: McpToolOutcome = 'internal_error';
+      const errorId = randomUUID();
+      const ctx: ToolInvocationContext = { outcome: 'internal_error' };
       try {
-        if (actor.kind === 'user') {
-          const denied = await this.denyUserActor(actor, server);
-          if (denied) { outcome = 'forbidden'; return denied; }
-        }
-
-        const clampedMinutes = Math.min(Math.max(Math.round(minutesAgo ?? 60), 1), 1440);
-        const since = new Date(Date.now() - clampedMinutes * 60 * 1000);
-
-        const rows = await this.runsRead.find({
-          where: {
-            organizationId: server.organizationId,
-            mcpServerId: server.mcpServerId,
-            enqueuedAt: MoreThanOrEqual(since),
-          },
-          select: { flowRunId: true, flowId: true, status: true, enqueuedAt: true, startedAt: true, finishedAt: true },
-          order: { enqueuedAt: 'DESC' },
-          take: 50,
-        });
-
-        // Resolve flowId → toolName via the current toolset; fall back to flowId
-        // for runs from flows that were detached since the run executed.
-        const tools = await this.toolset.resolveToolset(server);
-        const toolByFlowId = new Map(tools.map((t) => [t.flowId, t.toolName]));
-
-        const payload = rows.map((r) => {
-          const entry: Record<string, unknown> = {
-            runId: r.flowRunId,
-            toolName: toolByFlowId.get(r.flowId) ?? r.flowId,
-            status: r.status,
-            startedAt: r.enqueuedAt.toISOString(),
-          };
-          if (r.finishedAt) entry.finishedAt = r.finishedAt.toISOString();
-          return entry;
-        });
-
-        outcome = 'success';
-        const scanned = deepScanForbiddenKeys(payload);
-        if (scanned) {
-          outcome = 'internal_error';
-          const errorId = randomUUID();
-          this.logger.error(`kf_list_runs: forbidden key in payload. errorId=${errorId}`);
-          return this.rpc(-32000, 'internal error', { kind: 'internal', errorId });
-        }
-        return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify(payload) }] };
+        return await fn(ctx);
       } catch (err) {
-        const errorId = randomUUID();
-        this.logger.error(`kf_list_runs failed. errorId=${errorId}`, err instanceof Error ? err.stack : String(err));
-        outcome = 'internal_error';
+        this.logger.error(`mcp-server tool ${toolName} failed. errorId=${errorId}`, err instanceof Error ? err.stack : String(err));
+        ctx.outcome = 'internal_error';
         return this.rpc(-32000, 'internal error', { kind: 'internal', errorId });
       } finally {
-        span.setAttribute('mcp.outcome', outcome);
+        span.setAttribute('mcp.outcome', ctx.outcome);
         span.end();
         this.audit.record({
           organizationId: server.organizationId,
           mcpServerId: server.mcpServerId,
-          toolName: MCP_LIST_RUNS_TOOL,
+          toolName,
           actorKind: actor.kind,
           actorId: actor.userId ?? actor.clientId,
-          outcome,
+          flowRunId: ctx.flowRunId,
+          outcome: ctx.outcome,
           durationMs: Date.now() - started,
+          errorId,
         });
       }
     });
@@ -404,42 +365,48 @@ export class McpServerDispatchService {
   }
 
   /**
-   * Shape a terminal run outcome into an MCP tool result, secret-scanning the
-   * outbound payload on every branch:
+   * Shape a terminal run outcome into an MCP tool result, per-field-redacting the
+   * outbound payload on every branch (offending values replaced with a marker,
+   * the rest returned):
    *  - SUCCEEDED → unwrap the `{ kind: FLOW_OUTPUTS, outputs }` envelope; a run
    *    without that envelope (no FlowReturn) yields `{}` + a note.
-   *  - FAILED/TIMED_OUT/CANCELLED → a redacted `{ status, errorType,
-   *    errorMessage }`, flagged `isError`.
-   * A forbidden-key hit on either branch withholds the payload and returns an
-   * opaque internal_error.
+   *  - FAILED/TIMED_OUT/CANCELLED → a `{ status, errorType, errorMessage }`
+   *    envelope, flagged `isError`.
+   * A secret-heuristic hit on either branch redacts ONLY the offending values
+   * (never the whole payload) and logs each redaction (path + detector).
    */
   private shapeTerminal(status: RunStatusENUM, result: unknown, error: unknown): ShapedTerminal {
     if (status === RunStatusENUM.SUCCEEDED) {
       const envelope = asFlowOutputs(result);
       const outputs: Record<string, unknown> = envelope?.outputs ?? {};
-      const leaked = deepScanForbiddenKeys(outputs);
-      if (leaked) return this.withheld(leaked);
-      const content: Array<{ type: 'text'; text: string }> = [{ type: 'text', text: JSON.stringify(outputs) }];
+      const { sanitized, redactions } = redactForbiddenValues(outputs);
+      this.recordRedactions(redactions);
+      const content: Array<{ type: 'text'; text: string }> = [{ type: 'text', text: JSON.stringify(sanitized) }];
       if (!envelope) content.push({ type: 'text', text: NO_FLOW_RETURN_NOTE });
       return { mcpResult: { isError: false, content }, outcome: 'success' };
     }
 
-    // FAILED / TIMED_OUT / CANCELLED — redact to type + message only.
+    // FAILED / TIMED_OUT / CANCELLED — reduce to type + message only, then redact.
     const shapedError = {
       status,
       errorType: readErrorField(error, 'type', 'errorType'),
       errorMessage: readErrorField(error, 'message', 'errorMessage'),
     };
-    const leaked = deepScanForbiddenKeys(shapedError);
-    if (leaked) return this.withheld(leaked);
-    return { mcpResult: { isError: true, content: [{ type: 'text', text: JSON.stringify(shapedError) }] }, outcome: 'failed' };
+    const { sanitized, redactions } = redactForbiddenValues(shapedError);
+    this.recordRedactions(redactions);
+    return { mcpResult: { isError: true, content: [{ type: 'text', text: JSON.stringify(sanitized) }] }, outcome: 'failed' };
   }
 
-  /** Common path when an outbound-secret scan trips: log + withhold + opaque error. */
-  private withheld(leakedKey: string): ShapedTerminal {
-    const errorId = randomUUID();
-    this.logger.error(`mcp-server tool output contained forbidden key '${leakedKey}'; payload withheld. errorId=${errorId}`);
-    return { mcpResult: this.rpc(-32000, 'internal error', { kind: 'internal', errorId }), outcome: 'internal_error', errorId };
+  /**
+   * Audit each per-field redaction: one log line per redacted node carrying the
+   * PATH and which detector tripped — NEVER the value. Distinct from the single
+   * `mcp_server.tool.invoked` audit event (which stays exactly-one-per-invocation
+   * and carries no outputs); this is the redaction sub-record.
+   */
+  private recordRedactions(redactions: ReadonlyArray<OutputRedaction>): void {
+    for (const r of redactions) {
+      this.logger.warn(`mcp-server tool output: redacted value at path '${r.path}' (detector=${r.detector})`);
+    }
   }
 
   private rpc(code: number, message: string, data?: unknown): McpCallResult {
