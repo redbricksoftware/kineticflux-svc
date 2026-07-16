@@ -27,8 +27,17 @@ import './helpers/assertTestDb.js';
 // databases before any worker boots; app.module.ts's migrationsRun:true migrates
 // each on the worker's first AppModule boot. JEST_WORKER_ID is always set (it is
 // '1' even at maxWorkers:1).
+//
+// E2E-ONLY. The int tier (jest-integration.cjs, KF_INT_TIER=1) loads this SAME
+// file but stays at maxWorkers:1, and its service-level int-specs connect to the
+// configured DB via a minimal TestingModule WITHOUT migrationsRun — they require
+// a PRE-MIGRATED DB (the base kineticflux_svc_test: migrated by CI's
+// `migration:run` step, persistent locally). A freshly-created empty `_wN` DB has
+// no schema, so those specs would fail `relation "…" does not exist`. Int
+// therefore keeps the base DB / default BullMQ prefix / base run-events keys.
+const kfIsIntTier = process.env.KF_INT_TIER === '1';
 const kfWorker = process.env.JEST_WORKER_ID;
-if (kfWorker) {
+if (!kfIsIntTier && kfWorker) {
   process.env.DB_NAME = `${process.env.DB_NAME}_w${kfWorker}`;
   process.env.DB_READ_NAME = process.env.DB_NAME;
 }
@@ -38,8 +47,9 @@ if (kfWorker) {
 // under KF_E2E_SERIAL=1 (the serial residual pass in test/jest-e2e-serial.json):
 // those two suites spawn a REAL runner CLI worker, which uses BullMQ's default
 // `bull` prefix (runner/src/worker/worker-cli.ts registers Queue/Worker with no
-// prefix) — svc must match it, so serial keeps the default.
-if (process.env.KF_E2E_SERIAL !== '1') {
+// prefix) — svc must match it, so serial keeps the default. Also suppressed for
+// the int tier (keeps default `bull`, matching pre-parallelization behavior).
+if (!kfIsIntTier && process.env.KF_E2E_SERIAL !== '1') {
   process.env.BULL_QUEUE_PREFIX ??= `bull:w${kfWorker ?? '1'}`;
 }
 
@@ -64,10 +74,12 @@ process.env.PRO_SERVICE_WEBHOOK_KEY ??= 'a'.repeat(64);
 // delivered to the wrong consumer and test assertions to time out.
 // Per-worker suffix (`:w<id>`) so parallel workers never share a stream, a
 // consumer group, or a DLQ — a leaked usage entry or a lingering consumer in one
-// worker cannot steal another worker's cost events.
-process.env.RUN_EVENTS_STREAM_KEY ??= `kf:run-events:e2e-test:w${process.env.JEST_WORKER_ID ?? '1'}`;
-process.env.RUN_EVENTS_CONSUMER_GROUP ??= `vertex-results-persistence:e2e-test:w${process.env.JEST_WORKER_ID ?? '1'}`;
-process.env.RUN_EVENTS_DLQ_STREAM_KEY ??= `kf:run-events:dlq:e2e-test:w${process.env.JEST_WORKER_ID ?? '1'}`;
+// worker cannot steal another worker's cost events. The int tier (maxWorkers:1)
+// keeps the base namespace (no suffix), matching pre-parallelization behavior.
+const kfRunEventsSuffix = kfIsIntTier ? '' : `:w${process.env.JEST_WORKER_ID ?? '1'}`;
+process.env.RUN_EVENTS_STREAM_KEY ??= `kf:run-events:e2e-test${kfRunEventsSuffix}`;
+process.env.RUN_EVENTS_CONSUMER_GROUP ??= `vertex-results-persistence:e2e-test${kfRunEventsSuffix}`;
+process.env.RUN_EVENTS_DLQ_STREAM_KEY ??= `kf:run-events:dlq:e2e-test${kfRunEventsSuffix}`;
 // Run-events metering consumer subsystem OFF by default for every suite that
 // boots AppModule. Most e2e/int suites are route/HTTP tests that never assert
 // metering; with the read loop + reconciler live, a cross-suite-leaked usage
