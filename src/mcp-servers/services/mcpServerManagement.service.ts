@@ -605,7 +605,7 @@ export class McpServerManagementService {
     if (!flow.publishedVersionId) {
       throw new UnprocessableEntityException({ code: 'NOT_PUBLISHED', message: 'Flow has no published version and cannot be exposed as an MCP tool.' });
     }
-    const version = await this.versionRead.findOne({ where: { flowVersionId: flow.publishedVersionId } });
+    const version = await this.versionRead.findOne({ where: { flowVersionId: flow.publishedVersionId }, select: { flowVersionId: true, flowInterface: true } });
     const iface = version?.flowInterface;
     if (!version || !iface || iface.callable !== true) {
       throw new UnprocessableEntityException({ code: 'NOT_CALLABLE', message: 'Flow interface is not callable (no FlowInputTrigger) and cannot be exposed as an MCP tool.' });

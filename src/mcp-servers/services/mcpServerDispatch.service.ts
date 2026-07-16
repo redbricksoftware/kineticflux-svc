@@ -59,6 +59,8 @@ interface ShapedTerminal {
 interface ToolInvocationContext {
   outcome: McpToolOutcome;
   flowRunId?: string;
+  /** The invocation's correlation id, set by `withToolInvocation` before `fn` runs — ties redaction log lines back to the single `mcp_server.tool.invoked` audit event for this call. */
+  errorId: string;
 }
 
 /**
@@ -156,7 +158,7 @@ export class McpServerDispatchService {
         return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify({ runId: run.flowRunId, status: 'running', hint: `call ${MCP_GET_RUN_RESULT_TOOL}` }) }] };
       }
 
-      const shaped = this.shapeTerminal(res.status, res.result, res.error);
+      const shaped = this.shapeTerminal(res.status, res.result, res.error, ctx.errorId);
       ctx.outcome = shaped.outcome;
       return shaped.mcpResult;
     });
@@ -212,7 +214,7 @@ export class McpServerDispatchService {
         return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify({ runId, status: row.status }) }] };
       }
 
-      const shaped = this.shapeTerminal(row.status, row.result, row.error);
+      const shaped = this.shapeTerminal(row.status, row.result, row.error, ctx.errorId);
       ctx.outcome = shaped.outcome;
       return shaped.mcpResult;
     });
@@ -246,7 +248,7 @@ export class McpServerDispatchService {
 
       ctx.outcome = 'success';
       const { sanitized, redactions } = redactForbiddenValues(payload);
-      this.recordRedactions(redactions);
+      this.recordRedactions(redactions, ctx.errorId);
       return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify(sanitized) }] };
     });
   }
@@ -298,7 +300,7 @@ export class McpServerDispatchService {
 
       ctx.outcome = 'success';
       const { sanitized, redactions } = redactForbiddenValues(payload);
-      this.recordRedactions(redactions);
+      this.recordRedactions(redactions, ctx.errorId);
       return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify(sanitized) }] };
     });
   }
@@ -321,7 +323,7 @@ export class McpServerDispatchService {
     return this.tracer.startActiveSpan(`mcp-server.tool.${toolName}`, async (span) => {
       const started = Date.now();
       const errorId = randomUUID();
-      const ctx: ToolInvocationContext = { outcome: 'internal_error' };
+      const ctx: ToolInvocationContext = { outcome: 'internal_error', errorId };
       try {
         return await fn(ctx);
       } catch (err) {
@@ -373,14 +375,16 @@ export class McpServerDispatchService {
    *  - FAILED/TIMED_OUT/CANCELLED → a `{ status, errorType, errorMessage }`
    *    envelope, flagged `isError`.
    * A secret-heuristic hit on either branch redacts ONLY the offending values
-   * (never the whole payload) and logs each redaction (path + detector).
+   * (never the whole payload) and logs each redaction (path + detector), tagged
+   * with the invocation's `errorId` so a redaction can be tied back to its
+   * `mcp_server.tool.invoked` audit event.
    */
-  private shapeTerminal(status: RunStatusENUM, result: unknown, error: unknown): ShapedTerminal {
+  private shapeTerminal(status: RunStatusENUM, result: unknown, error: unknown, errorId: string): ShapedTerminal {
     if (status === RunStatusENUM.SUCCEEDED) {
       const envelope = asFlowOutputs(result);
       const outputs: Record<string, unknown> = envelope?.outputs ?? {};
       const { sanitized, redactions } = redactForbiddenValues(outputs);
-      this.recordRedactions(redactions);
+      this.recordRedactions(redactions, errorId);
       const content: Array<{ type: 'text'; text: string }> = [{ type: 'text', text: JSON.stringify(sanitized) }];
       if (!envelope) content.push({ type: 'text', text: NO_FLOW_RETURN_NOTE });
       return { mcpResult: { isError: false, content }, outcome: 'success' };
@@ -393,19 +397,19 @@ export class McpServerDispatchService {
       errorMessage: readErrorField(error, 'message', 'errorMessage'),
     };
     const { sanitized, redactions } = redactForbiddenValues(shapedError);
-    this.recordRedactions(redactions);
+    this.recordRedactions(redactions, errorId);
     return { mcpResult: { isError: true, content: [{ type: 'text', text: JSON.stringify(sanitized) }] }, outcome: 'failed' };
   }
 
   /**
    * Audit each per-field redaction: one log line per redacted node carrying the
-   * PATH and which detector tripped — NEVER the value. Distinct from the single
-   * `mcp_server.tool.invoked` audit event (which stays exactly-one-per-invocation
-   * and carries no outputs); this is the redaction sub-record.
+   * PATH and which detector tripped — NEVER the value — plus the invocation's
+   * `errorId`, the same correlation id carried on the single
+   * `mcp_server.tool.invoked` audit event for this call.
    */
-  private recordRedactions(redactions: ReadonlyArray<OutputRedaction>): void {
+  private recordRedactions(redactions: ReadonlyArray<OutputRedaction>, errorId: string): void {
     for (const r of redactions) {
-      this.logger.warn(`mcp-server tool output: redacted value at path '${r.path}' (detector=${r.detector})`);
+      this.logger.warn(`mcp-server tool output: redacted value at path '${r.path}' (detector=${r.detector}, errorId=${errorId})`);
     }
   }
 

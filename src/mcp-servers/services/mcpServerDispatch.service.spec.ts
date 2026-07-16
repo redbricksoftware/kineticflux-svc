@@ -193,8 +193,14 @@ describe('McpServerDispatchService', () => {
     expect(warnSpy).toHaveBeenCalledTimes(2);
     const messages = warnSpy.mock.calls.map((c) => String(c[0]));
     expect(messages).toEqual(expect.arrayContaining([expect.stringContaining("path 'password'"), expect.stringContaining("path 'config.apiKey'")]));
+    // Each redaction must carry the SAME errorId as the invocation's single audit
+    // event, so a redaction line can be tied back to its `mcp_server.tool.invoked`
+    // audit record — the correlation id already used by the internal-error path.
+    const auditedErrorId = (audit.record.mock.calls[0][0] as { errorId?: string }).errorId;
+    expect(typeof auditedErrorId).toBe('string');
     for (const m of messages) {
       expect(m).toContain('detector=');
+      expect(m).toContain(`errorId=${auditedErrorId}`);
       expect(m).not.toContain('hunter2');
       expect(m).not.toContain('super-secret-value');
     }
