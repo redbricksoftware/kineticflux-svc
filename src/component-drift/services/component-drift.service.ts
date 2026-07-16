@@ -1,11 +1,11 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Repository } from 'typeorm';
-import { type ComponentManifestDTO, type FlowComponentDriftDTO, type FlowComponentDriftReportDTO, type FlowComponentDriftRow } from '@kineticflux/shared-dto';
-import { COMPONENT_NODE_TYPE, type ComponentNodeData } from '@kineticflux/shared-dto/components/component-node.dto';
+import { type ComponentManifestDTO, type FlowComponentDriftDTO, type FlowComponentDriftReportDTO } from '@kineticflux/shared-dto';
 import { Flow } from '@kineticflux/shared-dto/runs/flow.entity';
 import { FlowVersion } from '@kineticflux/shared-dto/runs/flowVersion.entity';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
+import { walkDrift } from './walkDrift.js';
 
 @Injectable()
 export class ComponentDriftService {
@@ -49,32 +49,7 @@ export class ComponentDriftService {
     if (!fv) throw new NotFoundException(`Flow version ${versionId} not found.`);
 
     const manifestsById = new Map(this.allManifests.map((m) => [m.componentId, m]));
-    const drift: FlowComponentDriftRow[] = [];
-
-    // FlowVersion.data is already typed as FlowGraph — iterate nodes directly
-    // instead of casting `node` (id/type/data) inline three times.
-    for (const node of fv.data?.nodes ?? []) {
-      if (node.type !== COMPONENT_NODE_TYPE) continue;
-      // After the COMPONENT_NODE_TYPE guard, node.data is the ComponentNodeData
-      // shape (componentId/componentVersion) — same narrowing flow.service.ts uses.
-      const data = node.data as ComponentNodeData;
-      const live = manifestsById.get(data.componentId);
-      if (!live) continue;
-      const stamped = data.componentVersion ?? 1;
-      if (stamped >= live.version) continue;
-
-      const entries = live.changelog.filter((e) => e.version > stamped && e.version <= live.version).sort((a, b) => a.version - b.version);
-      const hasBreaking = entries.some((e) => e.breaking);
-
-      drift.push({
-        vertexId: node.id,
-        componentId: data.componentId,
-        stampedVersion: stamped,
-        liveVersion: live.version,
-        hasBreaking,
-        entries: [...entries],
-      });
-    }
+    const drift = walkDrift(fv.data, manifestsById);
 
     return { flowVersionId: fv.flowVersionId, computedAt, drift };
   }
