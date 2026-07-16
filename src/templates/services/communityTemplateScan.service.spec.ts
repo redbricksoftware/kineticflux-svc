@@ -1,6 +1,21 @@
+import { jest as jestEsm } from '@jest/globals';
 import { TemplateReviewStatusENUM } from '@kineticflux/shared-dto/enums/templateReviewStatus.enum';
-import { CommunityTemplateScanService } from './communityTemplateScan.service.js';
 import type { LlmScreenResult } from './communityTemplateLlmScreen.service.js';
+
+// Mock node:dns/promises so the DNS-resolution SSRF check inside
+// communityTemplateScan.rules.ts (reused, UNMOCKED, by the real
+// runDeterministicScan this orchestrator calls) never touches the real
+// network during these unit tests — mirrors fetchPinned.spec.ts /
+// communityTemplateScan.rules.spec.ts's mocking pattern. A permanent safe
+// default covers any DNS-name URL that shows up in a fixture (e.g. the
+// `https://u:p@x.com` credential-in-url fixture below); no test here asserts
+// on DNS-specific scan behavior — that's covered in
+// communityTemplateScan.rules.spec.ts.
+const dns = { lookup: jest.fn() };
+jestEsm.unstable_mockModule('node:dns/promises', () => ({ lookup: dns.lookup }));
+dns.lookup.mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
+
+const { CommunityTemplateScanService } = await import('./communityTemplateScan.service.js');
 
 /**
  * jest's `mock.calls` is typed `any[][]`, so reading the QB mock's recorded
