@@ -65,16 +65,35 @@ export interface LlmTurnRequest {
   maxOutputTokens: number;
 }
 
+export interface LlmToolCall {
+  id: string;
+  name: string;
+  input: unknown;
+}
+
 export interface LlmCompleteRequest {
   modelId: string;
   system?: LlmSystem;
   messages: LlmMessage[];
   maxOutputTokens: number;
+  /**
+   * Optional forced-tool-use structured output (mirrors eval-svc's
+   * `DriverInvokeOpts.tools` + `forceToolUse`). When `tools` is set without
+   * `forceToolUse`, the model may freely choose text vs. a tool call ("auto",
+   * the SDK default). `forceToolUse: 'ANY'` forces at least one call from
+   * `tools` — Anthropic's `tool_choice: { type: 'any' }` / OpenAI Responses'
+   * `tool_choice: 'required'`. Used by the community-template LLM screen to
+   * get a structured verdict instead of parsing prose JSON.
+   */
+  tools?: LlmToolDef[];
+  forceToolUse?: 'ANY';
 }
 
 export interface LlmCompleteResult {
   text: string;
   usage: LlmUsage;
+  /** Tool calls the model made, in the order emitted. Empty when no tools were requested or none were called. */
+  toolCalls: LlmToolCall[];
 }
 
 /**

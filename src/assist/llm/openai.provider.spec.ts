@@ -75,5 +75,41 @@ describe('OpenAiProvider.complete', () => {
     expect(res.text).toBe('ab');
     expect(res.usage.inputTokens).toBe(3);
     expect(res.usage.outputTokens).toBe(1);
+    expect(res.toolCalls).toEqual([]);
+  });
+
+  // Community-template LLM screen hardening: forced structured-output tool-use
+  // (Responses API `tool_choice: "required"` forces at least one function_call —
+  // OpenAI's equivalent of Anthropic's `tool_choice: { type: 'any' }`).
+  it('forwards tools + tool_choice:required and extracts function_call items into toolCalls', async () => {
+    const create = jest.fn().mockResolvedValue({
+      output_text: '',
+      output: [{ type: 'function_call', id: 'fc1', call_id: 'call_1', name: 'record_verdict', arguments: '{"verdict":"CLEAN"}' }],
+      usage: {},
+    });
+    const client = { responses: { create } } as never;
+    const p = new OpenAiProvider(client);
+    const tools = [{ name: 'record_verdict', description: 'd', parametersJsonSchema: { type: 'object' } }];
+    const res = await p.complete({ modelId: 'gpt-5.5', messages: [], maxOutputTokens: 100, tools, forceToolUse: 'ANY' }, new AbortController().signal);
+
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tools: [{ type: 'function', name: 'record_verdict', description: 'd', parameters: { type: 'object' }, strict: false }],
+        tool_choice: 'required',
+      }),
+      expect.anything(),
+    );
+    expect(res.toolCalls).toEqual([{ id: 'call_1', name: 'record_verdict', input: { verdict: 'CLEAN' } }]);
+  });
+
+  it('does not set tool_choice when forceToolUse is omitted, even with tools present', async () => {
+    const create = jest.fn().mockResolvedValue({ output_text: 'ok', output: [], usage: {} });
+    const client = { responses: { create } } as never;
+    const p = new OpenAiProvider(client);
+    const tools = [{ name: 'x', description: 'd', parametersJsonSchema: { type: 'object' } }];
+    await p.complete({ modelId: 'gpt-5.5', messages: [], maxOutputTokens: 100, tools }, new AbortController().signal);
+
+    const call = create.mock.calls[0][0] as Record<string, unknown>;
+    expect(call.tool_choice).toBeUndefined();
   });
 });

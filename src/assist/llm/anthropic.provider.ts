@@ -87,15 +87,24 @@ export class AnthropicProvider implements LlmProvider {
         max_tokens: req.maxOutputTokens,
         ...(req.system ? { system: req.system.text } : {}),
         messages: toAnthropicWire(req.messages) as never,
+        ...(req.tools?.length ? { tools: toAnthropicTools(req.tools) as never } : {}),
+        // Only set tool_choice when a caller explicitly asks to force a call —
+        // leaving it unset preserves the SDK default ("auto") for every existing
+        // complete() caller (compaction summary, org-conversation titles,
+        // pro-service quote) that passes tools:undefined.
+        ...(req.forceToolUse === 'ANY' ? { tool_choice: { type: 'any' } as never } : {}),
       },
       { signal },
     );
-    const content = (res as { content?: Array<{ type: string; text?: string }> }).content ?? [];
+    const content = (res as { content?: Array<{ type: string; text?: string; id?: string; name?: string; input?: unknown }> }).content ?? [];
     const text = content
       .filter((b) => b.type === 'text')
       .map((b) => b.text ?? '')
       .join('');
-    return { text, usage: anthropicUsage((res as { usage?: Parameters<typeof anthropicUsage>[0] }).usage) };
+    const toolCalls = content
+      .filter((b) => b.type === 'tool_use')
+      .map((b) => ({ id: b.id ?? '', name: b.name ?? '', input: b.input }));
+    return { text, usage: anthropicUsage((res as { usage?: Parameters<typeof anthropicUsage>[0] }).usage), toolCalls };
   }
 
   private resolveInput(slot: { seedInput: unknown; partialJson: string; name: string }): unknown {

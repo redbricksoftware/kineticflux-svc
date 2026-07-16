@@ -77,11 +77,19 @@ export class OpenAiProvider implements LlmProvider {
         input: toResponsesInput(req.messages) as never,
         max_output_tokens: req.maxOutputTokens,
         store: false,
+        ...(req.tools?.length ? { tools: toResponsesTools(req.tools) as never } : {}),
+        // Responses API forces at least one function_call via "required" (there is
+        // no per-tool "any" — a single-tool `tools` array makes them equivalent).
+        // Left unset for every existing complete() caller (auto, SDK default).
+        ...(req.forceToolUse === 'ANY' ? { tool_choice: 'required' as never } : {}),
       },
       { signal },
     );
-    const r = res as { output_text?: string; usage?: Parameters<typeof openaiResponsesUsage>[0] };
-    return { text: r.output_text ?? '', usage: openaiResponsesUsage(r.usage) };
+    const r = res as { output_text?: string; usage?: Parameters<typeof openaiResponsesUsage>[0]; output?: Array<{ type: string; id?: string; call_id?: string; name?: string; arguments?: string }> };
+    const toolCalls = (r.output ?? [])
+      .filter((o): o is { type: string; id?: string; call_id?: string; name: string; arguments?: string } => o.type === 'function_call' && typeof o.name === 'string')
+      .map((o) => ({ id: o.call_id ?? o.id ?? '', name: o.name, input: this.parseArgs(o.arguments ?? '', o.name) }));
+    return { text: r.output_text ?? '', usage: openaiResponsesUsage(r.usage), toolCalls };
   }
 
   private parseArgs(s: string, name: string): unknown {

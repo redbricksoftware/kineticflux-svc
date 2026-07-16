@@ -87,5 +87,47 @@ describe('AnthropicProvider.complete', () => {
     expect(res.text).toBe('ab');
     expect(res.usage.inputTokens).toBe(3);
     expect(res.usage.outputTokens).toBe(1);
+    expect(res.toolCalls).toEqual([]);
+  });
+
+  it('returns an empty toolCalls array when no tools are requested', async () => {
+    const client = { messages: { create: () => Promise.resolve({ content: [{ type: 'text', text: 'hi' }], usage: {} }) } } as never;
+    const p = new AnthropicProvider(client);
+    const res = await p.complete({ modelId: 'claude-x', messages: [], maxOutputTokens: 100 }, new AbortController().signal);
+    expect(res.toolCalls).toEqual([]);
+  });
+
+  // Community-template LLM screen hardening: forced structured-output tool-use
+  // (mirrors eval-svc's judge driver `tool_choice: { type: 'any' }`).
+  it('forwards tools + tool_choice:any and extracts tool_use blocks into toolCalls', async () => {
+    const create = jest.fn().mockResolvedValue({
+      content: [{ type: 'tool_use', id: 'tu_1', name: 'record_verdict', input: { verdict: 'CLEAN' } }],
+      usage: { input_tokens: 5, output_tokens: 2 },
+    });
+    const client = { messages: { create } } as never;
+    const p = new AnthropicProvider(client);
+    const tools = [{ name: 'record_verdict', description: 'd', parametersJsonSchema: { type: 'object' } }];
+    const res = await p.complete({ modelId: 'claude-x', messages: [], maxOutputTokens: 100, tools, forceToolUse: 'ANY' }, new AbortController().signal);
+
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tools: [{ name: 'record_verdict', description: 'd', input_schema: { type: 'object' } }],
+        tool_choice: { type: 'any' },
+      }),
+      expect.anything(),
+    );
+    expect(res.toolCalls).toEqual([{ id: 'tu_1', name: 'record_verdict', input: { verdict: 'CLEAN' } }]);
+    expect(res.text).toBe('');
+  });
+
+  it('does not set tool_choice when forceToolUse is omitted, even with tools present', async () => {
+    const create = jest.fn().mockResolvedValue({ content: [{ type: 'text', text: 'ok' }], usage: {} });
+    const client = { messages: { create } } as never;
+    const p = new AnthropicProvider(client);
+    const tools = [{ name: 'x', description: 'd', parametersJsonSchema: { type: 'object' } }];
+    await p.complete({ modelId: 'claude-x', messages: [], maxOutputTokens: 100, tools }, new AbortController().signal);
+
+    const call = create.mock.calls[0][0] as Record<string, unknown>;
+    expect(call.tool_choice).toBeUndefined();
   });
 });
