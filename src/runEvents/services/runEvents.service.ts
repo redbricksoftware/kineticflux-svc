@@ -199,6 +199,12 @@ export class RunEventsService {
           // roulette 5-1: reset the idle window on each written event so the
           // 5-minute bound is a TRUE idle timeout, not an absolute lifetime cap.
           lastEventAt = Date.now();
+          // roulette review: a mid-batch client disconnect must stop further writes
+          // into the dead socket rather than churning through the rest of the batch.
+          if (clientClosed) {
+            done = true;
+            break;
+          }
           if (!wrote) {
             done = true;
             break;
@@ -228,7 +234,10 @@ export class RunEventsService {
    * consumer on the busy shared stream can't accumulate unbounded buffered writes.
    */
   private async writeSse(res: Response, chunk: string): Promise<boolean> {
-    if (res.writableEnded) return false;
+    // roulette review: a real client disconnect leaves writableEnded === false but
+    // destroys the socket, so guard BOTH — otherwise remaining batch entries write
+    // into a dead socket.
+    if (res.writableEnded || res.destroyed) return false;
     if (res.write(chunk)) return true;
     await new Promise<void>((resolve) => {
       const done = (): void => {

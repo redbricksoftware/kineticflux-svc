@@ -289,6 +289,9 @@ describe('RunEventsService', () => {
       expect(res.setHeader).toHaveBeenCalledWith('Content-Type', 'text/event-stream');
       expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'no-cache, no-transform');
       expect(res.setHeader).toHaveBeenCalledWith('Connection', 'keep-alive');
+      // roulette 5-2: X-Accel-Buffering:no disables proxy buffering so events reach
+      // the client promptly and quiet streams aren't cut by a buffering reverse proxy.
+      expect(res.setHeader).toHaveBeenCalledWith('X-Accel-Buffering', 'no');
       expect(res.flushHeaders).toHaveBeenCalled();
     });
   });
@@ -603,19 +606,29 @@ describe('RunEventsService', () => {
       const flowRunId = 'run-reset';
       const ev = (id: string, type: string) =>
         [[SHARED_RUN_EVENTS_STREAM_KEY, [[id, ['event', JSON.stringify({ type, runId: flowRunId, ts: '', status: 'RUNNING' })]]]]];
+      // Three-event schedule advancing ~200s INSIDE xread before EACH event so the
+      // loop-top time check (which runs BEFORE xread) sees the cumulative elapsed:
+      //   loop-top before event 1 → 0
+      //   loop-top before event 2 → 200000
+      //   loop-top before event 3 → 400000
+      // Under the OLD absolute-cap bug (Date.now() - startedAt) the third loop-top
+      // sees 400000 >= 300000 and EXITS *before* writing run-finished → assertion fails.
+      // Under the correct TRUE idle timeout (Date.now() - lastEventAt, window reset to
+      // ~0 on each written event) every loop-top sees ~0, so run-finished is streamed.
       let call = 0;
       redis.xread.mockImplementation(() => {
         call++;
         if (call === 1) {
-          // 4 minutes pass, then an event arrives — resets the window.
-          jest.advanceTimersByTime(4 * 60 * 1000);
+          jest.advanceTimersByTime(200000);
           return Promise.resolve(ev('1-0', 'vertex-built'));
         }
         if (call === 2) {
-          // another 4 minutes (8 total) — would have exceeded a 5-min ABSOLUTE cap,
-          // but the window reset at call 1, so the run-finished still streams.
-          jest.advanceTimersByTime(4 * 60 * 1000);
-          return Promise.resolve(ev('2-0', 'run-finished'));
+          jest.advanceTimersByTime(200000);
+          return Promise.resolve(ev('2-0', 'vertex-built'));
+        }
+        if (call === 3) {
+          jest.advanceTimersByTime(200000);
+          return Promise.resolve(ev('3-0', 'run-finished'));
         }
         return Promise.resolve(null);
       });
