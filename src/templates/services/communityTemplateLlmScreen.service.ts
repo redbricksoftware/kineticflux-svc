@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { z } from 'zod';
 import type { FlowEdge, FlowNode } from '@kineticflux/shared-dto/runs/flow.entity';
 import type { TemplateScanFinding } from '@kineticflux/shared-dto/templates/templateScanVerdict';
@@ -96,6 +96,8 @@ You MUST call ${RECORD_VERDICT_TOOL_NAME} exactly once with your decision. Call 
 
 @Injectable()
 export class CommunityTemplateLlmScreen {
+  private readonly logger = new Logger(CommunityTemplateLlmScreen.name);
+
   constructor(private readonly assistConfig: AssistConfigService) {}
 
   /** Test seam — spec'd via direct property override in unit tests. */
@@ -126,7 +128,15 @@ export class CommunityTemplateLlmScreen {
         controller.signal,
       );
       return this.parseVerdict(result.toolCalls[0]);
-    } catch {
+    } catch (err) {
+      // Security review Fix 2 (Minor): this used to swallow every failure
+      // silently — a persistent Assist key/endpoint breakage would route every
+      // scan to PENDING_REVIEW with zero operational signal. Log the error
+      // MESSAGE only (SVC-XUX-006 convention — KFLogger does not scrub message
+      // strings, and the error could in principle wrap provider response
+      // content that echoes publisher-controlled input; never log the error
+      // object/cause or any request/response payload).
+      this.logger.warn(`LLM screen failed: ${err instanceof Error ? err.message : String(err)}`);
       return { outcome: 'ERROR', findings: [{ code: 'scan_error', detail: 'LLM screen failed — routed to human review.' }] };
     } finally {
       clearTimeout(timer);

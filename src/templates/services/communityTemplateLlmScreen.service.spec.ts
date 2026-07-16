@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { CommunityTemplateLlmScreen } from './communityTemplateLlmScreen.service.js';
 
 const graph = { nodes: [], edges: [] };
@@ -87,11 +88,20 @@ describe('CommunityTemplateLlmScreen', () => {
     expect(res.findings[0]?.code).toBe('llm_verdict_malformed');
   });
 
-  it('provider throw → ERROR (fail-closed)', async () => {
-    const complete = jest.fn().mockRejectedValue(new Error('boom'));
+  // Security review Fix 2 (Minor): a silent catch here means a persistent
+  // Assist key/endpoint breakage routes every scan to PENDING_REVIEW with zero
+  // operational signal. Assert the failure is logged — message only, mirroring
+  // SVC-XUX-006 (never the payload/template content, which may echo publisher
+  // input) — never just swallowed.
+  it('provider throw → ERROR (fail-closed) AND logs a warning with the error message only (SVC-XUX-006)', async () => {
+    const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const complete = jest.fn().mockRejectedValue(new Error('provider unreachable: connection refused'));
     const svc = screenWith({ status: 'OK', provider: 'ANTHROPIC', modelId: 'm', apiKey: 'k', baseUrl: null }, complete);
     const res = await svc.screen(graph, meta, 'org-1');
     expect(res.outcome).toBe('ERROR');
+    const warn = warnSpy.mock.calls.map((c) => String(c[0])).find((m) => m.includes('provider unreachable: connection refused'));
+    expect(warn).toBeDefined();
+    warnSpy.mockRestore();
   });
 
   // Fix wave 1, Minor: bound the LLM call so a hung provider can't sit past
