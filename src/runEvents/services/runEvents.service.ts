@@ -34,6 +34,18 @@ const IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 // (each svc pod enforces independently). Default 50; override via SSE_PER_ORG_LIMIT.
 const PER_ORG_CONCURRENT_LIMIT = Number(process.env.SSE_PER_ORG_LIMIT ?? 50);
 
+// roulette 5-5 follow-up: bound writeSse's backpressure wait. Without a bound,
+// a socket wedged under backpressure that never emits 'drain' or 'close' parks
+// the read loop indefinitely awaiting the write — the idle-timeout check at
+// the top of the loop (IDLE_TIMEOUT_MS) never gets a chance to re-run, so a
+// dead-but-open socket holds its per-org cap slot forever. 30s mirrors the
+// XREAD BLOCK window already used for the read side of this same loop (see
+// the xreadHelper call in pipeStream) — long enough that momentary contention
+// on a busy shared stream won't misfire, short enough to reclaim the slot
+// promptly. Not env-overridable, matching IDLE_TIMEOUT_MS (its closest
+// sibling) rather than PER_ORG_CONCURRENT_LIMIT.
+const DRAIN_TIMEOUT_MS = 30 * 1000;
+
 @Injectable()
 export class RunEventsService {
   private readonly logger = new Logger(RunEventsService.name);
@@ -218,7 +230,10 @@ export class RunEventsService {
         if (done) break;
       }
 
-      if (!res.writableEnded) res.end();
+      // roulette 5-5 follow-up: a drain-wait timeout already destroyed the
+      // response (see writeSse) — don't call end() on an already-destroyed
+      // stream.
+      if (!res.writableEnded && !res.destroyed) res.end();
     } finally {
       // Decrement the per-org connection counter regardless of how the stream ends.
       const next = (this.orgConnections.get(orgId) ?? 1) - 1;
@@ -232,6 +247,14 @@ export class RunEventsService {
    * roulette 5-5: write an SSE chunk honoring backpressure. If res.write() signals
    * a full buffer, wait for 'drain' (or 'close') before returning so a slow
    * consumer on the busy shared stream can't accumulate unbounded buffered writes.
+   *
+   * roulette 5-5 follow-up: that wait is BOUNDED by DRAIN_TIMEOUT_MS. A socket
+   * that is wedged under backpressure but never emits 'drain' or 'close' is
+   * treated as dead: destroying the response emits 'close', which the 'close'
+   * listener pipeStream registers before the read loop (for real client
+   * disconnects) also observes — so the SAME cleanup path a disconnect takes
+   * (loop break → per-org cap release + metrics in pipeStream's `finally`)
+   * runs here too, without duplicating it.
    */
   private async writeSse(res: Response, chunk: string): Promise<boolean> {
     // roulette review: a real client disconnect leaves writableEnded === false but
@@ -239,16 +262,31 @@ export class RunEventsService {
     // into a dead socket.
     if (res.writableEnded || res.destroyed) return false;
     if (res.write(chunk)) return true;
-    await new Promise<void>((resolve) => {
-      const done = (): void => {
-        res.off('drain', done);
-        res.off('close', done);
-        resolve();
+    const drained = await new Promise<boolean>((resolve) => {
+      const done = (ok: boolean): void => {
+        res.off('drain', onDrain);
+        res.off('close', onClose);
+        clearTimeout(timer);
+        resolve(ok);
       };
-      res.once('drain', done);
-      res.once('close', done);
+      const onDrain = (): void => done(true);
+      const onClose = (): void => done(true);
+      const onTimeout = (): void => {
+        // PATTERN-NOLOG-SECRET: no payload/user data in this log line.
+        this.logger.warn('SSE write drain-wait exceeded bound — tearing down wedged connection', { drainTimeoutMs: DRAIN_TIMEOUT_MS });
+        // Resolve (and unregister listeners/timer) BEFORE destroying, so the
+        // synchronous 'close' that destroy() emits on this mock/response
+        // can't re-enter onClose and race the resolution.
+        done(false);
+        if (!res.destroyed) res.destroy();
+      };
+      const timer = setTimeout(onTimeout, DRAIN_TIMEOUT_MS);
+      timer.unref?.();
+      res.once('drain', onDrain);
+      res.once('close', onClose);
     });
-    return !res.writableEnded;
+    if (!drained) return false;
+    return !res.writableEnded && !res.destroyed;
   }
 }
 

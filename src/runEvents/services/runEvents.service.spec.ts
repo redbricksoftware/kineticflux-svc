@@ -29,12 +29,14 @@ function makeRes(overrides: Record<string, unknown> = {}) {
   const obj: Record<string, unknown> = {
     writes,
     writableEnded: false,
+    destroyed: false,
     statusCode: 200,
     write: jest.fn((chunk: string) => {
       writes.push(chunk);
       return true; // no backpressure by default
     }),
     end: jest.fn(),
+    destroy: jest.fn(),
     setHeader: jest.fn(),
     flushHeaders: jest.fn(),
     on: (ev: string, cb: (...a: unknown[]) => void) => {
@@ -55,6 +57,15 @@ function makeRes(overrides: Record<string, unknown> = {}) {
   // When end() is called, mark writableEnded = true on the object
   (obj.end as jest.Mock).mockImplementation(() => {
     obj.writableEnded = true;
+  });
+  // When destroy() is called, mark destroyed = true and emit 'close' — mirrors
+  // real http.ServerResponse.destroy(), which tears down the underlying socket
+  // and fires 'close' on the response. This lets the SAME disconnect-detection
+  // listener pipeStream registers for a real client drop also observe a
+  // server-initiated teardown (e.g. a wedged-socket drain timeout).
+  (obj.destroy as jest.Mock).mockImplementation(() => {
+    obj.destroyed = true;
+    emitter.emit('close');
   });
   return obj;
 }
@@ -636,6 +647,92 @@ describe('RunEventsService', () => {
       await svc.pipeStream(orgId, flowRunId, undefined, res as unknown as Response);
       const writes = res.writes as string[];
       expect(writes.some((w) => w.includes('event: run-finished'))).toBe(true);
+      jest.useRealTimers();
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // writeSse drain-wait bound (deferred Minor from roulette 5-5, 2026-07-16
+  // remediation): the drain-wait added there was UNBOUNDED — a socket wedged
+  // under backpressure that never emits 'drain' or 'close' held its per-org
+  // cap slot forever, past IDLE_TIMEOUT_MS, because the idle-timeout check at
+  // the top of the loop can't re-run while the loop is parked awaiting the
+  // write. These tests cover the bounded replacement.
+  // ---------------------------------------------------------------------------
+  describe('writeSse drain-wait bound', () => {
+    it('tears down a wedged connection and releases the org cap slot when backpressure never drains or closes', async () => {
+      jest.useFakeTimers();
+      const orgId = 'org-wedged';
+      const flowRunId = 'run-wedged';
+
+      const vertexPayload = JSON.stringify({ type: 'vertex-built', runId: flowRunId, vertexId: 'v1', ts: '', outputs: {} });
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['1-0', ['event', vertexPayload]]]]]);
+      // Would resolve run-finished on a second read, but the wedged write must
+      // stop the loop before a second xread ever happens.
+      redis.xread.mockResolvedValue([[SHARED_RUN_EVENTS_STREAM_KEY, [['2-0', ['event', JSON.stringify({ type: 'run-finished', runId: flowRunId, ts: '', status: 'SUCCEEDED' })]]]]]);
+
+      // res.write() always reports backpressure and NEVER emits 'drain' or
+      // 'close' on its own — only the bounded drain-wait timeout may end this.
+      const res = makeRes({ write: jest.fn(() => false) });
+
+      const p = svc.pipeStream(orgId, flowRunId, undefined, res as unknown as Response);
+      // Let pipeStream run up through the wedged write and register its
+      // drain/close/timeout listeners before advancing the clock.
+      await jest.advanceTimersByTimeAsync(0);
+      // Advance past the drain-wait bound (30s — see DRAIN_TIMEOUT_MS) without
+      // ever emitting 'drain' or 'close'.
+      await jest.advanceTimersByTimeAsync(30 * 1000 + 100);
+      await p;
+
+      expect(res.destroy).toHaveBeenCalled();
+      const connections = (svc as unknown as { orgConnections: Map<string, number> }).orgConnections;
+      expect(connections.get(orgId)).toBeUndefined();
+      // Only the first (wedged) write happened — the loop must not have looped
+      // back around to read/write a second event on the dead socket.
+      expect((res.write as jest.Mock).mock.calls.length).toBe(1);
+
+      jest.useRealTimers();
+    });
+
+    it('clears the drain-wait timer and continues the stream when drain arrives before the bound', async () => {
+      jest.useFakeTimers();
+      const orgId = 'org-drains-in-time';
+      const flowRunId = 'run-drains-in-time';
+
+      const vertexPayload = JSON.stringify({ type: 'vertex-built', runId: flowRunId, vertexId: 'v1', ts: '', outputs: {} });
+      const finishedPayload = JSON.stringify({ type: 'run-finished', runId: flowRunId, ts: '', status: 'SUCCEEDED' });
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['1-0', ['event', vertexPayload]]]]]);
+      redis.xread.mockResolvedValueOnce([[SHARED_RUN_EVENTS_STREAM_KEY, [['2-0', ['event', finishedPayload]]]]]);
+
+      let writeCall = 0;
+      const res = makeRes({
+        write: jest.fn(() => {
+          writeCall++;
+          if (writeCall === 1) {
+            // Backpressure on the first write, but 'drain' fires well inside
+            // the bound (10ms vs a 30s timeout).
+            setTimeout(() => (res.emit as (ev: string, ...a: unknown[]) => void)('drain'), 10);
+            return false;
+          }
+          return true;
+        }),
+      });
+
+      const p = svc.pipeStream(orgId, flowRunId, undefined, res as unknown as Response);
+      await jest.advanceTimersByTimeAsync(10); // fires the queued 'drain'
+      // Advance past where the drain-wait bound WOULD have fired had the timer
+      // not been cleared on drain — proves no leaked/duplicate teardown.
+      await jest.advanceTimersByTimeAsync(30 * 1000 + 100);
+      await p;
+
+      expect(res.destroy).not.toHaveBeenCalled();
+      expect((res.write as jest.Mock).mock.calls[1]?.[0]).toContain('event: run-finished');
+      const connections = (svc as unknown as { orgConnections: Map<string, number> }).orgConnections;
+      expect(connections.get(orgId)).toBeUndefined();
+      // No leaked timers (the drain-wait timeout must have been cleared, not
+      // just outrun) once the stream has cleanly finished.
+      expect(jest.getTimerCount()).toBe(0);
+
       jest.useRealTimers();
     });
   });
