@@ -374,6 +374,31 @@ describe('buildSystemPrompt — clarifying questions require request_user_input,
   });
 });
 
+describe('round-2 residual rules', () => {
+  const base = { canvasSummary: '', flowTemplateContext: '', availableTemplates: '' };
+  const prompt = buildSystemPrompt(base);
+
+  it('WI-3: forbids summarizing a multi-step plan as complete before each step persisted', () => {
+    expect(prompt).toMatch(/multi-step|each step|every step/i);
+    expect(prompt).toMatch(/not (yet )?(done|complete|persisted)|state (exactly )?which steps remain/i);
+  });
+
+  // Tightened vs. the original brief regexes: /set_field_value/ and /check_flow_readiness/ alone are
+  // already satisfied by pre-existing round-1 prose, so they'd pass before this rule is even added.
+  // Anchor on phrasing unique to the new sentence instead.
+  it('WI-4: requires persisting target/config values and checking readiness before declaring done', () => {
+    expect(prompt).toMatch(/target\/config value[\s\S]*?set_field_value/i);
+    expect(prompt).toMatch(/before declaring a flow done, call `?check_flow_readiness`?/i);
+  });
+
+  // Tightened vs. the original brief regex: /never (invent|guess|fabricate).*(url|endpoint|id)/i already
+  // matches the pre-existing "NEVER guess the target base URL" bullet, so it'd pass unmodified too.
+  it('WI-5: forbids guessing an API URL / id for a missing-vendor generic_http', () => {
+    expect(prompt).toMatch(/account\/profile id/i);
+    expect(prompt).toMatch(/guessed endpoint is a fabrication/i);
+  });
+});
+
 describe('buildOrgSystemPrompt', () => {
   it('has no canvas section and instructs list_flows-first', () => {
     const p = buildOrgSystemPrompt({});
