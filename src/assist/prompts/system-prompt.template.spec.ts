@@ -267,6 +267,14 @@ describe('buildSystemPrompt — no native connector: disclose + opt-in generic_h
     expect(p).toMatch(/echo the composed base URL/i);
     expect(p).toMatch(/well-known public API/i);
   });
+
+  // F6 (assist-eval baseline 2026-07-16): missing-vendor fabrication — the assistant narrated a
+  // nonexistent "Hootsuite – Create Post" node instead of disclosing + offering generic_http.
+  it('forbids naming/describing a component that search_components/list_categories did not actually return', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/NEVER name, describe, or narrate a component/i);
+    expect(p).toMatch(/it doesn't exist/i);
+  });
 });
 
 describe('buildSystemPrompt — required non-secret fields after connector wiring (phase4-prework)', () => {
