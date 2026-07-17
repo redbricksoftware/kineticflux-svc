@@ -34,6 +34,7 @@ import { CostModule } from './cost/cost.module.js';
 import { ComponentsModule } from './components/components.module.js';
 import { FlowRunVertexResultsModule } from './flowRunVertexResults/flowRunVertexResults.module.js';
 import { FlowsModule } from './flows/flows.module.js';
+import { FlowTodosModule } from './flow-todos/flow-todos.module.js';
 import { OrganizationModule } from './organization/organization.module.js';
 import { NotificationsCenterModule } from './notifications-center/notifications-center.module.js';
 import { RunEventsModule } from './runEvents/runEvents.module.js';
@@ -223,6 +224,7 @@ function poolMin(raw: string | undefined, fallback: number): number {
     DependencyGraphModule,
     FlowRunVertexResultsModule,
     FlowsModule,
+    FlowTodosModule,
     NotificationsCenterModule,
     OrganizationModule,
     RunEventsModule,
