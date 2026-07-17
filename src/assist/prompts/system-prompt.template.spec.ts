@@ -299,6 +299,81 @@ describe('buildSystemPrompt — required non-secret fields after connector wirin
   });
 });
 
+describe('buildSystemPrompt — never claim unpersisted work + discovery efficiency (F1, assist-eval baseline 2026-07-16)', () => {
+  const base = { canvasSummary: '', flowTemplateContext: '', availableTemplates: '' };
+
+  it('forbids claiming a mutation succeeded without a THIS-conversation tool success, and requires saying what is NOT yet done', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/Never claim a flow, node, edge, or field configuration exists or is set/i);
+    expect(p).toMatch(/actually returned success THIS conversation/i);
+    expect(p).toMatch(/say exactly what is NOT yet done/i);
+  });
+
+  it('instructs a search budget: once per concept, list_categories before search_components, never repeat an identical query', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/search once per distinct concept/i);
+    expect(p).toMatch(/prefer .*list_categories.* to narrow before a targeted .*search_components.* query/i);
+    expect(p).toMatch(/never repeat an identical .*search_components.* query/i);
+  });
+});
+
+describe('buildSystemPrompt — callable flows: flow_input_trigger + flow_return (F2, assist-eval baseline 2026-07-16)', () => {
+  const base = { canvasSummary: '', flowTemplateContext: '', availableTemplates: '' };
+
+  it('teaches generic.flow_input_trigger + core.flow_return as the callable/return-value pattern, not a webhook', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toContain('generic.flow_input_trigger');
+    expect(p).toContain('core.flow_return');
+    expect(p).toMatch(/NOT a webhook trigger/i);
+    expect(p).toMatch(/flowInterface\.callable.*false/);
+  });
+
+  it('states the trigger-choice heuristic covering schedule / webhook / flow-input / manual', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/generic\.schedule_trigger.*=.*time-based/);
+    expect(p).toMatch(/external event push/i);
+    expect(p).toMatch(/generic\.flow_input_trigger.*=.*callable with a typed input\/output contract/);
+    expect(p).toMatch(/generic\.manual_trigger.*=.*user-initiated ad hoc/);
+  });
+});
+
+describe('buildSystemPrompt — persist collected config before verification side-quests; no placeholders (F3, assist-eval baseline 2026-07-16)', () => {
+  const base = { canvasSummary: '', flowTemplateContext: '', availableTemplates: '' };
+
+  it('requires set_field_value in the same turn a value is received, before any credential test', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/Persist every user-supplied value with .*set_field_value.* onto its target node in the SAME turn/i);
+    expect(p).toMatch(/BEFORE any credential test or other verification side-quest/i);
+  });
+
+  it('forbids shipping placeholder values as if the flow were done; requires flagging not-ready with the missing list', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toContain('YOUR_API_TOKEN_HERE');
+    expect(p).toMatch(/Never fill a required field with a placeholder/i);
+    expect(p).toMatch(/tell the user plainly the flow is NOT ready/i);
+  });
+});
+
+describe('buildSystemPrompt — mid-build revisions honor the latest intent (F4, assist-eval baseline 2026-07-16)', () => {
+  const base = { canvasSummary: '', flowTemplateContext: '', availableTemplates: '' };
+
+  it('requires removing/rewiring the superseded node, not just adding the replacement', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/reflect their LATEST instruction, not the union of everything they've said/i);
+    expect(p).toMatch(/remove — or fully rewire — the node\/edges it supersedes/i);
+  });
+});
+
+describe('buildSystemPrompt — clarifying questions require request_user_input, not chat prose (F5, assist-eval baseline 2026-07-16)', () => {
+  const base = { canvasSummary: '', flowTemplateContext: '', availableTemplates: '' };
+
+  it('broadens the request_user_input rule to any clarifying question, and forbids ending a turn with a plain-text question', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/a business decision, or any other clarifying question — call .*request_user_input/i);
+    expect(p).toMatch(/Ending a turn with the question asked only in chat text is forbidden/i);
+  });
+});
+
 describe('buildOrgSystemPrompt', () => {
   it('has no canvas section and instructs list_flows-first', () => {
     const p = buildOrgSystemPrompt({});
