@@ -13,6 +13,14 @@ interface ScopeArgs {
   flowId: string;
 }
 
+/**
+ * Read-before-write exception: `create`'s cap-check `count`, `findScopedItem`'s
+ * `findOne`, and `maxOpenSortOrder`'s query all deliberately query via the
+ * WRITE connection instead of `readRepo`. Replica lag could under-count the
+ * 200-item cap or 404 an item the caller just created/updated earlier in the
+ * same request sequence. This is a deliberate exception to the "read replica
+ * for queries" rule, not an oversight — do not switch these to `readRepo`.
+ */
 @Injectable()
 export class FlowTodosService {
   constructor(
@@ -34,6 +42,7 @@ export class FlowTodosService {
 
   async create(args: ScopeArgs & { actorUserId: string; body: CreateFlowTodoItemDTO }): Promise<FlowTodoItemRead> {
     await this.assertFlowInOrg(args);
+    // Read-before-write exception — see class doc comment.
     const count = await this.writeRepo.count({
       where: { organizationId: args.organizationId, flowId: args.flowId },
     });
@@ -95,11 +104,16 @@ export class FlowTodosService {
 
   async remove(args: ScopeArgs & { flowTodoItemId: string; actorUserId: string }): Promise<void> {
     const item = await this.findScopedItem(args);
-    await this.writeRepo.delete({ flowTodoItemId: item.flowTodoItemId, organizationId: args.organizationId });
+    await this.writeRepo.delete({
+      flowTodoItemId: item.flowTodoItemId,
+      organizationId: args.organizationId,
+      flowId: args.flowId,
+    });
     this.events.emit('flow_todo_item.deleted', this.eventPayload(item, args.actorUserId));
   }
 
   private async findScopedItem(args: ScopeArgs & { flowTodoItemId: string }): Promise<FlowTodoItem> {
+    // Read-before-write exception — see class doc comment.
     const item = await this.writeRepo.findOne({
       where: { flowTodoItemId: args.flowTodoItemId, organizationId: args.organizationId, flowId: args.flowId },
     });
@@ -115,6 +129,7 @@ export class FlowTodosService {
   }
 
   private async maxOpenSortOrder(args: ScopeArgs): Promise<number> {
+    // Read-before-write exception — see class doc comment.
     const raw = await this.writeRepo
       .createQueryBuilder('t')
       .select('MAX(t.sortOrder)', 'max')

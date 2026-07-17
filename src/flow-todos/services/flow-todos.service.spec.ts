@@ -63,6 +63,16 @@ describe('FlowTodosService', () => {
     const { svc, flowReadRepo } = makeService();
     (flowReadRepo.findOne as jest.Mock).mockResolvedValue(null as never);
     await expect(svc.list({ organizationId: ORG, flowId: FLOW })).rejects.toBeInstanceOf(NotFoundException);
+    const flowLookup = (flowReadRepo.findOne as jest.Mock).mock.calls[0][0] as { where: { flowId: string; organizationId: string } };
+    expect(flowLookup.where).toEqual(expect.objectContaining({ flowId: FLOW, organizationId: ORG }));
+  });
+
+  it('create appends at sortOrder 1000 on an empty flow', async () => {
+    const { svc, writeRepo } = makeService();
+    // qb.getRawOne defaults to { max: null } — no open items yet.
+    await svc.create({ organizationId: ORG, flowId: FLOW, actorUserId: ACTOR, body: { text: 'first', kind: FlowTodoKindENUM.TODO } });
+    const created = (writeRepo.create as jest.Mock).mock.calls[0][0] as Partial<FlowTodoItem>;
+    expect(created.sortOrder).toBe(1000);
   });
 
   it('create appends after the max open sortOrder and emits created', async () => {
@@ -85,6 +95,10 @@ describe('FlowTodosService', () => {
     const { svc, writeRepo, events } = makeService();
     (writeRepo.findOne as jest.Mock).mockResolvedValue(makeItem() as never);
     await svc.update({ organizationId: ORG, flowId: FLOW, flowTodoItemId: makeItem().flowTodoItemId, actorUserId: ACTOR, body: { completed: true } });
+    const itemLookup = (writeRepo.findOne as jest.Mock).mock.calls[0][0] as {
+      where: { flowTodoItemId: string; organizationId: string; flowId: string };
+    };
+    expect(itemLookup.where).toEqual(expect.objectContaining({ flowTodoItemId: makeItem().flowTodoItemId, organizationId: ORG, flowId: FLOW }));
     const saved = (writeRepo.save as jest.Mock).mock.calls[0][0] as FlowTodoItem;
     expect(saved.completedAt).toBeInstanceOf(Date);
     expect(saved.completedByUserId).toBe(ACTOR);
@@ -112,7 +126,7 @@ describe('FlowTodosService', () => {
     const { svc, writeRepo, events } = makeService();
     (writeRepo.findOne as jest.Mock).mockResolvedValue(makeItem() as never);
     await svc.remove({ organizationId: ORG, flowId: FLOW, flowTodoItemId: makeItem().flowTodoItemId, actorUserId: ACTOR });
-    expect(writeRepo.delete).toHaveBeenCalledWith({ flowTodoItemId: makeItem().flowTodoItemId, organizationId: ORG });
+    expect(writeRepo.delete).toHaveBeenCalledWith({ flowTodoItemId: makeItem().flowTodoItemId, organizationId: ORG, flowId: FLOW });
     expect(events.emit).toHaveBeenCalledWith('flow_todo_item.deleted', expect.anything());
   });
 });
