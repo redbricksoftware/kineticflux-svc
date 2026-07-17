@@ -262,9 +262,9 @@ describe('buildSystemPrompt — no native connector: disclose + opt-in generic_h
     expect(p).toMatch(/tenant-scoped or self-hosted APIs/i);
   });
 
-  it('requires echoing the composed base URL + endpoints back for confirmation even for well-known public APIs', () => {
+  it('requires echoing the user-supplied base URL + endpoint back for confirmation even for well-known public APIs', () => {
     const p = buildSystemPrompt(base);
-    expect(p).toMatch(/echo the composed base URL/i);
+    expect(p).toMatch(/echo the user-supplied base URL/i);
     expect(p).toMatch(/well-known public API/i);
   });
 
@@ -378,9 +378,12 @@ describe('round-2 residual rules', () => {
   const base = { canvasSummary: '', flowTemplateContext: '', availableTemplates: '' };
   const prompt = buildSystemPrompt(base);
 
+  // Tightened: /not (yet )?(done|complete|persisted)|state (exactly )?which steps remain/i alone
+  // is already satisfied by the pre-existing round-1 "NOT yet done" sibling bullet, so it wouldn't
+  // bind this new sentence specifically. Anchor on phrasing unique to the WI-3 bullet instead.
   it('WI-3: forbids summarizing a multi-step plan as complete before each step persisted', () => {
     expect(prompt).toMatch(/multi-step|each step|every step/i);
-    expect(prompt).toMatch(/not (yet )?(done|complete|persisted)|state (exactly )?which steps remain/i);
+    expect(prompt).toMatch(/never summarize a partially-built flow as complete/i);
   });
 
   // Tightened vs. the original brief regexes: /set_field_value/ and /check_flow_readiness/ alone are
