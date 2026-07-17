@@ -13,10 +13,11 @@ import { httpServer } from './helpers/http.js';
  * Flow Todos & Ideas e2e.
  * 1. RBAC: FLOW_READ-only user GETs 200 but 403s on POST/PATCH/DELETE
  * 2. Happy path: create → list order → complete (attribution) → uncomplete (re-append) → delete
- * 3. Cross-org isolation: orgB path + orgA flow → 404 on every route
- * 4. Validation: empty/oversized text → 400; unknown field → 400
- * 5. Cap: 200 pre-seeded rows → POST 422
- * 6. Cascade: deleting the flow removes its items
+ * 3. Attribution: completing user ≠ authoring user — completedByUserId must be the ACTOR, not createdByUserId
+ * 4. Cross-org isolation: orgB path + orgA flow → 404 on every route
+ * 5. Validation: empty/oversized/whitespace text, unknown field, bad enum → 400 (create + patch)
+ * 6. Cap: 200 pre-seeded rows → POST 422
+ * 7. Cascade: deleting the flow removes its items
  */
 describe('Flow Todos & Ideas (e2e)', () => {
   let app: INestApplication;
@@ -27,6 +28,7 @@ describe('Flow Todos & Ideas (e2e)', () => {
   let orgBId: string; let flowBId: string;
   let editorA: BootstrappedUser; // FLOW_READ + FLOW_EDIT
   let readerA: BootstrappedUser; // FLOW_READ only
+  let editorA2: BootstrappedUser; // second FLOW_EDIT user in orgA — attribution test needs a distinct actor
   let editorB: BootstrappedUser;
 
   const base = (orgId: string, flowId: string) => `/organizations/${orgId}/flows/${flowId}/todos`;
@@ -47,6 +49,7 @@ describe('Flow Todos & Ideas (e2e)', () => {
 
     editorA = await bootstrapTestUser(ds, orgAId, jwt, [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT]);
     readerA = await bootstrapTestUser(ds, orgAId, jwt, [PermissionENUM.FLOW_READ]);
+    editorA2 = await bootstrapTestUser(ds, orgAId, jwt, [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT]);
     editorB = await bootstrapTestUser(ds, orgBId, jwt, [PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EDIT]);
   });
 
@@ -55,6 +58,7 @@ describe('Flow Todos & Ideas (e2e)', () => {
     await ds.getRepository(FlowTodoItem).delete({ organizationId: orgBId });
     await deleteBootstrappedUser(ds, editorA);
     await deleteBootstrappedUser(ds, readerA);
+    await deleteBootstrappedUser(ds, editorA2);
     await deleteBootstrappedUser(ds, editorB);
     await deleteSeededOrg(ds, orgAId);
     await deleteSeededOrg(ds, orgBId);
@@ -110,6 +114,25 @@ describe('Flow Todos & Ideas (e2e)', () => {
     expect(empty.body).toEqual([]);
   });
 
+  it('attribution: completing user is the ACTOR, not the author', async () => {
+    // editorA authors the item; editorA2 (a distinct FLOW_EDIT user in the
+    // same org) completes it. A bug that attributes completion to
+    // createdByUserId instead of the acting user's id would pass the happy
+    // path above (same user authors and completes there) but must fail here.
+    const item = await request(httpServer(app)).post(base(orgAId, flowAId)).set(auth(editorA))
+      .send({ text: 'authored by A, completed by A2', kind: FlowTodoKindENUM.TODO }).expect(201);
+    expect(item.body.createdByUserId).toBe(editorA.user.userId);
+
+    const completed = await request(httpServer(app)).patch(`${base(orgAId, flowAId)}/${item.body.flowTodoItemId}`)
+      .set(auth(editorA2)).send({ completed: true }).expect(200);
+    expect(completed.body.completedByUserId).toBe(editorA2.user.userId);
+    expect(completed.body.completedByName).toBe(editorA2.user.name);
+    expect(completed.body.createdByUserId).toBe(editorA.user.userId);
+    expect(completed.body.createdByName).toBe(editorA.user.name);
+
+    await request(httpServer(app)).delete(`${base(orgAId, flowAId)}/${item.body.flowTodoItemId}`).set(auth(editorA)).expect(204);
+  });
+
   it('cross-org isolation: orgB path with orgA flow → 404 everywhere', async () => {
     const item = await request(httpServer(app)).post(base(orgAId, flowAId)).set(auth(editorA))
       .send({ text: 'org A item', kind: FlowTodoKindENUM.TODO }).expect(201);
@@ -122,11 +145,19 @@ describe('Flow Todos & Ideas (e2e)', () => {
     await request(httpServer(app)).delete(`${base(orgAId, flowAId)}/${item.body.flowTodoItemId}`).set(auth(editorA)).expect(204);
   });
 
-  it('validation: empty text, whitespace text, >500 chars, unknown field → 400', async () => {
+  it('validation: empty text, whitespace text, >500 chars, unknown field, bad kind → 400 (create + patch)', async () => {
     await request(httpServer(app)).post(base(orgAId, flowAId)).set(auth(editorA)).send({ text: '', kind: FlowTodoKindENUM.TODO }).expect(400);
     await request(httpServer(app)).post(base(orgAId, flowAId)).set(auth(editorA)).send({ text: '   ', kind: FlowTodoKindENUM.TODO }).expect(400);
     await request(httpServer(app)).post(base(orgAId, flowAId)).set(auth(editorA)).send({ text: 'x'.repeat(501), kind: FlowTodoKindENUM.TODO }).expect(400);
     await request(httpServer(app)).post(base(orgAId, flowAId)).set(auth(editorA)).send({ text: 'x', kind: FlowTodoKindENUM.TODO, completedAt: new Date().toISOString() }).expect(400);
+    await request(httpServer(app)).post(base(orgAId, flowAId)).set(auth(editorA)).send({ text: 'x', kind: 'BOGUS' }).expect(400);
+
+    // Same validation rules apply on PATCH.
+    const seed = await request(httpServer(app)).post(base(orgAId, flowAId)).set(auth(editorA))
+      .send({ text: 'seed for patch validation', kind: FlowTodoKindENUM.TODO }).expect(201);
+    await request(httpServer(app)).patch(`${base(orgAId, flowAId)}/${seed.body.flowTodoItemId}`).set(auth(editorA)).send({ text: 'x'.repeat(501) }).expect(400);
+    await request(httpServer(app)).patch(`${base(orgAId, flowAId)}/${seed.body.flowTodoItemId}`).set(auth(editorA)).send({ kind: 'BOGUS' }).expect(400);
+    await request(httpServer(app)).delete(`${base(orgAId, flowAId)}/${seed.body.flowTodoItemId}`).set(auth(editorA)).expect(204);
   });
 
   it('cap: POST 422 once the flow holds 200 items', async () => {
