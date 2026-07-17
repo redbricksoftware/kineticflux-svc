@@ -23,6 +23,19 @@ const manifests = [
     ],
     outputs: [{ name: 'tick', type: 'DATA' }],
   },
+  {
+    // Mirrors runner's FlowInputTrigger: config-only `__inputs`/`__outputs` (noHandle)
+    // and NO static output handles — the canvas renders one per declared input, so
+    // generate_flow can place it but can't wire an edge off it; downstream nodes read
+    // declared fields via {{ref.fieldName}} templates instead.
+    componentId: 'generic.flow_input_trigger',
+    displayName: 'Flow Input',
+    inputs: [
+      { name: '__inputs', type: InputTypeENUM.DATA, noHandle: true, displayName: 'Inputs' },
+      { name: '__outputs', type: InputTypeENUM.DATA, noHandle: true, displayName: 'Outputs' },
+    ],
+    outputs: [],
+  },
 ];
 
 function ctx(nodes: unknown[] = [], resolveForComponent?: (id: string) => Promise<{ aiSummary: string | null; aiSystemPromptNotes: string | null }>): AssistToolContext {
@@ -283,6 +296,28 @@ describe('generate_flow', () => {
     expect(out.appliedVertexCount).toBe(1);
     expect(out.componentNotes).toEqual([]);
     expect(c.workingFlowData!.nodes).toHaveLength(1);
+  });
+
+  it('accepts a plan whose sole trigger is generic.flow_input_trigger (WI-1, F2 — callable-flow entry point)', async () => {
+    const c = ctx();
+    // flow_input_trigger has no static output handles (see manifest comment above), so
+    // this plan carries no edges — downstream nodes would reference declared __inputs
+    // fields via {{trigger.fieldName}} templates, not edges. What this test guards is
+    // the trigger-count rule (4b): before WI-1, generic.flow_input_trigger was absent
+    // from the catalog, so isTriggerComponentId returned false and the handler threw
+    // "a flow needs exactly one trigger" — the promise would reject, not resolve.
+    const out = (await generateFlowTool.handler(
+      {
+        nodes: [
+          { ref: 'trigger', componentId: 'generic.flow_input_trigger' },
+          { ref: 'slack', componentId: 'slack.post', config: { text: 'hi' } },
+        ],
+        edges: [],
+      },
+      c,
+    )) as { appliedVertexCount: number; appliedEdgeCount: number };
+    expect(out.appliedVertexCount).toBe(2);
+    expect(out.appliedEdgeCount).toBe(0);
   });
 
   it('allows an edge into a templated input (edge = ordering) and rewrites the ref', async () => {

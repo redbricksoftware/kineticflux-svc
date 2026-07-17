@@ -30,4 +30,9 @@ describe('trigger-catalog', () => {
     expect(isTriggerComponentId('generic.schedule_trigger')).toBe(true);
     expect(isTriggerComponentId('generic.queue_trigger')).toBe(false); // QUEUE still deferred
   });
+  it('includes generic.flow_input_trigger as a MANUAL-kind callable trigger', () => {
+    expect(TRIGGER_KIND_BY_COMPONENT_ID['generic.flow_input_trigger']).toBe('MANUAL');
+    expect(isTriggerComponentId('generic.flow_input_trigger')).toBe(true);
+    expect(TRIGGER_COMPONENT_IDS).toContain('generic.flow_input_trigger');
+  });
 });

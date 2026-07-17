@@ -21,6 +21,10 @@ export const TRIGGER_KIND_BY_COMPONENT_ID: Readonly<Record<string, TriggerKindEN
   [SCHEDULE_TRIGGER_COMPONENT_ID]: TriggerKindENUM.SCHEDULE,
   'slack.slack_events_trigger': TriggerKindENUM.WEBHOOK,
   'adp.adp_trigger': TriggerKindENUM.WEBHOOK,
+  // Callable/sub-flow/MCP-tool entry point: invoked on demand (API, parent flow, agent)
+  // with typed inputs — no scheduler/webhook. MANUAL is the on-demand kind (mirrors
+  // generic.manual_trigger). Needed so list_triggers/add_trigger/generate_flow can place it.
+  'generic.flow_input_trigger': TriggerKindENUM.MANUAL,
 };
 
 export const TRIGGER_COMPONENT_IDS: readonly string[] = Object.keys(TRIGGER_KIND_BY_COMPONENT_ID);

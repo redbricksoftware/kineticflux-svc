@@ -55,6 +55,15 @@ describe('list_triggers tool', () => {
     expect(out.triggers[0].componentId).toBe('generic.schedule_trigger');
     expect(out.triggers[0].kind).toBe('SCHEDULE');
   });
+  it('includes flow_input trigger when present in manifests (WI-1, F2 — MANUAL-kind callable entry point)', async () => {
+    const out = (await listTriggersTool.handler(
+      {},
+      ctxWith([{ componentId: 'generic.flow_input_trigger', displayName: 'Flow Input', inputs: [], outputs: [] }]),
+    )) as { triggers: Array<{ componentId: string; kind: string }> };
+    expect(out.triggers).toHaveLength(1);
+    expect(out.triggers[0].componentId).toBe('generic.flow_input_trigger');
+    expect(out.triggers[0].kind).toBe('MANUAL');
+  });
   it('excludes queue/polling triggers (absent from catalog) naturally', async () => {
     const out = (await listTriggersTool.handler({}, ctxWith([{ componentId: 'generic.queue_trigger', displayName: 'Queue', inputs: [], outputs: [] }]))) as { triggers: unknown[] };
     expect(out.triggers).toHaveLength(0);
