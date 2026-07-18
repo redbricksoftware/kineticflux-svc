@@ -36,6 +36,8 @@ const manifests = [
     ],
     outputs: [],
   },
+  { componentId: 'kineticflux.http_request', displayName: 'HTTP Request', inputs: [{ name: 'url', type: InputTypeENUM.STRING, displayName: 'URL', accepts: 'json' }], outputs: [{ name: 'body', type: 'DATA' }] },
+  { componentId: 'core.flow_return', displayName: 'Return', inputs: [{ name: '__fields', type: InputTypeENUM.DATA, noHandle: true, displayName: 'Output fields' }], outputs: [] },
 ];
 
 function ctx(nodes: unknown[] = [], resolveForComponent?: (id: string) => Promise<{ aiSummary: string | null; aiSystemPromptNotes: string | null }>): AssistToolContext {
@@ -339,5 +341,30 @@ describe('generate_flow', () => {
     const triggerId = c.workingFlowData!.nodes[0].id;
     const slackText = (c.workingFlowData!.nodes[1].data as { text: string }).text;
     expect(slackText).toBe(`Name: {{${triggerId}.body.name}}`);
+  });
+
+  it('builds a callable flow: declares interface, wires a field into flow_return, returns the refs map', async () => {
+    const c = ctx();
+    const out = (await generateFlowTool.handler(
+      {
+        nodes: [
+          { ref: 'trigger', componentId: 'generic.flow_input_trigger', config: { __inputs: [{ name: 'zip', type: 'STRING', required: true }], __outputs: [{ name: 'rate', type: 'STRING', required: true }] } },
+          { ref: 'http', componentId: 'kineticflux.http_request', config: { url: 'https://api.example.com/{{trigger.zip}}' } },
+          { ref: 'ret', componentId: 'core.flow_return' },
+        ],
+        edges: [
+          { sourceRef: 'trigger', sourceOutput: 'zip', targetRef: 'http', targetInput: 'url' },
+          { sourceRef: 'http', sourceOutput: 'body', targetRef: 'ret', targetInput: 'rate' },
+        ],
+      },
+      c,
+    )) as { appliedVertexCount: number; appliedEdgeCount: number; refs: Record<string, string> };
+    expect(out.appliedVertexCount).toBe(3);
+    expect(out.appliedEdgeCount).toBe(2);
+    expect(Object.keys(out.refs).sort()).toEqual(['http', 'ret', 'trigger']);
+    expect(out.refs.trigger).toBe(c.workingFlowData!.nodes[0].id);
+    // the flow_return actually received an inbound edge on its declared field
+    const retId = out.refs.ret;
+    expect(c.workingFlowData!.edges.some((e) => e.target === retId && e.targetHandle === 'rate')).toBe(true);
   });
 });

@@ -9,6 +9,7 @@ import { layoutFlow } from './auto-layout.js';
 import { buildSetupChecklist, SetupChecklistItemSchema } from './setup-checklist.js';
 import { isTriggerComponentId, TRIGGER_COMPONENT_IDS } from '../trigger/trigger-catalog.js';
 import { rewriteRefsInConfigValue } from './rewrite-refs.js';
+import { stampFlowReturnFields } from './dynamic-handles.js';
 
 const MAX_NODES = 40;
 // svc-06-F5: cap edge count to prevent a pathological plan from spending
@@ -48,6 +49,9 @@ const Output = z.object({
   // get_component_schema lookup to learn, e.g., that a webhook trigger's payload
   // shape is sender-determined and it should ask the user for a sample payload.
   componentNotes: z.array(z.object({ componentId: z.string(), aiSystemPromptNotes: z.string() })),
+  // The minted ref→UUID map, so follow-up add_edge/set_field_value can target the
+  // real vertex ids of the nodes this plan created instead of guessing aliases.
+  refs: z.record(z.string(), z.string()),
 });
 type InputT = z.infer<typeof Input>;
 type OutputT = z.infer<typeof Output>;
@@ -83,7 +87,8 @@ export const generateFlowTool: AssistToolDefinition<InputT, OutputT> = {
     'ONLY valid on an EMPTY flow. The plan MUST include exactly one supported trigger. Use local `ref`s (e.g. "trigger","n1") — the server assigns real ids. ' +
     'For a recurring/scheduled flow, use generic.schedule_trigger and put its cadence in `config` (frequency, atTime "HH:MM", timezone IANA, plus daysOfWeek/dayOfMonth/interval as relevant) — no secret needed; the schedule fires only after the flow is published. ' +
     'NEVER put secret values in config — leave secret/connector inputs unset; the returned setupChecklist tells you which components still need credentials, which you then collect ONE AT A TIME via request_user_input (kind: secret / connectorInstance) and wire with set_field_value. ' +
-    'On any validation error the whole plan is rejected and nothing is applied — fix the reported issues and call again. Prefer this over add_node/add_edge when building a new flow from a description.',
+    'On any validation error the whole plan is rejected and nothing is applied — fix the reported issues and call again. Prefer this over add_node/add_edge when building a new flow from a description. ' +
+    'The result includes a `refs` map (your plan ref → the real vertex id) — use those ids for any follow-up add_edge/set_field_value.',
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: false,
@@ -166,6 +171,11 @@ export const generateFlowTool: AssistToolDefinition<InputT, OutputT> = {
       }
     }
 
+    // 4d-bis. Mirror the trigger's declared __outputs onto scratch flow_return
+    // nodes' __fields so their dynamic per-field inbound handles resolve during
+    // edge validation below (parity with computeFlowInterface / flowGraph.validator).
+    stampFlowReturnFields(scratchNodes);
+
     // 4e. Edge handle validation (both endpoint components known).
     const scratchEdges: FlowEdge[] = [];
     for (const e of args.edges) {
@@ -177,7 +187,9 @@ export const generateFlowTool: AssistToolDefinition<InputT, OutputT> = {
         continue;
       }
       try {
-        validateHandleConnection(manifests, src.componentId, e.sourceOutput, tgt.componentId, e.targetInput);
+        const srcNode = scratchNodes.find((n) => n.id === refToId.get(e.sourceRef)!)!;
+        const tgtNode = scratchNodes.find((n) => n.id === refToId.get(e.targetRef)!)!;
+        validateHandleConnection(manifests, src.componentId, e.sourceOutput, tgt.componentId, e.targetInput, srcNode.data, tgtNode.data);
         scratchEdges.push({ id: uuidv7(), source: refToId.get(e.sourceRef)!, sourceHandle: e.sourceOutput, target: refToId.get(e.targetRef)!, targetHandle: e.targetInput });
       } catch (err) {
         errors.push(`edge ${e.sourceRef}.${e.sourceOutput} → ${e.targetRef}.${e.targetInput}: ${err instanceof Error ? err.message : String(err)}`);
@@ -203,6 +215,6 @@ export const generateFlowTool: AssistToolDefinition<InputT, OutputT> = {
       ctx.services.componentAiMetadata,
       args.nodes.map((n) => n.componentId),
     );
-    return { appliedVertexCount: scratchNodes.length, appliedEdgeCount: scratchEdges.length, setupChecklist, componentNotes };
+    return { appliedVertexCount: scratchNodes.length, appliedEdgeCount: scratchEdges.length, setupChecklist, componentNotes, refs: Object.fromEntries(refToId) };
   },
 };
