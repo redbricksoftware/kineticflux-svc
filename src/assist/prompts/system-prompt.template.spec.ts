@@ -402,6 +402,17 @@ describe('round-2 residual rules', () => {
   });
 });
 
+describe('buildSystemPrompt — callable-flow build order: declare then wire (Task 6, Track-3 typed-io-wiring)', () => {
+  const base = { canvasSummary: '', flowTemplateContext: '', availableTemplates: '' };
+
+  it('instructs declaring typed I/O first, then wiring every declared output into flow_return', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/declare its typed inputs and outputs first/i);
+    expect(p).toMatch(/wire each declared output into the Return node/i);
+    expect(p).toMatch(/use the ids returned by generate_flow/i);
+  });
+});
+
 describe('buildOrgSystemPrompt', () => {
   it('has no canvas section and instructs list_flows-first', () => {
     const p = buildOrgSystemPrompt({});
