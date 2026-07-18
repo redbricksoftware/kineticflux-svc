@@ -14,8 +14,10 @@ export class PlatformLlmCredentialService {
 
   resolveFor(provider: string): LlmCredential {
     switch (provider) {
-      case 'anthropic': return this.apiKey('anthropic', 'KF_TIER_ANTHROPIC_KEY', 'KF_TIER_ANTHROPIC_BASE_URL');
-      case 'openai': return this.apiKey('openai', 'KF_TIER_OPENAI_KEY', 'KF_TIER_OPENAI_BASE_URL');
+      case 'anthropic':
+        return this.apiKey('anthropic', 'KF_TIER_ANTHROPIC_KEY', 'KF_TIER_ANTHROPIC_BASE_URL');
+      case 'openai':
+        return this.apiKey('openai', 'KF_TIER_OPENAI_KEY', 'KF_TIER_OPENAI_BASE_URL');
       case 'aws-bedrock': {
         const region = this.require('aws-bedrock', 'KF_TIER_BEDROCK_REGION');
         const accessKeyId = this.config.get<string>('KF_TIER_BEDROCK_ACCESS_KEY_ID');

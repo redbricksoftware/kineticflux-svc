@@ -2,25 +2,9 @@ import { BadRequestException, ConflictException, NotFoundException } from '@nest
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { QueryFailedError } from 'typeorm';
-import {
-  ConsentAckModeENUM,
-  ConsentAcknowledgement,
-  ConsentFeatureKeyENUM,
-  ConsentFrequencyENUM,
-  ConsentGateTypeENUM,
-  ConsentNotice,
-  ConsentNoticeStatusENUM,
-  CreateConsentNoticeDTO,
-  RoleENUM,
-} from '@kineticflux/shared-dto';
+import { ConsentAckModeENUM, ConsentAcknowledgement, ConsentFeatureKeyENUM, ConsentFrequencyENUM, ConsentGateTypeENUM, ConsentNotice, ConsentNoticeStatusENUM, CreateConsentNoticeDTO, RoleENUM } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import {
-  CONSENT_NOTICE_ARCHIVED,
-  CONSENT_NOTICE_CREATED,
-  CONSENT_NOTICE_PUBLISHED,
-  CONSENT_NOTICE_UPDATED,
-  CONSENT_NOTICE_VERSION_BUMPED,
-} from '../events/consent.events.js';
+import { CONSENT_NOTICE_ARCHIVED, CONSENT_NOTICE_CREATED, CONSENT_NOTICE_PUBLISHED, CONSENT_NOTICE_UPDATED, CONSENT_NOTICE_VERSION_BUMPED } from '../events/consent.events.js';
 import { ConsentNoticeService } from './consentNotice.service.js';
 
 const ACTOR_ID = '00000000-0000-0000-0000-000000000001';
@@ -187,9 +171,7 @@ describe('ConsentNoticeService', () => {
 
     it('rejects frequency=EVERY_TIME + gateType=APP_WIDE (400)', async () => {
       const dto = makeCreateDto({ gateType: ConsentGateTypeENUM.APP_WIDE, featureKey: undefined, frequency: ConsentFrequencyENUM.EVERY_TIME });
-      repo.create.mockReturnValue(
-        makeNotice({ gateType: ConsentGateTypeENUM.APP_WIDE, featureKey: null, frequency: ConsentFrequencyENUM.EVERY_TIME }),
-      );
+      repo.create.mockReturnValue(makeNotice({ gateType: ConsentGateTypeENUM.APP_WIDE, featureKey: null, frequency: ConsentFrequencyENUM.EVERY_TIME }));
 
       await expect(service.create(dto, ACTOR_ID)).rejects.toThrow(BadRequestException);
       expect(repo.save).not.toHaveBeenCalled();

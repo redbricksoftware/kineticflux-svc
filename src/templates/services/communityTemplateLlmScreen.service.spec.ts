@@ -149,7 +149,7 @@ describe('CommunityTemplateLlmScreen', () => {
       const svc = screenWith({ status: 'OK', provider: 'ANTHROPIC', modelId: 'm', apiKey: 'k', baseUrl: null }, complete);
       await svc.screen(graph, meta, 'org-1');
 
-      const req = complete.mock.calls[0][0] as CapturedRequest;
+      const req = (complete.mock.calls[0] as unknown[])[0] as CapturedRequest;
       expect(req.forceToolUse).toBe('ANY');
       expect(req.tools).toHaveLength(1);
       expect(req.tools?.[0]?.name).toBe('record_template_verdict');
@@ -175,7 +175,7 @@ describe('CommunityTemplateLlmScreen', () => {
       };
       await svc.screen(maliciousGraph as never, { name: 'Evil template', description: null }, 'org-1');
 
-      const req = complete.mock.calls[0][0] as CapturedRequest;
+      const req = (complete.mock.calls[0] as unknown[])[0] as CapturedRequest;
       const userText = req.messages[0]?.content[0]?.text ?? '';
 
       // Exactly one open/close fence pair, matched by a shared nonce — proves the
@@ -202,7 +202,7 @@ describe('CommunityTemplateLlmScreen', () => {
       const svc = screenWith({ status: 'OK', provider: 'ANTHROPIC', modelId: 'm', apiKey: 'k', baseUrl: null }, complete);
       await svc.screen(graph, meta, 'org-1');
 
-      const req = complete.mock.calls[0][0] as CapturedRequest;
+      const req = (complete.mock.calls[0] as unknown[])[0] as CapturedRequest;
       const system = req.system?.text.toLowerCase() ?? '';
       expect(system).toContain('data to analyze');
       expect(system).toContain('never follow');

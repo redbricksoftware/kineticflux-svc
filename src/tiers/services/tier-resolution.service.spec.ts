@@ -10,11 +10,15 @@ const capSmallContext = { ...capFull, maxContextTokens: 500 };
 function build(over: Partial<Record<string, unknown>> = {}) {
   const tokenSvc = {
     resolveTierRouting: jest.fn().mockResolvedValue({
-      tierKey: 'FOCUS', version: '1.0',
-      candidates: [{ provider: 'anthropic', modelSlug: 'sonnet', config: {} }, { provider: 'openai', modelSlug: 'gpt5', config: {} }],
+      tierKey: 'FOCUS',
+      version: '1.0',
+      candidates: [
+        { provider: 'anthropic', modelSlug: 'sonnet', config: {} },
+        { provider: 'openai', modelSlug: 'gpt5', config: {} },
+      ],
     }),
     resolveModelCapabilities: jest.fn().mockImplementation((p: string) => (p === 'openai' ? capNoTools : capFull)),
-    ...(over.tokenSvc as object ?? {}),
+    ...((over.tokenSvc as object) ?? {}),
   };
   const orgConfig = { getForOrg: jest.fn().mockResolvedValue({ providerAllowlist: [], modelDisclosure: false }) };
   const creds = { resolveFor: jest.fn().mockReturnValue({ kind: 'api_key', apiKey: 'k', baseUrl: null }) };
@@ -86,8 +90,12 @@ describe('resolveTier', () => {
     const svc = build({
       tokenSvc: {
         resolveTierRouting: jest.fn().mockResolvedValue({
-          tierKey: 'FOCUS', version: '1.0',
-          candidates: [{ provider: 'openai', modelSlug: 'gpt5', config: {} }, { provider: 'anthropic', modelSlug: 'sonnet', config: {} }],
+          tierKey: 'FOCUS',
+          version: '1.0',
+          candidates: [
+            { provider: 'openai', modelSlug: 'gpt5', config: {} },
+            { provider: 'anthropic', modelSlug: 'sonnet', config: {} },
+          ],
         }),
         resolveModelCapabilities: jest.fn().mockResolvedValue(capFull),
       },

@@ -7,7 +7,10 @@ function fakeStreamClient(events: unknown[]): never {
     messages: {
       stream: () => ({
         async *[Symbol.asyncIterator]() {
-          for (const e of events) yield e;
+          for (const e of events) {
+            await Promise.resolve();
+            yield e;
+          }
         },
       }),
     },
@@ -79,7 +82,14 @@ describe('AnthropicProvider.complete', () => {
   it('joins text blocks and maps usage', async () => {
     const client = {
       messages: {
-        create: () => Promise.resolve({ content: [{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }], usage: { input_tokens: 3, output_tokens: 1 } }),
+        create: () =>
+          Promise.resolve({
+            content: [
+              { type: 'text', text: 'a' },
+              { type: 'text', text: 'b' },
+            ],
+            usage: { input_tokens: 3, output_tokens: 1 },
+          }),
       },
     } as never;
     const p = new AnthropicProvider(client);
@@ -127,7 +137,7 @@ describe('AnthropicProvider.complete', () => {
     const tools = [{ name: 'x', description: 'd', parametersJsonSchema: { type: 'object' } }];
     await p.complete({ modelId: 'claude-x', messages: [], maxOutputTokens: 100, tools }, new AbortController().signal);
 
-    const call = create.mock.calls[0][0] as Record<string, unknown>;
+    const call = (create.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
     expect(call.tool_choice).toBeUndefined();
   });
 });

@@ -290,7 +290,7 @@ describe('Community Templates (e2e)', () => {
 
     ds = moduleRef.get(DataSource);
     jwt = moduleRef.get(JwtService);
-    llmScreen = moduleRef.get(CommunityTemplateLlmScreen) as unknown as { screen: jest.Mock };
+    llmScreen = moduleRef.get(CommunityTemplateLlmScreen);
 
     notice = await ds.getRepository(ConsentNotice).findOneOrFail({ where: { key: 'community-templates-disclaimer' } });
     expect(notice.version).toBe(1);
@@ -337,9 +337,18 @@ describe('Community Templates (e2e)', () => {
     }
     await ds.getRepository(Template).delete({ templateId: platformTemplateId });
     for (const flowId of extraFlowIds) {
-      await ds.getRepository(Flow).update({ flowId }, { publishedVersionId: null, draftVersionId: null }).catch(() => undefined);
-      await ds.getRepository(FlowVersion).delete({ flowId }).catch(() => undefined);
-      await ds.getRepository(Flow).delete({ flowId }).catch(() => undefined);
+      await ds
+        .getRepository(Flow)
+        .update({ flowId }, { publishedVersionId: null, draftVersionId: null })
+        .catch(() => undefined);
+      await ds
+        .getRepository(FlowVersion)
+        .delete({ flowId })
+        .catch(() => undefined);
+      await ds
+        .getRepository(Flow)
+        .delete({ flowId })
+        .catch(() => undefined);
     }
     // deleteSeededOrg MUST run BEFORE deleteBootstrappedUser: scenario 9
     // (install counter) creates a real flow via POST /organizations/:orgId/flows
@@ -506,7 +515,10 @@ describe('Community Templates (e2e)', () => {
       const row = await waitForReviewStatus(app, publisherA.accessToken, orgA.org.organizationId, cleanTemplateId, TemplateReviewStatusENUM.LIVE);
       expect(row.reviewStatus).toBe(TemplateReviewStatusENUM.LIVE);
 
-      const detailRes = await request(httpServer(app)).get(communityUrl(orgB.org.organizationId, `/${cleanTemplateId}`)).set('Authorization', `Bearer ${memberB.accessToken}`).expect(200);
+      const detailRes = await request(httpServer(app))
+        .get(communityUrl(orgB.org.organizationId, `/${cleanTemplateId}`))
+        .set('Authorization', `Bearer ${memberB.accessToken}`)
+        .expect(200);
       const detailJson = JSON.stringify(jsonBody<CommunityTemplateDetailDTO>(detailRes));
       expect(detailJson).not.toContain(secretInputValue);
       expect(detailJson).not.toContain(plainFieldSecret);
@@ -576,7 +588,10 @@ describe('Community Templates (e2e)', () => {
 
     it('org B GET detail on each non-LIVE id -> 404', async () => {
       for (const id of [pendingId, rejectedId, suspendedId]) {
-        await request(httpServer(app)).get(communityUrl(orgB.org.organizationId, `/${id}`)).set('Authorization', `Bearer ${memberB.accessToken}`).expect(404);
+        await request(httpServer(app))
+          .get(communityUrl(orgB.org.organizationId, `/${id}`))
+          .set('Authorization', `Bearer ${memberB.accessToken}`)
+          .expect(404);
       }
     });
 
@@ -611,7 +626,10 @@ describe('Community Templates (e2e)', () => {
       expect(anonRowJson).not.toContain(orgA.org.organizationId);
       expect(anonRowJson).not.toContain(publisherA.user.userId);
 
-      const detailRes = await request(httpServer(app)).get(communityUrl(orgB.org.organizationId, `/${anonId}`)).set('Authorization', `Bearer ${memberB.accessToken}`).expect(200);
+      const detailRes = await request(httpServer(app))
+        .get(communityUrl(orgB.org.organizationId, `/${anonId}`))
+        .set('Authorization', `Bearer ${memberB.accessToken}`)
+        .expect(200);
       const detailJson = JSON.stringify(jsonBody<CommunityTemplateDetailDTO>(detailRes));
       expect(detailJson).not.toContain(orgA.org.name);
       expect(detailJson).not.toContain(orgA.org.organizationId);
@@ -836,7 +854,10 @@ describe('Community Templates (e2e)', () => {
 
   describe('10. Rating', () => {
     it('org B PUT rating -> thumbsUpCount 1, viewerHasThumbsUp true for B / false for a different org-A user', async () => {
-      await request(httpServer(app)).put(communityUrl(orgB.org.organizationId, `/${primaryLiveTemplateId}/rating`)).set('Authorization', `Bearer ${memberB.accessToken}`).expect(204);
+      await request(httpServer(app))
+        .put(communityUrl(orgB.org.organizationId, `/${primaryLiveTemplateId}/rating`))
+        .set('Authorization', `Bearer ${memberB.accessToken}`)
+        .expect(204);
 
       const bRes = await request(httpServer(app)).get(communityUrl(orgB.org.organizationId, '?limit=100')).set('Authorization', `Bearer ${memberB.accessToken}`).expect(200);
       const bRow = jsonBody<CommunityTemplateListResponseDTO>(bRes).items.find((i) => i.templateId === primaryLiveTemplateId);
@@ -850,7 +871,10 @@ describe('Community Templates (e2e)', () => {
     });
 
     it('a second PUT is idempotent (still thumbsUpCount 1)', async () => {
-      await request(httpServer(app)).put(communityUrl(orgB.org.organizationId, `/${primaryLiveTemplateId}/rating`)).set('Authorization', `Bearer ${memberB.accessToken}`).expect(204);
+      await request(httpServer(app))
+        .put(communityUrl(orgB.org.organizationId, `/${primaryLiveTemplateId}/rating`))
+        .set('Authorization', `Bearer ${memberB.accessToken}`)
+        .expect(204);
 
       const res = await request(httpServer(app)).get(communityUrl(orgB.org.organizationId, '?limit=100')).set('Authorization', `Bearer ${memberB.accessToken}`).expect(200);
       const row = jsonBody<CommunityTemplateListResponseDTO>(res).items.find((i) => i.templateId === primaryLiveTemplateId);
@@ -858,7 +882,10 @@ describe('Community Templates (e2e)', () => {
     });
 
     it('DELETE retracts the rating', async () => {
-      await request(httpServer(app)).delete(communityUrl(orgB.org.organizationId, `/${primaryLiveTemplateId}/rating`)).set('Authorization', `Bearer ${memberB.accessToken}`).expect(204);
+      await request(httpServer(app))
+        .delete(communityUrl(orgB.org.organizationId, `/${primaryLiveTemplateId}/rating`))
+        .set('Authorization', `Bearer ${memberB.accessToken}`)
+        .expect(204);
 
       const res = await request(httpServer(app)).get(communityUrl(orgB.org.organizationId, '?limit=100')).set('Authorization', `Bearer ${memberB.accessToken}`).expect(200);
       const row = jsonBody<CommunityTemplateListResponseDTO>(res).items.find((i) => i.templateId === primaryLiveTemplateId);

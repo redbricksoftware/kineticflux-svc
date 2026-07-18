@@ -5,7 +5,13 @@ describe('toResponsesInput', () => {
   it('flattens neutral messages into Responses input items', () => {
     const messages: LlmMessage[] = [
       { role: 'user', content: [{ kind: 'text', text: 'hi' }] },
-      { role: 'assistant', content: [{ kind: 'text', text: 'ok' }, { kind: 'tool_use', id: 'call_1', name: 'add_node', input: { x: 1 } }] },
+      {
+        role: 'assistant',
+        content: [
+          { kind: 'text', text: 'ok' },
+          { kind: 'tool_use', id: 'call_1', name: 'add_node', input: { x: 1 } },
+        ],
+      },
       { role: 'user', content: [{ kind: 'tool_result', toolUseId: 'call_1', content: '{"ok":true}' }] },
     ];
     expect(toResponsesInput(messages)).toEqual([
@@ -19,8 +25,6 @@ describe('toResponsesInput', () => {
 
 describe('toResponsesTools', () => {
   it('maps neutral tool defs to flat function tools', () => {
-    expect(toResponsesTools([{ name: 'add_node', description: 'd', parametersJsonSchema: { type: 'object' } }])).toEqual([
-      { type: 'function', name: 'add_node', description: 'd', parameters: { type: 'object' }, strict: false },
-    ]);
+    expect(toResponsesTools([{ name: 'add_node', description: 'd', parametersJsonSchema: { type: 'object' } }])).toEqual([{ type: 'function', name: 'add_node', description: 'd', parameters: { type: 'object' }, strict: false }]);
   });
 });

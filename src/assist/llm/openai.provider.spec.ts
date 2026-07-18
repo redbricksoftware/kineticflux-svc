@@ -8,7 +8,10 @@ function fakeStreamClient(events: unknown[]): never {
       create: () =>
         Promise.resolve({
           async *[Symbol.asyncIterator]() {
-            for (const e of events) yield e;
+            for (const e of events) {
+              await Promise.resolve();
+              yield e;
+            }
           },
         }),
     },
@@ -40,7 +43,11 @@ describe('OpenAiProvider.streamTurn', () => {
     const client = fakeStreamClient([{ type: 'response.failed', response: { error: { message: 'boom' } } }]);
     const p = new OpenAiProvider(client);
     const iter = p.streamTurn({ modelId: 'gpt-5.5', system: { text: 's', cacheable: false }, messages: [], tools: [], maxOutputTokens: 100 }, new AbortController().signal);
-    await expect((async () => { for await (const _ of iter) void _; })()).rejects.toThrow(/response\.failed/);
+    await expect(
+      (async () => {
+        for await (const _ of iter) void _;
+      })(),
+    ).rejects.toThrow(/response\.failed/);
   });
 
   it('logs rawLen only (never content) when function_call arguments fail to parse (SVC-XUX-006)', async () => {
@@ -109,7 +116,7 @@ describe('OpenAiProvider.complete', () => {
     const tools = [{ name: 'x', description: 'd', parametersJsonSchema: { type: 'object' } }];
     await p.complete({ modelId: 'gpt-5.5', messages: [], maxOutputTokens: 100, tools }, new AbortController().signal);
 
-    const call = create.mock.calls[0][0] as Record<string, unknown>;
+    const call = (create.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
     expect(call.tool_choice).toBeUndefined();
   });
 });

@@ -492,11 +492,7 @@ describe('FlowGraphValidator — per-input-type validation', () => {
 
   it('does not emit a type error for a missing required input (only MISSING_REQUIRED_INPUT)', async () => {
     const g = emptyGraph();
-    g.nodes = [
-      node('n', 'test.full', {
-        /* sReq missing */
-      }),
-    ];
+    g.nodes = [node('n', 'test.full', {/* sReq missing */})];
     const errs = await v.validate(g, ORG, buildEntityManager([]));
     const sReqErrors = errs.filter((e) => 'inputName' in e && e.inputName === 'sReq');
     expect(sReqErrors).toHaveLength(1);
@@ -671,9 +667,7 @@ describe('FlowGraphValidator — scalar wire types (audit W5)', () => {
     const g = emptyGraph();
     g.nodes = [node('p', 'test.producer'), node('c', 'test.json_handle')];
     g.edges = [{ id: 'e', source: 'p', target: 'c', sourceHandle: 'out', targetHandle: 'source' }];
-    expect(await v.validate(g, ORG, buildEntityManager([]))).toContainEqual(
-      expect.objectContaining({ code: 'HANDLE_TYPE_MISMATCH', sourceHandleType: 'X' }),
-    );
+    expect(await v.validate(g, ORG, buildEntityManager([]))).toContainEqual(expect.objectContaining({ code: 'HANDLE_TYPE_MISMATCH', sourceHandleType: 'X' }));
   });
 });
 

@@ -29,11 +29,7 @@ function fvMulti(flowVersionId: string, comps: Array<[componentId: string, compo
 function make(flows: Array<Partial<Flow>>, versions: Array<Partial<FlowVersion>>, manifests: ComponentManifestDTO[]) {
   const flowFind = jest.fn().mockResolvedValue(flows);
   const versionFind = jest.fn().mockResolvedValue(versions);
-  const svc = new FlowDriftSummaryService(
-    { find: flowFind } as unknown as Repository<Flow>,
-    { find: versionFind } as unknown as Repository<FlowVersion>,
-    manifests,
-  );
+  const svc = new FlowDriftSummaryService({ find: flowFind } as unknown as Repository<Flow>, { find: versionFind } as unknown as Repository<FlowVersion>, manifests);
   return { svc, flowFind, versionFind };
 }
 
@@ -57,9 +53,9 @@ describe('FlowDriftSummaryService', () => {
       { flowId: 'F_DRIFT', publishedVersionId: 'PV_DRIFT', draftVersionId: 'DV_DRIFT' },
     ];
     const versions: Array<Partial<FlowVersion>> = [
-      fv('PV_CLEAN', 'test.x', 3),  // stamped 3 == live 3 → clean
-      fv('PV_DRIFT', 'test.x', 1),  // stamped 1 < 3, changelog has breaking → publishedBreaking
-      fv('DV_DRIFT', 'test.x', 2),  // stamped 2 < 3 → draftCount 1
+      fv('PV_CLEAN', 'test.x', 3), // stamped 3 == live 3 → clean
+      fv('PV_DRIFT', 'test.x', 1), // stamped 1 < 3, changelog has breaking → publishedBreaking
+      fv('DV_DRIFT', 'test.x', 2), // stamped 2 < 3 → draftCount 1
     ];
     const { svc, flowFind, versionFind } = make(flows, versions, [breakingManifest]);
 
@@ -70,7 +66,7 @@ describe('FlowDriftSummaryService', () => {
     expect(flowFind).toHaveBeenCalledTimes(1);
     expect(versionFind).toHaveBeenCalledTimes(1);
     // versions loaded via a single IN over the distinct version ids.
-    expect(versionFind).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: ORG, flowVersionId: In(['PV_CLEAN', 'PV_DRIFT', 'DV_DRIFT']) }) }));
+    expect(versionFind).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ organizationId: ORG, flowVersionId: In(['PV_CLEAN', 'PV_DRIFT', 'DV_DRIFT']) }) as Record<string, unknown> }));
   });
 
   it('reports publishedCount 0 and publishedBreaking false when publishedVersionId is null but the draft has drifted', async () => {

@@ -96,18 +96,12 @@ export class ConsentEvaluationService {
   /** Full pending list for the client: unsatisfied notices + ALL targeted EVERY_TIME notices (with satisfied flag). */
   async computePending(organizationId: string, userId: string): Promise<PendingConsentNoticeDTO[]> {
     const evaluated = await this.evaluateTargeted(organizationId, userId);
-    return evaluated
-      .filter(({ notice, satisfied }) => !satisfied || notice.frequency === ConsentFrequencyENUM.EVERY_TIME)
-      .map(({ notice, callerRole, satisfied }) => this.toDTO(notice, callerRole, satisfied));
+    return evaluated.filter(({ notice, satisfied }) => !satisfied || notice.frequency === ConsentFrequencyENUM.EVERY_TIME).map(({ notice, callerRole, satisfied }) => this.toDTO(notice, callerRole, satisfied));
   }
 
   /** Throws ConsentRequiredException listing the blocking notices; no-op when clear. */
   async assertFeatureConsent(featureKey: ConsentFeatureKeyENUM, organizationId: string, userId: string): Promise<void> {
-    await this.assertClear(
-      organizationId,
-      userId,
-      (notice) => notice.gateType === ConsentGateTypeENUM.FEATURE && notice.featureKey === featureKey,
-    );
+    await this.assertClear(organizationId, userId, (notice) => notice.gateType === ConsentGateTypeENUM.FEATURE && notice.featureKey === featureKey);
   }
 
   async assertAppWideConsent(organizationId: string, userId: string): Promise<void> {
@@ -205,11 +199,7 @@ export class ConsentEvaluationService {
   }
 
   /** Active notices matching `predicate` that target this caller, each evaluated for current satisfaction. */
-  private async evaluateTargeted(
-    organizationId: string,
-    userId: string,
-    predicate: (notice: ConsentNotice) => boolean = () => true,
-  ): Promise<EvaluatedNotice[]> {
+  private async evaluateTargeted(organizationId: string, userId: string, predicate: (notice: ConsentNotice) => boolean = () => true): Promise<EvaluatedNotice[]> {
     const [notices, callerRole] = await Promise.all([this.getActiveNotices(), this.getCallerOrgRole(userId, organizationId)]);
     const targeted = notices.filter((notice) => predicate(notice) && this.isTargeted(notice, callerRole));
     const evaluated: EvaluatedNotice[] = [];

@@ -218,10 +218,7 @@ export class MigrationSweeperService {
 
         // Org-scope the marker clear (PATTERN-ORGSCOPE) and use the raw-SQL
         // NULL form — TypeORM update() skips `undefined` values (svc-22-F1).
-        await this.secretRefWrite.update(
-          { secretRefId: ref.secretRefId, organizationId: ref.organizationId },
-          { pendingKvDestroyVersion: () => 'NULL' },
-        );
+        await this.secretRefWrite.update({ secretRefId: ref.secretRefId, organizationId: ref.organizationId }, { pendingKvDestroyVersion: () => 'NULL' });
 
         await this.secretAccessLogWrite.save({
           organizationId: ref.organizationId,

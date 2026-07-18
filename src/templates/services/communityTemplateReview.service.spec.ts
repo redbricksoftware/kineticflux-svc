@@ -1,15 +1,6 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { DataSource, Repository } from 'typeorm';
-import {
-  Template,
-  TemplateAttributionENUM,
-  TemplateReport,
-  TemplateReportReasonENUM,
-  TemplateReportStatusENUM,
-  TemplateReviewStatusENUM,
-  TemplateScopeENUM,
-  TemplateStatusENUM,
-} from '@kineticflux/shared-dto';
+import { Template, TemplateAttributionENUM, TemplateReport, TemplateReportReasonENUM, TemplateReportStatusENUM, TemplateReviewStatusENUM, TemplateScopeENUM, TemplateStatusENUM } from '@kineticflux/shared-dto';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TEMPLATE_APPROVED, TEMPLATE_REINSTATED, TEMPLATE_REJECTED, TEMPLATE_SUSPENDED } from '../events/template.events.js';
 import { CommunityTemplateReviewService } from './communityTemplateReview.service.js';
@@ -506,7 +497,7 @@ describe('CommunityTemplateReviewService', () => {
       const result = await service.listReports(TPL_ID);
 
       expect(reportRead.find).toHaveBeenCalledWith(expect.objectContaining({ where: { templateId: TPL_ID } }));
-      const call = reportRead.find.mock.calls[0][0] as { comment?: unknown };
+      const call = (reportRead.find.mock.calls[0] as unknown[])[0] as { comment?: unknown };
       expect(typeof call.comment).toBe('string');
       expect((call.comment as string).startsWith('@cross-org:')).toBe(true);
       expect(result).toEqual([

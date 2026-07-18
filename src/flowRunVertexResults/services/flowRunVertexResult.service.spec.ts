@@ -567,19 +567,17 @@ describe('FlowRunVertexResultService', () => {
   describe('pruneOlderThanDays', () => {
     it('iterates batched DELETEs until affected drops to 0', async () => {
       const exec = jest.fn().mockResolvedValueOnce({ affected: 10000 }).mockResolvedValueOnce({ affected: 5000 }).mockResolvedValueOnce({ affected: 0 });
-      writeRepo.createQueryBuilder = jest.fn(
-        (): MockQb => ({
-          calls: { whereClauses: [] },
-          delete: jest.fn().mockReturnThis(),
-          update: jest.fn().mockReturnThis(),
-          from: jest.fn().mockReturnThis(),
-          comment: jest.fn().mockReturnThis(),
-          set: jest.fn().mockReturnThis(),
-          where: jest.fn().mockReturnThis(),
-          andWhere: jest.fn().mockReturnThis(),
-          execute: exec,
-        }),
-      );
+      writeRepo.createQueryBuilder = jest.fn((): MockQb => ({
+        calls: { whereClauses: [] },
+        delete: jest.fn().mockReturnThis(),
+        update: jest.fn().mockReturnThis(),
+        from: jest.fn().mockReturnThis(),
+        comment: jest.fn().mockReturnThis(),
+        set: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        execute: exec,
+      }));
       const deleted = await svc.pruneOlderThanDays(90);
       expect(deleted).toBe(15000);
       expect(exec).toHaveBeenCalledTimes(3);

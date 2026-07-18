@@ -27,9 +27,7 @@ import { fetchPinned } from '../../shared/network/fetchPinned.js';
 import { ASSIST_CONFIG_EVENTS } from '../events/assist-config.events.js';
 
 export type ResolvedAssistConfig =
-  | { status: 'DISABLED' }
-  | { status: 'NOT_CONFIGURED'; reason: 'platform_key_not_set' | 'org_key_not_set' }
-  | { status: 'OK'; provider: AssistProviderENUM; modelId: string; apiKey: string; baseUrl: string | null; source: 'user' | 'org' | 'platform' };
+  { status: 'DISABLED' } | { status: 'NOT_CONFIGURED'; reason: 'platform_key_not_set' | 'org_key_not_set' } | { status: 'OK'; provider: AssistProviderENUM; modelId: string; apiKey: string; baseUrl: string | null; source: 'user' | 'org' | 'platform' };
 
 const MODE_RANK: Record<AssistModeENUM, number> = {
   [AssistModeENUM.DISABLED]: 0,

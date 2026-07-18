@@ -48,10 +48,7 @@ export class FlowRunVertexResultsController {
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @Header('Cache-Control', 'private, max-age=15')
   @Get('dropped-usage')
-  droppedUsageList(
-    @Param('orgId', ParseUUIDPipe) orgId: string,
-    @Param('flowRunId', ParseUUIDPipe) flowRunId: string,
-  ): Promise<DroppedLlmUsageRecordDTO[]> {
+  droppedUsageList(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string): Promise<DroppedLlmUsageRecordDTO[]> {
     return this.droppedUsage.findByRunId(orgId, flowRunId);
   }
 

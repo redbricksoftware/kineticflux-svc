@@ -273,12 +273,14 @@ describe('OrgAssistController — messages pre-stream validation', () => {
   it('a conversationId in the body is validated via assertOrgConversationSendable BEFORE headers are flushed', async () => {
     const fakeRes = makeFakeRes();
     const callOrder: string[] = [];
-    assistService.assertOrgConversationSendable.mockImplementation(async () => {
+    assistService.assertOrgConversationSendable.mockImplementation(() => {
       callOrder.push('assert');
+      return Promise.resolve();
     });
-    (fakeRes.flushHeaders as jest.Mock).mockImplementation(() => callOrder.push('flush'));
-    assistService.sendOrgUserMessage.mockImplementation(async () => {
+    fakeRes.flushHeaders.mockImplementation(() => callOrder.push('flush'));
+    assistService.sendOrgUserMessage.mockImplementation(() => {
       callOrder.push('send');
+      return Promise.resolve();
     });
 
     await controller.messages('org-abc', { text: 'hi', conversationId: 'conv-1' }, user, fakeReq() as unknown as Request, fakeRes as unknown as Response);

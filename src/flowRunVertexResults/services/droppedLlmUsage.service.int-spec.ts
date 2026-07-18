@@ -151,9 +151,7 @@ describe('DroppedLlmUsageService — insertMany idempotency (real DB)', () => {
         { vertexId: 'v1', componentType: 'llm-extract', dropSeq: 0, reason: 'missing-provider-or-model', inputTokens: 10, outputTokens: 5, occurredAt },
         { vertexId: 'v1', componentType: 'llm-extract', dropSeq: 1, reason: 'missing-provider-or-model', inputTokens: 7, outputTokens: 3, occurredAt },
       ]);
-      await svc.insertMany(orgB.orgId, orgB.flowRunId, [
-        { vertexId: 'v9', componentType: 'llm-summarize', dropSeq: 0, reason: 'missing-provider-or-model', inputTokens: 20, outputTokens: 8, occurredAt },
-      ]);
+      await svc.insertMany(orgB.orgId, orgB.flowRunId, [{ vertexId: 'v9', componentType: 'llm-summarize', dropSeq: 0, reason: 'missing-provider-or-model', inputTokens: 20, outputTokens: 8, occurredAt }]);
 
       const from = new Date(Date.now() - 60 * 60 * 1000);
       const to = new Date(Date.now() + 60 * 60 * 1000);

@@ -235,18 +235,16 @@ export class PlatformImpersonationService {
 
     return {
       session: this.toSessionDTO(session),
-      elevations: elevations.map(
-        (e): ImpersonationElevationDTO => ({
-          id: e.id,
-          sessionId: e.sessionId,
-          requestedAt: e.requestedAt.toISOString(),
-          method: e.method,
-          route: e.route,
-          routeParams: e.routeParams,
-          reason: e.reason,
-          outcome: e.outcome,
-        }),
-      ),
+      elevations: elevations.map((e): ImpersonationElevationDTO => ({
+        id: e.id,
+        sessionId: e.sessionId,
+        requestedAt: e.requestedAt.toISOString(),
+        method: e.method,
+        route: e.route,
+        routeParams: e.routeParams,
+        reason: e.reason,
+        outcome: e.outcome,
+      })),
     };
   }
 

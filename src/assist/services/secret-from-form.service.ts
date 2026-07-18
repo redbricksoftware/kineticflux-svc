@@ -49,8 +49,7 @@ export class SecretFromFormService {
 
     // 3. Verify the message contains a form-prompt block with the given callId.
     const formPromptBlock = message.blocks.find((b) => b.kind === 'form-prompt' && (b as { kind: 'form-prompt'; callId: string }).callId === body.callId) as
-      | { kind: 'form-prompt'; callId: string; form: { fields: Array<{ name: string; kind: string }> } }
-      | undefined;
+      { kind: 'form-prompt'; callId: string; form: { fields: Array<{ name: string; kind: string }> } } | undefined;
     if (!formPromptBlock) {
       throw new NotFoundException('form-prompt block not found for the given callId');
     }

@@ -87,9 +87,11 @@ jobs:
           NODE_ENV: test
         run: npm test
       # Lint runs LAST so a failure here never masks a typecheck/build/unit break.
-      # The no-unsafe-* real-typing burndown has landed (the prior "~7.7k
-      # violations, red by design" was a stale tsconfig projectService cascade,
-      # since fixed), so `npm run lint` is green and gates again.
+      # SVC-QUAL-006 (2026-07-18) burned the repo-wide no-unsafe-*/prettier
+      # backlog (238 errors) to 0 via lint:fix + targeted typing (typed
+      # mock.calls/res.body helpers over blanket spec-file overrides) — no
+      # eslintrc suppressions added. `npm run lint` is green and gates again;
+      # keep it that way (fix new violations at the source, don't disable).
       - run: npm run lint
       # Prod-dependency vulnerability gate (high/critical, allowlist in scripts/audit-gate.mjs).
       - run: npm run audit:gate

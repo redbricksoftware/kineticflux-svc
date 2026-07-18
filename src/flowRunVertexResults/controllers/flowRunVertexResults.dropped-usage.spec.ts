@@ -47,7 +47,7 @@ describe('FlowRunVertexResultsController — dropped-usage', () => {
     expect(result).toEqual([record]);
   });
 
-  it('propagates NotFoundException when org B reads org A\'s run (404)', async () => {
+  it("propagates NotFoundException when org B reads org A's run (404)", async () => {
     droppedUsage.findByRunId.mockRejectedValue(new NotFoundException('flow run not found'));
 
     await expect(controller.droppedUsageList('org-b', 'run-owned-by-org-a')).rejects.toBeInstanceOf(NotFoundException);

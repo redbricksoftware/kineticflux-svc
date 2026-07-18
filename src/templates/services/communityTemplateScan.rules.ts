@@ -53,16 +53,7 @@ const TEMPLATE_EXPR_RE = /\{\{[^}]+\}\}/;
 // label, edge data, and any arbitrary key a crafted-JSON publish injects) is
 // still walked. Skipping is fail-SAFE: a missed prose secret is developer-,
 // not user-, authored, and the LLM screen still sees the full graph.
-const MANIFEST_PROSE_KEYS = new Set([
-  'display_name',
-  'displayName',
-  'info',
-  'description',
-  'documentation',
-  'placeholder',
-  'title',
-  '_input_type',
-]);
+const MANIFEST_PROSE_KEYS = new Set(['display_name', 'displayName', 'info', 'description', 'documentation', 'placeholder', 'title', '_input_type']);
 
 /** Parsed + normalized (lowercased, IPv6-bracket-stripped) hostname, or null for an unparseable URL. */
 function parseHostname(raw: string): string | null {

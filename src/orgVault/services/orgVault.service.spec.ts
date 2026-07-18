@@ -2501,7 +2501,7 @@ describe('OrgVaultService', () => {
       });
 
       it('keeps the marker (sweeper retries) and still completes the migration when the inline destroy fails', async () => {
-        const ref = seedPhase1RefWithKDerived();
+        seedPhase1RefWithKDerived();
         h.vaultClient.kvDestroyVersions.mockRejectedValue(new Error('vault destroy failed'));
 
         const result = await h.service.migrate(ORG_ID, USER_ID);
@@ -2518,7 +2518,8 @@ describe('OrgVaultService', () => {
         const clearCall = updateCalls.find(([, update]) => typeof update.pendingKvDestroyVersion === 'function');
         expect(clearCall).toBeUndefined();
 
-        const destroyAudit = (h.repos.secretAccessLogWrite.save as jest.Mock).mock.calls.find(([row]) => (row as Partial<SecretAccessLog>).action === SecretAccessActionENUM.MIGRATION_DESTROY);
+        const destroyAuditCalls = (h.repos.secretAccessLogWrite.save as jest.Mock).mock.calls as Array<[Record<string, unknown>]>;
+        const destroyAudit = destroyAuditCalls.find(([row]) => (row as Partial<SecretAccessLog>).action === SecretAccessActionENUM.MIGRATION_DESTROY);
         expect(destroyAudit).toBeUndefined();
       });
     });

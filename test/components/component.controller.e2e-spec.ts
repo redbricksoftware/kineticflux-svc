@@ -6,6 +6,7 @@ import { DataSource } from 'typeorm';
 import request from 'supertest';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { PermissionENUM } from '@kineticflux/shared-dto';
+import { ComponentKindENUM } from '@kineticflux/shared-dto/enums/componentKind.enum';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto/components/component.dto';
 import { AppModule } from '../../src/app.module.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
@@ -73,12 +74,12 @@ describe('GET /organizations/:orgId/components (e2e)', () => {
   it('serves error-port-augmented manifests: every ACTION carries __error__ (W1)', async () => {
     const res = await request(httpServer(app)).get(`/organizations/${orgA.org.organizationId}/components`).set('Authorization', `Bearer ${userReadA.accessToken}`).expect(200);
     const body = jsonBody<ComponentManifestDTO[]>(res);
-    const actions = body.filter((m) => m.kind === 'ACTION');
+    const actions = body.filter((m) => m.kind === ComponentKindENUM.ACTION);
     expect(actions.length).toBeGreaterThan(0);
     const missing = actions.filter((m) => !m.outputs.some((o) => o.type === 'HANDLE' && o.errorPort === true));
     expect(missing.map((m) => m.componentId)).toEqual([]);
     // TRIGGER/TERMINATOR manifests must NOT gain one.
-    const nonActions = body.filter((m) => m.kind !== 'ACTION');
+    const nonActions = body.filter((m) => m.kind !== ComponentKindENUM.ACTION);
     expect(nonActions.some((m) => m.outputs.some((o) => o.type === 'HANDLE' && o.errorPort === true))).toBe(false);
   });
 

@@ -417,11 +417,7 @@ describe('Flows CRUD (e2e)', () => {
       // Rewire the error edge into http_request's own INTEGER input on a second node.
       graph.nodes.push({ id: 'sink', type: 'component', position: { x: 600, y: 0 }, data: { componentId: 'kineticflux.http_request' } });
       graph.edges = [{ id: 'e1', source: 'src', target: 'sink', sourceHandle: '__error__', targetHandle: 'timeoutSeconds' }];
-      const res = await request(httpServer(app))
-        .post(`/organizations/${orgAId}/flows`)
-        .set('Authorization', `Bearer ${editorA.accessToken}`)
-        .send({ name: 'error-edge-mismatch-flow', data: graph })
-        .expect(422);
+      const res = await request(httpServer(app)).post(`/organizations/${orgAId}/flows`).set('Authorization', `Bearer ${editorA.accessToken}`).send({ name: 'error-edge-mismatch-flow', data: graph }).expect(422);
       expect(JSON.stringify(res.body)).toContain('HANDLE_TYPE_MISMATCH');
     });
   });

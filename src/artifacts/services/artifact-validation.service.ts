@@ -102,13 +102,11 @@ export class ArtifactValidationService {
     // Phase 3 logic (unreachable in Phase 1)
     if (!runner || !runner.selfHosted || !runner.capabilities?.includes(DestinationKindENUM.LOCAL_FS as unknown as (typeof runner.capabilities)[0])) {
       return Promise.resolve({
-        errors: localFsDestinations.map(
-          (d): ArtifactValidationError => ({
-            type: 'destination_capability_missing',
-            vertexId: d.vertexId,
-            kind: DestinationKindENUM.LOCAL_FS,
-          }),
-        ),
+        errors: localFsDestinations.map((d): ArtifactValidationError => ({
+          type: 'destination_capability_missing',
+          vertexId: d.vertexId,
+          kind: DestinationKindENUM.LOCAL_FS,
+        })),
       });
     }
 

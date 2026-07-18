@@ -81,7 +81,7 @@ export class OpenAiProvider implements LlmProvider {
         // Responses API forces at least one function_call via "required" (there is
         // no per-tool "any" — a single-tool `tools` array makes them equivalent).
         // Left unset for every existing complete() caller (auto, SDK default).
-        ...(req.forceToolUse === 'ANY' ? { tool_choice: 'required' as never } : {}),
+        ...(req.forceToolUse === 'ANY' ? { tool_choice: 'required' } : {}),
       },
       { signal },
     );

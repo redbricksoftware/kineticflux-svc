@@ -58,7 +58,7 @@ export async function buildLlmProvider(cfg: ResolvedProviderConfig): Promise<Llm
       return new OpenAiProvider(await buildApiKeyClient(requireApiKey(cfg), (o) => new OpenAI(o)));
     default:
       // BEDROCK is added in Phase 3. Fail closed for anything else.
-      throw new BadRequestException(`Assist provider ${cfg.provider} is not yet supported`);
+      throw new BadRequestException(`Assist provider ${String(cfg.provider)} is not yet supported`);
   }
 }
 

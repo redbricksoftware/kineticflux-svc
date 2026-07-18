@@ -70,13 +70,7 @@ export class ConsentNotices1780235896000 implements MigrationInterface {
   public async down(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(`DROP TABLE IF EXISTS "consent_acknowledgements"`);
     await queryRunner.query(`DROP TABLE IF EXISTS "consent_notices"`);
-    for (const name of [
-      'consent_notice_status_enum',
-      'consent_frequency_enum',
-      'consent_ack_mode_enum',
-      'consent_feature_key_enum',
-      'consent_gate_type_enum',
-    ]) {
+    for (const name of ['consent_notice_status_enum', 'consent_frequency_enum', 'consent_ack_mode_enum', 'consent_feature_key_enum', 'consent_gate_type_enum']) {
       await queryRunner.query(`DROP TYPE IF EXISTS "public"."${name}"`);
     }
   }

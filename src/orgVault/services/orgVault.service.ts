@@ -1662,10 +1662,7 @@ export class OrgVaultService {
                   .then(async () => {
                     // Org-scoped clear via the raw-SQL NULL form (TypeORM
                     // update() skips `undefined` values — svc-22-F1).
-                    await this.secretRefWrite.update(
-                      { secretRefId: ref.secretRefId, organizationId: orgId },
-                      { pendingKvDestroyVersion: () => 'NULL' },
-                    );
+                    await this.secretRefWrite.update({ secretRefId: ref.secretRefId, organizationId: orgId }, { pendingKvDestroyVersion: () => 'NULL' });
                     await this.secretAccessLogWrite.save({
                       organizationId: orgId,
                       secretRefId: ref.secretRefId,

@@ -266,7 +266,7 @@ describe('runDeterministicScan', () => {
       while (pending.length > 0) {
         const next = pending.shift();
         next?.();
-        // eslint-disable-next-line no-await-in-loop -- draining a queue that grows as slots refill; sequential drain is the point of the assertion.
+
         await new Promise((r) => setImmediate(r));
         expect(maxInFlight).toBeLessThanOrEqual(4);
       }

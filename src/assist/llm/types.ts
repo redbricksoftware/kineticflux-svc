@@ -7,10 +7,7 @@ import type { AssistToolNameENUM } from '@kineticflux/shared-dto';
  * only this contract. Spec: docs/superpowers/specs/2026-07-05-assist-multi-provider-llm-design.md
  */
 
-export type LlmBlock =
-  | { kind: 'text'; text: string }
-  | { kind: 'tool_use'; id: string; name: string; input: unknown }
-  | { kind: 'tool_result'; toolUseId: string; content: string; isError?: boolean };
+export type LlmBlock = { kind: 'text'; text: string } | { kind: 'tool_use'; id: string; name: string; input: unknown } | { kind: 'tool_result'; toolUseId: string; content: string; isError?: boolean };
 
 export interface LlmMessage {
   role: 'user' | 'assistant';
@@ -37,9 +34,7 @@ export interface LlmUsage {
  * explicit IAM keys or an assumed-role ARN — absent creds fall back to the
  * default AWS credential chain, i.e. IRSA / instance role in prod).
  */
-export type LlmCredential =
-  | { kind: 'api_key'; apiKey: string; baseUrl: string | null }
-  | { kind: 'aws'; region: string; accessKeyId?: string; secretAccessKey?: string; sessionToken?: string; roleArn?: string };
+export type LlmCredential = { kind: 'api_key'; apiKey: string; baseUrl: string | null } | { kind: 'aws'; region: string; accessKeyId?: string; secretAccessKey?: string; sessionToken?: string; roleArn?: string };
 
 export interface LlmSystem {
   text: string;

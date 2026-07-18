@@ -4,16 +4,7 @@ import { DataSource, Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm';
 import { AdminCommunityTemplateRowDTO, Organization, Template, TemplateReport, TemplateReportRowDTO, TemplateReportStatusENUM, TemplateReviewStatusENUM, TemplateScopeENUM } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import {
-  TEMPLATE_APPROVED,
-  TEMPLATE_REINSTATED,
-  TEMPLATE_REJECTED,
-  TEMPLATE_SUSPENDED,
-  type TemplateApprovedPayload,
-  type TemplateReinstatedPayload,
-  type TemplateRejectedPayload,
-  type TemplateSuspendedPayload,
-} from '../events/template.events.js';
+import { TEMPLATE_APPROVED, TEMPLATE_REINSTATED, TEMPLATE_REJECTED, TEMPLATE_SUSPENDED, type TemplateApprovedPayload, type TemplateReinstatedPayload, type TemplateRejectedPayload, type TemplateSuspendedPayload } from '../events/template.events.js';
 import { toAdminCommunityTemplateRowDTO, toTemplateReportRowDTO } from '../mappers/communityTemplate.mapper.js';
 
 /** Raw row shape from listQueue's addSelect() aliases. */
@@ -184,7 +175,7 @@ export class CommunityTemplateReviewService {
           .createQueryBuilder()
           .comment('@cross-org: platform-admin community review reject (pending-update discard)')
           .update(Template)
-          .set({ pendingNodes: null, pendingEdges: null, pendingScanVerdict: null, pendingReviewStatus: null, reviewNote: reason } as unknown as QueryDeepPartialEntity<Template>)
+          .set({ pendingNodes: null, pendingEdges: null, pendingScanVerdict: null, pendingReviewStatus: null, reviewNote: reason })
           .where(`"templateId" = :templateId AND "scope" = 'COMMUNITY' AND "reviewStatus" = 'LIVE' AND "pendingReviewStatus" = 'PENDING_REVIEW'`, { templateId })
           .execute()
       : await this.templateWrite

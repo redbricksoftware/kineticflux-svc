@@ -7,9 +7,7 @@ import { emptyUsage, type LlmUsage } from './types.js';
  * reasoning tokens are a subset of output and billed as output.
  */
 
-export function anthropicUsage(
-  u: { input_tokens?: number; output_tokens?: number; cache_creation_input_tokens?: number; cache_read_input_tokens?: number } | undefined,
-): LlmUsage {
+export function anthropicUsage(u: { input_tokens?: number; output_tokens?: number; cache_creation_input_tokens?: number; cache_read_input_tokens?: number } | undefined): LlmUsage {
   return {
     ...emptyUsage(),
     inputTokens: u?.input_tokens ?? 0,
@@ -19,9 +17,7 @@ export function anthropicUsage(
   };
 }
 
-export function openaiResponsesUsage(
-  u: { input_tokens?: number; output_tokens?: number; input_tokens_details?: { cached_tokens?: number }; output_tokens_details?: { reasoning_tokens?: number } } | undefined,
-): LlmUsage {
+export function openaiResponsesUsage(u: { input_tokens?: number; output_tokens?: number; input_tokens_details?: { cached_tokens?: number }; output_tokens_details?: { reasoning_tokens?: number } } | undefined): LlmUsage {
   return {
     ...emptyUsage(),
     inputTokens: u?.input_tokens ?? 0,

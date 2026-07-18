@@ -1545,9 +1545,7 @@ describe('ConnectorInstanceService', () => {
         const { svc, secretRefService } = build([adpInstance], [buildConnector()]);
         (secretRefService.resolve as jest.Mock).mockRejectedValueOnce(new VaultOperationError('Vault READ failed (404)', 404));
 
-        await expect(
-          svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { clientSecret: 'new-secret', certificatePem: VALID_PEM_CERT, privateKeyPem: VALID_PEM_KEY } }, ACTOR),
-        ).resolves.toBeDefined();
+        await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { clientSecret: 'new-secret', certificatePem: VALID_PEM_CERT, privateKeyPem: VALID_PEM_KEY } }, ACTOR)).resolves.toBeDefined();
       });
 
       it('non-404 Vault errors on credsJsonPatch path still propagate', async () => {
@@ -1560,9 +1558,7 @@ describe('ConnectorInstanceService', () => {
         const vaultErr = new VaultOperationError('Vault READ failed (503)', 503);
         (secretRefService.resolve as jest.Mock).mockRejectedValueOnce(vaultErr);
 
-        await expect(
-          svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { clientSecret: 'new-secret', certificatePem: VALID_PEM_CERT, privateKeyPem: VALID_PEM_KEY } }, ACTOR),
-        ).rejects.toBe(vaultErr);
+        await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { clientSecret: 'new-secret', certificatePem: VALID_PEM_CERT, privateKeyPem: VALID_PEM_KEY } }, ACTOR)).rejects.toBe(vaultErr);
       });
     });
   });

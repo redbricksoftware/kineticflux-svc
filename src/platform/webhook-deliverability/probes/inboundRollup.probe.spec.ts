@@ -45,7 +45,7 @@ describe('InboundRollupProbe', () => {
     const repo = makeRepo([]);
     const probe = new InboundRollupProbe(repo);
     await probe.probe();
-    const sql = (repo.query as jest.Mock).mock.calls[0][0] as string;
+    const sql = ((repo.query as jest.Mock).mock.calls[0] as unknown[])[0] as string;
     expect(sql).toContain(`date_trunc('hour', "receivedAt" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`);
   });
 });

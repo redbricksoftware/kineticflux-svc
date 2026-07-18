@@ -75,7 +75,7 @@ function buildCallableVersion(overrides: Partial<FlowVersion> = {}): FlowVersion
       hash: 'callable-hash',
     },
     ...overrides,
-  } as Partial<FlowVersion>);
+  });
 }
 
 function buildFlow(overrides: Partial<Flow> = {}): Flow {
@@ -332,7 +332,7 @@ describe('RunsEnqueueService', () => {
   });
 
   describe('callable-flow input keying', () => {
-    it('stores a callable flow\'s validated inputs keyed by the FlowInputTrigger vertex id', async () => {
+    it("stores a callable flow's validated inputs keyed by the FlowInputTrigger vertex id", async () => {
       flowVersionReadRepo.findOne.mockResolvedValueOnce(buildCallableVersion());
 
       await service.enqueue({
@@ -365,9 +365,7 @@ describe('RunsEnqueueService', () => {
     it('rejects invalid callable inputs with 422 and creates no run', async () => {
       flowVersionReadRepo.findOne.mockResolvedValueOnce(buildCallableVersion());
 
-      await expect(
-        service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.MCP, inputs: { count: 'not-a-number' } }),
-      ).rejects.toMatchObject({ status: 422, response: { code: 'FLOW_INPUT_VALIDATION_FAILED' } });
+      await expect(service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.MCP, inputs: { count: 'not-a-number' } })).rejects.toMatchObject({ status: 422, response: { code: 'FLOW_INPUT_VALIDATION_FAILED' } });
     });
 
     it('leaves inputs flat (unkeyed) for a non-callable flow with no FlowInputTrigger node', async () => {

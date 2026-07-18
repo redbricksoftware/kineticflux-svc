@@ -555,7 +555,7 @@ describe('Org Assist (e2e + integration) — O4 + conversation history', () => {
       expect(body.messages.map((m) => m.id)).toEqual([m1.id, m2.id]);
     });
 
-    it("404s when the conversation belongs to another user in the same org", async () => {
+    it('404s when the conversation belongs to another user in the same org', async () => {
       const { orgId, token } = await seedWithAdmin();
       const otherActor = await bootstrapTestUser(ds, orgId, jwt, [], RoleENUM.ADMIN);
       seededUsers.push(otherActor);
@@ -620,7 +620,7 @@ describe('Org Assist (e2e + integration) — O4 + conversation history', () => {
 
       expect(res.status).toBe(201);
       const frames = parseSseFrames(res.text);
-      expect(frames[0]!.event).toBe('conversation-meta');
+      expect(frames[0].event).toBe('conversation-meta');
       const conversationId = extractConversationId(res.text);
 
       const row = await ds.getRepository(AssistConversation).findOneOrFail({ where: { id: conversationId } });

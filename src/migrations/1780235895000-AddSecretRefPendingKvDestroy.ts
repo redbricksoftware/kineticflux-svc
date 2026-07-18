@@ -22,9 +22,7 @@ export class AddSecretRefPendingKvDestroy1780235895000 implements MigrationInter
   name = 'AddSecretRefPendingKvDestroy1780235895000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(
-      `ALTER TYPE "public"."secret_access_logs_action_enum" ADD VALUE IF NOT EXISTS 'MIGRATION_DESTROY'`,
-    );
+    await queryRunner.query(`ALTER TYPE "public"."secret_access_logs_action_enum" ADD VALUE IF NOT EXISTS 'MIGRATION_DESTROY'`);
     await queryRunner.query(`ALTER TABLE "secret_refs" ADD COLUMN IF NOT EXISTS "pendingKvDestroyVersion" integer`);
     await queryRunner.query(`
       DO $$

@@ -254,13 +254,15 @@ describe('ComponentAssistService', () => {
     const secretishJunk = '{ not json AKIAIOSFODNN7EXAMPLE';
     const anth = {
       messages: {
-        stream: jest.fn().mockReturnValue(
-          asyncIter([
-            { type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-1', name: 'propose_config_update', input: {} } },
-            { type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: secretishJunk } },
-            { type: 'content_block_stop' },
-          ]),
-        ),
+        stream: jest
+          .fn()
+          .mockReturnValue(
+            asyncIter([
+              { type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-1', name: 'propose_config_update', input: {} } },
+              { type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: secretishJunk } },
+              { type: 'content_block_stop' },
+            ]),
+          ),
       },
     };
     svc.setProviderForTest(new AnthropicProvider(anth as never));

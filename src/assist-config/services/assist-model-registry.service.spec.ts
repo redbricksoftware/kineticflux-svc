@@ -28,9 +28,7 @@ describe('AssistModelRegistryService', () => {
     expect(opus?.label).toBe('Claude Opus 4.8');
     expect(opus?.inputPricePerMTok).toBe('5.000000');
     expect(opus?.outputPricePerMTok).toBe('25.000000');
-    expect(models.map((m) => m.id)).toEqual(
-      expect.arrayContaining(['claude-opus-4-8', 'claude-sonnet-5', 'claude-haiku-4-5', 'claude-fable-5']),
-    );
+    expect(models.map((m) => m.id)).toEqual(expect.arrayContaining(['claude-opus-4-8', 'claude-sonnet-5', 'claude-haiku-4-5', 'claude-fable-5']));
   });
 
   it('excludes catalog models that are not in the curated allow-list', () => {

@@ -8,9 +8,6 @@ export const CONSENT_REQUIRED_CODE = 'CONSENT_REQUIRED';
 
 export class ConsentRequiredException extends HttpException {
   constructor(notices: PendingConsentNoticeDTO[]) {
-    super(
-      { statusCode: HttpStatus.FORBIDDEN, code: CONSENT_REQUIRED_CODE, message: 'Consent required before accessing this resource.', notices },
-      HttpStatus.FORBIDDEN,
-    );
+    super({ statusCode: HttpStatus.FORBIDDEN, code: CONSENT_REQUIRED_CODE, message: 'Consent required before accessing this resource.', notices }, HttpStatus.FORBIDDEN);
   }
 }

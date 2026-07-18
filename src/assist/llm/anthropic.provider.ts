@@ -23,9 +23,7 @@ export class AnthropicProvider implements LlmProvider {
     // Neutral messages → Anthropic wire, then backstop broken tool_use↔tool_result
     // pairings in both directions (same order + rationale as the old send boundary).
     const messages = repairOrphanedToolUses(dropOrphanedToolResults(mergeAdjacentUserToolResultTurns(toAnthropicWire(req.messages))));
-    const system = req.system.cacheable
-      ? [{ type: 'text', text: req.system.text, cache_control: { type: 'ephemeral' } }]
-      : [{ type: 'text', text: req.system.text }];
+    const system = req.system.cacheable ? [{ type: 'text', text: req.system.text, cache_control: { type: 'ephemeral' } }] : [{ type: 'text', text: req.system.text }];
 
     const stream = this.client.messages.stream(
       {
@@ -101,9 +99,7 @@ export class AnthropicProvider implements LlmProvider {
       .filter((b) => b.type === 'text')
       .map((b) => b.text ?? '')
       .join('');
-    const toolCalls = content
-      .filter((b) => b.type === 'tool_use')
-      .map((b) => ({ id: b.id ?? '', name: b.name ?? '', input: b.input }));
+    const toolCalls = content.filter((b) => b.type === 'tool_use').map((b) => ({ id: b.id ?? '', name: b.name ?? '', input: b.input }));
     return { text, usage: anthropicUsage((res as { usage?: Parameters<typeof anthropicUsage>[0] }).usage), toolCalls };
   }
 
@@ -135,9 +131,7 @@ export function toAnthropicWire(messages: LlmMessage[]): AnthropicWireMessage[] 
       if (hasToolResult) {
         return {
           role: 'user',
-          content: m.content
-            .filter((b): b is Extract<typeof b, { kind: 'tool_result' }> => b.kind === 'tool_result')
-            .map((b) => ({ type: 'tool_result', tool_use_id: b.toolUseId, content: b.content, ...(b.isError === true ? { is_error: true } : {}) })),
+          content: m.content.filter((b): b is Extract<typeof b, { kind: 'tool_result' }> => b.kind === 'tool_result').map((b) => ({ type: 'tool_result', tool_use_id: b.toolUseId, content: b.content, ...(b.isError === true ? { is_error: true } : {}) })),
         };
       }
       const text = m.content

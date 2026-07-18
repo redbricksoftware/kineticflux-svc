@@ -279,7 +279,11 @@ export class ComponentAssistService {
       // provider so a client disconnect terminates the vendor stream. The adapter
       // accumulates + parses the chunked tool arguments and emits one tool-call.
       for await (const ev of provider.streamTurn(req, abortCtrl.signal)) {
-        if (ev.type === 'tool-call' && ev.name === proposeConfigUpdateTool.name) {
+        // ev.name is the raw string tool name reported by the LLM stream (LlmStreamEvent);
+        // proposeConfigUpdateTool.name is AssistToolNameENUM. Cast to string for the
+        // comparison rather than widening the stream event's type — a hallucinated/unknown
+        // tool name must still be representable as a plain string there.
+        if (ev.type === 'tool-call' && ev.name === (proposeConfigUpdateTool.name as string)) {
           toolUseId = ev.id;
           const input = (ev.input ?? {}) as { patch?: Record<string, unknown>; rationale?: string };
           proposedPatch = input.patch ?? null;

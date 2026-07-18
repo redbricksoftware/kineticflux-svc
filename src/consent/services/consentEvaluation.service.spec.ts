@@ -2,18 +2,7 @@ import { ConflictException, ForbiddenException, NotFoundException } from '@nestj
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { IsNull, MoreThan, QueryFailedError } from 'typeorm';
-import {
-  AcknowledgeConsentDTO,
-  ConsentAckModeENUM,
-  ConsentAcknowledgement,
-  ConsentFeatureKeyENUM,
-  ConsentFrequencyENUM,
-  ConsentGateTypeENUM,
-  ConsentNotice,
-  ConsentNoticeStatusENUM,
-  RoleENUM,
-  RoleMembership,
-} from '@kineticflux/shared-dto';
+import { AcknowledgeConsentDTO, ConsentAckModeENUM, ConsentAcknowledgement, ConsentFeatureKeyENUM, ConsentFrequencyENUM, ConsentGateTypeENUM, ConsentNotice, ConsentNoticeStatusENUM, RoleENUM, RoleMembership } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { CONSENT_ACKNOWLEDGED } from '../events/consent.events.js';
 import { ConsentRequiredException } from '../exceptions/consentRequired.exception.js';
@@ -179,7 +168,7 @@ describe('ConsentEvaluationService', () => {
 
       await service.isSatisfied(notice, ORG_ID, USER_ID, RoleENUM.MEMBER);
 
-      const where = ackReadRepo.findOne.mock.calls[0][0].where as Record<string, unknown>;
+      const where = ((ackReadRepo.findOne.mock.calls[0] as unknown[])[0] as { where: Record<string, unknown> }).where;
       expect(where.createdAt).toBeUndefined();
     });
 

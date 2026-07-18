@@ -11,9 +11,7 @@ import type { MigrationInterface, QueryRunner } from 'typeorm';
  */
 export class AddSalesforceClientCredentialsAuthType1780270000000 implements MigrationInterface {
   public async up(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(
-      `ALTER TYPE public.connectors_authtype_enum ADD VALUE IF NOT EXISTS 'SALESFORCE_CLIENT_CREDENTIALS';`,
-    );
+    await queryRunner.query(`ALTER TYPE public.connectors_authtype_enum ADD VALUE IF NOT EXISTS 'SALESFORCE_CLIENT_CREDENTIALS';`);
   }
 
   public async down(): Promise<void> {

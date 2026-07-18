@@ -10,6 +10,22 @@ import { MCP_OUTPUT_REDACTION_MARKER } from '../../mcp/shared/outputSecretScan.j
 import type { ResolvedTool } from './mcpServerToolset.service.js';
 import { McpServerDispatchService, NO_FLOW_RETURN_NOTE } from './mcpServerDispatch.service.js';
 
+// --- res.content[0].text payload shapes (kf_list_flows / kf_list_runs) --
+
+interface ListFlowsPayloadItem {
+  toolName: string;
+  description: string;
+  inputFields: Array<{ name: string; type: string; required: boolean }>;
+}
+interface ListRunsPayloadItem {
+  runId: string;
+  toolName: string;
+  status: RunStatusENUM;
+  enqueuedAt: string;
+  startedAt: string | null;
+  finishedAt?: string;
+}
+
 // --- fixtures -----------------------------------------------------------
 
 const ORG = '11111111-1111-4111-8111-111111111111';
@@ -196,7 +212,7 @@ describe('McpServerDispatchService', () => {
     // Each redaction must carry the SAME errorId as the invocation's single audit
     // event, so a redaction line can be tied back to its `mcp_server.tool.invoked`
     // audit record — the correlation id already used by the internal-error path.
-    const auditedErrorId = (audit.record.mock.calls[0][0] as { errorId?: string }).errorId;
+    const auditedErrorId = ((audit.record.mock.calls[0] as unknown[])[0] as { errorId?: string }).errorId;
     expect(typeof auditedErrorId).toBe('string');
     for (const m of messages) {
       expect(m).toContain('detector=');
@@ -346,7 +362,7 @@ describe('McpServerDispatchService', () => {
         succeed();
         await run();
         expect(audit.record).toHaveBeenCalledTimes(1);
-        expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ errorId: expect.any(String) }));
+        expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ errorId: expect.any(String) as string }));
       });
 
       it(`${name}: FAILURE path emits exactly one audit event WITH an errorId, outcome internal_error`, async () => {
@@ -354,7 +370,7 @@ describe('McpServerDispatchService', () => {
         breakIt();
         await run();
         expect(audit.record).toHaveBeenCalledTimes(1);
-        expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'internal_error', errorId: expect.any(String) }));
+        expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'internal_error', errorId: expect.any(String) as string }));
       });
     }
   });
@@ -378,7 +394,7 @@ describe('McpServerDispatchService', () => {
       ]);
       const res = await service.listFlows(makeUserActor(), makeServer());
       expect(res.isError).toBe(false);
-      const payload = JSON.parse(res.content![0].text);
+      const payload = JSON.parse(res.content![0].text) as ListFlowsPayloadItem[];
       expect(payload).toEqual([
         {
           toolName: 'get_worker',
@@ -397,7 +413,7 @@ describe('McpServerDispatchService', () => {
     it('handles a tool with no properties in inputSchema (empty inputFields)', async () => {
       toolset.resolveToolset.mockResolvedValue([{ toolName: 'ping', description: 'Ping', inputSchema: { type: 'object' }, flowId: FLOW_ID, publishedVersionId: 'ver-1' }]);
       const res = await service.listFlows(makeUserActor(), makeServer());
-      const payload = JSON.parse(res.content![0].text);
+      const payload = JSON.parse(res.content![0].text) as ListFlowsPayloadItem[];
       expect(payload[0].inputFields).toEqual([]);
     });
 
@@ -442,7 +458,7 @@ describe('McpServerDispatchService', () => {
     it('returns run summary with the REAL startedAt and a separate enqueuedAt field', async () => {
       const res = await service.listRuns(makeUserActor(), makeServer(), 60);
       expect(res.isError).toBe(false);
-      const payload = JSON.parse(res.content![0].text);
+      const payload = JSON.parse(res.content![0].text) as ListRunsPayloadItem[];
       expect(payload).toEqual([
         {
           runId: RUN_ID,
@@ -458,7 +474,7 @@ describe('McpServerDispatchService', () => {
     it('emits startedAt: null for a QUEUED run that has not started (still reports enqueuedAt)', async () => {
       runsRead.find.mockResolvedValue([makeRunRow({ status: RunStatusENUM.QUEUED, startedAt: null, finishedAt: null })]);
       const res = await service.listRuns(makeUserActor(), makeServer(), 60);
-      const payload = JSON.parse(res.content![0].text);
+      const payload = JSON.parse(res.content![0].text) as ListRunsPayloadItem[];
       expect(payload[0].startedAt).toBeNull();
       expect(payload[0].enqueuedAt).toBe(ENQUEUED_AT.toISOString());
       expect(payload[0].finishedAt).toBeUndefined();
@@ -467,14 +483,14 @@ describe('McpServerDispatchService', () => {
     it('falls back to flowId when run.flowId not in current toolset', async () => {
       runsRead.find.mockResolvedValue([makeRunRow({ flowId: 'detached-flow-id' })]);
       const res = await service.listRuns(makeUserActor(), makeServer(), 60);
-      const payload = JSON.parse(res.content![0].text);
+      const payload = JSON.parse(res.content![0].text) as ListRunsPayloadItem[];
       expect(payload[0].toolName).toBe('detached-flow-id');
     });
 
     it('omits finishedAt when run has not finished', async () => {
       runsRead.find.mockResolvedValue([makeRunRow({ finishedAt: null })]);
       const res = await service.listRuns(makeUserActor(), makeServer(), 60);
-      const payload = JSON.parse(res.content![0].text);
+      const payload = JSON.parse(res.content![0].text) as ListRunsPayloadItem[];
       expect(payload[0].finishedAt).toBeUndefined();
     });
 
@@ -508,7 +524,7 @@ describe('McpServerDispatchService', () => {
 
     it('query is scoped to both organizationId AND mcpServerId', async () => {
       await service.listRuns(makeClientActor(), makeServer(), 60);
-      const call = runsRead.find.mock.calls[0][0];
+      const call = (runsRead.find.mock.calls[0] as unknown[])[0] as { where: { organizationId: string; mcpServerId: string } };
       const where = call.where;
       expect(where.organizationId).toBe(ORG);
       expect(where.mcpServerId).toBe(SERVER_ID);

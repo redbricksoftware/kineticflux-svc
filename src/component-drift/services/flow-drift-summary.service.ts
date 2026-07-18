@@ -28,9 +28,7 @@ export class FlowDriftSummaryService {
     if (flows.length === 0) return { items: [] };
 
     const versionIds = [...new Set(flows.flatMap((f) => [f.publishedVersionId, f.draftVersionId]).filter((id): id is string => !!id))];
-    const versions = versionIds.length
-      ? await this.flowVersionRepo.find({ where: { organizationId, flowVersionId: In(versionIds) }, select: { flowVersionId: true, data: true } })
-      : [];
+    const versions = versionIds.length ? await this.flowVersionRepo.find({ where: { organizationId, flowVersionId: In(versionIds) }, select: { flowVersionId: true, data: true } }) : [];
     const graphById = new Map(versions.map((v) => [v.flowVersionId, v.data]));
     const manifestsById = new Map(this.allManifests.map((m) => [m.componentId, m]));
 

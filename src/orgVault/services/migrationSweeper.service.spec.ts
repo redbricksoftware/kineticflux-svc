@@ -317,7 +317,7 @@ describe('MigrationSweeperService', () => {
     function mockSweepQueries(migrating: SecretRef[], pending: SecretRef[]): { qbMigrating: MockQueryBuilder; qbPending: MockQueryBuilder } {
       const qbMigrating = makeQueryBuilderMock(migrating);
       const qbPending = makeQueryBuilderMock(pending);
-      secretRefRead.createQueryBuilder.mockReturnValueOnce(qbMigrating as unknown as ReturnType<Repository<SecretRef>['createQueryBuilder']>).mockReturnValueOnce(qbPending as unknown as ReturnType<Repository<SecretRef>['createQueryBuilder']>);
+      secretRefRead.createQueryBuilder.mockReturnValueOnce(qbMigrating).mockReturnValueOnce(qbPending);
       return { qbMigrating, qbPending };
     }
 
@@ -348,10 +348,7 @@ describe('MigrationSweeperService', () => {
 
       // Marker cleared via the raw-SQL NULL form (TypeORM update() skips
       // `undefined` — svc-22-F1), org-scoped predicate.
-      expect(secretRefWrite.update).toHaveBeenCalledWith(
-        { secretRefId: ref.secretRefId, organizationId: ref.organizationId },
-        expect.objectContaining({ pendingKvDestroyVersion: expect.any(Function) as unknown }),
-      );
+      expect(secretRefWrite.update).toHaveBeenCalledWith({ secretRefId: ref.secretRefId, organizationId: ref.organizationId }, expect.objectContaining({ pendingKvDestroyVersion: expect.any(Function) as unknown }));
       const updatePayload = (secretRefWrite.update.mock.calls[0] as [unknown, { pendingKvDestroyVersion: () => string }])[1];
       expect(updatePayload.pendingKvDestroyVersion()).toBe('NULL');
 

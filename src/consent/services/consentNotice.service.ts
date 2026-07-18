@@ -1,25 +1,9 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import {
-  ConsentAckModeENUM,
-  ConsentAcknowledgement,
-  ConsentFrequencyENUM,
-  ConsentGateTypeENUM,
-  ConsentNotice,
-  ConsentNoticeStatusENUM,
-  CreateConsentNoticeDTO,
-  UpdateConsentNoticeDTO,
-} from '@kineticflux/shared-dto';
+import { ConsentAckModeENUM, ConsentAcknowledgement, ConsentFrequencyENUM, ConsentGateTypeENUM, ConsentNotice, ConsentNoticeStatusENUM, CreateConsentNoticeDTO, UpdateConsentNoticeDTO } from '@kineticflux/shared-dto';
 import { QueryFailedError, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import {
-  CONSENT_NOTICE_ARCHIVED,
-  CONSENT_NOTICE_CREATED,
-  CONSENT_NOTICE_PUBLISHED,
-  CONSENT_NOTICE_UPDATED,
-  CONSENT_NOTICE_VERSION_BUMPED,
-  ConsentNoticeMutationPayload,
-} from '../events/consent.events.js';
+import { CONSENT_NOTICE_ARCHIVED, CONSENT_NOTICE_CREATED, CONSENT_NOTICE_PUBLISHED, CONSENT_NOTICE_UPDATED, CONSENT_NOTICE_VERSION_BUMPED, ConsentNoticeMutationPayload } from '../events/consent.events.js';
 
 // Fields whose values are frozen once a notice leaves DRAFT — changing the
 // gating shape of a live notice would silently re-scope who is bound by acks

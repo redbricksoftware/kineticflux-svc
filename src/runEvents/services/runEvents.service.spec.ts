@@ -615,8 +615,7 @@ describe('RunEventsService', () => {
       jest.useFakeTimers();
       const orgId = 'org-reset';
       const flowRunId = 'run-reset';
-      const ev = (id: string, type: string) =>
-        [[SHARED_RUN_EVENTS_STREAM_KEY, [[id, ['event', JSON.stringify({ type, runId: flowRunId, ts: '', status: 'RUNNING' })]]]]];
+      const ev = (id: string, type: string) => [[SHARED_RUN_EVENTS_STREAM_KEY, [[id, ['event', JSON.stringify({ type, runId: flowRunId, ts: '', status: 'RUNNING' })]]]]];
       // Three-event schedule advancing ~200s INSIDE xread before EACH event so the
       // loop-top time check (which runs BEFORE xread) sees the cumulative elapsed:
       //   loop-top before event 1 → 0
@@ -726,7 +725,7 @@ describe('RunEventsService', () => {
       await p;
 
       expect(res.destroy).not.toHaveBeenCalled();
-      expect((res.write as jest.Mock).mock.calls[1]?.[0]).toContain('event: run-finished');
+      expect(((res.write as jest.Mock).mock.calls as unknown[][])[1]?.[0]).toContain('event: run-finished');
       const connections = (svc as unknown as { orgConnections: Map<string, number> }).orgConnections;
       expect(connections.get(orgId)).toBeUndefined();
       // No leaked timers (the drain-wait timeout must have been cleared, not

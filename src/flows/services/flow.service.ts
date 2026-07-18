@@ -144,13 +144,7 @@ export class FlowService {
 
         // Claim this org's install slot. orIgnore → a conflict (this org
         // already installed) returns no identifiers, so we count nothing again.
-        const claim = await em
-          .createQueryBuilder()
-          .insert()
-          .into(TemplateInstall)
-          .values({ templateId, organizationId: installingOrgId })
-          .orIgnore()
-          .execute();
+        const claim = await em.createQueryBuilder().insert().into(TemplateInstall).values({ templateId, organizationId: installingOrgId }).orIgnore().execute();
         const firstInstallForOrg = (claim.identifiers?.[0]?.installId ?? null) !== null;
         if (!firstInstallForOrg) return false;
 

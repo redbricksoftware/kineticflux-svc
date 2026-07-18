@@ -815,9 +815,7 @@ export class AssistService {
           // human message BudgetGate already built (e.g. "Subscription
           // inactive — billing period ended"), falling back to the old
           // enum-based template only if the exception body carries no message.
-          const budgetMsg = errBody.message
-            ? `${errBody.message} — assistant paused.`
-            : `${errBody.blockedBy ?? 'Budget'} cap reached — assistant paused.`;
+          const budgetMsg = errBody.message ? `${errBody.message} — assistant paused.` : `${errBody.blockedBy ?? 'Budget'} cap reached — assistant paused.`;
           this.stream.emitError(sink, assistantMsg.id, 'BUDGET_EXCEEDED', budgetMsg);
           blocks.push({ kind: 'error', code: 'BUDGET_EXCEEDED', message: budgetMsg });
           // Budget-exceeded path: token counters are 0 at this point (no compaction ran).
