@@ -13,6 +13,15 @@ const manifests: ManifestForHandleCheck[] = [
     ],
     outputs: [{ name: 'result', type: 'HANDLE', handleType: 'json' }],
   },
+  {
+    componentId: 'generic.flow_input_trigger',
+    inputs: [
+      { name: '__inputs', type: 'DATA', noHandle: true },
+      { name: '__outputs', type: 'DATA', noHandle: true },
+    ],
+    outputs: [],
+  },
+  { componentId: 'core.flow_return', inputs: [{ name: '__fields', type: 'DATA', noHandle: true }], outputs: [] },
 ];
 
 describe('validateHandleConnection', () => {
@@ -55,5 +64,40 @@ describe('validateHandleConnection', () => {
   it('still rejects a runtime-handle wire into a json-accepting input (file ⊄ json)', () => {
     const withFile: ManifestForHandleCheck[] = [...manifests, { componentId: 'file.comp', inputs: [], outputs: [{ name: 'file', type: 'HANDLE', handleType: 'file' }] }];
     expect(() => validateHandleConnection(withFile, 'file.comp', 'file', 'core.data-mapper', 'source')).toThrow(/handle-type mismatch/);
+  });
+});
+
+describe('validateHandleConnection — dynamic typed-I/O handles', () => {
+  const inputTrigger = { componentId: 'generic.flow_input_trigger', __inputs: [{ name: 'email' }, { name: 'zip' }] };
+  const flowReturn = { componentId: 'core.flow_return', __fields: [{ name: 'rate' }] };
+
+  it('accepts a flow_input_trigger dynamic output (declared __inputs field) → json input', () => {
+    expect(() => validateHandleConnection(manifests, 'generic.flow_input_trigger', 'email', 'tgt.comp', 'in', inputTrigger, undefined)).not.toThrow();
+  });
+  it('accepts a json output → flow_return dynamic input (declared __fields field)', () => {
+    expect(() => validateHandleConnection(manifests, 'src.comp', 'out', 'core.flow_return', 'rate', undefined, flowReturn)).not.toThrow();
+  });
+  it('accepts a flow_input_trigger field → flow_return field (both dynamic, both json)', () => {
+    expect(() => validateHandleConnection(manifests, 'generic.flow_input_trigger', 'email', 'core.flow_return', 'rate', inputTrigger, flowReturn)).not.toThrow();
+  });
+  it('rejects an UNDECLARED flow_input_trigger output, listing the declared fields', () => {
+    expect(() => validateHandleConnection(manifests, 'generic.flow_input_trigger', 'bogus', 'tgt.comp', 'in', inputTrigger, undefined)).toThrow(/unknown output handle "bogus".*email, zip/s);
+  });
+  it('rejects an UNDECLARED flow_return input, listing the declared fields', () => {
+    expect(() => validateHandleConnection(manifests, 'src.comp', 'out', 'core.flow_return', 'bogus', undefined, flowReturn)).toThrow(/unknown input handle "bogus".*rate/s);
+  });
+  it('SECURITY: still rejects a flow_input field wired into a SECRET target input', () => {
+    // dynamic source, but the target is a real secret manifest input → must reject (parity w/ validator :727-739)
+    expect(() => validateHandleConnection(manifests, 'generic.flow_input_trigger', 'email', 'core.data-mapper', 'apiKey', inputTrigger, undefined)).toThrow(/secret field.*set_field_value/s);
+  });
+  it('still rejects a wire into flow_return.__fields (noHandle config input)', () => {
+    expect(() => validateHandleConnection(manifests, 'src.comp', 'out', 'core.flow_return', '__fields', undefined, flowReturn)).toThrow(/not connectable by an edge.*set_field_value/s);
+  });
+  it('SVC-BUG-195: rejects a HANDLE output with no declared handleType, mirroring persist', () => {
+    // A HANDLE output whose handleType is undefined → sourceType undefined → persist
+    // rejects (HANDLE_TYPE_MISMATCH). Assist must too (parity); the old `sourceType &&`
+    // guard leniently accepted. data-mapper's `source` HANDLE input accepts only 'json'.
+    const noHandleType: ManifestForHandleCheck[] = [...manifests, { componentId: 'notype.comp', inputs: [], outputs: [{ name: 'out', type: 'HANDLE' }] }];
+    expect(() => validateHandleConnection(noHandleType, 'notype.comp', 'out', 'core.data-mapper', 'source')).toThrow(/handle-type mismatch/);
   });
 });

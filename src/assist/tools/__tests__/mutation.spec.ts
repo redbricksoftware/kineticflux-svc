@@ -32,6 +32,30 @@ function buildCtx(overrides: Partial<AssistToolContext> = {}): AssistToolContext
             ],
             outputs: [{ name: 'body', type: 'HANDLE', handleType: 'string' }],
           },
+          {
+            componentId: 'kineticflux.http_request',
+            displayName: 'HTTP Request',
+            inputs: [{ name: 'url', type: InputTypeENUM.STRING }],
+            outputs: [{ name: 'body', type: 'HANDLE', handleType: 'json' }],
+          },
+          // Typed-I/O dynamic-handle components (Track-3 Task 2): flow_input_trigger
+          // exposes one OUTPUT per declared __inputs field; flow_return exposes one
+          // INPUT per declared __fields field — neither is a static manifest handle.
+          {
+            componentId: 'generic.flow_input_trigger',
+            displayName: 'Flow Input Trigger',
+            inputs: [
+              { name: '__inputs', type: 'DATA', noHandle: true },
+              { name: '__outputs', type: 'DATA', noHandle: true },
+            ],
+            outputs: [],
+          },
+          {
+            componentId: 'core.flow_return',
+            displayName: 'Flow Return',
+            inputs: [{ name: '__fields', type: 'DATA', noHandle: true }],
+            outputs: [],
+          },
         ],
       },
       flows: {},
@@ -297,6 +321,20 @@ describe('mutation tools', () => {
       const r = (await addEdgeTool.handler({ sourceVertexId: 'v-2', sourceOutput: 'body', targetVertexId: 'v-3', targetInput: 'url' }, ctx)) as { edgeId: string };
       expect(r.edgeId).toBeTruthy();
       expect(ctx.workingFlowData!.edges).toHaveLength(2);
+    });
+
+    it('wires a producing node into a flow_return declared field (stamps the __fields mirror)', async () => {
+      // Working graph: flow_input_trigger (declares __outputs), an http producer
+      // (json body output), and flow_return (no __fields yet — add_edge must
+      // stamp the mirror from the trigger's __outputs before validating so the
+      // dynamic input handle "rate" resolves).
+      const ctx = buildCtx();
+      pushNode(ctx, 't', 'generic.flow_input_trigger', { __inputs: [], __outputs: [{ name: 'rate' }] });
+      pushNode(ctx, 'h', 'kineticflux.http_request');
+      pushNode(ctx, 'r', 'core.flow_return');
+      const out = (await addEdgeTool.handler({ sourceVertexId: 'h', sourceOutput: 'body', targetVertexId: 'r', targetInput: 'rate' }, ctx)) as { edgeId: string };
+      expect(out.edgeId).toBeDefined();
+      expect(ctx.workingFlowData!.edges).toHaveLength(1);
     });
   });
 

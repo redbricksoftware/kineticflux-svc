@@ -3,6 +3,7 @@ import { AssistToolNameENUM, FlowEdge, FlowNode, PermissionENUM, uuidv7 } from '
 import { AssistToolDefinition } from '../types.js';
 import { vertexIdString } from '../zod-helpers.js';
 import { validateHandleConnection, ManifestForHandleCheck } from './handle-compat.js';
+import { stampFlowReturnFields } from './dynamic-handles.js';
 
 const Input = z
   .object({
@@ -45,10 +46,13 @@ export const addEdgeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<ty
       // Tracker entry #16. Handle-type compatibility check also included
       // (tracker entry #21). Extracted to handle-compat.ts for reuse by
       // generate_flow and future tools.
+      // Stamp the __fields mirror so a flow_return's declared per-field inbound
+      // handles resolve (parity with computeFlowInterface / flowGraph.validator).
+      stampFlowReturnFields(nodes);
       const manifests = (ctx.services.components as { listManifests: () => ManifestForHandleCheck[] }).listManifests();
       const sourceComponentId = (sourceNode.data as { componentId?: string }).componentId;
       const targetComponentId = (targetNode.data as { componentId?: string }).componentId;
-      validateHandleConnection(manifests, sourceComponentId, args.sourceOutput, targetComponentId, args.targetInput);
+      validateHandleConnection(manifests, sourceComponentId, args.sourceOutput, targetComponentId, args.targetInput, sourceNode.data, targetNode.data);
 
       // Reject duplicate edges keyed on the full quad
       // (source, sourceHandle, target, targetHandle).

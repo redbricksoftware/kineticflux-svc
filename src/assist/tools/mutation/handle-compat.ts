@@ -1,5 +1,6 @@
 import { InputTypeENUM } from '@kineticflux/shared-dto';
 import { effectiveAcceptsForNonHandleInput, wireTypeSatisfies } from '../../../flows/services/handle-accepts.js';
+import { dynamicOutputHandleNames, dynamicInputHandleNames } from './dynamic-handles.js';
 
 export interface ManifestOutputForHandle {
   name: string;
@@ -33,25 +34,52 @@ export interface ManifestForHandleCheck {
  * whose effective accepts is empty) are rejected with a hint to use
  * set_field_value instead of an edge.
  */
-export function validateHandleConnection(manifests: ManifestForHandleCheck[], sourceComponentId: string | undefined, sourceOutput: string, targetComponentId: string | undefined, targetInput: string): void {
+export function validateHandleConnection(
+  manifests: ManifestForHandleCheck[],
+  sourceComponentId: string | undefined,
+  sourceOutput: string,
+  targetComponentId: string | undefined,
+  targetInput: string,
+  sourceNodeData?: Record<string, unknown>,
+  targetNodeData?: Record<string, unknown>,
+): void {
   const sourceManifest = manifests.find((m) => m.componentId === sourceComponentId);
   const targetManifest = manifests.find((m) => m.componentId === targetComponentId);
-  let sourceOutputDef: ManifestOutputForHandle | undefined;
-  let targetInputDef: ManifestInputForHandle | undefined;
-  if (sourceManifest) {
-    sourceOutputDef = sourceManifest.outputs.find((o) => o.name === sourceOutput);
-    if (!sourceOutputDef) {
-      const validOutputs = sourceManifest.outputs.map((o) => o.name);
-      throw new Error(`unknown output handle "${sourceOutput}" on component "${sourceComponentId}". Valid output handles: [${validOutputs.join(', ')}]`);
+  const sourceOutputDef = sourceManifest?.outputs.find((o) => o.name === sourceOutput);
+  const targetInputDef = targetManifest?.inputs.find((i) => i.name === targetInput);
+
+  // Dynamic per-field handles (parity with flowGraph.validator.ts:688-743):
+  // flow_input_trigger exposes one OUTPUT per declared __inputs field; flow_return
+  // exposes one INPUT per declared __fields field. Not present in the static manifest.
+  const dynamicOutputs = dynamicOutputHandleNames(sourceComponentId, sourceNodeData);
+  const dynamicInputs = dynamicInputHandleNames(targetComponentId, targetNodeData);
+  const isDynamicSource = !sourceOutputDef && dynamicOutputs.includes(sourceOutput);
+  const isDynamicTarget = !targetInputDef && dynamicInputs.includes(targetInput);
+
+  if (sourceManifest && !sourceOutputDef && !isDynamicSource) {
+    const validOutputs = [...sourceManifest.outputs.map((o) => o.name), ...dynamicOutputs];
+    throw new Error(`unknown output handle "${sourceOutput}" on component "${sourceComponentId}". Valid output handles: [${validOutputs.join(', ')}]`);
+  }
+  if (targetManifest && !targetInputDef && !isDynamicTarget) {
+    const validInputs = [...targetManifest.inputs.map((i) => i.name), ...dynamicInputs];
+    throw new Error(`unknown input handle "${targetInput}" on component "${targetComponentId}". Valid input handles: [${validInputs.join(', ')}]`);
+  }
+
+  // SECRET / noHandle guard on a REAL target input — runs regardless of a dynamic
+  // source, so a caller-supplied flow-input field can never be wired into a secret
+  // or non-handle input (mirrors validator :718-739; security-critical).
+  if (targetInputDef) {
+    const inputIsSecret = targetInputDef.type === InputTypeENUM.SECRET || targetInputDef.type === InputTypeENUM.SECRET_FILE;
+    const inputIsNoHandle = targetInputDef.noHandle === true;
+    if (inputIsSecret || inputIsNoHandle) {
+      throw new Error(`input handle "${targetInput}" on component "${targetComponentId}" is not connectable by an edge — it is a ${inputIsSecret ? 'secret' : 'non-handle'} field. Set its value with set_field_value instead of adding an edge.`);
     }
   }
-  if (targetManifest) {
-    targetInputDef = targetManifest.inputs.find((i) => i.name === targetInput);
-    if (!targetInputDef) {
-      const validInputs = targetManifest.inputs.map((i) => i.name);
-      throw new Error(`unknown input handle "${targetInput}" on component "${targetComponentId}". Valid input handles: [${validInputs.join(', ')}]`);
-    }
-  }
+
+  // Either end dynamic → both ends are 'json' data; skip detailed type compat
+  // (mirrors validator :741-743). Runtime Zod enforces the declared field types.
+  if (isDynamicSource || isDynamicTarget) return;
+
   if (sourceOutputDef && targetInputDef) {
     // Mirror flowGraph.validator.ts source-type resolution: HANDLE outputs use
     // their declared handleType; everything else (DATA et al.) defaults to 'json'.
@@ -59,14 +87,6 @@ export function validateHandleConnection(manifests: ManifestForHandleCheck[], so
 
     const inputType = targetInputDef.type;
     const inputIsHandle = inputType === InputTypeENUM.HANDLE;
-    const inputIsSecret = inputType === InputTypeENUM.SECRET || inputType === InputTypeENUM.SECRET_FILE;
-    const inputIsNoHandle = targetInputDef.noHandle === true;
-
-    // SECRET / noHandle inputs are never wirable (mirrors the persist validator's
-    // INPUT_TYPE_INCOMPATIBLE branch).
-    if (inputIsSecret || inputIsNoHandle) {
-      throw new Error(`input handle "${targetInput}" on component "${targetComponentId}" is not connectable by an edge — it is a ${inputIsSecret ? 'secret' : 'non-handle'} field. Set its value with set_field_value instead of adding an edge.`);
-    }
 
     // Effective accepts: HANDLE inputs use their declared accepts; every other
     // input type falls back to the shared per-type table. When the type is
@@ -90,7 +110,13 @@ export function validateHandleConnection(manifests: ManifestForHandleCheck[], so
       );
     }
 
-    if (sourceType && !wireTypeSatisfies(sourceType, accepts)) {
+    // SVC-BUG-195 fix (folded): call wireTypeSatisfies UNGUARDED to mirror persist
+    // (flowGraph.validator.ts:768). A HANDLE output with no declared handleType has
+    // sourceType === undefined; persist treats that as a mismatch. The old
+    // `sourceType &&` guard leniently skipped it, so assist accepted an edge persist
+    // then aborted (HANDLE_TYPE_MISMATCH) — a parity-invariant violation. The cast
+    // matches persist, which also passes a possibly-undefined sourceHandleType.
+    if (!wireTypeSatisfies(sourceType as string, accepts)) {
       const acceptsStr = accepts.join(', ');
       if (sourceType === 'json' && accepts.includes('file')) {
         throw new Error(
