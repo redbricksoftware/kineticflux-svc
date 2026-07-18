@@ -24,7 +24,7 @@ export class RunEventsController {
     summary: 'Stream run events as Server-Sent Events',
     description: [
       'Opens an EventSource-compatible SSE stream of `RunEvent` items for the given run.',
-      'Each event is a single `data: <json>` line where the JSON object is one of the `RunEvent` discriminants (run-started, vertex-started, vertex-built, vertex-failed, vertex-failed-handled, vertex-cancelled, vertex-skipped, run-finished).',
+      'Each event is a single `data: <json>` line where the JSON object is one of the `RunEvent` discriminants (run-started, vertex-started, vertex-retrying, vertex-built, vertex-failed, vertex-failed-handled, vertex-cancelled, vertex-skipped, run-finished).',
       'Honors the `Last-Event-ID` request header for resume; the server replays missed events from the per-run buffer.',
       'Connection is kept alive with periodic comment heartbeats. Requires FLOW_READ.',
     ].join(' '),

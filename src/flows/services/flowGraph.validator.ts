@@ -98,6 +98,7 @@ export class FlowGraphValidator {
       componentNodeIds.add(node.id);
       errors.push(...validateInputKeys(node, manifest));
       errors.push(...validateComponentConfig(node, manifest));
+      errors.push(...validateErrorPolicy(node));
     }
 
     errors.push(...validateEdges(graph, componentNodeIds, this.manifestById));
@@ -481,10 +482,12 @@ function validateInputKeys(node: FlowGraph['nodes'][number], manifest: Component
   // Unknown inputs (keys in data not in manifest). Reserved per-node metadata
   // keys are exempted: `componentId` is the manifest discriminator,
   // `componentVersion` is the stamped manifest version used by the upgrade
-  // pipeline (shared-dto ComponentNodeData §3.4), and `config` is the
-  // per-component config blob validated separately by validateComponentConfig().
+  // pipeline (shared-dto ComponentNodeData §3.4), `config` is the
+  // per-component config blob validated separately by validateComponentConfig(),
+  // and `errorPolicy` is the optional per-vertex retry/continue-on-error policy
+  // (VertexErrorPolicyDTO) validated separately by validateErrorPolicy().
   for (const key of Object.keys(data)) {
-    if (key === 'componentId' || key === 'componentVersion' || key === 'config') continue;
+    if (key === 'componentId' || key === 'componentVersion' || key === 'config' || key === 'errorPolicy') continue;
     if (!inputByName.has(key)) {
       errors.push({ code: 'UNKNOWN_INPUT', nodeId: node.id, inputName: key });
     }
@@ -859,6 +862,25 @@ async function validateSecretBindings(graph: FlowGraph, manifestById: ReadonlyMa
  * the only barrier.
  */
 const CONFIG_CLASS_BY_COMPONENT_ID: ReadonlyMap<string, new () => object> = new Map<string, new () => object>([['core.data-mapper', DataMapperConfigDTO]]);
+
+/**
+ * Structural validation of node.data.errorPolicy (VertexErrorPolicyDTO).
+ * Types and enum membership only — range clamping is the ENGINE's job
+ * (runner src/engine/error-policy.ts), so an out-of-range number saves fine
+ * and degrades to the clamped value at run time.
+ */
+function validateErrorPolicy(node: FlowGraph['nodes'][number]): ValidationError[] {
+  const raw = (node.data as Record<string, unknown> | undefined)?.errorPolicy;
+  if (raw === undefined) return [];
+  const fail = (detail: string): ValidationError[] => [{ code: 'INVALID_ERROR_POLICY', nodeId: node.id, detail }];
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return fail('errorPolicy must be an object');
+  const p = raw as Record<string, unknown>;
+  if (p.retryOnFail !== undefined && typeof p.retryOnFail !== 'boolean') return fail('retryOnFail must be a boolean');
+  if (p.maxTries !== undefined && typeof p.maxTries !== 'number') return fail('maxTries must be a number');
+  if (p.waitBetweenTriesMs !== undefined && typeof p.waitBetweenTriesMs !== 'number') return fail('waitBetweenTriesMs must be a number');
+  if (p.onError !== undefined && p.onError !== 'stop' && p.onError !== 'continue') return fail("onError must be 'stop' or 'continue'");
+  return [];
+}
 
 function validateComponentConfig(node: FlowGraph['nodes'][number], manifest: ComponentManifestDTO): ValidationError[] {
   const configClass = CONFIG_CLASS_BY_COMPONENT_ID.get(manifest.componentId);

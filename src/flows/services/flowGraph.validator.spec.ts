@@ -1285,6 +1285,60 @@ describe('FlowGraphValidator — split passes', () => {
   });
 });
 
+// ─── errorPolicy validation (P1 engine error features) ────────────────────
+
+describe('errorPolicy validation (P1)', () => {
+  // PRODUCER has no declared inputs — isolates each case to errorPolicy alone,
+  // with no risk of MISSING_REQUIRED_INPUT/UNKNOWN_INPUT noise from unrelated fields.
+  const v = new FlowGraphValidator(MANIFESTS);
+
+  it('accepts a node with a well-formed errorPolicy', () => {
+    const g = emptyGraph();
+    g.nodes = [node('n', 'test.producer', { errorPolicy: { retryOnFail: true, maxTries: 3, waitBetweenTriesMs: 500, onError: 'continue' } })];
+    const errs = v.validateStructure(g);
+    // Full-equality: also guards against errorPolicy being mistakenly flagged
+    // as UNKNOWN_INPUT (it's per-vertex metadata, not a manifest input).
+    expect(errs).toEqual([]);
+  });
+
+  it('accepts a node with no errorPolicy (back-compat)', () => {
+    const g = emptyGraph();
+    g.nodes = [node('n', 'test.producer')];
+    const errs = v.validateStructure(g);
+    expect(errs).toEqual([]);
+  });
+
+  it('rejects non-object errorPolicy', () => {
+    const g = emptyGraph();
+    g.nodes = [node('n', 'test.producer', { errorPolicy: 'always' })];
+    const errs = v.validateStructure(g);
+    expect(errs).toEqual([{ code: 'INVALID_ERROR_POLICY', nodeId: 'n', detail: 'errorPolicy must be an object' }]);
+  });
+
+  it('rejects wrong-typed fields and unknown onError values', () => {
+    const retryOnFailCase = emptyGraph();
+    retryOnFailCase.nodes = [node('n', 'test.producer', { errorPolicy: { retryOnFail: 'yes' } })];
+    expect(v.validateStructure(retryOnFailCase)).toContainEqual({ code: 'INVALID_ERROR_POLICY', nodeId: 'n', detail: 'retryOnFail must be a boolean' });
+
+    const onErrorCase = emptyGraph();
+    onErrorCase.nodes = [node('n', 'test.producer', { errorPolicy: { onError: 'explode' } })];
+    expect(v.validateStructure(onErrorCase)).toContainEqual({ code: 'INVALID_ERROR_POLICY', nodeId: 'n', detail: "onError must be 'stop' or 'continue'" });
+
+    const maxTriesCase = emptyGraph();
+    maxTriesCase.nodes = [node('n', 'test.producer', { errorPolicy: { maxTries: 'three' } })];
+    expect(v.validateStructure(maxTriesCase)).toContainEqual({ code: 'INVALID_ERROR_POLICY', nodeId: 'n', detail: 'maxTries must be a number' });
+  });
+
+  it('does NOT reject out-of-range numbers (engine clamps)', () => {
+    // maxTries: 99 is out of the engine's 2-5 range, but svc only checks
+    // structure/type — the ENGINE clamps at run time (VertexErrorPolicyDTO doc).
+    const g = emptyGraph();
+    g.nodes = [node('n', 'test.producer', { errorPolicy: { maxTries: 99 } })];
+    const errs = v.validateStructure(g);
+    expect(errs).toEqual([]);
+  });
+});
+
 // ─── Template validation (field-selector & template-expressions spec) ─────────
 
 describe('FlowGraphValidator — template validation', () => {
