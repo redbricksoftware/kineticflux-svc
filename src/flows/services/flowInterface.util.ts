@@ -5,9 +5,23 @@ import { FlowIoTypeENUM } from '@kineticflux/shared-dto';
 
 const FLOW_INPUT_TRIGGER_ID = 'generic.flow_input_trigger';
 const FLOW_RETURN_ID = 'core.flow_return';
-const NAME_RE = /^[A-Za-z][A-Za-z0-9_]*$/;
+export const NAME_RE = /^[A-Za-z][A-Za-z0-9_]*$/;
 
-const RESERVED_NAMES = new Set(['constructor', 'prototype', '__proto__', 'toString', 'valueOf', 'hasOwnProperty', 'isPrototypeOf', '__defineGetter__', '__defineSetter__', '__lookupGetter__', '__lookupSetter__', 'toLocaleString', 'propertyIsEnumerable']);
+export const RESERVED_NAMES = new Set([
+  'constructor',
+  'prototype',
+  '__proto__',
+  'toString',
+  'valueOf',
+  'hasOwnProperty',
+  'isPrototypeOf',
+  '__defineGetter__',
+  '__defineSetter__',
+  '__lookupGetter__',
+  '__lookupSetter__',
+  'toLocaleString',
+  'propertyIsEnumerable',
+]);
 
 type InterfaceValidationError = {
   code: 'FLOW_INTERFACE_INVALID_FIELD_NAME' | 'FLOW_INTERFACE_DUPLICATE_FIELD' | 'FLOW_INTERFACE_ENUM_MISSING_VALUES';
