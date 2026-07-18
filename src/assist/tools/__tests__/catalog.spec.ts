@@ -3,12 +3,27 @@ import { searchComponentsTool } from '../catalog/search-components.tool.js';
 import { getComponentSchemaTool } from '../catalog/get-component-schema.tool.js';
 import { listCompatibleOutputsTool } from '../catalog/list-compatible-outputs.tool.js';
 import { getTemplateInstructionsTool } from '../catalog/get-template-instructions.tool.js';
+import { getVertexHandlesTool } from '../catalog/get-vertex-handles.tool.js';
 import { AssistToolNameENUM } from '@kineticflux/shared-dto';
+import type { FlowNode } from '@kineticflux/shared-dto';
 import { AssistToolContext } from '../types.js';
 
 const fakeManifests = [
   { componentId: 'http.request', displayName: 'HTTP Request', category: 'NETWORK', inputs: [{ name: 'url', type: 'string' }], outputs: [{ name: 'body', type: 'string' }], aiSummary: 'Make HTTP requests' },
   { componentId: 'slack.send', displayName: 'Slack Send', category: 'CHAT', inputs: [{ name: 'channel', type: 'string' }], outputs: [{ name: 'ts', type: 'string' }] },
+  // Typed-I/O dynamic-handle components (Track-3 Task 4): flow_input_trigger exposes
+  // one OUTPUT per declared __inputs field; flow_return exposes one INPUT per declared
+  // __fields field — neither is a static manifest handle (noHandle config inputs).
+  {
+    componentId: 'generic.flow_input_trigger',
+    displayName: 'Flow Input Trigger',
+    inputs: [
+      { name: '__inputs', type: 'DATA', noHandle: true },
+      { name: '__outputs', type: 'DATA', noHandle: true },
+    ],
+    outputs: [],
+  },
+  { componentId: 'core.flow_return', displayName: 'Flow Return', inputs: [{ name: '__fields', type: 'DATA', noHandle: true }], outputs: [] },
 ];
 
 function buildCtx(overrides: Partial<AssistToolContext> = {}): AssistToolContext {
@@ -36,6 +51,14 @@ function buildCtx(overrides: Partial<AssistToolContext> = {}): AssistToolContext
     },
     ...overrides,
   };
+}
+
+function node(id: string, componentId: string, extra: Record<string, unknown> = {}): FlowNode {
+  return { id, type: 'component', position: { x: 0, y: 0 }, data: { componentId, ...extra } };
+}
+
+function ctxWith(nodes: FlowNode[]): AssistToolContext {
+  return buildCtx({ workingFlowData: { nodes, edges: [] } });
 }
 
 describe('catalog tools', () => {
@@ -92,5 +115,35 @@ describe('catalog tools', () => {
   it('get_template_instructions pulls aiUsageNotes from TemplateService', async () => {
     const r = (await getTemplateInstructionsTool.handler({ templateId: 't-1' }, buildCtx())) as { aiUsageNotes: string };
     expect(r.aiUsageNotes).toBe('Use this for greeting');
+  });
+});
+
+// Track-3 Task 4 (Option H): a NEW flow-only tool for proactive per-field handle
+// discovery, so get_component_schema stays untouched (dual-surface invariant).
+const VTRIGGER = '019f7000-0000-7000-8000-000000000001';
+const VRETURN = '019f7000-0000-7000-8000-000000000002';
+
+describe('get_vertex_handles', () => {
+  it('lists a flow_input_trigger vertex dynamic output handles (from declared __inputs)', async () => {
+    const c = ctxWith([node(VTRIGGER, 'generic.flow_input_trigger', { __inputs: [{ name: 'zip' }, { name: 'email' }], __outputs: [{ name: 'rate' }] }), node(VRETURN, 'core.flow_return')]);
+    const out = (await getVertexHandlesTool.handler({ vertexId: VTRIGGER }, c)) as { outputs: string[]; componentId: string };
+    expect(out.componentId).toBe('generic.flow_input_trigger');
+    expect(out.outputs).toEqual(expect.arrayContaining(['zip', 'email']));
+    expect(out.outputs).not.toContain('__inputs'); // noHandle config filtered
+  });
+
+  it('lists a flow_return vertex dynamic input handles (from the trigger __outputs) WITHOUT mutating the graph', async () => {
+    const c = ctxWith([node(VTRIGGER, 'generic.flow_input_trigger', { __inputs: [], __outputs: [{ name: 'rate' }] }), node(VRETURN, 'core.flow_return')]);
+    const out = (await getVertexHandlesTool.handler({ vertexId: VRETURN }, c)) as { inputs: string[] };
+    expect(out.inputs).toEqual(expect.arrayContaining(['rate']));
+    expect(out.inputs).not.toContain('__fields'); // noHandle config filtered
+    // non-mutation: the read did NOT stamp __fields
+    const ret = c.workingFlowData!.nodes.find((n) => n.id === VRETURN)!;
+    expect((ret.data as { __fields?: unknown }).__fields).toBeUndefined();
+  });
+
+  it('throws an actionable error on an unknown vertexId', async () => {
+    const c = ctxWith([]);
+    await expect(getVertexHandlesTool.handler({ vertexId: VTRIGGER }, c)).rejects.toThrow(/vertex not found/);
   });
 });

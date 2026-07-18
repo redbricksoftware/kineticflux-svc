@@ -54,6 +54,7 @@ describe('ASSIST_TOOLS registry', () => {
       AssistToolNameENUM.SEARCH_COMPONENTS,
       AssistToolNameENUM.GET_COMPONENT_SCHEMA,
       AssistToolNameENUM.LIST_COMPATIBLE_OUTPUTS,
+      AssistToolNameENUM.GET_VERTEX_HANDLES,
       AssistToolNameENUM.GET_TEMPLATE_INSTRUCTIONS,
       AssistToolNameENUM.ADD_NODE,
       AssistToolNameENUM.ADD_EDGE,
