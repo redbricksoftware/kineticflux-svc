@@ -4,6 +4,7 @@ import { buildReadinessReport } from '../readiness-report.js';
 const components = {
   listManifests: () => [
     { componentId: 'generic.webhook_trigger', displayName: 'Webhook', inputs: [] },
+    { componentId: 'core.flow_return', displayName: 'Return', inputs: [{ name: '__fields', type: InputTypeENUM.DATA, noHandle: true }] },
     {
       componentId: 'slack.post',
       displayName: 'Slack: Post',
@@ -96,5 +97,29 @@ describe('buildReadinessReport', () => {
     const r = buildReadinessReport({ nodes, edges: [] }, components, errors);
     expect(r.issues.find((i) => i.code === 'SOME_FUTURE_CODE')!.bucket).toBe('graph');
     expect(r.ready).toBe(false);
+  });
+
+  it('flags a flow_return with no inbound edge', () => {
+    const graph = {
+      nodes: [
+        { id: 't', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'generic.webhook_trigger' } },
+        { id: 'r', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'core.flow_return' } },
+      ],
+      edges: [],
+    } as never;
+    const report = buildReadinessReport(graph, components, []);
+    expect(report.issues.some((i) => i.code === 'FLOW_RETURN_NOT_WIRED' && i.vertexId === 'r')).toBe(true);
+    expect(report.ready).toBe(false);
+  });
+  it('does not flag a flow_return that has an inbound edge', () => {
+    const graph = {
+      nodes: [
+        { id: 't', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'generic.webhook_trigger' } },
+        { id: 'r', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'core.flow_return' } },
+      ],
+      edges: [{ id: 'e', source: 't', sourceHandle: 'body', target: 'r', targetHandle: 'x' }],
+    } as never;
+    const report = buildReadinessReport(graph, components, []);
+    expect(report.issues.some((i) => i.code === 'FLOW_RETURN_NOT_WIRED')).toBe(false);
   });
 });

@@ -123,6 +123,22 @@ export function buildReadinessReport(graph: ReadinessGraph, components: Componen
     issues.push({ bucket: 'runnability', code: 'MULTIPLE_TRIGGERS', detail: `This flow has ${triggerCount} triggers; it can have only one. Remove the extra trigger(s).` });
   }
 
+  // Callable-flow wiring: a flow_return with no inbound edge returns nothing.
+  for (const n of graph.nodes) {
+    if ((n.data as Record<string, unknown>)?.componentId !== 'core.flow_return') continue;
+    const hasInbound = graph.edges.some((e) => e.target === n.id);
+    if (!hasInbound) {
+      const displayName = displayNameForVertex(n.id);
+      issues.push({
+        bucket: 'graph',
+        code: 'FLOW_RETURN_NOT_WIRED',
+        vertexId: n.id,
+        ...(displayName ? { displayName } : {}),
+        detail: 'The Return node has no incoming connection, so the flow would return nothing. Connect each declared output’s producing step into it (e.g. wire the step’s output to core.flow_return.<field>).',
+      });
+    }
+  }
+
   const setupNeeded = [...setupByVertex.values()];
   const ready = setupNeeded.length === 0 && issues.length === 0;
   return { ready, setupNeeded, issues, summary: summarize(setupNeeded, issues) };
