@@ -95,6 +95,28 @@ describe('RunsQueryService', () => {
     expect(out.flowVersionNumber).toBeUndefined();
   });
 
+  it('get() without includeRerunOptions performs no Flow/FlowVersion lookups and leaves rerunOptions undefined (MCP poll hot path)', async () => {
+    const qb = makeGetQb({ flowRunId: 'fr-1', flowId: 'flow-1' } as unknown as FlowRun);
+    runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
+
+    const out = await service.get('org-1', 'fr-1');
+
+    expect(flowReadRepo.findOne).not.toHaveBeenCalled();
+    expect(flowVersionReadRepo.findOne).not.toHaveBeenCalled();
+    expect(out.rerunOptions).toBeUndefined();
+  });
+
+  it('get() with includeRerunOptions: false performs no Flow/FlowVersion lookups', async () => {
+    const qb = makeGetQb({ flowRunId: 'fr-1', flowId: 'flow-1' } as unknown as FlowRun);
+    runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
+
+    const out = await service.get('org-1', 'fr-1', { includeRerunOptions: false });
+
+    expect(flowReadRepo.findOne).not.toHaveBeenCalled();
+    expect(flowVersionReadRepo.findOne).not.toHaveBeenCalled();
+    expect(out.rerunOptions).toBeUndefined();
+  });
+
   describe('get() rerunOptions preflight (spec D7)', () => {
     // Callable-flow-shaped snapshot so findFlowInputTriggerVertexId resolves the
     // trigger vertex id and hasStoredInputs can tell the vertex-keyed wrapper
@@ -133,7 +155,7 @@ describe('RunsQueryService', () => {
       mockFlow({ publishedVersionId: 'fv-1' });
       mockVersion('fv-1', { callable: true, inputs: [], outputs: [], hash: 'h' });
 
-      const out = await service.get('org-1', 'fr-1');
+      const out = await service.get('org-1', 'fr-1', { includeRerunOptions: true });
 
       expect(out.rerunOptions).toEqual({
         rerunnable: true,
@@ -151,7 +173,7 @@ describe('RunsQueryService', () => {
       mockFlow();
       mockVersion('fv-1');
 
-      const out = await service.get('org-1', 'fr-1');
+      const out = await service.get('org-1', 'fr-1', { includeRerunOptions: true });
       expect(out.rerunOptions?.rerunnable).toBe(false);
     });
 
@@ -161,7 +183,7 @@ describe('RunsQueryService', () => {
       mockFlow();
       mockVersion('fv-1');
 
-      const out = await service.get('org-1', 'fr-1');
+      const out = await service.get('org-1', 'fr-1', { includeRerunOptions: true });
       expect(out.rerunOptions?.rerunnable).toBe(false);
     });
 
@@ -171,7 +193,7 @@ describe('RunsQueryService', () => {
       mockFlow({ deletedDate: new Date('2026-01-01T00:00:00.000Z') });
       mockVersion('fv-1');
 
-      const out = await service.get('org-1', 'fr-1');
+      const out = await service.get('org-1', 'fr-1', { includeRerunOptions: true });
       expect(out.rerunOptions?.rerunnable).toBe(false);
       expect(out.rerunOptions?.flowDeleted).toBe(true);
     });
@@ -181,7 +203,7 @@ describe('RunsQueryService', () => {
       runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
       flowReadRepo.findOne.mockResolvedValueOnce(null);
 
-      const out = await service.get('org-1', 'fr-1');
+      const out = await service.get('org-1', 'fr-1', { includeRerunOptions: true });
       expect(out.rerunOptions?.flowDeleted).toBe(true);
       expect(out.rerunOptions?.rerunnable).toBe(false);
     });
@@ -192,7 +214,7 @@ describe('RunsQueryService', () => {
       mockFlow({ publishedVersionId: 'fv-new' });
       mockVersion('fv-new');
 
-      const out = await service.get('org-1', 'fr-1');
+      const out = await service.get('org-1', 'fr-1', { includeRerunOptions: true });
       expect(out.rerunOptions?.versionDiffers).toBe(true);
     });
 
@@ -202,7 +224,7 @@ describe('RunsQueryService', () => {
       mockFlow({ publishedVersionId: null });
       mockVersion('fv-1');
 
-      const out = await service.get('org-1', 'fr-1');
+      const out = await service.get('org-1', 'fr-1', { includeRerunOptions: true });
       expect(out.rerunOptions?.flowPublished).toBe(false);
       expect(out.rerunOptions?.versionDiffers).toBe(true);
     });
@@ -213,7 +235,7 @@ describe('RunsQueryService', () => {
       mockFlow({ publishedVersionId: null });
       mockVersion('fv-orig', { callable: true, inputs: [{ name: 'x', type: 'STRING', required: true }], outputs: [], hash: 'h' });
 
-      const out = await service.get('org-1', 'fr-1');
+      const out = await service.get('org-1', 'fr-1', { includeRerunOptions: true });
 
       expect(flowVersionReadRepo.findOne).toHaveBeenCalledWith({ where: { flowVersionId: 'fv-orig', organizationId: 'org-1' }, select: { flowVersionId: true, flowInterface: true } });
       expect(out.rerunOptions?.flowPublished).toBe(false);
@@ -225,7 +247,7 @@ describe('RunsQueryService', () => {
       runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
       mockFlow({ publishedVersionId: null });
 
-      const out = await service.get('org-1', 'fr-1');
+      const out = await service.get('org-1', 'fr-1', { includeRerunOptions: true });
       expect(flowVersionReadRepo.findOne).not.toHaveBeenCalled();
       expect(out.rerunOptions?.flowRequiresInput).toBe(false);
     });
@@ -236,8 +258,18 @@ describe('RunsQueryService', () => {
       mockFlow();
       mockVersion('fv-1');
 
-      const out = await service.get('org-1', 'fr-1');
+      const out = await service.get('org-1', 'fr-1', { includeRerunOptions: true });
       expect(out.rerunOptions?.hasOriginalInputs).toBe(false);
+    });
+
+    it('S3-offloaded inputs (real offload-marker shape) → hasOriginalInputs true', async () => {
+      const qb = makeGetQb(makeRow({ inputs: { trig: { $ref: 's3://bucket/flow-run-inputs/fr-1.json', sizeBytes: 123 } } }));
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
+      mockFlow();
+      mockVersion('fv-1');
+
+      const out = await service.get('org-1', 'fr-1', { includeRerunOptions: true });
+      expect(out.rerunOptions?.hasOriginalInputs).toBe(true);
     });
   });
 
@@ -372,6 +404,18 @@ describe('RunsQueryService', () => {
       expect(byId.get('C')?.chainCount).toBe(1);
       // Grouped query org-scopes and constrains to the page's distinct roots.
       expect(countsQb.where).toHaveBeenCalledWith('run.organizationId = :orgId', { orgId: 'org-1' });
+      // Query-construction pins (not just the stubbed getRawMany result): the
+      // roots array passed to the IN(...) clause must be the DEDUPED set keyed
+      // by `rootFlowRunId ?? flowRunId` — B's root collapses into A's, so a
+      // regression that drops the `?? r.flowRunId` fallback (leaving `null` in
+      // the array) or that stops deduping would be caught here even though the
+      // getRawMany stub above would silently paper over it.
+      expect(countsQb.andWhere).toHaveBeenCalledWith('(run.rootFlowRunId IN (:...roots) OR run.flowRunId IN (:...roots))', { roots: ['A', 'C'] });
+      // The select/groupBy grouping key must be the SAME COALESCE expression the
+      // mapping loop reads back via `root` — a mismatch here would silently
+      // fragment the grouping (each row its own group) without failing on shape.
+      expect(countsQb.select).toHaveBeenCalledWith('COALESCE(run.rootFlowRunId, run.flowRunId)', 'root');
+      expect(countsQb.groupBy).toHaveBeenCalledWith('COALESCE(run.rootFlowRunId, run.flowRunId)');
     });
 
     it('skips the grouped query entirely when the page is empty', async () => {

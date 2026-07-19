@@ -122,7 +122,8 @@ export class RunsController {
   @Get(':flowRunId')
   @ApiOperation({
     summary: 'Get a flow run by id',
-    description: 'Returns the run row including status, attempt counters, and (when terminal) the result/error JSON. Requires FLOW_READ.',
+    description:
+      'Returns the run row including status, attempt counters, the rerun-preflight `rerunOptions` (spec D7 — mirrors the gates POST :flowRunId/rerun enforces server-side, so the UI never offers an action the rerun endpoint would reject), and (when terminal) the result/error JSON. Requires FLOW_READ.',
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'flowRunId', type: String, format: 'uuid', description: 'Flow-run id' })
@@ -130,7 +131,11 @@ export class RunsController {
   @ApiNotFoundResponse({ description: 'Flow run not found in this organization.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
   get(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string): Promise<FlowRun> {
-    return this.query.get(orgId, flowRunId);
+    // includeRerunOptions: true — this is the single-row REST detail route; the
+    // MCP wait-for-run/get-run-status tools call RunsQueryService.get() directly
+    // and deliberately leave it unset (they poll every ~1.5s and never read the
+    // field — see runsQuery.service.ts).
+    return this.query.get(orgId, flowRunId, { includeRerunOptions: true });
   }
 
   @Get()

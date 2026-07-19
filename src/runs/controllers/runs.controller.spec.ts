@@ -59,14 +59,14 @@ describe('RunsController', () => {
     expect(out).toEqual({ flowRunId: 'fr-1', status: RunStatusENUM.CANCELLED });
   });
 
-  it('GET /:flowRunId delegates to RunsQueryService.get', async () => {
+  it('GET /:flowRunId delegates to RunsQueryService.get with includeRerunOptions opted in (REST contract unchanged from before the opt-in gate)', async () => {
     const row = {
       flowRunId: 'fr-1',
       status: RunStatusENUM.SUCCEEDED,
     } as FlowRun;
     query.get.mockResolvedValueOnce(row);
     const out = await controller.get('org-1', 'fr-1');
-    expect(query.get).toHaveBeenCalledWith('org-1', 'fr-1');
+    expect(query.get).toHaveBeenCalledWith('org-1', 'fr-1', { includeRerunOptions: true });
     expect(out).toBe(row);
   });
 

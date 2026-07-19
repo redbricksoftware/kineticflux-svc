@@ -20,7 +20,7 @@ export class RunsQueryService {
     private readonly flowVersionReadRepo: Repository<FlowVersion>,
   ) {}
 
-  async get(organizationId: string, flowRunId: string, opts?: { flowId?: string }): Promise<FlowRun> {
+  async get(organizationId: string, flowRunId: string, opts?: { flowId?: string; includeRerunOptions?: boolean }): Promise<FlowRun> {
     // Detail endpoint: return the full row INCLUDING the heavy `select: false`
     // jsonb (flowSnapshot/result/seedOutputs/vertexConfigHashes) so the response
     // contract is unchanged from before H5. This is a single-row fetch, so the
@@ -48,7 +48,13 @@ export class RunsQueryService {
       row.flowVersionNumber = row.flowVersion.versionNumber;
     }
 
-    row.rerunOptions = await this.computeRerunOptions(organizationId, row);
+    // Opt-in only (svc-rerun-t4fix): computing this costs 2 extra read-replica
+    // queries (Flow + FlowVersion). The MCP wait-for-run tool polls get() every
+    // ~1.5s and never reads this field — leave it undefined there. The REST
+    // run-detail route opts in explicitly.
+    if (opts?.includeRerunOptions) {
+      row.rerunOptions = await this.computeRerunOptions(organizationId, row);
+    }
 
     return row;
   }
