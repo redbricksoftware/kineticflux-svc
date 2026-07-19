@@ -110,6 +110,15 @@ export class AssistUserConfigService {
       throw new BadRequestException('provider and modelId required');
     }
 
+    // SVC-SEC-095: reject a private/blocked-host BYO baseUrl at WRITE time (defense in
+    // depth on top of the provider.factory build-time pin, SVC-SEC-048), BEFORE any
+    // vault write, so a rejected baseUrl never leaves an orphan secret behind. Reuses
+    // the same isDeployedEnv-gated Assist policy — strict in prod/staging, dev-loopback
+    // (local Ollama) still saves. Skipped when baseUrl is unset/cleared.
+    if (body.baseUrl) {
+      await assertAssistBaseUrlAllowed(body.baseUrl);
+    }
+
     // Determine new apiKeySecretRefId. We only write/update the vault key when
     // body.apiKey is supplied AND provider is not Ollama (Ollama is keyless).
     let apiKeySecretRefId = existing?.apiKeySecretRefId ?? null;

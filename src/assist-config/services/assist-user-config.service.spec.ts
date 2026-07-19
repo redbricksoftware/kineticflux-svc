@@ -398,6 +398,74 @@ describe('AssistUserConfigService.upsertMyConfig', () => {
     expect(emSave).toHaveBeenCalledTimes(1); // only AssistUserConfig
   });
 
+  // SVC-SEC-095: write-time rejection of a private/blocked-host BYO baseUrl (defense
+  // in depth on top of the provider.factory build-time pin, SVC-SEC-048).
+  it('SVC-SEC-095: rejects a BYO baseUrl resolving to a private host in a DEPLOYED env — BEFORE any vault write', async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    assertPublicUrlAsync.mockReset();
+    assertPublicUrlAsync.mockRejectedValueOnce(new Error('baseUrl: host not allowed'));
+    try {
+      const { svc, secretRefCreate, dataSource } = buildSvc({ userConfig: null });
+
+      await expect(
+        svc.upsertMyConfig(orgId, userId, {
+          provider: AssistProviderENUM.OLLAMA,
+          modelId: 'gemma4:latest',
+          baseUrl: 'http://169.254.169.254',
+        }),
+      ).rejects.toThrow(/host not allowed/i);
+
+      expect(assertPublicUrlAsync).toHaveBeenCalledWith('http://169.254.169.254', 'baseUrl');
+      // Fail-fast: no secret created and no db write when the baseUrl is rejected.
+      expect(secretRefCreate).not.toHaveBeenCalled();
+      expect(dataSource.transaction).not.toHaveBeenCalled();
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+      assertPublicUrlAsync.mockReset();
+      assertPublicUrlAsync.mockResolvedValue(undefined);
+    }
+  });
+
+  it('SVC-SEC-095: accepts a public BYO baseUrl in a DEPLOYED env (validated, then persisted)', async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    assertPublicUrlAsync.mockReset();
+    assertPublicUrlAsync.mockResolvedValue(undefined);
+    try {
+      const { svc, emSave } = buildSvc({ userConfig: null });
+
+      await svc.upsertMyConfig(orgId, userId, {
+        provider: AssistProviderENUM.OLLAMA,
+        modelId: 'gemma4:latest',
+        baseUrl: 'https://ollama.public.example.com',
+      });
+
+      expect(assertPublicUrlAsync).toHaveBeenCalledWith('https://ollama.public.example.com', 'baseUrl');
+      expect(emSave).toHaveBeenCalledTimes(1); // AssistUserConfig persisted
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+      assertPublicUrlAsync.mockReset();
+      assertPublicUrlAsync.mockResolvedValue(undefined);
+    }
+  });
+
+  it('SVC-SEC-095: dev-loopback BYO baseUrl saves without the SSRF check (ASSIST-OLLAMA-LOCAL carve-out)', async () => {
+    // NODE_ENV=test (non-deployed) → assertAssistBaseUrlAllowed skips assertPublicUrlAsync.
+    assertPublicUrlAsync.mockReset();
+    assertPublicUrlAsync.mockResolvedValue(undefined);
+    const { svc, emSave } = buildSvc({ userConfig: null });
+
+    await svc.upsertMyConfig(orgId, userId, {
+      provider: AssistProviderENUM.OLLAMA,
+      modelId: 'gemma4:latest',
+      baseUrl: 'http://localhost:11434',
+    });
+
+    expect(assertPublicUrlAsync).not.toHaveBeenCalled();
+    expect(emSave).toHaveBeenCalledTimes(1);
+  });
+
   it('queries the read replica, not the write repo, for the pre-write existence read', async () => {
     const { svc, repoRead } = buildSvc({ userConfig: null });
 

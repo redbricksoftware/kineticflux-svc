@@ -1,11 +1,12 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
+import type { Agent } from 'undici';
 import { AssistProviderENUM } from '@kineticflux/shared-dto';
 import type { LlmProvider, LlmCredential } from './types.js';
 import { AnthropicProvider } from './anthropic.provider.js';
 import { OpenAiProvider } from './openai.provider.js';
-import { assertAssistBaseUrlAllowed } from '../../shared/network/assertAssistBaseUrl.js';
+import { resolveAndValidatePinnedTarget, buildPinnedAgent, pinnedFetch } from '../../shared/network/fetchPinned.js';
 
 export interface ResolvedProviderConfig {
   provider: AssistProviderENUM;
@@ -30,15 +31,40 @@ function requireApiKey(cfg: ResolvedProviderConfig): Extract<LlmCredential, { ki
 }
 
 /**
- * SSRF gate for an admin/user-supplied baseUrl (Ollama / Azure / custom endpoint):
- * strict DNS-resolving check in deployed envs, dev carve-out for localhost
- * (ASSIST-OLLAMA-LOCAL). Skipped when no baseUrl (provider default host).
+ * A `fetch` implementation whose connections are pinned to `agent`'s pre-validated
+ * addresses. Injected into the LLM SDK on the BYO-baseUrl path so the SDK's own HTTP
+ * requests connect ONLY to the IP(s) we resolved+validated — closing the
+ * validate-once/connect-again DNS-rebinding TOCTOU (SVC-SEC-048). Uses undici's OWN
+ * `fetch` (`pinnedFetch`), version-matched to the package `Agent`; `globalThis.fetch`
+ * throws `UND_ERR_INVALID_ARG` with a package Agent on Node 24/25 (see fetchPinned).
  */
-async function buildApiKeyClient<T>(cred: Extract<LlmCredential, { kind: 'api_key' }>, make: (opts: { apiKey: string; baseURL?: string }) => T): Promise<T> {
-  if (cred.baseUrl) {
-    await assertAssistBaseUrlAllowed(cred.baseUrl);
+function pinnedEgressFetch(agent: Agent): typeof fetch {
+  return (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => pinnedFetch(input, { ...init, dispatcher: agent } as RequestInit & { dispatcher: Agent });
+}
+
+/**
+ * SSRF gate for an admin/user-supplied baseUrl (Ollama / Azure / custom endpoint).
+ *
+ * When a BYO baseUrl is present we resolve + validate + PIN it exactly ONCE via the
+ * shared `fetchPinned` builder, then thread a pinned `fetch` into the SDK so every
+ * request the SDK makes connects to the validated address — the SDK can no longer
+ * re-resolve the hostname at connect time (the DNS-rebinding SSRF hole, reachable by
+ * a non-admin FLOW_EDIT user via their per-user Assist Ollama baseUrl). Skipped when
+ * there is no baseUrl (first-party provider host, e.g. the Anthropic API).
+ *
+ * Dev carve-out (ASSIST-OLLAMA-LOCAL): `allowPrivateTargets` is honored ONLY when
+ * `isDeployedEnv()` is false, so a developer's `http://localhost:11434` still resolves
+ * + pins in dev, while production/staging stay strict (loopback / RFC-1918 rejected).
+ * `resolveAndValidatePinnedTarget` still resolves exactly once and pins even under the
+ * carve-out, so DNS-rebinding is never reintroduced — dev only skips the blocklist.
+ */
+async function buildApiKeyClient<T>(cred: Extract<LlmCredential, { kind: 'api_key' }>, make: (opts: { apiKey: string; baseURL?: string; fetch?: typeof fetch }) => T): Promise<T> {
+  if (!cred.baseUrl) {
+    return make({ apiKey: cred.apiKey });
   }
-  return make({ apiKey: cred.apiKey, ...(cred.baseUrl ? { baseURL: cred.baseUrl } : {}) });
+  const { url, addresses } = await resolveAndValidatePinnedTarget(cred.baseUrl, 'baseUrl', true);
+  const agent = buildPinnedAgent(addresses);
+  return make({ apiKey: cred.apiKey, baseURL: url, fetch: pinnedEgressFetch(agent) });
 }
 
 /**

@@ -1,11 +1,72 @@
+import { jest as jestEsm } from '@jest/globals';
 import { BadRequestException } from '@nestjs/common';
 import { AssistProviderENUM } from '@kineticflux/shared-dto';
-import { ProviderFactory, apiKeyCredential } from './provider.factory.js';
-import { AnthropicProvider } from './anthropic.provider.js';
-import { OpenAiProvider } from './openai.provider.js';
 import type { LlmProvider, LlmCredential } from './types.js';
 
+// ── ESM mocks (mirror fetchPinned.spec split): drive resolveAndValidatePinnedTarget
+// + buildPinnedAgent with a controllable DNS resolver + captured undici Agent, and
+// stub the LLM SDK constructors so we can assert the pinned `fetch` egress is threaded
+// into the SDK on the BYO-baseUrl path. All declared BEFORE the dynamic SUT import.
+
+// node:dns/promises.lookup — models the single-resolution pin (no real network).
+const dns = { lookup: jest.fn() };
+jestEsm.unstable_mockModule('node:dns/promises', () => ({ lookup: dns.lookup }));
+
+// undici Agent + fetch. Capture every Agent so we can assert the SDK's injected
+// `fetch` uses THIS pinned dispatcher (pinnedFetch === undici.fetch).
+const agentInstances: Array<{ connect: { lookup: unknown }; close: jest.Mock }> = [];
+class FakeAgent {
+  connect: { lookup: unknown };
+  close = jest.fn(() => Promise.resolve(undefined));
+  constructor(opts: { connect: { lookup: unknown } }) {
+    this.connect = opts.connect;
+    agentInstances.push(this);
+  }
+}
+const undiciFetch = jest.fn(() => Promise.resolve({ ok: true } as unknown as Response));
+jestEsm.unstable_mockModule('undici', () => ({ Agent: FakeAgent, fetch: undiciFetch }));
+
+// Capture the ClientOptions each SDK client is constructed with.
+const anthropicCtor = jest.fn();
+class FakeAnthropic {
+  constructor(opts: unknown) {
+    anthropicCtor(opts);
+  }
+}
+jestEsm.unstable_mockModule('@anthropic-ai/sdk', () => ({ default: FakeAnthropic }));
+const openaiCtor = jest.fn();
+class FakeOpenAI {
+  constructor(opts: unknown) {
+    openaiCtor(opts);
+  }
+}
+jestEsm.unstable_mockModule('openai', () => ({ default: FakeOpenAI }));
+
+const { ProviderFactory, buildLlmProvider, apiKeyCredential } = await import('./provider.factory.js');
+const { AnthropicProvider } = await import('./anthropic.provider.js');
+const { OpenAiProvider } = await import('./openai.provider.js');
+const { SsrfPolicyError } = await import('../../shared/network/fetchPinned.js');
+
 const apiKeyCred = (baseUrl: string | null = null): LlmCredential => ({ kind: 'api_key', apiKey: 'k', baseUrl });
+
+type SdkOpts = { apiKey?: string; baseURL?: string; fetch?: typeof fetch };
+
+/** The last options the mocked Anthropic client was constructed with. */
+function lastAnthropicOpts(): SdkOpts {
+  const calls = anthropicCtor.mock.calls as unknown as Array<[SdkOpts]>;
+  return calls.at(-1)?.[0] ?? {};
+}
+
+/** The last options the mocked OpenAI client was constructed with. */
+function lastOpenAiOpts(): SdkOpts {
+  const calls = openaiCtor.mock.calls as unknown as Array<[SdkOpts]>;
+  return calls.at(-1)?.[0] ?? {};
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  agentInstances.length = 0;
+});
 
 describe('apiKeyCredential', () => {
   it('builds an api_key credential from key + baseUrl', () => {
@@ -15,22 +76,22 @@ describe('apiKeyCredential', () => {
 });
 
 describe('ProviderFactory', () => {
-  it('builds an AnthropicProvider for ANTHROPIC', async () => {
+  it('builds an AnthropicProvider for ANTHROPIC (no baseUrl → no pin, no DNS)', async () => {
     const f = new ProviderFactory();
     const p = await f.forResolvedConfig({ provider: AssistProviderENUM.ANTHROPIC, credential: apiKeyCred() });
     expect(p).toBeInstanceOf(AnthropicProvider);
+    // First-party host: no baseUrl → the SDK gets NO custom fetch and NO baseURL, and
+    // we never resolve/pin anything.
+    expect(dns.lookup).not.toHaveBeenCalled();
+    expect(lastAnthropicOpts().fetch).toBeUndefined();
+    expect(lastAnthropicOpts().baseURL).toBeUndefined();
   });
 
-  it('builds an AnthropicProvider for OLLAMA (localhost baseUrl allowed in dev)', async () => {
-    const f = new ProviderFactory();
-    const p = await f.forResolvedConfig({ provider: AssistProviderENUM.OLLAMA, credential: apiKeyCred('http://localhost:11434') });
-    expect(p).toBeInstanceOf(AnthropicProvider);
-  });
-
-  it('builds an OpenAiProvider for OPENAI', async () => {
+  it('builds an OpenAiProvider for OPENAI (no baseUrl → no pin)', async () => {
     const f = new ProviderFactory();
     const p = await f.forResolvedConfig({ provider: AssistProviderENUM.OPENAI, credential: apiKeyCred() });
     expect(p).toBeInstanceOf(OpenAiProvider);
+    expect(lastOpenAiOpts().fetch).toBeUndefined();
   });
 
   it('throws BadRequestException for a not-yet-supported provider (BEDROCK, Phase 3)', async () => {
@@ -44,5 +105,89 @@ describe('ProviderFactory', () => {
     f.setOverrideForTest(fake);
     const p = await f.forResolvedConfig({ provider: AssistProviderENUM.ANTHROPIC, credential: apiKeyCred() });
     expect(p).toBe(fake);
+  });
+});
+
+describe('buildLlmProvider — BYO Ollama baseUrl pinning (SVC-SEC-048)', () => {
+  it('resolves+validates+pins a public BYO baseUrl ONCE and threads a pinned fetch + baseURL into the SDK', async () => {
+    dns.lookup.mockResolvedValueOnce([{ address: '93.184.216.34', family: 4 }]);
+
+    const p = await buildLlmProvider({ provider: AssistProviderENUM.OLLAMA, credential: apiKeyCred('http://ollama.example.com:11434') });
+    expect(p).toBeInstanceOf(AnthropicProvider);
+
+    // Single resolution (the property that closes the rebinding TOCTOU) + exactly one
+    // pinned Agent built from the validated addresses.
+    expect(dns.lookup).toHaveBeenCalledTimes(1);
+    expect(agentInstances).toHaveLength(1);
+
+    // The SDK is constructed WITH the BYO baseURL and a custom pinned `fetch`.
+    expect(lastAnthropicOpts().baseURL).toBe('http://ollama.example.com:11434');
+    expect(typeof lastAnthropicOpts().fetch).toBe('function');
+  });
+
+  it('the injected fetch pins egress to the validated Agent (dispatcher = pinned Agent)', async () => {
+    dns.lookup.mockResolvedValueOnce([{ address: '93.184.216.34', family: 4 }]);
+    await buildLlmProvider({ provider: AssistProviderENUM.OLLAMA, credential: apiKeyCred('http://ollama.example.com:11434') });
+
+    const injectedFetch = lastAnthropicOpts().fetch;
+    expect(injectedFetch).toBeDefined();
+    await injectedFetch?.('http://ollama.example.com:11434/api/foo');
+
+    // Egress went through undici's fetch with the pinned Agent as the dispatcher —
+    // the SDK can never re-resolve to a different (private) IP.
+    expect(undiciFetch).toHaveBeenCalledTimes(1);
+    const [, init] = undiciFetch.mock.calls[0] as unknown as [unknown, { dispatcher?: unknown }];
+    expect(init.dispatcher).toBe(agentInstances[0]);
+  });
+
+  it('rejects a BYO baseUrl that resolves to a blocked IP (169.254.169.254) in a deployed env — never constructs the SDK', async () => {
+    const prev = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      dns.lookup.mockResolvedValueOnce([{ address: '169.254.169.254', family: 4 }]);
+      await expect(buildLlmProvider({ provider: AssistProviderENUM.OLLAMA, credential: apiKeyCred('http://rebind.example.com:11434') })).rejects.toBeInstanceOf(SsrfPolicyError);
+      expect(anthropicCtor).not.toHaveBeenCalled();
+    } finally {
+      process.env.NODE_ENV = prev;
+    }
+  });
+
+  it('rejects a BYO baseUrl in a deployed env when ANY resolved address is blocked (mixed-record rebinding)', async () => {
+    const prev = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      dns.lookup.mockResolvedValueOnce([
+        { address: '93.184.216.34', family: 4 },
+        { address: '169.254.169.254', family: 4 },
+      ]);
+      await expect(buildLlmProvider({ provider: AssistProviderENUM.OLLAMA, credential: apiKeyCred('http://mixed.example.com:11434') })).rejects.toBeInstanceOf(SsrfPolicyError);
+    } finally {
+      process.env.NODE_ENV = prev;
+    }
+  });
+
+  it('preserves the dev/local-Ollama carve-out: localhost still resolves, pins, and builds a working client (NODE_ENV=test)', async () => {
+    // In a non-deployed env allowPrivateTargets is honored: the loopback host is not
+    // rejected, but we STILL resolve once + pin (rebinding stays closed).
+    dns.lookup.mockResolvedValueOnce([{ address: '127.0.0.1', family: 4 }]);
+
+    const p = await buildLlmProvider({ provider: AssistProviderENUM.OLLAMA, credential: apiKeyCred('http://localhost:11434') });
+    expect(p).toBeInstanceOf(AnthropicProvider);
+    expect(agentInstances).toHaveLength(1);
+    expect(lastAnthropicOpts().baseURL).toBe('http://localhost:11434');
+    expect(typeof lastAnthropicOpts().fetch).toBe('function');
+  });
+
+  it('rejects a private/loopback BYO baseUrl in a DEPLOYED env (carve-out inert in prod/staging)', async () => {
+    const prev = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      // Literal loopback IP: rejected without any DNS lookup in a deployed env.
+      await expect(buildLlmProvider({ provider: AssistProviderENUM.OLLAMA, credential: apiKeyCred('http://127.0.0.1:11434') })).rejects.toBeInstanceOf(SsrfPolicyError);
+      expect(anthropicCtor).not.toHaveBeenCalled();
+      expect(dns.lookup).not.toHaveBeenCalled();
+    } finally {
+      process.env.NODE_ENV = prev;
+    }
   });
 });
