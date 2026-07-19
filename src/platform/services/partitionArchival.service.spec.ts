@@ -11,7 +11,14 @@ describe('PartitionArchivalService', () => {
 
   // Fixed "now" so tests are deterministic. Using 2026-05-01 with 6-month retention,
   // cutoff = 2025-11-01. Partitions for 2025-10 and earlier should be archived.
-  const FAKE_NOW = new Date(2026, 4, 1); // May 2026
+  //
+  // SVC-BUG-207 regression guard: `now` is deliberately set to 02:00 (NOT midnight).
+  // The cron fires at 02:00, and the old code kept that 02:00 wall-clock on `cutoff`
+  // while partition dates are local midnight — so the boundary-month partition was
+  // 2h younger than the cutoff and got DROPped one month early. A midnight FAKE_NOW
+  // masked this skew entirely; the 02:00 value makes the boundary-kept assertions
+  // below fail against the buggy cutoff arithmetic.
+  const FAKE_NOW = new Date(2026, 4, 1, 2, 0, 0); // May 1 2026, 02:00 local
 
   beforeEach(async () => {
     mockQueryRunner = {
@@ -129,6 +136,35 @@ describe('PartitionArchivalService', () => {
 
     const dropCalls = mockQueryRunner.query.mock.calls.filter(([sql]) => sql.startsWith('DROP TABLE'));
     expect(dropCalls.length).toBe(0);
+  });
+
+  // ── SVC-BUG-207: boundary month (age === retention) MUST be kept ──────────────
+  // With `now` at 02:00 and 6-month retention, the cutoff is 2025-11-01. The
+  // 2025-11 partition is exactly `retentionMonths` old and must be KEPT. Against
+  // the pre-fix cutoff arithmetic (which retained the 02:00 wall-clock) 2025-11's
+  // local-midnight partDate compared as < cutoff and was DROPped a month early.
+  it('keeps the boundary-month partition whose age equals the retention window (BUG-207)', async () => {
+    const boundaryMonth = 'flow_runs_y2025m11'; // exactly 6 months before May 2026
+    mockPartitionsForAllTables([boundaryMonth]);
+
+    await service.archiveOldPartitions();
+
+    const dropCalls = mockQueryRunner.query.mock.calls.filter(([sql]) => sql.startsWith('DROP TABLE'));
+    expect(dropCalls.length).toBe(0);
+    const detachCalls = mockQueryRunner.query.mock.calls.filter(([sql]) => sql.startsWith('ALTER TABLE'));
+    expect(detachCalls.length).toBe(0);
+  });
+
+  // The month immediately before the boundary IS older than retention and must
+  // still be archived — proves the fix keeps the boundary without over-retaining.
+  it('still archives the month immediately older than the retention boundary (BUG-207)', async () => {
+    const justPastBoundary = 'flow_runs_y2025m10'; // 7 months before May 2026 → drop
+    mockPartitionsForAllTables([justPastBoundary]);
+
+    await service.archiveOldPartitions();
+
+    const dropCalls = mockQueryRunner.query.mock.calls.filter(([sql]) => sql.startsWith('DROP TABLE'));
+    expect(dropCalls.length).toBe(3); // one per parent table
   });
 
   // ── 3. default partitions are skipped ────────────────────────────────────────

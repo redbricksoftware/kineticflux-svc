@@ -35,6 +35,17 @@ export class PartitionArchivalService {
     const won = await this.leaderLock.acquire(LOCK_NAME, LOCK_TTL_MS).catch(() => false);
     if (!won) return;
 
+    // SVC-BUG-207: normalize the cutoff to the FIRST-OF-MONTH at local midnight so
+    // it compares apples-to-apples with `partDate` (also first-of-month midnight).
+    // The old `new Date(); setMonth(m - retention)` kept the 02:00 cron wall-clock,
+    // making the cutoff 2h *younger* than the boundary-month partition — which then
+    // failed `partDate >= cutoff` and was DETACH+DROPped a full month early on every
+    // run (effective retention floor = retentionMonths − 1, irreversible data loss).
+    // Constructing from (year, monthIndex - retention, 1) also handles month
+    // underflow correctly (e.g. monthIndex -2 → November of the prior year).
+    const now = new Date();
+    const cutoff = new Date(now.getFullYear(), now.getMonth() - this.retentionMonths, 1);
+
     const qr = this.dataSource.createQueryRunner();
     await qr.connect();
     try {
@@ -47,9 +58,6 @@ export class PartitionArchivalService {
         `,
           [`"${table}"`],
         )) as Array<{ partition_name: string }>;
-
-        const cutoff = new Date();
-        cutoff.setMonth(cutoff.getMonth() - this.retentionMonths);
 
         for (const row of partitions) {
           const name: string = row.partition_name;
