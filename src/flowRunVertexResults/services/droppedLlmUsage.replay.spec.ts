@@ -32,17 +32,30 @@ describe('DroppedLlmUsageService.replayRejection', () => {
   });
 
   it('404s when the record does not exist', async () => {
-    const { svc } = makeSvc(null);
+    const { svc, emit, recordUsageAdmin } = makeSvc(null);
     await expect(svc.replayRejection('missing')).rejects.toBeInstanceOf(NotFoundException);
+    expect(recordUsageAdmin).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
   });
 
   it('400s when the record is not a TOKEN_SVC_REJECT', async () => {
-    const { svc } = makeSvc({ ...REJECT, source: 'RUNNER_DROP' } as unknown as DroppedLlmUsageRecord);
+    const { svc, emit, recordUsageAdmin } = makeSvc({ ...REJECT, source: 'RUNNER_DROP' } as unknown as DroppedLlmUsageRecord);
     await expect(svc.replayRejection('drop-1')).rejects.toBeInstanceOf(BadRequestException);
+    expect(recordUsageAdmin).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
   });
 
   it('409s when already resolved', async () => {
-    const { svc } = makeSvc({ ...REJECT, resolvedAt: new Date() } as unknown as DroppedLlmUsageRecord);
+    const { svc, emit, recordUsageAdmin } = makeSvc({ ...REJECT, resolvedAt: new Date() } as unknown as DroppedLlmUsageRecord);
     await expect(svc.replayRejection('drop-1')).rejects.toBeInstanceOf(ConflictException);
+    expect(recordUsageAdmin).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it('400s when the record has no stored submission body', async () => {
+    const { svc, emit, recordUsageAdmin } = makeSvc({ ...REJECT, submissionBody: null } as unknown as DroppedLlmUsageRecord);
+    await expect(svc.replayRejection('drop-1')).rejects.toBeInstanceOf(BadRequestException);
+    expect(recordUsageAdmin).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
   });
 });

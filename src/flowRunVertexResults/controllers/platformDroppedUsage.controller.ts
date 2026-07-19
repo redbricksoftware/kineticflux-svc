@@ -5,6 +5,7 @@ import type { DroppedLlmUsageAggregateRowDTO } from '@kineticflux/shared-dto/run
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { AuditPlatformAccess } from '../../platform/decorators/auditPlatformAccess.decorator.js';
 import { PlatformAdminGuard } from '../../platform/guards/platformAdmin.guard.js';
 import { DroppedLlmUsageService } from '../services/droppedLlmUsage.service.js';
 import { DroppedUsageSourceENUM } from '../enums/droppedUsageSource.enum.js';
@@ -47,6 +48,7 @@ export class PlatformDroppedUsageController {
   @ApiResponse({ status: 400, description: 'Record is not a TOKEN_SVC_REJECT / has no body.' })
   @ApiResponse({ status: 404, description: 'Dropped record not found.' })
   @ApiResponse({ status: 409, description: 'Record already resolved.' })
+  @AuditPlatformAccess({ action: 'metering.record_replayed', targetResourceType: 'dropped_llm_usage', targetResourceIdParam: 'id' })
   @HttpCode(200)
   @Post('dropped-usage/:id/replay')
   replay(@Param('id', new ParseUUIDPipe()) id: string): Promise<{ resolved: true; usageEventId: string }> {

@@ -10,6 +10,7 @@ import { Flow, FlowRun, Organization, RunPriorityTierENUM, RunStatusENUM, RunTri
 import type { DroppedLlmUsageWireDTO } from '@kineticflux/shared-dto/runs/runEvent.dto';
 import { ENTITIES } from '../../app.module.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { installMissingOrgFilterGuard } from '../../assist/guards/missing-org-filter.guard.js';
 import { DroppedLlmUsageRecord } from '../entities/droppedLlmUsageRecord.entity.js';
 import { DroppedLlmUsageService } from './droppedLlmUsage.service.js';
@@ -55,7 +56,7 @@ describe('DroppedLlmUsageService — insertMany idempotency (real DB)', () => {
     // Single test DB, no separate read replica here — the same repo instance
     // stands in for both the write and 'read' injection points (matches
     // tier-org-config.service.int-spec.ts's identical convention).
-    svc = new DroppedLlmUsageService(repo, repo, flowRunRepo, new KFEventEmitterV2(new EventEmitter2()));
+    svc = new DroppedLlmUsageService(repo, repo, flowRunRepo, new KFEventEmitterV2(new EventEmitter2()), { recordUsageAdmin: jest.fn() } as unknown as TokenSvcClientService);
 
     // Install the dev-only org-filter guard on the (single) DataSource —
     // exactly what app boot does in dev/CI/staging (src/main.ts). This is
