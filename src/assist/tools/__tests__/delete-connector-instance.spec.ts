@@ -37,6 +37,21 @@ describe('delete_connector_instance', () => {
     expect(deleteConnectorInstanceTool.mcpReadOnly).toBe(false);
   });
 
+  // SEC-147: the destructive delete + provider token revocation must be gated by the
+  // dispatcher's server-enforced confirmation suspend (assist.service.ts's
+  // `consequence === 'confirm'` check), not left as description prose only.
+  it('has consequence confirm', () => {
+    expect(deleteConnectorInstanceTool.consequence).toBe('confirm');
+  });
+
+  it('confirmationSummary returns a non-empty title and a detail naming the instance being deleted', () => {
+    const del = jest.fn();
+    const ctx = buildCtx(del);
+    const summary = deleteConnectorInstanceTool.confirmationSummary?.({ connectorInstanceId: INSTANCE_ID }, ctx);
+    expect(summary?.title).toBeTruthy();
+    expect(summary?.detail).toContain(INSTANCE_ID);
+  });
+
   it('happy path: forwards to service and returns deleted=true', async () => {
     const del = jest.fn().mockResolvedValue(undefined);
     const ctx = buildCtx(del, 'org-xyz', 'user-7');

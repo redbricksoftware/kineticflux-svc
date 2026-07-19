@@ -41,6 +41,14 @@ export const deleteConnectorInstanceTool: AssistToolDefinition<z.infer<typeof In
   mcpReadOnly: false,
   surfaces: ['flow'],
   requiredPermissions: PermissionENUM.CONNECTOR_MANAGE,
+  consequence: 'confirm',
+  // SEC-147: confirmationSummary runs synchronously (no DB access) — like the other
+  // by-id tools (cancel_run/rerun_run/run_flow_by_id) we interpolate the raw id rather
+  // than resolving a display name; the model already knows the name from list_connector_instances.
+  confirmationSummary: (a) => ({
+    title: 'Delete connector instance',
+    detail: `Permanently delete connector instance ${a.connectorInstanceId} and revoke its stored credentials with the provider. This cannot be undone.`,
+  }),
   handler: async (args, ctx) => {
     const svc = ctx.services.connectorInstances as ConnectorInstancesServiceLike;
     try {
