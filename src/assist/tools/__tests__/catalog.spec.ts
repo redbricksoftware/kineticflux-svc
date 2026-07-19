@@ -9,8 +9,14 @@ import type { FlowNode } from '@kineticflux/shared-dto';
 import { AssistToolContext } from '../types.js';
 
 const fakeManifests = [
-  { componentId: 'http.request', displayName: 'HTTP Request', category: 'NETWORK', inputs: [{ name: 'url', type: 'string' }], outputs: [{ name: 'body', type: 'string' }], aiSummary: 'Make HTTP requests' },
-  { componentId: 'slack.send', displayName: 'Slack Send', category: 'CHAT', inputs: [{ name: 'channel', type: 'string' }], outputs: [{ name: 'ts', type: 'string' }] },
+  // NOTE: input/output `type` values below are REAL wire discriminators
+  // (InputTypeENUM.STRING / 'DATA' / 'HANDLE' — see component.dto.ts), not the
+  // free-form placeholders this fixture used pre-SVC-BUG-198. Using the real
+  // discriminators here is load-bearing: list_compatible_outputs now goes
+  // through effectiveAcceptsForNonHandleInput/wireTypeSatisfies
+  // (handle-accepts.ts), which only recognizes canonical InputTypeENUM values.
+  { componentId: 'http.request', displayName: 'HTTP Request', category: 'NETWORK', inputs: [{ name: 'url', type: 'STRING' }], outputs: [{ name: 'body', type: 'DATA', handleType: 'string' }], aiSummary: 'Make HTTP requests' },
+  { componentId: 'slack.send', displayName: 'Slack Send', category: 'CHAT', inputs: [{ name: 'channel', type: 'STRING' }], outputs: [{ name: 'ts', type: 'DATA', handleType: 'string' }] },
   // Typed-I/O dynamic-handle components (Track-3 Task 4): flow_input_trigger exposes
   // one OUTPUT per declared __inputs field; flow_return exposes one INPUT per declared
   // __fields field — neither is a static manifest handle (noHandle config inputs).
@@ -107,9 +113,12 @@ describe('catalog tools', () => {
     await expect(getComponentSchemaTool.handler({ componentId: 'nope' }, buildCtx())).rejects.toThrow();
   });
 
-  it('list_compatible_outputs returns outputs whose type matches the target input', async () => {
-    const r = (await listCompatibleOutputsTool.handler({ componentId: 'slack.send', inputName: 'channel' }, buildCtx())) as { compatibleOutputs: unknown[] };
+  it('list_compatible_outputs returns wire-compatible outputs for a STRING input (SVC-BUG-198 — was 0 before the fix)', async () => {
+    const r = (await listCompatibleOutputsTool.handler({ componentId: 'slack.send', inputName: 'channel' }, buildCtx())) as { compatibleOutputs: Array<{ componentId: string; outputName: string }> };
     expect(r.compatibleOutputs.length).toBeGreaterThan(0);
+    // http.request.body is a DATA output with handleType 'string', which
+    // effectiveAcceptsForNonHandleInput(STRING) declares wirable.
+    expect(r.compatibleOutputs).toEqual(expect.arrayContaining([expect.objectContaining({ componentId: 'http.request', outputName: 'body' })]));
   });
 
   it('get_template_instructions pulls aiUsageNotes from TemplateService', async () => {

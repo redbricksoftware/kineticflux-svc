@@ -1,6 +1,8 @@
 import { z } from 'zod';
-import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, InputTypeENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types.js';
+import { effectiveAcceptsForNonHandleInput, wireTypeSatisfies } from '../../../flows/services/handle-accepts.js';
+import { ManifestForHandleCheck } from '../mutation/handle-compat.js';
 
 const Input = z
   .object({
@@ -32,16 +34,54 @@ export const listCompatibleOutputsTool: AssistToolDefinition<z.infer<typeof Inpu
   // contract) without a no-op async (require-await).
   handler: (args, ctx) =>
     Promise.resolve().then(() => {
-      const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string; inputs: Array<{ name: string; type: string }>; outputs: Array<{ name: string; type: string }> }> }).listManifests();
+      // Reuse the SAME manifest-shape type add_edge's handle-compat check uses
+      // (ManifestForHandleCheck) — not a hand-rolled duplicate — so the two
+      // call sites read `handleType`/`accepts` identically.
+      const manifests = (ctx.services.components as { listManifests: () => ManifestForHandleCheck[] }).listManifests();
       const target = manifests.find((m) => m.componentId === args.componentId);
       if (!target) throw new Error(`unknown componentId: ${args.componentId}`);
       const targetInput = target.inputs.find((i) => i.name === args.inputName);
       if (!targetInput) throw new Error(`unknown inputName: ${args.inputName}`);
+
+      // Effective accepts for the target input — SVC-BUG-198 fix: mirrors
+      // add_edge / the persist validator exactly (handle-compat.ts:83-129,
+      // flowGraph.validator.ts validateEdges), via the SAME canonical helper
+      // (handle-accepts.ts) instead of comparing manifest discriminators.
+      // HANDLE inputs use their declared `accepts`; every other wirable input
+      // type falls back to the shared per-type table. Non-wirable field types
+      // (TABLE / TAB / DATA_MAPPER_CONFIG / JSON_SCHEMA / CONNECTOR_INSTANCE /
+      // SECRET*) resolve to [] and so exclude every output below — matching
+      // add_edge's rejection of edges into them. An input with no manifest
+      // type at all (defensive — never happens on a real manifest) also
+      // resolves to [] since we cannot confidently suggest anything for it.
+      const inputIsHandle = targetInput.type === InputTypeENUM.HANDLE;
+      let accepts: string[];
+      if (inputIsHandle) {
+        const a = targetInput.accepts;
+        accepts = Array.isArray(a) ? [...a] : a !== undefined ? [a] : [];
+      } else if (targetInput.type !== undefined) {
+        accepts = effectiveAcceptsForNonHandleInput(targetInput.type);
+      } else {
+        accepts = [];
+      }
+
       const compatible: Array<{ componentId: string; outputName: string; type: string }> = [];
       for (const m of manifests) {
         for (const o of m.outputs ?? []) {
-          if (o.type === targetInput.type || targetInput.type === 'any') {
-            compatible.push({ componentId: m.componentId, outputName: o.name, type: o.type });
+          // Wire type the output actually carries: HANDLE outputs use their
+          // declared handleType (may be undefined — a HANDLE output with no
+          // handleType never satisfies any accepts list, mirroring the
+          // SVC-BUG-195 unguarded wireTypeSatisfies call in handle-compat.ts);
+          // DATA (and anything else) defaults to 'json' when handleType is
+          // unset, matching handle-compat.ts / flowGraph.validator.ts's
+          // source-type resolution exactly.
+          const sourceType = o.type === 'HANDLE' ? o.handleType : (o.handleType ?? 'json');
+          if (wireTypeSatisfies(sourceType as string, accepts)) {
+            // o.type is technically optional on the shared manifest-shape type
+            // (ManifestOutputForHandle); every real manifest always sets it —
+            // fall back to the resolved wire type defensively so the output
+            // schema's required `type: string` still holds.
+            compatible.push({ componentId: m.componentId, outputName: o.name, type: o.type ?? sourceType ?? 'DATA' });
           }
         }
       }
