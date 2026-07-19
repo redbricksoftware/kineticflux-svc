@@ -1,12 +1,31 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import type { QueryDeepPartialEntity } from 'typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
 import type { DroppedLlmUsageWireDTO } from '@kineticflux/shared-dto/runs/runEvent.dto';
 import type { DroppedLlmUsageRecordDTO, DroppedLlmUsageAggregateRowDTO } from '@kineticflux/shared-dto/runs/droppedLlmUsage.dto';
 import { DroppedLlmUsageRecord } from '../entities/droppedLlmUsageRecord.entity.js';
+import { DroppedUsageSourceENUM } from '../enums/droppedUsageSource.enum.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { withPlatformContext } from '../../platform/helpers/withPlatformContext.js';
+
+export interface DroppedUsageRejectionInput {
+  organizationId: string;
+  flowRunId: string;
+  vertexId: string;
+  /** The rejected usage idempotencyKey — the reject-row dedup key. */
+  idempotencyKey: string;
+  /** 'upstream_catalog_miss' | 'retry_age_out'. */
+  reason: string;
+  /** The exact token-svc admin-usage body that was rejected (replay source of truth). */
+  submissionBody: Record<string, unknown>;
+}
+
+function toInt(v: unknown): number {
+  const n = Number(v ?? 0);
+  return Number.isFinite(n) ? Math.trunc(n) : 0;
+}
 
 @Injectable()
 export class DroppedLlmUsageService {
@@ -48,6 +67,59 @@ export class DroppedLlmUsageService {
     if (inserted > 0) {
       this.logger.warn(`metering-record-dropped org=${organizationId} run=${flowRunId} count=${inserted}`);
       this.events.emit('metering.record_dropped', { organizationId, flowRunId, count: inserted });
+    }
+    return inserted;
+  }
+
+  /**
+   * Persist a durable record for a billing submission token-svc PERMANENTLY
+   * rejected (e.g. an uncatalogued model → 400). Idempotent on the usage
+   * idempotencyKey via the uq_dropped_llm_usage_reject_idem partial index.
+   * Scalar token columns are derived from `submissionBody` so the JSONB stays the
+   * single source of truth for replay. Returns true iff a NEW row was inserted.
+   */
+  async insertRejection(input: DroppedUsageRejectionInput): Promise<boolean> {
+    const b = input.submissionBody;
+    // Entity-typed partial; cast to QueryDeepPartialEntity at the repo boundary
+    // below (TypeORM maps jsonb columns recursively and rejects the bare
+    // Record<string, unknown> field type otherwise) — same pattern as
+    // flowRunVertexResult.service.ts's payloadFields cast.
+    const values: Partial<DroppedLlmUsageRecord> = {
+      organizationId: input.organizationId,
+      flowRunId: input.flowRunId,
+      vertexId: input.vertexId,
+      componentType: null,
+      dropSeq: null,
+      source: DroppedUsageSourceENUM.TOKEN_SVC_REJECT,
+      reason: input.reason,
+      idempotencyKey: input.idempotencyKey,
+      submissionBody: b,
+      inputTokens: toInt(b['inputTokens']),
+      outputTokens: toInt(b['outputTokens']),
+      cacheCreationTokens: toInt(b['cacheWriteTokens']),
+      cacheReadTokens: toInt(b['cacheReadTokens']),
+      durationSec: b['durationSec'] != null ? String(b['durationSec']) : null,
+      characterCount: b['characterCount'] != null ? toInt(b['characterCount']) : null,
+      occurredAt: new Date(String(b['occurredAt'])),
+    };
+    const res = await this.repo
+      .createQueryBuilder()
+      .insert()
+      .into(DroppedLlmUsageRecord)
+      .values(values as QueryDeepPartialEntity<DroppedLlmUsageRecord>)
+      .orIgnore() // ON CONFLICT DO NOTHING on uq_dropped_llm_usage_reject_idem
+      .returning('id')
+      .execute();
+    const inserted = (res.raw as unknown[]).length > 0;
+    if (inserted) {
+      this.logger.warn(`metering-record-rejected org=${input.organizationId} run=${input.flowRunId} reason=${input.reason}`);
+      this.events.emit('metering.record_dropped', {
+        organizationId: input.organizationId,
+        flowRunId: input.flowRunId,
+        source: DroppedUsageSourceENUM.TOKEN_SVC_REJECT,
+        reason: input.reason,
+        count: 1,
+      });
     }
     return inserted;
   }
