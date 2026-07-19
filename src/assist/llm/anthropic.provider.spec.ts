@@ -20,11 +20,13 @@ function fakeStreamClient(events: unknown[]): never {
 describe('AnthropicProvider.streamTurn', () => {
   it('normalizes text + tool_use + usage into LlmStreamEvents (complete tool-call)', async () => {
     const client = fakeStreamClient([
+      { type: 'message_start', message: { usage: { input_tokens: 4, output_tokens: 1, cache_read_input_tokens: 1 } } },
       { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'hel' } },
       { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 't1', name: 'add_node', input: {} } },
       { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{"x":1}' } },
       { type: 'content_block_stop', index: 1 },
-      { type: 'message_stop', usage: { input_tokens: 4, output_tokens: 2, cache_read_input_tokens: 1 } },
+      { type: 'message_delta', usage: { output_tokens: 2 } },
+      { type: 'message_stop' },
     ]);
     const p = new AnthropicProvider(client);
     const events: LlmStreamEvent[] = [];
@@ -38,11 +40,38 @@ describe('AnthropicProvider.streamTurn', () => {
     expect(usage?.usage).toEqual({ inputTokens: 4, outputTokens: 2, cacheReadTokens: 1, cacheCreationTokens: 0, reasoningTokens: 0 });
   });
 
+  it('accumulates usage from message_start (input/cache) + message_delta (output); message_stop carries none', async () => {
+    // Realistic Anthropic streaming order (confirmed against @anthropic-ai/sdk
+    // MessageStream): usage is delivered on message_start (input + cache tokens,
+    // output_tokens=1 placeholder) and finalized on message_delta (real
+    // output_tokens). message_stop carries NO usage. The old provider read
+    // ev.usage off message_stop → always undefined → every streamed turn emitted
+    // a zeroed usage event (SSE meter AND svc billing under-counted).
+    const client = fakeStreamClient([
+      { type: 'message_start', message: { usage: { input_tokens: 1200, output_tokens: 1, cache_creation_input_tokens: 800, cache_read_input_tokens: 15000 } } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'ok' } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 240 } },
+      { type: 'message_stop' },
+    ]);
+    const p = new AnthropicProvider(client);
+    const events: LlmStreamEvent[] = [];
+    for await (const ev of p.streamTurn({ modelId: 'claude-opus-4-8', system: { text: 's', cacheable: true }, messages: [], tools: [], maxOutputTokens: 4096 }, new AbortController().signal)) {
+      events.push(ev);
+    }
+    const usage = events.find((e): e is Extract<LlmStreamEvent, { type: 'usage' }> => e.type === 'usage');
+    expect(usage?.usage).toEqual({ inputTokens: 1200, outputTokens: 240, cacheCreationTokens: 800, cacheReadTokens: 15000, reasoningTokens: 0 });
+    // exactly one usage event, emitted immediately before stop
+    expect(events.filter((e) => e.type === 'usage')).toHaveLength(1);
+    expect(events[events.length - 1]?.type).toBe('stop');
+  });
+
   it('falls back to seed input when no input_json_delta arrives', async () => {
     const client = fakeStreamClient([
       { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 't9', name: 'publish_flow', input: { ready: true } } },
       { type: 'content_block_stop', index: 0 },
-      { type: 'message_stop', usage: { input_tokens: 1, output_tokens: 1 } },
+      { type: 'message_delta', usage: { output_tokens: 1 } },
+      { type: 'message_stop' },
     ]);
     const p = new AnthropicProvider(client);
     const events: LlmStreamEvent[] = [];

@@ -44,6 +44,14 @@ export class AnthropicProvider implements LlmProvider {
     // omit content_block_stop — both handled (seed fallback + end-of-stream flush).
     const pending = new Map<number, { id: string; name: string; seedInput: unknown; partialJson: string; emitted: boolean }>();
 
+    // Usage is delivered on message_start (input + cache tokens; output_tokens is
+    // a placeholder 1) and finalized on message_delta (real output_tokens, plus
+    // any input/cache override). message_stop carries NO usage — the prior code
+    // read ev.usage there, so it was always undefined → a zeroed usage event on
+    // every streamed turn (the SSE cost meter AND svc's own token billing both
+    // under-counted). Accumulate across both events and emit once, before stop.
+    let usageAcc: { input_tokens?: number; output_tokens?: number; cache_creation_input_tokens?: number; cache_read_input_tokens?: number } | undefined;
+
     for await (const ev of stream as AsyncIterable<{ type: string; [k: string]: unknown }>) {
       if (ev.type === 'content_block_delta' && (ev.delta as { type: string }).type === 'text_delta') {
         yield { type: 'text-delta', text: (ev.delta as { text: string }).text };
@@ -62,9 +70,18 @@ export class AnthropicProvider implements LlmProvider {
           slot.emitted = true;
           yield { type: 'tool-call', id: slot.id, name: slot.name, input: this.resolveInput(slot) };
         }
+      } else if (ev.type === 'message_start') {
+        const u = (ev.message as { usage?: typeof usageAcc } | undefined)?.usage;
+        if (u) usageAcc = { ...u };
+      } else if (ev.type === 'message_delta') {
+        const u = ev.usage as typeof usageAcc | undefined;
+        if (u) usageAcc = { ...(usageAcc ?? {}), ...u };
       } else if (ev.type === 'message_stop') {
-        const usage = ev.usage as Parameters<typeof anthropicUsage>[0];
-        if (usage) yield { type: 'usage', usage: anthropicUsage(usage) };
+        // Real Anthropic streams never carry usage on message_stop (it arrives on
+        // message_start + message_delta, above). We still merge it if a proxy or
+        // fixture surfaces it here — the provider stays liberal in what it accepts.
+        const u = ev.usage as typeof usageAcc | undefined;
+        if (u) usageAcc = { ...(usageAcc ?? {}), ...u };
       }
     }
 
@@ -75,6 +92,7 @@ export class AnthropicProvider implements LlmProvider {
       yield { type: 'tool-call', id: slot.id, name: slot.name, input: this.resolveInput(slot) };
     }
 
+    if (usageAcc) yield { type: 'usage', usage: anthropicUsage(usageAcc) };
     yield { type: 'stop' };
   }
 
