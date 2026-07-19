@@ -119,6 +119,25 @@ function buildStripeInstance(overrides: Partial<ConnectorInstance> = {}): Connec
   } as ConnectorInstance;
 }
 
+function buildDatadogInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+  // SVC-BUG-319: datadog is a multi-field API_KEY vendor — `site` is non-secret
+  // metadata, `apiKey`+`appKey` are Vault secrets. The schema-driven generic arm
+  // must return ALL THREE (the old `{ apiKey }`-only arm dropped site+appKey).
+  return {
+    connectorInstanceId: INSTANCE_ID,
+    organizationId: ORG_ID,
+    connectorId: 'dddddddd-dddd-dddd-dddd-dddddddddddd',
+    name: 'Prod Datadog',
+    secretRefId: SECRET_REF_ID,
+    enabled: true,
+    lastUsedAt: null,
+    metadata: { site: 'us5.datadoghq.com' },
+    connector: connectorStub('datadog', ConnectorAuthTypeENUM.API_KEY),
+    standardFields: EMPTY_STANDARD_FIELDS,
+    ...overrides,
+  } as ConnectorInstance;
+}
+
 function buildAdpInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
   // Post-Task-3 (schema-driven `splitCredsByClassification`): `clientId`
   // (CredentialFieldType='text') lives on `instance.metadata` alongside
@@ -725,6 +744,27 @@ describe('ConnectorInstanceInternalService', () => {
     it('throws BadRequestException when vendor API_KEY vault secret apiKey is not a string', async () => {
       const instance = buildStripeInstance();
       const vaultValue = JSON.stringify({ apiKey: 12345 });
+      const { svc } = build({ instance, vaultValue });
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('returns ALL fields for a multi-field API_KEY vendor (datadog site+apiKey+appKey) — SVC-BUG-319', async () => {
+      // Uses the REAL ConnectorRegistryService (built in `build()`), so this
+      // exercises the true schema-driven merge end-to-end: non-secret `site` from
+      // instance.metadata + `apiKey`/`appKey` from the Vault payload.
+      const instance = buildDatadogInstance();
+      const vaultValue = JSON.stringify({ apiKey: 'dd-api-key', appKey: 'dd-app-key' });
+      const { svc } = build({ instance, vaultValue });
+
+      const result = await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(result.authType).toBe('API_KEY');
+      expect(result.creds).toEqual({ site: 'us5.datadoghq.com', apiKey: 'dd-api-key', appKey: 'dd-app-key' });
+    });
+
+    it('throws BadRequestException when a multi-field API_KEY vendor is missing a required secret field (datadog appKey)', async () => {
+      const instance = buildDatadogInstance();
+      const vaultValue = JSON.stringify({ apiKey: 'dd-api-key' });
       const { svc } = build({ instance, vaultValue });
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
     });

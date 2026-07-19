@@ -62,15 +62,19 @@ class ResolvedSftpCredentialsResponse implements ResolvedSftpCredentials {
 class ResolvedCredentialsEnvelopeResponse {
   @ApiProperty({
     description: 'Discriminator. Runner-side dispatcher branches on this to pick the cred parser.',
-    enum: ['S3_ACCESS_KEY', 'SFTP'],
+    enum: ['S3_ACCESS_KEY', 'SFTP', 'API_KEY'],
   })
   authType!: ResolvedConnectorCredentialsEnvelope['authType'];
 
   @ApiProperty({
-    description: 'Credential payload — shape depends on `authType`.',
-    oneOf: [{ $ref: getSchemaPath(ResolvedS3CredentialsResponse) }, { $ref: getSchemaPath(ResolvedSftpCredentialsResponse) }],
+    description:
+      'Credential payload — shape depends on `authType`. For the generic `API_KEY` authType this is an ' +
+      "arbitrary-keyed record of the vendor's schema-declared credential fields (SVC-BUG-319: schema-driven, " +
+      'not a fixed `{ apiKey }`). The response is a plain object and is NOT class-validated, so an arbitrary ' +
+      '`creds` shape is returned verbatim to the runner.',
+    oneOf: [{ $ref: getSchemaPath(ResolvedS3CredentialsResponse) }, { $ref: getSchemaPath(ResolvedSftpCredentialsResponse) }, { type: 'object', additionalProperties: true }],
   })
-  creds!: ResolvedS3Credentials | ResolvedSftpCredentials;
+  creds!: ResolvedS3Credentials | ResolvedSftpCredentials | Record<string, unknown>;
 }
 
 /**

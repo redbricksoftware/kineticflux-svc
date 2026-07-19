@@ -78,10 +78,16 @@ export type ResolvedConnectorCredentialsEnvelope =
   | { authType: ConnectorAuthTypeENUM.BOT_TOKEN; creds: ResolvedSlackCredentials }
   // No MTLS_OAUTH2 (ADP) member: ADP creds never materialise into a
   // runner-facing envelope — they're used only by AdpProxyService over mTLS.
-  // Phase 6+: vendor-arm API_KEY for Stripe / HubSpot / Pipedrive / Calendly.
+  // Generic API_KEY arm (Stripe / HubSpot / Datadog / BambooHR / ServiceNow / …).
   // The generic_http arm below also uses API_KEY but is disambiguated by its
-  // explicit `vendor: 'generic_http'` discriminator. Vendor-arm API_KEY is
-  // the dispatch target whenever connector.vendor !== 'generic_http'.
+  // explicit `vendor: 'generic_http'` discriminator. The generic arm is the
+  // dispatch target whenever connector.vendor !== 'generic_http' and no dedicated
+  // vendor arm exists.
+  //
+  // SVC-BUG-319: `ResolvedApiKeyCredentials` is now `Record<string, unknown>` —
+  // a SCHEMA-DRIVEN, arbitrary-keyed record of the vendor's credential fields
+  // (was `{ apiKey }`, which dropped every other field of a multi-field vendor).
+  // The runner's pass-through resolver forwards `creds` verbatim.
   | { authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedApiKeyCredentials }
   // Jobvite: two-field API_KEY (apiKey + apiSecret) — both password-typed,
   // both stored in Vault. Vendor-specific arm intercepts before the generic
