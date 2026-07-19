@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { CreateMembershipDTO, Organization, PermissionENUM, Role, RoleENUM, RoleMembership, UpdateMembershipDTO, User } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
@@ -95,6 +95,8 @@ function toMembershipResponse(m: RoleMembership): OrgMembershipResponse {
 
 @Injectable()
 export class MembershipService {
+  private readonly logger = new Logger(MembershipService.name);
+
   constructor(
     @InjectRepository(RoleMembership)
     private readonly membershipRepo: Repository<RoleMembership>,
@@ -266,6 +268,14 @@ export class MembershipService {
    * ONLY live at the membership layer.
    *
    * Decision:
+   *  - The target role's `rolePermissions` relation loads EMPTY/absent (zero
+   *    permissions total, not merely zero forbidden ones) → REJECT, fail CLOSED.
+   *    Every seeded role carries >= 1 permission (e.g. ORGANIZATION_READ), so an
+   *    empty relation is a load failure / seeding-race anomaly, never a
+   *    legitimate "this role has no permissions" state. Treating it as "no
+   *    forbidden perms found, so allow" would let the guard silently pass
+   *    through whenever the eager-load didn't come back — the exact
+   *    defense-in-depth gap this branch closes (review SVC-SEC-002 item #5).
    *  - The target role confers NO vault authority (MEMBER/VIEWER/OPERATOR) → allow.
    *  - The caller holds GENUINE org-scoped MEMBERSHIP_MANAGE of THIS org (a real
    *    ADMIN/OWNER adding a teammate) → allow — their authority is org-scoped, not
@@ -274,7 +284,17 @@ export class MembershipService {
    *    Forbidden (never a silent no-op) and emit a privileged-security audit row.
    */
   private async assertMayGrantPrivilegedRole(organizationId: string, actorUserId: string, role: Role, targetUserId: string, operation: 'create' | 'update', roleMembershipId: string | null): Promise<void> {
-    const conferredForbidden = [...rolePermissionEnums(role)].filter((p) => PLATFORM_DERIVED_FORBIDDEN_PERMISSIONS.has(p));
+    const allConferred = rolePermissionEnums(role);
+    if (allConferred.size === 0) {
+      // Fail CLOSED: cannot verify what this role confers, so we cannot verify it
+      // does NOT confer vault authority. Reject unconditionally — do not fall
+      // through to the genuine-org-admin check below, since that check itself
+      // trusts a `rolePermissions` relation that may be equally unreliable here.
+      await this.emitGrantBlocked(organizationId, actorUserId, targetUserId, role.roleENUM ?? null, operation, [], roleMembershipId, 'empty_role_permissions_relation');
+      throw new ForbiddenException(`Role ${role.roleENUM ?? role.roleId} loaded with an empty or absent rolePermissions relation — cannot verify role permissions, so the grant is rejected (SVC-SEC-002 fail-closed).`);
+    }
+
+    const conferredForbidden = [...allConferred].filter((p) => PLATFORM_DERIVED_FORBIDDEN_PERMISSIONS.has(p));
     if (conferredForbidden.length === 0) return; // non-vault role — always assignable.
 
     if (await this.hasGenuineOrgScopedMembershipManage(actorUserId, organizationId)) return; // real org ADMIN/OWNER.
@@ -307,7 +327,16 @@ export class MembershipService {
    * MutationAuditConsumer writes a PlatformAuditLog row (WS-4a audit shape).
    * Best-effort: an audit failure must never suppress the Forbidden block.
    */
-  private async emitGrantBlocked(organizationId: string, actorUserId: string, targetUserId: string, attemptedRoleENUM: RoleENUM | null, operation: 'create' | 'update', blockedPermissions: PermissionENUM[], roleMembershipId: string | null): Promise<void> {
+  private async emitGrantBlocked(
+    organizationId: string,
+    actorUserId: string,
+    targetUserId: string,
+    attemptedRoleENUM: RoleENUM | null,
+    operation: 'create' | 'update',
+    blockedPermissions: PermissionENUM[],
+    roleMembershipId: string | null,
+    reason: string = 'platform_derived_cross_org_vault_role',
+  ): Promise<void> {
     try {
       await this.events.sendMessage('membership.grant_blocked', {
         organizationId,
@@ -317,11 +346,16 @@ export class MembershipService {
         operation,
         blockedPermissions,
         roleMembershipId,
-        reason: 'platform_derived_cross_org_vault_role',
+        reason,
       });
-    } catch {
+    } catch (err) {
       // Swallow — the ForbiddenException is the security-critical outcome; a lost
-      // audit row must not turn the block into a throw-before-emit no-op.
+      // audit row must not turn the block into a throw-before-emit no-op. Still
+      // log so the lost audit row is visible to an operator (review SVC-SEC-002
+      // minor nit — a silent catch{} hid this from every log aggregator).
+      this.logger.warn(
+        `membership.grant_blocked audit emit failed (audit row lost): organizationId=${organizationId} actorUserId=${actorUserId} targetUserId=${targetUserId} operation=${operation} reason=${reason} err=${err instanceof Error ? err.message : String(err)}`,
+      );
     }
   }
 

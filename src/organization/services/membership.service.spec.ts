@@ -73,13 +73,17 @@ describe('MembershipService', () => {
     } as Organization,
   ];
   const users: User[] = [{ userId: 'u1', emailOrUserName: 'a@b', name: 'A' } as User];
+  // rolePermissions populated (a single non-forbidden perm) so these general
+  // CRUD-path fixtures reflect a genuinely-seeded role and aren't rejected by
+  // the SVC-SEC-002 fail-closed empty-relation guard (assertMayGrantPrivilegedRole).
   const roles: Role[] = [
-    { roleId: 'r-member', roleENUM: RoleENUM.MEMBER, name: 'Member' } as Role,
+    { roleId: 'r-member', roleENUM: RoleENUM.MEMBER, name: 'Member', rolePermissions: [{ permission: { permissionENUM: PermissionENUM.FLOW_READ } }] } as unknown as Role,
     {
       roleId: 'r-platform',
       roleENUM: RoleENUM.PLATFORM_ADMIN,
       name: 'Platform Admin',
-    } as Role,
+      rolePermissions: [{ permission: { permissionENUM: PermissionENUM.FLOW_READ } }],
+    } as unknown as Role,
   ];
 
   function build(memberships: RoleMembership[] = []) {
@@ -446,5 +450,87 @@ describe('MembershipService — SVC-SEC-002 cross-org vault-role guard', () => {
     await sut.update(ORG, 'm-victim', { roleENUM: RoleENUM.MEMBER }, 'p-admin');
     expect(membershipRepo.update).toHaveBeenCalled();
     expect(events.sendMessage).not.toHaveBeenCalledWith('membership.grant_blocked', expect.anything());
+  });
+
+  // ── FAIL-CLOSED direction (empty/absent rolePermissions relation) ───────────
+  // Review SVC-SEC-002 item #5: `conferredForbidden.length === 0` also matches an
+  // anomalous empty/absent relation (load failure / seeding race), not just a
+  // role that legitimately carries no forbidden perms. Every seeded role carries
+  // >= 1 permission, so an empty relation must REJECT, never pass through.
+
+  it('create: REJECTS when the target role loads with an EMPTY rolePermissions relation, even for a platform-derived caller', async () => {
+    const emptyRole = roleWith('r-empty', RoleENUM.ADMIN, []); // rolePermissions: []
+    const roleReadRepoRows = [emptyRole, ...allRoles]; // emptyRole first: repoStub.findOne returns the FIRST where-match, and it shares roleENUM=ADMIN with the real adminRole fixture
+    const membershipRepo = repoStub<RoleMembership>([]);
+    const membershipReadRepo = repoStub<RoleMembership>([platformMembership]);
+    const orgReadRepo = repoStub<Organization>([{ organizationId: ORG, name: 'A', slug: 'a', isActive: true } as Organization]);
+    const userRepo = repoStub<User>([...users]);
+    const userReadRepo = repoStub<User>([...users]);
+    const roleReadRepo = repoStub<Role>(roleReadRepoRows);
+    const events = { sendMessage: jest.fn(() => Promise.resolve()), emit: jest.fn(() => true) };
+    const sut = new MembershipService(asRepo(membershipRepo), asRepo(membershipReadRepo), asRepo(orgReadRepo), asRepo(userRepo), asRepo(userReadRepo), asRepo(roleReadRepo), events as unknown as KFEventEmitterV2);
+
+    await expect(sut.create(ORG, { userId: 'u-target', roleENUM: RoleENUM.ADMIN }, 'p-admin')).rejects.toBeInstanceOf(ForbiddenException);
+    expect(membershipRepo.save).not.toHaveBeenCalled();
+    expect(events.sendMessage).toHaveBeenCalledWith(
+      'membership.grant_blocked',
+      expect.objectContaining({
+        organizationId: ORG,
+        actorUserId: 'p-admin',
+        targetUserId: 'u-target',
+        attemptedRoleENUM: RoleENUM.ADMIN,
+        operation: 'create',
+        blockedPermissions: [],
+        reason: 'empty_role_permissions_relation',
+      }),
+    );
+    expect(events.sendMessage).not.toHaveBeenCalledWith('membership.created', expect.anything());
+  });
+
+  it('create: REJECTS an empty-relation role even for a GENUINE org ADMIN (fail-closed is unconditional, not just platform-derived)', async () => {
+    const emptyRole = roleWith('r-empty', RoleENUM.ADMIN, []);
+    const roleReadRepoRows = [emptyRole, ...allRoles]; // emptyRole first: repoStub.findOne returns the FIRST where-match, and it shares roleENUM=ADMIN with the real adminRole fixture
+    const { sut, membershipRepo, events } = (() => {
+      const membershipRepo = repoStub<RoleMembership>([]);
+      const membershipReadRepo = repoStub<RoleMembership>([genuineAdminMembership]);
+      const orgReadRepo = repoStub<Organization>([{ organizationId: ORG, name: 'A', slug: 'a', isActive: true } as Organization]);
+      const userRepo = repoStub<User>([...users]);
+      const userReadRepo = repoStub<User>([...users]);
+      const roleReadRepo = repoStub<Role>(roleReadRepoRows);
+      const events = { sendMessage: jest.fn(() => Promise.resolve()), emit: jest.fn(() => true) };
+      const sut = new MembershipService(asRepo(membershipRepo), asRepo(membershipReadRepo), asRepo(orgReadRepo), asRepo(userRepo), asRepo(userReadRepo), asRepo(roleReadRepo), events as unknown as KFEventEmitterV2);
+      return { sut, membershipRepo, events };
+    })();
+
+    await expect(sut.create(ORG, { userId: 'u-target', roleENUM: RoleENUM.ADMIN }, 'org-admin')).rejects.toBeInstanceOf(ForbiddenException);
+    expect(membershipRepo.save).not.toHaveBeenCalled();
+    expect(events.sendMessage).toHaveBeenCalledWith('membership.grant_blocked', expect.objectContaining({ reason: 'empty_role_permissions_relation' }));
+  });
+
+  it('create: a role with a legitimately non-empty relation and no forbidden perms (MEMBER) still ALLOWS (not over-blocked by the fail-closed branch)', async () => {
+    const { sut, membershipRepo, events } = buildSec([platformMembership]);
+    const saved = await sut.create(ORG, { userId: 'u-target', roleENUM: RoleENUM.MEMBER }, 'p-admin');
+    expect(saved.roleId).toBe('r-member');
+    expect(membershipRepo.save).toHaveBeenCalledTimes(1);
+    expect(events.sendMessage).not.toHaveBeenCalledWith('membership.grant_blocked', expect.anything());
+  });
+
+  it('a lost audit emit on the empty-relation path is logged via logger.warn (not silently swallowed)', async () => {
+    const emptyRole = roleWith('r-empty', RoleENUM.ADMIN, []);
+    const roleReadRepoRows = [emptyRole, ...allRoles]; // emptyRole first: repoStub.findOne returns the FIRST where-match, and it shares roleENUM=ADMIN with the real adminRole fixture
+    const membershipRepo = repoStub<RoleMembership>([]);
+    const membershipReadRepo = repoStub<RoleMembership>([platformMembership]);
+    const orgReadRepo = repoStub<Organization>([{ organizationId: ORG, name: 'A', slug: 'a', isActive: true } as Organization]);
+    const userRepo = repoStub<User>([...users]);
+    const userReadRepo = repoStub<User>([...users]);
+    const roleReadRepo = repoStub<Role>(roleReadRepoRows);
+    const events = { sendMessage: jest.fn(() => Promise.reject(new Error('emitter down'))), emit: jest.fn(() => true) };
+    const sut = new MembershipService(asRepo(membershipRepo), asRepo(membershipReadRepo), asRepo(orgReadRepo), asRepo(userRepo), asRepo(userReadRepo), asRepo(roleReadRepo), events as unknown as KFEventEmitterV2);
+    const warnSpy = jest.spyOn((sut as unknown as { logger: { warn: (...a: unknown[]) => void } }).logger, 'warn').mockImplementation(() => undefined);
+
+    await expect(sut.create(ORG, { userId: 'u-target', roleENUM: RoleENUM.ADMIN }, 'p-admin')).rejects.toBeInstanceOf(ForbiddenException);
+    expect(membershipRepo.save).not.toHaveBeenCalled();
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0][0] as string).toContain('membership.grant_blocked audit emit failed');
   });
 });
