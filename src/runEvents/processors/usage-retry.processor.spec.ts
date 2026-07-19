@@ -1,6 +1,8 @@
+import { BadRequestException, InternalServerErrorException } from '@nestjs/common';
 import type { Job } from 'bullmq';
 import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import type { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
+import type { DroppedLlmUsageService } from '../../flowRunVertexResults/services/droppedLlmUsage.service.js';
 import { UsageRetryProcessor, type UsageRetryJobData } from './usage-retry.processor.js';
 
 jest.mock('@opentelemetry/api', () => ({
@@ -27,6 +29,10 @@ function makeVertexResultSvc() {
   };
 }
 
+function makeDroppedUsage() {
+  return { insertRejection: jest.fn().mockResolvedValue(true) };
+}
+
 function makeJob(data: UsageRetryJobData) {
   return { data } as unknown as Job<UsageRetryJobData>;
 }
@@ -35,7 +41,12 @@ describe('UsageRetryProcessor', () => {
   it('re-POSTs LLM usage and updates usageEventId on success', async () => {
     const tokenSvc = makeTokenSvc();
     const vertexResultSvc = makeVertexResultSvc();
-    const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService);
+    const droppedUsage = makeDroppedUsage();
+    const processor = new UsageRetryProcessor(
+      tokenSvc as unknown as TokenSvcClientService,
+      vertexResultSvc as unknown as FlowRunVertexResultService,
+      droppedUsage as unknown as DroppedLlmUsageService,
+    );
 
     const job = makeJob({
       type: 'llm',
@@ -71,7 +82,12 @@ describe('UsageRetryProcessor', () => {
   it('warns (no secret) and skips backfill when an LLM retry job has eventSeq undefined', async () => {
     const tokenSvc = makeTokenSvc();
     const vertexResultSvc = makeVertexResultSvc();
-    const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService);
+    const droppedUsage = makeDroppedUsage();
+    const processor = new UsageRetryProcessor(
+      tokenSvc as unknown as TokenSvcClientService,
+      vertexResultSvc as unknown as FlowRunVertexResultService,
+      droppedUsage as unknown as DroppedLlmUsageService,
+    );
     const warnSpy = jest.spyOn((processor as unknown as { logger: { warn: (msg: string, meta?: unknown) => void } }).logger, 'warn');
 
     const job = makeJob({
@@ -107,7 +123,12 @@ describe('UsageRetryProcessor', () => {
   it('re-POSTs connector usage without updating usageEventId', async () => {
     const tokenSvc = makeTokenSvc();
     const vertexResultSvc = makeVertexResultSvc();
-    const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService);
+    const droppedUsage = makeDroppedUsage();
+    const processor = new UsageRetryProcessor(
+      tokenSvc as unknown as TokenSvcClientService,
+      vertexResultSvc as unknown as FlowRunVertexResultService,
+      droppedUsage as unknown as DroppedLlmUsageService,
+    );
 
     const job = makeJob({
       type: 'connector',
@@ -131,5 +152,39 @@ describe('UsageRetryProcessor', () => {
 
     expect(tokenSvc.recordConnectorUsageAdmin).toHaveBeenCalledWith(expect.objectContaining({ connectorSlug: 'github' }));
     expect(vertexResultSvc.setUsageEventId).not.toHaveBeenCalled();
+  });
+
+  it('on permanent token-svc 4xx, persists a reject record and COMPLETES the job (no throw → no retry)', async () => {
+    const tokenSvc = makeTokenSvc();
+    tokenSvc.recordUsageAdmin.mockRejectedValue(new BadRequestException('Unknown model'));
+    const vertexResultSvc = makeVertexResultSvc();
+    const droppedUsage = makeDroppedUsage();
+    const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService);
+
+    const job = makeJob({
+      type: 'llm',
+      orgId: 'org-1',
+      body: { orgId: 'org-1', name: 'flow-run:v1', occurredAt: '2026-05-24T00:00:00Z', llm: 'openai', model: 'gpt-uncatalogued', inputTokens: '100', outputTokens: '50', cacheWriteTokens: '0', cacheReadTokens: '0', idempotencyKey: 'run-1:v1:170000000000000123' },
+      flowRunId: 'run-1',
+      vertexId: 'v1',
+      eventSeq: '170000000000000123',
+    });
+
+    await expect(processor.process(job)).resolves.toBeUndefined(); // completes — no throw
+    expect(droppedUsage.insertRejection).toHaveBeenCalledWith(expect.objectContaining({ flowRunId: 'run-1', vertexId: 'v1', idempotencyKey: 'run-1:v1:170000000000000123', reason: 'upstream_catalog_miss' }));
+    expect(vertexResultSvc.setUsageEventId).not.toHaveBeenCalled();
+  });
+
+  it('on transient token-svc 5xx, rethrows so BullMQ retries and does NOT persist a reject record', async () => {
+    const tokenSvc = makeTokenSvc();
+    tokenSvc.recordUsageAdmin.mockRejectedValue(new InternalServerErrorException());
+    const vertexResultSvc = makeVertexResultSvc();
+    const droppedUsage = makeDroppedUsage();
+    const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService);
+
+    const job = makeJob({ type: 'llm', orgId: 'org-1', body: { orgId: 'org-1', name: 'flow-run:v1', occurredAt: '2026-05-24T00:00:00Z', llm: 'anthropic', model: 'claude-sonnet-4-6', inputTokens: '100', outputTokens: '50', cacheWriteTokens: '0', cacheReadTokens: '0', idempotencyKey: 'run-1:v1:170000000000000123' }, flowRunId: 'run-1', vertexId: 'v1', eventSeq: '170000000000000123' });
+
+    await expect(processor.process(job)).rejects.toThrow();
+    expect(droppedUsage.insertRejection).not.toHaveBeenCalled();
   });
 });

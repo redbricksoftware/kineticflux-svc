@@ -5,6 +5,8 @@ import * as opentelemetry from '@opentelemetry/api';
 import type { Counter } from '@opentelemetry/api';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
+import { isPermanentTokenSvcError } from '../../token-svc/tokenSvcErrorClass.js';
+import { DroppedLlmUsageService } from '../../flowRunVertexResults/services/droppedLlmUsage.service.js';
 
 export interface UsageRetryJobData {
   type: 'llm' | 'connector';
@@ -36,6 +38,7 @@ export class UsageRetryProcessor extends WorkerHost {
   constructor(
     private readonly tokenSvc: TokenSvcClientService,
     private readonly vertexResultSvc: FlowRunVertexResultService,
+    private readonly droppedUsage: DroppedLlmUsageService,
   ) {
     super();
     const meter = opentelemetry.metrics.getMeter('kineticflux-svc');
@@ -46,7 +49,31 @@ export class UsageRetryProcessor extends WorkerHost {
     const { type, body, orgId, flowRunId, vertexId, eventSeq } = job.data;
 
     if (type === 'llm') {
-      const resp = await this.tokenSvc.recordUsageAdmin(body as never);
+      let resp: Awaited<ReturnType<typeof this.tokenSvc.recordUsageAdmin>>;
+      try {
+        resp = await this.tokenSvc.recordUsageAdmin(body as never);
+      } catch (err) {
+        if (isPermanentTokenSvcError(err)) {
+          // Permanent rejection during retry: stop burning attempts, persist a
+          // durable reject record, and COMPLETE the job (ROULETTE-2B b/d). The
+          // idempotencyKey on the body is the reject dedup key. insertRejection
+          // is NOT caught here — if persisting the reject record itself fails,
+          // the job must fail (rethrow) so BullMQ's attempt machinery keeps the
+          // record alive for a later retry, mirroring runEventsConsumer's
+          // ingress-a swallow (safe there because the row stays re-sweepable).
+          this.meteringFailuresCounter.add(1, { reason: 'upstream_rejected', type: 'llm', org_id: orgId });
+          await this.droppedUsage.insertRejection({
+            organizationId: orgId,
+            flowRunId,
+            vertexId,
+            idempotencyKey: String(body['idempotencyKey'] ?? `${flowRunId}:${vertexId}:${eventSeq ?? ''}`),
+            reason: 'upstream_catalog_miss',
+            submissionBody: body,
+          });
+          return;
+        }
+        throw err; // transient → let BullMQ retry
+      }
       if (resp.id && eventSeq !== undefined) {
         // Pass orgId so the backfill UPDATE is org-scoped at the DB layer (the
         // raw QueryBuilder bypasses the dev-only org-filter guard). eventSeq is a
