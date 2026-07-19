@@ -2616,6 +2616,55 @@ describe('OrgVaultService', () => {
       // lock is held across the whole migration, not released synchronously in migrate().
       expect(unlockIdx).toBeGreaterThan(lockIdx);
     });
+
+    // -----------------------------------------------------------------------
+    // 9. SVC-BUG-312 lock-leak regression — the migration task's FIRST await
+    //    (secretRefRead.find) rejecting (read-replica failover / pool
+    //    exhaustion / transient DB error) MUST still release the TRANSFERRED
+    //    exclusive lock. Pre-fix, find() + the migration.started publish lived
+    //    OUTSIDE runMigrationTask's try, so a reject there escaped BEFORE the
+    //    try → the finally never ran → pg_advisory_lock leaked permanently,
+    //    deadlocking every subsequent rotation/migration/Phase-2 write org-wide
+    //    (409 ROTATION_IN_PROGRESS). find() now lives INSIDE the try, so the
+    //    finally always releases the lock (and zeroes kDerived).
+    // RED-PROOF: this test FAILS against the pre-fix code (no pg_advisory_unlock,
+    // no migration.failed) and PASSES after the reorder.
+    // -----------------------------------------------------------------------
+    it('releases the transferred exclusive lock when the background task first await (secretRefRead.find) rejects', async () => {
+      const orgVault = h.seedActiveOrg(ORG_ID);
+      h.kDerivedCache.setCurrent(ORG_ID, {
+        kDerived: Buffer.alloc(32, 0x42),
+        kekVersion: orgVault.kekVersion,
+        populatedAt: new Date(),
+        populatedBy: 'initialize',
+      });
+
+      // The migration task's first await rejects — simulate a read-replica
+      // failover / connection-pool exhaustion / transient DB error.
+      h.repos.secretRefRead.find.mockRejectedValue(new Error('read replica failover'));
+
+      // migrate() still returns 202 immediately (the task is fire-and-forget).
+      const result = await h.service.migrate(ORG_ID, USER_ID);
+      expect(typeof result.operationId).toBe('string');
+
+      // Flush the microtask queue so runMigrationTask runs, its first await
+      // rejects, and its finally executes the async lock release.
+      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setImmediate(resolve));
+
+      const queryCalls = h.dataSource.query.mock.calls as Array<[string]>;
+      // The lock WAS acquired (migrate ran the probe) ...
+      expect(queryCalls.some(([sql]) => sql.includes('pg_try_advisory_lock'))).toBe(true);
+      // ... and — the regression assertion — it was RELEASED despite the reject.
+      // Pre-fix (find() outside the task's try) the finally never ran → NO unlock
+      // → this expectation FAILS and the lock leaks permanently.
+      expect(queryCalls.some(([sql]) => sql.includes('pg_advisory_unlock'))).toBe(true);
+
+      // The reject was funneled through the task's try/catch (not an escape before
+      // it): migration.failed is published, proving the finally path executed.
+      const failedCall = h.vaultEventBus.publish.mock.calls.find(([, event]) => event === 'migration.failed');
+      expect(failedCall).toBeDefined();
+    });
   });
 
   // -------------------------------------------------------------------------

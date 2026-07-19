@@ -1629,19 +1629,31 @@ export class OrgVaultService {
   private async runMigrationTask(orgId: string, orgVault: OrganizationVault, kDerived: Buffer, userId: string, operationId: string, lock: ExclusiveRotationLockHandle): Promise<void> {
     const startedAt = Date.now();
 
-    // Step 1 — Load all PHASE1 refs for this org.
-    const refs = await this.secretRefRead.find({
-      where: { organizationId: orgId, migrationState: SecretRefMigrationStateENUM.PHASE1 },
-    });
-
-    const total = refs.length;
+    // Accumulators declared before the try so the catch/finally and the
+    // completed/failed event payloads can reference them (parity with
+    // runRotationTask). CRITICAL (SVC-BUG-312 lock-leak fix): the first await
+    // (secretRefRead.find) and the migration.started publish MUST live INSIDE
+    // the try so that ANY throw on those lines — replica failover, pool
+    // exhaustion, a transient DB error, or an event-bus failure — still reaches
+    // the finally and releases the TRANSFERRED exclusive lock (+ zeroes
+    // kDerived). If they ran before the try the lock would leak permanently,
+    // deadlocking every subsequent rotation, migration, and Phase-2 secret
+    // write org-wide (409 ROTATION_IN_PROGRESS).
+    let total = 0;
     let migratedCount = 0;
     let failedCount = 0;
 
-    // Step 2 — Publish migration.started.
-    this.vaultEventBus.publish(orgId, 'migration.started', { operationId, total });
-
     try {
+      // Step 1 — Load all PHASE1 refs for this org.
+      const refs = await this.secretRefRead.find({
+        where: { organizationId: orgId, migrationState: SecretRefMigrationStateENUM.PHASE1 },
+      });
+
+      total = refs.length;
+
+      // Step 2 — Publish migration.started.
+      this.vaultEventBus.publish(orgId, 'migration.started', { operationId, total });
+
       // Step 3 — Process in batches of 10 (parallel within each batch).
       for (const batch of this.chunks(refs, 10)) {
         await Promise.all(
