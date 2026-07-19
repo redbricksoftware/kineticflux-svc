@@ -14,6 +14,7 @@ describe('PlatformDroppedUsageController', () => {
     organizationId: 'org-1',
     flowId: 'flow-1',
     componentType: 'anthropic.chat',
+    source: 'RUNNER_DROP',
     droppedCount: 3,
     totalInputTokens: 100,
     totalOutputTokens: 50,
@@ -27,7 +28,7 @@ describe('PlatformDroppedUsageController', () => {
 
     const result = await ctrl.aggregate('2026-07-01T00:00:00.000Z', '2026-07-08T00:00:00.000Z', 'org-1');
 
-    expect(aggregate).toHaveBeenCalledWith(new Date('2026-07-01T00:00:00.000Z'), new Date('2026-07-08T00:00:00.000Z'), 'org-1');
+    expect(aggregate).toHaveBeenCalledWith(new Date('2026-07-01T00:00:00.000Z'), new Date('2026-07-08T00:00:00.000Z'), 'org-1', undefined);
     expect(result).toEqual([row]);
   });
 
@@ -37,7 +38,7 @@ describe('PlatformDroppedUsageController', () => {
 
     await ctrl.aggregate('2026-07-01T00:00:00.000Z', '2026-07-08T00:00:00.000Z');
 
-    expect(aggregate).toHaveBeenCalledWith(new Date('2026-07-01T00:00:00.000Z'), new Date('2026-07-08T00:00:00.000Z'), undefined);
+    expect(aggregate).toHaveBeenCalledWith(new Date('2026-07-01T00:00:00.000Z'), new Date('2026-07-08T00:00:00.000Z'), undefined, undefined);
   });
 
   it('400s on an invalid ISO "from" date', () => {
@@ -90,5 +91,19 @@ describe('PlatformDroppedUsageController', () => {
   it('requires PLATFORM_ADMIN at the class level', () => {
     const permissions = Reflect.getMetadata(PERMISSIONS_KEY, PlatformDroppedUsageController) as PermissionENUM[] | undefined;
     expect(permissions).toEqual([PermissionENUM.PLATFORM_ADMIN]);
+  });
+
+  it('forwards an optional source filter to aggregate', async () => {
+    const aggregate = jest.fn().mockResolvedValue([]);
+    const ctrl = new PlatformDroppedUsageController({ aggregate } as unknown as DroppedLlmUsageService);
+    await ctrl.aggregate('2026-07-01T00:00:00.000Z', '2026-07-08T00:00:00.000Z', 'org-1', 'TOKEN_SVC_REJECT');
+    expect(aggregate).toHaveBeenCalledWith(new Date('2026-07-01T00:00:00.000Z'), new Date('2026-07-08T00:00:00.000Z'), 'org-1', 'TOKEN_SVC_REJECT');
+  });
+
+  it('400s on an invalid source value', () => {
+    const aggregate = jest.fn();
+    const ctrl = new PlatformDroppedUsageController({ aggregate } as unknown as DroppedLlmUsageService);
+    expect(() => ctrl.aggregate('2026-07-01T00:00:00.000Z', '2026-07-08T00:00:00.000Z', undefined, 'NOPE')).toThrow(BadRequestException);
+    expect(aggregate).not.toHaveBeenCalled();
   });
 });

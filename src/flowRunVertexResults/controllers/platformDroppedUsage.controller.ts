@@ -7,6 +7,7 @@ import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { PlatformAdminGuard } from '../../platform/guards/platformAdmin.guard.js';
 import { DroppedLlmUsageService } from '../services/droppedLlmUsage.service.js';
+import { DroppedUsageSourceENUM } from '../enums/droppedUsageSource.enum.js';
 
 /**
  * GET /admin/metering/dropped-usage
@@ -26,15 +27,18 @@ import { DroppedLlmUsageService } from '../services/droppedLlmUsage.service.js';
 export class PlatformDroppedUsageController {
   constructor(private readonly svc: DroppedLlmUsageService) {}
 
-  @ApiOperation({ summary: 'Aggregate dropped (unbillable) LLM usage by org/flow/component over a time window' })
+  @ApiOperation({ summary: 'Aggregate dropped (unbillable) LLM usage by org/flow/component/source over a time window' })
   @ApiResponse({ status: 200, description: 'Array of DroppedLlmUsageAggregateRowDTO ordered by droppedCount DESC.' })
-  @ApiResponse({ status: 400, description: 'from/to must be valid ISO-8601 dates.' })
+  @ApiResponse({ status: 400, description: 'from/to must be valid ISO-8601 dates; source must be a known DroppedUsageSourceENUM value.' })
   @Get('dropped-usage')
-  aggregate(@Query('from') from: string, @Query('to') to: string, @Query('orgId') orgId?: string): Promise<DroppedLlmUsageAggregateRowDTO[]> {
+  aggregate(@Query('from') from: string, @Query('to') to: string, @Query('orgId') orgId?: string, @Query('source') source?: string): Promise<DroppedLlmUsageAggregateRowDTO[]> {
     const fromD = new Date(from);
     const toD = new Date(to);
     if (Number.isNaN(fromD.getTime())) throw new BadRequestException('from must be a valid ISO-8601 date');
     if (Number.isNaN(toD.getTime())) throw new BadRequestException('to must be a valid ISO-8601 date');
-    return this.svc.aggregate(fromD, toD, orgId);
+    if (source !== undefined && !Object.values(DroppedUsageSourceENUM).includes(source as DroppedUsageSourceENUM)) {
+      throw new BadRequestException(`source must be one of ${Object.values(DroppedUsageSourceENUM).join(', ')}`);
+    }
+    return this.svc.aggregate(fromD, toD, orgId, source as DroppedUsageSourceENUM | undefined);
   }
 }

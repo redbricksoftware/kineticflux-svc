@@ -128,18 +128,19 @@ export class DroppedLlmUsageService {
   async findByRunId(organizationId: string, flowRunId: string): Promise<DroppedLlmUsageRecordDTO[]> {
     const owns = await this.readRuns.findOne({ where: { flowRunId, organizationId }, select: { flowRunId: true } });
     if (!owns) throw new NotFoundException('flow run not found');
-    const rows = await this.readRepo.find({ where: { flowRunId, organizationId }, order: { occurredAt: 'ASC' } });
+    const rows = await this.readRepo.find({ where: { flowRunId, organizationId, source: DroppedUsageSourceENUM.RUNNER_DROP }, order: { occurredAt: 'ASC' } });
     return rows.map(toRecordDTO);
   }
 
   /** Read-replica: cross-org aggregate for the platform-admin view. */
-  async aggregate(from: Date, to: Date, organizationId?: string): Promise<DroppedLlmUsageAggregateRowDTO[]> {
+  async aggregate(from: Date, to: Date, organizationId?: string, source?: DroppedUsageSourceENUM | string): Promise<DroppedLlmUsageAggregateRowDTO[]> {
     const qb = this.readRepo
       .createQueryBuilder('d')
       .leftJoin(FlowRun, 'fr', 'fr.flowRunId = d.flowRunId')
       .select('d.organizationId', 'organizationId')
       .addSelect('fr.flowId', 'flowId')
       .addSelect('d.componentType', 'componentType')
+      .addSelect('d.source', 'source')
       .addSelect('COUNT(*)', 'droppedCount')
       .addSelect('COALESCE(SUM(d.inputTokens),0)', 'totalInputTokens')
       .addSelect('COALESCE(SUM(d.outputTokens),0)', 'totalOutputTokens')
@@ -149,8 +150,10 @@ export class DroppedLlmUsageService {
       .groupBy('d.organizationId')
       .addGroupBy('fr.flowId')
       .addGroupBy('d.componentType')
+      .addGroupBy('d.source')
       .orderBy('"droppedCount"', 'DESC');
     if (organizationId) qb.andWhere('d.organizationId = :organizationId', { organizationId });
+    if (source) qb.andWhere('d.source = :source', { source });
     // Cross-org path (organizationId omitted) has no organizationId predicate
     // on the joined tenant-scoped FlowRun table by design — this IS the
     // platform-admin rollup. withPlatformContext exempts it from the dev/CI
@@ -159,7 +162,8 @@ export class DroppedLlmUsageService {
     return raw.map((r) => ({
       organizationId: r.organizationId,
       flowId: r.flowId ?? null,
-      componentType: r.componentType,
+      componentType: r.componentType ?? null,
+      source: r.source as 'RUNNER_DROP' | 'TOKEN_SVC_REJECT',
       droppedCount: Number(r.droppedCount),
       totalInputTokens: Number(r.totalInputTokens),
       totalOutputTokens: Number(r.totalOutputTokens),
