@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import { PartitionMaintenanceService } from './partitionMaintenance.service.js';
@@ -121,5 +122,107 @@ describe('PartitionMaintenanceService', () => {
 
     expect(callOrder[0]).toBe('connect');
     expect(callOrder[callOrder.length - 1]).toBe('release');
+  });
+
+  // ── SVC-BUG-209: boot-time provisioning of current + next month ──────────────
+
+  function monthTag(d: Date): string {
+    const yyyy = String(d.getFullYear());
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    return `y${yyyy}m${mm}`;
+  }
+
+  const createStatements = (): string[] => executedSql.filter((sql) => sql.startsWith('CREATE TABLE'));
+
+  it('provisions BOTH the current and next month partitions on boot (BUG-209)', async () => {
+    const now = new Date();
+    const curTag = monthTag(new Date(now.getFullYear(), now.getMonth(), 1));
+    const nextTag = monthTag(new Date(now.getFullYear(), now.getMonth() + 1, 1));
+
+    await svc.onApplicationBootstrap();
+
+    // current month must be created (the fresh-deploy gap this fixes), for all 3 tables
+    for (const table of ['flow_runs', 'flow_run_vertex_results', 'run_artifacts']) {
+      expect(createStatements().some((sql) => sql.includes(`${table}_${curTag}`))).toBe(true);
+      expect(createStatements().some((sql) => sql.includes(`${table}_${nextTag}`))).toBe(true);
+    }
+    // 3 tables × 2 months
+    expect(createStatements().length).toBe(6);
+  });
+
+  it('uses IF NOT EXISTS on the boot path so re-running is a no-op (BUG-209)', async () => {
+    await svc.onApplicationBootstrap();
+    for (const sql of createStatements()) {
+      expect(sql.toUpperCase()).toContain('IF NOT EXISTS');
+    }
+    // second run issues the same idempotent statements — no throw, no divergence
+    const firstCount = createStatements().length;
+    await svc.onApplicationBootstrap();
+    expect(createStatements().length).toBe(firstCount * 2);
+  });
+
+  it('is leader-locked on boot — skips when the lock is not acquired (BUG-209)', async () => {
+    mockLeaderLock.acquire.mockResolvedValueOnce(false);
+    await svc.onApplicationBootstrap();
+    expect(mockDataSource.createQueryRunner).not.toHaveBeenCalled();
+  });
+
+  it('does NOT crash boot when provisioning throws transiently (BUG-209)', async () => {
+    mockQueryRunner.query.mockRejectedValue(new Error('DB not ready at boot'));
+
+    // Must resolve (swallow), never reject — a boot hook that throws crashes Nest.
+    await expect(svc.onApplicationBootstrap()).resolves.toBeUndefined();
+    // The single queryRunner is still released exactly once.
+    expect(mockQueryRunner.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('does NOT crash boot when the leader lock acquire rejects (Redis down) (BUG-209)', async () => {
+    mockLeaderLock.acquire.mockRejectedValueOnce(new Error('redis down'));
+    await expect(svc.onApplicationBootstrap()).resolves.toBeUndefined();
+    expect(mockDataSource.createQueryRunner).not.toHaveBeenCalled();
+  });
+
+  it('WARNs when a _default partition holds misrouted rows (BUG-209)', async () => {
+    mockQueryRunner.query.mockImplementation((sql: string) => {
+      executedSql.push(sql);
+      if (sql.startsWith('SELECT count(*)') && sql.includes('flow_runs_default')) {
+        return Promise.resolve([{ count: 7 }]);
+      }
+      if (sql.startsWith('SELECT count(*)')) return Promise.resolve([{ count: 0 }]);
+      return Promise.resolve([]);
+    });
+    const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    await svc.onApplicationBootstrap();
+
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('flow_runs_default'));
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('7 row(s)'));
+    warnSpy.mockRestore();
+  });
+
+  it('does NOT WARN when all _default partitions are empty (BUG-209)', async () => {
+    mockQueryRunner.query.mockImplementation((sql: string) => {
+      executedSql.push(sql);
+      if (sql.startsWith('SELECT count(*)')) return Promise.resolve([{ count: 0 }]);
+      return Promise.resolve([]);
+    });
+    const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    await svc.onApplicationBootstrap();
+
+    expect(warnSpy).not.toHaveBeenCalled();
+    warnSpy.mockRestore();
+  });
+
+  it('a failing _default count does not fail boot provisioning (BUG-209)', async () => {
+    mockQueryRunner.query.mockImplementation((sql: string) => {
+      executedSql.push(sql);
+      if (sql.startsWith('SELECT count(*)')) return Promise.reject(new Error('count blew up'));
+      return Promise.resolve([]);
+    });
+    // provisioning CREATE statements still ran; the diagnostic failure is swallowed
+    await expect(svc.onApplicationBootstrap()).resolves.toBeUndefined();
+    expect(createStatements().length).toBe(6);
+    expect(mockQueryRunner.release).toHaveBeenCalledTimes(1);
   });
 });
