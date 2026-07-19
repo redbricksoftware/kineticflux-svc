@@ -7,6 +7,8 @@ import { RedisLeaderLockService } from './redisLeaderLock.js';
  * minimal surface RedisLeaderLockService touches:
  *  - set(key, val, 'PX', ttlMs, 'NX') → 'OK' iff key absent/expired, else null
  *  - eval(RELEASE_LUA, 1, key, token)  → 1 if stored value === token (then DEL), else 0
+ *  - eval(ACQUIRE_OR_RENEW_LUA, 1, key, token, ttl) → 1 iff key unheld OR ours
+ *    (then SET with TTL), else 0
  *
  * A controllable `clock` lets us simulate TTL expiry deterministically.
  */
@@ -32,8 +34,20 @@ function makeRedis(clock: { now: number }): Redis {
     return Promise.resolve('OK');
   }) as unknown as Redis['set'];
 
-  // Only the check-and-del RELEASE_LUA is exercised here.
-  const evalFn = jest.fn((_script: string, _numKeys: number, key: string, token: string): Promise<number> => {
+  // Dispatches on the Lua body: the ACQUIRE_OR_RENEW script calls set(); the
+  // RELEASE script does not. Mirrors the two eval sites the service uses.
+  const evalFn = jest.fn((script: string, _numKeys: number, key: string, token: string, ttlStr?: string): Promise<number> => {
+    if (script.includes("redis.call('set'")) {
+      // acquireOrRenew: win iff unheld OR already ours, then (re)assert with TTL.
+      const entry = live(key);
+      if (!entry || entry.value === token) {
+        const ttl = ttlStr ? Number(ttlStr) : 0;
+        store.set(key, { value: token, expiresAt: ttl > 0 ? clock.now + ttl : Number.POSITIVE_INFINITY });
+        return Promise.resolve(1);
+      }
+      return Promise.resolve(0);
+    }
+    // release: check-and-del.
     const entry = live(key);
     if (entry && entry.value === token) {
       store.delete(key);
@@ -98,5 +112,51 @@ describe('RedisLeaderLockService', () => {
     const lock = new RedisLeaderLockService(makeRedis(clock));
     await expect(lock.acquire('job', 0)).rejects.toThrow(/positive integer/);
     await expect(lock.acquire('job', -5)).rejects.toThrow(/positive integer/);
+  });
+
+  it('acquireOrRenew wins a free lock and the holder can renew (extends TTL)', async () => {
+    const clock = { now: 1_000 };
+    const redis = makeRedis(clock);
+    const a = new RedisLeaderLockService(redis);
+    const b = new RedisLeaderLockService(redis);
+
+    // Fresh win → expires at 6000.
+    await expect(a.acquireOrRenew('job', 5_000)).resolves.toBe(true);
+    // Renew before expiry → same holder, new expiry 3000+5000=8000.
+    clock.now = 3_000;
+    await expect(a.acquireOrRenew('job', 5_000)).resolves.toBe(true);
+    // Past the ORIGINAL TTL but within the renewed one → a peer is still denied.
+    clock.now = 7_500;
+    await expect(b.acquireOrRenew('job', 5_000)).resolves.toBe(false);
+  });
+
+  it('acquireOrRenew denies a peer that does not hold the lock', async () => {
+    const clock = { now: 1_000 };
+    const redis = makeRedis(clock);
+    const a = new RedisLeaderLockService(redis);
+    const b = new RedisLeaderLockService(redis);
+
+    await expect(a.acquireOrRenew('job', 5_000)).resolves.toBe(true);
+    await expect(b.acquireOrRenew('job', 5_000)).resolves.toBe(false);
+  });
+
+  it('acquireOrRenew lets a peer take over after a crashed leader stops renewing', async () => {
+    const clock = { now: 1_000 };
+    const redis = makeRedis(clock);
+    const a = new RedisLeaderLockService(redis);
+    const b = new RedisLeaderLockService(redis);
+
+    await expect(a.acquireOrRenew('job', 5_000)).resolves.toBe(true);
+    // a "crashes" — never renews. Past the TTL, b takes over.
+    clock.now += 5_001;
+    await expect(b.acquireOrRenew('job', 5_000)).resolves.toBe(true);
+    // ...and now a (the ghost) is the one denied.
+    await expect(a.acquireOrRenew('job', 5_000)).resolves.toBe(false);
+  });
+
+  it('acquireOrRenew rejects a non-positive ttl', async () => {
+    const lock = new RedisLeaderLockService(makeRedis({ now: 1_000 }));
+    await expect(lock.acquireOrRenew('job', 0)).rejects.toThrow(/positive integer/);
+    await expect(lock.acquireOrRenew('job', -5)).rejects.toThrow(/positive integer/);
   });
 });

@@ -133,9 +133,12 @@ export class ZendeskOauthService extends AuthCodeOauthBaseService<ZendeskStatePa
       throw new BadRequestException({ code: 'ZENDESK_CONNECTOR_NOT_SEEDED' });
     }
 
-    // 1) SecretRef carrying the OAuth access token.
+    // 1) SecretRef carrying the OAuth access token. reissueActive (not create):
+    // the secretName is deterministic per subdomain, so reconnecting the same
+    // account must retire the prior active ref + insert the new one atomically,
+    // else the partial unique index UQ_secret_refs_org_name 500s (SVC-BUG-244).
     const secretName = `Zendesk OAuth — ${payload.subdomain}`;
-    const secret = await this.secretRefService.create(payload.organizationId, { name: secretName, kind: SecretKindENUM.GENERIC, value: JSON.stringify({ accessToken: tokens.access_token }) }, payload.userId);
+    const secret = await this.secretRefService.reissueActive(payload.organizationId, { name: secretName, kind: SecretKindENUM.GENERIC, value: JSON.stringify({ accessToken: tokens.access_token }) }, payload.userId);
 
     // 2) Upsert ConnectorInstance: detect an existing instance for (org, subdomain)
     // and update in place to avoid colliding on UQ_connector_instances_org_name when

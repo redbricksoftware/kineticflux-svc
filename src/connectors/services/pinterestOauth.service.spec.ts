@@ -9,8 +9,9 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 
 const mockConnectorRead = { findOne: jest.fn() };
-const mockInstanceWrite = { create: jest.fn<unknown, [Record<string, unknown>]>(), save: jest.fn() };
-const mockSecretRefService = { create: jest.fn() };
+const mockInstanceWrite = { findOne: jest.fn(), create: jest.fn<unknown, [Record<string, unknown>]>(), save: jest.fn() };
+// OAuth callbacks route the secret through reissueActive (SVC-BUG-244), not create.
+const mockSecretRefService = { reissueActive: jest.fn() };
 const mockEvents = { emit: jest.fn() };
 const mockRedis = { set: jest.fn() };
 
@@ -186,7 +187,8 @@ describe('PinterestOauthService', () => {
     it('extracts username from /v5/user_account and persists to metadata', async () => {
       mockRedis.set.mockResolvedValueOnce('OK');
       mockConnectorRead.findOne.mockResolvedValueOnce({ connectorId: 'conn-1', vendor: 'pinterest' });
-      mockSecretRefService.create.mockResolvedValueOnce({ secretRefId: 'secret-1' });
+      mockInstanceWrite.findOne.mockResolvedValueOnce(null); // no existing instance → first-connect INSERT path
+      mockSecretRefService.reissueActive.mockResolvedValueOnce({ secretRefId: 'secret-1' });
       mockInstanceWrite.create.mockReturnValueOnce({ name: 'Pinterest — testuser' });
       mockInstanceWrite.save.mockResolvedValueOnce({ connectorInstanceId: 'inst-1' });
       mockEvents.emit.mockResolvedValueOnce(undefined);

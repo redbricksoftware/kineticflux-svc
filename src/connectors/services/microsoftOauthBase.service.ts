@@ -199,8 +199,12 @@ export abstract class MicrosoftOauthBaseService<S extends MicrosoftOauthStatePay
       refreshToken: tokens.refresh_token,
     };
 
+    // reissueActive (not create): secretName is CONSTANT per (org, vendor), so a
+    // reconnect must retire the prior active ref + insert the new one atomically
+    // or UQ_secret_refs_org_name 500s the reconnect (SVC-BUG-244). Applies to
+    // every Microsoft-family subclass (m365, dynamics365, power-bi).
     const secretName = `${this.resource.displayName} OAuth — ${payload.organizationId}`;
-    const secret = await this.secretRefService.create(payload.organizationId, { name: secretName, kind: SecretKindENUM.GENERIC, value: JSON.stringify(vaultPayload) }, payload.userId);
+    const secret = await this.secretRefService.reissueActive(payload.organizationId, { name: secretName, kind: SecretKindENUM.GENERIC, value: JSON.stringify(vaultPayload) }, payload.userId);
 
     const metadata: Record<string, unknown> = {
       tenantId,
@@ -209,23 +213,45 @@ export abstract class MicrosoftOauthBaseService<S extends MicrosoftOauthStatePay
       ...this.getExtraMetadata(payload),
     };
 
-    const instance = this.instanceWrite.create({
-      organizationId: payload.organizationId,
-      connectorId: connector.connectorId,
-      name: this.resource.displayName,
-      secretRefId: secret.secretRefId,
-      authType: ConnectorAuthTypeENUM.MICROSOFT_OAUTH2,
-      enabled: true,
-      metadata,
-    });
-    const saved = await this.instanceWrite.save(instance);
+    // Upsert ConnectorInstance. The instance name is CONSTANT per vendor
+    // (`this.resource.displayName`), so detect an existing instance for
+    // (org, connector, name) and update it in place — an unconditional INSERT
+    // collides on UQ_connector_instances_org_name (organizationId, name) on
+    // reconnect (SVC-BUG-245). This base had no existing-instance branch at all,
+    // so all three Microsoft-family vendors 500'd on the instance INSERT too.
+    const instanceName = this.resource.displayName;
+    const existing = await this.instanceWrite.findOne({ where: { organizationId: payload.organizationId, connectorId: connector.connectorId, name: instanceName } });
 
-    this.events.emit('connector_instance.created', {
-      organizationId: payload.organizationId,
-      connectorInstanceId: saved.connectorInstanceId,
-      actorUserId: payload.userId,
-      source: `${this.resource.statePrefix}-oauth`,
-    });
+    let saved: ConnectorInstance;
+    if (existing) {
+      existing.secretRefId = secret.secretRefId;
+      existing.enabled = true;
+      existing.metadata = metadata;
+      saved = await this.instanceWrite.save(existing);
+      this.events.emit('connector_instance.updated', {
+        organizationId: payload.organizationId,
+        connectorInstanceId: saved.connectorInstanceId,
+        actorUserId: payload.userId,
+        source: `${this.resource.statePrefix}-oauth`,
+      });
+    } else {
+      const instance = this.instanceWrite.create({
+        organizationId: payload.organizationId,
+        connectorId: connector.connectorId,
+        name: instanceName,
+        secretRefId: secret.secretRefId,
+        authType: ConnectorAuthTypeENUM.MICROSOFT_OAUTH2,
+        enabled: true,
+        metadata,
+      });
+      saved = await this.instanceWrite.save(instance);
+      this.events.emit('connector_instance.created', {
+        organizationId: payload.organizationId,
+        connectorInstanceId: saved.connectorInstanceId,
+        actorUserId: payload.userId,
+        source: `${this.resource.statePrefix}-oauth`,
+      });
+    }
 
     return { connectorInstanceId: saved.connectorInstanceId };
   }

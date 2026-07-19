@@ -24,8 +24,13 @@ export class PlatformQueueHealthController {
   @ApiOperation({ summary: 'Current queue-depth + live workers + wedged count + last 10 failures.' })
   @ApiOkResponse({ type: QueueHealthSnapshotDTO })
   async snapshot(): Promise<QueueHealthSnapshotDTO> {
+    // Warm path: serve the poller's cached snapshot. Cold path (no leader has
+    // built one yet): build synchronously — now bounded to ≤3s per probe and
+    // returning a degraded (empty-section) DTO instead of hanging the admin
+    // request during a Redis blip (SVC-BUG-228). We drop the degraded flag; the
+    // existing DTO with empty sections renders fine in the admin UI.
     const cached = this.state.getLatest();
     if (cached) return cached;
-    return this.snapshotSvc.build();
+    return (await this.snapshotSvc.build()).snapshot;
   }
 }

@@ -1,19 +1,26 @@
 // svc/src/platform/queue-health/services/queueHealthPoller.service.ts
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, type OnApplicationShutdown } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { RedisLeaderLockService } from '../../../shared/redisLeaderLock.js';
+import { withTimeout } from '../../../shared/withTimeout.js';
 import { KFEventEmitterV2 } from '../../../shared/events/kfEventEmitterV2.service.js';
-import type { PlatformWorkerTransitionPayload, QueueHealthEventDTO, QueueHealthSnapshotDTO, WorkerRowDTO } from '@kineticflux/shared-dto/health/queueHealth.dto';
-import { QueueHealthSnapshotService } from './queueHealthSnapshot.service.js';
+import type { PlatformWorkerTransitionPayload, QueueHealthEventDTO, WorkerRowDTO } from '@kineticflux/shared-dto/health/queueHealth.dto';
+import { QueueHealthSnapshotService, type QueueHealthBuildResult } from './queueHealthSnapshot.service.js';
 import { QueueHealthStateService } from './queueHealthState.service.js';
 import { QueueHealthSseBroadcasterService } from './queueHealthSseBroadcaster.service.js';
 
 // Lock name (namespaced to kf:leaderlock:<name> by the shared util).
 const LOCK_NAME = 'queue-health:poller-leader';
-const LOCK_TTL_MS = 12_000;
+// TTL set comfortably above the 5s cron interval so the sticky holder's per-tick
+// renew always precedes expiry (SVC-BUG-210/229). A crashed leader's key lapses
+// after 20s and a peer takes over. NOT released per tick — only on shutdown.
+const LOCK_TTL_MS = 20_000;
+// Bound the leader-lock round-trip itself so a Redis blip on the SHARED client
+// (deliberately NOT reconfigured) can't hang the tick (R4).
+const LOCK_RACE_TIMEOUT_MS = 3_000;
 
 @Injectable()
-export class QueueHealthPollerService {
+export class QueueHealthPollerService implements OnApplicationShutdown {
   private readonly log = new Logger('QueueHealthPoller');
 
   constructor(
@@ -29,35 +36,56 @@ export class QueueHealthPollerService {
     await this.runOnce();
   }
 
-  async runOnce(): Promise<void> {
-    // Multi-pod safe: only the leader builds/broadcasts the snapshot this tick.
-    // Treat a Redis rejection the same as "not acquired" — skip this tick without
-    // throwing an unhandled rejection (mirrors healthPoller pattern, svc-26-F1).
-    const acquired = await this.leaderLock.acquire(LOCK_NAME, LOCK_TTL_MS).catch(() => false);
-    if (!acquired) return;
+  /**
+   * Release leadership on graceful shutdown so a redeploy hands the lock over
+   * fast instead of waiting out the 20s TTL. We hold-and-renew across ticks and
+   * NEVER release mid-tick (SVC-BUG-229: releasing every tick churned leadership
+   * and corrupted the process-local worker delta).
+   */
+  async onApplicationShutdown(): Promise<void> {
+    await this.leaderLock.release(LOCK_NAME);
+  }
 
-    let snapshot: QueueHealthSnapshotDTO;
+  async runOnce(): Promise<void> {
+    // Sticky leader: the holder renews the lock each tick (acquireOrRenew) and
+    // keeps leadership; peers see false and skip. A Redis rejection OR a >3s
+    // round-trip is treated as "not leader" — skip this tick without an
+    // unhandled rejection (R4; the SHARED client backing this lock is left
+    // untouched, so this per-call race is the only bound). Pre-aborted-signal
+    // note: withTimeout is setTimeout-based with no AbortSignal, so no
+    // synchronous abort check is required before the race.
+    const won = await withTimeout(this.leaderLock.acquireOrRenew(LOCK_NAME, LOCK_TTL_MS), LOCK_RACE_TIMEOUT_MS, () => false).catch(() => false);
+    if (!won) return;
+
+    // build() is internally per-probe timeout-guarded and yields a (possibly
+    // degraded) envelope rather than rejecting. Keep a defensive catch; on the
+    // (unexpected) throw path we simply skip — the sticky leader retries next
+    // tick without releasing the lock (no leadership churn).
+    let result: QueueHealthBuildResult;
     try {
-      snapshot = await this.snapshotSvc.build();
+      result = await this.snapshotSvc.build();
     } catch (err) {
       this.log.error('queue_health_snapshot_failed', err as Error);
-      // Release the lock on failure so the next 5s tick can re-acquire and retry.
-      await this.leaderLock.release(LOCK_NAME).catch(() => undefined);
       return;
     }
+    const { snapshot, degraded } = result;
 
     const isCold = this.state.getLatest() === null;
-    const delta = this.state.applySnapshot(snapshot);
+    this.state.setLatest(snapshot);
 
-    if (isCold) {
-      this.sse.push({ type: 'snapshot', at: snapshot.generatedAt, snapshot });
-      // Release so the next tick can re-acquire — snapshots should refresh at ~5s
-      // cadence, not be blocked by the 12s TTL (svc-27-F1).
-      await this.leaderLock.release(LOCK_NAME).catch(() => undefined);
-      return;
-    }
-
+    // Always broadcast the latest snapshot (cold or warm; degraded or not).
     this.sse.push({ type: 'snapshot', at: snapshot.generatedAt, snapshot });
+
+    // SVC-BUG-229: a degraded (empty) workers read must never look like "all
+    // workers offline". Skip the delta entirely — do NOT touch the baseline and
+    // do NOT emit any worker transitions when the workers probe degraded.
+    if (degraded.workers) return;
+
+    const delta = this.state.applyWorkerDelta(snapshot.workers);
+
+    // Cold tick seeds the baseline; emit no transitions on it.
+    if (isCold) return;
+
     for (const w of delta.online) {
       const evt: QueueHealthEventDTO = { type: 'workerOnline', at: snapshot.generatedAt, worker: w };
       this.sse.push(evt);
@@ -84,10 +112,5 @@ export class QueueHealthPollerService {
       const payload: PlatformWorkerTransitionPayload = { workerId: id, prev: 'online', next: 'offline', queue: null, version: 'unknown', at: snapshot.generatedAt };
       this.events.emit('platform.worker.transition', payload);
     }
-
-    // Release the lock so the next 5s tick can re-acquire. Without this, the
-    // 12s TTL means snapshots only refresh every ~12s instead of every ~5s
-    // (svc-27-F1: poller cron fires every 5s but never releases the 12s lock).
-    await this.leaderLock.release(LOCK_NAME).catch(() => undefined);
   }
 }

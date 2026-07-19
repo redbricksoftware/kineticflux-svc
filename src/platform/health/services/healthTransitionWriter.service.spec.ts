@@ -99,6 +99,37 @@ describe('HealthTransitionWriterService', () => {
     expect(svc.pendingDepth()).toBe(1000);
   });
 
+  // SVC-BUG-212: the queue must drain on a timer / at boot, not only by
+  // piggybacking on the next successful write().
+  it('retryPending() drains a queue stranded by a write-path-only outage', async () => {
+    repo.save = jest.fn().mockRejectedValue(new Error('ECONNREFUSED'));
+    await svc.write(transition({ atTs: new Date('2026-05-21T10:00:00Z') }));
+    await svc.write(transition({ atTs: new Date('2026-05-21T10:00:10Z') }));
+    expect(svc.pendingDepth()).toBe(2);
+
+    // No fresh write() arrives (leadership moved / write-path outage cleared).
+    // The DB recovers; the timer-driven retry drains without new traffic.
+    repo.save = jest.fn().mockImplementation((row: Partial<PlatformHealthTransition>) => Promise.resolve({ ...row, createdAt: new Date() }));
+    await svc.retryPending();
+    expect(svc.pendingDepth()).toBe(0);
+  });
+
+  it('retryPending() is a no-op (no DB call) when the queue is empty', async () => {
+    repo.save = jest.fn();
+    await svc.retryPending();
+    expect(repo.save).not.toHaveBeenCalled();
+  });
+
+  it('onApplicationBootstrap() drains any queue reconstituted before boot completes', async () => {
+    repo.save = jest.fn().mockRejectedValue(new Error('ECONNREFUSED'));
+    await svc.write(transition({ atTs: new Date('2026-05-21T10:00:00Z') }));
+    expect(svc.pendingDepth()).toBe(1);
+
+    repo.save = jest.fn().mockImplementation((row: Partial<PlatformHealthTransition>) => Promise.resolve({ ...row, createdAt: new Date() }));
+    await svc.onApplicationBootstrap();
+    expect(svc.pendingDepth()).toBe(0);
+  });
+
   it('a partial drain leaves the rest in the queue if the DB fails mid-drain', async () => {
     // Queue 3 entries while DB is down.
     repo.save = jest.fn().mockRejectedValue(new Error('ECONNREFUSED'));

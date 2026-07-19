@@ -176,8 +176,11 @@ export class AirtableOauthService extends AuthCodeOauthBaseService {
     }
 
     // SecretRef carrying both OAuth tokens.
+    // reissueActive (not create): secretName is CONSTANT per org, so a reconnect
+    // must retire the prior active ref + insert the new one atomically or
+    // UQ_secret_refs_org_name 500s the reconnect (SVC-BUG-244).
     const secretName = `Airtable OAuth — ${payload.organizationId.slice(0, 8)}`;
-    const secret = await this.secretRefService.create(
+    const secret = await this.secretRefService.reissueActive(
       payload.organizationId,
       {
         name: secretName,
@@ -187,26 +190,47 @@ export class AirtableOauthService extends AuthCodeOauthBaseService {
       payload.userId,
     );
 
-    // ConnectorInstance bound to the SecretRef.
-    const instance = this.instanceWrite.create({
-      organizationId: payload.organizationId,
-      connectorId: connector.connectorId,
-      name: `Airtable — OAuth2`,
-      secretRefId: secret.secretRefId,
-      authType: ConnectorAuthTypeENUM.AIRTABLE_OAUTH2,
-      enabled: true,
-      metadata: {
-        grantedScopes: (tokens.scope ?? '').split(/\s+/).filter(Boolean),
-      },
-    });
-    const saved = await this.instanceWrite.save(instance);
+    // Upsert ConnectorInstance. The instance name is CONSTANT per org
+    // (`Airtable — OAuth2`), so detect an existing instance for (org, connector,
+    // name) and update it in place — an unconditional INSERT collides on
+    // UQ_connector_instances_org_name (organizationId, name) on reconnect
+    // (SVC-BUG-245).
+    const instanceName = `Airtable — OAuth2`;
+    const newMetadata = {
+      grantedScopes: (tokens.scope ?? '').split(/\s+/).filter(Boolean),
+    };
+    const existing = await this.instanceWrite.findOne({ where: { organizationId: payload.organizationId, connectorId: connector.connectorId, name: instanceName } });
 
-    this.events.emit('connector_instance.created', {
-      organizationId: payload.organizationId,
-      connectorInstanceId: saved.connectorInstanceId,
-      actorUserId: payload.userId,
-      source: 'airtable-oauth',
-    });
+    let saved: ConnectorInstance;
+    if (existing) {
+      existing.secretRefId = secret.secretRefId;
+      existing.enabled = true;
+      existing.metadata = newMetadata;
+      saved = await this.instanceWrite.save(existing);
+      this.events.emit('connector_instance.updated', {
+        organizationId: payload.organizationId,
+        connectorInstanceId: saved.connectorInstanceId,
+        actorUserId: payload.userId,
+        source: 'airtable-oauth',
+      });
+    } else {
+      const instance = this.instanceWrite.create({
+        organizationId: payload.organizationId,
+        connectorId: connector.connectorId,
+        name: instanceName,
+        secretRefId: secret.secretRefId,
+        authType: ConnectorAuthTypeENUM.AIRTABLE_OAUTH2,
+        enabled: true,
+        metadata: newMetadata,
+      });
+      saved = await this.instanceWrite.save(instance);
+      this.events.emit('connector_instance.created', {
+        organizationId: payload.organizationId,
+        connectorInstanceId: saved.connectorInstanceId,
+        actorUserId: payload.userId,
+        source: 'airtable-oauth',
+      });
+    }
 
     return { connectorInstanceId: saved.connectorInstanceId };
   }

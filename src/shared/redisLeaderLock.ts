@@ -54,6 +54,19 @@ export class RedisLeaderLockService {
     end
   `;
 
+  // Sticky hold-and-renew: (re)assert + extend the lock IFF it is unheld OR
+  // already ours. Atomic so two pods can't both win. Returns 1 when we hold it
+  // after the call (newly-acquired OR renewed), 0 when a peer holds it.
+  private static readonly ACQUIRE_OR_RENEW_LUA = `
+    local cur = redis.call('get', KEYS[1])
+    if cur == false or cur == ARGV[1] then
+      redis.call('set', KEYS[1], ARGV[1], 'PX', ARGV[2])
+      return 1
+    else
+      return 0
+    end
+  `;
+
   constructor(@Inject(SHARED_REDIS_CLIENT) private readonly redis: Redis) {}
 
   /**
@@ -79,6 +92,32 @@ export class RedisLeaderLockService {
     }
     const res = await this.redis.set(this.keyFor(name), this.token, 'PX', ttlMs, 'NX');
     return res === 'OK';
+  }
+
+  /**
+   * Sticky leader primitive: win the named lock if it is free, OR renew+extend
+   * it if THIS instance already holds it. Atomic (Lua) so two pods can never
+   * both win. Use this — instead of `acquire` — for a hold-and-renew poller that
+   * wants a *stable* leader across ticks: the holder renews every tick (TTL set
+   * comfortably above the interval) and keeps leadership, while peers see `false`
+   * and skip. A crashed holder's key lapses after `ttlMs` and a peer takes over.
+   *
+   * Additive to `acquire` (SET NX) — the ~15 other single-shot cron consumers of
+   * this util are unaffected; only the health/queue-health pollers opt in.
+   *
+   * @returns `true` iff THIS instance holds the lock after the call
+   *   (newly-acquired OR renewed). `false` means a peer holds it — skip the tick.
+   *
+   * @throws Same error contract as `acquire`: if Redis is unavailable this
+   *   REJECTS. Callers MUST treat a rejection the same as `false` (skip the
+   *   tick) — wrap as `.catch(() => false)`. NEVER proceed after a rejection.
+   */
+  async acquireOrRenew(name: string, ttlMs: number): Promise<boolean> {
+    if (!Number.isInteger(ttlMs) || ttlMs <= 0) {
+      throw new Error(`RedisLeaderLock.acquireOrRenew: ttlMs must be a positive integer, got ${ttlMs}`);
+    }
+    const res = await this.redis.eval(RedisLeaderLockService.ACQUIRE_OR_RENEW_LUA, 1, this.keyFor(name), this.token, String(ttlMs));
+    return res === 1;
   }
 
   /**

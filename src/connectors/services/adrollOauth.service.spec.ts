@@ -55,15 +55,17 @@ function build() {
     connectorInstanceId: 'new-instance-id',
   }));
   const instanceWrite = {
+    findOne: jest.fn().mockResolvedValue(null), // default: no existing instance (first-connect INSERT path)
     create: instanceCreate,
     save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' })),
   } as unknown as Repository<ConnectorInstance>;
 
+  // OAuth callbacks route the secret through reissueActive (SVC-BUG-244), not create.
   const secretRefCreate = jest.fn().mockResolvedValue({
     secretRefId: 'new-secret-id',
     name: `AdRoll OAuth — ${ADVERTISABLE_NAME}`,
   });
-  const secretRefService = { create: secretRefCreate } as unknown as SecretRefService;
+  const secretRefService = { reissueActive: secretRefCreate } as unknown as SecretRefService;
 
   const events = {
     sendMessage: jest.fn().mockResolvedValue(undefined),

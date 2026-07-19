@@ -129,8 +129,11 @@ export class NotionOauthService extends AuthCodeOauthBaseService {
 
     // 1) SecretRef carrying the OAuth access token. Notion tokens are permanent.
     const workspaceName = tokens.workspace_name ?? 'Notion workspace';
+    // reissueActive (not create): secretName is deterministic per workspace, so a
+    // reconnect must retire the prior active ref + insert the new one atomically
+    // or UQ_secret_refs_org_name 500s the reconnect (SVC-BUG-244).
     const secretName = `Notion OAuth — ${workspaceName}`;
-    const secret = await this.secretRefService.create(
+    const secret = await this.secretRefService.reissueActive(
       payload.organizationId,
       {
         name: secretName,
@@ -140,27 +143,48 @@ export class NotionOauthService extends AuthCodeOauthBaseService {
       payload.userId,
     );
 
-    // 2) ConnectorInstance bound to the SecretRef.
-    const instance = this.instanceWrite.create({
-      organizationId: payload.organizationId,
-      connectorId: connector.connectorId,
-      name: `Notion — ${workspaceName}`,
-      secretRefId: secret.secretRefId,
-      authType: ConnectorAuthTypeENUM.NOTION_OAUTH2,
-      enabled: true,
-      metadata: {
-        workspaceName: tokens.workspace_name ?? null,
-        workspaceId: tokens.workspace_id ?? null,
-      },
-    });
-    const saved = await this.instanceWrite.save(instance);
+    // 2) Upsert ConnectorInstance. The instance name is deterministic per
+    // workspace, so detect an existing instance for (org, connector, name) and
+    // update it in place — an unconditional INSERT collides on
+    // UQ_connector_instances_org_name (organizationId, name) on reconnect
+    // (SVC-BUG-245).
+    const instanceName = `Notion — ${workspaceName}`;
+    const newMetadata = {
+      workspaceName: tokens.workspace_name ?? null,
+      workspaceId: tokens.workspace_id ?? null,
+    };
+    const existing = await this.instanceWrite.findOne({ where: { organizationId: payload.organizationId, connectorId: connector.connectorId, name: instanceName } });
 
-    this.events.emit('connector_instance.created', {
-      organizationId: payload.organizationId,
-      connectorInstanceId: saved.connectorInstanceId,
-      actorUserId: payload.userId,
-      source: 'notion-oauth',
-    });
+    let saved: ConnectorInstance;
+    if (existing) {
+      existing.secretRefId = secret.secretRefId;
+      existing.enabled = true;
+      existing.metadata = newMetadata;
+      saved = await this.instanceWrite.save(existing);
+      this.events.emit('connector_instance.updated', {
+        organizationId: payload.organizationId,
+        connectorInstanceId: saved.connectorInstanceId,
+        actorUserId: payload.userId,
+        source: 'notion-oauth',
+      });
+    } else {
+      const instance = this.instanceWrite.create({
+        organizationId: payload.organizationId,
+        connectorId: connector.connectorId,
+        name: instanceName,
+        secretRefId: secret.secretRefId,
+        authType: ConnectorAuthTypeENUM.NOTION_OAUTH2,
+        enabled: true,
+        metadata: newMetadata,
+      });
+      saved = await this.instanceWrite.save(instance);
+      this.events.emit('connector_instance.created', {
+        organizationId: payload.organizationId,
+        connectorInstanceId: saved.connectorInstanceId,
+        actorUserId: payload.userId,
+        source: 'notion-oauth',
+      });
+    }
 
     return { connectorInstanceId: saved.connectorInstanceId };
   }

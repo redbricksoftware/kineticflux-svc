@@ -1,7 +1,8 @@
 // svc/src/platform/health/services/healthPoller.service.ts
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, type OnApplicationShutdown } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { RedisLeaderLockService } from '../../../shared/redisLeaderLock.js';
+import { withTimeout } from '../../../shared/withTimeout.js';
 import { HealthProbeRegistry } from '../probes/healthProbeRegistry.js';
 import type { ProbeResult } from '../probes/healthProbe.interface.js';
 import { HealthStateService } from './healthState.service.js';
@@ -9,23 +10,18 @@ import { HealthTransitionWriterService } from './healthTransitionWriter.service.
 
 // Lock name (namespaced to kf:leaderlock:<name> by the shared util).
 const LOCK_NAME = 'health:poller-leader';
-const LOCK_TTL_MS = 12_000;
+// TTL set comfortably above the 10s cron interval so the holder's per-tick
+// renew always precedes expiry (SVC-BUG-210: the old 12s TTL with a non-renewing
+// acquire meant the leader could not re-take its own still-live key, halving the
+// cadence to ~20s). A crashed leader's key lapses after 30s and a peer takes over.
+const LOCK_TTL_MS = 30_000;
 const PROBE_TIMEOUT_MS = 5_000;
-
-async function withTimeout<T>(p: Promise<T>, ms: number, onTimeout: () => T): Promise<T> {
-  let timer: NodeJS.Timeout;
-  const t = new Promise<T>((resolve) => {
-    timer = setTimeout(() => resolve(onTimeout()), ms);
-  });
-  try {
-    return await Promise.race([p.finally(() => clearTimeout(timer!)), t]);
-  } finally {
-    clearTimeout(timer!);
-  }
-}
+// Bound the leader-lock round-trip itself so a Redis blip on the SHARED client
+// (which we deliberately do NOT reconfigure) can't hang the tick (R5).
+const LOCK_RACE_TIMEOUT_MS = 3_000;
 
 @Injectable()
-export class HealthPollerService {
+export class HealthPollerService implements OnApplicationShutdown {
   private readonly log = new Logger('HealthPoller');
 
   constructor(
@@ -40,14 +36,25 @@ export class HealthPollerService {
     await this.runOnce();
   }
 
+  /**
+   * Release leadership on graceful shutdown so a redeploy hands the lock over
+   * fast (next pod re-acquires immediately) instead of waiting out the 30s TTL.
+   * We hold-and-renew across ticks and NEVER release mid-tick.
+   */
+  async onApplicationShutdown(): Promise<void> {
+    await this.leaderLock.release(LOCK_NAME);
+  }
+
   async runOnce(): Promise<void> {
-    // Multi-pod safe: only the leader runs the probes this tick; the lock
-    // auto-expires after LOCK_TTL_MS so a crashed leader doesn't wedge polling.
-    // Treat a Redis rejection the same as "not acquired" — skip this tick.
-    // RedisLeaderLockService docs: callers MUST .catch(() => false) so a Redis
-    // outage doesn't flood the process with unhandled rejections (svc-26-F1).
-    const acquired = await this.leaderLock.acquire(LOCK_NAME, LOCK_TTL_MS).catch(() => false);
-    if (!acquired) return;
+    // Sticky leader: the holder renews the lock each tick (acquireOrRenew) and
+    // keeps leadership; peers see false and skip. Treat a Redis rejection OR a
+    // >3s round-trip the same as "not leader" — skip this tick without an
+    // unhandled rejection (R5; SHARED client config is left untouched, so this
+    // per-call race is the only bound). (R5) Pre-aborted-signal note: withTimeout
+    // is setTimeout-based with no AbortSignal, so no synchronous abort check is
+    // needed here; if a signal is ever threaded, check signal.aborted first.
+    const won = await withTimeout(this.leaderLock.acquireOrRenew(LOCK_NAME, LOCK_TTL_MS), LOCK_RACE_TIMEOUT_MS, () => false).catch(() => false);
+    if (!won) return;
     const probes = this.registry.all();
     const results = await Promise.all(
       probes.map(async (probe) => {

@@ -152,9 +152,12 @@ export class ShopifyOauthService extends AuthCodeOauthBaseService<ShopifyStatePa
       throw new BadRequestException({ code: 'SHOPIFY_CONNECTOR_NOT_SEEDED' });
     }
 
-    // Step 5: create SecretRef carrying only the access token (security review §5).
+    // Step 5: reissue SecretRef carrying only the access token (security review §5).
+    // reissueActive (not create): secretName is deterministic per shop, so a
+    // reconnect must retire the prior active ref + insert the new one atomically
+    // or UQ_secret_refs_org_name 500s the reconnect (SVC-BUG-244).
     const secretName = `Shopify OAuth — ${shop}`;
-    const secret = await this.secretRefService.create(
+    const secret = await this.secretRefService.reissueActive(
       payload.organizationId,
       {
         name: secretName,
@@ -164,30 +167,51 @@ export class ShopifyOauthService extends AuthCodeOauthBaseService<ShopifyStatePa
       payload.userId,
     );
 
-    // Step 6: create ConnectorInstance — shop in metadata, access token in Vault.
-    const instance = this.instanceWrite.create({
-      organizationId: payload.organizationId,
-      connectorId: connector.connectorId,
-      name: `Shopify — ${shop}`,
-      secretRefId: secret.secretRefId,
-      authType: ConnectorAuthTypeENUM.SHOPIFY_OAUTH2,
-      enabled: true,
-      metadata: {
-        shop,
-        grantedScopes: (tokens.scope ?? '')
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean),
-      },
-    });
-    const saved = await this.instanceWrite.save(instance);
+    // Step 6: upsert ConnectorInstance — shop in metadata, access token in Vault.
+    // The instance name is deterministic per shop, so detect an existing instance
+    // for (org, connector, name) and update it in place — an unconditional INSERT
+    // collides on UQ_connector_instances_org_name (organizationId, name) on
+    // reconnect (SVC-BUG-245).
+    const instanceName = `Shopify — ${shop}`;
+    const newMetadata = {
+      shop,
+      grantedScopes: (tokens.scope ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    };
+    const existing = await this.instanceWrite.findOne({ where: { organizationId: payload.organizationId, connectorId: connector.connectorId, name: instanceName } });
 
-    this.events.emit('connector_instance.created', {
-      organizationId: payload.organizationId,
-      connectorInstanceId: saved.connectorInstanceId,
-      actorUserId: payload.userId,
-      source: 'shopify-oauth',
-    });
+    let saved: ConnectorInstance;
+    if (existing) {
+      existing.secretRefId = secret.secretRefId;
+      existing.enabled = true;
+      existing.metadata = newMetadata;
+      saved = await this.instanceWrite.save(existing);
+      this.events.emit('connector_instance.updated', {
+        organizationId: payload.organizationId,
+        connectorInstanceId: saved.connectorInstanceId,
+        actorUserId: payload.userId,
+        source: 'shopify-oauth',
+      });
+    } else {
+      const instance = this.instanceWrite.create({
+        organizationId: payload.organizationId,
+        connectorId: connector.connectorId,
+        name: instanceName,
+        secretRefId: secret.secretRefId,
+        authType: ConnectorAuthTypeENUM.SHOPIFY_OAUTH2,
+        enabled: true,
+        metadata: newMetadata,
+      });
+      saved = await this.instanceWrite.save(instance);
+      this.events.emit('connector_instance.created', {
+        organizationId: payload.organizationId,
+        connectorInstanceId: saved.connectorInstanceId,
+        actorUserId: payload.userId,
+        source: 'shopify-oauth',
+      });
+    }
 
     return { connectorInstanceId: saved.connectorInstanceId, shop };
   }

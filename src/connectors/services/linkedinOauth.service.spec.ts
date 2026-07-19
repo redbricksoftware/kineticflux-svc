@@ -38,6 +38,7 @@ function build() {
   };
 
   const instanceWrite = {
+    findOne: jest.fn().mockResolvedValue(null), // default: no existing instance (first-connect INSERT path)
     create: jest.fn().mockImplementation((d: Partial<ConnectorInstance>) => ({
       ...d,
       connectorInstanceId: 'new-instance-id',
@@ -46,7 +47,8 @@ function build() {
   };
 
   const secretRefService = {
-    create: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id', name: `LinkedIn OAuth — ${PERSON_ID}` }),
+    // OAuth callbacks route the secret through reissueActive (SVC-BUG-244), not create.
+    reissueActive: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id', name: `LinkedIn OAuth — ${PERSON_ID}` }),
   };
 
   const events = {
@@ -242,7 +244,7 @@ describe('LinkedinOauthService', () => {
 
       // Verify secretRefService received the accessToken in the value JSON
       const valueMatcher: unknown = expect.stringContaining('at-value');
-      expect(secretRefService.create).toHaveBeenCalledWith(
+      expect(secretRefService.reissueActive).toHaveBeenCalledWith(
         ORG,
         expect.objectContaining({
           value: valueMatcher,

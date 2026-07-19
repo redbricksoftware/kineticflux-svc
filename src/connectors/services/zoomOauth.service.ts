@@ -151,7 +151,10 @@ export class ZoomOauthService extends AuthCodeOauthBaseService {
 
     // 1) SecretRef carrying accessToken + refreshToken (both sensitive).
     const secretName = `Zoom OAuth — ${userId}`;
-    const secret = await this.secretRefService.create(
+    // reissueActive (not create): secretName is deterministic per userId, so a
+    // reconnect must retire the prior active ref + insert the new one atomically
+    // or UQ_secret_refs_org_name 500s the reconnect (SVC-BUG-244).
+    const secret = await this.secretRefService.reissueActive(
       payload.organizationId,
       {
         name: secretName,

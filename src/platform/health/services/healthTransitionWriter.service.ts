@@ -1,5 +1,6 @@
 // svc/src/platform/health/services/healthTransitionWriter.service.ts
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common';
+import { Interval } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { PlatformHealthTransition } from '@kineticflux/shared-dto/platform/platformHealthTransition.entity';
@@ -19,7 +20,7 @@ interface QueuedTransition extends ComputedTransition {
 const PENDING_QUEUE_CAP = 1000;
 
 @Injectable()
-export class HealthTransitionWriterService {
+export class HealthTransitionWriterService implements OnApplicationBootstrap {
   private readonly log = new Logger('HealthTransitionWriter');
   private readonly pending: QueuedTransition[] = [];
 
@@ -28,6 +29,23 @@ export class HealthTransitionWriterService {
     private readonly events: KFEventEmitterV2,
     private readonly sse: HealthSseBroadcasterService,
   ) {}
+
+  /**
+   * SVC-BUG-212: the pending queue previously drained ONLY by piggybacking on
+   * the next *successful* write(). Under a write-path-only outage (or after
+   * leadership moved and this pod stopped receiving writes) queued transitions
+   * stranded indefinitely. Drain once at boot and on a timer so recovery does
+   * not depend on fresh traffic. Not leader-gated — every pod drains its own
+   * process-local queue; drainPending is a no-op when empty.
+   */
+  async onApplicationBootstrap(): Promise<void> {
+    await this.drainPending();
+  }
+
+  @Interval(30_000)
+  async retryPending(): Promise<void> {
+    if (this.pending.length > 0) await this.drainPending();
+  }
 
   /**
    * Persists a probed transition. Designed to survive a Postgres outage —

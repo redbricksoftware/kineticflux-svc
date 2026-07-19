@@ -118,8 +118,13 @@ export class IntercomOauthService extends AuthCodeOauthBaseService {
     }
 
     // 1) SecretRef carrying the OAuth access token. Intercom tokens are permanent.
+    // reissueActive (not create): secretName is a CONSTANT (`Intercom OAuth`) —
+    // the worst case, since an org can hold only ONE Intercom instance and every
+    // reconnect reuses the exact same name. It must retire the prior active ref +
+    // insert the new one atomically or UQ_secret_refs_org_name 500s every
+    // reconnect (SVC-BUG-244).
     const secretName = `Intercom OAuth`;
-    const secret = await this.secretRefService.create(
+    const secret = await this.secretRefService.reissueActive(
       payload.organizationId,
       {
         name: secretName,
@@ -129,24 +134,44 @@ export class IntercomOauthService extends AuthCodeOauthBaseService {
       payload.userId,
     );
 
-    // 2) ConnectorInstance bound to the SecretRef.
-    const instance = this.instanceWrite.create({
-      organizationId: payload.organizationId,
-      connectorId: connector.connectorId,
-      name: `Intercom`,
-      secretRefId: secret.secretRefId,
-      authType: ConnectorAuthTypeENUM.INTERCOM_OAUTH2,
-      enabled: true,
-      metadata: {},
-    });
-    const saved = await this.instanceWrite.save(instance);
+    // 2) Upsert ConnectorInstance. The instance name is a CONSTANT (`Intercom`),
+    // so detect an existing instance for (org, connector, name) and update it in
+    // place — an unconditional INSERT collides on
+    // UQ_connector_instances_org_name (organizationId, name) on reconnect
+    // (SVC-BUG-245).
+    const instanceName = `Intercom`;
+    const existing = await this.instanceWrite.findOne({ where: { organizationId: payload.organizationId, connectorId: connector.connectorId, name: instanceName } });
 
-    this.events.emit('connector_instance.created', {
-      organizationId: payload.organizationId,
-      connectorInstanceId: saved.connectorInstanceId,
-      actorUserId: payload.userId,
-      source: 'intercom-oauth',
-    });
+    let saved: ConnectorInstance;
+    if (existing) {
+      existing.secretRefId = secret.secretRefId;
+      existing.enabled = true;
+      existing.metadata = {};
+      saved = await this.instanceWrite.save(existing);
+      this.events.emit('connector_instance.updated', {
+        organizationId: payload.organizationId,
+        connectorInstanceId: saved.connectorInstanceId,
+        actorUserId: payload.userId,
+        source: 'intercom-oauth',
+      });
+    } else {
+      const instance = this.instanceWrite.create({
+        organizationId: payload.organizationId,
+        connectorId: connector.connectorId,
+        name: instanceName,
+        secretRefId: secret.secretRefId,
+        authType: ConnectorAuthTypeENUM.INTERCOM_OAUTH2,
+        enabled: true,
+        metadata: {},
+      });
+      saved = await this.instanceWrite.save(instance);
+      this.events.emit('connector_instance.created', {
+        organizationId: payload.organizationId,
+        connectorInstanceId: saved.connectorInstanceId,
+        actorUserId: payload.userId,
+        source: 'intercom-oauth',
+      });
+    }
 
     return { connectorInstanceId: saved.connectorInstanceId };
   }

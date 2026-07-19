@@ -7,12 +7,17 @@ import type { HealthTransitionWriterService } from './healthTransitionWriter.ser
 import type { RedisLeaderLockService } from '../../../shared/redisLeaderLock.js';
 
 /**
- * Mock leader-lock: `acquire` returns whatever `winner` is set to so we can
- * exercise both the leader and the contended (skip) path.
+ * Mock leader-lock: `acquireOrRenew` returns whatever `winner` is set to so we
+ * can exercise both the leader and the contended (skip) path. The poller uses
+ * the sticky hold-and-renew primitive now, not the one-shot `acquire`.
  */
-type LeaderLockMock = { acquire: jest.Mock; release: jest.Mock };
+type LeaderLockMock = { acquire: jest.Mock; acquireOrRenew: jest.Mock; release: jest.Mock };
 function makeLeaderLock(winner: boolean): LeaderLockMock {
-  return { acquire: jest.fn().mockResolvedValue(winner), release: jest.fn().mockResolvedValue(undefined) };
+  return {
+    acquire: jest.fn().mockResolvedValue(winner),
+    acquireOrRenew: jest.fn().mockResolvedValue(winner),
+    release: jest.fn().mockResolvedValue(undefined),
+  };
 }
 
 function fakeProbe(id: string, status: 'up' | 'down'): HealthProbe {
@@ -63,6 +68,31 @@ describe('HealthPollerService', () => {
     expect(writer.write).toHaveBeenCalledTimes(1);
   });
 
+  it('renews (not one-shot acquires) the lock and never releases mid-tick (SVC-BUG-210)', async () => {
+    const lock = makeLeaderLock(true);
+    const probe = fakeProbe('a', 'up');
+    const registry = new HealthProbeRegistry([probe]);
+    const svc = new HealthPollerService(registry, state as unknown as HealthStateService, writer as unknown as HealthTransitionWriterService, lock as unknown as RedisLeaderLockService);
+
+    await svc.runOnce();
+    await svc.runOnce();
+
+    // Sticky leader: every tick renews; the one-shot acquire is never used, and
+    // the lock is NOT released between ticks (only on shutdown).
+    expect(lock.acquireOrRenew).toHaveBeenCalledTimes(2);
+    expect(lock.acquire).not.toHaveBeenCalled();
+    expect(lock.release).not.toHaveBeenCalled();
+  });
+
+  it('releases the lock only on application shutdown', async () => {
+    const lock = makeLeaderLock(true);
+    const registry = new HealthProbeRegistry([fakeProbe('a', 'up')]);
+    const svc = new HealthPollerService(registry, state as unknown as HealthStateService, writer as unknown as HealthTransitionWriterService, lock as unknown as RedisLeaderLockService);
+
+    await svc.onApplicationShutdown();
+    expect(lock.release).toHaveBeenCalledTimes(1);
+  });
+
   it('treats a hanging probe as down with timeout error', async () => {
     jest.useFakeTimers();
 
@@ -90,10 +120,11 @@ describe('HealthPollerService', () => {
   });
 
   it('skips the cycle without throwing when the leader lock rejects (Redis outage — svc-26-F1)', async () => {
-    // acquire() rejects — must be caught and treated as "not leader" (skip tick),
-    // not as an unhandled rejection that could crash the process.
+    // acquireOrRenew() rejects — must be caught and treated as "not leader"
+    // (skip tick), not as an unhandled rejection that could crash the process.
     const lock: LeaderLockMock = {
-      acquire: jest.fn().mockRejectedValue(new Error('Redis ECONNREFUSED')),
+      acquire: jest.fn(),
+      acquireOrRenew: jest.fn().mockRejectedValue(new Error('Redis ECONNREFUSED')),
       release: jest.fn(),
     };
     const probe = fakeProbe('a', 'up');

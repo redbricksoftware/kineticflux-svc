@@ -43,11 +43,13 @@ function build() {
   } as unknown as Repository<Connector>;
 
   const instanceWrite = {
+    findOne: jest.fn().mockResolvedValue(null), // default: no existing instance (first-connect INSERT path)
     create: jest.fn().mockImplementation((d: Partial<ConnectorInstance>) => ({ ...d, connectorInstanceId: 'new-instance-id' })),
     save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' })),
   } as unknown as Repository<ConnectorInstance>;
 
-  const secretRefService = { create: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id' }) } as unknown as SecretRefService;
+  // OAuth callbacks route the secret through reissueActive (SVC-BUG-244), not create.
+  const secretRefService = { reissueActive: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id' }) } as unknown as SecretRefService;
   const events = { emit: jest.fn().mockReturnValue(true) } as unknown as KFEventEmitterV2;
 
   // Redis stub backed by an in-memory map so the PKCE verifier round-trips and

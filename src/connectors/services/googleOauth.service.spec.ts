@@ -61,12 +61,14 @@ function build() {
   };
 
   const instanceWrite = {
+    findOne: jest.fn().mockResolvedValue(null), // default: no existing instance (first-connect INSERT path)
     create: jest.fn().mockImplementation((d: Partial<ConnectorInstance>) => ({ ...d, connectorInstanceId: 'new-instance-id' })),
     save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' })),
   };
 
   const secretRefService = {
-    create: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id', name: 'Google OAuth — user@example.com' }),
+    // OAuth callbacks route the secret through reissueActive (SVC-BUG-244), not create.
+    reissueActive: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id', name: 'Google OAuth — user@example.com' }),
   };
 
   const events = {
@@ -274,7 +276,7 @@ describe('GoogleOauthService', () => {
       expect(fetchSpy).toHaveBeenCalledWith('https://oauth2.googleapis.com/token', expect.objectContaining({ method: 'POST' }));
       const valueMatcher: unknown = expect.stringContaining('1//04abcdEFGHijkl');
       const nameMatcher: unknown = expect.stringContaining('Google OAuth — user@example.com');
-      expect(secretRefService.create).toHaveBeenCalledWith(
+      expect(secretRefService.reissueActive).toHaveBeenCalledWith(
         ORG,
         expect.objectContaining({
           value: valueMatcher,
@@ -310,7 +312,7 @@ describe('GoogleOauthService', () => {
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER));
       const state = url.searchParams.get('state')!;
       await expect(svc.completeCallback('code', state)).rejects.toMatchObject({ response: { code: 'GOOGLE_OAUTH_EXCHANGE_FAILED' } });
-      expect(secretRefService.create).not.toHaveBeenCalled();
+      expect(secretRefService.reissueActive).not.toHaveBeenCalled();
       expect(instanceWrite.save).not.toHaveBeenCalled();
     });
 
