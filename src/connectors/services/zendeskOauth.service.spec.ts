@@ -316,7 +316,7 @@ describe('ZendeskOauthService', () => {
     it('reconnect (existing instance): routes secret through reissueActive + updates the instance in place (no 500) — SVC-BUG-244', async () => {
       const { svc, secretRefService, instanceWrite, events } = build();
       // Simulate a prior connect: an instance already exists for (org, subdomain).
-      instanceWrite.findOne.mockResolvedValue({ connectorInstanceId: 'existing-instance-id', secretRefId: 'old-secret-id', name: `Zendesk — ${SUBDOMAIN}` } as unknown as ConnectorInstance);
+      instanceWrite.findOne.mockResolvedValue({ connectorInstanceId: 'existing-instance-id', secretRefId: 'old-secret-id', name: `Zendesk — ${SUBDOMAIN}` });
       jest.spyOn(global, 'fetch').mockResolvedValue({
         ok: true,
         status: 200,

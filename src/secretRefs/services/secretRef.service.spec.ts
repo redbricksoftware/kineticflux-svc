@@ -14,7 +14,7 @@ import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { ConflictException, Logger } from '@nestjs/common';
 import type { Relation } from 'typeorm';
 import type { DeepPartial } from 'typeorm';
-import { DataSource, ObjectLiteral, Repository } from 'typeorm';
+import { DataSource, EntityManager, ObjectLiteral, Repository } from 'typeorm';
 import { FlowSecretBinding, OrganizationVault, OrgVaultStatusENUM, SecretAccessLog, SecretRef } from '@kineticflux/shared-dto';
 import type { Organization } from '@kineticflux/shared-dto/auth/organization.entity';
 import type { StandardFields } from '@kineticflux/shared-dto/shared/models/standardField.entity';
@@ -982,10 +982,11 @@ describe('SecretRefService', () => {
 
   describe('reissueActive', () => {
     /** Invocation order of the em.save call whose first arg is the given entity class. */
-    function saveOrderFor(em: Harness['em'], entity: unknown): number {
-      const idx = em.save.mock.calls.findIndex((c) => c[0] === entity);
+    function emSaveOrder(entity: unknown): number {
+      const calls = h.em.save.mock.calls as ReadonlyArray<readonly [unknown, unknown]>;
+      const idx = calls.findIndex(([e]) => e === entity);
       if (idx < 0) throw new Error('no em.save call for the requested entity');
-      return em.save.mock.invocationCallOrder[idx];
+      return h.em.save.mock.invocationCallOrder[idx];
     }
 
     beforeEach(() => {
@@ -1002,9 +1003,8 @@ describe('SecretRefService', () => {
       expect(h.dataSource.transaction).toHaveBeenCalledTimes(1);
       // markInactive never fired — nothing to retire.
       expect(h.em.update).not.toHaveBeenCalled();
-      // The new row was inserted through the txn manager.
-      const secretRefSave = h.em.save.mock.calls.find((c) => c[0] === SecretRef);
-      expect(secretRefSave).toBeDefined();
+      // The new row was inserted through the txn manager (Phase-1 create path).
+      expect(h.em.save).toHaveBeenCalledWith(SecretRef, expect.objectContaining({ organizationId: ORG_ID, name: BASE_DTO.name, migrationState: SecretRefMigrationStateENUM.PHASE1 }));
       expect(ref.secretRefId).toBeDefined();
     });
 
@@ -1027,28 +1027,25 @@ describe('SecretRefService', () => {
       // Old ref flipped inactive on the SAME em (joins the create txn).
       expect(h.em.update).toHaveBeenCalledWith(SecretRef, { secretRefId: 'old-ref-id', organizationId: ORG_ID }, { isActive: false });
       // A DELETE audit row was written through the txn manager (markInactive).
-      const auditSave = h.em.save.mock.calls.find((c) => c[0] === SecretAccessLog);
-      expect(auditSave).toBeDefined();
-      expect((auditSave![1] as { action: SecretAccessActionENUM }).action).toBe(SecretAccessActionENUM.DELETE);
+      expect(h.em.save).toHaveBeenCalledWith(SecretAccessLog, expect.objectContaining({ action: SecretAccessActionENUM.DELETE }));
       // Ordering: the old ref is retired BEFORE the new ref is inserted, so the
       // partial unique index never sees two active rows for (org, name).
-      expect(h.em.update.mock.invocationCallOrder[0]).toBeLessThan(saveOrderFor(h.em, SecretRef));
+      expect(h.em.update.mock.invocationCallOrder[0]).toBeLessThan(emSaveOrder(SecretRef));
       expect(ref.secretRefId).toBeDefined();
     });
 
     it('when the caller supplies an EntityManager it joins that txn (does NOT open its own)', async () => {
-      const callerEm = {
-        findOne: jest.fn().mockResolvedValue(null),
-        update: jest.fn().mockResolvedValue({ affected: 1 }),
-        save: jest.fn().mockImplementation((_e: unknown, p: { secretRefId?: string }) => Promise.resolve({ ...p, secretRefId: p?.secretRefId ?? 'caller-ref-id' })),
-      } as unknown as import('typeorm').EntityManager;
+      const callerFindOne = jest.fn().mockResolvedValue(null);
+      const callerUpdate = jest.fn().mockResolvedValue({ affected: 1 });
+      const callerSave = jest.fn().mockImplementation((_e: unknown, p: { secretRefId?: string }) => Promise.resolve({ ...p, secretRefId: p?.secretRefId ?? 'caller-ref-id' }));
+      const callerEm = { findOne: callerFindOne, update: callerUpdate, save: callerSave } as unknown as EntityManager;
 
       await h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID, callerEm);
 
       // Joined the caller's txn — no fresh dataSource.transaction, and the
       // caller's em (not the harness em) did the work.
       expect(h.dataSource.transaction).not.toHaveBeenCalled();
-      expect((callerEm.findOne as unknown as jest.Mock)).toHaveBeenCalledWith(SecretRef, {
+      expect(callerFindOne).toHaveBeenCalledWith(SecretRef, {
         where: { organizationId: ORG_ID, name: BASE_DTO.name, isActive: true },
       });
       expect(h.em.save).not.toHaveBeenCalled();

@@ -235,7 +235,7 @@ describe('ShopifyOauthService.completeCallback', () => {
 
     const { svc, instanceWrite, secretRefService, events } = buildSvc();
     // Simulate a prior connect: an instance already exists for (org, shop).
-    (instanceWrite.findOne as jest.Mock).mockResolvedValue({ connectorInstanceId: 'existing-shopify-id', secretRefId: 'old-secret-id', name: `Shopify — ${SHOP}` });
+    instanceWrite.findOne.mockResolvedValue({ connectorInstanceId: 'existing-shopify-id', secretRefId: 'old-secret-id', name: `Shopify — ${SHOP}` });
     const state = new URL(svc.buildAuthorizeUrl(ORG, USER, SHOP)).searchParams.get('state')!;
     const query = makeQuery('auth-code-123', SHOP, state);
 

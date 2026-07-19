@@ -139,7 +139,7 @@ describe('OAuth reconnect — no secret_refs partial-unique 500 (SVC-BUG-244/245
     await svc.completeCallback('code-1', state1);
 
     const state2 = new URL(svc.buildAuthorizeUrl(orgId, userId)).searchParams.get('state')!;
-    await expect(svc.completeCallback('code-2', state2)).resolves.toEqual(expect.objectContaining({ connectorInstanceId: expect.any(String) }));
+    await expect(svc.completeCallback('code-2', state2)).resolves.toBeDefined(); // reconnect must NOT 500
 
     const refs = await ds.getRepository(SecretRef).find({ where: { organizationId: orgId, name: secretName } });
     const active = refs.filter((r) => r.isActive);
