@@ -46,13 +46,15 @@ export class RunsController {
   @Post(':flowRunId/rerun')
   @ApiOperation({
     summary: 'Rerun a finished flow run',
-    description: 'Enqueues a new flow run reusing the parent run inputs (or overrides via body.inputs). Emits run.enqueued. Requires FLOW_EXECUTE.',
+    description:
+      "Enqueues a new flow run in the same chain as the source run. inputMode chooses ORIGINAL (replay the stored inputs) or NONE (run without input); defaults to ORIGINAL when the source run has stored inputs, else NONE. versionMode chooses CURRENT (the published version) or ORIGINAL (the exact historical snapshot this run executed); defaults to CURRENT. body.inputs remains an API-only escape hatch that overrides the resolved inputs outright — the UI never sends it. Carries the original run's timeoutSeconds/priorityTier/autoRetry/maxRetries and stamps rootFlowRunId to chain reruns together. Emits run.enqueued. Requires FLOW_EXECUTE.",
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'flowRunId', type: String, format: 'uuid', description: 'Source flow-run id to rerun' })
   @ApiOkResponse({ type: RerunResponseDTO, description: 'The newly-enqueued rerun.' })
-  @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
-  @ApiNotFoundResponse({ description: 'Source flow run not found in this organization.' })
+  @ApiBadRequestResponse({ description: 'Validation failure on the request body, or NO_ORIGINAL_INPUTS (inputMode=ORIGINAL but the source run stored no inputs).' })
+  @ApiNotFoundResponse({ description: 'Source flow run not found in this organization, or its flow has been deleted.' })
+  @ApiResponse({ status: 409, description: 'Gate failure: RUN_NOT_TERMINAL, PARTIAL_RUN_NOT_RERUNNABLE, FLOW_REQUIRES_INPUT, FLOW_NOT_PUBLISHED, or ORIGINAL_VERSION_UNAVAILABLE.' })
   @RequirePermissions(PermissionENUM.FLOW_EXECUTE)
   async rerunRun(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Body() body: RerunRunRequestDTO, @CurrentUser() user: RequestUser): Promise<{ flowRunId: string }> {
     const run = await this.rerun.rerun(orgId, flowRunId, body, user?.sub);
