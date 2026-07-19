@@ -53,4 +53,31 @@ describe('PlatformHealthReadService', () => {
     const snap = await svc.snapshot();
     expect(snap.entities[0].status).toBe('unknown');
   });
+
+  // SVC-BUG-211: a health-Redis outage that hangs hgetall must NOT hang the
+  // admin HTTP read — the read path degrades to all-'unknown' within the bound.
+  it('degrades to unknown (never hangs) when readAllStates never resolves', async () => {
+    jest.useFakeTimers();
+    try {
+      const registry: RegistryMock = {
+        all: () => [
+          { id: 'a', kind: 'service', displayName: 'A', probe: stubProbe },
+          { id: 'b', kind: 'store', displayName: 'B', probe: stubProbe },
+        ],
+      };
+      // Never-resolving read — simulates a wedged HEALTH_REDIS hgetall.
+      const state: StateMock = { readAllStates: jest.fn().mockReturnValue(new Promise(() => {})) };
+      const svc = new PlatformHealthReadService(asRegistry(registry), asState(state), asRepo(emptyChain));
+
+      const p = svc.snapshot();
+      await jest.advanceTimersByTimeAsync(3_000);
+      const snap = await p;
+
+      // Both entities fall back to 'unknown' — the read resolved (did not hang).
+      expect(snap.entities.map((e) => e.id)).toEqual(['a', 'b']);
+      expect(snap.entities.every((e) => e.status === 'unknown')).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
