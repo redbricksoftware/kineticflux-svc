@@ -8,7 +8,7 @@
  * - The correct idempotencyKey = flowRunId:vertexId:eventSeq is sent.
  */
 import type { Redis } from 'ioredis';
-import { BadRequestException, InternalServerErrorException } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, HttpException, HttpStatus, InternalServerErrorException } from '@nestjs/common';
 import type { RunEvent } from '@kineticflux/shared-dto';
 import type { UsageResultInput } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 import type { RecordUsageAdminResponse } from '../../token-svc/services/token-svc-client.service.js';
@@ -485,6 +485,69 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
     await consumer.processEntry(id, fields);
 
     expect(usageRetryQueue.add).toHaveBeenCalled();
+    expect(droppedUsage.insertRejection).not.toHaveBeenCalled();
+  });
+
+  it('on token-svc PERMANENT 4xx where the reject-record persist ALSO fails, does not throw, still writes the row (usageEventId null, re-sweepable), and does NOT fall back to enqueueing a retry', async () => {
+    pricingCache.lookup.mockReturnValue({ inputPerMtok: 3.0, outputPerMtok: 15.0 });
+    tokenSvcClient.recordUsageAdmin.mockRejectedValue(new BadRequestException("Unknown model 'openai/gpt-uncatalogued'"));
+    droppedUsage.insertRejection.mockRejectedValueOnce(new Error('db unavailable'));
+
+    const event: RunEvent = {
+      type: 'vertex-built',
+      runId: 'fr-double',
+      vertexId: 'v-double',
+      ts: '2026-05-21T00:00:00Z',
+      usage: [{ inputTokens: 100, outputTokens: 200, provider: 'openai', model: 'gpt-uncatalogued' }],
+      category: 'terminal',
+    };
+    const [id, fields] = makeEntry(event);
+
+    await expect(consumer.processEntry(id, fields)).resolves.toBeUndefined();
+
+    expect(droppedUsage.insertRejection).toHaveBeenCalled();
+    // Row still written — usageEventId null means it's re-sweepable — the
+    // event is not silently lost just because the reject-record persist failed.
+    expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.anything(), EVENT_SEQ, expect.objectContaining({ usageEventId: null }));
+    // A permanent classification must never fall back to the retry lane,
+    // even when persisting the reject record itself fails.
+    expect(usageRetryQueue.add).not.toHaveBeenCalled();
+    expect(redis.xack).toHaveBeenCalled();
+  });
+
+  it('on retryable 4xx/5xx shapes (429 rate-limit, 502 bad gateway), enqueues a retry and does NOT persist a reject record', async () => {
+    pricingCache.lookup.mockReturnValue({ inputPerMtok: 3.0, outputPerMtok: 15.0 });
+
+    tokenSvcClient.recordUsageAdmin.mockRejectedValueOnce(new HttpException('rate limited', HttpStatus.TOO_MANY_REQUESTS));
+    const event429: RunEvent = {
+      type: 'vertex-built',
+      runId: 'fr-429',
+      vertexId: 'v-429',
+      ts: '2026-05-21T00:00:00Z',
+      usage: [{ inputTokens: 100, outputTokens: 200, provider: 'anthropic', model: 'claude-sonnet-4-6' }],
+      category: 'terminal',
+    };
+    const [id429, fields429] = makeEntry(event429);
+    await consumer.processEntry(id429, fields429);
+
+    expect(usageRetryQueue.add).toHaveBeenCalledTimes(1);
+    expect(droppedUsage.insertRejection).not.toHaveBeenCalled();
+
+    // Token-svc client's fromUpstream() maps anything it doesn't recognize
+    // as a specific 4xx to BadGatewayException — must stay retryable too.
+    tokenSvcClient.recordUsageAdmin.mockRejectedValueOnce(new BadGatewayException('upstream unavailable'));
+    const event502: RunEvent = {
+      type: 'vertex-built',
+      runId: 'fr-502',
+      vertexId: 'v-502',
+      ts: '2026-05-21T00:00:00Z',
+      usage: [{ inputTokens: 100, outputTokens: 200, provider: 'anthropic', model: 'claude-sonnet-4-6' }],
+      category: 'terminal',
+    };
+    const [id502, fields502] = makeEntry(event502);
+    await consumer.processEntry(id502, fields502);
+
+    expect(usageRetryQueue.add).toHaveBeenCalledTimes(2);
     expect(droppedUsage.insertRejection).not.toHaveBeenCalled();
   });
 });

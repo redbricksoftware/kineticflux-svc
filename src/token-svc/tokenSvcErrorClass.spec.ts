@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, GatewayTimeoutException, InternalServerErrorException, NotFoundException, HttpException, HttpStatus } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, GatewayTimeoutException, InternalServerErrorException, NotFoundException, UnauthorizedException, HttpException, HttpStatus } from '@nestjs/common';
 import { isPermanentTokenSvcError, tokenSvcStatus } from './tokenSvcErrorClass.js';
 
 describe('tokenSvcErrorClass', () => {
@@ -21,9 +21,15 @@ describe('tokenSvcErrorClass', () => {
     expect(isPermanentTokenSvcError(new BadRequestException('Unknown model'))).toBe(true);
   });
 
-  it('classifies 404 and 409 as permanent', () => {
-    expect(isPermanentTokenSvcError(new NotFoundException('x'))).toBe(true);
-    expect(isPermanentTokenSvcError(new ConflictException('x'))).toBe(true);
+  it('classifies a well-formed-but-uncatalogued 422 as permanent', () => {
+    expect(isPermanentTokenSvcError(new HttpException('Unprocessable', HttpStatus.UNPROCESSABLE_ENTITY))).toBe(true);
+  });
+
+  it('keeps 401, 403, 404, and 409 RETRYABLE (not permanent) — transient ops causes, not a bad submission', () => {
+    expect(isPermanentTokenSvcError(new UnauthorizedException('x'))).toBe(false);
+    expect(isPermanentTokenSvcError(new ForbiddenException('x'))).toBe(false);
+    expect(isPermanentTokenSvcError(new NotFoundException('x'))).toBe(false);
+    expect(isPermanentTokenSvcError(new ConflictException('x'))).toBe(false);
   });
 
   it('keeps 408 and 429 RETRYABLE (not permanent)', () => {

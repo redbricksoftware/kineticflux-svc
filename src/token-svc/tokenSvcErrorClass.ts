@@ -1,8 +1,24 @@
 import { HttpException } from '@nestjs/common';
 
-// 4xx codes that WILL succeed on a later retry — must stay retryable, never
-// classified as a permanent drop. 408 Request Timeout, 429 Too Many Requests.
-const RETRYABLE_4XX = new Set<number>([408, 429]);
+// The token-svc client (`fromUpstream` in token-svc-client.service.ts) maps
+// upstream 4xx to a narrow, fixed set of NestJS HttpException subclasses:
+// 400, 401, 403, 404, 409 (everything else upstream throws as 502). Of that
+// set, ONLY 400 (malformed submission) and 422 (well-formed-but-uncatalogued,
+// e.g. an unrecognized model) are PERMANENT — resubmitting the exact same
+// body can never succeed, so these go straight to a durable reject record
+// (see isPermanentTokenSvcError below).
+//
+// 401/403/404/409 are deliberately NOT in the permanent set even though
+// they're 4xx: they are typically transient ops issues on token-svc's side
+// (key rotation, a mid-deploy blip, a race with org/webhook provisioning —
+// see token-svc-provisioning.service.ts's 409-as-already-exists handling)
+// rather than a property of the submitted body. Retrying lets these self-heal
+// on the normal retry lane; if one never recovers, the 24h age-out belt
+// durably parks it with reason 'retry_age_out' instead of retrying forever.
+//
+// 408/429 are the classic transient 4xx (timeout / rate-limit) and always
+// stay retryable.
+const PERMANENT_4XX = new Set<number>([400, 422]);
 
 /**
  * Best-effort HTTP status of a token-svc failure. The svc token-svc client maps
@@ -18,11 +34,13 @@ export function tokenSvcStatus(err: unknown): number | undefined {
 
 /**
  * True when a token-svc failure is a PERMANENT client error that re-submitting
- * cannot fix (e.g. a well-formed-but-uncatalogued model → 400). Excludes 408/429,
- * which are transient 4xx and must keep their retry path. 5xx / timeouts / network
- * errors are transient by definition and return false.
+ * the same body cannot fix (400 malformed, 422 well-formed-but-uncatalogued —
+ * e.g. an unrecognized model). Every other status — including 401/403/404/409,
+ * 408/429, 5xx, timeouts, and network errors — is transient/retryable and
+ * returns false; see PERMANENT_4XX above for why 401/403/404/409 stay off
+ * this list despite being 4xx.
  */
 export function isPermanentTokenSvcError(err: unknown): boolean {
   const s = tokenSvcStatus(err);
-  return s !== undefined && s >= 400 && s < 500 && !RETRYABLE_4XX.has(s);
+  return s !== undefined && PERMANENT_4XX.has(s);
 }
