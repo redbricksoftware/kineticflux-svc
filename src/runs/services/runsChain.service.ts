@@ -40,7 +40,11 @@ export class RunsChainService {
         { organizationId, rootFlowRunId: root },
       ],
       select: { flowRunId: true, status: true, enqueuedAt: true, finishedAt: true, triggeredBy: true, parentFlowRunId: true, rootFlowRunId: true },
-      order: { enqueuedAt: 'ASC' },
+      // enqueuedAt ASC with a flowRunId ASC tiebreak: Postgres timestamptz has
+      // microsecond resolution, so two rows enqueued within the same tick sort
+      // nondeterministically on enqueuedAt alone. flowRunId is uuidv7
+      // (time-ordered), so the tiebreak is semantically correct, not arbitrary.
+      order: { enqueuedAt: 'ASC', flowRunId: 'ASC' },
     });
 
     // Legacy pre-rootFlowRunId rerun: no stamped root but a parent exists —

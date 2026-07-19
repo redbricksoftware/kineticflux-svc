@@ -41,7 +41,12 @@ describe('RunsChainService', () => {
           { organizationId: 'org-1', flowRunId: 'r' },
           { organizationId: 'org-1', rootFlowRunId: 'r' },
         ],
-        order: { enqueuedAt: 'ASC' },
+        // Two-key sort: enqueuedAt ASC primary, flowRunId ASC as a deterministic
+        // tiebreak. Postgres timestamptz has microsecond resolution, so two rows
+        // enqueued within the same tick sort nondeterministically on enqueuedAt
+        // alone; flowRunId is uuidv7 (time-ordered), so this tiebreak is
+        // semantically correct rather than an arbitrary secondary key.
+        order: { enqueuedAt: 'ASC', flowRunId: 'ASC' },
       }),
     );
   });

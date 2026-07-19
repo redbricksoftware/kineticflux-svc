@@ -120,6 +120,12 @@ describe('Rerun-UX (e2e)', () => {
   let originalRunId: string;
   let firstRerunId: string;
   let secondRerunId: string;
+  // Single anchor for the chain-ordering assertions in cases 1-2 — every member's
+  // enqueuedAt is explicitly stamped as an offset from this ONE timestamp (see
+  // setEnqueuedAt below), so ordering never rests on how much real wall-clock
+  // time elapses between the `it()` blocks (review finding: chain-ordering
+  // determinism must not depend on timing across two separate it()s).
+  let chainBaseMs: number;
 
   interface SeedRunOpts {
     status?: RunStatusENUM;
@@ -155,6 +161,11 @@ describe('Rerun-UX (e2e)', () => {
 
   async function getRunDetail(orgId: string, flowRunId: string, token: string) {
     return request(httpServer(app)).get(`/organizations/${orgId}/runs/${flowRunId}`).set('Authorization', `Bearer ${token}`);
+  }
+
+  /** Direct-UPDATE a row's enqueuedAt to a fixed offset from `chainBaseMs` — see comment above. */
+  async function setEnqueuedAt(flowRunId: string, offsetMs: number): Promise<void> {
+    await ds.query(`UPDATE flow_runs SET "enqueuedAt" = $1 WHERE "flowRunId" = $2`, [new Date(chainBaseMs + offsetMs), flowRunId]);
   }
 
   beforeAll(async () => {
@@ -242,9 +253,12 @@ describe('Rerun-UX (e2e)', () => {
       maxRetries: 6,
     });
     originalRunId = original.flowRunId;
-    // Backdate so chain ordering in case 2 is unambiguous regardless of how
-    // fast the surrounding HTTP calls execute.
-    await ds.query(`UPDATE flow_runs SET "enqueuedAt" = $1 WHERE "flowRunId" = $2`, [new Date(Date.now() - 10000), originalRunId]);
+    // Anchor + explicit stagger (not wall-clock backdating alone): every member
+    // of this chain gets its enqueuedAt pinned to a fixed offset from ONE
+    // timestamp captured here, so the ordering assertions in case 2 can never
+    // depend on how much real time elapses across the two it() blocks.
+    chainBaseMs = Date.now();
+    await setEnqueuedAt(originalRunId, -10000);
 
     const res = await request(httpServer(app)).post(`/organizations/${orgId}/runs/${originalRunId}/rerun`).set('Authorization', `Bearer ${mainOwner.accessToken}`).send({});
 
@@ -253,6 +267,7 @@ describe('Rerun-UX (e2e)', () => {
     expect(created.flowRunId).toEqual(expect.any(String));
     expect(created.flowRunId).not.toBe(originalRunId);
     firstRerunId = created.flowRunId;
+    await setEnqueuedAt(firstRerunId, -5000);
 
     const detailRes = await getRunDetail(orgId, firstRerunId, mainOwner.accessToken);
     expect(detailRes.status).toBe(200);
@@ -280,6 +295,7 @@ describe('Rerun-UX (e2e)', () => {
 
     expect(res.status).toBe(201);
     secondRerunId = jsonBody<RerunCreated>(res).flowRunId;
+    await setEnqueuedAt(secondRerunId, 0);
 
     const detailRes = await getRunDetail(orgId, secondRerunId, mainOwner.accessToken);
     const detail = jsonBody<RunDetail>(detailRes);
