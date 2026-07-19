@@ -90,6 +90,14 @@ const DOCUMENTED_SKIP: ReadonlySet<string> = new Set<string>([
   'run.vertex.usage_recorded',
   'metering.record_dropped',
 
+  // Platform-admin dropped-usage replay (POST /admin/metering/dropped-usage/
+  // :id/replay) — durably audited via @AuditPlatformAccess, whose interceptor
+  // calls auditPlatformAction() to write a platform_audit_logs row (the same
+  // mechanism as organization.* above). The service-side .emit() is an
+  // in-process signal, not the audit path; a MutationAuditConsumer @OnEvent
+  // handler would double-audit.
+  'metering.record_replayed',
+
   // Background system recompute / infra monitoring — no org actor, high volume.
   'dependency_graph.recomputed',
   'dependency_graph.drift_detected',
