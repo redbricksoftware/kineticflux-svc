@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { DataSource } from 'typeorm';
 import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
+import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 
 const PARENT_TABLES = ['flow_runs', 'flow_run_vertex_results', 'run_artifacts'] as const;
 
@@ -20,7 +21,12 @@ const LOCK_TTL_MS = 60 * 60_000; // 60 minutes
 @Injectable()
 export class PartitionArchivalService {
   private readonly logger = new Logger(PartitionArchivalService.name);
-  private readonly retentionMonths = Number(process.env.PARTITION_RETENTION_MONTHS ?? 6);
+  // SVC-BUG-208: fail CLOSED on a malformed value. The old `Number(env ?? 6)` fails
+  // OPEN — `"6 months"` → NaN, `""` → 0 — and a NaN cutoff made `partDate >= cutoff`
+  // false for EVERY partition, DETACH+DROPping all three tables including the live
+  // month. Refuse to construct (and therefore to boot) on a bad operator-set value
+  // rather than silently run destructive DDL with a wrong retention.
+  private readonly retentionMonths = requirePosIntEnv('PARTITION_RETENTION_MONTHS', process.env.PARTITION_RETENTION_MONTHS, 6);
 
   constructor(
     private readonly dataSource: DataSource,

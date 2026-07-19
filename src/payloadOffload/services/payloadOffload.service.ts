@@ -3,6 +3,7 @@ import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } fro
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { gzip as gzipCb, gunzip as gunzipCb } from 'node:zlib';
 import { promisify } from 'node:util';
+import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 
 // SVC-PERF-012: async zlib offloads (de)compression to the libuv threadpool
 // instead of blocking the single Node event loop — gzipSync/gunzipSync on a
@@ -18,7 +19,11 @@ const DEFAULT_THRESHOLD = 262_144; // 256 KB
 @Injectable()
 export class PayloadOffloadService {
   private readonly log = new Logger(PayloadOffloadService.name);
-  private readonly threshold = Number(process.env.PAYLOAD_OFFLOAD_THRESHOLD_BYTES ?? DEFAULT_THRESHOLD);
+  // SVC-BUG-208 sweep: fail CLOSED on a malformed threshold. `Number(env ?? default)`
+  // fails open — a typo like "256KB" → NaN made `size > NaN` / `bytes <= NaN` always
+  // false, silently disabling (or, on the maybeOffload path, universally forcing) the
+  // offload. Refuse to construct on a bad operator-set value.
+  private readonly threshold = requirePosIntEnv('PAYLOAD_OFFLOAD_THRESHOLD_BYTES', process.env.PAYLOAD_OFFLOAD_THRESHOLD_BYTES, DEFAULT_THRESHOLD);
   private readonly bucket = process.env.PAYLOAD_OFFLOAD_BUCKET;
   private readonly client: S3Client | null;
 

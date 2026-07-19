@@ -243,6 +243,33 @@ describe('PartitionArchivalService', () => {
     expect(mockQueryRunner.release).toHaveBeenCalledTimes(1);
   });
 
+  // ── SVC-BUG-208: fail CLOSED on a malformed PARTITION_RETENTION_MONTHS ────────
+  // A NaN/0 retention made `partDate >= cutoff` false for every partition and
+  // DROPped all three tables incl. the live month. Construction must throw on a bad
+  // operator-set value instead of running destructive DDL with a silently-wrong one.
+
+  async function buildService(): Promise<PartitionArchivalService> {
+    const mod: TestingModule = await Test.createTestingModule({
+      providers: [PartitionArchivalService, { provide: DataSource, useValue: mockDataSource }, { provide: RedisLeaderLockService, useValue: mockLeaderLock }],
+    }).compile();
+    return mod.get<PartitionArchivalService>(PartitionArchivalService);
+  }
+
+  it.each(['6 months', '', '0', '-1', '6.5'])('throws at construction on PARTITION_RETENTION_MONTHS=%p (BUG-208)', async (bad) => {
+    process.env.PARTITION_RETENTION_MONTHS = bad;
+    await expect(buildService()).rejects.toThrow(/PARTITION_RETENTION_MONTHS/);
+  });
+
+  it('constructs with a clean integer PARTITION_RETENTION_MONTHS (BUG-208)', async () => {
+    process.env.PARTITION_RETENTION_MONTHS = '3';
+    await expect(buildService()).resolves.toBeInstanceOf(PartitionArchivalService);
+  });
+
+  it('constructs with PARTITION_RETENTION_MONTHS unset (falls back to default 6) (BUG-208)', async () => {
+    delete process.env.PARTITION_RETENTION_MONTHS;
+    await expect(buildService()).resolves.toBeInstanceOf(PartitionArchivalService);
+  });
+
   // ── 7. respects PARTITION_RETENTION_MONTHS env override ──────────────────────
 
   it('respects PARTITION_RETENTION_MONTHS env variable', async () => {

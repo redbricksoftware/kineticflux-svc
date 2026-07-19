@@ -11,6 +11,7 @@ import { PricingCacheAdminController } from './pricing-cache-admin.controller.js
 import { PricingCacheService, type PricingCacheConfig } from './pricing-cache.service.js';
 import { TokenSvcClient, type TokenSvcClientConfig } from './token-svc.client.js';
 import { FlowSampleSizesService } from './flow-sample-sizes.service.js';
+import { requirePosIntEnv } from '../shared/config/requirePosIntEnv.js';
 
 const TOKEN_SVC_CLIENT_CONFIG = 'TOKEN_SVC_CLIENT_CONFIG';
 const PRICING_CACHE_CONFIG = 'PRICING_CACHE_CONFIG';
@@ -44,7 +45,10 @@ export const PRICING_CACHE_MAX_ENTRIES = 500;
       provide: PRICING_CACHE_CONFIG,
       inject: [ConfigService],
       useFactory: (config: ConfigService): PricingCacheConfig => ({
-        ttlMs: Number(config.get<string>('PRICING_CACHE_TTL_MS') ?? DEFAULT_PRICING_CACHE_TTL_MS),
+        // SVC-BUG-208 sweep: fail CLOSED on a malformed TTL. `Number(env ?? default)`
+        // fails open — a typo like "15m" → NaN would poison every cache freshness
+        // comparison. Refuse to construct the module on a bad operator-set value.
+        ttlMs: requirePosIntEnv('PRICING_CACHE_TTL_MS', config.get<string>('PRICING_CACHE_TTL_MS'), DEFAULT_PRICING_CACHE_TTL_MS),
       }),
     },
     {
