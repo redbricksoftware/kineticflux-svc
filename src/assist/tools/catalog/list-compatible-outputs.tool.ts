@@ -54,9 +54,22 @@ export const listCompatibleOutputsTool: AssistToolDefinition<z.infer<typeof Inpu
       // add_edge's rejection of edges into them. An input with no manifest
       // type at all (defensive — never happens on a real manifest) also
       // resolves to [] since we cannot confidently suggest anything for it.
+      // SVC-BUG-198 review-fix: noHandle guard — mirrors handle-compat.ts:71-77
+      // exactly. `add_edge` (validateHandleConnection) rejects ANY edge into an
+      // input where noHandle === true BEFORE it computes accepts, regardless of
+      // the input's declared `type`. Without this guard a non-SECRET noHandle
+      // input (e.g. loop.endVertexId, STRING) fell through to
+      // effectiveAcceptsForNonHandleInput's per-type table and this tool
+      // reported outputs as compatible for a field add_edge would refuse to
+      // wire. SECRET / SECRET_FILE inputs already resolve to [] via
+      // effectiveAcceptsForNonHandleInput's default case, so the net new
+      // exclusion here is noHandle === true.
+      const inputIsNoHandle = targetInput.noHandle === true;
       const inputIsHandle = targetInput.type === InputTypeENUM.HANDLE;
       let accepts: string[];
-      if (inputIsHandle) {
+      if (inputIsNoHandle) {
+        accepts = [];
+      } else if (inputIsHandle) {
         const a = targetInput.accepts;
         accepts = Array.isArray(a) ? [...a] : a !== undefined ? [a] : [];
       } else if (targetInput.type !== undefined) {
