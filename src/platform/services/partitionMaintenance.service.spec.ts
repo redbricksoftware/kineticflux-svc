@@ -32,6 +32,7 @@ describe('PartitionMaintenanceService', () => {
       query: jest.fn().mockImplementation((sql: string) => {
         executedSql.push(sql);
         if (sql.startsWith('SELECT to_regclass')) return Promise.resolve([{ reg: null }]);
+        if (sql.startsWith('SELECT string_agg')) return Promise.resolve([{ cols: '"flowRunId", "enqueuedAt"' }]);
         if (sql.startsWith('SELECT count(*)')) return Promise.resolve([{ count: 0 }]);
         if (sql.startsWith('WITH moved')) return Promise.resolve([{ moved: 0 }]);
         return Promise.resolve([]);
@@ -202,6 +203,7 @@ describe('PartitionMaintenanceService', () => {
     mockQueryRunner.query.mockImplementation((sql: string) => {
       executedSql.push(sql);
       if (sql.startsWith('SELECT to_regclass')) return Promise.resolve([{ reg: null }]);
+      if (sql.startsWith('SELECT string_agg')) return Promise.resolve([{ cols: '"flowRunId", "enqueuedAt"' }]);
       if (sql.startsWith('SELECT count(*)') && sql.includes('WHERE') && sql.includes('"flow_runs_default"')) {
         return Promise.resolve([{ count: 4 }]);
       }
@@ -214,6 +216,7 @@ describe('PartitionMaintenanceService', () => {
 
     const idx = (pred: (sql: string) => boolean): number => executedSql.findIndex(pred);
     const iStart = idx((s) => s === 'START TRANSACTION');
+    const iLockTimeout = idx((s) => s.startsWith('SET LOCAL lock_timeout'));
     const iDetach = idx((s) => s.startsWith('ALTER TABLE "flow_runs" DETACH PARTITION "flow_runs_default"'));
     const iCreate = idx((s) => s.startsWith('CREATE TABLE "flow_runs_y') && s.includes('PARTITION OF "flow_runs"'));
     const iMove = idx((s) => s.startsWith('WITH moved') && s.includes('"flow_runs_default"') && s.includes('INSERT INTO "flow_runs"'));
@@ -221,11 +224,13 @@ describe('PartitionMaintenanceService', () => {
     const iCommit = idx((s) => s === 'COMMIT');
 
     // every step present …
-    for (const [name, i] of Object.entries({ iStart, iDetach, iCreate, iMove, iAttach, iCommit })) {
+    for (const [name, i] of Object.entries({ iStart, iLockTimeout, iDetach, iCreate, iMove, iAttach, iCommit })) {
       expect(`${name}=${i}`).not.toContain('=-1');
     }
-    // … and in the exact heal order, all inside one transaction.
-    expect(iStart).toBeLessThan(iDetach);
+    // … and in the exact heal order, all inside one transaction. The lock_timeout
+    // is set immediately after BEGIN, before the DETACH it guards.
+    expect(iStart).toBeLessThan(iLockTimeout);
+    expect(iLockTimeout).toBeLessThan(iDetach);
     expect(iDetach).toBeLessThan(iCreate);
     expect(iCreate).toBeLessThan(iMove);
     expect(iMove).toBeLessThan(iAttach);
@@ -238,10 +243,65 @@ describe('PartitionMaintenanceService', () => {
     expect(mockQueryRunner.rollbackTransaction).not.toHaveBeenCalled();
   });
 
+  it('sets a txn-scoped lock_timeout (SVC-PERF-055) before the DETACH in the heal', async () => {
+    mockQueryRunner.query.mockImplementation((sql: string) => {
+      executedSql.push(sql);
+      if (sql.startsWith('SELECT to_regclass')) return Promise.resolve([{ reg: null }]);
+      if (sql.startsWith('SELECT string_agg')) return Promise.resolve([{ cols: '"flowRunId", "enqueuedAt"' }]);
+      if (sql.startsWith('SELECT count(*)') && sql.includes('WHERE') && sql.includes('"flow_runs_default"')) {
+        return Promise.resolve([{ count: 2 }]);
+      }
+      if (sql.startsWith('SELECT count(*)')) return Promise.resolve([{ count: 0 }]);
+      if (sql.startsWith('WITH moved')) return Promise.resolve([{ moved: 2 }]);
+      return Promise.resolve([]);
+    });
+
+    await svc.createUpcomingPartitions();
+
+    // SET LOCAL (txn-scoped) with a bounded timeout, emitted inside the txn.
+    const lock = executedSql.find((s) => s.startsWith('SET LOCAL lock_timeout'));
+    expect(lock).toBeDefined();
+    expect(lock).toContain("'5s'");
+  });
+
+  it('moves rows with an EXPLICIT non-generated column list (never SELECT *) sourced from pg_attribute', async () => {
+    // A GENERATED column (e.g. flow_run_vertex_results.durationMs) rejects
+    // INSERT ... SELECT *; the move must name the movable columns from the
+    // catalog. Model the catalog returning exactly two movable columns.
+    mockQueryRunner.query.mockImplementation((sql: string) => {
+      executedSql.push(sql);
+      if (sql.startsWith('SELECT to_regclass')) return Promise.resolve([{ reg: null }]);
+      if (sql.startsWith('SELECT string_agg')) return Promise.resolve([{ cols: '"flowRunVertexResultId", "createdAt"' }]);
+      if (sql.startsWith('SELECT count(*)') && sql.includes('WHERE') && sql.includes('"flow_run_vertex_results_default"')) {
+        return Promise.resolve([{ count: 3 }]);
+      }
+      if (sql.startsWith('SELECT count(*)')) return Promise.resolve([{ count: 0 }]);
+      if (sql.startsWith('WITH moved')) return Promise.resolve([{ moved: 3 }]);
+      return Promise.resolve([]);
+    });
+
+    await svc.createUpcomingPartitions();
+
+    // The column list is resolved via pg_attribute + quote_ident, excluding
+    // generated columns (attgenerated = '').
+    const catalogProbe = executedSql.find((s) => s.startsWith('SELECT string_agg') && s.includes('flow_run_vertex_results'));
+    expect(catalogProbe).toBeDefined();
+    expect(catalogProbe).toContain('quote_ident(attname)');
+    expect(catalogProbe).toContain("attgenerated = ''");
+
+    const move = executedSql.find((s) => s.startsWith('WITH moved') && s.includes('"flow_run_vertex_results_default"'));
+    expect(move).toBeDefined();
+    // Explicit column list on BOTH the INSERT target and the SELECT projection.
+    expect(move).toContain('INSERT INTO "flow_run_vertex_results" ("flowRunVertexResultId", "createdAt")');
+    expect(move).toContain('SELECT "flowRunVertexResultId", "createdAt" FROM moved');
+    expect(move).not.toContain('SELECT * FROM moved');
+  });
+
   it('quotes the camelCase partition key in the in-range count and move for each table', async () => {
     mockQueryRunner.query.mockImplementation((sql: string) => {
       executedSql.push(sql);
       if (sql.startsWith('SELECT to_regclass')) return Promise.resolve([{ reg: null }]);
+      if (sql.startsWith('SELECT string_agg')) return Promise.resolve([{ cols: '"id", "createdAt"' }]);
       // Force the heal path for every table so the move SQL is emitted.
       if (sql.startsWith('SELECT count(*)') && sql.includes('WHERE')) return Promise.resolve([{ count: 1 }]);
       if (sql.startsWith('SELECT count(*)')) return Promise.resolve([{ count: 0 }]);
@@ -260,6 +320,7 @@ describe('PartitionMaintenanceService', () => {
     mockQueryRunner.query.mockImplementation((sql: string) => {
       executedSql.push(sql);
       if (sql.startsWith('SELECT to_regclass')) return Promise.resolve([{ reg: null }]);
+      if (sql.startsWith('SELECT string_agg')) return Promise.resolve([{ cols: '"flowRunId", "enqueuedAt"' }]);
       if (sql.startsWith('SELECT count(*)') && sql.includes('WHERE') && sql.includes('"flow_runs_default"')) {
         return Promise.resolve([{ count: 4 }]);
       }

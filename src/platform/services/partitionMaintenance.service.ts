@@ -2,6 +2,7 @@ import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { DataSource, QueryRunner } from 'typeorm';
 import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
+import { DETACH_LOCK_TIMEOUT } from './partitionArchival.service.js';
 
 const PARTITIONED_TABLES = [
   { table: 'flow_runs', partitionKey: 'enqueuedAt' },
@@ -194,9 +195,31 @@ export class PartitionMaintenanceService implements OnApplicationBootstrap {
    * for why the single transaction is load-bearing. Returns the rows-moved count.
    */
   private async healDefaultPartition(queryRunner: QueryRunner, table: string, partitionKey: string, w: MonthWindow, partitionName: string): Promise<number> {
+    // Explicit, non-generated column list for the move. `INSERT … SELECT *` fails
+    // on GENERATED columns (e.g. flow_run_vertex_results.durationMs) — Postgres
+    // rejects inserting a non-DEFAULT value into them even with their current
+    // value. Resolve the movable columns dynamically from the catalog so a future
+    // generated column can never silently re-break the heal. Identifiers come
+    // only from pg_attribute + quote_ident (attgenerated = '' excludes generated
+    // columns), so the svc-28-F7 DDL-injection posture is preserved — nothing
+    // here derives from user input. Computed BEFORE the transaction to keep the
+    // ACCESS EXCLUSIVE lock window as small as possible.
+    const colRows = (await queryRunner.query(`SELECT string_agg(quote_ident(attname), ', ' ORDER BY attnum) AS cols FROM pg_attribute WHERE attrelid = '"${table}"'::regclass AND attnum > 0 AND NOT attisdropped AND attgenerated = ''`)) as Array<{
+      cols: string | null;
+    }>;
+    const cols = colRows?.[0]?.cols;
+    if (!cols) {
+      throw new Error(`could not resolve movable column list for "${table}"`);
+    }
+
     this.logger.warn(`Healing trapped DEFAULT partition for ${table} ${w.yyyy}-${w.mm} — "${table}_default" holds in-range rows; detaching to create ${partitionName}`);
     await queryRunner.startTransaction();
     try {
+      // SVC-PERF-055: bound DETACH's ACCESS EXCLUSIVE lock wait to this txn so a
+      // heal that cannot acquire the lock fails fast (surfaced as this unit's
+      // error via failure isolation; retried next boot/cron) instead of wedging
+      // boot behind live run-table traffic. Reuses the archival job's constant.
+      await queryRunner.query(`SET LOCAL lock_timeout = '${DETACH_LOCK_TIMEOUT}'`);
       // DETACH (non-concurrent) takes ACCESS EXCLUSIVE on the parent, held to
       // commit — concurrent inserts block instead of failing during the window.
       await queryRunner.query(`ALTER TABLE "${table}" DETACH PARTITION "${table}_default"`);
@@ -204,11 +227,13 @@ export class PartitionMaintenanceService implements OnApplicationBootstrap {
       await queryRunner.query(`CREATE TABLE "${partitionName}" PARTITION OF "${table}" FOR VALUES FROM ('${w.rangeStart}') TO ('${w.rangeEnd}')`);
       // Move the trapped rows out of the (now standalone) default and back
       // through the PARENT, which routes them into the new monthly partition.
+      // The explicit column list omits generated columns (Postgres recomputes
+      // them in the destination partition).
       const movedRows = (await queryRunner.query(
         `WITH moved AS (` +
           `DELETE FROM "${table}_default" WHERE "${partitionKey}" >= '${w.rangeStart}' AND "${partitionKey}" < '${w.rangeEnd}' RETURNING *` +
           `), reinserted AS (` +
-          `INSERT INTO "${table}" SELECT * FROM moved RETURNING 1` +
+          `INSERT INTO "${table}" (${cols}) SELECT ${cols} FROM moved RETURNING 1` +
           `) SELECT count(*)::int AS moved FROM reinserted`,
       )) as Array<{ moved: number }>;
       await queryRunner.query(`ALTER TABLE "${table}" ATTACH PARTITION "${table}_default" DEFAULT`);

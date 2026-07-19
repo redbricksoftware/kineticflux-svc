@@ -23,6 +23,12 @@ const uuidv4 = (): string => randomUUID();
 // Minimal partitioned schema — same partition keys and DEFAULT-partition shape
 // as InitialSchema (flow_runs by "enqueuedAt"; the other two by "createdAt").
 // The partition key must be part of the PK on a partitioned table.
+//
+// flow_run_vertex_results carries a STORED GENERATED column ("durationMs") that
+// mirrors production — this is the column class that makes `INSERT … SELECT *`
+// fail with "cannot insert a non-DEFAULT value into column ... — Column is a
+// generated column", so healing this table exercises the explicit-column-list
+// path (a mocked test of the old SELECT * recipe would have passed green).
 const CREATE_SCHEMA_SQL = `
   CREATE TABLE "flow_runs" (
     "flowRunId"      uuid NOT NULL DEFAULT gen_random_uuid(),
@@ -35,6 +41,9 @@ const CREATE_SCHEMA_SQL = `
   CREATE TABLE "flow_run_vertex_results" (
     "flowRunVertexResultId" uuid NOT NULL DEFAULT gen_random_uuid(),
     "organizationId"        uuid NOT NULL,
+    "startedAt"             timestamptz,
+    "finishedAt"            timestamptz,
+    "durationMs"            integer GENERATED ALWAYS AS ((EXTRACT(EPOCH FROM ("finishedAt" - "startedAt")) * 1000)::int) STORED,
     "createdAt"             timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY ("flowRunVertexResultId", "createdAt")
   ) PARTITION BY RANGE ("createdAt");
@@ -153,6 +162,44 @@ describe('PartitionMaintenanceService self-heal (real Postgres)', () => {
     expect(total[0].c).toBe(2);
   });
 
+  it('heals a table with a GENERATED column — moves rows and Postgres recomputes durationMs', async () => {
+    // Use April (its own month, independent of the March test above) so this
+    // table actually takes the heal path rather than skip-because-exists.
+    const APRIL = new Date(2026, 3, 1);
+    const orgId = uuidv4();
+    const trappedId = uuidv4();
+    const createdAt = '2026-04-10T12:00:00.000Z';
+    const startedAt = '2026-04-10T12:00:00.000Z';
+    const finishedAt = '2026-04-10T12:00:01.500Z'; // 1500 ms → durationMs = 1500
+
+    // Trap a row in flow_run_vertex_results_default for April. durationMs is a
+    // STORED generated column — do NOT (and cannot) set it explicitly.
+    await ds.query(`INSERT INTO "flow_run_vertex_results" ("flowRunVertexResultId", "organizationId", "startedAt", "finishedAt", "createdAt") VALUES ($1, $2, $3, $4, $5)`, [trappedId, orgId, startedAt, finishedAt, createdAt]);
+
+    // Precondition: it landed in the default and durationMs was computed there.
+    const before = await ds.query<Array<{ t: string; d: number }>>(`SELECT tableoid::regclass::text AS t, "durationMs" AS d FROM "flow_run_vertex_results" WHERE "flowRunVertexResultId" = $1`, [trappedId]);
+    expect(before[0].t).toBe('flow_run_vertex_results_default');
+    expect(before[0].d).toBe(1500);
+
+    // Act: provision April. The move here is the exact case that `SELECT *` fails
+    // on — the explicit non-generated column list is what makes it succeed.
+    await (svc as unknown as ProvisionInternals).provisionPartitions([APRIL]);
+
+    // The monthly partition exists and the trapped row moved into it.
+    expect(await ds.query(`SELECT to_regclass('public."flow_run_vertex_results_y2026m04"') AS reg`)).toEqual([{ reg: 'flow_run_vertex_results_y2026m04' }]);
+    const after = await ds.query<Array<{ t: string; d: number }>>(`SELECT tableoid::regclass::text AS t, "durationMs" AS d FROM "flow_run_vertex_results" WHERE "flowRunVertexResultId" = $1`, [trappedId]);
+    expect(after[0].t).toBe('flow_run_vertex_results_y2026m04');
+    // durationMs survived the move — recomputed by Postgres in the destination.
+    expect(after[0].d).toBe(1500);
+
+    // Default is empty for the April range and re-attached as DEFAULT.
+    const defaultInRange = await ds.query<Array<{ c: number }>>(`SELECT count(*)::int AS c FROM ONLY "flow_run_vertex_results_default" WHERE "createdAt" >= '2026-04-01' AND "createdAt" < '2026-05-01'`);
+    expect(defaultInRange[0].c).toBe(0);
+    const parts = await partitionsOf('flow_run_vertex_results');
+    expect(parts.find((p) => p.name === 'flow_run_vertex_results_default')?.bound).toBe('DEFAULT');
+    expect(parts.map((p) => p.name)).toContain('flow_run_vertex_results_y2026m04');
+  });
+
   it('plain-creates the empty-default tables and is idempotent on a second run', async () => {
     // The other two tables had zero rows, so their March partitions were created
     // via the plain path in the first test. A re-run must be a clean no-op (the
@@ -160,10 +207,20 @@ describe('PartitionMaintenanceService self-heal (real Postgres)', () => {
     expect(await ds.query(`SELECT to_regclass('public."flow_run_vertex_results_y2026m03"') AS reg`)).toEqual([{ reg: 'flow_run_vertex_results_y2026m03' }]);
     expect(await ds.query(`SELECT to_regclass('public."run_artifacts_y2026m03"') AS reg`)).toEqual([{ reg: 'run_artifacts_y2026m03' }]);
 
+    // Snapshot every parent's partition set, re-provision the same month, and
+    // assert nothing changed — the probe short-circuits, adding no duplicates.
+    const before = {
+      flow_runs: (await partitionsOf('flow_runs')).map((p) => p.name).sort(),
+      flow_run_vertex_results: (await partitionsOf('flow_run_vertex_results')).map((p) => p.name).sort(),
+      run_artifacts: (await partitionsOf('run_artifacts')).map((p) => p.name).sort(),
+    };
+    expect(before.flow_runs).toContain('flow_runs_y2026m03');
+    expect(before.flow_runs).toContain('flow_runs_default');
+
     await expect((svc as unknown as ProvisionInternals).provisionPartitions([TARGET_MONTH])).resolves.toBeUndefined();
 
-    // Still exactly one monthly partition + the default under flow_runs.
-    const parts = await partitionsOf('flow_runs');
-    expect(parts.map((p) => p.name).sort()).toEqual(['flow_runs_default', 'flow_runs_y2026m03']);
+    expect((await partitionsOf('flow_runs')).map((p) => p.name).sort()).toEqual(before.flow_runs);
+    expect((await partitionsOf('flow_run_vertex_results')).map((p) => p.name).sort()).toEqual(before.flow_run_vertex_results);
+    expect((await partitionsOf('run_artifacts')).map((p) => p.name).sort()).toEqual(before.run_artifacts);
   });
 });

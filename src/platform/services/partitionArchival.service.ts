@@ -24,7 +24,9 @@ const LOCK_TTL_MS = 60 * 60_000; // 60 minutes
 // cannot get its lock within this window it fails fast, the per-partition catch
 // rolls back and continues, and the partition is retried on the next monthly
 // run — far better than stalling production run traffic. Kept conservative.
-const DETACH_LOCK_TIMEOUT = '5s';
+// Exported so PartitionMaintenanceService's self-heal DETACH reuses the exact
+// same bound (single source of truth) rather than inventing a second value.
+export const DETACH_LOCK_TIMEOUT = '5s';
 
 @Injectable()
 export class PartitionArchivalService {
