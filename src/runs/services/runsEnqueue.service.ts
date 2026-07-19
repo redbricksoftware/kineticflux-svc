@@ -134,6 +134,28 @@ export interface EnqueueRunInput {
    * server that invoked it; null/omitted for every other trigger.
    */
   mcpServerId?: string | null;
+  /**
+   * rerun-ux: the FIRST run id in this run's rerun chain — null/omitted for a
+   * run that starts a new chain. Set by RunsRerunService; threaded straight
+   * through to the persisted FlowRun row.
+   */
+  rootFlowRunId?: string | null;
+  /**
+   * rerun-ux: whether the runner's automatic-retry policy applies to this run.
+   * Defaults to `true` (existing behavior) — RunsRerunService sets `false` for
+   * a manual "retry from failure" rerun so it doesn't ALSO auto-retry.
+   */
+  autoRetry?: boolean;
+  /**
+   * rerun-ux: pins this run to a SPECIFIC historical FlowVersion snapshot
+   * rather than resolving `flow.publishedVersionId`/`draftVersionId` — used
+   * when rerunning a past run against the exact graph it originally ran
+   * against. When present, every version-resolution step (targetVersionId,
+   * FLOW_NOT_PUBLISHED/FLOW_HAS_NO_DRAFT) is skipped; every OTHER guard
+   * (budget, KF-tier, artifact validation, input validation) still runs
+   * against `snapshot`.
+   */
+  versionSource?: { flowVersionId: string; snapshot: object };
 }
 
 /** Shared BullMQ job options. Exported so runsReconciler can reuse them without drift. */
@@ -190,6 +212,10 @@ export interface KickoffTransactionInput {
   kind?: FlowRunKindENUM;
   targetVertexId?: string | null;
   seedOutputs?: Record<string, unknown> | null;
+  /** rerun-ux: see EnqueueRunInput.rootFlowRunId. */
+  rootFlowRunId?: string | null;
+  /** rerun-ux: see EnqueueRunInput.autoRetry. Defaults to `true` when omitted. */
+  autoRetry?: boolean;
 }
 
 @Injectable()
@@ -233,22 +259,47 @@ export class RunsEnqueueService {
       });
     }
 
-    // Resolve which version to execute based on mode.
+    // Resolve which version to execute: either a pinned versionSource snapshot
+    // (rerun-ux — rerunning against the EXACT historical FlowVersion a prior
+    // run executed) or the normal mode-based publishedVersionId/draftVersionId
+    // lookup. Every guard below (budget, KF-tier, artifact validation, input
+    // validation) runs identically against the resolved `version` regardless
+    // of which branch produced it.
     const mode = input.mode ?? 'prod';
-    const targetVersionId = mode === 'test' ? flow.draftVersionId : flow.publishedVersionId;
+    let targetVersionId: string;
+    let version: { data: FlowGraph; flowInterface: FlowVersion['flowInterface'] };
 
-    if (!targetVersionId) {
-      throw new ConflictException({
-        code: mode === 'test' ? 'FLOW_HAS_NO_DRAFT' : 'FLOW_NOT_PUBLISHED',
-        message: mode === 'test' ? 'Flow has no draft version to test-run.' : 'Flow has no published version. Publish before running.',
+    if (input.versionSource) {
+      targetVersionId = input.versionSource.flowVersionId;
+      // Best-effort: load the ORIGINAL FlowVersion row for its flowInterface —
+      // input validation still needs a contract to validate against. The row
+      // may be gone (old versions can be pruned); proceed with
+      // flowInterface: null rather than failing the rerun — the snapshot
+      // still validates structurally downstream.
+      const originalVersion = await this.flowVersionReadRepo.findOne({
+        where: { flowVersionId: input.versionSource.flowVersionId, organizationId: input.organizationId },
       });
-    }
+      version = {
+        data: input.versionSource.snapshot as FlowGraph,
+        flowInterface: originalVersion?.flowInterface ?? null,
+      };
+    } else {
+      const resolvedVersionId = mode === 'test' ? flow.draftVersionId : flow.publishedVersionId;
+      if (!resolvedVersionId) {
+        throw new ConflictException({
+          code: mode === 'test' ? 'FLOW_HAS_NO_DRAFT' : 'FLOW_NOT_PUBLISHED',
+          message: mode === 'test' ? 'Flow has no draft version to test-run.' : 'Flow has no published version. Publish before running.',
+        });
+      }
+      targetVersionId = resolvedVersionId;
 
-    const version = await this.flowVersionReadRepo.findOne({
-      where: { flowVersionId: targetVersionId, organizationId: input.organizationId },
-    });
-    if (!version) {
-      throw new NotFoundException(`FlowVersion ${targetVersionId} not found.`);
+      const found = await this.flowVersionReadRepo.findOne({
+        where: { flowVersionId: targetVersionId, organizationId: input.organizationId },
+      });
+      if (!found) {
+        throw new NotFoundException(`FlowVersion ${targetVersionId} not found.`);
+      }
+      version = { data: found.data, flowInterface: found.flowInterface };
     }
 
     // A callable flow's inputs are STORED keyed by the FlowInputTrigger vertex id
@@ -349,6 +400,8 @@ export class RunsEnqueueService {
         sessionId: input.sessionId ?? null,
         principalId: input.principalId ?? null,
         mcpServerId: input.mcpServerId ?? null,
+        rootFlowRunId: input.rootFlowRunId ?? null,
+        autoRetry: input.autoRetry,
       }),
     );
 
@@ -420,13 +473,14 @@ export class RunsEnqueueService {
         flowVersionId: input.flowVersionId ?? null,
         attempt: 1,
         maxRetries: input.maxRetries,
-        autoRetry: true,
+        autoRetry: input.autoRetry ?? true,
         timeoutSeconds: input.timeoutSeconds ?? null,
         enqueueNonce,
         executionTargetAgentId: input.executionTargetAgentId ?? null,
         sessionId: input.sessionId ?? null,
         principalId: input.principalId ?? null,
         mcpServerId: input.mcpServerId ?? null,
+        rootFlowRunId: input.rootFlowRunId ?? null,
         // Partial-run fields (only set when provided)
         ...(input.kind !== undefined ? { kind: input.kind } : {}),
         ...(input.targetVertexId !== undefined ? { targetVertexId: input.targetVertexId } : {}),

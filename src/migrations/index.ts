@@ -57,6 +57,7 @@ import { AddMcpServerPermissions1780280001000 } from './1780280001000-AddMcpServ
 import { CreateMcpServerFlows1780280002000 } from './1780280002000-CreateMcpServerFlows.js';
 import { AddFlowRunMcpServerId1780280003000 } from './1780280003000-AddFlowRunMcpServerId.js';
 import { CreateFlowTodoItems1780290000000 } from './1780290000000-CreateFlowTodoItems.js';
+import { AddRootFlowRunId1780300000000 } from './1780300000000-AddRootFlowRunId.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -124,4 +125,5 @@ export const MIGRATIONS = [
   CreateMcpServerFlows1780280002000,
   AddFlowRunMcpServerId1780280003000,
   CreateFlowTodoItems1780290000000,
+  AddRootFlowRunId1780300000000,
 ];

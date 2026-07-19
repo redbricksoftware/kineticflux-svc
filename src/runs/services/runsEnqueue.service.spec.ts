@@ -691,6 +691,165 @@ describe('RunsEnqueueService', () => {
     });
   });
 
+  describe('versionSource override (rerun-ux Task 2)', () => {
+    const ORIG_VERSION_ID = 'v-orig';
+    const ORIG_GRAPH = { nodes: [{ id: 'orig-node', type: 'echo', position: { x: 0, y: 0 }, data: {} }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
+
+    it('persists the versionSource snapshot + flowVersionId verbatim, skipping publishedVersion resolution', async () => {
+      // flowVersionReadRepo is still queried once — for the ORIGINAL version row
+      // (to resolve flowInterface) — but never for flow.publishedVersionId/draftVersionId.
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ flowVersionId: ORIG_VERSION_ID, data: ORIG_GRAPH }));
+
+      await service.enqueue({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        triggeredBy: RunTriggerENUM.MANUAL_RERUN,
+        versionSource: { flowVersionId: ORIG_VERSION_ID, snapshot: ORIG_GRAPH },
+      });
+
+      const saved = savedFlowRun();
+      expect(saved.flowSnapshot).toEqual(ORIG_GRAPH);
+      expect(saved.flowVersionId).toBe(ORIG_VERSION_ID);
+      expect(flowVersionReadRepo.findOne).toHaveBeenCalledTimes(1);
+      expect(flowVersionReadRepo.findOne).toHaveBeenCalledWith({
+        where: { flowVersionId: ORIG_VERSION_ID, organizationId: 'org-1' },
+      });
+      expect(flowVersionReadRepo.findOne).not.toHaveBeenCalledWith({
+        where: { flowVersionId: PUB_VERSION_ID, organizationId: 'org-1' },
+      });
+    });
+
+    it('does not throw FLOW_NOT_PUBLISHED when versionSource is provided and the flow has no publishedVersionId', async () => {
+      flowReadRepo.findOne.mockResolvedValueOnce(buildFlow({ publishedVersionId: null }));
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ flowVersionId: ORIG_VERSION_ID, data: ORIG_GRAPH }));
+
+      const run = await service.enqueue({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        triggeredBy: RunTriggerENUM.MANUAL_RERUN,
+        versionSource: { flowVersionId: ORIG_VERSION_ID, snapshot: ORIG_GRAPH },
+      });
+
+      expect(run.flowRunId).toBe('fr-1');
+    });
+
+    it('loads flowInterface from the original FlowVersion row when it still exists (validates inputs against it)', async () => {
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(
+        buildCallableVersion({
+          flowVersionId: ORIG_VERSION_ID,
+          data: ORIG_GRAPH,
+        }),
+      );
+
+      // A bad input against the original version's flowInterface must still 422.
+      await expect(
+        service.enqueue({
+          organizationId: 'org-1',
+          flowId: 'flow-1',
+          triggeredBy: RunTriggerENUM.MANUAL_RERUN,
+          versionSource: { flowVersionId: ORIG_VERSION_ID, snapshot: ORIG_GRAPH },
+          inputs: { count: 'not-a-number' },
+        }),
+      ).rejects.toMatchObject({ status: 422, response: { code: 'FLOW_INPUT_VALIDATION_FAILED' } });
+    });
+
+    it('proceeds with flowInterface: null when the original FlowVersion row is gone (no crash, run still created)', async () => {
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(null);
+
+      const run = await service.enqueue({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        triggeredBy: RunTriggerENUM.MANUAL_RERUN,
+        versionSource: { flowVersionId: ORIG_VERSION_ID, snapshot: ORIG_GRAPH },
+      });
+
+      expect(run.flowRunId).toBe('fr-1');
+      const saved = savedFlowRun();
+      expect(saved.flowSnapshot).toEqual(ORIG_GRAPH);
+      expect(saved.flowVersionId).toBe(ORIG_VERSION_ID);
+    });
+
+    it("run.enqueued event's flowVersionId reflects the versionSource id, not the flow's publishedVersionId", async () => {
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ flowVersionId: ORIG_VERSION_ID, data: ORIG_GRAPH }));
+
+      await service.enqueue({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        triggeredBy: RunTriggerENUM.MANUAL_RERUN,
+        versionSource: { flowVersionId: ORIG_VERSION_ID, snapshot: ORIG_GRAPH },
+      });
+
+      expect(events.sendMessage).toHaveBeenCalledWith('run.enqueued', expect.objectContaining({ flowVersionId: ORIG_VERSION_ID }));
+    });
+
+    it('still runs every other guard (budget, KF-tier, artifact validation) on the versionSource snapshot', async () => {
+      const KF_TIER_GRAPH = {
+        nodes: [{ id: 'n-llm', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', modelSource: 'KF_TIER' } }],
+        edges: [],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      };
+      flowReadRepo.findOne.mockResolvedValueOnce(buildFlow({ executionTargetAgentId: 'agent-1' }));
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ flowVersionId: ORIG_VERSION_ID, data: KF_TIER_GRAPH }));
+
+      await expect(
+        service.enqueue({
+          organizationId: 'org-1',
+          flowId: 'flow-1',
+          triggeredBy: RunTriggerENUM.MANUAL_RERUN,
+          versionSource: { flowVersionId: ORIG_VERSION_ID, snapshot: KF_TIER_GRAPH },
+        }),
+      ).rejects.toMatchObject({ status: 400 });
+    });
+
+    it('default path (no versionSource) still resolves publishedVersionId exactly as before', async () => {
+      await service.enqueue({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        triggeredBy: RunTriggerENUM.API,
+      });
+
+      expect(flowVersionReadRepo.findOne).toHaveBeenCalledWith({
+        where: { flowVersionId: PUB_VERSION_ID, organizationId: 'org-1' },
+      });
+      const saved = savedFlowRun();
+      expect(saved.flowVersionId).toBe(PUB_VERSION_ID);
+    });
+  });
+
+  describe('rootFlowRunId / autoRetry / knob carry (rerun-ux Task 2)', () => {
+    it('persists rootFlowRunId, autoRetry, timeoutSeconds, maxRetries, and priorityTier from enqueue()', async () => {
+      await service.enqueue({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        triggeredBy: RunTriggerENUM.MANUAL_RERUN,
+        rootFlowRunId: 'root-1',
+        autoRetry: false,
+        timeoutSeconds: 99,
+        maxRetries: 5,
+        priorityTier: RunPriorityTierENUM.HIGH,
+      });
+
+      const saved = savedFlowRun();
+      expect(saved.rootFlowRunId).toBe('root-1');
+      expect(saved.autoRetry).toBe(false);
+      expect(saved.timeoutSeconds).toBe(99);
+      expect(saved.maxRetries).toBe(5);
+      expect(saved.priorityTier).toBe(RunPriorityTierENUM.HIGH);
+    });
+
+    it('defaults rootFlowRunId to null and autoRetry to true when omitted', async () => {
+      await service.enqueue({
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        triggeredBy: RunTriggerENUM.API,
+      });
+
+      const saved = savedFlowRun();
+      expect(saved.rootFlowRunId).toBeNull();
+      expect(saved.autoRetry).toBe(true);
+    });
+  });
+
   describe('kickoffWithinTransaction', () => {
     it('returns a run + queueDescriptor without touching any queue', async () => {
       // Arrange: em that proxies save() to our mock runsRepo
@@ -728,6 +887,50 @@ describe('RunsEnqueueService', () => {
 
       // Assert: no event was emitted yet (also post-commit)
       expect(events.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('persists rootFlowRunId and autoRetry when passed directly (bypassing enqueue())', async () => {
+      const saveMock = jest.fn((_entity: unknown, data: unknown) => Promise.resolve({ ...(data as object), flowRunId: 'fr-tx-2' }));
+      const mockEm = {
+        save: saveMock,
+        create: jest.fn((_entity: unknown, data: unknown) => data),
+      } as unknown as EntityManager;
+
+      await service.kickoffWithinTransaction(mockEm, {
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        triggeredBy: RunTriggerENUM.MANUAL_RERUN,
+        flowSnapshot: SAMPLE_FLOW_DATA,
+        priorityTier: RunPriorityTierENUM.DEFAULT,
+        maxRetries: 3,
+        rootFlowRunId: 'root-tx-1',
+        autoRetry: false,
+      });
+
+      const persisted = saveMock.mock.calls[0][1] as { rootFlowRunId?: string | null; autoRetry?: boolean };
+      expect(persisted.rootFlowRunId).toBe('root-tx-1');
+      expect(persisted.autoRetry).toBe(false);
+    });
+
+    it('defaults rootFlowRunId to null and autoRetry to true when omitted from kickoffWithinTransaction input', async () => {
+      const saveMock = jest.fn((_entity: unknown, data: unknown) => Promise.resolve({ ...(data as object), flowRunId: 'fr-tx-3' }));
+      const mockEm = {
+        save: saveMock,
+        create: jest.fn((_entity: unknown, data: unknown) => data),
+      } as unknown as EntityManager;
+
+      await service.kickoffWithinTransaction(mockEm, {
+        organizationId: 'org-1',
+        flowId: 'flow-1',
+        triggeredBy: RunTriggerENUM.API,
+        flowSnapshot: SAMPLE_FLOW_DATA,
+        priorityTier: RunPriorityTierENUM.DEFAULT,
+        maxRetries: 3,
+      });
+
+      const persisted = saveMock.mock.calls[0][1] as { rootFlowRunId?: string | null; autoRetry?: boolean };
+      expect(persisted.rootFlowRunId).toBeNull();
+      expect(persisted.autoRetry).toBe(true);
     });
 
     it('enqueueRun calls queue.add with correct jobId', async () => {
