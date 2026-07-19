@@ -17,6 +17,8 @@
     "lint": "eslint \"{src,test}/**/*.ts\"",
     "lint:fix": "eslint \"{src,test}/**/*.ts\" --fix",
     "typecheck": "tsc -p tsconfig.test.json --noEmit",
+    "check:oauth-reissue": "node scripts/check-oauth-reissue.mjs",
+    "pretest": "npm run check:oauth-reissue",
     "test": "NODE_OPTIONS=--experimental-vm-modules jest",
     "audit:gate": "node scripts/audit-gate.mjs",
     "test:watch": "NODE_OPTIONS=--experimental-vm-modules jest --watch",
