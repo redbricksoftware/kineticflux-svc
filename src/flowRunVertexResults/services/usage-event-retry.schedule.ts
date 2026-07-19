@@ -153,10 +153,20 @@ export class UsageEventRetrySchedule {
           } catch (err) {
             if (isPermanentTokenSvcError(err)) {
               // Permanent: trace + PARK the seq so it drains and is never re-POSTed.
-              await this.droppedUsage
+              // Park is GATED on the trace INSERT succeeding — if the durable reject
+              // record fails to persist, parking anyway would silently lose the seq
+              // with NO trace (the exact untraced-loss this campaign closes). Leave
+              // it unparked on a trace failure so the next tick retries both.
+              const traced = await this.droppedUsage
                 .insertRejection({ organizationId: row.organizationId, flowRunId: row.flowRunId, vertexId: row.vertexId, idempotencyKey, reason: 'upstream_catalog_miss', submissionBody: this.storedRejectBody(row, body) })
-                .catch((e) => this.log.warn(`reject-record persist failed row ${row.flowRunVertexResultId}: ${(e as Error).message}`));
-              await this.vertexResults.parkEventSeq(row.organizationId, row.flowRunId, row.vertexId, seq).catch((e) => this.log.warn(`park failed row ${row.flowRunVertexResultId} seq ${seq}: ${(e as Error).message}`));
+                .then(() => true)
+                .catch((e) => {
+                  this.log.warn(`reject-record persist failed row ${row.flowRunVertexResultId}: ${(e as Error).message}`);
+                  return false;
+                });
+              if (traced) {
+                await this.vertexResults.parkEventSeq(row.organizationId, row.flowRunId, row.vertexId, seq).catch((e) => this.log.warn(`park failed row ${row.flowRunVertexResultId} seq ${seq}: ${(e as Error).message}`));
+              }
             } else {
               this.log.warn(`retry POST failed for row ${row.flowRunVertexResultId} seq ${idempotencyKey}: ${(err as Error).message}`);
               allSeqsSucceeded = false; // transient → re-sweep later
@@ -194,10 +204,19 @@ export class UsageEventRetrySchedule {
     for (const row of agedRows) {
       const parked = new Set(row.parkedEventSeqs);
       for (const { seq, idempotencyKey, body } of this.perSeqBodies(row).filter((b) => !parked.has(b.seq))) {
-        await this.droppedUsage
+        // Park is GATED on the trace INSERT succeeding — same no-park-without-trace
+        // rule as the retry-window branch above. A trace failure leaves the seq
+        // unparked so the next tick's belt SELECT re-traces it (self-heals).
+        const traced = await this.droppedUsage
           .insertRejection({ organizationId: row.organizationId, flowRunId: row.flowRunId, vertexId: row.vertexId, idempotencyKey, reason: 'retry_age_out', submissionBody: this.storedRejectBody(row, body) })
-          .catch((e) => this.log.warn(`age-out reject persist failed row ${row.flowRunVertexResultId}: ${(e as Error).message}`));
-        await this.vertexResults.parkEventSeq(row.organizationId, row.flowRunId, row.vertexId, seq).catch((e) => this.log.warn(`age-out park failed row ${row.flowRunVertexResultId} seq ${seq}: ${(e as Error).message}`));
+          .then(() => true)
+          .catch((e) => {
+            this.log.warn(`age-out reject persist failed row ${row.flowRunVertexResultId}: ${(e as Error).message}`);
+            return false;
+          });
+        if (traced) {
+          await this.vertexResults.parkEventSeq(row.organizationId, row.flowRunId, row.vertexId, seq).catch((e) => this.log.warn(`age-out park failed row ${row.flowRunVertexResultId} seq ${seq}: ${(e as Error).message}`));
+        }
       }
     }
   }

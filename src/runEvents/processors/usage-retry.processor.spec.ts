@@ -229,6 +229,9 @@ describe('UsageRetryProcessor', () => {
     // The exception from insertRejection propagates unswallowed — a future
     // try/catch refactor around the persist call would break this.
     await expect(processor.process(job)).rejects.toThrow('db down');
+    // Trace-before-park ordering (ROULETTE-2B 8b fix round 1, no park-without-trace):
+    // the throw happens before the parkEventSeq call is reached at all.
+    expect(vertexResultSvc.parkEventSeq).not.toHaveBeenCalled();
   });
 
   it('throws (not a malformed empty-segment key) when a permanent-reject job body has neither idempotencyKey nor eventSeq', async () => {

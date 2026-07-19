@@ -344,6 +344,22 @@ describe('UsageEventRetrySchedule', () => {
     expect(vertexResults.parkEventSeq).toHaveBeenCalledWith('org-1', 'run-1', 'vertex-1', 'seq-x');
   });
 
+  it('cron permanent branch: does NOT park when insertRejection fails (no park-without-trace — the seq stays unparked so the next tick re-traces it)', async () => {
+    const { sched, tokenSvc, droppedUsage, vertexResults } = makeSchedule([makeRow()]);
+    tokenSvc.recordUsageAdmin.mockRejectedValueOnce(new (await import('@nestjs/common')).BadRequestException('Unknown model'));
+    droppedUsage.insertRejection.mockRejectedValueOnce(new Error('trace insert failed'));
+    await sched.sweep();
+    expect(vertexResults.parkEventSeq).not.toHaveBeenCalled();
+  });
+
+  it('belt: does NOT park when insertRejection fails (no park-without-trace — the seq stays unparked so the next tick re-traces it)', async () => {
+    const aged = makeRow({ appliedEventSeqs: ['seq-x'], parkedEventSeqs: [] });
+    const { sched, droppedUsage, vertexResults } = makeSchedule([], [aged]);
+    droppedUsage.insertRejection.mockRejectedValueOnce(new Error('trace insert failed'));
+    await sched.sweep();
+    expect(vertexResults.parkEventSeq).not.toHaveBeenCalled();
+  });
+
   it('Minor: a cron reject record stores providerSource (non-KF_TIER) but the live POST body does not', async () => {
     const { sched, tokenSvc, droppedUsage } = makeSchedule([makeRow({ providerSource: 'BYO' })]);
     tokenSvc.recordUsageAdmin.mockRejectedValueOnce(new (await import('@nestjs/common')).BadRequestException('Unknown model'));
