@@ -5,6 +5,9 @@ import { RequirePermissions } from '../decorators/permissions.decorator.js';
 import { AccessTokenGuard } from '../guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../guards/permissionsREST.guard.js';
 import { AdminUserService } from '../services/adminUser.service.js';
+import { CurrentUser } from '../decorators/user.decorator.js';
+import type { RequestUser } from '../decorators/user.decorator.js';
+import { auditActorOf } from '../helpers/auditActor.js';
 
 @ApiTags('Admin Users')
 @ApiBearerAuth()
@@ -52,8 +55,8 @@ export class AdminUserController {
   @ApiBadRequestResponse({ description: 'Validation failure or email already in use.' })
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
   @ApiForbiddenResponse({ description: 'Caller lacks the required platform-admin permission.' })
-  create(@Body() dto: CreateUserDTO): Promise<UserSummaryDTO> {
-    return this.service.create(dto);
+  create(@Body() dto: CreateUserDTO, @CurrentUser() user: RequestUser): Promise<UserSummaryDTO> {
+    return this.service.create(dto, auditActorOf(user));
   }
 
   @Patch(':userId')
@@ -68,8 +71,8 @@ export class AdminUserController {
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
   @ApiForbiddenResponse({ description: 'Caller lacks the required platform-admin permission.' })
   @ApiNotFoundResponse({ description: 'No user with the given ID.' })
-  update(@Param('userId', ParseUUIDPipe) userId: string, @Body() dto: UpdateUserDTO): Promise<UserSummaryDTO> {
-    return this.service.update(userId, dto);
+  update(@Param('userId', ParseUUIDPipe) userId: string, @Body() dto: UpdateUserDTO, @CurrentUser() user: RequestUser): Promise<UserSummaryDTO> {
+    return this.service.update(userId, dto, auditActorOf(user));
   }
 
   @Post(':userId/platform-role')
@@ -84,8 +87,8 @@ export class AdminUserController {
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
   @ApiForbiddenResponse({ description: 'Caller lacks SUPER_ADMIN_SUPER_ADMIN.' })
   @ApiNotFoundResponse({ description: 'No user with the given ID.' })
-  grantPlatformRole(@Param('userId', ParseUUIDPipe) userId: string, @Body() dto: GrantPlatformRoleDTO): Promise<RoleMembership> {
-    return this.service.grantPlatformRole(userId, dto.roleENUM);
+  grantPlatformRole(@Param('userId', ParseUUIDPipe) userId: string, @Body() dto: GrantPlatformRoleDTO, @CurrentUser() user: RequestUser): Promise<RoleMembership> {
+    return this.service.grantPlatformRole(userId, dto.roleENUM, auditActorOf(user));
   }
 
   @Delete(':userId/platform-role/:roleMembershipId')
@@ -101,7 +104,7 @@ export class AdminUserController {
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
   @ApiForbiddenResponse({ description: 'Caller lacks SUPER_ADMIN_SUPER_ADMIN.' })
   @ApiNotFoundResponse({ description: 'User or membership not found, or membership is not platform-scoped on this user.' })
-  async revokePlatformRole(@Param('userId', ParseUUIDPipe) userId: string, @Param('roleMembershipId', ParseUUIDPipe) roleMembershipId: string): Promise<void> {
-    await this.service.revokePlatformRole(userId, roleMembershipId);
+  async revokePlatformRole(@Param('userId', ParseUUIDPipe) userId: string, @Param('roleMembershipId', ParseUUIDPipe) roleMembershipId: string, @CurrentUser() user: RequestUser): Promise<void> {
+    await this.service.revokePlatformRole(userId, roleMembershipId, auditActorOf(user));
   }
 }

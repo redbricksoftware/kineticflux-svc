@@ -723,4 +723,279 @@ describe('MutationAuditConsumer', () => {
       expect(row.impersonationSessionId).toBeNull();
     });
   });
+
+  // ─── SVC-SEC-134 / SVC-SEC-168 — high-privilege mutation audit ───────────────
+  //
+  // Every newly-handled event must write exactly ONE PlatformAuditLog row, and
+  // when the emitter threads a real actor the row records THAT actor (not the
+  // SYSTEM sentinel — this is the SVC-SEC-141 fix).
+
+  describe('SVC-SEC-134 privilege/RBAC handlers', () => {
+    const GRANTER = ACTOR_ID; // acting SUPER_ADMIN
+    const GRANTEE = '44444444-4444-4444-4444-444444444444'; // target user (payload.userId)
+    const ROLE_ID = '55555555-5555-5555-5555-555555555555';
+
+    it('user.platform_role.granted records the GRANTER as actor (not the grantee), grantee as target', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onUserPlatformRoleGranted({ userId: GRANTEE, actorUserId: GRANTER, actorRole: 'SUPER_ADMIN', roleENUM: 'PLATFORM_ADMIN', roleMembershipId: 'rm1' });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('user.platform_role.granted');
+      expect(row.actorUserId).toBe(GRANTER);
+      expect(row.actorUserId).not.toBe(SYSTEM_USER);
+      expect(row.actorRole).toBe('SUPER_ADMIN');
+      expect(row.targetResourceType).toBe('user');
+      expect(row.targetResourceId).toBe(GRANTEE);
+      expect(row.metadata).toMatchObject({ roleENUM: 'PLATFORM_ADMIN' });
+    });
+
+    it('user.platform_role.granted with NO actor falls back to SYSTEM (never mis-attributes to the grantee userId)', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onUserPlatformRoleGranted({ userId: GRANTEE, roleENUM: 'PLATFORM_ADMIN', roleMembershipId: 'rm1' });
+      const row = saved(auditWrite);
+      expect(row.actorUserId).toBe(SYSTEM_USER);
+      expect(row.actorUserId).not.toBe(GRANTEE);
+    });
+
+    it('user.platform_role.revoked records the acting admin + target user', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onUserPlatformRoleRevoked({ userId: GRANTEE, actorUserId: GRANTER, roleMembershipId: 'rm1', roleId: ROLE_ID });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('user.platform_role.revoked');
+      expect(row.actorUserId).toBe(GRANTER);
+      expect(row.targetResourceId).toBe(GRANTEE);
+    });
+
+    it('role.created writes a durable row', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onRoleCreated({ roleId: ROLE_ID, name: 'Viewer', actorUserId: GRANTER });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('role.created');
+      expect(row.targetResourceType).toBe('role');
+      expect(row.targetResourceId).toBe(ROLE_ID);
+      expect(row.actorUserId).toBe(GRANTER);
+    });
+
+    it('role.updated / role.deleted / role.permissions.updated each write one row', async () => {
+      const u = build();
+      await u.consumer.onRoleUpdated({ roleId: ROLE_ID, name: 'Renamed' });
+      expect(saved(u.auditWrite).action).toBe('role.updated');
+
+      const d = build();
+      await d.consumer.onRoleDeleted({ roleId: ROLE_ID });
+      expect(saved(d.auditWrite).action).toBe('role.deleted');
+
+      const p = build();
+      await p.consumer.onRolePermissionsUpdated({ roleId: ROLE_ID, permissionIds: ['p1', 'p2'] });
+      const prow = saved(p.auditWrite);
+      expect(prow.action).toBe('role.permissions.updated');
+      expect(prow.metadata).toMatchObject({ permissionIds: ['p1', 'p2'] });
+    });
+
+    it('user.created / user.updated record the acting admin, not the created/updated user', async () => {
+      const c = build();
+      await c.consumer.onUserCreated({ userId: GRANTEE, actorUserId: GRANTER, emailOrUserName: 'x@y', mustChangePassword: true });
+      const crow = saved(c.auditWrite);
+      expect(crow.action).toBe('user.created');
+      expect(crow.actorUserId).toBe(GRANTER);
+      expect(crow.targetResourceId).toBe(GRANTEE);
+
+      const up = build();
+      await up.consumer.onUserUpdated({ userId: GRANTEE, actorUserId: GRANTER, isAccountActive: false });
+      const uprow = saved(up.auditWrite);
+      expect(uprow.action).toBe('user.updated');
+      expect(uprow.actorUserId).toBe(GRANTER);
+      expect(uprow.metadata).toMatchObject({ isAccountActive: false });
+    });
+  });
+
+  describe('SVC-SEC-134 org / flow / tier / agent handlers', () => {
+    const ADMIN = ACTOR_ID;
+    const AGENT_ID = '66666666-6666-6666-6666-666666666666';
+
+    it('organization.created records actor + org', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onOrganizationCreated({ organizationId: ORG_A, name: 'Acme', slug: 'acme', actorUserId: ADMIN, actorRole: 'SUPER_ADMIN' });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('organization.created');
+      expect(row.targetOrgId).toBe(ORG_A);
+      expect(row.actorUserId).toBe(ADMIN);
+      expect(row.actorRole).toBe('SUPER_ADMIN');
+    });
+
+    it('organization.run_settings_updated (SVC-SEC-052) records updatedByUserId as actor', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onOrganizationRunSettingsUpdated({ organizationId: ORG_A, runsMinScheduleIntervalSeconds: 60, updatedByUserId: ADMIN });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('organization.run_settings_updated');
+      expect(row.actorUserId).toBe(ADMIN);
+      expect(row.metadata).toMatchObject({ runsMinScheduleIntervalSeconds: 60 });
+    });
+
+    it('flow.restored (SVC-SEC-051) resolves restoredByUserId as actor', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onFlowRestored({ organizationId: ORG_A, flowId: FLOW_ID, restoredByUserId: ADMIN });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('flow.restored');
+      expect(row.actorUserId).toBe(ADMIN);
+      expect(row.targetResourceId).toBe(FLOW_ID);
+    });
+
+    it('flow.hard_deleted (retention cron) records a SYSTEM row with retention metadata', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onFlowHardDeleted({ organizationId: ORG_A, flowId: FLOW_ID, deletedAt: '2026-01-01', retentionDays: 90 });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('flow.hard_deleted');
+      expect(row.actorUserId).toBe(SYSTEM_USER);
+      expect(row.metadata).toMatchObject({ retentionDays: 90 });
+    });
+
+    it('tier_registry.* handlers each write one row with the threaded actor', async () => {
+      const d = build();
+      await d.consumer.onTierRegistryDraftCreated({ tierKey: 'FOCUS', version: '1.0', actorUserId: ADMIN, actorRole: 'PLATFORM_ADMIN' });
+      const drow = saved(d.auditWrite);
+      expect(drow.action).toBe('tier_registry.draft_created');
+      expect(drow.actorUserId).toBe(ADMIN);
+      expect(drow.metadata).toMatchObject({ tierKey: 'FOCUS' });
+
+      const p = build();
+      await p.consumer.onTierRegistryPublished({ id: 'routing-1', actorUserId: ADMIN });
+      expect(saved(p.auditWrite).targetResourceId).toBe('routing-1');
+
+      const m = build();
+      await m.consumer.onTierRegistryModelCapabilitiesUpdated({ provider: 'anthropic', modelSlug: 'sonnet', actorUserId: ADMIN });
+      expect(saved(m.auditWrite).metadata).toMatchObject({ provider: 'anthropic', modelSlug: 'sonnet' });
+    });
+
+    it('agent.created resolves the NESTED actor object ({ actor: { userId } }) as the actor', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onAgentCreated({ agentId: AGENT_ID, organizationId: ORG_A, actor: { userId: ADMIN } });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('agent.created');
+      expect(row.actorUserId).toBe(ADMIN);
+      expect(row.actorUserId).not.toBe(SYSTEM_USER);
+      expect(row.targetResourceType).toBe('agent');
+      expect(row.targetResourceId).toBe(AGENT_ID);
+    });
+
+    it('agent.revoked / deleted / regenerated / sessionrotated each write one row from the nested actor', async () => {
+      for (const [method, action] of [
+        ['onAgentDeleted', 'agent.deleted'],
+        ['onAgentRevoked', 'agent.revoked'],
+        ['onAgentRegistrationTokenRegenerated', 'agent.registration_token_regenerated'],
+        ['onAgentSessionRotated', 'agent.sessionrotated'],
+      ] as const) {
+        const { consumer, auditWrite } = build();
+        await consumer[method]({ agentId: AGENT_ID, organizationId: ORG_A, actor: { userId: ADMIN } });
+        const row = saved(auditWrite);
+        expect(row.action).toBe(action);
+        expect(row.actorUserId).toBe(ADMIN);
+      }
+    });
+
+    it('agent.registered (unauthenticated self-registration) writes a SYSTEM row with sourceIp', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onAgentRegistered({ agentId: AGENT_ID, organizationId: ORG_A, sourceIp: '203.0.113.7' });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('agent.registered');
+      expect(row.actorUserId).toBe(SYSTEM_USER);
+      expect(row.metadata).toMatchObject({ sourceIp: '203.0.113.7' });
+    });
+  });
+
+  describe('SVC-SEC-168 template moderation + lifecycle handlers', () => {
+    const ADMIN = ACTOR_ID;
+    const TEMPLATE_ID = '77777777-7777-7777-7777-777777777777';
+
+    it('template.approved records the moderating admin (actorUserId already in payload)', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTemplateApproved({ templateId: TEMPLATE_ID, organizationId: ORG_A, actorUserId: ADMIN });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('template.approved');
+      expect(row.actorUserId).toBe(ADMIN);
+      expect(row.actorUserId).not.toBe(SYSTEM_USER);
+      expect(row.targetResourceType).toBe('template');
+      expect(row.targetResourceId).toBe(TEMPLATE_ID);
+    });
+
+    it('template.rejected captures the reason + acting admin', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTemplateRejected({ templateId: TEMPLATE_ID, organizationId: ORG_A, reason: 'spam', actorUserId: ADMIN });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('template.rejected');
+      expect(row.actorUserId).toBe(ADMIN);
+      expect(row.metadata).toMatchObject({ reason: 'spam' });
+    });
+
+    it('template.suspended / reinstated each write one moderation row', async () => {
+      const s = build();
+      await s.consumer.onTemplateSuspended({ templateId: TEMPLATE_ID, organizationId: ORG_A, trigger: 'ADMIN', actorUserId: ADMIN });
+      const srow = saved(s.auditWrite);
+      expect(srow.action).toBe('template.suspended');
+      expect(srow.actorUserId).toBe(ADMIN);
+      expect(srow.metadata).toMatchObject({ trigger: 'ADMIN' });
+
+      const r = build();
+      await r.consumer.onTemplateReinstated({ templateId: TEMPLATE_ID, organizationId: ORG_A, actorUserId: ADMIN });
+      expect(saved(r.auditWrite).action).toBe('template.reinstated');
+    });
+
+    it('template.community_published (no actor in payload) writes a SYSTEM row with mode', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTemplateCommunityPublished({ templateId: TEMPLATE_ID, organizationId: ORG_A, mode: 'INITIAL' });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('template.community_published');
+      expect(row.actorUserId).toBe(SYSTEM_USER);
+      expect(row.metadata).toMatchObject({ mode: 'INITIAL' });
+    });
+
+    it('template lifecycle (created/updated/archived/unarchived/deleted) each write one row from actorUserId', async () => {
+      for (const [method, action] of [
+        ['onTemplateCreated', 'template.created'],
+        ['onTemplateUpdated', 'template.updated'],
+        ['onTemplateArchived', 'template.archived'],
+        ['onTemplateUnarchived', 'template.unarchived'],
+        ['onTemplateDeleted', 'template.deleted'],
+      ] as const) {
+        const { consumer, auditWrite } = build();
+        await consumer[method]({ templateId: TEMPLATE_ID, organizationId: ORG_A, scope: 'ORGANIZATION', actorUserId: ADMIN });
+        const row = saved(auditWrite);
+        expect(row.action).toBe(action);
+        expect(row.actorUserId).toBe(ADMIN);
+        expect(row.targetResourceId).toBe(TEMPLATE_ID);
+      }
+    });
+  });
+
+  describe('SVC-SEC-134 token_svc billing-policy handlers (SYSTEM actor)', () => {
+    it('token_svc.billing_plan.updated writes a global SYSTEM row keyed by plan key', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTokenSvcBillingPlanUpdated({ key: 'ENTERPRISE' });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('token_svc.billing_plan.updated');
+      expect(row.actorUserId).toBe(SYSTEM_USER);
+      expect(row.targetOrgId).toBeNull();
+      expect(row.metadata).toMatchObject({ key: 'ENTERPRISE' });
+    });
+
+    it('token_svc.credit_policy.updated / enterprise_terms.updated map orgId', async () => {
+      const c = build();
+      await c.consumer.onTokenSvcCreditPolicyUpdated({ orgId: ORG_A, platformFieldsTouched: true });
+      const crow = saved(c.auditWrite);
+      expect(crow.action).toBe('token_svc.credit_policy.updated');
+      expect(crow.targetOrgId).toBe(ORG_A);
+
+      const e = build();
+      await e.consumer.onTokenSvcEnterpriseTermsUpdated({ orgId: ORG_A });
+      expect(saved(e.auditWrite).targetOrgId).toBe(ORG_A);
+    });
+
+    it('token_svc.promo_code.minted writes a global SYSTEM row', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTokenSvcPromoCodeMinted({ code: 'LAUNCH50' });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('token_svc.promo_code.minted');
+      expect(row.actorUserId).toBe(SYSTEM_USER);
+      expect(row.metadata).toMatchObject({ code: 'LAUNCH50' });
+    });
+  });
 });

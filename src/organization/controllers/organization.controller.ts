@@ -7,6 +7,7 @@ import { NoPermissionCheck, RequirePermissions } from '../../auth/decorators/per
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { OrganizationService } from '../services/organization.service.js';
+import { auditActorOf } from '../../auth/helpers/auditActor.js';
 
 @ApiTags('Organizations')
 @ApiBearerAuth()
@@ -53,8 +54,8 @@ export class OrganizationController {
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token.' })
   @ApiForbiddenResponse({ description: 'Caller lacks SUPER_ADMIN_SUPER_ADMIN.' })
   @ApiConflictResponse({ description: 'Slug already in use.' })
-  create(@Body() dto: CreateOrganizationDTO): Promise<Organization> {
-    return this.service.create(dto);
+  create(@Body() dto: CreateOrganizationDTO, @CurrentUser() user: RequestUser): Promise<Organization> {
+    return this.service.create(dto, auditActorOf(user));
   }
 
   @Get(':orgId')

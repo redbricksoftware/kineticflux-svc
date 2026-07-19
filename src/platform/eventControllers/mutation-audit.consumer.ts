@@ -71,23 +71,39 @@ const UNKNOWN_ACTOR_ROLE = 'UNKNOWN';
  *    payload carries actorUserId; targetOrgId is NULL (metadata is global, not
  *    org-scoped).
  *
- * Events NOT on the 24-event list that were found in grep:
+ * Additional coverage (beyond the original 24-event list):
  *  - flow.draft.updated, flow.published, flow.reverted, flow.disabled,
  *    flow.enabled, flow_secret_binding.created, flow_secret_binding.deleted:
- *    Additional flow mutations — consumed here as bonus coverage.
- *  - artifact.created, artifact.deleted, artifact.expired, artifact.sweep_failed:
- *    Artifact lifecycle — consumed here.
- *  - run.cancelled, run.cost_rolled_up, run.vertex.usage_recorded,
- *    run.completed, run.failed: Run lifecycle extras — consumed here.
- *  - alert.merged, alert.resolved: Consumed here.
- *  - trigger.disabled: Emitted by flow-deleted consumer. Consumed here.
- *  - webhook.accepted, webhook.rejected: Non-mutating ingress events — SKIPPED
- *    (read-only signal, no state mutation).
- *  - dependency_graph.recomputed/drift_detected/reconciled: Background system
- *    events — SKIPPED (no org actor, high volume).
- *  - platform.health.transition: SKIPPED (infra monitoring, not user action).
+ *    Additional flow mutations — consumed here.
+ *  - flow.hard_deleted (retention cron, SYSTEM actor), flow.restored (platform
+ *    admin, SVC-SEC-051): consumed here.
+ *  - alert.merged, alert.resolved; trigger.disabled: consumed here.
  *  - assist.platform_config.updated / assist.org_config.updated /
- *    assist.mode.changed: Consumed here (admin mutations).
+ *    assist.mode.changed: consumed here (admin mutations).
+ *
+ * SVC-SEC-134 / SVC-SEC-168 (2026-07-18): the highest-privilege mutations now
+ * have durable handlers (privilege/RBAC first):
+ *  - user.platform_role.granted/revoked, role.created/updated/deleted,
+ *    role.permissions.updated (RBAC — actor threaded via actorUserId; `userId`
+ *    in these payloads is the TARGET, resolved via actorStrict()).
+ *  - user.created, user.updated (admin user mgmt).
+ *  - organization.created, organization.run_settings_updated (SVC-SEC-052).
+ *  - tier_registry.draft_created/published/model_capabilities.updated.
+ *  - agent.created/deleted/registered/registration_token_regenerated/
+ *    revoked/sessionrotated (actor nested under `actor.userId`).
+ *  - template.approved/rejected/suspended/reinstated (cross-org moderation) +
+ *    community_published/created/updated/archived/unarchived/deleted (SVC-SEC-168).
+ *  - token_svc.billing_plan/credit_policy/enterprise_terms.updated +
+ *    promo_code.minted (SYSTEM actor — actor threading for the whole token-svc
+ *    admin-proxy family is SVC-SEC-141's broader scope).
+ *
+ * QUAL-149 correction: earlier revisions of this comment claimed artifact.* and
+ * run.completed/failed/cost_rolled_up/vertex.usage_recorded were "consumed here"
+ * — they are NOT (no matching @OnEvent handler). The authoritative coverage
+ * contract is now the drift-gate spec (mutation-audit.drift.spec.ts,
+ * SVC-TEST-112/116): every emit() literal must be a member of
+ * {handlers here ∪ the documented explicit-skip allowlist}, so this prose can
+ * no longer silently drift from reality.
  */
 @Injectable()
 export class MutationAuditConsumer {
@@ -113,27 +129,57 @@ export class MutationAuditConsumer {
     }
   }
 
+  /**
+   * SVC-SEC-134/141: some emitters nest the actor under an `actor` object
+   * ({ userId, role }) — e.g. agent.* — rather than a flat field. Extract it as
+   * a Record so the flat-then-nested precedence below can fall through to it.
+   */
+  private nestedActor(payload: Record<string, unknown>): Record<string, unknown> | null {
+    const a = payload['actor'];
+    return a !== null && typeof a === 'object' ? (a as Record<string, unknown>) : null;
+  }
+
   private actor(payload: Record<string, unknown>): { actorUserId: string; actorRole: PlatformAuditActorRole } {
     // svc-25-F2: route every candidate through asStringOrNull() so a non-string
     // payload value (number, boolean, object) does not coerce into a column that
     // expects a UUID string, which would cause a DB error and swallow the row.
+    const nested = this.nestedActor(payload);
     const uid =
       asStringOrNull(payload['actorUserId']) ??
       asStringOrNull(payload['updatedByUserId']) ??
       asStringOrNull(payload['userId']) ??
       asStringOrNull(payload['deletedByUserId']) ??
       asStringOrNull(payload['requesterUserId']) ??
+      // SVC-SEC-051: platform flow-restore threads the actor as restoredByUserId.
+      asStringOrNull(payload['restoredByUserId']) ??
       asStringOrNull(payload['createdBy']) ??
+      (nested ? asStringOrNull(nested['userId']) : null) ??
       SYSTEM_ACTOR_USER_ID;
 
     // Role precedence:
     //  1. The role the emitter threaded into the payload (the actor's real role).
-    //  2. 'UNKNOWN' — a real actor exists but the emitter omitted the role.
-    //  3. SYSTEM sentinel — fully automated event, no actor at all.
+    //  2. A role nested under the actor object.
+    //  3. 'UNKNOWN' — a real actor exists but the emitter omitted the role.
+    //  4. SYSTEM sentinel — fully automated event, no actor at all.
     // Cast at this single boundary: the column is varchar(32) with no DB CHECK,
     // so values outside the narrow PlatformAuditActorRole union persist fine.
-    const role = asStringOrNull(payload['actorRole']) ?? (uid !== SYSTEM_ACTOR_USER_ID ? UNKNOWN_ACTOR_ROLE : SYSTEM_ACTOR_ROLE);
+    const role = asStringOrNull(payload['actorRole']) ?? (nested ? asStringOrNull(nested['role']) : null) ?? (uid !== SYSTEM_ACTOR_USER_ID ? UNKNOWN_ACTOR_ROLE : SYSTEM_ACTOR_ROLE);
 
+    return { actorUserId: uid, actorRole: role as PlatformAuditActorRole };
+  }
+
+  /**
+   * Actor resolver for events whose payload `userId` field is the TARGET of the
+   * mutation (the user being created / updated / granted / revoked), NOT the
+   * acting admin. Resolves the actor ONLY from an explicitly-threaded
+   * `actorUserId` (or a nested actor), never from `userId`, so the target is
+   * never mis-recorded as the actor (SVC-SEC-134/141). The controller threads
+   * the acting admin into `actorUserId`; absent that we fall back to SYSTEM.
+   */
+  private actorStrict(payload: Record<string, unknown>): { actorUserId: string; actorRole: PlatformAuditActorRole } {
+    const nested = this.nestedActor(payload);
+    const uid = asStringOrNull(payload['actorUserId']) ?? (nested ? asStringOrNull(nested['userId']) : null) ?? SYSTEM_ACTOR_USER_ID;
+    const role = asStringOrNull(payload['actorRole']) ?? (nested ? asStringOrNull(nested['role']) : null) ?? (uid !== SYSTEM_ACTOR_USER_ID ? UNKNOWN_ACTOR_ROLE : SYSTEM_ACTOR_ROLE);
     return { actorUserId: uid, actorRole: role as PlatformAuditActorRole };
   }
 
@@ -980,6 +1026,518 @@ export class MutationAuditConsumer {
       targetResourceType: 'mcp_tool',
       targetResourceId: null,
       metadata: { toolName: p['toolName'] ?? null, outcome: p['outcome'] ?? null, durationMs: p['durationMs'] ?? null },
+    });
+  }
+
+  // ─── user.platform_role.* (SVC-SEC-134 — highest-privilege grants) ───────────
+
+  @OnEvent('user.platform_role.granted')
+  async onUserPlatformRoleGranted(p: Record<string, unknown>): Promise<void> {
+    // actorStrict: `userId` here is the GRANTEE (target), not the granting admin.
+    const { actorUserId, actorRole } = this.actorStrict(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'user.platform_role.granted',
+      targetOrgId: null,
+      targetResourceType: 'user',
+      targetResourceId: asStringOrNull(p['userId']),
+      metadata: { roleENUM: p['roleENUM'] ?? null, roleMembershipId: p['roleMembershipId'] ?? null },
+    });
+  }
+
+  @OnEvent('user.platform_role.revoked')
+  async onUserPlatformRoleRevoked(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actorStrict(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'user.platform_role.revoked',
+      targetOrgId: null,
+      targetResourceType: 'user',
+      targetResourceId: asStringOrNull(p['userId']),
+      metadata: { roleMembershipId: p['roleMembershipId'] ?? null, roleId: p['roleId'] ?? null },
+    });
+  }
+
+  // ─── role.* (SVC-SEC-134 — RBAC edits) ───────────────────────────────────────
+
+  @OnEvent('role.created')
+  async onRoleCreated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'role.created',
+      targetOrgId: null,
+      targetResourceType: 'role',
+      targetResourceId: asStringOrNull(p['roleId']),
+      metadata: { name: p['name'] ?? null },
+    });
+  }
+
+  @OnEvent('role.updated')
+  async onRoleUpdated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'role.updated',
+      targetOrgId: null,
+      targetResourceType: 'role',
+      targetResourceId: asStringOrNull(p['roleId']),
+      metadata: { name: p['name'] ?? null, description: p['description'] ?? null },
+    });
+  }
+
+  @OnEvent('role.deleted')
+  async onRoleDeleted(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'role.deleted',
+      targetOrgId: null,
+      targetResourceType: 'role',
+      targetResourceId: asStringOrNull(p['roleId']),
+      metadata: null,
+    });
+  }
+
+  @OnEvent('role.permissions.updated')
+  async onRolePermissionsUpdated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'role.permissions.updated',
+      targetOrgId: null,
+      targetResourceType: 'role',
+      targetResourceId: asStringOrNull(p['roleId']),
+      metadata: { permissionIds: p['permissionIds'] ?? null },
+    });
+  }
+
+  // ─── user.* (admin user management) ──────────────────────────────────────────
+
+  @OnEvent('user.created')
+  async onUserCreated(p: Record<string, unknown>): Promise<void> {
+    // actorStrict: `userId` is the newly-created user (target), not the admin.
+    const { actorUserId, actorRole } = this.actorStrict(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'user.created',
+      targetOrgId: null,
+      targetResourceType: 'user',
+      targetResourceId: asStringOrNull(p['userId']),
+      metadata: { emailOrUserName: p['emailOrUserName'] ?? null, mustChangePassword: p['mustChangePassword'] ?? null },
+    });
+  }
+
+  @OnEvent('user.updated')
+  async onUserUpdated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actorStrict(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'user.updated',
+      targetOrgId: null,
+      targetResourceType: 'user',
+      targetResourceId: asStringOrNull(p['userId']),
+      metadata: { isAccountActive: p['isAccountActive'] ?? null },
+    });
+  }
+
+  // ─── organization.* (platform-admin org lifecycle) ───────────────────────────
+
+  @OnEvent('organization.created')
+  async onOrganizationCreated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'organization.created',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'organization',
+      targetResourceId: asStringOrNull(p['organizationId']),
+      metadata: { name: p['name'] ?? null, slug: p['slug'] ?? null },
+    });
+  }
+
+  // SVC-SEC-052: cross-org run-settings patch (updatedByUserId threaded).
+  @OnEvent('organization.run_settings_updated')
+  async onOrganizationRunSettingsUpdated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'organization.run_settings_updated',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'organization',
+      targetResourceId: asStringOrNull(p['organizationId']),
+      metadata: { runsMinScheduleIntervalSeconds: p['runsMinScheduleIntervalSeconds'] ?? null },
+    });
+  }
+
+  // ─── flow (platform-admin / retention) ───────────────────────────────────────
+
+  /** Retention cron hard-delete — no interactive actor (SYSTEM). */
+  @OnEvent('flow.hard_deleted')
+  async onFlowHardDeleted(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'flow.hard_deleted',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'flow',
+      targetResourceId: asStringOrNull(p['flowId']),
+      metadata: { deletedAt: p['deletedAt'] ?? null, retentionDays: p['retentionDays'] ?? null },
+    });
+  }
+
+  // SVC-SEC-051: cross-org platform flow restore (restoredByUserId threaded).
+  @OnEvent('flow.restored')
+  async onFlowRestored(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'flow.restored',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'flow',
+      targetResourceId: asStringOrNull(p['flowId']),
+      metadata: null,
+    });
+  }
+
+  // ─── tier_registry.* (platform-admin tier authoring) ─────────────────────────
+
+  @OnEvent('tier_registry.draft_created')
+  async onTierRegistryDraftCreated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'tier_registry.draft_created',
+      targetOrgId: null,
+      targetResourceType: 'tier_registry',
+      targetResourceId: null,
+      metadata: { tierKey: p['tierKey'] ?? null, version: p['version'] ?? null },
+    });
+  }
+
+  @OnEvent('tier_registry.published')
+  async onTierRegistryPublished(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'tier_registry.published',
+      targetOrgId: null,
+      targetResourceType: 'tier_registry',
+      targetResourceId: asStringOrNull(p['id']),
+      metadata: null,
+    });
+  }
+
+  @OnEvent('tier_registry.model_capabilities.updated')
+  async onTierRegistryModelCapabilitiesUpdated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'tier_registry.model_capabilities.updated',
+      targetOrgId: null,
+      targetResourceType: 'tier_registry',
+      targetResourceId: null,
+      metadata: { provider: p['provider'] ?? null, modelSlug: p['modelSlug'] ?? null },
+    });
+  }
+
+  // ─── agent.* (actor nested under `actor.userId`) ─────────────────────────────
+
+  @OnEvent('agent.created')
+  async onAgentCreated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'agent.created',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'agent',
+      targetResourceId: asStringOrNull(p['agentId']),
+      metadata: null,
+    });
+  }
+
+  @OnEvent('agent.deleted')
+  async onAgentDeleted(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'agent.deleted',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'agent',
+      targetResourceId: asStringOrNull(p['agentId']),
+      metadata: null,
+    });
+  }
+
+  /** Unauthenticated agent self-registration — no user actor (SYSTEM). */
+  @OnEvent('agent.registered')
+  async onAgentRegistered(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'agent.registered',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'agent',
+      targetResourceId: asStringOrNull(p['agentId']),
+      metadata: { sourceIp: p['sourceIp'] ?? null },
+    });
+  }
+
+  @OnEvent('agent.registration_token_regenerated')
+  async onAgentRegistrationTokenRegenerated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'agent.registration_token_regenerated',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'agent',
+      targetResourceId: asStringOrNull(p['agentId']),
+      metadata: null,
+    });
+  }
+
+  @OnEvent('agent.revoked')
+  async onAgentRevoked(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'agent.revoked',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'agent',
+      targetResourceId: asStringOrNull(p['agentId']),
+      metadata: null,
+    });
+  }
+
+  @OnEvent('agent.sessionrotated')
+  async onAgentSessionRotated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'agent.sessionrotated',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'agent',
+      targetResourceId: asStringOrNull(p['agentId']),
+      metadata: null,
+    });
+  }
+
+  // ─── template.* (SVC-SEC-168 — cross-org moderation + lifecycle) ─────────────
+
+  @OnEvent('template.approved')
+  async onTemplateApproved(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'template.approved',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'template',
+      targetResourceId: asStringOrNull(p['templateId']),
+      metadata: null,
+    });
+  }
+
+  @OnEvent('template.rejected')
+  async onTemplateRejected(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'template.rejected',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'template',
+      targetResourceId: asStringOrNull(p['templateId']),
+      metadata: { reason: p['reason'] ?? null },
+    });
+  }
+
+  @OnEvent('template.suspended')
+  async onTemplateSuspended(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'template.suspended',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'template',
+      targetResourceId: asStringOrNull(p['templateId']),
+      metadata: { trigger: p['trigger'] ?? null },
+    });
+  }
+
+  @OnEvent('template.reinstated')
+  async onTemplateReinstated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'template.reinstated',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'template',
+      targetResourceId: asStringOrNull(p['templateId']),
+      metadata: null,
+    });
+  }
+
+  /** Community publish trigger — payload carries no actor (SYSTEM). */
+  @OnEvent('template.community_published')
+  async onTemplateCommunityPublished(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'template.community_published',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'template',
+      targetResourceId: asStringOrNull(p['templateId']),
+      metadata: { mode: p['mode'] ?? null },
+    });
+  }
+
+  @OnEvent('template.created')
+  async onTemplateCreated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'template.created',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'template',
+      targetResourceId: asStringOrNull(p['templateId']),
+      metadata: { scope: p['scope'] ?? null, name: p['name'] ?? null },
+    });
+  }
+
+  @OnEvent('template.updated')
+  async onTemplateUpdated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'template.updated',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'template',
+      targetResourceId: asStringOrNull(p['templateId']),
+      metadata: { scope: p['scope'] ?? null },
+    });
+  }
+
+  @OnEvent('template.archived')
+  async onTemplateArchived(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'template.archived',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'template',
+      targetResourceId: asStringOrNull(p['templateId']),
+      metadata: null,
+    });
+  }
+
+  @OnEvent('template.unarchived')
+  async onTemplateUnarchived(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'template.unarchived',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'template',
+      targetResourceId: asStringOrNull(p['templateId']),
+      metadata: null,
+    });
+  }
+
+  @OnEvent('template.deleted')
+  async onTemplateDeleted(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'template.deleted',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'template',
+      targetResourceId: asStringOrNull(p['templateId']),
+      metadata: { scope: p['scope'] ?? null },
+    });
+  }
+
+  // ─── token_svc.* billing policy (SYSTEM actor — SVC-SEC-141 broader scope) ────
+
+  /** GAP: admin-token-svc proxy emits carry no actor (see SVC-SEC-141). */
+  @OnEvent('token_svc.billing_plan.updated')
+  async onTokenSvcBillingPlanUpdated(p: Record<string, unknown>): Promise<void> {
+    await this.write({
+      actorUserId: SYSTEM_ACTOR_USER_ID,
+      actorRole: SYSTEM_ACTOR_ROLE,
+      action: 'token_svc.billing_plan.updated',
+      targetOrgId: null,
+      targetResourceType: 'token_billing_plan',
+      targetResourceId: asStringOrNull(p['key']),
+      metadata: { key: p['key'] ?? null },
+    });
+  }
+
+  @OnEvent('token_svc.credit_policy.updated')
+  async onTokenSvcCreditPolicyUpdated(p: Record<string, unknown>): Promise<void> {
+    await this.write({
+      actorUserId: SYSTEM_ACTOR_USER_ID,
+      actorRole: SYSTEM_ACTOR_ROLE,
+      action: 'token_svc.credit_policy.updated',
+      targetOrgId: asStringOrNull(p['orgId']),
+      targetResourceType: 'organization',
+      targetResourceId: asStringOrNull(p['orgId']),
+      metadata: { platformFieldsTouched: p['platformFieldsTouched'] ?? null },
+    });
+  }
+
+  @OnEvent('token_svc.enterprise_terms.updated')
+  async onTokenSvcEnterpriseTermsUpdated(p: Record<string, unknown>): Promise<void> {
+    await this.write({
+      actorUserId: SYSTEM_ACTOR_USER_ID,
+      actorRole: SYSTEM_ACTOR_ROLE,
+      action: 'token_svc.enterprise_terms.updated',
+      targetOrgId: asStringOrNull(p['orgId']),
+      targetResourceType: 'organization',
+      targetResourceId: asStringOrNull(p['orgId']),
+      metadata: null,
+    });
+  }
+
+  @OnEvent('token_svc.promo_code.minted')
+  async onTokenSvcPromoCodeMinted(p: Record<string, unknown>): Promise<void> {
+    await this.write({
+      actorUserId: SYSTEM_ACTOR_USER_ID,
+      actorRole: SYSTEM_ACTOR_ROLE,
+      action: 'token_svc.promo_code.minted',
+      targetOrgId: null,
+      targetResourceType: 'token_promo_code',
+      targetResourceId: asStringOrNull(p['code']),
+      metadata: { code: p['code'] ?? null },
     });
   }
 }

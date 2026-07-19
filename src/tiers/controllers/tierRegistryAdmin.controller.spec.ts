@@ -17,6 +17,18 @@ import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator.js'
 import { TierRegistryAdminController } from './tierRegistryAdmin.controller.js';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import type { RequestUser } from '../../auth/decorators/user.decorator.js';
+
+// SVC-SEC-134: the tier-registry proxy now threads the acting admin into its
+// audit emits. A PLATFORM_ADMIN principal → { actorUserId, actorRole } enrich.
+const ADMIN_USER = {
+  sub: 'admin-1',
+  username: 'admin',
+  tokenVersion: 0,
+  mustChangePassword: false,
+  userPermissions: [{ organizationId: null, permissions: [PermissionENUM.PLATFORM_ADMIN] }],
+} as RequestUser;
+const ACTOR_FIELDS = { actorUserId: 'admin-1', actorRole: 'PLATFORM_ADMIN' };
 
 describe('TierRegistryAdminController', () => {
   let controller: TierRegistryAdminController;
@@ -91,11 +103,11 @@ describe('TierRegistryAdminController', () => {
       const created = { id: 'routing-1', ...body, status: 'DRAFT' };
       clientMock.adminPost.mockResolvedValueOnce(created);
 
-      const result = await controller.createDraft(body);
+      const result = await controller.createDraft(body, ADMIN_USER);
 
       expect(result).toBe(created);
       expect(clientMock.adminPost).toHaveBeenCalledWith('/v1/admin/tier-routing', body);
-      expect(eventsMock.emit).toHaveBeenCalledWith('tier_registry.draft_created', { tierKey: body.tierKey, version: body.version });
+      expect(eventsMock.emit).toHaveBeenCalledWith('tier_registry.draft_created', { tierKey: body.tierKey, version: body.version, ...ACTOR_FIELDS });
     });
 
     it('is decorated with TIER_CONFIGURE permission', () => {
@@ -109,11 +121,11 @@ describe('TierRegistryAdminController', () => {
       const published = { id: 'routing-1', status: 'PUBLISHED', publishedBy: body.publishedBy };
       clientMock.adminPost.mockResolvedValueOnce(published);
 
-      const result = await controller.publish('routing-1', body);
+      const result = await controller.publish('routing-1', body, ADMIN_USER);
 
       expect(result).toBe(published);
       expect(clientMock.adminPost).toHaveBeenCalledWith('/v1/admin/tier-routing/routing-1/publish', body);
-      expect(eventsMock.emit).toHaveBeenCalledWith('tier_registry.published', { id: 'routing-1' });
+      expect(eventsMock.emit).toHaveBeenCalledWith('tier_registry.published', { id: 'routing-1', ...ACTOR_FIELDS });
     });
 
     it('is decorated with TIER_CONFIGURE permission', () => {
@@ -127,11 +139,11 @@ describe('TierRegistryAdminController', () => {
       const updated: ModelCapabilityDTO = { ...body };
       clientMock.adminPatch.mockResolvedValueOnce(updated);
 
-      const result = await controller.updateModelCapabilities('anthropic', 'claude-sonnet-4-6', body);
+      const result = await controller.updateModelCapabilities('anthropic', 'claude-sonnet-4-6', body, ADMIN_USER);
 
       expect(result).toBe(updated);
       expect(clientMock.adminPatch).toHaveBeenCalledWith('/v1/admin/catalog/models/capabilities', body, { provider: 'anthropic', modelSlug: 'claude-sonnet-4-6' });
-      expect(eventsMock.emit).toHaveBeenCalledWith('tier_registry.model_capabilities.updated', { provider: 'anthropic', modelSlug: 'claude-sonnet-4-6' });
+      expect(eventsMock.emit).toHaveBeenCalledWith('tier_registry.model_capabilities.updated', { provider: 'anthropic', modelSlug: 'claude-sonnet-4-6', ...ACTOR_FIELDS });
     });
 
     it('is decorated with TIER_CONFIGURE permission', () => {

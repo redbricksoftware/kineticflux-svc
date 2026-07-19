@@ -7,6 +7,7 @@ import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { TokenSvcProvisioningService } from '../../token-svc/services/token-svc-provisioning.service.js';
 import { PlatformAuditLogService } from '../../platform/services/platformAuditLog.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { auditActorFields, type AuditActor } from '../../auth/helpers/auditActor.js';
 
 const PLATFORM_VIEW_PERMS: ReadonlySet<PermissionENUM> = new Set([PermissionENUM.PLATFORM_ADMIN, PermissionENUM.SUPER_ADMIN_SUPER_ADMIN]);
 const DEFAULT_ORG_PAGE_SIZE = 20;
@@ -155,7 +156,7 @@ export class OrganizationService {
     return row;
   }
 
-  async create(dto: CreateOrganizationDTO): Promise<Organization> {
+  async create(dto: CreateOrganizationDTO, actor?: AuditActor): Promise<Organization> {
     const slug = dto.slug ?? deriveSlug(dto.name);
     const collision = await this.orgReadRepo.findOne({ where: { slug } });
     if (collision) throw new ConflictException(`Organization slug already taken: ${slug}`);
@@ -172,6 +173,7 @@ export class OrganizationService {
       organizationId: org.organizationId,
       name: org.name,
       slug: org.slug,
+      ...auditActorFields(actor),
     });
     return org;
   }

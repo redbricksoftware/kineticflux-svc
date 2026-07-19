@@ -625,6 +625,20 @@ describe('AdminUserService', () => {
     expect(events.emit as jest.Mock).toHaveBeenCalledWith('user.platform_role.revoked', expect.objectContaining({ userId: 'u1', roleMembershipId: 'rm1', roleId: 'r-platform' }));
   });
 
+  // SVC-SEC-134/141: the controller threads the acting admin so the audit row
+  // records WHO granted the privilege — the payload actorUserId is the granter,
+  // distinct from the grantee `userId`. Additive: with no actor the payload is
+  // unchanged (proven by the tests above), so this only asserts the enrichment.
+  it('grantPlatformRole threads the acting admin into the emit payload (SVC-SEC-141)', async () => {
+    const u: User = { userId: 'grantee-1' } as User;
+    const { sut, membershipRepo, events } = build([u], []);
+    (membershipRepo as { save: jest.Mock }).save = jest.fn((e: Partial<RoleMembership>) => Promise.resolve({ ...e, roleMembershipId: 'rm-new' }));
+
+    await sut.grantPlatformRole('grantee-1', RoleENUM.PLATFORM_ADMIN, { userId: 'admin-9', role: 'SUPER_ADMIN' });
+
+    expect(events.emit as jest.Mock).toHaveBeenCalledWith('user.platform_role.granted', expect.objectContaining({ userId: 'grantee-1', actorUserId: 'admin-9', actorRole: 'SUPER_ADMIN' }));
+  });
+
   // ── Response projections must never leak sensitive User columns ──────────────
   // Regression-lock for the web-remediation svc follow-up (GET /admin/users/:id
   // hashedPassword false-positive). adminUser.service hand-builds allowlist DTOs;

@@ -6,6 +6,9 @@ import type { ModelCapabilityDTO } from '@kineticflux/shared-dto/tiers/modelCapa
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { CurrentUser } from '../../auth/decorators/user.decorator.js';
+import type { RequestUser } from '../../auth/decorators/user.decorator.js';
+import { auditActorFields, auditActorOf } from '../../auth/helpers/auditActor.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 
@@ -51,12 +54,12 @@ export class TierRegistryAdminController {
   @HttpCode(HttpStatus.CREATED)
   @RequirePermissions(PermissionENUM.TIER_CONFIGURE)
   @ApiOperation({ summary: 'Create a DRAFT tier-version (routing half).' })
-  async createDraft(@Body() body: Record<string, unknown>): Promise<unknown> {
+  async createDraft(@Body() body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
     // Thin passthrough: token-svc's CreateTierRoutingDTO validates the body shape
     // (tierKey/version/candidates/capabilityFloor/slaProfile) — this proxy does
     // not duplicate that validation (same posture as credit/tier-rates above).
     const row = await this.client.adminPost('/v1/admin/tier-routing', body);
-    this.events.emit('tier_registry.draft_created', { tierKey: body['tierKey'], version: body['version'] });
+    this.events.emit('tier_registry.draft_created', { tierKey: body['tierKey'], version: body['version'], ...auditActorFields(auditActorOf(user)) });
     return row;
   }
 
@@ -65,9 +68,9 @@ export class TierRegistryAdminController {
   @RequirePermissions(PermissionENUM.TIER_CONFIGURE)
   @ApiOperation({ summary: 'Publish a DRAFT tier-version — validates every candidate against the capability floor + the cost ceiling (immutable thereafter).' })
   @ApiParam({ name: 'id', type: String, format: 'uuid' })
-  async publish(@Param('id', ParseUUIDPipe) id: string, @Body() body: Record<string, unknown>): Promise<unknown> {
+  async publish(@Param('id', ParseUUIDPipe) id: string, @Body() body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<unknown> {
     const row = await this.client.adminPost(`/v1/admin/tier-routing/${id}/publish`, body);
-    this.events.emit('tier_registry.published', { id });
+    this.events.emit('tier_registry.published', { id, ...auditActorFields(auditActorOf(user)) });
     return row;
   }
 
@@ -76,12 +79,12 @@ export class TierRegistryAdminController {
   @ApiOperation({ summary: "Update a model's declared capabilities (full-set — all 5 fields required, no partial patch)." })
   @ApiQuery({ name: 'provider', required: true })
   @ApiQuery({ name: 'modelSlug', required: true })
-  async updateModelCapabilities(@Query('provider') provider: string, @Query('modelSlug') modelSlug: string, @Body() body: Record<string, unknown>): Promise<ModelCapabilityDTO> {
+  async updateModelCapabilities(@Query('provider') provider: string, @Query('modelSlug') modelSlug: string, @Body() body: Record<string, unknown>, @CurrentUser() user: RequestUser): Promise<ModelCapabilityDTO> {
     // Thin passthrough: token-svc's UpdateModelCapabilitiesDto (BadRequestException on
     // missing provider/modelSlug query params, full-set required body) validates —
     // this proxy does not duplicate that validation.
     const row = await this.client.adminPatch<ModelCapabilityDTO>('/v1/admin/catalog/models/capabilities', body, { provider, modelSlug });
-    this.events.emit('tier_registry.model_capabilities.updated', { provider, modelSlug });
+    this.events.emit('tier_registry.model_capabilities.updated', { provider, modelSlug, ...auditActorFields(auditActorOf(user)) });
     return row;
   }
 }

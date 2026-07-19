@@ -3,6 +3,7 @@ import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { BulkSetRolePermissionsDTO, CreateRoleDTO, Permission, Role, RoleMembership, RolePermission, UpdateRoleDTO, User } from '@kineticflux/shared-dto';
 import { DataSource, In, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { auditActorFields, type AuditActor } from '../helpers/auditActor.js';
 
 @Injectable()
 export class RolesAndPermissionService {
@@ -40,7 +41,7 @@ export class RolesAndPermissionService {
     return row;
   }
 
-  async createRole(dto: CreateRoleDTO): Promise<Role> {
+  async createRole(dto: CreateRoleDTO, actor?: AuditActor): Promise<Role> {
     const name = (dto.name ?? '').trim();
     if (name.length === 0) {
       throw new BadRequestException('Role name is required');
@@ -52,11 +53,11 @@ export class RolesAndPermissionService {
     });
     const saved = await this.roleRepo.save(entity);
     // AUDIT (audit M5): role/permission mutations must emit domain events.
-    this.events.emit('role.created', { roleId: saved.roleId, name: saved.name });
+    this.events.emit('role.created', { roleId: saved.roleId, name: saved.name, ...auditActorFields(actor) });
     return saved;
   }
 
-  async updateRole(roleId: string, dto: UpdateRoleDTO): Promise<Role> {
+  async updateRole(roleId: string, dto: UpdateRoleDTO, actor?: AuditActor): Promise<Role> {
     const existing = await this.getRole(roleId);
     if (existing.roleENUM !== null) {
       throw new ConflictException('Cannot modify built-in role');
@@ -73,11 +74,11 @@ export class RolesAndPermissionService {
       patch.description = dto.description;
     }
     await this.roleRepo.update({ roleId }, patch);
-    this.events.emit('role.updated', { roleId, ...patch });
+    this.events.emit('role.updated', { roleId, ...patch, ...auditActorFields(actor) });
     return this.getRole(roleId);
   }
 
-  async deleteRole(roleId: string): Promise<void> {
+  async deleteRole(roleId: string, actor?: AuditActor): Promise<void> {
     const existing = await this.getRole(roleId);
     if (existing.roleENUM !== null) {
       throw new ConflictException('Cannot delete built-in role');
@@ -89,10 +90,10 @@ export class RolesAndPermissionService {
       throw new ConflictException(`Cannot delete role with ${activeCount} active membership(s)`);
     }
     await this.roleRepo.softDelete({ roleId });
-    this.events.emit('role.deleted', { roleId });
+    this.events.emit('role.deleted', { roleId, ...auditActorFields(actor) });
   }
 
-  async setRolePermissions(roleId: string, dto: BulkSetRolePermissionsDTO): Promise<Role> {
+  async setRolePermissions(roleId: string, dto: BulkSetRolePermissionsDTO, actor?: AuditActor): Promise<Role> {
     const existing = await this.getRole(roleId);
     if (existing.roleENUM !== null) {
       throw new ConflictException('Cannot modify permissions of built-in role');
@@ -156,7 +157,7 @@ export class RolesAndPermissionService {
     if (!reloaded) {
       throw new NotFoundException(`Role not found: ${roleId}`);
     }
-    this.events.emit('role.permissions.updated', { roleId, permissionIds: ids });
+    this.events.emit('role.permissions.updated', { roleId, permissionIds: ids, ...auditActorFields(actor) });
     return reloaded;
   }
 }

@@ -6,6 +6,7 @@ import { DataSource, IsNull, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { assertPasswordStrength } from '../utils/passwordStrength.util.js';
 import { StringUtil } from '../../utils/string.util.js';
+import { auditActorFields, type AuditActor } from '../helpers/auditActor.js';
 
 /** Narrow an unknown thrown value to a Postgres unique-violation (SQLSTATE 23505). */
 function isPgUniqueViolation(err: unknown): boolean {
@@ -191,7 +192,7 @@ export class AdminUserService {
     }));
   }
 
-  async create(dto: CreateUserDTO): Promise<UserSummaryDTO> {
+  async create(dto: CreateUserDTO, actor?: AuditActor): Promise<UserSummaryDTO> {
     // Case-insensitive duplicate check (H3): catch Jane@acme.com vs jane@acme.com
     // at the precheck (friendly 409) rather than only at the functional unique
     // index on INSERT. Matches LOWER(emailOrUserName) → uses UQ_users_emailOrUserName.
@@ -215,11 +216,11 @@ export class AdminUserService {
     const saved = await this.userRepo.save(entity);
     // SECURITY/AUDIT (audit M4): admin user mutations must emit domain events so
     // the platform audit log and downstream consumers see who/what changed.
-    this.events.emit('user.created', { userId: saved.userId, emailOrUserName: saved.emailOrUserName, mustChangePassword: true });
+    this.events.emit('user.created', { userId: saved.userId, emailOrUserName: saved.emailOrUserName, mustChangePassword: true, ...auditActorFields(actor) });
     return toUserSummary(saved);
   }
 
-  async update(userId: string, dto: UpdateUserDTO): Promise<UserSummaryDTO> {
+  async update(userId: string, dto: UpdateUserDTO, actor?: AuditActor): Promise<UserSummaryDTO> {
     await this.requireUser(userId); // 404 guard
     const patch: { name?: string; isAccountActive?: boolean } = {};
     if (dto.name !== undefined) patch.name = dto.name;
@@ -234,7 +235,7 @@ export class AdminUserService {
     }
     const refreshed = await this.userReadRepo.findOne({ where: { userId } });
     if (!refreshed) throw new NotFoundException(`User not found: ${userId}`);
-    this.events.emit('user.updated', { userId, isAccountActive: refreshed.isAccountActive });
+    this.events.emit('user.updated', { userId, isAccountActive: refreshed.isAccountActive, ...auditActorFields(actor) });
     return toUserSummary(refreshed);
   }
 
@@ -244,7 +245,7 @@ export class AdminUserService {
     if (!row) throw new NotFoundException(`User not found: ${userId}`);
   }
 
-  async grantPlatformRole(userId: string, roleENUM: RoleENUM): Promise<RoleMembership> {
+  async grantPlatformRole(userId: string, roleENUM: RoleENUM, actor?: AuditActor): Promise<RoleMembership> {
     if (!PLATFORM_ROLES.has(roleENUM)) {
       throw new BadRequestException(`Role ${roleENUM} is org-scoped — use POST /organizations/:orgId/memberships.`);
     }
@@ -302,12 +303,12 @@ export class AdminUserService {
     // Only emit on a genuine new grant — an idempotent race no-op must not
     // re-fire the audit event.
     if (!racedIntoExisting) {
-      this.events.emit('user.platform_role.granted', { userId, roleENUM, roleMembershipId: savedMembership.roleMembershipId });
+      this.events.emit('user.platform_role.granted', { userId, roleENUM, roleMembershipId: savedMembership.roleMembershipId, ...auditActorFields(actor) });
     }
     return savedMembership;
   }
 
-  async revokePlatformRole(userId: string, roleMembershipId: string): Promise<void> {
+  async revokePlatformRole(userId: string, roleMembershipId: string, actor?: AuditActor): Promise<void> {
     // Filter on (userId, organizationId IS NULL) directly so the WHERE clause
     // satisfies the MissingOrgFilter guard's tenant-scope check without
     // needing the @cross-org marker — this lookup is platform-only by design.
@@ -324,6 +325,6 @@ export class AdminUserService {
     // Refresh tokens carry a per-user tokenVersion check too, so the user is not
     // logged out — they just lose the privileged claims (H1).
     await this.userRepo.increment({ userId }, 'tokenVersion', 1);
-    this.events.emit('user.platform_role.revoked', { userId, roleMembershipId, roleId: m.roleId });
+    this.events.emit('user.platform_role.revoked', { userId, roleMembershipId, roleId: m.roleId, ...auditActorFields(actor) });
   }
 }
