@@ -32,8 +32,10 @@ import { jest as jestEsm } from '@jest/globals';
 const dnsLookupMock = jest.fn();
 jestEsm.unstable_mockModule('node:dns/promises', () => ({ lookup: dnsLookupMock }));
 
-// Do NOT mock undici — we want the real Agent.
-const { fetchPinned, SsrfPolicyError } = await import('./fetchPinned.js');
+// Do NOT mock undici — we want the real Agent. (RedirectPolicyError is imported
+// via the dynamic import — NOT a static top-level import — so fetchPinned.js is
+// loaded AFTER the node:dns/promises mock above is registered.)
+const { fetchPinned, SsrfPolicyError, RedirectPolicyError } = await import('./fetchPinned.js');
 
 // ─── Local echo server ────────────────────────────────────────────────────────
 
@@ -43,9 +45,53 @@ let baseUrl: string;
 beforeAll(
   async () => {
     await new Promise<void>((resolve) => {
-      server = createServer((_req, res) => {
-        res.writeHead(200, { 'Content-Type': 'text/plain' });
-        res.end('pong');
+      // Routes for the redirect tests (all Location values are RELATIVE, so each
+      // hop stays on 127.0.0.1 — the loopback carve-out permits it in this env and
+      // re-pinning connects to the same literal IP with no DNS):
+      //   /redirect-once → 302 → /final               (happy-path follow)
+      //   /final         → 200 'final'
+      //   /loop          → 302 → /loop                (self-loop → max-hops cap)
+      //   /see-other     → 303 → /echo-method         (POST→GET downgrade)
+      //   /temp-redirect → 307 → /echo-method         (method/body preserved)
+      //   /echo-method   → 200 '<METHOD>|<body>'      (proves the hop's method+body)
+      // everything else (incl. /ping) → 200 'pong'.
+      server = createServer((req, res) => {
+        const path = (req.url ?? '/').split('?')[0];
+        switch (path) {
+          case '/redirect-once':
+            res.writeHead(302, { Location: '/final' });
+            res.end('redirecting');
+            return;
+          case '/final':
+            res.writeHead(200, { 'Content-Type': 'text/plain' });
+            res.end('final');
+            return;
+          case '/loop':
+            res.writeHead(302, { Location: '/loop' });
+            res.end('looping');
+            return;
+          case '/see-other':
+            res.writeHead(303, { Location: '/echo-method' });
+            res.end('see other');
+            return;
+          case '/temp-redirect':
+            res.writeHead(307, { Location: '/echo-method' });
+            res.end('temporary redirect');
+            return;
+          case '/echo-method': {
+            const chunks: Buffer[] = [];
+            req.on('data', (c: Buffer) => chunks.push(c));
+            req.on('end', () => {
+              res.writeHead(200, { 'Content-Type': 'text/plain' });
+              res.end(`${req.method ?? ''}|${Buffer.concat(chunks).toString('utf-8')}`);
+            });
+            return;
+          }
+          default:
+            res.writeHead(200, { 'Content-Type': 'text/plain' });
+            res.end('pong');
+            return;
+        }
       });
       server.listen(0, '127.0.0.1', () => {
         const { port } = server.address() as AddressInfo;
@@ -209,5 +255,75 @@ describe('fetchPinned — real undici Agent (svc-33-F2)', () => {
     }
     expect(thrownErr).toBeInstanceOf(SsrfPolicyError);
     expect(dnsLookupMock).not.toHaveBeenCalled();
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SVC-SEC-003 / SVC-SEC-080 — redirect follow over REAL pinned sockets.
+//
+// These exercise the manual-follow loop end-to-end against the real undici Agent:
+// the follow itself, per-hop RE-PIN (each hop opens a fresh pinned socket), the
+// 301/302/303 → GET method-downgrade, 307/308 method+body preservation, and the
+// max-hops cap. All use literal 127.0.0.1 URLs with `allowPrivateTargets:true`
+// (honored because NODE_ENV=test is not a deployed env) so no DNS is involved and
+// each hop re-pins to the same loopback IP.
+//
+// NB: the SSRF-BLOCK-on-redirect assertion (302 → 169.254.169.254 / RFC-1918
+// throws SsrfPolicyError) cannot be a real socket: reaching a loopback test server
+// requires the carve-out, but the carve-out is per-request and applies to EVERY
+// hop, so it would also un-block the redirect target. That assertion lives in the
+// mocked unit spec (fetchPinned.spec.ts, "redirect handling"), where fetch is
+// mocked and the strict (no-flag) policy re-validates the redirect target.
+// ─────────────────────────────────────────────────────────────────────────────
+describe('fetchPinned — redirect follow over real pinned sockets (SVC-SEC-003/080)', () => {
+  it('follows a 302 to the terminal 200 over real re-pinned sockets', async () => {
+    const { port } = server.address() as AddressInfo;
+    const body = await fetchPinned(
+      `http://127.0.0.1:${port}/redirect-once`,
+      { method: 'GET' },
+      async (resp) => {
+        expect(resp.ok).toBe(true);
+        return resp.text();
+      },
+      { field: 'baseUrl', allowPrivateTargets: true },
+    );
+    expect(body).toBe('final');
+  });
+
+  it('DOWNGRADES POST → GET (no body) on a 303 over a real socket', async () => {
+    const { port } = server.address() as AddressInfo;
+    const out = await fetchPinned(`http://127.0.0.1:${port}/see-other`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ a: 1 }) }, async (resp) => resp.text(), { field: 'baseUrl', allowPrivateTargets: true });
+    // /echo-method echoes '<METHOD>|<body>'. The 303 downgraded the second hop to
+    // GET with an empty body.
+    expect(out).toBe('GET|');
+  });
+
+  it('PRESERVES POST + body on a 307 over a real socket', async () => {
+    const { port } = server.address() as AddressInfo;
+    const out = await fetchPinned(`http://127.0.0.1:${port}/temp-redirect`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: 'hello' }, async (resp) => resp.text(), { field: 'baseUrl', allowPrivateTargets: true });
+    expect(out).toBe('POST|hello');
+  });
+
+  it('THROWS RedirectPolicyError on a self-looping redirect chain (max-hops cap)', async () => {
+    const { port } = server.address() as AddressInfo;
+    let thrownErr: unknown;
+    try {
+      await fetchPinned(`http://127.0.0.1:${port}/loop`, { method: 'GET' }, async (resp) => resp.text(), { field: 'baseUrl', allowPrivateTargets: true });
+    } catch (err) {
+      thrownErr = err;
+    }
+    expect(thrownErr).toBeInstanceOf(RedirectPolicyError);
+    expect((thrownErr as Error).message).toMatch(/too many redirects/i);
+  });
+
+  it("redirect:'error' THROWS RedirectPolicyError instead of following a real 302", async () => {
+    const { port } = server.address() as AddressInfo;
+    let thrownErr: unknown;
+    try {
+      await fetchPinned(`http://127.0.0.1:${port}/redirect-once`, { method: 'GET', redirect: 'error' }, async (resp) => resp.text(), { field: 'baseUrl', allowPrivateTargets: true });
+    } catch (err) {
+      thrownErr = err;
+    }
+    expect(thrownErr).toBeInstanceOf(RedirectPolicyError);
   });
 });

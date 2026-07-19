@@ -15,13 +15,22 @@ jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
   signWebhookBody: network.signWebhookBody,
 }));
 
-// SsrfPolicyError must be a real class instance so the processor's
-// `err instanceof SsrfPolicyError` branch works; fetchPinned is mocked so we can
-// drive both the success path and the SSRF-block / transient-error paths.
+// SsrfPolicyError / RedirectPolicyError must be real class instances so the
+// processor's `err instanceof X` branches work; fetchPinned is mocked so we can
+// drive the success path and the SSRF-block / redirect-block / transient-error
+// paths. Both MUST be exported from the mock — the processor evaluates
+// `err instanceof RedirectPolicyError` on EVERY caught error, so an undefined
+// export would throw "Right-hand side of instanceof is not callable".
 class SsrfPolicyError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'SsrfPolicyError';
+  }
+}
+class RedirectPolicyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RedirectPolicyError';
   }
 }
 
@@ -33,6 +42,7 @@ const pinned = {
 jestEsm.unstable_mockModule('../../shared/network/fetchPinned.js', () => ({
   fetchPinned: pinned.fetchPinned,
   SsrfPolicyError,
+  RedirectPolicyError,
 }));
 
 const { WebhookDeliveryProcessor } = await import('./webhookDelivery.processor.js');
@@ -100,6 +110,19 @@ describe('WebhookDeliveryProcessor', () => {
     const [url, , , options] = pinned.fetchPinned.mock.calls[0] as unknown as [string, unknown, unknown, { field?: string }];
     expect(url).toBe('https://example.com/hook');
     expect(options).toEqual({ field: 'webhookUrl' });
+  });
+
+  it("SVC-SEC-080: passes redirect:'error' so the delivery NEVER follows a redirect (belt-and-suspenders)", async () => {
+    await processor.process(makeJob());
+    const [, init] = pinned.fetchPinned.mock.calls[0] as unknown as [string, { redirect?: string; method?: string }];
+    expect(init.redirect).toBe('error');
+    expect(init.method).toBe('POST');
+  });
+
+  it('SVC-SEC-080: a redirect (RedirectPolicyError) fails closed as a permanent UnrecoverableError + records ERROR', async () => {
+    pinned.fetchPinned.mockRejectedValueOnce(new RedirectPolicyError('webhookUrl: redirect not allowed (status 302)'));
+    await expect(processor.process(makeJob())).rejects.toBeInstanceOf(UnrecoverableError);
+    expect(mockDeliveryRepo.save).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.ERROR, status: 0 }));
   });
 
   it('fails closed and records ERROR when fetchPinned rejects with an SSRF policy error', async () => {

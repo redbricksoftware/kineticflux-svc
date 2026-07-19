@@ -8,7 +8,7 @@ import { Job, UnrecoverableError } from 'bullmq';
 import { WebhookDeliveryJobData } from '../services/webhookOutboundDispatcher.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { redactSignatureHeader } from '../../shared/webhook.util.js';
-import { fetchPinned, SsrfPolicyError } from '../../shared/network/fetchPinned.js';
+import { fetchPinned, SsrfPolicyError, RedirectPolicyError } from '../../shared/network/fetchPinned.js';
 
 const TIMEOUT_MS = 10_000;
 const RESPONSE_BODY_CAP = 1024;
@@ -110,15 +110,23 @@ export class WebhookDeliveryProcessor extends WorkerHost {
     // resolve-then-fetch TOCTOU where a rebinding host passed the old
     // assertPublicUrlAsync guard and then connected to a private IP.
     //
-    // An SSRF block is a PERMANENT failure (the URL won't change between retries)
-    // so we throw UnrecoverableError to move the job straight to failed instead
-    // of burning 5 backoff attempts. Transient network / non-2xx failures still
-    // throw a plain Error and keep retrying.
+    // SVC-SEC-080 (belt-and-suspenders for the central SVC-SEC-003 fix): pass
+    // `redirect:'error'` so this delivery NEVER follows a redirect — even if the
+    // shared fetchPinned follow-default is ever changed. `webhookUrl` is
+    // org-admin-controlled, so an auto-followed `302 → 169.254.169.254` would be a
+    // blind SSRF POST into internal net / cloud metadata. fetchPinned already
+    // forces `redirect:'manual'` at the undici level and re-pins every hop; this
+    // makes the "do not follow at all" intent explicit and independent.
+    //
+    // An SSRF block (or a redirect under `redirect:'error'`) is a PERMANENT failure
+    // (the URL won't change between retries) so we throw UnrecoverableError to move
+    // the job straight to failed instead of burning 5 backoff attempts. Transient
+    // network / non-2xx failures still throw a plain Error and keep retrying.
     let outcome: { ok: boolean; status: number; responseBody: string };
     try {
       outcome = await fetchPinned(
         webhookUrl,
-        { method: 'POST', headers, body: rawBody, signal },
+        { method: 'POST', headers, body: rawBody, signal, redirect: 'error' },
         async (resp) => {
           const responseBody = await resp
             .text()
@@ -133,6 +141,15 @@ export class WebhookDeliveryProcessor extends WorkerHost {
         this.log.warn(`webhook SSRF blocked: ${err.message}`);
         await this.recordError(organizationId, flowId, flowRunId, `SSRF blocked: ${err.message}`);
         throw new UnrecoverableError(`Webhook URL blocked by SSRF policy: ${err.message}`);
+      }
+      if (err instanceof RedirectPolicyError) {
+        // A webhook receiver that responds with a redirect is a permanent config
+        // error (we deliver a signed POST to a fixed URL; a redirect means it is
+        // not accepting the delivery directly). Fail closed + non-retryable rather
+        // than following it (SSRF) or spamming 5 ERROR rows.
+        this.log.warn(`webhook redirect blocked: ${err.message}`);
+        await this.recordError(organizationId, flowId, flowRunId, `redirect blocked: ${err.message}`);
+        throw new UnrecoverableError(`Webhook URL returned a redirect (not followed): ${err.message}`);
       }
       // Transient network failure (DNS unreachable, connection reset, timeout):
       // retryable — keep BullMQ's backoff alive.

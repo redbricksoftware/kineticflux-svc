@@ -23,7 +23,23 @@ class FakeAgent {
 const fetchMock = jest.fn();
 jestEsm.unstable_mockModule('undici', () => ({ Agent: FakeAgent, fetch: fetchMock }));
 
-const { fetchPinned, resolveAndValidatePinnedTarget, SsrfPolicyError } = await import('./fetchPinned.js');
+const { fetchPinned, resolveAndValidatePinnedTarget, SsrfPolicyError, RedirectPolicyError } = await import('./fetchPinned.js');
+
+/**
+ * Build a fetch-`Response`-shaped stub for the mocked undici `fetch`. Carries a
+ * real `Headers` (so `.get('location')` works), a drainable `body`, and
+ * `text()`/`json()`. Redirects set `location`; terminal responses set `body`.
+ */
+function mockResp(opts: { status: number; location?: string; body?: string; ok?: boolean }): unknown {
+  return {
+    status: opts.status,
+    ok: opts.ok ?? (opts.status >= 200 && opts.status < 300),
+    headers: new Headers(opts.location ? { location: opts.location } : {}),
+    body: { cancel: () => Promise.resolve(undefined) },
+    text: () => Promise.resolve(opts.body ?? ''),
+    json: () => Promise.resolve(opts.body ? (JSON.parse(opts.body) as unknown) : {}),
+  };
+}
 
 describe('resolveAndValidatePinnedTarget', () => {
   beforeEach(() => {
@@ -166,6 +182,127 @@ describe('fetchPinned', () => {
     fetchMock.mockResolvedValueOnce({ ok: true, status: 200, text: () => Promise.resolve('hello') });
     const out = await fetchPinned('https://example.com/x', { method: 'GET' }, async (r) => r.text());
     expect(out).toBe('hello');
+    expect(agentInstances[0].close).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SVC-SEC-003 / SVC-SEC-080 — redirect handling (svc mirror of runner RUN-SEC-015)
+//
+// undici's `fetch` (mocked here) lets us hand fetchPinned an arbitrary 3xx with a
+// `Location`, which a real loopback socket cannot do while STAYING strict: reaching
+// a local server needs the `allowPrivateTargets` carve-out, but that same flag
+// would un-block the redirect target (the carve-out is per-request, applied to
+// every hop). So the SSRF-block-on-redirect assertion lives HERE (strict, no flag,
+// fetch mocked); the real-socket int-spec covers the follow/downgrade/cap mechanics.
+// ─────────────────────────────────────────────────────────────────────────────
+describe('fetchPinned — redirect handling (SVC-SEC-003/080)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    agentInstances.length = 0;
+  });
+
+  it("forces redirect:'manual' at the undici level even when the caller asks for 'follow'", async () => {
+    dns.lookup.mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
+    // hop 0: a redirect to the same public host; hop 1: terminal 200.
+    fetchMock.mockResolvedValueOnce(mockResp({ status: 302, location: 'https://victim.test/dest' })).mockResolvedValueOnce(mockResp({ status: 200, body: 'final' }));
+    await fetchPinned('https://victim.test/start', { method: 'GET', redirect: 'follow' }, (r) => r.text());
+    // The pinned call NEVER auto-follows — every hop is issued with redirect:'manual'.
+    for (const call of fetchMock.mock.calls) {
+      const init = (call as [string, { redirect?: string }])[1];
+      expect(init.redirect).toBe('manual');
+    }
+  });
+
+  it('follows a same-host redirect and RE-PINS each hop (fresh Agent + fresh DNS resolution per hop)', async () => {
+    dns.lookup.mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
+    fetchMock.mockResolvedValueOnce(mockResp({ status: 302, location: 'https://victim.test/dest' })).mockResolvedValueOnce(mockResp({ status: 200, body: 'final' }));
+    const out = await fetchPinned('https://victim.test/start', { method: 'GET' }, (r) => r.text());
+    expect(out).toBe('final');
+    // Re-pin: one resolution + one Agent PER hop (not a single Agent reused).
+    expect(dns.lookup).toHaveBeenCalledTimes(2);
+    expect(agentInstances).toHaveLength(2);
+    // Every hop's Agent is closed (redirect hop on follow, terminal hop after consume).
+    for (const a of agentInstances) expect(a.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('THROWS SsrfPolicyError on a 302 → link-local metadata IP (169.254.169.254) and never fetches the target', async () => {
+    dns.lookup.mockResolvedValueOnce([{ address: '93.184.216.34', family: 4 }]); // initial host public
+    fetchMock.mockResolvedValueOnce(mockResp({ status: 302, location: 'http://169.254.169.254/latest/meta-data' }));
+    await expect(fetchPinned('https://victim.test/x', { method: 'POST', body: 'p' }, (r) => r.text())).rejects.toBeInstanceOf(SsrfPolicyError);
+    // Only the FIRST hop was fetched; the metadata hop is a literal IP rejected at
+    // re-validation BEFORE any second socket. (This is the redirect-bypass fix.)
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('THROWS SsrfPolicyError on a 302 → RFC-1918 literal (10.0.0.5) and never fetches the target', async () => {
+    dns.lookup.mockResolvedValueOnce([{ address: '93.184.216.34', family: 4 }]);
+    fetchMock.mockResolvedValueOnce(mockResp({ status: 302, location: 'http://10.0.0.5/secret' }));
+    await expect(fetchPinned('https://victim.test/x', { method: 'GET' }, (r) => r.text())).rejects.toBeInstanceOf(SsrfPolicyError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('THROWS SsrfPolicyError when a redirect Location HOSTNAME resolves to a blocked IP (rebind on redirect)', async () => {
+    // First hop's host resolves public; the redirect host resolves to metadata.
+    dns.lookup
+      .mockResolvedValueOnce([{ address: '93.184.216.34', family: 4 }]) // victim.test → public
+      .mockResolvedValueOnce([{ address: '169.254.169.254', family: 4 }]); // evil.test → metadata
+    fetchMock.mockResolvedValueOnce(mockResp({ status: 302, location: 'https://evil.test/imds' }));
+    await expect(fetchPinned('https://victim.test/x', { method: 'GET' }, (r) => r.text())).rejects.toBeInstanceOf(SsrfPolicyError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('THROWS RedirectPolicyError once the chain exceeds the max-hops cap', async () => {
+    dns.lookup.mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
+    // Always redirect to itself → an unbounded loop, capped at MAX_REDIRECT_HOPS (5).
+    fetchMock.mockResolvedValue(mockResp({ status: 302, location: 'https://victim.test/loop' }));
+    await expect(fetchPinned('https://victim.test/loop', { method: 'GET' }, (r) => r.text())).rejects.toBeInstanceOf(RedirectPolicyError);
+    // Cap = 5 → hops 0..5 each fetched (6 requests), the throw fires at hop 5.
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+  });
+
+  it('301/302/303 DOWNGRADES POST → GET and drops the body + content-* headers', async () => {
+    dns.lookup.mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
+    fetchMock.mockResolvedValueOnce(mockResp({ status: 303, location: 'https://victim.test/dest' })).mockResolvedValueOnce(mockResp({ status: 200, body: 'ok' }));
+    await fetchPinned('https://victim.test/start', { method: 'POST', body: 'payload', headers: { 'Content-Type': 'application/json', 'X-Keep': 'yes' } }, (r) => r.text());
+    const hop0 = (fetchMock.mock.calls[0] as [string, { method?: string; body?: unknown }])[1];
+    const hop1 = (fetchMock.mock.calls[1] as [string, { method?: string; body?: unknown; headers?: Record<string, string> }])[1];
+    // Hop 0 sent the original POST + body.
+    expect(hop0.method).toBe('POST');
+    expect(hop0.body).toBe('payload');
+    // Hop 1 (after 303) is a GET with no body and no content-* header; non-content headers survive.
+    expect(hop1.method).toBe('GET');
+    expect(hop1.body).toBeUndefined();
+    const hop1Headers = new Headers(hop1.headers);
+    expect(hop1Headers.has('content-type')).toBe(false);
+    expect(hop1Headers.get('x-keep')).toBe('yes');
+  });
+
+  it('307/308 PRESERVES method + body across the redirect', async () => {
+    dns.lookup.mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
+    fetchMock.mockResolvedValueOnce(mockResp({ status: 307, location: 'https://victim.test/dest' })).mockResolvedValueOnce(mockResp({ status: 200, body: 'ok' }));
+    await fetchPinned('https://victim.test/start', { method: 'POST', body: 'payload', headers: { 'Content-Type': 'text/plain' } }, (r) => r.text());
+    const hop1 = (fetchMock.mock.calls[1] as [string, { method?: string; body?: unknown; headers?: Record<string, string> }])[1];
+    expect(hop1.method).toBe('POST');
+    expect(hop1.body).toBe('payload');
+    expect(new Headers(hop1.headers).get('content-type')).toBe('text/plain');
+  });
+
+  it("redirect:'error' THROWS RedirectPolicyError on an actual redirect (belt for the webhook processors)", async () => {
+    dns.lookup.mockResolvedValueOnce([{ address: '93.184.216.34', family: 4 }]);
+    fetchMock.mockResolvedValueOnce(mockResp({ status: 302, location: 'https://victim.test/dest' }));
+    await expect(fetchPinned('https://victim.test/x', { method: 'POST', body: 'p', redirect: 'error' }, (r) => r.text())).rejects.toBeInstanceOf(RedirectPolicyError);
+    // Never followed — exactly one fetch.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("redirect:'manual' hands the 3xx to consume WITHOUT following (OAuth token-mint / Ollama-probe callers)", async () => {
+    dns.lookup.mockResolvedValueOnce([{ address: '93.184.216.34', family: 4 }]);
+    fetchMock.mockResolvedValueOnce(mockResp({ status: 302, location: 'https://victim.test/dest' }));
+    const status = await fetchPinned('https://victim.test/x', { redirect: 'manual' }, (r) => Promise.resolve(r.status));
+    expect(status).toBe(302);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // The single hop's Agent is still closed after consume.
     expect(agentInstances[0].close).toHaveBeenCalledTimes(1);
   });
 });
