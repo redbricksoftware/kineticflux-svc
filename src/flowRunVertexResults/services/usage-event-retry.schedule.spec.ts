@@ -1,7 +1,9 @@
+import { BadRequestException } from '@nestjs/common';
 import type { Repository } from 'typeorm';
 import type { FlowRunVertexResult } from '@kineticflux/shared-dto';
 import type { PostAdminUsageDTO } from '../../token-svc/dto/index.js';
 import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import type { DroppedLlmUsageService } from './droppedLlmUsage.service.js';
 import { UsageEventRetrySchedule } from './usage-event-retry.schedule.js';
 
 interface RepoMock {
@@ -52,23 +54,78 @@ function baseRow(): {
 }
 
 describe('UsageEventRetrySchedule', () => {
-  function makeSchedule(rows: ReturnType<typeof baseRow>[] = []) {
+  function makeSchedule(retryRows: ReturnType<typeof baseRow>[] = [], ageOutRows: ReturnType<typeof baseRow>[] = []) {
     const repo: RepoMock = {
-      query: jest.fn().mockResolvedValue(rows),
+      // First query = retry window; second query = age-out band (Task 8).
+      query: jest.fn().mockResolvedValueOnce(retryRows).mockResolvedValueOnce(ageOutRows),
       update: (jest.fn() as RepoMock['update']).mockResolvedValue({ affected: 1 }),
     };
     const tokenSvc: TokenSvcMock = {
       recordUsageAdmin: (jest.fn() as TokenSvcMock['recordUsageAdmin']).mockResolvedValue({ id: 'event-id-abc', replayed: false, costCents: '100', costUsd: '0.01' }),
     };
-    const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc));
-    return { sched, repo, tokenSvc };
+    const droppedUsage = { insertRejection: jest.fn().mockResolvedValue(true) };
+    const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc), droppedUsage as unknown as DroppedLlmUsageService);
+    return { sched, repo, tokenSvc, droppedUsage };
   }
+
+  it('on a permanent token-svc 4xx for a seq, persists a reject record and does not keep looping the row', async () => {
+    const { sched, tokenSvc, droppedUsage, repo } = makeSchedule([makeRow()]);
+    tokenSvc.recordUsageAdmin.mockRejectedValueOnce(new BadRequestException('Unknown model'));
+
+    await sched.sweep();
+
+    expect(droppedUsage.insertRejection).toHaveBeenCalledWith(expect.objectContaining({ flowRunId: 'run-1', vertexId: 'vertex-1', idempotencyKey: 'run-1:vertex-1:evt-seq-1', reason: 'upstream_catalog_miss' }));
+    // Row not marked complete (no real usageEventId) → usageEventId stays null.
+    expect(repo.update).not.toHaveBeenCalled();
+  });
+
+  it('age-out belt: an aged-out still-null row gets a retry_age_out reject record', async () => {
+    const aged = makeRow({ flowRunVertexResultId: 'result-aged', flowRunId: 'run-aged', vertexId: 'vertex-aged', appliedEventSeqs: ['seq-a'] });
+    const { sched, droppedUsage } = makeSchedule([], [aged]);
+
+    await sched.sweep();
+
+    expect(droppedUsage.insertRejection).toHaveBeenCalledWith(expect.objectContaining({ flowRunId: 'run-aged', vertexId: 'vertex-aged', idempotencyKey: 'run-aged:vertex-aged:seq-a', reason: 'retry_age_out' }));
+  });
+
+  it('age-out belt is idempotent across two consecutive cron ticks: both ticks actually run the age-out SELECT, and submit the identical idempotencyKey (dedup is enforced by insertRejection\'s DB-level ON CONFLICT DO NOTHING — see droppedLlmUsage.insertRejection.spec.ts — not by this schedule skipping a tick)', async () => {
+    const aged = makeRow({ flowRunVertexResultId: 'result-aged2', flowRunId: 'run-aged2', vertexId: 'vertex-aged2', appliedEventSeqs: ['seq-x'] });
+    const repo: RepoMock = {
+      // No lease/lock in this schedule (unlike the sibling prune cron) — a real
+      // DB keeps returning this row on every tick until it's traced, so the mock
+      // does the same: tick 1 retry=[] age-out=[aged], tick 2 retry=[] age-out=[aged].
+      query: jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([aged]).mockResolvedValueOnce([]).mockResolvedValueOnce([aged]),
+      update: (jest.fn() as RepoMock['update']).mockResolvedValue({ affected: 1 }),
+    };
+    const tokenSvc: TokenSvcMock = {
+      recordUsageAdmin: (jest.fn() as TokenSvcMock['recordUsageAdmin']).mockResolvedValue({ id: 'unused', replayed: false, costCents: '0', costUsd: '0' }),
+    };
+    // Simulates the DB-level ON CONFLICT DO NOTHING: tick 1 inserts (true), tick 2
+    // hits the existing row and no-ops (false) — the schedule doesn't branch on
+    // this return value either way (fire-and-forget), so behavior is identical.
+    const droppedUsage = { insertRejection: jest.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false) };
+    const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc), droppedUsage as unknown as DroppedLlmUsageService);
+
+    await sched.sweep(); // tick 1
+    await sched.sweep(); // tick 2
+
+    // Both ticks actually issued both queries — nothing short-circuited tick 2.
+    expect(repo.query).toHaveBeenCalledTimes(4);
+    expect(droppedUsage.insertRejection).toHaveBeenCalledTimes(2);
+    const tick1 = droppedUsage.insertRejection.mock.calls[0][0] as { idempotencyKey: string; reason: string };
+    const tick2 = droppedUsage.insertRejection.mock.calls[1][0] as { idempotencyKey: string; reason: string };
+    expect(tick1.idempotencyKey).toBe('run-aged2:vertex-aged2:seq-x');
+    expect(tick2.idempotencyKey).toBe(tick1.idempotencyKey);
+    expect(tick2.reason).toBe(tick1.reason);
+  });
 
   it('picks rows where usageEventId IS NULL AND tokens > 0', async () => {
     const { sched, repo } = makeSchedule([makeRow()]);
     await sched.sweep();
 
-    expect(repo.query).toHaveBeenCalledTimes(1);
+    // Two queries per sweep: the retry-window SELECT, then the age-out belt's
+    // SELECT (Task 8) — the belt always runs, even with no age-out rows.
+    expect(repo.query).toHaveBeenCalledTimes(2);
     const [sql, params] = repo.query.mock.calls[0] as [string, unknown[]];
     expect(sql).toContain('"usageEventId" IS NULL');
     expect(sql).toContain('("inputTokens" + "outputTokens") > 0');
@@ -117,7 +174,8 @@ describe('UsageEventRetrySchedule', () => {
       query: jest.fn().mockResolvedValue([row]),
       update: (jest.fn() as RepoMock['update']).mockResolvedValue({ affected: 1 }),
     };
-    const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc));
+    const droppedUsage = { insertRejection: jest.fn().mockResolvedValue(true) };
+    const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc), droppedUsage as unknown as DroppedLlmUsageService);
     await sched.sweep();
 
     expect(repo.update).toHaveBeenCalledTimes(1);
@@ -162,7 +220,8 @@ describe('UsageEventRetrySchedule', () => {
       query: jest.fn().mockResolvedValue([row]),
       update: (jest.fn() as RepoMock['update']).mockResolvedValue({ affected: 1 }),
     };
-    const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc));
+    const droppedUsage = { insertRejection: jest.fn().mockResolvedValue(true) };
+    const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc), droppedUsage as unknown as DroppedLlmUsageService);
     await sched.sweep();
     expect(repo.update).not.toHaveBeenCalled();
   });
@@ -185,7 +244,8 @@ describe('UsageEventRetrySchedule', () => {
       query: jest.fn().mockResolvedValue([row]),
       update: (jest.fn() as RepoMock['update']).mockResolvedValue({ affected: 1 }),
     };
-    const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc));
+    const droppedUsage = { insertRejection: jest.fn().mockResolvedValue(true) };
+    const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc), droppedUsage as unknown as DroppedLlmUsageService);
     await sched.sweep();
     // Both seqs were attempted.
     expect(tokenSvc.recordUsageAdmin).toHaveBeenCalledTimes(2);
