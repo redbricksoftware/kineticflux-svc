@@ -51,6 +51,28 @@ describe('isSensitiveKey', () => {
   it('matches APIKEY compound', () => expect(isSensitiveKey('APIKEY')).toBe(true));
   it('does NOT match monkey', () => expect(isSensitiveKey('monkey')).toBe(false));
   it('does NOT match keywords', () => expect(isSensitiveKey('keywords')).toBe(false));
+
+  // SVC-SEC-150: a compound sensitive term (apikey/apitoken/…) carried as a
+  // SEGMENT of a larger snake/camel key must be detected. Previously only the
+  // FULL lowercased key was tested against SENSITIVE_KEY_COMPOUNDS, so a prefixed
+  // key like `user_apikey` slipped through and its value was never redacted.
+  describe('SVC-SEC-150 — compound term inside a compound key', () => {
+    it('matches user_apikey (snake prefix)', () => expect(isSensitiveKey('user_apikey')).toBe(true));
+    it('matches sendgridApikey (camel prefix)', () => expect(isSensitiveKey('sendgridApikey')).toBe(true));
+    it('matches slack_apitoken', () => expect(isSensitiveKey('slack_apitoken')).toBe(true));
+    it('matches x_apikey', () => expect(isSensitiveKey('x_apikey')).toBe(true));
+    it('matches myApikeyValue (compound sandwiched between prefix and suffix)', () => expect(isSensitiveKey('myApikeyValue')).toBe(true));
+    it('matches apiKeyForFoo (base segment "key")', () => expect(isSensitiveKey('apiKeyForFoo')).toBe(true));
+    it('matches stripe_clientsecret', () => expect(isSensitiveKey('stripe_clientsecret')).toBe(true));
+    it('matches oauth_refreshtoken', () => expect(isSensitiveKey('oauth_refreshtoken')).toBe(true));
+    // No over-match: innocuous keys that merely CONTAIN a compound-ish run as a
+    // sub-string but not as a whole segment stay false.
+    it('does NOT match jockey', () => expect(isSensitiveKey('jockey')).toBe(false));
+    it('does NOT match donkey', () => expect(isSensitiveKey('donkey')).toBe(false));
+    it('does NOT match apikeyboard (compound is not a standalone segment)', () => expect(isSensitiveKey('apikeyboard')).toBe(false));
+    it('does NOT match description', () => expect(isSensitiveKey('description')).toBe(false));
+    it('does NOT match channel', () => expect(isSensitiveKey('channel')).toBe(false));
+  });
   // tokenCount splits to ['token','count'] — 'token' IS a sensitive segment,
   // so isSensitiveKey correctly returns true. This is intentional: a field named
   // tokenCount is treated with caution (and the caller can use key-based allow-lists
@@ -220,6 +242,76 @@ describe('redactSecretsDeep', () => {
     expect(redactSecretsDeep(null)).toBeNull();
     expect(redactSecretsDeep('hello')).toBe('hello');
   });
+
+  // Class-instance leak: previously redactSecretsDeep returned any non-plain
+  // object BY REFERENCE, unwalked — so a secret stored on a class instance passed
+  // straight through to SSE/DB. It must now walk instance fields (flattening to a
+  // plain redacted copy) so nothing leaks, while opaque built-ins (Date/Buffer/…)
+  // are still returned verbatim.
+  describe('class-instance handling (leak fix)', () => {
+    class Credentials {
+      constructor(
+        public readonly name: string,
+        public readonly apiKey: string,
+      ) {}
+    }
+
+    it('redacts a secret field on a class instance (does not leak by reference)', () => {
+      const instance = new Credentials('acme', 'sk_live_abcdefghijklmnopqrstuvwxyz0123456789');
+      const result = redactSecretsDeep(instance) as Record<string, unknown>;
+      expect(result.apiKey).toBe(SECRET_REDACTION_SENTINEL);
+      expect(result.name).toBe('acme');
+      // The redacted copy is a plain object, never the live instance.
+      expect(result).not.toBe(instance);
+    });
+
+    it('redacts a secret on a class instance nested inside a plain object', () => {
+      const result = redactSecretsDeep({ connector: new Credentials('acme', 'AKIAIOSFODNN7EXAMPLE') }) as Record<string, Record<string, unknown>>;
+      expect(result.connector.apiKey).toBe(SECRET_REDACTION_SENTINEL);
+      expect(result.connector.name).toBe('acme');
+    });
+
+    it('does not mutate the original class instance', () => {
+      const instance = new Credentials('acme', 'sk_live_abcdefghijklmnopqrstuvwxyz0123456789');
+      redactSecretsDeep(instance);
+      expect(instance.apiKey).toBe('sk_live_abcdefghijklmnopqrstuvwxyz0123456789');
+    });
+
+    it('returns Date/RegExp instances by reference (opaque built-ins, not restructured)', () => {
+      const d = new Date('2026-01-01T00:00:00.000Z');
+      const rx = /abc/g;
+      const result = redactSecretsDeep({ createdAt: d, pattern: rx }) as Record<string, unknown>;
+      expect(result.createdAt).toBe(d);
+      expect(result.pattern).toBe(rx);
+    });
+
+    it('returns a Buffer by reference (opaque binary blob)', () => {
+      const buf = Buffer.from('sk_live_abcdefghijklmnopqrstuvwxyz0123456789');
+      const result = redactSecretsDeep({ blob: buf }) as Record<string, unknown>;
+      expect(result.blob).toBe(buf);
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// deepScanForSecret — class-instance symmetry
+// ---------------------------------------------------------------------------
+describe('deepScanForSecret class-instance symmetry', () => {
+  class Credentials {
+    constructor(public readonly apiKey: string) {}
+  }
+
+  it('detects a secret on a class instance', () => {
+    expect(deepScanForSecret(new Credentials('AKIAIOSFODNN7EXAMPLE'))).toBe(true);
+  });
+
+  it('detects a secret on a class instance nested in a plain object', () => {
+    expect(deepScanForSecret({ conn: new Credentials('sk_live_abcdefghijklmnopqrstuvwxyz0123456789') })).toBe(true);
+  });
+
+  it('returns false for opaque built-ins carrying no string secret (Date/Buffer)', () => {
+    expect(deepScanForSecret({ createdAt: new Date(), blob: Buffer.from('hello') })).toBe(false);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -245,5 +337,56 @@ describe('redactSecretsFromText', () => {
 
   it('returns the input unchanged for non-string inputs (type guard)', () => {
     expect(redactSecretsFromText(null as unknown as string)).toBeNull();
+  });
+
+  // SVC-SEC-151: the previous whitespace-tokenize + anchored-regex approach let a
+  // secret survive whenever it was wrapped in quotes, glued to a key with `=`/`:`,
+  // or adjacent to punctuation — the exact shapes vendor error strings echo back.
+  describe('SVC-SEC-151 — quoted / glued / punctuation-adjacent secrets', () => {
+    it('redacts a double-quoted secret, preserving the quotes', () => {
+      const out = redactSecretsFromText('invalid token "AKIAIOSFODNN7EXAMPLE"');
+      expect(out).not.toContain('AKIAIOSFODNN7EXAMPLE');
+      expect(out).toBe('invalid token "[REDACTED]"');
+    });
+
+    it('redacts a single-quoted secret with a trailing period', () => {
+      const out = redactSecretsFromText("key 'sk_live_0123456789abcdef'.");
+      expect(out).not.toContain('sk_live_0123456789abcdef');
+      expect(out).toBe("key '[REDACTED]'.");
+    });
+
+    it('redacts a secret glued to a key with = (no whitespace)', () => {
+      const out = redactSecretsFromText('token=sk_live_0123456789abcdef, retry later');
+      expect(out).not.toContain('sk_live_0123456789abcdef');
+      expect(out).toBe('token=[REDACTED], retry later');
+    });
+
+    it('redacts a secret glued to a key with : (no whitespace)', () => {
+      const out = redactSecretsFromText('authorization:AKIAIOSFODNN7EXAMPLE');
+      expect(out).not.toContain('AKIAIOSFODNN7EXAMPLE');
+      expect(out).toBe('authorization:[REDACTED]');
+    });
+
+    it('redacts a parenthesised Anthropic key, preserving the parens', () => {
+      const out = redactSecretsFromText('rejected (sk-ant-api03-abcdefghijklmnopqrstuvwxyz012345) upstream');
+      expect(out).not.toContain('sk-ant-api03');
+      expect(out).toBe('rejected ([REDACTED]) upstream');
+    });
+
+    it('redacts a sentence-final secret whose only glue is the terminating period', () => {
+      const out = redactSecretsFromText('The provided key was sk_live_0123456789abcdef.');
+      expect(out).not.toContain('sk_live_0123456789abcdef');
+      expect(out).toBe('The provided key was [REDACTED].');
+    });
+
+    it('does NOT redact a canonical UUID embedded in prose (org identifier, not a secret)', () => {
+      const out = redactSecretsFromText('run 3f2504e0-4f89-41d3-9a0c-0305e82c3301 failed');
+      expect(out).toBe('run 3f2504e0-4f89-41d3-9a0c-0305e82c3301 failed');
+    });
+
+    it('does NOT redact ordinary words that happen to exceed the candidate length floor', () => {
+      const safe = 'authentication failed: verify your credentials and configuration';
+      expect(redactSecretsFromText(safe)).toBe(safe);
+    });
   });
 });

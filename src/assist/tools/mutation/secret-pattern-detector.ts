@@ -44,10 +44,15 @@ const PATTERNS: RegExp[] = [
 const SENSITIVE_KEY_SEGMENTS = new Set(['token', 'secret', 'password', 'key', 'authorization', 'bearer', 'credential', 'credentials']);
 
 /**
- * All-caps concatenations of known sensitive terms that produce no split
- * boundary (e.g. `APIKEY`, `ACCESSTOKEN`, `APITOKEN`). After the four boundary
- * passes, these collapse to a single lowercase segment that does not equal any
- * entry in SENSITIVE_KEY_SEGMENTS. This table catches them directly.
+ * Concatenations of known sensitive terms that carry NO internal split boundary
+ * (e.g. `apikey`, `accesstoken`, `apitoken`). Written as one same-case run they
+ * collapse to a single segment that does not equal any entry in
+ * SENSITIVE_KEY_SEGMENTS, so they are matched against this table directly.
+ *
+ * Note: every compound here ends in a base sensitive word (`key`/`token`/`secret`)
+ * that IS in SENSITIVE_KEY_SEGMENTS. So whenever a compound is split by a boundary
+ * (`api_key`, `apiKey`, `APIKEY`→`API_KEY`-ish), the tail segment is already caught
+ * by SENSITIVE_KEY_SEGMENTS. This table only exists for the no-boundary spelling.
  */
 const SENSITIVE_KEY_COMPOUNDS = new Set(['apikey', 'accesstoken', 'apitoken', 'apisecret', 'authtoken', 'clientsecret', 'refreshtoken', 'idtoken']);
 
@@ -55,10 +60,15 @@ const SENSITIVE_KEY_COMPOUNDS = new Set(['apikey', 'accesstoken', 'apitoken', 'a
  * Returns true when `key` contains a sensitive segment. Segments are derived
  * by splitting the key on camelCase boundaries (e.g. `apiKey` → `['api','key']`)
  * and on underscores/hyphens. Each segment is compared case-insensitively to
- * the SENSITIVE_KEY_SEGMENTS set.
+ * both SENSITIVE_KEY_SEGMENTS (base words) and SENSITIVE_KEY_COMPOUNDS
+ * (no-boundary concatenations).
  *
- * This prevents false positives on keys like `monkey`, `keywords`, `jockey`
- * while correctly matching `apiKey`, `accessToken`, `authToken`, `secretKey`.
+ * SVC-SEC-150: the compound table is now tested PER SEGMENT, not only against the
+ * full key. This catches a compound term carried as one segment of a larger key —
+ * `user_apikey`, `sendgridApikey`, `slack_apitoken`, `x_apikey`, `myApikeyValue` —
+ * which the previous full-key-only check missed (so their values were never
+ * redacted). Exact-segment matching (never substring) still prevents the classic
+ * over-matches: `monkey`, `keywords`, `jockey`, `donkey`, `apikeyboard` stay false.
  */
 export function isSensitiveKey(key: string): boolean {
   // Four boundary passes to handle all common naming conventions:
@@ -73,13 +83,11 @@ export function isSensitiveKey(key: string): boolean {
     .replace(/(\d)([a-zA-Z])/g, '$1_$2')
     .toLowerCase();
   const segments = normalised.split(/[^a-z0-9]+/).filter(Boolean);
-  // Primary check: each segment is a known sensitive word.
-  if (segments.some((seg) => SENSITIVE_KEY_SEGMENTS.has(seg))) return true;
-  // Compound check: all-caps concatenations like APIKEY/ACCESSTOKEN collapse to
-  // a single segment with no internal boundary. Check against the known-compound
-  // table using the full lowercased original key (no boundary passes needed).
-  const lowerKey = key.toLowerCase();
-  return SENSITIVE_KEY_COMPOUNDS.has(lowerKey);
+  // A segment is sensitive when it is a known base word OR a known no-boundary
+  // compound (e.g. `apikey`). Exact per-segment equality keeps `monkey`/`keywords`
+  // (single non-matching segments) and `apikeyboard` (compound is not a standalone
+  // segment) from over-matching.
+  return segments.some((seg) => SENSITIVE_KEY_SEGMENTS.has(seg) || SENSITIVE_KEY_COMPOUNDS.has(seg));
 }
 
 /**
@@ -107,14 +115,21 @@ const ENTROPY_MIN_LENGTH = 32;
 const ENTROPY_THRESHOLD = 3.5;
 const ENTROPY_CHARSET_RX = /^[A-Za-z0-9+/=_\-~]+$/;
 
-// A canonical UUID (8-4-4-4-12 hex) is an org-owned identifier, never a credential.
-// The high-entropy heuristic above otherwise flags ~90% of UUIDs (uuidv7 ~89%, uuidv4
-// ~95%), which would redact flowId/flowRunId out of Assist tool args AND results and
-// break both the observe→operate forward path (the model never sees a real id to pass to
-// an operate tool) and confirm-resume (a suspended publish_flow_by_id / run_flow_by_id
-// rebuilds its args from the redacted block, so flowId:'[REDACTED]' fails z.string().uuid()
-// AFTER the user clicked confirm). No real secret (API key / token / password) has this
-// exact 8-4-4-4-12 hex-with-hyphens shape, so exempting it is safe. (O4 security review HIGH-1.)
+// A canonical UUID (8-4-4-4-12 hex) is treated as an org-owned identifier, never a
+// credential. The high-entropy heuristic above otherwise flags ~90% of UUIDs (uuidv7
+// ~89%, uuidv4 ~95%), which would redact flowId/flowRunId out of Assist tool args AND
+// results and break both the observe→operate forward path (the model never sees a real
+// id to pass to an operate tool) and confirm-resume (a suspended publish_flow_by_id /
+// run_flow_by_id rebuilds its args from the redacted block, so flowId:'[REDACTED]' fails
+// z.string().uuid() AFTER the user clicked confirm).
+//
+// SVC-SEC-156 — accuracy note (this is a DELIBERATE TRADE-OFF, not an absolute-safety
+// claim): a few real credentials ARE shaped like UUIDs (e.g. Heroku API keys are v4
+// UUIDs), and this content-heuristic exemption will NOT flag such a value. That gap is
+// covered by the PRIMARY, key-based gate: a UUID-shaped secret stored under a sensitive
+// key (`apiKey`, `token`, …) is still caught by isSensitiveKey. The exemption only
+// suppresses the value-shape heuristic; it does not suppress key-based detection.
+// (O4 security review HIGH-1.)
 const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // A KF_VAR_* name is a SecretRef variable REFERENCE (the blessed
@@ -162,30 +177,68 @@ export function looksLikeSecret(value: string): boolean {
 export const SECRET_REDACTION_SENTINEL = '[REDACTED]';
 
 /**
+ * Maximal run of secret-body characters: letters, digits, and the punctuation
+ * that appears INSIDE real credentials (`+ / _ ~ . -`). Deliberately EXCLUDES
+ * `=`, `:`, quotes, parentheses and whitespace so that key/value glue
+ * (`token=sk_live_…`, `authorization:AKIA…`) and wrappers (`"sk-…"`, `(sk-ant-…)`)
+ * are treated as boundaries and the secret core is isolated for testing. The
+ * one-char lookahead-free anchor `[A-Za-z0-9]` at the start prevents a run from
+ * beginning on a stray `.`/`-`. Minimum length 8 (1 + {7,}) — well below the
+ * shortest value `looksLikeSecret` can match, so no real secret is skipped.
+ */
+const SECRET_CANDIDATE_RX = /[A-Za-z0-9][A-Za-z0-9+/_~.-]{7,}/g;
+
+/**
  * Scrubs secret-shaped tokens from a free-form text string. Unlike
  * `redactSecretsDeep` (which checks if the ENTIRE string is a secret),
- * this function splits the text on whitespace and replaces individual tokens
- * that match `looksLikeSecret`. Useful for vendor-supplied error messages that
- * may echo a submitted credential inline (e.g. "invalid token AKIA…").
+ * this function locates secret-shaped substrings anywhere in the text and
+ * replaces them with the sentinel. Useful for vendor-supplied error messages
+ * that may echo a submitted credential inline (e.g. "invalid token AKIA…").
+ *
+ * SVC-SEC-151: matching is now surrounding-context-agnostic. The previous
+ * whitespace-tokenize + anchored-`looksLikeSecret` approach let a secret survive
+ * whenever it was quoted (`"sk-…"`), glued to a key (`token=sk_live_…`), or
+ * adjacent to punctuation (`(sk-ant-…)`, `…abcdef.`) — the exact shapes vendor
+ * error strings echo. We now extract maximal secret-body runs (SECRET_CANDIDATE_RX)
+ * and test each core with `looksLikeSecret`, so wrappers/glue/punctuation are
+ * preserved verbatim while the secret core is redacted. UUID / KF_VAR_* exemptions
+ * still apply (via `looksLikeSecret`), so org identifiers in prose survive.
  *
  * svc-05-F3 / svc-06-F4: applied to `reason` in test_credentials.
  */
 export function redactSecretsFromText(text: string): string {
   if (typeof text !== 'string') return text;
-  // Split on whitespace, redact matching tokens, rejoin.
-  return text
-    .split(/(\s+)/)
-    .map((part) => {
-      // Preserve whitespace tokens as-is.
-      if (/^\s+$/.test(part)) return part;
-      return looksLikeSecret(part) ? SECRET_REDACTION_SENTINEL : part;
-    })
-    .join('');
+  return text.replace(SECRET_CANDIDATE_RX, (candidate) => {
+    if (looksLikeSecret(candidate)) return SECRET_REDACTION_SENTINEL;
+    // A trailing `.`/`-`/`~` is ambiguous — sentence punctuation vs. body char.
+    // Peel it off and re-test the core so e.g. "…was sk_live_abc." (period-glued,
+    // end of sentence) still redacts, re-attaching the stripped punctuation.
+    const trailing = /[.~-]+$/.exec(candidate);
+    if (trailing) {
+      const core = candidate.slice(0, candidate.length - trailing[0].length);
+      if (looksLikeSecret(core)) return SECRET_REDACTION_SENTINEL + trailing[0];
+    }
+    return candidate;
+  });
 }
 
 /** Maximum recursion depth for the walk functions. Guards against deeply-nested
  *  (or maliciously crafted) inputs causing stack overflow. */
 const MAX_DEPTH = 64;
+
+/**
+ * Object types that must NOT be structurally rewritten (or Object.entries-walked)
+ * by the deep functions: they carry no scannable string leaves and an
+ * Object.entries copy would corrupt them (Date → {}, Buffer → indexed bytes, etc.).
+ * They are treated as non-secret and returned by reference.
+ *
+ * A GENERIC class instance is deliberately NOT opaque — it is walked like a plain
+ * object so a secret stored on an instance field cannot leak (the class-instance
+ * leak fix). Only these well-known built-ins short-circuit.
+ */
+function isOpaqueBuiltin(value: object): boolean {
+  return value instanceof Date || value instanceof RegExp || (typeof Buffer !== 'undefined' && Buffer.isBuffer(value)) || ArrayBuffer.isView(value) || value instanceof ArrayBuffer;
+}
 
 /**
  * Returns true if a leaf with the given key+value should be treated as a secret.
@@ -206,7 +259,9 @@ function isSecretLeaf(key: string | undefined, value: unknown): boolean {
  * a tool-call argument object is streamed to the browser SSE channel or
  * persisted to the conversation DB.
  *
- * Cycle-safe via a visited set; bounded to plain objects / arrays / primitives.
+ * Cycle-safe via a visited set. Walks plain objects, arrays, AND generic class
+ * instances (own-enumerable props) so a secret on an instance field is detected;
+ * opaque built-ins (Date/RegExp/Buffer/typed-arrays) short-circuit to false.
  * Depth-capped at MAX_DEPTH to guard against stack overflow.
  *
  * svc-06-F3: On depth-cap, fails CLOSED (returns true — treats deeply-nested
@@ -234,6 +289,9 @@ export function deepScanForSecret(value: unknown, seen: WeakSet<object> = new We
     // Arrays don't carry key context for individual elements.
     return value.some((v) => deepScanForSecret(v, seen, undefined, depth + 1));
   }
+  // Opaque built-ins carry no scannable string leaves — treat as non-secret.
+  if (isOpaqueBuiltin(value)) return false;
+  // Plain objects AND generic class instances: walk own-enumerable props.
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
     if (deepScanForSecret(v, seen, k, depth + 1)) return true;
   }
@@ -249,8 +307,14 @@ export function deepScanForSecret(value: unknown, seen: WeakSet<object> = new We
  * The input is never mutated, so the caller can keep the original (real) object
  * for the actual tool dispatch while emitting/persisting the redacted copy.
  *
- * Only plain objects, arrays, and primitives are traversed; class instances are
- * returned by reference unchanged (the LLM tool-call args are always plain JSON).
+ * Traverses plain objects, arrays, primitives, AND generic class instances. A
+ * class instance is walked like a plain object and FLATTENED to a plain redacted
+ * copy — this closes the prior leak where a secret stored on an instance field was
+ * returned by reference, unwalked, straight to SSE/DB. The flattening is safe here
+ * because the redacted copy is only ever emitted/persisted, never re-dispatched as
+ * the live object (the caller keeps the original for that). Opaque built-ins
+ * (Date/RegExp/Buffer/typed-arrays) are returned by reference — they carry no
+ * scannable string leaves and an Object.entries copy would corrupt them.
  * Depth-capped at MAX_DEPTH to guard against stack overflow.
  *
  * svc-06-F3: On depth-cap, returns the SENTINEL rather than the raw value — fail
@@ -284,12 +348,14 @@ export function redactSecretsDeep(value: unknown, seen: WeakSet<object> = new We
     redactedCache.set(value, redacted);
     return redacted;
   }
-  const proto = Object.getPrototypeOf(value) as object | null;
-  if (proto !== Object.prototype && proto !== null) {
-    // Non-plain objects: return as-is (class instances not walked).
+  if (isOpaqueBuiltin(value)) {
+    // Date/RegExp/Buffer/typed-arrays: return verbatim (no string leaves to redact,
+    // and a structural copy would corrupt them). See isOpaqueBuiltin.
     seen.delete(value);
     return value;
   }
+  // Plain objects AND generic class instances fall through to the same walk. An
+  // instance is flattened to a plain redacted copy so a secret field cannot leak.
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
     out[k] = redactSecretsDeep(v, seen, k, depth + 1, redactedCache);
