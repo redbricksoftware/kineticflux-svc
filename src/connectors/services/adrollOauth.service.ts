@@ -149,8 +149,11 @@ export class AdrollOauthService extends AuthCodeOauthBaseService {
     const clientId = this.envOr('ADROLL_CLIENT_ID')!;
 
     // 1) SecretRef carrying accessToken + refreshToken (both sensitive).
+    // reissueActive (not create): secretName is deterministic per advertisable, so
+    // a reconnect must retire the prior active ref + insert the new one atomically
+    // or UQ_secret_refs_org_name 500s the reconnect (SVC-BUG-244).
     const secretName = `AdRoll OAuth — ${advertisableName ?? advertisableEid}`;
-    const secret = await this.secretRefService.create(
+    const secret = await this.secretRefService.reissueActive(
       payload.organizationId,
       {
         name: secretName,
@@ -163,33 +166,52 @@ export class AdrollOauthService extends AuthCodeOauthBaseService {
       payload.userId,
     );
 
-    // 2) ConnectorInstance bound to the SecretRef.
-    // advertisableEid and clientId are non-sensitive — stored on metadata so the
-    // runner can use them without re-fetching the advertisables list on every run.
-    // clientId is stored as `apiKey` in metadata because it doubles as the required
-    // `?apikey=` query parameter on every NextRoll API call.
-    const instance = this.instanceWrite.create({
-      organizationId: payload.organizationId,
-      connectorId: connector.connectorId,
-      name: `AdRoll — ${advertisableName ?? advertisableEid}`,
-      secretRefId: secret.secretRefId,
-      authType: ConnectorAuthTypeENUM.ADROLL_OAUTH2,
-      enabled: true,
-      metadata: {
-        advertisableEid,
-        advertisableName: advertisableName ?? null,
-        clientId,
-        grantedScope: tokens.scope ?? 'all',
-      },
-    });
-    const saved = await this.instanceWrite.save(instance);
+    // 2) Upsert ConnectorInstance. The instance name is deterministic per
+    // advertisable, so detect an existing instance for (org, connector, name) and
+    // update it in place — an unconditional INSERT collides on
+    // UQ_connector_instances_org_name (organizationId, name) on reconnect
+    // (SVC-BUG-245). advertisableEid and clientId are non-sensitive — stored on
+    // metadata so the runner can use them without re-fetching the advertisables
+    // list on every run.
+    const instanceName = `AdRoll — ${advertisableName ?? advertisableEid}`;
+    const newMetadata = {
+      advertisableEid,
+      advertisableName: advertisableName ?? null,
+      clientId,
+      grantedScope: tokens.scope ?? 'all',
+    };
+    const existing = await this.instanceWrite.findOne({ where: { organizationId: payload.organizationId, connectorId: connector.connectorId, name: instanceName } });
 
-    this.events.emit('connector_instance.created', {
-      organizationId: payload.organizationId,
-      connectorInstanceId: saved.connectorInstanceId,
-      actorUserId: payload.userId,
-      source: 'adroll-oauth',
-    });
+    let saved: ConnectorInstance;
+    if (existing) {
+      existing.secretRefId = secret.secretRefId;
+      existing.enabled = true;
+      existing.metadata = newMetadata;
+      saved = await this.instanceWrite.save(existing);
+      this.events.emit('connector_instance.updated', {
+        organizationId: payload.organizationId,
+        connectorInstanceId: saved.connectorInstanceId,
+        actorUserId: payload.userId,
+        source: 'adroll-oauth',
+      });
+    } else {
+      const instance = this.instanceWrite.create({
+        organizationId: payload.organizationId,
+        connectorId: connector.connectorId,
+        name: instanceName,
+        secretRefId: secret.secretRefId,
+        authType: ConnectorAuthTypeENUM.ADROLL_OAUTH2,
+        enabled: true,
+        metadata: newMetadata,
+      });
+      saved = await this.instanceWrite.save(instance);
+      this.events.emit('connector_instance.created', {
+        organizationId: payload.organizationId,
+        connectorInstanceId: saved.connectorInstanceId,
+        actorUserId: payload.userId,
+        source: 'adroll-oauth',
+      });
+    }
 
     return { connectorInstanceId: saved.connectorInstanceId };
   }

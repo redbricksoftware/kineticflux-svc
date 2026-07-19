@@ -46,12 +46,14 @@ function buildSvc(opts: { redisSetResult?: string | null } = {}) {
   // `secretRefService.create` / `events.emit` as plain jest.Mock types for assertions
   // (matches the convention already used in zoomOauth.service.spec.ts).
   const instanceWrite = {
+    findOne: jest.fn().mockResolvedValue(null), // default: no existing instance (first-connect INSERT path)
     create: jest.fn().mockImplementation((d: Partial<ConnectorInstance>) => ({ ...d, connectorInstanceId: 'new-shopify-instance-id' })),
     save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-shopify-instance-id' })),
   };
 
   const secretRefService = {
-    create: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id' }),
+    // OAuth callbacks route the secret through reissueActive (SVC-BUG-244), not create.
+    reissueActive: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id' }),
   };
 
   const events = { emit: jest.fn() };
@@ -218,7 +220,7 @@ describe('ShopifyOauthService.completeCallback', () => {
 
     expect(result.connectorInstanceId).toBeTruthy();
     expect(result.shop).toBe(SHOP);
-    expect(secretRefService.create).toHaveBeenCalledTimes(1);
+    expect(secretRefService.reissueActive).toHaveBeenCalledTimes(1);
     expect(instanceWrite.save).toHaveBeenCalledWith(
       expect.objectContaining({
         authType: ConnectorAuthTypeENUM.SHOPIFY_OAUTH2,
@@ -226,6 +228,25 @@ describe('ShopifyOauthService.completeCallback', () => {
       }),
     );
     expect(events.emit).toHaveBeenCalledWith('connector_instance.created', expect.objectContaining({ source: 'shopify-oauth' }));
+  });
+
+  it('reconnect (existing instance): routes secret through reissueActive + updates the instance in place (no 500) — SVC-BUG-244/245', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue(new Response(JSON.stringify({ access_token: 'shpat_reconnect_token', scope: 'read_products' }), { status: 200 }));
+
+    const { svc, instanceWrite, secretRefService, events } = buildSvc();
+    // Simulate a prior connect: an instance already exists for (org, shop).
+    (instanceWrite.findOne as jest.Mock).mockResolvedValue({ connectorInstanceId: 'existing-shopify-id', secretRefId: 'old-secret-id', name: `Shopify — ${SHOP}` });
+    const state = new URL(svc.buildAuthorizeUrl(ORG, USER, SHOP)).searchParams.get('state')!;
+    const query = makeQuery('auth-code-123', SHOP, state);
+
+    const result = await svc.completeCallback('auth-code-123', state, query);
+
+    // Secret rotated atomically via reissueActive; instance UPDATED in place —
+    // never a second INSERT that would collide on UQ_connector_instances_org_name.
+    expect(secretRefService.reissueActive).toHaveBeenCalledTimes(1);
+    expect(instanceWrite.create).not.toHaveBeenCalled();
+    expect(events.emit).toHaveBeenCalledWith('connector_instance.updated', expect.objectContaining({ source: 'shopify-oauth' }));
+    expect(result.connectorInstanceId).toBe('existing-shopify-id');
   });
 
   it('rejects missing Shopify hmac with SHOPIFY_OAUTH_HMAC_MISSING', async () => {

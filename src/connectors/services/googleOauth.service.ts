@@ -168,29 +168,54 @@ export class GoogleOauthService extends AuthCodeOauthBaseService {
     const credsJson = {
       refreshToken: tokens.refresh_token,
     };
+    // reissueActive (not create): secretName is deterministic per account email,
+    // so a reconnect must retire the prior active ref + insert the new one
+    // atomically or UQ_secret_refs_org_name 500s the reconnect (SVC-BUG-244).
     const secretName = `Google OAuth — ${accountEmail}`;
-    const secret = await this.secretRefService.create(payload.organizationId, { name: secretName, kind: SecretKindENUM.GENERIC, value: JSON.stringify(credsJson) }, payload.userId);
+    const secret = await this.secretRefService.reissueActive(payload.organizationId, { name: secretName, kind: SecretKindENUM.GENERIC, value: JSON.stringify(credsJson) }, payload.userId);
 
-    const instance = this.instanceWrite.create({
-      organizationId: payload.organizationId,
-      connectorId: connector.connectorId,
-      name: `Google — ${accountEmail}`,
-      secretRefId: secret.secretRefId,
-      authType: ConnectorAuthTypeENUM.GOOGLE_OAUTH2,
-      enabled: true,
-      metadata: {
-        googleAccountEmail: accountEmail,
-        grantedScopes,
-      },
-    });
-    const saved = await this.instanceWrite.save(instance);
+    // Upsert ConnectorInstance. The instance name is deterministic per account
+    // email, so detect an existing instance for (org, connector, name) and update
+    // it in place — an unconditional INSERT collides on
+    // UQ_connector_instances_org_name (organizationId, name) on reconnect
+    // (SVC-BUG-245).
+    const instanceName = `Google — ${accountEmail}`;
+    const newMetadata = {
+      googleAccountEmail: accountEmail,
+      grantedScopes,
+    };
+    const existing = await this.instanceWrite.findOne({ where: { organizationId: payload.organizationId, connectorId: connector.connectorId, name: instanceName } });
 
-    this.events.emit('connector_instance.created', {
-      organizationId: payload.organizationId,
-      connectorInstanceId: saved.connectorInstanceId,
-      actorUserId: payload.userId,
-      source: 'google-oauth',
-    });
+    let saved: ConnectorInstance;
+    if (existing) {
+      existing.secretRefId = secret.secretRefId;
+      existing.enabled = true;
+      existing.metadata = newMetadata;
+      saved = await this.instanceWrite.save(existing);
+      this.events.emit('connector_instance.updated', {
+        organizationId: payload.organizationId,
+        connectorInstanceId: saved.connectorInstanceId,
+        actorUserId: payload.userId,
+        source: 'google-oauth',
+      });
+    } else {
+      const instance = this.instanceWrite.create({
+        organizationId: payload.organizationId,
+        connectorId: connector.connectorId,
+        name: instanceName,
+        secretRefId: secret.secretRefId,
+        authType: ConnectorAuthTypeENUM.GOOGLE_OAUTH2,
+        enabled: true,
+        metadata: newMetadata,
+      });
+      saved = await this.instanceWrite.save(instance);
+      this.events.emit('connector_instance.created', {
+        organizationId: payload.organizationId,
+        connectorInstanceId: saved.connectorInstanceId,
+        actorUserId: payload.userId,
+        source: 'google-oauth',
+      });
+    }
 
     return { connectorInstanceId: saved.connectorInstanceId, accountEmail };
   }

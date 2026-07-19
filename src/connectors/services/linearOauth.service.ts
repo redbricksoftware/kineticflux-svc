@@ -143,8 +143,11 @@ export class LinearOauthService extends AuthCodeOauthBaseService {
 
     // 1) SecretRef carrying the OAuth tokens. Both tokens are stored so the
     //    runner can refresh access tokens when they expire.
+    // reissueActive (not create): secretName is deterministic per workspace, so a
+    // reconnect must retire the prior active ref + insert the new one atomically
+    // or UQ_secret_refs_org_name 500s the reconnect (SVC-BUG-244).
     const secretName = `Linear OAuth — ${workspaceName}`;
-    const secret = await this.secretRefService.create(
+    const secret = await this.secretRefService.reissueActive(
       payload.organizationId,
       {
         name: secretName,
@@ -157,26 +160,47 @@ export class LinearOauthService extends AuthCodeOauthBaseService {
       payload.userId,
     );
 
-    // 2) ConnectorInstance bound to the SecretRef.
-    const instance = this.instanceWrite.create({
-      organizationId: payload.organizationId,
-      connectorId: connector.connectorId,
-      name: `Linear — ${workspaceName}`,
-      secretRefId: secret.secretRefId,
-      authType: ConnectorAuthTypeENUM.LINEAR_OAUTH2,
-      enabled: true,
-      metadata: {
-        workspaceName,
-      },
-    });
-    const saved = await this.instanceWrite.save(instance);
+    // 2) Upsert ConnectorInstance. The instance name is deterministic per
+    // workspace, so detect an existing instance for (org, connector, name) and
+    // update it in place — an unconditional INSERT collides on
+    // UQ_connector_instances_org_name (organizationId, name) on reconnect
+    // (SVC-BUG-245).
+    const instanceName = `Linear — ${workspaceName}`;
+    const newMetadata = {
+      workspaceName,
+    };
+    const existing = await this.instanceWrite.findOne({ where: { organizationId: payload.organizationId, connectorId: connector.connectorId, name: instanceName } });
 
-    this.events.emit('connector_instance.created', {
-      organizationId: payload.organizationId,
-      connectorInstanceId: saved.connectorInstanceId,
-      actorUserId: payload.userId,
-      source: 'linear-oauth',
-    });
+    let saved: ConnectorInstance;
+    if (existing) {
+      existing.secretRefId = secret.secretRefId;
+      existing.enabled = true;
+      existing.metadata = newMetadata;
+      saved = await this.instanceWrite.save(existing);
+      this.events.emit('connector_instance.updated', {
+        organizationId: payload.organizationId,
+        connectorInstanceId: saved.connectorInstanceId,
+        actorUserId: payload.userId,
+        source: 'linear-oauth',
+      });
+    } else {
+      const instance = this.instanceWrite.create({
+        organizationId: payload.organizationId,
+        connectorId: connector.connectorId,
+        name: instanceName,
+        secretRefId: secret.secretRefId,
+        authType: ConnectorAuthTypeENUM.LINEAR_OAUTH2,
+        enabled: true,
+        metadata: newMetadata,
+      });
+      saved = await this.instanceWrite.save(instance);
+      this.events.emit('connector_instance.created', {
+        organizationId: payload.organizationId,
+        connectorInstanceId: saved.connectorInstanceId,
+        actorUserId: payload.userId,
+        source: 'linear-oauth',
+      });
+    }
 
     return { connectorInstanceId: saved.connectorInstanceId };
   }

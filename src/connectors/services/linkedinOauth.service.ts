@@ -151,8 +151,11 @@ export class LinkedinOauthService extends AuthCodeOauthBaseService {
     if (tokens.refresh_token) {
       secretValue.refreshToken = tokens.refresh_token;
     }
+    // reissueActive (not create): secretName is deterministic per personId, so a
+    // reconnect must retire the prior active ref + insert the new one atomically
+    // or UQ_secret_refs_org_name 500s the reconnect (SVC-BUG-244).
     const secretName = `LinkedIn OAuth — ${personId}`;
-    const secret = await this.secretRefService.create(
+    const secret = await this.secretRefService.reissueActive(
       payload.organizationId,
       {
         name: secretName,
@@ -162,30 +165,51 @@ export class LinkedinOauthService extends AuthCodeOauthBaseService {
       payload.userId,
     );
 
-    // 2) ConnectorInstance bound to the SecretRef.
-    // personId is non-sensitive and stored on metadata so the resolver can
-    // construct the author URN without re-fetching /v2/userinfo on each run.
-    const instance = this.instanceWrite.create({
-      organizationId: payload.organizationId,
-      connectorId: connector.connectorId,
-      name: `LinkedIn — ${personId}`,
-      secretRefId: secret.secretRefId,
-      authType: ConnectorAuthTypeENUM.LINKEDIN_OAUTH2,
-      enabled: true,
-      metadata: {
-        personId,
-        grantedScopes: (tokens.scope ?? '').split(/\s+/).filter(Boolean),
-        hasRefreshToken: Boolean(tokens.refresh_token),
-      },
-    });
-    const saved = await this.instanceWrite.save(instance);
+    // 2) Upsert ConnectorInstance. The instance name is deterministic per
+    // personId, so detect an existing instance for (org, connector, name) and
+    // update it in place — an unconditional INSERT collides on
+    // UQ_connector_instances_org_name (organizationId, name) on reconnect
+    // (SVC-BUG-245). personId is non-sensitive and stored on metadata so the
+    // resolver can construct the author URN without re-fetching /v2/userinfo on
+    // each run.
+    const instanceName = `LinkedIn — ${personId}`;
+    const newMetadata = {
+      personId,
+      grantedScopes: (tokens.scope ?? '').split(/\s+/).filter(Boolean),
+      hasRefreshToken: Boolean(tokens.refresh_token),
+    };
+    const existing = await this.instanceWrite.findOne({ where: { organizationId: payload.organizationId, connectorId: connector.connectorId, name: instanceName } });
 
-    this.events.emit('connector_instance.created', {
-      organizationId: payload.organizationId,
-      connectorInstanceId: saved.connectorInstanceId,
-      actorUserId: payload.userId,
-      source: 'linkedin-oauth',
-    });
+    let saved: ConnectorInstance;
+    if (existing) {
+      existing.secretRefId = secret.secretRefId;
+      existing.enabled = true;
+      existing.metadata = newMetadata;
+      saved = await this.instanceWrite.save(existing);
+      this.events.emit('connector_instance.updated', {
+        organizationId: payload.organizationId,
+        connectorInstanceId: saved.connectorInstanceId,
+        actorUserId: payload.userId,
+        source: 'linkedin-oauth',
+      });
+    } else {
+      const instance = this.instanceWrite.create({
+        organizationId: payload.organizationId,
+        connectorId: connector.connectorId,
+        name: instanceName,
+        secretRefId: secret.secretRefId,
+        authType: ConnectorAuthTypeENUM.LINKEDIN_OAUTH2,
+        enabled: true,
+        metadata: newMetadata,
+      });
+      saved = await this.instanceWrite.save(instance);
+      this.events.emit('connector_instance.created', {
+        organizationId: payload.organizationId,
+        connectorInstanceId: saved.connectorInstanceId,
+        actorUserId: payload.userId,
+        source: 'linkedin-oauth',
+      });
+    }
 
     return { connectorInstanceId: saved.connectorInstanceId };
   }

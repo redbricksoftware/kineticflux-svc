@@ -152,8 +152,11 @@ export class JiraOauthService extends AuthCodeOauthBaseService {
     }
 
     // 1) SecretRef carrying accessToken + refreshToken (both sensitive).
+    // reissueActive (not create): secretName is deterministic per cloudId, so a
+    // reconnect must retire the prior active ref + insert the new one atomically
+    // or UQ_secret_refs_org_name 500s the reconnect (SVC-BUG-244).
     const secretName = `Jira OAuth — ${cloudId}`;
-    const secret = await this.secretRefService.create(
+    const secret = await this.secretRefService.reissueActive(
       payload.organizationId,
       {
         name: secretName,
@@ -163,29 +166,50 @@ export class JiraOauthService extends AuthCodeOauthBaseService {
       payload.userId,
     );
 
-    // 2) ConnectorInstance bound to the SecretRef.
-    // cloudId is non-sensitive and stored on metadata so the resolver can build
-    // the per-site API host without re-fetching accessible-resources.
-    const instance = this.instanceWrite.create({
-      organizationId: payload.organizationId,
-      connectorId: connector.connectorId,
-      name: `Jira — ${cloudId}`,
-      secretRefId: secret.secretRefId,
-      authType: ConnectorAuthTypeENUM.JIRA_OAUTH2,
-      enabled: true,
-      metadata: {
-        cloudId,
-        grantedScopes: (tokens.scope ?? '').split(/\s+/).filter(Boolean),
-      },
-    });
-    const saved = await this.instanceWrite.save(instance);
+    // 2) Upsert ConnectorInstance. The instance name is deterministic per cloudId,
+    // so detect an existing instance for (org, connector, name) and update it in
+    // place — an unconditional INSERT collides on
+    // UQ_connector_instances_org_name (organizationId, name) on reconnect
+    // (SVC-BUG-245). cloudId is non-sensitive and stored on metadata so the
+    // resolver can build the per-site API host without re-fetching
+    // accessible-resources.
+    const instanceName = `Jira — ${cloudId}`;
+    const newMetadata = {
+      cloudId,
+      grantedScopes: (tokens.scope ?? '').split(/\s+/).filter(Boolean),
+    };
+    const existing = await this.instanceWrite.findOne({ where: { organizationId: payload.organizationId, connectorId: connector.connectorId, name: instanceName } });
 
-    this.events.emit('connector_instance.created', {
-      organizationId: payload.organizationId,
-      connectorInstanceId: saved.connectorInstanceId,
-      actorUserId: payload.userId,
-      source: 'jira-oauth',
-    });
+    let saved: ConnectorInstance;
+    if (existing) {
+      existing.secretRefId = secret.secretRefId;
+      existing.enabled = true;
+      existing.metadata = newMetadata;
+      saved = await this.instanceWrite.save(existing);
+      this.events.emit('connector_instance.updated', {
+        organizationId: payload.organizationId,
+        connectorInstanceId: saved.connectorInstanceId,
+        actorUserId: payload.userId,
+        source: 'jira-oauth',
+      });
+    } else {
+      const instance = this.instanceWrite.create({
+        organizationId: payload.organizationId,
+        connectorId: connector.connectorId,
+        name: instanceName,
+        secretRefId: secret.secretRefId,
+        authType: ConnectorAuthTypeENUM.JIRA_OAUTH2,
+        enabled: true,
+        metadata: newMetadata,
+      });
+      saved = await this.instanceWrite.save(instance);
+      this.events.emit('connector_instance.created', {
+        organizationId: payload.organizationId,
+        connectorInstanceId: saved.connectorInstanceId,
+        actorUserId: payload.userId,
+        source: 'jira-oauth',
+      });
+    }
 
     return { connectorInstanceId: saved.connectorInstanceId };
   }

@@ -159,8 +159,11 @@ export class PinterestOauthService extends AuthCodeOauthBaseService {
       accessToken: tokens.access_token,
       refreshToken: tokens.refresh_token,
     });
+    // reissueActive (not create): secretName is deterministic per username, so a
+    // reconnect must retire the prior active ref + insert the new one atomically
+    // or UQ_secret_refs_org_name 500s the reconnect (SVC-BUG-244).
     const secretName = `Pinterest OAuth — ${username}`;
-    const secret = await this.secretRefService.create(
+    const secret = await this.secretRefService.reissueActive(
       payload.organizationId,
       {
         name: secretName,
@@ -170,32 +173,53 @@ export class PinterestOauthService extends AuthCodeOauthBaseService {
       payload.userId,
     );
 
-    // 2) ConnectorInstance bound to the SecretRef.
-    // username is non-sensitive; stored on metadata. QUIRK: username CAN CHANGE if
-    // the user renames their Pinterest account — treat as display hint only.
-    const instance = this.instanceWrite.create({
-      organizationId: payload.organizationId,
-      connectorId: connector.connectorId,
-      name: `Pinterest — ${username}`,
-      secretRefId: secret.secretRefId,
-      authType: ConnectorAuthTypeENUM.PINTEREST_OAUTH2,
-      enabled: true,
-      metadata: {
-        username,
-        grantedScopes: (tokens.scope ?? '')
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean),
-      },
-    });
-    const saved = await this.instanceWrite.save(instance);
+    // 2) Upsert ConnectorInstance. The instance name is deterministic per
+    // username, so detect an existing instance for (org, connector, name) and
+    // update it in place — an unconditional INSERT collides on
+    // UQ_connector_instances_org_name (organizationId, name) on reconnect
+    // (SVC-BUG-245). username is non-sensitive; stored on metadata. QUIRK:
+    // username CAN CHANGE if the user renames their Pinterest account — treat as
+    // display hint only.
+    const instanceName = `Pinterest — ${username}`;
+    const newMetadata = {
+      username,
+      grantedScopes: (tokens.scope ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    };
+    const existing = await this.instanceWrite.findOne({ where: { organizationId: payload.organizationId, connectorId: connector.connectorId, name: instanceName } });
 
-    this.events.emit('connector_instance.created', {
-      organizationId: payload.organizationId,
-      connectorInstanceId: saved.connectorInstanceId,
-      actorUserId: payload.userId,
-      source: 'pinterest-oauth',
-    });
+    let saved: ConnectorInstance;
+    if (existing) {
+      existing.secretRefId = secret.secretRefId;
+      existing.enabled = true;
+      existing.metadata = newMetadata;
+      saved = await this.instanceWrite.save(existing);
+      this.events.emit('connector_instance.updated', {
+        organizationId: payload.organizationId,
+        connectorInstanceId: saved.connectorInstanceId,
+        actorUserId: payload.userId,
+        source: 'pinterest-oauth',
+      });
+    } else {
+      const instance = this.instanceWrite.create({
+        organizationId: payload.organizationId,
+        connectorId: connector.connectorId,
+        name: instanceName,
+        secretRefId: secret.secretRefId,
+        authType: ConnectorAuthTypeENUM.PINTEREST_OAUTH2,
+        enabled: true,
+        metadata: newMetadata,
+      });
+      saved = await this.instanceWrite.save(instance);
+      this.events.emit('connector_instance.created', {
+        organizationId: payload.organizationId,
+        connectorInstanceId: saved.connectorInstanceId,
+        actorUserId: payload.userId,
+        source: 'pinterest-oauth',
+      });
+    }
 
     return { connectorInstanceId: saved.connectorInstanceId };
   }
