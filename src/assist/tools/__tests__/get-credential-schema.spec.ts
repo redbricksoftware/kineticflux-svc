@@ -40,6 +40,41 @@ const adpSchema = {
   ],
 };
 
+// SFTP-shaped schema: a select field with options plus a conditionally-required
+// sibling field (requiredWhen), per the CredentialFieldDTO doc-comment example.
+const sftpSchema = {
+  vendor: 'sftp',
+  testable: true,
+  fields: [
+    { key: 'host', displayName: 'Host', type: 'text' as const, required: true },
+    {
+      key: 'authMode',
+      displayName: 'Auth Mode',
+      type: 'select' as const,
+      required: true,
+      options: [
+        { value: 'password', label: 'Password' },
+        { value: 'ssh_key', label: 'SSH Private Key' },
+      ],
+    },
+    {
+      key: 'password',
+      displayName: 'Password',
+      type: 'password' as const,
+      required: false,
+      requiredWhen: { fieldKey: 'authMode', equals: 'password' },
+    },
+    {
+      key: 'privateKey',
+      displayName: 'Private Key (PEM)',
+      type: 'pem' as const,
+      required: false,
+      requiredWhen: { fieldKey: 'authMode', equals: ['ssh_key', 'ssh_key_with_passphrase'] },
+      accept: ['.pem', '.key'],
+    },
+  ],
+};
+
 describe('get_credential_schema', () => {
   it('has correct name and mcpReadOnly=true', () => {
     expect(getCredentialSchemaTool.name).toBe(AssistToolNameENUM.GET_CREDENTIAL_SCHEMA);
@@ -81,6 +116,28 @@ describe('get_credential_schema', () => {
 
   it('rejects when vendor is missing (Zod validation)', async () => {
     await expect(getCredentialSchemaTool.inputSchema.parseAsync({})).rejects.toThrow();
+  });
+
+  it('passes through select-field options and conditional requiredWhen (SVC-BUG-199)', async () => {
+    const getSchema = jest.fn().mockReturnValue(sftpSchema);
+    const ctx = buildCtx(getSchema);
+    const result = (await getCredentialSchemaTool.handler({ vendor: 'sftp' }, ctx)) as typeof sftpSchema;
+
+    const authMode = result.fields.find((f) => f.key === 'authMode');
+    expect(authMode?.options).toEqual([
+      { value: 'password', label: 'Password' },
+      { value: 'ssh_key', label: 'SSH Private Key' },
+    ]);
+
+    const password = result.fields.find((f) => f.key === 'password');
+    expect(password?.requiredWhen).toEqual({ fieldKey: 'authMode', equals: 'password' });
+
+    const privateKey = result.fields.find((f) => f.key === 'privateKey');
+    expect(privateKey?.requiredWhen).toEqual({ fieldKey: 'authMode', equals: ['ssh_key', 'ssh_key_with_passphrase'] });
+
+    // Zod structured-output contract: the tool's declared outputSchema must accept
+    // the options/requiredWhen shapes, not just the handler's raw return value.
+    expect(() => getCredentialSchemaTool.outputSchema?.parse(result)).not.toThrow();
   });
 
   it('re-throws non-NotFound errors', async () => {

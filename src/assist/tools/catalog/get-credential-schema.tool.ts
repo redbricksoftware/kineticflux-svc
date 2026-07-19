@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { NotFoundException } from '@nestjs/common';
 import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
-import type { CredentialFieldType } from '@kineticflux/shared-dto';
+import type { CredentialFieldOptionDTO, CredentialFieldRequiredWhenDTO, CredentialFieldType } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types.js';
 
 const Input = z
@@ -10,7 +10,19 @@ const Input = z
   })
   .strict();
 
-// Keep in sync with @kineticflux/shared-dto CredentialFieldType
+// Keep in sync with @kineticflux/shared-dto CredentialFieldOptionDTO
+const FieldOption = z.object({
+  value: z.string(),
+  label: z.string(),
+});
+
+// Keep in sync with @kineticflux/shared-dto CredentialFieldRequiredWhenDTO
+const FieldRequiredWhen = z.object({
+  fieldKey: z.string(),
+  equals: z.union([z.string(), z.array(z.string())]),
+});
+
+// Keep in sync with @kineticflux/shared-dto CredentialFieldDTO
 const Field = z.object({
   key: z.string(),
   displayName: z.string(),
@@ -18,6 +30,8 @@ const Field = z.object({
   type: z.enum(['text', 'password', 'url', 'pem', 'file', 'select', 'number']),
   required: z.boolean(),
   accept: z.array(z.string()).optional(),
+  options: z.array(FieldOption).optional(),
+  requiredWhen: FieldRequiredWhen.optional(),
 });
 
 const Schema = z.object({
@@ -48,6 +62,8 @@ interface ConnectorRegistryServiceLike {
       type: CredentialFieldType;
       required: boolean;
       accept?: string[];
+      options?: CredentialFieldOptionDTO[];
+      requiredWhen?: CredentialFieldRequiredWhenDTO;
     }>;
   };
 }
@@ -81,6 +97,8 @@ export const getCredentialSchemaTool: AssistToolDefinition<z.infer<typeof Input>
             type: f.type,
             required: f.required,
             accept: f.accept,
+            options: f.options,
+            requiredWhen: f.requiredWhen,
           })),
         };
       } catch (err) {
