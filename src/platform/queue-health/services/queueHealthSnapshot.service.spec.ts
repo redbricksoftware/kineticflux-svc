@@ -30,12 +30,13 @@ describe('QueueHealthSnapshotService', () => {
       'runs-low': fakeQueue,
     });
 
-    const snap = await svc.build();
+    const { snapshot: snap, degraded } = await svc.build();
     expect(snap.queues.map((q) => q.name).sort()).toEqual(['runs-default', 'runs-high', 'runs-low']);
     expect(snap.workers).toHaveLength(1);
     expect(snap.wedgedCount).toBe(1);
     expect(snap.recentFailures).toHaveLength(1);
     expect(typeof snap.generatedAt).toBe('string');
+    expect(degraded).toEqual({ queues: false, workers: false, recentFailures: false });
   });
 
   // svc-27-F6: assert that build() feeds the exact liveWorkers array into
@@ -66,7 +67,7 @@ describe('QueueHealthSnapshotService', () => {
       'runs-low': fakeQueue,
     });
 
-    const snap = await svc.build();
+    const { snapshot: snap } = await svc.build();
 
     // The real derive logic: only w1 is wedged → wedgedCount === 1.
     // If build() passed the wrong workers array (or skipped derive), this fails.
@@ -94,10 +95,51 @@ describe('QueueHealthSnapshotService', () => {
       'runs-low': fakeQueue,
     });
 
-    const snap = await svc.build();
+    const { snapshot: snap } = await svc.build();
     expect(snap.workers).toHaveLength(0);
     expect(snap.wedgedCount).toBe(0);
     expect(snap.recentFailures).toHaveLength(0);
     expect(snap.queues).toHaveLength(3);
+  });
+
+  // SVC-BUG-228: a probe that never resolves must degrade ONLY its own section
+  // within the timeout, not hang the whole build — and the other (resolving)
+  // probes must still populate. Proves per-probe isolation + the bound.
+  it('degrades only the workers section when its probe never resolves', async () => {
+    jest.useFakeTimers();
+    try {
+      const queueDepth: jest.Mocked<Partial<QueueDepthProbe>> = {
+        probe: jest.fn().mockImplementation((name: string) => Promise.resolve({ name, wait: 2, active: 1, delayed: 0, failed: 0, completedLastHour: 3, completedLastHourCappedAt500: false })),
+      };
+      // liveWorkers hangs forever (simulates a wedged HEALTH_REDIS scan/mget).
+      const liveWorkers: jest.Mocked<Partial<LiveWorkersProbe>> = { probe: jest.fn().mockReturnValue(new Promise(() => {})) };
+      const realWedgedWorkers = new WedgedWorkersProbe();
+      const recentFailures: jest.Mocked<Partial<RecentFailuresProbe>> = {
+        probe: jest.fn().mockResolvedValue([{ flowRunId: 'rf', orgName: 'o', flowName: 'F', errorClass: null, failedAt: 'iso' }]),
+      };
+
+      const svc = new QueueHealthSnapshotService(queueDepth as QueueDepthProbe, liveWorkers as LiveWorkersProbe, realWedgedWorkers, recentFailures as RecentFailuresProbe, {
+        'runs-default': fakeQueue,
+        'runs-high': fakeQueue,
+        'runs-low': fakeQueue,
+      });
+
+      const p = svc.build();
+      await jest.advanceTimersByTimeAsync(3_000);
+      const { snapshot: snap, degraded } = await p;
+
+      // workers section empty + flagged degraded...
+      expect(snap.workers).toEqual([]);
+      expect(snap.wedgedCount).toBe(0);
+      expect(degraded.workers).toBe(true);
+      // ...but queues + recentFailures still populated from their resolving probes.
+      expect(degraded.queues).toBe(false);
+      expect(degraded.recentFailures).toBe(false);
+      expect(snap.queues).toHaveLength(3);
+      expect(snap.queues[0].wait).toBe(2);
+      expect(snap.recentFailures).toHaveLength(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
