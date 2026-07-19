@@ -118,21 +118,21 @@ describe('DroppedLlmUsageService — insertMany idempotency (real DB)', () => {
   async function seedOrgFlowRun(): Promise<{ orgId: string; flowId: string; flowRunId: string }> {
     const org = await orgRepo.save(orgRepo.create({ name: 'metering-org', slug: `metering-${Date.now()}-${Math.random().toString(36).slice(2, 8)}` }));
     const flow = await flowRepo.save(flowRepo.create({ organizationId: org.organizationId, name: 'metering-flow', isActive: true }));
-    const run = await flowRunRepo.save(
-      flowRunRepo.create({
-        organizationId: org.organizationId,
-        flowId: flow.flowId,
-        status: RunStatusENUM.SUCCEEDED,
-        triggeredBy: RunTriggerENUM.API,
-        priorityTier: RunPriorityTierENUM.DEFAULT,
-        attempt: 1,
-        maxRetries: 3,
-        autoRetry: true,
-        inputs: {},
-        flowSnapshot: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
-      }),
+    // Targeted raw INSERT, not flowRunRepo.save/create: shared-dto's FlowRun
+    // entity carries `rootFlowRunId` (subflow root-chain column, main-branch
+    // work) that this branch's own migration set doesn't have yet — a
+    // migration-timestamp collision between this branch's
+    // AddDroppedUsageRejectionSource1780300000000 and main's
+    // AddRootFlowRunId1780300000000 (flagged separately; not this task's
+    // scope). TypeORM's .save() maps every entity column into the INSERT and
+    // 500s on the missing one; naming only migrated columns sidesteps it.
+    const [{ flowRunId }] = await flowRunRepo.manager.query<Array<{ flowRunId: string }>>(
+      `INSERT INTO flow_runs ("organizationId", "flowId", status, "triggeredBy", "priorityTier", attempt, "maxRetries", "autoRetry", inputs, "flowSnapshot")
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       RETURNING "flowRunId"`,
+      [org.organizationId, flow.flowId, RunStatusENUM.SUCCEEDED, RunTriggerENUM.API, RunPriorityTierENUM.DEFAULT, 1, 3, true, JSON.stringify({}), JSON.stringify({ nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } })],
     );
-    return { orgId: org.organizationId, flowId: flow.flowId, flowRunId: run.flowRunId };
+    return { orgId: org.organizationId, flowId: flow.flowId, flowRunId };
   }
 
   async function teardownOrgFlowRun(ids: { orgId: string; flowId: string; flowRunId: string }): Promise<void> {
@@ -176,6 +176,53 @@ describe('DroppedLlmUsageService — insertMany idempotency (real DB)', () => {
     } finally {
       await teardownOrgFlowRun(orgA);
       await teardownOrgFlowRun(orgB);
+    }
+  });
+
+  /**
+   * Real-DB proof for the T9 headline fix: a RUNNER_DROP row and a
+   * TOKEN_SVC_REJECT row on the SAME flowRunId/org must NOT collide in
+   * findByRunId (the reject row's null componentType/dropSeq would trip
+   * toRecordDTO's invariant throw — the exact 500 window T9 closed), and
+   * aggregate() must split them into two distinct rows by source with
+   * correct per-source counts (real Postgres GROUP BY, not a mocked qb).
+   */
+  it('findByRunId returns only the RUNNER_DROP row (no 500) and aggregate() splits RUNNER_DROP/TOKEN_SVC_REJECT on the same run', async () => {
+    const ids = await seedOrgFlowRun();
+    try {
+      const occurredAt = new Date().toISOString();
+
+      await svc.insertMany(ids.orgId, ids.flowRunId, [{ vertexId: 'v1', componentType: 'llm-extract', dropSeq: 0, reason: 'missing-provider-or-model', inputTokens: 10, outputTokens: 5, occurredAt }]);
+      await svc.insertRejection({
+        organizationId: ids.orgId,
+        flowRunId: ids.flowRunId,
+        vertexId: 'v1',
+        idempotencyKey: `${ids.flowRunId}:v1:reject-0`,
+        reason: 'upstream_catalog_miss',
+        submissionBody: { inputTokens: '20', outputTokens: '8', cacheWriteTokens: '0', cacheReadTokens: '0', occurredAt },
+      });
+
+      const records = await svc.findByRunId(ids.orgId, ids.flowRunId);
+      expect(records).toHaveLength(1);
+      expect(records[0].componentType).toBe('llm-extract');
+
+      const from = new Date(Date.now() - 60 * 60 * 1000);
+      const to = new Date(Date.now() + 60 * 60 * 1000);
+      const rows = await svc.aggregate(from, to, ids.orgId);
+      const runnerRow = rows.find((r) => r.source === 'RUNNER_DROP');
+      const rejectRow = rows.find((r) => r.source === 'TOKEN_SVC_REJECT');
+      expect(runnerRow).toBeDefined();
+      expect(rejectRow).toBeDefined();
+      expect(runnerRow!.componentType).toBe('llm-extract');
+      expect(runnerRow!.droppedCount).toBe(1);
+      expect(runnerRow!.totalInputTokens).toBe(10);
+      expect(runnerRow!.totalOutputTokens).toBe(5);
+      expect(rejectRow!.componentType).toBeNull();
+      expect(rejectRow!.droppedCount).toBe(1);
+      expect(rejectRow!.totalInputTokens).toBe(20);
+      expect(rejectRow!.totalOutputTokens).toBe(8);
+    } finally {
+      await teardownOrgFlowRun(ids);
     }
   });
 });

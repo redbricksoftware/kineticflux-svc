@@ -133,7 +133,7 @@ export class DroppedLlmUsageService {
   }
 
   /** Read-replica: cross-org aggregate for the platform-admin view. */
-  async aggregate(from: Date, to: Date, organizationId?: string, source?: DroppedUsageSourceENUM | string): Promise<DroppedLlmUsageAggregateRowDTO[]> {
+  async aggregate(from: Date, to: Date, organizationId?: string, source?: DroppedUsageSourceENUM): Promise<DroppedLlmUsageAggregateRowDTO[]> {
     const qb = this.readRepo
       .createQueryBuilder('d')
       .leftJoin(FlowRun, 'fr', 'fr.flowRunId = d.flowRunId')
