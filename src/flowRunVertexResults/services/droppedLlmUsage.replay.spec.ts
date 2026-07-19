@@ -1,0 +1,48 @@
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import type { Repository } from 'typeorm';
+import type { FlowRun } from '@kineticflux/shared-dto';
+import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import type { DroppedLlmUsageRecord } from '../entities/droppedLlmUsageRecord.entity.js';
+import { DroppedLlmUsageService } from './droppedLlmUsage.service.js';
+
+function makeSvc(record: Partial<DroppedLlmUsageRecord> | null) {
+  const findOne = jest.fn().mockResolvedValue(record);
+  const update = jest.fn().mockResolvedValue({ affected: 1 });
+  const repo = { findOne, update } as unknown as Repository<DroppedLlmUsageRecord>;
+  const emit = jest.fn();
+  const events = { emit } as unknown as KFEventEmitterV2;
+  const recordUsageAdmin = jest.fn().mockResolvedValue({ id: 'evt-replayed', replayed: false, costCents: '5', costUsd: '$0.05' });
+  const tokenSvc = { recordUsageAdmin } as unknown as TokenSvcClientService;
+  // ctor: (repo, readRepo, readRuns, events, tokenSvc) — tokenSvc is the NEW 5th arg.
+  const svc = new DroppedLlmUsageService(repo, {} as unknown as Repository<DroppedLlmUsageRecord>, {} as unknown as Repository<FlowRun>, events, tokenSvc);
+  return { svc, findOne, update, emit, recordUsageAdmin };
+}
+
+const REJECT = { id: 'drop-1', organizationId: 'org-1', flowRunId: 'run-1', source: 'TOKEN_SVC_REJECT', resolvedAt: null, submissionBody: { orgId: 'org-1', llm: 'openai', model: 'gpt-nowcatalogued', inputTokens: '100', outputTokens: '50', occurredAt: '2026-07-18T00:00:00.000Z', idempotencyKey: 'run-1:v-1:1' } } as unknown as DroppedLlmUsageRecord;
+
+describe('DroppedLlmUsageService.replayRejection', () => {
+  it('re-POSTs the submission body, stamps resolvedAt + usageEventId, and emits metering.record_replayed', async () => {
+    const { svc, update, emit, recordUsageAdmin } = makeSvc(REJECT);
+    const result = await svc.replayRejection('drop-1');
+    expect(recordUsageAdmin).toHaveBeenCalledWith(expect.objectContaining({ model: 'gpt-nowcatalogued' }));
+    expect(update).toHaveBeenCalledWith({ id: 'drop-1' }, expect.objectContaining({ resolvedUsageEventId: 'evt-replayed', resolvedAt: expect.any(Date) }));
+    expect(emit).toHaveBeenCalledWith('metering.record_replayed', expect.objectContaining({ id: 'drop-1', organizationId: 'org-1', usageEventId: 'evt-replayed' }));
+    expect(result).toEqual({ resolved: true, usageEventId: 'evt-replayed' });
+  });
+
+  it('404s when the record does not exist', async () => {
+    const { svc } = makeSvc(null);
+    await expect(svc.replayRejection('missing')).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('400s when the record is not a TOKEN_SVC_REJECT', async () => {
+    const { svc } = makeSvc({ ...REJECT, source: 'RUNNER_DROP' } as unknown as DroppedLlmUsageRecord);
+    await expect(svc.replayRejection('drop-1')).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('409s when already resolved', async () => {
+    const { svc } = makeSvc({ ...REJECT, resolvedAt: new Date() } as unknown as DroppedLlmUsageRecord);
+    await expect(svc.replayRejection('drop-1')).rejects.toBeInstanceOf(ConflictException);
+  });
+});

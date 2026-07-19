@@ -1,4 +1,4 @@
-import { BadRequestException, Controller, Get, Query, UseGuards } from '@nestjs/common';
+import { BadRequestException, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiForbiddenResponse, ApiOperation, ApiResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import type { DroppedLlmUsageAggregateRowDTO } from '@kineticflux/shared-dto/runs/droppedLlmUsage.dto';
@@ -40,5 +40,16 @@ export class PlatformDroppedUsageController {
       throw new BadRequestException(`source must be one of ${Object.values(DroppedUsageSourceENUM).join(', ')}`);
     }
     return this.svc.aggregate(fromD, toD, orgId, source as DroppedUsageSourceENUM | undefined);
+  }
+
+  @ApiOperation({ summary: 'Replay a TOKEN_SVC_REJECT dropped record to token-svc after the catalog is fixed' })
+  @ApiResponse({ status: 200, description: '{ resolved: true, usageEventId }' })
+  @ApiResponse({ status: 400, description: 'Record is not a TOKEN_SVC_REJECT / has no body.' })
+  @ApiResponse({ status: 404, description: 'Dropped record not found.' })
+  @ApiResponse({ status: 409, description: 'Record already resolved.' })
+  @HttpCode(200)
+  @Post('dropped-usage/:id/replay')
+  replay(@Param('id', new ParseUUIDPipe()) id: string): Promise<{ resolved: true; usageEventId: string }> {
+    return this.svc.replayRejection(id);
   }
 }

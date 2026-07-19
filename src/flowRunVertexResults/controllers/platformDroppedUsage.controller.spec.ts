@@ -106,4 +106,13 @@ describe('PlatformDroppedUsageController', () => {
     expect(() => ctrl.aggregate('2026-07-01T00:00:00.000Z', '2026-07-08T00:00:00.000Z', undefined, 'NOPE')).toThrow(BadRequestException);
     expect(aggregate).not.toHaveBeenCalled();
   });
+
+  it('replay forwards the record id to the service', async () => {
+    const aggregate = jest.fn();
+    const replayRejection = jest.fn().mockResolvedValue({ resolved: true, usageEventId: 'evt-replayed' });
+    const ctrl = new PlatformDroppedUsageController({ aggregate, replayRejection } as unknown as DroppedLlmUsageService);
+    const out = await ctrl.replay('018f-uuid');
+    expect(replayRejection).toHaveBeenCalledWith('018f-uuid');
+    expect(out).toEqual({ resolved: true, usageEventId: 'evt-replayed' });
+  });
 });

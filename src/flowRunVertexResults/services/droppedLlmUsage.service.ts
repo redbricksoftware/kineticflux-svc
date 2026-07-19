@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm';
@@ -9,6 +9,7 @@ import { DroppedLlmUsageRecord } from '../entities/droppedLlmUsageRecord.entity.
 import { DroppedUsageSourceENUM } from '../enums/droppedUsageSource.enum.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { withPlatformContext } from '../../platform/helpers/withPlatformContext.js';
+import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 
 export interface DroppedUsageRejectionInput {
   organizationId: string;
@@ -36,6 +37,7 @@ export class DroppedLlmUsageService {
     @InjectRepository(DroppedLlmUsageRecord, 'read') private readonly readRepo: Repository<DroppedLlmUsageRecord>,
     @InjectRepository(FlowRun, 'read') private readonly readRuns: Repository<FlowRun>,
     private readonly events: KFEventEmitterV2,
+    private readonly tokenSvc: TokenSvcClientService,
   ) {}
 
   /** Idempotent bulk insert. Returns the number of rows actually inserted. */
@@ -122,6 +124,26 @@ export class DroppedLlmUsageService {
       });
     }
     return inserted;
+  }
+
+  /**
+   * Platform-admin replay: re-submit a TOKEN_SVC_REJECT record to token-svc after
+   * the catalog is fixed. On success, stamp resolvedAt + the resulting usage event
+   * id and emit metering.record_replayed. Reads/writes run under withPlatformContext
+   * (cross-org platform surface — the record is looked up by PK, no org predicate).
+   */
+  async replayRejection(id: string): Promise<{ resolved: true; usageEventId: string }> {
+    const record = await withPlatformContext({ actorUserId: '__dropped_usage_replay__', actorRole: 'PLATFORM_ADMIN' }, () => this.repo.findOne({ where: { id } }));
+    if (!record) throw new NotFoundException('dropped usage record not found');
+    if (record.source !== DroppedUsageSourceENUM.TOKEN_SVC_REJECT) throw new BadRequestException('only TOKEN_SVC_REJECT records are replayable');
+    if (record.resolvedAt) throw new ConflictException('record already resolved');
+    if (!record.submissionBody) throw new BadRequestException('record has no stored submission body to replay');
+
+    const resp = await this.tokenSvc.recordUsageAdmin(record.submissionBody as never);
+
+    await withPlatformContext({ actorUserId: '__dropped_usage_replay__', actorRole: 'PLATFORM_ADMIN' }, () => this.repo.update({ id }, { resolvedAt: new Date(), resolvedUsageEventId: resp.id }));
+    this.events.emit('metering.record_replayed', { id, organizationId: record.organizationId, usageEventId: resp.id });
+    return { resolved: true, usageEventId: resp.id };
   }
 
   /** Read-replica: dropped records for one run, org-scoped (404 if run not in org). */
