@@ -701,7 +701,8 @@ export class RunsEnqueueService {
 
   /**
    * Read-only resolution for the scheduler: resolve the PUBLISHED version, gate on
-   * isActive + budget + interface, and build the KickoffTransactionInput. Returns a
+   * isActive + published-graph-non-empty + trigger-vertex-published + KF-tier +
+   * budget + interface, and build the KickoffTransactionInput. Returns a
    * skip reason for every EXPECTED non-fire — it never throws on those, so a
    * misconfigured flow does not roll back the poller's claim transaction.
    *
@@ -730,6 +731,18 @@ export class RunsEnqueueService {
 
     const version = await em.getRepository(FlowVersion).findOne({ where: { flowVersionId: flow.publishedVersionId, organizationId } });
     if (!version) return { fire: false, reason: 'FLOW_VERSION_MISSING' };
+
+    // Empty-graph / stale-trigger-vertex guardrail (bug 1c root cause): triggers
+    // are provisioned from the DRAFT on save (TriggerSyncService.rebuildForFlow),
+    // but scheduled runs execute the PUBLISHED version — the two can diverge (a
+    // flow with steps only in the draft, or a schedule node deleted/recreated in
+    // the draft before publish). Firing against either produces a run that fails
+    // instantly at the runner with EMPTY_GRAPH/SOURCE_EMPTY and no vertex results.
+    // Non-throwing (same skip-reason pattern as every other check here) so a
+    // misconfigured schedule doesn't roll back the poller's claim transaction.
+    const publishedNodes = version.data?.nodes ?? [];
+    if (publishedNodes.length === 0) return { fire: false, reason: 'PUBLISHED_GRAPH_EMPTY' };
+    if (!publishedNodes.some((n) => n.id === vertexId)) return { fire: false, reason: 'TRIGGER_VERTEX_NOT_PUBLISHED' };
 
     // KF-tier / on-prem guardrail: a KF-tier LLM vertex resolves JIT platform
     // credentials only the cloud worker can reach — never fire a scheduled run

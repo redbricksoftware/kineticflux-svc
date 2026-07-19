@@ -203,6 +203,7 @@ function build(savedEntity: Flow, draftVersion?: FlowVersion) {
   const versionRead = {
     findOne: jest.fn().mockResolvedValue(draftVersion ?? buildVersion()),
     findBy: jest.fn().mockResolvedValue(draftVersion ? [draftVersion] : []),
+    find: jest.fn().mockResolvedValue(draftVersion ? [draftVersion] : []),
   };
   // Collaborator mocks: declared as plain jest.Mock bags (NOT `& Class`) so
   // `expect(mock.method)` doesn't trip unbound-method; cast to the real type
@@ -1028,6 +1029,7 @@ describe('FlowService.listForOrg', () => {
     };
     const versionRead = {
       findBy: jest.fn().mockResolvedValue([draftV]),
+      find: jest.fn().mockResolvedValue([draftV]),
     };
     const validator = { validate: jest.fn().mockResolvedValue([]) };
     const events = { sendMessage: jest.fn() };
@@ -1059,7 +1061,12 @@ describe('FlowService.listForOrg', () => {
     expect(findArg.select).toMatchObject({ draftVersionId: true });
     // XC-org-scoping-F1: the FlowVersion FK-follow MUST include organizationId so
     // the dev/CI MissingOrgFilterGuard doesn't trip and defense-in-depth is held.
-    expect(versionRead.findBy).toHaveBeenCalledWith({ flowVersionId: In([DRAFT_VERSION_ID]), organizationId: ORG });
+    // SVC-BUG-perf: trimmed select — only flowVersionId + data are hydrated,
+    // not the full FlowVersion row (interface jsonb + all scalars).
+    expect(versionRead.find).toHaveBeenCalledWith({
+      where: { flowVersionId: In([DRAFT_VERSION_ID]), organizationId: ORG },
+      select: { flowVersionId: true, data: true },
+    });
     // XC-dos-limits-F2: result is now a {items, nextCursor} envelope.
     expect(result.items).toHaveLength(2);
     expect(result.nextCursor).toBeNull();
@@ -1652,11 +1659,11 @@ describe('FlowService.rebuildBindings event emission', () => {
 describe('FlowService.listForOrg pagination (XC-dos-limits-F2)', () => {
   function makeListBuild(flowRows: Flow[], versions: FlowVersion[] = []) {
     // Override flowReadRepo.find to return the supplied rows, and
-    // versionRead.findBy to return the supplied versions.
+    // versionRead.find to return the supplied versions.
     const flow = buildFlow();
     const { sut, flowReadRepo, versionRead } = build(flow);
     flowReadRepo.find.mockResolvedValue(flowRows);
-    versionRead.findBy.mockResolvedValue(versions);
+    versionRead.find.mockResolvedValue(versions);
     return { sut, flowReadRepo, versionRead };
   }
 
@@ -1703,13 +1710,15 @@ describe('FlowService.listForOrg pagination (XC-dos-limits-F2)', () => {
     expect(call.skip).toBe(50);
   });
 
-  it('org-scopes the FlowVersion findBy call (XC-org-scoping-F1)', async () => {
+  it('org-scopes the FlowVersion find call (XC-org-scoping-F1)', async () => {
     const row = buildFlow();
     const version = buildVersion();
     const { sut, versionRead } = makeListBuild([row], [version]);
     await sut.listForOrg(ORG);
-    const call = (versionRead.findBy.mock.calls[0] as [Record<string, unknown>])[0];
-    expect(call.organizationId).toBe(ORG);
+    const call = (versionRead.find.mock.calls[0] as [{ where?: Record<string, unknown>; select?: Record<string, unknown> }])[0];
+    expect(call.where?.organizationId).toBe(ORG);
+    // SVC-BUG-perf: select must be trimmed to flowVersionId + data only.
+    expect(call.select).toEqual({ flowVersionId: true, data: true });
   });
 
   it('returns empty items and null nextCursor for an org with no flows', async () => {

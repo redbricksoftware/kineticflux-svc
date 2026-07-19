@@ -31,22 +31,49 @@ const VERTEX_ID = 'vertex-trigger-sched';
 const SCHEDULED_FOR = new Date('2026-06-10T12:00:00Z');
 const TIMEZONE = 'America/Chicago';
 
+// Every non-empty fixture below includes a `VERTEX_ID` node representing the
+// schedule trigger vertex itself — resolveScheduledKickoffInput now gates on
+// its presence in the published graph (TRIGGER_VERTEX_NOT_PUBLISHED), so any
+// fixture used on a fire:true path must carry it.
 const PLAIN_FLOW_DATA = {
-  nodes: [{ id: 'n1', type: 'echo', position: { x: 0, y: 0 }, data: {} }],
+  nodes: [
+    { id: VERTEX_ID, type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'generic.schedule_trigger' } },
+    { id: 'n1', type: 'echo', position: { x: 0, y: 0 }, data: {} },
+  ],
   edges: [],
   viewport: { x: 0, y: 0, zoom: 1 },
 };
 
 /** A graph that contains an LLM node — triggers the budget gate. */
 const LLM_FLOW_DATA = {
-  nodes: [{ id: 'n-llm', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm' } }],
+  nodes: [
+    { id: VERTEX_ID, type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'generic.schedule_trigger' } },
+    { id: 'n-llm', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm' } },
+  ],
   edges: [],
   viewport: { x: 0, y: 0, zoom: 1 },
 };
 
 /** A KF-tier LLM node — must be rejected when the flow targets an on-prem agent. */
 const KF_TIER_LLM_FLOW_DATA = {
-  nodes: [{ id: 'n-llm', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', modelSource: 'KF_TIER' } }],
+  nodes: [
+    { id: VERTEX_ID, type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'generic.schedule_trigger' } },
+    { id: 'n-llm', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm', modelSource: 'KF_TIER' } },
+  ],
+  edges: [],
+  viewport: { x: 0, y: 0, zoom: 1 },
+};
+
+/** Zero-node published graph — bug 1c root cause (PUBLISHED_GRAPH_EMPTY). */
+const EMPTY_FLOW_DATA = {
+  nodes: [],
+  edges: [],
+  viewport: { x: 0, y: 0, zoom: 1 },
+};
+
+/** Non-empty graph that does NOT contain the firing schedule trigger's vertex (TRIGGER_VERTEX_NOT_PUBLISHED). */
+const FLOW_DATA_MISSING_TRIGGER_VERTEX = {
+  nodes: [{ id: 'n1', type: 'echo', position: { x: 0, y: 0 }, data: {} }],
   edges: [],
   viewport: { x: 0, y: 0, zoom: 1 },
 };
@@ -209,6 +236,37 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
     const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
 
     expect(result).toEqual({ fire: false, reason: 'FLOW_NOT_FOUND' });
+  });
+
+  // -------------------------------------------------------------------------
+  // Empty-graph / stale-trigger-vertex guardrail (bug 1c root cause):
+  // triggers are provisioned from the DRAFT on save, but scheduled runs
+  // execute the PUBLISHED version. A flow whose published version has zero
+  // nodes (e.g. graph work only ever landed in the draft) or whose published
+  // graph no longer contains the vertex the firing Trigger row points at
+  // (e.g. the draft's schedule node was deleted/recreated before publish)
+  // must never enqueue a run destined to fail at the runner with
+  // EMPTY_GRAPH/SOURCE_EMPTY. Non-throwing (same skip-reason pattern as
+  // every other check here) so a misconfigured schedule doesn't roll back
+  // the poller's claim transaction.
+  // -------------------------------------------------------------------------
+
+  it('returns PUBLISHED_GRAPH_EMPTY when the published version has zero nodes', async () => {
+    const em = buildEmMock({ org: buildOrg(), flow: buildFlow(), version: buildVersion({ data: EMPTY_FLOW_DATA }) });
+
+    const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+
+    expect(result).toEqual({ fire: false, reason: 'PUBLISHED_GRAPH_EMPTY' });
+    expect(budgetGateMock.assertCanProceed).not.toHaveBeenCalled();
+  });
+
+  it('returns TRIGGER_VERTEX_NOT_PUBLISHED when the firing vertex is absent from the (non-empty) published graph', async () => {
+    const em = buildEmMock({ org: buildOrg(), flow: buildFlow(), version: buildVersion({ data: FLOW_DATA_MISSING_TRIGGER_VERTEX }) });
+
+    const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+
+    expect(result).toEqual({ fire: false, reason: 'TRIGGER_VERTEX_NOT_PUBLISHED' });
+    expect(budgetGateMock.assertCanProceed).not.toHaveBeenCalled();
   });
 
   it('returns INTERFACE_REQUIRES_INPUTS when the callable interface has a required input a scheduled run cannot supply', async () => {

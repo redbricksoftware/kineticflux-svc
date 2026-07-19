@@ -31,16 +31,28 @@ const FLOW_ID = 'flow-credit-1';
 const PUB_VERSION_ID = 'pub-version-credit-1';
 const DRAFT_VERSION_ID = 'draft-version-credit-1';
 
+// Both fixtures below carry a 'vertex-credit-1' node — the resolveScheduledKickoffInput
+// describe block below fires with VERTEX_ID='vertex-credit-1' (its own local const),
+// and resolveScheduledKickoffInput now gates on that vertex existing in the published
+// graph (TRIGGER_VERTEX_NOT_PUBLISHED); the enqueue/enqueuePartial describe block above
+// doesn't pass a vertexId at all, so the extra node is inert there.
+
 /** A graph with a cost-incurring LLM node — both budget gates MUST fire. */
 const LLM_FLOW_DATA = {
-  nodes: [{ id: 'n-llm', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm' } }],
+  nodes: [
+    { id: 'vertex-credit-1', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'generic.schedule_trigger' } },
+    { id: 'n-llm', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm' } },
+  ],
   edges: [],
   viewport: { x: 0, y: 0, zoom: 1 },
 };
 
 /** A graph with no cost-incurring component — neither gate should fire. */
 const NON_COST_FLOW_DATA = {
-  nodes: [{ id: 'n-halt', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'core.halt' } }],
+  nodes: [
+    { id: 'vertex-credit-1', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'generic.schedule_trigger' } },
+    { id: 'n-halt', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'core.halt' } },
+  ],
   edges: [],
   viewport: { x: 0, y: 0, zoom: 1 },
 };

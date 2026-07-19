@@ -379,10 +379,12 @@ export class FlowService {
     if (draftVersionIds.length > 0) {
       // Org-scope the FK-follow so the dev/CI MissingOrgFilterGuard is satisfied
       // and defense-in-depth is maintained if the parent flow filter ever
-      // weakens (XC-org-scoping-F1).
-      const versions = await this.versionRead.findBy({
-        flowVersionId: In(draftVersionIds),
-        organizationId,
+      // weakens (XC-org-scoping-F1). Trimmed `select` — only `data` is read
+      // (by extractComponentIds below); the full row (data + interface jsonb +
+      // all scalars) was needlessly hydrated for every row on every list page.
+      const versions = await this.versionRead.find({
+        where: { flowVersionId: In(draftVersionIds), organizationId },
+        select: { flowVersionId: true, data: true },
       });
       for (const v of versions) {
         versionMap.set(v.flowVersionId, v);
