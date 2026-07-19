@@ -145,6 +145,13 @@ export interface OrgVaultTestHarness {
   dataSource: {
     query: jest.MockedFunction<DataSource['query']>;
     transaction: jest.Mock;
+    /**
+     * SVC-BUG-143: the exclusive rotation lock now runs on a PINNED QueryRunner
+     * (acquire + release on the SAME session). The fake runner's `query`
+     * delegates to the SAME `query` mock above, so specs that assert on / override
+     * `dataSource.query` for the advisory-lock SQL keep working unchanged.
+     */
+    createQueryRunner: jest.Mock;
   };
 
   // -------------------------------------------------------------------------
@@ -216,18 +223,30 @@ export async function createTestHarness(): Promise<OrgVaultTestHarness> {
   // transactional share-metadata replacement used in recover / rotateCommit.
   // Default: lock acquisition succeeds, unlock is a no-op, and transaction(cb)
   // invokes cb with a stub EntityManager whose delete + save succeed.
+  // Hoisted so the fake QueryRunner (createQueryRunner below) can delegate its
+  // `query` to the SAME jest.fn — the exclusive rotation lock (SVC-BUG-143) runs
+  // its pg_try_advisory_lock / pg_advisory_unlock on a pinned runner now, and
+  // existing specs assert on / override `dataSource.query` for that SQL.
+  const query = jest.fn().mockImplementation((sql: string) => {
+    if (sql.includes('pg_try_advisory_lock')) return Promise.resolve([{ acquired: true }]);
+    if (sql.includes('pg_advisory_unlock')) return Promise.resolve([{}]);
+    return Promise.resolve([]);
+  });
   const dataSource = {
-    query: jest.fn().mockImplementation((sql: string) => {
-      if (sql.includes('pg_try_advisory_lock')) return Promise.resolve([{ acquired: true }]);
-      if (sql.includes('pg_advisory_unlock')) return Promise.resolve([{}]);
-      return Promise.resolve([]);
-    }),
+    query,
     transaction: jest.fn().mockImplementation((fn: (m: unknown) => Promise<unknown>) => {
       return fn({
         delete: jest.fn().mockResolvedValue({ affected: 1 }),
         save: jest.fn().mockImplementation((_target: unknown, entity: unknown) => Promise.resolve(entity)),
       });
     }),
+    // Fake pinned QueryRunner: connect/release are no-ops; query IS the same mock
+    // above so advisory-lock SQL still lands on `dataSource.query`.
+    createQueryRunner: jest.fn().mockImplementation(() => ({
+      connect: jest.fn().mockResolvedValue(undefined),
+      release: jest.fn().mockResolvedValue(undefined),
+      query,
+    })),
   };
 
   const mod: TestingModule = await Test.createTestingModule({

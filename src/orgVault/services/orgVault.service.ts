@@ -164,6 +164,17 @@ export interface MigrateAcceptedResult {
   operationId: string;
 }
 
+/**
+ * Opaque handle for a held EXCLUSIVE per-org rotation advisory lock. Returned by
+ * `acquireExclusiveRotationLock`; the holder MUST call `release()` exactly once
+ * (idempotent — extra calls no-op). Hides the pinned TypeORM QueryRunner so its
+ * lifetime lives in one place and never leaks across the async ownership-transfer
+ * boundary (rotateCommit → runRotationTask). See SVC-BUG-143.
+ */
+interface ExclusiveRotationLockHandle {
+  release: () => Promise<void>;
+}
+
 @Injectable()
 export class OrgVaultService {
   private readonly logger = new Logger(OrgVaultService.name);
@@ -411,14 +422,9 @@ export class OrgVaultService {
    * Spec §4.4.
    */
   async rotate(orgId: string, dto: RotateOrgVaultDTO, userId: string): Promise<RotateOrgVaultResult> {
-    // Step 1 — Acquire per-org advisory lock.
-    const lockKey = this.computeAdvisoryLockKey(orgId, 'rotation');
-    const lockResult = await this.dataSource.query<Array<{ acquired: boolean }>>('SELECT pg_try_advisory_lock($1) AS acquired', [lockKey]);
-    if (!lockResult[0].acquired) {
-      throw new ConflictException('ROTATION_IN_PROGRESS');
-    }
-
-    try {
+    // Step 1 — Serialize the whole rotation under the per-org EXCLUSIVE advisory
+    // lock, pinned to a single session (SVC-BUG-143). Contention → 409.
+    return this.withExclusiveRotationLock(orgId, async () => {
       // Step 2 — Load OrganizationVault. Throw if not ACTIVE.
       const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
       this.assertNotStranded(orgVault);
@@ -502,10 +508,7 @@ export class OrgVaultService {
         generatedToken,
         warning: 'If recovery shares were configured, they are now invalidated and must be re-issued.',
       };
-    } finally {
-      // Always release the advisory lock.
-      await this.dataSource.query('SELECT pg_advisory_unlock($1)', [lockKey]);
-    }
+    });
   }
 
   /**
@@ -531,13 +534,9 @@ export class OrgVaultService {
    * on finalize).
    */
   async rotatePreview(orgId: string, dto: RotatePreviewDTO, userId: string): Promise<RotatePreviewResult> {
-    const lockKey = this.computeAdvisoryLockKey(orgId, 'rotation');
-    const lockResult = await this.dataSource.query<Array<{ acquired: boolean }>>('SELECT pg_try_advisory_lock($1) AS acquired', [lockKey]);
-    if (!lockResult[0].acquired) {
-      throw new ConflictException('ROTATION_IN_PROGRESS');
-    }
-
-    try {
+    // Serialize under the per-org EXCLUSIVE rotation lock, pinned to one session
+    // (SVC-BUG-143). Contention → 409.
+    return this.withExclusiveRotationLock(orgId, async () => {
       // Vault must exist and be ACTIVE. (A vault mid-LOCKED has K_derived
       // already evicted from cache; the user should /verify-token first.)
       const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
@@ -644,9 +643,7 @@ export class OrgVaultService {
             ? 'Save the new token AND every new share before clicking Commit — they cannot be retrieved again. The previous recovery shares stay valid until commit succeeds.'
             : 'Save the new token before clicking Commit — it cannot be retrieved again. No recovery shares are configured for this org.',
       };
-    } finally {
-      await this.dataSource.query('SELECT pg_advisory_unlock($1)', [lockKey]);
-    }
+    });
   }
 
   /**
@@ -669,11 +666,11 @@ export class OrgVaultService {
    * fall back to `/resume-rotation` because they hold both tokens.
    */
   async rotateCommit(orgId: string, dto: RotateCommitDTO, userId: string): Promise<RotateCommitAcceptedResult> {
-    const lockKey = this.computeAdvisoryLockKey(orgId, 'rotation');
-    const lockResult = await this.dataSource.query<Array<{ acquired: boolean }>>('SELECT pg_try_advisory_lock($1) AS acquired', [lockKey]);
-    if (!lockResult[0].acquired) {
-      throw new ConflictException('ROTATION_IN_PROGRESS');
-    }
+    // Acquire the EXCLUSIVE rotation lock on a pinned session (SVC-BUG-143). On
+    // the happy path its ownership TRANSFERS to the fire-and-forget
+    // runRotationTask, whose finally releases it; the error paths below release
+    // it themselves via `releaseLockOnError`.
+    const lock = await this.acquireExclusiveRotationLock(orgId);
 
     let releaseLockOnError = true;
     try {
@@ -726,14 +723,23 @@ export class OrgVaultService {
       // log any error that still escapes (e.g. from its finally) so a background
       // rotation failure is observable rather than silently swallowed. Identifiers
       // + error only — never key material (PATTERN-NOLOG-SECRET).
-      this.runRotationTask(orgId, orgVault, kOld, kNew, pendingKekVersion, userId, operationId, lockKey).catch((err: unknown) => {
+      // BUG-314: hand the task its OWN copies of kOld/kNew. The cache holds the
+      // originals (setCurrent/setPrevious above); a concurrent verifyToken/lock/
+      // rotate calling setCurrent→zeroEntry would zero the cached buffer IN PLACE,
+      // corrupting the in-flight rewrap key to all-zero. Cloning decouples the
+      // task's key material from the cache. (verifyToken/lock do NOT take the
+      // rotation lock, so 143's serialization does not close this — the clone does.)
+      this.runRotationTask(orgId, orgVault, Buffer.from(kOld), Buffer.from(kNew), pendingKekVersion, userId, operationId, lock).catch((err: unknown) => {
         this.logger.error('runRotationTask escaped error', { orgId, operationId, err });
       });
 
       return { operationId };
     } finally {
+      // Release only when ownership was NOT transferred to the task (an error
+      // before the transfer point). release() is idempotent and unlocks on the
+      // pinned holder session.
       if (releaseLockOnError) {
-        await this.dataSource.query('SELECT pg_advisory_unlock($1)', [lockKey]);
+        await lock.release();
       }
     }
   }
@@ -746,7 +752,7 @@ export class OrgVaultService {
    * Progress is published via VaultEventBusService so SSE subscribers can
    * track the operation in real time.
    */
-  private async runRotationTask(orgId: string, orgVault: OrganizationVault, kOld: Buffer, kNew: Buffer, pendingKekVersion: number, userId: string, operationId: string, lockKey: string): Promise<void> {
+  private async runRotationTask(orgId: string, orgVault: OrganizationVault, kOld: Buffer, kNew: Buffer, pendingKekVersion: number, userId: string, operationId: string, lock: ExclusiveRotationLockHandle): Promise<void> {
     const startMs = Date.now();
     let rewrapped = 0;
     let total = 0;
@@ -909,8 +915,14 @@ export class OrgVaultService {
         error: reason,
       });
     } finally {
-      // Always release the advisory lock — the async task owns it now.
-      await this.dataSource.query('SELECT pg_advisory_unlock($1)', [lockKey]);
+      // BUG-314: kOld/kNew here are CLONES this task owns (rotateCommit passed
+      // Buffer.from(...) copies), so a concurrent cache zeroEntry cannot corrupt
+      // the rewrap key. Zero the clones for hygiene (parity with runMigrationTask)
+      // then release the TRANSFERRED exclusive lock — release() unlocks on the same
+      // pinned session that acquired it (SVC-BUG-143) and is idempotent.
+      kOld.fill(0);
+      kNew.fill(0);
+      await lock.release();
     }
   }
 
@@ -929,14 +941,9 @@ export class OrgVaultService {
       throw new ConflictException('NO_ROTATION_IN_PROGRESS');
     }
 
-    // Step 2 — Acquire per-org advisory lock.
-    const lockKey = this.computeAdvisoryLockKey(orgId, 'rotation');
-    const lockResult = await this.dataSource.query<Array<{ acquired: boolean }>>('SELECT pg_try_advisory_lock($1) AS acquired', [lockKey]);
-    if (!lockResult[0].acquired) {
-      throw new ConflictException('ROTATION_IN_PROGRESS');
-    }
-
-    try {
+    // Step 2 — Serialize under the per-org EXCLUSIVE rotation lock, pinned to one
+    // session (SVC-BUG-143). Contention → 409.
+    return this.withExclusiveRotationLock(orgId, async () => {
       // Re-read inside the lock to get a consistent snapshot.
       const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
       if (!orgVault || orgVault.pendingKekVersion == null) {
@@ -1001,9 +1008,7 @@ export class OrgVaultService {
         rotatedAt,
         warning: 'Recovery shares may need to be re-issued if originally configured before this rotation.',
       };
-    } finally {
-      await this.dataSource.query('SELECT pg_advisory_unlock($1)', [lockKey]);
-    }
+    });
   }
 
   /**
@@ -1315,18 +1320,18 @@ export class OrgVaultService {
     if (!orgVault || !orgVault.canaryCiphertext) {
       throw new NotFoundException('No vault for this org');
     }
+    // Capture the narrowed canary into a const closed over by the lock body below:
+    // TS resets control-flow narrowing of mutable properties across the nested
+    // arrow-function boundary, so `orgVault.canaryCiphertext` would widen back to
+    // `string | undefined` inside the closure.
+    const canaryCiphertext = orgVault.canaryCiphertext;
     // STRANDED rows have a missing Transit key — recover's internal rotate
     // would 404 anyway. Reject upfront with a clear code.
     this.assertNotStranded(orgVault);
 
-    // Step 2 — Acquire rotation lock so the recover→rotate flow is atomic.
-    const lockKey = this.computeAdvisoryLockKey(orgId, 'rotation');
-    const lockResult = await this.dataSource.query<Array<{ acquired: boolean }>>('SELECT pg_try_advisory_lock($1) AS acquired', [lockKey]);
-    if (!lockResult[0]?.acquired) {
-      throw new ConflictException('ROTATION_IN_PROGRESS');
-    }
-
-    try {
+    // Step 2 — Serialize the recover→rotate flow under the per-org EXCLUSIVE
+    // rotation lock, pinned to one session (SVC-BUG-143). Contention → 409.
+    return this.withExclusiveRotationLock(orgId, async () => {
       // Step 3 — SSS reconstruct K_derived_old from the supplied shares.
       let kDerivedOld: Buffer;
       try {
@@ -1352,7 +1357,7 @@ export class OrgVaultService {
       }
 
       // Step 4 — Verify reconstructed K_derived against canary.
-      if (!verifyCanary(orgVault.canaryCiphertext, orgVault.canaryExpected, kDerivedOld)) {
+      if (!verifyCanary(canaryCiphertext, orgVault.canaryExpected, kDerivedOld)) {
         // SECURITY (svc-21-F1): canary mismatch counts as a failed unlock
         // attempt — share brute-forcing is bounded by the same per-org lockout.
         this.unlockAttemptTracker.recordFailure(orgId);
@@ -1519,9 +1524,7 @@ export class OrgVaultService {
           ? 'Recovery completed. The previous T_org and old recovery shares are invalidated; new recovery shares are returned in this response — save them now (they cannot be retrieved again).'
           : 'Recovery completed. The previous T_org is invalidated.',
       };
-    } finally {
-      await this.dataSource.query('SELECT pg_advisory_unlock($1)', [lockKey]);
-    }
+    });
   }
 
   /**
@@ -2059,6 +2062,86 @@ export class OrgVaultService {
       secretRefId: undefined,
       ...fields,
     } as SecretAccessLog);
+  }
+
+  /**
+   * Acquire the EXCLUSIVE per-org rotation advisory lock on a DEDICATED, pinned
+   * QueryRunner and return an opaque release handle.
+   *
+   * WHY A PINNED RUNNER (SVC-BUG-143): Postgres advisory locks are
+   * session-scoped. The prior implementation acquired via `this.dataSource.query`
+   * and released via a second `this.dataSource.query` — each call checks out a
+   * FRESH pooled connection, so acquire landed on session A and release on
+   * session B. Two failure modes resulted:
+   *   1. LEAK — `pg_advisory_unlock` on a non-holder session silently returns
+   *      false and no-ops; the lock stayed held on the idle acquire-session in
+   *      the pool until reaped, 409-ing every subsequent rotation AND every
+   *      Phase-2 secret write (SecretRefService.withRotationSharedLock) for the org.
+   *   2. BROKEN MUTUAL EXCLUSION — advisory locks are re-entrant per session; a
+   *      LIFO pool could hand the same holder session to a second concurrent
+   *      rotation whose re-acquire returned acquired:true. Two rotations then ran
+   *      with different kNew → rewrap races → permanent, silent DEK loss.
+   * Pinning one QueryRunner for acquire→release closes both. Mirrors the SHARED
+   * analogue already codified in SecretRefService.withRotationSharedLock.
+   *
+   * Throws ConflictException('ROTATION_IN_PROGRESS') if the lock is already held,
+   * releasing the pinned runner before throwing so it is never leaked.
+   *
+   * DEADLOCK-AVOIDANCE INVARIANT: the pinned runner is used ONLY for the two lock
+   * SQL statements. ALL work performed while the lock is held MUST use the normal
+   * injected repositories / `this.dataSource` (which draw SEPARATE pooled
+   * connections) — never the pinned runner. A held lock therefore costs +1
+   * pooled connection for the operation's whole duration.
+   */
+  private async acquireExclusiveRotationLock(orgId: string): Promise<ExclusiveRotationLockHandle> {
+    const lockKey = this.computeAdvisoryLockKey(orgId, 'rotation');
+    const runner = this.dataSource.createQueryRunner();
+    await runner.connect();
+    let acquired = false;
+    try {
+      const probe = (await runner.query('SELECT pg_try_advisory_lock($1) AS acquired', [lockKey])) as Array<{ acquired: boolean }>;
+      if (!probe[0]?.acquired) {
+        throw new ConflictException('ROTATION_IN_PROGRESS');
+      }
+      acquired = true;
+      let released = false;
+      return {
+        release: async () => {
+          // Idempotent: a double release (e.g. an error path that already released
+          // before ownership transfer) must not double-unlock or double-release.
+          if (released) return;
+          released = true;
+          try {
+            await runner.query('SELECT pg_advisory_unlock($1)', [lockKey]);
+          } finally {
+            await runner.release();
+          }
+        },
+      };
+    } finally {
+      // Release the pinned runner HERE only on the failure path (probe threw or
+      // the lock was not acquired). On success `acquired` is true and the returned
+      // handle owns the runner's lifetime — do NOT release it here.
+      if (!acquired) {
+        await runner.release();
+      }
+    }
+  }
+
+  /**
+   * Run `body` while holding the EXCLUSIVE per-org rotation advisory lock, then
+   * release it in `finally` on every path. The synchronous (non-ownership-transfer)
+   * form used by rotate / rotatePreview / resumeRotation / recover. See
+   * acquireExclusiveRotationLock for the session-pinning rationale and the
+   * deadlock-avoidance invariant (body work must never touch the pinned runner).
+   */
+  private async withExclusiveRotationLock<T>(orgId: string, body: () => Promise<T>): Promise<T> {
+    const lock = await this.acquireExclusiveRotationLock(orgId);
+    try {
+      return await body();
+    } finally {
+      await lock.release();
+    }
   }
 
   /**
