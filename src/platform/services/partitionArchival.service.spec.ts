@@ -129,7 +129,7 @@ describe('PartitionArchivalService', () => {
 
     await service.archiveOldPartitions();
 
-    const calls = mockQueryRunner.query.mock.calls.map(([sql]) => sql as string);
+    const calls: string[] = mockQueryRunner.query.mock.calls.map(([sql]) => sql);
     const timeoutCalls = calls.filter((sql) => /SET LOCAL lock_timeout/i.test(sql));
     // one per archived partition (3 tables × 1 partition)
     expect(timeoutCalls.length).toBe(3);

@@ -124,10 +124,7 @@ export class PartitionMaintenanceService implements OnApplicationBootstrap {
         const rows = (await queryRunner.query(`SELECT count(*)::int AS count FROM "${table}_default"`)) as Array<{ count: number }>;
         const count = Number(rows?.[0]?.count ?? 0);
         if (count > 0) {
-          this.logger.warn(
-            `Partition misrouting: "${table}_default" holds ${count} row(s) that fall outside every ` +
-              `dedicated monthly partition and are invisible to archival — check partition provisioning coverage.`,
-          );
+          this.logger.warn(`Partition misrouting: "${table}_default" holds ${count} row(s) that fall outside every dedicated monthly partition and are invisible to archival — check partition provisioning coverage.`);
         }
       } catch (err) {
         this.logger.error(`Failed to check _default row count for ${table}`, err instanceof Error ? err.stack : String(err));
