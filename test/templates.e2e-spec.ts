@@ -14,9 +14,12 @@ import { jsonBody, httpServer } from './helpers/http.js';
 // ─── Response body shapes returned by the template endpoints ─────────────────
 // The controller serialises Template entities; GET also expands the snapshot
 // graph (`nodes`), and DELETE conflicts surface `referencingFlowIds`.
+// A component's saved field values live FLAT at `node.data[fieldName]` (sibling
+// of `componentId`) — SVC-SEC-146/152. The blanker DELETES a blanked key, so an
+// absent key (not `value: ''`) is the post-blanking shape.
 interface TemplateGraphNode {
   id: string;
-  data: { node: { template: Record<string, { value: string }> } };
+  data: Record<string, unknown>;
 }
 interface TemplateBody {
   templateId: string;
@@ -108,31 +111,24 @@ async function deletePlatformAdmin(ds: DataSource, u: PlatformAdminUser): Promis
   await ds.getRepository(User).delete({ userId: u.user.userId });
 }
 
-// ─── Flow node with password field (for blanking tests) ───────────────────────
+// ─── Flat component node for blanking tests (SVC-SEC-146/152) ─────────────────
+// Field values sit FLAT on `data` beside `componentId`. `e2e.test_component` has
+// no manifest, so classification falls to the CONTENT heuristic: a secret-shaped
+// value is server-authoritatively blanked (deleted); a normal value is kept
+// unless the client opts it into `blankedFields`.
 
-function makeNodeWithPasswordField(nodeId: string, secret: string, webhook?: string) {
+function makeFlatNode(nodeId: string, fields: Record<string, unknown>) {
   return {
     id: nodeId,
     type: 'component',
     position: { x: 0, y: 0 },
-    data: {
-      node: {
-        template: {
-          api_key: {
-            password: true,
-            value: secret,
-            type: 'str',
-          },
-          webhook_url: {
-            password: false,
-            value: webhook ?? '',
-            type: 'str',
-          },
-        },
-      },
-    },
+    data: { componentId: 'e2e.test_component', ...fields },
   };
 }
+
+// A detectable, secret-shaped value (Anthropic vendor prefix) — caught by the
+// content heuristic and therefore blanked with no client opt-in required.
+const E2E_SECRET_VALUE = 'sk-ant-api03-Zx9kQ2mP4vL8nR5tW7yB3cD6fH1jK0aS';
 
 // ─── Seed a flow with a specific graph ───────────────────────────────────────
 
@@ -523,11 +519,11 @@ describe('Templates (e2e)', () => {
     });
   });
 
-  // ─── 6. Field blanking — server enforcement (password=true) ─────────────────
+  // ─── 6. Field blanking — server enforcement (SVC-SEC-146/152) ───────────────
 
   describe('Field blanking — server enforcement', () => {
-    it('always blanks fields with password=true even when blankedFields is empty', async () => {
-      const node = makeNodeWithPasswordField('n1', 'super-secret-value', 'https://hooks.example.com/webhook');
+    it('always DELETES a secret-shaped field value even when blankedFields is empty', async () => {
+      const node = makeFlatNode('n1', { api_key: E2E_SECRET_VALUE, webhook_url: 'https://hooks.example.com/webhook' });
       const flow = await seedFlowWithNodes(ds, orgA.org.organizationId, [node]);
 
       try {
@@ -549,10 +545,12 @@ describe('Templates (e2e)', () => {
 
         const tmplNode = jsonBody<TemplateBody>(getRes).nodes.find((n) => n.id === 'n1');
         expect(tmplNode).toBeDefined();
-        // api_key (password=true) must be blanked
-        expect(tmplNode?.data.node.template.api_key.value).toBe('');
-        // webhook_url (password=false, not in blankedFields) must remain
-        expect(tmplNode?.data.node.template.webhook_url.value).toBe('https://hooks.example.com/webhook');
+        // api_key is secret-shaped → server-authoritatively DELETED (flat key gone).
+        expect(tmplNode?.data.api_key).toBeUndefined();
+        // webhook_url is a normal value, not opted-in → preserved verbatim.
+        expect(tmplNode?.data.webhook_url).toBe('https://hooks.example.com/webhook');
+        // The stored graph carries no trace of the secret.
+        expect(JSON.stringify(tmplNode?.data)).not.toContain(E2E_SECRET_VALUE);
       } finally {
         await ds.getRepository(Flow).delete({ flowId: flow.flowId });
       }
@@ -562,8 +560,8 @@ describe('Templates (e2e)', () => {
   // ─── 7. Field blanking — client opt-in ───────────────────────────────────────
 
   describe('Field blanking — client opt-in', () => {
-    it('blanks a non-secret field when listed in blankedFields', async () => {
-      const node = makeNodeWithPasswordField('n2', 'key-value', 'https://custom.webhook.io');
+    it('DELETES a non-secret field when listed in blankedFields (and always deletes a secret-shaped field)', async () => {
+      const node = makeFlatNode('n2', { api_key: E2E_SECRET_VALUE, webhook_url: 'https://custom.webhook.io' });
       const flow = await seedFlowWithNodes(ds, orgA.org.organizationId, [node]);
 
       try {
@@ -584,10 +582,10 @@ describe('Templates (e2e)', () => {
 
         const tmplNode = jsonBody<TemplateBody>(getRes).nodes.find((n) => n.id === 'n2');
         expect(tmplNode).toBeDefined();
-        // webhook_url was opted-in for blanking
-        expect(tmplNode?.data.node.template.webhook_url.value).toBe('');
-        // api_key is always blanked due to password=true
-        expect(tmplNode?.data.node.template.api_key.value).toBe('');
+        // webhook_url was opted-in for blanking → deleted.
+        expect(tmplNode?.data.webhook_url).toBeUndefined();
+        // api_key is secret-shaped → always deleted (server-authoritative).
+        expect(tmplNode?.data.api_key).toBeUndefined();
       } finally {
         await ds.getRepository(Flow).delete({ flowId: flow.flowId });
       }

@@ -40,20 +40,14 @@ const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
 // matched shape (`token=`, `apikey=`, `key=`, etc.) still matches unchanged.
 const CRED_QUERY_RE = /[?&](?:[a-z0-9]+[_-])*(api[_-]?key|key|token|access[_-]?token|secret|password|auth)=[^&\s]+/i;
 const PRIVATE_HOSTNAME_RE = /^(localhost|.*\.local|.*\.internal|metadata\.google\.internal)$/i;
-/** KF template expressions are references, not literals — exempt from all rules. */
-const TEMPLATE_EXPR_RE = /\{\{[^}]+\}\}/;
-
-// Object keys whose STRING values are developer-authored component-manifest
-// prose (langflow field metadata), NOT user-supplied config. A saved graph
-// embeds the full component definition per node, so these routinely carry
-// example emails/URLs ("e.g. https://api.example.com", "notify ops@acme.com").
-// Scanning them would push nearly every legitimate template to PENDING_REVIEW
-// and defeat the spec §2 clean→LIVE fast path. We skip RECURSION under these
-// keys only — everything the publisher actually controls (field `.value`, node
-// label, edge data, and any arbitrary key a crafted-JSON publish injects) is
-// still walked. Skipping is fail-SAFE: a missed prose secret is developer-,
-// not user-, authored, and the LLM screen still sees the full graph.
-const MANIFEST_PROSE_KEYS = new Set(['display_name', 'displayName', 'info', 'description', 'documentation', 'placeholder', 'title', '_input_type']);
+// SVC-SEC-166: a KF template expression (`{{...}}`) is a reference, not a
+// literal. The previous rule early-returned on the mere PRESENCE of one,
+// exempting the ENTIRE string — so a secret glued next to a throwaway expression
+// (`"{{x}} sk-ant-…"`) skipped every check. We now STRIP the expressions
+// (global, empty-`{{}}`-tolerant) and scan the RESIDUAL, so adjacent secrets /
+// URL-credentials / private targets / PII are still caught while a
+// pure-reference value collapses to whitespace and stays clean.
+const TEMPLATE_EXPR_RE_G = /\{\{[^}]*\}\}/g;
 
 /** Parsed + normalized (lowercased, IPv6-bracket-stripped) hostname, or null for an unparseable URL. */
 function parseHostname(raw: string): string | null {
@@ -182,15 +176,19 @@ interface DnsCandidate {
 }
 
 function checkString(value: string, nodeId: string, field: string, findings: TemplateScanFinding[], dnsCandidates: DnsCandidate[]): void {
-  if (TEMPLATE_EXPR_RE.test(value)) return;
-  if (looksLikeSecret(value)) {
+  // SVC-SEC-166: strip `{{...}}` expressions and scan the RESIDUAL (see
+  // TEMPLATE_EXPR_RE_G) — do NOT exempt the whole string on the mere presence of
+  // an expression. The original `value` is preserved for finding detail/URL
+  // display; detection runs against `residual`.
+  const residual = value.replace(TEMPLATE_EXPR_RE_G, ' ');
+  if (looksLikeSecret(residual)) {
     findings.push({ code: 'secret_shaped_value', nodeId, field, detail: 'Secret-shaped string in template config.' });
   }
-  if (value.includes('://')) {
-    if (hasUrlCredential(value)) {
+  if (residual.includes('://')) {
+    if (hasUrlCredential(residual)) {
       findings.push({ code: 'credential_in_url', nodeId, field, detail: 'Credential embedded in URL.' });
     }
-    const hostname = parseHostname(value);
+    const hostname = parseHostname(residual);
     if (hostname !== null) {
       if (isPrivateTargetLiteral(hostname)) {
         findings.push({ code: 'private_target', nodeId, field, detail: `Private/metadata network target: ${value}` });
@@ -202,19 +200,37 @@ function checkString(value: string, nodeId: string, field: string, findings: Tem
       }
     }
   }
-  if (EMAIL_RE.test(value)) {
+  if (EMAIL_RE.test(residual)) {
     findings.push({ code: 'pii_email', nodeId, field, detail: 'Email address in a default value.' });
   }
 }
 
 /**
  * Recursively scan every string leaf reachable from `value`, tracking a dotted
- * `path` for finding attribution. Recursion into a key listed in
- * MANIFEST_PROSE_KEYS is skipped (developer-authored component-manifest prose,
- * not user config — see the constant's note).
+ * `path` for finding attribution.
+ *
+ * SVC-SEC-167: EVERY publisher-controlled key is walked — the old
+ * MANIFEST_PROSE_KEYS skip has been removed. That skip encoded a false
+ * langflow-nesting assumption (that a field named `title`/`description` is an
+ * OBJECT whose prose sub-keys should be suppressed); on the real FLAT node shape,
+ * `node.data.title` / `node.data.description` are user-supplied STRING values
+ * (real components ship `title`/`description` field names), so the skip silently
+ * hid genuine user config from the secret/URL/PII rules. Flat graphs carry no
+ * embedded developer-authored manifest prose, so dropping the skip adds no false
+ * positives while restoring coverage.
  */
 function walk(value: unknown, nodeId: string, path: string, findings: TemplateScanFinding[], dnsCandidates: DnsCandidate[], depth = 0): void {
-  if (depth > 32 || value == null) return;
+  if (value == null) return;
+  if (depth > 32) {
+    // SVC-SEC-169: the depth cap previously returned SILENTLY — a secret (or
+    // private target) buried below the cap was neither scanned NOR flagged, a
+    // fail-SILENT-OPEN hole an adversary could exploit with deep nesting. Emit a
+    // review-routing finding so a human inspects the truncated subtree instead of
+    // it reaching LIVE unseen (fail-toward-review, consistent with every other
+    // failure mode this scanner has).
+    findings.push({ code: 'scan_depth_exceeded', nodeId, field: path, detail: 'Template nesting exceeded scan depth — subtree not fully scanned; routed to human review.' });
+    return;
+  }
   if (typeof value === 'string') {
     checkString(value, nodeId, path, findings, dnsCandidates);
     return;
@@ -225,16 +241,6 @@ function walk(value: unknown, nodeId: string, path: string, findings: TemplateSc
   }
   if (typeof value === 'object') {
     for (const [key, inner] of Object.entries(value as Record<string, unknown>)) {
-      // Skip developer-authored manifest PROSE, but only a STRING leaf under a
-      // prose key (a field's `display_name`/`info` text, a component's
-      // `description`, etc.). Crucially we gate on the value's TYPE, not just the
-      // key name: many connectors declare input fields literally named `title`
-      // or `description` (GitLab/Linear/PagerDuty create-issue, …). Such a field
-      // is an OBJECT (`{ value, display_name, … }`), not a string, so it is NOT
-      // skipped — we still descend and scan its user-supplied `.value`. Only the
-      // prose STRING attributes inside get suppressed, which is what keeps the
-      // clean→LIVE fast path free of manifest-prose false positives.
-      if (MANIFEST_PROSE_KEYS.has(key) && typeof inner === 'string') continue;
       walk(inner, nodeId, path ? `${path}.${key}` : key, findings, dnsCandidates, depth + 1);
     }
   }
@@ -304,11 +310,13 @@ async function checkDnsCandidates(dnsCandidates: DnsCandidate[], findings: Templ
  * public DNS name that RESOLVES to one — spec-2 §12 hardening, Item 2), and
  * email PII ANYWHERE in the (already-blanked) graph JSON — every node (field
  * values, the node label, and any other publisher-controlled key) and every
- * edge — except developer-authored component-manifest prose
- * (MANIFEST_PROSE_KEYS). Widened from the original template[field].value-only
- * pass (spec-2 §12 hardening: secrets hidden in a node label, a field's
- * non-`value` sub-key, or an edge were previously invisible to the
- * deterministic pass).
+ * edge. SVC-SEC-166: `{{...}}` expressions are stripped and the RESIDUAL scanned
+ * (no whole-string exemption). SVC-SEC-167: no key is skipped (the old
+ * manifest-prose skip was wrong for the flat node shape). SVC-SEC-169: a subtree
+ * beyond the depth cap yields a `scan_depth_exceeded` finding rather than
+ * silently truncating. Widened from the original template[field].value-only pass
+ * (spec-2 §12 hardening: secrets hidden in a node label, a field's non-`value`
+ * sub-key, or an edge were previously invisible to the deterministic pass).
  *
  * Async because the DNS-resolution layer is: the synchronous tree walk
  * collects candidate hostnames, then `checkDnsCandidates` resolves them.

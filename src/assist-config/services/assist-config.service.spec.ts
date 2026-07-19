@@ -233,6 +233,49 @@ describe('AssistConfigService.resolveForOrg', () => {
     });
     await expect(svc.resolveForOrg(orgId)).rejects.toBeInstanceOf(VaultOperationError);
   });
+
+  // ── SVC-SEC-165: resolveForPlatform — the platform-controlled config the
+  //    community-template LLM secret-screen runs against. Reads the platform row
+  //    DIRECTLY, ignoring any caller org's assistMode, so a hostile publisher
+  //    cannot influence the screen via their own ORG_KEY/Ollama config.
+  describe('resolveForPlatform', () => {
+    it('reads the platform config row directly and returns OK, ignoring the caller org assistMode', async () => {
+      // Even with the "current org" DISABLED, resolveForPlatform resolves the
+      // platform key — it never consults org.assistMode.
+      const svc = build({ mode: AssistModeENUM.DISABLED, platform: { apiKeyVaultPath: 'platform', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7' }, org: null });
+      await expect(svc.resolveForPlatform()).resolves.toEqual({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'plaintext-key', baseUrl: null, source: 'platform' });
+    });
+
+    it('returns NOT_CONFIGURED when the platform row is missing', async () => {
+      const svc = build({ mode: AssistModeENUM.PLATFORM_KEY, platform: null, org: null });
+      await expect(svc.resolveForPlatform()).resolves.toEqual({ status: 'NOT_CONFIGURED', reason: 'platform_key_not_set' });
+    });
+
+    it('returns NOT_CONFIGURED when the platform apiKeyVaultPath is null', async () => {
+      const svc = build({ mode: AssistModeENUM.PLATFORM_KEY, platform: { apiKeyVaultPath: null, provider: AssistProviderENUM.ANTHROPIC, modelId: 'm' }, org: null });
+      await expect(svc.resolveForPlatform()).resolves.toEqual({ status: 'NOT_CONFIGURED', reason: 'platform_key_not_set' });
+    });
+
+    it('audits the platform-key Vault read with organizationId=null (org-agnostic platform read)', async () => {
+      const vaultRead = jest.fn().mockResolvedValue('plaintext-key');
+      const svc = build({ mode: AssistModeENUM.PLATFORM_KEY, platform: { apiKeyVaultPath: 'assist/platform/x', provider: AssistProviderENUM.ANTHROPIC, modelId: 'm' }, org: null, vaultRead });
+      await svc.resolveForPlatform();
+      expect(vaultRead).toHaveBeenCalledWith('assist/platform/x', expect.objectContaining({ organizationId: null, actorId: 'assist-platform-resolver' }));
+    });
+
+    it('Vault 404 (path set, value missing) → NOT_CONFIGURED, not a 500', async () => {
+      const vaultRead = jest.fn().mockRejectedValue(new VaultOperationError('Vault READ failed (404)', 404));
+      const svc = build({ mode: AssistModeENUM.PLATFORM_KEY, platform: { apiKeyVaultPath: 'assist/platform/x', provider: AssistProviderENUM.ANTHROPIC, modelId: 'm' }, org: null, vaultRead });
+      await expect(svc.resolveForPlatform()).resolves.toEqual({ status: 'NOT_CONFIGURED', reason: 'platform_key_not_set' });
+    });
+
+    it('does NOT route through secretRefService (platform keys have no per-org Transit key)', async () => {
+      const secretRefResolve = jest.fn();
+      const svc = build({ mode: AssistModeENUM.PLATFORM_KEY, platform: { apiKeyVaultPath: 'assist/platform/x', provider: AssistProviderENUM.ANTHROPIC, modelId: 'm' }, org: null, secretRefResolve });
+      await svc.resolveForPlatform();
+      expect(secretRefResolve).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe('AssistConfigService.updatePlatformConfig', () => {

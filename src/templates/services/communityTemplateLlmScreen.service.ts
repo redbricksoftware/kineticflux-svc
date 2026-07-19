@@ -104,7 +104,14 @@ export class CommunityTemplateLlmScreen {
   protected buildProvider = async (cfg: { provider: AssistProviderENUM; apiKey: string; baseUrl: string | null }): Promise<LlmProvider> => buildLlmProvider({ provider: cfg.provider, credential: apiKeyCredential(cfg.apiKey, cfg.baseUrl) });
 
   async screen(graph: { nodes: FlowNode[]; edges: FlowEdge[] }, meta: { name: string; description: string | null }, publisherOrgId: string): Promise<LlmScreenResult> {
-    const resolved = await this.assistConfig.resolveForOrg(publisherOrgId).catch(() => null);
+    // SVC-SEC-165: screen against the PLATFORM Assist config, NEVER the
+    // publisher's own (`resolveForOrg(publisherOrgId)`). A hostile publisher who
+    // holds ASSIST_ORG_CONFIGURE could otherwise point their org's ORG_KEY/Ollama
+    // `baseUrl` at a rubber-stamp endpoint that always returns CLEAN and thereby
+    // auto-approve their own cross-org publish. `resolveForPlatform` reads the
+    // platform-controlled config directly, so the screened party cannot influence
+    // the verdict. `publisherOrgId` is retained for attribution/logging only.
+    const resolved = await this.assistConfig.resolveForPlatform().catch(() => null);
     if (!resolved || resolved.status !== 'OK') {
       return {
         outcome: 'UNAVAILABLE',
@@ -136,7 +143,7 @@ export class CommunityTemplateLlmScreen {
       // strings, and the error could in principle wrap provider response
       // content that echoes publisher-controlled input; never log the error
       // object/cause or any request/response payload).
-      this.logger.warn(`LLM screen failed: ${err instanceof Error ? err.message : String(err)}`);
+      this.logger.warn(`LLM screen failed (publisherOrg=${publisherOrgId}): ${err instanceof Error ? err.message : String(err)}`);
       return { outcome: 'ERROR', findings: [{ code: 'scan_error', detail: 'LLM screen failed — routed to human review.' }] };
     } finally {
       clearTimeout(timer);

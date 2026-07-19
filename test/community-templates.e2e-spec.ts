@@ -64,11 +64,12 @@ import { httpServer, jsonBody } from './helpers/http.js';
 //    thin wrappers (`waitForReviewStatus` / `waitForPendingReviewStatus`) that
 //    take the app + publisher token + templateId explicitly.
 // 2. The brief suggests `addVertexToPublishedVersion` for the planted-secret
-//    scenario, but that helper only appends a trigger-shaped vertex
-//    (`{id, type, data:{componentId}}`) — it cannot express a node with
-//    `data.node.template.<field>` config entries, which is what
-//    `templateBlanking`/`communityTemplateScan.rules` actually inspect. Used
-//    a local `seedFlowWithNodes` helper instead (same shape as the existing
+//    scenario, but that helper only appends a bare vertex (`{id, type,
+//    data:{componentId}}`) — it cannot express a node carrying FLAT field
+//    values (`node.data[fieldName]` siblings of `componentId`), which is what
+//    `templateBlanking`/`communityTemplateScan.rules` actually inspect
+//    (SVC-SEC-146/152 — there is NO `data.node.template` nesting). Used a local
+//    `seedFlowWithNodes` helper instead (same shape as the existing
 //    `test/templates.e2e-spec.ts`'s private helper of the same name).
 // 3. `TEMPLATE_CREATE_ORG` (required to publish/publish-update/archive/list
 //    "mine") is a v1 PLATFORM_ADMIN-only grant (see
@@ -159,12 +160,16 @@ async function bootstrapCommunityPublisher(ds: DataSource, jwt: JwtService, orga
 
 // ─── Flow seeding with arbitrary node template config (see divergence 2) ───
 
-function makeNodeWithFields(nodeId: string, fields: Record<string, { value: string; _input_type?: string }>): unknown {
+// FLAT component node (SVC-SEC-146/152): field values are siblings of
+// `componentId` on `node.data`. `e2e.test_component` has no manifest, so the
+// blanker classifies purely by the CONTENT heuristic (a secret-shaped value is
+// deleted; everything else is kept unless the client opts it in).
+function makeFlatNode(nodeId: string, fields: Record<string, unknown>): unknown {
   return {
     id: nodeId,
     type: 'component',
     position: { x: 0, y: 0 },
-    data: { node: { template: fields } },
+    data: { componentId: 'e2e.test_component', ...fields },
   };
 }
 
@@ -452,22 +457,29 @@ describe('Community Templates (e2e)', () => {
   // ─── 3. Planted-secret belt+braces (spec §8.2) ────────────────────────────
 
   describe('3. Planted-secret belt+braces', () => {
+    // BELT: a secret-shaped field value → server-authoritatively blanked
+    // (deleted) at publish by the content heuristic.
     const secretInputValue = 'sk-ant-api03-' + 'A1b2C3d4'.repeat(6);
+    // BRACES: a secret GLUED next to a `{{...}}` template expression. On the RAW
+    // value `looksLikeSecret` is false (space + braces defeat the anchored
+    // patterns), so the blanker leaves it in place — but SVC-SEC-166 strips the
+    // expression and scans the residual, so the deterministic scan still catches
+    // it. This is exactly the kill-chain shape SEC-166 closes.
     const plainFieldSecret = 'sk-ant-api03-' + 'Q1w2E3r4'.repeat(6);
     let leakyFlow: Flow;
     let leakyTemplateId: string;
 
     beforeAll(async () => {
       leakyFlow = await seedFlowWithNodes(ds, orgA.org.organizationId, [
-        makeNodeWithFields('n1', {
-          apiKey: { value: secretInputValue, _input_type: 'SecretStrInput' },
-          plainNote: { value: plainFieldSecret },
+        makeFlatNode('n1', {
+          apiKey: secretInputValue,
+          plainNote: `{{trigger.id}} ${plainFieldSecret}`,
         }),
       ]);
       extraFlowIds.push(leakyFlow.flowId);
     });
 
-    it('SecretStrInput field is auto-blanked; the plain field survives blanking and is caught by the deterministic scan -> PENDING_REVIEW, never LIVE', async () => {
+    it('secret-shaped field is auto-blanked; a secret glued to a {{expr}} survives blanking and is caught by the deterministic scan -> PENDING_REVIEW, never LIVE', async () => {
       const res = await request(httpServer(app))
         .post(communityUrl(orgA.org.organizationId))
         .set('Authorization', `Bearer ${publisherA.accessToken}`)

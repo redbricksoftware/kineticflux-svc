@@ -154,42 +154,10 @@ export class AssistConfigService {
     if (org.assistMode === AssistModeENUM.DISABLED) return { status: 'DISABLED' };
 
     if (org.assistMode === AssistModeENUM.PLATFORM_KEY) {
-      const cfg = await this.platformRepoRead.findOne({ where: {} });
-      if (!cfg) return { status: 'NOT_CONFIGURED', reason: 'platform_key_not_set' };
-
-      if (cfg.provider === AssistProviderENUM.OLLAMA) {
-        const baseUrl = cfg.baseUrl ?? 'http://localhost:11434';
-        // SSRF guard (P0.4): the resolved Ollama baseUrl is admin-supplied and
-        // flows straight into the LLM SDK's baseURL. Strict public-URL check in
-        // production/staging; dev-carve-out permits a local Ollama (localhost/LAN)
-        // — see assertAssistBaseUrlAllowed (ASSIST-OLLAMA-LOCAL).
-        await assertAssistBaseUrlAllowed(baseUrl);
-        return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey: 'ollama', baseUrl, source: 'platform' };
-      }
-
-      if (!cfg.apiKeyVaultPath) return { status: 'NOT_CONFIGURED', reason: 'platform_key_not_set' };
-      // XC-secrets-F4: PLATFORM_KEY secrets are platform-level (organizationId = NULL) and
-      // stored directly in Vault under an ops-controlled path.  Per-org Phase-2 cryptographic
-      // isolation (Transit key wrapping via SecretRefService) only applies to tenant-scoped
-      // SecretRefs.  Calling vault.read() directly here is intentional and correct — there is
-      // no per-org Transit key for the platform config row.  This exception is documented and
-      // will remain valid until we introduce a dedicated platform-secrets namespace in Phase-3.
-      let apiKey: string;
-      try {
-        apiKey = await this.vault.read(cfg.apiKeyVaultPath, {
-          organizationId,
-          actorType: SecretAccessActorTypeENUM.SYSTEM,
-          actorId: 'assist-config-resolver',
-          source: SecretAccessSourceENUM.SVC,
-        });
-      } catch (err) {
-        if (this.isVaultSecretMissing(err)) {
-          this.logger.warn(`resolveForOrg: PLATFORM_KEY secret missing in Vault (apiKeyVaultPath set but no value) for org=${organizationId} — treating as NOT_CONFIGURED (re-save the platform key)`);
-          return { status: 'NOT_CONFIGURED', reason: 'platform_key_not_set' };
-        }
-        throw err;
-      }
-      return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey, baseUrl: null, source: 'platform' };
+      // Delegate to the shared platform-config resolver, preserving THIS org's
+      // audit attribution on the platform-key Vault read (records which org's
+      // PLATFORM_KEY session triggered the read).
+      return this.resolvePlatformConfig(organizationId);
     }
 
     // ORG_KEY
@@ -220,6 +188,74 @@ export class AssistConfigService {
       throw err;
     }
     return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey, baseUrl: null, source: 'org' };
+  }
+
+  /**
+   * Resolves the PLATFORM Assist config DIRECTLY — reads the single platform
+   * config row and its Vault-stored key WITHOUT dispatching on any caller org's
+   * `assistMode`. This is the config a trust-and-safety surface MUST use when the
+   * screened party must not be able to influence the endpoint: the
+   * community-template LLM secret-screen (SVC-SEC-165) runs against THIS config,
+   * never `resolveForOrg(publisherOrgId)` — a hostile publisher could otherwise
+   * point their own ORG_KEY/Ollama `baseUrl` at a rubber-stamp endpoint and
+   * self-approve their own screen.
+   *
+   * Like the PLATFORM_KEY branch of `resolveForOrg`, it reads the platform vault
+   * path via `this.vault.read` DIRECTLY — platform keys are org-agnostic
+   * (organizationId = NULL) with no per-org Transit key, so this intentionally
+   * does NOT route through `secretRefService` (documented exception, XC-secrets-F4;
+   * this is why WS-7/SEC-165 does not touch secretRef.service.ts). Returns
+   * NOT_CONFIGURED when the platform config / key is unset — the screen
+   * fail-closes that to human review.
+   */
+  async resolveForPlatform(): Promise<ResolvedAssistConfig> {
+    // No caller org — the platform key is org-agnostic, so the Vault access is
+    // audited under organizationId=null with a dedicated system actor id.
+    return this.resolvePlatformConfig(null);
+  }
+
+  /**
+   * Shared platform-config resolution used by both the PLATFORM_KEY branch of
+   * `resolveForOrg` (passing the caller org for audit attribution) and
+   * `resolveForPlatform` (org-agnostic, audits under organizationId=null).
+   */
+  private async resolvePlatformConfig(auditOrgId: string | null): Promise<ResolvedAssistConfig> {
+    const cfg = await this.platformRepoRead.findOne({ where: {} });
+    if (!cfg) return { status: 'NOT_CONFIGURED', reason: 'platform_key_not_set' };
+
+    if (cfg.provider === AssistProviderENUM.OLLAMA) {
+      const baseUrl = cfg.baseUrl ?? 'http://localhost:11434';
+      // SSRF guard (P0.4): the resolved Ollama baseUrl is admin-supplied and
+      // flows straight into the LLM SDK's baseURL. Strict public-URL check in
+      // production/staging; dev-carve-out permits a local Ollama (localhost/LAN)
+      // — see assertAssistBaseUrlAllowed (ASSIST-OLLAMA-LOCAL).
+      await assertAssistBaseUrlAllowed(baseUrl);
+      return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey: 'ollama', baseUrl, source: 'platform' };
+    }
+
+    if (!cfg.apiKeyVaultPath) return { status: 'NOT_CONFIGURED', reason: 'platform_key_not_set' };
+    // XC-secrets-F4: PLATFORM_KEY secrets are platform-level (organizationId = NULL) and
+    // stored directly in Vault under an ops-controlled path.  Per-org Phase-2 cryptographic
+    // isolation (Transit key wrapping via SecretRefService) only applies to tenant-scoped
+    // SecretRefs.  Calling vault.read() directly here is intentional and correct — there is
+    // no per-org Transit key for the platform config row.  This exception is documented and
+    // will remain valid until we introduce a dedicated platform-secrets namespace in Phase-3.
+    let apiKey: string;
+    try {
+      apiKey = await this.vault.read(cfg.apiKeyVaultPath, {
+        organizationId: auditOrgId,
+        actorType: SecretAccessActorTypeENUM.SYSTEM,
+        actorId: auditOrgId ? 'assist-config-resolver' : 'assist-platform-resolver',
+        source: SecretAccessSourceENUM.SVC,
+      });
+    } catch (err) {
+      if (this.isVaultSecretMissing(err)) {
+        this.logger.warn(`resolvePlatformConfig: PLATFORM_KEY secret missing in Vault (apiKeyVaultPath set but no value)${auditOrgId ? ` for org=${auditOrgId}` : ''} — treating as NOT_CONFIGURED (re-save the platform key)`);
+        return { status: 'NOT_CONFIGURED', reason: 'platform_key_not_set' };
+      }
+      throw err;
+    }
+    return { status: 'OK', provider: cfg.provider, modelId: cfg.modelId, apiKey, baseUrl: null, source: 'platform' };
   }
 
   async updateOrgConfig(organizationId: string, actorUserId: string, actorPermissions: PermissionENUM[], body: UpdateAssistOrgConfigDTO): Promise<{ org: Organization; orgConfig: AssistOrgConfig | null }> {

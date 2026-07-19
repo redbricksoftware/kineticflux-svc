@@ -15,11 +15,18 @@ const PUBLIC_IP = { address: '93.184.216.34', family: 4 };
 /** A blocked (link-local/metadata) IPv4 used to model DNS-rebinding. */
 const METADATA_IP = { address: '169.254.169.254', family: 4 };
 
-/** Minimal node in the shape templateBlanking walks: node.data.node.template.<field>.value */
+// The canonical detectable secret used throughout — matches the Anthropic
+// vendor-prefix pattern (^sk-ant-[A-Za-z0-9_-]{20,}$) in looksLikeSecret.
+const SECRET = 'sk-ant-api03-Zx9kQ2mP4vL8nR5tW7yB3cD6fH1jK0aS';
+
+/**
+ * A REAL FLAT node: a component's saved field values live FLAT at
+ * `node.data[fieldName]` (siblings of `componentId`). There is NO
+ * `node.data.node.template` — the old spec fabricated that phantom langflow
+ * shape (SVC-TEST-152). `field` finding paths are therefore `data.<fieldName>`.
+ */
 function nodeWith(fields: Record<string, unknown>, id = 'n1'): FlowNode {
-  const template: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(fields)) template[k] = { value: v, _input_type: 'StrInput' };
-  return { id, data: { node: { template } } } as unknown as FlowNode;
+  return { id, type: 'component', data: { componentId: 'test.component', ...fields } } as unknown as FlowNode;
 }
 
 describe('runDeterministicScan', () => {
@@ -37,18 +44,20 @@ describe('runDeterministicScan', () => {
   });
 
   it('flags secret-shaped strings (vendor prefix and high entropy)', async () => {
-    const findings = await runDeterministicScan([nodeWith({ apiKey: 'sk-ant-api03-Zx9kQ2mP4vL8nR5tW7yB3cD6fH1jK0aS' })]);
+    const findings = await runDeterministicScan([nodeWith({ apiKey: SECRET })]);
     expect(findings.some((f) => f.code === 'secret_shaped_value' && f.nodeId === 'n1' && f.field?.includes('apiKey'))).toBe(true);
   });
 
   it('flags credentials embedded in URLs (query param and userinfo)', async () => {
+    dns.lookup.mockResolvedValue([PUBLIC_IP]); // api.example.com / example.com resolve cleanly
     const findings = await runDeterministicScan([nodeWith({ a: 'https://api.example.com/x?token=abc123', b: 'https://user:pass@example.com/x' })]);
     expect(findings.filter((f) => f.code === 'credential_in_url')).toHaveLength(2);
   });
 
   it('flags broadened credential query-param shapes (Fix wave 1 minor finding)', async () => {
+    dns.lookup.mockResolvedValueOnce([PUBLIC_IP]);
     const findings = await runDeterministicScan([nodeWith({ a: 'https://x.com/y?client_secret=abc' })]);
-    expect(findings.some((f) => f.code === 'credential_in_url' && f.field?.includes('.a.'))).toBe(true);
+    expect(findings.some((f) => f.code === 'credential_in_url' && f.field === 'data.a')).toBe(true);
   });
 
   it('flags private-IP / metadata / localhost targets — literal checks require NO DNS lookup', async () => {
@@ -65,7 +74,7 @@ describe('runDeterministicScan', () => {
 
   it('flags numeric-encoded IPv4 private targets', async () => {
     const findings = await runDeterministicScan([nodeWith({ a: 'http://2130706433/' })]);
-    expect(findings.some((f) => f.code === 'private_target' && f.field?.includes('.a.'))).toBe(true);
+    expect(findings.some((f) => f.code === 'private_target' && f.field === 'data.a')).toBe(true);
     expect(dns.lookup).not.toHaveBeenCalled();
   });
 
@@ -75,73 +84,109 @@ describe('runDeterministicScan', () => {
   });
 
   it('does not flag KF template expressions or UUIDs', async () => {
-    expect(await runDeterministicScan([nodeWith({ ref: '{{trigger.body.email}}', id: '0197d000-0000-7000-8000-000000000001' })])).toEqual([]);
+    expect(await runDeterministicScan([nodeWith({ ref: '{{trigger.body.email}}', instanceId: '0197d000-0000-7000-8000-000000000001' })])).toEqual([]);
   });
 
-  // spec-2 §12 hardening: scan ANYWHERE in the graph, not just template[field].value.
-  it('flags a secret hidden in the node label (outside template)', async () => {
-    const node = { id: 'n2', data: { label: 'sk-ant-api03-Zx9kQ2mP4vL8nR5tW7yB3cD6fH1jK0aS', node: { template: {} } } } as unknown as FlowNode;
-    const findings = await runDeterministicScan([node]);
+  // spec-2 §12 hardening: scan ANYWHERE in the graph, not just field values.
+  it('flags a secret hidden in the node label', async () => {
+    const findings = await runDeterministicScan([nodeWith({ label: SECRET }, 'n2')]);
     expect(findings.some((f) => f.code === 'secret_shaped_value' && f.nodeId === 'n2' && f.field?.includes('label'))).toBe(true);
   });
 
-  it("flags a secret in a field's non-`value` sub-key", async () => {
-    dns.lookup.mockResolvedValueOnce([PUBLIC_IP]); // the sibling `url.value` is a genuine DNS name
-    const node = { id: 'n3', data: { node: { template: { url: { value: 'https://ok.example.com', fallback: 'sk-ant-api03-Zx9kQ2mP4vL8nR5tW7yB3cD6fH1jK0aS' } } } } } as unknown as FlowNode;
+  it('flags a secret nested inside a structured (object) field value', async () => {
+    dns.lookup.mockResolvedValueOnce([PUBLIC_IP]); // the sibling endpoint is a genuine DNS name
+    const node = nodeWith({ headers: { endpoint: 'https://ok.example.com', fallbackToken: SECRET } }, 'n3');
     const findings = await runDeterministicScan([node]);
-    expect(findings.some((f) => f.code === 'secret_shaped_value' && f.field?.includes('fallback'))).toBe(true);
+    expect(findings.some((f) => f.code === 'secret_shaped_value' && f.field?.includes('fallbackToken'))).toBe(true);
   });
 
   it('flags a secret carried on an edge', async () => {
-    const edge = { id: 'e1', data: { note: 'sk-ant-api03-Zx9kQ2mP4vL8nR5tW7yB3cD6fH1jK0aS' } };
+    const edge = { id: 'e1', data: { note: SECRET } };
     const findings = await runDeterministicScan([], [edge]);
     expect(findings.some((f) => f.code === 'secret_shaped_value' && f.nodeId === 'edge:e1')).toBe(true);
   });
 
-  it('flags a secret in a field whose NAME collides with a manifest-prose key (title/description)', async () => {
-    // Regression guard: many connectors declare inputs literally named `title`
-    // or `description`. The prose skip must gate on the value TYPE (string) not
-    // the key name, so a field OBJECT named `title` is still descended into and
-    // its `.value` scanned. (A bare key-name skip silently re-hid these.)
-    const node = {
-      id: 'n5',
-      data: {
-        node: {
-          template: {
-            title: { value: 'sk-ant-api03-Zx9kQ2mP4vL8nR5tW7yB3cD6fH1jK0aS', display_name: 'Title', _input_type: 'StrInput' },
-            description: { value: 'http://169.254.169.254/latest/meta-data', _input_type: 'StrInput' },
-          },
-        },
-      },
-    } as unknown as FlowNode;
-    const findings = await runDeterministicScan([node]);
-    expect(findings.some((f) => f.code === 'secret_shaped_value' && f.field?.includes('title'))).toBe(true);
-    expect(findings.some((f) => f.code === 'private_target' && f.field?.includes('description'))).toBe(true);
-    expect(dns.lookup).not.toHaveBeenCalled(); // literal IP — no DNS needed
+  // ── SVC-SEC-167: the manifest-prose skip is GONE. Flat `data.title` /
+  //    `data.description` are user-supplied string values (real components ship
+  //    those field names), so a secret / private target there is now caught. The
+  //    old spec had a "does NOT flag manifest prose" test that encoded the false
+  //    langflow-nesting assumption — deliberately removed (SVC-TEST-152).
+  describe('SVC-SEC-167: scans flat prose-named field values (skip dropped)', () => {
+    it('flags a secret in data.title and a private target in data.description', async () => {
+      const node = nodeWith({ title: SECRET, description: 'http://169.254.169.254/latest/meta-data' }, 'n5');
+      const findings = await runDeterministicScan([node]);
+      expect(findings.some((f) => f.code === 'secret_shaped_value' && f.field?.includes('title'))).toBe(true);
+      expect(findings.some((f) => f.code === 'private_target' && f.field?.includes('description'))).toBe(true);
+      expect(dns.lookup).not.toHaveBeenCalled(); // literal IP — no DNS needed
+    });
+
+    it('flags an email in data.info / data.placeholder (previously suppressed prose keys)', async () => {
+      const node = nodeWith({ info: 'contact ops@acme.com', placeholder: 'e.g. admin@acme.com' }, 'n6');
+      const findings = await runDeterministicScan([node]);
+      expect(findings.filter((f) => f.code === 'pii_email')).toHaveLength(2);
+    });
   });
 
-  it('does NOT flag developer-authored manifest prose (info/display_name/description)', async () => {
-    // A real saved graph embeds the component manifest; its prose commonly holds
-    // example emails/URLs. Scanning it would flood PENDING_REVIEW and defeat the
-    // clean→LIVE fast path, so MANIFEST_PROSE_KEYS are skipped.
-    dns.lookup.mockResolvedValueOnce([PUBLIC_IP]); // template.url.value is a genuine, scanned DNS name
-    const node = {
-      id: 'n4',
-      data: {
-        node: {
-          display_name: 'HTTP Request',
-          description: 'Calls an API, e.g. https://api.example.com — contact ops@example.com for help.',
-          template: {
-            url: {
-              value: 'https://public.example.com/v1',
-              info: 'Try http://10.0.0.1/internal or email admin@example.com',
-              display_name: 'URL',
-            },
-          },
-        },
-      },
-    } as unknown as FlowNode;
-    expect(await runDeterministicScan([node])).toEqual([]);
+  // ── SVC-SEC-166: a `{{...}}` expression no longer exempts the WHOLE string —
+  //    it is stripped and the residual scanned, so a secret / private target /
+  //    URL-credential glued next to an expression is still caught, while a
+  //    pure-reference value collapses to whitespace and stays clean.
+  describe('SVC-SEC-166: {{...}} stripped, residual scanned (no whole-string exemption)', () => {
+    it('flags a secret glued to a template expression', async () => {
+      const findings = await runDeterministicScan([nodeWith({ text: `{{trigger.id}} ${SECRET}` })]);
+      expect(findings.some((f) => f.code === 'secret_shaped_value')).toBe(true);
+    });
+
+    it('flags a secret directly adjacent to a template expression (no separating space)', async () => {
+      const findings = await runDeterministicScan([nodeWith({ text: `${SECRET}{{trigger.id}}` })]);
+      expect(findings.some((f) => f.code === 'secret_shaped_value')).toBe(true);
+    });
+
+    it('flags a private/metadata target with a template expr in the query string', async () => {
+      const findings = await runDeterministicScan([nodeWith({ url: 'http://169.254.169.254/latest?a={{trigger.id}}' })]);
+      expect(findings.some((f) => f.code === 'private_target')).toBe(true);
+      expect(dns.lookup).not.toHaveBeenCalled();
+    });
+
+    it('flags a credential-in-URL with a template expr in the path', async () => {
+      dns.lookup.mockResolvedValueOnce([PUBLIC_IP]); // evil.example.com is also a DNS candidate; resolve it clean
+      const findings = await runDeterministicScan([nodeWith({ url: 'https://u:p@evil.example.com/{{trigger.id}}' })]);
+      expect(findings.some((f) => f.code === 'credential_in_url')).toBe(true);
+    });
+
+    it('does NOT create a false positive for a real public host with a template expr in the path', async () => {
+      dns.lookup.mockResolvedValueOnce([PUBLIC_IP]);
+      const findings = await runDeterministicScan([nodeWith({ url: 'https://api.example.com/{{trigger.id}}' })]);
+      expect(findings).toEqual([]);
+    });
+
+    it('a pure template-expression value is clean (residual is whitespace)', async () => {
+      expect(await runDeterministicScan([nodeWith({ ref: '{{trigger.body.value}}' })])).toEqual([]);
+    });
+  });
+
+  // ── SVC-SEC-169: the walk's depth cap must not truncate SILENTLY — a subtree
+  //    below the cap yields a review-routing `scan_depth_exceeded` finding
+  //    (fail-toward-review), so a secret buried deep can no longer sail to LIVE
+  //    unscanned and unflagged.
+  describe('SVC-SEC-169: depth cap fails toward review, not silently open', () => {
+    /** Wraps `leaf` inside `depth` levels of `{ nest: ... }`. */
+    function deeplyNested(depth: number, leaf: unknown): unknown {
+      let v: unknown = leaf;
+      for (let i = 0; i < depth; i++) v = { nest: v };
+      return v;
+    }
+
+    it('emits a scan_depth_exceeded finding when nesting exceeds the cap', async () => {
+      // 40 levels of nesting puts the leaf well past the depth-32 cap.
+      const findings = await runDeterministicScan([nodeWith({ deep: deeplyNested(40, SECRET) }, 'nDeep')]);
+      expect(findings.some((f) => f.code === 'scan_depth_exceeded' && f.nodeId === 'nDeep')).toBe(true);
+    });
+
+    it('does NOT emit scan_depth_exceeded for an ordinary shallow graph', async () => {
+      const findings = await runDeterministicScan([nodeWith({ channel: '#general', text: 'Welcome aboard!' })]);
+      expect(findings.some((f) => f.code === 'scan_depth_exceeded')).toBe(false);
+    });
   });
 
   // --- spec-2 §12 hardening (Item 2): DNS-resolution SSRF check ---------------

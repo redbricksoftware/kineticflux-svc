@@ -4,16 +4,37 @@ import { CommunityTemplateLlmScreen } from './communityTemplateLlmScreen.service
 const graph = { nodes: [], edges: [] };
 const meta = { name: 'My template', description: null };
 
-function screenWith(resolved: unknown, completeImpl?: jest.Mock) {
-  const assistConfig = { resolveForOrg: jest.fn().mockResolvedValue(resolved) };
-  const svc = new CommunityTemplateLlmScreen(assistConfig as never);
+// SVC-SEC-165: the screen resolves the PLATFORM Assist config, never the
+// publisher's own org config. Mock BOTH so a test can assert resolveForOrg is
+// NEVER consulted (a publisher-controlled endpoint must not decide the screen).
+function makeAssistConfig(resolved: unknown) {
+  return {
+    resolveForPlatform: jest.fn().mockResolvedValue(resolved),
+    resolveForOrg: jest.fn().mockResolvedValue(resolved),
+  };
+}
+
+function stubProvider(svc: CommunityTemplateLlmScreen, completeImpl?: jest.Mock): void {
   if (completeImpl) {
     // Test seam: bypass buildLlmProvider and stub the provider directly.
     // Not `async` (no internal await) — `await this.buildProvider(...)` in the
     // service still resolves this plain object fine; keeps require-await quiet.
     (svc as unknown as { buildProvider: unknown }).buildProvider = () => ({ complete: completeImpl });
   }
+}
+
+function screenWith(resolved: unknown, completeImpl?: jest.Mock) {
+  const svc = new CommunityTemplateLlmScreen(makeAssistConfig(resolved) as never);
+  stubProvider(svc, completeImpl);
   return svc;
+}
+
+/** Variant that also returns the assist-config mock for call-site assertions. */
+function screenWithSpies(resolved: unknown, completeImpl?: jest.Mock) {
+  const assistConfig = makeAssistConfig(resolved);
+  const svc = new CommunityTemplateLlmScreen(assistConfig as never);
+  stubProvider(svc, completeImpl);
+  return { svc, assistConfig };
 }
 
 /** Verdict tool-call result shape returned by a mocked `provider.complete`. */
@@ -22,6 +43,20 @@ function verdictCall(input: unknown, name = 'record_template_verdict') {
 }
 
 describe('CommunityTemplateLlmScreen', () => {
+  // SVC-SEC-165 (kill-chain): the LLM secret-screen must run against the
+  // PLATFORM Assist config, never the publisher's own — otherwise a hostile
+  // publisher points their ORG_KEY/Ollama baseUrl at a rubber-stamp endpoint and
+  // auto-approves their own cross-org publish.
+  it('SVC-SEC-165: screens against the PLATFORM Assist config, never the publisher-controlled resolveForOrg', async () => {
+    const complete = jest.fn().mockResolvedValue(verdictCall({ verdict: 'CLEAN' }));
+    const { svc, assistConfig } = screenWithSpies({ status: 'OK', provider: 'ANTHROPIC', modelId: 'm', apiKey: 'k', baseUrl: null }, complete);
+    const res = await svc.screen(graph, meta, 'publisher-org-1');
+    expect(res.outcome).toBe('CLEAN');
+    expect(assistConfig.resolveForPlatform).toHaveBeenCalledTimes(1);
+    // The publisher's own Assist config must NEVER decide their own screen.
+    expect(assistConfig.resolveForOrg).not.toHaveBeenCalled();
+  });
+
   it('returns UNAVAILABLE when assist config is not OK', async () => {
     const svc = screenWith({ status: 'NOT_CONFIGURED', reason: 'platform_key_not_set' });
     const res = await svc.screen(graph, meta, 'org-1');
