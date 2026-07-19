@@ -1,159 +1,164 @@
-import type { FlowNode } from '@kineticflux/shared-dto';
+import { ComponentCategoryENUM, ComponentKindENUM, type ComponentManifestDTO, type FlowNode, InputTypeENUM } from '@kineticflux/shared-dto';
 import { applyBlanking } from './templateBlanking.js';
 
-function makeNode(id: string, fields: Record<string, unknown>): FlowNode {
+// ── Fixtures — REAL FLAT node shape ──────────────────────────────────────────
+// A component's saved field value lives FLAT at `node.data[fieldName]` (sibling
+// of `componentId`). The old spec fabricated a phantom `data.node.template`
+// shape real graphs never have — which is exactly why the no-op blanker stayed
+// green (SVC-TEST-153). These fixtures mirror the persisted DB shape.
+
+const COMPONENT_ID = 'slack.post_message';
+
+function manifest(): ComponentManifestDTO {
   return {
-    id,
-    type: 'component',
-    position: { x: 0, y: 0 },
-    data: { node: { template: fields } },
+    componentId: COMPONENT_ID,
+    vendor: 'slack',
+    name: 'post_message',
+    displayName: 'Post Message',
+    description: '',
+    icon: '',
+    category: ComponentCategoryENUM.CONNECTOR,
+    kind: ComponentKindENUM.ACTION,
+    version: 1,
+    changelog: [],
+    inputs: [
+      { type: InputTypeENUM.SECRET, name: 'apiKey', displayName: 'API Key' },
+      { type: InputTypeENUM.SECRET_FILE, name: 'cert', displayName: 'Client Cert', fileTypes: ['.pem'] },
+      { type: InputTypeENUM.CONNECTOR_INSTANCE, name: 'connectorInstanceId', displayName: 'Connection', vendor: 'slack' },
+      { type: InputTypeENUM.STRING, name: 'channel', displayName: 'Channel' },
+      { type: InputTypeENUM.STRING, name: 'text', displayName: 'Message' },
+    ],
+    outputs: [],
   };
 }
 
-/** Typed accessor for template field values; avoids unsafe `any` in assertions. */
-function getFieldValue(out: FlowNode[], nodeId: string, fieldName: string): unknown {
-  const node = out.find((n) => n.id === nodeId);
-  const tpl = (node?.data as { node?: { template?: Record<string, unknown> } } | undefined)?.node?.template;
-  const fcfg = tpl?.[fieldName];
-  return (fcfg as { value?: unknown } | undefined)?.value;
+const MANIFESTS: ReadonlyMap<string, ComponentManifestDTO> = new Map([[COMPONENT_ID, manifest()]]);
+
+/** Build a flat component node: `data` carries componentId + field values. */
+function node(id: string, data: Record<string, unknown>): FlowNode {
+  return { id, type: 'component', position: { x: 0, y: 0 }, data: { componentId: COMPONENT_ID, ...data } };
 }
 
-describe('applyBlanking', () => {
-  it('always blanks password=true fields regardless of client list', () => {
-    const nodes = [makeNode('n1', { secret: { password: true, value: 'hunter2' } })];
-    const out = applyBlanking(nodes, []);
-    expect(getFieldValue(out, 'n1', 'secret')).toBe('');
+/** Typed accessor for a flat field value in the output. */
+function field(out: FlowNode[], nodeId: string, fieldName: string): unknown {
+  return out.find((n) => n.id === nodeId)?.data?.[fieldName];
+}
+
+const SECRET_REF_UUID = '018f4e2a-1b2c-7d3e-8f90-1a2b3c4d5e6f'; // canonical UUID — content heuristic EXEMPTS it
+const ANTHROPIC_KEY = 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789';
+const SLACK_TOKEN = 'xoxb-1234567890abcdefghij';
+
+describe('applyBlanking — flat manifest-driven secret blanking (SVC-SEC-146)', () => {
+  it('deletes a SECRET-typed field holding a bare secretRefId UUID even with empty blankedFields', () => {
+    // The bare UUID is content-heuristic-EXEMPT (canonical UUID) — only the
+    // manifest input TYPE catches it. This is the core kill-chain fix.
+    const nodes = [node('n1', { apiKey: SECRET_REF_UUID, channel: '#newhire' })];
+    const out = applyBlanking(nodes, [], MANIFESTS);
+    expect(field(out, 'n1', 'apiKey')).toBeUndefined();
+    expect(field(out, 'n1', 'channel')).toBe('#newhire');
   });
 
-  it('blanks fields the client opted into', () => {
-    const nodes = [makeNode('n1', { url: { value: 'https://example.com' } })];
-    const out = applyBlanking(nodes, [{ nodeId: 'n1', fieldName: 'url' }]);
-    expect(getFieldValue(out, 'n1', 'url')).toBe('');
+  it('deletes a SECRET-typed field even when its value is weak/low-entropy plaintext', () => {
+    // Manifest gate, not entropy: a weak secret ('hunter2') is still a secret.
+    const nodes = [node('n1', { apiKey: 'hunter2' })];
+    const out = applyBlanking(nodes, [], MANIFESTS);
+    expect(field(out, 'n1', 'apiKey')).toBeUndefined();
   });
 
-  it('leaves unrelated fields alone', () => {
-    const nodes = [makeNode('n1', { msg: { value: 'hello' } })];
-    const out = applyBlanking(nodes, []);
-    expect(getFieldValue(out, 'n1', 'msg')).toBe('hello');
+  it('deletes a SECRET_FILE-typed field', () => {
+    const nodes = [node('n1', { cert: '-----BEGIN CERTIFICATE-----' })];
+    const out = applyBlanking(nodes, [], MANIFESTS);
+    expect(field(out, 'n1', 'cert')).toBeUndefined();
   });
 
-  it('does not mutate the input', () => {
-    const nodes = [makeNode('n1', { secret: { password: true, value: 'hunter2' } })];
-    applyBlanking(nodes, []);
-    expect(getFieldValue(nodes, 'n1', 'secret')).toBe('hunter2');
+  it('deletes a CONNECTOR_INSTANCE-typed field (org-specific binding, useless cross-org)', () => {
+    const nodes = [node('n1', { connectorInstanceId: SECRET_REF_UUID })];
+    const out = applyBlanking(nodes, [], MANIFESTS);
+    expect(field(out, 'n1', 'connectorInstanceId')).toBeUndefined();
   });
 
-  it('silently no-ops when blanked field references a missing node or field', () => {
-    const nodes = [makeNode('n1', { url: { value: 'x' } })];
-    const out = applyBlanking(nodes, [
-      { nodeId: 'missing', fieldName: 'whatever' },
-      { nodeId: 'n1', fieldName: 'missing' },
-    ]);
-    expect(getFieldValue(out, 'n1', 'url')).toBe('x');
+  it('deletes a plain STRING field whose value LOOKS like a raw credential (server-authoritative, NOT client-driven)', () => {
+    const nodes = [node('n1', { text: ANTHROPIC_KEY })];
+    const out = applyBlanking(nodes, [], MANIFESTS); // empty blankedFields — server catches it
+    expect(field(out, 'n1', 'text')).toBeUndefined();
   });
 
-  it('handles non-object field values without throwing', () => {
-    const nodes = [makeNode('n1', { flag: true, count: 3 })];
-    const out = applyBlanking(nodes, []);
-    expect(out[0].data).toEqual(nodes[0].data);
+  it('preserves a normal (non-secret, non-secret-shaped) config field', () => {
+    const nodes = [node('n1', { channel: '#newhire', text: 'Welcome aboard!' })];
+    const out = applyBlanking(nodes, [], MANIFESTS);
+    expect(field(out, 'n1', 'channel')).toBe('#newhire');
+    expect(field(out, 'n1', 'text')).toBe('Welcome aboard!');
   });
 
-  it('handles nodes with no template gracefully', () => {
-    // Node with data that has no `node` key — applyBlanking should pass it through unchanged.
-    const nodes = [makeNode('n1', {})];
-    nodes[0].data = {};
-    const out = applyBlanking(nodes, []);
+  it('honours the client blankedFields opt-in for an OPTIONAL field', () => {
+    const nodes = [node('n1', { channel: '#newhire', text: 'Welcome aboard!' })];
+    const out = applyBlanking(nodes, [{ nodeId: 'n1', fieldName: 'text' }], MANIFESTS);
+    expect(field(out, 'n1', 'text')).toBeUndefined(); // opted-in
+    expect(field(out, 'n1', 'channel')).toBe('#newhire'); // not opted-in, kept
+  });
+
+  it('never touches reserved framework keys (componentId, componentVersion, errorPolicy)', () => {
+    const nodes: FlowNode[] = [
+      {
+        id: 'n1',
+        type: 'component',
+        position: { x: 0, y: 0 },
+        data: { componentId: COMPONENT_ID, componentVersion: 2, errorPolicy: { onError: 'continue' }, apiKey: SECRET_REF_UUID },
+      },
+    ];
+    const out = applyBlanking(nodes, [], MANIFESTS);
+    const data = out[0].data;
+    expect(data.componentId).toBe(COMPONENT_ID);
+    expect(data.componentVersion).toBe(2);
+    expect(data.errorPolicy).toEqual({ onError: 'continue' });
+    expect(data.apiKey).toBeUndefined(); // still blanked
+  });
+
+  it('fail-safe for an unknown componentId: secret-shaped strings still blanked, ordinary strings kept', () => {
+    // No manifest for this componentId → the type gate cannot fire; the content
+    // heuristic must still catch secret-shaped plaintext.
+    const nodes: FlowNode[] = [
+      {
+        id: 'n1',
+        type: 'component',
+        position: { x: 0, y: 0 },
+        data: { componentId: 'unknown.component', token: SLACK_TOKEN, label: 'just a label' },
+      },
+    ];
+    const out = applyBlanking(nodes, [], MANIFESTS);
+    expect(field(out, 'n1', 'token')).toBeUndefined();
+    expect(field(out, 'n1', 'label')).toBe('just a label');
+  });
+
+  it('does not mutate the input graph', () => {
+    const nodes = [node('n1', { apiKey: SECRET_REF_UUID, channel: '#newhire' })];
+    applyBlanking(nodes, [], MANIFESTS);
+    expect(nodes[0].data.apiKey).toBe(SECRET_REF_UUID);
+  });
+
+  it('silently no-ops when blankedFields references a missing node or field', () => {
+    const nodes = [node('n1', { channel: '#newhire' })];
+    const out = applyBlanking(
+      nodes,
+      [
+        { nodeId: 'missing', fieldName: 'whatever' },
+        { nodeId: 'n1', fieldName: 'missing' },
+      ],
+      MANIFESTS,
+    );
+    expect(field(out, 'n1', 'channel')).toBe('#newhire');
+  });
+
+  it('handles non-string field values without throwing (kept unless manifest-locked)', () => {
+    const nodes = [node('n1', { channel: '#ops', text: 'hi', flag: true, count: 3 })];
+    const out = applyBlanking(nodes, [], MANIFESTS);
+    expect(field(out, 'n1', 'flag')).toBe(true);
+    expect(field(out, 'n1', 'count')).toBe(3);
+  });
+
+  it('handles a node with empty data gracefully', () => {
+    const nodes: FlowNode[] = [{ id: 'n1', type: 'component', position: { x: 0, y: 0 }, data: {} }];
+    const out = applyBlanking(nodes, [], MANIFESTS);
     expect(out[0].data).toEqual({});
-  });
-});
-
-// ── web-18-F1: svc-authoritative secret blanking ────────────────────────────
-// svc must re-derive the secret set server-side, regardless of the client's
-// blankedFields list. An empty blankedFields must still blank ALL secret fields.
-describe('applyBlanking — server-authoritative secret detection (web-18-F1)', () => {
-  it('blanks _input_type=SecretStrInput fields even when blankedFields is empty', () => {
-    const nodes = [makeNode('n1', { apiKey: { _input_type: 'SecretStrInput', value: 'sk-secret' } })];
-    const out = applyBlanking(nodes, []);
-    expect(getFieldValue(out, 'n1', 'apiKey')).toBe('');
-  });
-
-  it('blanks _input_type=TextFileSecretInput fields even when blankedFields is empty', () => {
-    const nodes = [makeNode('n1', { cert: { _input_type: 'TextFileSecretInput', value: '-----BEGIN CERT-----' } })];
-    const out = applyBlanking(nodes, []);
-    expect(getFieldValue(out, 'n1', 'cert')).toBe('');
-  });
-
-  it('blanks _input_type=MultilineSecretInput fields even when blankedFields is empty', () => {
-    const nodes = [makeNode('n1', { pem: { _input_type: 'MultilineSecretInput', value: '-----BEGIN PRIVATE KEY-----' } })];
-    const out = applyBlanking(nodes, []);
-    expect(getFieldValue(out, 'n1', 'pem')).toBe('');
-  });
-
-  it('blanks __secretref_-prefixed values even when blankedFields is empty', () => {
-    const nodes = [makeNode('n1', { token: { value: '__secretref_org:my-vault-ref' } })];
-    const out = applyBlanking(nodes, []);
-    expect(getFieldValue(out, 'n1', 'token')).toBe('');
-  });
-
-  it('blanks a secret nested inside a structured object value (recursive scan)', () => {
-    // HTTP-headers-style field: value is an object, one of whose leaf values starts with __secretref_
-    const nodes = [
-      makeNode('n1', {
-        headers: {
-          value: {
-            Authorization: '__secretref_org:bearer-token',
-            'Content-Type': 'application/json',
-          },
-        },
-      }),
-    ];
-    const out = applyBlanking(nodes, []);
-    // The entire `headers` field.value must be blanked when any nested value is secret
-    expect(getFieldValue(out, 'n1', 'headers')).toBe('');
-  });
-
-  it('blanks a secret nested inside an array value (recursive scan)', () => {
-    // If value is an array and any string element starts with __secretref_, blank the field
-    const nodes = [
-      makeNode('n1', {
-        tokens: {
-          value: ['__secretref_org:tok1', 'plain-value'],
-        },
-      }),
-    ];
-    const out = applyBlanking(nodes, []);
-    expect(getFieldValue(out, 'n1', 'tokens')).toBe('');
-  });
-
-  it('does NOT blank a structured value that contains no secret leaves', () => {
-    const nodes = [
-      makeNode('n1', {
-        headers: {
-          value: {
-            'Content-Type': 'application/json',
-            Accept: 'text/plain',
-          },
-        },
-      }),
-    ];
-    const out = applyBlanking(nodes, []);
-    expect(getFieldValue(out, 'n1', 'headers')).toEqual({
-      'Content-Type': 'application/json',
-      Accept: 'text/plain',
-    });
-  });
-
-  it('union: client blankedFields still blank additional non-secret fields', () => {
-    const nodes = [makeNode('n1', { url: { value: 'https://example.com' }, apiKey: { _input_type: 'SecretStrInput', value: 'sk-123' } })];
-    // Client sends blankedFields for url (non-secret) and an empty list ignores apiKey (server catches it)
-    const out = applyBlanking(nodes, [{ nodeId: 'n1', fieldName: 'url' }]);
-    expect(getFieldValue(out, 'n1', 'url')).toBe('');
-    expect(getFieldValue(out, 'n1', 'apiKey')).toBe('');
-  });
-
-  it('does not mutate input when blanking secret fields', () => {
-    const nodes = [makeNode('n1', { apiKey: { _input_type: 'SecretStrInput', value: 'sk-secret' } })];
-    applyBlanking(nodes, []);
-    expect(getFieldValue(nodes, 'n1', 'apiKey')).toBe('sk-secret');
   });
 });

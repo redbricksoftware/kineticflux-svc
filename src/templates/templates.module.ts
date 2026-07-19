@@ -4,6 +4,7 @@ import { ScheduleModule } from '@nestjs/schedule';
 import { Category, Flow, FlowRun, FlowVersion, Template, TemplateRating, TemplateReport } from '@kineticflux/shared-dto';
 import { AssistConfigModule } from '../assist-config/assist-config.module.js';
 import { AuthModule } from '../auth/auth.module.js';
+import { ComponentsModule } from '../components/components.module.js';
 import { RunsModule } from '../runs/runs.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { CommunityTemplateAdminController } from './controllers/communityTemplateAdmin.controller.js';
@@ -25,7 +26,10 @@ import { TemplateEventsController } from './eventControllers/template.events.con
 const ENTITIES = [Template, TemplateReport, TemplateRating, Category, Flow, FlowVersion, FlowRun];
 
 @Module({
-  imports: [TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), ScheduleModule.forRoot(), AuthModule, RunsModule, AssistConfigModule],
+  // ComponentsModule exports COMPONENT_MANIFESTS_TOKEN — CommunityTemplateService
+  // + TemplateService inject it to blank secret/connector fields at publish
+  // (SVC-SEC-146). Same wiring pattern as flows.module.ts → FlowGraphValidator.
+  imports: [TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), ScheduleModule.forRoot(), AuthModule, RunsModule, AssistConfigModule, ComponentsModule],
   controllers: [PlatformTemplateController, PlatformTemplateReadController, OrgTemplateController, TemplateTestRunController, CommunityTemplateController, CommunityTemplateAdminController],
   providers: [
     TemplateService,

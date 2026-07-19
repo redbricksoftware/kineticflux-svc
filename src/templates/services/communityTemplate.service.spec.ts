@@ -246,7 +246,7 @@ describe('CommunityTemplateService', () => {
       const dto = makeDTO({ blankedFields: [{ nodeId: 'n1', fieldName: 'secret' }] });
       const result = await service.publish(ORG_A, USER_ID, dto);
 
-      expect(applyBlanking).toHaveBeenCalledWith(sourceNodes, dto.blankedFields);
+      expect(applyBlanking).toHaveBeenCalledWith(sourceNodes, dto.blankedFields, expect.any(Map));
       expect(templateWrite.save).toHaveBeenCalledWith(
         expect.objectContaining({
           scope: TemplateScopeENUM.COMMUNITY,

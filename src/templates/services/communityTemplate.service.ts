@@ -1,10 +1,12 @@
-import { ConflictException, ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, Optional, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
+import { ALL_MANIFESTS } from '@kineticflux/runner';
 import {
   Category,
   CommunityTemplateDetailDTO,
   CommunityTemplateListResponseDTO,
+  type ComponentManifestDTO,
   Flow,
   FlowVersion,
   MyCommunityTemplateRowDTO,
@@ -16,6 +18,7 @@ import {
   TemplateScopeENUM,
   TemplateStatusENUM,
 } from '@kineticflux/shared-dto';
+import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TEMPLATE_ARCHIVED, TEMPLATE_COMMUNITY_PUBLISHED, type CommunityTemplatePublishedPayload } from '../events/template.events.js';
 import { toCommunityTemplateDetailDTO, toCommunityTemplateRowDTO } from '../mappers/communityTemplate.mapper.js';
@@ -45,6 +48,9 @@ interface CommunityRawRow {
  */
 @Injectable()
 export class CommunityTemplateService {
+  /** All component manifests keyed by componentId — the secret-blanking gate. */
+  private readonly manifestById: ReadonlyMap<string, ComponentManifestDTO>;
+
   constructor(
     @InjectRepository(Template)
     private readonly templateWrite: Repository<Template>,
@@ -59,7 +65,14 @@ export class CommunityTemplateService {
     @InjectRepository(TemplateRating, 'read')
     private readonly ratingRead: Repository<TemplateRating>,
     private readonly events: KFEventEmitterV2,
-  ) {}
+    // Provided by ComponentsModule (TemplatesModule imports it). @Optional so
+    // unit specs that construct the service directly fall back to ALL_MANIFESTS.
+    @Optional()
+    @Inject(COMPONENT_MANIFESTS_TOKEN)
+    manifests?: ReadonlyArray<ComponentManifestDTO>,
+  ) {
+    this.manifestById = new Map((manifests ?? ALL_MANIFESTS).map((m) => [m.componentId, m]));
+  }
 
   // ─── publish ─────────────────────────────────────────────────────────────
 
@@ -73,7 +86,7 @@ export class CommunityTemplateService {
    */
   async publish(orgId: string, userId: string, dto: PublishCommunityTemplateDTO): Promise<Template> {
     const { nodes, edges } = await loadOrgFlowGraph(this.flowRead, this.flowVersionRead, dto.sourceFlowId, orgId);
-    const blanked = applyBlanking(nodes, dto.blankedFields ?? []);
+    const blanked = applyBlanking(nodes, dto.blankedFields ?? [], this.manifestById);
     const categories = await this.loadCategories(dto.categoryIds ?? []);
 
     let saved: Template;
@@ -152,7 +165,7 @@ export class CommunityTemplateService {
     }
 
     const { nodes, edges } = await loadOrgFlowGraph(this.flowRead, this.flowVersionRead, dto.sourceFlowId, orgId);
-    const blanked = applyBlanking(nodes, dto.blankedFields ?? []);
+    const blanked = applyBlanking(nodes, dto.blankedFields ?? [], this.manifestById);
     // categoryIds is @IsOptional() — an omitted list means "leave categories alone",
     // not "clear them". Only replace when the publisher explicitly sent a list
     // (mirrors TemplateService.updateFromSource's identical guard).

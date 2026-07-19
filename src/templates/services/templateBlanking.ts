@@ -1,92 +1,51 @@
-import type { BlankedFieldDTO, FlowNode } from '@kineticflux/shared-dto';
+import type { BlankedFieldDTO, ComponentManifestDTO, FlowNode } from '@kineticflux/shared-dto';
+import { RESERVED_NODE_DATA_KEYS, classifyTemplateField } from '../../shared/templates/templateFieldClassifier.js';
 
-// ── Secret taxonomy (mirrors web/src/modals/shared/scanFields.ts) ────────────
-//
-// A field is a server-authoritative secret if ANY of:
-//   1. _input_type ∈ { SecretStrInput, TextFileSecretInput, MultilineSecretInput }
-//   2. password === true
-//   3. value (string) starts with "__secretref_"
-//   4. value (object/array) RECURSIVELY contains a string starting with "__secretref_"
-//
-// The recursive rule catches secrets nested inside structured values such as
-// HTTP-header maps ({ Authorization: "__secretref_org:bearer-token" }) or
-// arrays that mix secret refs with plain strings.
-
-const SECRET_INPUT_TYPES = new Set(['SecretStrInput', 'TextFileSecretInput', 'MultilineSecretInput']);
-const SECRET_REF_PREFIX = '__secretref_';
-
-/** Returns true if `v` contains a __secretref_ string anywhere in its tree. */
-function containsSecretRef(v: unknown): boolean {
-  if (typeof v === 'string') return v.startsWith(SECRET_REF_PREFIX);
-  if (Array.isArray(v)) return v.some((el) => containsSecretRef(el));
-  if (v !== null && typeof v === 'object') {
-    return Object.values(v as Record<string, unknown>).some((child) => containsSecretRef(child));
-  }
-  return false;
-}
+// Compound key for the client-supplied opt-in set (nodeId + fieldName),
+// NUL-separated so a nodeId or fieldName can never glue into an adjacent key.
+const blankKey = (nodeId: string, fieldName: string): string => `${nodeId}\u0000${fieldName}`;
 
 /**
- * Returns true when a field config object meets any secret criterion.
- * `cfg` is the per-field object inside `node.data.node.template`.
+ * Returns a copy of `nodes` with credential + org-specific field values DELETED
+ * (SVC-SEC-146). Operates on the FLAT persisted shape `node.data[fieldName]`
+ * (a sibling of `componentId`) — the previous implementation read a phantom
+ * `node.data.node.template` shape that real graphs never have, so it blanked
+ * NOTHING and leaked plaintext secret field values cross-org via templates.
+ *
+ * A field is blanked when EITHER:
+ *  - it is server-authoritative secret (manifest input type SECRET / SECRET_FILE
+ *    / CONNECTOR_INSTANCE, or a plain-string value that looks like a raw
+ *    credential — see {@link classifyTemplateField}). This holds regardless of
+ *    what the client sent, so a leak cannot be re-introduced by omitting a field
+ *    from `blankedFields`; or
+ *  - the client explicitly opted in via `blankedFields` (union — honours the
+ *    user's "blank this too" choice for otherwise-OPTIONAL fields).
+ *
+ * Blank op = DELETE the key (matches `FlowGraphValidator.sanitizeForTemplate`);
+ * the installer's canvas falls back to the manifest default for an absent key.
+ *
+ * Pure / non-mutating on the input. Reserved framework keys (`componentId`,
+ * `componentVersion`, `errorPolicy`) are never touched.
+ *
+ * @param manifestById  All component manifests keyed by componentId. The
+ *   load-bearing gate: a bound secret field stores a bare `secretRefId` UUID
+ *   the content heuristic exempts, so only the manifest input TYPE catches it.
  */
-function isSecretField(cfg: Record<string, unknown>): boolean {
-  // 1. Secret input type
-  if (typeof cfg._input_type === 'string' && SECRET_INPUT_TYPES.has(cfg._input_type)) return true;
-  // 2. password flag
-  if (cfg.password === true) return true;
-  // 3+4. value contains a secret ref (including recursively inside objects/arrays)
-  if (containsSecretRef(cfg.value)) return true;
-  return false;
-}
-
-/**
- * Returns a deep-enough copy of `nodes` with credential values blanked.
- *
- * Server-authoritative rule (defense-in-depth, web-18-F1): fields that meet
- * any secret criterion — SecretStrInput / TextFileSecretInput /
- * MultilineSecretInput _input_type, password===true, or a __secretref_ value
- * (including recursively inside structured objects/arrays) — are ALWAYS
- * blanked, regardless of what the client sent in `blankedFields`.
- *
- * Additive rule: fields named in `blankedFields` are also blanked (union),
- * so the user-driven opt-in from the browser is still honoured for
- * non-secret fields.
- *
- * Pure / non-mutating on the input.
- */
-export function applyBlanking(nodes: FlowNode[], blankedFields: BlankedFieldDTO[]): FlowNode[] {
-  const blankSet = new Set(blankedFields.map((bf) => `${bf.nodeId} ${bf.fieldName}`));
+export function applyBlanking(nodes: FlowNode[], blankedFields: BlankedFieldDTO[], manifestById: ReadonlyMap<string, ComponentManifestDTO>): FlowNode[] {
+  const blankSet = new Set(blankedFields.map((bf) => blankKey(bf.nodeId, bf.fieldName)));
   return nodes.map((node) => {
-    const data = (
-      node as unknown as {
-        data?: { node?: { template?: Record<string, unknown> } };
-      }
-    ).data;
-    const template = data?.node?.template;
-    if (!template || typeof template !== 'object') return node;
-    const newTemplate: Record<string, unknown> = {};
-    for (const [fname, fcfg] of Object.entries(template)) {
-      if (fcfg && typeof fcfg === 'object') {
-        const cfgCopy: Record<string, unknown> = {
-          ...(fcfg as Record<string, unknown>),
-        };
-        if (isSecretField(cfgCopy) || blankSet.has(`${node.id} ${fname}`)) {
-          cfgCopy.value = '';
-        }
-        newTemplate[fname] = cfgCopy;
-      } else {
-        newTemplate[fname] = fcfg;
+    const rawData = (node.data ?? {}) as Record<string, unknown>;
+    const componentId = typeof rawData.componentId === 'string' ? rawData.componentId : undefined;
+    const manifest = componentId ? manifestById.get(componentId) : undefined;
+    const data = { ...rawData };
+    for (const [fieldName, value] of Object.entries(rawData)) {
+      if (RESERVED_NODE_DATA_KEYS.has(fieldName)) continue;
+      const kind = classifyTemplateField(manifest, fieldName, value);
+      const serverAuthoritative = kind === 'SECRET_LOCKED' || kind === 'SECRET_SUSPECTED';
+      if (serverAuthoritative || blankSet.has(blankKey(node.id, fieldName))) {
+        delete data[fieldName];
       }
     }
-    return {
-      ...node,
-      data: {
-        ...(data ?? {}),
-        node: {
-          ...(data?.node ?? {}),
-          template: newTemplate,
-        },
-      },
-    };
+    return { ...node, data };
   });
 }

@@ -8,6 +8,7 @@ import { plainToInstance } from 'class-transformer';
 import { validateSync, type ValidationError as ClassValidationError } from 'class-validator';
 import { EntityManager, In } from 'typeorm';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
+import { secretRefInputNames } from '../../shared/templates/templateFieldClassifier.js';
 import { effectiveAcceptsForNonHandleInput, wireTypeSatisfies } from './handle-accepts.js';
 
 @Injectable()
@@ -43,7 +44,9 @@ export class FlowGraphValidator {
       .map((node) => {
         const componentId = (node.data as ComponentNodeData)?.componentId;
         const manifest = this.manifestById.get(componentId)!;
-        const secretInputNames = manifest.inputs.filter((i) => i.type === InputTypeENUM.SECRET || i.type === InputTypeENUM.SECRET_FILE).map((i) => i.name);
+        // Shared with publish-time applyBlanking so the two secret-strip paths
+        // cannot drift on the SECRET / SECRET_FILE type list (SVC-SEC-146).
+        const secretInputNames = secretRefInputNames(manifest);
         if (secretInputNames.length === 0) return node;
         const data = { ...(node.data as Record<string, unknown>) };
         for (const name of secretInputNames) {

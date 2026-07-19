@@ -1,7 +1,9 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, Optional, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Category, CreateTemplateDTO, Flow, FlowEdge, FlowNode, FlowVersion, PatchTemplateDTO, PermissionENUM, RoleENUM, Template, TemplateScopeENUM, TemplateStatusENUM, UpdateTemplateDTO } from '@kineticflux/shared-dto';
+import { ALL_MANIFESTS } from '@kineticflux/runner';
+import { Category, type ComponentManifestDTO, CreateTemplateDTO, Flow, FlowEdge, FlowNode, FlowVersion, PatchTemplateDTO, PermissionENUM, RoleENUM, Template, TemplateScopeENUM, TemplateStatusENUM, UpdateTemplateDTO } from '@kineticflux/shared-dto';
 import { DataSource, OptimisticLockVersionMismatchError, Repository, In } from 'typeorm';
+import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TEMPLATE_ARCHIVED, TEMPLATE_CREATED, TEMPLATE_DELETED, TEMPLATE_PLATFORM_INGESTED_FROM_ORG, TEMPLATE_UNARCHIVED, TEMPLATE_UPDATED } from '../events/template.events.js';
 import { applyBlanking } from './templateBlanking.js';
@@ -29,6 +31,9 @@ export interface ListTemplatesArgs {
 
 @Injectable()
 export class TemplateService {
+  /** All component manifests keyed by componentId — the secret-blanking gate. */
+  private readonly manifestById: ReadonlyMap<string, ComponentManifestDTO>;
+
   constructor(
     @InjectRepository(Template)
     private readonly templateWrite: Repository<Template>,
@@ -42,7 +47,14 @@ export class TemplateService {
     private readonly categoryRead: Repository<Category>,
     private readonly dataSource: DataSource,
     private readonly events: KFEventEmitterV2,
-  ) {}
+    // Provided by ComponentsModule (TemplatesModule imports it). @Optional so
+    // unit specs that construct the service directly fall back to ALL_MANIFESTS.
+    @Optional()
+    @Inject(COMPONENT_MANIFESTS_TOKEN)
+    manifests?: ReadonlyArray<ComponentManifestDTO>,
+  ) {
+    this.manifestById = new Map((manifests ?? ALL_MANIFESTS).map((m) => [m.componentId, m]));
+  }
 
   // ─── list ────────────────────────────────────────────────────────────────────
 
@@ -271,7 +283,7 @@ export class TemplateService {
     }
 
     // Apply blanking
-    const nodes = applyBlanking(graph.nodes ?? [], dto.blankedFields ?? []);
+    const nodes = applyBlanking(graph.nodes ?? [], dto.blankedFields ?? [], this.manifestById);
     const edges = graph.edges ?? [];
 
     // Validate category IDs
@@ -352,7 +364,7 @@ export class TemplateService {
       graph = await this._loadPublishedGraph(flow);
     }
 
-    const nodes = applyBlanking(graph.nodes ?? [], dto.blankedFields ?? []);
+    const nodes = applyBlanking(graph.nodes ?? [], dto.blankedFields ?? [], this.manifestById);
     const edges = graph.edges ?? [];
 
     const categories = dto.categoryIds !== undefined ? await this._validateAndLoadCategories(dto.categoryIds) : template.categories;
@@ -400,7 +412,7 @@ export class TemplateService {
     const template = await this._loadAndCheckEditable(templateId, caller);
     this._assertLockVersion(template, dto.lockVersion);
 
-    const nodes = applyBlanking(dto.graph!.nodes ?? [], dto.blankedFields ?? []);
+    const nodes = applyBlanking(dto.graph!.nodes ?? [], dto.blankedFields ?? [], this.manifestById);
     const edges = dto.graph!.edges ?? [];
 
     const categories = dto.categoryIds !== undefined ? await this._validateAndLoadCategories(dto.categoryIds) : template.categories;
