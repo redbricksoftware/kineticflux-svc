@@ -73,6 +73,8 @@ const CREATE_SCHEMA_SQL = `
     "modelSlug"             text,
     "providerSlug"          text,
     "providerSource"        text,
+    "tierKey"               text,
+    "tierVersion"           text,
     "usageOccurredAt"       timestamptz,
     "loopVertexId"          text,
     "iterationIndex"        integer,
@@ -203,6 +205,8 @@ function makeUsage(costMicros: bigint, usageEventId: string | null = null): Usag
     modelSlug: 'claude-sonnet-4-6',
     providerSlug: 'anthropic',
     providerSource: 'BYO',
+    tierKey: null,
+    tierVersion: null,
     usageOccurredAt: now,
   };
 }

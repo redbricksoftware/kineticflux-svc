@@ -71,6 +71,8 @@ const CREATE_SCHEMA_SQL = `
     "modelSlug"             text,
     "providerSlug"          text,
     "providerSource"        text,
+    "tierKey"               text,
+    "tierVersion"           text,
     "usageOccurredAt"       timestamptz,
     "loopVertexId"          text,
     "iterationIndex"        integer,
@@ -217,7 +219,15 @@ function baseInput(vertexId: string, eventSeq: string): VertexResultUpsertInput 
   };
 }
 
-function makeUsage(costMicros: bigint, usageEventId: string | null = null, providerSource: string | null = 'BYO'): UsageResultInput {
+function makeUsage(
+  costMicros: bigint,
+  usageEventId: string | null = null,
+  providerSource: string | null = 'BYO',
+  // Served-tier identity (ROULETTE-2B 8c) — null for BYO/non-tier fixtures;
+  // callers pass 'FOCUS'/'1.0' alongside a 'KF_TIER' providerSource.
+  tierKey: string | null = null,
+  tierVersion: string | null = null,
+): UsageResultInput {
   return {
     costMicros,
     usageEventId,
@@ -228,6 +238,8 @@ function makeUsage(costMicros: bigint, usageEventId: string | null = null, provi
     modelSlug: 'claude-sonnet-4-6',
     providerSlug: 'anthropic',
     providerSource,
+    tierKey,
+    tierVersion,
     usageOccurredAt: now,
   };
 }
@@ -259,7 +271,7 @@ describe('FlowRunVertexResultService.upsertWithCost', () => {
   // $30 shifted WHERE-clause PK) are wired correctly end-to-end.
   it('SEC-B-01: INSERT persists providerSource alongside modelSlug/providerSlug', async () => {
     const vertexId = 'v-kf-insert';
-    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(5000n, null, 'KF_TIER') });
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(5000n, null, 'KF_TIER', 'FOCUS', '1.0') });
 
     const row = await readVertexRow(ds, flowRunId, vertexId);
     expect(row!.providerSource).toBe('KF_TIER');
@@ -269,7 +281,7 @@ describe('FlowRunVertexResultService.upsertWithCost', () => {
 
   it('SEC-B-01: UPDATE COALESCEs providerSource the same way as modelSlug/providerSlug — a later non-null value overwrites', async () => {
     const vertexId = 'v-kf-overwrite';
-    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(1000n, null, 'KF_TIER') });
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(1000n, null, 'KF_TIER', 'FOCUS', '1.0') });
     expect((await readVertexRow(ds, flowRunId, vertexId))!.providerSource).toBe('KF_TIER');
 
     // A second, later event for the SAME vertex (different eventSeq) with a
@@ -281,7 +293,7 @@ describe('FlowRunVertexResultService.upsertWithCost', () => {
 
   it('SEC-B-01: an update with no usage (usage=undefined) leaves a previously-persisted providerSource unchanged', async () => {
     const vertexId = 'v-kf-preserve';
-    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(1000n, null, 'KF_TIER') });
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(1000n, null, 'KF_TIER', 'FOCUS', '1.0') });
     expect((await readVertexRow(ds, flowRunId, vertexId))!.providerSource).toBe('KF_TIER');
 
     // A later lifecycle event for the same vertex with NO usage payload
