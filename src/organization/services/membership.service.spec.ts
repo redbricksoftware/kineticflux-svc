@@ -1,5 +1,5 @@
-import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { Organization, Role, RoleMembership, User } from '@kineticflux/shared-dto';
+import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { Organization, PermissionENUM, Role, RoleMembership, User } from '@kineticflux/shared-dto';
 import { RoleENUM } from '@kineticflux/shared-dto';
 import { FindManyOptions, FindOneOptions, ObjectLiteral, Repository } from 'typeorm';
 import { MembershipService } from './membership.service.js';
@@ -184,7 +184,7 @@ describe('MembershipService', () => {
     } as RoleMembership;
     const { sut, membershipRepo, userRepo, events } = build([m]);
 
-    await sut.update('org-A', 'm1', { isActive: false });
+    await sut.update('org-A', 'm1', { isActive: false }, 'actor-1');
 
     const anyDate: unknown = expect.any(Date);
     const updateMatcher: unknown = expect.objectContaining({
@@ -209,7 +209,7 @@ describe('MembershipService', () => {
     } as RoleMembership;
     const { sut, userRepo } = build([m]);
     // No role change, no deactivation (re-activating / no-op patch).
-    await sut.update('org-A', 'm1', {});
+    await sut.update('org-A', 'm1', {}, 'actor-1');
     expect(userRepo.increment).not.toHaveBeenCalled();
   });
 
@@ -222,7 +222,7 @@ describe('MembershipService', () => {
       isActive: true,
     } as RoleMembership;
     const { sut } = build([m]);
-    await expect(sut.update('org-A', 'm1', { isActive: false })).rejects.toBeInstanceOf(NotFoundException);
+    await expect(sut.update('org-A', 'm1', { isActive: false }, 'actor-1')).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('delete soft-deactivates the row (org-scoped), bumps tokenVersion, and emits', async () => {
@@ -297,5 +297,154 @@ describe('MembershipService', () => {
       const { sut } = build([m]);
       await expect(sut.isMember('u1', 'org-A')).resolves.toBe(false);
     });
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SVC-SEC-002 (+ SEC-229 analysis): a PLATFORM-derived MEMBERSHIP_MANAGE holder
+// must NOT be able to grant a vault-authority role (ADMIN/OWNER) cross-org, while
+// a GENUINE org ADMIN/OWNER and all non-vault grants (MEMBER/VIEWER/OPERATOR)
+// stay UNAFFECTED. Proven both-ways below.
+// ─────────────────────────────────────────────────────────────────────────────
+describe('MembershipService — SVC-SEC-002 cross-org vault-role guard', () => {
+  const ORG = 'org-A';
+
+  /** Build a Role fixture with its seeded permission grants eager-loaded. */
+  function roleWith(roleId: string, roleENUM: RoleENUM, perms: PermissionENUM[]): Role {
+    return {
+      roleId,
+      roleENUM,
+      name: String(roleENUM),
+      rolePermissions: perms.map((permissionENUM) => ({ permission: { permissionENUM } })),
+    } as unknown as Role;
+  }
+
+  // ADMIN/OWNER carry MANAGE_ORG_VAULT (a PLATFORM_EXCLUDED authority perm).
+  // MEMBER carries only the READ-ONLY VIEW_ORG_VAULT_STATUS (also PLATFORM_EXCLUDED,
+  // but deliberately seeded to MEMBER → carved out of the block set), plus FLOW_READ.
+  const adminRole = roleWith('r-admin', RoleENUM.ADMIN, [PermissionENUM.MEMBERSHIP_MANAGE, PermissionENUM.MANAGE_ORG_VAULT, PermissionENUM.VIEW_ORG_VAULT_STATUS]);
+  const ownerRole = roleWith('r-owner', RoleENUM.OWNER, [PermissionENUM.MEMBERSHIP_MANAGE, PermissionENUM.MANAGE_ORG_VAULT, PermissionENUM.VIEW_ORG_VAULT_STATUS, PermissionENUM.ORGANIZATION_DELETE]);
+  const memberRole = roleWith('r-member', RoleENUM.MEMBER, [PermissionENUM.FLOW_READ, PermissionENUM.VIEW_ORG_VAULT_STATUS]);
+  const operatorRole = roleWith('r-operator', RoleENUM.OPERATOR, [PermissionENUM.FLOW_EXECUTE]);
+  const allRoles = [adminRole, ownerRole, memberRole, operatorRole];
+
+  const users: User[] = [
+    { userId: 'p-admin', emailOrUserName: 'p@x', name: 'Platform Admin' } as User, // platform actor (self-grant target)
+    { userId: 'org-admin', emailOrUserName: 'oa@x', name: 'Org Admin' } as User, // genuine org ADMIN actor
+    { userId: 'u-target', emailOrUserName: 't@x', name: 'Target' } as User, // grantee
+    { userId: 'u-victim', emailOrUserName: 'v@x', name: 'Victim' } as User, // existing member (update target)
+  ];
+
+  // A null-org platform membership for the platform actor: it satisfies the
+  // @RequirePermissions(MEMBERSHIP_MANAGE) guard for EVERY org, but is NOT genuine
+  // org authority (organizationId is null, not ORG) — the crux of SVC-SEC-002.
+  const platformMembership = { roleMembershipId: 'pm', userId: 'p-admin', organizationId: null, roleId: 'r-padmin', isActive: true, role: roleWith('r-padmin', RoleENUM.PLATFORM_ADMIN, [PermissionENUM.MEMBERSHIP_MANAGE]) } as unknown as RoleMembership;
+  // A genuine org-scoped ADMIN membership for the org-admin actor.
+  const genuineAdminMembership = { roleMembershipId: 'gm', userId: 'org-admin', organizationId: ORG, roleId: 'r-admin', isActive: true, role: adminRole } as unknown as RoleMembership;
+  // An existing MEMBER row that update() targets.
+  const victimMembership = { roleMembershipId: 'm-victim', userId: 'u-victim', organizationId: ORG, roleId: 'r-member', isActive: true, role: memberRole } as unknown as RoleMembership;
+
+  function buildSec(memberships: RoleMembership[]) {
+    const membershipRepo = repoStub<RoleMembership>([]);
+    const membershipReadRepo = repoStub<RoleMembership>([...memberships]);
+    const orgReadRepo = repoStub<Organization>([{ organizationId: ORG, name: 'A', slug: 'a', isActive: true } as Organization]);
+    const userRepo = repoStub<User>([...users]);
+    const userReadRepo = repoStub<User>([...users]);
+    const roleReadRepo = repoStub<Role>([...allRoles]);
+    const events = { sendMessage: jest.fn(() => Promise.resolve()), emit: jest.fn(() => true) };
+    const sut = new MembershipService(asRepo(membershipRepo), asRepo(membershipReadRepo), asRepo(orgReadRepo), asRepo(userRepo), asRepo(userReadRepo), asRepo(roleReadRepo), events as unknown as KFEventEmitterV2);
+    return { sut, membershipRepo, events };
+  }
+
+  // ── OVER-BLOCK direction (must REJECT) ──────────────────────────────────────
+
+  it('create: BLOCKS a platform-derived caller self-granting org ADMIN, emits membership.grant_blocked, does not save', async () => {
+    const { sut, membershipRepo, events } = buildSec([platformMembership]);
+    await expect(sut.create(ORG, { userId: 'p-admin', roleENUM: RoleENUM.ADMIN }, 'p-admin')).rejects.toBeInstanceOf(ForbiddenException);
+    expect(membershipRepo.save).not.toHaveBeenCalled();
+    expect(events.sendMessage).toHaveBeenCalledWith(
+      'membership.grant_blocked',
+      expect.objectContaining({
+        organizationId: ORG,
+        actorUserId: 'p-admin',
+        targetUserId: 'p-admin',
+        attemptedRoleENUM: RoleENUM.ADMIN,
+        operation: 'create',
+        blockedPermissions: [PermissionENUM.MANAGE_ORG_VAULT],
+        reason: 'platform_derived_cross_org_vault_role',
+      }),
+    );
+    // The success event must NOT have fired.
+    expect(events.sendMessage).not.toHaveBeenCalledWith('membership.created', expect.anything());
+  });
+
+  it('create: BLOCKS a platform-derived caller granting org OWNER to another account', async () => {
+    const { sut, membershipRepo, events } = buildSec([platformMembership]);
+    await expect(sut.create(ORG, { userId: 'u-target', roleENUM: RoleENUM.OWNER }, 'p-admin')).rejects.toBeInstanceOf(ForbiddenException);
+    expect(membershipRepo.save).not.toHaveBeenCalled();
+    expect(events.sendMessage).toHaveBeenCalledWith('membership.grant_blocked', expect.objectContaining({ attemptedRoleENUM: RoleENUM.OWNER, targetUserId: 'u-target' }));
+  });
+
+  it('update: BLOCKS a platform-derived caller promoting a member to OWNER, does not patch', async () => {
+    const { sut, membershipRepo, events } = buildSec([platformMembership, victimMembership]);
+    await expect(sut.update(ORG, 'm-victim', { roleENUM: RoleENUM.OWNER }, 'p-admin')).rejects.toBeInstanceOf(ForbiddenException);
+    expect(membershipRepo.update).not.toHaveBeenCalled();
+    expect(events.sendMessage).toHaveBeenCalledWith('membership.grant_blocked', expect.objectContaining({ operation: 'update', attemptedRoleENUM: RoleENUM.OWNER, targetUserId: 'u-victim', roleMembershipId: 'm-victim' }));
+  });
+
+  it('a lost audit emit does NOT suppress the block (Forbidden still thrown)', async () => {
+    // Build the service with an emitter whose sendMessage rejects; the security
+    // block must still win (the emit is wrapped best-effort inside the guard).
+    const membershipRepo = repoStub<RoleMembership>([]);
+    const membershipReadRepo = repoStub<RoleMembership>([platformMembership]);
+    const orgReadRepo = repoStub<Organization>([{ organizationId: ORG, name: 'A', slug: 'a', isActive: true } as Organization]);
+    const userRepo = repoStub<User>([...users]);
+    const userReadRepo = repoStub<User>([...users]);
+    const roleReadRepo = repoStub<Role>([...allRoles]);
+    const events = { sendMessage: jest.fn(() => Promise.reject(new Error('emitter down'))), emit: jest.fn(() => true) };
+    const sut = new MembershipService(asRepo(membershipRepo), asRepo(membershipReadRepo), asRepo(orgReadRepo), asRepo(userRepo), asRepo(userReadRepo), asRepo(roleReadRepo), events as unknown as KFEventEmitterV2);
+    await expect(sut.create(ORG, { userId: 'p-admin', roleENUM: RoleENUM.ADMIN }, 'p-admin')).rejects.toBeInstanceOf(ForbiddenException);
+    expect(membershipRepo.save).not.toHaveBeenCalled();
+  });
+
+  // ── UNDER-BLOCK direction (must ALLOW — no over-blocking) ────────────────────
+
+  it('create: a GENUINE org ADMIN can still add an ADMIN teammate (not over-blocked)', async () => {
+    const { sut, membershipRepo, events } = buildSec([genuineAdminMembership]);
+    const saved = await sut.create(ORG, { userId: 'u-target', roleENUM: RoleENUM.ADMIN }, 'org-admin');
+    expect(saved.userId).toBe('u-target');
+    expect(membershipRepo.save).toHaveBeenCalledTimes(1);
+    expect(events.sendMessage).toHaveBeenCalledWith('membership.created', expect.objectContaining({ userId: 'u-target', organizationId: ORG }));
+    expect(events.sendMessage).not.toHaveBeenCalledWith('membership.grant_blocked', expect.anything());
+  });
+
+  it('create: a platform-derived caller can still grant MEMBER (read-only VIEW_ORG_VAULT_STATUS does NOT over-block)', async () => {
+    const { sut, membershipRepo, events } = buildSec([platformMembership]);
+    const saved = await sut.create(ORG, { userId: 'u-target', roleENUM: RoleENUM.MEMBER }, 'p-admin');
+    expect(saved.roleId).toBe('r-member');
+    expect(membershipRepo.save).toHaveBeenCalledTimes(1);
+    expect(events.sendMessage).not.toHaveBeenCalledWith('membership.grant_blocked', expect.anything());
+  });
+
+  it('create: a platform-derived caller can still grant OPERATOR (no excluded perm)', async () => {
+    const { sut, membershipRepo, events } = buildSec([platformMembership]);
+    await sut.create(ORG, { userId: 'u-target', roleENUM: RoleENUM.OPERATOR }, 'p-admin');
+    expect(membershipRepo.save).toHaveBeenCalledTimes(1);
+    expect(events.sendMessage).not.toHaveBeenCalledWith('membership.grant_blocked', expect.anything());
+  });
+
+  it('update: a GENUINE org ADMIN can still change a member to ADMIN (not over-blocked)', async () => {
+    const { sut, membershipRepo, events } = buildSec([genuineAdminMembership, victimMembership]);
+    await sut.update(ORG, 'm-victim', { roleENUM: RoleENUM.ADMIN }, 'org-admin');
+    expect(membershipRepo.update).toHaveBeenCalled();
+    expect(events.sendMessage).toHaveBeenCalledWith('membership.updated', expect.objectContaining({ roleMembershipId: 'm-victim' }));
+    expect(events.sendMessage).not.toHaveBeenCalledWith('membership.grant_blocked', expect.anything());
+  });
+
+  it('update: a platform-derived caller can still set a MEMBER role (not over-blocked)', async () => {
+    const { sut, membershipRepo, events } = buildSec([platformMembership, victimMembership]);
+    await sut.update(ORG, 'm-victim', { roleENUM: RoleENUM.MEMBER }, 'p-admin');
+    expect(membershipRepo.update).toHaveBeenCalled();
+    expect(events.sendMessage).not.toHaveBeenCalledWith('membership.grant_blocked', expect.anything());
   });
 });

@@ -1,10 +1,48 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { CreateMembershipDTO, Organization, Role, RoleENUM, RoleMembership, UpdateMembershipDTO, User } from '@kineticflux/shared-dto';
+import { CreateMembershipDTO, Organization, PermissionENUM, Role, RoleENUM, RoleMembership, UpdateMembershipDTO, User } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { PLATFORM_EXCLUDED_PERMISSIONS } from '../../auth/services/platformExcludedPermissions.js';
 
 const PLATFORM_ROLES: ReadonlySet<RoleENUM> = new Set([RoleENUM.PLATFORM_ADMIN, RoleENUM.SUPER_ADMIN]);
+
+/**
+ * SVC-SEC-002 — vault crypto-AUTHORITY permissions that a caller whose
+ * MEMBERSHIP_MANAGE is PLATFORM-derived (a null-org membership that the
+ * permission-evaluator applies to EVERY org) must never confer on anyone,
+ * cross-org, through a role grant.
+ *
+ * Derived from the single source of truth `PLATFORM_EXCLUDED_PERMISSIONS`
+ * (auth/services/platformExcludedPermissions.ts) MINUS the read-only
+ * `VIEW_ORG_VAULT_STATUS`, which the RBAC seed deliberately grants to the
+ * baseline MEMBER role (rbacSeed GRANT_MATRIX line 314). Gating teammate
+ * assignment on a read-only status permission would over-block ordinary
+ * MEMBER/VIEWER/OPERATOR grants — the escalation SVC-SEC-002 closes is the
+ * acquisition of MANAGE_ORG_VAULT (full key-management authority), not vault
+ * status visibility. Any NEW crypto-AUTHORITY permission added to
+ * PLATFORM_EXCLUDED_PERMISSIONS automatically joins this block set (only the one
+ * documented read-only carve-out is excluded), so the guard stays in lockstep
+ * with the vault-isolation invariant rather than hardcoding {ADMIN, OWNER}.
+ * See docs/superpowers/specs/2026-05-08-vault-per-org-cryptographic-isolation-design.md §11.4.
+ */
+const PLATFORM_DERIVED_FORBIDDEN_PERMISSIONS: ReadonlySet<PermissionENUM> = new Set([...PLATFORM_EXCLUDED_PERMISSIONS].filter((p) => p !== PermissionENUM.VIEW_ORG_VAULT_STATUS));
+
+/**
+ * The set of `PermissionENUM`s a role's seeded grants confer, read from the
+ * eager-loaded `role.rolePermissions[].permission` relation. Pure — derives the
+ * role→permission intersection from the DB seed output (the true source of
+ * truth) rather than a hardcoded role literal, so it tracks any future role or
+ * grant change.
+ */
+function rolePermissionEnums(role: Role | null | undefined): Set<PermissionENUM> {
+  const out = new Set<PermissionENUM>();
+  for (const rp of role?.rolePermissions ?? []) {
+    const pe = rp?.permission?.permissionENUM;
+    if (pe) out.add(pe);
+  }
+  return out;
+}
 
 /**
  * Org-membership row shape returned by `GET /organizations/:orgId/memberships`.
@@ -107,8 +145,16 @@ export class MembershipService {
 
     const role = await this.roleReadRepo.findOne({
       where: { roleENUM: dto.roleENUM },
+      // Eager-load the role's seeded grants so the SVC-SEC-002 guard can decide
+      // whether this role confers vault crypto-authority.
+      relations: { rolePermissions: { permission: true } },
     });
     if (!role) throw new NotFoundException(`Role ${dto.roleENUM} not seeded.`);
+
+    // SVC-SEC-002: a PLATFORM-derived MEMBERSHIP_MANAGE holder may not grant a
+    // vault-authority role cross-org (throws Forbidden + audits). No-op for
+    // MEMBER/VIEWER/OPERATOR and for genuine org ADMIN/OWNER of this org.
+    await this.assertMayGrantPrivilegedRole(organizationId, actorUserId, role, dto.userId, 'create', null);
 
     const dup = await this.membershipReadRepo.findOne({
       where: { userId: dto.userId, organizationId, isActive: true },
@@ -138,7 +184,7 @@ export class MembershipService {
     return saved;
   }
 
-  async update(organizationId: string, roleMembershipId: string, dto: UpdateMembershipDTO): Promise<RoleMembership> {
+  async update(organizationId: string, roleMembershipId: string, dto: UpdateMembershipDTO, actorUserId: string): Promise<RoleMembership> {
     // PATTERN-ORGSCOPE: org-scope the lookup directly (predicate in the WHERE,
     // not a post-fetch code check) so a bare-PK match can't surface another
     // org's row.
@@ -157,8 +203,13 @@ export class MembershipService {
       }
       const role = await this.roleReadRepo.findOne({
         where: { roleENUM: dto.roleENUM },
+        // Eager-load grants for the SVC-SEC-002 guard (see create()).
+        relations: { rolePermissions: { permission: true } },
       });
       if (!role) throw new NotFoundException(`Role ${dto.roleENUM} not seeded.`);
+      // SVC-SEC-002: same platform-derived cross-org vault-role block as create().
+      // The membership's `userId` is the grantee whose role is being changed.
+      await this.assertMayGrantPrivilegedRole(organizationId, actorUserId, role, m.userId, 'update', roleMembershipId);
       patch.roleId = role.roleId;
       roleChanged = role.roleId !== m.roleId;
     }
@@ -197,6 +248,81 @@ export class MembershipService {
       isActive: refreshed.isActive,
     });
     return refreshed;
+  }
+
+  /**
+   * SVC-SEC-002 privilege-escalation guard.
+   *
+   * A null-org (platform) membership satisfies `@RequirePermissions(MEMBERSHIP_MANAGE)`
+   * for EVERY org (permission-evaluator: `entry.organizationId === null` applies
+   * everywhere), so a PLATFORM_ADMIN/SUPER_ADMIN — both deliberately excluded
+   * from MANAGE_ORG_VAULT (PLATFORM_EXCLUDED_PERMISSIONS) — reaches this service
+   * for any org. Without this guard they could self-grant (or grant a colluding
+   * account) org ADMIN/OWNER cross-org and materialise a REAL org-scoped
+   * MANAGE_ORG_VAULT grant that the evaluator's wildcard-exempt filter does NOT
+   * strip (it only suppresses the SUPER_ADMIN wildcard short-circuit), defeating
+   * the vault cryptographic-isolation exclusion. A materialised self-granted org
+   * ADMIN is indistinguishable from a legitimately-granted one, so the block can
+   * ONLY live at the membership layer.
+   *
+   * Decision:
+   *  - The target role confers NO vault authority (MEMBER/VIEWER/OPERATOR) → allow.
+   *  - The caller holds GENUINE org-scoped MEMBERSHIP_MANAGE of THIS org (a real
+   *    ADMIN/OWNER adding a teammate) → allow — their authority is org-scoped, not
+   *    platform-derived.
+   *  - Otherwise (authority is platform-derived only) → REJECT loudly with a
+   *    Forbidden (never a silent no-op) and emit a privileged-security audit row.
+   */
+  private async assertMayGrantPrivilegedRole(organizationId: string, actorUserId: string, role: Role, targetUserId: string, operation: 'create' | 'update', roleMembershipId: string | null): Promise<void> {
+    const conferredForbidden = [...rolePermissionEnums(role)].filter((p) => PLATFORM_DERIVED_FORBIDDEN_PERMISSIONS.has(p));
+    if (conferredForbidden.length === 0) return; // non-vault role — always assignable.
+
+    if (await this.hasGenuineOrgScopedMembershipManage(actorUserId, organizationId)) return; // real org ADMIN/OWNER.
+
+    // Platform-derived caller attempting a cross-org vault-authority grant.
+    await this.emitGrantBlocked(organizationId, actorUserId, targetUserId, role.roleENUM ?? null, operation, conferredForbidden, roleMembershipId);
+    throw new ForbiddenException(
+      `Role ${role.roleENUM ?? role.roleId} confers organization vault-key authority (${conferredForbidden.join(', ')}) and cannot be granted by a platform-derived membership manager in another organization (SVC-SEC-002). ` +
+        `Platform operators must use time-boxed, audited PLATFORM_IMPERSONATE for cross-org work.`,
+    );
+  }
+
+  /**
+   * True when `userId` holds an ACTIVE, ORG-SCOPED (non-null organizationId ===
+   * this org) membership whose role's seeded grants include MEMBERSHIP_MANAGE —
+   * i.e. a genuine org ADMIN/OWNER of this org. A null-org platform membership is
+   * excluded by the `organizationId` predicate, so platform-derived authority is
+   * NOT treated as genuine org authority (the whole point of SVC-SEC-002).
+   */
+  private async hasGenuineOrgScopedMembershipManage(userId: string, organizationId: string): Promise<boolean> {
+    const memberships = await this.membershipReadRepo.find({
+      where: { userId, organizationId, isActive: true },
+      relations: { role: { rolePermissions: { permission: true } } },
+    });
+    return memberships.some((m) => rolePermissionEnums(m.role).has(PermissionENUM.MEMBERSHIP_MANAGE));
+  }
+
+  /**
+   * Emit the `membership.grant_blocked` privileged-security event so
+   * MutationAuditConsumer writes a PlatformAuditLog row (WS-4a audit shape).
+   * Best-effort: an audit failure must never suppress the Forbidden block.
+   */
+  private async emitGrantBlocked(organizationId: string, actorUserId: string, targetUserId: string, attemptedRoleENUM: RoleENUM | null, operation: 'create' | 'update', blockedPermissions: PermissionENUM[], roleMembershipId: string | null): Promise<void> {
+    try {
+      await this.events.sendMessage('membership.grant_blocked', {
+        organizationId,
+        actorUserId,
+        targetUserId,
+        attemptedRoleENUM,
+        operation,
+        blockedPermissions,
+        roleMembershipId,
+        reason: 'platform_derived_cross_org_vault_role',
+      });
+    } catch {
+      // Swallow — the ForbiddenException is the security-critical outcome; a lost
+      // audit row must not turn the block into a throw-before-emit no-op.
+    }
   }
 
   async delete(organizationId: string, roleMembershipId: string): Promise<void> {

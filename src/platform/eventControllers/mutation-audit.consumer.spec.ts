@@ -806,6 +806,28 @@ describe('MutationAuditConsumer', () => {
       expect(uprow.actorUserId).toBe(GRANTER);
       expect(uprow.metadata).toMatchObject({ isAccountActive: false });
     });
+
+    // SVC-SEC-002: the blocked cross-org vault-role grant is a privileged security event.
+    it('membership.grant_blocked records the attacker as actor, org + grantee as target, blocked perms in metadata', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onMembershipGrantBlocked({
+        organizationId: ORG_A,
+        actorUserId: GRANTER,
+        targetUserId: GRANTEE,
+        attemptedRoleENUM: 'ADMIN',
+        operation: 'create',
+        blockedPermissions: ['MANAGE_ORG_VAULT'],
+        reason: 'platform_derived_cross_org_vault_role',
+        roleMembershipId: null,
+      });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('membership.grant_blocked');
+      expect(row.actorUserId).toBe(GRANTER);
+      expect(row.targetOrgId).toBe(ORG_A);
+      expect(row.targetResourceType).toBe('role_membership');
+      expect(row.targetResourceId).toBe(GRANTEE);
+      expect(row.metadata).toMatchObject({ attemptedRoleENUM: 'ADMIN', operation: 'create', blockedPermissions: ['MANAGE_ORG_VAULT'], reason: 'platform_derived_cross_org_vault_role' });
+    });
   });
 
   describe('SVC-SEC-134 org / flow / tier / agent handlers', () => {

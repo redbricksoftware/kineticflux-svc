@@ -1029,6 +1029,36 @@ export class MutationAuditConsumer {
     });
   }
 
+  // ─── membership.grant_blocked (SVC-SEC-002 — blocked cross-org vault-role grant) ─
+
+  /**
+   * A platform-derived MEMBERSHIP_MANAGE holder was refused a cross-org grant of
+   * a vault-authority role (org ADMIN/OWNER). This is a privileged SECURITY event
+   * — record who attempted it, in which org, and which role/permissions were
+   * blocked. `targetUserId` is the intended grantee (often the attacker's own
+   * userId in a self-grant). Ordinary membership.created/updated/deleted stay in
+   * the drift-gate skip allowlist; the BLOCKED attempt is audited here.
+   */
+  @OnEvent('membership.grant_blocked')
+  async onMembershipGrantBlocked(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'membership.grant_blocked',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'role_membership',
+      targetResourceId: asStringOrNull(p['targetUserId']),
+      metadata: {
+        attemptedRoleENUM: p['attemptedRoleENUM'] ?? null,
+        operation: p['operation'] ?? null,
+        blockedPermissions: p['blockedPermissions'] ?? null,
+        reason: p['reason'] ?? null,
+        roleMembershipId: p['roleMembershipId'] ?? null,
+      },
+    });
+  }
+
   // ─── user.platform_role.* (SVC-SEC-134 — highest-privilege grants) ───────────
 
   @OnEvent('user.platform_role.granted')
