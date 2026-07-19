@@ -1,5 +1,7 @@
 export * from './add-node.tool.js';
 export * from './add-edge.tool.js';
+export * from './remove-node.tool.js';
+export * from './remove-edge.tool.js';
 export * from './set-field-value.tool.js';
 export * from './set-error-policy.tool.js';
 export * from './apply-template.tool.js';

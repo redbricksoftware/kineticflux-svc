@@ -371,6 +371,12 @@ describe('buildSystemPrompt — mid-build revisions honor the latest intent (F4,
     expect(p).toMatch(/reflect their LATEST instruction, not the union of everything they've said/i);
     expect(p).toMatch(/remove — or fully rewire — the node\/edges it supersedes/i);
   });
+
+  it('instructs calling remove_node on the obsolete vertex for step-replacement revisions, and forbids narrating an un-run removal (forensics finding B)', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toMatch(/call remove_node on the obsolete vertex/i);
+    expect(p).toMatch(/NEVER narrate a removal/i);
+  });
 });
 
 describe('buildSystemPrompt — clarifying questions require request_user_input, not chat prose (F5, assist-eval baseline 2026-07-16)', () => {
