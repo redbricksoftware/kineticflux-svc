@@ -59,8 +59,11 @@ const ENTITIES = [PlatformHealthTransition, RoleMembership];
     {
       // svc-probe Redis client — uses ConfigService to fail at boot if REDIS_URL
       // is absent, rather than silently connecting to localhost:6379.
+      // commandTimeout: PROBE-EXCLUSIVE client (redisSvc.probe ping only), so
+      // bounding offline-queued commands here can't affect the request path.
+      // See healthRedis.provider for the ioredis-source rationale (SVC-BUG-228).
       provide: REDIS_SVC_PROBE_TOKEN,
-      useFactory: (config: ConfigService) => new Redis(config.getOrThrow<string>('REDIS_URL'), { maxRetriesPerRequest: null, lazyConnect: false }),
+      useFactory: (config: ConfigService) => new Redis(config.getOrThrow<string>('REDIS_URL'), { maxRetriesPerRequest: null, lazyConnect: false, commandTimeout: 3_000 }),
       inject: [ConfigService],
     },
     {
