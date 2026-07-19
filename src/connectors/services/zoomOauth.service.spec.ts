@@ -49,7 +49,8 @@ function build() {
   };
 
   const secretRefService = {
-    create: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id', name: `Zoom OAuth — ${ZOOM_USER_ID}` }),
+    // OAuth callbacks route the secret through reissueActive (SVC-BUG-244), not create.
+    reissueActive: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id', name: `Zoom OAuth — ${ZOOM_USER_ID}` }),
   };
 
   const events = {
@@ -248,7 +249,7 @@ describe('ZoomOauthService', () => {
 
       const result = await svc.completeCallback('code', validState);
       expect(result).toHaveProperty('connectorInstanceId');
-      expect(secretRefService.create).toHaveBeenCalledWith(
+      expect(secretRefService.reissueActive).toHaveBeenCalledWith(
         ORG,
         expect.objectContaining({
           value: JSON.stringify({ accessToken: 'at', refreshToken: 'rt' }),

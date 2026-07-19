@@ -48,7 +48,8 @@ function build() {
   };
 
   const secretRefService = {
-    create: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id', name: `Zendesk OAuth — ${SUBDOMAIN}` }),
+    // OAuth callbacks route the secret through reissueActive (SVC-BUG-244), not create.
+    reissueActive: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id', name: `Zendesk OAuth — ${SUBDOMAIN}` }),
   };
 
   const events = {
@@ -281,7 +282,7 @@ describe('ZendeskOauthService', () => {
 
       const kindMatcher: unknown = expect.stringContaining('GENERIC');
       const nameMatcher: unknown = expect.stringContaining('Zendesk OAuth —');
-      expect(secretRefService.create).toHaveBeenCalledWith(
+      expect(secretRefService.reissueActive).toHaveBeenCalledWith(
         ORG,
         expect.objectContaining({
           kind: kindMatcher,
@@ -312,6 +313,29 @@ describe('ZendeskOauthService', () => {
       expect(result.subdomain).toBe(SUBDOMAIN);
     });
 
+    it('reconnect (existing instance): routes secret through reissueActive + updates the instance in place (no 500) — SVC-BUG-244', async () => {
+      const { svc, secretRefService, instanceWrite, events } = build();
+      // Simulate a prior connect: an instance already exists for (org, subdomain).
+      instanceWrite.findOne.mockResolvedValue({ connectorInstanceId: 'existing-instance-id', secretRefId: 'old-secret-id', name: `Zendesk — ${SUBDOMAIN}` } as unknown as ConnectorInstance);
+      jest.spyOn(global, 'fetch').mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ access_token: 'zat-reconnect-token', scope: 'read write' }),
+      } as Response);
+
+      const url = new URL(svc.buildAuthorizeUrl(ORG, USER, SUBDOMAIN));
+      const state = url.searchParams.get('state')!;
+      const result = await svc.completeCallback('auth-code', state);
+
+      // Secret rotated atomically via reissueActive (retires the prior active ref).
+      expect(secretRefService.reissueActive).toHaveBeenCalledTimes(1);
+      // Instance UPDATED in place — never a second INSERT that would collide on
+      // UQ_connector_instances_org_name.
+      expect(instanceWrite.create).not.toHaveBeenCalled();
+      expect(events.emit).toHaveBeenCalledWith('connector_instance.updated', expect.objectContaining({ source: 'zendesk-oauth' }));
+      expect(result.connectorInstanceId).toBe('existing-instance-id');
+    });
+
     it('throws ZENDESK_OAUTH_EXCHANGE_FAILED when Zendesk returns { error }', async () => {
       const { svc, secretRefService, instanceWrite } = build();
       jest.spyOn(global, 'fetch').mockResolvedValue({
@@ -323,7 +347,7 @@ describe('ZendeskOauthService', () => {
       const url = new URL(svc.buildAuthorizeUrl(ORG, USER, SUBDOMAIN));
       const state = url.searchParams.get('state')!;
       await expect(svc.completeCallback('bad-code', state)).rejects.toMatchObject({ response: { code: 'ZENDESK_OAUTH_EXCHANGE_FAILED' } });
-      expect(secretRefService.create).not.toHaveBeenCalled();
+      expect(secretRefService.reissueActive).not.toHaveBeenCalled();
       expect(instanceWrite.save).not.toHaveBeenCalled();
     });
 

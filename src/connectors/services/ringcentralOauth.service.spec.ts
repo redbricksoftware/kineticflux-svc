@@ -46,7 +46,8 @@ function build() {
   } as unknown as Repository<ConnectorInstance>;
 
   const secretRefService = {
-    create: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id' }),
+    // OAuth callbacks route the secret through reissueActive (SVC-BUG-244), not create.
+    reissueActive: jest.fn().mockResolvedValue({ secretRefId: 'new-secret-id' }),
   } as unknown as SecretRefService;
 
   const events = {
