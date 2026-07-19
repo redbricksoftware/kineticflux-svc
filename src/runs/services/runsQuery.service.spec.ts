@@ -1,16 +1,20 @@
 import { NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { Flow, FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
+import { Flow, FlowRun, FlowRunKindENUM, FlowVersion, RunStatusENUM } from '@kineticflux/shared-dto';
 import { Repository, SelectQueryBuilder } from 'typeorm';
 import { RunsQueryService } from './runsQuery.service.js';
 
 describe('RunsQueryService', () => {
   let service: RunsQueryService;
   let runsReadRepo: jest.Mocked<Pick<Repository<FlowRun>, 'findOne' | 'createQueryBuilder'>>;
+  let flowReadRepo: jest.Mocked<Pick<Repository<Flow>, 'findOne'>>;
+  let flowVersionReadRepo: jest.Mocked<Pick<Repository<FlowVersion>, 'findOne'>>;
 
   beforeEach(async () => {
     runsReadRepo = { findOne: jest.fn(), createQueryBuilder: jest.fn() };
+    flowReadRepo = { findOne: jest.fn() };
+    flowVersionReadRepo = { findOne: jest.fn() };
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       providers: [
@@ -18,6 +22,14 @@ describe('RunsQueryService', () => {
         {
           provide: getRepositoryToken(FlowRun, 'read'),
           useValue: runsReadRepo,
+        },
+        {
+          provide: getRepositoryToken(Flow, 'read'),
+          useValue: flowReadRepo,
+        },
+        {
+          provide: getRepositoryToken(FlowVersion, 'read'),
+          useValue: flowVersionReadRepo,
         },
       ],
     }).compile();
@@ -83,6 +95,152 @@ describe('RunsQueryService', () => {
     expect(out.flowVersionNumber).toBeUndefined();
   });
 
+  describe('get() rerunOptions preflight (spec D7)', () => {
+    // Callable-flow-shaped snapshot so findFlowInputTriggerVertexId resolves the
+    // trigger vertex id and hasStoredInputs can tell the vertex-keyed wrapper
+    // apart from an unrelated single-key payload.
+    function makeRow(overrides: Partial<FlowRun> = {}): FlowRun {
+      return {
+        flowRunId: 'fr-1',
+        flowId: 'flow-1',
+        status: RunStatusENUM.SUCCEEDED,
+        kind: FlowRunKindENUM.FULL,
+        flowVersionId: 'fv-1',
+        inputs: { trig: { a: 1 } },
+        flowSnapshot: { nodes: [{ id: 'trig', data: { componentId: 'generic.flow_input_trigger' } }], edges: [] },
+        flowVersion: null,
+        ...overrides,
+      } as unknown as FlowRun;
+    }
+
+    function mockFlow(overrides: { publishedVersionId?: string | null; deletedDate?: Date | null } = {}) {
+      flowReadRepo.findOne.mockResolvedValueOnce({
+        flowId: 'flow-1',
+        // 'in' check (not ??) so an explicit publishedVersionId: null override isn't
+        // clobbered back to the 'fv-1' default by nullish coalescing.
+        publishedVersionId: 'publishedVersionId' in overrides ? overrides.publishedVersionId : 'fv-1',
+        standardFields: { deletedDate: overrides.deletedDate ?? null },
+      } as unknown as Flow);
+    }
+
+    function mockVersion(flowVersionId: string, flowInterface: unknown = null) {
+      flowVersionReadRepo.findOne.mockResolvedValueOnce({ flowVersionId, flowInterface } as unknown as FlowVersion);
+    }
+
+    it('SUCCEEDED FULL run, flow live+published, versions match → full rerunnable options', async () => {
+      const qb = makeGetQb(makeRow());
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
+      mockFlow({ publishedVersionId: 'fv-1' });
+      mockVersion('fv-1', { callable: true, inputs: [], outputs: [], hash: 'h' });
+
+      const out = await service.get('org-1', 'fr-1');
+
+      expect(out.rerunOptions).toEqual({
+        rerunnable: true,
+        hasOriginalInputs: true,
+        flowRequiresInput: false,
+        versionDiffers: false,
+        flowDeleted: false,
+        flowPublished: true,
+      });
+    });
+
+    it('RUNNING run → rerunnable false', async () => {
+      const qb = makeGetQb(makeRow({ status: RunStatusENUM.RUNNING }));
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
+      mockFlow();
+      mockVersion('fv-1');
+
+      const out = await service.get('org-1', 'fr-1');
+      expect(out.rerunOptions?.rerunnable).toBe(false);
+    });
+
+    it('PARTIAL run → rerunnable false', async () => {
+      const qb = makeGetQb(makeRow({ kind: FlowRunKindENUM.PARTIAL }));
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
+      mockFlow();
+      mockVersion('fv-1');
+
+      const out = await service.get('org-1', 'fr-1');
+      expect(out.rerunOptions?.rerunnable).toBe(false);
+    });
+
+    it('flow soft-deleted → rerunnable false, flowDeleted true', async () => {
+      const qb = makeGetQb(makeRow());
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
+      mockFlow({ deletedDate: new Date('2026-01-01T00:00:00.000Z') });
+      mockVersion('fv-1');
+
+      const out = await service.get('org-1', 'fr-1');
+      expect(out.rerunOptions?.rerunnable).toBe(false);
+      expect(out.rerunOptions?.flowDeleted).toBe(true);
+    });
+
+    it('flow row absent from the (withDeleted) lookup → flowDeleted true', async () => {
+      const qb = makeGetQb(makeRow());
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
+      flowReadRepo.findOne.mockResolvedValueOnce(null);
+
+      const out = await service.get('org-1', 'fr-1');
+      expect(out.rerunOptions?.flowDeleted).toBe(true);
+      expect(out.rerunOptions?.rerunnable).toBe(false);
+    });
+
+    it('flowVersionId !== publishedVersionId → versionDiffers true', async () => {
+      const qb = makeGetQb(makeRow({ flowVersionId: 'fv-old' }));
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
+      mockFlow({ publishedVersionId: 'fv-new' });
+      mockVersion('fv-new');
+
+      const out = await service.get('org-1', 'fr-1');
+      expect(out.rerunOptions?.versionDiffers).toBe(true);
+    });
+
+    it('publishedVersionId null → flowPublished false, versionDiffers true', async () => {
+      const qb = makeGetQb(makeRow());
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
+      mockFlow({ publishedVersionId: null });
+      mockVersion('fv-1');
+
+      const out = await service.get('org-1', 'fr-1');
+      expect(out.rerunOptions?.flowPublished).toBe(false);
+      expect(out.rerunOptions?.versionDiffers).toBe(true);
+    });
+
+    it('unpublished flow: flowRequiresInput reflects the ORIGINAL version interface (only runnable mode is versionMode=ORIGINAL)', async () => {
+      const qb = makeGetQb(makeRow({ flowVersionId: 'fv-orig' }));
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
+      mockFlow({ publishedVersionId: null });
+      mockVersion('fv-orig', { callable: true, inputs: [{ name: 'x', type: 'STRING', required: true }], outputs: [], hash: 'h' });
+
+      const out = await service.get('org-1', 'fr-1');
+
+      expect(flowVersionReadRepo.findOne).toHaveBeenCalledWith({ where: { flowVersionId: 'fv-orig', organizationId: 'org-1' }, select: { flowVersionId: true, flowInterface: true } });
+      expect(out.rerunOptions?.flowPublished).toBe(false);
+      expect(out.rerunOptions?.flowRequiresInput).toBe(true);
+    });
+
+    it('unpublished flow with no original flowVersionId → flowRequiresInput false (no interface to consult)', async () => {
+      const qb = makeGetQb(makeRow({ flowVersionId: null }));
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
+      mockFlow({ publishedVersionId: null });
+
+      const out = await service.get('org-1', 'fr-1');
+      expect(flowVersionReadRepo.findOne).not.toHaveBeenCalled();
+      expect(out.rerunOptions?.flowRequiresInput).toBe(false);
+    });
+
+    it('no stored inputs → hasOriginalInputs false', async () => {
+      const qb = makeGetQb(makeRow({ inputs: {} }));
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
+      mockFlow();
+      mockVersion('fv-1');
+
+      const out = await service.get('org-1', 'fr-1');
+      expect(out.rerunOptions?.hasOriginalInputs).toBe(false);
+    });
+  });
+
   // Precisely-typed query-builder mock so `.mock.calls` is type-safe without
   // casts. The chainable methods return `this` (the mock); the bag is cast to
   // SelectQueryBuilder at the createQueryBuilder seam by each caller.
@@ -145,6 +303,8 @@ describe('RunsQueryService', () => {
     for (const heavy of ['run.inputs', 'run.flowSnapshot', 'run.result', 'run.vertexConfigHashes', 'run.seedOutputs', 'run.error']) {
       expect(projected).not.toContain(heavy);
     }
+    // rootFlowRunId is needed for the chainCount grouping (spec D4).
+    expect(projected).toContain('run.rootFlowRunId');
   });
 
   it('list() defaults limit to 50 when omitted', async () => {
@@ -166,6 +326,63 @@ describe('RunsQueryService', () => {
     });
     const calls = (qb.andWhere as jest.Mock).mock.calls.map((c: unknown[]) => c[0]);
     expect(calls).not.toContain('run.attempt >= run.maxRetries');
+  });
+
+  describe('list() chainCount (spec D4)', () => {
+    // Separate mock shape from ListQbMock — the chainCount grouped query uses
+    // select/addSelect/where/andWhere/groupBy/getRawMany, not the paginated
+    // select/andWhere/orderBy/take/skip/getMany shape of the main list query.
+    type ChainCountQbMock = {
+      select: jest.Mock<unknown, [string, string?]>;
+      addSelect: jest.Mock<unknown, [string, string?]>;
+      where: jest.Mock<unknown, [string, Record<string, unknown>?]>;
+      andWhere: jest.Mock<unknown, [string, Record<string, unknown>?]>;
+      groupBy: jest.Mock<unknown, [string]>;
+      getRawMany: jest.Mock<Promise<{ root: string; n: string }[]>, []>;
+    };
+    function makeChainCountQb(rawRows: { root: string; n: string }[]): ChainCountQbMock {
+      return {
+        select: jest.fn<unknown, [string, string?]>().mockReturnThis(),
+        addSelect: jest.fn<unknown, [string, string?]>().mockReturnThis(),
+        where: jest.fn<unknown, [string, Record<string, unknown>?]>().mockReturnThis(),
+        andWhere: jest.fn<unknown, [string, Record<string, unknown>?]>().mockReturnThis(),
+        groupBy: jest.fn<unknown, [string]>().mockReturnThis(),
+        getRawMany: jest.fn<Promise<{ root: string; n: string }[]>, []>().mockResolvedValue(rawRows),
+      };
+    }
+
+    it('a chained pair both report the chain total; a chainless row reports 1', async () => {
+      const rowA = { flowRunId: 'A', rootFlowRunId: null } as unknown as FlowRun; // chain root
+      const rowB = { flowRunId: 'B', rootFlowRunId: 'A' } as unknown as FlowRun; // rerun of A
+      const rowC = { flowRunId: 'C', rootFlowRunId: null } as unknown as FlowRun; // chainless
+
+      const listQb = makeListQb();
+      listQb.getMany.mockResolvedValueOnce([rowA, rowB, rowC]);
+      const countsQb = makeChainCountQb([
+        { root: 'A', n: '2' },
+        { root: 'C', n: '1' },
+      ]);
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(listQb as unknown as SelectQueryBuilder<FlowRun>).mockReturnValueOnce(countsQb as unknown as SelectQueryBuilder<FlowRun>);
+
+      const result = await service.list('org-1', {});
+
+      const byId = new Map(result.map((r) => [r.flowRunId, r]));
+      expect(byId.get('A')?.chainCount).toBe(2);
+      expect(byId.get('B')?.chainCount).toBe(2);
+      expect(byId.get('C')?.chainCount).toBe(1);
+      // Grouped query org-scopes and constrains to the page's distinct roots.
+      expect(countsQb.where).toHaveBeenCalledWith('run.organizationId = :orgId', { orgId: 'org-1' });
+    });
+
+    it('skips the grouped query entirely when the page is empty', async () => {
+      const listQb = makeListQb(); // getMany defaults to []
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(listQb as unknown as SelectQueryBuilder<FlowRun>);
+
+      const result = await service.list('org-1', {});
+
+      expect(result).toEqual([]);
+      expect(runsReadRepo.createQueryBuilder).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('listFlowFilterOptions', () => {

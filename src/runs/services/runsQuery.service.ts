@@ -1,15 +1,23 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Flow, FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
+import { Flow, FlowRun, FlowRunKindENUM, FlowVersion, RerunOptionsDTO, RunStatusENUM } from '@kineticflux/shared-dto';
+import type { FlowInterfaceDTO } from '@kineticflux/shared-dto/runs/flowInterface.dto';
 import { Repository } from 'typeorm';
 import { ListRunsQueryDTO } from '../dto/listRuns.dto.js';
 import { FlowFilterOptionDTO } from '../dto/flowFilterOption.dto.js';
+import { findFlowInputTriggerVertexId } from '../../flows/services/flowInterface.util.js';
+import { hasRequiredInterfaceInputs, hasStoredInputs } from './rerunGates.js';
+import { TERMINAL_STATUSES_ALL } from './runsRerun.service.js';
 
 @Injectable()
 export class RunsQueryService {
   constructor(
     @InjectRepository(FlowRun, 'read')
     private readonly runsReadRepo: Repository<FlowRun>,
+    @InjectRepository(Flow, 'read')
+    private readonly flowReadRepo: Repository<Flow>,
+    @InjectRepository(FlowVersion, 'read')
+    private readonly flowVersionReadRepo: Repository<FlowVersion>,
   ) {}
 
   async get(organizationId: string, flowRunId: string, opts?: { flowId?: string }): Promise<FlowRun> {
@@ -40,7 +48,48 @@ export class RunsQueryService {
       row.flowVersionNumber = row.flowVersion.versionNumber;
     }
 
+    row.rerunOptions = await this.computeRerunOptions(organizationId, row);
+
     return row;
+  }
+
+  /**
+   * Rerun preflight (spec 2026-07-18-rerun-ux D7) — computed at read time,
+   * never persisted. Mirrors the gates RunsRerunService enforces server-side
+   * so the UI never offers an action POST /rerun would reject.
+   */
+  private async computeRerunOptions(organizationId: string, row: FlowRun): Promise<RerunOptionsDTO> {
+    // withDeleted: true so a soft-deleted flow is still visible here — flowDeleted
+    // must read TRUE for it, not "flow not found". Mirrors the soft-delete
+    // visibility pattern used by listFlowFilterOptions/webhookIngress.
+    const flow = await this.flowReadRepo.findOne({
+      where: { flowId: row.flowId, organizationId },
+      select: { flowId: true, publishedVersionId: true, standardFields: { deletedDate: true } },
+      withDeleted: true,
+    });
+    const flowDeleted = !flow || Boolean(flow.standardFields?.deletedDate);
+    const publishedVersionId = flow?.publishedVersionId ?? null;
+    const flowPublished = Boolean(publishedVersionId);
+    const versionDiffers = row.flowVersionId !== publishedVersionId;
+
+    // spec D3: CURRENT mode only runs when the flow is published, so the
+    // published version's interface is what governs inputMode=NONE there.
+    // An unpublished flow's ONLY runnable mode is versionMode=ORIGINAL, so
+    // the run's OWN version's interface is what actually governs it instead.
+    const interfaceVersionId = flowPublished ? publishedVersionId : row.flowVersionId;
+    const version = interfaceVersionId ? await this.flowVersionReadRepo.findOne({ where: { flowVersionId: interfaceVersionId, organizationId }, select: { flowVersionId: true, flowInterface: true } }) : null;
+    const iface: FlowInterfaceDTO | null = version?.flowInterface ?? null;
+
+    const flowInputTriggerVertexId = row.flowSnapshot ? findFlowInputTriggerVertexId(row.flowSnapshot) : null;
+
+    return {
+      rerunnable: TERMINAL_STATUSES_ALL.includes(row.status) && row.kind === FlowRunKindENUM.FULL && !flowDeleted,
+      hasOriginalInputs: hasStoredInputs(row.inputs, flowInputTriggerVertexId),
+      flowRequiresInput: hasRequiredInterfaceInputs(iface),
+      versionDiffers,
+      flowDeleted,
+      flowPublished,
+    };
   }
 
   /**
@@ -55,6 +104,7 @@ export class RunsQueryService {
     'organizationId',
     'flowId',
     'parentFlowRunId',
+    'rootFlowRunId',
     'flowVersionId',
     'triggerId',
     'status',
@@ -96,7 +146,33 @@ export class RunsQueryService {
     qb.orderBy('run.enqueuedAt', 'DESC');
     qb.take(q.limit ?? 50);
     qb.skip(q.offset ?? 0);
-    return qb.getMany();
+    const rows = await qb.getMany();
+    if (rows.length === 0) return rows;
+
+    await this.attachChainCounts(organizationId, rows);
+    return rows;
+  }
+
+  /**
+   * Chain badge (spec D4) — one grouped query over the page's distinct chain
+   * roots, org-scoped, instead of N+1 per-row lookups. Mutates `rows` in place.
+   * chainCount = 1 for a run with no chain (root has no other members).
+   */
+  private async attachChainCounts(organizationId: string, rows: FlowRun[]): Promise<void> {
+    const roots = [...new Set(rows.map((r) => r.rootFlowRunId ?? r.flowRunId))];
+    const counts = await this.runsReadRepo
+      .createQueryBuilder('run')
+      .select('COALESCE(run.rootFlowRunId, run.flowRunId)', 'root')
+      .addSelect('COUNT(*)', 'n')
+      .where('run.organizationId = :orgId', { orgId: organizationId })
+      .andWhere('(run.rootFlowRunId IN (:...roots) OR run.flowRunId IN (:...roots))', { roots })
+      .groupBy('COALESCE(run.rootFlowRunId, run.flowRunId)')
+      .getRawMany<{ root: string; n: string }>();
+    const countByRoot = new Map(counts.map((c) => [c.root, Number(c.n)]));
+
+    for (const r of rows) {
+      r.chainCount = countByRoot.get(r.rootFlowRunId ?? r.flowRunId) ?? 1;
+    }
   }
 
   /**
