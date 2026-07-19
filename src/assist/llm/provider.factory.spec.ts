@@ -23,7 +23,7 @@ class FakeAgent {
     agentInstances.push(this);
   }
 }
-const undiciFetch = jest.fn(() => Promise.resolve({ ok: true } as unknown as Response));
+const undiciFetch = jest.fn((_input?: unknown, _init?: { redirect?: string; dispatcher?: unknown }) => Promise.resolve({ ok: true } as unknown as Response));
 jestEsm.unstable_mockModule('undici', () => ({ Agent: FakeAgent, fetch: undiciFetch }));
 
 // Capture the ClientOptions each SDK client is constructed with.
@@ -125,7 +125,7 @@ describe('buildLlmProvider — BYO Ollama baseUrl pinning (SVC-SEC-048)', () => 
     expect(typeof lastAnthropicOpts().fetch).toBe('function');
   });
 
-  it('the injected fetch pins egress to the validated Agent (dispatcher = pinned Agent)', async () => {
+  it('the injected fetch pins egress to the validated Agent (dispatcher = pinned Agent) and forbids redirects (SVC-SEC-048 redirect vector)', async () => {
     dns.lookup.mockResolvedValueOnce([{ address: '93.184.216.34', family: 4 }]);
     await buildLlmProvider({ provider: AssistProviderENUM.OLLAMA, credential: apiKeyCred('http://ollama.example.com:11434') });
 
@@ -136,8 +136,30 @@ describe('buildLlmProvider — BYO Ollama baseUrl pinning (SVC-SEC-048)', () => 
     // Egress went through undici's fetch with the pinned Agent as the dispatcher —
     // the SDK can never re-resolve to a different (private) IP.
     expect(undiciFetch).toHaveBeenCalledTimes(1);
-    const [, init] = undiciFetch.mock.calls[0] as unknown as [unknown, { dispatcher?: unknown }];
+    const [, init] = undiciFetch.mock.calls[0] as unknown as [unknown, { dispatcher?: unknown; redirect?: string }];
     expect(init.dispatcher).toBe(agentInstances[0]);
+    // redirect:'error' closes the redirect-vector SSRF: the pinned Agent's
+    // connect.lookup only intercepts HOSTNAMES, so undici's default redirect:'follow'
+    // would send a `302 → http://169.254.169.254/…` (IP literal in Location) straight
+    // PAST the pin. Forcing 'error' makes undici reject any 3xx instead. If this line
+    // regresses, the fix is gone.
+    expect(init.redirect).toBe('error');
+  });
+
+  it('rejects a redirecting BYO endpoint — redirect:error makes undici throw on a 3xx instead of following past the pin', async () => {
+    dns.lookup.mockResolvedValueOnce([{ address: '93.184.216.34', family: 4 }]);
+    await buildLlmProvider({ provider: AssistProviderENUM.OLLAMA, credential: apiKeyCred('http://ollama.example.com:11434') });
+    const injectedFetch = lastAnthropicOpts().fetch;
+
+    // Model a BYO server that answers 302 → http://169.254.169.254/ (metadata). This
+    // mirrors undici's real contract: with redirect:'error' it throws a TypeError on a
+    // 3xx; with the default redirect:'follow' it would FOLLOW the Location — and the
+    // hostname-only pin does NOT cover a literal-IP Location, so the follow would reach
+    // the private target. If the fix regresses, init.redirect is undefined → the
+    // else-branch resolves → this expectation FAILS.
+    undiciFetch.mockImplementationOnce((_input?: unknown, init?: { redirect?: string }) => (init?.redirect === 'error' ? Promise.reject(new TypeError('unexpected redirect')) : Promise.resolve({ ok: true } as unknown as Response)));
+
+    await expect(injectedFetch?.('http://ollama.example.com:11434/api/foo')).rejects.toBeInstanceOf(TypeError);
   });
 
   it('rejects a BYO baseUrl that resolves to a blocked IP (169.254.169.254) in a deployed env — never constructs the SDK', async () => {

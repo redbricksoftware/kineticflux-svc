@@ -37,9 +37,22 @@ function requireApiKey(cfg: ResolvedProviderConfig): Extract<LlmCredential, { ki
  * validate-once/connect-again DNS-rebinding TOCTOU (SVC-SEC-048). Uses undici's OWN
  * `fetch` (`pinnedFetch`), version-matched to the package `Agent`; `globalThis.fetch`
  * throws `UND_ERR_INVALID_ARG` with a package Agent on Node 24/25 (see fetchPinned).
+ *
+ * REDIRECT SAFETY: `redirect:'error'` is set AFTER the `...init` spread so it
+ * overrides any value the SDK passes and undici REJECTS any 3xx instead of
+ * auto-following it. This matters because the pinned `Agent`'s `connect.lookup`
+ * only intercepts HOSTNAMES — a `302 → http://169.254.169.254/…` (an IP literal in
+ * `Location`) would skip the pin in `net.connect` and connect straight to the
+ * metadata/RFC-1918 target, PAST the validation. That is the same redirect-vector
+ * SSRF that SEC-003 fixed centrally inside `fetchPinned`; calling the low-level
+ * `pinnedFetch` directly here (the SDK needs the raw streamed `Response`, so
+ * `fetchPinned`'s consume-callback shape is impractical) would reintroduce it under
+ * undici's default `redirect:'follow'`. LLM APIs (Anthropic / OpenAI-compatible /
+ * Ollama) never legitimately redirect, so rejecting every redirect is the correct
+ * minimal closure of the vector.
  */
 function pinnedEgressFetch(agent: Agent): typeof fetch {
-  return (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => pinnedFetch(input, { ...init, dispatcher: agent } as RequestInit & { dispatcher: Agent });
+  return (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => pinnedFetch(input, { ...init, dispatcher: agent, redirect: 'error' } as RequestInit & { dispatcher: Agent });
 }
 
 /**
