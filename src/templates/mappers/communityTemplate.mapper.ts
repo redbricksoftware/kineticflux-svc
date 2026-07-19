@@ -49,8 +49,14 @@ export function toCommunityTemplateRowDTO(t: Template, extras: CommunityTemplate
 
 /**
  * Detail DTO for a single LIVE community template — the row fields plus the
- * (already-blanked) graph. Spreads the SAFE row DTO (not the entity), so the
- * same whitelist/anonymity guarantees carry through.
+ * graph. Spreads the SAFE row DTO (not the entity), so the same
+ * whitelist/anonymity guarantees carry through.
+ *
+ * `t.nodes` is served verbatim here; the SECRET-blanking is the caller's
+ * responsibility. `CommunityTemplateService.getDetail` re-runs the manifest-
+ * driven serve backstop (`blankSecretFieldsForServe`) on the entity before
+ * calling this mapper, so a HISTORICAL row published while the publish-time
+ * blanker was a no-op cannot leak its stored secrets cross-org (SVC-SEC-146).
  */
 export function toCommunityTemplateDetailDTO(t: Template, extras: CommunityTemplateRowExtras): CommunityTemplateDetailDTO {
   return {

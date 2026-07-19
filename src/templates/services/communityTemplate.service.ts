@@ -19,6 +19,7 @@ import {
   TemplateStatusENUM,
 } from '@kineticflux/shared-dto';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
+import { blankSecretFieldsForServe } from '../../shared/templates/templateFieldClassifier.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TEMPLATE_ARCHIVED, TEMPLATE_COMMUNITY_PUBLISHED, type CommunityTemplatePublishedPayload } from '../events/template.events.js';
 import { toCommunityTemplateDetailDTO, toCommunityTemplateRowDTO } from '../mappers/communityTemplate.mapper.js';
@@ -350,6 +351,15 @@ export class CommunityTemplateService {
       throw new NotFoundException(`Community template ${templateId} not found`);
     }
     const r = raw[0];
+
+    // SVC-SEC-146 serve backstop: the mapper serves `t.nodes` verbatim, and its
+    // "already-blanked" premise only holds for rows published AFTER the publish
+    // blanker was fixed. A COMMUNITY row published while the blanker was a no-op
+    // still carries secrets at rest, so re-blank the server-authoritative fields
+    // (SECRET/SECRET_FILE/CONNECTOR_INSTANCE + content heuristic) here, at the
+    // cross-org serialization boundary, before mapping. Idempotent for post-fix
+    // rows; the only line of defense for historical ones (no DB migration).
+    t.nodes = blankSecretFieldsForServe(t.nodes ?? [], this.manifestById);
 
     return toCommunityTemplateDetailDTO(t, {
       thumbsUpCount: Number(r.thumbsUpCount ?? 0),

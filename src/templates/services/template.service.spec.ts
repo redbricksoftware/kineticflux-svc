@@ -435,6 +435,21 @@ describe('TemplateService', () => {
       expect(result.templateId).toBe(TPL_ID);
     });
 
+    it('SVC-SEC-146 serve backstop: blanks a secret-shaped plaintext field on a HISTORICAL row before returning it', async () => {
+      // Manifest-free (real ALL_MANIFESTS): a secret pasted into a plain field is
+      // caught by the content heuristic, proving the serve backstop is wired.
+      const historical = makeTemplate({
+        scope: TemplateScopeENUM.PLATFORM,
+        nodes: [{ id: 'n1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'x.y', notes: 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789', label: 'keep' } }] as never,
+      });
+      templateRead.findOne.mockResolvedValue(historical);
+
+      const result = await service.get(TPL_ID, makeCaller());
+      const data = (result.nodes[0].data ?? {}) as Record<string, unknown>;
+      expect(data.notes).toBeUndefined(); // secret-shaped plaintext stripped
+      expect(data.label).toBe('keep');
+    });
+
     it('throws NotFoundException when template not found', async () => {
       templateRead.findOne.mockResolvedValue(null);
       await expect(service.get('missing', makeCaller())).rejects.toBeInstanceOf(NotFoundException);
@@ -1314,6 +1329,22 @@ describe('TemplateService', () => {
 
       const result = await service.applyTo(ORG_A, 'tpl-org-1');
       expect(result.vertices).toEqual([{ id: 'n2' }]);
+    });
+
+    it('applyTo: SVC-SEC-146 serve backstop — blanks a secret-shaped plaintext field before splicing a HISTORICAL PLATFORM template into a flow', async () => {
+      const historical = makeTemplate({
+        templateId: 'tpl-platform-2',
+        scope: TemplateScopeENUM.PLATFORM,
+        organizationId: null,
+        nodes: [{ id: 'n1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'x.y', notes: 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789', label: 'keep' } }] as never,
+        edges: [] as never,
+      });
+      templateRead.findOne.mockResolvedValue(historical);
+
+      const result = await service.applyTo(ORG_A, 'tpl-platform-2');
+      const data = (result.vertices[0] as { data?: Record<string, unknown> }).data ?? {};
+      expect(data.notes).toBeUndefined();
+      expect(data.label).toBe('keep');
     });
   });
 });

@@ -4,6 +4,7 @@ import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { Category, type ComponentManifestDTO, CreateTemplateDTO, Flow, FlowEdge, FlowNode, FlowVersion, PatchTemplateDTO, PermissionENUM, RoleENUM, Template, TemplateScopeENUM, TemplateStatusENUM, UpdateTemplateDTO } from '@kineticflux/shared-dto';
 import { DataSource, OptimisticLockVersionMismatchError, Repository, In } from 'typeorm';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
+import { blankSecretFieldsForServe } from '../../shared/templates/templateFieldClassifier.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TEMPLATE_ARCHIVED, TEMPLATE_CREATED, TEMPLATE_DELETED, TEMPLATE_PLATFORM_INGESTED_FROM_ORG, TEMPLATE_UNARCHIVED, TEMPLATE_UPDATED } from '../events/template.events.js';
 import { applyBlanking } from './templateBlanking.js';
@@ -196,7 +197,12 @@ export class TemplateService {
       throw new NotFoundException(`Template ${templateId} not found`);
     }
     return {
-      vertices: t.nodes ?? [],
+      // SVC-SEC-146 serve backstop: the Assist `apply_template` tool splices
+      // these vertices straight into a working flow. A HISTORICAL PLATFORM/ORG
+      // template published while the publish blanker was a no-op still carries
+      // secrets at rest, so re-blank the server-authoritative fields before they
+      // cross into another org's flow. Same classification as publish-time.
+      vertices: blankSecretFieldsForServe(t.nodes ?? [], this.manifestById),
       edges: t.edges ?? [],
     };
   }
@@ -235,6 +241,11 @@ export class TemplateService {
     if (!this._canViewTemplate(caller, template)) {
       throw new NotFoundException(`Template ${templateId} not found`);
     }
+
+    // SVC-SEC-146 serve backstop — see `_reload`. Applies to the read-detail
+    // path (`toTemplateDetailDTO`) for a HISTORICAL row published while the
+    // publish blanker was a no-op.
+    template.nodes = blankSecretFieldsForServe(template.nodes ?? [], this.manifestById);
 
     return template;
   }
@@ -681,6 +692,13 @@ export class TemplateService {
       relations: { categories: true },
     });
     if (!t) throw new NotFoundException(`Template ${templateId} not found`);
+    // SVC-SEC-146 serve backstop: every mutation (create/update/patch/archive/
+    // unarchive) returns through here and the controller serializes it via
+    // `toTemplateDetailDTO`. The write paths already blank on the way IN, so
+    // this is a no-op for post-fix rows — but it re-blanks a HISTORICAL row's
+    // still-secret-bearing nodes (e.g. an archive/unarchive of a pre-fix
+    // template) at the serialization boundary. Same classifier as publish-time.
+    t.nodes = blankSecretFieldsForServe(t.nodes ?? [], this.manifestById);
     return t;
   }
 

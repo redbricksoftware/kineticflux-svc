@@ -1707,6 +1707,40 @@ describe('FlowGraphValidator — sanitizeForTemplate', () => {
     const errors = v.validateStructure(sanitized);
     expect(errors).toEqual([]);
   });
+
+  // ── SVC-SEC-146 install backstop: a HISTORICAL template (published while the
+  // publish blanker was a no-op) still carries secrets at rest. Install/clone
+  // must strip the SAME server-authoritative fields publish does — not just
+  // SECRET / SECRET_FILE. These would ALL leak with the old sReq/sec-only strip.
+
+  it('blanks a CONNECTOR_INSTANCE field (dangling org-specific binding) on install', () => {
+    const g = emptyGraph();
+    g.nodes = [node('a', 'test.gated', { provider: 'anthropic', anthropicCredential: '018f4e2a-1b2c-7d3e-8f90-1a2b3c4d5e6f' })];
+    const result = v.sanitizeForTemplate(g);
+    const data = result.nodes[0].data as Record<string, unknown>;
+    expect(data.anthropicCredential).toBeUndefined(); // CONNECTOR_INSTANCE stripped
+    expect(data.provider).toBe('anthropic'); // ordinary dropdown value kept
+  });
+
+  it('blanks a plain STRING field whose value looks like a raw credential (content heuristic) on install', () => {
+    const g = emptyGraph();
+    // sOpt is a plain STRING input — a secret pasted into it would NOT be caught
+    // by the old SECRET/SECRET_FILE-only strip. The content heuristic catches it.
+    g.nodes = [node('a', 'test.full', { sReq: 'keep-me', sOpt: 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789' })];
+    const result = v.sanitizeForTemplate(g);
+    const data = result.nodes[0].data as Record<string, unknown>;
+    expect(data.sOpt).toBeUndefined(); // secret-shaped plaintext stripped
+    expect(data.sReq).toBe('keep-me'); // ordinary string kept
+  });
+
+  it('blanks a SECRET field holding a bare secretRefId UUID on install (content-heuristic-exempt — manifest TYPE gate)', () => {
+    const g = emptyGraph();
+    g.nodes = [node('a', 'test.full', { sec: '018f4e2a-1b2c-7d3e-8f90-1a2b3c4d5e6f', sReq: 'ok' })];
+    const result = v.sanitizeForTemplate(g);
+    const data = result.nodes[0].data as Record<string, unknown>;
+    expect(data.sec).toBeUndefined();
+    expect(data.sReq).toBe('ok');
+  });
 });
 
 // ─── Reserved `now` date/time template token (date/time token feature, Task 7) ────

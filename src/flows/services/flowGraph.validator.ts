@@ -8,7 +8,7 @@ import { plainToInstance } from 'class-transformer';
 import { validateSync, type ValidationError as ClassValidationError } from 'class-validator';
 import { EntityManager, In } from 'typeorm';
 import { COMPONENT_MANIFESTS_TOKEN } from '../../components/component.constants.js';
-import { secretRefInputNames } from '../../shared/templates/templateFieldClassifier.js';
+import { blankSecretFieldsForServe } from '../../shared/templates/templateFieldClassifier.js';
 import { effectiveAcceptsForNonHandleInput, wireTypeSatisfies } from './handle-accepts.js';
 
 @Injectable()
@@ -27,33 +27,31 @@ export class FlowGraphValidator {
   }
 
   /**
-   * Returns a copy of `graph` with all SECRET / SECRET_FILE values removed.
-   * Called when creating a flow from a template so stale SecretRef IDs from the
-   * source org don't fail validation or persist into the new flow's data.
-   * Users re-configure secrets after the flow is created.
+   * Returns a copy of `graph` with all server-authoritative secret field values
+   * removed. Called when creating a flow FROM a template so stale SecretRef IDs
+   * and org-specific bindings from the source org don't fail validation or
+   * persist into the new flow's data. Users re-configure secrets after the flow
+   * is created.
+   *
+   * SVC-SEC-146 install backstop: this used to strip ONLY SECRET / SECRET_FILE
+   * inputs, so a template published while the publish-time blanker was a no-op
+   * (its stored nodes still carrying a CONNECTOR_INSTANCE binding, or a secret
+   * pasted into a plain-text field) would carry those secrets straight into the
+   * installing org's flow. It now applies the SAME manifest-driven classifier
+   * as publish-time `applyBlanking` — SECRET / SECRET_FILE / CONNECTOR_INSTANCE
+   * plus the content heuristic — via the shared `blankSecretFieldsForServe`, so
+   * serve, install, and publish cannot drift. Unknown-component nodes (and their
+   * edges) are still dropped first, as before.
    */
   sanitizeForTemplate(graph: FlowGraph): FlowGraph {
     const removedNodeIds = new Set<string>();
-    const nodes = graph.nodes
-      .filter((node) => {
-        const componentId = (node.data as ComponentNodeData)?.componentId;
-        const known = typeof componentId === 'string' && this.manifestById.has(componentId);
-        if (!known) removedNodeIds.add(node.id);
-        return known;
-      })
-      .map((node) => {
-        const componentId = (node.data as ComponentNodeData)?.componentId;
-        const manifest = this.manifestById.get(componentId)!;
-        // Shared with publish-time applyBlanking so the two secret-strip paths
-        // cannot drift on the SECRET / SECRET_FILE type list (SVC-SEC-146).
-        const secretInputNames = secretRefInputNames(manifest);
-        if (secretInputNames.length === 0) return node;
-        const data = { ...(node.data as Record<string, unknown>) };
-        for (const name of secretInputNames) {
-          delete data[name];
-        }
-        return { ...node, data };
-      });
+    const knownNodes = graph.nodes.filter((node) => {
+      const componentId = (node.data as ComponentNodeData)?.componentId;
+      const known = typeof componentId === 'string' && this.manifestById.has(componentId);
+      if (!known) removedNodeIds.add(node.id);
+      return known;
+    });
+    const nodes = blankSecretFieldsForServe(knownNodes, this.manifestById);
     const edges = removedNodeIds.size > 0 ? graph.edges.filter((e) => !removedNodeIds.has(e.source) && !removedNodeIds.has(e.target)) : graph.edges;
     return { ...graph, nodes, edges };
   }

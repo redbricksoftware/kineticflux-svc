@@ -1,8 +1,8 @@
 import { jest as jestEsm } from '@jest/globals';
 import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { In, QueryFailedError, Relation, Repository } from 'typeorm';
-import type { Category, Flow, FlowVersion, Organization, PublishCommunityTemplateDTO, StandardFields, Template, TemplateRating, User } from '@kineticflux/shared-dto';
-import { TemplateAttributionENUM, TemplateReviewStatusENUM, TemplateScopeENUM, TemplateStatusENUM } from '@kineticflux/shared-dto';
+import type { Category, ComponentManifestDTO, Flow, FlowNode, FlowVersion, Organization, PublishCommunityTemplateDTO, StandardFields, Template, TemplateRating, User } from '@kineticflux/shared-dto';
+import { ComponentCategoryENUM, ComponentKindENUM, InputTypeENUM, TemplateAttributionENUM, TemplateReviewStatusENUM, TemplateScopeENUM, TemplateStatusENUM } from '@kineticflux/shared-dto';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { CommunityTemplateService as CommunityTemplateServiceType } from './communityTemplate.service.js';
 import type { TemplateCaller } from './template.service.js';
@@ -720,6 +720,82 @@ describe('CommunityTemplateService', () => {
       expect(json).not.toContain(USER_ID);
       expect(json).not.toContain(FLOW_ID);
       expect(json).not.toContain('scanVerdict');
+    });
+  });
+
+  // ─── getDetail() serve-time blanking backstop (SVC-SEC-146) ────────────────
+  // A COMMUNITY row published while the publish-time blanker was a no-op still
+  // carries secrets in its stored `nodes`. The mapper serves `t.nodes` verbatim,
+  // so getDetail MUST re-blank the server-authoritative fields before mapping,
+  // else a historical row leaks its secrets to every org that opens the catalog.
+  // (This suite constructs the service with a real manifest so the CONNECTOR_
+  // INSTANCE + SECRET type gates fire — the module-level applyBlanking mock is
+  // irrelevant here: getDetail uses blankSecretFieldsForServe, not applyBlanking.)
+
+  describe('getDetail() — serve-time blanking backstop (SVC-SEC-146)', () => {
+    const SECRET_COMPONENT_ID = 'test.secretcomp';
+    const SECRET_REF_UUID = '018f4e2a-1b2c-7d3e-8f90-1a2b3c4d5e6f'; // content-heuristic-exempt — only the manifest TYPE catches it
+    const ANTHROPIC_KEY = 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789';
+
+    function secretManifest(): ComponentManifestDTO {
+      return {
+        componentId: SECRET_COMPONENT_ID,
+        vendor: 'test',
+        name: 'secretcomp',
+        displayName: 'Secret Comp',
+        description: '',
+        icon: '',
+        category: ComponentCategoryENUM.CONNECTOR,
+        kind: ComponentKindENUM.ACTION,
+        version: 1,
+        changelog: [],
+        inputs: [
+          { type: InputTypeENUM.SECRET, name: 'apiKey', displayName: 'API Key' },
+          { type: InputTypeENUM.CONNECTOR_INSTANCE, name: 'conn', displayName: 'Connection', vendor: 'test' },
+          { type: InputTypeENUM.STRING, name: 'channel', displayName: 'Channel' },
+          { type: InputTypeENUM.STRING, name: 'notes', displayName: 'Notes' },
+        ],
+        outputs: [],
+      };
+    }
+
+    function makeServiceWithManifest(): InstanceType<typeof CommunityTemplateServiceType> {
+      return new CommunityTemplateService(
+        templateWrite as unknown as Repository<Template>,
+        templateRead as unknown as Repository<Template>,
+        flowRead as unknown as Repository<Flow>,
+        flowVersionRead as unknown as Repository<FlowVersion>,
+        categoryRead as unknown as Repository<Category>,
+        ratingRead as unknown as Repository<TemplateRating>,
+        events as unknown as KFEventEmitterV2,
+        [secretManifest()],
+      );
+    }
+
+    it('BLANKS a historical LIVE row: SECRET + CONNECTOR_INSTANCE + secret-shaped plaintext stripped on serve; ordinary field kept', async () => {
+      const secretNode: FlowNode = {
+        id: 'n1',
+        type: 'component',
+        position: { x: 0, y: 0 },
+        data: { componentId: SECRET_COMPONENT_ID, apiKey: SECRET_REF_UUID, conn: SECRET_REF_UUID, notes: ANTHROPIC_KEY, channel: '#ops' },
+      };
+      const row = makeTemplate({ templateId: TPL_ID, reviewStatus: TemplateReviewStatusENUM.LIVE, nodes: [secretNode], edges: [] });
+      const qb = makeCommunityQb([row], [{ orgName: null, thumbsUpCount: '0', viewerThumb: '0' }]);
+      templateRead.createQueryBuilder.mockReturnValue(qb);
+
+      const result = await makeServiceWithManifest().getDetail(ORG_A, makeCaller(), TPL_ID);
+
+      const data = (result.nodes[0].data ?? {}) as Record<string, unknown>;
+      expect(data.apiKey).toBeUndefined(); // SECRET (bare secretRefId) — manifest TYPE gate
+      expect(data.conn).toBeUndefined(); // CONNECTOR_INSTANCE — manifest TYPE gate
+      expect(data.notes).toBeUndefined(); // secret-shaped plaintext — content heuristic
+      expect(data.channel).toBe('#ops'); // ordinary field survives
+      expect(data.componentId).toBe(SECRET_COMPONENT_ID); // reserved key untouched
+
+      // The secret VALUES must not survive anywhere in the served payload.
+      const json = JSON.stringify(result);
+      expect(json).not.toContain(SECRET_REF_UUID);
+      expect(json).not.toContain(ANTHROPIC_KEY);
     });
   });
 });
