@@ -277,6 +277,15 @@ describe('buildSystemPrompt — no native connector: disclose + opt-in generic_h
   });
 });
 
+describe('missing-trigger disclosure arm', () => {
+  it('instructs disclosure when no native vendor trigger exists', () => {
+    const prompt = buildSystemPrompt({ canvasSummary: '', flowTemplateContext: '', availableTemplates: '' });
+    expect(prompt).toContain('### No native trigger for a vendor event');
+    expect(prompt).toContain('never describe the generic webhook as a "<Vendor> trigger"');
+    expect(prompt).toContain('register the webhook URL in the vendor');
+  });
+});
+
 describe('buildSystemPrompt — required non-secret fields after connector wiring (phase4-prework)', () => {
   const base = { canvasSummary: '', flowTemplateContext: '', availableTemplates: '' };
 
