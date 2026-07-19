@@ -187,4 +187,46 @@ describe('UsageRetryProcessor', () => {
     await expect(processor.process(job)).rejects.toThrow();
     expect(droppedUsage.insertRejection).not.toHaveBeenCalled();
   });
+
+  it('when insertRejection itself fails on a permanent 4xx, propagates that error (no swallow) so BullMQ keeps the job alive', async () => {
+    const tokenSvc = makeTokenSvc();
+    tokenSvc.recordUsageAdmin.mockRejectedValue(new BadRequestException('Unknown model'));
+    const vertexResultSvc = makeVertexResultSvc();
+    const droppedUsage = makeDroppedUsage();
+    droppedUsage.insertRejection.mockRejectedValue(new Error('db down'));
+    const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService);
+
+    const job = makeJob({
+      type: 'llm',
+      orgId: 'org-1',
+      body: { orgId: 'org-1', name: 'flow-run:v1', occurredAt: '2026-05-24T00:00:00Z', llm: 'openai', model: 'gpt-uncatalogued', inputTokens: '100', outputTokens: '50', cacheWriteTokens: '0', cacheReadTokens: '0', idempotencyKey: 'run-1:v1:170000000000000123' },
+      flowRunId: 'run-1',
+      vertexId: 'v1',
+      eventSeq: '170000000000000123',
+    });
+
+    // The exception from insertRejection propagates unswallowed — a future
+    // try/catch refactor around the persist call would break this.
+    await expect(processor.process(job)).rejects.toThrow('db down');
+  });
+
+  it('throws (not a malformed empty-segment key) when a permanent-reject job body has neither idempotencyKey nor eventSeq', async () => {
+    const tokenSvc = makeTokenSvc();
+    tokenSvc.recordUsageAdmin.mockRejectedValue(new BadRequestException('Unknown model'));
+    const vertexResultSvc = makeVertexResultSvc();
+    const droppedUsage = makeDroppedUsage();
+    const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService);
+
+    const job = makeJob({
+      type: 'llm',
+      orgId: 'org-1',
+      body: { orgId: 'org-1', name: 'flow-run:v1', occurredAt: '2026-05-24T00:00:00Z', llm: 'openai', model: 'gpt-uncatalogued', inputTokens: '100', outputTokens: '50', cacheWriteTokens: '0', cacheReadTokens: '0' }, // no idempotencyKey
+      flowRunId: 'run-1',
+      vertexId: 'v1',
+      // eventSeq omitted too — no way to derive a dedup key.
+    });
+
+    await expect(processor.process(job)).rejects.toThrow();
+    expect(droppedUsage.insertRejection).not.toHaveBeenCalled();
+  });
 });

@@ -66,7 +66,7 @@ export class UsageRetryProcessor extends WorkerHost {
             organizationId: orgId,
             flowRunId,
             vertexId,
-            idempotencyKey: String(body['idempotencyKey'] ?? `${flowRunId}:${vertexId}:${eventSeq ?? ''}`),
+            idempotencyKey: this.resolveRejectIdempotencyKey(body, flowRunId, vertexId, eventSeq),
             reason: 'upstream_catalog_miss',
             submissionBody: body,
           });
@@ -92,6 +92,26 @@ export class UsageRetryProcessor extends WorkerHost {
     } else {
       this.logger.warn(`usage-retry unknown type: ${String(type)}; dropping job`);
     }
+  }
+
+  /**
+   * The reject-record dedup key. Prefers the idempotencyKey already carried on
+   * the job body (the normal case — every usage body built at ingress carries
+   * one). The fallback mirrors runEventsConsumer's recordIndex=0 derivation
+   * (`${flowRunId}:${vertexId}:${eventSeq}`) exactly — NOT an empty-segment
+   * variant — so a reject persisted here can still dedup against a
+   * same-record reject persisted elsewhere. If eventSeq is also absent there
+   * is no way to derive a correct key: throw rather than silently persist a
+   * malformed one (a failed job is recoverable via BullMQ retry; a bad dedup
+   * key is not).
+   */
+  private resolveRejectIdempotencyKey(body: Record<string, unknown>, flowRunId: string, vertexId: string, eventSeq?: string): string {
+    const carried = body['idempotencyKey'];
+    if (typeof carried === 'string' && carried.length > 0) return carried;
+    if (eventSeq === undefined) {
+      throw new Error(`usage-retry: cannot derive a reject idempotencyKey — job body has no idempotencyKey and no eventSeq (flowRunId=${flowRunId}, vertexId=${vertexId})`);
+    }
+    return `${flowRunId}:${vertexId}:${eventSeq}`;
   }
 
   @OnWorkerEvent('failed')
