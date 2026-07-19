@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, type EntityManager, Repository } from 'typeorm';
-import { ConnectorInstance, EdgeKindENUM, Flow, FlowDependencyEdge, FlowSecretBinding, NodeTypeENUM, SecretRef } from '@kineticflux/shared-dto';
+import { ConnectorInstance, EdgeKindENUM, Flow, FlowDependencyEdge, NodeTypeENUM, SecretRef } from '@kineticflux/shared-dto';
 import { EDGE_EXTRACTOR, type EdgeExtractor, type ExtractedEdge } from '../extractors/extractor.contract.js';
 import type { GraphEdge, GraphNode } from './atlas.types.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -22,7 +22,6 @@ export class DependencyGraphService {
     @InjectRepository(Flow, 'read') private readonly flowRead: Repository<Flow>,
     @InjectRepository(ConnectorInstance, 'read') private readonly ciRead: Repository<ConnectorInstance>,
     @InjectRepository(SecretRef, 'read') private readonly srRead: Repository<SecretRef>,
-    @InjectRepository(FlowSecretBinding) private readonly bindingRepo: Repository<FlowSecretBinding>,
     @InjectDataSource() private readonly dataSource: DataSource,
     @Inject(EDGE_EXTRACTOR) private readonly extractors: EdgeExtractor[],
     private readonly events: KFEventEmitterV2,
@@ -47,11 +46,24 @@ export class DependencyGraphService {
     }
     const flowVersionId = versionAny.flowVersionId;
 
-    const produced: ExtractedEdge[] = [];
+    const producedRaw: ExtractedEdge[] = [];
     for (const ex of this.extractors) {
-      const out = await ex.extract({ id: flowId, organizationId, currentVersion: versionAny as never }, { flowSecretBindingRepo: this.bindingRepo });
-      produced.push(...out);
+      const out = await ex.extract({ id: flowId, organizationId, currentVersion: versionAny as never }, { secretRefRepo: this.srRead });
+      producedRaw.push(...out);
     }
+
+    // BUG-290: de-dupe by edge identity (targetId|edgeKind|vertexId) BEFORE
+    // insert. The partial-unique indexes cover exactly those columns (NOT
+    // sourceLocation.inputName), so any extractor emitting two edges to the same
+    // target from one vertex (e.g. a secret referenced in two fields, or a
+    // connector id under two known keys) would 23505. Keep the first occurrence.
+    const seenIdentity = new Set<string>();
+    const produced = producedRaw.filter((e) => {
+      const k = `${e.targetId}|${e.edgeKind}|${e.sourceLocation.vertexId ?? ''}`;
+      if (seenIdentity.has(k)) return false;
+      seenIdentity.add(k);
+      return true;
+    });
 
     let edgesAdded = 0;
     let edgesRemoved = 0;

@@ -1,4 +1,4 @@
-import { EdgeKindENUM, NodeTypeENUM, type FlowSecretBinding, type FlowVersion } from '@kineticflux/shared-dto';
+import { EdgeKindENUM, NodeTypeENUM, type FlowVersion, type SecretRef } from '@kineticflux/shared-dto';
 import { type Repository } from 'typeorm';
 import { FlowConnectorInstanceExtractor } from './flowConnectorInstanceExtractor.js';
 
@@ -32,7 +32,7 @@ describe('FlowConnectorInstanceExtractor', () => {
         },
       },
     ]);
-    const edges = await subject.extract({ id: 'flow-1', organizationId: 'org-1', currentVersion: v }, { flowSecretBindingRepo: undefined as unknown as Repository<FlowSecretBinding> });
+    const edges = await subject.extract({ id: 'flow-1', organizationId: 'org-1', currentVersion: v }, { secretRefRepo: undefined as unknown as Repository<SecretRef> });
     expect(edges).toHaveLength(2);
     expect(edges[0]).toMatchObject({
       targetType: NodeTypeENUM.CONNECTOR_INSTANCE,
@@ -45,7 +45,7 @@ describe('FlowConnectorInstanceExtractor', () => {
 
   it('ignores non-uuid connectorInstanceId values', async () => {
     const v = makeVersion([{ id: 'v1', type: 'component', data: { componentId: 'x.y', componentName: 'X', componentVersion: 1, connectorInstanceId: 'not-a-uuid' } }]);
-    const edges = await subject.extract({ id: 'flow-1', organizationId: 'org-1', currentVersion: v }, { flowSecretBindingRepo: undefined as unknown as Repository<FlowSecretBinding> });
+    const edges = await subject.extract({ id: 'flow-1', organizationId: 'org-1', currentVersion: v }, { secretRefRepo: undefined as unknown as Repository<SecretRef> });
     expect(edges).toEqual([]);
   });
 
@@ -54,14 +54,14 @@ describe('FlowConnectorInstanceExtractor', () => {
       { id: 'a', type: 'component', data: { componentId: 'x', componentName: 'A', componentVersion: 1, connectorInstanceId: '33333333-3333-3333-3333-333333333333' } },
       { id: 'b', type: 'component', data: { componentId: 'x', componentName: 'B', componentVersion: 1, connectorInstanceId: '33333333-3333-3333-3333-333333333333' } },
     ]);
-    const edges = await subject.extract({ id: 'flow-1', organizationId: 'org-1', currentVersion: v }, { flowSecretBindingRepo: undefined as unknown as Repository<FlowSecretBinding> });
+    const edges = await subject.extract({ id: 'flow-1', organizationId: 'org-1', currentVersion: v }, { secretRefRepo: undefined as unknown as Repository<SecretRef> });
     expect(edges).toHaveLength(2);
     expect(edges.map((e) => e.sourceLocation.vertexId).sort()).toEqual(['a', 'b']);
   });
 
   it('falls back to vertexId for componentName when neither componentName nor label is set', async () => {
     const v = makeVersion([{ id: 'naked-vertex', type: 'component', data: { componentId: 'x.y', connectorInstanceId: '44444444-4444-4444-4444-444444444444' } }]);
-    const edges = await subject.extract({ id: 'flow-1', organizationId: 'org-1', currentVersion: v }, { flowSecretBindingRepo: undefined as unknown as Repository<FlowSecretBinding> });
+    const edges = await subject.extract({ id: 'flow-1', organizationId: 'org-1', currentVersion: v }, { secretRefRepo: undefined as unknown as Repository<SecretRef> });
     expect(edges).toHaveLength(1);
     expect(edges[0].sourceLocation.componentName).toBe('naked-vertex');
   });

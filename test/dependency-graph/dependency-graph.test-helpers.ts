@@ -197,13 +197,17 @@ export async function seedFlowWithSecretRefVertex(ds: DataSource): Promise<Secre
     where: { flowVersionId: latestFlow.publishedVersionId! },
   });
 
+  // SVC-BUG-289: the FlowSecretRefExtractor now derives edges from the PUBLISHED
+  // graph node data (confirmed against the org's SecretRef table), not the
+  // FlowSecretBinding table. The published node must therefore carry the
+  // secretRefId at a data field for the extractor to build an edge.
   const newGraph = {
     nodes: [
       {
         id: vertexId,
         type: 'component',
         position: { x: 0, y: 0 },
-        data: { componentId: 'echo', componentName: 'e2e-secret-ref-test-component' },
+        data: { componentId: 'echo', componentName: 'e2e-secret-ref-test-component', apiToken: secretRef.secretRefId },
       },
     ],
     edges: [],
@@ -250,4 +254,157 @@ export async function seedFlowWithSecretRefVertex(ds: DataSource): Promise<Secre
  */
 export async function deleteSecretRefFixtureBindings(ds: DataSource, secretRef: SecretRef): Promise<void> {
   await ds.getRepository(FlowSecretBinding).delete({ secretRefId: secretRef.secretRefId });
+}
+
+async function createOrgSecretRef(ds: DataSource, organizationId: string, label: string): Promise<SecretRef> {
+  const repo = ds.getRepository(SecretRef);
+  return repo.save(
+    repo.create({
+      organizationId,
+      name: `e2e-${label}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      kind: SecretKindENUM.API_KEY,
+      vaultPath: `orgs/${organizationId}/e2e-${label}-placeholder`,
+      isActive: true,
+    }),
+  );
+}
+
+/**
+ * SVC-BUG-289 negative case: a flow that is NEVER published but whose DRAFT
+ * references secret S (with a draft-derived FlowSecretBinding row). Because no
+ * published version exists, extractEdgesForFlow produces NO edge, so deleting S
+ * must NOT be blocked (the gate must not over-block a draft-only secret).
+ *
+ * Leaves flow.publishedVersionId = null and draftVersionId pointing at the
+ * secret-bearing draft.
+ */
+export async function seedNeverPublishedFlowWithSecretDraft(ds: DataSource): Promise<SecretRefFixture> {
+  const seeded = await seedOrgAndFlow(ds);
+  const { org, flow } = seeded;
+  const secretRef = await createOrgSecretRef(ds, org.organizationId, 'never-pub-secret');
+
+  const vertexId = randomUUID();
+  const versionRepo = ds.getRepository(FlowVersion);
+  const flowRepo = ds.getRepository(Flow);
+  const latestFlow = await flowRepo.findOneOrFail({ where: { flowId: flow.flowId } });
+  const existingVersion = await versionRepo.findOneOrFail({ where: { flowVersionId: latestFlow.publishedVersionId! } });
+
+  const draftGraph = {
+    nodes: [
+      {
+        id: vertexId,
+        type: 'component',
+        position: { x: 0, y: 0 },
+        data: { componentId: 'echo', componentName: 'never-published-draft-component', apiToken: secretRef.secretRefId },
+      },
+    ],
+    edges: [],
+    viewport: { x: 0, y: 0, zoom: 1 },
+  };
+  const draft = await versionRepo.save(
+    versionRepo.create({
+      organizationId: org.organizationId,
+      flowId: flow.flowId,
+      versionNumber: (existingVersion.versionNumber ?? 1) + 1,
+      data: draftGraph,
+      publishedAt: null,
+      createdByUserId: seeded.seedUserId,
+    }),
+  );
+  // Never published: clear the published pointer, point the draft at the
+  // secret-bearing version.
+  await flowRepo.update({ flowId: flow.flowId }, { publishedVersionId: null, draftVersionId: draft.flowVersionId });
+
+  // Draft-derived binding row, as FlowService.rebuildBindings would create it.
+  const bindingRepo = ds.getRepository(FlowSecretBinding);
+  await bindingRepo.save(bindingRepo.create({ organizationId: org.organizationId, flowId: flow.flowId, nodeId: vertexId, secretRefId: secretRef.secretRefId, fieldPath: 'data.apiToken' }));
+
+  return { seeded, secretRef, vertexId };
+}
+
+/**
+ * BUG-290 case: a PUBLISHED flow whose single node references the SAME secret S
+ * in TWO data fields. The extractor must yield exactly ONE edge — the
+ * partial-unique index on (org, sourceId, targetId, edgeKind, sourceVertexId)
+ * does not include the field name, so two edges would 23505 on insert.
+ */
+export async function seedPublishedFlowWithSecretInTwoFields(ds: DataSource): Promise<SecretRefFixture> {
+  const seeded = await seedOrgAndFlow(ds);
+  const { org, flow } = seeded;
+  const secretRef = await createOrgSecretRef(ds, org.organizationId, 'two-field-secret');
+
+  const vertexId = randomUUID();
+  const versionRepo = ds.getRepository(FlowVersion);
+  const flowRepo = ds.getRepository(Flow);
+  const latestFlow = await flowRepo.findOneOrFail({ where: { flowId: flow.flowId } });
+  const existingVersion = await versionRepo.findOneOrFail({ where: { flowVersionId: latestFlow.publishedVersionId! } });
+
+  const graph = {
+    nodes: [
+      {
+        id: vertexId,
+        type: 'component',
+        position: { x: 0, y: 0 },
+        data: { componentId: 'echo', componentName: 'two-field-component', apiToken: secretRef.secretRefId, apiSecret: secretRef.secretRefId },
+      },
+    ],
+    edges: [],
+    viewport: { x: 0, y: 0, zoom: 1 },
+  };
+  const v2 = await versionRepo.save(
+    versionRepo.create({
+      organizationId: org.organizationId,
+      flowId: flow.flowId,
+      versionNumber: (existingVersion.versionNumber ?? 1) + 1,
+      data: graph,
+      publishedAt: new Date(),
+      createdByUserId: seeded.seedUserId,
+    }),
+  );
+  await flowRepo.update({ flowId: flow.flowId }, { publishedVersionId: v2.flowVersionId, draftVersionId: v2.flowVersionId });
+
+  return { seeded, secretRef, vertexId };
+}
+
+/**
+ * Simulates a draft edit that REMOVES secret S from the flow while it stays
+ * PUBLISHED with S (the SVC-BUG-289 trigger): mints a new draft version whose
+ * graph no longer references S, repoints draftVersionId at it (publishedVersionId
+ * unchanged), and deletes the draft-derived FlowSecretBinding row — exactly what
+ * FlowService.update → rebuildBindings does on a draft-only save.
+ */
+export async function divergeDraftRemovingSecret(ds: DataSource, fixture: SecretRefFixture): Promise<void> {
+  const { seeded } = fixture;
+  const { org, flow } = seeded;
+  const versionRepo = ds.getRepository(FlowVersion);
+  const flowRepo = ds.getRepository(Flow);
+  const latestFlow = await flowRepo.findOneOrFail({ where: { flowId: flow.flowId } });
+  const publishedVersion = await versionRepo.findOneOrFail({ where: { flowVersionId: latestFlow.publishedVersionId! } });
+
+  const draftGraph = {
+    nodes: [
+      {
+        id: fixture.vertexId,
+        type: 'component',
+        position: { x: 0, y: 0 },
+        data: { componentId: 'echo', componentName: 'e2e-secret-ref-test-component' }, // secret field dropped
+      },
+    ],
+    edges: [],
+    viewport: { x: 0, y: 0, zoom: 1 },
+  };
+  const draft = await versionRepo.save(
+    versionRepo.create({
+      organizationId: org.organizationId,
+      flowId: flow.flowId,
+      versionNumber: (publishedVersion.versionNumber ?? 1) + 1,
+      data: draftGraph,
+      publishedAt: null,
+      createdByUserId: seeded.seedUserId,
+    }),
+  );
+  // Repoint ONLY the draft; the published version still references S.
+  await flowRepo.update({ flowId: flow.flowId }, { draftVersionId: draft.flowVersionId });
+  // rebuildBindings(draft) drops S's binding row.
+  await ds.getRepository(FlowSecretBinding).delete({ organizationId: org.organizationId, flowId: flow.flowId, secretRefId: fixture.secretRef.secretRefId });
 }

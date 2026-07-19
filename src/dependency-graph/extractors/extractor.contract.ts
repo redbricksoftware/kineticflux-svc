@@ -1,5 +1,5 @@
 import type { Repository } from 'typeorm';
-import type { EdgeKindENUM, FlowDependencyEdgeSourceLocation, FlowSecretBinding, FlowVersion, NodeTypeENUM } from '@kineticflux/shared-dto';
+import type { EdgeKindENUM, FlowDependencyEdgeSourceLocation, FlowVersion, NodeTypeENUM, SecretRef } from '@kineticflux/shared-dto';
 
 export const EDGE_EXTRACTOR = Symbol('EDGE_EXTRACTOR');
 
@@ -10,7 +10,10 @@ export interface ExtractorSource {
 }
 
 export interface ExtractorContext {
-  flowSecretBindingRepo: Repository<FlowSecretBinding>;
+  // Read replica for confirming which graph-referenced UUIDs are real secret
+  // refs in this org (SVC-BUG-289: edges derive from the PUBLISHED graph, not
+  // the draft-tracked FlowSecretBinding table).
+  secretRefRepo: Repository<SecretRef>;
 }
 
 export interface ExtractedEdge {
