@@ -26,8 +26,11 @@ export class PlatformHealthReadService {
 
   async snapshot(): Promise<PlatformHealthSnapshotDTO> {
     // Pre-aborted-signal note: withTimeout is setTimeout-based (no AbortSignal),
-    // so no synchronous abort check is required before this race.
-    const allStates = await withTimeout<Record<string, EntityState>>(this.state.readAllStates(), READ_STATES_TIMEOUT_MS, () => ({})).catch(() => ({}) as Record<string, EntityState>);
+    // so no synchronous abort check is required before this race. A typed empty
+    // fallback keeps T = Record<string, EntityState> (avoids `.catch` widening
+    // to `{}` and the resulting no-unsafe-member-access errors on allStates[id]).
+    const emptyStates: Record<string, EntityState> = {};
+    const allStates = await withTimeout(this.state.readAllStates(), READ_STATES_TIMEOUT_MS, () => emptyStates).catch(() => emptyStates);
     const entities: HealthEntitySnapshotDTO[] = this.registry
       .all()
       .map((p) => {
