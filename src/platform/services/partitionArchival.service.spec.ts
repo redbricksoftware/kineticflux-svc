@@ -123,6 +123,25 @@ describe('PartitionArchivalService', () => {
     });
   });
 
+  // ── SVC-PERF-055: DETACH sets a bounded lock_timeout inside its txn ──────────
+  it('sets a bounded lock_timeout before DETACH so it cannot block run traffic (PERF-055)', async () => {
+    mockPartitionsForAllTables(['flow_runs_y2025m10']);
+
+    await service.archiveOldPartitions();
+
+    const calls = mockQueryRunner.query.mock.calls.map(([sql]) => sql as string);
+    const timeoutCalls = calls.filter((sql) => /SET LOCAL lock_timeout/i.test(sql));
+    // one per archived partition (3 tables × 1 partition)
+    expect(timeoutCalls.length).toBe(3);
+    timeoutCalls.forEach((sql) => expect(sql).toMatch(/lock_timeout = '\d+s'/));
+
+    // and it is issued BEFORE the DETACH within the transaction
+    const firstTimeoutIdx = calls.findIndex((sql) => /SET LOCAL lock_timeout/i.test(sql));
+    const firstDetachIdx = calls.findIndex((sql) => sql.startsWith('ALTER TABLE'));
+    expect(firstTimeoutIdx).toBeGreaterThanOrEqual(0);
+    expect(firstTimeoutIdx).toBeLessThan(firstDetachIdx);
+  });
+
   // ── 2. partitions within retention are kept ──────────────────────────────────
 
   it('keeps partitions within the retention window', async () => {

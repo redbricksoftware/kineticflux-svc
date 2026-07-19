@@ -18,6 +18,14 @@ const PARENT_TABLES = ['flow_runs', 'flow_run_vertex_results', 'run_artifacts'] 
 const LOCK_NAME = 'partition:archival-leader';
 const LOCK_TTL_MS = 60 * 60_000; // 60 minutes
 
+// SVC-PERF-055: DETACH PARTITION takes an ACCESS EXCLUSIVE lock. With no
+// lock_timeout it queues behind (and then blocks) all live run-table traffic
+// for however long the conflicting readers/writers run. Bound it: if the DETACH
+// cannot get its lock within this window it fails fast, the per-partition catch
+// rolls back and continues, and the partition is retried on the next monthly
+// run — far better than stalling production run traffic. Kept conservative.
+const DETACH_LOCK_TIMEOUT = '5s';
+
 @Injectable()
 export class PartitionArchivalService {
   private readonly logger = new Logger(PartitionArchivalService.name);
@@ -88,6 +96,10 @@ export class PartitionArchivalService {
           // transactional in Postgres; if the DROP fails the DETACH is rolled back.
           try {
             await qr.startTransaction();
+            // SVC-PERF-055: bound the ACCESS EXCLUSIVE lock wait to this txn so a
+            // DETACH that can't acquire it fails fast instead of blocking live
+            // run-table traffic. SET LOCAL scopes it to the current transaction.
+            await qr.query(`SET LOCAL lock_timeout = '${DETACH_LOCK_TIMEOUT}'`);
             await qr.query(`ALTER TABLE "${table}" DETACH PARTITION ${safeName}`);
             await qr.query(`DROP TABLE ${safeName}`);
             await qr.commitTransaction();
