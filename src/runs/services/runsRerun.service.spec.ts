@@ -229,6 +229,68 @@ describe('RunsRerunService', () => {
     expect(enqueue.enqueue).toHaveBeenCalledWith(expect.objectContaining({ inputs: { override: true }, actorUserId: 'user-7' }));
   });
 
+  // ── FIX 1 (rerunux-task-3 round 2, owner decision): body.inputs is a de-facto
+  // third input mode that bypasses BOTH input-mode gates entirely — the supplied
+  // inputs flow straight to enqueue(), which still runs its own callable-interface
+  // validation (422) as the correctness guard. ──────────────────────────────
+  it('body.inputs bypasses NO_ORIGINAL_INPUTS even with empty stored inputs and explicit inputMode=ORIGINAL', async () => {
+    mockOriginal(buildOriginal({ inputs: {} }));
+    enqueue.enqueue.mockResolvedValueOnce({ flowRunId: 'fr-new' });
+
+    await expect(service.rerun('org-1', 'fr-orig', { inputs: { a: 1 }, inputMode: RerunInputModeENUM.ORIGINAL })).resolves.toEqual({ flowRunId: 'fr-new' });
+
+    expect(enqueue.enqueue).toHaveBeenCalledWith(expect.objectContaining({ inputs: { a: 1 } }));
+    // The gate machinery (rehydrate, interface lookups) must not even run.
+    expect(payloadOffload.rehydrate).not.toHaveBeenCalled();
+    expect(flowVersionReadRepo.findOne).not.toHaveBeenCalled();
+    expect(flowReadRepo.findOne).not.toHaveBeenCalled();
+  });
+
+  it('body.inputs bypasses FLOW_REQUIRES_INPUT even with empty stored inputs against a required-input flow', async () => {
+    mockOriginal(buildOriginal({ inputs: {} }));
+    enqueue.enqueue.mockResolvedValueOnce({ flowRunId: 'fr-new' });
+
+    await expect(service.rerun('org-1', 'fr-orig', { inputs: { userName: 'bob' } })).resolves.toEqual({ flowRunId: 'fr-new' });
+
+    expect(enqueue.enqueue).toHaveBeenCalledWith(expect.objectContaining({ inputs: { userName: 'bob' } }));
+    // No FLOW_REQUIRES_INPUT gate check should run — the flow-interface lookups never fire.
+    expect(flowReadRepo.findOne).not.toHaveBeenCalled();
+    expect(flowVersionReadRepo.findOne).not.toHaveBeenCalled();
+  });
+
+  it('body.inputs still respects version-mode gates (ORIGINAL_VERSION_UNAVAILABLE unchanged)', async () => {
+    mockOriginal(buildOriginal({ inputs: {}, flowVersionId: null }));
+
+    await expect(service.rerun('org-1', 'fr-orig', { inputs: { a: 1 }, versionMode: RerunVersionModeENUM.ORIGINAL })).rejects.toMatchObject({ status: 409, response: { code: 'ORIGINAL_VERSION_UNAVAILABLE' } });
+    expect(enqueue.enqueue).not.toHaveBeenCalled();
+  });
+
+  // ── FIX 2 (rerunux-task-3 round 2, owner decision): the service derives the
+  // vertex-keyed unwrap id from the ORIGINAL run's flowSnapshot via the same
+  // findFlowInputTriggerVertexId helper enqueue() uses, and passes it through to
+  // hasStoredInputs so the default-resolution / NO_ORIGINAL_INPUTS gate is
+  // graph-aware rather than shape-guessing. ─────────────────────────────────
+  const flowInputTriggerGraph = { nodes: [{ id: 'trig-1', type: 'component', data: { componentId: 'generic.flow_input_trigger' } }], edges: [] };
+
+  it('treats an empty vertex-keyed wrapper (matching the real trigger vertex id) as NO_ORIGINAL_INPUTS', async () => {
+    mockOriginal(buildOriginal({ inputs: { 'trig-1': {} }, flowSnapshot: flowInputTriggerGraph }));
+
+    await expect(service.rerun('org-1', 'fr-orig', { inputMode: RerunInputModeENUM.ORIGINAL })).rejects.toMatchObject({ status: 400, response: { code: 'NO_ORIGINAL_INPUTS' } });
+    expect(enqueue.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('does NOT unwrap a single-key payload whose key is not the real trigger vertex id (graph-blind guard regression)', async () => {
+    // Structurally identical to the vertex-keyed wrapper `{ trig-1: {} }`, but the
+    // key here ('event') is not this flow's trigger vertex id — must be treated as
+    // real stored input (defaults to ORIGINAL, replays as-is), not misread as empty.
+    mockOriginal(buildOriginal({ inputs: { event: {} }, flowSnapshot: flowInputTriggerGraph }));
+    enqueue.enqueue.mockResolvedValueOnce({ flowRunId: 'fr-new' });
+
+    await service.rerun('org-1', 'fr-orig', {});
+
+    expect(enqueue.enqueue).toHaveBeenCalledWith(expect.objectContaining({ inputs: { event: {} } }));
+  });
+
   // ── versionMode ─────────────────────────────────────────────────────
   it('defaults versionMode to CURRENT (no versionSource passed to enqueue)', async () => {
     mockOriginal(buildOriginal({ inputs: {} }));

@@ -7,6 +7,7 @@ import { RerunRunRequestDTO } from '../dto/rerunRun.dto.js';
 import { RunsEnqueueService } from './runsEnqueue.service.js';
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import { hasRequiredInterfaceInputs, hasStoredInputs } from './rerunGates.js';
+import { findFlowInputTriggerVertexId } from '../../flows/services/flowInterface.util.js';
 
 /**
  * Every FlowRun status a rerun may be issued from (spec 2026-07-18-rerun-ux).
@@ -46,25 +47,44 @@ export class RunsRerunService {
       throw new ConflictException({ code: 'PARTIAL_RUN_NOT_RERUNNABLE', message: 'Partial runs cannot be rerun.' });
     }
 
-    // SVC-BUG-015: when the original run's inputs were offloaded to S3, original.inputs
-    // is a `{ $ref, sizeBytes }` marker. Rehydrate it before re-enqueue so a callable
-    // flow's interface validation sees the real inputs instead of the marker (which would
-    // otherwise fail with a spurious 422 FLOW_INPUT_VALIDATION_FAILED).
-    const rehydrated = await this.payloadOffload.rehydrate(organizationId, original.inputs);
+    // FIX (rerun-ux round-2, owner decision): body.inputs is a de-facto third
+    // input mode — when the caller supplies it, it bypasses BOTH input-mode
+    // gates (NO_ORIGINAL_INPUTS, FLOW_REQUIRES_INPUT) and their whole
+    // default-resolution machinery entirely, including the rehydrate/interface
+    // lookups gating depends on. The supplied inputs flow straight to
+    // enqueue(), which still runs its own callable-interface validation
+    // (422 on mismatch) as the correctness guard. Version-mode gates below
+    // are unaffected and still apply.
+    let effectiveInputs: object;
+    if (body.inputs !== undefined) {
+      effectiveInputs = body.inputs;
+    } else {
+      // SVC-BUG-015: when the original run's inputs were offloaded to S3, original.inputs
+      // is a `{ $ref, sizeBytes }` marker. Rehydrate it before re-enqueue so a callable
+      // flow's interface validation sees the real inputs instead of the marker (which would
+      // otherwise fail with a spurious 422 FLOW_INPUT_VALIDATION_FAILED).
+      const rehydrated = await this.payloadOffload.rehydrate(organizationId, original.inputs);
 
-    const inputMode = body.inputMode ?? (hasStoredInputs(rehydrated) ? RerunInputModeENUM.ORIGINAL : RerunInputModeENUM.NONE);
-    if (inputMode === RerunInputModeENUM.ORIGINAL && !hasStoredInputs(rehydrated)) {
-      throw new BadRequestException({ code: 'NO_ORIGINAL_INPUTS', message: 'This run has no stored inputs to replay.' });
-    }
-    if (inputMode === RerunInputModeENUM.NONE) {
-      const version = original.flowVersionId ? await this.flowVersionReadRepo.findOne({ where: { flowVersionId: original.flowVersionId, organizationId }, select: { flowVersionId: true, flowInterface: true } }) : null;
-      // spec D1: judge required-ness against the graph that will RUN — CURRENT
-      // mode runs the flow's currently published version, ORIGINAL replays
-      // this run's own version's interface.
-      const iface: FlowInterfaceDTO | null = body.versionMode === RerunVersionModeENUM.ORIGINAL ? (version?.flowInterface ?? null) : await this.loadPublishedInterface(organizationId, original.flowId);
-      if (hasRequiredInterfaceInputs(iface)) {
-        throw new ConflictException({ code: 'FLOW_REQUIRES_INPUT', message: 'This flow declares required inputs — rerun with the original data instead.' });
+      // Same vertex-keyed-wrapper id enqueue() uses (findFlowInputTriggerVertexId) so
+      // hasStoredInputs can tell the callable wrapper apart from a graph-shaped payload
+      // that merely happens to have one object-valued key (e.g. a webhook body).
+      const flowInputTriggerVertexId = original.flowSnapshot ? findFlowInputTriggerVertexId(original.flowSnapshot) : null;
+
+      const inputMode = body.inputMode ?? (hasStoredInputs(rehydrated, flowInputTriggerVertexId) ? RerunInputModeENUM.ORIGINAL : RerunInputModeENUM.NONE);
+      if (inputMode === RerunInputModeENUM.ORIGINAL && !hasStoredInputs(rehydrated, flowInputTriggerVertexId)) {
+        throw new BadRequestException({ code: 'NO_ORIGINAL_INPUTS', message: 'This run has no stored inputs to replay.' });
       }
+      if (inputMode === RerunInputModeENUM.NONE) {
+        const version = original.flowVersionId ? await this.flowVersionReadRepo.findOne({ where: { flowVersionId: original.flowVersionId, organizationId }, select: { flowVersionId: true, flowInterface: true } }) : null;
+        // spec D1: judge required-ness against the graph that will RUN — CURRENT
+        // mode runs the flow's currently published version, ORIGINAL replays
+        // this run's own version's interface.
+        const iface: FlowInterfaceDTO | null = body.versionMode === RerunVersionModeENUM.ORIGINAL ? (version?.flowInterface ?? null) : await this.loadPublishedInterface(organizationId, original.flowId);
+        if (hasRequiredInterfaceInputs(iface)) {
+          throw new ConflictException({ code: 'FLOW_REQUIRES_INPUT', message: 'This flow declares required inputs — rerun with the original data instead.' });
+        }
+      }
+      effectiveInputs = inputMode === RerunInputModeENUM.ORIGINAL ? rehydrated : {};
     }
 
     const versionMode = body.versionMode ?? RerunVersionModeENUM.CURRENT;
@@ -80,7 +100,7 @@ export class RunsRerunService {
       organizationId,
       flowId: original.flowId,
       actorUserId,
-      inputs: body.inputs ?? (inputMode === RerunInputModeENUM.ORIGINAL ? rehydrated : {}),
+      inputs: effectiveInputs,
       triggeredBy: RunTriggerENUM.MANUAL_RERUN,
       triggerId: null,
       parentFlowRunId: original.flowRunId,
