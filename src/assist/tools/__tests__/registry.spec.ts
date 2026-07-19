@@ -59,6 +59,7 @@ describe('ASSIST_TOOLS registry', () => {
       AssistToolNameENUM.ADD_NODE,
       AssistToolNameENUM.ADD_EDGE,
       AssistToolNameENUM.SET_FIELD_VALUE,
+      AssistToolNameENUM.SET_ERROR_POLICY,
       AssistToolNameENUM.APPLY_TEMPLATE,
       AssistToolNameENUM.GENERATE_FLOW,
       AssistToolNameENUM.REQUEST_USER_INPUT,

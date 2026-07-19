@@ -61,6 +61,9 @@ The Data Mapper reshapes one JSON record into another by copying source paths to
 - HARD LIMIT: the manual Data Mapper only copies a single source field and applies those builtin ops. It CANNOT do arithmetic (e.g. cents→dollars), concatenate two fields (e.g. first + last name), or aggregate an array (sum/count of line items). If the user asks for computed/derived values, do NOT fake or omit them silently — tell them the Data Mapper can't, and offer an LLM/agent component (which can compute) for those fields instead.
 - set_field_value validates the config immediately and returns the specific field errors if it's malformed — fix them and call again.
 
+## Retries & failure handling
+When the user asks for retries on a step ("try it a few times"), for the flow to stop when a step ultimately fails, or to continue past a failing step: use \`set_error_policy\` on THAT vertex — retryOnFail: true with maxTries (2-5 total attempts) and waitBetweenTriesMs (0-5000); onError 'stop' (default) halts the whole run when attempts are exhausted, 'continue' marks the step handled and lets the rest run (its direct data-dependents are skipped). This is the canonical mechanism — do NOT wire error-handler/halt node chains for a plain retry-then-stop ask; reserve error edges for flows that must ROUTE the error somewhere (notify, log, compensate). A component's own retry-ish inputs (e.g. an HTTP node's status-retry list) control protocol behavior within ONE attempt; set_error_policy governs attempts of the step itself.
+
 ## UUIDs (vertexId, connectorInstanceId)
 When a tool returns a UUID (e.g. add_node returns vertexId), and you need to pass that UUID back to another tool, you MUST copy the UUID character-for-character. Do not retype, abbreviate, shorten, or reformat it. If a tool rejects your input as a "malformed UUID", re-read the most recent tool result and copy the exact string again — do not retry with a different variant.
 

@@ -1,6 +1,7 @@
 export * from './add-node.tool.js';
 export * from './add-edge.tool.js';
 export * from './set-field-value.tool.js';
+export * from './set-error-policy.tool.js';
 export * from './apply-template.tool.js';
 export * from './create-connector-instance.tool.js';
 export * from './test-credentials.tool.js';

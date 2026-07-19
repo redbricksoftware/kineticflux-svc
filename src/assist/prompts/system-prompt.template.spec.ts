@@ -432,6 +432,16 @@ describe('buildSystemPrompt — declare-then-configure discipline (Task 4, EMPTY
   });
 });
 
+describe('buildSystemPrompt — retries & failure handling (Task 5, set_error_policy)', () => {
+  const base = { canvasSummary: '', flowTemplateContext: '', availableTemplates: '' };
+
+  it('teaches errorPolicy for retry/continue asks', () => {
+    const prompt = buildSystemPrompt(base);
+    expect(prompt).toContain('## Retries & failure handling');
+    expect(prompt).toContain('set_error_policy');
+  });
+});
+
 describe('buildOrgSystemPrompt', () => {
   it('has no canvas section and instructs list_flows-first', () => {
     const p = buildOrgSystemPrompt({});
