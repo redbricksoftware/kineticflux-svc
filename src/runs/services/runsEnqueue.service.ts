@@ -142,8 +142,10 @@ export interface EnqueueRunInput {
   rootFlowRunId?: string | null;
   /**
    * rerun-ux: whether the runner's automatic-retry policy applies to this run.
-   * Defaults to `true` (existing behavior) — RunsRerunService sets `false` for
-   * a manual "retry from failure" rerun so it doesn't ALSO auto-retry.
+   * Defaults to `true` (existing behavior) when omitted. RunsRerunService
+   * carries this knob over VERBATIM from the original run (`original.autoRetry`)
+   * — a rerun's auto-retry setting matches whatever the run it's rerunning had,
+   * it is not forced off (spec 2026-07-18-rerun-ux: knob carry-over).
    */
   autoRetry?: boolean;
   /**

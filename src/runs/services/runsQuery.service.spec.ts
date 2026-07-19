@@ -161,6 +161,7 @@ describe('RunsQueryService', () => {
         rerunnable: true,
         hasOriginalInputs: true,
         flowRequiresInput: false,
+        flowRequiresInputOriginal: false,
         versionDiffers: false,
         flowDeleted: false,
         flowPublished: true,
@@ -212,10 +213,47 @@ describe('RunsQueryService', () => {
       const qb = makeGetQb(makeRow({ flowVersionId: 'fv-old' }));
       runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
       mockFlow({ publishedVersionId: 'fv-new' });
-      mockVersion('fv-new');
+      // Two distinct versions now (versionDiffers) → two FlowVersion fetches:
+      // the original (row.flowVersionId), then the published one.
+      mockVersion('fv-old', { callable: true, inputs: [], outputs: [], hash: 'h' });
+      mockVersion('fv-new', { callable: true, inputs: [], outputs: [], hash: 'h' });
 
       const out = await service.get('org-1', 'fr-1', { includeRerunOptions: true });
       expect(out.rerunOptions?.versionDiffers).toBe(true);
+    });
+
+    it('published-and-original differ: flowRequiresInput reflects the PUBLISHED interface, flowRequiresInputOriginal reflects the ORIGINAL interface (over-offer guard)', async () => {
+      // The flow evolved to no longer require input, but this run's OWN version
+      // still did — versionMode=ORIGINAL + inputMode=NONE would still 409
+      // FLOW_REQUIRES_INPUT server-side (RunsRerunService checks the ORIGINAL
+      // version's interface for that combo), so the client needs BOTH flags
+      // to avoid offering an action the server would reject.
+      const qb = makeGetQb(makeRow({ flowVersionId: 'fv-old' }));
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
+      mockFlow({ publishedVersionId: 'fv-new' });
+      mockVersion('fv-old', { callable: true, inputs: [{ name: 'x', type: 'STRING', required: true }], outputs: [], hash: 'h' });
+      mockVersion('fv-new', { callable: true, inputs: [], outputs: [], hash: 'h' });
+
+      const out = await service.get('org-1', 'fr-1', { includeRerunOptions: true });
+
+      expect(flowVersionReadRepo.findOne).toHaveBeenCalledTimes(2);
+      expect(flowVersionReadRepo.findOne).toHaveBeenNthCalledWith(1, { where: { flowVersionId: 'fv-old', organizationId: 'org-1' }, select: { flowVersionId: true, flowInterface: true } });
+      expect(flowVersionReadRepo.findOne).toHaveBeenNthCalledWith(2, { where: { flowVersionId: 'fv-new', organizationId: 'org-1' }, select: { flowVersionId: true, flowInterface: true } });
+      expect(out.rerunOptions?.flowRequiresInput).toBe(false);
+      expect(out.rerunOptions?.flowRequiresInputOriginal).toBe(true);
+    });
+
+    it('flowVersionId === publishedVersionId: single FlowVersion fetch reused for both flowRequiresInput and flowRequiresInputOriginal', async () => {
+      const qb = makeGetQb(makeRow());
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
+      mockFlow({ publishedVersionId: 'fv-1' });
+      mockVersion('fv-1', { callable: true, inputs: [{ name: 'x', type: 'STRING', required: true }], outputs: [], hash: 'h' });
+
+      const out = await service.get('org-1', 'fr-1', { includeRerunOptions: true });
+
+      expect(flowVersionReadRepo.findOne).toHaveBeenCalledTimes(1);
+      expect(out.rerunOptions?.flowRequiresInput).toBe(true);
+      expect(out.rerunOptions?.flowRequiresInputOriginal).toBe(true);
     });
 
     it('publishedVersionId null → flowPublished false, versionDiffers true', async () => {
@@ -237,12 +275,14 @@ describe('RunsQueryService', () => {
 
       const out = await service.get('org-1', 'fr-1', { includeRerunOptions: true });
 
+      expect(flowVersionReadRepo.findOne).toHaveBeenCalledTimes(1);
       expect(flowVersionReadRepo.findOne).toHaveBeenCalledWith({ where: { flowVersionId: 'fv-orig', organizationId: 'org-1' }, select: { flowVersionId: true, flowInterface: true } });
       expect(out.rerunOptions?.flowPublished).toBe(false);
       expect(out.rerunOptions?.flowRequiresInput).toBe(true);
+      expect(out.rerunOptions?.flowRequiresInputOriginal).toBe(true);
     });
 
-    it('unpublished flow with no original flowVersionId → flowRequiresInput false (no interface to consult)', async () => {
+    it('unpublished flow with no original flowVersionId → flowRequiresInput and flowRequiresInputOriginal both false (no interface to consult)', async () => {
       const qb = makeGetQb(makeRow({ flowVersionId: null }));
       runsReadRepo.createQueryBuilder.mockReturnValueOnce(qb as unknown as SelectQueryBuilder<FlowRun>);
       mockFlow({ publishedVersionId: null });
@@ -250,6 +290,7 @@ describe('RunsQueryService', () => {
       const out = await service.get('org-1', 'fr-1', { includeRerunOptions: true });
       expect(flowVersionReadRepo.findOne).not.toHaveBeenCalled();
       expect(out.rerunOptions?.flowRequiresInput).toBe(false);
+      expect(out.rerunOptions?.flowRequiresInputOriginal).toBe(false);
     });
 
     it('no stored inputs → hasOriginalInputs false', async () => {

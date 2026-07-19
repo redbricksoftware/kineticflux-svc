@@ -78,20 +78,33 @@ export class RunsQueryService {
     const flowPublished = Boolean(publishedVersionId);
     const versionDiffers = row.flowVersionId !== publishedVersionId;
 
-    // spec D3: CURRENT mode only runs when the flow is published, so the
-    // published version's interface is what governs inputMode=NONE there.
-    // An unpublished flow's ONLY runnable mode is versionMode=ORIGINAL, so
-    // the run's OWN version's interface is what actually governs it instead.
-    const interfaceVersionId = flowPublished ? publishedVersionId : row.flowVersionId;
-    const version = interfaceVersionId ? await this.flowVersionReadRepo.findOne({ where: { flowVersionId: interfaceVersionId, organizationId }, select: { flowVersionId: true, flowInterface: true } }) : null;
-    const iface: FlowInterfaceDTO | null = version?.flowInterface ?? null;
+    // The run's OWN version interface — always resolved by row.flowVersionId.
+    // Governs flowRequiresInputOriginal (gates versionMode=ORIGINAL for
+    // inputMode=NONE, mirroring RunsRerunService.rerun's own
+    // `body.versionMode === ORIGINAL` gate) and, when the flow is unpublished,
+    // ALSO flowRequiresInput itself — spec D3 says versionMode=ORIGINAL is the
+    // only runnable mode then, so it's what governs inputMode=NONE too.
+    const originalVersion = row.flowVersionId ? await this.flowVersionReadRepo.findOne({ where: { flowVersionId: row.flowVersionId, organizationId }, select: { flowVersionId: true, flowInterface: true } }) : null;
+    const originalIface: FlowInterfaceDTO | null = originalVersion?.flowInterface ?? null;
+    const flowRequiresInputOriginal = hasRequiredInterfaceInputs(originalIface);
+
+    // Published version's interface — a SEPARATE fetch only when it's actually
+    // a different version (versionDiffers); reuse originalIface otherwise
+    // instead of querying the same FlowVersion row twice.
+    let iface: FlowInterfaceDTO | null = originalIface;
+    if (flowPublished && versionDiffers) {
+      const publishedVersion = await this.flowVersionReadRepo.findOne({ where: { flowVersionId: publishedVersionId!, organizationId }, select: { flowVersionId: true, flowInterface: true } });
+      iface = publishedVersion?.flowInterface ?? null;
+    }
+    const flowRequiresInput = flowPublished ? hasRequiredInterfaceInputs(iface) : flowRequiresInputOriginal;
 
     const flowInputTriggerVertexId = row.flowSnapshot ? findFlowInputTriggerVertexId(row.flowSnapshot) : null;
 
     return {
       rerunnable: TERMINAL_STATUSES_ALL.includes(row.status) && row.kind === FlowRunKindENUM.FULL && !flowDeleted,
       hasOriginalInputs: hasStoredInputs(row.inputs, flowInputTriggerVertexId),
-      flowRequiresInput: hasRequiredInterfaceInputs(iface),
+      flowRequiresInput,
+      flowRequiresInputOriginal,
       versionDiffers,
       flowDeleted,
       flowPublished,
