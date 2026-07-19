@@ -122,7 +122,7 @@ describe('DroppedLlmUsageService — insertMany idempotency (real DB)', () => {
     // entity carries `rootFlowRunId` (subflow root-chain column, main-branch
     // work) that this branch's own migration set doesn't have yet — a
     // migration-timestamp collision between this branch's
-    // AddDroppedUsageRejectionSource1780300000000 and main's
+    // AddDroppedUsageRejectionSource (renumbered to 1780305000000) and main's
     // AddRootFlowRunId1780300000000 (flagged separately; not this task's
     // scope). TypeORM's .save() maps every entity column into the INSERT and
     // 500s on the missing one; naming only migrated columns sidesteps it.
