@@ -467,6 +467,28 @@ describe('SecretRefService', () => {
   });
 
   // -------------------------------------------------------------------------
+  // SVC-BUG-313 — a persisted-LOCKED vault must reject writes, never silently
+  // downgrade to a plaintext (Phase-1) write. adminLock persists status=LOCKED
+  // in the row; the pre-fix `isPhase2 = status === ACTIVE` was false for a LOCKED
+  // vault → create() routed to createPhase1 (plaintext KV). That plaintext then
+  // failed to resolve() post-unlock (ACTIVE + PHASE2 tries a GCM decrypt of it).
+  // -------------------------------------------------------------------------
+
+  describe('create — persisted-LOCKED vault (SVC-BUG-313)', () => {
+    it('throws VAULT_LOCKED and writes NOTHING when the vault status is LOCKED', async () => {
+      h.repos.orgVaultRead.findOne.mockResolvedValue(makeActiveVault({ status: OrgVaultStatusENUM.LOCKED }));
+
+      await expect(h.service.create(ORG_ID, BASE_DTO, USER_ID)).rejects.toThrow(ConflictException);
+      await expect(h.service.create(ORG_ID, BASE_DTO, USER_ID)).rejects.toThrow(/VAULT_LOCKED/i);
+
+      // Neither the plaintext (Phase-1) nor the ciphertext (Phase-2) write path ran.
+      expect(h.vault.write).not.toHaveBeenCalled();
+      expect(h.vault.kvWriteVersion).not.toHaveBeenCalled();
+      expect(h.repos.secretRefWrite.save).not.toHaveBeenCalled();
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // Phase 2 — ROTATION_IN_PROGRESS (advisory lock held)
   // -------------------------------------------------------------------------
 
@@ -633,6 +655,58 @@ describe('SecretRefService', () => {
       // Name is updated on the row.
       const savedArg = callArg<SecretRef>(h.repos.secretRefWrite.save);
       expect(savedArg.name).toBe('new-name');
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // SVC-BUG-313 — a value update against a persisted-LOCKED vault must hard-fail,
+  // never take the Phase-1 branch and plaintext-overwrite an existing PHASE2 ref's
+  // ciphertext KV path (which resolve() could then never unwrap).
+  // -------------------------------------------------------------------------
+
+  describe('update — persisted-LOCKED vault (SVC-BUG-313)', () => {
+    function seedLockedPhase2Ref(): SecretRef {
+      h.repos.orgVaultRead.findOne.mockResolvedValue(makeActiveVault({ status: OrgVaultStatusENUM.LOCKED }));
+      const existingRef: SecretRef = {
+        secretRefId: 'ref-existing-id',
+        organizationId: ORG_ID,
+        organization: UNSET_ORG_RELATION,
+        name: 'my-secret',
+        kind: SecretKindENUM.API_KEY,
+        vaultPath: `orgs/${ORG_ID}/ref-existing-id`,
+        isActive: true,
+        standardFields: UNSET_STANDARD_FIELDS,
+        wrappedDek: 'vault:v1:old-wrapped-dek',
+        kekVersion: KEK_VERSION,
+        migrationState: SecretRefMigrationStateENUM.PHASE2,
+      };
+      h.repos.secretRefWrite.findOne.mockResolvedValue(existingRef);
+      h.repos.secretRefRead.findOne.mockResolvedValue(existingRef);
+      return existingRef;
+    }
+
+    it('throws VAULT_LOCKED on a value update and does NOT plaintext-overwrite the PHASE2 ciphertext', async () => {
+      seedLockedPhase2Ref();
+
+      await expect(h.service.update(ORG_ID, 'ref-existing-id', { value: 'new-secret-value' }, USER_ID)).rejects.toThrow(ConflictException);
+      await expect(h.service.update(ORG_ID, 'ref-existing-id', { value: 'new-secret-value' }, USER_ID)).rejects.toThrow(/VAULT_LOCKED/i);
+
+      // Neither the plaintext (Phase-1) nor the ciphertext (Phase-2) write ran.
+      expect(h.vault.write).not.toHaveBeenCalled();
+      expect(h.vault.kvWriteVersion).not.toHaveBeenCalled();
+      expect(h.repos.secretRefWrite.save).not.toHaveBeenCalled();
+    });
+
+    it('still allows a name-only update on a LOCKED vault (the gate scopes to value writes only)', async () => {
+      seedLockedPhase2Ref();
+
+      await h.service.update(ORG_ID, 'ref-existing-id', { name: 'renamed' }, USER_ID);
+
+      // Rename does not enter the value-write branch, so no Vault I/O and the row saves.
+      expect(h.vault.write).not.toHaveBeenCalled();
+      expect(h.vault.kvWriteVersion).not.toHaveBeenCalled();
+      const savedArg = callArg<SecretRef>(h.repos.secretRefWrite.save);
+      expect(savedArg.name).toBe('renamed');
     });
   });
 

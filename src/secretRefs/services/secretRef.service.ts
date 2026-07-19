@@ -90,6 +90,19 @@ export class SecretRefService {
 
     // Determine if this org has Phase 2 vault initialized.
     const orgVault = await this.orgVaultRead.findOne({ where: { organizationId } });
+
+    // SVC-BUG-313: a persisted-LOCKED vault is a Phase-2 vault that has been locked
+    // (adminLock sets status=LOCKED in the row). It must NEVER accept a plaintext
+    // Phase-1 write. Without this hard-fail, `isPhase2` is false for a LOCKED vault
+    // and create() silently routes to createPhase1 — writing plaintext to a vault
+    // that is supposed to be encrypted, then resolve() (ACTIVE + PHASE2) later
+    // tries a GCM decrypt of that plaintext and fails. Genuine Phase-1 is only
+    // "no vault" or UNINITIALIZED. (STRANDED plaintext-write is the adjacent
+    // BUG-011, left to the vault med sweep.)
+    if (orgVault?.status === OrgVaultStatusENUM.LOCKED) {
+      throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be written');
+    }
+
     const isPhase2 = orgVault?.status === OrgVaultStatusENUM.ACTIVE;
 
     if (isPhase2) {
@@ -301,6 +314,16 @@ export class SecretRefService {
     // Apply value change if provided.
     if (payload.value !== undefined) {
       const orgVault = await this.orgVaultRead.findOne({ where: { organizationId } });
+
+      // SVC-BUG-313: a persisted-LOCKED vault must NOT accept a plaintext write.
+      // Without this hard-fail, `isPhase2` is false and update() takes the Phase-1
+      // branch, plaintext-overwriting the ciphertext KV path of an existing PHASE2
+      // ref — which resolve() (ACTIVE + PHASE2 + wrappedDek) can then never unwrap.
+      // The write must wait until an admin re-unlocks the vault via /verify-token.
+      if (orgVault?.status === OrgVaultStatusENUM.LOCKED) {
+        throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be written');
+      }
+
       const isPhase2 = orgVault?.status === OrgVaultStatusENUM.ACTIVE;
 
       if (isPhase2) {

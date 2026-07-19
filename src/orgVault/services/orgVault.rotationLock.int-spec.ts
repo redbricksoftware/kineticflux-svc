@@ -56,6 +56,7 @@ async function waitUntil(pred: () => boolean, timeoutMs = 3000): Promise<void> {
 describe('OrgVaultService exclusive rotation lock — real Postgres session semantics (SVC-BUG-143)', () => {
   let dataSource: DataSource;
   let lock: LockHelpers;
+  let service: OrgVaultService;
 
   beforeAll(async () => {
     dataSource = new DataSource({
@@ -76,9 +77,11 @@ describe('OrgVaultService exclusive rotation lock — real Postgres session sema
     await dataSource.initialize();
 
     // The exclusive-lock helper only uses `dataSource` (position 11) + the pure
-    // computeAdvisoryLockKey util. Every other dependency is unused here.
+    // computeAdvisoryLockKey util. Every other dependency is unused here — and
+    // migrate() (SVC-BUG-312) acquires the lock FIRST, before touching any repo,
+    // so the "refused while held" path never reaches the null-stub dependencies.
     const stub = null as unknown as never;
-    const service = new OrgVaultService(stub, stub, stub, stub, stub, stub, stub, stub, stub, stub, dataSource, stub, stub);
+    service = new OrgVaultService(stub, stub, stub, stub, stub, stub, stub, stub, stub, stub, dataSource, stub, stub);
     lock = service as unknown as LockHelpers;
   });
 
@@ -169,5 +172,56 @@ describe('OrgVaultService exclusive rotation lock — real Postgres session sema
     const handleB = await lock.acquireExclusiveRotationLock(orgB);
     await handleA.release();
     await handleB.release();
+  });
+
+  // -------------------------------------------------------------------------
+  // SVC-BUG-312 — migrate() reuses the EXCLUSIVE rotation lock (SAME advisory
+  // key), so a KEK-rotation and a PHASE1→PHASE2 migration can never overlap.
+  // Without this, a migration produces new PHASE2 rows AFTER a concurrent
+  // rotation took its static rewrap snapshot; finalizeRotation then retires the
+  // old Transit version and those rows become permanently undecryptable — with
+  // the plaintext fallback already destroyed (silent secret loss).
+  // -------------------------------------------------------------------------
+  describe('migrate() is mutually exclusive with rotation (SVC-BUG-312)', () => {
+    it('refuses migrate() with 409 while a rotation holds the exclusive lock, and does not leak that failed acquisition', async () => {
+      const org = randomUUID();
+
+      // A rotation (or another migration) holds the exclusive lock on org.
+      const rotationHold = await lock.acquireExclusiveRotationLock(org);
+      try {
+        // migrate() acquires the SAME advisory key FIRST — before any repo/cache
+        // read — so it is refused with 409 while the rotation holds it. (Reaching a
+        // repo would throw a DIFFERENT error against the null stubs; a
+        // ConflictException proves the lock gate fired first, i.e. migrate really
+        // is serialized against rotation.)
+        await expect(service.migrate(org, 'user-1')).rejects.toBeInstanceOf(ConflictException);
+      } finally {
+        await rotationHold.release();
+      }
+
+      // The refused migrate() must not have leaked its pinned runner / lock: a
+      // fresh acquire on the same org now succeeds.
+      const after = await lock.acquireExclusiveRotationLock(org);
+      await after.release();
+    });
+
+    it('refuses a rotation while a (held) migration owns the exclusive lock, then admits one after release — proving mutual exclusion in BOTH directions', async () => {
+      const org = randomUUID();
+
+      // Model the migration's hold: migrate() transfers the lock handle to
+      // runMigrationTask, which owns it for the whole (minutes-long) migration.
+      const migrationHold = await lock.acquireExclusiveRotationLock(org);
+
+      // A concurrent rotation attempt on the same org is refused — the shared
+      // advisory key makes migration↔rotation mutually exclusive both ways.
+      await expect(lock.acquireExclusiveRotationLock(org)).rejects.toBeInstanceOf(ConflictException);
+
+      await migrationHold.release();
+
+      // Once the migration releases, a rotation can acquire — proving the release
+      // landed on the holder session (no leak).
+      const rotationAfter = await lock.acquireExclusiveRotationLock(org);
+      await rotationAfter.release();
+    });
   });
 });

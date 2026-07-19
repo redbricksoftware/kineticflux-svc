@@ -2565,6 +2565,57 @@ describe('OrgVaultService', () => {
       expect(h.vaultClient.kvReadVersion).not.toHaveBeenCalled();
       expect(h.repos.secretRefWrite.update).not.toHaveBeenCalled();
     });
+
+    // -----------------------------------------------------------------------
+    // 8. SVC-BUG-312 — migrate holds the EXCLUSIVE rotation lock and refuses to
+    //    start while a rotation is pending, so a migration and a KEK rotation can
+    //    never overlap (which would strand the migration's new PHASE2 rows).
+    // -----------------------------------------------------------------------
+    it('refuses migrate with ROTATION_IN_PROGRESS when a rotation is pending (pendingKekVersion set), and releases the lock', async () => {
+      const orgVault = h.seedActiveOrg(ORG_ID, { kekVersion: 1, pendingKekVersion: 2 });
+      // K_derived IS present — proves the refusal is the pending-rotation guard,
+      // not the downstream VAULT_LOCKED cache check.
+      h.kDerivedCache.setCurrent(ORG_ID, {
+        kDerived: Buffer.alloc(32, 0x42),
+        kekVersion: orgVault.kekVersion,
+        populatedAt: new Date(),
+        populatedBy: 'initialize',
+      });
+
+      await expect(h.service.migrate(ORG_ID, USER_ID)).rejects.toThrow('ROTATION_IN_PROGRESS');
+
+      // No background task spawned.
+      expect(h.repos.secretRefRead.find).not.toHaveBeenCalled();
+      expect(h.repos.secretRefWrite.update).not.toHaveBeenCalled();
+
+      // The lock acquired at the top of migrate() is released on the guard-throw
+      // path (finally) — both the acquire and the unlock ran.
+      const queryCalls = h.dataSource.query.mock.calls as Array<[string]>;
+      expect(queryCalls.some(([sql]) => sql.includes('pg_try_advisory_lock'))).toBe(true);
+      expect(queryCalls.some(([sql]) => sql.includes('pg_advisory_unlock'))).toBe(true);
+    });
+
+    it('acquires the exclusive rotation lock and releases it only after the background task completes', async () => {
+      const orgVault = h.seedActiveOrg(ORG_ID);
+      h.kDerivedCache.setCurrent(ORG_ID, {
+        kDerived: Buffer.alloc(32, 0x42),
+        kekVersion: orgVault.kekVersion,
+        populatedAt: new Date(),
+        populatedBy: 'initialize',
+      });
+      h.repos.secretRefRead.find.mockResolvedValue([]); // no PHASE1 refs → fast task
+
+      await h.service.migrate(ORG_ID, USER_ID);
+      await new Promise((resolve) => setImmediate(resolve));
+
+      const queryCalls = h.dataSource.query.mock.calls as Array<[string]>;
+      const lockIdx = queryCalls.findIndex(([sql]) => sql.includes('pg_try_advisory_lock'));
+      const unlockIdx = queryCalls.findIndex(([sql]) => sql.includes('pg_advisory_unlock'));
+      expect(lockIdx).toBeGreaterThanOrEqual(0);
+      // The unlock lands only after the TRANSFERRED task's finally runs — i.e. the
+      // lock is held across the whole migration, not released synchronously in migrate().
+      expect(unlockIdx).toBeGreaterThan(lockIdx);
+    });
   });
 
   // -------------------------------------------------------------------------

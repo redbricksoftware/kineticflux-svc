@@ -6,7 +6,6 @@ import { SecretRef, SecretAccessLog } from '@kineticflux/shared-dto';
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.enum';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
-import { KDerivedCacheService } from './kDerivedCache.service.js';
 import { PRE_MIGRATION_VERSION_META_KEY } from './orgVault.service.js';
 import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
 
@@ -22,11 +21,11 @@ const LOCK_TTL_MS = 4 * 60 * 1000; // 4 min — sweep runs every 5 min, generous
  * Vault KV version but before committing the DB update.
  *
  * Recovery strategy (spec §8.5):
- *  1. If K_derived is cached for the org → roll Vault KV back to the
- *     previous version, reset the row to PHASE1, and write a
- *     MIGRATION_ROLLBACK audit-log entry.
- *  2. If K_derived is NOT cached → skip this tick; log a warning so that
- *     ops can see the stuck ref. The sweep retries on the next cron tick.
+ *  Roll the Vault KV path back to the pre-migration version, reset the row to
+ *  PHASE1, and write a MIGRATION_ROLLBACK audit-log entry. The rollback is
+ *  crypto-free (SVC-BUG-315) — it needs no K_derived, so it runs even while the
+ *  org vault is locked; a MIGRATING row (kekVersion NULL) in a since-rotated org
+ *  is no longer wedged behind a stale version-1 cache probe.
  *
  * Cron infrastructure: uses @nestjs/schedule (@Cron decorator). ScheduleModule
  * is already registered in app.module.ts — no additional wiring needed here.
@@ -52,7 +51,6 @@ export class MigrationSweeperService {
     private readonly secretRefWrite: Repository<SecretRef>,
     @InjectRepository(SecretAccessLog)
     private readonly secretAccessLogWrite: Repository<SecretAccessLog>,
-    private readonly kDerivedCache: KDerivedCacheService,
     private readonly vaultClient: VaultClient,
     private readonly leaderLock: RedisLeaderLockService,
   ) {}
@@ -92,13 +90,13 @@ export class MigrationSweeperService {
     this.logger.log(`MigrationSweeper: found ${stuck.length} stuck MIGRATING ref(s)`);
 
     for (const ref of stuck) {
-      const orgKDerived = this.kDerivedCache.getForKekVersion(ref.organizationId, ref.kekVersion ?? 1);
-
-      if (!orgKDerived) {
-        this.logger.warn(`Stuck MIGRATING ref ${ref.secretRefId} for org ${ref.organizationId} — ` + `K_derived not cached (kekVersion=${ref.kekVersion ?? 1}), retrying next tick`);
-        continue;
-      }
-
+      // SVC-BUG-315: the rollback below is entirely CRYPTO-FREE — a Vault KV
+      // version rollback + a DB reset to PHASE1 (NULLing wrappedDek/kekVersion).
+      // It needs NO K_derived. The previous `getForKekVersion(org, ref.kekVersion
+      // ?? 1)` gate wedged rows forever: a MIGRATING row has kekVersion NULL, so
+      // the probe asked for version 1, which in an org that has since rotated
+      // (current kekVersion > 1) is never cached — the ref stayed MIGRATING and
+      // resolve() 503'd indefinitely. Proceed straight to the rollback.
       try {
         // Prefer the pre-migration version the migration task durably recorded in
         // Vault custom_metadata BEFORE it overwrote the path. That is the EXACT

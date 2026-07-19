@@ -3,7 +3,6 @@ import { SecretRef, SecretAccessLog } from '@kineticflux/shared-dto';
 import { SecretAccessActionENUM, SecretAccessActorTypeENUM, SecretAccessSourceENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.enum';
 import { SecretRefMigrationStateENUM } from '@kineticflux/shared-dto/enums/secretRefMigrationState.enum';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
-import { KDerivedCacheService } from './kDerivedCache.service.js';
 import { MigrationSweeperService } from './migrationSweeper.service.js';
 import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
 
@@ -89,16 +88,6 @@ function makeVaultClientMock(): MockVaultClient {
   };
 }
 
-interface MockKDerivedCache {
-  getForKekVersion: jest.Mock;
-}
-
-function makeKDerivedCacheMock(): MockKDerivedCache {
-  return {
-    getForKekVersion: jest.fn(),
-  };
-}
-
 // ---------------------------------------------------------------------------
 // Suite
 // ---------------------------------------------------------------------------
@@ -108,7 +97,6 @@ describe('MigrationSweeperService', () => {
   let secretRefWrite: MockRepo;
   let secretAccessLogWrite: MockRepo;
   let vaultClient: MockVaultClient;
-  let kDerivedCache: MockKDerivedCache;
   let leaderLock: { acquire: jest.Mock; release: jest.Mock };
   let sweeper: MigrationSweeperService;
 
@@ -117,14 +105,12 @@ describe('MigrationSweeperService', () => {
     secretRefWrite = makeRepoMock();
     secretAccessLogWrite = makeRepoMock();
     vaultClient = makeVaultClientMock();
-    kDerivedCache = makeKDerivedCacheMock();
     leaderLock = { acquire: jest.fn().mockResolvedValue(true), release: jest.fn().mockResolvedValue(undefined) };
 
     sweeper = new MigrationSweeperService(
       secretRefRead as unknown as Repository<SecretRef>,
       secretRefWrite as unknown as Repository<SecretRef>,
       secretAccessLogWrite as unknown as Repository<SecretAccessLog>,
-      kDerivedCache as unknown as KDerivedCacheService,
       vaultClient as unknown as VaultClient,
       leaderLock as unknown as RedisLeaderLockService,
     );
@@ -157,16 +143,14 @@ describe('MigrationSweeperService', () => {
   });
 
   // -------------------------------------------------------------------------
-  // Case 2: K_derived cached → rollback Vault KV, set PHASE1, audit log
+  // Case 2: stuck MIGRATING ref → rollback Vault KV, set PHASE1, audit log
+  // (crypto-free: no K_derived required — SVC-BUG-315)
   // -------------------------------------------------------------------------
 
-  it('rolls back Vault KV and sets PHASE1 when K_derived is cached', async () => {
+  it('rolls back Vault KV and sets PHASE1 for a stuck MIGRATING ref', async () => {
     const ref = makeRef();
     const qb = makeQueryBuilderMock([ref]);
     secretRefRead.createQueryBuilder.mockReturnValue(qb);
-
-    // K_derived IS cached for this org/version
-    kDerivedCache.getForKekVersion.mockReturnValue(Buffer.from('k-derived-key'));
 
     // kvReadVersion returns current version 3 (migration wrote v2, previous is v1... or
     // migration wrote v3, rollback target is v2). Spec says rollback to prevVersion = latest - 1.
@@ -224,7 +208,6 @@ describe('MigrationSweeperService', () => {
     const ref = makeRef();
     const qb = makeQueryBuilderMock([ref]);
     secretRefRead.createQueryBuilder.mockReturnValue(qb);
-    kDerivedCache.getForKekVersion.mockReturnValue(Buffer.from('k-derived-key'));
 
     // The migration recorded that the pre-migration version was 4, even though
     // the current latest is 7 (so `latest - 1` would wrongly target 6).
@@ -250,7 +233,6 @@ describe('MigrationSweeperService', () => {
     const qb = makeQueryBuilderMock([ref]);
     secretRefRead.createQueryBuilder.mockReturnValue(qb);
 
-    kDerivedCache.getForKekVersion.mockReturnValue(Buffer.from('k-derived-key'));
     vaultClient.kvReadVersion.mockResolvedValue({ value: 'only-version', version: 1 });
     secretRefWrite.update.mockResolvedValue({ affected: 1 });
     secretAccessLogWrite.save.mockResolvedValue({});
@@ -279,24 +261,37 @@ describe('MigrationSweeperService', () => {
   });
 
   // -------------------------------------------------------------------------
-  // Case 3: K_derived NOT cached → skip, no writes
+  // Case 3 (SVC-BUG-315): the rollback is crypto-free — it proceeds WITHOUT any
+  // cached K_derived. Exercises the exact previously-wedged shape: a MIGRATING
+  // row (kekVersion NULL) in an org that has since rotated. The old code probed
+  // getForKekVersion(org, ref.kekVersion ?? 1) → version 1, which in a rotated
+  // org is never cached, so the ref stayed MIGRATING forever and resolve() 503'd.
   // -------------------------------------------------------------------------
 
-  it('skips a stuck ref when K_derived is not in the cache', async () => {
-    const ref = makeRef();
+  it('rolls back a stuck MIGRATING ref with kekVersion NULL (rotated org) without any cached K_derived', async () => {
+    // A real mid-migration row: kekVersion is only stamped at the PHASE2 commit,
+    // so a MIGRATING row has it NULL. The org rotated long ago (current version > 1).
+    const ref = makeRef({ kekVersion: null as unknown as number, wrappedDek: null as unknown as string });
     const qb = makeQueryBuilderMock([ref]);
     secretRefRead.createQueryBuilder.mockReturnValue(qb);
 
-    // K_derived is NOT cached
-    kDerivedCache.getForKekVersion.mockReturnValue(undefined);
+    vaultClient.kvReadVersion.mockResolvedValue({ value: 'current-ciphertext', version: 3 });
+    vaultClient.kvRollback.mockResolvedValue(undefined);
+    secretRefWrite.update.mockResolvedValue({ affected: 1 });
+    secretAccessLogWrite.save.mockResolvedValue({});
 
     await sweeper.sweep();
 
-    // No Vault calls, no DB writes
-    expect(vaultClient.kvReadVersion).not.toHaveBeenCalled();
-    expect(vaultClient.kvRollback).not.toHaveBeenCalled();
-    expect(secretRefWrite.update).not.toHaveBeenCalled();
-    expect(secretAccessLogWrite.save).not.toHaveBeenCalled();
+    // The rollback runs — it needs no key material.
+    expect(vaultClient.kvRollback).toHaveBeenCalledWith(ref.vaultPath, 2); // prevVersion = 3 - 1
+    expect(secretRefWrite.update).toHaveBeenCalledWith({ secretRefId: ref.secretRefId, organizationId: ref.organizationId }, expect.objectContaining({ migrationState: SecretRefMigrationStateENUM.PHASE1 }));
+    expect(secretAccessLogWrite.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: SecretAccessActionENUM.MIGRATION_ROLLBACK,
+        secretRefId: ref.secretRefId,
+        succeeded: true,
+      }),
+    );
   });
 
   // -------------------------------------------------------------------------
@@ -365,12 +360,9 @@ describe('MigrationSweeperService', () => {
       );
     });
 
-    it('does not gate the destroy retry on K_derived being cached', async () => {
+    it('runs the destroy retry (a pure Vault metadata op, no key material)', async () => {
       const ref = makePendingRef();
       mockSweepQueries([], [ref]);
-      // K_derived NOT cached — the destroy is a pure Vault metadata op and
-      // must run anyway (unlike the MIGRATING rollback, which needs the key).
-      kDerivedCache.getForKekVersion.mockReturnValue(undefined);
       vaultClient.kvDestroyVersions.mockResolvedValue(undefined);
       secretRefWrite.update.mockResolvedValue({ affected: 1 });
       secretAccessLogWrite.save.mockResolvedValue({});
@@ -447,9 +439,6 @@ describe('MigrationSweeperService', () => {
     const qb = makeQueryBuilderMock([ref1, ref2, ref3]);
     secretRefRead.createQueryBuilder.mockReturnValue(qb);
 
-    // All orgs have K_derived cached
-    kDerivedCache.getForKekVersion.mockReturnValue(Buffer.from('k-derived-key'));
-
     vaultClient.kvReadVersion.mockResolvedValue({ value: 'ciphertext', version: 2 });
     vaultClient.kvRollback.mockResolvedValue(undefined);
     secretRefWrite.update.mockResolvedValue({ affected: 1 });
@@ -478,7 +467,6 @@ describe('MigrationSweeperService', () => {
     const qb = makeQueryBuilderMock([ref]);
     secretRefRead.createQueryBuilder.mockReturnValue(qb);
 
-    kDerivedCache.getForKekVersion.mockReturnValue(Buffer.from('k-derived-key'));
     vaultClient.kvReadVersion.mockResolvedValue({ value: 'ciphertext', version: 2 });
     vaultClient.kvRollback.mockRejectedValue(new Error('Vault unavailable'));
     secretAccessLogWrite.save.mockResolvedValue({});
@@ -509,8 +497,6 @@ describe('MigrationSweeperService', () => {
 
     const qb = makeQueryBuilderMock([ref1, ref2]);
     secretRefRead.createQueryBuilder.mockReturnValue(qb);
-
-    kDerivedCache.getForKekVersion.mockReturnValue(Buffer.from('k-derived-key'));
 
     // First ref throws; second succeeds
     vaultClient.kvReadVersion.mockRejectedValueOnce(new Error('network error')).mockResolvedValueOnce({ value: 'ciphertext', version: 2 });

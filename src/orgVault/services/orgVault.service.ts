@@ -716,6 +716,20 @@ export class OrgVaultService {
       // Generate operationId for SSE tracking.
       const operationId = crypto.randomUUID();
 
+      // BUG-314: hand the task its OWN copies of kOld/kNew. The cache holds the
+      // originals (setCurrent/setPrevious above); a concurrent verifyToken/lock/
+      // rotate calling setCurrent→zeroEntry would zero the cached buffer IN PLACE,
+      // corrupting the in-flight rewrap key to all-zero. Cloning decouples the
+      // task's key material from the cache. (verifyToken/lock do NOT take the
+      // rotation lock, so 143's serialization does not close this — the clone does.)
+      //
+      // FOLDED 3a-Minor: clone into consts BEFORE flipping releaseLockOnError=false.
+      // Buffer.from can (only under OOM) throw during argument evaluation; doing the
+      // clone while the release guard is still armed means such a throw is caught by
+      // the finally and releases the lock, instead of leaking it after the flag flip.
+      const kOldForTask = Buffer.from(kOld);
+      const kNewForTask = Buffer.from(kNew);
+
       // Transfer lock ownership to the async task — do NOT release in
       // this finally block on the happy path.
       releaseLockOnError = false;
@@ -723,13 +737,7 @@ export class OrgVaultService {
       // log any error that still escapes (e.g. from its finally) so a background
       // rotation failure is observable rather than silently swallowed. Identifiers
       // + error only — never key material (PATTERN-NOLOG-SECRET).
-      // BUG-314: hand the task its OWN copies of kOld/kNew. The cache holds the
-      // originals (setCurrent/setPrevious above); a concurrent verifyToken/lock/
-      // rotate calling setCurrent→zeroEntry would zero the cached buffer IN PLACE,
-      // corrupting the in-flight rewrap key to all-zero. Cloning decouples the
-      // task's key material from the cache. (verifyToken/lock do NOT take the
-      // rotation lock, so 143's serialization does not close this — the clone does.)
-      this.runRotationTask(orgId, orgVault, Buffer.from(kOld), Buffer.from(kNew), pendingKekVersion, userId, operationId, lock).catch((err: unknown) => {
+      this.runRotationTask(orgId, orgVault, kOldForTask, kNewForTask, pendingKekVersion, userId, operationId, lock).catch((err: unknown) => {
         this.logger.error('runRotationTask escaped error', { orgId, operationId, err });
       });
 
@@ -1544,34 +1552,73 @@ export class OrgVaultService {
    * Spec §4.8 + §8.3 + §8.4.
    */
   async migrate(orgId: string, userId: string): Promise<MigrateAcceptedResult> {
-    // Step 1 — Load org vault, verify ACTIVE.
-    const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
-    this.assertNotStranded(orgVault);
-    if (!orgVault || orgVault.status !== OrgVaultStatusENUM.ACTIVE) {
-      throw new ConflictException('Org vault must be ACTIVE before migration');
+    // SVC-BUG-312: hold the EXCLUSIVE rotation lock for the migration's whole
+    // duration. migrate() flips PHASE1→PHASE2 rows and then DESTROYS their prior
+    // plaintext KV version; a rotation running concurrently takes a STATIC rewrap
+    // snapshot (PHASE2 AND kekVersion < pendingKekVersion) BEFORE those new rows
+    // exist, never rewraps them, then finalizeRotation retires the old Transit key
+    // version — leaving the just-migrated refs permanently undecryptable with the
+    // plaintext fallback already destroyed (silent secret loss). The exclusive lock
+    // uses the SAME advisory key as rotation, so migrate and rotation are mutually
+    // exclusive for the migration's duration (concurrent createPhase2/update-value
+    // writers correctly 409 ROTATION_IN_PROGRESS meanwhile — same as rotation). On
+    // the happy path ownership TRANSFERS to runMigrationTask (whose finally releases
+    // it); the error paths below release it via releaseLockOnError.
+    const lock = await this.acquireExclusiveRotationLock(orgId);
+
+    let releaseLockOnError = true;
+    try {
+      // Step 1 — Load org vault, verify ACTIVE. Loaded INSIDE the lock so the
+      // pendingKekVersion guard below is race-free against rotate/rotatePreview.
+      const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+      this.assertNotStranded(orgVault);
+      if (!orgVault || orgVault.status !== OrgVaultStatusENUM.ACTIVE) {
+        throw new ConflictException('Org vault must be ACTIVE before migration');
+      }
+
+      // SVC-BUG-312: refuse to start when a rotation is pending (preview written,
+      // pre-commit). kekVersion is unstable in that window and the migration would
+      // stamp PHASE2 rows against a soon-to-be-retired version. Mirrors the
+      // pendingKekVersion guard in addRecoveryShares; checked inside the lock.
+      if (orgVault.pendingKekVersion != null) {
+        throw new ConflictException('ROTATION_IN_PROGRESS');
+      }
+
+      // Step 2 — Require K_derived in cache (vault must be unlocked via verify-token).
+      const kDerived = this.kDerivedCache.getForKekVersion(orgId, orgVault.kekVersion);
+      if (!kDerived) {
+        throw new ConflictException('VAULT_LOCKED — call /verify-token first');
+      }
+
+      // Step 3 — Capture K_derived in a new Buffer so the task holds a stable copy
+      // even if the cache entry is later evicted or replaced. Cloned into a const
+      // BEFORE the ownership transfer so an (OOM-only) throw during the clone is
+      // still caught by the finally and releases the lock.
+      const kDerivedSnapshot = Buffer.from(kDerived);
+
+      // Step 4 — Generate operationId and spawn async task (fire-and-forget).
+      // Log any error that escapes the task's own internal handling so a
+      // background migration failure is observable. Identifiers + error only —
+      // never key material (PATTERN-NOLOG-SECRET).
+      const operationId = crypto.randomUUID();
+
+      // Transfer lock ownership to the async task — the happy path must NOT release
+      // in this finally; runMigrationTask's finally releases it.
+      releaseLockOnError = false;
+      this.runMigrationTask(orgId, orgVault, kDerivedSnapshot, userId, operationId, lock).catch((err: unknown) => {
+        this.logger.error('runMigrationTask escaped error', { orgId, operationId, err });
+      });
+
+      // Step 5 — Return 202 Accepted immediately.
+      return { operationId };
+    } finally {
+      // Release only when ownership was NOT transferred to the task (an error
+      // before the transfer point). release() is idempotent and unlocks on the
+      // pinned holder session.
+      if (releaseLockOnError) {
+        await lock.release();
+      }
     }
-
-    // Step 2 — Require K_derived in cache (vault must be unlocked via verify-token).
-    const kDerived = this.kDerivedCache.getForKekVersion(orgId, orgVault.kekVersion);
-    if (!kDerived) {
-      throw new ConflictException('VAULT_LOCKED — call /verify-token first');
-    }
-
-    // Step 3 — Capture K_derived in a new Buffer so the closure holds a stable
-    // copy even if the cache entry is later evicted or replaced.
-    const kDerivedSnapshot = Buffer.from(kDerived);
-
-    // Step 4 — Generate operationId and spawn async task (fire-and-forget).
-    // Log any error that escapes the task's own internal handling so a
-    // background migration failure is observable. Identifiers + error only —
-    // never key material (PATTERN-NOLOG-SECRET).
-    const operationId = crypto.randomUUID();
-    this.runMigrationTask(orgId, orgVault, kDerivedSnapshot, userId, operationId).catch((err: unknown) => {
-      this.logger.error('runMigrationTask escaped error', { orgId, operationId, err });
-    });
-
-    // Step 5 — Return 202 Accepted immediately.
-    return { operationId };
   }
 
   /**
@@ -1579,7 +1626,7 @@ export class OrgVaultService {
    * processes them in batches of 10, and publishes SSE progress events keyed by
    * operationId so subscribers can track the operation in real time.
    */
-  private async runMigrationTask(orgId: string, orgVault: OrganizationVault, kDerived: Buffer, userId: string, operationId: string): Promise<void> {
+  private async runMigrationTask(orgId: string, orgVault: OrganizationVault, kDerived: Buffer, userId: string, operationId: string, lock: ExclusiveRotationLockHandle): Promise<void> {
     const startedAt = Date.now();
 
     // Step 1 — Load all PHASE1 refs for this org.
@@ -1764,6 +1811,10 @@ export class OrgVaultService {
       // a dedicated copy taken in migrate() (Buffer.from(cache)), NOT the cache
       // buffer itself, so overwriting it here is safe and does not lock the vault.
       kDerived.fill(0);
+      // SVC-BUG-312: release the TRANSFERRED exclusive rotation lock on the SAME
+      // pinned session that acquired it. Idempotent — migrate() already transferred
+      // ownership, so this is the sole release on the happy path.
+      await lock.release();
     }
   }
 
