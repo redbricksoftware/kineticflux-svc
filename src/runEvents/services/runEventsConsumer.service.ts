@@ -15,6 +15,7 @@ import { PricingCacheService } from '../../cost/pricing-cache.service.js';
 import { DroppedLlmUsageService } from '../../flowRunVertexResults/services/droppedLlmUsage.service.js';
 import { FlowRunVertexResultService, UsageResultInput } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import { isPermanentTokenSvcError, tokenSvcStatus } from '../../token-svc/tokenSvcErrorClass.js';
 import { STREAM_REDIS_CLIENT } from './runEvents.service.js';
 import { StepTraceFlushService } from './stepTraceFlush.service.js';
 import { RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_DLQ_STREAM_KEY, isRunEventsConsumerEnabled } from '../runEvents.constants.js';
@@ -386,10 +387,21 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       usageEventId = resp.id;
       this.meteringEventsCounter.add(1, { status: 'success', type: 'llm', org_id: orgId });
     } catch (err) {
-      this.logger.warn(`token-svc usage record failed; will retry. err=${(err as Error).message}`);
-      this.meteringEventsCounter.add(1, { status: 'failed', type: 'llm', org_id: orgId });
-      this.meteringFailuresCounter.add(1, { reason: classifyMeteringError(err), type: 'llm', org_id: orgId });
-      await this.enqueueRetry('llm', usageBody, runId, vertexId, recordIndex === 0 ? eventSeq : `${eventSeq}:${recordIndex}`);
+      if (isPermanentTokenSvcError(err)) {
+        // Permanent rejection (e.g. uncatalogued model → 400): retrying can never
+        // succeed. Persist a durable, replayable reject record instead of burning
+        // retries and silently dropping the row at 24h age-out (ROULETTE-2B).
+        this.meteringEventsCounter.add(1, { status: 'dropped', type: 'llm', org_id: orgId });
+        this.meteringFailuresCounter.add(1, { reason: classifyMeteringError(err), type: 'llm', org_id: orgId });
+        await this.droppedUsage
+          .insertRejection({ organizationId: orgId, flowRunId: runId, vertexId, idempotencyKey, reason: 'upstream_catalog_miss', submissionBody: usageBody })
+          .catch((e) => this.logger.warn(`reject-record persist failed run=${runId} vertex=${vertexId}: ${(e as Error).message}`));
+      } else {
+        this.logger.warn(`token-svc usage record failed; will retry. err=${(err as Error).message}`);
+        this.meteringEventsCounter.add(1, { status: 'failed', type: 'llm', org_id: orgId });
+        this.meteringFailuresCounter.add(1, { reason: classifyMeteringError(err), type: 'llm', org_id: orgId });
+        await this.enqueueRetry('llm', usageBody, runId, vertexId, recordIndex === 0 ? eventSeq : `${eventSeq}:${recordIndex}`);
+      }
     }
 
     return {
@@ -546,15 +558,14 @@ function aggregateUsageResults(records: UsageResultInput[]): UsageResultInput {
   };
 }
 
-function classifyMeteringError(err: unknown): string {
+export function classifyMeteringError(err: unknown): string {
+  const status = tokenSvcStatus(err);
+  if (status !== undefined) {
+    if (status >= 500) return 'token_svc_5xx';
+    if (status >= 400) return isPermanentTokenSvcError(err) ? 'upstream_rejected' : 'token_svc_4xx_retryable';
+  }
   const msg = String((err as Error)?.message ?? err);
   if (msg.includes('timeout') || msg.includes('ETIMEDOUT')) return 'token_svc_timeout';
-  // Use an HTTP status object if available (AxiosError / HttpException shapes).
-  const errRecord = err as Record<string, unknown>;
-  const responseRecord = errRecord?.['response'] as Record<string, unknown> | undefined;
-  const status: unknown = responseRecord?.['status'] ?? errRecord?.['status'];
-  if (typeof status === 'number' && status >= 500 && status < 600) return 'token_svc_5xx';
-  // Fall back to scanning the message string with a precise 3-digit 5xx match.
   if (/\b5[0-9]{2}\b/.test(msg)) return 'token_svc_5xx';
   if (msg.includes('pricing') || msg.includes('No pricing')) return 'pricing_cache_miss';
   return 'unknown';

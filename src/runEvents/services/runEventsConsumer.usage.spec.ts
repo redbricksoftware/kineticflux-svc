@@ -8,6 +8,7 @@
  * - The correct idempotencyKey = flowRunId:vertexId:eventSeq is sent.
  */
 import type { Redis } from 'ioredis';
+import { BadRequestException, InternalServerErrorException } from '@nestjs/common';
 import type { RunEvent } from '@kineticflux/shared-dto';
 import type { UsageResultInput } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 import type { RecordUsageAdminResponse } from '../../token-svc/services/token-svc-client.service.js';
@@ -80,6 +81,7 @@ function makeUsageRetryQueueMock() {
 function makeDroppedUsageMock() {
   return {
     insertMany: jest.fn().mockResolvedValue(0),
+    insertRejection: jest.fn().mockResolvedValue(true),
   };
 }
 
@@ -433,5 +435,56 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
     expect('tierVersion' in body).toBe(false);
     // SEC-B-01: the defaulted 'BYO' is ALSO persisted (never masked on read).
     expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.anything(), EVENT_SEQ, expect.objectContaining({ providerSource: 'BYO' }));
+  });
+
+  it('on token-svc PERMANENT 4xx (uncatalogued model), persists a reject record and does NOT enqueue a retry', async () => {
+    pricingCache.lookup.mockReturnValue({ inputPerMtok: 3.0, outputPerMtok: 15.0 });
+    tokenSvcClient.recordUsageAdmin.mockRejectedValue(new BadRequestException("Unknown model 'openai/gpt-uncatalogued'"));
+
+    const event: RunEvent = {
+      type: 'vertex-built',
+      runId: 'fr-perm',
+      vertexId: 'v-perm',
+      ts: '2026-05-21T00:00:00Z',
+      usage: [{ inputTokens: 100, outputTokens: 200, provider: 'openai', model: 'gpt-uncatalogued' }],
+      category: 'terminal',
+    };
+    const [id, fields] = makeEntry(event);
+    await consumer.processEntry(id, fields);
+
+    expect(droppedUsage.insertRejection).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: 'org-123',
+        flowRunId: 'fr-perm',
+        vertexId: 'v-perm',
+        idempotencyKey: `fr-perm:v-perm:${EVENT_SEQ}`,
+        reason: 'upstream_catalog_miss',
+        submissionBody: expect.objectContaining({ llm: 'openai', model: 'gpt-uncatalogued' }),
+      }),
+    );
+    // The bug: the old code ALWAYS enqueued a retry. It must NOT here.
+    expect(usageRetryQueue.add).not.toHaveBeenCalled();
+    // Row still written with usageEventId null, cost still computed.
+    expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.anything(), EVENT_SEQ, expect.objectContaining({ usageEventId: null }));
+    expect(redis.xack).toHaveBeenCalled();
+  });
+
+  it('on token-svc TRANSIENT 5xx, keeps the existing retry path and does NOT persist a reject record', async () => {
+    pricingCache.lookup.mockReturnValue({ inputPerMtok: 3.0, outputPerMtok: 15.0 });
+    tokenSvcClient.recordUsageAdmin.mockRejectedValue(new InternalServerErrorException());
+
+    const event: RunEvent = {
+      type: 'vertex-built',
+      runId: 'fr-trans',
+      vertexId: 'v-trans',
+      ts: '2026-05-21T00:00:00Z',
+      usage: [{ inputTokens: 100, outputTokens: 200, provider: 'anthropic', model: 'claude-sonnet-4-6' }],
+      category: 'terminal',
+    };
+    const [id, fields] = makeEntry(event);
+    await consumer.processEntry(id, fields);
+
+    expect(usageRetryQueue.add).toHaveBeenCalled();
+    expect(droppedUsage.insertRejection).not.toHaveBeenCalled();
   });
 });
