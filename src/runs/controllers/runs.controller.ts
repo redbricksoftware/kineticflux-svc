@@ -1,6 +1,6 @@
 import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBadRequestResponse, ApiBearerAuth, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProperty, ApiResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
-import { FlowRun, PermissionENUM } from '@kineticflux/shared-dto';
+import { FlowRun, PermissionENUM, RunChainEntryDTO } from '@kineticflux/shared-dto';
 import { CurrentUser } from '../../auth/decorators/user.decorator.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
@@ -12,6 +12,7 @@ import { ListRunsQueryDTO } from '../dto/listRuns.dto.js';
 import { RerunRunRequestDTO } from '../dto/rerunRun.dto.js';
 import { RunsBulkRerunService } from '../services/runsBulkRerun.service.js';
 import { RunsCancelService } from '../services/runsCancel.service.js';
+import { RunsChainService } from '../services/runsChain.service.js';
 import { RunsQueryService } from '../services/runsQuery.service.js';
 import { RunsRerunService } from '../services/runsRerun.service.js';
 import { RunStatusENUM } from '@kineticflux/shared-dto';
@@ -41,6 +42,7 @@ export class RunsController {
     private readonly bulkRerun: RunsBulkRerunService,
     private readonly cancel: RunsCancelService,
     private readonly query: RunsQueryService,
+    private readonly chain: RunsChainService,
   ) {}
 
   @Post(':flowRunId/rerun')
@@ -117,6 +119,21 @@ export class RunsController {
   @RequirePermissions(PermissionENUM.FLOW_READ)
   listFlowFilterOptions(@Param('orgId', ParseUUIDPipe) organizationId: string): Promise<FlowFilterOptionDTO[]> {
     return this.query.listFlowFilterOptions(organizationId);
+  }
+
+  @Get(':flowRunId/chain')
+  @ApiOperation({
+    summary: 'Get the rerun chain for a flow run',
+    description:
+      "Returns every run in the same rerun chain as flowRunId (the root plus all of its reruns), oldest-first by enqueuedAt. Works from any member of the chain — a rerun's id and its root's id return the same chain. Falls back to a one-hop parent walk for runs reruned before rootFlowRunId existed (spec 2026-07-18-rerun-ux D4/Rollout). A chainless run returns a single-entry array containing itself. Requires FLOW_READ.",
+  })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
+  @ApiParam({ name: 'flowRunId', type: String, format: 'uuid', description: 'Any flow-run id belonging to the chain' })
+  @ApiOkResponse({ type: [RunChainEntryDTO], description: 'The rerun chain, oldest-first.' })
+  @ApiNotFoundResponse({ description: 'Flow run not found in this organization.' })
+  @RequirePermissions(PermissionENUM.FLOW_READ)
+  getChain(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string): Promise<RunChainEntryDTO[]> {
+    return this.chain.getChain(orgId, flowRunId);
   }
 
   @Get(':flowRunId')

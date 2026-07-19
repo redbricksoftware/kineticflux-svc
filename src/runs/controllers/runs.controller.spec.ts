@@ -7,6 +7,7 @@ import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator.js'
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { RunsBulkRerunService } from '../services/runsBulkRerun.service.js';
 import { RunsCancelService } from '../services/runsCancel.service.js';
+import { RunsChainService } from '../services/runsChain.service.js';
 import { RunsQueryService } from '../services/runsQuery.service.js';
 import { RunsRerunService } from '../services/runsRerun.service.js';
 import { RunsController } from './runs.controller.js';
@@ -17,6 +18,7 @@ describe('RunsController', () => {
   const bulkRerun = { rerunBulk: jest.fn(), rerunFailed: jest.fn() };
   const cancel = { cancel: jest.fn() };
   const query = { get: jest.fn(), list: jest.fn(), listFlowFilterOptions: jest.fn() };
+  const chain = { getChain: jest.fn() };
 
   beforeEach(async () => {
     rerun.rerun.mockReset();
@@ -26,6 +28,7 @@ describe('RunsController', () => {
     query.get.mockReset();
     query.list.mockReset();
     query.listFlowFilterOptions.mockReset();
+    chain.getChain.mockReset();
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       controllers: [RunsController],
@@ -34,6 +37,7 @@ describe('RunsController', () => {
         { provide: RunsBulkRerunService, useValue: bulkRerun },
         { provide: RunsCancelService, useValue: cancel },
         { provide: RunsQueryService, useValue: query },
+        { provide: RunsChainService, useValue: chain },
       ],
     })
       .overrideGuard(AccessTokenGuard)
@@ -99,6 +103,21 @@ describe('RunsController', () => {
     const reflector = new Reflector();
     const proto = RunsController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
     const permissions = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.listFlowFilterOptions);
+    expect(permissions).toContain(PermissionENUM.FLOW_READ);
+  });
+
+  it('GET /:flowRunId/chain delegates to RunsChainService.getChain', async () => {
+    const entries = [{ flowRunId: 'fr-root', status: RunStatusENUM.SUCCEEDED, enqueuedAt: new Date(), finishedAt: new Date(), triggeredBy: 'MANUAL_UI' }];
+    chain.getChain.mockResolvedValueOnce(entries);
+    const out = await controller.getChain('org-1', 'fr-1');
+    expect(chain.getChain).toHaveBeenCalledWith('org-1', 'fr-1');
+    expect(out).toBe(entries);
+  });
+
+  it('GET /:flowRunId/chain is guarded by FLOW_READ permission', () => {
+    const reflector = new Reflector();
+    const proto = RunsController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const permissions = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.getChain);
     expect(permissions).toContain(PermissionENUM.FLOW_READ);
   });
 });

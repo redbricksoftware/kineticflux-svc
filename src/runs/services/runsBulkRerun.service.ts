@@ -32,6 +32,11 @@ export class RunsBulkRerunService {
         flowId: true,
         inputs: true,
         status: true,
+        rootFlowRunId: true,
+        timeoutSeconds: true,
+        priorityTier: true,
+        autoRetry: true,
+        maxRetries: true,
       },
     });
 
@@ -61,6 +66,13 @@ export class RunsBulkRerunService {
           inputs,
           triggeredBy: RunTriggerENUM.MANUAL_RERUN,
           parentFlowRunId: run.flowRunId,
+          // rerun-ux D4: stamp/propagate the chain root + carry the original
+          // run's knobs, same as the single-run rerun path (runsRerun.service.ts).
+          rootFlowRunId: run.rootFlowRunId ?? run.flowRunId,
+          timeoutSeconds: run.timeoutSeconds ?? undefined,
+          priorityTier: run.priorityTier,
+          autoRetry: run.autoRetry,
+          maxRetries: run.maxRetries,
         });
         accepted.push(newRun.flowRunId);
       } catch (err) {

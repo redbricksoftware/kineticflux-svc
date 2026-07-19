@@ -20,6 +20,7 @@ import { RunsController } from './controllers/runs.controller.js';
 import { RunInspectorService } from './services/runInspector.service.js';
 import { RunsBulkRerunService } from './services/runsBulkRerun.service.js';
 import { RunsCancelService } from './services/runsCancel.service.js';
+import { RunsChainService } from './services/runsChain.service.js';
 import { RunsEnqueueService } from './services/runsEnqueue.service.js';
 import { RunsQueryService } from './services/runsQuery.service.js';
 import { RunsReconcilerService } from './services/runsReconciler.service.js';
@@ -38,6 +39,7 @@ const ENTITIES = [Flow, FlowRun, FlowVersion, Organization];
     RunsRerunService,
     RunsBulkRerunService,
     RunsCancelService,
+    RunsChainService,
     RunsQueryService,
     RunsReconcilerService,
     VertexRunService,
