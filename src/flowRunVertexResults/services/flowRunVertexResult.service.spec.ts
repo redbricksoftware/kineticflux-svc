@@ -410,6 +410,21 @@ describe('FlowRunVertexResultService', () => {
     });
   });
 
+  describe('parkEventSeq (ROULETTE-2B 8b)', () => {
+    it('parkEventSeq appends the seq to parkedEventSeqs, org-scoped and idempotently', async () => {
+      writeRepo.query.mockResolvedValue([]);
+      await svc.parkEventSeq('org-1', 'run-1', 'v-1', '170000000000000123');
+
+      expect(writeRepo.query).toHaveBeenCalledTimes(1);
+      const [sql, params] = writeRepo.query.mock.calls[0];
+      expect(String(sql)).toMatch(/array_append\("parkedEventSeqs", \$4::bigint\)/);
+      expect(String(sql)).toMatch(/"organizationId" = \$3/); // org-scoped (passes MissingOrgFilter guard)
+      expect(String(sql)).toMatch(/\$4::bigint = ANY\("appliedEventSeqs"\)/); // only parks applied seqs
+      expect(String(sql)).toMatch(/NOT \(\$4::bigint = ANY\("parkedEventSeqs"\)\)/); // idempotent
+      expect(params).toEqual(['run-1', 'v-1', 'org-1', '170000000000000123']);
+    });
+  });
+
   describe('upsertFromEvent', () => {
     it('runs the upsert when componentId + orgId are resolved', async () => {
       writeRuns.setSnapshotResolver({

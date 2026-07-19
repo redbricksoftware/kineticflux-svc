@@ -70,6 +70,13 @@ export class UsageRetryProcessor extends WorkerHost {
             reason: 'upstream_catalog_miss',
             submissionBody: body,
           });
+          // Park the seq so the cron/belt drain filter drops it and it is never
+          // re-POSTed (ROULETTE-2B 8b). eventSeq may be absent for legacy jobs —
+          // parkEventSeq needs the raw applied-seq bigint, so skip when unknown
+          // (the cron will park it on its next sweep).
+          if (eventSeq !== undefined) {
+            await this.vertexResultSvc.parkEventSeq(orgId, flowRunId, vertexId, eventSeq);
+          }
           return;
         }
         throw err; // transient → let BullMQ retry

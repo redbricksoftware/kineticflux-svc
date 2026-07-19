@@ -4,6 +4,7 @@ import type { FlowRunVertexResult } from '@kineticflux/shared-dto';
 import type { PostAdminUsageDTO } from '../../token-svc/dto/index.js';
 import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import type { DroppedLlmUsageService } from './droppedLlmUsage.service.js';
+import type { FlowRunVertexResultService } from './flowRunVertexResult.service.js';
 import { UsageEventRetrySchedule } from './usage-event-retry.schedule.js';
 
 interface RepoMock {
@@ -15,6 +16,10 @@ interface TokenSvcMock {
 }
 const asRepo = (m: RepoMock): Repository<FlowRunVertexResult> => m as unknown as Repository<FlowRunVertexResult>;
 const asTokenSvc = (m: TokenSvcMock): TokenSvcClientService => m as unknown as TokenSvcClientService;
+function makeVertexResults() {
+  return { parkEventSeq: jest.fn().mockResolvedValue(undefined) };
+}
+const asVertexResults = (m: ReturnType<typeof makeVertexResults>): FlowRunVertexResultService => m as unknown as FlowRunVertexResultService;
 
 /** Build a minimal row as the raw query would return it. */
 function makeRow(overrides: Partial<ReturnType<typeof baseRow>> = {}) {
@@ -32,9 +37,13 @@ function baseRow(): {
   cacheReadTokens: string;
   modelSlug: string | null;
   providerSlug: string | null;
+  providerSource: string | null;
+  tierKey: string | null;
+  tierVersion: string | null;
   usageOccurredAt: Date | null;
   createdAt: Date;
   appliedEventSeqs: string[];
+  parkedEventSeqs: string[];
 } {
   return {
     flowRunVertexResultId: 'result-1',
@@ -47,9 +56,13 @@ function baseRow(): {
     cacheReadTokens: '0',
     modelSlug: 'claude-sonnet-4-6',
     providerSlug: 'anthropic',
+    providerSource: 'BYO',
+    tierKey: null,
+    tierVersion: null,
     usageOccurredAt: new Date('2026-05-21T10:00:00Z'),
     createdAt: new Date('2026-05-21T10:00:00Z'),
     appliedEventSeqs: ['evt-seq-1'],
+    parkedEventSeqs: [],
   };
 }
 
@@ -64,8 +77,9 @@ describe('UsageEventRetrySchedule', () => {
       recordUsageAdmin: (jest.fn() as TokenSvcMock['recordUsageAdmin']).mockResolvedValue({ id: 'event-id-abc', replayed: false, costCents: '100', costUsd: '0.01' }),
     };
     const droppedUsage = { insertRejection: jest.fn().mockResolvedValue(true) };
-    const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc), droppedUsage as unknown as DroppedLlmUsageService);
-    return { sched, repo, tokenSvc, droppedUsage };
+    const vertexResults = makeVertexResults();
+    const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc), droppedUsage as unknown as DroppedLlmUsageService, asVertexResults(vertexResults));
+    return { sched, repo, tokenSvc, droppedUsage, vertexResults };
   }
 
   it('on a permanent token-svc 4xx for a seq, persists a reject record and does not keep looping the row', async () => {
@@ -104,7 +118,8 @@ describe('UsageEventRetrySchedule', () => {
     // hits the existing row and no-ops (false) — the schedule doesn't branch on
     // this return value either way (fire-and-forget), so behavior is identical.
     const droppedUsage = { insertRejection: jest.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false) };
-    const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc), droppedUsage as unknown as DroppedLlmUsageService);
+    const vertexResults = makeVertexResults();
+    const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc), droppedUsage as unknown as DroppedLlmUsageService, asVertexResults(vertexResults));
 
     await sched.sweep(); // tick 1
     await sched.sweep(); // tick 2
@@ -175,7 +190,8 @@ describe('UsageEventRetrySchedule', () => {
       update: (jest.fn() as RepoMock['update']).mockResolvedValue({ affected: 1 }),
     };
     const droppedUsage = { insertRejection: jest.fn().mockResolvedValue(true) };
-    const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc), droppedUsage as unknown as DroppedLlmUsageService);
+    const vertexResults = makeVertexResults();
+    const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc), droppedUsage as unknown as DroppedLlmUsageService, asVertexResults(vertexResults));
     await sched.sweep();
 
     expect(repo.update).toHaveBeenCalledTimes(1);
@@ -221,7 +237,8 @@ describe('UsageEventRetrySchedule', () => {
       update: (jest.fn() as RepoMock['update']).mockResolvedValue({ affected: 1 }),
     };
     const droppedUsage = { insertRejection: jest.fn().mockResolvedValue(true) };
-    const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc), droppedUsage as unknown as DroppedLlmUsageService);
+    const vertexResults = makeVertexResults();
+    const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc), droppedUsage as unknown as DroppedLlmUsageService, asVertexResults(vertexResults));
     await sched.sweep();
     expect(repo.update).not.toHaveBeenCalled();
   });
@@ -245,7 +262,8 @@ describe('UsageEventRetrySchedule', () => {
       update: (jest.fn() as RepoMock['update']).mockResolvedValue({ affected: 1 }),
     };
     const droppedUsage = { insertRejection: jest.fn().mockResolvedValue(true) };
-    const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc), droppedUsage as unknown as DroppedLlmUsageService);
+    const vertexResults = makeVertexResults();
+    const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc), droppedUsage as unknown as DroppedLlmUsageService, asVertexResults(vertexResults));
     await sched.sweep();
     // Both seqs were attempted.
     expect(tokenSvc.recordUsageAdmin).toHaveBeenCalledTimes(2);
@@ -279,6 +297,71 @@ describe('UsageEventRetrySchedule', () => {
 
     const call = tokenSvc.recordUsageAdmin.mock.calls[0][0];
     expect(call.occurredAt).toBe('2026-05-21T09:00:00.000Z');
+  });
+
+  // ─── ROULETTE-2B Task 8b: belt drain + parked-seq exclusion ───────────────
+
+  it('retry + belt SELECTs both carry the drain filter (fully-parked rows leave the candidate set)', async () => {
+    const { sched, repo } = makeSchedule([], []);
+    await sched.sweep();
+    const retrySql = String(repo.query.mock.calls[0][0]);
+    const beltSql = String(repo.query.mock.calls[1][0]);
+    expect(retrySql).toMatch(/NOT \("appliedEventSeqs" <@ "parkedEventSeqs"\)/);
+    expect(beltSql).toMatch(/NOT \("appliedEventSeqs" <@ "parkedEventSeqs"\)/);
+  });
+
+  it('belt SELECT has NO upper bound (drain replaces the 48h cap)', async () => {
+    const { sched, repo } = makeSchedule([], []);
+    await sched.sweep();
+    const beltSql = String(repo.query.mock.calls[1][0]);
+    const beltParams = repo.query.mock.calls[1][1] as unknown[];
+    // Only a lower bound remains: one make_interval, params [BATCH, MAX_AGE_HOURS].
+    expect(beltSql).not.toMatch(/make_interval\(hours => \$3\)/);
+    expect(beltParams).toHaveLength(2);
+  });
+
+  it('retry loop skips an already-parked seq (no re-POST) and still retries the unparked seq', async () => {
+    const row = makeRow({ appliedEventSeqs: ['seq-a', 'seq-b'], parkedEventSeqs: ['seq-a'] });
+    const { sched, tokenSvc } = makeSchedule([row]);
+    await sched.sweep();
+    // Only seq-b is POSTed; seq-a (parked) is skipped.
+    expect(tokenSvc.recordUsageAdmin).toHaveBeenCalledTimes(1);
+    expect(tokenSvc.recordUsageAdmin).toHaveBeenCalledWith(expect.objectContaining({ idempotencyKey: 'run-1:vertex-1:seq-b' }));
+  });
+
+  it('on a permanent 4xx the cron parks the seq (stops future re-POSTs)', async () => {
+    const { sched, tokenSvc, vertexResults } = makeSchedule([makeRow()]);
+    tokenSvc.recordUsageAdmin.mockRejectedValueOnce(new (await import('@nestjs/common')).BadRequestException('Unknown model'));
+    await sched.sweep();
+    expect(vertexResults.parkEventSeq).toHaveBeenCalledWith('org-1', 'run-1', 'vertex-1', 'evt-seq-1');
+  });
+
+  it('belt traces AND parks every unparked seq of an aged row so it drains', async () => {
+    const aged = makeRow({ appliedEventSeqs: ['seq-x'], parkedEventSeqs: [] });
+    const { sched, droppedUsage, vertexResults } = makeSchedule([], [aged]);
+    await sched.sweep();
+    expect(droppedUsage.insertRejection).toHaveBeenCalledWith(expect.objectContaining({ idempotencyKey: 'run-1:vertex-1:seq-x', reason: 'retry_age_out' }));
+    expect(vertexResults.parkEventSeq).toHaveBeenCalledWith('org-1', 'run-1', 'vertex-1', 'seq-x');
+  });
+
+  it('Minor: a cron reject record stores providerSource (non-KF_TIER) but the live POST body does not', async () => {
+    const { sched, tokenSvc, droppedUsage } = makeSchedule([makeRow({ providerSource: 'BYO' })]);
+    tokenSvc.recordUsageAdmin.mockRejectedValueOnce(new (await import('@nestjs/common')).BadRequestException('Unknown model'));
+    await sched.sweep();
+    // Live POST body: unchanged (no providerSource) — no live billing change.
+    expect(tokenSvc.recordUsageAdmin.mock.calls[0][0]).not.toHaveProperty('providerSource');
+    // Stored reject body: enriched for faithful replay.
+    expect(droppedUsage.insertRejection).toHaveBeenCalledWith(expect.objectContaining({ submissionBody: expect.objectContaining({ providerSource: 'BYO' }) }));
+  });
+
+  it('served identity: a row carrying KF_TIER + tierKey/tierVersion stores the FULL identity for faithful replay', async () => {
+    const { sched, tokenSvc, droppedUsage } = makeSchedule([makeRow({ providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1.0' })]);
+    tokenSvc.recordUsageAdmin.mockRejectedValueOnce(new (await import('@nestjs/common')).BadRequestException('Unknown model'));
+    await sched.sweep();
+    const storedBody = droppedUsage.insertRejection.mock.calls[0][0].submissionBody as Record<string, unknown>;
+    expect(storedBody).toMatchObject({ providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1.0' });
+    // Live POST body still carries none of them (no live billing change).
+    expect(tokenSvc.recordUsageAdmin.mock.calls[0][0]).not.toHaveProperty('tierKey');
   });
 
   // ─── svc-18-F1: billing-conservation invariant ────────────────────────────

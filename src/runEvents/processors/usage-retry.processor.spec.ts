@@ -26,6 +26,7 @@ function makeTokenSvc() {
 function makeVertexResultSvc() {
   return {
     setUsageEventId: jest.fn().mockResolvedValue(undefined),
+    parkEventSeq: jest.fn().mockResolvedValue(undefined),
   };
 }
 
@@ -173,6 +174,26 @@ describe('UsageRetryProcessor', () => {
     await expect(processor.process(job)).resolves.toBeUndefined(); // completes — no throw
     expect(droppedUsage.insertRejection).toHaveBeenCalledWith(expect.objectContaining({ flowRunId: 'run-1', vertexId: 'v1', idempotencyKey: 'run-1:v1:170000000000000123', reason: 'upstream_catalog_miss' }));
     expect(vertexResultSvc.setUsageEventId).not.toHaveBeenCalled();
+  });
+
+  it('on permanent token-svc 4xx, parks the seq so the cron stops re-POSTing it', async () => {
+    const tokenSvc = makeTokenSvc();
+    tokenSvc.recordUsageAdmin.mockRejectedValue(new BadRequestException('Unknown model'));
+    const vertexResultSvc = makeVertexResultSvc();
+    const droppedUsage = makeDroppedUsage();
+    const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService);
+
+    await processor.process(makeJob({
+      type: 'llm',
+      orgId: 'org-1',
+      body: { orgId: 'org-1', name: 'flow-run:v1', occurredAt: '2026-05-24T00:00:00Z', llm: 'openai', model: 'gpt-uncatalogued', inputTokens: '100', outputTokens: '50', cacheWriteTokens: '0', cacheReadTokens: '0', idempotencyKey: 'run-1:v1:170000000000000123' },
+      flowRunId: 'run-1',
+      vertexId: 'v1',
+      eventSeq: '170000000000000123',
+    }));
+
+    expect(droppedUsage.insertRejection).toHaveBeenCalled();
+    expect(vertexResultSvc.parkEventSeq).toHaveBeenCalledWith('org-1', 'run-1', 'v1', '170000000000000123');
   });
 
   it('on transient token-svc 5xx, rethrows so BullMQ retries and does NOT persist a reject record', async () => {

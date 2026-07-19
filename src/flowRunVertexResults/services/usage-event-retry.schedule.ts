@@ -6,10 +6,10 @@ import { FlowRunVertexResult } from '@kineticflux/shared-dto';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { isPermanentTokenSvcError } from '../../token-svc/tokenSvcErrorClass.js';
 import { DroppedLlmUsageService } from './droppedLlmUsage.service.js';
+import { FlowRunVertexResultService } from './flowRunVertexResult.service.js';
 
 const BATCH = 200;
 const MAX_AGE_HOURS = 24;
-const AGE_OUT_TRACE_HORIZON_HOURS = 48; // scan window for the belt: rows aged 24h–48h
 
 interface RetryRow {
   flowRunVertexResultId: string;
@@ -22,9 +22,13 @@ interface RetryRow {
   cacheReadTokens: string;
   modelSlug: string | null;
   providerSlug: string | null;
+  providerSource: string | null;
+  tierKey: string | null;
+  tierVersion: string | null;
   usageOccurredAt: Date | null;
   createdAt: Date;
   appliedEventSeqs: string[];
+  parkedEventSeqs: string[];
 }
 
 /**
@@ -48,6 +52,7 @@ export class UsageEventRetrySchedule {
     private readonly repo: Repository<FlowRunVertexResult>,
     private readonly tokenSvc: TokenSvcClientService,
     private readonly droppedUsage: DroppedLlmUsageService,
+    private readonly vertexResults: FlowRunVertexResultService,
   ) {}
 
   /** Per-seq token-svc admin-usage bodies for a row, splitting aggregate tokens
@@ -89,16 +94,36 @@ export class UsageEventRetrySchedule {
     }));
   }
 
+  /** Stored reject body for replay: the live body plus every served-identity field
+   *  present on the row (providerSource, tierKey, tierVersion). This lets a parked
+   *  record replay (Task 10) with its true served identity — critically for KF_TIER,
+   *  where token-svc requires tierKey+tierVersion. tierKey/tierVersion are populated
+   *  on the upsert by Task 8c; until then they are null and skipped. The LIVE POST
+   *  body is left unchanged, so cron retry billing semantics do not shift. */
+  private storedRejectBody(row: RetryRow, body: Record<string, unknown>): Record<string, unknown> {
+    const enriched: Record<string, unknown> = { ...body };
+    if (row.providerSource) enriched.providerSource = row.providerSource;
+    if (row.tierKey) enriched.tierKey = row.tierKey;
+    if (row.tierVersion) enriched.tierVersion = row.tierVersion;
+    return enriched;
+  }
+
   @Cron(CronExpression.EVERY_5_MINUTES, { name: 'usage-event-retry' })
   async sweep(): Promise<void> {
+    // Retry window: rows still needing billing within 24h. The drain filter
+    // `NOT (appliedEventSeqs <@ parkedEventSeqs)` drops rows whose every applied
+    // seq is already parked (permanently rejected / aged out) so they are never
+    // re-selected or re-POSTed (ROULETTE-2B 8b, Hole 2).
     const rows: RetryRow[] = await this.repo.query(
       `SELECT "flowRunVertexResultId", "organizationId", "flowRunId", "vertexId",
               "inputTokens", "outputTokens", "cacheCreationTokens", "cacheReadTokens",
-              "modelSlug", "providerSlug", "usageOccurredAt", "createdAt", "appliedEventSeqs"
+              "modelSlug", "providerSlug", "providerSource", "tierKey", "tierVersion", "usageOccurredAt", "createdAt",
+              "appliedEventSeqs", "parkedEventSeqs"
          FROM "flow_run_vertex_results"
         WHERE "usageEventId" IS NULL
           AND ("inputTokens" + "outputTokens") > 0
           AND "createdAt" > NOW() - make_interval(hours => $2)
+          AND NOT ("appliedEventSeqs" <@ "parkedEventSeqs")
         ORDER BY "createdAt" ASC
         LIMIT $1`,
       [BATCH, MAX_AGE_HOURS],
@@ -112,31 +137,26 @@ export class UsageEventRetrySchedule {
           this.log.warn(`skipping retry row ${row.flowRunVertexResultId}: missing model/provider`);
           continue;
         }
+        if (row.appliedEventSeqs.length === 0) continue;
 
-        const seqs = row.appliedEventSeqs;
-        if (seqs.length === 0) continue;
-
-        // svc-18-F2: Track per-seq success independently.  The old code tracked only
-        // lastEventId (the last SUCCESSFUL call's response id) and wrote that back if
-        // any seq succeeded.  This silently dropped un-recorded seqs: if seq-1 and
-        // seq-2 succeed but seq-3 fails, the row was marked complete (usageEventId set
-        // from seq-2's response) and seq-3 was never retried — silent, unrecoverable
-        // billing data loss.  The fix: only mark the row complete when ALL seqs succeed.
-        const bodies = this.perSeqBodies(row);
+        const parked = new Set(row.parkedEventSeqs);
+        // Skip already-parked seqs — they are permanently rejected / aged out and
+        // must never be re-POSTed (Hole 2).
+        const bodies = this.perSeqBodies(row).filter((b) => !parked.has(b.seq));
         let lastEventId: string | null = null;
         let allSeqsSucceeded = true;
 
-        for (const { idempotencyKey, body } of bodies) {
+        for (const { seq, idempotencyKey, body } of bodies) {
           try {
             const resp = await this.tokenSvc.recordUsageAdmin(body as never);
             lastEventId = resp.id;
           } catch (err) {
             if (isPermanentTokenSvcError(err)) {
-              // Permanent rejection: persist a durable reject record for this seq
-              // instead of re-POSTing it every 5 minutes until age-out (ROULETTE-2B c).
+              // Permanent: trace + PARK the seq so it drains and is never re-POSTed.
               await this.droppedUsage
-                .insertRejection({ organizationId: row.organizationId, flowRunId: row.flowRunId, vertexId: row.vertexId, idempotencyKey, reason: 'upstream_catalog_miss', submissionBody: body })
+                .insertRejection({ organizationId: row.organizationId, flowRunId: row.flowRunId, vertexId: row.vertexId, idempotencyKey, reason: 'upstream_catalog_miss', submissionBody: this.storedRejectBody(row, body) })
                 .catch((e) => this.log.warn(`reject-record persist failed row ${row.flowRunVertexResultId}: ${(e as Error).message}`));
+              await this.vertexResults.parkEventSeq(row.organizationId, row.flowRunId, row.vertexId, seq).catch((e) => this.log.warn(`park failed row ${row.flowRunVertexResultId} seq ${seq}: ${(e as Error).message}`));
             } else {
               this.log.warn(`retry POST failed for row ${row.flowRunVertexResultId} seq ${idempotencyKey}: ${(err as Error).message}`);
               allSeqsSucceeded = false; // transient → re-sweep later
@@ -144,42 +164,40 @@ export class UsageEventRetrySchedule {
           }
         }
 
-        // Only mark the row as recorded when ALL seqs succeed.  If any seq failed
-        // leave usageEventId NULL so the next sweep retries the whole row.  Each seq
-        // uses a stable idempotencyKey so token-svc dedupes already-recorded seqs on
-        // the next attempt — only the failed seqs incur real work.
+        // Mark the row billed only when every NON-parked seq succeeded (parked
+        // seqs have durable reject records; the row drains via usageEventId here
+        // or via the `<@` filter once all seqs are parked).
         if (allSeqsSucceeded && lastEventId) {
-          // Org-scope the writeback (flow_run_vertex_results is tenant-scoped). A bare
-          // PK-only update is the anti-pattern the MissingOrgFilter guard flags; we
-          // already carry the row's organizationId from the SELECT, so include it.
           await this.repo.update({ flowRunVertexResultId: row.flowRunVertexResultId, organizationId: row.organizationId }, { usageEventId: lastEventId });
         }
       }
     }
 
-    // Belt-and-braces (ROULETTE-2B decision #4): rows that crossed the 24h retry
-    // window still usageEventId IS NULL never get a durable trace otherwise — the
-    // retry SELECT above simply stops returning them. Persist a per-seq
-    // retry_age_out reject record. Idempotent on the usage idempotencyKey, so a
-    // seq already traced as upstream_catalog_miss is a no-op here.
+    // Belt-and-braces (decision #4 + 8b Hole 1): rows that crossed the 24h retry
+    // window still usageEventId IS NULL and not fully parked. Trace each unparked
+    // seq (retry_age_out) AND park it — parking makes the row drain, so there is
+    // NO upper bound: the belt advances 200/tick through any backlog with no loss.
     const agedRows: RetryRow[] = await this.repo.query(
       `SELECT "flowRunVertexResultId", "organizationId", "flowRunId", "vertexId",
               "inputTokens", "outputTokens", "cacheCreationTokens", "cacheReadTokens",
-              "modelSlug", "providerSlug", "usageOccurredAt", "createdAt", "appliedEventSeqs"
+              "modelSlug", "providerSlug", "providerSource", "tierKey", "tierVersion", "usageOccurredAt", "createdAt",
+              "appliedEventSeqs", "parkedEventSeqs"
          FROM "flow_run_vertex_results"
         WHERE "usageEventId" IS NULL
           AND ("inputTokens" + "outputTokens") > 0
           AND "createdAt" <= NOW() - make_interval(hours => $2)
-          AND "createdAt" > NOW() - make_interval(hours => $3)
+          AND NOT ("appliedEventSeqs" <@ "parkedEventSeqs")
         ORDER BY "createdAt" ASC
         LIMIT $1`,
-      [BATCH, MAX_AGE_HOURS, AGE_OUT_TRACE_HORIZON_HOURS],
+      [BATCH, MAX_AGE_HOURS],
     );
     for (const row of agedRows) {
-      for (const { idempotencyKey, body } of this.perSeqBodies(row)) {
+      const parked = new Set(row.parkedEventSeqs);
+      for (const { seq, idempotencyKey, body } of this.perSeqBodies(row).filter((b) => !parked.has(b.seq))) {
         await this.droppedUsage
-          .insertRejection({ organizationId: row.organizationId, flowRunId: row.flowRunId, vertexId: row.vertexId, idempotencyKey, reason: 'retry_age_out', submissionBody: body })
+          .insertRejection({ organizationId: row.organizationId, flowRunId: row.flowRunId, vertexId: row.vertexId, idempotencyKey, reason: 'retry_age_out', submissionBody: this.storedRejectBody(row, body) })
           .catch((e) => this.log.warn(`age-out reject persist failed row ${row.flowRunVertexResultId}: ${(e as Error).message}`));
+        await this.vertexResults.parkEventSeq(row.organizationId, row.flowRunId, row.vertexId, seq).catch((e) => this.log.warn(`age-out park failed row ${row.flowRunVertexResultId} seq ${seq}: ${(e as Error).message}`));
       }
     }
   }

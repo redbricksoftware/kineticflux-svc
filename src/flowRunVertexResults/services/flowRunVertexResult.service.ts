@@ -675,6 +675,27 @@ export class FlowRunVertexResultService {
       .execute();
   }
 
+  /**
+   * Idempotently mark an eventSeq as "parked" — its token-svc submission was
+   * permanently rejected or aged out and durably traced in
+   * dropped_llm_usage_records. The retry cron + age-out belt skip parked seqs and
+   * the row drains once every applied seq is parked (or billed). Org-scoped
+   * (carries the organizationId predicate the MissingOrgFilter guard requires);
+   * only appends a seq that is in appliedEventSeqs and not already parked. eventSeq
+   * is a bigint carried as text — cast ::bigint for element-wise array ops (never
+   * bind as a JS number: eventSeq is ~1.7e17 and would round above 2^53, P0.3).
+   */
+  async parkEventSeq(orgId: string, flowRunId: string, vertexId: string, eventSeq: string): Promise<void> {
+    await this.repo.query(
+      `UPDATE "flow_run_vertex_results"
+          SET "parkedEventSeqs" = array_append("parkedEventSeqs", $4::bigint)
+        WHERE "flowRunId" = $1 AND "vertexId" = $2 AND "organizationId" = $3
+          AND $4::bigint = ANY("appliedEventSeqs")
+          AND NOT ($4::bigint = ANY("parkedEventSeqs"))`,
+      [flowRunId, vertexId, orgId, eventSeq],
+    );
+  }
+
   /** Read-replica: list all per-vertex rows for a run, ordered for the snapshot viewer. */
   async findByRunId(orgId: string, flowRunId: string): Promise<FlowRunVertexResultDTO[]> {
     // Assert ownership — a miss collapses both "wrong org" and "no such run" into
