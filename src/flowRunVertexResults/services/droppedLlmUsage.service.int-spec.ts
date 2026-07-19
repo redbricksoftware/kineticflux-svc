@@ -76,7 +76,9 @@ describe('DroppedLlmUsageService — insertMany idempotency (real DB)', () => {
   });
 
   afterEach(async () => {
-    await repo.delete({ flowRunId: runId });
+    // Org-scope the cleanup: dropped_llm_usage_records is a TENANT_SCOPED table,
+    // so the installed missing-org-filter guard rejects a flowRunId-only predicate.
+    await repo.delete({ flowRunId: runId, organizationId: orgId });
   });
 
   it('inserts records and is idempotent on redelivery', async () => {
@@ -87,7 +89,7 @@ describe('DroppedLlmUsageService — insertMany idempotency (real DB)', () => {
 
     expect(await svc.insertMany(orgId, runId, recs)).toBe(2);
     expect(await svc.insertMany(orgId, runId, recs)).toBe(0);
-    expect(await repo.count({ where: { flowRunId: runId } })).toBe(2);
+    expect(await repo.count({ where: { flowRunId: runId, organizationId: orgId } })).toBe(2);
   });
 
   it('insertMany with a mixed batch (one already-seen + one new) inserts only the new record', async () => {
@@ -107,7 +109,7 @@ describe('DroppedLlmUsageService — insertMany idempotency (real DB)', () => {
       { vertexId: 'v2', componentType: 'llm-extract', dropSeq: 0, reason: 'missing-provider-or-model', inputTokens: 4, outputTokens: 1, occurredAt: new Date().toISOString() },
     ];
     expect(await svc.insertMany(orgId, runId, mixed)).toBe(1);
-    expect(await repo.count({ where: { flowRunId: runId } })).toBe(2);
+    expect(await repo.count({ where: { flowRunId: runId, organizationId: orgId } })).toBe(2);
   });
 
   /**
@@ -137,7 +139,7 @@ describe('DroppedLlmUsageService — insertMany idempotency (real DB)', () => {
   }
 
   async function teardownOrgFlowRun(ids: { orgId: string; flowId: string; flowRunId: string }): Promise<void> {
-    await repo.delete({ flowRunId: ids.flowRunId });
+    await repo.delete({ flowRunId: ids.flowRunId, organizationId: ids.orgId });
     await flowRunRepo.delete({ flowRunId: ids.flowRunId, organizationId: ids.orgId });
     await flowRepo.delete({ flowId: ids.flowId, organizationId: ids.orgId });
     await orgRepo.delete({ organizationId: ids.orgId });
