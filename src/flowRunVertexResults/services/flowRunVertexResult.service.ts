@@ -224,6 +224,10 @@ export interface UsageResultInput {
   // (FlowRunVertexResultService.toDTO) treats null as unmasked/BYO —
   // acceptable pre-launch (test data, DB resettable).
   providerSource: string | null;
+  // Served-tier identity (ROULETTE-2B 8c) — persisted so cron/belt reject bodies
+  // replay KF_TIER usage faithfully. Null for BYO / non-tier-routed / multi-record.
+  tierKey: string | null;
+  tierVersion: string | null;
   usageOccurredAt: Date | null;
 }
 
@@ -453,6 +457,11 @@ export class FlowRunVertexResultService {
         // $29: SEC-B-01 masking signal — appended at the END so every
         // existing $1-$28 reference above is untouched.
         usage?.providerSource ?? null,
+        // $30/$31: served-tier identity (ROULETTE-2B 8c), appended at the END so the
+        // existing $1-$29 references are untouched. NOTE: the UPDATE branch's WHERE
+        // flowRunVertexResultId param therefore shifts from $30 to $32.
+        usage?.tierKey ?? null,
+        usage?.tierVersion ?? null,
       ];
 
       if (!rowExists) {
@@ -469,7 +478,7 @@ export class FlowRunVertexResultService {
             "costMicros", "usageEventId", "modelSlug", "providerSlug", "usageOccurredAt",
             "appliedEventSeqs",
             "componentVersion",
-            "providerSource"
+            "providerSource", "tierKey", "tierVersion"
           ) VALUES (
             gen_random_uuid(),
             $1, $2, $3, $4, $5, $6,
@@ -481,7 +490,7 @@ export class FlowRunVertexResultService {
             $22, $23, $24, $25, $26,
             CASE WHEN $22::bigint > 0 THEN ARRAY[$27::bigint]::bigint[] ELSE ARRAY[]::bigint[] END,
             $28,
-            $29
+            $29, $30, $31
           )
           `,
           upsertParams,
@@ -546,8 +555,10 @@ export class FlowRunVertexResultService {
               ELSE "appliedEventSeqs"
             END,
             "componentVersion" = COALESCE($28, "componentVersion"),
-            "providerSource"   = COALESCE($29, "providerSource")
-          WHERE "flowRunVertexResultId" = $30
+            "providerSource"   = COALESCE($29, "providerSource"),
+            "tierKey"          = COALESCE($30, "tierKey"),
+            "tierVersion"      = COALESCE($31, "tierVersion")
+          WHERE "flowRunVertexResultId" = $32
             AND "organizationId" = $1::uuid
             AND "flowRunId" = $2::uuid
             AND "vertexId" = $3::text

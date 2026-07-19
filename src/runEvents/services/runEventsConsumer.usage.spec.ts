@@ -412,6 +412,13 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
     // signal — using the exact same value already computed for the
     // token-svc billing POST above, so it can never drift from what was billed.
     expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.anything(), EVENT_SEQ, expect.objectContaining({ providerSource: 'KF_TIER', modelSlug: 'gpt5', providerSlug: 'openai' }));
+    // ROULETTE-2B 8c: served-tier identity is ALSO persisted, so cron/belt
+    // reject-body enrichment (8b) has something to read.
+    expect(results.upsertFromEvent).toHaveBeenCalledWith(
+      expect.anything(),
+      EVENT_SEQ,
+      expect.objectContaining({ providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1.0' }),
+    );
   });
 
   it('defaults providerSource to BYO and omits tierKey/tierVersion when the wire record carries none', async () => {

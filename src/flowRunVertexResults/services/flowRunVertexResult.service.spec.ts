@@ -4,6 +4,7 @@ import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { FlowRun, FlowRunVertexResult, RunEvent, VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import { FlowRunSnapshotCache, FlowRunVertexResultService, mapEventToUpsert, toDTO } from './flowRunVertexResult.service.js';
+import type { UsageResultInput } from './flowRunVertexResult.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
 interface WhereClauseRecord {
@@ -354,6 +355,56 @@ describe('FlowRunVertexResultService', () => {
       const firstSql = (mgrQuery.mock.calls[0] as [string, unknown[]])[0];
       expect(firstSql).toContain('FOR UPDATE');
       expect(firstSql).toContain('IS NULL AND "iterationIndex" IS NULL');
+    });
+
+    it('upsert persists served tierKey/tierVersion from the usage input', async () => {
+      const mgrQuery = jest.fn().mockResolvedValue([]);
+      dataSourceMock.transaction.mockImplementation((cb: (mgr: unknown) => Promise<unknown>) => cb({ query: mgrQuery }));
+
+      const usage: UsageResultInput = {
+        // 0n keeps this test on the INSERT-only path (no flow_runs cost
+        // rollup round-trip) — costMicros accumulation is covered elsewhere.
+        costMicros: 0n,
+        usageEventId: 'evt-1',
+        inputTokens: 10,
+        outputTokens: 20,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        modelSlug: 'gpt5',
+        providerSlug: 'openai',
+        providerSource: 'KF_TIER',
+        tierKey: 'FOCUS',
+        tierVersion: '1.0',
+        usageOccurredAt: new Date(),
+      };
+
+      await svc.upsertWithCost({
+        organizationId: 'org-1',
+        flowRunId: 'r',
+        vertexId: 'v',
+        loopVertexId: null,
+        iterationIndex: null,
+        iterationTotal: null,
+        componentId: 'a.b',
+        componentVersion: null,
+        vendor: 'a',
+        status: VertexResultStatusENUM.BUILT,
+        startedAt: new Date(),
+        finishedAt: new Date(),
+        inputSummary: null,
+        outputSummary: null,
+        error: null,
+        skipReason: null,
+        reusedFromRunId: null,
+        eventSeq: '100',
+        usage,
+      });
+
+      const insertCall = mgrQuery.mock.calls.find((c) => String(c[0]).includes('INSERT INTO "flow_run_vertex_results"'));
+      expect(insertCall).toBeDefined();
+      const params = insertCall![1] as unknown[];
+      expect(params).toContain('FOCUS');
+      expect(params).toContain('1.0');
     });
   });
 

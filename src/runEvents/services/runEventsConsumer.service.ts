@@ -417,6 +417,8 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       // — same value already computed for the token-svc billing POST above,
       // so the persisted masking signal can never drift from what was billed.
       providerSource: usageBody.providerSource,
+      tierKey: (wire.tierKey as string | undefined) ?? null,
+      tierVersion: wire.tierVersion ?? null,
       usageOccurredAt: new Date(eventTs),
     };
   }
@@ -554,6 +556,10 @@ function aggregateUsageResults(records: UsageResultInput[]): UsageResultInput {
     // finds nothing to mask anyway (modelSlug/providerSlug are already
     // null), so this has no observable read-side effect either way.
     providerSource: null,
+    // Same "no single representative value across distinct billable calls"
+    // reasoning as providerSource above.
+    tierKey: null,
+    tierVersion: null,
     usageOccurredAt: records[0].usageOccurredAt,
   };
 }
