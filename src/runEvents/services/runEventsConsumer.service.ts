@@ -417,7 +417,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       // — same value already computed for the token-svc billing POST above,
       // so the persisted masking signal can never drift from what was billed.
       providerSource: usageBody.providerSource,
-      tierKey: (wire.tierKey as string | undefined) ?? null,
+      tierKey: wire.tierKey ?? null,
       tierVersion: wire.tierVersion ?? null,
       usageOccurredAt: new Date(eventTs),
     };

@@ -403,8 +403,12 @@ describe('FlowRunVertexResultService', () => {
       const insertCall = mgrQuery.mock.calls.find((c) => String(c[0]).includes('INSERT INTO "flow_run_vertex_results"'));
       expect(insertCall).toBeDefined();
       const params = insertCall![1] as unknown[];
-      expect(params).toContain('FOCUS');
-      expect(params).toContain('1.0');
+      // Positional pins on upsertParams (0-indexed) so a future param
+      // insertion/reorder that silently shifts $29/$30/$31 is caught here
+      // rather than only by a presence check that survives a swap.
+      expect(params[28]).toBe('KF_TIER'); // $29: providerSource
+      expect(params[29]).toBe('FOCUS'); // $30: tierKey
+      expect(params[30]).toBe('1.0'); // $31: tierVersion
     });
   });
 
