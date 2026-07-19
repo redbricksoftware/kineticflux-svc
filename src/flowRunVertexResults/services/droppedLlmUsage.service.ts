@@ -98,6 +98,13 @@ export class DroppedLlmUsageService {
 }
 
 function toRecordDTO(r: DroppedLlmUsageRecord): DroppedLlmUsageRecordDTO {
+  // componentType/dropSeq are nullable on the entity (TOKEN_SVC_REJECT rows carry
+  // neither), but findByRunId only ever renders RUNNER_DROP rows, which always
+  // populate both. A null here means data corruption — fail loudly rather than
+  // render garbage into the per-run inspector DTO.
+  if (r.componentType === null || r.dropSeq === null) {
+    throw new Error(`RUNNER_DROP invariant violated: dropped_llm_usage_record ${r.id} has null componentType/dropSeq`);
+  }
   return {
     id: r.id,
     organizationId: r.organizationId,
