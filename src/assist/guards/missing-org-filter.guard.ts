@@ -26,6 +26,10 @@ export const TENANT_SCOPED_TABLES = [
   // svc-03-F4: per-user Assist BYO-key config rows are tenant-scoped (point at
   // secret material); include them so a future org-leak regression trips this guard.
   'assist_user_configs',
+  // ROULETTE-2B: has organizationId + idx_dropped_llm_usage_org_occurred. Cross-org
+  // platform reads (aggregate, replay) run under withPlatformContext (exempt);
+  // per-run reads carry an organizationId predicate; inserts are exempt.
+  'dropped_llm_usage_records',
   'flows',
   'flow_runs',
   'flow_secret_bindings',
