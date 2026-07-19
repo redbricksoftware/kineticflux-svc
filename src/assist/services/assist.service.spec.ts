@@ -8,6 +8,7 @@ import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudge
 import type { Repository } from 'typeorm';
 import { FindOperator } from 'typeorm';
 import type { AssistService as AssistServiceType } from './assist.service.js';
+import { endsInterrogative } from './assist.service.js';
 import type { ResolvedAssistConfig } from '../../assist-config/services/assist-config.service.js';
 import type { AssistUserConfigService } from '../../assist-config/services/assist-user-config.service.js';
 import { AssistStreamService, type SseSink } from './assist-stream.service.js';
@@ -1795,6 +1796,129 @@ describe('AssistService — sendUserMessage', () => {
       expect(message).toContain('[REDACTED]');
     });
   });
+
+  describe('F5 settle-retry (flow-surface prose-question nudge)', () => {
+    // A single-text-block stream that settles immediately (no tool calls).
+    function textOnlyStream(text: string, usage = { input_tokens: 10, output_tokens: 5 }) {
+      return asyncIterable([
+        { type: 'content_block_delta', delta: { type: 'text_delta', text } },
+        { type: 'message_stop', usage },
+      ]);
+    }
+    type StreamMsg = { role: string; content: unknown };
+    function streamCallMessages(callIndex: number): StreamMsg[] {
+      const call = anthropicMock.messages.stream.mock.calls[callIndex] as [{ messages: StreamMsg[] }];
+      return call[0].messages;
+    }
+
+    it('(1) fires once on a flow-surface prose-question settle; re-emission stands; nudge is transient', async () => {
+      anthropicMock.messages.stream.mockReturnValueOnce(textOnlyStream('Sure — which URL should I call?')).mockReturnValueOnce(textOnlyStream('All set.'));
+      const sink = fakeSink();
+      await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'wire up the webhook' }, sink);
+
+      // Provider called exactly twice: the settle-retry re-drove one more loop.
+      expect(anthropicMock.messages.stream).toHaveBeenCalledTimes(2);
+
+      // The 2nd call's messages must carry the question text (as an assistant
+      // turn) AND the nudge text (as a user turn) — proves the injection shape.
+      const secondCallMessages = streamCallMessages(1);
+      const assistantQuestionTurn = secondCallMessages.find((m) => m.role === 'assistant' && JSON.stringify(m.content).includes('which URL should I call'));
+      expect(assistantQuestionTurn).toBeTruthy();
+      const nudgeTurn = secondCallMessages.find((m) => m.role === 'user' && JSON.stringify(m.content).includes('System note:'));
+      expect(nudgeTurn).toBeTruthy();
+
+      // Final persisted blocks carry BOTH text blocks (question + follow-up) —
+      // this is accepted UX, not deduped.
+      const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+      const persistedBlocks = (assistantMsg?.blocks ?? []) as Array<{ kind: string; text?: string }>;
+      const textBlocks = persistedBlocks.filter((b) => b.kind === 'text');
+      expect(textBlocks).toHaveLength(2);
+      expect(textBlocks.map((b) => b.text)).toEqual(['Sure — which URL should I call?', 'All set.']);
+
+      // Transience proof: the nudge is NEVER persisted (no block, and by
+      // extension no SSE emit — persistence is sourced from the same `blocks`
+      // array the SSE stream mirrors).
+      expect(persistedBlocks.some((b) => JSON.stringify(b).includes('System note:'))).toBe(false);
+      expect(sink.events.some((e) => JSON.stringify(e).includes('System note:'))).toBe(false);
+
+      // finalize called exactly once: exactly one assistant row persisted, one `done` SSE event.
+      expect(repos.messages.filter((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT)).toHaveLength(1);
+      expect(sink.events.filter((e) => e.type === 'done')).toHaveLength(1);
+    });
+
+    it('(2) one-shot: a second interrogative settle is NOT nudged again', async () => {
+      anthropicMock.messages.stream.mockReturnValueOnce(textOnlyStream('Which environment — staging or prod?')).mockReturnValueOnce(textOnlyStream('Anything else — want me to proceed?'));
+      const sink = fakeSink();
+      await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'deploy it' }, sink);
+      expect(anthropicMock.messages.stream).toHaveBeenCalledTimes(2);
+      const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+      const persistedBlocks = (assistantMsg?.blocks ?? []) as Array<{ kind: string }>;
+      expect(persistedBlocks.filter((b) => b.kind === 'text')).toHaveLength(2);
+      expect(sink.events.filter((e) => e.type === 'done')).toHaveLength(1);
+    });
+
+    it('(3) form path wins: a subsequent request_user_input after a nudge still suspends normally', async () => {
+      anthropicMock.messages.stream.mockReturnValueOnce(textOnlyStream('What API key should I use?')).mockReturnValueOnce(
+        asyncIterable([
+          {
+            type: 'content_block_start',
+            content_block: {
+              type: 'tool_use',
+              id: 'tu-f5-form',
+              name: AssistToolNameENUM.REQUEST_USER_INPUT,
+              input: { fields: [{ name: 'apiKey', label: 'API Key', kind: 'secret', required: true }] },
+            },
+          },
+          { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 5 } },
+        ]),
+      );
+      const sink = fakeSink();
+      await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'connect to ADP' }, sink);
+      expect(anthropicMock.messages.stream).toHaveBeenCalledTimes(2);
+      expect(sink.events.find((e) => e.type === 'form-prompt')).toBeTruthy();
+      expect(sink.events.at(-1)?.type).toBe('done');
+      const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+      const persistedBlocks = (assistantMsg?.blocks ?? []) as Array<{ kind: string }>;
+      expect(persistedBlocks.find((b) => b.kind === 'form-prompt')).toBeTruthy();
+    });
+
+    it('(4) negative — a declarative settle (no trailing "?") never nudges', async () => {
+      anthropicMock.messages.stream.mockReturnValueOnce(textOnlyStream('Flow is ready.'));
+      const sink = fakeSink();
+      await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'build it' }, sink);
+      expect(anthropicMock.messages.stream).toHaveBeenCalledTimes(1);
+      const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+      const persistedBlocks = (assistantMsg?.blocks ?? []) as Array<{ kind: string }>;
+      expect(persistedBlocks.filter((b) => b.kind === 'text')).toHaveLength(1);
+    });
+
+    it('(5) negative — org surface never nudges even on an interrogative settle', async () => {
+      anthropicMock.messages.stream.mockReturnValueOnce(textOnlyStream('Which org should I look at?'));
+      const sink = fakeSink();
+      await svc.sendOrgUserMessage('org-1', 'user-1', { text: 'list runs' }, sink);
+      expect(anthropicMock.messages.stream).toHaveBeenCalledTimes(1);
+    });
+
+    it('(6) markdown tolerance: a markdown-adorned trailing question still fires the nudge', async () => {
+      anthropicMock.messages.stream.mockReturnValueOnce(textOnlyStream('**…which channel?**')).mockReturnValueOnce(textOnlyStream('Done.'));
+      const sink = fakeSink();
+      await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'post to slack' }, sink);
+      expect(anthropicMock.messages.stream).toHaveBeenCalledTimes(2);
+      const secondCallMessages = streamCallMessages(1);
+      expect(secondCallMessages.some((m) => m.role === 'user' && JSON.stringify(m.content).includes('System note:'))).toBe(true);
+    });
+  });
+});
+
+describe('endsInterrogative (F5 unit rows)', () => {
+  it('empty string → false', () => {
+    expect(endsInterrogative('')).toBe(false);
+  });
+
+  it('multi-line text with a mid-text question but a declarative last line → false', () => {
+    const text = 'Which URL should I use?\nActually, never mind — I will use the default.';
+    expect(endsInterrogative(text)).toBe(false);
+  });
 });
 
 // ─── outputSchema dispatch validation ────────────────────────────────────────
@@ -3560,9 +3684,13 @@ describe('AssistService — autonomy backstop gate (B1)', () => {
           .mockReturnValueOnce(runFlowIterStream('tu-run-3')) // iter 2 → run 3 (allowed)
           .mockReturnValueOnce(runFlowIterStream('tu-run-4')) // iter 3 → run 4 (BLOCKED)
           .mockReturnValueOnce(
-            // model acknowledges the cap and summarizes
+            // model acknowledges the cap and summarizes. Declarative on purpose
+            // (not a trailing '?') — this test is about the autonomy backstop gate,
+            // not F5's settle-nudge; an interrogative close would (correctly) fire
+            // the F5 nudge and require a 6th mocked provider call here, which is
+            // orthogonal to what this test asserts.
             asyncIterable([
-              { type: 'content_block_delta', delta: { type: 'text_delta', text: 'I have reached the test-run limit. How would you like to proceed?' } },
+              { type: 'content_block_delta', delta: { type: 'text_delta', text: "I have reached the test-run limit. Let me know how you'd like to proceed." } },
               { type: 'message_stop', usage: { input_tokens: 15, output_tokens: 10 } },
             ]),
           ),

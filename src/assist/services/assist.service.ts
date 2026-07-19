@@ -118,6 +118,28 @@ function describeFlowPersistError(e: unknown): string {
 
 const MAX_DISPATCH_LOOPS = 16; // safety cap on tool-call back-and-forth per turn (16 lets an autonomous fix loop run its full run-cap; the F0 cap + token budget remain the real bounds)
 
+// F5: fired at most once per dispatch when a flow-surface turn settles on a
+// prose question. Transient (never persisted) — steering only.
+const SETTLE_NUDGE_TEXT =
+  'System note: you ended your turn with a question. If you are asking the user for configuration values, identifiers, or credentials, do not ask in prose — call request_user_input now with typed fields (kind "secret" for credentials). If your question was not a request for values (e.g. an offer to proceed), you may finish: reply with your closing message only, without repeating your previous text.';
+
+// Conservative on purpose (F5): trailing '?' on the last non-empty line, after
+// stripping common markdown adornments. No CTA heuristics — false positives
+// here would loop real user conversations (see the harness H7 over-fire saga).
+export function endsInterrogative(text: string): boolean {
+  try {
+    const lines = text
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+    if (lines.length === 0) return false;
+    const last = lines[lines.length - 1].replace(/[*_`)\s]+$/u, '');
+    return last.endsWith('?');
+  } catch {
+    return false;
+  }
+}
+
 // Conversation history length is now managed by AssistCompactionService (rolling
 // summarization at the COMPACT_TRIGGER threshold) — the old hard-cap slice +
 // reset-nag (HISTORY_HARD_CAP / HISTORY_SOFT_WARN_THRESHOLD) were removed in T3.
@@ -858,6 +880,8 @@ export class AssistService {
     try {
       // Tool dispatch loop
       let pendingMessages: LlmMessage[] = this.toNeutralMessages(allMsgs);
+      // F5: one-shot per dispatch — set the first (and only) time the settle-nudge fires below.
+      let settleNudgeUsed = false;
 
       // ─── Confirmation resume pre-step ───────────────────────────────────────
       // When this turn resumes a confirmation (formSubmission carrying
@@ -983,6 +1007,18 @@ export class AssistService {
         }
 
         if (toolUsesThisLoop.length === 0) {
+          // F5 soft settle-retry: a flow-surface turn that ENDS on a prose question
+          // usually means the model is asking for values it should collect via
+          // request_user_input (which always suspends — so reaching settle proves no
+          // form was offered this dispatch). Nudge once, transiently (the nudge is
+          // NOT persisted to blocks/history), and let the model re-emit; the second
+          // settle always stands. Fail-open: any detector error settles normally.
+          if (surface === 'flow' && !settleNudgeUsed && endsInterrogative(currentText)) {
+            settleNudgeUsed = true;
+            this.logger.log('assist settle-nudge fired', { conversationId: conv.id, organizationId: orgId, flowId });
+            pendingMessages = [...pendingMessages, { role: 'assistant', content: [{ kind: 'text', text: currentText }] }, { role: 'user', content: [{ kind: 'text', text: SETTLE_NUDGE_TEXT }] }];
+            continue;
+          }
           break; // no more tool calls — final text reached
         }
 
