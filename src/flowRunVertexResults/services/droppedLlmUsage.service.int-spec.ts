@@ -121,14 +121,12 @@ describe('DroppedLlmUsageService — insertMany idempotency (real DB)', () => {
   async function seedOrgFlowRun(): Promise<{ orgId: string; flowId: string; flowRunId: string }> {
     const org = await orgRepo.save(orgRepo.create({ name: 'metering-org', slug: `metering-${Date.now()}-${Math.random().toString(36).slice(2, 8)}` }));
     const flow = await flowRepo.save(flowRepo.create({ organizationId: org.organizationId, name: 'metering-flow', isActive: true }));
-    // Targeted raw INSERT, not flowRunRepo.save/create: shared-dto's FlowRun
-    // entity carries `rootFlowRunId` (subflow root-chain column, main-branch
-    // work) that this branch's own migration set doesn't have yet — a
-    // migration-timestamp collision between this branch's
-    // AddDroppedUsageRejectionSource (renumbered to 1780305000000) and main's
-    // AddRootFlowRunId1780300000000 (flagged separately; not this task's
-    // scope). TypeORM's .save() maps every entity column into the INSERT and
-    // 500s on the missing one; naming only migrated columns sidesteps it.
+    // Targeted raw INSERT, not flowRunRepo.save/create: naming only the
+    // columns this test actually needs keeps it resilient to schema drift on
+    // flow_runs' many nullable attribution columns (rootFlowRunId,
+    // parentFlowRunId, mcpServerId, etc.) — a blanket .save()/.create() maps
+    // every entity column into the INSERT and would need updating each time
+    // one of those gets added or renamed.
     const [{ flowRunId }] = await flowRunRepo.manager.query<Array<{ flowRunId: string }>>(
       `INSERT INTO flow_runs ("organizationId", "flowId", status, "triggeredBy", "priorityTier", attempt, "maxRetries", "autoRetry", inputs, "flowSnapshot")
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
@@ -227,5 +225,28 @@ describe('DroppedLlmUsageService — insertMany idempotency (real DB)', () => {
     } finally {
       await teardownOrgFlowRun(ids);
     }
+  });
+
+  /**
+   * Real-DB proof that `insertRejection`'s idempotency is backed by the actual
+   * `uq_dropped_llm_usage_reject_idem` partial unique index, not just the
+   * mocked-repo `orIgnore()` call in the unit specs. Same idempotencyKey
+   * submitted twice must resolve to exactly one persisted row.
+   */
+  it('insertRejection is idempotent on redelivery of the same idempotencyKey (real unique index)', async () => {
+    const occurredAt = new Date().toISOString();
+    const submissionBody = { inputTokens: '20', outputTokens: '8', cacheWriteTokens: '0', cacheReadTokens: '0', occurredAt };
+    const rejection = {
+      organizationId: orgId,
+      flowRunId: runId,
+      vertexId: 'v1',
+      idempotencyKey: `${runId}:v1:reject-dup-0`,
+      reason: 'upstream_catalog_miss' as const,
+      submissionBody,
+    };
+
+    expect(await svc.insertRejection(rejection)).toBe(true);
+    expect(await svc.insertRejection(rejection)).toBe(false);
+    expect(await repo.count({ where: { flowRunId: runId, organizationId: orgId, idempotencyKey: rejection.idempotencyKey } })).toBe(1);
   });
 });

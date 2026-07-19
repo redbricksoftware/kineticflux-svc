@@ -73,8 +73,14 @@ export class UsageRetryProcessor extends WorkerHost {
           // Park the seq so the cron/belt drain filter drops it and it is never
           // re-POSTed (ROULETTE-2B 8b). eventSeq may be absent for legacy jobs —
           // parkEventSeq needs the raw applied-seq bigint, so skip when unknown
-          // (the cron will park it on its next sweep).
-          if (eventSeq !== undefined) {
+          // (the cron will park it on its next sweep). It may also carry the
+          // multi-record compound form `${seq}:${recordIndex}` (runEventsConsumer
+          // resolveUsage, recordIndex > 0) — parkEventSeq's `$4::bigint` cast
+          // rejects that shape, so skip it too rather than throwing after
+          // insertRejection has already persisted. Pre-existing multi-record
+          // limitation (same class as setUsageEventId's eventSeq handling
+          // above): multi-record parking rides the cron/belt drain path instead.
+          if (eventSeq !== undefined && this.isPlainEventSeq(eventSeq)) {
             await this.vertexResultSvc.parkEventSeq(orgId, flowRunId, vertexId, eventSeq);
           }
           return;
@@ -119,6 +125,17 @@ export class UsageRetryProcessor extends WorkerHost {
       throw new Error(`usage-retry: cannot derive a reject idempotencyKey — job body has no idempotencyKey and no eventSeq (flowRunId=${flowRunId}, vertexId=${vertexId})`);
     }
     return `${flowRunId}:${vertexId}:${eventSeq}`;
+  }
+
+  /**
+   * True only for a plain bigint-as-string (the shape `parkEventSeq`'s
+   * `$4::bigint` cast accepts). False for the multi-record compound form
+   * `${seq}:${recordIndex}` (contains ':') or anything else that doesn't
+   * round-trip through `Number.isInteger` — both are rejected by Postgres's
+   * bigint cast, which would throw AFTER insertRejection already persisted.
+   */
+  private isPlainEventSeq(eventSeq: string): boolean {
+    return !eventSeq.includes(':') && Number.isInteger(Number(eventSeq));
   }
 
   @OnWorkerEvent('failed')
