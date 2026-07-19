@@ -113,7 +113,8 @@ interface Harness {
     secretAccessLogWrite: RepoMock<SecretAccessLog>;
   };
   vault: VaultClientMock;
-  dataSource: { query: jest.MockedFunction<DataSource['query']>; createQueryRunner: jest.Mock };
+  dataSource: { query: jest.MockedFunction<DataSource['query']>; createQueryRunner: jest.Mock; transaction: jest.Mock };
+  em: { findOne: jest.Mock; update: jest.Mock; save: jest.Mock };
   events: { sendMessage: jest.MockedFunction<KFEventEmitterV2['sendMessage']> };
 }
 
@@ -134,6 +135,14 @@ async function createHarness(): Promise<Harness> {
     if (sql.includes('pg_advisory_unlock')) return Promise.resolve([{}]);
     return Promise.resolve([]);
   });
+  // Mock EntityManager threaded through the reissueActive / markInactive txn.
+  // save echoes the payload (defaulting a secretRefId when the row is new);
+  // update reports one affected row; findOne defaults to "no prior active ref".
+  const em = {
+    findOne: jest.fn().mockResolvedValue(null),
+    update: jest.fn().mockResolvedValue({ affected: 1 }),
+    save: jest.fn().mockImplementation((_entity: unknown, payload: { secretRefId?: string }) => Promise.resolve({ ...payload, secretRefId: payload?.secretRefId ?? 'new-ref-id' })),
+  };
   // The held shared lock pins a dedicated QueryRunner; route its query through
   // the same jest mock so per-test lock overrides still take effect.
   const dataSource = {
@@ -143,6 +152,8 @@ async function createHarness(): Promise<Harness> {
       release: jest.fn().mockResolvedValue(undefined),
       query,
     })),
+    // reissueActive(no em) opens its own txn — run the callback with the em mock.
+    transaction: jest.fn().mockImplementation((cb: (mgr: typeof em) => Promise<unknown>) => cb(em)),
   };
 
   const mod: TestingModule = await Test.createTestingModule({
@@ -169,6 +180,7 @@ async function createHarness(): Promise<Harness> {
     repos: { secretRefWrite, secretRefRead, orgVaultRead, bindingRepo, secretAccessLogWrite },
     vault,
     dataSource,
+    em,
     events,
   };
 }
@@ -961,6 +973,85 @@ describe('SecretRefService', () => {
       // No silent drop — the audit failure was surfaced at ERROR with structured fields.
       expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('DEK_UNWRAP insert failed'), expect.objectContaining({ succeeded: true }));
       errorSpy.mockRestore();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // reissueActive — OAuth-reconnect recovery primitive (SVC-BUG-244)
+  // -------------------------------------------------------------------------
+
+  describe('reissueActive', () => {
+    /** Invocation order of the em.save call whose first arg is the given entity class. */
+    function saveOrderFor(em: Harness['em'], entity: unknown): number {
+      const idx = em.save.mock.calls.findIndex((c) => c[0] === entity);
+      if (idx < 0) throw new Error('no em.save call for the requested entity');
+      return em.save.mock.invocationCallOrder[idx];
+    }
+
+    beforeEach(() => {
+      // Phase 1 org (no vault row) so create() takes the plaintext path.
+      h.repos.orgVaultRead.findOne.mockResolvedValue(null);
+    });
+
+    it('no prior active ref → opens its own txn and plain-creates (no markInactive)', async () => {
+      h.em.findOne.mockResolvedValue(null);
+
+      const ref = await h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID);
+
+      // Opened its own transaction.
+      expect(h.dataSource.transaction).toHaveBeenCalledTimes(1);
+      // markInactive never fired — nothing to retire.
+      expect(h.em.update).not.toHaveBeenCalled();
+      // The new row was inserted through the txn manager.
+      const secretRefSave = h.em.save.mock.calls.find((c) => c[0] === SecretRef);
+      expect(secretRefSave).toBeDefined();
+      expect(ref.secretRefId).toBeDefined();
+    });
+
+    it('the (org, name) lookup keys on the EXACT partial-unique-index columns', async () => {
+      h.em.findOne.mockResolvedValue(null);
+
+      await h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID);
+
+      expect(h.em.findOne).toHaveBeenCalledWith(SecretRef, {
+        where: { organizationId: ORG_ID, name: BASE_DTO.name, isActive: true },
+      });
+    });
+
+    it('prior active ref present → markInactive(old) + create(new) atomically, markInactive BEFORE the new insert', async () => {
+      const prior = { secretRefId: 'old-ref-id', organizationId: ORG_ID, name: BASE_DTO.name, isActive: true } as SecretRef;
+      h.em.findOne.mockResolvedValue(prior);
+
+      const ref = await h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID);
+
+      // Old ref flipped inactive on the SAME em (joins the create txn).
+      expect(h.em.update).toHaveBeenCalledWith(SecretRef, { secretRefId: 'old-ref-id', organizationId: ORG_ID }, { isActive: false });
+      // A DELETE audit row was written through the txn manager (markInactive).
+      const auditSave = h.em.save.mock.calls.find((c) => c[0] === SecretAccessLog);
+      expect(auditSave).toBeDefined();
+      expect((auditSave![1] as { action: SecretAccessActionENUM }).action).toBe(SecretAccessActionENUM.DELETE);
+      // Ordering: the old ref is retired BEFORE the new ref is inserted, so the
+      // partial unique index never sees two active rows for (org, name).
+      expect(h.em.update.mock.invocationCallOrder[0]).toBeLessThan(saveOrderFor(h.em, SecretRef));
+      expect(ref.secretRefId).toBeDefined();
+    });
+
+    it('when the caller supplies an EntityManager it joins that txn (does NOT open its own)', async () => {
+      const callerEm = {
+        findOne: jest.fn().mockResolvedValue(null),
+        update: jest.fn().mockResolvedValue({ affected: 1 }),
+        save: jest.fn().mockImplementation((_e: unknown, p: { secretRefId?: string }) => Promise.resolve({ ...p, secretRefId: p?.secretRefId ?? 'caller-ref-id' })),
+      } as unknown as import('typeorm').EntityManager;
+
+      await h.service.reissueActive(ORG_ID, BASE_DTO, USER_ID, callerEm);
+
+      // Joined the caller's txn — no fresh dataSource.transaction, and the
+      // caller's em (not the harness em) did the work.
+      expect(h.dataSource.transaction).not.toHaveBeenCalled();
+      expect((callerEm.findOne as unknown as jest.Mock)).toHaveBeenCalledWith(SecretRef, {
+        where: { organizationId: ORG_ID, name: BASE_DTO.name, isActive: true },
+      });
+      expect(h.em.save).not.toHaveBeenCalled();
     });
   });
 });

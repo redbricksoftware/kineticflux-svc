@@ -297,6 +297,58 @@ export class SecretRefService {
   }
 
   /**
+   * Atomically REISSUE the single active SecretRef for a deterministic
+   * `(organizationId, name)` slot: mark any prior active ref inactive and create
+   * the new one inside ONE transaction, so the partial unique index
+   * `UQ_secret_refs_org_name (organizationId, name) WHERE isActive=true` never
+   * rejects the new INSERT.
+   *
+   * SVC-BUG-244: this is the OAuth-reconnect recovery primitive. Every non-Slack
+   * OAuth callback derives a DETERMINISTIC secret name from a stable vendor
+   * identity (e.g. `Zendesk OAuth — <subdomain>`, `Intercom OAuth`), so the
+   * SECOND connect of the same account would otherwise INSERT a second active
+   * row for the same `(org, name)` → `QueryFailedError` → 500. Because v1 does
+   * NOT auto-refresh tokens, reconnect is the ONLY token-recovery path after a
+   * revoked/expired token, so that 500 strands the account permanently.
+   *
+   * The prior ref is located by the EXACT unique-index columns
+   * `(organizationId, name, isActive=true)` — NEVER via a connector-instance
+   * linkage — so the "exactly one active ref per `(org, name)`" invariant holds
+   * regardless of each vendor's instance model (constant-name vendors like
+   * Intercom/Airtable included, where a single name is reused across reconnects).
+   *
+   * `markInactive(old)` + `create(new)` run in the SAME transaction: the old ref
+   * MUST flip `isActive=false` before the new INSERT runs, otherwise two active
+   * rows would momentarily share `(org, name)` and the partial index rejects the
+   * insert (a write left OUTSIDE the txn is the exact failure mode this guards).
+   * When the caller supplies an `EntityManager` the work joins their outer txn;
+   * otherwise this opens its own `dataSource.transaction`. Vault writes still
+   * happen outside the txn (Vault is external) — `create`'s own compensating
+   * delete handles a row-insert failure.
+   *
+   * Mirrors `SlackOauthService`'s markInactive+create pattern and
+   * `ConnectorInstanceService.update`'s rotation txn. Purely ADDITIVE — it
+   * composes the existing `create()` + `markInactive()` and does NOT alter
+   * `create`'s LOCKED-gate / phase routing, `resolve`, or `softDelete`.
+   */
+  async reissueActive(organizationId: string, dto: CreateSecretRefDTO, actorUserId: string, em?: EntityManager): Promise<SecretRef> {
+    const run = async (mgr: EntityManager): Promise<SecretRef> => {
+      // Locate any prior ACTIVE ref for this exact (org, name) slot — the columns
+      // of the partial unique index. Read through the txn manager so it sees the
+      // latest committed state on the write connection.
+      const prior = await mgr.findOne(SecretRef, { where: { organizationId, name: dto.name, isActive: true } });
+      if (prior) {
+        // Free the (org, name) slot in the SAME txn as the create below.
+        await this.markInactive(mgr, organizationId, prior.secretRefId, actorUserId);
+      }
+      // create() threads `mgr` into the row insert + audit so they commit
+      // atomically with the markInactive above.
+      return this.create(organizationId, dto, actorUserId, undefined, mgr);
+    };
+    return em ? run(em) : this.dataSource.transaction(run);
+  }
+
+  /**
    * Update a SecretRef. Only `name` and `value` are mutable.
    *
    * When `value` is provided and the org is Phase 2 ACTIVE, a new DEK inner-wrap
