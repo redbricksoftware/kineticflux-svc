@@ -48,6 +48,7 @@ import { RunsCancelService } from '../../runs/services/runsCancel.service.js';
 import { RunInspectorService } from '../../runs/services/runInspector.service.js';
 import { resolveAutonomyCaps, assessSelfDrivenRuns, isOverAutonomyCap, isAutonomousFixConsentActive, isSafeAutoApplyFix, type AssistAutonomyOverrides, type AssistAutonomyCaps } from './assist-autonomy-caps.js';
 import { MUTATION_TOOL_NAMES } from './mutation-tool-names.js';
+import { REDACTION_EXEMPT_TOOL_RESULTS } from './redaction-exempt-tool-names.js';
 import { stableGraphHash } from './stable-graph-hash.js';
 import { fixRebindsConnectorInstance, fixTargetsSecretField } from '../tools/mutation/apply-set-field.js';
 import { AssistUndoService } from './assist-undo.service.js';
@@ -1403,7 +1404,14 @@ export class AssistService {
       // secrets never reach the browser or the conversation DB.
       // The unredacted `result` is still passed to toolResults below so
       // Anthropic's next turn receives the real data.
-      const redactedResult = redactSecretsDeep(result);
+      //
+      // Round-4 Task 1 (forensics finding A): tool RESULTS that are schema
+      // METADATA by construction (field names/types/labels — never live secret
+      // values) and whose purpose is defeated by key-name redaction:
+      // CredentialFieldDTO's identifier property is literally named `key`, which
+      // collides with SENSITIVE_KEY_SEGMENTS. Scoped by tool name — never add a
+      // tool here whose result can echo user-supplied or vault-derived VALUES.
+      const redactedResult = REDACTION_EXEMPT_TOOL_RESULTS.has(tu.name as AssistToolNameENUM) ? result : redactSecretsDeep(result);
       blocks.push({ kind: 'tool-result', callId: tu.id, result: redactedResult });
       this.stream.emitToolResult(sink, assistantMessageId, tu.id, redactedResult);
       // Mutation tools changed `workingFlowData` — push the new graph to

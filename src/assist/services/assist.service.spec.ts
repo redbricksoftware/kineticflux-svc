@@ -2056,6 +2056,236 @@ describe('AssistService — tool-result redaction (P0.1 Phase 2)', () => {
   });
 });
 
+// ─── AssistService — get_credential_schema redaction exemption (Round-4 Task 1, forensics finding A) ──
+//
+// get_credential_schema's per-field `key` property (the field IDENTIFIER, e.g.
+// 'authType') collides with SENSITIVE_KEY_SEGMENTS' literal 'key' entry, so the
+// generic P0.1 redactor above was nuking it to [REDACTED] on every vendor —
+// defeating the tool's entire purpose. REDACTION_EXEMPT_TOOL_RESULTS scopes an
+// exemption by tool NAME so this one tool's result-direction data survives
+// persistence unredacted. The control case proves the exemption did NOT
+// over-broaden: a DIFFERENT, non-exempt tool returning a `key` property must
+// still redact.
+
+describe('AssistService — get_credential_schema redaction exemption (Round-4 Task 1)', () => {
+  const fakeSchemaExemptionTools: RegistryTools = [
+    {
+      name: AssistToolNameENUM.GET_CREDENTIAL_SCHEMA,
+      description: 'test',
+      inputSchema: z.object({}),
+      outputSchema: null as unknown as z.ZodTypeAny,
+      mcpReadOnly: true,
+      surfaces: ['flow'] as const,
+      handler: () => Promise.resolve({ vendor: 'generic_http', testable: true, fields: [{ key: 'authType', displayName: 'Auth Type' }] }),
+    },
+    {
+      // Control: a DIFFERENT, non-exempt tool whose result also has a `key`
+      // property — must still be redacted (guards against over-broadening).
+      name: AssistToolNameENUM.CREATE_CONNECTOR_INSTANCE,
+      description: 'test',
+      inputSchema: z.object({}),
+      outputSchema: null as unknown as z.ZodTypeAny,
+      mcpReadOnly: false,
+      surfaces: ['flow'] as const,
+      handler: () => Promise.resolve({ key: 'sk-live-abc' }),
+    },
+  ];
+
+  beforeAll(() => {
+    assistToolsOverride = fakeSchemaExemptionTools;
+  });
+
+  afterAll(() => {
+    assistToolsOverride = null;
+    jest.resetModules();
+  });
+
+  function buildLocalSvcForOverride() {
+    const repos = fakeRepoFactory();
+    const events: Array<{ name: string; payload: unknown }> = [];
+    const eventEmitter = {
+      emit: (n: string, p: unknown) => {
+        events.push({ name: n, payload: p });
+        return true;
+      },
+    };
+    const msg = repos.msg as unknown as {
+      update: (where: { id: string }, partial: Record<string, unknown>) => Promise<unknown>;
+    };
+    msg.update = (where, partial) => {
+      const row = repos.messages.find((m) => m.id === where.id);
+      if (row) Object.assign(row, partial);
+      return Promise.resolve({ affected: row ? 1 : 0 });
+    };
+    return { repos, eventEmitter };
+  }
+
+  it('does NOT redact get_credential_schema results — fields[].key survives SSE emit and DB persist', async () => {
+    jest.resetModules();
+    const { AssistService: LocalAssistService } = await import('./assist.service.js');
+    const { repos, eventEmitter } = buildLocalSvcForOverride();
+    const localSvc = new LocalAssistService(
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      eventEmitter as unknown as KFEventEmitterV2,
+      new CostCalculatorService(makeCache()),
+      new CanvasSummaryService(),
+      fakeFlowTemplateContext(),
+      new AssistStreamService(),
+      fakeFlowsService(),
+      fakeTemplatesService(),
+      {} as unknown as SecretRefsServiceP,
+      { listManifests: () => [] },
+      {} as unknown as ComponentAIMetadataServiceP,
+      {} as unknown as ConnectorInstanceServiceP,
+      defaultOkUserResolver,
+      {} as unknown as ConnectorRegistryServiceP,
+      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      fakeUserService(),
+      null as unknown as RunsEnqueueService,
+      null as unknown as RunsQueryService,
+      null as unknown as RunsRerunService,
+      null as unknown as RunsCancelService,
+      null as unknown as RunInspectorService,
+      fakeAssistUndoService(),
+      fakeAssistCompaction(),
+      nullOrgConfigRead,
+      fakeOrgTitleService(),
+    );
+
+    const anthropicMockSchema = {
+      messages: {
+        stream: jest
+          .fn()
+          .mockReturnValueOnce(
+            asyncIterable([
+              {
+                type: 'content_block_start',
+                index: 0,
+                content_block: { type: 'tool_use', id: 'tu-schema-1', name: AssistToolNameENUM.GET_CREDENTIAL_SCHEMA, input: { vendor: 'generic_http' } },
+              },
+              { type: 'content_block_stop', index: 0 },
+              { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+            ]),
+          )
+          .mockReturnValueOnce(
+            asyncIterable([
+              { type: 'content_block_delta', delta: { type: 'text_delta', text: 'done' } },
+              { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 2 } },
+            ]),
+          ),
+      },
+    };
+    spyBuildClient(localSvc, anthropicMockSchema);
+
+    const sinkEvents: Array<{ type: string; [k: string]: unknown }> = [];
+    const sink = {
+      events: sinkEvents,
+      emit: (e: { type: string; [k: string]: unknown }) => sinkEvents.push(e),
+      close: jest.fn(),
+    };
+
+    await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'what fields does generic_http need' }, sink);
+
+    // (1) SSE: the tool-result event must retain the real field key.
+    const toolResultEvent = sinkEvents.find((e) => e.type === 'tool-result') as { result?: { fields?: Array<{ key: string }> } } | undefined;
+    expect(toolResultEvent?.result?.fields?.[0]?.key).toBe('authType');
+    expect(JSON.stringify(sinkEvents)).not.toContain('[REDACTED]');
+
+    // (2) DB: the persisted tool-result block must retain the real field key.
+    const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+    const toolResultBlock = (assistantMsg?.blocks as Array<{ kind: string; result?: { fields?: Array<{ key: string }> } }>).find((b) => b.kind === 'tool-result');
+    expect(toolResultBlock?.result?.fields?.[0]?.key).toBe('authType');
+    expect(JSON.stringify(assistantMsg?.blocks)).not.toContain('[REDACTED]');
+  });
+
+  it('CONTROL: a non-exempt tool result with a `key` property still redacts (no over-broadening)', async () => {
+    jest.resetModules();
+    const { AssistService: LocalAssistService } = await import('./assist.service.js');
+    const { repos, eventEmitter } = buildLocalSvcForOverride();
+    const localSvc = new LocalAssistService(
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      eventEmitter as unknown as KFEventEmitterV2,
+      new CostCalculatorService(makeCache()),
+      new CanvasSummaryService(),
+      fakeFlowTemplateContext(),
+      new AssistStreamService(),
+      fakeFlowsService(),
+      fakeTemplatesService(),
+      {} as unknown as SecretRefsServiceP,
+      { listManifests: () => [] },
+      {} as unknown as ComponentAIMetadataServiceP,
+      {} as unknown as ConnectorInstanceServiceP,
+      defaultOkUserResolver,
+      {} as unknown as ConnectorRegistryServiceP,
+      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      fakeUserService(),
+      null as unknown as RunsEnqueueService,
+      null as unknown as RunsQueryService,
+      null as unknown as RunsRerunService,
+      null as unknown as RunsCancelService,
+      null as unknown as RunInspectorService,
+      fakeAssistUndoService(),
+      fakeAssistCompaction(),
+      nullOrgConfigRead,
+      fakeOrgTitleService(),
+    );
+
+    const anthropicMockControl = {
+      messages: {
+        stream: jest
+          .fn()
+          .mockReturnValueOnce(
+            asyncIterable([
+              {
+                type: 'content_block_start',
+                index: 0,
+                content_block: {
+                  type: 'tool_use',
+                  id: 'tu-control-1',
+                  name: AssistToolNameENUM.CREATE_CONNECTOR_INSTANCE,
+                  input: { connectorId: '11111111-1111-1111-1111-111111111111', name: 'My Service' },
+                },
+              },
+              { type: 'content_block_stop', index: 0 },
+              { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+            ]),
+          )
+          .mockReturnValueOnce(
+            asyncIterable([
+              { type: 'content_block_delta', delta: { type: 'text_delta', text: 'done' } },
+              { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 2 } },
+            ]),
+          ),
+      },
+    };
+    spyBuildClient(localSvc, anthropicMockControl);
+
+    const sinkEvents: Array<{ type: string; [k: string]: unknown }> = [];
+    const sink = {
+      events: sinkEvents,
+      emit: (e: { type: string; [k: string]: unknown }) => sinkEvents.push(e),
+      close: jest.fn(),
+    };
+
+    await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'connect service' }, sink);
+
+    // (1) SSE: the non-exempt tool's `key` property must still be redacted.
+    const toolResultEvent = sinkEvents.find((e) => e.type === 'tool-result') as { result?: { key?: string } } | undefined;
+    expect(toolResultEvent?.result?.key).toBe('[REDACTED]');
+
+    // (2) DB: same for the persisted block.
+    const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+    const toolResultBlock = (assistantMsg?.blocks as Array<{ kind: string; result?: { key?: string } }>).find((b) => b.kind === 'tool-result');
+    expect(toolResultBlock?.result?.key).toBe('[REDACTED]');
+  });
+});
+
 // ─── AssistService — config resolver gates ────────────────────────────────────
 
 describe('AssistService — config resolver gates', () => {

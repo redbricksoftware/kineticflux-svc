@@ -4,8 +4,10 @@ import { Repository } from 'typeorm';
 import type { LlmProvider } from '../llm/types.js'; // the turn builds the provider
 import { AssistConversation } from '../entities/assist-conversation.entity.js';
 import type { AssistMessage } from '../entities/assist-message.entity.js';
+import type { AssistMessageBlock } from '@kineticflux/shared-dto';
 import { computeCompactionBoundary } from './compaction-boundary.js';
 import { redactSecretsDeep } from '../tools/mutation/secret-pattern-detector.js';
+import { REDACTION_EXEMPT_TOOL_RESULTS } from './redaction-exempt-tool-names.js';
 
 /** Verbatim-window size at/above which a turn compacts. Below the old 40-cap so summaries stay cheap. */
 export const COMPACT_TRIGGER = 30;
@@ -101,8 +103,17 @@ export function serializeForSummary(rows: AssistMessage[]): string {
         // persist-time redactor is not sent to the summarizer model.
         lines.push(`${r.role} called ${b.toolName}(${cap(JSON.stringify(redactSecretsDeep(b.args)), 200)})`);
       } else if (b.kind === 'tool-result') {
-        // svc-04-F5: same defense-in-depth for tool results.
-        lines.push(`tool ${b.callId} → ${cap(JSON.stringify(redactSecretsDeep(b.result)), 200)}`);
+        // svc-04-F5: same defense-in-depth for tool results — except tools in
+        // REDACTION_EXEMPT_TOOL_RESULTS (Round-4 Task 1, forensics finding A):
+        // their result is schema METADATA by construction (field names/types/
+        // labels — never live secret values) and must survive the fold
+        // unredacted, or a get_credential_schema result that was persisted
+        // unredacted gets re-redacted the moment the conversation compacts.
+        // tool-result blocks don't carry toolName themselves, so it's resolved
+        // from the sibling tool-call block sharing this block's callId.
+        const callingTool = r.blocks.find((sib) => sib.kind === 'tool-call' && sib.callId === b.callId) as Extract<AssistMessageBlock, { kind: 'tool-call' }> | undefined;
+        const resultForSummary = callingTool && REDACTION_EXEMPT_TOOL_RESULTS.has(callingTool.toolName) ? b.result : redactSecretsDeep(b.result);
+        lines.push(`tool ${b.callId} → ${cap(JSON.stringify(resultForSummary), 200)}`);
       }
       // form-prompt / form-submission / confirmation-required / error: skipped — not useful summary signal
     }

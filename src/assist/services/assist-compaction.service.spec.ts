@@ -96,6 +96,44 @@ describe('serializeForSummary', () => {
     expect(out).toContain('add_node');
     expect(out).not.toContain('boom');
   });
+
+  // Round-4 Task 1 (forensics finding A): the compaction fold is a SECOND
+  // redactSecretsDeep call site over already-persisted tool-result blocks
+  // (svc-04-F5 defense-in-depth). It must honor the same
+  // REDACTION_EXEMPT_TOOL_RESULTS exemption as the primary dispatch-time
+  // redaction, or a get_credential_schema result that survived persistence
+  // unredacted gets re-redacted the moment the conversation compacts.
+  it('does NOT re-redact a get_credential_schema tool-result (looked up via the sibling tool-call block)', () => {
+    const rows = [
+      {
+        id: 'b',
+        role: A,
+        blocks: [
+          { kind: 'tool-call', callId: 'c1', toolName: 'get_credential_schema', args: { vendor: 'generic_http' } },
+          { kind: 'tool-result', callId: 'c1', result: { fields: [{ key: 'authType', displayName: 'Auth Type' }] } },
+        ],
+      },
+    ] as unknown as AssistMessage[];
+    const out = serializeForSummary(rows);
+    expect(out).toContain('authType');
+    expect(out).not.toContain('[REDACTED]');
+  });
+
+  it('CONTROL: a non-exempt tool-result with a `key` property still redacts on fold', () => {
+    const rows = [
+      {
+        id: 'b',
+        role: A,
+        blocks: [
+          { kind: 'tool-call', callId: 'c1', toolName: 'create_connector_instance', args: {} },
+          { kind: 'tool-result', callId: 'c1', result: { key: 'sk-live-abc' } },
+        ],
+      },
+    ] as unknown as AssistMessage[];
+    const out = serializeForSummary(rows);
+    expect(out).toContain('[REDACTED]');
+    expect(out).not.toContain('sk-live-abc');
+  });
 });
 
 // Export to silence unused-import warning on COMPACT_TRIGGER if not used in tests
