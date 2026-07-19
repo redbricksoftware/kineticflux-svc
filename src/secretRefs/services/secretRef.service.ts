@@ -1,4 +1,4 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { CreateSecretRefDTO, FlowSecretBinding, OrganizationVault, OrgVaultStatusENUM, SecretAccessLog, SecretRef, SecretAccessActorTypeENUM, SecretAccessSourceENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { SecretAccessActionENUM } from '@kineticflux/shared-dto/secrets/secretAccessLog.enum';
@@ -21,6 +21,8 @@ export interface UpdateSecretRefPayload {
 
 @Injectable()
 export class SecretRefService {
+  private readonly logger = new Logger(SecretRefService.name);
+
   constructor(
     @InjectRepository(SecretRef, 'read')
     private readonly readRepo: Repository<SecretRef>,
@@ -485,22 +487,38 @@ export class SecretRefService {
       if (!kDerived) {
         throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be read');
       }
-      // Canonical tokenCreate pattern — mirrors OrgVaultService.resolveSecrets() exactly.
-      // A short-lived child token scoped to the decrypt policy is safer than using the
-      // long-lived service token directly, and avoids reaching into VaultClient internals.
-      // See OrgVaultService around line 921 for the canonical usage.
-      const childToken = await this.vault.tokenCreate({
-        policies: ['svc-org-vault-decrypt'],
-        metadata: { org_id: organizationId },
-        ttlSeconds: 60,
-      });
-      const innerBlobBuf = await this.vault.transitDecrypt(orgVault.transitKeyName, ref.wrappedDek!, { childToken: childToken.clientToken });
-      const innerBlob = unpackAesGcm(innerBlobBuf.toString('utf8'));
-      const dek = aesGcmDecrypt(innerBlob, kDerived);
-      const { value: valueCtPacked } = await this.vault.kvReadVersion(ref.vaultPath);
-      const valueCt = unpackAesGcm(valueCtPacked);
-      const plainBuf = aesGcmDecrypt(valueCt, dek);
-      return plainBuf.toString('utf8');
+      // SVC-SEC-004: Phase-1 reads self-audit through vault.read → execute() →
+      // recordAccess, but Phase-2's tokenCreate/transitDecrypt/kvReadVersion calls
+      // all BYPASS execute(), so a migrated org's credential resolutions would leave
+      // NO audit trail. Emit a DEK_UNWRAP row here — the read-side mirror of the
+      // DEK_WRAP write audit (createPhase2) — with succeeded=true on success and
+      // succeeded=false when the unwrap throws (SVC-SEC-012: the failed access
+      // attempt must NOT vanish). The crypto/return behaviour below is unchanged.
+      try {
+        // Canonical tokenCreate pattern — mirrors OrgVaultService.resolveSecrets() exactly.
+        // A short-lived child token scoped to the decrypt policy is safer than using the
+        // long-lived service token directly, and avoids reaching into VaultClient internals.
+        // See OrgVaultService around line 921 for the canonical usage.
+        const childToken = await this.vault.tokenCreate({
+          policies: ['svc-org-vault-decrypt'],
+          metadata: { org_id: organizationId },
+          ttlSeconds: 60,
+        });
+        const innerBlobBuf = await this.vault.transitDecrypt(orgVault.transitKeyName, ref.wrappedDek!, { childToken: childToken.clientToken });
+        const innerBlob = unpackAesGcm(innerBlobBuf.toString('utf8'));
+        const dek = aesGcmDecrypt(innerBlob, kDerived);
+        const { value: valueCtPacked } = await this.vault.kvReadVersion(ref.vaultPath);
+        const valueCt = unpackAesGcm(valueCtPacked);
+        const plainBuf = aesGcmDecrypt(valueCt, dek);
+        await this.recordDekUnwrapAudit(organizationId, secretRefId, callerContext, true);
+        return plainBuf.toString('utf8');
+      } catch (err) {
+        // Audit the failed unwrap (succeeded=false) BEFORE re-throwing the original
+        // vault/crypto error unchanged — callers observe the same error they did
+        // pre-audit, but the failed read attempt is now recorded.
+        await this.recordDekUnwrapAudit(organizationId, secretRefId, callerContext, false, (err as Error)?.message);
+        throw err;
+      }
     }
 
     // Phase 1: plaintext KV read. actorId is the caller-supplied context so each
@@ -512,6 +530,46 @@ export class SecretRefService {
       actorId: callerContext,
       source: SecretAccessSourceENUM.SVC,
     });
+  }
+
+  /**
+   * Write the Phase-2 read audit row (DEK_UNWRAP). Read-side analog of the
+   * DEK_WRAP audit in createPhase2 — SYSTEM actor + caller-supplied actorId so
+   * each resolve() call site is attributable, matching the Phase-1 vault.read
+   * access-log shape.
+   *
+   * Reliability (SVC-SEC-012): the write is AWAITED so a persistence failure is
+   * observed synchronously rather than silently fire-and-forget dropped, but it
+   * is wrapped in try/catch so an audit-infra hiccup NEVER fails the resolve
+   * (the credential read has already succeeded / the real error is already in
+   * flight on the failure path) AND never vanishes silently — a failed audit
+   * write is surfaced at ERROR level for alerting. A single INSERT keeps the
+   * hot resolve loop's added latency to one bounded round-trip, same as the
+   * DEK_WRAP write path.
+   */
+  private async recordDekUnwrapAudit(organizationId: string, secretRefId: string, actorId: string, succeeded: boolean, errorReason?: string): Promise<void> {
+    try {
+      await this.secretAccessLogWrite.save({
+        organizationId,
+        secretRefId,
+        actorType: SecretAccessActorTypeENUM.SYSTEM,
+        actorId,
+        source: SecretAccessSourceENUM.SVC,
+        action: SecretAccessActionENUM.DEK_UNWRAP,
+        succeeded,
+        errorReason,
+      });
+    } catch (auditErr) {
+      // No silent drop (SVC-SEC-012): audit-trail loss is a compliance gap worth
+      // alerting on. Log at ERROR with structured fields; do NOT rethrow — the
+      // resolve outcome must not hinge on the audit sink's availability.
+      this.logger.error('SecretAccessLog DEK_UNWRAP insert failed — audit entry dropped', {
+        message: (auditErr as Error)?.message,
+        secretRefId,
+        organizationId,
+        succeeded,
+      });
+    }
   }
 
   /**

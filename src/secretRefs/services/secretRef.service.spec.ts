@@ -11,7 +11,7 @@
 
 import { Test, TestingModule } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, Logger } from '@nestjs/common';
 import type { Relation } from 'typeorm';
 import type { DeepPartial } from 'typeorm';
 import { DataSource, ObjectLiteral, Repository } from 'typeorm';
@@ -874,6 +874,93 @@ describe('SecretRefService', () => {
 
       // Phase 2 must NOT call the plaintext KV read.
       expect(h.vault.read).not.toHaveBeenCalled();
+    });
+
+    // -----------------------------------------------------------------------
+    // SVC-SEC-004 — Phase-2 reads must leave an audit trail. Phase-1 self-audits
+    // via vault.read → execute() → recordAccess; Phase-2's vault calls bypass
+    // execute(), so without this a migrated org's credential resolutions are
+    // unaudited. + SVC-SEC-012 reliability: no silent audit drop.
+    // -----------------------------------------------------------------------
+
+    // Build a working Phase-2 AES-GCM fixture + wire the mocks. Returns the
+    // plaintext the resolve should yield.
+    function seedPhase2Resolve(): { plaintext: string } {
+      const kDerived = Buffer.alloc(32, 0xcd);
+      const plaintext = 'audited-phase2-secret';
+      const dek = Buffer.alloc(32, 0xef);
+      const valueCtPacked = packAesGcm(aesGcmEncrypt(Buffer.from(plaintext, 'utf8'), dek));
+      const innerBlobPacked = packAesGcm(aesGcmEncrypt(dek, kDerived));
+
+      const phase2Ref = makePhase1Ref({
+        migrationState: SecretRefMigrationStateENUM.PHASE2,
+        wrappedDek: 'vault:v1:wrapped-dek-stub',
+        kekVersion: KEK_VERSION,
+      });
+      h.repos.secretRefRead.findOne.mockResolvedValue(phase2Ref);
+      h.repos.orgVaultRead.findOne.mockResolvedValue(makeActiveVault());
+      h.kDerivedCache.setCurrent(ORG_ID, { kDerived, kekVersion: KEK_VERSION, populatedAt: new Date(), populatedBy: 'initialize' });
+      h.vault.tokenCreate.mockResolvedValue({ clientToken: 'child-tok' });
+      h.vault.transitDecrypt.mockResolvedValue(Buffer.from(innerBlobPacked, 'utf8'));
+      h.vault.kvReadVersion.mockResolvedValue({ value: valueCtPacked, version: 1 });
+      return { plaintext };
+    }
+
+    function findUnwrapLog(): Partial<SecretAccessLog> | undefined {
+      const saveCalls = (h.repos.secretAccessLogWrite.save as jest.Mock).mock.calls as Array<[Partial<SecretAccessLog>]>;
+      return saveCalls.find(([entry]) => entry.action === SecretAccessActionENUM.DEK_UNWRAP)?.[0];
+    }
+
+    it('Phase 2 — writes a DEK_UNWRAP audit row (succeeded=true) attributable to the caller', async () => {
+      const { plaintext } = seedPhase2Resolve();
+
+      const result = await h.service.resolve(ORG_ID, SECRET_REF_ID, 'runner-credential-resolver');
+      expect(result).toBe(plaintext);
+
+      const unwrapLog = findUnwrapLog();
+      expect(unwrapLog).toBeDefined();
+      expect(unwrapLog).toEqual(
+        expect.objectContaining({
+          organizationId: ORG_ID,
+          secretRefId: SECRET_REF_ID,
+          action: SecretAccessActionENUM.DEK_UNWRAP,
+          actorType: SecretAccessActorTypeENUM.SYSTEM,
+          actorId: 'runner-credential-resolver',
+          source: SecretAccessSourceENUM.SVC,
+          succeeded: true,
+        }),
+      );
+    });
+
+    it('Phase 2 failure — vault transitDecrypt throws → writes a succeeded=false DEK_UNWRAP row and re-throws the ORIGINAL error', async () => {
+      seedPhase2Resolve();
+      const vaultErr = new Error('transit decrypt failed (simulated vault outage)');
+      h.vault.transitDecrypt.mockRejectedValueOnce(vaultErr);
+
+      // The original vault/crypto error propagates unchanged (crypto/return behaviour intact).
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).rejects.toBe(vaultErr);
+
+      // But the failed read attempt is now audited (SVC-SEC-012: not silently lost).
+      const unwrapLog = findUnwrapLog();
+      expect(unwrapLog).toBeDefined();
+      expect(unwrapLog!.succeeded).toBe(false);
+      expect(unwrapLog!.organizationId).toBe(ORG_ID);
+      expect(unwrapLog!.secretRefId).toBe(SECRET_REF_ID);
+      expect(unwrapLog!.errorReason).toContain('transit decrypt failed');
+    });
+
+    it('Phase 2 — a failed audit write is logged at ERROR (no silent drop) and does NOT fail the resolve (SVC-SEC-012)', async () => {
+      const { plaintext } = seedPhase2Resolve();
+      // Audit sink is down for this write.
+      h.repos.secretAccessLogWrite.save.mockRejectedValueOnce(new Error('audit db unreachable'));
+      const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+      // The credential read must not hinge on the audit sink — resolve still returns.
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).resolves.toBe(plaintext);
+
+      // No silent drop — the audit failure was surfaced at ERROR with structured fields.
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('DEK_UNWRAP insert failed'), expect.objectContaining({ succeeded: true }));
+      errorSpy.mockRestore();
     });
   });
 });
