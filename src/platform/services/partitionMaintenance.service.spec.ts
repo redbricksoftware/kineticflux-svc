@@ -8,7 +8,12 @@ interface MockQueryRunner {
   connect: jest.Mock;
   query: jest.Mock;
   release: jest.Mock;
+  startTransaction: jest.Mock;
+  commitTransaction: jest.Mock;
+  rollbackTransaction: jest.Mock;
 }
+
+const TABLES = ['flow_runs', 'flow_run_vertex_results', 'run_artifacts'] as const;
 
 describe('PartitionMaintenanceService', () => {
   let svc: PartitionMaintenanceService;
@@ -21,11 +26,30 @@ describe('PartitionMaintenanceService', () => {
     executedSql = [];
     mockQueryRunner = {
       connect: jest.fn().mockResolvedValue(undefined),
+      // Default query behaviour models the common case: the target partition does
+      // NOT yet exist (to_regclass → null) and the _default partition holds zero
+      // in-range rows (count → 0), so every unit takes the plain CREATE path.
       query: jest.fn().mockImplementation((sql: string) => {
         executedSql.push(sql);
-        return Promise.resolve();
+        if (sql.startsWith('SELECT to_regclass')) return Promise.resolve([{ reg: null }]);
+        if (sql.startsWith('SELECT count(*)')) return Promise.resolve([{ count: 0 }]);
+        if (sql.startsWith('WITH moved')) return Promise.resolve([{ moved: 0 }]);
+        return Promise.resolve([]);
       }),
       release: jest.fn().mockResolvedValue(undefined),
+      // Transaction lifecycle markers land in executedSql so ordering is assertable.
+      startTransaction: jest.fn().mockImplementation(() => {
+        executedSql.push('START TRANSACTION');
+        return Promise.resolve();
+      }),
+      commitTransaction: jest.fn().mockImplementation(() => {
+        executedSql.push('COMMIT');
+        return Promise.resolve();
+      }),
+      rollbackTransaction: jest.fn().mockImplementation(() => {
+        executedSql.push('ROLLBACK');
+        return Promise.resolve();
+      }),
     };
     mockDataSource = {
       createQueryRunner: jest.fn().mockReturnValue(mockQueryRunner),
@@ -40,6 +64,8 @@ describe('PartitionMaintenanceService', () => {
 
     svc = mod.get(PartitionMaintenanceService);
   });
+
+  const createStatements = (): string[] => executedSql.filter((sql) => sql.startsWith('CREATE TABLE'));
 
   // ── leader-lock guard ──────────────────────────────────────────────────
 
@@ -60,17 +86,19 @@ describe('PartitionMaintenanceService', () => {
   it('creates partitions for all three tables', async () => {
     await svc.createUpcomingPartitions();
 
-    const tableNames = ['flow_runs', 'flow_run_vertex_results', 'run_artifacts'];
-    for (const table of tableNames) {
-      const hasPartition = executedSql.some((sql) => sql.includes(table));
+    for (const table of TABLES) {
+      const hasPartition = createStatements().some((sql) => sql.includes(table));
       expect(hasPartition).toBe(true);
     }
   });
 
-  it('uses IF NOT EXISTS for idempotency', async () => {
+  it('uses IF NOT EXISTS on the plain-create path for idempotency', async () => {
     await svc.createUpcomingPartitions();
 
-    for (const sql of executedSql) {
+    // Only the plain-create statements carry IF NOT EXISTS; existence-probe and
+    // count queries are not CREATEs and are excluded by createStatements().
+    expect(createStatements().length).toBe(TABLES.length);
+    for (const sql of createStatements()) {
       expect(sql.toUpperCase()).toContain('IF NOT EXISTS');
     }
   });
@@ -88,17 +116,27 @@ describe('PartitionMaintenanceService', () => {
 
     await svc.createUpcomingPartitions();
 
-    for (const sql of executedSql) {
+    for (const sql of createStatements()) {
       expect(sql).toContain(`y${yyyy}m${mm}`);
       expect(sql).toContain(rangeStart);
       expect(sql).toContain(rangeEnd);
     }
   });
 
-  it('releases queryRunner in finally block even on error', async () => {
+  it('probes with to_regclass and counts the _default partition in-range before creating', async () => {
+    await svc.createUpcomingPartitions();
+
+    // A well-formed unit issues: to_regclass probe → in-range count → CREATE.
+    expect(executedSql.some((sql) => sql.startsWith('SELECT to_regclass') && sql.includes('flow_runs_y'))).toBe(true);
+    expect(executedSql.some((sql) => sql.startsWith('SELECT count(*)') && sql.includes('"flow_runs_default"') && sql.includes('WHERE') && sql.includes('"enqueuedAt"'))).toBe(true);
+  });
+
+  it('releases queryRunner in finally block even when a unit fails', async () => {
+    // First query (the flow_runs to_regclass probe) rejects; the unit is isolated
+    // and a single aggregate error is rethrown, but release still happens once.
     mockQueryRunner.query.mockRejectedValueOnce(new Error('DB error'));
 
-    await expect(svc.createUpcomingPartitions()).rejects.toThrow('DB error');
+    await expect(svc.createUpcomingPartitions()).rejects.toThrow(/Partition maintenance failed for \d+ unit/);
 
     expect(mockQueryRunner.release).toHaveBeenCalledTimes(1);
   });
@@ -109,9 +147,11 @@ describe('PartitionMaintenanceService', () => {
       callOrder.push('connect');
       return Promise.resolve();
     });
-    mockQueryRunner.query.mockImplementation((_sql: string) => {
+    mockQueryRunner.query.mockImplementation((sql: string) => {
       callOrder.push('query');
-      return Promise.resolve();
+      if (sql.startsWith('SELECT to_regclass')) return Promise.resolve([{ reg: null }]);
+      if (sql.startsWith('SELECT count(*)')) return Promise.resolve([{ count: 0 }]);
+      return Promise.resolve([]);
     });
     mockQueryRunner.release.mockImplementation(() => {
       callOrder.push('release');
@@ -124,6 +164,182 @@ describe('PartitionMaintenanceService', () => {
     expect(callOrder[callOrder.length - 1]).toBe('release');
   });
 
+  // ── self-heal of an already-trapped _default partition (SVC-BUG-209) ─────
+
+  it('skips a table entirely when its partition already exists (to_regclass hit)', async () => {
+    // flow_runs partition already exists → no count, no CREATE, no heal for it.
+    mockQueryRunner.query.mockImplementation((sql: string) => {
+      executedSql.push(sql);
+      if (sql.startsWith('SELECT to_regclass')) {
+        return Promise.resolve([{ reg: sql.includes('flow_runs_y') ? 'flow_runs_y' : null }]);
+      }
+      if (sql.startsWith('SELECT count(*)')) return Promise.resolve([{ count: 0 }]);
+      return Promise.resolve([]);
+    });
+
+    await svc.createUpcomingPartitions();
+
+    // No CREATE for flow_runs, and no in-range count probe for it either.
+    expect(createStatements().some((sql) => sql.includes('flow_runs_y'))).toBe(false);
+    expect(executedSql.some((sql) => sql.startsWith('SELECT count(*)') && sql.includes('"flow_runs_default"'))).toBe(false);
+    // The other two tables still get created.
+    expect(createStatements().some((sql) => sql.includes('flow_run_vertex_results_y'))).toBe(true);
+    expect(createStatements().some((sql) => sql.includes('run_artifacts_y'))).toBe(true);
+  });
+
+  it('plain-creates (no transaction) when the _default partition has zero in-range rows', async () => {
+    await svc.createUpcomingPartitions();
+
+    expect(mockQueryRunner.startTransaction).not.toHaveBeenCalled();
+    expect(executedSql.some((sql) => sql.startsWith('ALTER TABLE') && sql.includes('DETACH'))).toBe(false);
+    for (const sql of createStatements()) {
+      expect(sql).toContain('IF NOT EXISTS');
+    }
+  });
+
+  it('heals in a SINGLE transaction (DETACH → CREATE → move → ATTACH) when _default holds in-range rows', async () => {
+    // flow_runs _default has 4 in-range rows → heal path; others stay at 0.
+    mockQueryRunner.query.mockImplementation((sql: string) => {
+      executedSql.push(sql);
+      if (sql.startsWith('SELECT to_regclass')) return Promise.resolve([{ reg: null }]);
+      if (sql.startsWith('SELECT count(*)') && sql.includes('WHERE') && sql.includes('"flow_runs_default"')) {
+        return Promise.resolve([{ count: 4 }]);
+      }
+      if (sql.startsWith('SELECT count(*)')) return Promise.resolve([{ count: 0 }]);
+      if (sql.startsWith('WITH moved')) return Promise.resolve([{ moved: 4 }]);
+      return Promise.resolve([]);
+    });
+
+    await svc.createUpcomingPartitions();
+
+    const idx = (pred: (sql: string) => boolean): number => executedSql.findIndex(pred);
+    const iStart = idx((s) => s === 'START TRANSACTION');
+    const iDetach = idx((s) => s.startsWith('ALTER TABLE "flow_runs" DETACH PARTITION "flow_runs_default"'));
+    const iCreate = idx((s) => s.startsWith('CREATE TABLE "flow_runs_y') && s.includes('PARTITION OF "flow_runs"'));
+    const iMove = idx((s) => s.startsWith('WITH moved') && s.includes('"flow_runs_default"') && s.includes('INSERT INTO "flow_runs"'));
+    const iAttach = idx((s) => s.startsWith('ALTER TABLE "flow_runs" ATTACH PARTITION "flow_runs_default" DEFAULT'));
+    const iCommit = idx((s) => s === 'COMMIT');
+
+    // every step present …
+    for (const [name, i] of Object.entries({ iStart, iDetach, iCreate, iMove, iAttach, iCommit })) {
+      expect(`${name}=${i}`).not.toContain('=-1');
+    }
+    // … and in the exact heal order, all inside one transaction.
+    expect(iStart).toBeLessThan(iDetach);
+    expect(iDetach).toBeLessThan(iCreate);
+    expect(iCreate).toBeLessThan(iMove);
+    expect(iMove).toBeLessThan(iAttach);
+    expect(iAttach).toBeLessThan(iCommit);
+
+    // The heal CREATE is a bare PARTITION OF (default is detached, so IF NOT
+    // EXISTS is unnecessary and the recipe is deterministic).
+    expect(executedSql.find((s) => s.startsWith('CREATE TABLE "flow_runs_y'))).not.toContain('IF NOT EXISTS');
+    expect(mockQueryRunner.commitTransaction).toHaveBeenCalledTimes(1);
+    expect(mockQueryRunner.rollbackTransaction).not.toHaveBeenCalled();
+  });
+
+  it('quotes the camelCase partition key in the in-range count and move for each table', async () => {
+    mockQueryRunner.query.mockImplementation((sql: string) => {
+      executedSql.push(sql);
+      if (sql.startsWith('SELECT to_regclass')) return Promise.resolve([{ reg: null }]);
+      // Force the heal path for every table so the move SQL is emitted.
+      if (sql.startsWith('SELECT count(*)') && sql.includes('WHERE')) return Promise.resolve([{ count: 1 }]);
+      if (sql.startsWith('SELECT count(*)')) return Promise.resolve([{ count: 0 }]);
+      if (sql.startsWith('WITH moved')) return Promise.resolve([{ moved: 1 }]);
+      return Promise.resolve([]);
+    });
+
+    await svc.createUpcomingPartitions();
+
+    expect(executedSql.some((s) => s.startsWith('WITH moved') && s.includes('"flow_runs_default"') && s.includes('"enqueuedAt" >='))).toBe(true);
+    expect(executedSql.some((s) => s.startsWith('WITH moved') && s.includes('"flow_run_vertex_results_default"') && s.includes('"createdAt" >='))).toBe(true);
+    expect(executedSql.some((s) => s.startsWith('WITH moved') && s.includes('"run_artifacts_default"') && s.includes('"createdAt" >='))).toBe(true);
+  });
+
+  it('rolls back and isolates the unit when a heal step throws (other tables still created)', async () => {
+    mockQueryRunner.query.mockImplementation((sql: string) => {
+      executedSql.push(sql);
+      if (sql.startsWith('SELECT to_regclass')) return Promise.resolve([{ reg: null }]);
+      if (sql.startsWith('SELECT count(*)') && sql.includes('WHERE') && sql.includes('"flow_runs_default"')) {
+        return Promise.resolve([{ count: 4 }]);
+      }
+      if (sql.startsWith('SELECT count(*)')) return Promise.resolve([{ count: 0 }]);
+      // The move inside the flow_runs heal blows up.
+      if (sql.startsWith('WITH moved')) return Promise.reject(new Error('move exploded'));
+      return Promise.resolve([]);
+    });
+
+    await expect(svc.createUpcomingPartitions()).rejects.toThrow(/Partition maintenance failed for 1 unit/);
+
+    expect(mockQueryRunner.rollbackTransaction).toHaveBeenCalledTimes(1);
+    expect(mockQueryRunner.commitTransaction).not.toHaveBeenCalled();
+    // Isolation: the other two tables were still provisioned.
+    expect(createStatements().some((sql) => sql.includes('flow_run_vertex_results_y'))).toBe(true);
+    expect(createStatements().some((sql) => sql.includes('run_artifacts_y'))).toBe(true);
+    expect(mockQueryRunner.release).toHaveBeenCalledTimes(1);
+  });
+
+  // ── failure isolation across every table × month ─────────────────────────
+
+  it('attempts every remaining table and month when one unit fails (no early abort)', async () => {
+    // The flow_runs to_regclass probe fails for BOTH months; the other two
+    // tables must still be created for BOTH months (2 tables × 2 months = 4).
+    mockQueryRunner.query.mockImplementation((sql: string) => {
+      executedSql.push(sql);
+      if (sql.startsWith('SELECT to_regclass') && sql.includes('flow_runs_y')) {
+        return Promise.reject(new Error('probe failed'));
+      }
+      if (sql.startsWith('SELECT to_regclass')) return Promise.resolve([{ reg: null }]);
+      if (sql.startsWith('SELECT count(*)')) return Promise.resolve([{ count: 0 }]);
+      return Promise.resolve([]);
+    });
+
+    // boot path provisions current + next month with checkDefaults
+    await svc.onApplicationBootstrap();
+
+    expect(createStatements().filter((sql) => sql.includes('flow_run_vertex_results_y')).length).toBe(2);
+    expect(createStatements().filter((sql) => sql.includes('run_artifacts_y')).length).toBe(2);
+    expect(createStatements().some((sql) => sql.includes('flow_runs_y'))).toBe(false);
+  });
+
+  it('still runs the _default-rows WARN after a unit fails (checkDefaults)', async () => {
+    mockQueryRunner.query.mockImplementation((sql: string) => {
+      executedSql.push(sql);
+      if (sql.startsWith('SELECT to_regclass') && sql.includes('flow_runs_y')) {
+        return Promise.reject(new Error('probe failed'));
+      }
+      if (sql.startsWith('SELECT to_regclass')) return Promise.resolve([{ reg: null }]);
+      // WARN count (no WHERE) reports misrouted rows for run_artifacts.
+      if (sql.startsWith('SELECT count(*)') && !sql.includes('WHERE') && sql.includes('"run_artifacts_default"')) {
+        return Promise.resolve([{ count: 9 }]);
+      }
+      if (sql.startsWith('SELECT count(*)')) return Promise.resolve([{ count: 0 }]);
+      return Promise.resolve([]);
+    });
+    const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    await svc.onApplicationBootstrap();
+
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('run_artifacts_default'));
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('9 row(s)'));
+    warnSpy.mockRestore();
+  });
+
+  it('rethrows one aggregate error naming the failed-unit count (cron surfaces it)', async () => {
+    // flow_runs probe fails on the single (next) month → exactly 1 failed unit.
+    mockQueryRunner.query.mockImplementation((sql: string) => {
+      executedSql.push(sql);
+      if (sql.startsWith('SELECT to_regclass') && sql.includes('flow_runs_y')) {
+        return Promise.reject(new Error('probe failed'));
+      }
+      if (sql.startsWith('SELECT to_regclass')) return Promise.resolve([{ reg: null }]);
+      if (sql.startsWith('SELECT count(*)')) return Promise.resolve([{ count: 0 }]);
+      return Promise.resolve([]);
+    });
+
+    await expect(svc.createUpcomingPartitions()).rejects.toThrow(/Partition maintenance failed for 1 unit/);
+  });
+
   // ── SVC-BUG-209: boot-time provisioning of current + next month ──────────────
 
   function monthTag(d: Date): string {
@@ -132,8 +348,6 @@ describe('PartitionMaintenanceService', () => {
     return `y${yyyy}m${mm}`;
   }
 
-  const createStatements = (): string[] => executedSql.filter((sql) => sql.startsWith('CREATE TABLE'));
-
   it('provisions BOTH the current and next month partitions on boot (BUG-209)', async () => {
     const now = new Date();
     const curTag = monthTag(new Date(now.getFullYear(), now.getMonth(), 1));
@@ -141,8 +355,7 @@ describe('PartitionMaintenanceService', () => {
 
     await svc.onApplicationBootstrap();
 
-    // current month must be created (the fresh-deploy gap this fixes), for all 3 tables
-    for (const table of ['flow_runs', 'flow_run_vertex_results', 'run_artifacts']) {
+    for (const table of TABLES) {
       expect(createStatements().some((sql) => sql.includes(`${table}_${curTag}`))).toBe(true);
       expect(createStatements().some((sql) => sql.includes(`${table}_${nextTag}`))).toBe(true);
     }
@@ -150,12 +363,11 @@ describe('PartitionMaintenanceService', () => {
     expect(createStatements().length).toBe(6);
   });
 
-  it('uses IF NOT EXISTS on the boot path so re-running is a no-op (BUG-209)', async () => {
+  it('uses IF NOT EXISTS on the boot plain-create path so re-running is a no-op (BUG-209)', async () => {
     await svc.onApplicationBootstrap();
     for (const sql of createStatements()) {
       expect(sql.toUpperCase()).toContain('IF NOT EXISTS');
     }
-    // second run issues the same idempotent statements — no throw, no divergence
     const firstCount = createStatements().length;
     await svc.onApplicationBootstrap();
     expect(createStatements().length).toBe(firstCount * 2);
@@ -170,9 +382,7 @@ describe('PartitionMaintenanceService', () => {
   it('does NOT crash boot when provisioning throws transiently (BUG-209)', async () => {
     mockQueryRunner.query.mockRejectedValue(new Error('DB not ready at boot'));
 
-    // Must resolve (swallow), never reject — a boot hook that throws crashes Nest.
     await expect(svc.onApplicationBootstrap()).resolves.toBeUndefined();
-    // The single queryRunner is still released exactly once.
     expect(mockQueryRunner.release).toHaveBeenCalledTimes(1);
   });
 
@@ -185,7 +395,10 @@ describe('PartitionMaintenanceService', () => {
   it('WARNs when a _default partition holds misrouted rows (BUG-209)', async () => {
     mockQueryRunner.query.mockImplementation((sql: string) => {
       executedSql.push(sql);
-      if (sql.startsWith('SELECT count(*)') && sql.includes('flow_runs_default')) {
+      if (sql.startsWith('SELECT to_regclass')) return Promise.resolve([{ reg: null }]);
+      // WARN total count (no WHERE) for flow_runs reports 7; the in-range
+      // decision count (WHERE) stays 0 so the unit plain-creates.
+      if (sql.startsWith('SELECT count(*)') && !sql.includes('WHERE') && sql.includes('"flow_runs_default"')) {
         return Promise.resolve([{ count: 7 }]);
       }
       if (sql.startsWith('SELECT count(*)')) return Promise.resolve([{ count: 0 }]);
@@ -201,11 +414,7 @@ describe('PartitionMaintenanceService', () => {
   });
 
   it('does NOT WARN when all _default partitions are empty (BUG-209)', async () => {
-    mockQueryRunner.query.mockImplementation((sql: string) => {
-      executedSql.push(sql);
-      if (sql.startsWith('SELECT count(*)')) return Promise.resolve([{ count: 0 }]);
-      return Promise.resolve([]);
-    });
+    // default mock already reports every count as 0
     const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
 
     await svc.onApplicationBootstrap();
@@ -214,13 +423,17 @@ describe('PartitionMaintenanceService', () => {
     warnSpy.mockRestore();
   });
 
-  it('a failing _default count does not fail boot provisioning (BUG-209)', async () => {
+  it('a failing WARN diagnostic count does not fail boot provisioning (BUG-209)', async () => {
     mockQueryRunner.query.mockImplementation((sql: string) => {
       executedSql.push(sql);
-      if (sql.startsWith('SELECT count(*)')) return Promise.reject(new Error('count blew up'));
+      if (sql.startsWith('SELECT to_regclass')) return Promise.resolve([{ reg: null }]);
+      // Only the WARN total count (no WHERE) blows up; the in-range decision
+      // count (WHERE) succeeds so provisioning is unaffected.
+      if (sql.startsWith('SELECT count(*)') && !sql.includes('WHERE')) return Promise.reject(new Error('count blew up'));
+      if (sql.startsWith('SELECT count(*)')) return Promise.resolve([{ count: 0 }]);
       return Promise.resolve([]);
     });
-    // provisioning CREATE statements still ran; the diagnostic failure is swallowed
+
     await expect(svc.onApplicationBootstrap()).resolves.toBeUndefined();
     expect(createStatements().length).toBe(6);
     expect(mockQueryRunner.release).toHaveBeenCalledTimes(1);
