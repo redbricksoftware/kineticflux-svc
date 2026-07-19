@@ -21,6 +21,21 @@ function node(id: string, componentId: string, extra: Record<string, unknown> = 
   return { id, type: 'component', position: { x: 0, y: 0 }, data: { componentId, ...extra } };
 }
 
+interface TestManifest {
+  componentId: string;
+  displayName: string;
+  inputs: Array<{
+    name: string;
+    type: string;
+    required?: boolean;
+    displayName?: string;
+    activeWhen?: Record<string, string | number | boolean>;
+  }>;
+}
+function componentsWith(manifests: TestManifest[]) {
+  return { listManifests: () => manifests };
+}
+
 describe('buildReadinessReport', () => {
   it('is ready when there is one trigger, no setup, no issues', () => {
     const nodes = [node('t', 'generic.webhook_trigger')];
@@ -121,5 +136,64 @@ describe('buildReadinessReport', () => {
     } as never;
     const report = buildReadinessReport(graph, components, []);
     expect(report.issues.some((i) => i.code === 'FLOW_RETURN_NOT_WIRED')).toBe(false);
+  });
+});
+
+describe('EMPTY_REQUIRED_CONFIG', () => {
+  const dmManifest = {
+    componentId: 'core.data-mapper',
+    displayName: 'Data Mapper',
+    inputs: [
+      { name: 'source', type: InputTypeENUM.HANDLE, required: true },
+      { name: 'config', type: InputTypeENUM.DATA_MAPPER_CONFIG, required: true, displayName: 'Mapping configuration' },
+    ],
+  };
+  const trManifest = {
+    componentId: 'core.template-render',
+    displayName: 'Template Render',
+    inputs: [
+      { name: 'template', type: InputTypeENUM.MULTILINE_STRING, required: true, displayName: 'Template' },
+      { name: 'data', type: InputTypeENUM.DATA, required: true },
+      { name: 'strictMode', type: InputTypeENUM.BOOLEAN, required: false },
+    ],
+  };
+
+  it('flags a data-mapper whose seeded config has empty mappings', () => {
+    const graph = { nodes: [node('dm', 'core.data-mapper', { config: { mappings: [] } })], edges: [] };
+    const report = buildReadinessReport(graph, componentsWith([dmManifest]), []);
+    expect(report.issues).toContainEqual(
+      expect.objectContaining({ code: 'EMPTY_REQUIRED_CONFIG', vertexId: 'dm', field: 'config', bucket: 'config' }),
+    );
+    expect(report.ready).toBe(false);
+  });
+
+  it('stays quiet once mappings are filled', () => {
+    const graph = { nodes: [node('dm', 'core.data-mapper', { config: { mappings: [{ from: 'a', to: 'b' }] } })], edges: [] };
+    const report = buildReadinessReport(graph, componentsWith([dmManifest]), []);
+    expect(report.issues.filter((i) => i.code === 'EMPTY_REQUIRED_CONFIG')).toHaveLength(0);
+  });
+
+  it('flags a whitespace-only required template', () => {
+    const graph = { nodes: [node('tr', 'core.template-render', { template: '   ' })], edges: [] };
+    const report = buildReadinessReport(graph, componentsWith([trManifest]), []);
+    expect(report.issues).toContainEqual(expect.objectContaining({ code: 'EMPTY_REQUIRED_CONFIG', vertexId: 'tr', field: 'template' }));
+  });
+
+  it('leaves unset fields to MISSING_REQUIRED_INPUT and ignores optional/boolean/handle fields', () => {
+    // template unset (undefined) → NOT ours; strictMode:false, source handle → never flagged
+    const graph = { nodes: [node('tr', 'core.template-render', { strictMode: false })], edges: [] };
+    const report = buildReadinessReport(graph, componentsWith([trManifest]), []);
+    expect(report.issues.filter((i) => i.code === 'EMPTY_REQUIRED_CONFIG')).toHaveLength(0);
+  });
+
+  it('respects activeWhen gating', () => {
+    const m = {
+      componentId: 'x.y',
+      displayName: 'XY',
+      inputs: [{ name: 'body', type: InputTypeENUM.MULTILINE_STRING, required: true, activeWhen: { mode: 'custom' } }],
+    };
+    const graph = { nodes: [node('n1', 'x.y', { mode: 'simple', body: '' })], edges: [] };
+    const report = buildReadinessReport(graph, componentsWith([m]), []);
+    expect(report.issues.filter((i) => i.code === 'EMPTY_REQUIRED_CONFIG')).toHaveLength(0);
   });
 });

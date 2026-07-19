@@ -422,6 +422,16 @@ describe('buildSystemPrompt — callable-flow build order: declare then wire (Ta
   });
 });
 
+describe('buildSystemPrompt — declare-then-configure discipline (Task 4, EMPTY_REQUIRED_CONFIG)', () => {
+  const base = { canvasSummary: '', flowTemplateContext: '', availableTemplates: '' };
+
+  it('teaches the declare-then-configure discipline', () => {
+    const prompt = buildSystemPrompt(base);
+    expect(prompt).toContain('EMPTY_REQUIRED_CONFIG');
+    expect(prompt).toContain('placed and wired is not built');
+  });
+});
+
 describe('buildOrgSystemPrompt', () => {
   it('has no canvas section and instructs list_flows-first', () => {
     const p = buildOrgSystemPrompt({});

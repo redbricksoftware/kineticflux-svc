@@ -35,6 +35,7 @@ interface ScanInput {
   required?: boolean;
   displayName?: string;
   vendor?: string;
+  activeWhen?: Record<string, string | number | boolean>;
 }
 interface ScanManifest {
   componentId: string;
@@ -135,6 +136,42 @@ export function buildReadinessReport(graph: ReadinessGraph, components: Componen
         vertexId: n.id,
         ...(displayName ? { displayName } : {}),
         detail: 'The Return node has no incoming connection, so the flow would return nothing. Connect each declared output’s producing step into it (e.g. wire the step’s output to core.flow_return.<field>).',
+      });
+    }
+  }
+
+  // Config-population: a required field that is SET but semantically empty does
+  // nothing at run time (e.g. add_node seeds data-mapper with mappings: []).
+  // MISSING_REQUIRED_INPUT owns undefined/''; this owns set-but-empty.
+  const SKIP_TYPES = new Set(['HANDLE', 'SECRET', 'SECRET_FILE', 'CONNECTOR_INSTANCE', 'TAB']);
+  // Same activeWhen semantics as validateInputCompleteness (flowGraph.validator.ts).
+  const isActive = (input: ScanInput, data: Record<string, unknown>): boolean =>
+    !input.activeWhen || Object.entries(input.activeWhen).every(([k, v]) => data[k] === v);
+  const isSetButEmpty = (value: unknown, inputType: string): boolean => {
+    if (value === undefined || value === '') return false; // MISSING_REQUIRED_INPUT's territory
+    if (typeof value === 'string') return value.trim() === '';
+    if (Array.isArray(value)) return value.length === 0;
+    if (inputType === 'DATA_MAPPER_CONFIG' && value !== null && typeof value === 'object') {
+      const mappings = (value as { mappings?: unknown }).mappings;
+      return !Array.isArray(mappings) || mappings.length === 0;
+    }
+    if (value !== null && typeof value === 'object') return Object.keys(value).length === 0;
+    return false;
+  };
+  for (const n of graph.nodes) {
+    const data = (n.data ?? {}) as Record<string, unknown>;
+    const manifest = typeof data.componentId === 'string' ? manifestByComponentId.get(data.componentId) : undefined;
+    if (!manifest) continue;
+    for (const input of manifest.inputs) {
+      if (input.required !== true || SKIP_TYPES.has(input.type) || !isActive(input, data)) continue;
+      if (!isSetButEmpty(data[input.name], input.type)) continue;
+      issues.push({
+        bucket: 'config',
+        code: 'EMPTY_REQUIRED_CONFIG',
+        vertexId: n.id,
+        ...(manifest.displayName ? { displayName: manifest.displayName } : {}),
+        field: input.name,
+        detail: `Required field "${input.name}" on "${manifest.displayName}" is set but empty — the step would do nothing at run time. Fill it (via set_field_value) before treating the flow as complete.`,
       });
     }
   }
