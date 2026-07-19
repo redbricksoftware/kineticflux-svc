@@ -1,8 +1,9 @@
 import { z } from 'zod';
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { AssistToolNameENUM, ConnectorEnvironmentENUM, CredentialTestStatusENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types.js';
 import { deepScanForSecret } from './secret-pattern-detector.js';
+import { resolveCredsRefs, type VariableRefResolverLike } from './resolve-creds-refs.js';
 
 const Input = z
   .object({
@@ -73,12 +74,44 @@ export const updateConnectorInstanceTool: AssistToolDefinition<z.infer<typeof In
       throw new Error('credsJson contains a raw secret-shaped value. Collect credentials via request_user_input (kind: secret) and pass the { variableName } reference instead of the raw secret.');
     }
     const svc = ctx.services.connectorInstances as ConnectorInstancesServiceLike;
+
+    // Dereference any { variableName } credential references into the real plaintext
+    // values, org-scoped, on the server — mirrors create_connector_instance
+    // (create-connector-instance.tool.ts). A rotation payload references a
+    // freshly-collected secret by { variableName }; without this the literal
+    // "{variableName}" string would be written to Vault as the "rotated" credential
+    // (SVC-BUG-187). The connector envelope and validateCredsShape both require real
+    // string values; the reference exists only to keep raw secrets out of the model
+    // during collection. Resolved plaintext is never returned to the model.
+    let credsJson = args.credsJson;
+    if (credsJson) {
+      try {
+        const resolver = ctx.services.secretRefs as VariableRefResolverLike;
+        credsJson = await resolveCredsRefs(ctx.organizationId, credsJson, resolver);
+      } catch (err) {
+        // Scoped to the resolve step only (kept separate from the svc.update
+        // try/catch below, which already maps NotFoundException to NOT_FOUND for a
+        // different meaning — the connectorInstanceId itself missing). An
+        // unresolvable/malformed { variableName } ref is a model input error, not a
+        // server fault — surface it as a structured INVALID_FIELDS result instead of
+        // an uncaught 500 so the model can re-collect and retry.
+        if (err instanceof NotFoundException || err instanceof BadRequestException) {
+          return {
+            error: true as const,
+            code: 'INVALID_FIELDS',
+            message: err.message,
+          };
+        }
+        throw err;
+      }
+    }
+
     // Build a DTO containing only defined keys so undefined-vs-omitted semantics
     // pass through cleanly to ConnectorInstanceService.update.
     const dto: UpdateDTO = {};
     if (args.name !== undefined) dto.name = args.name;
     if (args.environment !== undefined) dto.environment = args.environment;
-    if (args.credsJson !== undefined) dto.credsJson = args.credsJson;
+    if (credsJson !== undefined) dto.credsJson = credsJson;
     if (args.lastTestStatus !== undefined) dto.lastTestStatus = args.lastTestStatus;
     if (args.lastTestedAt !== undefined) dto.lastTestedAt = args.lastTestedAt;
 

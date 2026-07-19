@@ -3,7 +3,7 @@ import { updateConnectorInstanceTool } from '../mutation/update-connector-instan
 import { AssistToolContext } from '../types.js';
 import { AssistToolNameENUM, ConnectorEnvironmentENUM, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 
-function buildCtx(updateMock: jest.Mock, orgId = 'org-abc', actorUserId = 'user-1'): AssistToolContext {
+function buildCtx(updateMock: jest.Mock, orgId = 'org-abc', actorUserId = 'user-1', opts?: { resolveByVariableName?: jest.Mock }): AssistToolContext {
   return {
     organizationId: orgId,
     actorUserId,
@@ -16,7 +16,9 @@ function buildCtx(updateMock: jest.Mock, orgId = 'org-abc', actorUserId = 'user-
       components: {},
       flows: {},
       templates: {},
-      secretRefs: {},
+      // resolveByVariableName dereferences { variableName } credential refs server-side
+      // (default mock echoes the name so assertions can see the substitution happened).
+      secretRefs: { resolveByVariableName: opts?.resolveByVariableName ?? jest.fn((_org: string, name: string) => `resolved:${name}`) },
       componentAiMetadata: {},
       connectorInstances: { update: updateMock },
       connectorRegistry: {},
@@ -89,6 +91,47 @@ describe('update_connector_instance', () => {
       },
       'user-1',
     );
+  });
+
+  it('dereferences credsJson { variableName } refs to real values before update (SVC-BUG-187)', async () => {
+    const update = jest.fn().mockResolvedValue({ connectorInstanceId: INSTANCE_ID, name: 'Rotated ADP', connector: { vendor: 'adp' } });
+    const resolveByVariableName = jest.fn((_org: string, name: string) => `PLAINTEXT(${name})`);
+    const ctx = buildCtx(update, 'org-q', 'user-q', { resolveByVariableName });
+    await updateConnectorInstanceTool.handler(
+      {
+        connectorInstanceId: INSTANCE_ID,
+        credsJson: {
+          clientId: { variableName: 'KF_VAR_client_id_4de92860' },
+          certificatePem: { variableName: 'KF_VAR_client_certificate_pem_3ee4da19' },
+        },
+      },
+      ctx,
+    );
+    expect(resolveByVariableName).toHaveBeenCalledWith('org-q', 'KF_VAR_client_certificate_pem_3ee4da19');
+    const forwardedCreds = (update.mock.calls[0] as [string, string, { credsJson: Record<string, unknown> }])[2].credsJson;
+    expect(forwardedCreds).toEqual({
+      clientId: 'PLAINTEXT(KF_VAR_client_id_4de92860)',
+      certificatePem: 'PLAINTEXT(KF_VAR_client_certificate_pem_3ee4da19)',
+    });
+  });
+
+  it('returns INVALID_FIELDS when a credsJson { variableName } ref cannot be resolved (SVC-BUG-187)', async () => {
+    const update = jest.fn();
+    const resolveByVariableName = jest.fn().mockRejectedValue(new NotFoundException('SecretRef variable "KF_VAR_missing" not found or inactive'));
+    const ctx = buildCtx(update, 'org-q', 'user-q', { resolveByVariableName });
+    const result = (await updateConnectorInstanceTool.handler(
+      {
+        connectorInstanceId: INSTANCE_ID,
+        credsJson: { apiKey: { variableName: 'KF_VAR_missing' } },
+      },
+      ctx,
+    )) as { error: boolean; code: string; message: string };
+    expect(result.error).toBe(true);
+    expect(result.code).toBe('INVALID_FIELDS');
+    expect(result.message).toContain('KF_VAR_missing');
+    // Must fail closed before reaching the service — the literal "{variableName}"
+    // string must never be written to Vault as the "rotated" credential.
+    expect(update).not.toHaveBeenCalled();
   });
 
   it('uses organizationId and actorUserId from ctx, not from args', async () => {
