@@ -1,10 +1,10 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { FlowRun, RunStatusENUM, RunTriggerENUM, RunPriorityTierENUM } from '@kineticflux/shared-dto';
+import { FlowRun, FlowRunVertexResult, RunStatusENUM, RunTriggerENUM, RunPriorityTierENUM, VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import type { Repository, UpdateResult } from 'typeorm';
 import { getQueueToken } from '@nestjs/bullmq';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { RunsReconcilerService } from './runsReconciler.service.js';
+import { ORPHANED_VERTEX_ID_SUBQUERY, RunsReconcilerService, WORKER_INTERRUPTED_VERTEX_ERROR } from './runsReconciler.service.js';
 
 function makeRun(overrides: Partial<FlowRun> = {}): FlowRun {
   return {
@@ -38,6 +38,15 @@ function makeQueuedRun(overrides: Partial<FlowRun> = {}): FlowRun {
 describe('RunsReconcilerService', () => {
   let service: RunsReconcilerService;
   let runsRepo: jest.Mocked<Pick<Repository<FlowRun>, 'update'>>;
+  let vertexResultsRepo: { createQueryBuilder: jest.Mock };
+  // Chainable UPDATE builder the vertex sweep drives.
+  let vertexUpdateBuilder: {
+    update: jest.Mock;
+    set: jest.Mock;
+    where: jest.Mock;
+    comment: jest.Mock;
+    execute: jest.Mock;
+  };
   let queryBuilder: {
     comment: jest.Mock;
     select: jest.Mock;
@@ -71,6 +80,22 @@ describe('RunsReconcilerService', () => {
     };
 
     runsRepo = { update: jest.fn().mockResolvedValue({ affected: 1 }) };
+    // Vertex sweep drives a chainable QueryBuilder UPDATE; every builder method
+    // returns `this`, and `execute()` resolves an UpdateResult. Default to
+    // `affected: 0` (no orphans) so the RUNNING/QUEUED specs that indirectly hit
+    // onApplicationBootstrap don't loop.
+    vertexUpdateBuilder = {
+      update: jest.fn(),
+      set: jest.fn(),
+      where: jest.fn(),
+      comment: jest.fn(),
+      execute: jest.fn().mockResolvedValue({ affected: 0 }),
+    };
+    vertexUpdateBuilder.update.mockReturnValue(vertexUpdateBuilder);
+    vertexUpdateBuilder.set.mockReturnValue(vertexUpdateBuilder);
+    vertexUpdateBuilder.where.mockReturnValue(vertexUpdateBuilder);
+    vertexUpdateBuilder.comment.mockReturnValue(vertexUpdateBuilder);
+    vertexResultsRepo = { createQueryBuilder: jest.fn().mockReturnValue(vertexUpdateBuilder) };
     defaultQueue = { add: jest.fn().mockResolvedValue(undefined) };
     highQueue = { add: jest.fn().mockResolvedValue(undefined) };
     lowQueue = { add: jest.fn().mockResolvedValue(undefined) };
@@ -80,6 +105,7 @@ describe('RunsReconcilerService', () => {
         RunsReconcilerService,
         { provide: getRepositoryToken(FlowRun), useValue: runsRepo },
         { provide: getRepositoryToken(FlowRun, 'read'), useValue: runsReadRepo },
+        { provide: getRepositoryToken(FlowRunVertexResult), useValue: vertexResultsRepo },
         { provide: KFEventEmitterV2, useValue: events },
         { provide: getQueueToken('runs-default'), useValue: defaultQueue },
         { provide: getQueueToken('runs-high'), useValue: highQueue },
@@ -190,13 +216,113 @@ describe('RunsReconcilerService', () => {
     expect((threshold as Date).getTime()).toBeLessThan(afterCall - 60_000); // > 1 min in past
   });
 
-  it('onApplicationBootstrap calls reconcileStaleRunningRuns without throwing', async () => {
+  it('onApplicationBootstrap runs the RUNNING, QUEUED, and vertex sweeps without throwing', async () => {
     // reconcileStaleRunningRuns call
     queryBuilder.getMany.mockResolvedValueOnce([]);
     // reconcileStaleQueuedRuns call
     queryBuilder.getMany.mockResolvedValueOnce([]);
+    // reconcileOrphanedVertexRows — execute() defaults to { affected: 0 }
 
     await expect(service.onApplicationBootstrap()).resolves.not.toThrow();
+
+    // Vertex sweep runs LAST (after the run-level sweeps have force-FAILED any
+    // heartbeat-stale runs, so those runs are terminal by the time we sweep).
+    expect(vertexUpdateBuilder.execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('vertex sweep still runs even when a run-level sweep throws (independent try/catch)', async () => {
+    // RUNNING discovery throws — must not prevent the vertex sweep from running.
+    queryBuilder.getMany.mockRejectedValueOnce(new Error('read replica down'));
+    // QUEUED discovery
+    queryBuilder.getMany.mockResolvedValueOnce([]);
+
+    await expect(service.onApplicationBootstrap()).resolves.not.toThrow();
+
+    expect(vertexUpdateBuilder.execute).toHaveBeenCalledTimes(1);
+  });
+
+  // ---------------------------------------------------------------------------
+  // reconcileOrphanedVertexRows
+  // ---------------------------------------------------------------------------
+
+  describe('reconcileOrphanedVertexRows', () => {
+    it('cancels orphaned rows with the WORKER_INTERRUPTED payload and returns the affected count', async () => {
+      // One short batch (< BATCH_SIZE affected) → single UPDATE, then stop.
+      vertexUpdateBuilder.execute.mockResolvedValueOnce({ affected: 2 });
+
+      const result = await service.reconcileOrphanedVertexRows();
+
+      expect(vertexUpdateBuilder.execute).toHaveBeenCalledTimes(1);
+
+      // SET payload: CANCELLED + WORKER_INTERRUPTED error, finishedAt COALESCE,
+      // updatedAt NOW() (both as raw-SQL function forms). durationMs never set.
+      const setArg = vertexUpdateBuilder.set.mock.calls[0][0] as Record<string, unknown>;
+      expect(setArg.status).toBe(VertexResultStatusENUM.CANCELLED);
+      expect(setArg.error).toEqual(WORKER_INTERRUPTED_VERTEX_ERROR);
+      expect(typeof setArg.finishedAt).toBe('function');
+      expect((setArg.finishedAt as () => string)()).toContain('COALESCE');
+      expect(typeof setArg.updatedAt).toBe('function');
+      expect(setArg).not.toHaveProperty('durationMs');
+
+      // WHERE uses the shared orphan-selecting subquery with a bounded LIMIT.
+      const [whereSql, whereParams] = vertexUpdateBuilder.where.mock.calls[0] as [string, { limit: number }];
+      expect(whereSql).toBe(ORPHANED_VERTEX_ID_SUBQUERY);
+      expect(typeof whereParams.limit).toBe('number');
+
+      // @cross-org marker opts the flow_runs JOIN out of the missing-org-filter guard.
+      expect(vertexUpdateBuilder.comment.mock.calls[0][0]).toContain('@cross-org:');
+
+      expect(result).toEqual({ cancelledCount: 2 });
+    });
+
+    it('the WORKER_INTERRUPTED payload and shared subquery match the documented contract', () => {
+      expect(WORKER_INTERRUPTED_VERTEX_ERROR).toEqual({
+        code: 'WORKER_INTERRUPTED',
+        message: 'Worker was interrupted before this step reported a result',
+        errorType: 'EngineError',
+        retryable: false,
+        userMessage: null,
+      });
+      // Orphan predicate: BUILDING vertices whose parent run is terminal.
+      expect(ORPHANED_VERTEX_ID_SUBQUERY).toContain("vv.\"status\" = 'BUILDING'");
+      expect(ORPHANED_VERTEX_ID_SUBQUERY).toContain('JOIN "flow_runs"');
+      expect(ORPHANED_VERTEX_ID_SUBQUERY).toContain("'SUCCEEDED', 'FAILED', 'CANCELLED', 'TIMED_OUT'");
+      expect(ORPHANED_VERTEX_ID_SUBQUERY).toContain('LIMIT :limit');
+      expect(ORPHANED_VERTEX_ID_SUBQUERY).not.toContain('durationMs');
+    });
+
+    it('loops across multiple full batches until a short batch drains the backlog', async () => {
+      // Derive the batch size from the sweep's own LIMIT param (no hardcoded 1000)
+      // via one throwaway call, so the test tracks the constant if it changes.
+      await service.reconcileOrphanedVertexRows();
+      const batchSize = (vertexUpdateBuilder.where.mock.calls[0] as [string, { limit: number }])[1].limit;
+      vertexUpdateBuilder.execute.mockReset();
+
+      // First batch fills the LIMIT (loop continues), second is short (loop ends).
+      vertexUpdateBuilder.execute.mockResolvedValueOnce({ affected: batchSize }).mockResolvedValueOnce({ affected: 1 });
+
+      const result = await service.reconcileOrphanedVertexRows();
+
+      expect(vertexUpdateBuilder.execute).toHaveBeenCalledTimes(2);
+      expect(result).toEqual({ cancelledCount: batchSize + 1 });
+    });
+
+    it('returns zero and runs exactly one UPDATE when there are no orphaned rows', async () => {
+      vertexUpdateBuilder.execute.mockResolvedValueOnce({ affected: 0 });
+
+      const result = await service.reconcileOrphanedVertexRows();
+
+      expect(vertexUpdateBuilder.execute).toHaveBeenCalledTimes(1);
+      expect(result).toEqual({ cancelledCount: 0 });
+    });
+
+    it('emits no per-row domain events (vertex rows have no lifecycle event)', async () => {
+      vertexUpdateBuilder.execute.mockResolvedValueOnce({ affected: 1 });
+
+      await service.reconcileOrphanedVertexRows();
+
+      expect(events.emit).not.toHaveBeenCalled();
+    });
   });
 
   // ---------------------------------------------------------------------------

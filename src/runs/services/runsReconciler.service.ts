@@ -3,7 +3,7 @@ import { InjectQueue } from '@nestjs/bullmq';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import type { Queue } from 'bullmq';
-import { FlowRun, RunStatusENUM, RunPriorityTierENUM } from '@kineticflux/shared-dto';
+import { FlowRun, FlowRunVertexResult, RunStatusENUM, RunPriorityTierENUM, VertexResultStatusENUM, type VertexErrorPayload } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { JOB_OPTS } from './runsEnqueue.service.js';
 
@@ -23,6 +23,69 @@ const STALE_RUNNING_THRESHOLD_MS = parseInt(process.env.RUNS_RECONCILER_STALE_MS
  * `RUNS_RECONCILER_QUEUED_MS`.
  */
 const STALE_QUEUED_THRESHOLD_MS = parseInt(process.env.RUNS_RECONCILER_QUEUED_MS ?? String(10 * 60 * 1000), 10);
+
+/**
+ * How many orphaned vertex rows the sweep flips to CANCELLED per UPDATE.
+ * Bounds transaction duration / replication lag on the (rare) boot where a
+ * large backlog of interrupted runs accumulated. Mirrors the batch sizing of
+ * `FlowRunVertexResultService.purgePayloadsOlderThanDays`.
+ */
+const VERTEX_SWEEP_BATCH_SIZE = parseInt(process.env.RUNS_RECONCILER_VERTEX_BATCH ?? '1000', 10);
+
+/**
+ * Structured error stamped onto a BUILDING vertex row whose parent run reached
+ * a terminal status without the runner ever reporting the vertex's outcome —
+ * i.e. the worker died (SIGKILL/OOM/deploy) mid-step. `userMessage: null` keeps
+ * the payload shape identical to every consumer-written `error` row
+ * (`mapEventToUpsert` always sets all VertexErrorPayload fields), so read-side
+ * DTO mapping and the web run-inspector render it like any real vertex error.
+ */
+export const WORKER_INTERRUPTED_VERTEX_ERROR: VertexErrorPayload = {
+  code: 'WORKER_INTERRUPTED',
+  message: 'Worker was interrupted before this step reported a result',
+  errorType: 'EngineError',
+  retryable: false,
+  userMessage: null,
+};
+
+/**
+ * `@cross-org:` marker string reused by the vertex sweep's `.comment(...)`. The
+ * missing-org-filter guard (dev/CI only) trips on the `flow_runs` JOIN in the
+ * sweep's WHERE (a tenant-scoped table with no org predicate); this marker is
+ * how a system reconciler opts a legitimately cross-org query out of the guard.
+ */
+const VERTEX_SWEEP_CROSS_ORG_COMMENT = '@cross-org: system reconciler cancels orphaned BUILDING vertex rows on terminal runs across all orgs';
+
+/**
+ * Batched sweep that closes out orphaned vertex rows. `BUILDING` is the ONLY
+ * non-terminal status ever persisted to `flow_run_vertex_results` (verified:
+ * `mapEventToUpsert` maps every terminal vertex event to a terminal status, and
+ * the payload-stub INSERT in `upsertPayload` is the only other writer — it also
+ * writes `BUILDING`; `PENDING`/`TIMED_OUT` are enum members with no wire event,
+ * never written). A `BUILDING` row whose parent `flow_runs` row is terminal is
+ * therefore a genuine orphan — the worker never emitted vertex-built/-failed.
+ *
+ * This is the shared WHERE predicate (batch-bounded by `:limit`) matching those
+ * orphans. The service feeds it to a QueryBuilder UPDATE (`result.affected` is
+ * the reliable batch count — the raw `.query()` return shape for UPDATE differs
+ * from SELECT); the int-spec embeds it in a full UPDATE to prove the JOIN +
+ * NULL/terminal semantics against real Postgres.
+ *
+ * Cross-partition safe: `flow_run_vertex_results` is RANGE-partitioned on
+ * `createdAt` and `flow_runs` on `enqueuedAt`; matching by `flowRunVertexResultId`
+ * value via an `IN (SELECT … JOIN … LIMIT)` subquery (no ON CONFLICT, no
+ * partition key) spans partitions — the same shape `purgePayloadsOlderThanDays`
+ * uses on this table.
+ */
+export const ORPHANED_VERTEX_ID_SUBQUERY = `
+  "flowRunVertexResultId" IN (
+    SELECT vv."flowRunVertexResultId"
+      FROM "flow_run_vertex_results" vv
+      JOIN "flow_runs" r ON r."flowRunId" = vv."flowRunId"
+     WHERE vv."status" = '${VertexResultStatusENUM.BUILDING}'
+       AND r."status" IN ('${RunStatusENUM.SUCCEEDED}', '${RunStatusENUM.FAILED}', '${RunStatusENUM.CANCELLED}', '${RunStatusENUM.TIMED_OUT}')
+     LIMIT :limit
+  )`;
 
 /**
  * Boot-time reconciler for flow_runs rows left RUNNING when the svc pod was
@@ -49,6 +112,7 @@ export class RunsReconcilerService implements OnApplicationBootstrap {
   constructor(
     @InjectRepository(FlowRun) private readonly runsRepo: Repository<FlowRun>,
     @InjectRepository(FlowRun, 'read') private readonly runsReadRepo: Repository<FlowRun>,
+    @InjectRepository(FlowRunVertexResult) private readonly vertexResultsRepo: Repository<FlowRunVertexResult>,
     private readonly events: KFEventEmitterV2,
     @InjectQueue('runs-default') private readonly defaultQueue: Queue,
     @InjectQueue('runs-high') private readonly highQueue: Queue,
@@ -68,6 +132,62 @@ export class RunsReconcilerService implements OnApplicationBootstrap {
     } catch (err) {
       this.logger.error('Startup reconciler (QUEUED) failed — svc continuing without QUEUED run reconciliation', { err });
     }
+    // Runs LAST — after the run-level sweeps above have force-FAILED heartbeat-
+    // stale runs, so a single global vertex sweep covers both pre-existing
+    // terminal runs and the ones this same boot pass just marked terminal.
+    try {
+      await this.reconcileOrphanedVertexRows();
+    } catch (err) {
+      this.logger.error('Startup reconciler (vertex) failed — svc continuing without vertex reconciliation', { err });
+    }
+  }
+
+  /**
+   * Exposed for testing. Flips every orphaned `BUILDING` vertex row whose parent
+   * run is terminal to `CANCELLED` with a `WORKER_INTERRUPTED` error, in bounded
+   * batches. Emits nothing per-row: `flow_run_vertex_results` has no per-vertex
+   * lifecycle domain event today (the only vertex-scoped events —
+   * `run.vertex.usage_recorded` / `run.cost_rolled_up` — are billing events fired
+   * from the usage-recording upsert, not status transitions), so a data-
+   * convergence sweep has no event to emit. See {@link ORPHANED_VERTEX_SWEEP_SQL}.
+   */
+  async reconcileOrphanedVertexRows(): Promise<{ cancelledCount: number }> {
+    let cancelledCount = 0;
+
+    // Bound the loop (~batchSize × 1000 rows/boot) as defense against a batch
+    // that somehow fails to shrink the candidate set. In practice the WHERE
+    // re-selects only BUILDING rows, so each batch flips a fresh set to
+    // CANCELLED and the set strictly shrinks until it drains. Mirrors
+    // FlowRunVertexResultService.purgePayloadsOlderThanDays.
+    for (let i = 0; i < 1_000; i += 1) {
+      const result = await this.vertexResultsRepo
+        .createQueryBuilder()
+        .update(FlowRunVertexResult)
+        .set({
+          status: VertexResultStatusENUM.CANCELLED,
+          error: WORKER_INTERRUPTED_VERTEX_ERROR,
+          // Function form → raw SQL: never overwrite an existing finishedAt, and
+          // never touch the GENERATED durationMs (Postgres recomputes it).
+          finishedAt: () => 'COALESCE("finishedAt", NOW())',
+          updatedAt: () => 'NOW()',
+        })
+        .where(ORPHANED_VERTEX_ID_SUBQUERY, { limit: VERTEX_SWEEP_BATCH_SIZE })
+        .comment(VERTEX_SWEEP_CROSS_ORG_COMMENT)
+        .execute();
+
+      const affected = result.affected ?? 0;
+      cancelledCount += affected;
+      if (affected < VERTEX_SWEEP_BATCH_SIZE) break;
+      // Brief pause between batches to keep replication lag / lock pressure low.
+      await new Promise((r) => setTimeout(r, 100));
+    }
+
+    if (cancelledCount > 0) {
+      this.logger.warn(`Startup reconciler (vertex): cancelled ${cancelledCount} orphaned BUILDING vertex row(s) on terminal runs → CANCELLED (WORKER_INTERRUPTED)`);
+    } else {
+      this.logger.log('Startup reconciler (vertex): no orphaned BUILDING vertex rows found');
+    }
+    return { cancelledCount };
   }
 
   /**

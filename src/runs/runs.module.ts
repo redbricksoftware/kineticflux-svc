@@ -2,7 +2,7 @@ import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Redis } from 'ioredis';
-import { Flow, FlowRun, FlowVersion, Organization } from '@kineticflux/shared-dto';
+import { Flow, FlowRun, FlowRunVertexResult, FlowVersion, Organization } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { ArtifactsModule } from '../artifacts/artifacts.module.js';
@@ -28,9 +28,13 @@ import { RunsRerunService } from './services/runsRerun.service.js';
 import { VertexRunService } from './services/vertexRun.service.js';
 
 const ENTITIES = [Flow, FlowRun, FlowVersion, Organization];
+// Writer-only: RunsReconcilerService's boot-time vertex sweep flips orphaned
+// BUILDING rows to CANCELLED. No read-replica repo is needed (write-only path),
+// so this is registered on the default connection only.
+const WRITER_ONLY_ENTITIES = [FlowRunVertexResult];
 
 @Module({
-  imports: [AuthModule, ArtifactsModule, BudgetModule, TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' })],
+  imports: [AuthModule, ArtifactsModule, BudgetModule, TypeOrmModule.forFeature([...ENTITIES, ...WRITER_ONLY_ENTITIES]), TypeOrmModule.forFeature(ENTITIES, 'read'), BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' })],
   providers: [
     KFEventEmitterV2,
     InternalRunnerGuard,
