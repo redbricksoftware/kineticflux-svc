@@ -95,6 +95,25 @@ describe('VertexPayloadsInternalController', () => {
   });
 
   // ---------------------------------------------------------------------------
+  // 3b. VERTEXFIX: non-loop vertices send iterationIndex: null — it must pass
+  //     through to the service unchanged (the NULL-keyed row is the whole fix).
+  // ---------------------------------------------------------------------------
+  it('passes iterationIndex: null (non-loop vertex) through to the service', async () => {
+    svc.upsertPayload.mockResolvedValue({ organizationId: ORG_ID });
+
+    const dto: CreateVertexPayloadDTO = {
+      vertexId: 'http-request-1',
+      iterationIndex: null,
+      outputPayload: { status: 200 },
+    };
+
+    await controller.create(FLOW_RUN_ID, dto);
+
+    expect(svc.upsertPayload).toHaveBeenCalledWith(FLOW_RUN_ID, dto);
+    expect(svc.upsertPayload.mock.calls[0][1].iterationIndex).toBeNull();
+  });
+
+  // ---------------------------------------------------------------------------
   // 4. Propagates NotFoundException from service (flow run not found → 404)
   // ---------------------------------------------------------------------------
   it('propagates NotFoundException when service cannot find the flow run', async () => {

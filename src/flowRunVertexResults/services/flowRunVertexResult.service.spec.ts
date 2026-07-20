@@ -585,8 +585,9 @@ describe('FlowRunVertexResultService', () => {
     beforeEach(() => {
       // readRuns resolves the orgId row for the run.
       readRuns.createQueryBuilder = stageGetOne({ flowRunId: 'run-1', organizationId: 'org-1' });
-      // repo existing-row SELECT → null (so the insert path runs).
-      writeRepo.createQueryBuilder = stageGetOne(null);
+      // The existing-row SELECT is now a raw NULL-safe query (VERTEX_PAYLOAD_ROW_LOOKUP_SQL);
+      // default it to [] (no row) so the INSERT (stub) path runs unless a test stages a match.
+      writeRepo.query.mockResolvedValue([]);
       writeRepo.insert.mockResolvedValue(undefined);
       writeRepo.update.mockResolvedValue(undefined);
     });
@@ -631,6 +632,46 @@ describe('FlowRunVertexResultService', () => {
     it('throws NotFoundException when the run does not exist', async () => {
       readRuns.createQueryBuilder = stageGetOne(null);
       await expect(svc.upsertPayload('missing-run', { vertexId: 'v1', iterationIndex: 0 })).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    // VERTEXFIX: NULL-safe iterationIndex lookup. A non-loop vertex now carries
+    // iterationIndex=null both here and in the consumer-created row, so the
+    // lookup must MATCH the existing NULL row and UPDATE it — not INSERT a
+    // duplicate BUILDING stub (the pre-fix bug where `= 0` never matched NULL).
+    it('null iterationIndex + consumer-created NULL row present → UPDATE, no duplicate stub INSERT', async () => {
+      writeRuns.setSnapshotResolver({ flowRunId: 'run-1', organizationId: 'org-1', flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'a.b' } }] } });
+      // Consumer already wrote the NULL-keyed row; the NULL-safe lookup finds it.
+      writeRepo.query.mockResolvedValue([{ flowRunVertexResultId: 'consumer-row' }]);
+
+      await svc.upsertPayload('run-1', { vertexId: 'v1', iterationIndex: null, outputPayload: { ok: true } });
+
+      expect(writeRepo.update).toHaveBeenCalledWith('consumer-row', expect.objectContaining({ outputPayload: { ok: true } }));
+      expect(writeRepo.insert).not.toHaveBeenCalled();
+      // The lookup used the NULL-safe predicate and bound a null iterationIndex param.
+      const [sql, params] = writeRepo.query.mock.calls[0] as [string, unknown[]];
+      expect(sql).toMatch(/"iterationIndex" IS NULL/);
+      expect(params).toEqual(['run-1', 'v1', null]);
+    });
+
+    it('null iterationIndex + no existing row → INSERT stub keyed NULL (not 0)', async () => {
+      writeRuns.setSnapshotResolver({ flowRunId: 'run-1', organizationId: 'org-1', flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'a.b' } }] } });
+      writeRepo.query.mockResolvedValue([]); // no row yet
+
+      await svc.upsertPayload('run-1', { vertexId: 'v1', iterationIndex: null, inputPayload: { a: 1 } });
+
+      expect(writeRepo.insert).toHaveBeenCalledTimes(1);
+      expect(writeRepo.insert.mock.calls[0][0]).toMatchObject({ vertexId: 'v1', iterationIndex: null, componentId: '', eventSeq: '0' });
+    });
+
+    it('numeric iterationIndex still matches the exact loop-iteration row (loop rows unaffected)', async () => {
+      writeRuns.setSnapshotResolver({ flowRunId: 'run-1', organizationId: 'org-1', flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'a.b' } }] } });
+      writeRepo.query.mockResolvedValue([{ flowRunVertexResultId: 'loop-iter-2' }]);
+
+      await svc.upsertPayload('run-1', { vertexId: 'v1', iterationIndex: 2, outputPayload: { ok: true } });
+
+      expect(writeRepo.update).toHaveBeenCalledWith('loop-iter-2', expect.objectContaining({ outputPayload: { ok: true } }));
+      expect(writeRepo.insert).not.toHaveBeenCalled();
+      expect((writeRepo.query.mock.calls[0] as [string, unknown[]])[1]).toEqual(['run-1', 'v1', 2]);
     });
   });
 

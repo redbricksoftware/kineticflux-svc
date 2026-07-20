@@ -319,6 +319,35 @@ export class FlowRunSnapshotCache implements FlowRunSnapshotLookup {
   }
 }
 
+/**
+ * NULL-safe existing-row lookup used by `upsertPayload` (both the initial
+ * SELECT and the unique-violation retry SELECT).
+ *
+ * Non-loop vertices key `iterationIndex = NULL` — both here (the runner now
+ * sends `iterationIndex: null` for them) and in the run-events consumer's
+ * rows. A plain `"iterationIndex" = $3` NEVER matches a NULL row (`NULL = NULL`
+ * is NULL, not true), so the pre-fix lookup missed the consumer-created row and
+ * INSERTed a duplicate BUILDING stub the consumer could never merge. The
+ * explicit `($3::integer IS NULL AND "iterationIndex" IS NULL)` branch mirrors
+ * the consumer's own predicate (upsertWithCost, ~line 409) so a null param
+ * matches the null row and a numeric param still matches the exact loop row.
+ *
+ * Raw SQL (not QueryBuilder) because TypeORM binds a null named param awkwardly.
+ * The `@cross-org` marker is kept for convention: orgId is derived from the
+ * FlowRun row, never the caller. (`flow_run_vertex_results` is org-scoped but is
+ * intentionally NOT in the MissingOrgFilter guard's table list, so the marker is
+ * documentary here rather than guard-required.)
+ *
+ * Exported so the int-spec exercises the exact SQL the service runs.
+ * Positional params: $1 = flowRunId, $2 = vertexId, $3 = iterationIndex (nullable).
+ */
+export const VERTEX_PAYLOAD_ROW_LOOKUP_SQL = `SELECT "flowRunVertexResultId"
+     FROM "flow_run_vertex_results"
+     /* @cross-org: vertexPayloads internal endpoint resolves orgId from FlowRun row. */
+     WHERE "flowRunId" = $1 AND "vertexId" = $2
+       AND ("iterationIndex" = $3 OR ($3::integer IS NULL AND "iterationIndex" IS NULL))
+     LIMIT 1`;
+
 @Injectable()
 export class FlowRunVertexResultService {
   private readonly logger = new Logger(FlowRunVertexResultService.name);
@@ -786,7 +815,7 @@ export class FlowRunVertexResultService {
    * Returns the resolved organizationId so the controller can log it without
    * a second DB round-trip.
    */
-  async upsertPayload(flowRunId: string, dto: { vertexId: string; iterationIndex: number; inputPayload?: Record<string, unknown> | null; outputPayload?: Record<string, unknown> | null }): Promise<{ organizationId: string }> {
+  async upsertPayload(flowRunId: string, dto: { vertexId: string; iterationIndex: number | null; inputPayload?: Record<string, unknown> | null; outputPayload?: Record<string, unknown> | null }): Promise<{ organizationId: string }> {
     // Cross-org by design: the internal endpoint receives flowRunId only;
     // we resolve organizationId from the FlowRun row on the read replica.
     const run = await this.readRuns.createQueryBuilder('r').comment('@cross-org: vertexPayloads internal endpoint resolves orgId from FlowRun row.').select(['r.flowRunId', 'r.organizationId']).where('r.flowRunId = :flowRunId', { flowRunId }).getOne();
@@ -808,15 +837,11 @@ export class FlowRunVertexResultService {
     }
 
     // Partitioned tables cannot use ON CONFLICT without the partition key
-    // (createdAt), so we use an explicit SELECT → INSERT/UPDATE instead.
-    const existing = await this.repo
-      .createQueryBuilder('r')
-      .comment('@cross-org: vertexPayloads internal endpoint resolves orgId from FlowRun row.')
-      .select(['r.flowRunVertexResultId'])
-      .where('r.flowRunId = :flowRunId', { flowRunId })
-      .andWhere('r.vertexId = :vertexId', { vertexId: dto.vertexId })
-      .andWhere('r.iterationIndex = :iterationIndex', { iterationIndex: dto.iterationIndex })
-      .getOne();
+    // (createdAt), so we use an explicit SELECT → INSERT/UPDATE instead. The
+    // lookup is NULL-safe on iterationIndex (VERTEX_PAYLOAD_ROW_LOOKUP_SQL) so a
+    // non-loop vertex (iterationIndex NULL) matches the consumer-created row
+    // instead of INSERTing a duplicate stub.
+    const existing: Array<{ flowRunVertexResultId: string }> = await this.repo.query(VERTEX_PAYLOAD_ROW_LOOKUP_SQL, [flowRunId, dto.vertexId, dto.iterationIndex]);
 
     // Entity-typed partial; cast to QueryDeepPartialEntity at the repo boundary
     // below (TypeORM maps jsonb columns recursively and rejects the bare
@@ -827,12 +852,17 @@ export class FlowRunVertexResultService {
     };
     const payloadUpdate = payloadFields as QueryDeepPartialEntity<FlowRunVertexResult>;
 
-    if (existing) {
-      await this.repo.update(existing.flowRunVertexResultId, payloadUpdate);
+    if (existing.length > 0) {
+      await this.repo.update(existing[0].flowRunVertexResultId, payloadUpdate);
     } else {
       // Row doesn't exist yet — the event consumer hasn't processed the
-      // vertex-started Redis event. Create a stub row so the payload isn't
-      // lost; the consumer's upsertWithCost will UPDATE it when it arrives.
+      // vertex-started Redis event. Insert a stub carrying the payloads, keyed
+      // on dto.iterationIndex (NULL for a non-loop vertex — the same key the
+      // consumer uses). When the consumer's NULL-safe SELECT…FOR UPDATE lookup
+      // (upsertWithCost) later matches this exact (flowRunId, vertexId,
+      // iterationIndex) row, its UPDATE branch fills in status/componentId/
+      // eventSeq while leaving inputPayload/outputPayload untouched — so the two
+      // writers converge on ONE row instead of the pre-fix duplicate pair.
       try {
         await this.repo.insert({
           flowRunId,
@@ -847,17 +877,10 @@ export class FlowRunVertexResultService {
       } catch (err) {
         if (isPgUniqueViolation(err)) {
           // Unique-violation: the event consumer created the row between our
-          // SELECT and INSERT. Re-fetch and merge the payload.
-          const retry = await this.repo
-            .createQueryBuilder('r')
-            .comment('@cross-org: vertexPayloads internal endpoint resolves orgId from FlowRun row.')
-            .select(['r.flowRunVertexResultId'])
-            .where('r.flowRunId = :flowRunId', { flowRunId })
-            .andWhere('r.vertexId = :vertexId', { vertexId: dto.vertexId })
-            .andWhere('r.iterationIndex = :iterationIndex', { iterationIndex: dto.iterationIndex })
-            .getOne();
-          if (retry) {
-            await this.repo.update(retry.flowRunVertexResultId, payloadUpdate);
+          // SELECT and INSERT. Re-fetch (NULL-safe) and merge the payload.
+          const retry: Array<{ flowRunVertexResultId: string }> = await this.repo.query(VERTEX_PAYLOAD_ROW_LOOKUP_SQL, [flowRunId, dto.vertexId, dto.iterationIndex]);
+          if (retry.length > 0) {
+            await this.repo.update(retry[0].flowRunVertexResultId, payloadUpdate);
           }
         } else {
           throw err;

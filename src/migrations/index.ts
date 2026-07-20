@@ -60,6 +60,7 @@ import { CreateFlowTodoItems1780290000000 } from './1780290000000-CreateFlowTodo
 import { AddRootFlowRunId1780300000000 } from './1780300000000-AddRootFlowRunId.js';
 import { AddDroppedUsageRejectionSource1780305000000 } from './1780305000000-AddDroppedUsageRejectionSource.js';
 import { AddFlowRunVertexResultParkedEventSeqs1780310000000 } from './1780310000000-AddFlowRunVertexResultParkedEventSeqs.js';
+import { HealDuplicateVertexPayloadStubRows1780320000000 } from './1780320000000-HealDuplicateVertexPayloadStubRows.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -130,4 +131,5 @@ export const MIGRATIONS = [
   AddRootFlowRunId1780300000000,
   AddDroppedUsageRejectionSource1780305000000,
   AddFlowRunVertexResultParkedEventSeqs1780310000000,
+  HealDuplicateVertexPayloadStubRows1780320000000,
 ];
