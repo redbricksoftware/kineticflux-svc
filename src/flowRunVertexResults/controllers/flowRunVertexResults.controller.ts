@@ -1,4 +1,4 @@
-import { Controller, DefaultValuePipe, Get, Header, Param, ParseIntPipe, ParseUUIDPipe, Query, UseFilters, UseGuards } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Header, Param, ParseIntPipe, ParseUUIDPipe, Query, UseFilters, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { FlowRunVertexResultDTO, PermissionENUM } from '@kineticflux/shared-dto';
 import type { DroppedLlmUsageRecordDTO } from '@kineticflux/shared-dto/runs/droppedLlmUsage.dto';
@@ -52,13 +52,32 @@ export class FlowRunVertexResultsController {
     return this.droppedUsage.findByRunId(orgId, flowRunId);
   }
 
+  /**
+   * `iterationIndex` is optional and carries NO default (VERTEXFIX Task 6 —
+   * it used to default to 0, which is now ambiguous with real loop iteration
+   * 0). Absent means "non-loop vertex" and forwards `null` to the NULL-keyed
+   * row; present must be a non-negative integer (loop iteration index).
+   *
+   * Back-compat: an explicit `?iterationIndex=0` request against a vertex
+   * that only has a NULL-keyed (non-loop) row is NOT FOUND — 0 now
+   * unambiguously means loop-iteration-0. Stale clients that still send 0 for
+   * non-loop vertices 404 until they pick up the updated web build.
+   */
   @ApiOperation({ summary: 'Get full I/O payload for a single vertex in a run' })
   @ApiResponse({ status: 200, description: '{ inputPayload, outputPayload, payloadPurgedAt }' })
   @ApiResponse({ status: 404, description: 'Vertex result not found.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @Header('Cache-Control', 'private, max-age=60')
   @Get('vertex-results/:vertexId/payload')
-  getPayload(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Param('vertexId') vertexId: string, @Query('iterationIndex', new DefaultValuePipe(0), ParseIntPipe) iterationIndex: number) {
-    return this.svc.findPayload(orgId, flowRunId, vertexId, iterationIndex);
+  async getPayload(
+    @Param('orgId', ParseUUIDPipe) orgId: string,
+    @Param('flowRunId', ParseUUIDPipe) flowRunId: string,
+    @Param('vertexId') vertexId: string,
+    @Query('iterationIndex', new ParseIntPipe({ optional: true })) iterationIndex: number | undefined,
+  ) {
+    if (iterationIndex !== undefined && iterationIndex < 0) {
+      throw new BadRequestException('iterationIndex must be a non-negative integer');
+    }
+    return this.svc.findPayload(orgId, flowRunId, vertexId, iterationIndex ?? null);
   }
 }

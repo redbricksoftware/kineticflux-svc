@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { FlowRunVertexResultDTO, VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import { FlowRunVertexResultsController } from './flowRunVertexResults.controller.js';
@@ -6,10 +7,10 @@ import { DroppedLlmUsageService } from '../services/droppedLlmUsage.service.js';
 
 describe('FlowRunVertexResultsController', () => {
   let controller: FlowRunVertexResultsController;
-  let svc: { findByRunId: jest.Mock };
+  let svc: { findByRunId: jest.Mock; findPayload: jest.Mock };
 
   beforeEach(async () => {
-    svc = { findByRunId: jest.fn() };
+    svc = { findByRunId: jest.fn(), findPayload: jest.fn() };
     const module: TestingModule = await Test.createTestingModule({
       controllers: [FlowRunVertexResultsController],
       providers: [
@@ -62,5 +63,30 @@ describe('FlowRunVertexResultsController', () => {
     svc.findByRunId.mockResolvedValue([]);
     const result = await controller.list('org-1', 'run-1');
     expect(result).toEqual([]);
+  });
+
+  describe('getPayload (VERTEXFIX Task 6 — NULL-safe read path)', () => {
+    it('forwards null when iterationIndex is absent from the query string (non-loop vertex)', async () => {
+      svc.findPayload.mockResolvedValue({ inputPayload: null, outputPayload: null, payloadPurgedAt: null });
+      await controller.getPayload('org-1', 'run-1', 'v1', undefined);
+      expect(svc.findPayload).toHaveBeenCalledWith('org-1', 'run-1', 'v1', null);
+    });
+
+    it('forwards the numeric iterationIndex when present (loop iteration)', async () => {
+      svc.findPayload.mockResolvedValue({ inputPayload: null, outputPayload: null, payloadPurgedAt: null });
+      await controller.getPayload('org-1', 'run-1', 'v1', 2);
+      expect(svc.findPayload).toHaveBeenCalledWith('org-1', 'run-1', 'v1', 2);
+    });
+
+    it('forwards iterationIndex=0 as the numeric 0, not null (loop iteration 0 is distinct from absent)', async () => {
+      svc.findPayload.mockResolvedValue({ inputPayload: null, outputPayload: null, payloadPurgedAt: null });
+      await controller.getPayload('org-1', 'run-1', 'v1', 0);
+      expect(svc.findPayload).toHaveBeenCalledWith('org-1', 'run-1', 'v1', 0);
+    });
+
+    it('rejects a negative iterationIndex without calling the service', async () => {
+      await expect(controller.getPayload('org-1', 'run-1', 'v1', -1)).rejects.toBeInstanceOf(BadRequestException);
+      expect(svc.findPayload).not.toHaveBeenCalled();
+    });
   });
 });

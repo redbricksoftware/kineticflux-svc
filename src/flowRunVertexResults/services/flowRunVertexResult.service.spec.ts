@@ -675,6 +675,53 @@ describe('FlowRunVertexResultService', () => {
     });
   });
 
+  describe('findPayload (VERTEXFIX Task 6 — NULL-safe read path)', () => {
+    it('throws NotFoundException when run is missing or in another org', async () => {
+      readRuns.findOne.mockResolvedValue(null);
+      await expect(svc.findPayload('org-1', 'run-1', 'v1', null)).rejects.toBeInstanceOf(NotFoundException);
+      expect(readRepo.query).not.toHaveBeenCalled();
+    });
+
+    it('null iterationIndex binds a null param and returns the NULL-keyed (non-loop) row', async () => {
+      readRuns.findOne.mockResolvedValue({ flowRunId: 'run-1' });
+      readRepo.query.mockResolvedValue([{ flowRunVertexResultId: 'rv-1', inputPayload: { a: 1 }, outputPayload: { b: 2 }, payloadPurgedAt: null }]);
+
+      const result = await svc.findPayload('org-1', 'run-1', 'v1', null);
+
+      expect(result).toEqual({ inputPayload: { a: 1 }, outputPayload: { b: 2 }, payloadPurgedAt: null });
+      const [sql, params] = readRepo.query.mock.calls[0] as [string, unknown[]];
+      // NULL-safe predicate — same shape as VERTEX_PAYLOAD_ROW_LOOKUP_SQL (the write path).
+      expect(sql).toMatch(/"iterationIndex" = \$4 OR \(\$4::integer IS NULL AND "iterationIndex" IS NULL\)/);
+      expect(params).toEqual(['run-1', 'v1', 'org-1', null]);
+    });
+
+    it('numeric iterationIndex binds the exact loop-iteration index', async () => {
+      readRuns.findOne.mockResolvedValue({ flowRunId: 'run-1' });
+      readRepo.query.mockResolvedValue([{ flowRunVertexResultId: 'rv-loop-2', inputPayload: null, outputPayload: { ok: true }, payloadPurgedAt: null }]);
+
+      const result = await svc.findPayload('org-1', 'run-1', 'v1', 2);
+
+      expect(result.outputPayload).toEqual({ ok: true });
+      const [, params] = readRepo.query.mock.calls[0] as [string, unknown[]];
+      expect(params).toEqual(['run-1', 'v1', 'org-1', 2]);
+    });
+
+    it('throws NotFoundException when no row matches (e.g. explicit iterationIndex=0 request against a NULL-keyed-only vertex — strict back-compat semantics)', async () => {
+      readRuns.findOne.mockResolvedValue({ flowRunId: 'run-1' });
+      readRepo.query.mockResolvedValue([]); // only a NULL-keyed row exists; iterationIndex=0 does not match it
+      await expect(svc.findPayload('org-1', 'run-1', 'v1', 0)).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('returns a non-null payloadPurgedAt as an ISO string when the retention worker has purged payloads', async () => {
+      readRuns.findOne.mockResolvedValue({ flowRunId: 'run-1' });
+      readRepo.query.mockResolvedValue([{ flowRunVertexResultId: 'rv-1', inputPayload: null, outputPayload: null, payloadPurgedAt: new Date('2026-07-20T00:00:00.000Z') }]);
+
+      const result = await svc.findPayload('org-1', 'run-1', 'v1', null);
+
+      expect(result).toEqual({ inputPayload: null, outputPayload: null, payloadPurgedAt: '2026-07-20T00:00:00.000Z' });
+    });
+  });
+
   describe('pruneOlderThanDays', () => {
     it('iterates batched DELETEs until affected drops to 0', async () => {
       const exec = jest.fn().mockResolvedValueOnce({ affected: 10000 }).mockResolvedValueOnce({ affected: 5000 }).mockResolvedValueOnce({ affected: 0 });

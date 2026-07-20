@@ -348,6 +348,32 @@ export const VERTEX_PAYLOAD_ROW_LOOKUP_SQL = `SELECT "flowRunVertexResultId"
        AND ("iterationIndex" = $3 OR ($3::integer IS NULL AND "iterationIndex" IS NULL))
      LIMIT 1`;
 
+/**
+ * NULL-safe row lookup used by `findPayload` (the org-scoped READ path,
+ * VERTEXFIX Task 6). Same NULL-safe iterationIndex predicate as
+ * VERTEX_PAYLOAD_ROW_LOOKUP_SQL above — see its comment for why a plain
+ * `"iterationIndex" = $n` can never match a NULL-keyed non-loop row — but
+ * additionally scoped by organizationId directly in the WHERE (this endpoint
+ * is genuinely org-scoped, unlike the internal upsert path, so the predicate
+ * is load-bearing here, not documentary) and selecting the payload columns in
+ * one round trip since there is no follow-up INSERT/UPDATE.
+ *
+ * Raw SQL (not QueryBuilder) for the same reason as VERTEX_PAYLOAD_ROW_LOOKUP_SQL:
+ * TypeORM binds a null named param awkwardly in QueryBuilder `.andWhere()`.
+ *
+ * An explicit `iterationIndex = 0` request against a vertex that only has a
+ * NULL-keyed row intentionally returns NO rows (strict back-compat semantics —
+ * 0 now unambiguously means loop-iteration-0; see the controller's JSDoc).
+ *
+ * Positional params: $1 = flowRunId, $2 = vertexId, $3 = organizationId,
+ * $4 = iterationIndex (nullable).
+ */
+export const VERTEX_PAYLOAD_READ_ROW_SQL = `SELECT "flowRunVertexResultId", "inputPayload", "outputPayload", "payloadPurgedAt"
+     FROM "flow_run_vertex_results"
+     WHERE "flowRunId" = $1 AND "vertexId" = $2 AND "organizationId" = $3
+       AND ("iterationIndex" = $4 OR ($4::integer IS NULL AND "iterationIndex" IS NULL))
+     LIMIT 1`;
+
 @Injectable()
 export class FlowRunVertexResultService {
   private readonly logger = new Logger(FlowRunVertexResultService.name);
@@ -767,15 +793,23 @@ export class FlowRunVertexResultService {
   /**
    * Read-replica: fetch full I/O payload for a single vertex result.
    *
+   * `iterationIndex` is `null` for non-loop vertices (VERTEXFIX Task 6 — the
+   * write path made this NULL-keyed in Task 3; the read path was out of that
+   * scope and kept defaulting to 0, which never matches a NULL row and 404s
+   * on every non-loop vertex). Loop iterations pass their numeric index.
+   * VERTEX_PAYLOAD_READ_ROW_SQL's NULL-safe predicate handles both.
+   *
    * The `inputPayload` and `outputPayload` columns have `select: false` on the
-   * entity to avoid loading TOAST pages on every list call. A QueryBuilder with
-   * explicit `.select()` is required to hydrate them.
+   * entity to avoid loading TOAST pages on every list call; raw SQL (rather
+   * than a QueryBuilder `.select()`) is used here both to hydrate them
+   * explicitly and because a null `iterationIndex` param binds awkwardly
+   * through QueryBuilder (see VERTEX_PAYLOAD_READ_ROW_SQL's comment).
    *
    * Returns null payloads + non-null `payloadPurgedAt` when the retention
    * worker has purged them. Returns null payloads + null `payloadPurgedAt`
    * for pre-feature rows that never had payloads written.
    */
-  async findPayload(orgId: string, flowRunId: string, vertexId: string, iterationIndex: number): Promise<{ inputPayload: Record<string, unknown> | null; outputPayload: Record<string, unknown> | null; payloadPurgedAt: string | null }> {
+  async findPayload(orgId: string, flowRunId: string, vertexId: string, iterationIndex: number | null): Promise<{ inputPayload: Record<string, unknown> | null; outputPayload: Record<string, unknown> | null; payloadPurgedAt: string | null }> {
     // Assert run ownership — a miss collapses "wrong org" + "no such run" into 404
     // (svc-flows-runs-9: standardized "don't confirm existence" idiom).
     const owns = await this.readRuns.findOne({
@@ -784,14 +818,13 @@ export class FlowRunVertexResultService {
     });
     if (!owns) throw new NotFoundException('flow run not found');
 
-    const row = await this.readRepo
-      .createQueryBuilder('vr')
-      .select(['vr.flowRunVertexResultId', 'vr.inputPayload', 'vr.outputPayload', 'vr.payloadPurgedAt'])
-      .where('vr.flowRunId = :flowRunId', { flowRunId })
-      .andWhere('vr.vertexId = :vertexId', { vertexId })
-      .andWhere('vr.iterationIndex = :iterationIndex', { iterationIndex })
-      .andWhere('vr.organizationId = :orgId', { orgId })
-      .getOne();
+    const rows: Array<{ flowRunVertexResultId: string; inputPayload: Record<string, unknown> | null; outputPayload: Record<string, unknown> | null; payloadPurgedAt: Date | null }> = await this.readRepo.query(VERTEX_PAYLOAD_READ_ROW_SQL, [
+      flowRunId,
+      vertexId,
+      orgId,
+      iterationIndex,
+    ]);
+    const row = rows[0];
 
     if (!row) throw new NotFoundException('vertex result not found');
 
