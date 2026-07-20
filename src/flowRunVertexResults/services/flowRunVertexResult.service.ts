@@ -6,11 +6,6 @@ import { FlowRun, FlowRunVertexResult, FlowRunVertexResultDTO, type LoopIteratio
 import { ProviderSourceENUM } from '@kineticflux/shared-dto/enums/providerSource.enum';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
-/** Narrow an unknown thrown value to a Postgres unique-violation (SQLSTATE 23505). */
-function isPgUniqueViolation(err: unknown): boolean {
-  return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === '23505';
-}
-
 /**
  * Inputs to the consumer's per-event upsert. The consumer pre-computes these
  * fields from the wire RunEvent + FlowRun snapshot lookup; the service is
@@ -365,6 +360,15 @@ export const VERTEX_PAYLOAD_ROW_LOOKUP_SQL = `SELECT "flowRunVertexResultId"
  * NULL-keyed row intentionally returns NO rows (strict back-compat semantics —
  * 0 now unambiguously means loop-iteration-0; see the controller's JSDoc).
  *
+ * `flow_run_vertex_results` is PARTITION BY RANGE ("createdAt") with no unique
+ * constraint on (flowRunId, vertexId, iterationIndex) — only a plain btree
+ * index — so a genuine write race between the run-events consumer and the
+ * payload HTTP path (both SELECT-miss, both INSERT) can leave duplicate
+ * NULL-keyed rows for the same vertex. The ORDER BY below makes this query
+ * robust to that residual duplication: a row carrying payload data always
+ * outranks a payload-less duplicate, and within a payload tier the row with
+ * the higher eventSeq (more recently updated) wins.
+ *
  * Positional params: $1 = flowRunId, $2 = vertexId, $3 = organizationId,
  * $4 = iterationIndex (nullable).
  */
@@ -372,6 +376,7 @@ export const VERTEX_PAYLOAD_READ_ROW_SQL = `SELECT "flowRunVertexResultId", "inp
      FROM "flow_run_vertex_results"
      WHERE "flowRunId" = $1 AND "vertexId" = $2 AND "organizationId" = $3
        AND ("iterationIndex" = $4 OR ($4::integer IS NULL AND "iterationIndex" IS NULL))
+     ORDER BY ("inputPayload" IS NOT NULL OR "outputPayload" IS NOT NULL) DESC, "eventSeq" DESC
      LIMIT 1`;
 
 @Injectable()
@@ -414,7 +419,13 @@ export class FlowRunVertexResultService {
    * semantics, so the conflict would never fire and each event would duplicate a
    * row. upsertWithCost's SELECT…FOR UPDATE → branch path keys non-loop rows with
    * the explicit `($n::integer IS NULL AND "iterationIndex" IS NULL)` predicate,
-   * which matches correctly. Mirrors spec §3.5.
+   * which matches correctly WHEN a row already exists — the FOR UPDATE lock only
+   * serializes against a row it can find. Convergence with the other writer
+   * (upsertPayload's internal HTTP path) is therefore best-effort, not
+   * guaranteed: a genuine concurrent SELECT-miss on both paths can still insert
+   * two NULL-keyed rows for the same vertex. Backstops: VERTEX_PAYLOAD_READ_ROW_SQL
+   * orders payload-bearing rows first, web dedupes client-side, and migration
+   * 1780320000000 heals existing duplicates. Mirrors spec §3.5.
    */
   async upsert(input: VertexResultUpsertInput): Promise<void> {
     await this.upsertWithCost(input);
@@ -895,30 +906,24 @@ export class FlowRunVertexResultService {
       // (upsertWithCost) later matches this exact (flowRunId, vertexId,
       // iterationIndex) row, its UPDATE branch fills in status/componentId/
       // eventSeq while leaving inputPayload/outputPayload untouched — so the two
-      // writers converge on ONE row instead of the pre-fix duplicate pair.
-      try {
-        await this.repo.insert({
-          flowRunId,
-          organizationId: run.organizationId,
-          vertexId: dto.vertexId,
-          iterationIndex: dto.iterationIndex,
-          componentId: '',
-          status: VertexResultStatusENUM.BUILDING,
-          eventSeq: '0',
-          ...payloadFields,
-        } as QueryDeepPartialEntity<FlowRunVertexResult>);
-      } catch (err) {
-        if (isPgUniqueViolation(err)) {
-          // Unique-violation: the event consumer created the row between our
-          // SELECT and INSERT. Re-fetch (NULL-safe) and merge the payload.
-          const retry: Array<{ flowRunVertexResultId: string }> = await this.repo.query(VERTEX_PAYLOAD_ROW_LOOKUP_SQL, [flowRunId, dto.vertexId, dto.iterationIndex]);
-          if (retry.length > 0) {
-            await this.repo.update(retry[0].flowRunVertexResultId, payloadUpdate);
-          }
-        } else {
-          throw err;
-        }
-      }
+      // writers converge on ONE row best-effort. Convergence is not guaranteed:
+      // the only unique key here is the row's own PK, so a concurrent
+      // SELECT-miss from this path and the consumer's SELECT…FOR UPDATE path can
+      // still both insert, leaving a payload-less duplicate alongside this one.
+      // VERTEX_PAYLOAD_READ_ROW_SQL's ordering prefers the payload-bearing row
+      // when that happens, and migration 1780320000000 heals existing
+      // duplicates. No unique-violation retry is needed here: the primary key
+      // is a fresh uuidv7 generated per-insert, so this INSERT cannot collide.
+      await this.repo.insert({
+        flowRunId,
+        organizationId: run.organizationId,
+        vertexId: dto.vertexId,
+        iterationIndex: dto.iterationIndex,
+        componentId: '',
+        status: VertexResultStatusENUM.BUILDING,
+        eventSeq: '0',
+        ...payloadFields,
+      } as QueryDeepPartialEntity<FlowRunVertexResult>);
     }
 
     return { organizationId: run.organizationId };

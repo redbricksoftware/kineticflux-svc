@@ -56,12 +56,24 @@ async function insertRow(row: {
   inputPayload?: Record<string, unknown> | null;
   outputPayload?: Record<string, unknown> | null;
   payloadPurgedAt?: Date | null;
+  status?: string;
+  eventSeq?: string | number;
 }): Promise<void> {
   await ds.query(
     `INSERT INTO "flow_run_vertex_results"
-       ("organizationId","flowRunId","vertexId","iterationIndex","inputPayload","outputPayload","payloadPurgedAt")
-     VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-    [row.organizationId ?? 'org-1', row.flowRunId, row.vertexId, row.iterationIndex, row.inputPayload ? JSON.stringify(row.inputPayload) : null, row.outputPayload ? JSON.stringify(row.outputPayload) : null, row.payloadPurgedAt ?? null],
+       ("organizationId","flowRunId","vertexId","iterationIndex","inputPayload","outputPayload","payloadPurgedAt","status","eventSeq")
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+    [
+      row.organizationId ?? 'org-1',
+      row.flowRunId,
+      row.vertexId,
+      row.iterationIndex,
+      row.inputPayload ? JSON.stringify(row.inputPayload) : null,
+      row.outputPayload ? JSON.stringify(row.outputPayload) : null,
+      row.payloadPurgedAt ?? null,
+      row.status ?? 'BUILDING',
+      row.eventSeq ?? 0,
+    ],
   );
 }
 
@@ -150,5 +162,20 @@ describe('VERTEX_PAYLOAD_READ_ROW_SQL (findPayload NULL-safe read path)', () => 
     expect(rows[0].inputPayload).toBeNull();
     expect(rows[0].outputPayload).toBeNull();
     expect(new Date(rows[0].payloadPurgedAt).toISOString()).toBe(purgedAt.toISOString());
+  });
+
+  it('when a duplicate NULL-keyed pair exists (residual write race), the payload-bearing row wins over a payload-less duplicate even with a lower eventSeq', async () => {
+    // Simulates the real race this table has no unique constraint to prevent:
+    // the run-events consumer's SELECT-then-INSERT wrote a payload-less row at
+    // a LATER eventSeq (status advanced further), while the payload HTTP
+    // path's SELECT-then-INSERT wrote a payload-bearing row at an EARLIER
+    // eventSeq. The read path must still surface the payload-bearing row.
+    await insertRow({ flowRunId, vertexId: 'v1', iterationIndex: null, organizationId: 'org-1', status: 'BUILT', eventSeq: 900, inputPayload: null, outputPayload: null });
+    await insertRow({ flowRunId, vertexId: 'v1', iterationIndex: null, organizationId: 'org-1', status: 'BUILDING', eventSeq: 100, inputPayload: { host: 'sftp.example.com' }, outputPayload: { ok: true } });
+
+    const rows = await ds.query(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v1', 'org-1', null]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].inputPayload).toEqual({ host: 'sftp.example.com' });
+    expect(rows[0].outputPayload).toEqual({ ok: true });
   });
 });

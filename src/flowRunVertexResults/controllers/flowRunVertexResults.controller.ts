@@ -65,6 +65,7 @@ export class FlowRunVertexResultsController {
    */
   @ApiOperation({ summary: 'Get full I/O payload for a single vertex in a run' })
   @ApiResponse({ status: 200, description: '{ inputPayload, outputPayload, payloadPurgedAt }' })
+  @ApiResponse({ status: 400, description: 'iterationIndex was negative.' })
   @ApiResponse({ status: 404, description: 'Vertex result not found.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @Header('Cache-Control', 'private, max-age=60')
