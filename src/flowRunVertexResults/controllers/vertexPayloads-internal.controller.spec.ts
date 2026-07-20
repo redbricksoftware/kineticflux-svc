@@ -8,8 +8,8 @@
  */
 
 import { Test, TestingModule } from '@nestjs/testing';
-import { NotFoundException } from '@nestjs/common';
-import type { CreateVertexPayloadDTO } from '@kineticflux/shared-dto';
+import { BadRequestException, NotFoundException, ValidationPipe, type ArgumentMetadata } from '@nestjs/common';
+import { CreateVertexPayloadDTO } from '@kineticflux/shared-dto';
 import { VertexPayloadsInternalController } from './vertexPayloads-internal.controller.js';
 import { FlowRunVertexResultService } from '../services/flowRunVertexResult.service.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
@@ -120,5 +120,42 @@ describe('VertexPayloadsInternalController', () => {
     svc.upsertPayload.mockRejectedValue(new NotFoundException('flow run not found'));
 
     await expect(controller.create('non-existent-run-id', { vertexId: 'v1', iterationIndex: 0 })).rejects.toMatchObject({ status: 404, message: 'flow run not found' });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// VERTEXFIX: prove the null-acceptance contract THROUGH the validation layer,
+// not just the controller method. controller.create() above bypasses the pipe,
+// so it can't show that class-validator lets `iterationIndex: null` through and
+// rejects a missing/undefined value. Drive the real ValidationPipe with the
+// SAME options main.ts installs globally (whitelist / forbidNonWhitelisted /
+// transform) against the actual CreateVertexPayloadDTO metatype. This is the
+// gate the runner's null-sending payload actually crosses.
+// ---------------------------------------------------------------------------
+describe('CreateVertexPayloadDTO validation (real ValidationPipe, main.ts options)', () => {
+  const pipe = new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true });
+  const meta: ArgumentMetadata = { type: 'body', metatype: CreateVertexPayloadDTO };
+
+  it('accepts iterationIndex: null (non-loop vertex) and yields a DTO instance with null preserved', async () => {
+    const out: CreateVertexPayloadDTO = await pipe.transform({ vertexId: 'http-request-1', iterationIndex: null, outputPayload: { status: 200 } }, meta);
+    expect(out).toBeInstanceOf(CreateVertexPayloadDTO);
+    expect(out.iterationIndex).toBeNull();
+  });
+
+  it('accepts a numeric iterationIndex (loop iteration)', async () => {
+    const out: CreateVertexPayloadDTO = await pipe.transform({ vertexId: 'v1', iterationIndex: 2 }, meta);
+    expect(out.iterationIndex).toBe(2);
+  });
+
+  it('rejects a MISSING iterationIndex ({}) — the field is required (ValidateIf runs IsInt on undefined)', async () => {
+    await expect(pipe.transform({ vertexId: 'v1' }, meta)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('rejects an explicit iterationIndex: undefined', async () => {
+    await expect(pipe.transform({ vertexId: 'v1', iterationIndex: undefined }, meta)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('rejects a negative iterationIndex (@Min(0))', async () => {
+    await expect(pipe.transform({ vertexId: 'v1', iterationIndex: -1 }, meta)).rejects.toBeInstanceOf(BadRequestException);
   });
 });
