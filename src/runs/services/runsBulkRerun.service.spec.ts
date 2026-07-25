@@ -1,5 +1,6 @@
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
+import { HttpStatus } from '@nestjs/common';
 import { FlowRun, RunPriorityTierENUM, RunStatusENUM } from '@kineticflux/shared-dto';
 
 // Mock @kineticflux/runner to avoid ESM transitive resolution issues
@@ -8,6 +9,8 @@ jest.mock('@kineticflux/runner', () => ({ ALL_MANIFESTS: [], augmentAllManifests
 import { RunsBulkRerunService } from './runsBulkRerun.service.js';
 import { RunsEnqueueService } from './runsEnqueue.service.js';
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
+import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
+import { ORG_RUN_RATE_LIMIT_PER_MIN } from '../guards/org-run-rate-limit.util.js';
 
 describe('RunsBulkRerunService', () => {
   let service: RunsBulkRerunService;
@@ -17,15 +20,82 @@ describe('RunsBulkRerunService', () => {
     find: jest.fn(),
     createQueryBuilder: jest.fn(),
   };
+  const mockRedis = { eval: jest.fn() };
 
   beforeEach(async () => {
     jest.resetAllMocks();
     // Default: rehydrate is a pass-through (inputs were not offloaded).
     mockPayloadOffload.rehydrate.mockImplementation((_org: string, v: unknown) => Promise.resolve(v));
+    // Default: under the cap, whatever weight is debited.
+    mockRedis.eval.mockResolvedValue(1);
     const module = await Test.createTestingModule({
-      providers: [RunsBulkRerunService, { provide: RunsEnqueueService, useValue: mockEnqueue }, { provide: getRepositoryToken(FlowRun, 'read'), useValue: mockRepo }, { provide: PayloadOffloadService, useValue: mockPayloadOffload }],
+      providers: [
+        RunsBulkRerunService,
+        { provide: RunsEnqueueService, useValue: mockEnqueue },
+        { provide: getRepositoryToken(FlowRun, 'read'), useValue: mockRepo },
+        { provide: PayloadOffloadService, useValue: mockPayloadOffload },
+        { provide: IB_REDIS_CLIENT, useValue: mockRedis },
+      ],
     }).compile();
     service = module.get(RunsBulkRerunService);
+  });
+
+  describe('SVC-SEC-049/208 — per-org rate limit weighted by the resolved run count', () => {
+    it('debits the unique requested id count as tokens BEFORE doing any DB lookup', async () => {
+      mockRepo.find.mockResolvedValue([]);
+      await service.rerunBulk('org-1', ['run-1', 'run-2', 'run-3'], 'user-1');
+      expect(mockRedis.eval).toHaveBeenCalledWith(expect.any(String), 1, 'kf:run:org:org-1:rl', '60', '3');
+      // The debit call happened before the DB find — invocation-order check via mock.invocationCallOrder.
+      const evalOrder = mockRedis.eval.mock.invocationCallOrder[0];
+      const findOrder = mockRepo.find.mock.invocationCallOrder[0];
+      expect(evalOrder).toBeLessThan(findOrder);
+    });
+
+    it('de-duplicates ids before weighting the debit', async () => {
+      mockRepo.find.mockResolvedValue([]);
+      await service.rerunBulk('org-1', ['run-1', 'run-1', 'run-1'], 'user-1');
+      expect(mockRedis.eval).toHaveBeenCalledWith(expect.any(String), 1, 'kf:run:org:org-1:rl', '60', '1');
+    });
+
+    it('is a no-op debit (no Redis call, no rejection) for an empty id list — rerunFailed resolving zero matching rows costs nothing', async () => {
+      mockRepo.find.mockResolvedValue([]);
+      const result = await service.rerunBulk('org-1', [], 'user-1');
+      expect(mockRedis.eval).not.toHaveBeenCalled();
+      expect(result).toEqual({ accepted: [], rejected: [] });
+    });
+
+    it('throws 429 ORG_RUN_RATE_LIMIT_EXCEEDED and never touches the DB when the weighted debit exceeds the cap', async () => {
+      mockRedis.eval.mockResolvedValueOnce(ORG_RUN_RATE_LIMIT_PER_MIN + 1);
+      await expect(service.rerunBulk('org-1', ['run-1'], 'user-1')).rejects.toMatchObject({
+        status: HttpStatus.TOO_MANY_REQUESTS,
+        response: { code: 'ORG_RUN_RATE_LIMIT_EXCEEDED' },
+      });
+      expect(mockRepo.find).not.toHaveBeenCalled();
+    });
+
+    it('fails CLOSED (429) on a Redis error, same as the single-run guard', async () => {
+      mockRedis.eval.mockRejectedValueOnce(new Error('redis: ECONNREFUSED'));
+      await expect(service.rerunBulk('org-1', ['run-1'], 'user-1')).rejects.toMatchObject({ status: HttpStatus.TOO_MANY_REQUESTS });
+      expect(mockRepo.find).not.toHaveBeenCalled();
+    });
+
+    it('rerunFailed funnels through the SAME weighted debit — a 500-row window costs 500 tokens in one call, not 500 separate 1-token debits', async () => {
+      const qb = {
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        select: jest.fn().mockReturnThis(),
+        take: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue(Array.from({ length: 500 }, (_, i) => ({ flowRunId: `run-${i}`, flowId: 'flow-1', inputs: {}, status: RunStatusENUM.FAILED }))),
+      };
+      mockRepo.createQueryBuilder.mockReturnValue(qb);
+      mockRepo.find.mockResolvedValue(Array.from({ length: 500 }, (_, i) => ({ flowRunId: `run-${i}`, flowId: 'flow-1', inputs: {}, status: RunStatusENUM.FAILED })));
+      mockEnqueue.enqueue.mockResolvedValue({ flowRunId: 'new-run' });
+
+      await service.rerunFailed('org-1', 'flow-1', new Date('2026-01-01'), new Date('2026-01-02'), 'user-1');
+
+      expect(mockRedis.eval).toHaveBeenCalledTimes(1);
+      expect(mockRedis.eval).toHaveBeenCalledWith(expect.any(String), 1, 'kf:run:org:org-1:rl', '60', '500');
+    });
   });
 
   it('rejects IDs that do not exist in the org', async () => {

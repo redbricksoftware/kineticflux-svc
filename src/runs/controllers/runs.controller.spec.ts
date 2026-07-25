@@ -1,9 +1,11 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { FlowRun, PermissionENUM, RunStatusENUM } from '@kineticflux/shared-dto';
 import { Reflector } from '@nestjs/core';
+import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator.js';
+import { OrgRunRateLimitGuard } from '../guards/org-run-rate-limit.guard.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { RunsBulkRerunService } from '../services/runsBulkRerun.service.js';
 import { RunsCancelService } from '../services/runsCancel.service.js';
@@ -44,6 +46,8 @@ describe('RunsController', () => {
       .useValue({ canActivate: () => true })
       .overrideGuard(PermissionsRESTGuard)
       .useValue({ canActivate: () => true })
+      .overrideGuard(OrgRunRateLimitGuard)
+      .useValue({ canActivate: () => true })
       .compile();
 
     controller = moduleRef.get(RunsController);
@@ -54,6 +58,18 @@ describe('RunsController', () => {
     const out = await controller.rerunRun('org-1', 'fr-orig', { inputs: { o: 1 } }, { sub: 'user-1' } as unknown as RequestUser);
     expect(rerun.rerun).toHaveBeenCalledWith('org-1', 'fr-orig', { inputs: { o: 1 } }, 'user-1');
     expect(out).toEqual({ flowRunId: 'fr-new' });
+  });
+
+  it('POST /:flowRunId/rerun is guarded by OrgRunRateLimitGuard (SVC-SEC-049/208 — single-run entry point was previously uncapped)', () => {
+    const proto = RunsController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const guards = Reflect.getMetadata(GUARDS_METADATA, proto.rerunRun) as unknown[] | undefined;
+    expect(guards).toContain(OrgRunRateLimitGuard);
+  });
+
+  it('POST /rerun-bulk and POST /flows/:flowId/rerun-failed do NOT carry OrgRunRateLimitGuard directly — RunsBulkRerunService debits N tokens itself, weighted by the actual resolved run count; stacking this guard on top would double-debit (1 here + N there)', () => {
+    const proto = RunsController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+    expect((Reflect.getMetadata(GUARDS_METADATA, proto.rerunBulk) as unknown[] | undefined) ?? []).not.toContain(OrgRunRateLimitGuard);
+    expect((Reflect.getMetadata(GUARDS_METADATA, proto.rerunFailed) as unknown[] | undefined) ?? []).not.toContain(OrgRunRateLimitGuard);
   });
 
   it('POST /:flowRunId/cancel delegates to RunsCancelService', async () => {

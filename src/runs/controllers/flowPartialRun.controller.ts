@@ -1,11 +1,12 @@
 import { Body, Controller, HttpCode, Logger, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
-import { ApiBadRequestResponse, ApiConflictResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProperty, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { ApiBadRequestResponse, ApiConflictResponse, ApiBearerAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProperty, ApiTags, ApiTooManyRequestsResponse, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { CreatePartialRunDTO, FlowRun, FlowRunKindENUM, PartialRunPreviewRequestDTO, PartialRunPreviewResponseDTO, PermissionENUM } from '@kineticflux/shared-dto';
 import { CurrentUser } from '../../auth/decorators/user.decorator.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { RequireAllPermissions } from '../../auth/decorators/permissions.decorator.js';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { OrgRunRateLimitGuard } from '../guards/org-run-rate-limit.guard.js';
 import { RunsEnqueueService } from '../services/runsEnqueue.service.js';
 
 class PartialRunCreatedResponseDTO {
@@ -37,7 +38,11 @@ export class FlowPartialRunController {
   @ApiBadRequestResponse({ description: 'Invalid targetVertexId or vertex is not a component node.' })
   @ApiNotFoundResponse({ description: 'Organization, flow, or vertex not found.' })
   @ApiConflictResponse({ description: 'Flow is disabled.' })
+  @ApiTooManyRequestsResponse({ description: 'Per-org enqueue rate limit exceeded (ORG_RUN_RATE_LIMIT_EXCEEDED).' })
   @RequireAllPermissions([PermissionENUM.FLOW_EXECUTE, PermissionENUM.FLOW_EDIT])
+  // SECURITY (SVC-SEC-049/208): partial-run reaches the same BullMQ enqueue
+  // path as runFlow but previously carried no per-org rate cap.
+  @UseGuards(OrgRunRateLimitGuard)
   @Post('partial')
   async createPartialRun(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: CreatePartialRunDTO, @CurrentUser() user: RequestUser): Promise<{ flowRunId: string; kind: string }> {
     this.log.log(`POST partial-run org=${orgId} flow=${flowId} target=${body.targetVertexId} reuse=${body.reuseStrategy ?? 'none'} user=${user?.sub ?? '-'}`);

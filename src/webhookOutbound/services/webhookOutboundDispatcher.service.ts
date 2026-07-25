@@ -1,11 +1,15 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { InjectQueue } from '@nestjs/bullmq';
+import type { Redis } from 'ioredis';
 import { Flow, FlowRun, RunTerminalEventPayload, WebhookDelivery } from '@kineticflux/shared-dto';
 import { Queue } from 'bullmq';
 import { Repository } from 'typeorm';
 import { randomUUID } from 'node:crypto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
+import { debitOrgTokenBucket } from '../../shared/rateLimit/orgTokenBucket.js';
+import { WEBHOOK_OUTBOUND_ORG_RATE_LIMIT_PER_MIN, WEBHOOK_OUTBOUND_ORG_RATE_LIMIT_WINDOW_SECONDS, webhookOutboundOrgRateLimitKey } from './webhookOutboundRateLimit.js';
 
 /**
  * Enriched payload that the dispatcher builds by combining the slim event
@@ -56,6 +60,8 @@ export class WebhookOutboundDispatcherService {
     @InjectQueue('webhooks-delivery')
     private readonly queue: Queue,
     private readonly events: KFEventEmitterV2,
+    @Inject(SHARED_REDIS_CLIENT)
+    private readonly redis: Redis,
   ) {}
 
   async dispatchIfConfigured(eventName: string, payload: RunTerminalEventPayload): Promise<void> {
@@ -68,6 +74,35 @@ export class WebhookOutboundDispatcherService {
     });
 
     if (!flow?.webhookUrl) return;
+
+    // SECURITY (SVC-SEC-081): per-org outbound rate cap, checked before any
+    // further DB lookups or queue work. Unlike the run-enqueue guard
+    // (OrgRunRateLimitGuard, org-run-rate-limit.util.ts) this FAILS OPEN on a
+    // Redis error: that guard protects a synchronous HTTP call the caller can
+    // retry after a 429; this fires from an internal run-completion event
+    // with no caller to retry a dropped delivery, so silently losing a
+    // webhook notification during a Redis blip is worse than the bounded
+    // risk of one extra delivery slipping through while Redis is degraded.
+    // The companion BullMQ queue-level limiter (webhookOutbound.module.ts)
+    // is the mechanism that holds regardless of this bucket's availability.
+    let orgDeliveryCount: number;
+    try {
+      orgDeliveryCount = await debitOrgTokenBucket(this.redis, webhookOutboundOrgRateLimitKey(payload.organizationId), 1, WEBHOOK_OUTBOUND_ORG_RATE_LIMIT_WINDOW_SECONDS);
+    } catch (err) {
+      this.log.warn(`webhook outbound rate limit redis error org=${payload.organizationId} — failing OPEN (delivering): ${(err as Error).message}`);
+      orgDeliveryCount = 0;
+    }
+    if (orgDeliveryCount > WEBHOOK_OUTBOUND_ORG_RATE_LIMIT_PER_MIN) {
+      this.log.warn(`webhook outbound rate limit exceeded org=${payload.organizationId} count=${orgDeliveryCount} limit=${WEBHOOK_OUTBOUND_ORG_RATE_LIMIT_PER_MIN} — dropping delivery flow=${payload.flowId} run=${payload.flowRunId}`);
+      await this.events.sendMessage('webhook.outbound.rateLimited', {
+        flowId: payload.flowId,
+        flowRunId: payload.flowRunId,
+        organizationId: payload.organizationId,
+        count: orgDeliveryCount,
+        limit: WEBHOOK_OUTBOUND_ORG_RATE_LIMIT_PER_MIN,
+      });
+      return;
+    }
 
     // Look up the FlowRun to get timing/cost/attempt details
     const run = await this.flowRunRepo.findOne({

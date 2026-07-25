@@ -8,6 +8,12 @@ import { RunTerminalWebhookEventController } from './eventControllers/runTermina
 import { SecretRefsModule } from '../secretRefs/secretRefs.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 
+// SVC-SEC-081: the queue-level rate limiter lives on the WORKER, not the
+// queue registration — BullMQ's `limiter` option is a `WorkerOptions` field,
+// not a `QueueOptions` field (confirmed against the installed bullmq@5.80.5
+// types; `registerQueue({ limiter: ... })` does not compile). See the
+// `@Processor('webhooks-delivery', { limiter: ... })` options on
+// WebhookDeliveryProcessor for the actual wiring.
 @Module({
   imports: [TypeOrmModule.forFeature([WebhookDelivery, Flow, FlowRun]), TypeOrmModule.forFeature([Flow, FlowRun], 'read'), BullModule.registerQueue({ name: 'webhooks-delivery' }), SecretRefsModule],
   providers: [WebhookOutboundDispatcherService, WebhookDeliveryProcessor, RunTerminalWebhookEventController, KFEventEmitterV2],

@@ -9,6 +9,7 @@ import { WebhookDeliveryJobData } from '../services/webhookOutboundDispatcher.se
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { redactSignatureHeader } from '../../shared/webhook.util.js';
 import { fetchPinned, SsrfPolicyError, RedirectPolicyError } from '../../shared/network/fetchPinned.js';
+import { WEBHOOK_DELIVERY_LIMITER_MAX, WEBHOOK_DELIVERY_LIMITER_DURATION_MS } from '../services/webhookOutboundRateLimit.js';
 
 const TIMEOUT_MS = 10_000;
 const RESPONSE_BODY_CAP = 1024;
@@ -41,8 +42,21 @@ const RESPONSE_BODY_CAP = 1024;
  * Foundation helper `verifyWebhookSignature(rawBody, req.headers['x-kf-signature'], secret)`
  * (constant-time compare; fails closed on empty/missing). The signature is
  * `signWebhookBody(rawBody, secret)` = `'sha256=' + hmacSha256Hex(rawBody, secret)`.
+ *
+ * SVC-SEC-081: `limiter` bounds how fast THIS worker starts new delivery
+ * jobs, globally across every org (default 50/sec — see
+ * webhookOutboundRateLimit.ts). Before this, `@Processor('webhooks-delivery')`
+ * carried no options at all — no limiter, no explicit `concurrency` (which
+ * defaults to serial/1 processing), so nothing bounded queue-flood/worker-
+ * saturation risk. This is a coarse global floor; it does NOT fix the
+ * separately-noted head-of-line-blocking risk (one slow receiver's 10s
+ * timeout still stalls whatever is queued behind it under the default
+ * concurrency=1) — raising concurrency is a distinct, out-of-scope change.
+ * Complements the per-org token bucket in WebhookOutboundDispatcherService,
+ * which bounds per-org fan-in at enqueue time rather than total worker
+ * throughput at process time.
  */
-@Processor('webhooks-delivery')
+@Processor('webhooks-delivery', { limiter: { max: WEBHOOK_DELIVERY_LIMITER_MAX, duration: WEBHOOK_DELIVERY_LIMITER_DURATION_MS } })
 @Injectable()
 export class WebhookDeliveryProcessor extends WorkerHost {
   private readonly log = new Logger(WebhookDeliveryProcessor.name);

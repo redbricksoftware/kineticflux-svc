@@ -1,5 +1,7 @@
+import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { FlowPartialRunController } from './flowPartialRun.controller.js';
 import { RunsEnqueueService } from '../services/runsEnqueue.service.js';
+import { OrgRunRateLimitGuard } from '../guards/org-run-rate-limit.guard.js';
 
 describe('FlowPartialRunController', () => {
   describe('POST /partial', () => {
@@ -48,6 +50,12 @@ describe('FlowPartialRunController', () => {
         reuseStrategy: 'REUSE',
         actorUserId: 'user-3',
       });
+    });
+
+    it('is guarded by OrgRunRateLimitGuard (SVC-SEC-049/208 — partial-run reaches the same enqueue path as runFlow but was previously uncapped)', () => {
+      const proto = FlowPartialRunController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const guards = Reflect.getMetadata(GUARDS_METADATA, proto.createPartialRun) as unknown[] | undefined;
+      expect(guards).toContain(OrgRunRateLimitGuard);
     });
   });
 

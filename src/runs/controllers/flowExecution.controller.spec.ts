@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { VertexRunResult } from '@kineticflux/runner';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
@@ -86,5 +87,17 @@ describe('FlowExecutionController', () => {
     const out = await controller.runVertex('org-1', 'flow-1', 'v1', { inputs: { value: 'hi' } }, { sub: 'user-2' } as unknown as RequestUser);
     expect(vertex.runVertex).toHaveBeenCalledWith('org-1', 'flow-1', 'v1', { value: 'hi' }, 'user-2');
     expect(out).toBe(result);
+  });
+
+  it('POST /vertices/:vertexId/runs is guarded by OrgRunRateLimitGuard (SVC-SEC-050 — was the only run-creation route on this controller without the guard)', () => {
+    const proto = FlowExecutionController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const guards = Reflect.getMetadata(GUARDS_METADATA, proto.runVertex) as unknown[] | undefined;
+    expect(guards).toContain(OrgRunRateLimitGuard);
+  });
+
+  it('POST /runs (runFlow) is still guarded by OrgRunRateLimitGuard (regression guard — pre-existing coverage)', () => {
+    const proto = FlowExecutionController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const guards = Reflect.getMetadata(GUARDS_METADATA, proto.runFlow) as unknown[] | undefined;
+    expect(guards).toContain(OrgRunRateLimitGuard);
   });
 });

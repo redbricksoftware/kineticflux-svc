@@ -71,6 +71,12 @@ export class FlowExecutionController {
   }
 
   @Post('vertices/:vertexId/runs')
+  // SECURITY (SVC-SEC-050/SVC-BUG-268): this synchronous route executes a
+  // component inline in the svc API process (can drive outbound HTTP /
+  // LLM calls) but, unlike runFlow on the same controller, previously carried
+  // no per-org rate cap — only the class-level auth/permission guards. Same
+  // guard + bucket as runFlow (weight=1 per call).
+  @UseGuards(OrgRunRateLimitGuard)
   @ApiOperation({
     summary: 'Run a single vertex synchronously (test execution)',
     description: 'Executes one component vertex with the provided inputs and returns its output synchronously. Used by the editor to test a node in isolation. No FlowRun row is persisted. Requires FLOW_EXECUTE.',
@@ -81,6 +87,7 @@ export class FlowExecutionController {
   @ApiCreatedResponse({ type: VertexRunResultDTO, description: 'The output produced by the component.' })
   @ApiBadRequestResponse({ description: 'Validation failure on the inputs or vertex is not a component node.' })
   @ApiNotFoundResponse({ description: 'Flow or vertex not found in this organization.' })
+  @ApiTooManyRequestsResponse({ description: 'Per-org enqueue rate limit exceeded (ORG_RUN_RATE_LIMIT_EXCEEDED).' })
   async runVertex(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Param('vertexId') vertexId: string, @Body() body: RunVertexRequestDTO, @CurrentUser() user: RequestUser): Promise<VertexRunResult> {
     return this.vertex.runVertex(orgId, flowId, vertexId, body.inputs, user?.sub);
   }

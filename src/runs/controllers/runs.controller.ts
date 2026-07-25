@@ -1,11 +1,12 @@
 import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
-import { ApiBadRequestResponse, ApiBearerAuth, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProperty, ApiResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { ApiBadRequestResponse, ApiBearerAuth, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProperty, ApiResponse, ApiTags, ApiTooManyRequestsResponse, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { FlowRun, PermissionENUM, RunChainEntryDTO } from '@kineticflux/shared-dto';
 import { CurrentUser } from '../../auth/decorators/user.decorator.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { OrgRunRateLimitGuard } from '../guards/org-run-rate-limit.guard.js';
 import { BulkRerunRequestDTO, BulkRerunResponseDTO, RerunFailedRequestDTO } from '../dto/bulkRerun.dto.js';
 import { FlowFilterOptionDTO } from '../dto/flowFilterOption.dto.js';
 import { ListRunsQueryDTO } from '../dto/listRuns.dto.js';
@@ -57,7 +58,15 @@ export class RunsController {
   @ApiBadRequestResponse({ description: 'Validation failure on the request body, or NO_ORIGINAL_INPUTS (inputMode=ORIGINAL but the source run stored no inputs).' })
   @ApiNotFoundResponse({ description: 'Source flow run not found in this organization, or its flow has been deleted.' })
   @ApiResponse({ status: 409, description: 'Gate failure: RUN_NOT_TERMINAL, PARTIAL_RUN_NOT_RERUNNABLE, FLOW_REQUIRES_INPUT, FLOW_NOT_PUBLISHED, or ORIGINAL_VERSION_UNAVAILABLE.' })
+  @ApiResponse({ status: 429, description: 'Per-org enqueue rate limit exceeded (ORG_RUN_RATE_LIMIT_EXCEEDED).' })
   @RequirePermissions(PermissionENUM.FLOW_EXECUTE)
+  // SECURITY (SVC-SEC-049/208): single rerun reaches the same BullMQ enqueue
+  // path as runFlow but previously carried no per-org rate cap. rerun-bulk and
+  // rerun-failed deliberately do NOT get this guard — RunsBulkRerunService
+  // debits N tokens itself (see runsBulkRerun.service.ts), weighted by the
+  // actual number of runs the call resolves to re-enqueue; stacking this
+  // guard on those routes too would double-debit.
+  @UseGuards(OrgRunRateLimitGuard)
   async rerunRun(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowRunId', ParseUUIDPipe) flowRunId: string, @Body() body: RerunRunRequestDTO, @CurrentUser() user: RequestUser): Promise<{ flowRunId: string }> {
     const run = await this.rerun.rerun(orgId, flowRunId, body, user?.sub);
     return { flowRunId: run.flowRunId };
@@ -72,7 +81,11 @@ export class RunsController {
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiResponse({ status: 202, type: BulkRerunResponseDTO, description: 'Bulk rerun results.' })
   @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
+  @ApiResponse({ status: 429, description: 'Per-org enqueue rate limit exceeded (ORG_RUN_RATE_LIMIT_EXCEEDED) — RunsBulkRerunService debits N tokens for this call before doing any DB/queue work.' })
   @RequirePermissions(PermissionENUM.FLOW_EXECUTE)
+  // No @UseGuards(OrgRunRateLimitGuard) here — see rerunRun's comment. This
+  // route's rate enforcement lives in RunsBulkRerunService.rerunBulk, weighted
+  // by flowRunIds.length (SVC-SEC-049/208).
   rerunBulk(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: BulkRerunRequestDTO, @CurrentUser() user: RequestUser): Promise<BulkRerunResponseDTO> {
     return this.bulkRerun.rerunBulk(orgId, body.flowRunIds, user?.sub);
   }
@@ -87,7 +100,12 @@ export class RunsController {
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id to rerun failed runs for' })
   @ApiResponse({ status: 202, type: BulkRerunResponseDTO, description: 'Rerun-failed results.' })
   @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
+  @ApiResponse({ status: 429, description: 'Per-org enqueue rate limit exceeded (ORG_RUN_RATE_LIMIT_EXCEEDED) — weighted by the number of terminal runs found in the window (up to 500), debited by RunsBulkRerunService.rerunBulk before enqueueing any of them.' })
   @RequirePermissions(PermissionENUM.FLOW_EXECUTE)
+  // Same as rerunBulk: no route-level guard — this delegates straight into
+  // RunsBulkRerunService.rerunBulk (SVC-SEC-208's exact "500 runs/call"
+  // amplification path), which is the single N-weighted debit point shared
+  // by both routes.
   rerunFailed(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Body() body: RerunFailedRequestDTO, @CurrentUser() user: RequestUser): Promise<BulkRerunResponseDTO> {
     const since = body.since ? new Date(body.since) : new Date(Date.now() - 24 * 60 * 60 * 1000);
     const until = body.until ? new Date(body.until) : new Date();
