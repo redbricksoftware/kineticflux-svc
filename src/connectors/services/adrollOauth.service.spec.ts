@@ -58,6 +58,17 @@ function build() {
     findOne: jest.fn().mockResolvedValue(null), // default: no existing instance (first-connect INSERT path)
     create: instanceCreate,
     save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' })),
+    // SVC-BUG-244 WS-E follow-up: reissue + repoint now run in ONE txn on the instance
+    // repo's EntityManager; delegate the em ops to the same findOne/create/save jest.fns.
+    manager: {
+      transaction: jest.fn((cb: (em: unknown) => Promise<unknown>) =>
+        cb({
+          findOne: (_t: unknown, opts: unknown) => instanceWrite.findOne(opts),
+          create: (_t: unknown, obj: Partial<ConnectorInstance>) => instanceWrite.create(obj),
+          save: (e: ConnectorInstance) => instanceWrite.save(e),
+        }),
+      ),
+    },
   } as unknown as Repository<ConnectorInstance>;
 
   // OAuth callbacks route the secret through reissueActive (SVC-BUG-244), not create.
@@ -300,7 +311,7 @@ describe('AdrollOauthService', () => {
       const result = await svc.completeCallback('good-code', validState);
 
       expect(result.connectorInstanceId).toBeTruthy();
-      expect(secretRefCreate).toHaveBeenCalledWith(ORG, expect.objectContaining({ kind: 'GENERIC' }), USER);
+      expect(secretRefCreate).toHaveBeenCalledWith(ORG, expect.objectContaining({ kind: 'GENERIC' }), USER, expect.anything());
       expect(instanceCreate).toHaveBeenCalledWith(
         expect.objectContaining({
           organizationId: ORG,

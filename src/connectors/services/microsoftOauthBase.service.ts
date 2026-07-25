@@ -6,6 +6,7 @@ import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { reissueOAuthSecretAndUpsertInstance } from './reissueOAuthInstance.util.js';
 
 /**
  * Base state payload carried through the OAuth round-trip. Subclasses can
@@ -203,55 +204,31 @@ export abstract class MicrosoftOauthBaseService<S extends MicrosoftOauthStatePay
     // reconnect must retire the prior active ref + insert the new one atomically
     // or UQ_secret_refs_org_name 500s the reconnect (SVC-BUG-244). Applies to
     // every Microsoft-family subclass (m365, dynamics365, power-bi).
-    const secretName = `${this.resource.displayName} OAuth — ${payload.organizationId}`;
-    const secret = await this.secretRefService.reissueActive(payload.organizationId, { name: secretName, kind: SecretKindENUM.GENERIC, value: JSON.stringify(vaultPayload) }, payload.userId);
-
+    // Reissue the OAuth SecretRef + repoint the ConnectorInstance in ONE txn so a
+    // repoint failure can't strand the instance on the now-inactive old secret
+    // (SVC-BUG-244 WS-E follow-up). Both names are CONSTANT per vendor; this base had
+    // NO existing-instance branch before WS-E (all three Microsoft-family vendors 500'd
+    // on reconnect), which the helper's in-place upsert also fixes.
     const metadata: Record<string, unknown> = {
       tenantId,
       clientId,
       grantedScopes: tokens.scope ?? scope,
       ...this.getExtraMetadata(payload),
     };
-
-    // Upsert ConnectorInstance. The instance name is CONSTANT per vendor
-    // (`this.resource.displayName`), so detect an existing instance for
-    // (org, connector, name) and update it in place — an unconditional INSERT
-    // collides on UQ_connector_instances_org_name (organizationId, name) on
-    // reconnect (SVC-BUG-245). This base had no existing-instance branch at all,
-    // so all three Microsoft-family vendors 500'd on the instance INSERT too.
-    const instanceName = this.resource.displayName;
-    const existing = await this.instanceWrite.findOne({ where: { organizationId: payload.organizationId, connectorId: connector.connectorId, name: instanceName } });
-
-    let saved: ConnectorInstance;
-    if (existing) {
-      existing.secretRefId = secret.secretRefId;
-      existing.enabled = true;
-      existing.metadata = metadata;
-      saved = await this.instanceWrite.save(existing);
-      this.events.emit('connector_instance.updated', {
+    const saved = await reissueOAuthSecretAndUpsertInstance(
+      { secretRefService: this.secretRefService, instanceWrite: this.instanceWrite, events: this.events },
+      {
         organizationId: payload.organizationId,
-        connectorInstanceId: saved.connectorInstanceId,
-        actorUserId: payload.userId,
-        source: `${this.resource.statePrefix}-oauth`,
-      });
-    } else {
-      const instance = this.instanceWrite.create({
-        organizationId: payload.organizationId,
+        userId: payload.userId,
         connectorId: connector.connectorId,
-        name: instanceName,
-        secretRefId: secret.secretRefId,
+        secretName: `${this.resource.displayName} OAuth — ${payload.organizationId}`,
+        secretValue: JSON.stringify(vaultPayload),
+        instanceName: this.resource.displayName,
         authType: ConnectorAuthTypeENUM.MICROSOFT_OAUTH2,
-        enabled: true,
         metadata,
-      });
-      saved = await this.instanceWrite.save(instance);
-      this.events.emit('connector_instance.created', {
-        organizationId: payload.organizationId,
-        connectorInstanceId: saved.connectorInstanceId,
-        actorUserId: payload.userId,
-        source: `${this.resource.statePrefix}-oauth`,
-      });
-    }
+        eventSource: `${this.resource.statePrefix}-oauth`,
+      },
+    );
 
     return { connectorInstanceId: saved.connectorInstanceId };
   }

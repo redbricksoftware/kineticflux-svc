@@ -7,6 +7,7 @@ import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { reissueOAuthSecretAndUpsertInstance } from './reissueOAuthInstance.util.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { AuthCodeOauthBaseService } from './authCodeOauthBase.service.js';
 
@@ -149,49 +150,24 @@ export class ZoomOauthService extends AuthCodeOauthBaseService {
       throw new BadRequestException({ code: 'ZOOM_CONNECTOR_NOT_SEEDED' });
     }
 
-    // 1) SecretRef carrying accessToken + refreshToken (both sensitive).
-    const secretName = `Zoom OAuth — ${userId}`;
-    // reissueActive (not create): secretName is deterministic per userId, so a
-    // reconnect must retire the prior active ref + insert the new one atomically
-    // or UQ_secret_refs_org_name 500s the reconnect (SVC-BUG-244).
-    const secret = await this.secretRefService.reissueActive(
-      payload.organizationId,
+    // Reissue the OAuth SecretRef + repoint the ConnectorInstance in ONE txn so a
+    // repoint failure can't strand the instance on the now-inactive old secret
+    // (SVC-BUG-244 WS-E follow-up). secretName + instanceName are deterministic per
+    // userId, so a reconnect retires the prior ref + upserts the instance in place.
+    const saved = await reissueOAuthSecretAndUpsertInstance(
+      { secretRefService: this.secretRefService, instanceWrite: this.instanceWrite, events: this.events },
       {
-        name: secretName,
-        kind: SecretKindENUM.GENERIC,
-        value: JSON.stringify({ accessToken: tokens.access_token, refreshToken: tokens.refresh_token }),
-      },
-      payload.userId,
-    );
-
-    // 2) Upsert ConnectorInstance: detect an existing instance for (org, userId)
-    // and update in place to avoid colliding on UQ_connector_instances_org_name when
-    // reconnecting the same Zoom account (svc-14-F1).
-    const instanceName = `Zoom — ${userId}`;
-    const newMetadata = { userId, accountId, grantedScopes: (tokens.scope ?? '').split(/\s+/).filter(Boolean) };
-
-    const existing = await this.instanceWrite.findOne({ where: { organizationId: payload.organizationId, connectorId: connector.connectorId, name: instanceName } });
-
-    let saved: ConnectorInstance;
-    if (existing) {
-      existing.secretRefId = secret.secretRefId;
-      existing.enabled = true;
-      existing.metadata = newMetadata;
-      saved = await this.instanceWrite.save(existing);
-      this.events.emit('connector_instance.updated', { organizationId: payload.organizationId, connectorInstanceId: saved.connectorInstanceId, actorUserId: payload.userId, source: 'zoom-oauth' });
-    } else {
-      const instance = this.instanceWrite.create({
         organizationId: payload.organizationId,
+        userId: payload.userId,
         connectorId: connector.connectorId,
-        name: instanceName,
-        secretRefId: secret.secretRefId,
+        secretName: `Zoom OAuth — ${userId}`,
+        secretValue: JSON.stringify({ accessToken: tokens.access_token, refreshToken: tokens.refresh_token }),
+        instanceName: `Zoom — ${userId}`,
         authType: ConnectorAuthTypeENUM.ZOOM_OAUTH2,
-        enabled: true,
-        metadata: newMetadata,
-      });
-      saved = await this.instanceWrite.save(instance);
-      this.events.emit('connector_instance.created', { organizationId: payload.organizationId, connectorInstanceId: saved.connectorInstanceId, actorUserId: payload.userId, source: 'zoom-oauth' });
-    }
+        metadata: { userId, accountId, grantedScopes: (tokens.scope ?? '').split(/\s+/).filter(Boolean) },
+        eventSource: 'zoom-oauth',
+      },
+    );
 
     return { connectorInstanceId: saved.connectorInstanceId };
   }

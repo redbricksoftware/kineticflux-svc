@@ -50,11 +50,23 @@ function build() {
   } as unknown as Repository<Connector>;
 
   const instanceWrite = {
+    findOne: jest.fn().mockResolvedValue(null), // default: no existing instance (create path)
     create: jest.fn().mockImplementation((d: Partial<ConnectorInstance>) => ({
       ...d,
       connectorInstanceId: 'new-instance-id',
     })),
     save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' })),
+    // SVC-BUG-244 WS-E follow-up: the reissue + instance repoint now run in ONE txn on
+    // the instance repo's EntityManager; delegate the em ops to the same jest.fns.
+    manager: {
+      transaction: jest.fn((cb: (em: unknown) => Promise<unknown>) =>
+        cb({
+          findOne: (_t: unknown, opts: unknown) => instanceWrite.findOne(opts),
+          create: (_t: unknown, obj: Partial<ConnectorInstance>) => instanceWrite.create(obj),
+          save: (e: ConnectorInstance) => instanceWrite.save(e),
+        }),
+      ),
+    },
   } as unknown as Repository<ConnectorInstance>;
 
   const secretRefService = {

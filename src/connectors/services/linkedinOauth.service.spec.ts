@@ -44,6 +44,17 @@ function build() {
       connectorInstanceId: 'new-instance-id',
     })),
     save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' })),
+    // SVC-BUG-244 WS-E follow-up: reissue + repoint now run in ONE txn on the instance
+    // repo's EntityManager; delegate the em ops to the same findOne/create/save jest.fns.
+    manager: {
+      transaction: jest.fn((cb: (em: unknown) => Promise<unknown>) =>
+        cb({
+          findOne: (_t: unknown, opts: unknown) => instanceWrite.findOne(opts),
+          create: (_t: unknown, obj: Partial<ConnectorInstance>) => instanceWrite.create(obj),
+          save: (e: ConnectorInstance) => instanceWrite.save(e),
+        }),
+      ),
+    },
   };
 
   const secretRefService = {
@@ -250,6 +261,7 @@ describe('LinkedinOauthService', () => {
           value: valueMatcher,
         }),
         USER,
+        expect.anything(), // SVC-BUG-244 WS-E follow-up: the em threaded through the single txn
       );
 
       // Verify instance metadata has personId

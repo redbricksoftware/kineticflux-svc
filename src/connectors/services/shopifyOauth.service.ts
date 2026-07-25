@@ -7,6 +7,7 @@ import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { reissueOAuthSecretAndUpsertInstance } from './reissueOAuthInstance.util.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { AuthCodeOauthBaseService, type AuthCodeOauthStatePayload } from './authCodeOauthBase.service.js';
 
@@ -152,66 +153,30 @@ export class ShopifyOauthService extends AuthCodeOauthBaseService<ShopifyStatePa
       throw new BadRequestException({ code: 'SHOPIFY_CONNECTOR_NOT_SEEDED' });
     }
 
-    // Step 5: reissue SecretRef carrying only the access token (security review §5).
-    // reissueActive (not create): secretName is deterministic per shop, so a
-    // reconnect must retire the prior active ref + insert the new one atomically
-    // or UQ_secret_refs_org_name 500s the reconnect (SVC-BUG-244).
-    const secretName = `Shopify OAuth — ${shop}`;
-    const secret = await this.secretRefService.reissueActive(
-      payload.organizationId,
+    // Reissue the OAuth SecretRef + repoint the ConnectorInstance in ONE txn so a
+    // repoint failure can't strand the instance on the now-inactive old secret
+    // (SVC-BUG-244 WS-E follow-up). secretName + instanceName are deterministic per
+    // shop, so a reconnect retires the prior ref + upserts the instance in place.
+    const saved = await reissueOAuthSecretAndUpsertInstance(
+      { secretRefService: this.secretRefService, instanceWrite: this.instanceWrite, events: this.events },
       {
-        name: secretName,
-        kind: SecretKindENUM.GENERIC,
-        value: JSON.stringify({ accessToken: tokens.access_token }),
-      },
-      payload.userId,
-    );
-
-    // Step 6: upsert ConnectorInstance — shop in metadata, access token in Vault.
-    // The instance name is deterministic per shop, so detect an existing instance
-    // for (org, connector, name) and update it in place — an unconditional INSERT
-    // collides on UQ_connector_instances_org_name (organizationId, name) on
-    // reconnect (SVC-BUG-245).
-    const instanceName = `Shopify — ${shop}`;
-    const newMetadata = {
-      shop,
-      grantedScopes: (tokens.scope ?? '')
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean),
-    };
-    const existing = await this.instanceWrite.findOne({ where: { organizationId: payload.organizationId, connectorId: connector.connectorId, name: instanceName } });
-
-    let saved: ConnectorInstance;
-    if (existing) {
-      existing.secretRefId = secret.secretRefId;
-      existing.enabled = true;
-      existing.metadata = newMetadata;
-      saved = await this.instanceWrite.save(existing);
-      this.events.emit('connector_instance.updated', {
         organizationId: payload.organizationId,
-        connectorInstanceId: saved.connectorInstanceId,
-        actorUserId: payload.userId,
-        source: 'shopify-oauth',
-      });
-    } else {
-      const instance = this.instanceWrite.create({
-        organizationId: payload.organizationId,
+        userId: payload.userId,
         connectorId: connector.connectorId,
-        name: instanceName,
-        secretRefId: secret.secretRefId,
+        secretName: `Shopify OAuth — ${shop}`,
+        secretValue: JSON.stringify({ accessToken: tokens.access_token }),
+        instanceName: `Shopify — ${shop}`,
         authType: ConnectorAuthTypeENUM.SHOPIFY_OAUTH2,
-        enabled: true,
-        metadata: newMetadata,
-      });
-      saved = await this.instanceWrite.save(instance);
-      this.events.emit('connector_instance.created', {
-        organizationId: payload.organizationId,
-        connectorInstanceId: saved.connectorInstanceId,
-        actorUserId: payload.userId,
-        source: 'shopify-oauth',
-      });
-    }
+        metadata: {
+          shop,
+          grantedScopes: (tokens.scope ?? '')
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean),
+        },
+        eventSource: 'shopify-oauth',
+      },
+    );
 
     return { connectorInstanceId: saved.connectorInstanceId, shop };
   }

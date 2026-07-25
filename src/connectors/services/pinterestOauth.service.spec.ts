@@ -9,7 +9,22 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 
 const mockConnectorRead = { findOne: jest.fn() };
-const mockInstanceWrite = { findOne: jest.fn(), create: jest.fn<unknown, [Record<string, unknown>]>(), save: jest.fn() };
+const mockInstanceWrite = {
+  findOne: jest.fn(),
+  create: jest.fn<unknown, [Record<string, unknown>]>(),
+  save: jest.fn(),
+  // SVC-BUG-244 WS-E follow-up: reissue + repoint now run in ONE txn on the instance
+  // repo's EntityManager; delegate the em ops to the same findOne/create/save jest.fns.
+  manager: {
+    transaction: jest.fn((cb: (em: unknown) => Promise<unknown>) =>
+      cb({
+        findOne: (_t: unknown, opts: unknown) => mockInstanceWrite.findOne(opts),
+        create: (_t: unknown, obj: Record<string, unknown>) => mockInstanceWrite.create(obj),
+        save: (e: unknown) => mockInstanceWrite.save(e),
+      }),
+    ),
+  },
+};
 // OAuth callbacks route the secret through reissueActive (SVC-BUG-244), not create.
 const mockSecretRefService = { reissueActive: jest.fn() };
 const mockEvents = { emit: jest.fn() };
