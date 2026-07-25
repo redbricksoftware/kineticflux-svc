@@ -1,7 +1,7 @@
 import express from 'express';
 import helmet from 'helmet';
 import request from 'supertest';
-import { buildGlobalHelmetOptions, CORS_ALLOWED_HEADERS, GLOBAL_JSON_BODY_LIMIT, getCspNonce, oauthCallbackCspMiddleware, WEBHOOK_INGRESS_PREFIXES, WEBHOOK_JSON_BODY_LIMIT, resolveTrustProxy } from './httpHardening.js';
+import { buildGlobalHelmetOptions, CORS_ALLOWED_HEADERS, GLOBAL_JSON_BODY_LIMIT, getCspNonce, isSwaggerEnabled, oauthCallbackCspMiddleware, swaggerRequiresAuth, WEBHOOK_INGRESS_PREFIXES, WEBHOOK_JSON_BODY_LIMIT, resolveTrustProxy } from './httpHardening.js';
 
 describe('resolveTrustProxy (L2 hardening)', () => {
   it('defaults to 1 hop when unset', () => {
@@ -61,6 +61,64 @@ describe('body-limit configuration (M1)', () => {
 
   it('includes the Slack Events ingress path in the webhook body-size cap', () => {
     expect(WEBHOOK_INGRESS_PREFIXES).toContain('/triggers/slack/events');
+  });
+});
+
+/**
+ * SVC-SEC-228/244: the swagger enable + basic-auth gates in main.ts used to be
+ * the LONE stragglers still on a raw `NODE_ENV === 'production'` check, while
+ * every sibling gate (CORS, TRUST_PROXY, Redis) had migrated to
+ * isProductionLike(). Staging is production-like, so the old gates enabled
+ * swagger by default AND skipped the basic-auth requirement in staging — the
+ * full OpenAPI surface was served completely unauthenticated.
+ */
+describe('swagger gates (SVC-SEC-228/244 — isProductionLike, staging = strict)', () => {
+  const orig = { ...process.env };
+  afterEach(() => {
+    process.env = { ...orig };
+  });
+
+  describe('isSwaggerEnabled', () => {
+    it('is enabled by default in development', () => {
+      process.env.NODE_ENV = 'development';
+      delete process.env.ENABLE_SWAGGER;
+      expect(isSwaggerEnabled()).toBe(true);
+    });
+
+    it('is disabled by default in production', () => {
+      process.env.NODE_ENV = 'production';
+      delete process.env.ENABLE_SWAGGER;
+      expect(isSwaggerEnabled()).toBe(false);
+    });
+
+    it('[staging] is disabled by default — staging is production-like', () => {
+      process.env.NODE_ENV = 'staging';
+      delete process.env.ENABLE_SWAGGER;
+      expect(isSwaggerEnabled()).toBe(false);
+    });
+
+    it('[staging] can be opted into via ENABLE_SWAGGER=true', () => {
+      process.env.NODE_ENV = 'staging';
+      process.env.ENABLE_SWAGGER = 'true';
+      expect(isSwaggerEnabled()).toBe(true);
+    });
+  });
+
+  describe('swaggerRequiresAuth', () => {
+    it('requires auth in production', () => {
+      process.env.NODE_ENV = 'production';
+      expect(swaggerRequiresAuth()).toBe(true);
+    });
+
+    it('[staging] requires auth — the SVC-SEC-228/244 gap: staging is production-like too', () => {
+      process.env.NODE_ENV = 'staging';
+      expect(swaggerRequiresAuth()).toBe(true);
+    });
+
+    it('does not require auth in development', () => {
+      process.env.NODE_ENV = 'development';
+      expect(swaggerRequiresAuth()).toBe(false);
+    });
   });
 });
 

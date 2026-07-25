@@ -63,6 +63,30 @@ describe('VaultAutoUnsealerService', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  // SVC-SEC-014: the old gate was `NODE_ENV === 'production'`, so it stayed ACTIVE
+  // under NODE_ENV=staging — a deployed env the codebase otherwise treats as
+  // production-like — meaning a disk-file auto-unsealer (dev-only by design) could
+  // unseal a staging Vault. Gate on isDeployedEnv() (prod + staging) instead.
+  it('[SVC-SEC-014] no-ops in staging (a deployed env), not just production', async () => {
+    process.env.NODE_ENV = 'staging';
+    process.env.KF_VAULT_INIT_FILE = tmpFile;
+    fs.writeFileSync(tmpFile, JSON.stringify({ keys: ['abc123'] }));
+
+    await svc.onModuleInit();
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('[SVC-SEC-009 family] no-ops when NODE_ENV is unset — fails SAFE rather than running the dev-only unsealer', async () => {
+    delete process.env.NODE_ENV;
+    process.env.KF_VAULT_INIT_FILE = tmpFile;
+    fs.writeFileSync(tmpFile, JSON.stringify({ keys: ['abc123'] }));
+
+    await svc.onModuleInit();
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('no-ops when VAULT_ADDR is unset', async () => {
     delete process.env.VAULT_ADDR;
     process.env.KF_VAULT_INIT_FILE = tmpFile;

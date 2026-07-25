@@ -15,7 +15,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { DataSource } from 'typeorm';
 import { AppModule } from './app.module.js';
 import { GlobalExceptionFilter } from './exception.filter.js';
-import { buildGlobalHelmetOptions, CORS_ALLOWED_HEADERS, GLOBAL_JSON_BODY_LIMIT, oauthCallbackCspMiddleware, WEBHOOK_INGRESS_PREFIXES, WEBHOOK_JSON_BODY_LIMIT, resolveTrustProxy } from './httpHardening.js';
+import { buildGlobalHelmetOptions, CORS_ALLOWED_HEADERS, GLOBAL_JSON_BODY_LIMIT, isSwaggerEnabled, oauthCallbackCspMiddleware, swaggerRequiresAuth, WEBHOOK_INGRESS_PREFIXES, WEBHOOK_JSON_BODY_LIMIT, resolveTrustProxy } from './httpHardening.js';
 import { installMissingOrgFilterGuard } from './assist/guards/missing-org-filter.guard.js';
 import { assertAuthProductionConfig } from './auth/services/authStartupAssertions.js';
 import { assertPostgresVersion } from './db/assertPostgresVersion.js';
@@ -189,13 +189,16 @@ async function bootstrap() {
   );
   app.useGlobalFilters(new GlobalExceptionFilter());
 
-  // Mount Swagger / OpenAPI 3 docs. Disabled in production unless
-  // ENABLE_SWAGGER=true so staging deployments can opt in. Sits AFTER global
-  // pipes/filters so the document reflects the actual validation in effect.
-  // SECURITY (audit svc-M4): in production we require Basic-Auth on /api/docs
-  // when ENABLE_SWAGGER=true. The OpenAPI document leaks DTO/route shapes;
-  // staging may opt in via ENABLE_SWAGGER + SWAGGER_USERNAME/SWAGGER_PASSWORD.
-  const swaggerEnabled = process.env.NODE_ENV !== 'production' || process.env.ENABLE_SWAGGER === 'true';
+  // Mount Swagger / OpenAPI 3 docs. Disabled by default whenever
+  // isProductionLike() (production OR staging) unless ENABLE_SWAGGER=true, so
+  // staging deployments can opt in explicitly. Sits AFTER global pipes/filters
+  // so the document reflects the actual validation in effect.
+  // SECURITY (audit svc-M4; SVC-SEC-228/244): when production-like we require
+  // Basic-Auth on /api/docs whenever ENABLE_SWAGGER=true. The OpenAPI document
+  // leaks DTO/route shapes; staging may opt in via ENABLE_SWAGGER +
+  // SWAGGER_USERNAME/SWAGGER_PASSWORD — and, like every sibling gate in this
+  // file, staging is held to the SAME posture as production, not the dev one.
+  const swaggerEnabled = isSwaggerEnabled();
   if (swaggerEnabled) {
     // L1: Swagger UI is the ONLY route that renders HTML and needs inline
     // scripts; mount a relaxed CSP scoped to /api/docs and keep the global
@@ -227,7 +230,7 @@ async function bootstrap() {
         crossOriginResourcePolicy: { policy: 'cross-origin' },
       }),
     );
-    if (process.env.NODE_ENV === 'production') {
+    if (swaggerRequiresAuth()) {
       const swaggerUser = process.env.SWAGGER_USERNAME;
       const swaggerPass = process.env.SWAGGER_PASSWORD;
       if (!swaggerUser || !swaggerPass) {

@@ -5,12 +5,18 @@ import { ConnectorInstance, EdgeKindENUM, Flow, FlowDependencyEdge, NodeTypeENUM
 import { EDGE_EXTRACTOR, type EdgeExtractor, type ExtractedEdge } from '../extractors/extractor.contract.js';
 import type { GraphEdge, GraphNode } from './atlas.types.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 
 // ASMISC-4: per-flow extract concurrency inside reconcileOrg. Each extract holds
 // a per-flow advisory lock for its own transaction, so distinct flows don't
 // contend; keep this modest to bound DB-connection-pool pressure under the
 // nightly job. Env-overridable for ops tuning.
-const RECONCILE_CONCURRENCY = Number(process.env['DEPGRAPH_RECONCILE_CONCURRENCY'] ?? '10') || 10;
+//
+// Number(env)-fail-open sweep: the old `Number(env ?? '10') || 10` guarded
+// against NaN (falsy) but NOT a negative value (`-1 || 10` stays `-1`, a
+// truthy number) — a negative concurrency would reach the p-limit/semaphore
+// call. requirePosIntEnv closes that gap too (min=1 by default).
+const RECONCILE_CONCURRENCY = requirePosIntEnv('DEPGRAPH_RECONCILE_CONCURRENCY', process.env['DEPGRAPH_RECONCILE_CONCURRENCY'], 10);
 
 @Injectable()
 export class DependencyGraphService {

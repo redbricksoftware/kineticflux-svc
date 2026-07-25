@@ -1,8 +1,12 @@
 import { CanActivate, ExecutionContext, HttpException, HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
+import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 
-export const WEBHOOK_POLL_RATE_LIMIT_PER_MIN = Number(process.env.WEBHOOK_POLL_RATE_LIMIT_PER_MIN ?? 120);
+// Number(env)-fail-open sweep: a malformed value silently resolved to NaN,
+// making `count > NaN` always false — the cap would be silently DISABLED
+// rather than surfacing the misconfiguration. Refuse to boot instead.
+export const WEBHOOK_POLL_RATE_LIMIT_PER_MIN = requirePosIntEnv('WEBHOOK_POLL_RATE_LIMIT_PER_MIN', process.env.WEBHOOK_POLL_RATE_LIMIT_PER_MIN, 120);
 const WINDOW_SECONDS = 60;
 
 /**

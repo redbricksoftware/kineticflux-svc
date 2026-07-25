@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { Flow, Trigger, TriggerKindENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
 import { TriggerMessageIngest, type IngestMessage } from './triggerMessageIngest.service.js';
+import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 
 /**
  * Mirrors runner's streaming trigger contract
@@ -26,8 +27,13 @@ export interface StreamSession {
 
 export type StreamFunction = (config: { vendor: string; componentName: string; config: Record<string, unknown> }, creds: unknown, opts: StreamOptions) => Promise<StreamSession>;
 
-/** Cross-replica propagation latency for trigger CRUD = one sweep interval. */
-const STREAM_RECONCILE_INTERVAL_MS = Number(process.env.STREAM_RECONCILE_INTERVAL_MS ?? 60_000);
+/**
+ * Cross-replica propagation latency for trigger CRUD = one sweep interval.
+ * Number(env)-fail-open sweep: a malformed value used to silently resolve to
+ * NaN (`setInterval(fn, NaN)` fires effectively immediately/uncontrolled).
+ * Refuse to boot on a bad operator-set value instead.
+ */
+const STREAM_RECONCILE_INTERVAL_MS = requirePosIntEnv('STREAM_RECONCILE_INTERVAL_MS', process.env.STREAM_RECONCILE_INTERVAL_MS, 60_000);
 const RESTART_BACKOFF_BASE_MS = 5_000;
 const RESTART_BACKOFF_CAP_MS = 300_000;
 /** A session healthy this long resets its crash-backoff counter. */

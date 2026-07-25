@@ -10,6 +10,7 @@ import { SecretRefService } from '../../secretRefs/services/secretRef.service.js
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { TriggerSignatureService } from './triggerSignature.service.js';
 import { WebhookDeliveryService } from './webhookDelivery.service.js';
+import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 
 export interface WebhookIngressArgs {
   flowId: string;
@@ -39,8 +40,12 @@ export interface WebhookIngressResult {
  * delivery with the same bodyHash from the same trigger is suppressed and
  * the prior run id is returned — preventing duplicate flow runs when the
  * sender retries on timeout. Defaults to 5 minutes; override via env.
+ *
+ * Number(env)-fail-open sweep: a malformed value used to silently resolve to
+ * NaN, which would make every dedup-window comparison degrade unpredictably.
+ * Refuse to boot on a bad operator-set value instead.
  */
-const DEDUP_WINDOW_MS = parseInt(process.env.WEBHOOK_DEDUP_WINDOW_MS ?? String(5 * 60 * 1000), 10);
+const DEDUP_WINDOW_MS = requirePosIntEnv('WEBHOOK_DEDUP_WINDOW_MS', process.env.WEBHOOK_DEDUP_WINDOW_MS, 5 * 60 * 1000);
 
 /**
  * Orchestrates the inbound webhook path:

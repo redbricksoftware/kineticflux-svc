@@ -2,6 +2,7 @@ import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { isDeployedEnv } from '../../shared/config/isDeployedEnv.js';
 
 /**
  * Dev-only auto-unsealer that runs at svc boot and POSTs the local Vault's
@@ -14,9 +15,12 @@ import * as path from 'node:path';
  * `onApplicationBootstrap`), which is the order we need — both downstream
  * services hit Vault on bootstrap and would crash svc boot if Vault is sealed.
  *
- * Production gate: `NODE_ENV === 'production'` early-returns. Unseal keys in
- * prod live in a KMS / Shamir holders — we DO NOT want a file-on-disk
- * auto-unsealer in that environment.
+ * Production gate: `isDeployedEnv()` (production OR staging) early-returns.
+ * Unseal keys in a deployed env live in a KMS / Shamir holders — we DO NOT want
+ * a file-on-disk auto-unsealer there. SVC-SEC-014: this used to gate on the raw
+ * `NODE_ENV === 'production'`, so it stayed ACTIVE under `NODE_ENV=staging` (a
+ * deployed env the codebase otherwise treats as production-like) and would
+ * auto-unseal a staging Vault from a disk file if present.
  *
  * Failure mode: best-effort + clear logging. If the artefact file is missing,
  * unreachable, or fails to parse, we log and proceed. Downstream services will
@@ -31,9 +35,10 @@ export class VaultAutoUnsealerService implements OnModuleInit {
   private readonly logger = new Logger(VaultAutoUnsealerService.name);
 
   async onModuleInit(): Promise<void> {
-    if (process.env.NODE_ENV === 'production') {
-      // Silent in prod — this code path should never be exercised in prod
-      // anyway, but the explicit return keeps the no-op semantics audit-clear.
+    if (isDeployedEnv()) {
+      // Silent in a deployed env — this code path should never be exercised
+      // there anyway, but the explicit return keeps the no-op semantics
+      // audit-clear.
       return;
     }
 

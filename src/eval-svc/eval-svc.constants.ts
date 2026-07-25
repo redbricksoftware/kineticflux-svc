@@ -7,6 +7,8 @@
  * imported — never inlined at a call site. Env-overridable for isolated test
  * environments that share a Redis instance.
  */
+import { requirePosIntEnv } from '../shared/config/requirePosIntEnv.js';
+
 export const EVAL_SVC_SSE_ACTIVE_KEY = process.env.EVAL_SVC_SSE_ACTIVE_KEY ?? 'kf:eval-svc:sse:active';
 
 /**
@@ -17,7 +19,7 @@ export const EVAL_SVC_SSE_ACTIVE_KEY = process.env.EVAL_SVC_SSE_ACTIVE_KEY ?? 'k
  * comfortably above the SSE max-duration so a long-but-healthy stream doesn't
  * trip the watchdog. Env-overridable.
  */
-export const EVAL_SVC_SSE_ACTIVE_TTL_S = Number(process.env.EVAL_SVC_SSE_ACTIVE_TTL_S ?? '900') || 900;
+export const EVAL_SVC_SSE_ACTIVE_TTL_S = requirePosIntEnv('EVAL_SVC_SSE_ACTIVE_TTL_S', process.env.EVAL_SVC_SSE_ACTIVE_TTL_S, 900);
 
 /** DI token for the eval-svc Redis client (SSE distributed counter). */
 export const EVAL_SVC_REDIS_CLIENT = Symbol('EVAL_SVC_REDIS_CLIENT');

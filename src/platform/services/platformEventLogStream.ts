@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PlatformEventLogDTO } from '@kineticflux/shared-dto';
+import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 
 type Predicate = (row: PlatformEventLogDTO) => boolean;
 
@@ -24,7 +25,11 @@ interface ConnectionState {
   ready: boolean;
 }
 
-const MAX_PER_USER = Number(process.env['PLATFORM_EVENT_LOG_SSE_MAX_PER_USER'] ?? 3);
+// Number(env)-fail-open sweep: a malformed value used to silently resolve to
+// NaN, and `userConns.length >= NaN` is always false — this per-user
+// concurrent-SSE cap (a DoS-adjacent resource bound) would be silently
+// DISABLED rather than surfacing the misconfig.
+const MAX_PER_USER = requirePosIntEnv('PLATFORM_EVENT_LOG_SSE_MAX_PER_USER', process.env['PLATFORM_EVENT_LOG_SSE_MAX_PER_USER'], 3);
 
 /**
  * Thrown by subscribe() when a single user exceeds their concurrent-SSE cap.
@@ -44,7 +49,7 @@ export class PlatformEventLogSseLimitError extends Error {
 export class PlatformEventLogStream {
   private readonly connections = new Map<string, ConnectionState>();
 
-  subscribe(connectionId: string, predicate: Predicate, capacity = Number(process.env['PLATFORM_EVENT_LOG_SSE_BUFFER_SIZE'] ?? 200), userId: string | null = null) {
+  subscribe(connectionId: string, predicate: Predicate, capacity = requirePosIntEnv('PLATFORM_EVENT_LOG_SSE_BUFFER_SIZE', process.env['PLATFORM_EVENT_LOG_SSE_BUFFER_SIZE'], 200), userId: string | null = null) {
     if (userId) {
       const userConns = [...this.connections.values()].filter((c) => c.userId === userId);
       if (userConns.length >= MAX_PER_USER) {

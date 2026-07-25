@@ -5,13 +5,19 @@ import { MoreThan, Repository } from 'typeorm';
 import { Organization } from '@kineticflux/shared-dto';
 import { DependencyGraphService } from '../services/dependencyGraph.service.js';
 import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
+import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 
 // ASMISC-4: page the org list cursor-style rather than loading every org row
 // into memory up front. Keeps the nightly job's working set bounded as the org
 // count grows. Read at call time (not module-load) so ops can tune it without a
 // restart. Default 200.
+//
+// Number(env)-fail-open sweep: the old `Number(env ?? '200') || 200` guarded
+// against NaN (falsy) but NOT a negative value (`-1 || 200` stays `-1`, a
+// truthy number) — a negative page size would reach the org-list query.
+// requirePosIntEnv closes that gap too (min=1 by default).
 function orgPageSize(): number {
-  return Number(process.env['DEPGRAPH_RECONCILE_ORG_PAGE_SIZE'] ?? '200') || 200;
+  return requirePosIntEnv('DEPGRAPH_RECONCILE_ORG_PAGE_SIZE', process.env['DEPGRAPH_RECONCILE_ORG_PAGE_SIZE'], 200);
 }
 
 // svc-17-F1: nightly sweep duration is bounded by org count × flows per org.

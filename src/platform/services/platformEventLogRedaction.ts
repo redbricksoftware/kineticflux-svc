@@ -1,5 +1,6 @@
 // svc/src/platform/services/platformEventLogRedaction.ts
 import { looksLikeSecret } from '../../assist/tools/mutation/secret-pattern-detector.js';
+import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 
 export type RedactionStatus = 'redacted' | 'unredacted_safe' | 'dropped';
 export interface RedactResult {
@@ -13,7 +14,11 @@ export type EventRedactor = (payload: unknown) => RedactResult;
 // accessKey(Id?)/access_key, secretKey/secret_key, pem, cert(ificate)?,
 // mnemonic, clientSecret.  The 'token' branch already covers refreshToken.
 export const SENSITIVE_KEY = /password|secret[_-]?key|secret|token|api[_-]?key|hashed|signing[_-]?key|bearer|authorization|private[_-]?key|passphrase|credential|access[_-]?key|pem|cert(ificate)?|mnemonic|client[_-]?secret/i;
-export const PAYLOAD_MAX_BYTES = Number(process.env['PLATFORM_EVENT_LOG_MAX_PAYLOAD_BYTES'] ?? 16 * 1024);
+// Number(env)-fail-open sweep: a malformed value used to silently resolve to
+// NaN, and a size comparison against NaN is always false — this payload cap
+// (a defense-in-depth bound on what lands in platform_event_logs / the admin
+// SSE tail) would be silently DISABLED rather than surfacing the misconfig.
+export const PAYLOAD_MAX_BYTES = requirePosIntEnv('PLATFORM_EVENT_LOG_MAX_PAYLOAD_BYTES', process.env['PLATFORM_EVENT_LOG_MAX_PAYLOAD_BYTES'], 16 * 1024);
 
 /**
  * SVC-XUX-002: this fallback previously only inspected KEYS (SENSITIVE_KEY),

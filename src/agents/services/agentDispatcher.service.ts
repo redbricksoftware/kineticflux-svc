@@ -8,12 +8,16 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { mapStatusToEventName } from '../../runs/runStatusEvent.util.js';
 import type { Response } from 'express';
 import type { Pool, PoolClient, Notification } from 'pg';
+import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 
-const SWEEP_INTERVAL_S = parseInt(process.env.WORKER_AGENT_SWEEP_INTERVAL_S ?? '30', 10);
+// Number(env)-fail-open sweep: `parseInt(env ?? default, 10)` fails OPEN — a
+// typo yields NaN, silently disabling the LISTEN-reconnect sweep cadence.
+// Refuse to boot on a bad operator-set value instead.
+const SWEEP_INTERVAL_S = requirePosIntEnv('WORKER_AGENT_SWEEP_INTERVAL_S', process.env.WORKER_AGENT_SWEEP_INTERVAL_S, 30);
 // Read as a getter so test environments can override WORKER_AGENT_OFFLINE_TIMEOUT_S
 // before the suite boots (the module-level const would be frozen at import time under ESM).
 function getOfflineTimeoutS(): number {
-  return parseInt(process.env.WORKER_AGENT_OFFLINE_TIMEOUT_S ?? '300', 10);
+  return requirePosIntEnv('WORKER_AGENT_OFFLINE_TIMEOUT_S', process.env.WORKER_AGENT_OFFLINE_TIMEOUT_S, 300);
 }
 
 // svc-01-F3: per-org SSE connection cap (default matches .env.example value).

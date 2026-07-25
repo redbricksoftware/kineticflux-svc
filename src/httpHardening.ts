@@ -11,6 +11,7 @@ import { randomBytes } from 'node:crypto';
 import { InternalServerErrorException } from '@nestjs/common';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import helmet, { type HelmetOptions } from 'helmet';
+import { isProductionLike } from '@kineticflux/shared-dto/env/isProductionLike';
 
 /**
  * The deployment-wide strict CSP mounted first in `main.ts`'s bootstrap(): a
@@ -194,3 +195,33 @@ export const WEBHOOK_JSON_BODY_LIMIT = '2mb';
  * explicitly rather than via a wildcard to maintain a closed allowlist.
  */
 export const CORS_ALLOWED_HEADERS = ['Authorization', 'Content-Type', 'X-Impersonation-Elevate', 'X-Impersonation-Reason', 'X-Request-Id'] as const;
+
+/**
+ * Whether to mount Swagger UI / openapi.json at all. Enabled by default outside
+ * a production-like env; requires the explicit `ENABLE_SWAGGER=true` opt-in
+ * once `isProductionLike()` is true (production or staging).
+ *
+ * SVC-SEC-228/244: this and `swaggerRequiresAuth` below used to be the LONE
+ * gates in `main.ts` still on a raw `NODE_ENV === 'production'` string check —
+ * every sibling gate (CORS, TRUST_PROXY, the Redis-not-public assertion) had
+ * already migrated to `isProductionLike()` so staging inherits the same
+ * production posture. Because `isProductionLike()` treats staging as
+ * production-like, this enablement check now defaults OFF in staging too
+ * (previously `NODE_ENV !== 'production'` defaulted swagger ON in staging).
+ */
+export function isSwaggerEnabled(): boolean {
+  return !isProductionLike() || process.env.ENABLE_SWAGGER === 'true';
+}
+
+/**
+ * Whether a mounted Swagger UI must be gated behind Basic-Auth
+ * (SWAGGER_USERNAME/SWAGGER_PASSWORD).
+ *
+ * SVC-SEC-228/244: previously gated on the raw `NODE_ENV === 'production'`, so
+ * a staging deploy with `ENABLE_SWAGGER=true` served the full OpenAPI document
+ * with NO auth even though `isProductionLike()` — used by every sibling
+ * main.ts gate — already treats staging as production-like.
+ */
+export function swaggerRequiresAuth(): boolean {
+  return isProductionLike();
+}

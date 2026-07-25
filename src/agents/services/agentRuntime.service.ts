@@ -15,6 +15,7 @@ import { RunArtifactService } from '../../artifacts/services/run-artifact.servic
 import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
 import type { ResolvedConnectorCredentialsEnvelope } from '../../connectors/internal/credentials/envelope.js';
 import { RUN_EVENTS_STREAM_KEY } from '../../runEvents/runEvents.constants.js';
+import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 
 export const AGENT_STREAM_REDIS_CLIENT = 'AGENT_STREAM_REDIS_CLIENT';
 
@@ -80,8 +81,15 @@ const TERMINAL_STATUSES: ReadonlySet<string> = new Set([RunStatusENUM.SUCCEEDED,
  */
 const AGENT_REPORTABLE_TERMINAL_STATUSES: ReadonlySet<string> = new Set([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT]);
 
-const RETRY_BASE_DELAY_S = parseInt(process.env.WORKER_AGENT_RETRY_BASE_DELAY_S ?? '30', 10);
-const RETRY_CEILING_S = parseInt(process.env.WORKER_AGENT_RETRY_CEILING_S ?? '1800', 10);
+// Number(env)-fail-open sweep: `parseInt(env ?? default, 10)` fails OPEN — a
+// typo yields NaN, which would silently corrupt the retry backoff schedule.
+// Refuse to boot on a bad operator-set value instead.
+const RETRY_BASE_DELAY_S = requirePosIntEnv('WORKER_AGENT_RETRY_BASE_DELAY_S', process.env.WORKER_AGENT_RETRY_BASE_DELAY_S, 30);
+const RETRY_CEILING_S = requirePosIntEnv('WORKER_AGENT_RETRY_CEILING_S', process.env.WORKER_AGENT_RETRY_CEILING_S, 1800);
+// WORKER_RETRY_JITTER_RATIO is a 0..1 ratio, not a positive integer —
+// requirePosIntEnv's contract doesn't fit. Left on parseFloat (out of scope for
+// this sweep; flagged in the W2.1 report as a follow-up needing a dedicated
+// float validator rather than a bespoke one-off here).
 const RETRY_JITTER_RATIO = parseFloat(process.env.WORKER_RETRY_JITTER_RATIO ?? '0.25');
 
 @Injectable()

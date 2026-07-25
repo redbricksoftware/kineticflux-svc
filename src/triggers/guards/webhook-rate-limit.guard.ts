@@ -2,15 +2,19 @@ import { CanActivate, ExecutionContext, HttpException, HttpStatus, Inject, Injec
 import type { Redis } from 'ioredis';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
+import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 
-export const WEBHOOK_RATE_LIMIT_PER_MIN = Number(process.env.WEBHOOK_RATE_LIMIT_PER_MIN ?? 60);
+// Number(env)-fail-open sweep: a malformed value silently resolved to NaN,
+// making `count > NaN` always false — the per-trigger cap would be silently
+// DISABLED rather than surfacing the misconfiguration.
+export const WEBHOOK_RATE_LIMIT_PER_MIN = requirePosIntEnv('WEBHOOK_RATE_LIMIT_PER_MIN', process.env.WEBHOOK_RATE_LIMIT_PER_MIN, 60);
 // Per-source-IP ceiling for the unauthenticated webhook ingress (svc-flows-runs-4).
 // Higher than the per-trigger cap because one IP legitimately fans many triggers,
 // but still bounded so a single source can't flood the endpoint across many
 // (flowId, triggerId) pairs. `req.ip` is reliable: main.ts sets `trust proxy`
 // (fail-closed in prod when TRUST_PROXY is unset), so this reflects the real
 // client behind the LB, not the LB's address.
-export const WEBHOOK_IP_RATE_LIMIT_PER_MIN = Number(process.env.WEBHOOK_IP_RATE_LIMIT_PER_MIN ?? 300);
+export const WEBHOOK_IP_RATE_LIMIT_PER_MIN = requirePosIntEnv('WEBHOOK_IP_RATE_LIMIT_PER_MIN', process.env.WEBHOOK_IP_RATE_LIMIT_PER_MIN, 300);
 const WINDOW_SECONDS = 60;
 const WINDOW_MS = WINDOW_SECONDS * 1000;
 
@@ -28,7 +32,7 @@ const WINDOW_MS = WINDOW_SECONDS * 1000;
  * 10 000 entries × ~128 bytes/entry ≈ 1.3 MB worst-case — a trivial bound
  * for the svc pod heap.
  */
-const IN_PROCESS_MAP_MAX = Number(process.env.WEBHOOK_RL_INPROCESS_MAP_MAX ?? 10_000);
+const IN_PROCESS_MAP_MAX = requirePosIntEnv('WEBHOOK_RL_INPROCESS_MAP_MAX', process.env.WEBHOOK_RL_INPROCESS_MAP_MAX, 10_000);
 
 interface InProcessWindow {
   count: number;

@@ -2,11 +2,16 @@
 // boot messages flow through the pino pipeline with log-level metadata and
 // redaction, and are visible in structured log aggregators.
 import { Logger } from '@nestjs/common';
+import { isDeployedEnv } from '../../shared/config/isDeployedEnv.js';
 
 const logger = new Logger('VaultStartup');
 
 export function assertVaultProductionConfig(): void {
-  if (process.env.NODE_ENV !== 'production') return;
+  // SVC-SEC-010: was `NODE_ENV !== 'production'`, so it never ran for 'staging' —
+  // a deployed env the codebase otherwise treats as production-like
+  // (isDeployedEnv/isProductionLike). Gate on isDeployedEnv() so staging enforces
+  // the same VAULT_ADDR/AUTH_METHOD/VAULT_TOKEN checks as production.
+  if (!isDeployedEnv()) return;
 
   const addr = process.env.VAULT_ADDR;
   if (!addr || !addr.startsWith('https://')) {
@@ -25,7 +30,7 @@ export function assertVaultProductionConfig(): void {
 
 export function logVaultAuthMethod(): void {
   const method = (process.env.VAULT_AUTH_METHOD ?? 'token').toLowerCase();
-  const dev = process.env.NODE_ENV !== 'production';
+  const dev = !isDeployedEnv();
   if (method === 'approle') {
     logger.log('auth method: AppRole (production-grade)');
   } else if (dev) {

@@ -1,6 +1,7 @@
 import { CanActivate, ExecutionContext, HttpException, HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
+import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 
 /**
  * Per-org run-enqueue rate limit guard (XC-dos-limits-F3).
@@ -25,7 +26,10 @@ import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
  * this guard is consulted (guards run in declaration order).
  */
 
-export const ORG_RUN_RATE_LIMIT_PER_MIN = Number(process.env.ORG_RUN_RATE_LIMIT_PER_MIN ?? 60);
+// Number(env)-fail-open sweep: a malformed value silently resolved to NaN,
+// making `count > NaN` always false — this per-org abuse cap would be
+// silently DISABLED rather than surfacing the misconfiguration.
+export const ORG_RUN_RATE_LIMIT_PER_MIN = requirePosIntEnv('ORG_RUN_RATE_LIMIT_PER_MIN', process.env.ORG_RUN_RATE_LIMIT_PER_MIN, 60);
 const WINDOW_SECONDS = 60;
 
 // Atomic INCR + first-write EXPIRE in one round-trip.

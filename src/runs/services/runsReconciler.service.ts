@@ -6,14 +6,21 @@ import type { Queue } from 'bullmq';
 import { FlowRun, FlowRunVertexResult, RunStatusENUM, RunPriorityTierENUM, VertexResultStatusENUM, type VertexErrorPayload } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { JOB_OPTS } from './runsEnqueue.service.js';
+import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 
 /**
  * How long a RUNNING run must be heartbeat-silent before we consider it
  * orphaned. Matches the heartbeat interval the runner worker uses (default
  * 30 s) with a 10× safety factor — 5 minutes means a pod had ample time to
  * emit at least 10 heartbeats and didn't, so it's gone.
+ *
+ * Number(env)-fail-open sweep: `parseInt(env ?? default, 10)` fails OPEN — a
+ * typo yields NaN, and every staleness comparison against a NaN threshold is
+ * always false, silently DISABLING this boot-time sweeper (the orphaned-run
+ * reconciler — see the worker-restart-orphans-runs class of bug). Refuse to
+ * boot on a bad operator-set value instead.
  */
-const STALE_RUNNING_THRESHOLD_MS = parseInt(process.env.RUNS_RECONCILER_STALE_MS ?? String(5 * 60 * 1000), 10);
+const STALE_RUNNING_THRESHOLD_MS = requirePosIntEnv('RUNS_RECONCILER_STALE_MS', process.env.RUNS_RECONCILER_STALE_MS, 5 * 60 * 1000);
 
 /**
  * How long a QUEUED run must sit without a worker picking it up before we
@@ -22,7 +29,7 @@ const STALE_RUNNING_THRESHOLD_MS = parseInt(process.env.RUNS_RECONCILER_STALE_MS
  * generous even under a depleted worker pool. Override via
  * `RUNS_RECONCILER_QUEUED_MS`.
  */
-const STALE_QUEUED_THRESHOLD_MS = parseInt(process.env.RUNS_RECONCILER_QUEUED_MS ?? String(10 * 60 * 1000), 10);
+const STALE_QUEUED_THRESHOLD_MS = requirePosIntEnv('RUNS_RECONCILER_QUEUED_MS', process.env.RUNS_RECONCILER_QUEUED_MS, 10 * 60 * 1000);
 
 /**
  * How many orphaned vertex rows the sweep flips to CANCELLED per UPDATE.
@@ -30,7 +37,7 @@ const STALE_QUEUED_THRESHOLD_MS = parseInt(process.env.RUNS_RECONCILER_QUEUED_MS
  * large backlog of interrupted runs accumulated. Mirrors the batch sizing of
  * `FlowRunVertexResultService.purgePayloadsOlderThanDays`.
  */
-const VERTEX_SWEEP_BATCH_SIZE = parseInt(process.env.RUNS_RECONCILER_VERTEX_BATCH ?? '1000', 10);
+const VERTEX_SWEEP_BATCH_SIZE = requirePosIntEnv('RUNS_RECONCILER_VERTEX_BATCH', process.env.RUNS_RECONCILER_VERTEX_BATCH, 1000);
 
 /**
  * Structured error stamped onto a BUILDING vertex row whose parent run reached

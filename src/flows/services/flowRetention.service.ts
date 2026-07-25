@@ -5,6 +5,7 @@ import { Repository } from 'typeorm';
 import { Flow } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { RedisLeaderLockService } from '../../shared/redisLeaderLock.js';
+import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 
 const DEFAULT_RETENTION_DAYS = 90;
 const CRON_SCHEDULE = '0 3 * * *';
@@ -44,7 +45,13 @@ export class FlowRetentionService {
   }
 
   async hardDeleteExpired(): Promise<{ deleted: number }> {
-    const retentionDays = Number(process.env['FLOW_SOFT_DELETE_RETENTION_DAYS'] ?? DEFAULT_RETENTION_DAYS);
+    // Number(env)-fail-open sweep (same class as SVC-BUG-207/208's partition
+    // retention bug): a malformed value used to silently resolve to NaN, and
+    // `Date.now() - NaN*86_400_000` is NaN — the eligibility comparison
+    // (`deletedDate <= cutoff`) against an Invalid Date can behave unpredictably
+    // on a HARD-DELETE cron. Refuse to run this tick on a bad operator-set value
+    // rather than risk destructive DDL/DML on the wrong row set.
+    const retentionDays = requirePosIntEnv('FLOW_SOFT_DELETE_RETENTION_DAYS', process.env['FLOW_SOFT_DELETE_RETENTION_DAYS'], DEFAULT_RETENTION_DAYS);
     const cutoffMs = Date.now() - retentionDays * 86_400_000;
     const cutoff = new Date(cutoffMs);
 

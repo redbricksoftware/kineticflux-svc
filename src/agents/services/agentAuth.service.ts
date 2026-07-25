@@ -6,6 +6,8 @@ import { DataSource } from 'typeorm';
 import * as argon2 from 'argon2';
 import { createHash, createHmac } from 'node:crypto';
 import ipaddr from 'ipaddr.js';
+import { isDeployedEnv } from '../../shared/config/isDeployedEnv.js';
+import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 
 /**
  * Non-secret lookup index for a bearer token (H12 / MIG-5).
@@ -32,8 +34,11 @@ export function deriveLookupKey(token: string): string {
   // same dev-vs-prod posture as the other env gates.
   let key = process.env.AGENT_TOKEN_LOOKUP_SECRET;
   if (!key) {
-    const isDeployed = process.env.NODE_ENV === 'production' || process.env.NODE_ENV === 'staging';
-    if (isDeployed) {
+    // SVC-SEC-030 (ties M1): was an inline `NODE_ENV === 'production' || NODE_ENV
+    // === 'staging'` duplicate of the exact isDeployedEnv() fail-open pattern
+    // fixed under SVC-SEC-009 (no trim/lowercase — a misspelled/unset NODE_ENV
+    // silently fell back to the dev secret). Reuse the shared, fail-safe helper.
+    if (isDeployedEnv()) {
       throw new Error('AGENT_TOKEN_LOOKUP_SECRET must be set in deployed environments — do not reuse JWT_ACCESS_SECRET');
     }
     key = 'dev-agent-token-lookup-secret';
@@ -50,7 +55,11 @@ export type AgentContext = {
 
 type CacheEntry = { ctx: AgentContext; allowlist: string[] | null; expiresAt: number; agentId: string };
 
-const TTL_MS = parseInt(process.env.WORKER_AGENT_AUTH_CACHE_TTL_S ?? '60', 10) * 1000;
+// Number(env)-fail-open sweep: `parseInt(env ?? default, 10)` fails OPEN — a
+// typo yields NaN, and `Date.now() + NaN` / `setInterval(fn, NaN)` silently
+// degrade the auth-cache TTL/sweep cadence rather than surfacing the mistake.
+// Refuse to boot on a malformed operator-set value instead.
+const TTL_MS = requirePosIntEnv('WORKER_AGENT_AUTH_CACHE_TTL_S', process.env.WORKER_AGENT_AUTH_CACHE_TTL_S, 60) * 1000;
 
 @Injectable()
 export class AgentAuthService implements OnModuleInit, OnModuleDestroy {

@@ -8,6 +8,7 @@ import { RunTriggerENUM } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
 import { TriggerMessageIngest } from './triggerMessageIngest.service.js';
+import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 
 /**
  * Vendor poll function signature. Mirrors runner's PollFunction type — kept
@@ -61,8 +62,12 @@ const MAX_POLL_INTERVAL_MS = 300_000;
  * vendor call (or a long-poll that never returns) cannot run unbounded and
  * hold a worker slot. Comfortably exceeds the longest long-poll window any
  * connector uses (SQS WaitTimeSeconds=20). Env-overridable for tuning.
+ *
+ * Number(env)-fail-open sweep: a malformed value used to silently resolve to
+ * NaN, which disables the deadline (`Promise.race` timers never fire).
+ * Refuse to boot on a bad operator-set value instead.
  */
-const POLL_EXECUTION_TIMEOUT_MS = Number(process.env.POLL_EXECUTION_TIMEOUT_MS ?? 60_000);
+const POLL_EXECUTION_TIMEOUT_MS = requirePosIntEnv('POLL_EXECUTION_TIMEOUT_MS', process.env.POLL_EXECUTION_TIMEOUT_MS, 60_000);
 
 export interface PollJobData {
   triggerId: string;

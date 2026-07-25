@@ -2,6 +2,7 @@ import { CanActivate, ExecutionContext, HttpException, HttpStatus, Inject, Injec
 import type { Redis } from 'ioredis';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
+import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 
 /**
  * Per-source-IP pre-auth rate limiter for the run-status polling endpoint
@@ -26,7 +27,10 @@ import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
  * TRUST_PROXY is unset), so this reflects the real client behind the LB.
  */
 
-export const WEBHOOK_POLL_IP_RATE_LIMIT_PER_MIN = Number(process.env.WEBHOOK_POLL_IP_RATE_LIMIT_PER_MIN ?? 300);
+// Number(env)-fail-open sweep: a malformed value silently resolved to NaN,
+// making `count > NaN` always false — this abuse-prevention cap would be
+// silently DISABLED rather than surfacing the misconfiguration.
+export const WEBHOOK_POLL_IP_RATE_LIMIT_PER_MIN = requirePosIntEnv('WEBHOOK_POLL_IP_RATE_LIMIT_PER_MIN', process.env.WEBHOOK_POLL_IP_RATE_LIMIT_PER_MIN, 300);
 const WINDOW_SECONDS = 60;
 
 // Atomic INCR + first-write EXPIRE in one round-trip.
