@@ -110,6 +110,91 @@ describe('computeFlowInterface', () => {
     expect(response.errors[0].fieldName).toBe('x');
   });
 
+  // --- FLOWIO-TYPES fix wave (task-5-report.md Important #1 + #2) ---
+
+  it('normalizes the trigger node __inputs/__outputs into normalizedData (Important #1) while preserving other node data', () => {
+    const r = computeFlowInterface(
+      graph([
+        {
+          id: 't',
+          data: {
+            componentId: 'generic.flow_input_trigger',
+            label: 'Start',
+            __inputs: [{ name: 'associateOid', type: 'string', required: true }],
+            __outputs: [{ name: 'greeting', type: 'json', required: true }],
+          },
+        },
+      ]),
+    );
+    const t = r.normalizedData.nodes.find((n) => n.id === 't')!;
+    const data = t.data as Record<string, unknown>;
+    expect(data.__inputs).toEqual([{ name: 'associateOid', type: FlowIoTypeENUM.STRING, required: true }]);
+    expect(data.__outputs).toEqual([{ name: 'greeting', type: FlowIoTypeENUM.OBJECT, required: true }]);
+    expect(data.label).toBe('Start');
+    // interface and normalizedData agree — same normalized values, not just the interface copy
+    expect(data.__inputs).toEqual(r.interface.inputs);
+    expect(data.__outputs).toEqual(r.interface.outputs);
+  });
+
+  it('an invalid type in __inputs surfaces alongside other field errors in ONE 422 (error-accumulation preserved)', () => {
+    let caught: unknown;
+    try {
+      computeFlowInterface(
+        graph([
+          {
+            id: 't',
+            data: {
+              componentId: 'generic.flow_input_trigger',
+              __inputs: [
+                { name: 'x', type: 'banana', required: true },
+                { name: 'constructor', type: 'STRING', required: true },
+              ],
+              __outputs: [],
+            },
+          },
+        ]),
+      );
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(UnprocessableEntityException);
+    const response = (caught as UnprocessableEntityException).getResponse() as {
+      errors: Array<{ code: string; fieldName: string; value?: string; allowed?: string[] }>;
+    };
+    expect(response.errors).toHaveLength(2);
+    const nameErr = response.errors.find((e) => e.code === 'FLOW_INTERFACE_INVALID_FIELD_NAME');
+    expect(nameErr?.fieldName).toBe('constructor');
+    const typeErr = response.errors.find((e) => e.code === 'FLOW_INTERFACE_INVALID_FIELD_TYPE');
+    expect(typeErr?.fieldName).toBe('x');
+  });
+
+  it('FLOW_INTERFACE_INVALID_FIELD_TYPE 422 items carry the rejected value and the allowed FlowIoTypeENUM set (Important #2)', () => {
+    let caught: unknown;
+    try {
+      computeFlowInterface(graph([{ id: 't', data: { componentId: 'generic.flow_input_trigger', __inputs: [{ name: 'x', type: 'banana', required: true }], __outputs: [] } }]));
+    } catch (e) {
+      caught = e;
+    }
+    const response = (caught as UnprocessableEntityException).getResponse() as {
+      errors: Array<{ code: string; fieldName: string; value?: string; allowed?: string[] }>;
+    };
+    expect(response.errors[0].value).toBe('banana');
+    expect(response.errors[0].allowed).toEqual(Object.values(FlowIoTypeENUM));
+  });
+
+  it('truncates an overlong rejected type value to 100 chars in the 422 payload (user/model-supplied string)', () => {
+    const longType = 'x'.repeat(250);
+    let caught: unknown;
+    try {
+      computeFlowInterface(graph([{ id: 't', data: { componentId: 'generic.flow_input_trigger', __inputs: [{ name: 'x', type: longType, required: true }], __outputs: [] } }]));
+    } catch (e) {
+      caught = e;
+    }
+    const response = (caught as UnprocessableEntityException).getResponse() as { errors: Array<{ value?: string }> };
+    expect(response.errors[0].value).toHaveLength(100);
+    expect(response.errors[0].value).toBe(longType.slice(0, 100));
+  });
+
   it('runs the enumValues check on a lowercase "enum" declared type (FLOW_INTERFACE_ENUM_MISSING_VALUES)', () => {
     let caught: unknown;
     try {

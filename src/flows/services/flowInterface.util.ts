@@ -28,7 +28,15 @@ type InterfaceValidationError = {
   code: 'FLOW_INTERFACE_INVALID_FIELD_NAME' | 'FLOW_INTERFACE_DUPLICATE_FIELD' | 'FLOW_INTERFACE_ENUM_MISSING_VALUES' | 'FLOW_INTERFACE_INVALID_FIELD_TYPE';
   nodeId: string;
   fieldName: string;
+  /** FLOW_INTERFACE_INVALID_FIELD_TYPE only — the rejected raw type, truncated (user/model-supplied). */
+  value?: string;
+  /** FLOW_INTERFACE_INVALID_FIELD_TYPE only — the canonical types the caller may use instead. */
+  allowed?: string[];
 };
+
+/** Max chars of a rejected field-type value echoed back in a 422 — it is user/model-supplied. */
+const MAX_ERROR_VALUE_LEN = 100;
+const ALLOWED_FLOW_IO_TYPES: string[] = Object.values(FlowIoTypeENUM);
 
 function componentId(node: FlowNode): string {
   const raw = (node.data as Record<string, unknown>)?.componentId;
@@ -68,7 +76,13 @@ function normalizeFields(raw: unknown, nodeId: string): FlowIoFieldDTO[] {
       try {
         normalizedType = normalizeFlowIoType(f.type, f.name);
       } catch {
-        errors.push({ code: 'FLOW_INTERFACE_INVALID_FIELD_TYPE', nodeId, fieldName: f.name });
+        errors.push({
+          code: 'FLOW_INTERFACE_INVALID_FIELD_TYPE',
+          nodeId,
+          fieldName: f.name,
+          value: String(f.type).slice(0, MAX_ERROR_VALUE_LEN),
+          allowed: ALLOWED_FLOW_IO_TYPES,
+        });
         continue;
       }
       if (normalizedType === FlowIoTypeENUM.ENUM && (!Array.isArray(f.enumValues) || f.enumValues.length === 0 || !f.enumValues.every((v) => typeof v === 'string' && v.length > 0))) {
@@ -131,10 +145,18 @@ export function computeFlowInterface(graph: FlowGraph): { interface: FlowInterfa
     callable: true,
   };
 
-  // Stamp the read-only __fields mirror onto every FlowReturn node.
-  // This gives the runtime (and svc) a single source of truth for the
+  // Rewrite the trigger's own __inputs/__outputs to the normalized (canonical-type)
+  // values too — web's run dialogs (useFlowTypedInputs et al.) read this raw array
+  // directly, so a legacy lowercase/alias type must be healed here, not just in the
+  // returned `interface` (Important #1, task-5-report.md). Also stamp the read-only
+  // __fields mirror onto every FlowReturn node, single source of truth for the
   // declared outputs without re-scanning the trigger node on every access.
-  const nodes = graph.nodes.map((n) => (componentId(n) === FLOW_RETURN_ID ? { ...n, data: { ...(n.data as Record<string, unknown>), __fields: outputs } } : n));
+  const nodes = graph.nodes.map((n) => {
+    if (n.id === trigger.id) {
+      return { ...n, data: { ...(n.data as Record<string, unknown>), __inputs: inputs, __outputs: outputs } };
+    }
+    return componentId(n) === FLOW_RETURN_ID ? { ...n, data: { ...(n.data as Record<string, unknown>), __fields: outputs } } : n;
+  });
 
   return { interface: iface, normalizedData: { ...graph, nodes } };
 }
