@@ -12,6 +12,12 @@ describe('MUTATION_TOOL_NAMES', () => {
     expect(MUTATION_TOOL_NAMES.has(AssistToolNameENUM.PROPOSE_FLOW_FIX)).toBe(true);
     expect(MUTATION_TOOL_NAMES.has(AssistToolNameENUM.ADD_TRIGGER)).toBe(true);
   });
+  // SVC-BUG-176: generate_flow is the largest graph mutation (whole-flow build); it must be
+  // in the set so the canvas gets a flow-snapshot SSE after a build and confirm-resume would
+  // persist a (future) confirmed generate_flow instead of dropping it.
+  it('includes generate_flow (SVC-BUG-176)', () => {
+    expect(MUTATION_TOOL_NAMES.has(AssistToolNameENUM.GENERATE_FLOW)).toBe(true);
+  });
   it('excludes publish_flow (it does not mutate the graph)', () => {
     expect(MUTATION_TOOL_NAMES.has(AssistToolNameENUM.PUBLISH_FLOW)).toBe(false);
   });

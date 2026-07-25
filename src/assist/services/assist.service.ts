@@ -1302,8 +1302,16 @@ export class AssistService {
     // here using the per-turn snapshot so we don't repeat the DB round-trip
     // on every tool call within the same turn.
     const required = normalizePerms(tool.requiredPermissions);
-    if (!this.actorHolds(turnPerms, orgId, required)) {
-      const message = `You do not have permission to use ${tu.name} (requires ${required.join(', ')}).`;
+    // SVC-SEC-154: fail-closed. A registered tool with NO declared requiredPermissions must
+    // NOT dispatch — the prior normalizePerms(undefined)=[] → actorHolds([])=true vacuously
+    // PASSED, so deleting the field (or a new tool omitting it) silently stripped all per-tool
+    // RBAC (Assist tools bypass the controller PermissionsRESTGuard). The type now requires the
+    // field; this backstops a runtime object that casts around it.
+    if (required.length === 0 || !this.actorHolds(turnPerms, orgId, required)) {
+      const message =
+        required.length === 0
+          ? `${tu.name} cannot be dispatched: it declares no required permissions (configuration error).`
+          : `You do not have permission to use ${tu.name} (requires ${required.join(', ')}).`;
       // Deliberately structured `{ error: { code, message } }` (NOT a flat
       // error string like the other dispatch error paths): the nested
       // `code` gives the model AND the web client a stable, machine-readable
@@ -1358,7 +1366,10 @@ export class AssistService {
           // First time we see this consequential call this conversation: suspend
           // with a confirmation-required block instead of invoking. Mirrors the
           // form-deferral suspend — the caller finalizes + returns.
-          const summary = tool.confirmationSummary ? tool.confirmationSummary(parsed, ctx) : { title: tu.name, detail: '' };
+          // SVC-SEC-172: prefer the async resolver (org by-id / delete tools resolve the
+          // target's real name server-side before the card is built); fall back to the sync
+          // summary, then to a bare title.
+          const summary = tool.resolveConfirmationSummary ? await tool.resolveConfirmationSummary(parsed, ctx) : tool.confirmationSummary ? tool.confirmationSummary(parsed, ctx) : { title: tu.name, detail: '' };
           blocks.push({ kind: 'confirmation-required', callId: tu.id, toolName: tu.name, summary });
           this.stream.emitConfirmationRequired(sink, assistantMessageId, tu.id, tu.name, summary);
           return { kind: 'suspend' };
@@ -1385,7 +1396,11 @@ export class AssistService {
       // here. `blocks` already contains this run's tool-call block (pushed before
       // dispatch), so the assessment count includes the attempt. The cap is per-org
       // configurable (autonomyOverrides), clamped to safe bounds in resolveAutonomyCaps.
-      if (tu.name === (AssistToolNameENUM.RUN_FLOW as string) && (parsed as { mode?: string }).mode !== 'prod') {
+      // SVC-SEC-171: gate BOTH run_flow (flow surface) and run_flow_by_id (org surface)
+      // against the self-driven-run cap. The org by-id variant enqueues real executions and
+      // previously escaped the count + this backstop entirely. Prod runs are gated by the
+      // confirmation block above, not here (hence the mode !== 'prod' guard).
+      if ((tu.name === (AssistToolNameENUM.RUN_FLOW as string) || tu.name === (AssistToolNameENUM.RUN_FLOW_BY_ID as string)) && (parsed as { mode?: string }).mode !== 'prod') {
         const caps = autonomyCaps;
         const assessment = assessSelfDrivenRuns(history, blocks, Date.now());
         if (isOverAutonomyCap(assessment, caps)) {

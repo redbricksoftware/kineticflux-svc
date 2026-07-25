@@ -1,6 +1,6 @@
 import { runFlowTool } from '../run-flow.tool.js';
 import { AssistToolContext } from '../../types.js';
-import { AssistToolNameENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, PermissionENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 
 function buildCtx(overrides: Partial<AssistToolContext['services']> = {}): AssistToolContext {
   return {
@@ -32,6 +32,14 @@ function buildCtx(overrides: Partial<AssistToolContext['services']> = {}): Assis
 }
 
 describe('run_flow tool', () => {
+  // SVC-TEST-139 / SVC-SEC-154: run_flow is the most consequential Assist tool. Its RBAC is
+  // enforced only by the dispatcher's requiredPermissions gate (tools bypass the controller
+  // PermissionsRESTGuard), so this assertion is the ONLY guard against silently deleting
+  // FLOW_EXECUTE from the tool and letting a FLOW_READ user execute flows via Assist.
+  it('requires FLOW_EXECUTE permission (SVC-TEST-139)', () => {
+    expect(runFlowTool.requiredPermissions).toBe(PermissionENUM.FLOW_EXECUTE);
+  });
+
   it('has the correct name and is not read-only', () => {
     expect(runFlowTool.name).toBe(AssistToolNameENUM.RUN_FLOW);
     expect(runFlowTool.mcpReadOnly).toBe(false);

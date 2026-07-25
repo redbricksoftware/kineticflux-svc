@@ -157,7 +157,7 @@ export class McpServerRuntimeController {
     const mcpServer = new Server({ name: `kf-mcp-server:${server.slug}`, version: '1.0.0' }, { capabilities: { tools: {} } });
 
     mcpServer.setRequestHandler(ListToolsRequestSchema, async () => ({
-      tools: await this.listTools(server),
+      tools: await this.listTools(actor, server),
     }));
 
     mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => this.callTool(actor, server, request.params));
@@ -165,7 +165,16 @@ export class McpServerRuntimeController {
     return mcpServer;
   }
 
-  private async listTools(server: McpServer): Promise<SdkToolDef[]> {
+  private async listTools(actor: McpActor, server: McpServer): Promise<SdkToolDef[]> {
+    // SVC-SEC-055: re-check the actor's LIVE permissions before enumerating the toolset.
+    // tools/list previously skipped the denyUserActor check that tools/call enforces, so a
+    // user whose FLOW_EXECUTE was revoked (or who was removed from the org) after the OAuth
+    // token was issued could still enumerate every flow-as-tool (names + input schemas). The
+    // enumeration must require the same FLOW_EXECUTE + membership that calling the tools does.
+    const denied = await this.dispatch.authorizeReadOnly(actor, server);
+    if (denied?.jsonRpcError) {
+      throw new McpError(denied.jsonRpcError.code, denied.jsonRpcError.message, denied.jsonRpcError.data);
+    }
     const tools = await this.toolset.resolveToolset(server);
     return [...tools.map(toSdkTool), GET_RUN_RESULT_TOOL_DEF, LIST_FLOWS_TOOL_DEF, LIST_RUNS_TOOL_DEF];
   }

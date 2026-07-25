@@ -22,6 +22,23 @@ const Output = z.union([
 
 interface ConnectorInstancesServiceLike {
   delete(organizationId: string, connectorInstanceId: string, actorUserId: string): Promise<void>;
+  /** SVC-SEC-147 follow-up: org-scoped lookup used to name the instance on the confirmation card. */
+  findById(organizationId: string, connectorInstanceId: string): Promise<{ name: string }>;
+}
+
+/**
+ * SVC-SEC-147 follow-up: resolve the instance's real NAME (org-scoped) for the confirmation
+ * card so the human gate names a recognizable connection — not just an opaque UUID. Resolved
+ * server-side (NOT a model-supplied name, which would reintroduce the SVC-SEC-172 wrong-target
+ * weakness). Falls back to the bare id if lookup throws (a valid same-org id always resolves).
+ */
+async function resolveInstanceLabel(ctx: { organizationId: string; services: { connectorInstances: unknown } }, connectorInstanceId: string): Promise<string> {
+  try {
+    const { name } = await (ctx.services.connectorInstances as ConnectorInstancesServiceLike).findById(ctx.organizationId, connectorInstanceId);
+    return `"${name}" (${connectorInstanceId})`;
+  } catch {
+    return connectorInstanceId;
+  }
 }
 
 function extractConflictBody(err: ConflictException): { code?: string; message?: string } {
@@ -42,12 +59,11 @@ export const deleteConnectorInstanceTool: AssistToolDefinition<z.infer<typeof In
   surfaces: ['flow'],
   requiredPermissions: PermissionENUM.CONNECTOR_MANAGE,
   consequence: 'confirm',
-  // SEC-147: confirmationSummary runs synchronously (no DB access) — like the other
-  // by-id tools (cancel_run/rerun_run/run_flow_by_id) we interpolate the raw id rather
-  // than resolving a display name; the model already knows the name from list_connector_instances.
-  confirmationSummary: (a) => ({
+  // SEC-147 follow-up: resolve the instance's real name server-side (org-scoped) so the
+  // DESTRUCTIVE-delete card names a recognizable connection, not just an opaque UUID.
+  resolveConfirmationSummary: async (a, ctx) => ({
     title: 'Delete connector instance',
-    detail: `Permanently delete connector instance ${a.connectorInstanceId} and revoke its stored credentials with the provider. This cannot be undone.`,
+    detail: `Permanently delete connector instance ${await resolveInstanceLabel(ctx, a.connectorInstanceId)} and revoke its stored credentials with the provider. This cannot be undone.`,
   }),
   handler: async (args, ctx) => {
     const svc = ctx.services.connectorInstances as ConnectorInstancesServiceLike;

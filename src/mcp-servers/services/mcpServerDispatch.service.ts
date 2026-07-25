@@ -307,6 +307,21 @@ export class McpServerDispatchService {
   }
 
   /**
+   * SVC-SEC-055: authorize a USER actor for a read-only surface (tools/list) with the SAME
+   * live `denyUserActor` re-check every tools/call path enforces. The MCP OAuth access token
+   * carries only scopes (not the RBAC permission set) and can outlive a permission
+   * revocation / org removal by up to its ~1h lifetime — so without this, a de-permissioned
+   * user could still enumerate the server's tools (flow names + input schemas) via tools/list
+   * even though every actual call is refused. Returns a jsonRpcError `McpCallResult` on denial
+   * (the controller maps it to an `McpError`), or null when authorized. A CLIENT actor's OAuth
+   * client↔server binding IS its authorization — no check, matching the dispatch paths.
+   */
+  async authorizeReadOnly(actor: McpActor, server: McpServer): Promise<McpCallResult | null> {
+    if (actor.kind === 'user') return this.denyUserActor(actor, server);
+    return null;
+  }
+
+  /**
    * The one place that owns the cross-cutting scaffolding shared by all four
    * tool methods: opening/closing the OTel child span, timing, outcome tracking,
    * per-invocation `errorId` generation, error → RPC-error mapping, and the

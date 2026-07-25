@@ -84,4 +84,24 @@ describe('run_flow_by_id org tool', () => {
     await expect(runFlowByIdTool.handler({ flowId: FLOW_ID, mode: 'test' }, ctx)).rejects.toThrow('Flow not found');
     expect(enqueue).not.toHaveBeenCalled();
   });
+
+  // SVC-SEC-172: the confirmation card resolves the flow's real NAME (org-scoped) BEFORE the
+  // gate, so a hallucinated/injected flowId pointing at a DIFFERENT same-org flow can't sail
+  // through — the user sees a recognizable name, not just an opaque model-supplied UUID.
+  it('resolveConfirmationSummary resolves the flow name server-side and renders name + id', async () => {
+    const findOne = jest.fn().mockResolvedValue({ flowId: FLOW_ID, name: 'Nightly Sync' });
+    const ctx = buildCtx({ services: { ...buildCtx().services, flows: { findOne } } });
+    const summary = await runFlowByIdTool.resolveConfirmationSummary?.({ flowId: FLOW_ID, mode: 'prod' }, ctx);
+    expect(findOne).toHaveBeenCalledWith('org-1', FLOW_ID);
+    expect(summary?.detail).toContain('Nightly Sync');
+    expect(summary?.detail).toContain(FLOW_ID);
+    expect(summary?.detail).toContain('production');
+  });
+
+  it('resolveConfirmationSummary falls back to the bare id if name resolution fails', async () => {
+    const findOne = jest.fn().mockRejectedValue(new Error('not found'));
+    const ctx = buildCtx({ services: { ...buildCtx().services, flows: { findOne } } });
+    const summary = await runFlowByIdTool.resolveConfirmationSummary?.({ flowId: FLOW_ID, mode: 'test' }, ctx);
+    expect(summary?.detail).toContain(FLOW_ID);
+  });
 });

@@ -1962,6 +1962,7 @@ describe('AssistService — outputSchema dispatch validation', () => {
       outputSchema: badOutputSchema, // won't match real handler return { categories: [] }
       mcpReadOnly: false,
       surfaces: ['flow'] as const,
+      requiredPermissions: PermissionENUM.FLOW_READ, // SVC-SEC-154: the dispatcher now fails closed on empty perms
       handler: () => Promise.resolve({ categories: [] }), // returns { categories } not { requiredButMissing }
     },
   ];
@@ -2017,7 +2018,7 @@ describe('AssistService — outputSchema dispatch validation', () => {
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
       { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
-      fakeUserService(),
+      fakeUserService(AUTHORIZED_ASSIST_PERMS), // SVC-SEC-154: fakes above now declare requiredPermissions; actor must hold them
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
       null as unknown as RunsRerunService,
@@ -2089,6 +2090,7 @@ describe('AssistService — tool-result redaction (P0.1 Phase 2)', () => {
       outputSchema: null as unknown as z.ZodTypeAny, // skip output validation
       mcpReadOnly: false,
       surfaces: ['flow'] as const,
+      requiredPermissions: PermissionENUM.FLOW_READ, // SVC-SEC-154: the dispatcher now fails closed on empty perms
       // handler intentionally returns a secret-shaped value in the result
       handler: () => Promise.resolve({ categories: [{ apiKey: SECRET_IN_RESULT }] }),
     },
@@ -2141,7 +2143,7 @@ describe('AssistService — tool-result redaction (P0.1 Phase 2)', () => {
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
       { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
-      fakeUserService(),
+      fakeUserService(AUTHORIZED_ASSIST_PERMS), // SVC-SEC-154: fakes above now declare requiredPermissions; actor must hold them
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
       null as unknown as RunsRerunService,
@@ -2223,6 +2225,7 @@ describe('AssistService — get_credential_schema redaction exemption (Round-4 T
       outputSchema: null as unknown as z.ZodTypeAny,
       mcpReadOnly: true,
       surfaces: ['flow'] as const,
+      requiredPermissions: PermissionENUM.FLOW_READ, // SVC-SEC-154: the dispatcher now fails closed on empty perms
       handler: () => Promise.resolve({ vendor: 'generic_http', testable: true, fields: [{ key: 'authType', displayName: 'Auth Type' }] }),
     },
     {
@@ -2234,6 +2237,7 @@ describe('AssistService — get_credential_schema redaction exemption (Round-4 T
       outputSchema: null as unknown as z.ZodTypeAny,
       mcpReadOnly: false,
       surfaces: ['flow'] as const,
+      requiredPermissions: PermissionENUM.CONNECTOR_MANAGE, // SVC-SEC-154: the dispatcher now fails closed on empty perms
       handler: () => Promise.resolve({ key: 'sk-live-abc' }),
     },
   ];
@@ -2290,7 +2294,7 @@ describe('AssistService — get_credential_schema redaction exemption (Round-4 T
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
       { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
-      fakeUserService(),
+      fakeUserService(AUTHORIZED_ASSIST_PERMS), // SVC-SEC-154: fakes above now declare requiredPermissions; actor must hold them
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
       null as unknown as RunsRerunService,
@@ -2371,7 +2375,7 @@ describe('AssistService — get_credential_schema redaction exemption (Round-4 T
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
       { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
-      fakeUserService(),
+      fakeUserService(AUTHORIZED_ASSIST_PERMS), // SVC-SEC-154: fakes above now declare requiredPermissions; actor must hold them
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
       null as unknown as RunsRerunService,

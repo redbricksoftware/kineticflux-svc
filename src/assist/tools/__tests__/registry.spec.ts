@@ -47,6 +47,19 @@ describe('ASSIST_TOOLS registry', () => {
     }
   });
 
+  // SVC-SEC-154 / SVC-TEST-139: every registered tool — on ANY surface — must declare a
+  // NON-EMPTY requiredPermissions. The dispatcher now fails CLOSED on an empty/undeclared set
+  // (a tool with no permissions can no longer vacuously dispatch), so an empty declaration
+  // would make the tool undispatchable. This registry-wide invariant is the standing guard
+  // against a tool silently shipping without per-tool RBAC.
+  it('every registered tool declares a non-empty requiredPermissions (SVC-SEC-154)', () => {
+    for (const t of ASSIST_TOOLS) {
+      const perms = Array.isArray(t.requiredPermissions) ? t.requiredPermissions : [t.requiredPermissions];
+      expect(perms.length).toBeGreaterThan(0);
+      expect(perms.every((p) => typeof p === 'string' && p.length > 0)).toBe(true);
+    }
+  });
+
   it('registers all expected tool names', () => {
     const names = new Set(ASSIST_TOOLS.map((t) => t.name));
     const expectedNames = [

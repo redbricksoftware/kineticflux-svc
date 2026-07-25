@@ -72,9 +72,14 @@ export interface SelfDrivenRunAssessment {
 }
 
 function isTestRunFlowBlock(b: AssistMessageBlock): boolean {
-  if (b.kind !== 'tool-call' || b.toolName !== AssistToolNameENUM.RUN_FLOW) return false;
+  // SVC-SEC-171: count BOTH the flow-surface run_flow AND the org-surface run_flow_by_id.
+  // The org by-id variant enqueues real executions and previously escaped this cap
+  // entirely, letting a turn fire up to MAX_DISPATCH_LOOPS unconfirmed real runs. Both
+  // tools default mode to 'test'; a 'prod' run is gated separately by the confirmation card.
+  if (b.kind !== 'tool-call') return false;
+  if (b.toolName !== AssistToolNameENUM.RUN_FLOW && b.toolName !== AssistToolNameENUM.RUN_FLOW_BY_ID) return false;
   const mode = (b.args as { mode?: unknown } | undefined)?.mode;
-  return mode === undefined || mode === 'test'; // run_flow defaults to test
+  return mode === undefined || mode === 'test'; // both default to test
 }
 
 function blockTimeMs(m: AssistMessage): number {

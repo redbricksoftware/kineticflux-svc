@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { AssistToolNameENUM, PermissionENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { AssistToolDefinition } from '../types.js';
+import { resolveFlowLabel } from './flow-label.js';
 
 interface FlowsFindOneLike {
   findOne: (organizationId: string, flowId: string) => Promise<{ flowId: string; name: string }>;
@@ -20,9 +21,14 @@ export const runFlowByIdTool: AssistToolDefinition<z.infer<typeof inputSchema>, 
   mcpReadOnly: false,
   requiredPermissions: PermissionENUM.FLOW_EXECUTE,
   consequenceFor: (a) => (a.mode === 'prod' ? 'confirm' : undefined),
-  confirmationSummary: (a) => ({
+  // SVC-SEC-172: resolve the flow's real NAME (org-scoped) before the confirmation gate so
+  // the card shows a human-recognizable label, not just an opaque model-supplied UUID the
+  // user cannot verify. A hallucinated/injected flowId pointing at a DIFFERENT same-org flow
+  // would otherwise sail through the gate. findOne is org-scoped (cross-org → 404). Fall back
+  // to the bare id only if resolution fails (transient error); a valid id always resolves.
+  resolveConfirmationSummary: async (a, ctx) => ({
     title: 'Run flow',
-    detail: `Run "${a.flowId}" against ${a.mode === 'prod' ? 'production' : 'test'}. (Name resolved via list_flows.)`,
+    detail: `Run ${await resolveFlowLabel(ctx, a.flowId)} against ${a.mode === 'prod' ? 'production' : 'test'}.`,
   }),
   handler: async (args, ctx) => {
     // Org-guard: findOne throws NotFoundException if the flow does not exist in this org.

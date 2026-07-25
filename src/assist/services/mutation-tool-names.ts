@@ -14,4 +14,10 @@ export const MUTATION_TOOL_NAMES: ReadonlySet<AssistToolNameENUM> = new Set([
   AssistToolNameENUM.APPLY_TEMPLATE,
   AssistToolNameENUM.PROPOSE_FLOW_FIX,
   AssistToolNameENUM.ADD_TRIGGER,
+  // SVC-BUG-176: generate_flow is the largest graph mutation in the product (it
+  // rewrites the whole working flow) — it must be in this set so (1) the canvas gets a
+  // flow-snapshot SSE after a "build me a flow" turn instead of needing a manual refetch,
+  // and (2) if generate_flow ever gains consequence:'confirm', the confirm-resume path
+  // persists the confirmed draft instead of silently dropping it.
+  AssistToolNameENUM.GENERATE_FLOW,
 ]);

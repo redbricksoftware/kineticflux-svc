@@ -3,7 +3,7 @@ import { deleteConnectorInstanceTool } from '../mutation/delete-connector-instan
 import { AssistToolContext } from '../types.js';
 import { AssistToolNameENUM } from '@kineticflux/shared-dto';
 
-function buildCtx(deleteMock: jest.Mock, orgId = 'org-abc', actorUserId = 'user-1'): AssistToolContext {
+function buildCtx(deleteMock: jest.Mock, orgId = 'org-abc', actorUserId = 'user-1', findByIdMock?: jest.Mock): AssistToolContext {
   return {
     organizationId: orgId,
     actorUserId,
@@ -18,7 +18,7 @@ function buildCtx(deleteMock: jest.Mock, orgId = 'org-abc', actorUserId = 'user-
       templates: {},
       secretRefs: {},
       componentAiMetadata: {},
-      connectorInstances: { delete: deleteMock },
+      connectorInstances: { delete: deleteMock, findById: findByIdMock ?? jest.fn().mockResolvedValue({ name: 'My Connection' }) },
       connectorRegistry: {},
       runsEnqueue: {} as unknown as AssistToolContext['services']['runsEnqueue'],
       runsQuery: {} as unknown as AssistToolContext['services']['runsQuery'],
@@ -44,11 +44,24 @@ describe('delete_connector_instance', () => {
     expect(deleteConnectorInstanceTool.consequence).toBe('confirm');
   });
 
-  it('confirmationSummary returns a non-empty title and a detail naming the instance being deleted', () => {
+  // SEC-147 follow-up: the card resolves the instance's real NAME server-side (org-scoped),
+  // so the destructive-delete confirmation names a recognizable connection, not just a UUID.
+  it('resolveConfirmationSummary resolves the instance name server-side and names it + the id on the card', async () => {
     const del = jest.fn();
-    const ctx = buildCtx(del);
-    const summary = deleteConnectorInstanceTool.confirmationSummary?.({ connectorInstanceId: INSTANCE_ID }, ctx);
+    const findById = jest.fn().mockResolvedValue({ name: 'Prod Slack' });
+    const ctx = buildCtx(del, 'org-abc', 'user-1', findById);
+    const summary = await deleteConnectorInstanceTool.resolveConfirmationSummary?.({ connectorInstanceId: INSTANCE_ID }, ctx);
     expect(summary?.title).toBeTruthy();
+    expect(summary?.detail).toContain('Prod Slack');
+    expect(summary?.detail).toContain(INSTANCE_ID);
+    expect(findById).toHaveBeenCalledWith('org-abc', INSTANCE_ID);
+  });
+
+  it('resolveConfirmationSummary falls back to the bare id when name resolution fails', async () => {
+    const del = jest.fn();
+    const findById = jest.fn().mockRejectedValue(new Error('db blip'));
+    const ctx = buildCtx(del, 'org-abc', 'user-1', findById);
+    const summary = await deleteConnectorInstanceTool.resolveConfirmationSummary?.({ connectorInstanceId: INSTANCE_ID }, ctx);
     expect(summary?.detail).toContain(INSTANCE_ID);
   });
 

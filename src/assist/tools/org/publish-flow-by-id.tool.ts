@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import type { AssistToolDefinition } from '../types.js';
+import { resolveFlowLabel } from './flow-label.js';
 
 interface FlowsPublishLike {
   /** Org-guard: throws NotFoundException when the flow does not exist in this org. */
@@ -25,9 +26,11 @@ export const publishFlowByIdTool: AssistToolDefinition<z.infer<typeof inputSchem
   mcpReadOnly: false,
   requiredPermissions: PermissionENUM.FLOW_PUBLISH,
   consequence: 'confirm',
-  confirmationSummary: (a) => ({
+  // SVC-SEC-172: resolve the flow's real NAME (org-scoped) before the confirmation gate so
+  // the card names a human-recognizable flow, not just an opaque model-supplied UUID.
+  resolveConfirmationSummary: async (a, ctx) => ({
     title: 'Publish flow',
-    detail: `Make the draft of "${a.flowId}" the runnable (published) version. Live runs and triggers will use it. (Name resolved via list_flows.)`,
+    detail: `Make the draft of ${await resolveFlowLabel(ctx, a.flowId)} the runnable (published) version. Live runs and triggers will use it.`,
   }),
   handler: async (args, ctx) => {
     const flows = ctx.services.flows as FlowsPublishLike;

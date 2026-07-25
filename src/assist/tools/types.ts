@@ -107,12 +107,27 @@ export interface AssistToolDefinition<I = unknown, O = unknown> {
   /**
    * ALL of these must be held by the actor (requireAll). Enforced by the canvas dispatcher
    * (and the future MCP dispatcher). Distinct from `mcpReadOnly` (exposability over MCP).
+   *
+   * SVC-SEC-154: REQUIRED (non-optional). Every registered tool must declare its per-tool
+   * RBAC. Previously optional, and the dispatcher's normalizePerms(undefined)=[] →
+   * actorHolds([])=true vacuously PASSED, so a tool that omitted the field dispatched with
+   * NO RBAC (tools bypass the controller PermissionsRESTGuard). A registry-invariant test
+   * plus the dispatcher's fail-closed check now back this type-level requirement.
    */
-  requiredPermissions?: PermissionENUM | PermissionENUM[];
+  requiredPermissions: PermissionENUM | PermissionENUM[];
   /** When set, the dispatcher gates invoke behind explicit user confirmation. */
   consequence?: 'confirm';
   /** Resolve consequence from args (e.g. run_flow is consequential only for mode='prod'). */
   consequenceFor?: (args: I) => 'confirm' | undefined;
-  /** Human summary rendered in the confirmation card. */
+  /** Human summary rendered in the confirmation card (synchronous — no I/O). */
   confirmationSummary?(args: I, ctx: AssistToolContext): { title: string; detail: string };
+  /**
+   * SVC-SEC-172: async variant of `confirmationSummary`. The org by-id / delete tools use
+   * this to resolve the target's real NAME server-side (org-scoped) BEFORE the confirmation
+   * gate, so the card shows a human-recognizable label — not just an opaque, model-supplied
+   * UUID the user cannot verify (a hallucinated/injected id pointing at a different same-org
+   * resource would otherwise sail through the human gate). When present it takes precedence
+   * over `confirmationSummary`; the dispatcher awaits it. A tool declares one or the other.
+   */
+  resolveConfirmationSummary?(args: I, ctx: AssistToolContext): Promise<{ title: string; detail: string }>;
 }

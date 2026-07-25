@@ -104,6 +104,31 @@ describe('McpServerDispatchService', () => {
     expect(enqueue.enqueue).not.toHaveBeenCalled();
   });
 
+  // ---- tools/list authorization (SVC-SEC-055) ----------------------------
+  // authorizeReadOnly is the read-only-surface (tools/list) gate: the SAME live
+  // denyUserActor re-check tools/call enforces, so the OAuth token can't outlive a
+  // permission revocation and let a de-permissioned user enumerate the toolset.
+  describe('authorizeReadOnly (SVC-SEC-055)', () => {
+    it('user actor with FLOW_EXECUTE + membership → null (authorized)', async () => {
+      expect(await service.authorizeReadOnly(makeUserActor(), makeServer())).toBeNull();
+    });
+    it('user actor lacking FLOW_EXECUTE → jsonRpcError forbidden', async () => {
+      userService.computeUserPermissions.mockResolvedValue([{ organizationId: ORG, permissions: [] }]);
+      const res = await service.authorizeReadOnly(makeUserActor(), makeServer());
+      expect(res?.jsonRpcError).toMatchObject({ code: -32000, data: { kind: 'forbidden' } });
+    });
+    it('user actor not an active member → forbidden', async () => {
+      membership.isMember.mockResolvedValue(false);
+      const res = await service.authorizeReadOnly(makeUserActor(), makeServer());
+      expect(res?.jsonRpcError?.code).toBe(-32000);
+    });
+    it('client actor → null (OAuth binding IS its authorization), no permission lookup', async () => {
+      const res = await service.authorizeReadOnly(makeClientActor(), makeServer());
+      expect(res).toBeNull();
+      expect(userService.computeUserPermissions).not.toHaveBeenCalled();
+    });
+  });
+
   it('client actor SKIPS the RBAC check and proceeds to enqueue', async () => {
     waiter.waitForTerminal.mockResolvedValue({ state: 'terminal', status: RunStatusENUM.SUCCEEDED, result: { kind: FLOW_OUTPUTS_KIND, outputs: { ok: true } }, error: null });
     const res = await service.dispatchToolCall(makeClientActor(), makeServer(), 'greet', {});

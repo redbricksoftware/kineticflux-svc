@@ -40,6 +40,23 @@ describe('assessSelfDrivenRuns', () => {
     const block: AssistMessageBlock = { kind: 'tool-call', callId: 'c', toolName: AssistToolNameENUM.RUN_FLOW, args: {} };
     expect(assessSelfDrivenRuns([userMsg(), assistMsg([block], new Date(1))], [], 5).count).toBe(1);
   });
+
+  // SVC-SEC-171: the org-surface run_flow_by_id must count toward the SAME self-driven-run
+  // cap — it previously escaped the count entirely, letting one turn fire up to
+  // MAX_DISPATCH_LOOPS unconfirmed real executions on any org flow.
+  it('counts test run_flow_by_id (org surface) toward the cap', () => {
+    const byIdBlock: AssistMessageBlock = { kind: 'tool-call', callId: 'c', toolName: AssistToolNameENUM.RUN_FLOW_BY_ID, args: { mode: 'test' } };
+    const a = assessSelfDrivenRuns([userMsg(), assistMsg([byIdBlock, testRunBlock], new Date(1))], [byIdBlock], 5);
+    expect(a.count).toBe(3); // 2 in history (run_flow_by_id + run_flow) + 1 current-turn run_flow_by_id
+  });
+  it('treats a default (no mode) run_flow_by_id as test', () => {
+    const block: AssistMessageBlock = { kind: 'tool-call', callId: 'c', toolName: AssistToolNameENUM.RUN_FLOW_BY_ID, args: {} };
+    expect(assessSelfDrivenRuns([userMsg(), assistMsg([block], new Date(1))], [], 5).count).toBe(1);
+  });
+  it('ignores prod run_flow_by_id (gated by the confirmation card, not this cap)', () => {
+    const block: AssistMessageBlock = { kind: 'tool-call', callId: 'c', toolName: AssistToolNameENUM.RUN_FLOW_BY_ID, args: { mode: 'prod' } };
+    expect(assessSelfDrivenRuns([userMsg(), assistMsg([block], new Date(1))], [], 5).count).toBe(0);
+  });
 });
 
 describe('isOverAutonomyCap', () => {

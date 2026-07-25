@@ -107,6 +107,9 @@ function build() {
   const serverLookup = { findByIdInOrg: jest.fn((): Promise<McpServer | null> => Promise.resolve(makeServerRow())) };
   const toolset = { resolveToolset: jest.fn(() => Promise.resolve([makeTool()])) };
   const dispatch = {
+    // SVC-SEC-055: tools/list authorizes the actor via authorizeReadOnly before enumerating
+    // the toolset. Default: authorized (null). A denial returns a jsonRpcError McpCallResult.
+    authorizeReadOnly: jest.fn((): Promise<McpCallResult | null> => Promise.resolve(null)),
     dispatchToolCall: jest.fn((): Promise<McpCallResult> => Promise.resolve({ isError: false, content: [{ type: 'text', text: '{}' }] })),
     getRunResult: jest.fn((): Promise<McpCallResult> => Promise.resolve({ isError: false, content: [{ type: 'text', text: '{}' }] })),
     listFlows: jest.fn((): Promise<McpCallResult> => Promise.resolve({ isError: false, content: [{ type: 'text', text: '[]' }] })),
@@ -242,6 +245,30 @@ describe('McpServerRuntimeController', () => {
       const runResultDef = result.tools.find((t) => t.name === MCP_GET_RUN_RESULT_TOOL);
       expect(runResultDef).toBeDefined();
       expect(runResultDef!.inputSchema).toMatchObject({ type: 'object', required: ['runId'] });
+    });
+
+    // SVC-SEC-055: tools/list must run the SAME live actor authorization that tools/call does.
+    // The MCP OAuth token carries only scopes and can outlive a permission revocation, so a
+    // de-permissioned user must not be able to enumerate the server's flow-as-tools.
+    it('SVC-SEC-055: authorizes the actor (live denyUserActor re-check) before enumerating the toolset', async () => {
+      const { controller, dispatch } = build();
+      const { req, res } = makeReqRes();
+      await controller.post(req, res);
+
+      const handler = serverInstances[0].handlers.get(ListToolsRequestSchema)!;
+      await handler({});
+      expect(dispatch.authorizeReadOnly).toHaveBeenCalledWith(expect.objectContaining({ kind: 'user', userId: USER_ID }), expect.objectContaining({ mcpServerId: SERVER_ID }));
+    });
+
+    it('SVC-SEC-055: denies tools/list (throws McpError) when the live authorization fails, without resolving the toolset', async () => {
+      const { controller, dispatch, toolset } = build();
+      dispatch.authorizeReadOnly.mockResolvedValueOnce({ isError: true, jsonRpcError: { code: -32000, message: 'forbidden', data: { kind: 'forbidden' } } });
+      const { req, res } = makeReqRes();
+      await controller.post(req, res);
+
+      const handler = serverInstances[0].handlers.get(ListToolsRequestSchema)!;
+      await expect(handler({})).rejects.toBeInstanceOf(McpError);
+      expect(toolset.resolveToolset).not.toHaveBeenCalled();
     });
   });
 

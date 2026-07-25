@@ -80,4 +80,22 @@ describe('publish_flow_by_id org tool', () => {
     await expect(publishFlowByIdTool.handler({ flowId: FLOW_ID }, ctx)).rejects.toThrow('Flow not found');
     expect(publish).not.toHaveBeenCalled();
   });
+
+  // SVC-SEC-172: the publish confirmation card resolves the flow's real NAME (org-scoped)
+  // before the gate so the user confirms against a recognizable flow, not an opaque UUID.
+  it('resolveConfirmationSummary resolves the flow name server-side and renders name + id', async () => {
+    const findOne = jest.fn().mockResolvedValue({ flowId: FLOW_ID, name: 'Billing Export' });
+    const ctx = buildCtx({ services: { ...buildCtx().services, flows: { findOne } } });
+    const summary = await publishFlowByIdTool.resolveConfirmationSummary?.({ flowId: FLOW_ID }, ctx);
+    expect(findOne).toHaveBeenCalledWith('org-1', FLOW_ID);
+    expect(summary?.detail).toContain('Billing Export');
+    expect(summary?.detail).toContain(FLOW_ID);
+  });
+
+  it('resolveConfirmationSummary falls back to the bare id if name resolution fails', async () => {
+    const findOne = jest.fn().mockRejectedValue(new Error('not found'));
+    const ctx = buildCtx({ services: { ...buildCtx().services, flows: { findOne } } });
+    const summary = await publishFlowByIdTool.resolveConfirmationSummary?.({ flowId: FLOW_ID }, ctx);
+    expect(summary?.detail).toContain(FLOW_ID);
+  });
 });
