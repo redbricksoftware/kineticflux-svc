@@ -188,6 +188,17 @@ const DOCUMENTED_SKIP: ReadonlySet<string> = new Set<string>([
   'template.scan_completed',
   'template.test_run_started',
   'template.platform_ingested_from_org',
+
+  // Auto-diagnosis lifecycle (AUTODIAG) — system-generated telemetry with NO
+  // interactive actor: `diagnosis.created` fires automatically off a terminal run
+  // failure (the eligibility trigger), and `diagnosis.completed`/`diagnosis.failed`
+  // are emitted by the fire-and-forget diagnosis job. Same rationale as the run.*
+  // lifecycle above — org-scoped feature telemetry, not a platform-privilege
+  // mutation for the SVC-SEC-134 audit sink. Candidate for a future org-level
+  // audit surface, out of platform-privilege scope.
+  'diagnosis.created',
+  'diagnosis.completed',
+  'diagnosis.failed',
 ]);
 
 describe('mutation-audit drift gate (SVC-TEST-112 / SVC-SEC-134)', () => {
