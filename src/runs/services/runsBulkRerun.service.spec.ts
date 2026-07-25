@@ -79,22 +79,82 @@ describe('RunsBulkRerunService', () => {
       expect(mockRepo.find).not.toHaveBeenCalled();
     });
 
-    it('rerunFailed funnels through the SAME weighted debit — a 500-row window costs 500 tokens in one call, not 500 separate 1-token debits', async () => {
+    function mockQueryBuilder(rows: Array<{ flowRunId: string; flowId: string; inputs: object; status: RunStatusENUM }>) {
       const qb = {
         where: jest.fn().mockReturnThis(),
         andWhere: jest.fn().mockReturnThis(),
         select: jest.fn().mockReturnThis(),
         take: jest.fn().mockReturnThis(),
-        getMany: jest.fn().mockResolvedValue(Array.from({ length: 500 }, (_, i) => ({ flowRunId: `run-${i}`, flowId: 'flow-1', inputs: {}, status: RunStatusENUM.FAILED }))),
+        getMany: jest.fn().mockResolvedValue(rows),
       };
       mockRepo.createQueryBuilder.mockReturnValue(qb);
-      mockRepo.find.mockResolvedValue(Array.from({ length: 500 }, (_, i) => ({ flowRunId: `run-${i}`, flowId: 'flow-1', inputs: {}, status: RunStatusENUM.FAILED })));
-      mockEnqueue.enqueue.mockResolvedValue({ flowRunId: 'new-run' });
+      return qb;
+    }
 
-      await service.rerunFailed('org-1', 'flow-1', new Date('2026-01-01'), new Date('2026-01-02'), 'user-1');
+    describe('rerunFailed — floor debit closes the free-replay gap (fix round 2)', () => {
+      it('debits a FLOOR of 1 token BEFORE running the resolution query — a zero-match call still costs 1, not 0', async () => {
+        mockQueryBuilder([]);
+        mockRepo.find.mockResolvedValue([]);
 
-      expect(mockRedis.eval).toHaveBeenCalledTimes(1);
-      expect(mockRedis.eval).toHaveBeenCalledWith(expect.any(String), 1, 'kf:run:org:org-1:rl', '60', '500');
+        await service.rerunFailed('org-1', 'flow-1', new Date('2026-01-01'), new Date('2026-01-02'), 'user-1');
+
+        // Exactly one eval call: the floor (weight=1). The post-resolution
+        // debitOrgRunRateLimit(0) call is itself a no-op (weight<=0 short-
+        // circuits before touching Redis — see orgTokenBucket.spec.ts), so a
+        // truly zero-match call makes exactly one Redis round-trip.
+        expect(mockRedis.eval).toHaveBeenCalledTimes(1);
+        expect(mockRedis.eval).toHaveBeenCalledWith(expect.any(String), 1, 'kf:run:org:org-1:rl', '60', '1');
+        // The floor debit happened BEFORE the (now non-free) resolution query.
+        const evalOrder = mockRedis.eval.mock.invocationCallOrder[0];
+        const queryOrder = mockRepo.createQueryBuilder.mock.invocationCallOrder[0];
+        expect(evalOrder).toBeLessThan(queryOrder);
+      });
+
+      it('throws 429 on the floor debit alone and NEVER runs the resolution query — closes the "replay the SELECT for free at the IP-throttle rate" gap', async () => {
+        mockRedis.eval.mockResolvedValueOnce(ORG_RUN_RATE_LIMIT_PER_MIN + 1);
+        const qb = mockQueryBuilder([]);
+
+        await expect(service.rerunFailed('org-1', 'flow-1', new Date('2026-01-01'), new Date('2026-01-02'), 'user-1')).rejects.toMatchObject({
+          status: HttpStatus.TOO_MANY_REQUESTS,
+          response: { code: 'ORG_RUN_RATE_LIMIT_EXCEEDED' },
+        });
+        expect(mockRepo.createQueryBuilder).not.toHaveBeenCalled();
+        expect(qb.getMany).not.toHaveBeenCalled();
+        expect(mockRepo.find).not.toHaveBeenCalled();
+      });
+
+      it('a successful N-row call debits exactly N total (floor 1 + remainder N-1), not N+1', async () => {
+        const rows = Array.from({ length: 500 }, (_, i) => ({ flowRunId: `run-${i}`, flowId: 'flow-1', inputs: {}, status: RunStatusENUM.FAILED }));
+        mockQueryBuilder(rows);
+        mockRepo.find.mockResolvedValue(rows);
+        mockEnqueue.enqueue.mockResolvedValue({ flowRunId: 'new-run' });
+
+        await service.rerunFailed('org-1', 'flow-1', new Date('2026-01-01'), new Date('2026-01-02'), 'user-1');
+
+        expect(mockRedis.eval).toHaveBeenCalledTimes(2);
+        expect(mockRedis.eval).toHaveBeenNthCalledWith(1, expect.any(String), 1, 'kf:run:org:org-1:rl', '60', '1');
+        expect(mockRedis.eval).toHaveBeenNthCalledWith(2, expect.any(String), 1, 'kf:run:org:org-1:rl', '60', '499');
+        // 1 + 499 = 500 = N. Not 501.
+      });
+
+      it('a single-row match still costs exactly 1 total (floor covers it; the N-1=0 remainder call is a no-op)', async () => {
+        const rows = [{ flowRunId: 'run-1', flowId: 'flow-1', inputs: {}, status: RunStatusENUM.FAILED }];
+        mockQueryBuilder(rows);
+        mockRepo.find.mockResolvedValue(rows);
+        mockEnqueue.enqueue.mockResolvedValue({ flowRunId: 'new-run' });
+
+        await service.rerunFailed('org-1', 'flow-1', new Date('2026-01-01'), new Date('2026-01-02'), 'user-1');
+
+        expect(mockRedis.eval).toHaveBeenCalledTimes(1);
+        expect(mockRedis.eval).toHaveBeenCalledWith(expect.any(String), 1, 'kf:run:org:org-1:rl', '60', '1');
+      });
+
+      it('the direct rerun-bulk route path is unaffected — still a single debit of uniqueFlowRunIds.length, no floor pre-charge', async () => {
+        mockRepo.find.mockResolvedValue([]);
+        await service.rerunBulk('org-1', ['run-1', 'run-2'], 'user-1');
+        expect(mockRedis.eval).toHaveBeenCalledTimes(1);
+        expect(mockRedis.eval).toHaveBeenCalledWith(expect.any(String), 1, 'kf:run:org:org-1:rl', '60', '2');
+      });
     });
   });
 

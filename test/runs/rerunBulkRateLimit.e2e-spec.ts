@@ -120,4 +120,38 @@ describe('POST rerun-bulk / rerun-failed — per-org rate limit (e2e, SVC-SEC-04
       await deleteBootstrappedUser(ds, bootstrapped);
     }
   });
+
+  it(`a rerun-failed call that matches ZERO rows still costs 1 token — replaying the free-DB-read is no longer free (SVC-SEC-208 fix round 2)`, async () => {
+    const { org, flow } = await seedOrgAndFlow(ds);
+    // Exhaust the org bucket EXACTLY to the cap via one legitimate call —
+    // ORG_RUN_RATE_LIMIT_PER_MIN rows costs exactly ORG_RUN_RATE_LIMIT_PER_MIN
+    // tokens (floor 1 + remainder N-1), landing AT the cap (not over it), so
+    // this first call must still succeed.
+    await seedTerminalRuns(flow.flowId, org.organizationId, (flow as SeededFlow).data, ORG_RUN_RATE_LIMIT_PER_MIN);
+    const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt);
+
+    try {
+      const since = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+      const until = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+
+      const first = await request(httpServer(app)).post(`/organizations/${org.organizationId}/runs/flows/${flow.flowId}/rerun-failed`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({ since, until });
+      expect(first.status).toBe(202);
+      expect(jsonBody<BulkRerunResult>(first).accepted).toHaveLength(ORG_RUN_RATE_LIMIT_PER_MIN);
+
+      // Second call on the SAME org, a window that matches ZERO rows this
+      // time (everything from the first call already got re-enqueued as
+      // MANUAL_RERUN, not FAILED via API, so this exact same window+flow now
+      // resolves nothing new). Before the fix, a zero-match call debited
+      // weight=0 — a complete no-op — so this would have succeeded (200) for
+      // free forever, no matter how many times it was replayed. Now the
+      // floor charges 1 token regardless of match count, and the bucket is
+      // already sitting exactly at the cap from the first call, so this 429s.
+      const second = await request(httpServer(app)).post(`/organizations/${org.organizationId}/runs/flows/${flow.flowId}/rerun-failed`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({ since, until });
+      expect(second.status).toBe(429);
+      expect(jsonBody<{ code: string }>(second).code).toBe('ORG_RUN_RATE_LIMIT_EXCEEDED');
+    } finally {
+      await deleteSeededOrg(ds, org.organizationId);
+      await deleteBootstrappedUser(ds, bootstrapped);
+    }
+  });
 });

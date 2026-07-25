@@ -24,26 +24,13 @@ export class RunsBulkRerunService {
 
   /**
    * The sole enforcement point for both POST rerun-bulk and POST rerun-failed
-   * (SVC-SEC-049/208): a rerun-failed call resolves up to 500 rows and a
-   * direct bulk call up to 100 (DTO @ArrayMaxSize), and both funnel through
-   * this method — so debiting HERE, weighted by the number of runs about to
-   * be attempted, closes the "bypass the per-org run-enqueue cap by pivoting
-   * to a bulk route" gap regardless of which route the caller used. Neither
-   * controller route carries its own OrgRunRateLimitGuard (that would
-   * double-debit against the same bucket runFlow/runVertex/rerunRun use).
+   * (SVC-SEC-049/208): both routes end up here — direct rerun-bulk calls it
+   * right after debiting `uniqueFlowRunIds.length`, and rerunFailed calls it
+   * AFTER its own floor+remainder debit (see rerunFailed below) — so this
+   * private method does the actual find/enqueue work WITHOUT debiting itself,
+   * to avoid double-charging when rerunFailed already paid for its ids.
    */
-  async rerunBulk(organizationId: string, flowRunIds: string[], actorUserId?: string): Promise<{ accepted: string[]; rejected: Array<{ flowRunId: string; reason: string }> }> {
-    // svc-32-F3: de-duplicate the caller-supplied ids before any processing so
-    // a duplicate not-found id is only rejected once (not once per occurrence).
-    // The In() find already de-dupes on the DB side (SQL IN de-dupes), but the
-    // not-found loop iterated the raw array, producing duplicate rejected entries.
-    const uniqueFlowRunIds = [...new Set(flowRunIds)];
-
-    // SECURITY (SVC-SEC-049/208): debit BEFORE any DB/queue work, weighted by
-    // the request size — a 100-id bulk call costs 100 tokens against the same
-    // 60/min org bucket a single runFlow call costs 1 from.
-    await debitOrgRunRateLimit(this.redis, organizationId, uniqueFlowRunIds.length, this.log);
-
+  private async processBulkRerun(organizationId: string, uniqueFlowRunIds: string[], actorUserId?: string): Promise<{ accepted: string[]; rejected: Array<{ flowRunId: string; reason: string }> }> {
     const runs = await this.runsReadRepo.find({
       where: { flowRunId: In(uniqueFlowRunIds), organizationId },
       select: {
@@ -103,7 +90,37 @@ export class RunsBulkRerunService {
     return { accepted, rejected };
   }
 
+  async rerunBulk(organizationId: string, flowRunIds: string[], actorUserId?: string): Promise<{ accepted: string[]; rejected: Array<{ flowRunId: string; reason: string }> }> {
+    // svc-32-F3: de-duplicate the caller-supplied ids before any processing so
+    // a duplicate not-found id is only rejected once (not once per occurrence).
+    // The In() find already de-dupes on the DB side (SQL IN de-dupes), but the
+    // not-found loop iterated the raw array, producing duplicate rejected entries.
+    const uniqueFlowRunIds = [...new Set(flowRunIds)];
+
+    // SECURITY (SVC-SEC-049/208): debit BEFORE any DB/queue work, weighted by
+    // the request size — a 100-id bulk call costs 100 tokens against the same
+    // 60/min org bucket a single runFlow call costs 1 from. The direct route's
+    // ids are caller-supplied and already known here, so a single upfront
+    // debit is exact — unlike rerunFailed below, which doesn't know N until
+    // its resolution query runs.
+    await debitOrgRunRateLimit(this.redis, organizationId, uniqueFlowRunIds.length, this.log);
+
+    return this.processBulkRerun(organizationId, uniqueFlowRunIds, actorUserId);
+  }
+
   async rerunFailed(organizationId: string, flowId: string, since: Date, until: Date, actorUserId?: string): Promise<{ accepted: string[]; rejected: Array<{ flowRunId: string; reason: string }> }> {
+    // SECURITY (SVC-SEC-208 fix round 2): the resolution query below is a real
+    // DB read (org+flow+status+window scan) — it is NOT free. Before this
+    // floor, a call whose window matched ZERO rows debited weight=0 (a no-op
+    // — see debitOrgRunRateLimit), so an attacker could replay the query at
+    // the coarse global IP-throttle rate (300/min) with NO cost to the org
+    // bucket, defeating the very floor this bucket exists to enforce. Debit a
+    // FLOOR of 1 token BEFORE running the query so every call costs at least
+    // 1 and a 429 here means the query never runs at all. After resolution,
+    // debit the REMAINDER (N-1, not N) so a successful N-row call still costs
+    // exactly N total (1 + (N-1) = N), not N+1.
+    await debitOrgRunRateLimit(this.redis, organizationId, 1, this.log);
+
     const runs = await this.runsReadRepo
       .createQueryBuilder('r')
       .where('r.organizationId = :organizationId', { organizationId })
@@ -116,6 +133,8 @@ export class RunsBulkRerunService {
       .getMany();
 
     const ids = runs.map((r) => r.flowRunId);
-    return this.rerunBulk(organizationId, ids, actorUserId);
+    await debitOrgRunRateLimit(this.redis, organizationId, Math.max(0, ids.length - 1), this.log);
+
+    return this.processBulkRerun(organizationId, ids, actorUserId);
   }
 }
