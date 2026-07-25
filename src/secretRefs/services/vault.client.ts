@@ -102,6 +102,38 @@ export class VaultClient {
   }
 
   /**
+   * SVC-BUG-007: run a SERVICE-token-authenticated Vault request with a single
+   * refresh-and-retry on a 401/403.
+   *
+   * The Transit/KV/token methods fetched the service token once and threw
+   * immediately on any `!res.ok`, so the first Phase-2 create/resolve after a
+   * revoked/early-expired AppRole token surfaced a raw 500 instead of
+   * transparently re-authing — while the Phase-1 read/write/delete path (execute())
+   * already refresh-and-retried. This is the single choke point that brings every
+   * service-token method to parity: `initFor` is re-invoked with the FRESHLY-fetched
+   * token so the retry rebuilds the request with the new token. The `attempt < 2`
+   * bound is the load-bearing guard against a re-entrant retry loop (an unguarded
+   * retry against a persistently-403 Vault is a self-DoS).
+   *
+   * Child-token calls (transitDecrypt) deliberately do NOT route through here: a
+   * service-token refresh cannot fix an expired/invalid per-request child token —
+   * the caller re-mints it by re-running the whole resolve.
+   */
+  private async serviceTokenFetch(url: string, initFor: (token: string) => RequestInit, op: string): Promise<Response> {
+    let res!: Response;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const token = await this.deps.tokenProvider.getToken();
+      res = await this.vaultFetch(url, initFor(token), op);
+      if ((res.status === 401 || res.status === 403) && attempt === 0) {
+        await this.deps.tokenProvider.forceRefresh();
+        continue;
+      }
+      break;
+    }
+    return res;
+  }
+
+  /**
    * Percent-encode each SEGMENT of a slash-delimited Vault path while preserving
    * the `/` separators (which are meaningful KV-v2 hierarchy delimiters). Without
    * this, an org/ref id containing a `/`, `..`, `?`, `#`, or other URL-special
@@ -240,30 +272,28 @@ export class VaultClient {
   // ---------------------------------------------------------------------------
 
   async transitCreateKey(name: string): Promise<void> {
-    const token = await this.deps.tokenProvider.getToken();
-    const res = await this.vaultFetch(
+    const res = await this.serviceTokenFetch(
       `${this.deps.baseUrl}/v1/transit/keys/${this.encodeSegment(name)}`,
-      {
+      (token) => ({
         method: 'POST',
         headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
         body: JSON.stringify({ type: 'aes256-gcm96', exportable: false, allow_plaintext_backup: false }),
-      },
+      }),
       'transitCreateKey',
     );
     if (!res.ok) throw new InternalServerErrorException(`Vault transitCreateKey failed (${res.status})`);
   }
 
   async transitEncrypt(keyName: string, plaintext: Buffer, opts?: { childToken?: string }): Promise<string> {
-    const token = opts?.childToken ?? (await this.deps.tokenProvider.getToken());
-    const res = await this.vaultFetch(
-      `${this.deps.baseUrl}/v1/transit/encrypt/${this.encodeSegment(keyName)}`,
-      {
-        method: 'POST',
-        headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ plaintext: plaintext.toString('base64') }),
-      },
-      'transitEncrypt',
-    );
+    const url = `${this.deps.baseUrl}/v1/transit/encrypt/${this.encodeSegment(keyName)}`;
+    const initFor = (token: string): RequestInit => ({
+      method: 'POST',
+      headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ plaintext: plaintext.toString('base64') }),
+    });
+    // A caller-supplied child token authenticates directly; the service-token path
+    // gets the SVC-BUG-007 refresh-and-retry via serviceTokenFetch.
+    const res = opts?.childToken ? await this.vaultFetch(url, initFor(opts.childToken), 'transitEncrypt') : await this.serviceTokenFetch(url, initFor, 'transitEncrypt');
     if (!res.ok) throw new InternalServerErrorException(`Vault transitEncrypt failed (${res.status})`);
     const data = this.assertObject(this.assertObject(await res.json(), 'transitEncrypt', 'root').data, 'transitEncrypt', 'data');
     return this.assertString(data.ciphertext, 'transitEncrypt', 'data.ciphertext');
@@ -292,27 +322,25 @@ export class VaultClient {
   }
 
   async transitRotateKey(keyName: string): Promise<void> {
-    const token = await this.deps.tokenProvider.getToken();
-    const res = await this.vaultFetch(
+    const res = await this.serviceTokenFetch(
       `${this.deps.baseUrl}/v1/transit/keys/${this.encodeSegment(keyName)}/rotate`,
-      {
+      (token) => ({
         method: 'POST',
         headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
-      },
+      }),
       'transitRotateKey',
     );
     if (!res.ok) throw new InternalServerErrorException(`Vault transitRotateKey failed (${res.status})`);
   }
 
   async transitConfigKey(keyName: string, opts: { minDecryptionVersion?: number }): Promise<void> {
-    const token = await this.deps.tokenProvider.getToken();
-    const res = await this.vaultFetch(
+    const res = await this.serviceTokenFetch(
       `${this.deps.baseUrl}/v1/transit/keys/${this.encodeSegment(keyName)}/config`,
-      {
+      (token) => ({
         method: 'POST',
         headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
         body: JSON.stringify({ min_decryption_version: opts.minDecryptionVersion }),
-      },
+      }),
       'transitConfigKey',
     );
     if (!res.ok) throw new InternalServerErrorException(`Vault transitConfigKey failed (${res.status})`);
@@ -332,13 +360,12 @@ export class VaultClient {
    * (bug #38 — STRANDED detection after dev re-init).
    */
   async transitListKeys(): Promise<string[]> {
-    const token = await this.deps.tokenProvider.getToken();
-    const res = await this.vaultFetch(
+    const res = await this.serviceTokenFetch(
       `${this.deps.baseUrl}/v1/transit/keys?list=true`,
-      {
+      (token) => ({
         method: 'GET',
         headers: { 'X-Vault-Token': token },
-      },
+      }),
       'transitListKeys',
     );
     if (res.status === 404) return [];
@@ -357,14 +384,13 @@ export class VaultClient {
   // ---------------------------------------------------------------------------
 
   async kvWriteVersion(path: string, value: string): Promise<{ version: number }> {
-    const token = await this.deps.tokenProvider.getToken();
-    const res = await this.vaultFetch(
+    const res = await this.serviceTokenFetch(
       `${this.deps.baseUrl}/v1/secret/data/${this.encodePath(path)}`,
-      {
+      (token) => ({
         method: 'POST',
         headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
         body: JSON.stringify({ data: { value } }),
-      },
+      }),
       'kvWriteVersion',
     );
     if (!res.ok) throw new InternalServerErrorException(`Vault kvWriteVersion failed (${res.status})`);
@@ -373,15 +399,14 @@ export class VaultClient {
   }
 
   async kvReadVersion(path: string, version?: number): Promise<{ value: string; version: number }> {
-    const token = await this.deps.tokenProvider.getToken();
     const encodedPath = this.encodePath(path);
     const url = version !== undefined ? `${this.deps.baseUrl}/v1/secret/data/${encodedPath}?version=${version}` : `${this.deps.baseUrl}/v1/secret/data/${encodedPath}`;
-    const res = await this.vaultFetch(
+    const res = await this.serviceTokenFetch(
       url,
-      {
+      (token) => ({
         method: 'GET',
         headers: { 'X-Vault-Token': token },
-      },
+      }),
       'kvReadVersion',
     );
     // 404 is semantically distinct from a transient failure: Vault has no data
@@ -412,14 +437,13 @@ export class VaultClient {
   }
 
   async kvDestroyVersions(path: string, versions: number[]): Promise<void> {
-    const token = await this.deps.tokenProvider.getToken();
-    const res = await this.vaultFetch(
+    const res = await this.serviceTokenFetch(
       `${this.deps.baseUrl}/v1/secret/destroy/${this.encodePath(path)}`,
-      {
+      (token) => ({
         method: 'POST',
         headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
         body: JSON.stringify({ versions }),
-      },
+      }),
       'kvDestroyVersions',
     );
     if (!res.ok) throw new InternalServerErrorException(`Vault kvDestroyVersions failed (${res.status})`);
@@ -434,14 +458,13 @@ export class VaultClient {
    * custom_metadata is NOT secret material — it stores only an integer version.
    */
   async kvWriteCustomMetadata(path: string, customMetadata: Record<string, string>): Promise<void> {
-    const token = await this.deps.tokenProvider.getToken();
-    const res = await this.vaultFetch(
+    const res = await this.serviceTokenFetch(
       `${this.deps.baseUrl}/v1/secret/metadata/${this.encodePath(path)}`,
-      {
+      (token) => ({
         method: 'POST',
         headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
         body: JSON.stringify({ custom_metadata: customMetadata }),
-      },
+      }),
       'kvWriteCustomMetadata',
     );
     if (!res.ok) throw new InternalServerErrorException(`Vault kvWriteCustomMetadata failed (${res.status})`);
@@ -453,13 +476,12 @@ export class VaultClient {
    * use. The map is non-secret routing data only.
    */
   async kvReadCustomMetadata(path: string): Promise<Record<string, string>> {
-    const token = await this.deps.tokenProvider.getToken();
-    const res = await this.vaultFetch(
+    const res = await this.serviceTokenFetch(
       `${this.deps.baseUrl}/v1/secret/metadata/${this.encodePath(path)}`,
-      {
+      (token) => ({
         method: 'GET',
         headers: { 'X-Vault-Token': token },
-      },
+      }),
       'kvReadCustomMetadata',
     );
     if (res.status === 404) return {};
@@ -492,14 +514,13 @@ export class VaultClient {
    * what was there before.
    */
   async writePolicy(name: string, policyBody: string): Promise<void> {
-    const token = await this.deps.tokenProvider.getToken();
-    const res = await this.vaultFetch(
+    const res = await this.serviceTokenFetch(
       `${this.deps.baseUrl}/v1/sys/policies/acl/${encodeURIComponent(name)}`,
-      {
+      (token) => ({
         method: 'PUT',
         headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
         body: JSON.stringify({ policy: policyBody }),
-      },
+      }),
       'writePolicy',
     );
     if (!res.ok) throw new InternalServerErrorException(`Vault writePolicy(${name}) failed (${res.status})`);
@@ -510,14 +531,13 @@ export class VaultClient {
   // ---------------------------------------------------------------------------
 
   async identityCreateEntity(name: string, metadata: Record<string, string>): Promise<{ entityId: string }> {
-    const token = await this.deps.tokenProvider.getToken();
-    const res = await this.vaultFetch(
+    const res = await this.serviceTokenFetch(
       `${this.deps.baseUrl}/v1/identity/entity`,
-      {
+      (token) => ({
         method: 'POST',
         headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
         body: JSON.stringify({ name, metadata }),
-      },
+      }),
       'identityCreateEntity',
     );
     if (!res.ok) throw new InternalServerErrorException(`Vault identityCreateEntity failed (${res.status})`);
@@ -531,7 +551,6 @@ export class VaultClient {
    * the token's metadata.org_id matches the Transit key's org per spec §6.2.
    */
   async tokenCreate(opts: { policies: string[]; metadata: Record<string, string>; ttlSeconds: number }): Promise<{ clientToken: string }> {
-    const token = await this.deps.tokenProvider.getToken();
     // Vault's POST /auth/token/create accepts the metadata map under the field
     // name `meta` (NOT `metadata`); when called with `metadata` Vault silently
     // ignores the field with a warning, leaving the minted token's metadata
@@ -540,13 +559,13 @@ export class VaultClient {
     // even though the API-input field name is `meta` — a long-standing Vault
     // inconsistency). The internal map is still queryable as `token.metadata`
     // in policy templating after the rename.
-    const res = await this.vaultFetch(
+    const res = await this.serviceTokenFetch(
       `${this.deps.baseUrl}/v1/auth/token/create`,
-      {
+      (token) => ({
         method: 'POST',
         headers: { 'X-Vault-Token': token, 'Content-Type': 'application/json' },
         body: JSON.stringify({ policies: opts.policies, meta: opts.metadata, ttl: `${opts.ttlSeconds}s` }),
-      },
+      }),
       'tokenCreate',
     );
     if (!res.ok) throw new InternalServerErrorException(`Vault tokenCreate failed (${res.status})`);

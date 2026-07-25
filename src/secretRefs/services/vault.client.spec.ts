@@ -787,4 +787,80 @@ describe('VaultClient', () => {
       expect(opts.signal?.aborted).toBe(false); // happy path resolves well within the 5s default
     });
   });
+
+  // ---------------------------------------------------------------------------
+  // SVC-BUG-007 — the Phase-2 Transit/KV/token methods now refresh + retry ONCE
+  // on a 401/403 (stale/revoked service token), at parity with the Phase-1
+  // execute() path. Child-token calls (transitDecrypt) are excluded.
+  // ---------------------------------------------------------------------------
+  describe('SVC-BUG-007 service-token refresh-and-retry', () => {
+    it('kvReadVersion (resolve hot path): 403 then 200 → refreshes once, retries with the fresh token', async () => {
+      const provider = makeProvider(['stale', 'fresh']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess: makeRecordAccess() });
+      mockJson(403, {});
+      mockJson(200, { data: { data: { value: 'ct' }, metadata: { version: 3 } } });
+
+      await expect(client.kvReadVersion('orgs/o/r')).resolves.toEqual({ value: 'ct', version: 3 });
+      expect(provider.calls.refresh).toBe(1);
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      expectVaultToken('stale', 0); // first attempt used the stale token
+      expectVaultToken('fresh', 1); // retry rebuilt the request with the refreshed token
+    });
+
+    it('tokenCreate (resolve hot path): 401 then 200 → refreshes once and succeeds', async () => {
+      const provider = makeProvider(['stale', 'fresh']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess: makeRecordAccess() });
+      mockJson(401, {});
+      mockJson(200, { auth: { client_token: 'child-tok' } });
+
+      await expect(client.tokenCreate({ policies: ['p'], metadata: { org_id: 'o' }, ttlSeconds: 60 })).resolves.toEqual({ clientToken: 'child-tok' });
+      expect(provider.calls.refresh).toBe(1);
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      expectVaultToken('fresh', 1);
+    });
+
+    it('kvWriteVersion (create hot path): 403 then 200 → refreshes once and succeeds', async () => {
+      const provider = makeProvider(['stale', 'fresh']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess: makeRecordAccess() });
+      mockJson(403, {});
+      mockJson(200, { data: { version: 7 } });
+
+      await expect(client.kvWriteVersion('orgs/o/r', 'ct')).resolves.toEqual({ version: 7 });
+      expect(provider.calls.refresh).toBe(1);
+      expectVaultToken('fresh', 1);
+    });
+
+    it('transitEncrypt (service-token path): 401 then 200 → refreshes once and succeeds', async () => {
+      const provider = makeProvider(['stale', 'fresh']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess: makeRecordAccess() });
+      mockJson(401, {});
+      mockJson(200, { data: { ciphertext: 'vault:v1:enc' } });
+
+      await expect(client.transitEncrypt('kek', Buffer.from('x'))).resolves.toBe('vault:v1:enc');
+      expect(provider.calls.refresh).toBe(1);
+      expectVaultToken('fresh', 1);
+    });
+
+    it('a PERSISTENT 403 surfaces after exactly one refresh+retry — no infinite loop (re-entry guard)', async () => {
+      const provider = makeProvider(['t1', 't2']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess: makeRecordAccess() });
+      mockJson(403, {});
+      mockJson(403, {});
+
+      await expect(client.kvReadVersion('orgs/o/r')).rejects.toThrow(/kvReadVersion failed \(403\)/);
+      expect(provider.calls.refresh).toBe(1); // refreshed exactly once, never re-entered
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('transitDecrypt (CHILD token): a 403 does NOT refresh the service token and does NOT retry', async () => {
+      const provider = makeProvider(['svc-1', 'svc-2']);
+      const client = new VaultClient({ baseUrl: 'http://v', tokenProvider: provider, recordAccess: makeRecordAccess() });
+      mockJson(403, {});
+
+      await expect(client.transitDecrypt('kek', 'vault:v1:x', { childToken: 'child-bad' })).rejects.toThrow(/transitDecrypt failed \(403\)/);
+      expect(provider.calls.refresh).toBe(0); // service-token refresh can't fix a child token
+      expect(provider.calls.get).toBe(0); // the service token is never consulted
+      expect(fetchSpy).toHaveBeenCalledTimes(1); // no retry
+    });
+  });
 });
