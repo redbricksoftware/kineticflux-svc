@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { UnprocessableEntityException } from '@nestjs/common';
 import type { FlowGraph, FlowNode, FlowInterfaceDTO, FlowIoFieldDTO } from '@kineticflux/shared-dto';
 import { FlowIoTypeENUM } from '@kineticflux/shared-dto';
-import { normalizeFlowIoType } from '@kineticflux/shared-dto/utils/flowIoToZod';
+import { normalizeFlowIoType, safeFlowIoTypeString } from '@kineticflux/shared-dto/utils/flowIoToZod';
 
 const FLOW_INPUT_TRIGGER_ID = 'generic.flow_input_trigger';
 const FLOW_RETURN_ID = 'core.flow_return';
@@ -94,7 +94,7 @@ function normalizeFields(raw: unknown, nodeId: string): FlowIoFieldDTO[] {
           code: 'FLOW_INTERFACE_INVALID_FIELD_TYPE',
           nodeId,
           fieldName: f.name,
-          value: String(f.type).slice(0, MAX_ERROR_VALUE_LEN),
+          value: safeFlowIoTypeString(f.type).slice(0, MAX_ERROR_VALUE_LEN),
           allowed: ALLOWED_FLOW_IO_TYPES,
         });
         continue;
@@ -157,8 +157,8 @@ export function computeFlowInterface(graph: FlowGraph): { interface: FlowInterfa
   const outputs = normalizeFields(td.__outputs, trigger.id);
 
   const iface: FlowInterfaceDTO = {
-    inputs,
-    outputs,
+    inputs: [...inputs],
+    outputs: [...outputs],
     hash: hashInterface(inputs, outputs),
     callable: true,
   };
@@ -169,11 +169,16 @@ export function computeFlowInterface(graph: FlowGraph): { interface: FlowInterfa
   // returned `interface` (Important #1, task-5-report.md). Also stamp the read-only
   // __fields mirror onto every FlowReturn node, single source of truth for the
   // declared outputs without re-scanning the trigger node on every access.
+  //
+  // Each stamped location gets its OWN fresh array copy ([...inputs]/[...outputs])
+  // rather than sharing one array reference across `interface`, the trigger node,
+  // and every FlowReturn node — otherwise an in-place mutation by one consumer
+  // (e.g. an array sort) would silently leak into the others (FLOWIO-TYPES review).
   const nodes = graph.nodes.map((n) => {
     if (n.id === trigger.id) {
-      return { ...n, data: { ...(n.data as Record<string, unknown>), __inputs: inputs, __outputs: outputs } };
+      return { ...n, data: { ...(n.data as Record<string, unknown>), __inputs: [...inputs], __outputs: [...outputs] } };
     }
-    return componentId(n) === FLOW_RETURN_ID ? { ...n, data: { ...(n.data as Record<string, unknown>), __fields: outputs } } : n;
+    return componentId(n) === FLOW_RETURN_ID ? { ...n, data: { ...(n.data as Record<string, unknown>), __fields: [...outputs] } } : n;
   });
 
   return { interface: iface, normalizedData: { ...graph, nodes } };

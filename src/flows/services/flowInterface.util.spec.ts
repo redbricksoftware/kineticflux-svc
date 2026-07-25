@@ -236,6 +236,71 @@ describe('computeFlowInterface', () => {
     expect(response.errors[0].code).toBe('FLOW_INTERFACE_ENUM_MISSING_VALUES');
   });
 
+  // --- FLOWIO-TYPES 422->500 regression (final fix): String(f.type) inside the bare
+  // catch{} threw an uncaught TypeError for a hostile type object whose toString/
+  // valueOf are both non-callable — a FLOW_EDIT user got a 500 instead of the
+  // documented 422.
+  it('a hostile type object with non-callable toString/valueOf yields a clean 422, not an escaped TypeError', () => {
+    let caught: unknown;
+    try {
+      computeFlowInterface(
+        graph([
+          {
+            id: 't',
+            data: {
+              componentId: 'generic.flow_input_trigger',
+              __inputs: [{ name: 'x', type: { toString: 1, valueOf: 2 } as never, required: true }],
+              __outputs: [],
+            },
+          },
+        ]),
+      );
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(UnprocessableEntityException);
+    expect(caught).not.toBeInstanceOf(TypeError);
+    const response = (caught as UnprocessableEntityException).getResponse() as {
+      errors: Array<{ code: string; fieldName: string; value?: string; allowed?: string[] }>;
+    };
+    expect(response.errors[0].code).toBe('FLOW_INTERFACE_INVALID_FIELD_TYPE');
+    expect(response.errors[0].fieldName).toBe('x');
+    expect(response.errors[0].value).toBe('[object Object]');
+    expect(response.errors[0].allowed).toEqual(Object.values(FlowIoTypeENUM));
+  });
+
+  // --- FLOWIO-TYPES review Minor: normalizedData must not alias the returned
+  // interface's arrays across the trigger node / FlowReturn node(s) — a mutation
+  // through one consumer (e.g. web sorting inputs in place) must not leak into
+  // the other stamped copies.
+  it('normalizedData arrays are fresh copies, not reference-identical to the returned interface arrays', () => {
+    const r = computeFlowInterface(
+      graph([
+        {
+          id: 't',
+          data: {
+            componentId: 'generic.flow_input_trigger',
+            __inputs: [{ name: 'a', type: 'STRING', required: true }],
+            __outputs: [{ name: 'b', type: 'STRING', required: true }],
+          },
+        },
+        { id: 'ret', data: { componentId: 'core.flow_return' } },
+      ]),
+    );
+    const t = r.normalizedData.nodes.find((n) => n.id === 't')!;
+    const ret = r.normalizedData.nodes.find((n) => n.id === 'ret')!;
+    const tData = t.data as Record<string, unknown>;
+    const retData = ret.data as Record<string, unknown>;
+
+    expect(tData.__inputs).not.toBe(r.interface.inputs);
+    expect(tData.__inputs).toEqual(r.interface.inputs);
+    expect(tData.__outputs).not.toBe(r.interface.outputs);
+    expect(tData.__outputs).toEqual(r.interface.outputs);
+    expect(retData.__fields).not.toBe(r.interface.outputs);
+    expect(retData.__fields).not.toBe(tData.__outputs);
+    expect(retData.__fields).toEqual(r.interface.outputs);
+  });
+
   it('throws UnprocessableEntity with FLOW_INTERFACE_MULTIPLE_TRIGGERS when graph has two FlowInputTrigger nodes', () => {
     let caught: unknown;
     try {
