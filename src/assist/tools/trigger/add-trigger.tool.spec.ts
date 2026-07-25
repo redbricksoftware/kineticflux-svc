@@ -2,7 +2,11 @@ import { addTriggerTool } from './add-trigger.tool.js';
 import { AssistToolContext } from '../types.js';
 import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
 
-function buildCtx(): AssistToolContext {
+// FLOWIO-TYPES review: add_trigger must resolve+return the placed trigger's
+// aiSystemPromptNotes the same way add_node does (ASSIST-NOTES-1 pattern), so
+// resolveForComponent is injectable per-test — defaults to null notes for every
+// componentId when a test doesn't care.
+function buildCtx(resolveForComponent?: (id: string) => Promise<{ aiSummary: string | null; aiSystemPromptNotes: string | null }>): AssistToolContext {
   return {
     organizationId: 'org',
     actorUserId: 'u',
@@ -17,8 +21,12 @@ function buildCtx(): AssistToolContext {
           { componentId: 'generic.webhook_trigger', displayName: 'Webhook', inputs: [], outputs: [] },
           { componentId: 'generic.manual_trigger', displayName: 'Manual', inputs: [], outputs: [] },
           { componentId: 'generic.schedule_trigger', displayName: 'Schedule', inputs: [], outputs: [] },
+          { componentId: 'generic.flow_input_trigger', displayName: 'Flow Input', inputs: [], outputs: [] },
           { componentId: 'kineticflux.http_request', displayName: 'HTTP', inputs: [], outputs: [] },
         ],
+      },
+      componentAiMetadata: {
+        resolveForComponent: resolveForComponent ?? ((_id: string) => Promise.resolve({ aiSummary: null, aiSystemPromptNotes: null })),
       },
     } as never,
   };
@@ -109,5 +117,57 @@ describe('add_trigger tool', () => {
   });
   it('SVC-BUG-200: accepts a valid IANA timezone', () => {
     expect(addTriggerTool.inputSchema.safeParse({ componentId: 'generic.schedule_trigger', schedule: { frequency: 'daily', timezone: 'America/New_York' } }).success).toBe(true);
+  });
+
+  // FLOWIO-TYPES review: the system prompt tells the model to call add_trigger with
+  // generic.flow_input_trigger directly for callable flows, so the trigger's own
+  // aiSystemPromptNotes (which carries the "Field type vocabulary" block — runner
+  // 4c020550) must ride back on the SAME call, mirroring add_node's ASSIST-NOTES-1
+  // pattern. Before this, add_trigger's result shape had no aiSystemPromptNotes
+  // field at all, so the model never received it on this path.
+  it('FLOWIO-TYPES review: returns the DB-merged aiSystemPromptNotes for generic.flow_input_trigger, including the field type vocabulary', async () => {
+    const NOTES = '**Field type vocabulary:** each declared input/output `type` must be one of STRING, NUMBER, BOOLEAN, OBJECT, ARRAY, ENUM (canonical, preferred).';
+    const ctx = buildCtx((id) => Promise.resolve({ aiSummary: null, aiSystemPromptNotes: id === 'generic.flow_input_trigger' ? NOTES : null }));
+    const out = (await addTriggerTool.handler({ componentId: 'generic.flow_input_trigger' }, ctx)) as { vertexId: string; aiSystemPromptNotes: string | null };
+    expect(out.vertexId).toBeTruthy();
+    expect(out.aiSystemPromptNotes).toBe(NOTES);
+    expect(out.aiSystemPromptNotes).toMatch(/Field type vocabulary/);
+  });
+
+  it('FLOWIO-TYPES review: also carries aiSystemPromptNotes for a webhook trigger (every trigger componentId, not just flow_input_trigger)', async () => {
+    const NOTES = 'Webhook-specific setup notes.';
+    const ctx = buildCtx((id) => Promise.resolve({ aiSummary: null, aiSystemPromptNotes: id === 'generic.webhook_trigger' ? NOTES : null }));
+    const out = (await addTriggerTool.handler({ componentId: 'generic.webhook_trigger' }, ctx)) as { aiSystemPromptNotes: string | null };
+    expect(out.aiSystemPromptNotes).toBe(NOTES);
+  });
+
+  it('FLOWIO-TYPES review: also carries aiSystemPromptNotes alongside credentialsHint + scheduleEcho for a schedule trigger', async () => {
+    const NOTES = 'Schedule-specific setup notes.';
+    const ctx = buildCtx((id) => Promise.resolve({ aiSummary: null, aiSystemPromptNotes: id === 'generic.schedule_trigger' ? NOTES : null }));
+    const out = (await addTriggerTool.handler({ componentId: 'generic.schedule_trigger', schedule: { frequency: 'daily', atTime: '09:00' } }, ctx)) as {
+      aiSystemPromptNotes: string | null;
+      credentialsHint: string;
+      scheduleEcho?: string;
+    };
+    expect(out.aiSystemPromptNotes).toBe(NOTES);
+    expect(out.credentialsHint).toMatch(/publish/i);
+    expect(out.scheduleEcho).toMatch(/daily/i);
+  });
+
+  it('returns aiSystemPromptNotes null when the placed trigger component has no notes', async () => {
+    const ctx = buildCtx();
+    const out = (await addTriggerTool.handler({ componentId: 'generic.manual_trigger' }, ctx)) as { aiSystemPromptNotes: string | null };
+    expect(out.aiSystemPromptNotes).toBeNull();
+  });
+
+  // The node placement is the contract; the notes read is auxiliary (same
+  // invariant as add_node's ASSIST-NOTES-1 test) — a transient metadata-resolution
+  // failure must NOT reject after the trigger node was already pushed.
+  it('still returns the vertexId (notes null) when notes resolution fails', async () => {
+    const ctx = buildCtx(() => Promise.reject(new Error('replica down')));
+    const out = (await addTriggerTool.handler({ componentId: 'generic.webhook_trigger' }, ctx)) as { vertexId: string; aiSystemPromptNotes: string | null };
+    expect(out.vertexId).toBeTruthy();
+    expect(out.aiSystemPromptNotes).toBeNull();
+    expect(ctx.workingFlowData!.nodes).toHaveLength(1);
   });
 });

@@ -3,6 +3,7 @@ import { AssistToolNameENUM, FlowNode, PermissionENUM, TriggerKindENUM, uuidv7 }
 import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto/components/component-node.dto';
 import type { AssistToolDefinition } from '../types.js';
 import { SCHEDULE_TRIGGER_COMPONENT_ID, TRIGGER_COMPONENT_IDS, TRIGGER_KIND_BY_COMPONENT_ID, WEBHOOK_TRIGGER_COMPONENT_ID, isTriggerComponentId } from './trigger-catalog.js';
+import { resolveComponentNotesSafely } from '../shared/resolve-component-notes.js';
 
 const inputSchema = z
   .object({
@@ -46,7 +47,18 @@ const inputSchema = z
       .optional(),
   })
   .strict();
-const outputSchema = z.object({ vertexId: z.string(), credentialsHint: z.string(), scheduleEcho: z.string().optional() });
+const outputSchema = z.object({
+  vertexId: z.string(),
+  credentialsHint: z.string(),
+  scheduleEcho: z.string().optional(),
+  // FLOWIO-TYPES review: mirrors add_node's ASSIST-NOTES-1 field — the placed
+  // trigger's DB-merged aiSystemPromptNotes ride back on the SAME call so the
+  // model gets the component's authoritative setup instructions (e.g.
+  // generic.flow_input_trigger's field type vocabulary) without a separate
+  // get_component_schema lookup. null when the component has no notes or a
+  // transient metadata read failed — placement must still succeed.
+  aiSystemPromptNotes: z.string().nullable(),
+});
 
 const WEBHOOK_HINT = "The webhook URL and signing key are generated when the flow is saved/published. Open the flow's Trigger settings panel to copy them — they are shown once. Never ask the user to paste a secret into the chat.";
 const NO_CRED_HINT = 'This trigger needs no credentials.';
@@ -77,56 +89,59 @@ export const addTriggerTool: AssistToolDefinition<z.infer<typeof inputSchema>, z
   surfaces: ['flow'],
   mcpReadOnly: false,
   requiredPermissions: PermissionENUM.FLOW_EDIT,
-  handler: (args, ctx) =>
-    Promise.resolve().then(() => {
-      if (!isTriggerComponentId(args.componentId)) {
-        throw new Error(`"${args.componentId}" is not a trigger we can add yet. Supported triggers: [${TRIGGER_COMPONENT_IDS.join(', ')}]. (Queue/polling triggers are not supported yet.)`);
+  handler: async (args, ctx) => {
+    if (!isTriggerComponentId(args.componentId)) {
+      throw new Error(`"${args.componentId}" is not a trigger we can add yet. Supported triggers: [${TRIGGER_COMPONENT_IDS.join(', ')}]. (Queue/polling triggers are not supported yet.)`);
+    }
+    const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string }> }).listManifests();
+    if (!manifests.find((m) => m.componentId === args.componentId)) {
+      throw new Error(`trigger component "${args.componentId}" is not registered in this deployment.`);
+    }
+    const id = uuidv7();
+    const data: Record<string, unknown> = { componentId: args.componentId };
+    if (args.componentId === WEBHOOK_TRIGGER_COMPONENT_ID) {
+      // svc-07-F5: default to requireSignature=true for Assist-created webhooks.
+      // The platform default (manual editor) is false, but LLM-built flows
+      // tend to ship with open webhook ingress unless the user explicitly opts
+      // out. Safer default: require a signed body. A caller that explicitly
+      // passes requireSignature:false gets an unsigned webhook as requested.
+      //
+      // SECURITY POSTURE NOTE (for security-engineer review):
+      // This differs from the platform-wide default (triggerSync.service.ts
+      // raw===true gate). Assist-created webhooks will require signature by
+      // default; manual editor will not. This is an intentional asymmetry.
+      // Users who explicitly pass requireSignature:false still get unsigned
+      // webhooks. Rotate / distribute the signing key via the Trigger settings
+      // panel after flow save/publish.
+      data.requireSignature = args.requireSignature ?? true;
+    }
+    if (args.componentId === SCHEDULE_TRIGGER_COMPONENT_ID) {
+      if (!args.schedule) {
+        throw new Error('Schedule triggers require a `schedule` object (at least { frequency }).');
       }
-      const manifests = (ctx.services.components as { listManifests: () => Array<{ componentId: string }> }).listManifests();
-      if (!manifests.find((m) => m.componentId === args.componentId)) {
-        throw new Error(`trigger component "${args.componentId}" is not registered in this deployment.`);
-      }
-      const id = uuidv7();
-      const data: Record<string, unknown> = { componentId: args.componentId };
-      if (args.componentId === WEBHOOK_TRIGGER_COMPONENT_ID) {
-        // svc-07-F5: default to requireSignature=true for Assist-created webhooks.
-        // The platform default (manual editor) is false, but LLM-built flows
-        // tend to ship with open webhook ingress unless the user explicitly opts
-        // out. Safer default: require a signed body. A caller that explicitly
-        // passes requireSignature:false gets an unsigned webhook as requested.
-        //
-        // SECURITY POSTURE NOTE (for security-engineer review):
-        // This differs from the platform-wide default (triggerSync.service.ts
-        // raw===true gate). Assist-created webhooks will require signature by
-        // default; manual editor will not. This is an intentional asymmetry.
-        // Users who explicitly pass requireSignature:false still get unsigned
-        // webhooks. Rotate / distribute the signing key via the Trigger settings
-        // panel after flow save/publish.
-        data.requireSignature = args.requireSignature ?? true;
-      }
-      if (args.componentId === SCHEDULE_TRIGGER_COMPONENT_ID) {
-        if (!args.schedule) {
-          throw new Error('Schedule triggers require a `schedule` object (at least { frequency }).');
-        }
-        // FLAT fields on node.data — these are the schedule component's declared
-        // inputs (frequency/interval/atTime/daysOfWeek/dayOfMonth/timezone/
-        // overlapPolicy/priorityTier), so they pass FlowGraphValidator.validateStructure.
-        // Do NOT write `mode`: it is not a declared input (would trip UNKNOWN_INPUT
-        // on save/publish), and TriggerSyncService defaults absent mode to 'structured'.
-        Object.assign(data, { ...args.schedule });
-      }
-      const node: FlowNode = {
-        id,
-        type: COMPONENT_NODE_TYPE,
-        position: args.position ?? { x: 80, y: 80 },
-        data,
-      };
-      ctx.workingFlowData!.nodes.push(node);
-      if (args.componentId === SCHEDULE_TRIGGER_COMPONENT_ID && args.schedule) {
-        const credentialsHint = NO_CRED_HINT + ' The flow must be PUBLISHED for the schedule to start firing; your org may enforce a minimum interval (15 min by default).';
-        return { vertexId: id, credentialsHint, scheduleEcho: formatScheduleEcho(args.schedule) };
-      }
-      const credentialsHint = TRIGGER_KIND_BY_COMPONENT_ID[args.componentId] === TriggerKindENUM.WEBHOOK ? WEBHOOK_HINT : NO_CRED_HINT;
-      return { vertexId: id, credentialsHint };
-    }),
+      // FLAT fields on node.data — these are the schedule component's declared
+      // inputs (frequency/interval/atTime/daysOfWeek/dayOfMonth/timezone/
+      // overlapPolicy/priorityTier), so they pass FlowGraphValidator.validateStructure.
+      // Do NOT write `mode`: it is not a declared input (would trip UNKNOWN_INPUT
+      // on save/publish), and TriggerSyncService defaults absent mode to 'structured'.
+      Object.assign(data, { ...args.schedule });
+    }
+    const node: FlowNode = {
+      id,
+      type: COMPONENT_NODE_TYPE,
+      position: args.position ?? { x: 80, y: 80 },
+      data,
+    };
+    ctx.workingFlowData!.nodes.push(node);
+    // Resolve AFTER the node is committed and via a non-throwing helper (same
+    // pattern as add_node/ASSIST-NOTES-1) so an auxiliary metadata-read failure
+    // can never turn a successful placement into a rejected call.
+    const aiSystemPromptNotes = await resolveComponentNotesSafely(ctx, args.componentId);
+    if (args.componentId === SCHEDULE_TRIGGER_COMPONENT_ID && args.schedule) {
+      const credentialsHint = NO_CRED_HINT + ' The flow must be PUBLISHED for the schedule to start firing; your org may enforce a minimum interval (15 min by default).';
+      return { vertexId: id, credentialsHint, scheduleEcho: formatScheduleEcho(args.schedule), aiSystemPromptNotes };
+    }
+    const credentialsHint = TRIGGER_KIND_BY_COMPONENT_ID[args.componentId] === TriggerKindENUM.WEBHOOK ? WEBHOOK_HINT : NO_CRED_HINT;
+    return { vertexId: id, credentialsHint, aiSystemPromptNotes };
+  },
 };

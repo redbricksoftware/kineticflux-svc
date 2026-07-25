@@ -3,6 +3,7 @@ import { AssistToolNameENUM, FlowNode, PermissionENUM, createDefaultDataMapperCo
 import { COMPONENT_NODE_TYPE } from '@kineticflux/shared-dto/components/component-node.dto';
 import { AssistToolDefinition } from '../types.js';
 import { deepScanForSecret } from './secret-pattern-detector.js';
+import { resolveComponentNotesSafely } from '../shared/resolve-component-notes.js';
 
 // Components whose node.data.config is a required structured object at flow-graph
 // STRUCTURE validation time. Adding one without a config yields an un-persistable
@@ -30,23 +31,6 @@ const Output = z.object({
   // must still succeed).
   aiSystemPromptNotes: z.string().nullable(),
 });
-
-interface ComponentAiMetadataLike {
-  resolveForComponent: (id: string) => Promise<{ aiSummary: string | null; aiSystemPromptNotes: string | null }>;
-}
-
-// Resolve a component's DB-merged aiSystemPromptNotes without ever throwing: the
-// notes are auxiliary to the mutation, so a metadata-read failure must degrade to
-// null, never reject a placement that already mutated the working graph.
-async function resolveNotesSafely(ctx: { services: { componentAiMetadata: unknown } }, componentId: string): Promise<string | null> {
-  try {
-    const svc = ctx.services.componentAiMetadata as ComponentAiMetadataLike;
-    const resolved = await svc.resolveForComponent(componentId);
-    return resolved.aiSystemPromptNotes;
-  } catch {
-    return null;
-  }
-}
 
 export const addNodeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
   name: AssistToolNameENUM.ADD_NODE,
@@ -87,7 +71,7 @@ export const addNodeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<ty
     // Resolve AFTER the node is committed and via a non-throwing helper so an
     // auxiliary metadata-read failure can never turn a successful placement into
     // a rejected call.
-    const aiSystemPromptNotes = await resolveNotesSafely(ctx, args.componentId);
+    const aiSystemPromptNotes = await resolveComponentNotesSafely(ctx, args.componentId);
     return { vertexId: id, aiSystemPromptNotes };
   },
 };
