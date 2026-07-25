@@ -581,28 +581,31 @@ describe('ConnectorInstanceService', () => {
         await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
       });
 
-      // CONNSAVE-SSRF: create no longer runs the DNS-resolving SSRF guard — that moved
+      // CONNSAVE-SSRF: create runs NO host guard at all. The DNS-resolving guard moved
       // to egress (resolveCredentialsEnvelope; see the dedicated describe near the end
-      // of this file). What still rejects a private host AT SAVE TIME is the DTO-layer
-      // @IsPublicHost on SftpCredentialsDTO.host — synchronous, literal-IP only.
-      describe('save-time host guard is the format DTO only (runtime guard moved to egress)', () => {
+      // of this file), and T8 removed shared-dto's synchronous `@IsPublicHost` from the
+      // credential DTOs, so literal private IPs are a save-time non-event too.
+      describe('save runs no host guard (enforcement moved to egress)', () => {
         beforeEach(() => {
           jest.clearAllMocks();
           assertPublicUrlAsync.mockResolvedValue(undefined); // default: public host
         });
 
-        it('rejects a LITERAL private-IP host at the DTO layer, without resolving DNS', async () => {
-          const { svc, instanceWrite } = build([], [buildSftpConnector()]);
+        it('persists a LITERAL private-IP host, without resolving DNS', async () => {
+          const { svc, instanceWrite, ssrfGuard } = build([], [buildSftpConnector()]);
           instanceWrite.findOne.mockResolvedValue(null);
+          const guardSpy = jest.spyOn(ssrfGuard, 'enforceSchemaRegisteredUrlSsrfGuard');
           const dto: CreateConnectorInstanceDTO = {
             connectorId: SFTP_CONNECTOR_ID,
             name: 'New SFTP',
             credsJson: { host: '10.0.0.1', username: 'svc', authMode: 'password', password: 'p' },
             environment: ConnectorEnvironmentENUM.PRODUCTION,
           };
-          await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { property: 'host', constraintKey: 'isPublicHost' });
-          // No DNS resolution happened — the save path never reaches the runtime guard.
+          await expect(svc.create(ORG_A, dto, ACTOR)).resolves.toBeDefined();
+          expect(callArg<ConnectorInstance>(instanceWrite.save).metadata).toMatchObject({ host: '10.0.0.1' });
+          // Neither layer ran: no DNS resolution, no SSRF guard.
           expect(assertPublicUrlAsync).not.toHaveBeenCalled();
+          expect(guardSpy).not.toHaveBeenCalled();
         });
 
         it('allows host when assertPublicUrlAsync resolves (public host)', async () => {
@@ -620,18 +623,19 @@ describe('ConnectorInstanceService', () => {
       });
 
       // R-1.4 (svc arm): Postgres/MySQL/MSSQL open a raw TCP socket to the
-      // user-supplied host. Post-CONNSAVE-SSRF the save-time rejection comes from
-      // the DTO-layer @IsPublicHost on PostgresCredentialsDTO.host (literal IPs);
-      // the DNS-resolving guard runs at egress.
-      describe('SQL connector save-time host guard is the format DTO only', () => {
+      // user-supplied host. Post-CONNSAVE-SSRF nothing rejects that host at save
+      // time — neither the DNS-resolving guard (moved to egress) nor a DTO
+      // decorator (`@IsPublicHost` removed from the SQL credential DTOs in T8).
+      describe('SQL connector save runs no host guard', () => {
         beforeEach(() => {
           jest.clearAllMocks();
           assertPublicUrlAsync.mockResolvedValue(undefined);
         });
 
-        it('rejects a LITERAL private-IP Postgres host at the DTO layer, without resolving DNS', async () => {
-          const { svc, instanceWrite } = build([], [buildPostgresConnector()]);
+        it('persists a LITERAL private-IP Postgres host, without resolving DNS', async () => {
+          const { svc, instanceWrite, ssrfGuard } = build([], [buildPostgresConnector()]);
           instanceWrite.findOne.mockResolvedValue(null);
+          const guardSpy = jest.spyOn(ssrfGuard, 'enforceSchemaRegisteredUrlSsrfGuard');
           const dto: CreateConnectorInstanceDTO = {
             connectorId: POSTGRES_CONNECTOR_ID,
             name: 'New Postgres',
@@ -640,8 +644,10 @@ describe('ConnectorInstanceService', () => {
             credsJson: { host: '10.0.0.1', port: '5432', database: 'app', username: 'svc', password: 'p', ssl: 'require' },
             environment: ConnectorEnvironmentENUM.PRODUCTION,
           };
-          await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { property: 'host', constraintKey: 'isPublicHost' });
+          await expect(svc.create(ORG_A, dto, ACTOR)).resolves.toBeDefined();
+          expect(callArg<ConnectorInstance>(instanceWrite.save).metadata).toMatchObject({ host: '10.0.0.1' });
           expect(assertPublicUrlAsync).not.toHaveBeenCalled();
+          expect(guardSpy).not.toHaveBeenCalled();
         });
 
         it('allows a public Postgres host when assertPublicUrlAsync resolves', async () => {
@@ -1460,19 +1466,17 @@ describe('ConnectorInstanceService', () => {
           await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { tokenUrl: 'http://insecure.example.com' } }, ACTOR), { property: 'tokenUrl', constraintKey: 'isPublicUrl' });
         });
 
-        // CONNSAVE-SSRF: the fast-path patch no longer runs the DNS-resolving SSRF
-        // guard. Two layers remain, and this describe pins the boundary between them:
-        // @IsPublicHost (DTO, synchronous, literal IPs only) still blocks; a DNS name
-        // that merely RESOLVES privately now saves and is caught at egress.
-        describe('SFTP host guard on fast-path patch (format DTO only)', () => {
+        // CONNSAVE-SSRF: the fast-path patch runs no host guard at all — the
+        // DNS-resolving guard moved to egress and T8 removed the DTO-layer
+        // `@IsPublicHost`. Both a privately-RESOLVING DNS name and a literal
+        // private IP now persist; egress rejects them at resolve time.
+        describe('SFTP fast-path patch runs no host guard', () => {
           beforeEach(() => {
             jest.clearAllMocks();
             assertPublicUrlAsync.mockResolvedValue(undefined);
           });
 
           it('SFTP PATCH with a hostname that only RESOLVES privately now persists (guard moved to egress)', async () => {
-            // @IsPublicHost cannot resolve DNS, so a DNS name is exactly the case only
-            // the removed runtime guard could ever have caught.
             assertPublicUrlAsync.mockRejectedValue(new Error('host not allowed'));
             const sftpInstance = {
               ...buildInstance({ connectorId: SFTP_CONNECTOR_ID }),
@@ -1486,20 +1490,20 @@ describe('ConnectorInstanceService', () => {
             expect((saved.metadata as Record<string, unknown>).host).toBe('internal-rebind.example.com');
           });
 
-          it('SFTP PATCH with a LITERAL private IP is still rejected by the DTO @IsPublicHost', async () => {
+          it('SFTP PATCH with a LITERAL private IP now persists (T8 removed the DTO @IsPublicHost)', async () => {
             const sftpInstance = {
               ...buildInstance({ connectorId: SFTP_CONNECTOR_ID }),
               authType: ConnectorAuthTypeENUM.SFTP,
               metadata: { host: 'sftp.example.com', port: 22, username: 'svc_user', authMode: 'password' },
               secretRefId: SECRET_REF_ID,
             };
-            const { svc, secretRefService } = build([sftpInstance], [buildSftpConnector()]);
-            await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { host: '10.0.0.5' } }, ACTOR), {
-              messagePattern: /Invalid credsJsonPatch/i,
-              property: 'host',
-              constraintKey: 'isPublicHost',
-            });
-            // Rejection lands before vault — fast-path never reaches resolve/create.
+            const { svc, instanceWrite, secretRefService, ssrfGuard } = build([sftpInstance], [buildSftpConnector()]);
+            const guardSpy = jest.spyOn(ssrfGuard, 'enforceSchemaRegisteredUrlSsrfGuard');
+            await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { host: '10.0.0.5' } }, ACTOR);
+            const saved = callArg<ConnectorInstance>(instanceWrite.save);
+            expect((saved.metadata as Record<string, unknown>).host).toBe('10.0.0.5');
+            expect(guardSpy).not.toHaveBeenCalled();
+            // Non-secret patch stays on the fast path — vault is untouched either way.
             expect(secretRefService.resolve).not.toHaveBeenCalled();
             expect(secretRefService.create).not.toHaveBeenCalled();
           });
@@ -3875,11 +3879,11 @@ describe('SSRF guarded on every surface for URL/host vendors (Task 1.1)', () => 
 // (testInstance / previewTest, covered above). These tests pin the REMOVAL: the
 // guard must not run on the save path, and a private-resolving host must land.
 //
-// NOTE on literal private IPs: shared-dto's `@IsPublicHost` DTO decorator
-// (sftp/smtp/mysql/mssql/postgres host fields) still rejects a LITERAL private IP
-// synchronously at the format-DTO layer. That is a SHAPE rule, deliberately
-// untouched here — so these tests use DNS NAMES whose *resolution* is private,
-// which is exactly what only the removed runtime guard could ever have caught.
+// NOTE on literal private IPs: shared-dto's `@IsPublicHost` DTO decorator used to
+// reject them synchronously on the sftp/smtp/mysql/mssql/postgres/rabbitmq/redis
+// host fields. T8 removed it (the validator is gone from shared-dto entirely), so
+// literal IPs and privately-RESOLVING DNS names now behave identically at save:
+// both persist, and both are rejected at egress in a deployed env.
 describe('CONNSAVE-SSRF: save-time SSRF guard removed', () => {
   beforeEach(() => {
     assertPublicUrlAsync.mockReset();
@@ -3926,9 +3930,9 @@ describe('CONNSAVE-SSRF: save-time SSRF guard removed', () => {
     expect(hostSpy).not.toHaveBeenCalled();
   });
 
-  // Site #6 — the Redis postValidate hook. redis-streams opts out of the format
-  // DTO (`formatDto: null`), so there is no @IsPublicHost backstop: a LITERAL
-  // private IP is the honest fixture here and must now persist.
+  // Site #6 — the Redis postValidate hook. A LITERAL private IP is the honest
+  // fixture: redis-streams opts out of the format DTO entirely (`formatDto: null`),
+  // and post-T8 no other vendor has a save-time host guard either.
   it('create persists a literal private-IP Redis host (no format-DTO backstop on this vendor)', async () => {
     const connector = buildConnector({
       connectorId: '0d0d0d0d-redi-redi-redi-0d0d0d0d0d0d',
@@ -3997,20 +4001,25 @@ describe('CONNSAVE-SSRF: save-time SSRF guard removed', () => {
 
   // D1: removing the SSRF gate must NOT loosen shape validation. The format-DTO
   // 400 (`Invalid credentials for '<vendor>'`) and the schema gate both stand.
-  it('format-DTO shape errors STILL block save (literal private IP trips @IsPublicHost, not the SSRF guard)', async () => {
-    const { svc, instanceWrite } = build([], [buildSftpConnector()]);
+  // The host field kept its FORMAT rule (@Matches — a hostname charset check) after
+  // T8 removed the publicness rule, so this still proves the format-DTO layer is
+  // intact and that only the SSRF concern was withdrawn from save.
+  it('format-DTO shape errors STILL block save (malformed host trips @Matches, not the SSRF guard)', async () => {
+    const { svc, instanceWrite, ssrfGuard } = build([], [buildSftpConnector()]);
     instanceWrite.findOne.mockResolvedValue(null);
+    const guardSpy = jest.spyOn(ssrfGuard, 'enforceSchemaRegisteredUrlSsrfGuard');
     const dto: CreateConnectorInstanceDTO = {
       connectorId: SFTP_CONNECTOR_ID,
-      name: 'Literal private SFTP',
-      credsJson: { host: '10.0.0.1', username: 'svc', authMode: 'password', password: 'p' },
+      name: 'Malformed host SFTP',
+      credsJson: { host: 'sftp server.example.com', username: 'svc', authMode: 'password', password: 'p' },
       environment: ConnectorEnvironmentENUM.PRODUCTION,
     };
     await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), {
       messagePattern: /Invalid credentials for 'sftp'/,
       property: 'host',
-      constraintKey: 'isPublicHost',
+      constraintKey: 'matches',
     });
+    expect(guardSpy).not.toHaveBeenCalled();
   });
 
   it('schema shape errors STILL block save (unknown field)', async () => {

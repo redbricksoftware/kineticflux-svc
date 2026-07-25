@@ -852,14 +852,13 @@ describe('Wave-1 credential-contract gate (e2e)', () => {
   // ---------------------------------------------------------------------------
   // CONNSAVE-SSRF — save never blocks on SSRF; egress enforces the host guard
   //
-  // redis-streams is chosen deliberately: its ValidationEntry opts out of the
-  // format-DTO backstop (`formatDto: null`, redis.credentials.ts — SVC-QUAL-005),
-  // unlike sftp/smtp/mysql/mssql/postgres, whose shared-dto `@IsPublicHost`
-  // decorator still rejects a literal private IP at save time (CONNSAVE-SSRF
-  // Task-3 finding — that decorator is out of campaign scope). redis-streams
-  // therefore genuinely proves D1 end-to-end: a literal private IP persists at
-  // save, and the SSRF guard fires only at egress
-  // (resolveCredentialsEnvelope → CredentialSsrfGuardService).
+  // redis-streams: its ValidationEntry opts out of the format-DTO backstop
+  // (`formatDto: null`, redis.credentials.ts — SVC-QUAL-005). It was the only
+  // vendor that could prove D1 with a literal private IP while shared-dto's
+  // `@IsPublicHost` still guarded the other host fields; T8 removed that
+  // decorator, so every host-bearing vendor now behaves this way. The assertion
+  // stands unchanged: a literal private IP persists at save, and the SSRF guard
+  // fires only at egress (resolveCredentialsEnvelope → CredentialSsrfGuardService).
   // ---------------------------------------------------------------------------
   describe('CONNSAVE-SSRF: save never blocks on SSRF; egress enforces (redis-streams)', () => {
     let instanceId: string;
