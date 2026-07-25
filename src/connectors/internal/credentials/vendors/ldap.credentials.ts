@@ -14,8 +14,9 @@ import { requireFieldFromMerged } from '../helpers.js';
  * bindPassword comes from Vault (type=password).
  *
  * NOTE: The cloud runner targets PUBLICLY-REACHABLE LDAPS endpoints.
- * The SSRF guard in assertPublicHost (runner-side) and
- * enforceSchemaRegisteredUrlSsrfGuard (svc-side) blocks private hosts.
+ * The SSRF guard in assertPublicHost (runner-side) and the svc-side guard at
+ * egress (resolveCredentialsEnvelope → CredentialSsrfGuardService; CONNSAVE-SSRF)
+ * block private hosts.
  *
  * Resolved envelope:
  * `{ authType: 'LDAP_BIND', creds: { url, bindDN, bindPassword } }`.

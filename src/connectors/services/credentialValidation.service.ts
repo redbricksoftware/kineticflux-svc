@@ -61,7 +61,6 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { ConnectorRegistryService } from './connectorRegistry.service.js';
 import { GoogleOauthService } from './googleOauth.service.js';
-import { CredentialSsrfGuardService } from './credentialSsrfGuard.service.js';
 import { MarketoTokenService } from './marketoToken.service.js';
 import { PaypalTokenService } from './paypalToken.service.js';
 import { SfmcTokenService } from './sfmcToken.service.js';
@@ -155,7 +154,8 @@ const GENERIC_VALIDATION_ENTRIES: ValidationEntry[] = [
     // The DTO declares ssl as @IsBoolean() but the kafka schema declares ssl as a
     // `select` field, and validateCredsViaSchema requires select values to be strings —
     // the DTO can never pass on the schema path when ssl is present. brokers/host safety
-    // is covered by enforceSchemaRegisteredUrlSsrfGuard (case 'kafka') on create AND patch.
+    // is covered by the SSRF guard at egress (resolveCredentialsEnvelope →
+    // CredentialSsrfGuardService; CONNSAVE-SSRF).
     formatDto: null,
   },
   { authType: ConnectorAuthTypeENUM.AIRTABLE_PAT, dtoClass: AirtablePatCredentialsDTO, label: 'Airtable' },
@@ -200,8 +200,8 @@ const GENERIC_VALIDATION_ENTRIES: ValidationEntry[] = [
     // MongoDB credential — connectionString (Vault, password-typed) + optional database (metadata).
     // Validates the shape via MongoDbConnectionStringCredentialsDTO.
     // NOTE: `mongodb` is schema-registered, so this switch-case is UNREACHABLE for it
-    // (the schema path early-returns above). The connectionString SSRF guard now lives in
-    // enforceSchemaRegisteredUrlSsrfGuard (case 'mongodb', DNS-resolving) + the runner's
+    // (the schema path early-returns above). The connectionString SSRF guard runs at egress
+    // (resolveCredentialsEnvelope → CredentialSsrfGuardService; CONNSAVE-SSRF) + the runner's
     // makeMongoClient. See docs/security-audit/2026-05-31-connector-ssrf-completeness-findings.md.
     authType: ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING,
     dtoClass: MongoDbConnectionStringCredentialsDTO,
@@ -210,10 +210,10 @@ const GENERIC_VALIDATION_ENTRIES: ValidationEntry[] = [
   {
     // WooCommerce credential — storeUrl (metadata, text-typed) + consumerKey (Vault) + consumerSecret (Vault).
     // Validates the shape via WoocommerceApiKeyCredentialsDTO.
-    // SSRF on storeUrl is enforced on the schema-registered path above
-    // (enforceSchemaRegisteredUrlSsrfGuard, case 'woocommerce') — woocommerce
-    // has a registered schema, so this non-schema fallthrough arm is a
-    // belt-and-braces shape check. (S7 resolved — Task 1.1.)
+    // SSRF on storeUrl runs at egress (resolveCredentialsEnvelope →
+    // CredentialSsrfGuardService; CONNSAVE-SSRF) — woocommerce has a registered
+    // schema, so this non-schema fallthrough arm is a belt-and-braces shape
+    // check. (S7 resolved — Task 1.1.)
     // Audit ref: 2026-05-29-runner-connectors-security.md [CRITICAL]
     authType: ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY,
     dtoClass: WoocommerceApiKeyCredentialsDTO,
@@ -275,7 +275,6 @@ export const FORMAT_DTO_BY_AUTH_TYPE = REGISTRY.formatDtoByAuthType;
 export class CredentialValidationService {
   constructor(
     private readonly connectorRegistry: ConnectorRegistryService,
-    private readonly ssrfGuard: CredentialSsrfGuardService,
     private readonly googleOauth: GoogleOauthService,
     private readonly marketoToken: MarketoTokenService,
     private readonly paypalToken: PaypalTokenService,
@@ -288,7 +287,6 @@ export class CredentialValidationService {
   /** Collaborators handed to a table entry's postValidate/validate hook. */
   private get validationDeps(): ValidationDeps {
     return {
-      ssrfGuard: this.ssrfGuard,
       marketoToken: this.marketoToken,
       paypalToken: this.paypalToken,
       sfmcToken: this.sfmcToken,
@@ -321,10 +319,6 @@ export class CredentialValidationService {
     const registeredSchema = this.connectorRegistry.tryGetSchema(connector.vendor);
     if (registeredSchema) {
       this.validateCredsViaSchema(registeredSchema, connector.vendor, credsJson);
-      // G7: SSRF guard for schema-registered connectors that accept user-supplied
-      // base URLs or hostnames. Runs after shape validation so format errors
-      // surface first. Uses DNS-resolving assertPublicUrlAsync (every env). Sec G7.
-      await this.ssrfGuard.enforceSchemaRegisteredUrlSsrfGuard(connector.vendor, credsJson);
       // Field-FORMAT validation (@Matches / @IsPublicUrl) using the authType's DTO.
       // Tolerant options: validateCredsViaSchema already owns presence/required/unknown-field
       // and requiredWhen; this layer adds FORMAT on present, declared fields only.
@@ -389,9 +383,11 @@ export class CredentialValidationService {
    *      decorators (`@Matches`, `@IsUrl`, `@Length`, etc.). `skipMissingProperties`
    *      keeps a partial patch from failing on absent required fields — only
    *      the keys actually present in the patch are validated.
-   *   4. For SFTP, when the patch contains `host`, re-apply the production
-   *      SSRF blocklist guard so a fast-path edit can't sneak a private IP
-   *      past the same gate `create` enforces.
+   *
+   * Address CLASS (private/loopback/metadata) is deliberately NOT checked here:
+   * the SSRF guard runs at egress (resolveCredentialsEnvelope →
+   * CredentialSsrfGuardService; CONNSAVE-SSRF), so a patch that repoints a host
+   * saves fine and is blocked when the connection is actually made.
    *
    * Caller has already ensured `patchTouchesSecretsOrDiscriminator === false`,
    * so the patch contains only metadata-classified non-discriminator fields by
@@ -450,19 +446,6 @@ export class CredentialValidationService {
         });
       }
     }
-
-    // SSRF guard on a fast-path metadata edit. A patch to a URL/host field
-    // (e.g. elasticsearch.baseUrl, woocommerce.storeUrl, sftp.host) must re-run
-    // the SAME DNS-resolving guard that `create` / the rotate path enforces —
-    // the class-validator DTO above only checks hostname FORMAT, not address
-    // class, so without this a fast-patch could repoint a saved connection at a
-    // private IP and slip past the create-time gate.
-    //
-    // Routes through the SINGLE central, schema-driven dispatcher rather than a
-    // per-vendor `if`-ladder (which silently drifted from the create-path switch
-    // every time a vendor was added). It no-ops on any vendor/field not present
-    // in the patch, so passing the partial patch is safe. (Task 1.1 PATTERN-SSRF)
-    await this.ssrfGuard.enforceSchemaRegisteredUrlSsrfGuard(connector.vendor, patch);
   }
 
   /**

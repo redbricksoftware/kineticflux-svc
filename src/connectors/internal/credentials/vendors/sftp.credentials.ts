@@ -86,17 +86,5 @@ export const sftpValidationEntries: ValidationEntry[] = [
     authType: ConnectorAuthTypeENUM.SFTP,
     dtoClass: SftpCredentialsDTO,
     label: 'SFTP',
-    postValidate: async (dto, ctx) => {
-      const instance = dto as SftpCredentialsDTO;
-      // SSRF guard: reject hosts that resolve to loopback / RFC-1918 /
-      // link-local / metadata ranges so a flow author with
-      // CONNECTOR_INSTANCE_CREATE can't direct the runner to probe internal
-      // services. enforceSftpHostSsrfGuard is DNS-resolving and runs in EVERY
-      // env (the prod-only string-match gate + its DNS-rebinding hole were
-      // removed — Task 1.1 / sec G6). The thrown shape is shared with the
-      // fast-path credsJsonPatch validator so an edit touching `host` alone
-      // (without the full credsJson rotate) re-applies the same gate.
-      await ctx.deps.ssrfGuard.enforceSftpHostSsrfGuard(instance.host);
-    },
   },
 ];

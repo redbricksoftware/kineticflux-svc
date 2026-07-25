@@ -10,8 +10,8 @@ import type { MaterialiserEntry } from '../context.js';
  * storeUrl comes from instance.metadata (text-typed, non-secret).
  * consumerKey and consumerSecret come from Vault (both password-typed).
  *
- * SSRF on storeUrl is enforced at svc validate time via
- * enforceSchemaRegisteredUrlSsrfGuard (case 'woocommerce'), every env. (S7 resolved.)
+ * SSRF on storeUrl: the guard runs at egress (resolveCredentialsEnvelope →
+ * CredentialSsrfGuardService; CONNSAVE-SSRF). (S7 resolved.)
  *
  * Audit ref: 2026-05-29-runner-connectors-security.md [CRITICAL]
  */
@@ -28,8 +28,8 @@ export interface ResolvedWoocommerceCredentials {
  * password-typed fields (→ Vault JSON `{ consumerKey, consumerSecret }`),
  * and `storeUrl` as a text-typed field (→ instance.metadata).
  *
- * storeUrl SSRF is enforced at svc validate time
- * (enforceSchemaRegisteredUrlSsrfGuard, case 'woocommerce', every env). (S7 resolved.)
+ * storeUrl SSRF: the guard runs at egress (resolveCredentialsEnvelope →
+ * CredentialSsrfGuardService; CONNSAVE-SSRF). (S7 resolved.)
  *
  * Audit ref: 2026-05-29-runner-connectors-security.md [CRITICAL]
  */

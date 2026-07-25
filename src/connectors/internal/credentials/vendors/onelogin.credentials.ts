@@ -33,8 +33,9 @@ export interface ResolvedOneloginOAuth2Credentials {
  * Authorization: Basic base64("{clientId}:{clientSecret}")
  *
  * SSRF guard: OneloginTokenService.mintToken validates the subdomain regex
- * before constructing any URL (defense-in-depth alongside the svc
- * enforceSchemaRegisteredUrlSsrfGuard case for 'onelogin').
+ * before constructing any URL (defense-in-depth alongside the svc guard, which
+ * runs at egress — resolveCredentialsEnvelope → CredentialSsrfGuardService;
+ * CONNSAVE-SSRF).
  */
 async function materialiseOneloginOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>, deps: MaterialiserDeps): Promise<ResolvedOneloginOAuth2Credentials> {
   // subdomain and clientId are non-secret → instance.metadata

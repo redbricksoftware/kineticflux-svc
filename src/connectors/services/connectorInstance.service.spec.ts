@@ -426,7 +426,7 @@ function build(instances: ConnectorInstance[] = [buildInstance()], connectors: C
   // connectorRegistry and the same token-service stubs so credential-shape
   // validation (delegated to by create/update/test) behaves identically to
   // when this logic lived inline on ConnectorInstanceService (svc-qual-003 T11).
-  const credentialValidation = new CredentialValidationService(connectorRegistry, ssrfGuard, googleOauth, marketoToken, paypalToken, sfmcToken, paylocityToken, cventToken, coupaToken);
+  const credentialValidation = new CredentialValidationService(connectorRegistry, googleOauth, marketoToken, paypalToken, sfmcToken, paylocityToken, cventToken, coupaToken);
 
   const svc = new ConnectorInstanceService(instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, connectorRegistry, ssrfGuard, credentialValidation, dataSource);
   return { svc, instanceRead, instanceWrite, connectorRead, usageRead, events, secretRefService, googleOauth, connectorRegistry, dataSource, ssrfGuard, credentialValidation };
@@ -581,16 +581,17 @@ describe('ConnectorInstanceService', () => {
         await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
       });
 
-      // SSRF guard (DNS-resolving, every env — sec G6): when assertPublicUrlAsync
-      // rejects, the create path must throw BadRequestException.
-      describe('SSRF host guard (DNS-resolving, every env)', () => {
+      // CONNSAVE-SSRF: create no longer runs the DNS-resolving SSRF guard — that moved
+      // to egress (resolveCredentialsEnvelope; see the dedicated describe near the end
+      // of this file). What still rejects a private host AT SAVE TIME is the DTO-layer
+      // @IsPublicHost on SftpCredentialsDTO.host — synchronous, literal-IP only.
+      describe('save-time host guard is the format DTO only (runtime guard moved to egress)', () => {
         beforeEach(() => {
           jest.clearAllMocks();
           assertPublicUrlAsync.mockResolvedValue(undefined); // default: public host
         });
 
-        it('rejects host when assertPublicUrlAsync throws (private IP)', async () => {
-          assertPublicUrlAsync.mockRejectedValueOnce(new Error('host not allowed'));
+        it('rejects a LITERAL private-IP host at the DTO layer, without resolving DNS', async () => {
           const { svc, instanceWrite } = build([], [buildSftpConnector()]);
           instanceWrite.findOne.mockResolvedValue(null);
           const dto: CreateConnectorInstanceDTO = {
@@ -599,7 +600,9 @@ describe('ConnectorInstanceService', () => {
             credsJson: { host: '10.0.0.1', username: 'svc', authMode: 'password', password: 'p' },
             environment: ConnectorEnvironmentENUM.PRODUCTION,
           };
-          await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+          await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { property: 'host', constraintKey: 'isPublicHost' });
+          // No DNS resolution happened — the save path never reaches the runtime guard.
+          expect(assertPublicUrlAsync).not.toHaveBeenCalled();
         });
 
         it('allows host when assertPublicUrlAsync resolves (public host)', async () => {
@@ -617,16 +620,16 @@ describe('ConnectorInstanceService', () => {
       });
 
       // R-1.4 (svc arm): Postgres/MySQL/MSSQL open a raw TCP socket to the
-      // user-supplied host, so the validate-arm applies the DNS-resolving
-      // SSRF guard (sec G6).
-      describe('SQL connector host SSRF guard (DNS-resolving, every env)', () => {
+      // user-supplied host. Post-CONNSAVE-SSRF the save-time rejection comes from
+      // the DTO-layer @IsPublicHost on PostgresCredentialsDTO.host (literal IPs);
+      // the DNS-resolving guard runs at egress.
+      describe('SQL connector save-time host guard is the format DTO only', () => {
         beforeEach(() => {
           jest.clearAllMocks();
           assertPublicUrlAsync.mockResolvedValue(undefined);
         });
 
-        it('rejects Postgres host when assertPublicUrlAsync throws (private IP)', async () => {
-          assertPublicUrlAsync.mockRejectedValueOnce(new Error('host not allowed'));
+        it('rejects a LITERAL private-IP Postgres host at the DTO layer, without resolving DNS', async () => {
           const { svc, instanceWrite } = build([], [buildPostgresConnector()]);
           instanceWrite.findOne.mockResolvedValue(null);
           const dto: CreateConnectorInstanceDTO = {
@@ -637,7 +640,8 @@ describe('ConnectorInstanceService', () => {
             credsJson: { host: '10.0.0.1', port: '5432', database: 'app', username: 'svc', password: 'p', ssl: 'require' },
             environment: ConnectorEnvironmentENUM.PRODUCTION,
           };
-          await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+          await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { property: 'host', constraintKey: 'isPublicHost' });
+          expect(assertPublicUrlAsync).not.toHaveBeenCalled();
         });
 
         it('allows a public Postgres host when assertPublicUrlAsync resolves', async () => {
@@ -1456,23 +1460,33 @@ describe('ConnectorInstanceService', () => {
           await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { tokenUrl: 'http://insecure.example.com' } }, ACTOR), { property: 'tokenUrl', constraintKey: 'isPublicUrl' });
         });
 
-        // SFTP fast-path SSRF guard (DNS-resolving, every env — sec G6)
-        describe('SFTP host SSRF guard on fast-path patch (DNS-resolving)', () => {
+        // CONNSAVE-SSRF: the fast-path patch no longer runs the DNS-resolving SSRF
+        // guard. Two layers remain, and this describe pins the boundary between them:
+        // @IsPublicHost (DTO, synchronous, literal IPs only) still blocks; a DNS name
+        // that merely RESOLVES privately now saves and is caught at egress.
+        describe('SFTP host guard on fast-path patch (format DTO only)', () => {
           beforeEach(() => {
             jest.clearAllMocks();
             assertPublicUrlAsync.mockResolvedValue(undefined);
           });
 
-          it('SFTP PATCH with a hostname that resolves privately is rejected when assertPublicUrlAsync throws (SSRF constraint)', async () => {
-            // DTO-SEC-005 (shared-dto): SftpCredentialsDTO.host now carries
-            // @IsPublicHost(), which synchronously rejects LITERAL private
-            // IPs at the class-validator gate above — a literal '10.0.0.5'
-            // would now be caught there instead of ever reaching this
-            // runtime mock, testing the wrong layer. A DNS name (which
-            // @IsPublicHost cannot resolve) is what actually exercises the
-            // async, DNS-resolving runtime gate this test targets — the two
-            // layers are deliberately complementary, not redundant.
-            assertPublicUrlAsync.mockRejectedValueOnce(new Error('host not allowed'));
+          it('SFTP PATCH with a hostname that only RESOLVES privately now persists (guard moved to egress)', async () => {
+            // @IsPublicHost cannot resolve DNS, so a DNS name is exactly the case only
+            // the removed runtime guard could ever have caught.
+            assertPublicUrlAsync.mockRejectedValue(new Error('host not allowed'));
+            const sftpInstance = {
+              ...buildInstance({ connectorId: SFTP_CONNECTOR_ID }),
+              authType: ConnectorAuthTypeENUM.SFTP,
+              metadata: { host: 'sftp.example.com', port: 22, username: 'svc_user', authMode: 'password' },
+              secretRefId: SECRET_REF_ID,
+            };
+            const { svc, instanceWrite } = build([sftpInstance], [buildSftpConnector()]);
+            await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { host: 'internal-rebind.example.com' } }, ACTOR);
+            const saved = callArg<ConnectorInstance>(instanceWrite.save);
+            expect((saved.metadata as Record<string, unknown>).host).toBe('internal-rebind.example.com');
+          });
+
+          it('SFTP PATCH with a LITERAL private IP is still rejected by the DTO @IsPublicHost', async () => {
             const sftpInstance = {
               ...buildInstance({ connectorId: SFTP_CONNECTOR_ID }),
               authType: ConnectorAuthTypeENUM.SFTP,
@@ -1480,13 +1494,12 @@ describe('ConnectorInstanceService', () => {
               secretRefId: SECRET_REF_ID,
             };
             const { svc, secretRefService } = build([sftpInstance], [buildSftpConnector()]);
-            await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { host: 'internal-rebind.example.com' } }, ACTOR), {
-              messagePattern: /host not allowed \(resolves to private\/loopback\/metadata address\)/i,
+            await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { host: '10.0.0.5' } }, ACTOR), {
+              messagePattern: /Invalid credsJsonPatch/i,
               property: 'host',
-              constraintKey: 'ssrf',
+              constraintKey: 'isPublicHost',
             });
-            // SSRF gate fires before vault even though it lives after the
-            // class-validator block — fast-path never reaches resolve/create.
+            // Rejection lands before vault — fast-path never reaches resolve/create.
             expect(secretRefService.resolve).not.toHaveBeenCalled();
             expect(secretRefService.create).not.toHaveBeenCalled();
           });
@@ -3533,12 +3546,20 @@ describe('credential host parsers', () => {
   });
 });
 
-// ─── svc-side SSRF gate for schema-registered host / URL / connection-string vendors ──
-// These vendors take the schema-registered validation path and previously reached the
-// runner with an unguarded user-supplied host/URL. The guard lives in
-// enforceSchemaRegisteredUrlSsrfGuard; assertPublicUrlAsync is the DNS-resolving check
-// (mocked here to simulate a private/metadata resolution).
-describe('schema-registered host/URL SSRF guards (svc validate gate)', () => {
+// ─── SSRF dispatcher for schema-registered host / URL / connection-string vendors ──
+// These vendors reach the runner with a user-supplied host/URL. The dispatcher is
+// `enforceSchemaRegisteredUrlSsrfGuard`; assertPublicUrlAsync is the DNS-resolving
+// check (mocked here to simulate a private/metadata resolution).
+//
+// CONNSAVE-SSRF: this block used to drive the dispatcher through `svc.create()`,
+// because create was where it ran. Save no longer runs it — the dispatcher now runs
+// at EGRESS (resolveCredentialsEnvelope → guardEgress, covered in
+// connectorInstanceInternal.service.spec.ts) and on the two probe surfaces. The
+// per-vendor host-EXTRACTION coverage below (mongodb connection strings and their
+// bypass shapes, SRV resolution, kafka broker lists, subdomain-built hosts) is
+// unchanged and independent of the entry point, so each test now calls the
+// dispatcher directly with the same vendor + creds the save path would have handed it.
+describe('schema-registered host/URL SSRF dispatcher (egress gate)', () => {
   beforeEach(() => {
     assertPublicUrlAsync.mockReset();
     // enforceUrlSsrfGuard uses assertPublicUrlSync in non-production. Reset both.
@@ -3549,45 +3570,22 @@ describe('schema-registered host/URL SSRF guards (svc validate gate)', () => {
     mockResolveSrv.mockResolvedValue([]);
   });
 
+  /** The dispatcher under test, wired exactly as the egress path wires it. */
+  function guard() {
+    return build([], []).ssrfGuard;
+  }
+
   it('rejects a mongodb connectionString whose host resolves to a private/metadata address', async () => {
     assertPublicUrlAsync.mockRejectedValue(new Error('blocked'));
     assertPublicUrlSync.mockImplementation(() => {
       throw new Error('host not allowed');
     });
-    const connector = buildConnector({
-      connectorId: '0a0a0a0a-m0ng-m0ng-m0ng-0a0a0a0a0a0a',
-      vendor: 'mongodb',
-      authType: ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING,
-      allowedAuthTypes: [ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING],
-    });
-    const { svc, instanceWrite } = build([], [connector]);
-    instanceWrite.findOne.mockResolvedValue(null);
-    const dto: CreateConnectorInstanceDTO = {
-      connectorId: connector.connectorId,
-      name: 'Mongo',
-      credsJson: { connectionString: 'mongodb://169.254.169.254:27017/app' },
-      environment: ConnectorEnvironmentENUM.PRODUCTION,
-    };
-    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('mongodb', { connectionString: 'mongodb://169.254.169.254:27017/app' })).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('rejects an unparseable mongodb connectionString (fails closed, never reaches the runner)', async () => {
     assertPublicUrlAsync.mockResolvedValue(undefined);
-    const connector = buildConnector({
-      connectorId: '0b0b0b0b-m0ng-m0ng-m0ng-0b0b0b0b0b0b',
-      vendor: 'mongodb',
-      authType: ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING,
-      allowedAuthTypes: [ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING],
-    });
-    const { svc, instanceWrite } = build([], [connector]);
-    instanceWrite.findOne.mockResolvedValue(null);
-    const dto: CreateConnectorInstanceDTO = {
-      connectorId: connector.connectorId,
-      name: 'Mongo',
-      credsJson: { connectionString: 'http://evil.example.com/' },
-      environment: ConnectorEnvironmentENUM.PRODUCTION,
-    };
-    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('mongodb', { connectionString: 'http://evil.example.com/' })).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('guards EVERY kafka broker — a private host later in the list is still rejected', async () => {
@@ -3597,21 +3595,7 @@ describe('schema-registered host/URL SSRF guards (svc validate gate)', () => {
     assertPublicUrlSync.mockImplementation((url: string) => {
       if (url.includes('10.0.0.5')) throw new Error('host not allowed');
     });
-    const connector = buildConnector({
-      connectorId: '0c0c0c0c-kafk-kafk-kafk-0c0c0c0c0c0c',
-      vendor: 'kafka',
-      authType: ConnectorAuthTypeENUM.KAFKA_SASL,
-      allowedAuthTypes: [ConnectorAuthTypeENUM.KAFKA_SASL],
-    });
-    const { svc, instanceWrite } = build([], [connector]);
-    instanceWrite.findOne.mockResolvedValue(null);
-    const dto: CreateConnectorInstanceDTO = {
-      connectorId: connector.connectorId,
-      name: 'Kafka',
-      credsJson: { brokers: 'public.example.com:9092,10.0.0.5:9092', saslMechanism: 'PLAIN', username: 'u', password: 'p' },
-      environment: ConnectorEnvironmentENUM.PRODUCTION,
-    };
-    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('kafka', { brokers: 'public.example.com:9092,10.0.0.5:9092', saslMechanism: 'PLAIN', username: 'u', password: 'p' })).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('rejects a redis-streams private host (bare-host case)', async () => {
@@ -3619,21 +3603,7 @@ describe('schema-registered host/URL SSRF guards (svc validate gate)', () => {
     assertPublicUrlSync.mockImplementation(() => {
       throw new Error('host not allowed');
     });
-    const connector = buildConnector({
-      connectorId: '0d0d0d0d-redi-redi-redi-0d0d0d0d0d0d',
-      vendor: 'redis-streams',
-      authType: ConnectorAuthTypeENUM.REDIS_CONNECTION,
-      allowedAuthTypes: [ConnectorAuthTypeENUM.REDIS_CONNECTION],
-    });
-    const { svc, instanceWrite } = build([], [connector]);
-    instanceWrite.findOne.mockResolvedValue(null);
-    const dto: CreateConnectorInstanceDTO = {
-      connectorId: connector.connectorId,
-      name: 'Redis',
-      credsJson: { host: '10.0.0.1', port: 6379 },
-      environment: ConnectorEnvironmentENUM.PRODUCTION,
-    };
-    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('redis-streams', { host: '10.0.0.1', port: 6379 })).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('rejects a salesforce myDomainUrl that resolves to a private address (URL case, was @IsUrl-only)', async () => {
@@ -3643,42 +3613,14 @@ describe('schema-registered host/URL SSRF guards (svc validate gate)', () => {
     assertPublicUrlSync.mockImplementation(() => {
       throw new Error('host not allowed');
     });
-    const connector = buildConnector({
-      connectorId: '0e0e0e0e-sfdc-sfdc-sfdc-0e0e0e0e0e0e',
-      vendor: 'salesforce',
-      authType: ConnectorAuthTypeENUM.SALESFORCE_CLIENT_CREDENTIALS,
-      allowedAuthTypes: [ConnectorAuthTypeENUM.SALESFORCE_CLIENT_CREDENTIALS],
-    });
-    const { svc, instanceWrite } = build([], [connector]);
-    instanceWrite.findOne.mockResolvedValue(null);
-    const dto: CreateConnectorInstanceDTO = {
-      connectorId: connector.connectorId,
-      name: 'SFDC',
-      credsJson: { myDomainUrl: 'https://10.0.0.1/', consumerKey: 'k', consumerSecret: 's' },
-      environment: ConnectorEnvironmentENUM.PRODUCTION,
-    };
-    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('salesforce', { myDomainUrl: 'https://10.0.0.1/', consumerKey: 'k', consumerSecret: 's' })).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('rejects a mongodb double-@ bypass attempt — the svc gate checks the REAL host, not the decoy', async () => {
+  it('rejects a mongodb double-@ bypass attempt — the gate checks the REAL host, not the decoy', async () => {
     // Reject ONLY the real private host. If the parser were bypassable it would check the
-    // public decoy `public.host`, which resolves, and create would wrongly succeed.
+    // public decoy `public.host`, which resolves, and the guard would wrongly pass.
     assertPublicUrlAsync.mockImplementation((url: string) => (url.includes('169.254.169.254') ? Promise.reject(new Error('blocked')) : Promise.resolve(undefined)));
-    const connector = buildConnector({
-      connectorId: '0f0f0f0f-m0ng-m0ng-m0ng-0f0f0f0f0f0f',
-      vendor: 'mongodb',
-      authType: ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING,
-      allowedAuthTypes: [ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING],
-    });
-    const { svc, instanceWrite } = build([], [connector]);
-    instanceWrite.findOne.mockResolvedValue(null);
-    const dto: CreateConnectorInstanceDTO = {
-      connectorId: connector.connectorId,
-      name: 'Mongo',
-      credsJson: { connectionString: 'mongodb://decoy@public.host:27017@169.254.169.254/db' },
-      environment: ConnectorEnvironmentENUM.PRODUCTION,
-    };
-    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('mongodb', { connectionString: 'mongodb://decoy@public.host:27017@169.254.169.254/db' })).rejects.toBeInstanceOf(BadRequestException);
   });
 
   // ─── mongodb+srv:// SRV-target SSRF guard (runner-26-F1 / H27) ──────────────
@@ -3691,21 +3633,7 @@ describe('schema-registered host/URL SSRF guards (svc validate gate)', () => {
     // that assertPublicUrlAsync will reject.
     mockResolveSrv.mockResolvedValueOnce([{ name: 'internal.corp.example.com', port: 27017, priority: 0, weight: 0 }]);
     assertPublicUrlAsync.mockImplementation((url: string) => (url.includes('internal.corp.example.com') ? Promise.reject(new Error('host not allowed')) : Promise.resolve(undefined)));
-    const connector = buildConnector({
-      connectorId: 'b1b1b1b1-srv1-srv1-srv1-b1b1b1b1b1b1',
-      vendor: 'mongodb',
-      authType: ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING,
-      allowedAuthTypes: [ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING],
-    });
-    const { svc, instanceWrite } = build([], [connector]);
-    instanceWrite.findOne.mockResolvedValue(null);
-    const dto: CreateConnectorInstanceDTO = {
-      connectorId: connector.connectorId,
-      name: 'Mongo SRV',
-      credsJson: { connectionString: 'mongodb+srv://seed.example.com/db' },
-      environment: ConnectorEnvironmentENUM.PRODUCTION,
-    };
-    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('mongodb', { connectionString: 'mongodb+srv://seed.example.com/db' })).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('rejects mongodb+srv:// when ANY SRV target is private (not just the first)', async () => {
@@ -3715,21 +3643,7 @@ describe('schema-registered host/URL SSRF guards (svc validate gate)', () => {
       { name: '169.254.169.254.evil.com', port: 27017, priority: 0, weight: 10 },
     ]);
     assertPublicUrlAsync.mockImplementation((url: string) => (url.includes('169.254.169.254.evil.com') ? Promise.reject(new Error('host not allowed')) : Promise.resolve(undefined)));
-    const connector = buildConnector({
-      connectorId: 'b2b2b2b2-srv2-srv2-srv2-b2b2b2b2b2b2',
-      vendor: 'mongodb',
-      authType: ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING,
-      allowedAuthTypes: [ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING],
-    });
-    const { svc, instanceWrite } = build([], [connector]);
-    instanceWrite.findOne.mockResolvedValue(null);
-    const dto: CreateConnectorInstanceDTO = {
-      connectorId: connector.connectorId,
-      name: 'Mongo SRV multi',
-      credsJson: { connectionString: 'mongodb+srv://cluster.example.com/db' },
-      environment: ConnectorEnvironmentENUM.PRODUCTION,
-    };
-    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('mongodb', { connectionString: 'mongodb+srv://cluster.example.com/db' })).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('rejects mongodb+srv:// when resolveSrv itself fails (fail closed — SRV lookup error)', async () => {
@@ -3737,21 +3651,7 @@ describe('schema-registered host/URL SSRF guards (svc validate gate)', () => {
     // (fail-closed). A network error / SERVFAIL is treated as a blocked host.
     mockResolveSrv.mockRejectedValueOnce(new Error('ENOTFOUND'));
     assertPublicUrlAsync.mockResolvedValue(undefined); // seed host check passes
-    const connector = buildConnector({
-      connectorId: 'b3b3b3b3-srv3-srv3-srv3-b3b3b3b3b3b3',
-      vendor: 'mongodb',
-      authType: ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING,
-      allowedAuthTypes: [ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING],
-    });
-    const { svc, instanceWrite } = build([], [connector]);
-    instanceWrite.findOne.mockResolvedValue(null);
-    const dto: CreateConnectorInstanceDTO = {
-      connectorId: connector.connectorId,
-      name: 'Mongo SRV fail',
-      credsJson: { connectionString: 'mongodb+srv://unresolvable.example.com/db' },
-      environment: ConnectorEnvironmentENUM.PRODUCTION,
-    };
-    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('mongodb', { connectionString: 'mongodb+srv://unresolvable.example.com/db' })).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('allows mongodb+srv:// when seed and all SRV targets are public', async () => {
@@ -3761,50 +3661,13 @@ describe('schema-registered host/URL SSRF guards (svc validate gate)', () => {
       { name: 'rs0-1.example.com', port: 27017, priority: 0, weight: 0 },
     ]);
     assertPublicUrlAsync.mockResolvedValue(undefined); // all pass
-    const connector = buildConnector({
-      connectorId: 'b4b4b4b4-srv4-srv4-srv4-b4b4b4b4b4b4',
-      vendor: 'mongodb',
-      authType: ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING,
-      allowedAuthTypes: [ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING],
-    });
-    const { svc, instanceWrite, secretRefService } = build([], [connector]);
-    instanceWrite.findOne.mockResolvedValue(null);
-    instanceWrite.create.mockImplementation((v: Partial<ConnectorInstance>) => v as ConnectorInstance);
-    instanceWrite.save.mockResolvedValue({
-      connectorInstanceId: INSTANCE_ID,
-      organizationId: ORG_A,
-      name: 'Mongo SRV ok',
-      connectorId: connector.connectorId,
-      secretRefId: SECRET_REF_ID,
-    });
-    (secretRefService.create as jest.Mock).mockResolvedValue({ secretRefId: SECRET_REF_ID });
-    const dto: CreateConnectorInstanceDTO = {
-      connectorId: connector.connectorId,
-      name: 'Mongo SRV ok',
-      credsJson: { connectionString: 'mongodb+srv://cluster.atlas.example.com/db' },
-      environment: ConnectorEnvironmentENUM.PRODUCTION,
-    };
-    await expect(svc.create(ORG_A, dto, ACTOR)).resolves.toBeDefined();
+    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('mongodb', { connectionString: 'mongodb+srv://cluster.atlas.example.com/db' })).resolves.toBeUndefined();
   });
 
   it('rejects a kafka broker entry containing "@" (no userinfo allowed; fails closed)', async () => {
     // assertPublicUrlAsync resolves everything — rejection must come from the @ pre-check.
     assertPublicUrlAsync.mockResolvedValue(undefined);
-    const connector = buildConnector({
-      connectorId: '1a1a1a1a-kafk-kafk-kafk-1a1a1a1a1a1a',
-      vendor: 'kafka',
-      authType: ConnectorAuthTypeENUM.KAFKA_SASL,
-      allowedAuthTypes: [ConnectorAuthTypeENUM.KAFKA_SASL],
-    });
-    const { svc, instanceWrite } = build([], [connector]);
-    instanceWrite.findOne.mockResolvedValue(null);
-    const dto: CreateConnectorInstanceDTO = {
-      connectorId: connector.connectorId,
-      name: 'Kafka',
-      credsJson: { brokers: '10.0.0.1@safe.com:9092', saslMechanism: 'PLAIN', username: 'u', password: 'p' },
-      environment: ConnectorEnvironmentENUM.PRODUCTION,
-    };
-    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('kafka', { brokers: '10.0.0.1@safe.com:9092', saslMechanism: 'PLAIN', username: 'u', password: 'p' })).rejects.toBeInstanceOf(BadRequestException);
   });
 
   // ─── P0.1 defense-in-depth: vendors added in Task 1.1 ────────────────────
@@ -3814,328 +3677,86 @@ describe('schema-registered host/URL SSRF guards (svc validate gate)', () => {
     assertPublicUrlSync.mockImplementation(() => {
       throw new Error('host not allowed');
     });
-    const connector = buildConnector({
-      connectorId: '2a2a2a2a-acmp-acmp-acmp-2a2a2a2a2a2a',
-      vendor: 'activecampaign',
-      authType: ConnectorAuthTypeENUM.API_KEY,
-      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
-    });
-    const { svc, instanceWrite } = build([], [connector]);
-    instanceWrite.findOne.mockResolvedValue(null);
-    const dto: CreateConnectorInstanceDTO = {
-      connectorId: connector.connectorId,
-      name: 'AC',
-      credsJson: { accountUrl: 'https://10.0.0.1/', apiKey: 'k' },
-      environment: ConnectorEnvironmentENUM.PRODUCTION,
-    };
-    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('activecampaign', { accountUrl: 'https://10.0.0.1/', apiKey: 'k' })).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('rejects a datadog site that resolves to a private address (host case)', async () => {
     assertPublicUrlAsync.mockRejectedValue(new Error('blocked'));
-    const connector = buildConnector({
-      connectorId: '2b2b2b2b-dddd-dddd-dddd-2b2b2b2b2b2b',
-      vendor: 'datadog',
-      authType: ConnectorAuthTypeENUM.API_KEY,
-      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
-    });
-    const { svc, instanceWrite } = build([], [connector]);
-    instanceWrite.findOne.mockResolvedValue(null);
-    const dto: CreateConnectorInstanceDTO = {
-      connectorId: connector.connectorId,
-      name: 'DD',
-      credsJson: { site: '169.254.169.254', apiKey: 'k', appKey: 'ak' },
-      environment: ConnectorEnvironmentENUM.PRODUCTION,
-    };
-    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('datadog', { site: '169.254.169.254', apiKey: 'k', appKey: 'ak' })).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('rejects a freshdesk subdomain that constructs a privately-resolving host', async () => {
     assertPublicUrlAsync.mockRejectedValue(new Error('blocked'));
-    const connector = buildConnector({
-      connectorId: '2c2c2c2c-fhdk-fhdk-fhdk-2c2c2c2c2c2c',
-      vendor: 'freshdesk',
-      authType: ConnectorAuthTypeENUM.API_KEY,
-      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
-    });
-    const { svc, instanceWrite } = build([], [connector]);
-    instanceWrite.findOne.mockResolvedValue(null);
-    const dto: CreateConnectorInstanceDTO = {
-      connectorId: connector.connectorId,
-      name: 'FD',
-      credsJson: { subdomain: 'internal', apiKey: 'k' },
-      environment: ConnectorEnvironmentENUM.PRODUCTION,
-    };
-    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('freshdesk', { subdomain: 'internal', apiKey: 'k' })).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('rejects a freshservice domain that constructs a privately-resolving host', async () => {
     assertPublicUrlAsync.mockRejectedValue(new Error('blocked'));
-    const connector = buildConnector({
-      connectorId: '2d2d2d2d-fsvc-fsvc-fsvc-2d2d2d2d2d2d',
-      vendor: 'freshservice',
-      authType: ConnectorAuthTypeENUM.API_KEY,
-      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
-    });
-    const { svc, instanceWrite } = build([], [connector]);
-    instanceWrite.findOne.mockResolvedValue(null);
-    const dto: CreateConnectorInstanceDTO = {
-      connectorId: connector.connectorId,
-      name: 'FS',
-      credsJson: { domain: 'internal', apiKey: 'k' },
-      environment: ConnectorEnvironmentENUM.PRODUCTION,
-    };
-    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('freshservice', { domain: 'internal', apiKey: 'k' })).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('rejects a servicenow instance that constructs a privately-resolving host', async () => {
     assertPublicUrlAsync.mockRejectedValue(new Error('blocked'));
-    const connector = buildConnector({
-      connectorId: '2e2e2e2e-snow-snow-snow-2e2e2e2e2e2e',
-      vendor: 'servicenow',
-      authType: ConnectorAuthTypeENUM.API_KEY,
-      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
-    });
-    const { svc, instanceWrite } = build([], [connector]);
-    instanceWrite.findOne.mockResolvedValue(null);
-    const dto: CreateConnectorInstanceDTO = {
-      connectorId: connector.connectorId,
-      name: 'SN',
-      credsJson: { instance: 'internal', username: 'u', password: 'p' },
-      environment: ConnectorEnvironmentENUM.PRODUCTION,
-    };
-    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('servicenow', { instance: 'internal', username: 'u', password: 'p' })).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('rejects a chargebee site that constructs a privately-resolving host', async () => {
     assertPublicUrlAsync.mockRejectedValue(new Error('blocked'));
-    const connector = buildConnector({
-      connectorId: '2f2f2f2f-cbee-cbee-cbee-2f2f2f2f2f2f',
-      vendor: 'chargebee',
-      authType: ConnectorAuthTypeENUM.API_KEY,
-      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
-    });
-    const { svc, instanceWrite } = build([], [connector]);
-    instanceWrite.findOne.mockResolvedValue(null);
-    const dto: CreateConnectorInstanceDTO = {
-      connectorId: connector.connectorId,
-      name: 'CB',
-      credsJson: { site: 'internal', apiKey: 'k' },
-      environment: ConnectorEnvironmentENUM.PRODUCTION,
-    };
-    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('chargebee', { site: 'internal', apiKey: 'k' })).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('rejects a maxio subdomain that constructs a privately-resolving host', async () => {
     assertPublicUrlAsync.mockRejectedValue(new Error('blocked'));
-    const connector = buildConnector({
-      connectorId: '3a3a3a3a-maxi-maxi-maxi-3a3a3a3a3a3a',
-      vendor: 'maxio',
-      authType: ConnectorAuthTypeENUM.API_KEY,
-      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
-    });
-    const { svc, instanceWrite } = build([], [connector]);
-    instanceWrite.findOne.mockResolvedValue(null);
-    const dto: CreateConnectorInstanceDTO = {
-      connectorId: connector.connectorId,
-      name: 'MX',
-      credsJson: { subdomain: 'internal', apiKey: 'k' },
-      environment: ConnectorEnvironmentENUM.PRODUCTION,
-    };
-    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('maxio', { subdomain: 'internal', apiKey: 'k' })).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('rejects a wufoo subdomain that constructs a privately-resolving host', async () => {
     assertPublicUrlAsync.mockRejectedValue(new Error('blocked'));
-    const connector = buildConnector({
-      connectorId: '3b3b3b3b-wufo-wufo-wufo-3b3b3b3b3b3b',
-      vendor: 'wufoo',
-      authType: ConnectorAuthTypeENUM.API_KEY,
-      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
-    });
-    const { svc, instanceWrite } = build([], [connector]);
-    instanceWrite.findOne.mockResolvedValue(null);
-    const dto: CreateConnectorInstanceDTO = {
-      connectorId: connector.connectorId,
-      name: 'WF',
-      credsJson: { subdomain: 'internal', apiKey: 'k' },
-      environment: ConnectorEnvironmentENUM.PRODUCTION,
-    };
-    await expect(svc.create(ORG_A, dto, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('wufoo', { subdomain: 'internal', apiKey: 'k' })).rejects.toBeInstanceOf(BadRequestException);
   });
 
   // ─── P0.1 allow-path (paired with each reject above) ─────────────────────
-  // Each test resets assertPublicUrlAsync to resolve (public host) before
-  // calling svc.create(), verifying the guard PASSES THROUGH and the create
-  // succeeds — a future regression that always-throws would be caught here.
+  // Each test resets assertPublicUrlAsync to resolve (public host), verifying the
+  // guard PASSES THROUGH — a future regression that always-throws is caught here.
 
   it('allows activecampaign with a public-resolving accountUrl', async () => {
-    assertPublicUrlAsync.mockReset();
     assertPublicUrlAsync.mockResolvedValue(undefined);
-    assertPublicUrlSync.mockReset();
-    const connector = buildConnector({
-      connectorId: '4a4a4a4a-acmp-acmp-acmp-4a4a4a4a4a4a',
-      vendor: 'activecampaign',
-      authType: ConnectorAuthTypeENUM.API_KEY,
-      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
-    });
-    const { svc, instanceWrite } = build([], [connector]);
-    instanceWrite.findOne.mockResolvedValue(null);
-    const dto: CreateConnectorInstanceDTO = {
-      connectorId: connector.connectorId,
-      name: 'AC public',
-      credsJson: { accountUrl: 'https://myco.api-us1.com', apiKey: 'k' },
-      environment: ConnectorEnvironmentENUM.PRODUCTION,
-    };
-    const res = await svc.create(ORG_A, dto, ACTOR);
-    expect(res).toBeDefined();
+    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('activecampaign', { accountUrl: 'https://myco.api-us1.com', apiKey: 'k' })).resolves.toBeUndefined();
   });
 
   it('allows datadog with a public-resolving site', async () => {
-    assertPublicUrlAsync.mockReset();
     assertPublicUrlAsync.mockResolvedValue(undefined);
-    const connector = buildConnector({
-      connectorId: '4b4b4b4b-dddd-dddd-dddd-4b4b4b4b4b4b',
-      vendor: 'datadog',
-      authType: ConnectorAuthTypeENUM.API_KEY,
-      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
-    });
-    const { svc, instanceWrite } = build([], [connector]);
-    instanceWrite.findOne.mockResolvedValue(null);
-    const dto: CreateConnectorInstanceDTO = {
-      connectorId: connector.connectorId,
-      name: 'DD public',
-      credsJson: { site: 'datadoghq.com', apiKey: 'k', appKey: 'ak' },
-      environment: ConnectorEnvironmentENUM.PRODUCTION,
-    };
-    const res = await svc.create(ORG_A, dto, ACTOR);
-    expect(res).toBeDefined();
+    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('datadog', { site: 'datadoghq.com', apiKey: 'k', appKey: 'ak' })).resolves.toBeUndefined();
   });
 
   it('allows freshdesk with a public-resolving subdomain', async () => {
-    assertPublicUrlAsync.mockReset();
     assertPublicUrlAsync.mockResolvedValue(undefined);
-    const connector = buildConnector({
-      connectorId: '4c4c4c4c-fhdk-fhdk-fhdk-4c4c4c4c4c4c',
-      vendor: 'freshdesk',
-      authType: ConnectorAuthTypeENUM.API_KEY,
-      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
-    });
-    const { svc, instanceWrite } = build([], [connector]);
-    instanceWrite.findOne.mockResolvedValue(null);
-    const dto: CreateConnectorInstanceDTO = {
-      connectorId: connector.connectorId,
-      name: 'FD public',
-      credsJson: { subdomain: 'mycompany', apiKey: 'k' },
-      environment: ConnectorEnvironmentENUM.PRODUCTION,
-    };
-    const res = await svc.create(ORG_A, dto, ACTOR);
-    expect(res).toBeDefined();
+    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('freshdesk', { subdomain: 'mycompany', apiKey: 'k' })).resolves.toBeUndefined();
   });
 
   it('allows freshservice with a public-resolving domain', async () => {
-    assertPublicUrlAsync.mockReset();
     assertPublicUrlAsync.mockResolvedValue(undefined);
-    const connector = buildConnector({
-      connectorId: '4d4d4d4d-fsvc-fsvc-fsvc-4d4d4d4d4d4d',
-      vendor: 'freshservice',
-      authType: ConnectorAuthTypeENUM.API_KEY,
-      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
-    });
-    const { svc, instanceWrite } = build([], [connector]);
-    instanceWrite.findOne.mockResolvedValue(null);
-    const dto: CreateConnectorInstanceDTO = {
-      connectorId: connector.connectorId,
-      name: 'FS public',
-      credsJson: { domain: 'mycompany', apiKey: 'k' },
-      environment: ConnectorEnvironmentENUM.PRODUCTION,
-    };
-    const res = await svc.create(ORG_A, dto, ACTOR);
-    expect(res).toBeDefined();
+    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('freshservice', { domain: 'mycompany', apiKey: 'k' })).resolves.toBeUndefined();
   });
 
   it('allows servicenow with a public-resolving instance', async () => {
-    assertPublicUrlAsync.mockReset();
     assertPublicUrlAsync.mockResolvedValue(undefined);
-    const connector = buildConnector({
-      connectorId: '4e4e4e4e-snow-snow-snow-4e4e4e4e4e4e',
-      vendor: 'servicenow',
-      authType: ConnectorAuthTypeENUM.API_KEY,
-      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
-    });
-    const { svc, instanceWrite } = build([], [connector]);
-    instanceWrite.findOne.mockResolvedValue(null);
-    const dto: CreateConnectorInstanceDTO = {
-      connectorId: connector.connectorId,
-      name: 'SN public',
-      credsJson: { instance: 'dev12345', username: 'u', password: 'p' },
-      environment: ConnectorEnvironmentENUM.PRODUCTION,
-    };
-    const res = await svc.create(ORG_A, dto, ACTOR);
-    expect(res).toBeDefined();
+    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('servicenow', { instance: 'dev12345', username: 'u', password: 'p' })).resolves.toBeUndefined();
   });
 
   it('allows chargebee with a public-resolving site', async () => {
-    assertPublicUrlAsync.mockReset();
     assertPublicUrlAsync.mockResolvedValue(undefined);
-    const connector = buildConnector({
-      connectorId: '4f4f4f4f-cbee-cbee-cbee-4f4f4f4f4f4f',
-      vendor: 'chargebee',
-      authType: ConnectorAuthTypeENUM.API_KEY,
-      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
-    });
-    const { svc, instanceWrite } = build([], [connector]);
-    instanceWrite.findOne.mockResolvedValue(null);
-    const dto: CreateConnectorInstanceDTO = {
-      connectorId: connector.connectorId,
-      name: 'CB public',
-      credsJson: { site: 'mycompany', apiKey: 'k' },
-      environment: ConnectorEnvironmentENUM.PRODUCTION,
-    };
-    const res = await svc.create(ORG_A, dto, ACTOR);
-    expect(res).toBeDefined();
+    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('chargebee', { site: 'mycompany', apiKey: 'k' })).resolves.toBeUndefined();
   });
 
   it('allows maxio with a public-resolving subdomain', async () => {
-    assertPublicUrlAsync.mockReset();
     assertPublicUrlAsync.mockResolvedValue(undefined);
-    const connector = buildConnector({
-      connectorId: '5a5a5a5a-maxi-maxi-maxi-5a5a5a5a5a5a',
-      vendor: 'maxio',
-      authType: ConnectorAuthTypeENUM.API_KEY,
-      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
-    });
-    const { svc, instanceWrite } = build([], [connector]);
-    instanceWrite.findOne.mockResolvedValue(null);
-    const dto: CreateConnectorInstanceDTO = {
-      connectorId: connector.connectorId,
-      name: 'MX public',
-      credsJson: { subdomain: 'mycompany', apiKey: 'k' },
-      environment: ConnectorEnvironmentENUM.PRODUCTION,
-    };
-    const res = await svc.create(ORG_A, dto, ACTOR);
-    expect(res).toBeDefined();
+    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('maxio', { subdomain: 'mycompany', apiKey: 'k' })).resolves.toBeUndefined();
   });
 
   it('allows wufoo with a public-resolving subdomain', async () => {
-    assertPublicUrlAsync.mockReset();
     assertPublicUrlAsync.mockResolvedValue(undefined);
-    const connector = buildConnector({
-      connectorId: '5b5b5b5b-wufo-wufo-wufo-5b5b5b5b5b5b',
-      vendor: 'wufoo',
-      authType: ConnectorAuthTypeENUM.API_KEY,
-      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
-    });
-    const { svc, instanceWrite } = build([], [connector]);
-    instanceWrite.findOne.mockResolvedValue(null);
-    const dto: CreateConnectorInstanceDTO = {
-      connectorId: connector.connectorId,
-      name: 'WF public',
-      credsJson: { subdomain: 'mycompany', apiKey: 'k' },
-      environment: ConnectorEnvironmentENUM.PRODUCTION,
-    };
-    const res = await svc.create(ORG_A, dto, ACTOR);
-    expect(res).toBeDefined();
+    await expect(guard().enforceSchemaRegisteredUrlSsrfGuard('wufoo', { subdomain: 'mycompany', apiKey: 'k' })).resolves.toBeUndefined();
   });
 });
 
@@ -4228,16 +3849,183 @@ describe('SSRF guarded on every surface for URL/host vendors (Task 1.1)', () => 
     });
   });
 
-  // Surface wiring. The credential-test surface is covered by the table above
-  // (+ the controller spec). The create-save surface is covered per-vendor by
-  // the "schema-registered host/URL SSRF guards (svc validate gate)" block
-  // (salesforce / activecampaign / datadog / mongodb / kafka / redis-streams /
-  // the 8 new vendors) — those reach the guard with valid per-vendor creds. The
-  // remaining gap this test closes is the FAST-PATH metadata PATCH surface,
-  // which previously used a hand-maintained per-vendor if-ladder and is now the
-  // central dispatcher.
-  it('fast-path metadata PATCH surface routes elasticsearch baseUrl through the guard', async () => {
+  // Surface wiring. CONNSAVE-SSRF retired the two SAVE surfaces this comment used to
+  // enumerate (create-save and fast-path metadata PATCH) — see the
+  // "save-time SSRF guard removed" describe below, which pins that they no longer
+  // dispatch. The surviving surfaces are: credential-test (the table above + the
+  // controller spec), the two probe entry points testInstance/previewTest (covered
+  // in the ConnectorInstanceService describe), and EGRESS —
+  // resolveCredentialsEnvelope, covered in connectorInstanceInternal.service.spec.ts.
+  // The dispatcher's own per-vendor extraction logic is covered by the
+  // "schema-registered host/URL SSRF dispatcher (egress gate)" block above.
+  it('elasticsearch baseUrl dispatches through the guard (the field the fast-path PATCH writes)', async () => {
     assertPublicUrlAsync.mockRejectedValue(new Error('blocked'));
+    const { ssrfGuard } = build([], []);
+    await expect(ssrfGuard.enforceSchemaRegisteredUrlSsrfGuard('elasticsearch', { baseUrl: 'https://10.0.0.1/' })).rejects.toBeInstanceOf(BadRequestException);
+    expect(assertPublicUrlAsync).toHaveBeenCalled();
+  });
+});
+
+// ─── CONNSAVE-SSRF: save-time SSRF guard removed (enforcement moved to egress) ──
+//
+// Save/patch now persists any SHAPE-valid credential config, including one whose
+// host resolves to a private/loopback/metadata address. SSRF is enforced at
+// EGRESS instead — `resolveCredentialsEnvelope` (connectorInstanceInternal.service.ts,
+// covered in its own spec) and the two probe surfaces that open a real socket
+// (testInstance / previewTest, covered above). These tests pin the REMOVAL: the
+// guard must not run on the save path, and a private-resolving host must land.
+//
+// NOTE on literal private IPs: shared-dto's `@IsPublicHost` DTO decorator
+// (sftp/smtp/mysql/mssql/postgres host fields) still rejects a LITERAL private IP
+// synchronously at the format-DTO layer. That is a SHAPE rule, deliberately
+// untouched here — so these tests use DNS NAMES whose *resolution* is private,
+// which is exactly what only the removed runtime guard could ever have caught.
+describe('CONNSAVE-SSRF: save-time SSRF guard removed', () => {
+  beforeEach(() => {
+    assertPublicUrlAsync.mockReset();
+    // Every host in this block resolves privately. If any save path still ran the
+    // guard, the create/update under test would reject.
+    assertPublicUrlAsync.mockRejectedValue(new Error('host not allowed (resolves to private/loopback/metadata address)'));
+    assertPublicUrlSync.mockReset();
+    assertPublicUrlSync.mockImplementation(() => {
+      throw new Error('host not allowed');
+    });
+  });
+
+  // Site #1 — validateCredsShape's schema-registered guard.
+  it('create persists an SFTP host that resolves privately, without calling the guard', async () => {
+    const { svc, instanceWrite, ssrfGuard } = build([], [buildSftpConnector()]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const guardSpy = jest.spyOn(ssrfGuard, 'enforceSchemaRegisteredUrlSsrfGuard');
+    const sftpHostSpy = jest.spyOn(ssrfGuard, 'enforceSftpHostSsrfGuard');
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: SFTP_CONNECTOR_ID,
+      name: 'Private SFTP',
+      credsJson: { host: 'internal-rebind.example.com', username: 'svc', authMode: 'password', password: 'p' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    await expect(svc.create(ORG_A, dto, ACTOR)).resolves.toBeDefined();
+    expect(guardSpy).not.toHaveBeenCalled();
+    expect(sftpHostSpy).not.toHaveBeenCalled();
+  });
+
+  // Site #7 — the Postgres postValidate hook (and site #1 for the schema path).
+  it('create persists a Postgres host that resolves privately, without calling the guard', async () => {
+    const { svc, instanceWrite, ssrfGuard } = build([], [buildPostgresConnector()]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const guardSpy = jest.spyOn(ssrfGuard, 'enforceSchemaRegisteredUrlSsrfGuard');
+    const hostSpy = jest.spyOn(ssrfGuard, 'enforceHostSsrfGuard');
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: POSTGRES_CONNECTOR_ID,
+      name: 'Private PG',
+      credsJson: { host: 'internal-db.example.com', port: '5432', database: 'app', username: 'svc', password: 'p', ssl: 'require' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    await expect(svc.create(ORG_A, dto, ACTOR)).resolves.toBeDefined();
+    expect(guardSpy).not.toHaveBeenCalled();
+    expect(hostSpy).not.toHaveBeenCalled();
+  });
+
+  // Site #6 — the Redis postValidate hook. redis-streams opts out of the format
+  // DTO (`formatDto: null`), so there is no @IsPublicHost backstop: a LITERAL
+  // private IP is the honest fixture here and must now persist.
+  it('create persists a literal private-IP Redis host (no format-DTO backstop on this vendor)', async () => {
+    const connector = buildConnector({
+      connectorId: '0d0d0d0d-redi-redi-redi-0d0d0d0d0d0d',
+      vendor: 'redis-streams',
+      authType: ConnectorAuthTypeENUM.REDIS_CONNECTION,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.REDIS_CONNECTION],
+    });
+    const { svc, instanceWrite, ssrfGuard } = build([], [connector]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const guardSpy = jest.spyOn(ssrfGuard, 'enforceSchemaRegisteredUrlSsrfGuard');
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: connector.connectorId,
+      name: 'Private Redis',
+      credsJson: { host: '10.0.0.1', port: 6379 },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    await expect(svc.create(ORG_A, dto, ACTOR)).resolves.toBeDefined();
+    expect(guardSpy).not.toHaveBeenCalled();
+  });
+
+  // Site #2 — validateMetadataPatch's tail guard (fast-path metadata PATCH).
+  it('fast-path metadata PATCH persists an elasticsearch baseUrl that resolves privately', async () => {
+    const connector = buildConnector({
+      connectorId: '6b6b6b6b-elas-elas-elas-6b6b6b6b6b6b',
+      vendor: 'elasticsearch',
+      authType: ConnectorAuthTypeENUM.API_KEY,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.API_KEY],
+    });
+    const esInstance = {
+      ...buildInstance({ connectorId: connector.connectorId }),
+      authType: ConnectorAuthTypeENUM.API_KEY,
+      secretRefId: SECRET_REF_ID,
+      metadata: { baseUrl: 'https://old.public.example' },
+      connector,
+    };
+    const { svc, instanceWrite, ssrfGuard } = build([esInstance], [connector]);
+    const guardSpy = jest.spyOn(ssrfGuard, 'enforceSchemaRegisteredUrlSsrfGuard');
+    await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { baseUrl: 'https://internal-es.example.com/' } }, ACTOR);
+    const saved = callArg<ConnectorInstance>(instanceWrite.save);
+    expect((saved.metadata as Record<string, unknown>).baseUrl).toBe('https://internal-es.example.com/');
+    expect(guardSpy).not.toHaveBeenCalled();
+  });
+
+  // Site #3 — the isNoneVaultlessMode merged-metadata guard in update().
+  it('NONE-vaultless (Ollama) PATCH persists a baseUrl that resolves privately', async () => {
+    const connector = buildConnector({
+      connectorId: '7c7c7c7c-olla-olla-olla-7c7c7c7c7c7c',
+      vendor: 'ollama',
+      authType: ConnectorAuthTypeENUM.OLLAMA_CONNECTION,
+      allowedAuthTypes: [ConnectorAuthTypeENUM.OLLAMA_CONNECTION],
+    });
+    const ollamaInstance = {
+      ...buildInstance({ connectorId: connector.connectorId }),
+      authType: ConnectorAuthTypeENUM.OLLAMA_CONNECTION,
+      secretRefId: null,
+      metadata: { baseUrl: 'https://ollama.public.example' },
+      connector,
+    } as ConnectorInstance;
+    const { svc, instanceWrite, ssrfGuard } = build([ollamaInstance], [connector]);
+    const guardSpy = jest.spyOn(ssrfGuard, 'enforceSchemaRegisteredUrlSsrfGuard');
+    await svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { baseUrl: 'http://internal-ollama.example.com:11434' } }, ACTOR);
+    const saved = callArg<ConnectorInstance>(instanceWrite.save);
+    expect((saved.metadata as Record<string, unknown>).baseUrl).toBe('http://internal-ollama.example.com:11434');
+    expect(guardSpy).not.toHaveBeenCalled();
+  });
+
+  // D1: removing the SSRF gate must NOT loosen shape validation. The format-DTO
+  // 400 (`Invalid credentials for '<vendor>'`) and the schema gate both stand.
+  it('format-DTO shape errors STILL block save (literal private IP trips @IsPublicHost, not the SSRF guard)', async () => {
+    const { svc, instanceWrite } = build([], [buildSftpConnector()]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: SFTP_CONNECTOR_ID,
+      name: 'Literal private SFTP',
+      credsJson: { host: '10.0.0.1', username: 'svc', authMode: 'password', password: 'p' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), {
+      messagePattern: /Invalid credentials for 'sftp'/,
+      property: 'host',
+      constraintKey: 'isPublicHost',
+    });
+  });
+
+  it('schema shape errors STILL block save (unknown field)', async () => {
+    const { svc, instanceWrite } = build([], [buildSftpConnector()]);
+    instanceWrite.findOne.mockResolvedValue(null);
+    const dto: CreateConnectorInstanceDTO = {
+      connectorId: SFTP_CONNECTOR_ID,
+      name: 'Bad shape SFTP',
+      credsJson: { host: 'sftp.partner.example.com', username: 'svc', authMode: 'password', password: 'p', bogusField: 'x' },
+      environment: ConnectorEnvironmentENUM.PRODUCTION,
+    };
+    await expectRejectionResponse(svc.create(ORG_A, dto, ACTOR), { property: 'bogusField', constraintKey: 'unknown' });
+  });
+
+  it('fast-path metadata PATCH still rejects an unknown key', async () => {
     const connector = buildConnector({
       connectorId: '6b6b6b6b-elas-elas-elas-6b6b6b6b6b6b',
       vendor: 'elasticsearch',
@@ -4252,10 +4040,7 @@ describe('SSRF guarded on every surface for URL/host vendors (Task 1.1)', () => 
       connector,
     };
     const { svc } = build([esInstance], [connector]);
-    // baseUrl is a non-secret schema field → fast path → validateMetadataPatch →
-    // central SSRF dispatch. A private-IP patch must be rejected before save.
-    await expect(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { baseUrl: 'https://10.0.0.1/' } }, ACTOR)).rejects.toBeInstanceOf(BadRequestException);
-    expect(assertPublicUrlAsync).toHaveBeenCalled();
+    await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { notAField: 'x' } }, ACTOR), { property: 'notAField', constraintKey: 'unknown' });
   });
 });
 
@@ -4272,6 +4057,12 @@ describe('SSRF guarded on every surface for URL/host vendors (Task 1.1)', () => 
 // This converts the fail-open `default: break` at the end of the dispatcher into
 // a fail-loud-at-test-time invariant. Adding a new connector with a URL/host field
 // WITHOUT also dispatching it will fail this test.
+//
+// CONNSAVE-SSRF: the invariant is about the DISPATCHER's switch coverage, not about
+// where the dispatcher is called from — so it is unaffected by the save-time call
+// sites being removed. The dispatcher now runs at egress (resolveCredentialsEnvelope)
+// plus the credential-test and probe surfaces; a vendor missing from the switch is
+// still unguarded on every one of them, which is exactly what this pins.
 //
 // URL/host field matching regex — covers the named patterns the security review
 // flagged: url, host, baseUrl, serverUrl, instanceUrl, endpoint, domain, storeUrl,
@@ -4337,13 +4128,13 @@ const SSRF_DISPATCHED_VENDORS = new Set([
   'zendesk',
   'azure-blob',
   'generic_http',
-  // SVC-SEC-002: s3.endpoint now dispatches through enforceUrlSsrfGuard (both
-  // in the schema-registered switch AND directly inside probeS3, since
-  // probeS3 can receive `endpoint` via metadata even when credsJson is
-  // undefined and validateCredsShape is skipped). Moved out of
+  // SVC-SEC-002: s3.endpoint dispatches through enforceUrlSsrfGuard (both in the
+  // schema-registered switch AND directly inside probeS3, since probeS3 can
+  // receive `endpoint` via metadata even when credsJson is undefined and
+  // validateCredsShape is skipped). Moved out of
   // SSRF_COMPENSATING_CONTROL_VENDORS below — that entry only ever covered
   // the RUNNER's flow-execution S3 client (buildS3Client), never svc's own
-  // preview-test/create/patch validation path.
+  // preview-test / egress path.
   's3',
 ]);
 
@@ -4417,7 +4208,7 @@ describe('SSRF coverage invariant — every URL/host-field vendor must be dispat
       throw new Error(
         `SSRF coverage gap: the following vendors have a URL/host-bearing credential field but are` +
           ` neither in SSRF_DISPATCHED_VENDORS nor SSRF_COMPENSATING_CONTROL_VENDORS:\n${detail}\n\n` +
-          `Fix: add a case to enforceSchemaRegisteredUrlSsrfGuard in connectorInstance.service.ts, ` +
+          `Fix: add a case to enforceSchemaRegisteredUrlSsrfGuard in credentialSsrfGuard.service.ts, ` +
           `OR add the vendor to SSRF_COMPENSATING_CONTROL_VENDORS with a verified control description.`,
       );
     }

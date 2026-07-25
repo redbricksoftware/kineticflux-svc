@@ -75,14 +75,9 @@ export const rabbitmqValidationEntries: ValidationEntry[] = [
     // Opted out of the format role (SVC-QUAL-005): the DTO declares ssl as @IsBoolean,
     // but the rabbitmq schema types it `select` and the schema gate requires select
     // values to be strings — the DTO can never pass when ssl is present (this entry's
-    // presence in the old patch switch made ssl patches impossible). Host publicness is
-    // enforced by enforceSchemaRegisteredUrlSsrfGuard (case 'rabbitmq') on create AND
-    // patch; presence/type by the schema gate.
+    // presence in the old patch switch made ssl patches impossible). Presence/type is
+    // enforced by the schema gate; host publicness by the SSRF guard at egress
+    // (resolveCredentialsEnvelope → CredentialSsrfGuardService; CONNSAVE-SSRF).
     formatDto: null,
-    postValidate: async (dto, ctx) => {
-      const instance = dto as RabbitMqUserpassCredentialsDTO;
-      // SSRF guard: block loopback / RFC-1918 / link-local / metadata hosts (H2)
-      await ctx.deps.ssrfGuard.enforceHostSsrfGuard(instance.host, 'RabbitMQ');
-    },
   },
 ];

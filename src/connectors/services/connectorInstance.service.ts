@@ -304,21 +304,14 @@ export class ConnectorInstanceService {
 
       if (isNoneVaultlessMode) {
         // generic_http NONE / OLLAMA_CONNECTION: no Vault envelope. Apply patch
-        // directly to metadata. Run the SSRF dispatcher here explicitly because
-        // validateMetadataPatch (where the dispatcher normally runs) is bypassed
-        // on this path. The ollama case guards baseUrl; generic_http NONE has no
-        // URL field, so its case is a no-op.
+        // directly to metadata. No SSRF check here — the guard runs at egress
+        // (resolveCredentialsEnvelope → CredentialSsrfGuardService; CONNSAVE-SSRF).
         this.logger.log('credsJsonPatch: vaultless NONE-mode metadata merge', {
           connectorInstanceId,
           organizationId,
           patchKeys: Object.keys(dto.credsJsonPatch),
         });
         const mergedMetadata = { ...(instance.metadata ?? {}), ...dto.credsJsonPatch };
-        // SSRF guard must run on the merged state (not just the patch) so a
-        // repoint that restores a private URL from a previously-safe value is
-        // still caught. Runs before the metadataUnchanged check so validation
-        // always fires even if the value wasn't changed by this patch.
-        await this.ssrfGuard.enforceSchemaRegisteredUrlSsrfGuard(connector.vendor, mergedMetadata);
         metadataPatchIsNoOp = metadataUnchanged(instance.metadata, mergedMetadata);
         instance.metadata = mergedMetadata;
       } else if (schema && !patchTouchesSecretsOrDiscriminator) {

@@ -8,9 +8,10 @@ import type { ConnectorInstance } from '@kineticflux/shared-dto';
  * ConnectorInstance.metadata — no Vault payload, no SecretRef. The
  * resolver short-circuits before the SecretRef lookup for this authType.
  * SSRF protection on the baseUrl is enforced at the test-credential
- * boundary in svc (see ConnectorRegistryService.ollamaTestWithSsrfGate);
- * the resolver does not re-validate the URL — it just returns whatever
- * metadata.baseUrl says.
+ * boundary in svc (see ConnectorRegistryService.ollamaTestWithSsrfGate) and
+ * at egress (resolveCredentialsEnvelope → CredentialSsrfGuardService;
+ * CONNSAVE-SSRF). This materialiser itself does not re-validate the URL — it
+ * just returns whatever metadata.baseUrl says.
  */
 export interface ResolvedOllamaCredentials {
   readonly baseUrl: string;

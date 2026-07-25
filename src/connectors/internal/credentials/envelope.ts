@@ -111,7 +111,8 @@ export type ResolvedConnectorCredentialsEnvelope =
   // Generic arm drops organization; vendor arm intercepts before fallthrough.
   | { vendor: 'sentry'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedSentryCredentials }
   // Splunk: two-field API_KEY (token from Vault + baseUrl from metadata).
-  // baseUrl is SSRF-validated at svc validate time (enforceSchemaRegisteredUrlSsrfGuard).
+  // baseUrl SSRF: the guard runs at egress (resolveCredentialsEnvelope →
+  // CredentialSsrfGuardService; CONNSAVE-SSRF).
   // Generic arm drops baseUrl; vendor arm intercepts before fallthrough.
   | { vendor: 'splunk'; authType: ConnectorAuthTypeENUM.API_KEY; creds: ResolvedSplunkCredentials }
   // Zoho CRM / Books / Desk: Self-Client refresh-token flow. refreshToken and clientSecret
@@ -328,8 +329,8 @@ export type ResolvedConnectorCredentialsEnvelope =
   | { authType: ConnectorAuthTypeENUM.MONGODB_CONNECTION_STRING; creds: ResolvedMongoDbCredentials }
   // WooCommerce REST API auth: consumerKey + consumerSecret in Vault; storeUrl in metadata.
   // Dedicated authType so the resolver reads parsed.consumerKey/consumerSecret rather than
-  // the generic parsed.apiKey. storeUrl SSRF is enforced at svc validate time
-  // (enforceSchemaRegisteredUrlSsrfGuard, case 'woocommerce'). (S7 resolved.)
+  // the generic parsed.apiKey. storeUrl SSRF: the guard runs at egress
+  // (resolveCredentialsEnvelope → CredentialSsrfGuardService; CONNSAVE-SSRF). (S7 resolved.)
   // Audit ref: 2026-05-29-runner-connectors-security.md [CRITICAL]
   | { authType: ConnectorAuthTypeENUM.WOOCOMMERCE_API_KEY; creds: ResolvedWoocommerceCredentials }
   // Domo OAuth2 (client_credentials): two-field envelope — clientId lives on instance.metadata
@@ -338,7 +339,8 @@ export type ResolvedConnectorCredentialsEnvelope =
   | { authType: ConnectorAuthTypeENUM.DOMO_OAUTH2; creds: ResolvedDomoOAuth2Credentials }
   // SugarCRM OAuth2 (password grant): instanceUrl + username + clientId on instance.metadata
   // (non-secret); password + clientSecret in Vault. accessToken minted JIT during resolution.
-  // instanceUrl is user-supplied → SSRF-guarded at svc validate time + runner client factory.
+  // instanceUrl is user-supplied → SSRF guard runs at egress (resolveCredentialsEnvelope →
+  // CredentialSsrfGuardService; CONNSAVE-SSRF) + the runner client factory.
   | { authType: ConnectorAuthTypeENUM.SUGARCRM_OAUTH2; creds: ResolvedSugarcrmOAuth2Credentials }
   // ZoomInfo PKI / JWT: username + clientId on instance.metadata (non-secret);
   // privateKey in Vault. accessToken is minted JIT via RS256 JWT → POST /authenticate.

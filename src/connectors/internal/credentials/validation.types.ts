@@ -1,5 +1,4 @@
 import type { ConnectorAuthTypeENUM } from '@kineticflux/shared-dto';
-import type { CredentialSsrfGuardService } from '../../services/credentialSsrfGuard.service.js';
 import type { MarketoTokenService } from '../../services/marketoToken.service.js';
 import type { PaypalTokenService } from '../../services/paypalToken.service.js';
 import type { SfmcTokenService } from '../../services/sfmcToken.service.js';
@@ -17,7 +16,6 @@ import type { CoupaTokenService } from '../../services/coupaToken.service.js';
  * the validation-side PayPal hook needs it.
  */
 export interface ValidationDeps {
-  readonly ssrfGuard: CredentialSsrfGuardService;
   readonly marketoToken: MarketoTokenService;
   readonly paypalToken: PaypalTokenService;
   readonly sfmcToken: SfmcTokenService;

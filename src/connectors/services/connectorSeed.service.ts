@@ -2201,7 +2201,7 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     // CRM_SALES category — SugarCRM is a customer relationship management platform
     // for managing accounts, contacts, leads, opportunities, and cases.
     // Uses OAuth2 password grant (server-to-server, no browser flow). instanceUrl is
-    // per-customer (SugarCloud or self-hosted) — SSRF-guarded at validate time.
+    // per-customer (SugarCloud or self-hosted) — SSRF-guarded at egress.
     // instanceUrl + username + clientId live on instance.metadata; password +
     // clientSecret live in Vault. accessToken is minted JIT during resolution.
     category: ConnectorCategoryENUM.CRM_SALES,
@@ -2273,7 +2273,8 @@ const KNOWN_CONNECTORS: SeedConnector[] = [
     // directory lookups in identity/IAM workflows. Simple bind over LDAP(S).
     // url + bindDN live on instance.metadata; bindPassword lives in Vault.
     // No JIT token mint — bindPassword reaches the runner directly.
-    // SSRF guard enforced in svc (enforceSchemaRegisteredUrlSsrfGuard) and runner (assertPublicHost).
+    // SSRF guard enforced in svc at egress (resolveCredentialsEnvelope →
+    // CredentialSsrfGuardService; CONNSAVE-SSRF) and runner (assertPublicHost).
     // Cloud runner targets publicly-reachable LDAPS endpoints (e.g. JumpCloud ldap.jumpcloud.com:636).
     category: ConnectorCategoryENUM.OTHER,
     icon: 'Network',

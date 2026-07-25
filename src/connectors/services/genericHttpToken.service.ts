@@ -20,8 +20,9 @@ interface ClientCredentialsResponse {
  *  - `tokenUrl` is user-controlled, so it is SSRF-guarded with the
  *    DNS-resolving `assertPublicUrlAsync` (blocks loopback / RFC-1918 /
  *    link-local / metadata targets in every env) BEFORE the request fires —
- *    the same guard the runner applied (`assertPublicUrl`) and svc's
- *    save-time `enforceSchemaRegisteredUrlSsrfGuard`.
+ *    the same guard the runner applied (`assertPublicUrl`) and the svc SSRF
+ *    guard that runs at egress (resolveCredentialsEnvelope →
+ *    CredentialSsrfGuardService; CONNSAVE-SSRF).
  *  - `clientSecret` and the minted token are never logged. The credentials are
  *    only placed in the form body, never in a named variable that could be
  *    captured by a logger.

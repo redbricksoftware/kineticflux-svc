@@ -134,13 +134,16 @@ const STRICT_ROWS: ReadonlyArray<[ConnectorAuthTypeENUM, Ctor, string, boolean]>
   [AT.AZURE_COSMOS_KEY, AzureCosmosKeyCredentialsDTO, 'Azure Cosmos DB', false],
   [AT.MONGODB_CONNECTION_STRING, MongoDbConnectionStringCredentialsDTO, 'MongoDB', false],
   [AT.WOOCOMMERCE_API_KEY, WoocommerceApiKeyCredentialsDTO, 'WooCommerce', false],
-  // Vendor-file entries (ALL_VALIDATION_ENTRIES) — all carry postValidate hooks
-  [AT.SFTP, SftpCredentialsDTO, 'SFTP', true],
-  [AT.POSTGRES_USERPASS, PostgresCredentialsDTO, 'Postgres', true],
-  [AT.MYSQL_USERPASS, MysqlCredentialsDTO, 'MySQL', true],
-  [AT.MSSQL_USERPASS, MssqlCredentialsDTO, 'MSSQL', true],
-  [AT.REDIS_CONNECTION, RedisConnectionCredentialsDTO, 'Redis connection', true],
-  [AT.RABBITMQ_USERPASS, RabbitMqUserpassCredentialsDTO, 'RabbitMQ', true],
+  // Vendor-file entries (ALL_VALIDATION_ENTRIES). The token-minting arms keep their
+  // postValidate hook; the six host-bearing arms below lost theirs in CONNSAVE-SSRF —
+  // their hook did nothing but call the SSRF guard, which now runs at egress
+  // (resolveCredentialsEnvelope → CredentialSsrfGuardService).
+  [AT.SFTP, SftpCredentialsDTO, 'SFTP', false],
+  [AT.POSTGRES_USERPASS, PostgresCredentialsDTO, 'Postgres', false],
+  [AT.MYSQL_USERPASS, MysqlCredentialsDTO, 'MySQL', false],
+  [AT.MSSQL_USERPASS, MssqlCredentialsDTO, 'MSSQL', false],
+  [AT.REDIS_CONNECTION, RedisConnectionCredentialsDTO, 'Redis connection', false],
+  [AT.RABBITMQ_USERPASS, RabbitMqUserpassCredentialsDTO, 'RabbitMQ', false],
   [AT.MARKETO_OAUTH2, MarketoOAuth2CredentialsDTO, 'Marketo', true],
   [AT.PAYPAL_OAUTH2, PaypalOAuth2CredentialsDTO, 'PayPal', true],
   [AT.SFMC_OAUTH2, SfmcOAuth2CredentialsDTO, 'SFMC', true],
@@ -155,9 +158,9 @@ const STRICT_ROWS: ReadonlyArray<[ConnectorAuthTypeENUM, Ctor, string, boolean]>
  * validateCredsViaSchema requires select values to be strings). They are
  * excluded from the format role. REDIS/RABBITMQ were in the pre-unification
  * patch switch — a documented fix: any metadata patch touching `ssl` was
- * impossible. Host/port safety is retained by enforceSchemaRegisteredUrlSsrfGuard
- * (redis-streams / rabbitmq / kafka cases, runs on create AND patch) plus the
- * schema type gate.
+ * impossible. Host/port safety is retained by the SSRF guard at egress
+ * (resolveCredentialsEnvelope → CredentialSsrfGuardService; CONNSAVE-SSRF) plus
+ * the schema type gate.
  */
 const FORMAT_OPT_OUTS: ReadonlySet<ConnectorAuthTypeENUM> = new Set([AT.KAFKA_SASL, AT.REDIS_CONNECTION, AT.RABBITMQ_USERPASS]);
 
@@ -228,7 +231,7 @@ describe('credential validation registry (SVC-QUAL-005 parity)', () => {
   });
 
   describe('getCredsDTOClass consumes the same registry (no third structure to drift)', () => {
-    const service = new CredentialValidationService({} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never);
+    const service = new CredentialValidationService({} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never);
 
     it.each(Object.values(ConnectorAuthTypeENUM))('non-generic vendor: %s resolves via FORMAT_DTO_BY_AUTH_TYPE', (authType) => {
       const connector = { vendor: 'some_vendor' } as Connector;

@@ -6,7 +6,7 @@ import { throwClassifiedMintError } from '../helpers.js';
 
 /**
  * SugarCRM OAuth2 (password grant). Four-field envelope:
- *   - instanceUrl — non-secret → instance.metadata (SSRF-guarded at validate time)
+ *   - instanceUrl — non-secret → instance.metadata (SSRF-guarded at egress)
  *   - username    — non-secret → instance.metadata
  *   - clientId    — non-secret → instance.metadata (default 'sugar')
  *   - accessToken — minted JIT during resolution — NOT persisted
@@ -14,8 +14,8 @@ import { throwClassifiedMintError } from '../helpers.js';
  * Token endpoint: POST {instanceUrl}/rest/v11/oauth2/token
  * Body: { grant_type: 'password', client_id, client_secret, username, password, platform: 'base' }
  *
- * SSRF guard on instanceUrl enforced at svc validate time (enforceSchemaRegisteredUrlSsrfGuard)
- * and in the runner client factory (assertPublicUrl).
+ * SSRF guard on instanceUrl runs at egress (resolveCredentialsEnvelope →
+ * CredentialSsrfGuardService; CONNSAVE-SSRF) and in the runner client factory (assertPublicUrl).
  * Vault stores: `{ password, clientSecret? }`. Instance metadata stores: `{ instanceUrl, username, clientId }`.
  */
 export interface ResolvedSugarcrmOAuth2Credentials {
@@ -34,7 +34,8 @@ export interface ResolvedSugarcrmOAuth2Credentials {
  * accessToken is minted JIT — never persisted in Vault.
  *
  * Token endpoint: POST {instanceUrl}/rest/v11/oauth2/token
- * SSRF guard on instanceUrl: enforced at svc validate time via enforceSchemaRegisteredUrlSsrfGuard.
+ * SSRF guard on instanceUrl: runs at egress (resolveCredentialsEnvelope →
+ * CredentialSsrfGuardService; CONNSAVE-SSRF).
  */
 async function materialiseSugarcrmOAuth2(connectorInstanceId: string, instance: ConnectorInstance, parsed: Record<string, unknown>, deps: MaterialiserDeps): Promise<ResolvedSugarcrmOAuth2Credentials> {
   const merged: Record<string, unknown> = { ...(instance.metadata ?? {}), ...parsed };
