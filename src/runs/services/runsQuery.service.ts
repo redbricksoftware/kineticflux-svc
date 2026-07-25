@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Flow, FlowRun, FlowRunKindENUM, FlowVersion, RerunOptionsDTO, RunStatusENUM } from '@kineticflux/shared-dto';
+import { Flow, FlowDiagnosis, FlowRun, FlowRunKindENUM, FlowVersion, RerunOptionsDTO, RunStatusENUM } from '@kineticflux/shared-dto';
 import type { FlowInterfaceDTO } from '@kineticflux/shared-dto/runs/flowInterface.dto';
 import { Repository } from 'typeorm';
 import { ListRunsQueryDTO } from '../dto/listRuns.dto.js';
@@ -18,6 +18,8 @@ export class RunsQueryService {
     private readonly flowReadRepo: Repository<Flow>,
     @InjectRepository(FlowVersion, 'read')
     private readonly flowVersionReadRepo: Repository<FlowVersion>,
+    @InjectRepository(FlowDiagnosis, 'read')
+    private readonly diagnosisReadRepo: Repository<FlowDiagnosis>,
   ) {}
 
   async get(organizationId: string, flowRunId: string, opts?: { flowId?: string; includeRerunOptions?: boolean }): Promise<FlowRun> {
@@ -169,6 +171,7 @@ export class RunsQueryService {
     if (rows.length === 0) return rows;
 
     await this.attachChainCounts(organizationId, rows);
+    await this.attachHasDiagnosis(organizationId, rows);
     return rows;
   }
 
@@ -191,6 +194,22 @@ export class RunsQueryService {
 
     for (const r of rows) {
       r.chainCount = countByRoot.get(r.rootFlowRunId ?? r.flowRunId) ?? 1;
+    }
+  }
+
+  /**
+   * hasDiagnosis badge (AUTODIAG task 5) — one grouped raw query over the
+   * page's distinct flowRunIds, org-scoped, instead of N+1 per-row lookups.
+   * Mutates `rows` in place, setting hasDiagnosis explicitly true/false on
+   * every row (never left undefined). Raw parameterized SQL (not the
+   * QueryBuilder DSL) — `= ANY($2)` against the page's flowRunId array.
+   */
+  private async attachHasDiagnosis(organizationId: string, rows: FlowRun[]): Promise<void> {
+    const flowRunIds = rows.map((r) => r.flowRunId);
+    const diagnosed = await this.diagnosisReadRepo.query('SELECT DISTINCT "flowRunId" FROM flow_diagnoses WHERE "organizationId" = $1 AND "flowRunId" = ANY($2)', [organizationId, flowRunIds]);
+    const diagnosedIds = new Set((diagnosed as Array<{ flowRunId: string }>).map((d) => d.flowRunId));
+    for (const r of rows) {
+      r.hasDiagnosis = diagnosedIds.has(r.flowRunId);
     }
   }
 

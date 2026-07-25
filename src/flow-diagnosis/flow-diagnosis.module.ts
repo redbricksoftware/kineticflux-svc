@@ -9,19 +9,23 @@ import { FlowRunVertexResultsModule } from '../flowRunVertexResults/flowRunVerte
 import { TokenSvcModule } from '../token-svc/token-svc.module.js';
 import { CostCalculatorService } from '../assist/services/cost-calculator.service.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
+import { FlowDiagnosisController } from './controllers/flowDiagnosis.controller.js';
 import { RunFailureDiagnosisConsumer } from './eventControllers/runFailure.consumer.js';
 import { DiagnosisEligibilityService } from './services/diagnosisEligibility.service.js';
 import { DiagnosisJobService } from './services/diagnosisJob.service.js';
+import { DiagnosisQueryService } from './services/diagnosisQuery.service.js';
 import { DiagnosisSweepService } from './services/diagnosisSweep.service.js';
 
 // AUTODIAG task 3: eligibility trigger (event consumer + 9-gate service +
 // advisory-lock single-winner insert). Task 4: the real diagnosis job (context →
 // prompt → single LLM call → token-svc metering → status writeback) + a boot-time
-// orphan sweep (DiagnosisSweepService, OnApplicationBootstrap). Task 5 adds REST.
+// orphan sweep (DiagnosisSweepService, OnApplicationBootstrap). Task 5: the two
+// diagnosis read endpoints (DiagnosisQueryService + FlowDiagnosisController).
 //
 // Dual forFeature (default + 'read') keeps the read-replica repos injectable — the
 // eligibility service reads on 'read', writes on the default writer; the job reads
-// the run on 'read' and writes the diagnosis on the writer.
+// the run on 'read' and writes the diagnosis on the writer; DiagnosisQueryService
+// (task 5) reads both FlowDiagnosis and FlowRun on 'read' only.
 //
 // CostCalculatorService is provided LOCALLY (its only dep, PricingCacheService,
 // comes from CostModule) rather than by importing the heavy AssistModule — the job
@@ -40,7 +44,12 @@ const ENTITIES = [FlowDiagnosis, Flow, FlowRun];
     ComponentAIMetadataModule,
     TokenSvcModule,
   ],
-  providers: [KFEventEmitterV2, CostCalculatorService, DiagnosisEligibilityService, DiagnosisJobService, DiagnosisSweepService, RunFailureDiagnosisConsumer],
-  exports: [DiagnosisEligibilityService, DiagnosisJobService],
+  providers: [KFEventEmitterV2, CostCalculatorService, DiagnosisEligibilityService, DiagnosisJobService, DiagnosisQueryService, DiagnosisSweepService, RunFailureDiagnosisConsumer],
+  exports: [DiagnosisEligibilityService, DiagnosisJobService, DiagnosisQueryService],
+  // AUTODIAG task 5: FlowDiagnosisController owns GET .../runs/:flowRunId/diagnosis
+  // and GET .../flows/:flowId/diagnoses. See its class docstring + the routing
+  // smoke int-spec for why this route is not shadowed by RunsController's
+  // catch-all GET .../runs/:flowRunId (a DIFFERENT controller, in RunsModule).
+  controllers: [FlowDiagnosisController],
 })
 export class FlowDiagnosisModule {}

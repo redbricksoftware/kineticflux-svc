@@ -2,7 +2,7 @@ import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Redis } from 'ioredis';
-import { Flow, FlowRun, FlowRunVertexResult, FlowVersion, Organization } from '@kineticflux/shared-dto';
+import { Flow, FlowDiagnosis, FlowRun, FlowRunVertexResult, FlowVersion, Organization } from '@kineticflux/shared-dto';
 import { AuthModule } from '../auth/auth.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { ArtifactsModule } from '../artifacts/artifacts.module.js';
@@ -32,9 +32,20 @@ const ENTITIES = [Flow, FlowRun, FlowVersion, Organization];
 // BUILDING rows to CANCELLED. No read-replica repo is needed (write-only path),
 // so this is registered on the default connection only.
 const WRITER_ONLY_ENTITIES = [FlowRunVertexResult];
+// Read-only: RunsQueryService.list's hasDiagnosis badge (AUTODIAG task 5) only
+// ever reads FlowDiagnosis (a raw grouped query, never writes it here) — the
+// writer-side FlowDiagnosis repo lives in FlowDiagnosisModule.
+const READ_ONLY_ENTITIES = [FlowDiagnosis];
 
 @Module({
-  imports: [AuthModule, ArtifactsModule, BudgetModule, TypeOrmModule.forFeature([...ENTITIES, ...WRITER_ONLY_ENTITIES]), TypeOrmModule.forFeature(ENTITIES, 'read'), BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' })],
+  imports: [
+    AuthModule,
+    ArtifactsModule,
+    BudgetModule,
+    TypeOrmModule.forFeature([...ENTITIES, ...WRITER_ONLY_ENTITIES]),
+    TypeOrmModule.forFeature([...ENTITIES, ...READ_ONLY_ENTITIES], 'read'),
+    BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }),
+  ],
   providers: [
     KFEventEmitterV2,
     InternalRunnerGuard,

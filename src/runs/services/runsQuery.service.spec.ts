@@ -1,7 +1,7 @@
 import { NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { Flow, FlowRun, FlowRunKindENUM, FlowVersion, RunStatusENUM } from '@kineticflux/shared-dto';
+import { Flow, FlowDiagnosis, FlowRun, FlowRunKindENUM, FlowVersion, RunStatusENUM } from '@kineticflux/shared-dto';
 import { Repository, SelectQueryBuilder } from 'typeorm';
 import { RunsQueryService } from './runsQuery.service.js';
 
@@ -10,11 +10,13 @@ describe('RunsQueryService', () => {
   let runsReadRepo: jest.Mocked<Pick<Repository<FlowRun>, 'findOne' | 'createQueryBuilder'>>;
   let flowReadRepo: jest.Mocked<Pick<Repository<Flow>, 'findOne'>>;
   let flowVersionReadRepo: jest.Mocked<Pick<Repository<FlowVersion>, 'findOne'>>;
+  let diagnosisReadRepo: jest.Mocked<Pick<Repository<FlowDiagnosis>, 'query'>>;
 
   beforeEach(async () => {
     runsReadRepo = { findOne: jest.fn(), createQueryBuilder: jest.fn() };
     flowReadRepo = { findOne: jest.fn() };
     flowVersionReadRepo = { findOne: jest.fn() };
+    diagnosisReadRepo = { query: jest.fn().mockResolvedValue([]) };
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       providers: [
@@ -30,6 +32,10 @@ describe('RunsQueryService', () => {
         {
           provide: getRepositoryToken(FlowVersion, 'read'),
           useValue: flowVersionReadRepo,
+        },
+        {
+          provide: getRepositoryToken(FlowDiagnosis, 'read'),
+          useValue: diagnosisReadRepo,
         },
       ],
     }).compile();
@@ -467,6 +473,47 @@ describe('RunsQueryService', () => {
 
       expect(result).toEqual([]);
       expect(runsReadRepo.createQueryBuilder).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('list() hasDiagnosis (AUTODIAG task 5)', () => {
+    it('a page with one diagnosed run reports hasDiagnosis:true for that row and false for the rest, via ONE grouped query', async () => {
+      const rowA = { flowRunId: 'A', rootFlowRunId: null } as unknown as FlowRun;
+      const rowB = { flowRunId: 'B', rootFlowRunId: null } as unknown as FlowRun;
+
+      const listQb = makeListQb();
+      listQb.getMany.mockResolvedValueOnce([rowA, rowB]);
+      // Local minimal chainCount QB stand-in — the full ChainCountQbMock type lives
+      // scoped inside the sibling 'list() chainCount (spec D4)' describe block above.
+      const countsQb = {
+        select: jest.fn().mockReturnThis(),
+        addSelect: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        groupBy: jest.fn().mockReturnThis(),
+        getRawMany: jest.fn().mockResolvedValue([]),
+      };
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(listQb as unknown as SelectQueryBuilder<FlowRun>).mockReturnValueOnce(countsQb as unknown as SelectQueryBuilder<FlowRun>);
+      diagnosisReadRepo.query.mockResolvedValueOnce([{ flowRunId: 'A' }]);
+
+      const result = await service.list('org-1', {});
+
+      const byId = new Map(result.map((r) => [r.flowRunId, r]));
+      expect(byId.get('A')?.hasDiagnosis).toBe(true);
+      expect(byId.get('B')?.hasDiagnosis).toBe(false);
+      // Single grouped query per page, org-scoped + constrained to this page's
+      // flowRunIds — not N+1 per-row lookups.
+      expect(diagnosisReadRepo.query).toHaveBeenCalledTimes(1);
+      expect(diagnosisReadRepo.query).toHaveBeenCalledWith('SELECT DISTINCT "flowRunId" FROM flow_diagnoses WHERE "organizationId" = $1 AND "flowRunId" = ANY($2)', ['org-1', ['A', 'B']]);
+    });
+
+    it('skips the grouped hasDiagnosis query entirely when the page is empty', async () => {
+      const listQb = makeListQb(); // getMany defaults to []
+      runsReadRepo.createQueryBuilder.mockReturnValueOnce(listQb as unknown as SelectQueryBuilder<FlowRun>);
+
+      await service.list('org-1', {});
+
+      expect(diagnosisReadRepo.query).not.toHaveBeenCalled();
     });
   });
 
