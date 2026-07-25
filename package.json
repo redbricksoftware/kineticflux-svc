@@ -1,6 +1,6 @@
 {
   "name": "svc",
-  "version": "0.0.801",
+  "version": "0.0.802",
   "description": "kineticflux backend service — NestJS 11 + TypeORM + Postgres REST API",
   "author": "",
   "private": true,
@@ -48,7 +48,7 @@
     "@aws-sdk/s3-request-presigner": "^3.1057.0",
     "@kineticflux/logger": "github:redbricksoftware/kineticflux-logger",
     "@kineticflux/runner": "github:redbricksoftware/kineticflux-runner#7f02c344",
-    "@kineticflux/shared-dto": "github:redbricksoftware/kineticflux-shared-dto#a5fae99",
+    "@kineticflux/shared-dto": "github:redbricksoftware/kineticflux-shared-dto#8809949baa0d5e0438db20e59f25982628b43ea1",
     "@linear/sdk": "^88.2.0",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@nestjs/bullmq": "^11.0.4",
