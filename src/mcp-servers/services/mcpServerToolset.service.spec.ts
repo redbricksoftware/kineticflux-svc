@@ -286,7 +286,7 @@ describe('McpServerToolsetService', () => {
         flowId: flow.flowId,
         // 'string' (lowercase) rather than the FlowIoTypeENUM.STRING member — exercises
         // normalizeFlowIoType's case-insensitive alias table (FLOWIO-TYPES).
-        flowInterface: { inputs: [{ name: 'associateOid', type: 'string', required: true }], outputs: [], hash: 'h', callable: true },
+        flowInterface: { inputs: [{ name: 'associateOid', type: 'string' as unknown as FlowIoTypeENUM, required: true }], outputs: [], hash: 'h', callable: true },
       }),
     ]);
     mockAssignRead.find.mockResolvedValue([]);
@@ -307,7 +307,7 @@ describe('McpServerToolsetService', () => {
         flowVersionId: 'v-broken',
         flowId: brokenFlow.flowId,
         // 'banana' is not a known type or alias -> normalizeFlowIoType throws.
-        flowInterface: { inputs: [{ name: 'bogus', type: 'banana', required: true }], outputs: [], hash: 'h', callable: true },
+        flowInterface: { inputs: [{ name: 'bogus', type: 'banana' as unknown as FlowIoTypeENUM, required: true }], outputs: [], hash: 'h', callable: true },
       }),
       makeVersion({ flowVersionId: 'v-healthy', flowId: healthyFlow.flowId }),
     ]);
@@ -337,7 +337,7 @@ describe('McpServerToolsetService', () => {
       makeVersion({
         flowVersionId: 'v-broken1',
         flowId: brokenFlow.flowId,
-        flowInterface: { inputs: [{ name: 'bogus', type: 'banana', required: true }], outputs: [], hash: 'h', callable: true },
+        flowInterface: { inputs: [{ name: 'bogus', type: 'banana' as unknown as FlowIoTypeENUM, required: true }], outputs: [], hash: 'h', callable: true },
       }),
       makeVersion({ flowVersionId: 'v-healthy2', flowId: healthyFlow.flowId }),
     ]);
