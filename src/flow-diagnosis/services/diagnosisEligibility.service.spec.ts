@@ -183,6 +183,59 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
     expect(diagWrite.save).not.toHaveBeenCalled();
   });
 
+  it('gate 6 SAME_ERROR: a COMPLETED latest diagnosis with an equal signature still skips, however old', async () => {
+    const { service, diagRead, diagWrite } = build();
+    diagRead.findOne.mockResolvedValueOnce({
+      errorSignature: 'SIG-DEFAULT',
+      status: FlowDiagnosisStatusENUM.COMPLETED,
+      standardFields: { createdDate: new Date(Date.now() - 10 * 3600_000) }, // 10h ago (> 1h cooldown)
+    } as unknown as FlowDiagnosis);
+    const res = await service.evaluateAndCreate(PAYLOAD);
+    expect(res).toEqual({ skipped: 'SAME_ERROR' });
+    expect(diagWrite.save).not.toHaveBeenCalled();
+  });
+
+  it('gate 6 SAME_ERROR: a FAILED latest diagnosis with an equal signature does NOT skip — re-diagnosis is allowed once the cooldown has elapsed', async () => {
+    const { service, diagRead, diagWrite, events } = build();
+    // A transient LLM/provider failure (or a boot-sweep ORPHANED row) left FAILED behind.
+    // It produced no diagnosis, so it must not dead-end this signature forever.
+    diagRead.findOne.mockResolvedValueOnce({
+      errorSignature: 'SIG-DEFAULT',
+      status: FlowDiagnosisStatusENUM.FAILED,
+      standardFields: { createdDate: new Date(Date.now() - 10 * 3600_000) }, // 10h ago (> 1h cooldown)
+    } as unknown as FlowDiagnosis);
+    const res = await service.evaluateAndCreate(PAYLOAD);
+    expect('created' in res).toBe(true);
+    expect(diagWrite.save).toHaveBeenCalledTimes(1);
+    expect(events.emit).toHaveBeenCalledWith('diagnosis.created', expect.objectContaining({ organizationId: ORG, flowId: FLOW_ID }));
+  });
+
+  it('gate 7 COOLDOWN: a FAILED latest diagnosis with an equal signature inside the window skips as COOLDOWN, not SAME_ERROR', async () => {
+    const { service, diagRead, diagWrite } = build();
+    diagRead.findOne.mockResolvedValueOnce({
+      errorSignature: 'SIG-DEFAULT',
+      status: FlowDiagnosisStatusENUM.FAILED,
+      standardFields: { createdDate: new Date(Date.now() - 30 * 60_000) }, // 30m ago (< 1h cooldown)
+    } as unknown as FlowDiagnosis);
+    const res = await service.evaluateAndCreate(PAYLOAD);
+    expect(res).toEqual({ skipped: 'COOLDOWN' });
+    expect(diagWrite.save).not.toHaveBeenCalled();
+  });
+
+  it('gate 6 SAME_ERROR: an in-flight PENDING/RUNNING same-signature row still skips (the single-winner election depends on it)', async () => {
+    for (const status of [FlowDiagnosisStatusENUM.PENDING, FlowDiagnosisStatusENUM.RUNNING]) {
+      const { service, diagRead, diagWrite } = build();
+      diagRead.findOne.mockResolvedValueOnce({
+        errorSignature: 'SIG-DEFAULT',
+        status,
+        standardFields: { createdDate: new Date() },
+      } as unknown as FlowDiagnosis);
+      const res = await service.evaluateAndCreate(PAYLOAD);
+      expect(res).toEqual({ skipped: 'SAME_ERROR' });
+      expect(diagWrite.save).not.toHaveBeenCalled();
+    }
+  });
+
   it('gate 8 ASSIST_NOT_CONFIGURED: resolveForOrg status !== OK', async () => {
     const { service, assistConfig, diagWrite } = build();
     assistConfig.resolveForOrg.mockResolvedValueOnce({ status: 'NOT_CONFIGURED', reason: 'org_key_not_set' } as never);
@@ -237,6 +290,19 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
     // lock acquired then released
     expect(runner.query.mock.calls.some(([sql]) => String(sql).includes('pg_advisory_unlock'))).toBe(true);
     expect(runner.release).toHaveBeenCalled();
+  });
+
+  it("single-winner: the in-lock re-check skips on the winner's just-inserted PENDING row (SAME_ERROR, not COOLDOWN)", async () => {
+    const { service, diagRead, diagWrite } = build();
+    diagRead.findOne.mockResolvedValueOnce(null);
+    diagWrite.findOne.mockResolvedValueOnce({
+      errorSignature: 'SIG-DEFAULT',
+      status: FlowDiagnosisStatusENUM.PENDING,
+      standardFields: { createdDate: new Date() },
+    } as unknown as FlowDiagnosis);
+    const res = await service.evaluateAndCreate(PAYLOAD);
+    expect(res).toEqual({ skipped: 'SAME_ERROR' });
+    expect(diagWrite.save).not.toHaveBeenCalled();
   });
 
   it('happy path: inserts PENDING row with computed signature + flowVersionId, emits diagnosis.created, returns {created}', async () => {

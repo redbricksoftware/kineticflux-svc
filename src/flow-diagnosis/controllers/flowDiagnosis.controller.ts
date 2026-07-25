@@ -52,7 +52,7 @@ export class FlowDiagnosisController {
   @Get('flows/:flowId/diagnoses')
   @ApiOperation({
     summary: 'List recent diagnoses for a flow',
-    description: 'Returns this flow\'s diagnoses newest-first (any status). limit is clamped to 1-50 (default 10), never rejected. Requires FLOW_READ.',
+    description: "Returns this flow's diagnoses newest-first (any status). Out-of-range limit values are clamped to 1-50 (default 10) rather than rejected; a non-numeric limit is still a 400. Requires FLOW_READ.",
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id' })

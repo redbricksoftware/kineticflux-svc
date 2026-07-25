@@ -10,7 +10,7 @@ import { IsInt, IsOptional } from 'class-validator';
  */
 export class ListFlowDiagnosesQueryDTO {
   @ApiPropertyOptional({
-    description: 'Max rows to return; clamped to 1-50 (default 10) rather than rejected',
+    description: 'Max rows to return; out-of-range values are clamped to 1-50 (default 10) rather than rejected. Must be an integer — non-numeric values are rejected with a 400.',
     example: 10,
     type: Number,
   })

@@ -124,9 +124,21 @@ export class DiagnosisEligibilityService {
 
   /**
    * Gates 6-7. Returns 'SAME_ERROR' when the latest diagnosis for this (org, flow)
-   * carries the identical signature — regardless of how old it is (a recurring
-   * identical failure is never re-diagnosed). Otherwise returns 'COOLDOWN' when
-   * that latest diagnosis is younger than the flow's cooldown window. `null` = clear.
+   * carries the identical signature and actually is (or is becoming) a diagnosis —
+   * regardless of how old it is (a recurring identical failure that was already
+   * diagnosed is never re-diagnosed). Otherwise returns 'COOLDOWN' when that latest
+   * diagnosis is younger than the flow's cooldown window. `null` = clear.
+   *
+   * A FAILED latest row is deliberately excluded from the SAME_ERROR match: the
+   * single LLM attempt errored (or the boot sweep orphaned it), so no diagnosis was
+   * ever produced. Matching it would dead-end the signature permanently — one
+   * transient provider blip and this flow's identical failures could never be
+   * diagnosed again, with the manual button hidden by that same FAILED row. FAILED
+   * instead falls through to COOLDOWN, which bounds the retry to one attempt per
+   * cooldown window. PENDING/RUNNING still match: those are the in-flight winner's
+   * own row, and the in-lock re-check below depends on that to elect one winner
+   * (cooldownHours is @IsIn([1,6,24]), never 0, but single-winner correctness must
+   * not rest on the cooldown arm).
    *
    * `repo` selects which pool answers the read. The OUTER (pre-lock) check passes
    * the read replica — it is a best-effort optimization, so replica lag there only
@@ -142,7 +154,7 @@ export class DiagnosisEligibilityService {
       order: { standardFields: { createdDate: 'DESC' } },
     });
     if (!latest) return null;
-    if (latest.errorSignature === signature) return 'SAME_ERROR';
+    if (latest.errorSignature === signature && latest.status !== FlowDiagnosisStatusENUM.FAILED) return 'SAME_ERROR';
     const createdMs = latest.standardFields?.createdDate ? new Date(latest.standardFields.createdDate).getTime() : 0;
     if (createdMs > nowMs - cooldownHours * 3_600_000) return 'COOLDOWN';
     return null;
