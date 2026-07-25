@@ -2,7 +2,7 @@ import { Logger } from '@nestjs/common';
 import { DataMapperConfigDTO, FlowNode, InputTypeENUM } from '@kineticflux/shared-dto';
 import { plainToInstance } from 'class-transformer';
 import { validateSync, type ValidationError as ClassValidationError } from 'class-validator';
-import { looksLikeSecret } from './secret-pattern-detector.js';
+import { deepScanForSecret } from './secret-pattern-detector.js';
 import type { AssistToolWorkingFlowData } from '../types.js';
 
 const logger = new Logger('ApplySetField');
@@ -198,7 +198,15 @@ function reconcileToManifest(input: ManifestInput, fieldName: string, value: unk
  * mismatch. Mutates `workingFlowData` in place.
  */
 export function applySetField(workingFlowData: AssistToolWorkingFlowData, components: unknown, args: { vertexId: string; fieldName: string; value: unknown }): { applied: true } {
-  if (typeof args.value === 'string' && looksLikeSecret(args.value)) {
+  // SVC-SEC-152: scan the WHOLE value (not just a top-level string). set_field_value's
+  // union accepts objects/arrays (DATA / TABLE / DATA_MAPPER_CONFIG payloads pass
+  // reconcileToManifest untouched), so a nested secret — e.g. a header map
+  // { Authorization: 'Bearer xoxb-…' } on a DATA field — used to land on node.data and
+  // persist to flow_versions jsonb unscanned. deepScanForSecret walks nested objects/
+  // arrays and checks both secret-shaped values and sensitive key names (mechanical
+  // parity with add_node's initialConfig scan). On a bare string it is equivalent to the
+  // prior looksLikeSecret check. Shared by set_field_value, generate_flow, propose_flow_fix.
+  if (deepScanForSecret(args.value)) {
     throw new Error('Value looks like a secret. Use request_user_input with kind: secret to capture this value via the encrypted form path.');
   }
   const node = workingFlowData.nodes.find((n: FlowNode) => n.id === args.vertexId);

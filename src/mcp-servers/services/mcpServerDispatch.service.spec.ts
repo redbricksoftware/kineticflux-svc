@@ -202,6 +202,29 @@ describe('McpServerDispatchService', () => {
     expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'success' }));
   });
 
+  // SVC-SEC-056: redactForbiddenValues catches whole-string-secret leaves + sensitive
+  // keys, but a vendor token embedded INSIDE a larger free-text value (spaces defeat the
+  // whole-string looksLikeSecret) used to return verbatim to the FLOW_READ MCP client.
+  // The dispatch boundary now scrubs residual string leaves with redactSecretsFromText.
+  it('SVC-SEC-056: FAILED errorMessage with an embedded secret is scrubbed, surrounding prose preserved', async () => {
+    waiter.waitForTerminal.mockResolvedValue({ state: 'terminal', status: RunStatusENUM.FAILED, result: null, error: { type: 'ComponentExecutionError', message: 'auth failed for token xoxb-1234567890-abcdefghijklmnop retry' } });
+    const res = await service.dispatchToolCall(makeUserActor(), makeServer(), 'greet', {});
+    expect(res.isError).toBe(true);
+    const parsed = JSON.parse(res.content![0].text) as { errorMessage: string; errorType: string };
+    expect(parsed.errorMessage).not.toContain('xoxb-1234567890-abcdefghijklmnop');
+    expect(parsed.errorMessage).toContain('[REDACTED]');
+    expect(parsed.errorMessage).toContain('auth failed for token');
+    expect(parsed.errorType).toBe('ComponentExecutionError');
+  });
+
+  it('SVC-SEC-056: SUCCEEDED output with a secret embedded in free text under a benign key is scrubbed', async () => {
+    waiter.waitForTerminal.mockResolvedValue({ state: 'terminal', status: RunStatusENUM.SUCCEEDED, result: { kind: FLOW_OUTPUTS_KIND, outputs: { detail: 'response denied: token sk-ant-api03-abcdefghijklmnopqrstuvwxyz1234567890 rejected' } }, error: null });
+    const res = await service.dispatchToolCall(makeUserActor(), makeServer(), 'greet', {});
+    const parsed = JSON.parse(res.content![0].text) as { detail: string };
+    expect(parsed.detail).not.toContain('sk-ant-api03');
+    expect(parsed.detail).toContain('[REDACTED]');
+  });
+
   it('logs one redaction record per offending field (path + detector, NEVER the value)', async () => {
     const warnSpy = jest.spyOn((service as unknown as { logger: { warn: (m: string) => void } }).logger, 'warn').mockImplementation(() => undefined);
     waiter.waitForTerminal.mockResolvedValue({ state: 'terminal', status: RunStatusENUM.SUCCEEDED, result: { kind: FLOW_OUTPUTS_KIND, outputs: { password: 'hunter2', config: { apiKey: 'super-secret-value' } } }, error: null });

@@ -106,6 +106,28 @@ describe('defaultRedact', () => {
     const out = defaultRedact({ password: 'p', apiKey: 'k' });
     expect(out).toEqual({ password: '[redacted]', apiKey: '[redacted]' });
   });
+
+  // ---------------------------------------------------------------------------
+  // SVC-SEC-181 — embedded-in-prose value scrub (the gap SVC-XUX-002 left open)
+  // ---------------------------------------------------------------------------
+
+  it('SVC-SEC-181: scrubs a secret embedded inside a free-text value under a benign key (spaces defeat the whole-string check)', () => {
+    const out = defaultRedact({ error: 'auth failed for token sk-ant-api03-abcdefghijklmnopqrstuvwxyz1234567890 retry' }) as { error: string };
+    expect(out.error).not.toContain('sk-ant-api03');
+    expect(out.error).toContain('[REDACTED]');
+    // Surrounding prose is preserved — only the secret core is redacted.
+    expect(out.error).toContain('auth failed for token');
+  });
+
+  it('SVC-SEC-181: preserves ordinary prose with no embedded secret', () => {
+    const out = defaultRedact({ message: 'flow completed after 3 retries' });
+    expect(out).toEqual({ message: 'flow completed after 3 retries' });
+  });
+
+  it('SVC-SEC-181: the canonical isSensitiveKey union catches a compound key the local regex-only path would (accessToken)', () => {
+    const out = defaultRedact({ accessToken: 'whatever-value-here' });
+    expect(out).toEqual({ accessToken: '[redacted]' });
+  });
 });
 
 describe('applySizeCap', () => {

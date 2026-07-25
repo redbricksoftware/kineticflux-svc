@@ -3,6 +3,7 @@ import { AssistToolNameENUM, PermissionENUM } from '@kineticflux/shared-dto';
 import type { FixChange } from '@kineticflux/shared-dto';
 import type { AssistToolDefinition, AssistToolWorkingFlowData } from '../types.js';
 import { applySetField } from '../mutation/apply-set-field.js';
+import { redactSecretsDeep, redactSecretsFromText } from '../mutation/secret-pattern-detector.js';
 
 const SetFieldChange = z.object({
   kind: z.literal('set_field'),
@@ -22,7 +23,14 @@ const outputSchema = z.object({ applied: z.number().int() });
 // Param typed as the shared-dto contract (not the local zod inference) so the wire
 // contract and the runtime schema can't silently drift — a mismatch fails the build here.
 function describeChange(c: FixChange): string {
-  const v = typeof c.value === 'object' && c.value !== null && 'variableName' in c.value ? `{${(c.value as { variableName: string }).variableName}}` : JSON.stringify(c.value);
+  // SVC-SEC-149: the confirmation card is SSE-emitted + persisted verbatim BEFORE the
+  // handler runs, so applySetField's secret-shaped rejection never gets a chance to fire.
+  // Redact the value deeply before stringifying it into the card so a secret-shaped
+  // SetFieldChange.value can't land in the browser stream or the conversation DB. A
+  // { variableName } reference survives (its value is a KF_VAR_* ref, exempt from
+  // looksLikeSecret), so the human-legible `{KF_VAR_…}` rendering is preserved.
+  const redacted = redactSecretsDeep(c.value) as FixChange['value'];
+  const v = typeof redacted === 'object' && redacted !== null && 'variableName' in redacted ? `{${(redacted as { variableName: string }).variableName}}` : JSON.stringify(redacted);
   return `Set ${c.fieldName} on ${c.vertexId} to ${v}`;
 }
 
@@ -38,7 +46,11 @@ export const proposeFlowFixTool: AssistToolDefinition<z.infer<typeof inputSchema
   consequence: 'confirm',
   confirmationSummary: (a) => ({
     title: a.changes.length === 1 ? 'Apply 1 fix' : `Apply ${a.changes.length} fixes`,
-    detail: `${a.rationale} — ${a.changes.map(describeChange).join('; ')}`,
+    // SVC-SEC-149: scrub any secret-shaped substring the model may have laundered into
+    // the free-text rationale as well (redactSecretsFromText isolates the secret core
+    // from surrounding prose/punctuation). Belt-and-suspenders with describeChange's
+    // per-value redaction above.
+    detail: redactSecretsFromText(`${a.rationale} — ${a.changes.map(describeChange).join('; ')}`),
   }),
   handler: (args, ctx) =>
     Promise.resolve().then(() => {

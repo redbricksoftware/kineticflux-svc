@@ -13,6 +13,7 @@ const components = {
         { name: 'url', type: InputTypeENUM.STRING },
         { name: 'retries', type: InputTypeENUM.INTEGER },
         { name: 'apiKey', type: InputTypeENUM.SECRET },
+        { name: 'headers', type: InputTypeENUM.DATA },
       ],
     },
     {
@@ -53,6 +54,22 @@ describe('applySetField', () => {
   });
   it('rejects a raw secret-shaped value', () => {
     expect(() => applySetField(wf(), components, { vertexId: 'v1', fieldName: 'url', value: 'sk_live_4eC39HqLyjWDarjtT1zdp7dc' })).toThrow(/secret/i);
+  });
+
+  // SVC-SEC-152: the gate now scans the WHOLE value (deepScanForSecret), not just a
+  // top-level string. A DATA/TABLE/DATA_MAPPER_CONFIG value can carry a nested secret
+  // that previously reached node.data → flow_versions jsonb unscanned.
+  it('SVC-SEC-152: rejects a nested secret-shaped value under a sensitive key in an object', () => {
+    expect(() => applySetField(wf(), components, { vertexId: 'v1', fieldName: 'headers', value: { Authorization: 'Bearer xoxb-1234567890-abcdefghijklmnop' } })).toThrow(/secret/i);
+  });
+  it('SVC-SEC-152: rejects a secret nested inside an array element', () => {
+    expect(() => applySetField(wf(), components, { vertexId: 'v1', fieldName: 'headers', value: [{ apiKey: 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz1234567890' }] })).toThrow(/secret/i);
+  });
+  it('SVC-SEC-152: still allows a benign nested object value', () => {
+    const data = wf();
+    const out = applySetField(data, components, { vertexId: 'v1', fieldName: 'headers', value: { 'Content-Type': 'application/json' } });
+    expect(out).toEqual({ applied: true });
+    expect((data.nodes[0].data as Record<string, unknown>).headers).toEqual({ 'Content-Type': 'application/json' });
   });
   it('rejects an unknown field with the known-inputs hint', () => {
     expect(() => applySetField(wf(), components, { vertexId: 'v1', fieldName: 'nope', value: 'x' })).toThrow(/not a valid input/i);

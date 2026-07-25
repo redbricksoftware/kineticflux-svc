@@ -12,6 +12,7 @@ import { evaluateUserPermissions } from '../../auth/services/permission-evaluato
 import { UserService } from '../../auth/services/user.service.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { redactForbiddenValues, type OutputRedaction } from '../../mcp/shared/outputSecretScan.js';
+import { redactSecretsFromText } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import type { McpActor } from '../../oauth/oauth.types.js';
 import { McpServerToolsetService } from './mcpServerToolset.service.js';
 import { RunTerminalWaiter, TERMINAL_STATUSES, type TerminalOutcome } from './runTerminalWaiter.service.js';
@@ -249,7 +250,7 @@ export class McpServerDispatchService {
       ctx.outcome = 'success';
       const { sanitized, redactions } = redactForbiddenValues(payload);
       this.recordRedactions(redactions, ctx.errorId);
-      return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify(sanitized) }] };
+      return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify(this.scrubEmbeddedSecrets(sanitized)) }] };
     });
   }
 
@@ -301,7 +302,7 @@ export class McpServerDispatchService {
       ctx.outcome = 'success';
       const { sanitized, redactions } = redactForbiddenValues(payload);
       this.recordRedactions(redactions, ctx.errorId);
-      return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify(sanitized) }] };
+      return { isError: false, content: [{ type: 'text' as const, text: JSON.stringify(this.scrubEmbeddedSecrets(sanitized)) }] };
     });
   }
 
@@ -385,7 +386,7 @@ export class McpServerDispatchService {
       const outputs: Record<string, unknown> = envelope?.outputs ?? {};
       const { sanitized, redactions } = redactForbiddenValues(outputs);
       this.recordRedactions(redactions, errorId);
-      const content: Array<{ type: 'text'; text: string }> = [{ type: 'text', text: JSON.stringify(sanitized) }];
+      const content: Array<{ type: 'text'; text: string }> = [{ type: 'text', text: JSON.stringify(this.scrubEmbeddedSecrets(sanitized)) }];
       if (!envelope) content.push({ type: 'text', text: NO_FLOW_RETURN_NOTE });
       return { mcpResult: { isError: false, content }, outcome: 'success' };
     }
@@ -398,7 +399,7 @@ export class McpServerDispatchService {
     };
     const { sanitized, redactions } = redactForbiddenValues(shapedError);
     this.recordRedactions(redactions, errorId);
-    return { mcpResult: { isError: true, content: [{ type: 'text', text: JSON.stringify(sanitized) }] }, outcome: 'failed' };
+    return { mcpResult: { isError: true, content: [{ type: 'text', text: JSON.stringify(this.scrubEmbeddedSecrets(sanitized)) }] }, outcome: 'failed' };
   }
 
   /**
@@ -411,6 +412,29 @@ export class McpServerDispatchService {
     for (const r of redactions) {
       this.logger.warn(`mcp-server tool output: redacted value at path '${r.path}' (detector=${r.detector}, errorId=${errorId})`);
     }
+  }
+
+  /**
+   * SVC-SEC-056: `redactForbiddenValues` withholds whole-string-secret leaves and
+   * sensitive-key values, but a vendor token embedded INSIDE a larger free-text value
+   * under a benign key — e.g. `errorMessage: 'auth failed for token xoxb-… retry'` — is
+   * never token-split, so it returns verbatim to the FLOW_READ MCP client. Mirror the
+   * run-inspector getError path: run `redactSecretsFromText` over every residual string
+   * leaf of the already key/value-sanitized payload, isolating the embedded secret core
+   * while preserving surrounding prose (and the `[withheld: …]` markers, which carry no
+   * secret-shaped run). The shared `outputSecretScan` primitive has the same free-text
+   * blind spot (SVC-SEC-222); hardening it once there — deferred to the run-output
+   * redaction pass — would let this dispatch-boundary scrub be removed.
+   */
+  private scrubEmbeddedSecrets(value: unknown): unknown {
+    if (typeof value === 'string') return redactSecretsFromText(value);
+    if (Array.isArray(value)) return value.map((v) => this.scrubEmbeddedSecrets(v));
+    if (value !== null && typeof value === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[k] = this.scrubEmbeddedSecrets(v);
+      return out;
+    }
+    return value;
   }
 
   private rpc(code: number, message: string, data?: unknown): McpCallResult {

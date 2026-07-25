@@ -191,7 +191,12 @@ export interface OrgSystemPromptInputs {
 }
 
 export function buildOrgSystemPrompt(inputs: OrgSystemPromptInputs): string {
-  const summaryBlock = inputs.priorConversationSummary ? `\n<conversation_summary>\n${inputs.priorConversationSummary}\n</conversation_summary>\n` : '';
+  // SVC-SEC-142: the rolling summary is LLM-generated from user-authored conversation
+  // text, so a user can steer the summarizer to emit `</conversation_summary>` +
+  // injected instructions. xmlEscape it before interpolating into the ORG system
+  // prompt — the surface that carries the operate tools (run_flow_by_id / publish_
+  // flow_by_id / cancel_run / rerun_run) — exactly as the flow surface already does.
+  const summaryBlock = inputs.priorConversationSummary ? `\n<conversation_summary>\n${xmlEscape(inputs.priorConversationSummary)}\n</conversation_summary>\n` : '';
   return `You are Assist, an AI assistant for the kineticflux workspace. You help the user across ALL their flows — not a single open flow.
 
 ## Capabilities

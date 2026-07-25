@@ -1656,13 +1656,22 @@ export class AssistService {
   ): Promise<void> {
     const cost = this.cost.isKnownModel(modelId) ? this.cost.calculate({ modelId, inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens }) : { costUsd: '0.000000' };
     this.logger.log(`finalizeAssistantMessage: messageId=${messageId} source=${source} inputTokens=${inputTokens} outputTokens=${outputTokens} costUsd=${cost.costUsd}`);
+    // SVC-SEC-136: the dispatch loop redacts tool-call args (redactSecretsDeep) and tool
+    // results, but the model's OWN free-text blocks had no backstop — a model that read a
+    // raw tool result (e.g. get_vertex_output on a run whose output echoed an OAuth token)
+    // could restate that secret in its prose, which was then persisted verbatim to
+    // assist_messages. Scrub secret-shaped substrings out of every text block before the
+    // durable write (mirrors the run-inspector getError redactSecretsFromText pass). A new
+    // array is built so the caller's `blocks` reference is not mutated; non-text blocks
+    // (tool-call args already redacted, tool-result, form-prompt) pass through untouched.
+    const persistedBlocks = blocks.map((b) => (b.kind === 'text' ? { ...b, text: redactSecretsFromText(b.text) } : b));
     // Org-scope the predicate so the dev-only MissingOrgFilterGuard accepts
     // the UPDATE. Direct UpdateQueryBuilder calls (unlike `save()`) bypass
     // the EntityPersistExecutor exemption in the guard.
     await this.msgRepo.update(
       { id: messageId, organizationId: orgId },
       {
-        blocks: blocks as never,
+        blocks: persistedBlocks as never,
         inputTokens,
         outputTokens,
         cacheCreationTokens,

@@ -877,6 +877,29 @@ describe('AssistService — sendUserMessage', () => {
     expect(assistantMsgs).toHaveLength(0);
   });
 
+  // SVC-SEC-136: the dispatch loop redacts tool-call args + tool results, but the model's
+  // OWN free-text echo (it can restate a secret it read from a raw tool result) had no
+  // backstop and was persisted verbatim. finalizeAssistantMessage now scrubs secret-shaped
+  // substrings out of every text block before the durable write.
+  it('SVC-SEC-136: scrubs a secret the model echoes in its final text before persisting', async () => {
+    const secret = 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz1234567890';
+    anthropicMock.messages.stream.mockReturnValueOnce(
+      asyncIterable([
+        { type: 'content_block_delta', delta: { type: 'text_delta', text: `The token is ${secret} keep it safe.` } },
+        { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+      ]),
+    );
+    const sink = fakeSink();
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'what is the token' }, sink);
+    const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+    const textBlock = (assistantMsg?.blocks as Array<{ kind: string; text?: string }>).find((b) => b.kind === 'text');
+    expect(textBlock?.text).not.toContain(secret);
+    expect(textBlock?.text).toContain('[REDACTED]');
+    // Surrounding prose is preserved — only the secret core is scrubbed.
+    expect(textBlock?.text).toContain('The token is');
+    expect(JSON.stringify(assistantMsg?.blocks)).not.toContain(secret);
+  });
+
   it('assembles tool_use input from input_json_delta when content_block_start input is empty', async () => {
     // Real Anthropic streams: content_block_start carries `input: {}` for tool_use;
     // the actual JSON body arrives via input_json_delta events. Reproducer for the

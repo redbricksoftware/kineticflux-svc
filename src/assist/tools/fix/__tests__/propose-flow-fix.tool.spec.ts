@@ -47,6 +47,26 @@ describe('propose_flow_fix tool', () => {
     expect(s?.detail).toMatch(/missing url/);
     expect(s?.detail).toMatch(/url/);
   });
+
+  // SVC-SEC-149: the confirmation card is SSE-emitted + persisted verbatim at SUSPEND
+  // time, BEFORE the handler (and thus applySetField's secret rejection) ever runs.
+  // The card copy must therefore redact secret-shaped values/prose itself.
+  it('SVC-SEC-149: confirmationSummary redacts a secret-shaped change value', () => {
+    const secret = 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz1234567890';
+    const s = proposeFlowFixTool.confirmationSummary?.({ rationale: 'set the api key', changes: [{ kind: 'set_field', vertexId: 'v1', fieldName: 'api_key', value: secret }] }, buildCtx());
+    expect(s?.detail).not.toContain(secret);
+    expect(s?.detail).toContain('[REDACTED]');
+  });
+  it('SVC-SEC-149: confirmationSummary scrubs a secret embedded in the free-text rationale', () => {
+    const secret = 'xoxb-1234567890-abcdefghijklmnop';
+    const s = proposeFlowFixTool.confirmationSummary?.({ rationale: `use token ${secret} for auth`, changes: [{ kind: 'set_field', vertexId: 'v1', fieldName: 'url', value: 'https://x.test' }] }, buildCtx());
+    expect(s?.detail).not.toContain(secret);
+    expect(s?.detail).toContain('[REDACTED]');
+  });
+  it('SVC-SEC-149: a { variableName } reference is preserved (not redacted) in the card', () => {
+    const s = proposeFlowFixTool.confirmationSummary?.({ rationale: 'wire the secret ref', changes: [{ kind: 'set_field', vertexId: 'v1', fieldName: 'token', value: { variableName: 'KF_VAR_token_abc123' } }] }, buildCtx());
+    expect(s?.detail).toContain('{KF_VAR_token_abc123}');
+  });
   it('rejects a raw secret-shaped change value (via applySetField)', async () => {
     await expect(proposeFlowFixTool.handler({ rationale: 'x', changes: [{ kind: 'set_field', vertexId: 'v1', fieldName: 'url', value: 'sk_live_4eC39HqLyjWDarjtT1zdp7dc' }] }, buildCtx())).rejects.toThrow(/secret/i);
   });

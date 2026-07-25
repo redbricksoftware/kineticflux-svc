@@ -270,6 +270,33 @@ describe('create_connector_instance', () => {
     expect(createMock).not.toHaveBeenCalled();
   });
 
+  // SVC-SEC-153: metadata rides `...rest` into the DTO and lands in the connector
+  // instance's PLAINTEXT metadata column (never Vault). It must be secret-scanned too,
+  // symmetric with credsJson — otherwise a confused/prompt-injected model persists a
+  // credential unencrypted.
+  it('SVC-SEC-153: rejects a raw secret-shaped value in metadata and does not call service.create', async () => {
+    const createMock = jest.fn();
+    const ctx = buildCtx(createMock);
+    await expect(
+      createConnectorInstanceTool.handler(
+        {
+          connectorId: CONNECTOR_ID,
+          name: 'Bad Meta',
+          metadata: { apiKey: 'sk_live_abcdefghijklmnopqrstuvwxyz0123456789' },
+        },
+        ctx,
+      ),
+    ).rejects.toThrow(/metadata contains a raw secret/i);
+    expect(createMock).not.toHaveBeenCalled();
+  });
+
+  it('SVC-SEC-153: allows benign non-secret metadata', async () => {
+    const createMock = jest.fn().mockResolvedValue({ connectorInstanceId: 'ci-meta-ok', name: 'Meta OK', connector: { vendor: 's3' } });
+    const ctx = buildCtx(createMock);
+    await createConnectorInstanceTool.handler({ connectorId: CONNECTOR_ID, name: 'Meta OK', metadata: { region: 'us-east-1', label: 'prod' } }, ctx);
+    expect(createMock).toHaveBeenCalledWith('org-abc', expect.objectContaining({ metadata: { region: 'us-east-1', label: 'prod' } }), 'user-1');
+  });
+
   // svc-05-F5: note that cross-org isolation is enforced at the ConnectorInstanceService
   // layer (scoped by organizationId from ctx) and tested at the service layer.
   // The tool-level invariant is that ctx.organizationId is always forwarded to the service.

@@ -82,6 +82,15 @@ export const createConnectorInstanceTool: AssistToolDefinition<z.infer<typeof In
       throw new Error('credsJson contains a raw secret-shaped value. Collect credentials via request_user_input (kind: secret) and pass the { variableName } reference instead of the raw secret.');
     }
 
+    // SVC-SEC-153: metadata is model-supplied and rides `...rest` into the DTO, landing
+    // in the connector instance's PLAINTEXT metadata column (never Vault). A confused or
+    // prompt-injected model passing metadata:{ apiKey:'sk-…' } would persist a credential
+    // unencrypted, visible to the DB/read-replica and any endpoint returning instance
+    // metadata. Same defense-in-depth gate as credsJson: reject raw secret-shaped values.
+    if (args.metadata && deepScanForSecret(args.metadata)) {
+      throw new Error('metadata contains a raw secret-shaped value. metadata is stored unencrypted — never put credentials there; collect them via request_user_input (kind: secret) and pass the { variableName } references in credsJson.');
+    }
+
     const svc = ctx.services.connectorInstances as ConnectorInstancesServiceLike;
 
     // Resolve the connectorId. Prefer an explicit connectorId; otherwise resolve from

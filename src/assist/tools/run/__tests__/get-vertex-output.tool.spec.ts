@@ -80,4 +80,28 @@ describe('get_vertex_output tool', () => {
     const result = await getVertexOutputTool.handler({ flowRunId: VALID_RUN_UUID, vertexId: VALID_VERTEX_ID }, ctx);
     expect(result).toEqual({ output: null });
   });
+
+  // SVC-SEC-148: runInspector.getVertexOutput returns the raw persisted run output with
+  // no scrubbing. The facade must redact BEFORE capping — otherwise a >8 KB output is
+  // flattened to { truncated, preview } and the embedded secret survives into the preview
+  // (and thence browser SSE + the conversation DB).
+  it('SVC-SEC-148: redacts a secret-shaped value under a sensitive key within the size limit', async () => {
+    const secret = 'xoxb-1234567890-abcdefghijklmnop';
+    const getVertexOutput = jest.fn().mockResolvedValue({ output: { token: secret, ok: 'fine' } });
+    const ctx = buildCtx(getVertexOutput);
+    const result = (await getVertexOutputTool.handler({ flowRunId: VALID_RUN_UUID, vertexId: VALID_VERTEX_ID }, ctx)) as { output: { token: string; ok: string } };
+    expect(result.output.token).toBe('[REDACTED]');
+    expect(result.output.ok).toBe('fine');
+  });
+
+  it('SVC-SEC-148: redacts the secret BEFORE capping a >8 KB output so the preview never carries the raw secret', async () => {
+    const secret = `sk-ant-api03-${'a'.repeat(40)}`;
+    const bigOutput = { output: { apiKey: secret, filler: 'x'.repeat(9000) } };
+    const getVertexOutput = jest.fn().mockResolvedValue(bigOutput);
+    const ctx = buildCtx(getVertexOutput);
+    const result = (await getVertexOutputTool.handler({ flowRunId: VALID_RUN_UUID, vertexId: VALID_VERTEX_ID }, ctx)) as { truncated: true; preview: string };
+    expect(result.truncated).toBe(true);
+    expect(result.preview).not.toContain(secret);
+    expect(result.preview).toContain('[REDACTED]');
+  });
 });
