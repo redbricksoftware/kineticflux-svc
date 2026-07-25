@@ -1,6 +1,6 @@
 import { jest as jestEsm } from '@jest/globals';
 import { ConflictException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
-import { CreateFlowDTO, Flow, FlowSecretBinding, FlowVersion, type FlowGraph, SecretRef, Template } from '@kineticflux/shared-dto';
+import { CreateFlowDTO, Flow, FlowIoTypeENUM, FlowSecretBinding, FlowVersion, type FlowGraph, SecretRef, Template } from '@kineticflux/shared-dto';
 import { DataSource, EntityManager, In, type Repository } from 'typeorm';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import type { TriggerSyncService } from '../../triggers/services/triggerSync.service.js';
@@ -1414,6 +1414,88 @@ describe('getVersionInterface', () => {
     flowReadRepo.findOne.mockResolvedValue(null);
 
     await expect(sut.getVersionInterface(ORG, FLOW_ID)).rejects.toThrow();
+  });
+
+  // FLOWIO-TYPES (reader-side): legacy rows stamped before the normalizer carry
+  // lowercase/alias types. The READ path canonicalizes them as a projection —
+  // never mutating, never persisting, never throwing on unmappable stored data.
+  describe('legacy field-type normalization (FLOWIO-TYPES)', () => {
+    function withInterface(iface: unknown) {
+      const flow = buildFlow({ publishedVersionId: PUB_VERSION_ID });
+      const { sut, flowReadRepo, versionRead } = build(flow);
+      flowReadRepo.findOne.mockResolvedValue(flow);
+      versionRead.findOne.mockResolvedValue(buildVersion({ flowVersionId: PUB_VERSION_ID, flowInterface: iface as FlowVersion['flowInterface'] }));
+      return sut;
+    }
+
+    it('normalizes a legacy lowercase "string" input and "json" output to STRING / OBJECT', async () => {
+      const sut = withInterface({
+        inputs: [{ name: 'associateOid', type: 'string', required: true }],
+        outputs: [{ name: 'payload', type: 'json', required: false }],
+        hash: 'legacy-hash',
+        callable: true,
+      });
+
+      const r = await sut.getVersionInterface(ORG, FLOW_ID);
+
+      expect(r.inputs[0].type).toBe(FlowIoTypeENUM.STRING);
+      expect(r.outputs[0].type).toBe(FlowIoTypeENUM.OBJECT);
+      // projection only — the stored hash is passed through untouched
+      expect(r.hash).toBe('legacy-hash');
+    });
+
+    it('preserves the rest of each field (name/required/description/default/enumValues)', async () => {
+      const sut = withInterface({
+        inputs: [{ name: 'mode', type: 'enum', required: true, description: 'run mode', default: 'fast', enumValues: ['fast', 'slow'] }],
+        outputs: [],
+        hash: 'h',
+        callable: true,
+      });
+
+      const r = await sut.getVersionInterface(ORG, FLOW_ID);
+
+      expect(r.inputs[0]).toEqual({ name: 'mode', type: FlowIoTypeENUM.ENUM, required: true, description: 'run mode', default: 'fast', enumValues: ['fast', 'slow'] });
+    });
+
+    it('passes an unmappable legacy type through verbatim without throwing (reads never 500 on bad stored data)', async () => {
+      const sut = withInterface({
+        inputs: [
+          { name: 'x', type: 'banana', required: true },
+          { name: 'y', type: 'text', required: false },
+        ],
+        outputs: [],
+        hash: 'h',
+        callable: true,
+      });
+
+      const r = await sut.getVersionInterface(ORG, FLOW_ID);
+
+      expect(r.inputs[0].type).toBe('banana');
+      // an unmappable neighbour does not stop the mappable ones
+      expect(r.inputs[1].type).toBe(FlowIoTypeENUM.STRING);
+    });
+
+    it('leaves an already-canonical interface unchanged', async () => {
+      const inputs = [{ name: 'a', type: FlowIoTypeENUM.STRING, required: true }];
+      const outputs = [{ name: 'b', type: FlowIoTypeENUM.NUMBER, required: false }];
+      const sut = withInterface({ inputs, outputs, hash: 'h', callable: true });
+
+      const r = await sut.getVersionInterface(ORG, FLOW_ID);
+
+      expect(r.inputs).toEqual(inputs);
+      expect(r.outputs).toEqual(outputs);
+      // untouched entries are returned by identity — no gratuitous object churn
+      expect(r.inputs[0]).toBe(inputs[0]);
+    });
+
+    it('does not mutate or persist the stored interface object', async () => {
+      const stored = { inputs: [{ name: 'a', type: 'string', required: true }], outputs: [], hash: 'h', callable: true };
+      const sut = withInterface(stored);
+
+      await sut.getVersionInterface(ORG, FLOW_ID);
+
+      expect(stored.inputs[0].type).toBe('string');
+    });
   });
 });
 

@@ -18,8 +18,10 @@ import {
   TemplateScopeENUM,
   UpdateFlowDTO,
   type FlowInterfaceDTO,
+  type FlowIoFieldDTO,
   type ValidationError,
 } from '@kineticflux/shared-dto';
+import { normalizeFlowIoType } from '@kineticflux/shared-dto/utils/flowIoToZod';
 import { ALL_MANIFESTS } from '@kineticflux/runner';
 import { DataSource, EntityManager, Repository, In } from 'typeorm';
 import { getFlowSizeLimits } from '../dto/sizeLimits.js';
@@ -52,6 +54,34 @@ export type TriggerSecretReveal = { vertexId: string; signingSecret?: string; po
 export interface UpdateFlowResult {
   flow: Flow;
   triggerSecrets: TriggerSecretReveal[];
+}
+
+/**
+ * Reader-side projection of a stamped interface's field types (FLOWIO-TYPES).
+ *
+ * Rows stamped BEFORE the stamp-time normalizer landed still carry lowercase /
+ * alias types (`'string'`, `'json'`), which web's run-input form renders with the
+ * wrong editor — the presentation half of the double-wrapped-value bug. Map them
+ * to the canonical FlowIoTypeENUM on the way out so every reader sees one
+ * vocabulary, without a migration or a republish.
+ *
+ * Deliberately NON-throwing, unlike the write/enqueue/toolset paths: a type this
+ * can't map passes through verbatim rather than 500ing a read. Loud-fail belongs
+ * where bad data is being ACCEPTED, not where it is being displayed.
+ *
+ * Projection only — nothing is mutated or persisted, and the interface `hash`
+ * (computed over the stored values) is deliberately left untouched.
+ */
+function projectFieldTypes(fields: FlowIoFieldDTO[] | undefined): FlowIoFieldDTO[] | undefined {
+  if (!Array.isArray(fields)) return fields;
+  return fields.map((f) => {
+    try {
+      const normalized = normalizeFlowIoType(f?.type, f?.name);
+      return normalized === f.type ? f : { ...f, type: normalized };
+    } catch {
+      return f;
+    }
+  });
 }
 
 @Injectable()
@@ -725,7 +755,8 @@ export class FlowService {
     if (!iface || !iface.callable) {
       throw new UnprocessableEntityException({ code: 'FLOW_NOT_CALLABLE', message: 'Flow has no typed interface' });
     }
-    return iface;
+    // Legacy rows may carry lowercase/alias field types; canonicalize on read only.
+    return { ...iface, inputs: projectFieldTypes(iface.inputs) as FlowIoFieldDTO[], outputs: projectFieldTypes(iface.outputs) as FlowIoFieldDTO[] };
   }
 
   /**
