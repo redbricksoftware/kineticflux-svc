@@ -1755,6 +1755,78 @@ describe('OrgVaultService', () => {
     });
   });
 
+  // -------------------------------------------------------------------------
+  // adminLock — PLATFORM_ADMIN lock. SVC-BUG-009 (mutation gate reads the WRITER)
+  // + SVC-BUG-011 (a STRANDED vault must NOT be clobbered to LOCKED). This method
+  // had no describe block before (finding SVC-TEST — the STRANDED clobber shipped
+  // green precisely because it was untested).
+  // -------------------------------------------------------------------------
+  describe('adminLock', () => {
+    const ORG_ID = 'org-adminlock-1';
+    const ACTOR_ID = 'admin-actor-1';
+
+    beforeEach(() => {
+      h.repos.secretAccessLogWrite.save.mockResolvedValue({} as unknown as SecretAccessLog);
+      h.repos.orgVaultWrite.update.mockResolvedValue({ affected: 1, raw: [], generatedMaps: [] });
+    });
+
+    it('ACTIVE vault → drops cache, writes LOCKED via the WRITER repo, publishes vault.locked, audits, returns LOCKED', async () => {
+      h.seedActiveOrg(ORG_ID, { status: OrgVaultStatusENUM.ACTIVE });
+      const dropSpy = jest.spyOn(h.kDerivedCache, 'drop');
+
+      const result = await h.service.adminLock(ORG_ID, ACTOR_ID);
+
+      expect(result).toEqual({ status: 'LOCKED' });
+      // SVC-BUG-009: the gating read came from the writer, not the replica.
+      expect(h.repos.orgVaultWrite.findOne).toHaveBeenCalledWith({ where: { organizationId: ORG_ID } });
+      expect(dropSpy).toHaveBeenCalledWith(ORG_ID);
+      expect(h.repos.orgVaultWrite.update).toHaveBeenCalledWith({ organizationId: ORG_ID }, { status: OrgVaultStatusENUM.LOCKED });
+      expect(h.vaultEventBus.publish).toHaveBeenCalledWith(ORG_ID, 'vault.locked', expect.objectContaining({ actorType: 'PLATFORM_ADMIN', actorId: ACTOR_ID }));
+      h.expectAuditLog({ action: SecretAccessActionENUM.KEK_LOCK, organizationId: ORG_ID, succeeded: true });
+    });
+
+    it('SVC-BUG-011 — STRANDED vault: throws VAULT_STRANDED and does NOT overwrite the status with LOCKED', async () => {
+      h.seedActiveOrg(ORG_ID, { status: OrgVaultStatusENUM.STRANDED });
+
+      let caught: unknown;
+      await h.service.adminLock(ORG_ID, ACTOR_ID).catch((e: unknown) => {
+        caught = e;
+      });
+
+      expect(caught).toMatchObject({ status: 409 });
+      expect((caught as { getResponse?: () => unknown }).getResponse?.()).toMatchObject({ code: 'VAULT_STRANDED' });
+      // The stranded signal is preserved — no status write, no cache drop, no event.
+      expect(h.repos.orgVaultWrite.update).not.toHaveBeenCalled();
+      expect(h.vaultEventBus.publish).not.toHaveBeenCalled();
+    });
+
+    it('idempotent: already LOCKED → returns LOCKED without writing status / publishing', async () => {
+      h.seedActiveOrg(ORG_ID, { status: OrgVaultStatusENUM.LOCKED });
+
+      const result = await h.service.adminLock(ORG_ID, ACTOR_ID);
+
+      expect(result).toEqual({ status: 'LOCKED' });
+      expect(h.repos.orgVaultWrite.update).not.toHaveBeenCalled();
+      expect(h.vaultEventBus.publish).not.toHaveBeenCalled();
+    });
+
+    it('idempotent: UNINITIALIZED → returns LOCKED without writing status', async () => {
+      h.seedActiveOrg(ORG_ID, { status: OrgVaultStatusENUM.UNINITIALIZED });
+
+      const result = await h.service.adminLock(ORG_ID, ACTOR_ID);
+
+      expect(result).toEqual({ status: 'LOCKED' });
+      expect(h.repos.orgVaultWrite.update).not.toHaveBeenCalled();
+    });
+
+    it('throws 404 when there is no vault row for the org', async () => {
+      h.repos.orgVaultRead.findOne.mockResolvedValue(null);
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(null);
+
+      await expect(h.service.adminLock(ORG_ID, ACTOR_ID)).rejects.toMatchObject({ status: 404 });
+    });
+  });
+
   describe('getStatus', () => {
     const ORG_ID = 'org-status-test-1';
 

@@ -1187,10 +1187,20 @@ export class OrgVaultService {
    * immediately without further writes.
    */
   async adminLock(orgId: string, actorId: string): Promise<{ status: 'LOCKED' }> {
-    const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+    // SVC-BUG-009: read the gating vault row from the WRITER — a lock landing right
+    // after a rotation/verify must decide on the current status, not a stale replica.
+    const orgVault = await this.orgVaultWrite.findOne({ where: { organizationId: orgId } });
     if (!orgVault) {
       throw new NotFoundException('No vault for this org');
     }
+
+    // SVC-BUG-011: a STRANDED vault (its Transit key was removed) must NOT be
+    // silently overwritten with LOCKED — that erases the stranded signal the
+    // operator runbook depends on, and afterward a verify succeeds off the DB canary
+    // while every real decrypt/rotate/migrate 404s (a more confusing failure than the
+    // clear VAULT_STRANDED code). Every other mutating method asserts this first;
+    // adminLock did not. Reject with the structured VAULT_STRANDED 409.
+    this.assertNotStranded(orgVault);
 
     // Idempotent: already locked or uninitialized → no-op
     if (orgVault.status === OrgVaultStatusENUM.LOCKED || orgVault.status === OrgVaultStatusENUM.UNINITIALIZED) {
@@ -1224,8 +1234,10 @@ export class OrgVaultService {
    * share bytes are returned once and never stored server-side.
    */
   async addRecoveryShares(orgId: string, dto: AddRecoverySharesDTO, userId: string): Promise<AddRecoverySharesResult> {
-    // Step 1 — Load OrganizationVault from read replica.
-    const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+    // Step 1 — Load OrganizationVault. SVC-BUG-009: read from the WRITER — this is a
+    // mutation gate (it decides on status / pendingKekVersion / canary before
+    // re-splitting shares), so a stale replica could mis-fire the gates.
+    const orgVault = await this.orgVaultWrite.findOne({ where: { organizationId: orgId } });
     if (!orgVault || !orgVault.canaryCiphertext) {
       throw new NotFoundException('No vault for this org');
     }
