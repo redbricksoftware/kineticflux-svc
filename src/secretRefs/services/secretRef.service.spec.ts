@@ -1264,6 +1264,22 @@ describe('SecretRefService', () => {
       expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.deleted', expect.objectContaining({ hardDeleted: true }));
     });
 
+    it('hard branch — a failed post-commit Vault delete is ERROR-logged (orphaned material observability) and does NOT fail the delete (SVC-SEC-011)', async () => {
+      h.repos.secretRefWrite.findOne.mockResolvedValue(makeRef());
+      h.repos.bindingRepo.count.mockResolvedValue(0);
+      // The row + audit already committed; the best-effort Vault delete then fails.
+      h.vault.delete.mockRejectedValueOnce(new Error('vault unreachable'));
+      const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+      // The delete STANDS — a Vault-cleanup failure must not surface as a failed delete.
+      await expect(h.service.softDelete(ORG_ID, DEL_REF_ID, USER_ID)).resolves.toEqual({ hardDeleted: true });
+      // But the orphan risk is surfaced at ERROR with structured fields (no silent swallow).
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Vault material may be orphaned'), expect.objectContaining({ secretRefId: DEL_REF_ID, organizationId: ORG_ID }));
+      // The deletion event still fires.
+      expect(h.events.sendMessage).toHaveBeenCalledWith('secretref.deleted', expect.objectContaining({ hardDeleted: true }));
+      errorSpy.mockRestore();
+    });
+
     it('retain branch — an audit-write failure FAILS the delete (txn rejects, no deletion event)', async () => {
       h.repos.secretRefWrite.findOne.mockResolvedValue(makeRef());
       h.repos.bindingRepo.count.mockResolvedValue(1);

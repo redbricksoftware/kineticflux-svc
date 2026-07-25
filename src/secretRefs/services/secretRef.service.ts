@@ -778,7 +778,18 @@ export class SecretRefService {
         source: SecretAccessSourceENUM.SVC,
         ipAddress,
       })
-      .catch(() => {});
+      .catch((err) => {
+        // SVC-SEC-011 (hard-branch observability): the row + DELETE audit already
+        // committed, so the deletion STANDS; a failed best-effort Vault delete leaves
+        // ORPHANED Vault material. Surface it at ERROR (structured) instead of silently
+        // swallowing so ops can reconcile the orphaned path. Never rethrow — the delete
+        // is already done and must not appear to fail.
+        this.logger.error('softDelete: best-effort Vault delete failed after row removal — Vault material may be orphaned', {
+          message: (err as Error)?.message,
+          secretRefId,
+          organizationId,
+        });
+      });
     await this.events.sendMessage('secretref.deleted', {
       secretRefId,
       organizationId,
