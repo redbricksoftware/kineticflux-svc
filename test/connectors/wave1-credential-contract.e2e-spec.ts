@@ -848,4 +848,96 @@ describe('Wave-1 credential-contract gate (e2e)', () => {
       expect(JSON.stringify(body.creds)).not.toContain('refresh-token-must-not-leak');
     });
   });
+
+  // ---------------------------------------------------------------------------
+  // CONNSAVE-SSRF — save never blocks on SSRF; egress enforces the host guard
+  //
+  // redis-streams is chosen deliberately: its ValidationEntry opts out of the
+  // format-DTO backstop (`formatDto: null`, redis.credentials.ts — SVC-QUAL-005),
+  // unlike sftp/smtp/mysql/mssql/postgres, whose shared-dto `@IsPublicHost`
+  // decorator still rejects a literal private IP at save time (CONNSAVE-SSRF
+  // Task-3 finding — that decorator is out of campaign scope). redis-streams
+  // therefore genuinely proves D1 end-to-end: a literal private IP persists at
+  // save, and the SSRF guard fires only at egress
+  // (resolveCredentialsEnvelope → CredentialSsrfGuardService).
+  // ---------------------------------------------------------------------------
+  describe('CONNSAVE-SSRF: save never blocks on SSRF; egress enforces (redis-streams)', () => {
+    let instanceId: string;
+
+    it('saves a redis-streams connector instance whose host is a private IP (dev-relaxed env)', async () => {
+      const connectorId = await connectorIdByVendor(ds, 'redis-streams');
+
+      const res = await request(httpServer(app))
+        .post(`/organizations/${fixture.org.organizationId}/connectors`)
+        .set('Authorization', `Bearer ${admin.accessToken}`)
+        .send({
+          connectorId,
+          name: 'E2E CONNSAVE-SSRF Redis Streams',
+          credsJson: { host: '10.0.0.1', port: 6379 },
+          environment: ConnectorEnvironmentENUM.PRODUCTION,
+        });
+
+      // Pre-Task-3, `enforceSchemaRegisteredUrlSsrfGuard` ran inline inside
+      // validateCredsShape and this would 400 here — save-time SSRF blocking
+      // is exactly what CONNSAVE-SSRF removed. Post-Task-3, shape/presence
+      // validation still runs (case below) but publicness does not.
+      expect(res.status).toBe(201);
+      const body = jsonBody<{ connectorInstanceId: string }>(res);
+      instanceId = body.connectorInstanceId;
+      expect(instanceId).toBeTruthy();
+
+      // host/port are non-sensitive (type=text/number) → land on
+      // instance.metadata, not Vault (splitCredsJson/splitCredsByClassification).
+      const inst = await ds.getRepository(ConnectorInstance).findOneOrFail({ where: { connectorInstanceId: instanceId, organizationId: fixture.org.organizationId } });
+      expect(inst.metadata).toMatchObject({ host: '10.0.0.1', port: 6379 });
+    });
+
+    it('resolves credentials for that instance in dev (carve-out active, NODE_ENV=test)', async () => {
+      const res = await resolveCredentials(app, instanceId, flowRunId);
+      expect(res.status).toBe(200);
+
+      const body = jsonBody<{ authType: string; creds: Record<string, unknown> }>(res);
+      expect(body.authType).toBe(ConnectorAuthTypeENUM.REDIS_CONNECTION);
+      // D3: dev/test env resolves private hosts — isDeployedEnv() carve-out active.
+      expect(body.creds).toMatchObject({ host: '10.0.0.1', port: 6379 });
+    });
+
+    it('egress 400s CONNECTOR_HOST_NOT_ALLOWED when env is deployed (NODE_ENV flipped)', async () => {
+      const prev = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'staging'; // isDeployedEnv() reads process.env at CALL time
+      try {
+        const res = await resolveCredentials(app, instanceId, flowRunId);
+        expect(res.status).toBe(400);
+
+        const body = jsonBody<{ code: string; message: string }>(res);
+        expect(body.code).toBe('CONNECTOR_HOST_NOT_ALLOWED');
+        expect(body.message).toBe('host not allowed (resolves to private/loopback/metadata address)');
+      } finally {
+        process.env.NODE_ENV = prev; // ALWAYS restore — other call-time readers exist (DB names resolve at import time, not affected here, but other guards do read at call time too)
+      }
+    });
+
+    it('shape-invalid credsJson still 400s on save (D1 regression tripwire)', async () => {
+      const connectorId = await connectorIdByVendor(ds, 'redis-streams');
+
+      const res = await request(httpServer(app))
+        .post(`/organizations/${fixture.org.organizationId}/connectors`)
+        .set('Authorization', `Bearer ${admin.accessToken}`)
+        .send({
+          connectorId,
+          name: 'E2E CONNSAVE-SSRF Redis Streams Shape Invalid',
+          // `port` is a required field on redisStreamsCredentialSchema — omitting
+          // it must still 400 via validateCredsViaSchema (presence/shape gate),
+          // proving Task 3 removed only the SSRF publicness check, not the
+          // shape/presence gate that runs before it.
+          credsJson: { host: 'redis.example.com' },
+          environment: ConnectorEnvironmentENUM.PRODUCTION,
+        });
+
+      expect(res.status).toBe(400);
+      const body = jsonBody<{ message: string; errors?: Array<{ property: string }> }>(res);
+      expect(body.message).toBe(`Invalid credentials for 'redis-streams'`);
+      expect(body.errors?.some((e) => e.property === 'port')).toBe(true);
+    });
+  });
 });
