@@ -25,15 +25,18 @@ export class SecretAccessLogService {
     private readonly repo: Repository<SecretAccessLog>,
   ) {}
 
-  record(entry: SecretAccessLogEntry): void {
-    // svc-32-F1 (direction): the audit write is intentionally async / fire-and-
-    // forget so it does not block the originating Vault operation.  A DB failure
-    // is logged at ERROR level (not warn) so it is visible in alerting pipelines.
-    // A future improvement should retry failed entries or push them to a durable
-    // buffer; for now we surface the failure clearly rather than silently swallowing
-    // it.
-    void this.repo
-      .insert({
+  async record(entry: SecretAccessLogEntry): Promise<void> {
+    // SVC-SEC-012 residual (theme M6): previously a fire-and-forget
+    // `void insert().catch()`, so the audit row could be lost with only an
+    // ASYNCHRONOUS ERROR log AFTER the originating Vault op had already returned —
+    // a pod crash in that window drops the row silently. Now AWAITED with try/catch,
+    // matching the reliable DEK_UNWRAP audit in SecretRefService.resolve: the insert
+    // is attempted before the caller returns (execute() awaits recordAccess) and a
+    // failure is surfaced at ERROR — but it NEVER throws, so an audit-sink hiccup can
+    // never fail the Vault operation itself. (Bounded retry / a durable outbox remains
+    // the deeper SVC-SEC-012 fix; this closes the silent-async-drop gap.)
+    try {
+      await this.repo.insert({
         // null = platform-level operation; coerce to undefined so TypeORM omits
         // the column and Postgres writes NULL (the column is nullable).
         organizationId: entry.organizationId ?? undefined,
@@ -46,18 +49,18 @@ export class SecretAccessLogService {
         succeeded: entry.succeeded,
         errorReason: entry.errorReason,
         createdAt: entry.ts,
-      })
-      .catch((err) => {
-        // Elevated from warn → error: audit-trail loss is a compliance gap worth
-        // alerting on (svc-32-F1).  Include structured fields so log aggregators
-        // can alert on repeated failures.
-        this.logger.error('SecretAccessLog insert failed — audit entry dropped', {
-          message: (err as Error).message,
-          action: entry.action,
-          actorType: entry.actorType,
-          succeeded: entry.succeeded,
-        });
       });
+    } catch (err) {
+      // Audit-trail loss is a compliance gap worth alerting on (svc-32-F1). Include
+      // structured fields so log aggregators can alert on repeated failures. Never
+      // rethrow — the Vault operation's outcome must not hinge on the audit sink.
+      this.logger.error('SecretAccessLog insert failed — audit entry dropped', {
+        message: (err as Error).message,
+        action: entry.action,
+        actorType: entry.actorType,
+        succeeded: entry.succeeded,
+      });
+    }
   }
 
   async pruneOlderThan(days: number): Promise<number> {

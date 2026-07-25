@@ -41,7 +41,10 @@ export interface SecretAccessLogEntry extends AccessContext {
 export interface VaultClientDeps {
   baseUrl: string;
   tokenProvider: VaultTokenProvider;
-  recordAccess: (entry: SecretAccessLogEntry) => void;
+  // SVC-SEC-012: may return a Promise so execute() can AWAIT the audit write before
+  // the Vault op returns (reliable audit, no silent async drop). A `void`-returning
+  // impl remains valid (awaiting void is a no-op).
+  recordAccess: (entry: SecretAccessLogEntry) => void | Promise<void>;
   /**
    * Bounds every Vault HTTP call (SVC-PERF-002). Node's global `fetch` has NO
    * default timeout, so a hung/half-open Vault socket would otherwise block the
@@ -556,7 +559,10 @@ export class VaultClient {
       const token = await this.deps.tokenProvider.getToken();
       const result = await op(token);
       if (result.kind === 'ok') {
-        this.deps.recordAccess({ ...ctx, action, succeeded: true, ts: new Date() });
+        // SVC-SEC-012: await so the Phase-1 access-log write completes (or fails +
+        // ERROR-logs) before the vault op returns — no fire-and-forget silent drop.
+        // recordAccess never throws, so the op's success is unaffected.
+        await this.deps.recordAccess({ ...ctx, action, succeeded: true, ts: new Date() });
         return result.value;
       }
       if (result.kind === 'auth-error') {
@@ -564,7 +570,7 @@ export class VaultClient {
           await this.deps.tokenProvider.forceRefresh();
           continue;
         }
-        this.deps.recordAccess({
+        await this.deps.recordAccess({
           ...ctx,
           action: SecretAccessActionENUM.AUTH_FAILED,
           succeeded: false,
@@ -573,7 +579,7 @@ export class VaultClient {
         });
         throw new InternalServerErrorException(`Vault auth failed (${result.status})`);
       }
-      this.deps.recordAccess({
+      await this.deps.recordAccess({
         ...ctx,
         action,
         succeeded: false,
