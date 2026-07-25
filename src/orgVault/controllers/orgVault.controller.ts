@@ -18,13 +18,23 @@ import { MigrateOrgVaultDTO } from '../dtos/migrateOrgVault.dto.js';
 import { AddRecoverySharesDTO } from '../dtos/addRecoveryShares.dto.js';
 
 // Tight per-IP throttle for EVERY canary-verify unlock oracle (audit: T_org
-// brute-force). 5 requests / minute / IP. P0.2: this is applied not just to
+// brute-force). 3 requests / minute / IP. P0.2: this is applied not just to
 // verify-token but to every route that derives K_derived from a user-supplied
 // token and verifies it against the canary (rotate, rotate/preview,
 // rotate/commit, resume-rotation, recovery-shares) — each is an equivalent
-// token-guessing oracle. The cross-IP / per-org dimension is closed by the
-// consecutive-failure lockout shared across all those service methods.
-const VERIFY_TOKEN_THROTTLE = { default: { ttl: 60_000, limit: 5 } } as const;
+// token-guessing oracle.
+//
+// SVC-SEC-013 (accepted-risk decision, LAUNCH-CHECKLIST-ACCEPTED-RISKS.md
+// "Vault brute-force lockout is per-pod"): the per-org consecutive-failure lockout
+// (VaultUnlockAttemptTrackerService) is DELIBERATELY per-pod in-memory — K_derived
+// itself is per-pod and never in Redis, and adding a Redis unlock-counter would
+// introduce the first vault-security-relevant Redis dependency. The REAL cross-pod
+// bound is therefore this route @Throttle. It was tightened 5→3 req/min/IP (each
+// route keeps its own counter, so a legit preview+commit+verify admin flow — 1 call
+// per route — is unaffected) to shrink the per-IP online-dictionary budget. NOTE:
+// this is per-IP; the deployment MUST front svc with an LB/WAF per-source cap so a
+// distributed attacker cannot fan the guess budget out across many source IPs.
+const VERIFY_TOKEN_THROTTLE = { default: { ttl: 60_000, limit: 3 } } as const;
 
 @ApiTags('OrgVault')
 @ApiBearerAuth()
