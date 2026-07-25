@@ -32,6 +32,7 @@ import { ComponentAIMetadataModule } from './component-ai-metadata/component-ai-
 import { ComponentAssistModule } from './component-assist/component-assist.module.js';
 import { CostModule } from './cost/cost.module.js';
 import { ComponentsModule } from './components/components.module.js';
+import { FlowDiagnosisModule } from './flow-diagnosis/flow-diagnosis.module.js';
 import { FlowRunVertexResultsModule } from './flowRunVertexResults/flowRunVertexResults.module.js';
 import { FlowsModule } from './flows/flows.module.js';
 import { FlowTodosModule } from './flow-todos/flow-todos.module.js';
@@ -222,6 +223,7 @@ function poolMin(raw: string | undefined, fallback: number): number {
     ComponentsModule,
     DashboardModule,
     DependencyGraphModule,
+    FlowDiagnosisModule,
     FlowRunVertexResultsModule,
     FlowsModule,
     FlowTodosModule,
