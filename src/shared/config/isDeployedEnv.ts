@@ -20,6 +20,16 @@
  * deployed (strict). This can only make MORE values resolve to "deployed", never
  * fewer, so it is fail-SAFER than before (mirrors the same normalization rationale
  * as shared-dto's `isProductionLike`, DTO-SEC-006).
+ *
+ * Deliberately DIVERGES from `isProductionLike` on an unset NODE_ENV:
+ * `isProductionLike(undefined)` is `false` (not production-like), while
+ * `isDeployedEnv()` with NODE_ENV unset is `true` (deployed). This is
+ * intentional, not drift to reconcile: `isDeployedEnv()` gates a RELAXATION
+ * (the dev-only SSRF carve-out) that must apply ONLY on an explicit opt-in, so
+ * its safe default on an unrecognized env is "deployed" (relaxation OFF).
+ * `isProductionLike` gates the opposite direction (controls that must be
+ * ACTIVE in production/staging) and is unrelated to this SVC-SEC-009 fix — do
+ * not change `isDeployedEnv()` to match its unset-default.
  */
 const DEV_RELAXED_NODE_ENVS = new Set(['development', 'test']);
 

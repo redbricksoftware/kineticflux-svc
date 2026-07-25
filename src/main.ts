@@ -2,7 +2,7 @@
 // `node --import ./dist/instrument.js` (see package.json). Under native ESM the
 // old in-file `initTracing()` call would run after all imports are hoisted and
 // evaluated — too late to instrument the libraries main.ts pulls in.
-import { ValidationPipe } from '@nestjs/common';
+import { Logger, ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { KFLogger } from '@kineticflux/logger';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
@@ -39,6 +39,20 @@ function assertRedisNotPublic(redisUrl: string): void {
   if (url.hostname === '0.0.0.0' || url.hostname === '*') {
     throw new Error('FATAL: REDIS_URL appears to be publicly bound (hostname is 0.0.0.0 or *). Refusing to boot.');
   }
+}
+
+// SVC-SEC-009 (Phase-1 W2.1 review): since isDeployedEnv()'s fail-safe fix, an
+// UNSET NODE_ENV now resolves as deployed/strict everywhere — including the
+// assertVaultProductionConfig/assertAuthProductionConfig/etc. FATALs called
+// immediately below, which run at module top level and can throw BEFORE
+// bootstrap() is ever invoked (bootstrap() is called at the bottom of this
+// file). Deliberately placed here rather than inside bootstrap(): a warn
+// planted inside bootstrap() would never fire in that exact scenario, leaving
+// the misleading "must be set in production" FATAL as the only signal an
+// operator sees for what is actually a missing/forgotten NODE_ENV, not a
+// missing secret. This one line runs first and names the real cause.
+if (process.env.NODE_ENV === undefined) {
+  new Logger('Bootstrap').warn('NODE_ENV is unset — treated as a DEPLOYED (production-like) environment (SVC-SEC-009 fail-safe default), which enables every production/staging startup assertion below. If this is local dev, set NODE_ENV=development (see .env / .env.example line 1).');
 }
 
 assertRedisNotPublic(process.env.REDIS_URL ?? 'redis://localhost:6379');

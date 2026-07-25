@@ -29,9 +29,13 @@ export function deriveLookupKey(token: string): string {
   // previous `?? JWT_ACCESS_SECRET` fallback reused the JWT signing key for a
   // separate HMAC purpose (cross-domain key reuse) and coupled agent-token
   // rotation to JWT-secret rotation. In a deployed environment (production or
-  // staging) the var is mandatory — throw if absent. In dev (NODE_ENV unset or
-  // 'development') fall back to a fixed local default to avoid friction, the
-  // same dev-vs-prod posture as the other env gates.
+  // staging) the var is mandatory — throw if absent.
+  //
+  // Fall back to a fixed local default ONLY when NODE_ENV is explicitly,
+  // normalized 'development' or 'test' (isDeployedEnv()'s fail-safe allowlist,
+  // SVC-SEC-009). An UNSET NODE_ENV counts as DEPLOYED and throws here — it is
+  // NOT treated as dev. Local dev is unaffected: `.env`/`.env.example` ship
+  // `NODE_ENV=development` on line 1, so a real dev boot always has it set.
   let key = process.env.AGENT_TOKEN_LOOKUP_SECRET;
   if (!key) {
     // SVC-SEC-030 (ties M1): was an inline `NODE_ENV === 'production' || NODE_ENV

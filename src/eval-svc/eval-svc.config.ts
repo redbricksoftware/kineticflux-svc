@@ -20,12 +20,15 @@ export function evalSvcConfig(): { baseURL: string; internalToken: string; timeo
 
   // W13: Fail-fast when EVAL_INTERNAL_TOKEN is absent in deployed environments.
   // The check is intentionally broader than prod-only: staging also requires
-  // the token. The dev-only exemption (no NODE_ENV set, or NODE_ENV=development)
-  // is retained because eval-svc may not be running locally. Unit tests are
-  // unaffected (NODE_ENV=test). SVC-SEC-009 family: was an inline
-  // `NODE_ENV === 'production' || NODE_ENV === 'staging'` duplicate of the
-  // isDeployedEnv() fail-open pattern (no trim/lowercase) — reuse the shared,
-  // fail-safe helper instead.
+  // the token.
+  //
+  // The dev-only exemption applies ONLY when NODE_ENV is explicitly,
+  // normalized 'development' or 'test' (isDeployedEnv()'s fail-safe allowlist,
+  // SVC-SEC-009) — retained because eval-svc may not be running locally. An
+  // UNSET NODE_ENV counts as DEPLOYED and throws here — it is NOT treated as
+  // dev. Local dev is unaffected: `.env`/`.env.example` ship
+  // `NODE_ENV=development` on line 1, so a real dev boot always has it set;
+  // unit tests are unaffected (NODE_ENV=test).
   if (internalToken === '' && isDeployedEnv()) {
     throw new Error('EVAL_INTERNAL_TOKEN is required in deployed environments');
   }

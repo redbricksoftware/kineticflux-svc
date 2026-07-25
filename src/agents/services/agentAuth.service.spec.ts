@@ -245,4 +245,24 @@ describe('AgentAuthService', () => {
       if (savedLookup !== undefined) process.env.AGENT_TOKEN_LOOKUP_SECRET = savedLookup;
     }
   });
+
+  // SVC-SEC-009 (Phase-1 W2.1 review): isDeployedEnv() is a fail-safe
+  // allowlist — only an EXPLICIT, normalized NODE_ENV=development/test is
+  // non-deployed. An UNSET NODE_ENV now counts as deployed, so it must throw
+  // here exactly like NODE_ENV=production, not silently fall back to the dev
+  // default. (Contract confirmed in review: dev ergonomics are unaffected
+  // because .env/.env.example ship NODE_ENV=development on line 1.)
+  it('[SVC-SEC-009] deriveLookupKey throws when NODE_ENV is UNSET and AGENT_TOKEN_LOOKUP_SECRET is absent', () => {
+    const savedLookup = process.env.AGENT_TOKEN_LOOKUP_SECRET;
+    const savedNodeEnv = process.env.NODE_ENV;
+    delete process.env.AGENT_TOKEN_LOOKUP_SECRET;
+    delete process.env.NODE_ENV;
+    try {
+      expect(() => deriveLookupKey('z'.repeat(64))).toThrow(/must be set in deployed/i);
+    } finally {
+      if (savedLookup !== undefined) process.env.AGENT_TOKEN_LOOKUP_SECRET = savedLookup;
+      if (savedNodeEnv !== undefined) process.env.NODE_ENV = savedNodeEnv;
+      else delete process.env.NODE_ENV;
+    }
+  });
 });
