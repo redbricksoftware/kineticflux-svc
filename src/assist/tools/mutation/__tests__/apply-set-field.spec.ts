@@ -12,6 +12,7 @@ const components = {
       inputs: [
         { name: 'url', type: InputTypeENUM.STRING },
         { name: 'retries', type: InputTypeENUM.INTEGER },
+        { name: 'apiKey', type: InputTypeENUM.SECRET },
       ],
     },
     {
@@ -58,6 +59,31 @@ describe('applySetField', () => {
   });
   it('rejects an unknown vertex', () => {
     expect(() => applySetField(wf(), components, { vertexId: 'ghost', fieldName: 'url', value: 'x' })).toThrow(/vertex not found/i);
+  });
+
+  // SVC-BUG-188: a SECRET field must reject a bare non-UUID string (a typo/raw
+  // credential) instead of persisting it as a dangling secretRefId that later
+  // 22P02s at validateSecretBindings (and wedges the Assist draft).
+  it('SVC-BUG-188 — rejects a non-UUID bare string on a SECRET field and does NOT persist it', () => {
+    const data = wf();
+    // 'hunter2' is low-entropy → passes looksLikeSecret, so it reaches the SECRET branch.
+    expect(() => applySetField(data, components, { vertexId: 'v1', fieldName: 'apiKey', value: 'hunter2' })).toThrow(/secretRefId \(UUID\)/i);
+    expect((data.nodes[0].data as Record<string, unknown>).apiKey).toBeUndefined();
+  });
+  it('SVC-BUG-188 — accepts a valid secretRefId (UUID) on a SECRET field', () => {
+    const data = wf();
+    const out = applySetField(data, components, { vertexId: 'v1', fieldName: 'apiKey', value: '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b' });
+    expect(out).toEqual({ applied: true });
+    expect((data.nodes[0].data as Record<string, unknown>).apiKey).toBe('0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b');
+  });
+  it('SVC-BUG-188 — still rejects a bare KF_VAR_ name with the wrap-it hint', () => {
+    expect(() => applySetField(wf(), components, { vertexId: 'v1', fieldName: 'apiKey', value: 'KF_VAR_my_key_abc123' })).toThrow(/wrap it as/i);
+  });
+  it('SVC-BUG-188 — accepts a { variableName } reference on a SECRET field (VarRef path intact)', () => {
+    const data = wf();
+    const out = applySetField(data, components, { vertexId: 'v1', fieldName: 'apiKey', value: { variableName: 'KF_VAR_my_key_abc123' } });
+    expect(out).toEqual({ applied: true });
+    expect((data.nodes[0].data as Record<string, unknown>).apiKey).toEqual({ variableName: 'KF_VAR_my_key_abc123' });
   });
 
   // DATA_MAPPER_CONFIG validation at set time (self-correction, not a fatal end-of-turn abort).

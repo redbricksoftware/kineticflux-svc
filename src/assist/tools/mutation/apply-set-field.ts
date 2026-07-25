@@ -7,6 +7,15 @@ import type { AssistToolWorkingFlowData } from '../types.js';
 
 const logger = new Logger('ApplySetField');
 
+/**
+ * SVC-BUG-188: shape of an existing secretRefId (a v7 UUID). The general UUID
+ * pattern matches every version, including the uuidv7 SecretRef PKs. Used to
+ * reject a bare non-UUID string on a SECRET field before it is persisted as a
+ * dangling secretRefId. Mirrors the `z.string().uuid()` guard the connector
+ * tools use.
+ */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** Flatten class-validator errors into "path: message" lines for model-actionable feedback. */
 function flattenConfigErrors(errs: ClassValidationError[], parentPath = ''): string[] {
   const out: string[] = [];
@@ -92,6 +101,18 @@ function reconcileToManifest(input: ManifestInput, fieldName: string, value: unk
       if (typeof value === 'string') {
         if (value.startsWith('KF_VAR_')) {
           throw new Error(`field "${fieldName}" got a bare variable-name string "${value}"; wrap it as { "variableName": "${value}" } (returned by request_user_input)`);
+        }
+        // SVC-BUG-188: the ONLY legitimate bare string here is an existing
+        // secretRefId (a UUID). Any other string (a typo, a raw credential like
+        // "hunter2", a plain value) is NOT a secretRefId — persisting it writes a
+        // dangling ref that fails far downstream at validateSecretBindings
+        // (`In(ids)` against the @PrimaryUuidV7Column → Postgres 22P02). In the
+        // Assist path that 22P02 is swallowed as a misleading "transient error"
+        // and WEDGES the draft (every later persist fails), and the raw string
+        // also replays to the model. Reject a non-UUID shape here with a
+        // model-actionable message so the model self-corrects in the same turn.
+        if (!UUID_RE.test(value)) {
+          throw new Error(`field "${fieldName}" expects a secretRefId (UUID) or a { "variableName": "..." } reference; got a bare string that is neither. Use request_user_input with kind: secret to capture a new secret value.`);
         }
         return value;
       }
