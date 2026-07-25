@@ -45,6 +45,18 @@ function build() {
     findOne: jest.fn().mockResolvedValue(null), // default: no existing instance (create path)
     create: jest.fn().mockImplementation((d: Partial<ConnectorInstance>) => ({ ...d, connectorInstanceId: 'new-instance-id' })),
     save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' })),
+    // SVC-BUG-244 WS-E follow-up: the reissue + instance repoint now run in ONE txn on
+    // the instance repo's EntityManager. The em delegates to the same findOne/create/save
+    // jest.fns (dropping the EntityTarget first arg) so the existing assertions still hold.
+    manager: {
+      transaction: jest.fn((cb: (em: unknown) => Promise<unknown>) =>
+        cb({
+          findOne: (_t: unknown, opts: unknown) => instanceWrite.findOne(opts),
+          create: (_t: unknown, obj: Partial<ConnectorInstance>) => instanceWrite.create(obj),
+          save: (entity: ConnectorInstance) => instanceWrite.save(entity),
+        }),
+      ),
+    },
   };
 
   const secretRefService = {
@@ -290,6 +302,7 @@ describe('ZendeskOauthService', () => {
           name: nameMatcher,
         }),
         USER,
+        expect.anything(), // SVC-BUG-244 WS-E follow-up: the em threaded through the single txn
       );
 
       const metadataMatcher: unknown = expect.objectContaining({

@@ -6,6 +6,7 @@ import { SecretKindENUM } from '@kineticflux/shared-dto/enums/secretKind.enum';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
+import { reissueOAuthSecretAndUpsertInstance } from './reissueOAuthInstance.util.js';
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { AuthCodeOauthBaseService, type AuthCodeOauthStatePayload } from './authCodeOauthBase.service.js';
 
@@ -133,41 +134,25 @@ export class ZendeskOauthService extends AuthCodeOauthBaseService<ZendeskStatePa
       throw new BadRequestException({ code: 'ZENDESK_CONNECTOR_NOT_SEEDED' });
     }
 
-    // 1) SecretRef carrying the OAuth access token. reissueActive (not create):
-    // the secretName is deterministic per subdomain, so reconnecting the same
-    // account must retire the prior active ref + insert the new one atomically,
-    // else the partial unique index UQ_secret_refs_org_name 500s (SVC-BUG-244).
-    const secretName = `Zendesk OAuth — ${payload.subdomain}`;
-    const secret = await this.secretRefService.reissueActive(payload.organizationId, { name: secretName, kind: SecretKindENUM.GENERIC, value: JSON.stringify({ accessToken: tokens.access_token }) }, payload.userId);
-
-    // 2) Upsert ConnectorInstance: detect an existing instance for (org, subdomain)
-    // and update in place to avoid colliding on UQ_connector_instances_org_name when
-    // reconnecting the same Zendesk account (svc-14-F1).
-    const instanceName = `Zendesk — ${payload.subdomain}`;
-    const newMetadata = { subdomain: payload.subdomain, grantedScopes: (tokens.scope ?? '').split(/\s+/).filter(Boolean) };
-
-    const existing = await this.instanceWrite.findOne({ where: { organizationId: payload.organizationId, connectorId: connector.connectorId, name: instanceName } });
-
-    let saved: ConnectorInstance;
-    if (existing) {
-      existing.secretRefId = secret.secretRefId;
-      existing.enabled = true;
-      existing.metadata = newMetadata;
-      saved = await this.instanceWrite.save(existing);
-      this.events.emit('connector_instance.updated', { organizationId: payload.organizationId, connectorInstanceId: saved.connectorInstanceId, actorUserId: payload.userId, source: 'zendesk-oauth' });
-    } else {
-      const instance = this.instanceWrite.create({
+    // Reissue the OAuth SecretRef and repoint the ConnectorInstance in ONE txn so a
+    // repoint failure can't strand the instance on the now-inactive old secret
+    // (SVC-BUG-244 WS-E follow-up). secretName + instanceName are deterministic per
+    // subdomain, so a reconnect retires the prior active ref (else UQ_secret_refs_org_name
+    // 500s) and upserts the instance in place (else UQ_connector_instances_org_name 500s).
+    const saved = await reissueOAuthSecretAndUpsertInstance(
+      { secretRefService: this.secretRefService, instanceWrite: this.instanceWrite, events: this.events },
+      {
         organizationId: payload.organizationId,
+        userId: payload.userId,
         connectorId: connector.connectorId,
-        name: instanceName,
-        secretRefId: secret.secretRefId,
+        secretName: `Zendesk OAuth — ${payload.subdomain}`,
+        secretValue: JSON.stringify({ accessToken: tokens.access_token }),
+        instanceName: `Zendesk — ${payload.subdomain}`,
         authType: ConnectorAuthTypeENUM.ZENDESK_OAUTH2,
-        enabled: true,
-        metadata: newMetadata,
-      });
-      saved = await this.instanceWrite.save(instance);
-      this.events.emit('connector_instance.created', { organizationId: payload.organizationId, connectorInstanceId: saved.connectorInstanceId, actorUserId: payload.userId, source: 'zendesk-oauth' });
-    }
+        metadata: { subdomain: payload.subdomain, grantedScopes: (tokens.scope ?? '').split(/\s+/).filter(Boolean) },
+        eventSource: 'zendesk-oauth',
+      },
+    );
 
     return { connectorInstanceId: saved.connectorInstanceId, subdomain: payload.subdomain };
   }
