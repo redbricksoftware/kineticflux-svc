@@ -20,10 +20,9 @@ describe('assertAssistBaseUrlAllowed (ASSIST-OLLAMA-LOCAL)', () => {
     process.env.NODE_ENV = prevNodeEnv;
   });
 
-  for (const env of ['development', 'test', undefined]) {
-    it(`SKIPS the public-URL check in a non-deployed env (NODE_ENV=${String(env)})`, async () => {
-      if (env === undefined) delete process.env.NODE_ENV;
-      else process.env.NODE_ENV = env;
+  for (const env of ['development', 'test']) {
+    it(`SKIPS the public-URL check in a non-deployed env (NODE_ENV=${env})`, async () => {
+      process.env.NODE_ENV = env;
       await expect(assertAssistBaseUrlAllowed('http://localhost:11434')).resolves.toBeUndefined();
       expect(assertPublicUrlAsyncMock).not.toHaveBeenCalled();
     });
@@ -42,4 +41,16 @@ describe('assertAssistBaseUrlAllowed (ASSIST-OLLAMA-LOCAL)', () => {
       await expect(assertAssistBaseUrlAllowed('http://169.254.169.254')).rejects.toThrow(/host not allowed/i);
     });
   }
+
+  // SVC-SEC-009: isDeployedEnv() was inverted from a fail-open denylist to a
+  // fail-safe allowlist — relaxation now requires an EXPLICIT NODE_ENV of
+  // 'development'/'test'. An UNSET NODE_ENV used to fall into the dev-relaxed
+  // branch (this was the exact vulnerability: "an unset/misspelled NODE_ENV
+  // re-enables the SSRF dev carve-out"); it must now enforce the public-URL
+  // check like production/staging, not skip it.
+  it('[SVC-SEC-009] ENFORCES the public-URL check when NODE_ENV is unset (was the fail-open gap)', async () => {
+    delete process.env.NODE_ENV;
+    await assertAssistBaseUrlAllowed('https://ollama.example.com:11434');
+    expect(assertPublicUrlAsyncMock).toHaveBeenCalledWith('https://ollama.example.com:11434', 'baseUrl');
+  });
 });
