@@ -976,6 +976,10 @@ export class ConnectorInstanceService {
         if (dto.credsJson !== undefined) {
           await this.credentialValidation.validateCredsShape(connector, connector.authType, dto.credsJson);
         }
+        // CONNSAVE-SSRF: this arm previously inherited SSRF coverage indirectly from
+        // validateCredsShape's save-time guard (removed). Structural-only today, but
+        // gate now so a future live SFTP probe lands already covered.
+        await this.ssrfGuard.enforceSchemaRegisteredUrlSsrfGuard('sftp', { ...(dto.metadata ?? {}), ...(dto.credsJson ?? {}) });
         return {
           ok: true,
           message: 'SFTP credentials passed structural validation. Live probe not yet implemented in Phase 1.',

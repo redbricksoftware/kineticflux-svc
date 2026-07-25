@@ -26,6 +26,7 @@ import { QuickbooksTokenService } from '../services/quickbooksToken.service.js';
 import { ZoomTokenService } from '../services/zoomToken.service.js';
 import { XeroTokenService } from '../services/xeroToken.service.js';
 import { ZohoTokenService } from '../services/zohoToken.service.js';
+import { CredentialSsrfGuardService } from '../services/credentialSsrfGuard.service.js';
 
 // Minimal stubs for the embedded relation (`connector`) and embedded value
 // (`standardFields`) fields. The service only reads `connector.vendor` /
@@ -308,6 +309,13 @@ function build(
   const zohoToken = { mintAndCache: zohoMintFn } as unknown as ZohoTokenService;
   const flowRunRead = {} as unknown as Repository<FlowRun>;
 
+  // CONNSAVE-SSRF: the egress-time SSRF gate. Mocked at the service boundary so
+  // tests assert the DISPATCH (which arm passes which merged shape); the guard's
+  // own vendor→field switch is covered by credentialSsrfGuard.service.spec.ts.
+  // Resolves by default so every pre-existing test in this file is unaffected.
+  const ssrfGuardFn = jest.fn().mockResolvedValue(undefined);
+  const ssrfGuard = { enforceSchemaRegisteredUrlSsrfGuard: ssrfGuardFn } as unknown as CredentialSsrfGuardService;
+
   const svc = new ConnectorInstanceInternalService(
     instanceRead,
     secretRefRead,
@@ -334,9 +342,11 @@ function build(
     xeroToken,
     zohoToken,
     flowRunRead,
+    ssrfGuard,
   );
   return {
     svc,
+    ssrfGuardFn,
     instanceRead,
     secretRefRead,
     vault,
@@ -376,6 +386,136 @@ describe('ConnectorInstanceInternalService', () => {
     it('resolves normally when the caller org owns the instance', async () => {
       const { svc } = build();
       await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).resolves.toBeDefined();
+    });
+  });
+
+  // CONNSAVE-SSRF: SSRF enforcement moved from save time to EGRESS time — the
+  // moment credentials are handed to something that will dial the host. Every
+  // resolution arm must dispatch the guard with the shape the runner will
+  // actually use (metadata for the vault-less arms, metadata+vault merged for
+  // the registry arms), and a rejection must abort before any materialiser runs.
+  describe('CONNSAVE-SSRF: egress guard dispatch', () => {
+    function buildMcpInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+      return {
+        connectorInstanceId: INSTANCE_ID,
+        organizationId: ORG_ID,
+        connectorId: '66666666-6666-6666-6666-666666666666',
+        name: 'Partner MCP',
+        secretRefId: null,
+        authType: ConnectorAuthTypeENUM.NONE,
+        enabled: true,
+        lastUsedAt: null,
+        metadata: { serverUrl: 'https://mcp.example.com' },
+        connector: connectorStub('mcp', ConnectorAuthTypeENUM.NONE),
+        standardFields: EMPTY_STANDARD_FIELDS,
+        ...overrides,
+      } as ConnectorInstance;
+    }
+
+    function buildEgressOllamaInstance(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+      return {
+        connectorInstanceId: INSTANCE_ID,
+        organizationId: ORG_ID,
+        connectorId: '77777777-7777-7777-7777-777777777777',
+        name: 'Remote Ollama',
+        secretRefId: null,
+        enabled: true,
+        lastUsedAt: null,
+        metadata: { baseUrl: 'http://ollama.example.com' },
+        connector: connectorStub('ollama', ConnectorAuthTypeENUM.OLLAMA_CONNECTION),
+        standardFields: EMPTY_STANDARD_FIELDS,
+        ...overrides,
+      } as ConnectorInstance;
+    }
+
+    function buildEgressHttpInstance(authType: ConnectorAuthTypeENUM, overrides: Partial<ConnectorInstance> = {}): ConnectorInstance {
+      return {
+        connectorInstanceId: INSTANCE_ID,
+        organizationId: ORG_ID,
+        connectorId: '88888888-8888-8888-8888-888888888888',
+        name: 'HTTP target',
+        secretRefId: SECRET_REF_ID,
+        authType,
+        enabled: true,
+        lastUsedAt: null,
+        metadata: {},
+        connector: connectorStub('generic_http', ConnectorAuthTypeENUM.NONE),
+        standardFields: EMPTY_STANDARD_FIELDS,
+        ...overrides,
+      } as ConnectorInstance;
+    }
+
+    it('E4: guards registry vendors with metadata+vault merged fields before materialise', async () => {
+      // SFTP: `host` is non-secret metadata, `password` is the vault payload —
+      // the guard must see BOTH halves, since a vendor's URL/host field can live
+      // on either side of the split depending on its CredentialFieldType.
+      const { svc, ssrfGuardFn } = build({
+        instance: buildSftpInstance(),
+        vaultValue: JSON.stringify({ password: 'hunter2' }),
+      });
+      await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(ssrfGuardFn).toHaveBeenCalledTimes(1);
+      expect(ssrfGuardFn).toHaveBeenCalledWith('sftp', expect.objectContaining({ host: 'sftp.example.com', username: 'svc', password: 'hunter2' }));
+    });
+
+    it('E2: guards the OLLAMA_CONNECTION early-return arm (metadata only)', async () => {
+      const { svc, ssrfGuardFn } = build({ instance: buildEgressOllamaInstance(), secretRef: null });
+      await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(ssrfGuardFn).toHaveBeenCalledTimes(1);
+      expect(ssrfGuardFn).toHaveBeenCalledWith('ollama', expect.objectContaining({ baseUrl: 'http://ollama.example.com' }));
+    });
+
+    it('E3: guards the mcp/NONE early-return arm', async () => {
+      const { svc, ssrfGuardFn } = build({ instance: buildMcpInstance(), secretRef: null });
+      await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(ssrfGuardFn).toHaveBeenCalledTimes(1);
+      expect(ssrfGuardFn).toHaveBeenCalledWith('mcp', expect.objectContaining({ serverUrl: 'https://mcp.example.com' }));
+    });
+
+    it('E1: guards the generic_http/NONE early-return arm', async () => {
+      const instance = buildEgressHttpInstance(ConnectorAuthTypeENUM.NONE, { secretRefId: null });
+      const { svc, ssrfGuardFn } = build({ instance, secretRef: null });
+      await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(ssrfGuardFn).toHaveBeenCalledTimes(1);
+      expect(ssrfGuardFn).toHaveBeenCalledWith('generic_http', expect.any(Object));
+    });
+
+    it('E4 (vault-backed generic_http): guards with the vault payload merged in', async () => {
+      const instance = buildEgressHttpInstance(ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS, {
+        metadata: { tokenUrl: 'https://auth.example.com/oauth/token', scopes: 'read:foo' },
+      });
+      const { svc, ssrfGuardFn } = build({ instance, vaultValue: JSON.stringify({ clientId: 'app-id', clientSecret: 'app-secret' }) });
+      await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(ssrfGuardFn).toHaveBeenCalledTimes(1);
+      expect(ssrfGuardFn).toHaveBeenCalledWith('generic_http', expect.objectContaining({ tokenUrl: 'https://auth.example.com/oauth/token', clientId: 'app-id' }));
+    });
+
+    it('guard rejection aborts resolution before any materialiser runs (E4)', async () => {
+      // The OAUTH2_CC materialiser mints a token via GenericHttpTokenService —
+      // an observable outbound side effect that must NOT happen once the guard
+      // has rejected the target host.
+      const instance = buildEgressHttpInstance(ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS, {
+        metadata: { tokenUrl: 'https://auth.example.com/oauth/token' },
+      });
+      const { svc, ssrfGuardFn, genericHttpMintFn } = build({ instance, vaultValue: JSON.stringify({ clientId: 'app-id', clientSecret: 'app-secret' }) });
+      ssrfGuardFn.mockRejectedValueOnce(new BadRequestException({ message: 'host not allowed (resolves to private/loopback/metadata address)', code: 'CONNECTOR_HOST_NOT_ALLOWED', errors: [] }));
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+      expect(genericHttpMintFn).not.toHaveBeenCalled();
+    });
+
+    it('guard rejection on an early-return arm never touches Vault (E2)', async () => {
+      const { svc, ssrfGuardFn, secretRefResolveFn, secretRefFindOne } = build({ instance: buildEgressOllamaInstance(), secretRef: null });
+      ssrfGuardFn.mockRejectedValueOnce(new BadRequestException({ message: 'host not allowed (resolves to private/loopback/metadata address)', code: 'CONNECTOR_HOST_NOT_ALLOWED', errors: [] }));
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+      expect(secretRefFindOne).not.toHaveBeenCalled();
+      expect(secretRefResolveFn).not.toHaveBeenCalled();
     });
   });
 

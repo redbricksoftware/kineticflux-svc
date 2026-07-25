@@ -911,6 +911,26 @@ describe('ConnectorInstanceService', () => {
       expect(result.message).toMatch(/structural/i);
     });
 
+    // CONNSAVE-SSRF: this arm used to inherit SSRF coverage from
+    // validateCredsShape's save-time guard. That guard moves to egress time, so
+    // preview-test dispatches explicitly — with the same metadata+credsJson
+    // merged body the save path would have produced.
+    it('dispatches the SSRF guard for the SFTP arm with the merged metadata+credsJson body', async () => {
+      const { svc, ssrfGuard } = build([], [buildSftpConnector()]);
+      const guardSpy = jest.spyOn(ssrfGuard, 'enforceSchemaRegisteredUrlSsrfGuard');
+      await svc.previewTest(ORG_A, {
+        connectorId: SFTP_CONNECTOR_ID,
+        metadata: { hostKeyFingerprint: 'SHA256:abc' },
+        credsJson: {
+          host: 'sftp.partner.example.com',
+          username: 'svc',
+          authMode: 'password',
+          password: 'hunter2',
+        },
+      });
+      expect(guardSpy).toHaveBeenCalledWith('sftp', expect.objectContaining({ host: 'sftp.partner.example.com', hostKeyFingerprint: 'SHA256:abc' }));
+    });
+
     it('rejects malformed S3 credsJson via validateCredsShape (BadRequestException propagates)', async () => {
       const { svc } = build([], [buildS3Connector()]);
       await expect(

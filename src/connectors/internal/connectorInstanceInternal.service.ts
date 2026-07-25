@@ -29,6 +29,7 @@ import { readMetadataString } from './credentials/helpers.js';
 import { materialiseOllama } from './credentials/vendors/ollama.credentials.js';
 import { materialiseGenericHttpApiKey, materialiseGenericHttpBasic, materialiseGenericHttpBearer, materialiseGenericHttpOAuth2 } from './credentials/vendors/generic-http.credentials.js';
 import { resolveMaterialiser } from './credentials/registry.js';
+import { CredentialSsrfGuardService } from '../services/credentialSsrfGuard.service.js';
 import type { MaterialiserDeps } from './credentials/context.js';
 
 /**
@@ -99,6 +100,7 @@ export class ConnectorInstanceInternalService {
     private readonly zohoToken: ZohoTokenService,
     @InjectRepository(FlowRun, 'read')
     private readonly flowRunRead: Repository<FlowRun>,
+    private readonly ssrfGuard: CredentialSsrfGuardService,
   ) {
     this.materialiserDeps = {
       logger: this.logger,
@@ -124,6 +126,19 @@ export class ConnectorInstanceInternalService {
       xeroToken,
       zohoToken,
     };
+  }
+
+  /**
+   * CONNSAVE-SSRF: egress-time SSRF gate. Save persists any shape-valid config;
+   * THIS is where host publicness is enforced — one dispatch per resolution arm,
+   * covering all resolution callers (runner endpoint, agent runtime, trigger
+   * poll/stream, loadOptions). Guard self-gates on isDeployedEnv() (D3 dev
+   * carve-out) and throws 400 CONNECTOR_HOST_NOT_ALLOWED (D4, non-retryable).
+   * Signature takes the raw vendor so a future on-prem-agent carve-out can add
+   * run-context here without touching call sites.
+   */
+  private async guardEgress(vendor: string | undefined, merged: Record<string, unknown>): Promise<void> {
+    await this.ssrfGuard.enforceSchemaRegisteredUrlSsrfGuard(vendor ?? '', merged);
   }
 
   /**
@@ -204,6 +219,7 @@ export class ConnectorInstanceInternalService {
     // an empty creds envelope without round-tripping Vault. This is the only
     // arm where secretRefId is permitted to be null.
     if (vendor === 'generic_http' && authType === ConnectorAuthTypeENUM.NONE) {
+      await this.guardEgress(vendor, instance.metadata ?? {});
       return { vendor: 'generic_http', authType: ConnectorAuthTypeENUM.NONE, creds: {} };
     }
 
@@ -212,6 +228,7 @@ export class ConnectorInstanceInternalService {
     // payload — baseUrl lives entirely on instance.metadata. Short-circuit
     // before the SecretRef lookup just like the generic_http NONE arm above.
     if (authType === ConnectorAuthTypeENUM.OLLAMA_CONNECTION) {
+      await this.guardEgress(vendor, instance.metadata ?? {});
       const creds = materialiseOllama(connectorInstanceId, instance);
       return { authType: ConnectorAuthTypeENUM.OLLAMA_CONNECTION, creds };
     }
@@ -222,6 +239,7 @@ export class ConnectorInstanceInternalService {
       if (!serverUrl) {
         throw new BadRequestException(`MCP ConnectorInstance ${connectorInstanceId} missing serverUrl in metadata`);
       }
+      await this.guardEgress(vendor, instance.metadata ?? {});
       return { vendor: 'mcp', authType: ConnectorAuthTypeENUM.NONE, creds: { serverUrl } };
     }
 
@@ -266,6 +284,12 @@ export class ConnectorInstanceInternalService {
     } catch {
       throw new BadRequestException(`Vault secret for ConnectorInstance ${connectorInstanceId} is not valid JSON`);
     }
+
+    // E4: the single dispatch covering every vault-backed arm below (generic_http
+    // modes, mcp BEARER, and the whole materialiser registry). A vendor's
+    // host/URL field can sit on EITHER side of the schema-driven secret split, so
+    // the guard is handed the merged view — metadata under the vault payload.
+    await this.guardEgress(vendor, { ...(instance.metadata ?? {}), ...parsed });
 
     // Phase 4: generic_http dispatch BEFORE the registry dispatch below.
     // Each mode has its own materialiser; the envelope arm tags with
