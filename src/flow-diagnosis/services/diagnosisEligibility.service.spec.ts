@@ -1,5 +1,5 @@
 import { jest as jestEsm } from '@jest/globals';
-import type { DataSource, Repository } from 'typeorm';
+import type { DataSource, FindOneOptions, Repository } from 'typeorm';
 import { Flow, FlowDiagnosis, FlowRun, FlowRunKindENUM, FlowDiagnosisStatusENUM, VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import type { FlowRunVertexResultDTO } from '@kineticflux/shared-dto/runs/flowRunVertexResult.dto';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
@@ -10,7 +10,8 @@ import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.serv
 
 // ── ESM mock: pin the error signature so the gate tests control SAME_ERROR /
 //    COOLDOWN comparisons independently of the (separately-tested) hashing.
-const computeErrorSignature = jest.fn(() => 'SIG-DEFAULT');
+type ErrorSignatureInput = Parameters<typeof import('./errorSignature.util.js').computeErrorSignature>[0];
+const computeErrorSignature = jest.fn<string, [ErrorSignatureInput]>(() => 'SIG-DEFAULT');
 jestEsm.unstable_mockModule('./errorSignature.util.js', () => ({
   computeErrorSignature,
   normalizeErrorMessage: jest.fn((s: string) => s),
@@ -71,8 +72,10 @@ function build() {
     findOne: jest.fn(async () => null as FlowDiagnosis | null),
   };
   const diagRead = { findOne: jest.fn(async () => null as FlowDiagnosis | null) };
-  const runRead = { findOne: jest.fn(async () => makeRun()) };
-  const flowRead = { findOne: jest.fn(async () => makeFlow()) };
+  // Explicit <Return, Args> so the gate tests can both resolve null (not-found
+  // gates) and assert on the org-scoped `where` passed to findOne.
+  const runRead = { findOne: jest.fn<Promise<FlowRun | null>, [FindOneOptions<FlowRun>]>(async () => makeRun()) };
+  const flowRead = { findOne: jest.fn<Promise<Flow | null>, [FindOneOptions<Flow>]>(async () => makeFlow()) };
   const runner = makeRunner(true);
   const dataSource = { createQueryRunner: jest.fn(() => runner) };
   const vertexResults = { findByRunId: jest.fn(async () => [makeVertex()] as FlowRunVertexResultDTO[]) };
@@ -333,7 +336,7 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
       makeVertex({ vertexId: 'v-3', status: VertexResultStatusENUM.TIMED_OUT }),
     ]);
     await service.evaluateAndCreate(PAYLOAD);
-    const arg = computeErrorSignature.mock.calls[0][0] as { failingVertices: Array<{ vertexId: string }> };
+    const arg = computeErrorSignature.mock.calls[0][0];
     expect(arg.failingVertices.map((v) => v.vertexId).sort()).toEqual(['v-1', 'v-3']);
   });
 });

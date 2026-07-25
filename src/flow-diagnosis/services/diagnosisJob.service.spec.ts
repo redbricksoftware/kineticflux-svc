@@ -13,7 +13,9 @@ import type { LlmCompleteRequest, LlmCompleteResult, LlmProvider } from '../../a
 // ── ESM mock: the LLM provider factory. The job imports buildLlmProvider +
 //    apiKeyCredential from here; we hand back a fake provider so no real SDK
 //    client is constructed.
-const fakeComplete = jest.fn<(req: LlmCompleteRequest, signal: AbortSignal) => Promise<LlmCompleteResult>>();
+// `jestEsm.fn` (@jest/globals) takes the whole function type as one type arg;
+// the ambient `jest.fn` from @types/jest takes <Return, Args> instead.
+const fakeComplete = jestEsm.fn<(req: LlmCompleteRequest, signal: AbortSignal) => Promise<LlmCompleteResult>>();
 const buildLlmProvider = jest.fn(async () => ({ complete: fakeComplete } as unknown as LlmProvider));
 const apiKeyCredential = jest.fn((apiKey: string, baseUrl: string | null) => ({ kind: 'api_key', apiKey, baseUrl }));
 jestEsm.unstable_mockModule('../../assist/llm/provider.factory.js', () => ({ buildLlmProvider, apiKeyCredential }));

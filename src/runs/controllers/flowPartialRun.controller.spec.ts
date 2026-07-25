@@ -1,4 +1,4 @@
-import { GUARDS_METADATA } from '@nestjs/common/constants';
+import { GUARDS_METADATA } from '@nestjs/common/constants.js';
 import { FlowPartialRunController } from './flowPartialRun.controller.js';
 import { RunsEnqueueService } from '../services/runsEnqueue.service.js';
 import { OrgRunRateLimitGuard } from '../guards/org-run-rate-limit.guard.js';

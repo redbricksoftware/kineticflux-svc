@@ -32,7 +32,10 @@ export const DIAGNOSIS_MAX_OUTPUT_TOKENS = 1500;
  * the JSON-serialized, already-sanitized {@link DiagnosisContext}. The caller
  * adds `modelId` to complete the `LlmCompleteRequest`.
  */
-export function buildDiagnosisMessages(context: DiagnosisContext, cacheable: boolean): Pick<LlmCompleteRequest, 'system' | 'messages' | 'maxOutputTokens'> {
+// `Required<…>` because `LlmCompleteRequest.system` is optional but a diagnosis
+// turn ALWAYS carries the versioned system prompt — callers must not have to
+// null-check it.
+export function buildDiagnosisMessages(context: DiagnosisContext, cacheable: boolean): Required<Pick<LlmCompleteRequest, 'system' | 'messages' | 'maxOutputTokens'>> {
   return {
     system: { text: DIAGNOSIS_PROMPT_V1, cacheable },
     messages: [{ role: 'user', content: [{ kind: 'text', text: JSON.stringify(context) }] }],

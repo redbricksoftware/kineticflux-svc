@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { GUARDS_METADATA } from '@nestjs/common/constants';
+import { GUARDS_METADATA } from '@nestjs/common/constants.js';
 import { RunTriggerENUM } from '@kineticflux/shared-dto';
 import type { VertexRunResult } from '@kineticflux/runner';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';

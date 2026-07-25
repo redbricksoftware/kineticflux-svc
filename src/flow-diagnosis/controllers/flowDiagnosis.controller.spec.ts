@@ -1,4 +1,4 @@
-import { PATH_METADATA } from '@nestjs/common/constants';
+import { PATH_METADATA } from '@nestjs/common/constants.js';
 import { Reflector } from '@nestjs/core';
 import { Test, TestingModule } from '@nestjs/testing';
 import { FlowDiagnosis, FlowDiagnosisStatusENUM, PermissionENUM, RunDiagnosisResponseDTO } from '@kineticflux/shared-dto';

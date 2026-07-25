@@ -69,7 +69,9 @@ import { disableUpstreamNet, tokenSvcAdminNock } from './helpers/tokenSvcNock.js
 // ── ESM mock: the LLM provider factory. DiagnosisJobService imports
 //    buildLlmProvider + apiKeyCredential from here; hand back a fake provider
 //    so no real SDK client is constructed and no real network call is made.
-const fakeComplete = jest.fn<(req: LlmCompleteRequest, signal: AbortSignal) => Promise<LlmCompleteResult>>();
+// `jestEsm.fn` (@jest/globals) takes the whole function type as one type arg;
+// the ambient `jest.fn` from @types/jest takes <Return, Args> instead.
+const fakeComplete = jestEsm.fn<(req: LlmCompleteRequest, signal: AbortSignal) => Promise<LlmCompleteResult>>();
 const buildLlmProviderMock = jest.fn(async () => ({ complete: fakeComplete }) as unknown as LlmProvider);
 const apiKeyCredentialMock = jest.fn((apiKey: string, baseUrl: string | null) => ({ kind: 'api_key' as const, apiKey, baseUrl }));
 jestEsm.unstable_mockModule('../src/assist/llm/provider.factory.js', () => ({ buildLlmProvider: buildLlmProviderMock, apiKeyCredential: apiKeyCredentialMock }));
@@ -266,14 +268,17 @@ describe('Flow Diagnosis pipeline (e2e)', () => {
 
     tokenSvcAdminNock().post('/v1/admin/usage').reply(200, { id: 'e2e-usage-1', replayed: false, costCents: '1', costUsd: '0.01' });
 
-    const payload: RunTerminalEventPayload = {
+    // `satisfies` (not an annotation) so the literal keeps its implicit index
+    // signature — the consumer's loose event-bus payload type declares one, and
+    // an interface-annotated value would not be assignable to it.
+    const payload = {
       organizationId: orgId,
       flowId: mainFixture.flow.flowId,
       flowName: mainFixture.flow.name,
       flowRunId: flowRun1Id,
       errorType: BASE_ERROR.runError.type,
       errorMessage: BASE_ERROR.runError.message,
-    };
+    } satisfies RunTerminalEventPayload;
     await consumer.onRunFailed(payload);
 
     // The eligibility insert is awaited inside the consumer — the row must

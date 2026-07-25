@@ -118,7 +118,7 @@ describe('buildDiagnosisContext', () => {
     // `url` is not a sensitive key name, so key-stripping keeps it; the value looks
     // like an Anthropic key, so the final redactSecretsDeep pass must sentinel it.
     const input = makeInput();
-    (input.run.flowSnapshot.nodes[0].data as Record<string, unknown>).url = 'sk-ant-abcdefghijklmnopqrstuvwxyz012345';
+    (input.run.flowSnapshot!.nodes[0].data as Record<string, unknown>).url = 'sk-ant-abcdefghijklmnopqrstuvwxyz012345';
     const ctx = buildDiagnosisContext(input);
     const cfg = ctx.failingVertices[0].config as Record<string, unknown>;
     expect(cfg.url).toBe('[REDACTED]');

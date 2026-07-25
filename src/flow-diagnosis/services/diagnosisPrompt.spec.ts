@@ -4,7 +4,17 @@ import { buildDiagnosisMessages, DIAGNOSIS_PROMPT_V1, DIAGNOSIS_MAX_OUTPUT_TOKEN
 function makeContext(): DiagnosisContext {
   return {
     runSummary: { flowRunId: 'run-1', flowId: 'flow-1', status: 'FAILED', error: { message: 'boom' }, startedAt: null, finishedAt: null },
-    failingVertices: [{ vertexId: 'v-1', componentId: 'kineticflux.http_request', status: 'FAILED', error: { message: 'boom' }, config: { url: 'x' }, inputSummary: null, outputSummary: null }],
+    failingVertices: [
+      {
+        vertexId: 'v-1',
+        componentId: 'kineticflux.http_request',
+        status: 'FAILED',
+        error: { errorType: 'ComponentError', code: 'HTTP_500', message: 'boom', retryable: false, userMessage: null },
+        config: { url: 'x' },
+        inputSummary: null,
+        outputSummary: null,
+      },
+    ],
     graphSummary: { nodes: [{ id: 'v-1', label: 'Fetch', componentId: 'kineticflux.http_request' }], edges: [] },
     componentNotes: {},
   };
