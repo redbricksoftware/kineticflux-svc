@@ -1,5 +1,6 @@
 import type { RequestHandler } from 'express';
 import type { Redis } from 'ioredis';
+import { InProcessRateLimiter } from './inProcessRateLimiter.js';
 
 /**
  * Redis key prefix for the OAuth per-IP throttle counters. Env-overridable so a
@@ -53,13 +54,21 @@ const INCR_AND_EXPIRE_LUA = `
  * { error: 'slow_down' }` (RFC 6749-style error JSON). Any non-OAuth path is
  * passed straight through — Redis is never consulted for it.
  *
- * FAIL-OPEN on Redis errors: a throttle is a best-effort abuse control, and
- * taking the entire OAuth surface down during a Redis blip would be a
- * self-inflicted outage. On any Redis failure we log and let the request
- * proceed; the /token endpoint's intrinsic argon2 cost still bounds brute-force
- * even with the counter unavailable.
+ * REDIS-DOWN → PER-POD FALLBACK (SVC-SEC-008): taking the entire OAuth surface
+ * down during a Redis blip would be a self-inflicted outage, so we do NOT
+ * fail-closed. But failing FULLY open turned the primary abuse control into an
+ * amplifier — unbounded argon2 on `/token` and unbounded unauthenticated
+ * client-row creation on `/register` for the duration of the outage. Instead,
+ * on any Redis failure we degrade to an in-process `InProcessRateLimiter` (same
+ * per-route limits, same 60s window, per POD): a transient single-request blip
+ * still passes, but a sustained flood is bounded to `limit`/window/pod rather
+ * than unlimited. The fallback is consulted ONLY on the Redis error path, so it
+ * stays empty while Redis is healthy.
  */
 export function oauthThrottle(redis: Redis): RequestHandler {
+  // One per-pod fallback limiter for the lifetime of this mount (SVC-SEC-008).
+  const fallback = new InProcessRateLimiter();
+
   return (req, res, next) => {
     const limit = OAUTH_ROUTE_LIMITS[req.path];
     if (limit === undefined) {
@@ -80,10 +89,17 @@ export function oauthThrottle(redis: Redis): RequestHandler {
       next();
     })().catch((err: unknown) => {
       // No NestJS logger is injected at express-mount time (same constraint as
-      // SharedModule's SHARED_REDIS_CLIENT error handler). Fail open.
+      // SharedModule's SHARED_REDIS_CLIENT error handler). Redis is unreachable:
+      // degrade to per-pod limiting instead of unlimited.
       // eslint-disable-next-line no-console
-      console.warn('[oauthThrottle] Redis error, failing open:', err instanceof Error ? err.message : err);
-      if (!res.headersSent) next();
+      console.warn('[oauthThrottle] Redis error, degrading to per-pod limiting:', err instanceof Error ? err.message : err);
+      if (res.headersSent) return;
+      const limited = fallback.hit(`${route}:${ip}`, limit, WINDOW_SECONDS * 1000);
+      if (limited) {
+        res.status(429).json({ error: 'slow_down', error_description: `rate limit exceeded for ${req.path}` });
+        return;
+      }
+      next();
     });
   };
 }

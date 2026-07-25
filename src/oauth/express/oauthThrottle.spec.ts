@@ -89,11 +89,44 @@ describe('oauthThrottle', () => {
     expect(entry?.hasTtl).toBe(true);
   });
 
-  it('fails open on a Redis error: the request still reaches the route handler', async () => {
+  it('fails open on a transient Redis error: a single request still reaches the route handler', async () => {
     redis.eval.mockRejectedValueOnce(new Error('ECONNRESET'));
 
     const r = await request(app).post('/register').type('form').send({});
     expect(r.status).toBe(200);
+  });
+
+  it('degrades to per-pod limiting (NOT fully open) while Redis is unreachable (SVC-SEC-008)', async () => {
+    // Sustained outage: every eval rejects. Without the fallback this would let
+    // unbounded /register (unauthenticated client creation) through.
+    redis.eval.mockRejectedValue(new Error('ECONNREFUSED'));
+
+    for (let i = 0; i < 5; i++) {
+      const r = await request(app).post('/register').type('form').send({});
+      expect(r.status).toBe(200);
+    }
+    const sixth = await request(app).post('/register').type('form').send({});
+    expect(sixth.status).toBe(429);
+    expect(errorOf(sixth)).toBe('slow_down');
+  });
+
+  it('the per-pod fallback window is independent of the Redis counter (healthy hits do not pre-consume it)', async () => {
+    // Three healthy hits are counted only in Redis; the in-memory fallback stays empty.
+    for (let i = 0; i < 3; i++) {
+      const r = await request(app).post('/register').type('form').send({});
+      expect(r.status).toBe(200);
+    }
+
+    // Redis then goes down; the per-pod fallback starts fresh, so a full limit's
+    // worth still passes before the 429 — the 3 healthy hits did not charge it.
+    redis.eval.mockRejectedValue(new Error('ECONNREFUSED'));
+    for (let i = 0; i < 5; i++) {
+      const r = await request(app).post('/register').type('form').send({});
+      expect(r.status).toBe(200);
+    }
+    const over = await request(app).post('/register').type('form').send({});
+    expect(over.status).toBe(429);
+    expect(errorOf(over)).toBe('slow_down');
   });
 
   it('keys the throttle on req.ip, not a spoofable X-Forwarded-For header', async () => {
