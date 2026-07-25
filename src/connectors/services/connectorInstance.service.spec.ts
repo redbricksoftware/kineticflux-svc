@@ -117,6 +117,16 @@ jestEsm.unstable_mockModule('node:dns/promises', () => ({
   default: { resolveSrv: mockResolveSrv },
 }));
 
+// CONNSAVE-SSRF D3: CredentialSsrfGuardService only enforces in a DEPLOYED env.
+// This suite runs under NODE_ENV=test, where the real isDeployedEnv() is false —
+// without this mock every SSRF assertion below would exercise the dev carve-out
+// instead of the guard. Pinned to `true` (deployed); the carve-out itself is
+// covered in credentialSsrfGuard.service.spec.ts. A plain function rather than a
+// jest.fn() so a future global mock reset can't blank the return value.
+jestEsm.unstable_mockModule('../../shared/config/isDeployedEnv.js', () => ({
+  isDeployedEnv: () => true,
+}));
+
 const { ConnectorInstanceService } = await import('./connectorInstance.service.js');
 const { CredentialSsrfGuardService, parseHostPort, parseMongoConnectionHosts } = await import('./credentialSsrfGuard.service.js');
 const { CredentialValidationService } = await import('./credentialValidation.service.js');
@@ -1450,7 +1460,11 @@ describe('ConnectorInstanceService', () => {
               secretRefId: SECRET_REF_ID,
             };
             const { svc, secretRefService } = build([sftpInstance], [buildSftpConnector()]);
-            await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { host: 'internal-rebind.example.com' } }, ACTOR), { messagePattern: /invalid sftp credentials/i, property: 'host', constraintKey: 'ssrf' });
+            await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { host: 'internal-rebind.example.com' } }, ACTOR), {
+              messagePattern: /host not allowed \(resolves to private\/loopback\/metadata address\)/i,
+              property: 'host',
+              constraintKey: 'ssrf',
+            });
             // SSRF gate fires before vault even though it lives after the
             // class-validator block — fast-path never reaches resolve/create.
             expect(secretRefService.resolve).not.toHaveBeenCalled();

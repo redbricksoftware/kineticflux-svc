@@ -1,6 +1,19 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { resolveSrv } from 'node:dns/promises';
 import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
+import { isDeployedEnv } from '../../shared/config/isDeployedEnv.js';
+
+/**
+ * Machine-readable discriminator on every ssrf-constraint rejection this guard
+ * throws. Callers (and the UI) key off the code rather than the message string.
+ */
+export const CONNECTOR_HOST_NOT_ALLOWED = 'CONNECTOR_HOST_NOT_ALLOWED';
+
+/**
+ * The single user-facing message for an ssrf-constraint rejection. Says what was
+ * actually wrong (the target host) instead of implicating the credential values.
+ */
+const HOST_NOT_ALLOWED_MESSAGE = 'host not allowed (resolves to private/loopback/metadata address)';
 
 /**
  * Extract the bare host from a `host:port` authority token (or a bracketed IPv6
@@ -46,17 +59,23 @@ export class CredentialSsrfGuardService {
    * (full credsJson) and `validateMetadataPatch` (fast-path partial patch) so
    * both code paths enforce the same gate.
    *
-   * Uses `assertPublicUrlAsync` from `@kineticflux/shared-dto/network` — every
-   * environment, DNS-resolving (closes the DNS-rebinding hole). Replaces the
-   * legacy prod-only inline blocklist (sec G6).
+   * Uses `assertPublicUrlAsync` from `@kineticflux/shared-dto/network` —
+   * DNS-resolving (closes the DNS-rebinding hole), enforced in deployed envs
+   * (isDeployedEnv); dev/test relaxed (CONNSAVE-SSRF D3). Replaces the legacy
+   * prod-only inline blocklist (sec G6).
    */
   async enforceSftpHostSsrfGuard(host: unknown): Promise<void> {
+    // CONNSAVE-SSRF D3: SSRF enforcement is an egress-time control for DEPLOYED
+    // envs. In dev/test (explicit NODE_ENV allowlist — isDeployedEnv, SVC-SEC-009)
+    // localhost/LAN connector targets are legitimate local integrations.
+    if (!isDeployedEnv()) return;
     if (typeof host !== 'string') return;
     try {
       await assertPublicUrlAsync(`https://${host}`, 'host');
     } catch {
       throw new BadRequestException({
-        message: 'Invalid SFTP credentials',
+        message: HOST_NOT_ALLOWED_MESSAGE,
+        code: CONNECTOR_HOST_NOT_ALLOWED,
         errors: [
           {
             property: 'host',
@@ -71,17 +90,28 @@ export class CredentialSsrfGuardService {
    * DNS-resolving SSRF guard for host-bearing connector credentials. Applied to
    * SFTP, Redis, RabbitMQ, Postgres, MySQL, MSSQL.
    *
-   * Uses `assertPublicUrlAsync` from `@kineticflux/shared-dto/network` — every
-   * environment, DNS-resolving (closes the DNS-rebinding hole). Replaces the
-   * legacy prod-only `isBlockedSsrfHostname` (sec G6).
+   * Uses `assertPublicUrlAsync` from `@kineticflux/shared-dto/network` —
+   * DNS-resolving (closes the DNS-rebinding hole), enforced in deployed envs
+   * (isDeployedEnv); dev/test relaxed (CONNSAVE-SSRF D3). Replaces the legacy
+   * prod-only `isBlockedSsrfHostname` (sec G6).
+   *
+   * `_vendorLabel` no longer reaches the user-facing message (it named the wrong
+   * culprit — the credentials — for a blocked host). The parameter is retained,
+   * underscore-marked as intentionally unused, so the ~40 dispatch sites below
+   * keep naming the vendor they guard.
    */
-  async enforceHostSsrfGuard(host: unknown, vendorLabel: string): Promise<void> {
+  async enforceHostSsrfGuard(host: unknown, _vendorLabel: string): Promise<void> {
+    // CONNSAVE-SSRF D3: SSRF enforcement is an egress-time control for DEPLOYED
+    // envs. In dev/test (explicit NODE_ENV allowlist — isDeployedEnv, SVC-SEC-009)
+    // localhost/LAN connector targets are legitimate local integrations.
+    if (!isDeployedEnv()) return;
     if (typeof host !== 'string') return;
     try {
       await assertPublicUrlAsync(`https://${host}`, 'host');
     } catch {
       throw new BadRequestException({
-        message: `Invalid ${vendorLabel} credentials`,
+        message: HOST_NOT_ALLOWED_MESSAGE,
+        code: CONNECTOR_HOST_NOT_ALLOWED,
         errors: [
           {
             property: 'host',
@@ -101,7 +131,8 @@ export class CredentialSsrfGuardService {
    * Routes through the SAME single dispatcher the create / fast-patch / JIT
    * paths use, so a credential-test can never reach the adapter with a private-
    * IP / loopback / metadata host that the save path would have rejected
-   * (Task 1.1 PATTERN-SSRF). No-ops for vendors with no URL/host field.
+   * (Task 1.1 PATTERN-SSRF). No-ops for vendors with no URL/host field, and —
+   * via the delegate's gate — in dev/test (CONNSAVE-SSRF D3).
    */
   async enforceCredentialFieldsSsrfGuard(vendor: string, fields: Record<string, unknown>): Promise<void> {
     await this.enforceSchemaRegisteredUrlSsrfGuard(vendor, fields);
@@ -113,6 +144,12 @@ export class CredentialSsrfGuardService {
    * after `validateCredsViaSchema` confirms field shape. Sec G7.
    */
   async enforceSchemaRegisteredUrlSsrfGuard(vendor: string, credsJson: Record<string, unknown>): Promise<void> {
+    // CONNSAVE-SSRF D3: SSRF enforcement is an egress-time control for DEPLOYED
+    // envs. In dev/test (explicit NODE_ENV allowlist — isDeployedEnv, SVC-SEC-009)
+    // localhost/LAN connector targets are legitimate local integrations.
+    // Gated here as well as in each delegate so the format-validation throws in
+    // this switch (onelogin / workable subdomain shapes) also relax in dev.
+    if (!isDeployedEnv()) return;
     switch (vendor) {
       case 'elasticsearch':
         await this.enforceUrlSsrfGuard(credsJson.baseUrl, 'baseUrl', 'Elasticsearch');
@@ -378,6 +415,10 @@ export class CredentialSsrfGuardService {
    * rejected — an unresolvable SRV name cannot be trusted.
    */
   async enforceMongoConnectionStringSsrfGuard(connectionString: unknown): Promise<void> {
+    // CONNSAVE-SSRF D3: SSRF enforcement is an egress-time control for DEPLOYED
+    // envs. In dev/test (explicit NODE_ENV allowlist — isDeployedEnv, SVC-SEC-009)
+    // localhost/LAN connector targets are legitimate local integrations.
+    if (!isDeployedEnv()) return;
     if (typeof connectionString !== 'string' || !connectionString) return;
     const hosts = parseMongoConnectionHosts(connectionString);
     if (hosts.length === 0) {
@@ -410,7 +451,8 @@ export class CredentialSsrfGuardService {
       // Fail closed: an unresolvable SRV record is treated like a blocked host.
       // Do NOT log the seed hostname — SSRF oracle risk.
       throw new BadRequestException({
-        message: 'Invalid MongoDB credentials',
+        message: HOST_NOT_ALLOWED_MESSAGE,
+        code: CONNECTOR_HOST_NOT_ALLOWED,
         errors: [{ property: 'connectionString', constraints: { ssrf: 'connectionString SRV record could not be resolved; host not allowed' } }],
       });
     }
@@ -424,6 +466,10 @@ export class CredentialSsrfGuardService {
    * pairs). Each broker hostname is guarded individually.
    */
   async enforceKafkaBrokersSsrfGuard(brokers: unknown): Promise<void> {
+    // CONNSAVE-SSRF D3: SSRF enforcement is an egress-time control for DEPLOYED
+    // envs. In dev/test (explicit NODE_ENV allowlist — isDeployedEnv, SVC-SEC-009)
+    // localhost/LAN connector targets are legitimate local integrations.
+    if (!isDeployedEnv()) return;
     if (typeof brokers !== 'string' || !brokers) return;
     for (const broker of brokers.split(',')) {
       // Kafka broker addresses have no userinfo component. An '@' would let
@@ -443,27 +489,32 @@ export class CredentialSsrfGuardService {
   /**
    * DNS-resolving SSRF guard for URL-bearing connector credentials (full URL
    * rather than bare hostname). Applied to Elasticsearch, ConnectWise, Magento,
-   * WooCommerce, Splunk, GitLab, Zuora, Shopware, Okta, Canvas at validate time.
+   * WooCommerce, Splunk, GitLab, Zuora, Shopware, Okta, Canvas.
    *
-   * Sec G7.
+   * `_vendorLabel` is retained but intentionally unused — see
+   * `enforceHostSsrfGuard`. Sec G7.
    */
-  async enforceUrlSsrfGuard(rawUrl: unknown, field: string, vendorLabel: string): Promise<void> {
+  async enforceUrlSsrfGuard(rawUrl: unknown, field: string, _vendorLabel: string): Promise<void> {
+    // CONNSAVE-SSRF D3: SSRF enforcement is an egress-time control for DEPLOYED
+    // envs. In dev/test (explicit NODE_ENV allowlist — isDeployedEnv, SVC-SEC-009)
+    // localhost/LAN connector targets are legitimate local integrations.
+    if (!isDeployedEnv()) return;
     if (typeof rawUrl !== 'string' || !rawUrl) return;
 
-    // DNS-resolving guard in EVERY environment (no NODE_ENV gate) — matches
-    // enforceHostSsrfGuard / enforceSftpHostSsrfGuard. The previous prod-only
-    // gate fell back to the sync literal-IP check in dev/test, which could NOT
-    // catch a DNS-rebinding hostname that resolves to a private IP — so a
-    // URL-bearing vendor (elasticsearch, splunk, woocommerce, gitlab, zuora,
-    // shopware, connectwise, …) was under-guarded everywhere except prod. The
-    // single guard closes that divergence (Task 1.1 / sec G7). Tests mock
-    // assertPublicUrlAsync at the module boundary, so the every-env switch is
-    // transparent to them.
+    // DNS-resolving in every DEPLOYED environment — matches enforceHostSsrfGuard
+    // / enforceSftpHostSsrfGuard. The pre-Task-1.1 prod-only gate fell back to
+    // the sync literal-IP check in staging, which could NOT catch a
+    // DNS-rebinding hostname that resolves to a private IP — so a URL-bearing
+    // vendor (elasticsearch, splunk, woocommerce, gitlab, zuora, shopware,
+    // connectwise, …) was under-guarded everywhere except prod. Tests mock
+    // assertPublicUrlAsync at the module boundary, so the switch is transparent
+    // to them.
     try {
       await assertPublicUrlAsync(rawUrl, field);
     } catch {
       throw new BadRequestException({
-        message: `Invalid ${vendorLabel} credentials`,
+        message: HOST_NOT_ALLOWED_MESSAGE,
+        code: CONNECTOR_HOST_NOT_ALLOWED,
         errors: [
           {
             property: field,
