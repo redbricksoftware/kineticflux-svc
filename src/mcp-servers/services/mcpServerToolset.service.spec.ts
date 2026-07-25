@@ -274,6 +274,82 @@ describe('McpServerToolsetService', () => {
     expect(tools[0].toolName).toBe(`${MCP_LIST_RUNS_TOOL}_2`);
   });
 
+  // ---- schema derivation truthfulness + skip-on-failure (FLOWIO-TYPES) ----
+
+  it('a lowercase \'string\'-typed field produces a truthful {type: "string"} schema (not an unconstrained "anything" schema)', async () => {
+    const server = makeServer({ mcpServerId: 's-lowercase-type', mode: McpServerModeENUM.ALL_EXCEPT });
+    const flow = makeFlow({ flowId: 'flow-lc', name: 'Lowercase Type Flow', publishedVersionId: 'v-lc' });
+    wireFlowRead([flow]);
+    wireVersionRead([
+      makeVersion({
+        flowVersionId: 'v-lc',
+        flowId: flow.flowId,
+        // 'string' (lowercase) rather than the FlowIoTypeENUM.STRING member — exercises
+        // normalizeFlowIoType's case-insensitive alias table (FLOWIO-TYPES).
+        flowInterface: { inputs: [{ name: 'associateOid', type: 'string', required: true }], outputs: [], hash: 'h', callable: true },
+      }),
+    ]);
+    mockAssignRead.find.mockResolvedValue([]);
+
+    const tools = await service.resolveToolset(server);
+
+    expect(tools).toHaveLength(1);
+    expect(tools[0].inputSchema).toMatchObject({ type: 'object', properties: { associateOid: { type: 'string' } } });
+  });
+
+  it('a tool whose interface cannot derive a schema is omitted (warn-logged), the healthy tool on the same server survives, and no throw escapes', async () => {
+    const server = makeServer({ mcpServerId: 's-broken-interface', mode: McpServerModeENUM.ALL_EXCEPT });
+    const brokenFlow = makeFlow({ flowId: 'flow-broken', name: 'Broken Flow', publishedVersionId: 'v-broken' });
+    const healthyFlow = makeFlow({ flowId: 'flow-healthy', name: 'Healthy Flow', publishedVersionId: 'v-healthy' });
+    wireFlowRead([brokenFlow, healthyFlow]);
+    wireVersionRead([
+      makeVersion({
+        flowVersionId: 'v-broken',
+        flowId: brokenFlow.flowId,
+        // 'banana' is not a known type or alias -> normalizeFlowIoType throws.
+        flowInterface: { inputs: [{ name: 'bogus', type: 'banana', required: true }], outputs: [], hash: 'h', callable: true },
+      }),
+      makeVersion({ flowVersionId: 'v-healthy', flowId: healthyFlow.flowId }),
+    ]);
+    mockAssignRead.find.mockResolvedValue([]);
+
+    const loggerWarnSpy = jest.spyOn(service['logger'] as { warn: (msg: string) => void }, 'warn').mockImplementation(() => undefined);
+
+    const tools = await service.resolveToolset(server);
+
+    expect(tools).toHaveLength(1);
+    expect(tools[0].flowId).toBe(healthyFlow.flowId);
+    expect(tools.find((t) => t.flowId === brokenFlow.flowId)).toBeUndefined();
+    expect(loggerWarnSpy).toHaveBeenCalledWith(expect.stringContaining(brokenFlow.flowId));
+
+    loggerWarnSpy.mockRestore();
+  });
+
+  it('the skipped tool does not consume its name slug — a healthy flow with the colliding name keeps the unsuffixed name', async () => {
+    const server = makeServer({ mcpServerId: 's-skip-no-slug-consume', mode: McpServerModeENUM.ALL_EXCEPT });
+    // Both flows derive the SAME default slug ('shared_name'). flow-broken1 sorts first
+    // (asc flowId) but fails to derive a schema; if the skip consumed the slug anyway,
+    // flow-healthy2 would be forced to 'shared_name_2'. It must instead get the bare name.
+    const brokenFlow = makeFlow({ flowId: 'flow-broken1', name: 'Shared Name', publishedVersionId: 'v-broken1' });
+    const healthyFlow = makeFlow({ flowId: 'flow-healthy2', name: 'Shared Name', publishedVersionId: 'v-healthy2' });
+    wireFlowRead([brokenFlow, healthyFlow]);
+    wireVersionRead([
+      makeVersion({
+        flowVersionId: 'v-broken1',
+        flowId: brokenFlow.flowId,
+        flowInterface: { inputs: [{ name: 'bogus', type: 'banana', required: true }], outputs: [], hash: 'h', callable: true },
+      }),
+      makeVersion({ flowVersionId: 'v-healthy2', flowId: healthyFlow.flowId }),
+    ]);
+    mockAssignRead.find.mockResolvedValue([]);
+
+    const tools = await service.resolveToolset(server);
+
+    expect(tools).toHaveLength(1);
+    expect(tools[0].flowId).toBe(healthyFlow.flowId);
+    expect(tools[0].toolName).toBe('shared_name');
+  });
+
   it('two flows that both derive to the same reserved name get distinct sequential suffixes, ordered by flowId', async () => {
     const server = makeServer({ mcpServerId: 's-reserved-multi', mode: McpServerModeENUM.ALL_EXCEPT });
     const flowA = makeFlow({ flowId: 'flow-a1', name: 'KF List Runs', publishedVersionId: 'v-a1' });

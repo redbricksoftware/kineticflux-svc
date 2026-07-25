@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { z } from 'zod';
@@ -51,6 +51,8 @@ export const RESERVED_TOOL_NAMES: ReadonlySet<string> = new Set([MCP_GET_RUN_RES
  */
 @Injectable()
 export class McpServerToolsetService {
+  private readonly logger = new Logger(McpServerToolsetService.name);
+
   constructor(
     @InjectRepository(McpServerFlow, 'read') private readonly assignRead: Repository<McpServerFlow>,
     @InjectRepository(Flow, 'read') private readonly flowRead: Repository<Flow>,
@@ -105,6 +107,17 @@ export class McpServerToolsetService {
     const used = new Set<string>(RESERVED_TOOL_NAMES);
     const tools: ResolvedTool[] = [];
     for (const { flow, iface, assignment, publishedVersionId } of eligible) {
+      let inputSchema: Record<string, unknown>;
+      try {
+        inputSchema = z.toJSONSchema(flowInterfaceInputsToZod(iface.inputs), { target: 'draft-7' }) as Record<string, unknown>;
+      } catch (err) {
+        // Malformed stamped interface: advertise nothing rather than an untruthful
+        // "anything" schema, and never 500 the whole toolset for one bad flow. Derived
+        // BEFORE name assignment so a skipped tool never reserves its slug (a healthy
+        // flow that would otherwise collide keeps the unsuffixed name).
+        this.logger.warn(`Skipping MCP tool for flow ${flow.flowId}: interface schema derivation failed (${(err as Error).message})`);
+        continue;
+      }
       let name = assignment?.toolName ?? slugifyToolName(flow.name);
       if (used.has(name)) {
         let n = 2;
@@ -112,7 +125,6 @@ export class McpServerToolsetService {
         name = `${name}_${n}`;
       }
       used.add(name);
-      const inputSchema = z.toJSONSchema(flowInterfaceInputsToZod(iface.inputs), { target: 'draft-7' }) as Record<string, unknown>;
       tools.push({
         toolName: name,
         description: assignment?.toolDescription ?? flow.description ?? flow.name,
