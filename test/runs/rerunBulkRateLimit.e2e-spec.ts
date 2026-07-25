@@ -121,7 +121,7 @@ describe('POST rerun-bulk / rerun-failed — per-org rate limit (e2e, SVC-SEC-04
     }
   });
 
-  it(`a rerun-failed call that matches ZERO rows still costs 1 token — replaying the free-DB-read is no longer free (SVC-SEC-208 fix round 2)`, async () => {
+  it(`a rerun-failed call whose window genuinely matches ZERO rows still costs 1 token — replaying the free-DB-read is no longer free (SVC-SEC-208 fix round 2)`, async () => {
     const { org, flow } = await seedOrgAndFlow(ds);
     // Exhaust the org bucket EXACTLY to the cap via one legitimate call —
     // ORG_RUN_RATE_LIMIT_PER_MIN rows costs exactly ORG_RUN_RATE_LIMIT_PER_MIN
@@ -131,24 +131,43 @@ describe('POST rerun-bulk / rerun-failed — per-org rate limit (e2e, SVC-SEC-04
     const bootstrapped = await bootstrapTestUser(ds, org.organizationId, jwt);
 
     try {
-      const since = new Date(Date.now() - 60 * 60 * 1000).toISOString();
-      const until = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+      const now = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+      const soon = new Date(Date.now() + 60 * 60 * 1000).toISOString();
 
-      const first = await request(httpServer(app)).post(`/organizations/${org.organizationId}/runs/flows/${flow.flowId}/rerun-failed`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({ since, until });
+      const first = await request(httpServer(app)).post(`/organizations/${org.organizationId}/runs/flows/${flow.flowId}/rerun-failed`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({ since: now, until: soon });
       expect(first.status).toBe(202);
       expect(jsonBody<BulkRerunResult>(first).accepted).toHaveLength(ORG_RUN_RATE_LIMIT_PER_MIN);
 
-      // Second call on the SAME org, a window that matches ZERO rows this
-      // time (everything from the first call already got re-enqueued as
-      // MANUAL_RERUN, not FAILED via API, so this exact same window+flow now
-      // resolves nothing new). Before the fix, a zero-match call debited
-      // weight=0 — a complete no-op — so this would have succeeded (200) for
-      // free forever, no matter how many times it was replayed. Now the
-      // floor charges 1 token regardless of match count, and the bucket is
-      // already sitting exactly at the cap from the first call, so this 429s.
-      const second = await request(httpServer(app)).post(`/organizations/${org.organizationId}/runs/flows/${flow.flowId}/rerun-failed`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({ since, until });
+      // REVIEW FIX: the previous version of this test reused the SAME
+      // since/until window for the second call, on the theory that the
+      // seeded rows would no longer match. That premise was wrong —
+      // enqueue() creates a NEW child FlowRun row (MANUAL_RERUN) and never
+      // mutates the ORIGINAL parent's status, so the 60 seeded rows are
+      // still FAILED and the same window would still resolve all 60 of them
+      // again. That made the resulting 429 ambiguous: it could come from
+      // being over-cap on a genuine N=60 match (same as test 1) just as
+      // easily as from the floor firing on a true zero-match — not a
+      // discriminating test.
+      //
+      // Use a window far in the future instead — no FlowRun's `enqueuedAt`
+      // (a @CreateDateColumn, stamped at insert time) can ever fall inside
+      // it, so getMany() is GUARANTEED to resolve zero rows here. Before the
+      // fix, that zero-match debited weight=0 (a complete no-op — see
+      // debitOrgRunRateLimit/orgTokenBucket), so this call would have
+      // succeeded (202, {accepted:[],rejected:[]}) for free, indefinitely,
+      // regardless of how exhausted the bucket already was. Now the floor
+      // charges 1 token BEFORE the query even runs, and the bucket is
+      // already sitting exactly at the cap from the first call, so this
+      // genuinely-zero-match call 429s.
+      const farFutureSince = new Date(Date.now() + 100 * 365 * 24 * 60 * 60 * 1000).toISOString();
+      const farFutureUntil = new Date(Date.now() + 100 * 365 * 24 * 60 * 60 * 1000 + 60 * 60 * 1000).toISOString();
+      const second = await request(httpServer(app)).post(`/organizations/${org.organizationId}/runs/flows/${flow.flowId}/rerun-failed`).set('Authorization', `Bearer ${bootstrapped.accessToken}`).send({ since: farFutureSince, until: farFutureUntil });
       expect(second.status).toBe(429);
       expect(jsonBody<{ code: string }>(second).code).toBe('ORG_RUN_RATE_LIMIT_EXCEEDED');
+
+      // No further runs got enqueued off the second (rejected) call.
+      const rerunChildren = await ds.getRepository(FlowRun).count({ where: { organizationId: org.organizationId, flowId: flow.flowId, triggeredBy: RunTriggerENUM.MANUAL_RERUN } });
+      expect(rerunChildren).toBe(ORG_RUN_RATE_LIMIT_PER_MIN);
     } finally {
       await deleteSeededOrg(ds, org.organizationId);
       await deleteBootstrappedUser(ds, bootstrapped);
