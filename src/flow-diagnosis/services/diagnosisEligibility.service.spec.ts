@@ -1,0 +1,268 @@
+import { jest as jestEsm } from '@jest/globals';
+import type { DataSource, Repository } from 'typeorm';
+import { Flow, FlowDiagnosis, FlowRun, FlowRunKindENUM, FlowDiagnosisStatusENUM, VertexResultStatusENUM } from '@kineticflux/shared-dto';
+import type { FlowRunVertexResultDTO } from '@kineticflux/shared-dto/runs/flowRunVertexResult.dto';
+import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
+import type { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
+import type { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
+import type { BudgetGate } from '../../budget/services/budgetGate.service.js';
+import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+
+// ── ESM mock: pin the error signature so the gate tests control SAME_ERROR /
+//    COOLDOWN comparisons independently of the (separately-tested) hashing.
+const computeErrorSignature = jest.fn(() => 'SIG-DEFAULT');
+jestEsm.unstable_mockModule('./errorSignature.util.js', () => ({
+  computeErrorSignature,
+  normalizeErrorMessage: jest.fn((s: string) => s),
+}));
+
+const { DiagnosisEligibilityService } = await import('./diagnosisEligibility.service.js');
+
+const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+const FLOW_ID = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+const RUN_ID = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
+const VERSION_ID = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee';
+
+function makeRun(over: Partial<FlowRun> = {}): FlowRun {
+  return {
+    flowRunId: RUN_ID,
+    organizationId: ORG,
+    flowId: FLOW_ID,
+    kind: FlowRunKindENUM.FULL,
+    flowVersionId: VERSION_ID,
+    error: { type: 'ComponentError', code: 'HTTP_500', message: 'boom' },
+    ...over,
+  } as unknown as FlowRun;
+}
+
+function makeFlow(over: Partial<Flow> = {}): Flow {
+  return {
+    flowId: FLOW_ID,
+    organizationId: ORG,
+    autoDiagnoseEnabled: true,
+    autoDiagnoseCooldownHours: 1,
+    ...over,
+  } as unknown as Flow;
+}
+
+function makeVertex(over: Partial<FlowRunVertexResultDTO> = {}): FlowRunVertexResultDTO {
+  return {
+    vertexId: 'v-1',
+    componentId: 'kineticflux.http_request',
+    status: VertexResultStatusENUM.FAILED,
+    error: { errorType: 'ComponentError', code: 'HTTP_500', message: 'boom', retryable: false, userMessage: null },
+    ...over,
+  } as unknown as FlowRunVertexResultDTO;
+}
+
+function makeRunner(acquired = true) {
+  const query = jest.fn(async (sql: string) => {
+    if (String(sql).includes('pg_try_advisory_lock')) return [{ acquired }];
+    return [{ pg_advisory_unlock: true }];
+  });
+  return { connect: jest.fn(async () => undefined), query, release: jest.fn(async () => undefined) };
+}
+
+function build() {
+  const diagWrite = {
+    create: jest.fn((x: Partial<FlowDiagnosis>) => x as FlowDiagnosis),
+    save: jest.fn(async (x: Partial<FlowDiagnosis>) => ({ diagnosisId: 'diag-new', ...x }) as FlowDiagnosis),
+  };
+  const diagRead = { findOne: jest.fn(async () => null as FlowDiagnosis | null) };
+  const runRead = { findOne: jest.fn(async () => makeRun()) };
+  const flowRead = { findOne: jest.fn(async () => makeFlow()) };
+  const runner = makeRunner(true);
+  const dataSource = { createQueryRunner: jest.fn(() => runner) };
+  const vertexResults = { findByRunId: jest.fn(async () => [makeVertex()] as FlowRunVertexResultDTO[]) };
+  const assistConfig = { resolveForOrg: jest.fn(async () => ({ status: 'OK' })) };
+  const budget = { assertCanProceed: jest.fn(async () => undefined), assertCreditsAvailable: jest.fn(async () => undefined) };
+  const events = { emit: jest.fn(() => true) };
+
+  const service = new DiagnosisEligibilityService(
+    diagWrite as unknown as Repository<FlowDiagnosis>,
+    diagRead as unknown as Repository<FlowDiagnosis>,
+    runRead as unknown as Repository<FlowRun>,
+    flowRead as unknown as Repository<Flow>,
+    dataSource as unknown as DataSource,
+    vertexResults as unknown as FlowRunVertexResultService,
+    assistConfig as unknown as AssistConfigService,
+    budget as unknown as BudgetGate,
+    events as unknown as KFEventEmitterV2,
+  );
+  return { service, diagWrite, diagRead, runRead, flowRead, runner, dataSource, vertexResults, assistConfig, budget, events };
+}
+
+const PAYLOAD = { organizationId: ORG, flowRunId: RUN_ID };
+
+describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
+  const prevEnv = process.env.AUTO_DIAGNOSIS_ENABLED;
+  beforeEach(() => {
+    computeErrorSignature.mockReturnValue('SIG-DEFAULT');
+    delete process.env.AUTO_DIAGNOSIS_ENABLED;
+  });
+  afterEach(() => {
+    if (prevEnv === undefined) delete process.env.AUTO_DIAGNOSIS_ENABLED;
+    else process.env.AUTO_DIAGNOSIS_ENABLED = prevEnv;
+    jest.clearAllMocks();
+  });
+
+  it('gate 1 KILL_SWITCH: AUTO_DIAGNOSIS_ENABLED=false skips before any DB read', async () => {
+    process.env.AUTO_DIAGNOSIS_ENABLED = 'false';
+    const { service, runRead, diagWrite } = build();
+    const res = await service.evaluateAndCreate(PAYLOAD);
+    expect(res).toEqual({ skipped: 'KILL_SWITCH' });
+    expect(runRead.findOne).not.toHaveBeenCalled();
+    expect(diagWrite.save).not.toHaveBeenCalled();
+  });
+
+  it('gate 2 RUN_NOT_FOUND: no org-scoped run row', async () => {
+    const { service, runRead, diagWrite } = build();
+    runRead.findOne.mockResolvedValueOnce(null);
+    const res = await service.evaluateAndCreate(PAYLOAD);
+    expect(res).toEqual({ skipped: 'RUN_NOT_FOUND' });
+    // org-scoped read
+    expect(runRead.findOne.mock.calls[0][0]).toMatchObject({ where: { flowRunId: RUN_ID, organizationId: ORG } });
+    expect(diagWrite.save).not.toHaveBeenCalled();
+  });
+
+  it('gate 3 FLOW_NOT_FOUND: no org-scoped flow row', async () => {
+    const { service, flowRead, diagWrite } = build();
+    flowRead.findOne.mockResolvedValueOnce(null);
+    const res = await service.evaluateAndCreate(PAYLOAD);
+    expect(res).toEqual({ skipped: 'FLOW_NOT_FOUND' });
+    expect(flowRead.findOne.mock.calls[0][0]).toMatchObject({ where: { flowId: FLOW_ID, organizationId: ORG } });
+    expect(diagWrite.save).not.toHaveBeenCalled();
+  });
+
+  it('gate 3 DISABLED: flow.autoDiagnoseEnabled=false', async () => {
+    const { service, flowRead, diagWrite } = build();
+    flowRead.findOne.mockResolvedValueOnce(makeFlow({ autoDiagnoseEnabled: false }));
+    const res = await service.evaluateAndCreate(PAYLOAD);
+    expect(res).toEqual({ skipped: 'DISABLED' });
+    expect(diagWrite.save).not.toHaveBeenCalled();
+  });
+
+  it('gate 4 NOT_FULL_RUN: partial run', async () => {
+    const { service, runRead, diagWrite } = build();
+    runRead.findOne.mockResolvedValueOnce(makeRun({ kind: FlowRunKindENUM.PARTIAL }));
+    const res = await service.evaluateAndCreate(PAYLOAD);
+    expect(res).toEqual({ skipped: 'NOT_FULL_RUN' });
+    expect(diagWrite.save).not.toHaveBeenCalled();
+  });
+
+  it('gate 5 NO_ERROR_CONTEXT: no failing vertices and no run.error', async () => {
+    const { service, runRead, vertexResults, diagWrite } = build();
+    runRead.findOne.mockResolvedValueOnce(makeRun({ error: null }));
+    vertexResults.findByRunId.mockResolvedValueOnce([]);
+    const res = await service.evaluateAndCreate(PAYLOAD);
+    expect(res).toEqual({ skipped: 'NO_ERROR_CONTEXT' });
+    expect(diagWrite.save).not.toHaveBeenCalled();
+  });
+
+  it('gate 6 SAME_ERROR: latest diagnosis has equal signature, even when older than cooldown', async () => {
+    const { service, diagRead, diagWrite } = build();
+    diagRead.findOne.mockResolvedValueOnce({
+      errorSignature: 'SIG-DEFAULT',
+      standardFields: { createdDate: new Date(Date.now() - 10 * 3600_000) }, // 10h ago (> 1h cooldown)
+    } as unknown as FlowDiagnosis);
+    const res = await service.evaluateAndCreate(PAYLOAD);
+    expect(res).toEqual({ skipped: 'SAME_ERROR' });
+    expect(diagWrite.save).not.toHaveBeenCalled();
+  });
+
+  it('gate 7 COOLDOWN: latest diagnosis younger than cooldown with a different signature', async () => {
+    const { service, diagRead, diagWrite } = build();
+    diagRead.findOne.mockResolvedValueOnce({
+      errorSignature: 'SIG-OTHER',
+      standardFields: { createdDate: new Date(Date.now() - 30 * 60_000) }, // 30m ago (< 1h cooldown)
+    } as unknown as FlowDiagnosis);
+    const res = await service.evaluateAndCreate(PAYLOAD);
+    expect(res).toEqual({ skipped: 'COOLDOWN' });
+    expect(diagWrite.save).not.toHaveBeenCalled();
+  });
+
+  it('gate 8 ASSIST_NOT_CONFIGURED: resolveForOrg status !== OK', async () => {
+    const { service, assistConfig, diagWrite } = build();
+    assistConfig.resolveForOrg.mockResolvedValueOnce({ status: 'NOT_CONFIGURED', reason: 'org_key_not_set' } as never);
+    const res = await service.evaluateAndCreate(PAYLOAD);
+    expect(res).toEqual({ skipped: 'ASSIST_NOT_CONFIGURED' });
+    expect(diagWrite.save).not.toHaveBeenCalled();
+  });
+
+  it('gate 9 BUDGET: assertCanProceed throws BudgetExceededException', async () => {
+    const { service, budget, diagWrite } = build();
+    budget.assertCanProceed.mockRejectedValueOnce(
+      new BudgetExceededException({ code: 'BUDGET_EXCEEDED', blockedBy: null as never, remaining: {} as never, cap: {} as never, currency: 'USD', message: 'cap' }),
+    );
+    const res = await service.evaluateAndCreate(PAYLOAD);
+    expect(res).toEqual({ skipped: 'BUDGET' });
+    expect(diagWrite.save).not.toHaveBeenCalled();
+  });
+
+  it('gate 9 BUDGET: assertCreditsAvailable throws BudgetExceededException', async () => {
+    const { service, budget, diagWrite } = build();
+    budget.assertCreditsAvailable.mockRejectedValueOnce(
+      new BudgetExceededException({ code: 'BUDGET_EXCEEDED', blockedBy: null as never, remaining: {} as never, cap: {} as never, currency: 'CREDITS', message: 'credits' }),
+    );
+    const res = await service.evaluateAndCreate(PAYLOAD);
+    expect(res).toEqual({ skipped: 'BUDGET' });
+    expect(diagWrite.save).not.toHaveBeenCalled();
+  });
+
+  it('LOCK_BUSY: pg_try_advisory_lock returns false → no insert', async () => {
+    const { service, dataSource, diagWrite, events } = build();
+    const busyRunner = makeRunner(false);
+    dataSource.createQueryRunner.mockReturnValueOnce(busyRunner);
+    const res = await service.evaluateAndCreate(PAYLOAD);
+    expect(res).toEqual({ skipped: 'LOCK_BUSY' });
+    expect(diagWrite.save).not.toHaveBeenCalled();
+    expect(events.emit).not.toHaveBeenCalled();
+    // runner must still be released even when the lock was not acquired
+    expect(busyRunner.release).toHaveBeenCalled();
+  });
+
+  it('single-winner: re-checks gates 6-7 INSIDE the lock (a concurrent insert lands after the outer check)', async () => {
+    const { service, diagRead, diagWrite, runner } = build();
+    diagRead.findOne
+      .mockResolvedValueOnce(null) // outer check: clear
+      .mockResolvedValueOnce({ errorSignature: 'SIG-DEFAULT', standardFields: { createdDate: new Date() } } as unknown as FlowDiagnosis); // inner: raced insert
+    const res = await service.evaluateAndCreate(PAYLOAD);
+    expect(res).toEqual({ skipped: 'SAME_ERROR' });
+    expect(diagWrite.save).not.toHaveBeenCalled();
+    // lock acquired then released
+    expect(runner.query.mock.calls.some(([sql]) => String(sql).includes('pg_advisory_unlock'))).toBe(true);
+    expect(runner.release).toHaveBeenCalled();
+  });
+
+  it('happy path: inserts PENDING row with computed signature + flowVersionId, emits diagnosis.created, returns {created}', async () => {
+    const { service, diagWrite, events, runner } = build();
+    const res = await service.evaluateAndCreate(PAYLOAD);
+    expect('created' in res).toBe(true);
+    const saved = diagWrite.save.mock.calls[0][0];
+    expect(saved).toMatchObject({
+      organizationId: ORG,
+      flowId: FLOW_ID,
+      flowRunId: RUN_ID,
+      flowVersionId: VERSION_ID,
+      errorSignature: 'SIG-DEFAULT',
+      status: FlowDiagnosisStatusENUM.PENDING,
+    });
+    expect(events.emit).toHaveBeenCalledWith('diagnosis.created', expect.objectContaining({ organizationId: ORG, flowId: FLOW_ID, flowRunId: RUN_ID }));
+    // lock acquired + released around the insert
+    expect(runner.query.mock.calls.some(([sql]) => String(sql).includes('pg_try_advisory_lock'))).toBe(true);
+    expect(runner.query.mock.calls.some(([sql]) => String(sql).includes('pg_advisory_unlock'))).toBe(true);
+    expect(runner.release).toHaveBeenCalled();
+  });
+
+  it('computes the signature from run.error + failing vertices filtered to FAILED/TIMED_OUT', async () => {
+    const { service, vertexResults } = build();
+    vertexResults.findByRunId.mockResolvedValueOnce([
+      makeVertex({ vertexId: 'v-1', status: VertexResultStatusENUM.FAILED }),
+      makeVertex({ vertexId: 'v-2', status: VertexResultStatusENUM.BUILT }), // excluded
+      makeVertex({ vertexId: 'v-3', status: VertexResultStatusENUM.TIMED_OUT }),
+    ]);
+    await service.evaluateAndCreate(PAYLOAD);
+    const arg = computeErrorSignature.mock.calls[0][0] as { failingVertices: Array<{ vertexId: string }> };
+    expect(arg.failingVertices.map((v) => v.vertexId).sort()).toEqual(['v-1', 'v-3']);
+  });
+});
