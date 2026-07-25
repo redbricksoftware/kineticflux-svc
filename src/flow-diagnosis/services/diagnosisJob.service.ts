@@ -86,8 +86,19 @@ export class DiagnosisJobService {
 
     // 3. Assist must resolve OK. Eligibility gate 8 already checked this; a non-OK
     //    resolve here is a rare TOCTOU / manual-path backstop → LLM_ERROR (we cannot
-    //    obtain an LLM to run the diagnosis).
-    const resolved = await this.assistConfig.resolveForOrg(organizationId);
+    //    obtain an LLM to run the diagnosis). resolveForOrg does DB reads + a Vault
+    //    secret fetch and can THROW on transient infra errors — wrap it (as the
+    //    canonical assist-config-pro-service-llm.provider template does) so a throw
+    //    lands FAILED/LLM_ERROR + diagnosis.failed rather than rejecting into the
+    //    consumer's .catch and stranding the row RUNNING (the sweep is boot-only).
+    let resolved: ResolvedAssistConfig;
+    try {
+      resolved = await this.assistConfig.resolveForOrg(organizationId);
+    } catch (err) {
+      this.log.warn(`diagnosis ${diagnosisId}: Assist config resolution threw (transient infra?) → LLM_ERROR: ${err instanceof Error ? err.message : String(err)}`);
+      await this.markFailed(diagnosis, 'LLM_ERROR');
+      return;
+    }
     if (resolved.status !== 'OK') {
       this.log.warn(`diagnosis ${diagnosisId}: Assist not configured at job time (status=${resolved.status}) → LLM_ERROR`);
       await this.markFailed(diagnosis, 'LLM_ERROR');

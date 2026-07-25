@@ -224,6 +224,18 @@ describe('DiagnosisJobService.run — failure paths (never throws)', () => {
     expect(events.emit).toHaveBeenCalledWith('diagnosis.failed', expect.objectContaining({ diagnosisId: DIAG_ID, failReason: 'LLM_ERROR' }));
   });
 
+  it('resolveForOrg REJECTING (transient DB/Vault infra error) → FAILED LLM_ERROR, no LLM call, no usage post', async () => {
+    const { svc, diagWrite, assistConfig, tokenSvc, events } = build();
+    (assistConfig.resolveForOrg as jest.Mock).mockRejectedValueOnce(new Error('Vault unreachable'));
+    await expect(svc.run(makeDiagnosis())).resolves.toBeUndefined();
+    const call = failedCall(diagWrite)!;
+    expect(call[1]).toMatchObject({ status: FlowDiagnosisStatusENUM.FAILED, failReason: 'LLM_ERROR' });
+    expect(buildLlmProvider).not.toHaveBeenCalled();
+    expect(fakeComplete).not.toHaveBeenCalled();
+    expect(tokenSvc.recordUsageAdmin).not.toHaveBeenCalled();
+    expect(events.emit).toHaveBeenCalledWith('diagnosis.failed', expect.objectContaining({ diagnosisId: DIAG_ID, failReason: 'LLM_ERROR' }));
+  });
+
   it('context-assembly error → FAILED CONTEXT_ERROR, nothing sent to the LLM (D7 fail-closed)', async () => {
     const { svc, diagWrite, events } = build({ run: null });
     await expect(svc.run(makeDiagnosis())).resolves.toBeUndefined();
