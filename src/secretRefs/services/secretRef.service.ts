@@ -31,6 +31,11 @@ export class SecretRefService {
     private readonly bindingRepo: Repository<FlowSecretBinding>,
     @InjectRepository(OrganizationVault, 'read')
     private readonly orgVaultRead: Repository<OrganizationVault>,
+    // SVC-BUG-009: mutation GATES (create/update LOCKED-check + phase routing) read
+    // the org-vault row from the WRITER so a just-rotated/locked kekVersion/status is
+    // never stale (read-your-write). The read replica stays for resolve() (a read path).
+    @InjectRepository(OrganizationVault)
+    private readonly orgVaultWrite: Repository<OrganizationVault>,
     @InjectRepository(SecretAccessLog)
     private readonly secretAccessLogWrite: Repository<SecretAccessLog>,
     private readonly vault: VaultClient,
@@ -90,8 +95,10 @@ export class SecretRefService {
     // NOT include it. See svc/src/secretRefs/services/vault.client.ts.
     const vaultPath = `orgs/${organizationId}/${secretRefId}`;
 
-    // Determine if this org has Phase 2 vault initialized.
-    const orgVault = await this.orgVaultRead.findOne({ where: { organizationId } });
+    // Determine if this org has Phase 2 vault initialized. SVC-BUG-009: read the
+    // gating vault row from the WRITER — a create landing right after a rotation/lock
+    // must not wrap under a stale kekVersion or mis-fire the LOCKED gate off the replica.
+    const orgVault = await this.orgVaultWrite.findOne({ where: { organizationId } });
 
     // SVC-BUG-313: a persisted-LOCKED vault is a Phase-2 vault that has been locked
     // (adminLock sets status=LOCKED in the row). It must NEVER accept a plaintext
@@ -367,7 +374,9 @@ export class SecretRefService {
 
     // Apply value change if provided.
     if (payload.value !== undefined) {
-      const orgVault = await this.orgVaultRead.findOne({ where: { organizationId } });
+      // SVC-BUG-009: gate the LOCKED-check + phase routing on the WRITER (read-your-write)
+      // so a value update right after a rotation/lock never wraps under a stale kekVersion.
+      const orgVault = await this.orgVaultWrite.findOne({ where: { organizationId } });
 
       // SVC-BUG-313: a persisted-LOCKED vault must NOT accept a plaintext write.
       // Without this hard-fail, `isPhase2` is false and update() takes the Phase-1
@@ -535,10 +544,35 @@ export class SecretRefService {
 
     if (isPhase2) {
       // Phase 2: transit-decrypt the wrapped DEK, then AES-GCM decrypt the value blob.
-      const kDerived = this.kDerivedCache.getForKekVersion(organizationId, orgVault.kekVersion);
-      if (!kDerived) {
+      //
+      // SVC-BUG-008: the ref's inner blob was AES-GCM-wrapped under the K_derived
+      // for the REF's own kekVersion (set on createPhase2 / rewrap), which may be
+      // the vault's `previous` version during/just-after a KEK rotation (the vault
+      // bumps kekVersion before every ref is rewrapped). Fetch K_derived by
+      // ref.kekVersion, NOT orgVault.kekVersion — the cache holds current AND
+      // previous keyed by version, so keying on the vault's current version would
+      // decrypt under the wrong (or missing) key → GCM auth-tag failure whenever the
+      // ref lags a just-rotated vault. orgVault.kekVersion stays the Phase-2 gate above.
+      //
+      // A PHASE2 ref always carries a non-null kekVersion (DB CHECK constraint +
+      // the isPhase2 gate above), so this guard is defensive: a corrupt row must
+      // fail loudly rather than fetch K_derived under `undefined`.
+      if (ref.kekVersion == null) {
+        throw new ConflictException('VAULT_LOCKED — secret ref is missing its key version; admin must re-verify the vault');
+      }
+      const kDerivedShared = this.kDerivedCache.getForKekVersion(organizationId, ref.kekVersion);
+      if (!kDerivedShared) {
         throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be read');
       }
+      // SVC-BUG-010 (read-path sibling of the closed BUG-314): getForKekVersion
+      // returns the cache buffer BY REFERENCE. A concurrent rotation/verify
+      // (setCurrent → zeroEntry, or adminLock → drop) zeroes that buffer IN PLACE
+      // while this resolve is suspended at the tokenCreate/transitDecrypt awaits
+      // below, so the in-flight aesGcmDecrypt would run against an all-zero key →
+      // corrupt/failed plaintext for a legitimate concurrent read. Own a copy for
+      // the decrypt's duration (mirrors runRotationTask's clone-before-use) and zero
+      // the COPY in finally — never the cache's shared buffer.
+      const kDerived = Buffer.from(kDerivedShared);
       // SVC-SEC-004: Phase-1 reads self-audit through vault.read → execute() →
       // recordAccess, but Phase-2's tokenCreate/transitDecrypt/kvReadVersion calls
       // all BYPASS execute(), so a migrated org's credential resolutions would leave
@@ -570,6 +604,10 @@ export class SecretRefService {
         // pre-audit, but the failed read attempt is now recorded.
         await this.recordDekUnwrapAudit(organizationId, secretRefId, callerContext, false, (err as Error)?.message);
         throw err;
+      } finally {
+        // SVC-BUG-010: zero the OWNED copy (never the cache's shared buffer, which a
+        // concurrent rotation/verify owns the lifecycle of).
+        kDerived.fill(0);
       }
     }
 
@@ -688,9 +726,32 @@ export class SecretRefService {
     const bindingCount = await this.bindingRepo.count({
       where: { secretRefId, organizationId },
     });
+
+    // SVC-SEC-011: a credential deletion — the most sensitive lifecycle op — MUST
+    // leave a durable DELETE SecretAccessLog row on BOTH branches. Previously only
+    // the sibling markInactive() audited; softDelete audited neither the retain
+    // branch nor the hard-delete branch, so audit completeness hinged on which entry
+    // point performed the deletion. Unlike the read hot-path (where an audit-write
+    // failure is logged-not-fatal, WS-4b), a delete is a destructive user mutation:
+    // an audit-write failure MUST FAIL THE DELETE. The mutation + audit therefore run
+    // in ONE transaction so a dropped audit row rolls the deletion back (retryable)
+    // rather than leaving an unaudited destructive change. Shape mirrors markInactive.
+    const deleteAudit = {
+      organizationId,
+      secretRefId,
+      actorType: SecretAccessActorTypeENUM.USER,
+      actorId: actorUserId,
+      source: SecretAccessSourceENUM.SVC,
+      action: SecretAccessActionENUM.DELETE,
+      succeeded: true,
+    };
+
     if (bindingCount > 0) {
-      ref.isActive = false;
-      await this.repo.save(ref);
+      // Retain branch: flip isActive=false + write the DELETE audit atomically.
+      await this.dataSource.transaction(async (m) => {
+        await m.update(SecretRef, { secretRefId, organizationId }, { isActive: false });
+        await m.save(SecretAccessLog, deleteAudit);
+      });
       await this.events.sendMessage('secretref.deleted', {
         secretRefId,
         organizationId,
@@ -698,6 +759,16 @@ export class SecretRefService {
       });
       return { hardDeleted: false };
     }
+
+    // Hard branch: write the DELETE audit + remove the row atomically, THEN the
+    // best-effort external Vault delete (Vault is not transactional). Ordering the
+    // Vault delete AFTER the commit means a rolled-back removal (e.g. audit-write
+    // failure) never orphans a live row whose Vault path was already destroyed —
+    // the prior order (vault.delete then repo.remove) could leave exactly that.
+    await this.dataSource.transaction(async (m) => {
+      await m.save(SecretAccessLog, deleteAudit);
+      await m.remove(SecretRef, ref);
+    });
     await this.vault
       .delete(ref.vaultPath, {
         organizationId,
@@ -708,7 +779,6 @@ export class SecretRefService {
         ipAddress,
       })
       .catch(() => {});
-    await this.repo.remove(ref);
     await this.events.sendMessage('secretref.deleted', {
       secretRefId,
       organizationId,
