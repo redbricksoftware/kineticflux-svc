@@ -1061,7 +1061,10 @@ export class OrgVaultService {
 
     let internalReason: 'canary-mismatch' | 'aes-gcm-auth-fail' | 'internal-error' | 'no-vault-row' | 'stranded' = 'internal-error';
     try {
-      const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+      // SVC-SEC-129: verifyToken now transitions LOCKED→ACTIVE on success (a mutation),
+      // so read the row from the WRITER (read-your-write) — the transition decision must
+      // act on the authoritative status, not a lagged replica.
+      const orgVault = await this.orgVaultWrite.findOne({ where: { organizationId: orgId } });
       // SVC-BUG-004: assertNotStranded is called INSIDE this try (unlike
       // rotate/rotatePreview/rotateCommit/resumeRotation/recover/migrate,
       // which all call it before their try so the ConflictException reaches
@@ -1092,6 +1095,15 @@ export class OrgVaultService {
         populatedBy: 'verify-token',
       });
 
+      // SVC-SEC-129: a successful verify on a LOCKED vault must return it to ACTIVE.
+      // Previously verifyToken warmed the cache + published vault.unlocked but never
+      // updated the status, so getStatus reported LOCKED forever and rotate/preview/
+      // migrate 409'd until a full recover(). Flip LOCKED→ACTIVE here (writer).
+      const wasLocked = orgVault.status === OrgVaultStatusENUM.LOCKED;
+      if (wasLocked) {
+        await this.orgVaultWrite.update({ organizationId: orgId }, { status: OrgVaultStatusENUM.ACTIVE });
+      }
+
       this.vaultEventBus.publish(orgId, 'vault.unlocked', {});
 
       await this.secretAccessLogWrite.save({
@@ -1102,6 +1114,9 @@ export class OrgVaultService {
         action: SecretAccessActionENUM.KEK_VERIFY,
         source: SecretAccessSourceENUM.SVC,
         succeeded: true,
+        // SVC-SEC-129: mark WHICH verify unlocked the vault — established pattern
+        // (adminLock stamps errorReason:'admin-lock' on its KEK_LOCK success row).
+        errorReason: wasLocked ? 'unlocked-locked-to-active' : undefined,
       });
 
       return { valid: true };
@@ -1889,7 +1904,31 @@ export class OrgVaultService {
     // by orgId (defense-in-depth at the SQL layer); the per-ref org-mismatch
     // check below is the application-layer paranoid safety net mandated by
     // spec §5.2 step 4a.
-    const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+    // SVC-SEC-129: read the vault row from the WRITER so the LOCKED gate below acts
+    // on the authoritative status, not a lagged replica (a replica-lag window would
+    // otherwise re-open the exact bypass this gate closes).
+    const orgVault = await this.orgVaultWrite.findOne({ where: { organizationId: orgId } });
+
+    // SVC-SEC-129: FAIL CLOSED on a LOCKED vault. Before this, resolveSecretsForRun
+    // consulted only the per-pod K_derived cache (PHASE2) or nothing at all (PHASE1
+    // reads plaintext straight from Vault KV) — so after a platform admin locked a
+    // compromised org, pods with a still-warm cache kept decrypting AND every PHASE1
+    // ref resolved everywhere, making the lock advisory for the precise incident it
+    // exists for. Reject here, before any decrypt or plaintext KV read. (A null
+    // orgVault is a Phase-1-only org with no vault row — legitimately resolvable.)
+    if (orgVault?.status === OrgVaultStatusENUM.LOCKED) {
+      await this.appendAuditLog({
+        organizationId: orgId,
+        actorType: SecretAccessActorTypeENUM.WORKER,
+        actorId: runId,
+        action: SecretAccessActionENUM.KEK_VERIFY,
+        source: SecretAccessSourceENUM.SVC,
+        succeeded: false,
+        errorReason: 'vault-locked-on-resolve',
+      });
+      throw new ServiceUnavailableException('VAULT_LOCKED');
+    }
+
     const refs = secretRefIds.length > 0 ? await this.secretRefRead.find({ where: { secretRefId: In(secretRefIds), organizationId: orgId } }) : [];
 
     // svc-flows-runs-6: fail fast on missing / cross-org refs. The SQL predicate
@@ -1970,8 +2009,8 @@ export class OrgVaultService {
 
       // Step 4c: Phase 2 chain decrypt.
       const refKekVersion = this.assertCryptoField(ref.kekVersion, 'SECRETREF_KEK_VERSION_MISSING');
-      const kDerived = this.kDerivedCache.getForKekVersion(orgId, refKekVersion);
-      if (!kDerived) {
+      const kDerivedShared = this.kDerivedCache.getForKekVersion(orgId, refKekVersion);
+      if (!kDerivedShared) {
         await this.appendAuditLog({
           organizationId: orgId,
           actorType: SecretAccessActorTypeENUM.WORKER,
@@ -1984,6 +2023,14 @@ export class OrgVaultService {
         });
         throw new ServiceUnavailableException('VAULT_LOCKED');
       }
+      // SVC-BUG-010 (the finding's cited locus, read-path sibling of BUG-314):
+      // getForKekVersion returns the cache buffer BY REFERENCE. A concurrent
+      // rotation/verify (setCurrent → zeroEntry) zeroes it IN PLACE across the
+      // tokenCreate/transitDecrypt awaits below, so the aesGcmDecrypt would run
+      // against an all-zero key → a corrupt/failed resolve for a legitimate
+      // concurrent run. Own a copy for the decrypt's duration; the copy is zeroed in
+      // the finally below (the cache's shared buffer is deliberately never zeroed here).
+      const kDerived = Buffer.from(kDerivedShared);
 
       // Guard the load-bearing crypto fields before the decrypt chain (replaces
       // the `orgVault!` / `ref.wrappedDek!` non-null assertions): a PHASE2 ref
@@ -2008,8 +2055,9 @@ export class OrgVaultService {
       // overwritten even when the KV read / decrypt throws partway through —
       // parity with the existing happy-path `.fill(0)`. NOTE: `plaintext` is
       // copied into `secrets` as a UTF-8 STRING (a separate allocation), so the
-      // Buffer is no longer referenced and is safe to zero; the kDerived cache
-      // buffer is shared/cached and is deliberately NOT zeroed here.
+      // Buffer is no longer referenced and is safe to zero. `kDerived` here is the
+      // OWNED per-ref COPY (SVC-BUG-010) — safe to zero; the cache's shared buffer
+      // is never zeroed here.
       const innerBlob = unpackAesGcm(innerBlobBuf.toString('utf8'));
       const dek = aesGcmDecrypt(innerBlob, kDerived);
       let plaintext: Buffer | undefined;
@@ -2057,10 +2105,12 @@ export class OrgVaultService {
         });
       } finally {
         // Best-effort zero of sensitive intermediates (runs on success AND error
-        // once dek exists). The kDerived cache buffer is NOT zeroed.
+        // once dek exists). SVC-BUG-010: also zero the OWNED K_derived copy — never
+        // the cache's shared buffer (a concurrent rotation owns that one's lifecycle).
         dek.fill(0);
         innerBlobBuf.fill(0);
         plaintext?.fill(0);
+        kDerived.fill(0);
       }
     }
 

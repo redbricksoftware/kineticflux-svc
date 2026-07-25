@@ -359,6 +359,33 @@ describe('OrgVaultService', () => {
       expect(h.kDerivedCache.getForKekVersion(ORG_ID, 1)).toBeUndefined();
     });
 
+    // SVC-SEC-129: a successful verify on a LOCKED vault must return it to ACTIVE —
+    // previously it warmed the cache + published vault.unlocked but never updated the
+    // status, so getStatus reported LOCKED forever and rotate/preview/migrate 409'd.
+    it('SVC-SEC-129: a successful verify on a LOCKED vault transitions it to ACTIVE + audits the unlock', async () => {
+      const { canaryCiphertext, canaryExpected } = buildRealVault(ORG_ID, VALID_USER_TOKEN);
+      h.seedActiveOrg(ORG_ID, { status: OrgVaultStatusENUM.LOCKED, canaryCiphertext, canaryExpected, kekVersion: 1 });
+      h.repos.orgVaultWrite.update.mockResolvedValue({ affected: 1, raw: [], generatedMaps: [] });
+
+      const result = await h.service.verifyToken(ORG_ID, { orgToken: VALID_USER_TOKEN }, USER_ID);
+
+      expect(result).toEqual({ valid: true });
+      // Status flipped LOCKED → ACTIVE via the writer.
+      expect(h.repos.orgVaultWrite.update).toHaveBeenCalledWith({ organizationId: ORG_ID }, { status: OrgVaultStatusENUM.ACTIVE });
+      // The unlock is audited (KEK_VERIFY success, marked with the transition reason).
+      h.expectAuditLog({ action: SecretAccessActionENUM.KEK_VERIFY, succeeded: true, errorReason: 'unlocked-locked-to-active' });
+    });
+
+    it('SVC-SEC-129: a successful verify on an already-ACTIVE vault does NOT write status (no redundant update)', async () => {
+      const { canaryCiphertext, canaryExpected } = buildRealVault(ORG_ID, VALID_USER_TOKEN);
+      h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
+      h.repos.orgVaultWrite.update.mockResolvedValue({ affected: 1, raw: [], generatedMaps: [] });
+
+      await h.service.verifyToken(ORG_ID, { orgToken: VALID_USER_TOKEN }, USER_ID);
+
+      expect(h.repos.orgVaultWrite.update).not.toHaveBeenCalled();
+    });
+
     // -----------------------------------------------------------------------
     // 3. No vault row → { valid: false } (never throws)
     // -----------------------------------------------------------------------
@@ -3262,6 +3289,76 @@ describe('OrgVaultService', () => {
 
       // Zeroized despite the mid-chain throw.
       expect(innerBlobBuf.every((b) => b === 0)).toBe(true);
+    });
+
+    // -----------------------------------------------------------------------
+    // SVC-SEC-129 — resolveSecretsForRun must FAIL CLOSED on a LOCKED vault (the
+    // warm-cache-on-another-pod + PHASE1-plaintext holes), and SVC-SEC-130 — the
+    // runner-org mismatch reject must be live for an identity-bound (on-prem) runner.
+    // Plus SVC-BUG-010 — the K_derived copy must survive a concurrent rotation.
+    // -----------------------------------------------------------------------
+    it('SVC-SEC-129: fails closed on a LOCKED vault even with a WARM cache (never decrypts a PHASE2 ref)', async () => {
+      h.seedActiveOrg(ORG_ID, { status: OrgVaultStatusENUM.LOCKED });
+      h.seedFlowRun({ flowRunId: RUN_ID, organizationId: ORG_ID });
+      // Simulate a pod whose K_derived was NOT evicted by the admin lock (per-pod cache).
+      h.kDerivedCache.setCurrent(ORG_ID, { kDerived: K_DERIVED, kekVersion: KEK_VERSION, populatedAt: new Date(), populatedBy: 'initialize' });
+      const ref = h.seedSecretRef(ORG_ID, { secretRefId: 'ref-locked', migrationState: SecretRefMigrationStateENUM.PHASE2, wrappedDek: 'vault:v1:x', kekVersion: KEK_VERSION });
+
+      await expect(h.service.resolveSecretsForRun(RUN_ID, [ref.secretRefId], {})).rejects.toMatchObject({ status: 503, message: 'VAULT_LOCKED' });
+      expect(h.vaultClient.transitDecrypt).not.toHaveBeenCalled(); // gate fired before any decrypt
+    });
+
+    it('SVC-SEC-129: fails closed on a LOCKED vault for a PHASE1 ref (never reads plaintext KV)', async () => {
+      h.seedActiveOrg(ORG_ID, { status: OrgVaultStatusENUM.LOCKED });
+      h.seedFlowRun({ flowRunId: RUN_ID, organizationId: ORG_ID });
+      const ref = h.seedSecretRef(ORG_ID, { secretRefId: 'ref-p1', migrationState: SecretRefMigrationStateENUM.PHASE1, wrappedDek: undefined, kekVersion: undefined });
+
+      await expect(h.service.resolveSecretsForRun(RUN_ID, [ref.secretRefId], {})).rejects.toMatchObject({ status: 503, message: 'VAULT_LOCKED' });
+      expect(h.vaultClient.kvReadVersion).not.toHaveBeenCalled(); // PHASE1 plaintext read blocked
+    });
+
+    it('SVC-SEC-130: rejects an identity-bound runner whose org != the run org (RUNNER_ORG_MISMATCH)', async () => {
+      h.seedActiveOrg(ORG_ID);
+      h.seedFlowRun({ flowRunId: RUN_ID, organizationId: ORG_ID });
+      const ref = h.seedSecretRef(ORG_ID, { secretRefId: 'ref-x', migrationState: SecretRefMigrationStateENUM.PHASE2, wrappedDek: 'vault:v1:x', kekVersion: KEK_VERSION });
+
+      await expect(h.service.resolveSecretsForRun(RUN_ID, [ref.secretRefId], { boundOrganizationId: 'a-different-org' })).rejects.toMatchObject({ status: 403, message: 'RUNNER_ORG_MISMATCH' });
+      expect(h.vaultClient.transitDecrypt).not.toHaveBeenCalled();
+    });
+
+    it('SVC-BUG-010: a concurrent rotation zeroing K_derived mid-resolve does not corrupt the in-flight decrypt', async () => {
+      h.seedActiveOrg(ORG_ID);
+      h.seedFlowRun({ flowRunId: RUN_ID, organizationId: ORG_ID });
+      const kDerivedLive = Buffer.alloc(32, 0x55); // the live cache buffer the rotation will zero
+      h.kDerivedCache.setCurrent(ORG_ID, { kDerived: kDerivedLive, kekVersion: KEK_VERSION, populatedAt: new Date(), populatedBy: 'verify-token' });
+
+      const plaintext = 'concurrent-run-secret';
+      const dek = Buffer.alloc(32, 0xaa);
+      const innerBlob = buildInnerBlob(dek, kDerivedLive);
+      const valueCt = buildValueCt(plaintext, dek);
+      const ref = h.seedSecretRef(ORG_ID, { secretRefId: 'ref-race', migrationState: SecretRefMigrationStateENUM.PHASE2, wrappedDek: 'vault:v1:x', kekVersion: KEK_VERSION, vaultPath: `${ORG_ID}/ref-race` });
+
+      // Suspend inside transitDecrypt on a barrier.
+      let release!: () => void;
+      const barrier = new Promise<void>((r) => {
+        release = r;
+      });
+      h.vaultClient.transitDecrypt.mockImplementationOnce(async () => {
+        await barrier;
+        return Buffer.from(innerBlob, 'utf8');
+      });
+      h.vaultClient.kvReadVersion.mockResolvedValue({ value: valueCt, version: 2 });
+
+      const p = h.service.resolveSecretsForRun(RUN_ID, [ref.secretRefId], {});
+      await new Promise((r) => setImmediate(r)); // reach the suspended transitDecrypt
+
+      // Concurrent rotation replaces current → zeroes the previously-current buffer IN PLACE.
+      h.kDerivedCache.setCurrent(ORG_ID, { kDerived: Buffer.alloc(32, 0x11), kekVersion: KEK_VERSION + 1, populatedAt: new Date(), populatedBy: 'rotate' });
+      expect(kDerivedLive.every((b) => b === 0)).toBe(true); // sanity: cache buffer really zeroed
+
+      release();
+      const result = await p;
+      expect(result.secrets['ref-race']).toBe(plaintext); // used the OWNED copy, not the zeroed cache buffer
     });
   });
 });
