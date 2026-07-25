@@ -10,6 +10,8 @@ const CANNED_FALLBACK: QuoteText = {
   conversationSummary: null,
 };
 
+// SVC-PERF-012: wall-clock cap for the synchronous quote-draft LLM call (preview()).
+const QUOTE_LLM_TIMEOUT_MS = 30_000;
 const SYSTEM_PROMPT =
   'You draft a 1-paragraph headline summary (<=240 chars) and a 3-paragraph narrative for a professional services quote. ' +
   'Inputs: flow name, per-component minute breakdown. ' +
@@ -58,7 +60,11 @@ export class AssistConfigProServiceLLMProvider implements ProServiceLLMProvider 
           messages: [{ role: 'user', content: [{ kind: 'text', text: userPrompt }] }],
           maxOutputTokens: 1024,
         },
-        new AbortController().signal,
+        // SVC-PERF-012: this quote draft is awaited synchronously inside preview(); a hung
+        // provider must not stall the request for the SDK's ~10-min default. Bound it — on
+        // timeout the SDK aborts, the catch below returns CANNED_FALLBACK. (complete() also
+        // carries an SDK-level timeout as a second layer.)
+        AbortSignal.timeout(QUOTE_LLM_TIMEOUT_MS),
       );
 
       return this.parseAndValidate(response.text);

@@ -2739,6 +2739,40 @@ describe('AssistService — sendUserMessage budget gate', () => {
     expect(release).toHaveBeenCalledWith('org-1', 'r-99');
   });
 
+  // SVC-BUG-165: a mid-turn provider error AFTER an earlier iteration completed must not forfeit
+  // the usage that iteration accrued nor orphan the placeholder assistant row empty.
+  it('(e2) SVC-BUG-165: mid-turn error after a completed iteration finalizes — records usage + an error block, still rethrows', async () => {
+    const budgetGate = { reserve: jest.fn().mockResolvedValue({ reservationId: 'r-1', warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) };
+    const svc = buildSvc(budgetGate);
+    // Iteration 1 COMPLETES with a tool_use + usage; iteration 2 (after the tool result) rejects.
+    anthropicMock.messages.stream
+      .mockReturnValueOnce(
+        asyncIterable([
+          { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 't-1', name: 'set_field_value', input: {} } },
+          { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{}' } },
+          { type: 'content_block_stop', index: 0 },
+          { type: 'message_start', message: { usage: { input_tokens: 7, output_tokens: 3 } } },
+          { type: 'message_stop' },
+        ]),
+      )
+      .mockReturnValueOnce({
+        [Symbol.asyncIterator](): AsyncIterator<unknown> {
+          return { next: () => Promise.reject(new Error('anthropic 529')) };
+        },
+      });
+    const sink = fakeSink();
+    await expect(svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'set a field' }, sink)).rejects.toThrow('anthropic 529');
+    const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+    expect(assistantMsg).toBeDefined();
+    // Usage from the completed first iteration is recorded (proves finalize ran → org cap charged).
+    expect(assistantMsg?.inputTokens).toBe(7);
+    // The row carries an error block instead of being orphaned empty.
+    const blocks = (assistantMsg?.blocks ?? []) as Array<{ kind: string; code?: string }>;
+    expect(blocks.some((b) => b.kind === 'error' && b.code === 'provider_stream_error')).toBe(true);
+    // MESSAGE_COMPLETED fired (the spend-recording event).
+    expect(events.some((e) => e.name === ASSIST_EVENTS.MESSAGE_COMPLETED)).toBe(true);
+  });
+
   // ASMISC-2-GAP2: on a SUCCESSFUL turn the actual spend is recorded via the
   // usage pipeline (finalizeAssistantMessage → MESSAGE_COMPLETED). The pre-turn
   // reservation must be released so reserved_cents + total_cost_cents don't
@@ -3432,6 +3466,41 @@ describe('AssistService — consequence confirmation gate (U4)', () => {
     expect(sink.events.at(-1)?.type).toBe('done');
     // Only one LLM stream call (suspend before the loop re-streams).
     expect(anthropic.messages.stream).toHaveBeenCalledTimes(1);
+  });
+
+  // SVC-BUG-164: on confirm-resume the suspended call is reconstructed from the PERSISTED
+  // (redacted) tool-call block. A non-secret arg value that redactSecretsDeep redacted to the
+  // sentinel must NOT be replayed as the literal placeholder — the resume refuses with a
+  // tool_error and does NOT invoke the handler (no silent post-approval corruption).
+  it('(1b) SVC-BUG-164: confirm-resume refuses when a persisted arg was redacted — handler NOT called', async () => {
+    jest.resetModules();
+    const { localSvc, repos } = await buildConfirmSvc();
+    const secret = 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz1234567890';
+    // Turn 1: run_flow{prod} carrying an extra high-entropy value; the persisted tool-call block
+    // redacts it to the sentinel. (The fake tool's schema strips the extra field at dispatch, but
+    // the persisted block args come from redactSecretsDeep(RAW input).)
+    const turn1 = asyncIterable([
+      { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tu-red', name: AssistToolNameENUM.RUN_FLOW, input: { mode: 'prod', extId: secret } } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'message_start', message: { usage: { input_tokens: 3, output_tokens: 1 } } },
+      { type: 'message_stop' },
+    ]);
+    const anthropic = { messages: { stream: jest.fn().mockReturnValueOnce(turn1).mockReturnValueOnce(finalTextStream('ack')) } };
+    spyBuildClient(localSvc, anthropic);
+    handlerSpyU4.mockClear();
+
+    // Turn 1 — suspends for confirmation; the tool-call block persists with the redacted arg.
+    await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'run prod with an id' }, recordingSink());
+    const asst = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+    const toolCall = (asst?.blocks as Array<{ kind: string; args?: { extId?: string } }>).find((b) => b.kind === 'tool-call');
+    expect(toolCall?.args?.extId).toBe('[REDACTED]');
+
+    // Turn 2 — confirm. Resume must REFUSE (redacted_arg_replay) and NOT invoke the handler.
+    const sink2 = recordingSink();
+    await localSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { formSubmission: { callId: 'tu-red', values: { __confirmation: true, confirmed: true } as unknown as Record<string, never> } }, sink2);
+    expect(handlerSpyU4).not.toHaveBeenCalled();
+    const refusal = sink2.events.find((e) => e.type === 'tool-result' && (e as { result?: { error?: { code?: string } } }).result?.error?.code === 'redacted_arg_replay');
+    expect(refusal).toBeDefined();
   });
 
   it('(2) resume confirmed:true → handler invoked EXACTLY ONCE and its real result is fed to the model', async () => {

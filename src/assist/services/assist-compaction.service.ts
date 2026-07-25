@@ -27,6 +27,11 @@ export interface CompactionResult {
 }
 
 const ZERO_USAGE = { inputTokens: 0, outputTokens: 0 };
+// SVC-PERF-014: the compaction summary is a best-effort call awaited INSIDE the user turn
+// before the main stream. A hung provider must not stall first-token / hold a request for the
+// SDK's ~10-min default, so bound it with a wall-clock signal that degrades to the prior-summary
+// fallback (the catch in maybeCompact). Providers also carry an SDK timeout on complete().
+const COMPACTION_SUMMARY_TIMEOUT_MS = 45_000;
 
 @Injectable()
 export class AssistCompactionService {
@@ -71,9 +76,9 @@ export class AssistCompactionService {
 
   private async summarize(provider: LlmProvider, modelId: string, priorSummary: string | null, transcript: string): Promise<{ summary: string; usage: { inputTokens: number; outputTokens: number } }> {
     const userContent = `${priorSummary ? `PRIOR SUMMARY:\n${priorSummary}\n\n` : ''}CONVERSATION TO FOLD IN:\n${transcript}`;
-    // Non-aborting signal — the summary call had no timeout before the provider
-    // abstraction and must stay behavior-identical (the turn's own abort covers
-    // the streaming call, not this best-effort summary).
+    // SVC-PERF-014: bound this best-effort summary with a wall-clock signal so a hung
+    // provider degrades to the prior-summary fallback instead of stalling the user turn
+    // (the turn's own abort covers the main streaming call, not this pre-stream summary).
     const res = await provider.complete(
       {
         modelId,
@@ -81,7 +86,7 @@ export class AssistCompactionService {
         messages: [{ role: 'user', content: [{ kind: 'text', text: userContent }] }],
         maxOutputTokens: MAX_SUMMARY_TOKENS,
       },
-      new AbortController().signal,
+      AbortSignal.timeout(COMPACTION_SUMMARY_TIMEOUT_MS),
     );
     return {
       summary: res.text.trim(),

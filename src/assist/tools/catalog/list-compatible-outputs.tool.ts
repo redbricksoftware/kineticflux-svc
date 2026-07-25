@@ -10,6 +10,11 @@ const Input = z
     inputName: z.string().min(1),
   })
   .strict();
+// SVC-PERF-050: cap the result set so a common wire type (e.g. a DATA input) can't fan the
+// full catalog — measured worst case ~1879 rows / ~100KB+ — into the model's context and burn
+// the turn's token budget. Mirrors search_components' 25-cap; `truncated` tells the model more
+// exist so it can narrow rather than assume the list is exhaustive.
+const RESULT_CAP = 25;
 const Output = z.object({
   compatibleOutputs: z.array(
     z.object({
@@ -18,6 +23,7 @@ const Output = z.object({
       type: z.string(),
     }),
   ),
+  truncated: z.boolean().optional(),
 });
 
 export const listCompatibleOutputsTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
@@ -97,6 +103,10 @@ export const listCompatibleOutputsTool: AssistToolDefinition<z.infer<typeof Inpu
             compatible.push({ componentId: m.componentId, outputName: o.name, type: o.type ?? sourceType ?? 'DATA' });
           }
         }
+      }
+      // SVC-PERF-050: cap + truncated marker (see RESULT_CAP).
+      if (compatible.length > RESULT_CAP) {
+        return { compatibleOutputs: compatible.slice(0, RESULT_CAP), truncated: true };
       }
       return { compatibleOutputs: compatible };
     }),

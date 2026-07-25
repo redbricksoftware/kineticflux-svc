@@ -1,6 +1,27 @@
 import type { LlmMessage, LlmToolDef } from './types.js';
 
 /**
+ * SVC-BUG-174: OpenAI's Responses `function_call_output` has NO native error field (Anthropic's
+ * `tool_result` carries `is_error: true`). Without a marker the project-wide "failure is the
+ * isError flag" contract is invisible to OpenAI models — they narrate success / never retry.
+ * Wrap a FAILED tool result in an explicit `{ is_error: true, result }` envelope so the model
+ * recognizes the failure. The result is embedded parsed when it is JSON (the dispatcher already
+ * JSON-stringifies tool results / the `{ error: { code, message } }` failure envelope) so the
+ * output isn't double-encoded; a non-JSON string is embedded verbatim. Successful results pass
+ * through unchanged (backward-compatible with what the model already expects).
+ */
+function encodeFunctionCallOutput(content: string, isError: boolean | undefined): string {
+  if (!isError) return content;
+  let result: unknown = content;
+  try {
+    result = JSON.parse(content);
+  } catch {
+    // keep the raw string
+  }
+  return JSON.stringify({ is_error: true, result });
+}
+
+/**
  * Neutral {@link LlmMessage}[] → OpenAI Responses API `input` items. The Responses
  * API is flat: an assistant turn's text becomes an assistant message item and each
  * tool_use becomes a separate `function_call` item; a user turn's tool_results
@@ -15,7 +36,7 @@ export function toResponsesInput(messages: LlmMessage[]): unknown[] {
       const toolResults = m.content.filter((b): b is Extract<typeof b, { kind: 'tool_result' }> => b.kind === 'tool_result');
       if (toolResults.length > 0) {
         for (const b of toolResults) {
-          input.push({ type: 'function_call_output', call_id: b.toolUseId, output: b.content });
+          input.push({ type: 'function_call_output', call_id: b.toolUseId, output: encodeFunctionCallOutput(b.content, b.isError) });
         }
       } else {
         const text = m.content

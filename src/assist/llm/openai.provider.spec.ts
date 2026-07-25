@@ -50,6 +50,59 @@ describe('OpenAiProvider.streamTurn', () => {
     ).rejects.toThrow(/response\.failed/);
   });
 
+  // SVC-BUG-036: a token-cap truncation must NOT discard streamed content or escape metering.
+  it('SVC-BUG-036: response.incomplete (max_output_tokens) records usage and ends gracefully with partial content', async () => {
+    const client = fakeStreamClient([
+      { type: 'response.output_text.delta', item_id: 'm1', delta: 'partial answer' },
+      { type: 'response.incomplete', response: { usage: { input_tokens: 10, output_tokens: 5 }, incomplete_details: { reason: 'max_output_tokens' } } },
+    ]);
+    const p = new OpenAiProvider(client);
+    const events: LlmStreamEvent[] = [];
+    for await (const ev of p.streamTurn({ modelId: 'gpt-5.5', system: { text: 's', cacheable: false }, messages: [], tools: [], maxOutputTokens: 100 }, new AbortController().signal)) events.push(ev);
+    // Graceful: partial text preserved, usage recorded, stop — NOT a throw.
+    expect(events.map((e) => e.type)).toEqual(['text-delta', 'usage', 'stop']);
+    const u = events.find((e): e is Extract<LlmStreamEvent, { type: 'usage' }> => e.type === 'usage');
+    expect(u?.usage.inputTokens).toBe(10);
+    expect(u?.usage.outputTokens).toBe(5);
+  });
+
+  it('SVC-BUG-036: response.incomplete for a non-token-cap reason records usage THEN throws', async () => {
+    const client = fakeStreamClient([{ type: 'response.incomplete', response: { usage: { input_tokens: 3, output_tokens: 0 }, incomplete_details: { reason: 'content_filter' } } }]);
+    const p = new OpenAiProvider(client);
+    const events: LlmStreamEvent[] = [];
+    await expect(
+      (async () => {
+        for await (const ev of p.streamTurn({ modelId: 'gpt-5.5', system: { text: 's', cacheable: false }, messages: [], tools: [], maxOutputTokens: 100 }, new AbortController().signal)) events.push(ev);
+      })(),
+    ).rejects.toThrow(/content_filter/);
+    expect(events.some((e) => e.type === 'usage')).toBe(true);
+  });
+
+  it('SVC-BUG-036: response.failed records any usage the failed Response carries before throwing', async () => {
+    const client = fakeStreamClient([{ type: 'response.failed', response: { error: { message: 'boom' }, usage: { input_tokens: 7, output_tokens: 0 } } }]);
+    const p = new OpenAiProvider(client);
+    const events: LlmStreamEvent[] = [];
+    await expect(
+      (async () => {
+        for await (const ev of p.streamTurn({ modelId: 'gpt-5.5', system: { text: 's', cacheable: false }, messages: [], tools: [], maxOutputTokens: 100 }, new AbortController().signal)) events.push(ev);
+      })(),
+    ).rejects.toThrow(/response\.failed/);
+    expect(events.some((e) => e.type === 'usage')).toBe(true);
+  });
+
+  // SVC-PERF-013: match Anthropic's 90s wall-clock cap on the stream.
+  it('SVC-PERF-013: passes a 90s wall-clock timeout to the OpenAI stream', async () => {
+    const create = jest.fn().mockResolvedValue({
+      async *[Symbol.asyncIterator]() {
+        // no events
+      },
+    });
+    const client = { responses: { create } } as never;
+    const p = new OpenAiProvider(client);
+    for await (const _ of p.streamTurn({ modelId: 'gpt-5.5', system: { text: 's', cacheable: false }, messages: [], tools: [], maxOutputTokens: 100 }, new AbortController().signal)) void _;
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ stream: true }), expect.objectContaining({ timeout: 90_000 }));
+  });
+
   it('logs rawLen only (never content) when function_call arguments fail to parse (SVC-XUX-006)', async () => {
     const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     const secretish = '{ not json AKIAIOSFODNN7EXAMPLE';
@@ -118,5 +171,14 @@ describe('OpenAiProvider.complete', () => {
 
     const call = (create.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
     expect(call.tool_choice).toBeUndefined();
+  });
+
+  // SVC-PERF-014: bound the single-shot completion (compaction/titles/quotes).
+  it('SVC-PERF-014: passes a wall-clock timeout to complete()', async () => {
+    const create = jest.fn().mockResolvedValue({ output_text: 'ok', output: [], usage: {} });
+    const client = { responses: { create } } as never;
+    const p = new OpenAiProvider(client);
+    await p.complete({ modelId: 'gpt-5.5', messages: [], maxOutputTokens: 50 }, new AbortController().signal);
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ store: false }), expect.objectContaining({ timeout: 60_000 }));
   });
 });

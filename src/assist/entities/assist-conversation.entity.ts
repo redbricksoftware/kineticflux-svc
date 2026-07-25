@@ -1,4 +1,4 @@
-import { Column, CreateDateColumn, Entity, Index, OneToMany, UpdateDateColumn } from 'typeorm';
+import { Column, CreateDateColumn, DeleteDateColumn, Entity, Index, OneToMany, UpdateDateColumn } from 'typeorm';
 import { PrimaryUuidV7Column } from '@kineticflux/shared-dto';
 import { AssistConversationKindENUM } from '@kineticflux/shared-dto/enums/assistConversationKind.enum';
 import { AssistMessage } from './assist-message.entity.js';
@@ -24,8 +24,16 @@ export class AssistConversation {
   @Column({ type: 'boolean', default: false }) archived!: boolean;
   /** List label. Fallback (truncated first user message) set at creation for ORG rows; LLM title overwrites it. Null on legacy/FLOW rows. */
   @Column({ type: 'varchar', nullable: true }) title!: string | null;
-  /** Soft delete for ORG history. Deleted conversations never surface in any read path; rows retained for cost/audit. */
-  @Column({ type: 'timestamp with time zone', nullable: true }) deletedAt!: Date | null;
+  /**
+   * Soft delete for ORG history. Deleted conversations never surface in any read path; rows
+   * retained for cost/audit. SVC-BUG-184: a `@DeleteDateColumn` (not a plain `@Column`) so
+   * TypeORM STRUCTURALLY excludes soft-deleted rows from every find/findOne/QueryBuilder —
+   * a missed manual `deletedAt: IsNull()` can no longer re-surface a user's deleted history.
+   * Same column shape (timestamptz nullable) so no migration is required; the existing manual
+   * `deletedAt IS NULL` predicates remain as harmless belt-and-suspenders. A cost/audit read
+   * that ever needs deleted rows must opt in with `.withDeleted()`.
+   */
+  @DeleteDateColumn({ type: 'timestamp with time zone' }) deletedAt!: Date | null;
 
   /** T3 rolling-compaction summary of all turns folded in so far (null until first compaction). */
   @Column({ type: 'text', nullable: true }) summary!: string | null;

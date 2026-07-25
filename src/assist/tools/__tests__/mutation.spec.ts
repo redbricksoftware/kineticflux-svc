@@ -486,6 +486,34 @@ describe('mutation tools', () => {
       const r = (await applyTemplateTool.handler({ templateId: 't-1' }, ctx)) as { appliedVertexCount: number; appliedEdgeCount: number };
       expect(r.appliedVertexCount).toBeGreaterThan(0);
       expect(ctx.workingFlowData!.nodes.length).toBeGreaterThan(0);
+      // SVC-BUG-189: the template's source id must be REGENERATED, not spliced verbatim.
+      expect(ctx.workingFlowData!.nodes[0].id).not.toBe('v-new');
+    });
+
+    it('SVC-BUG-189: regenerates node + edge ids, rewires edge endpoints, and rewrites config refs', async () => {
+      const ctx = buildCtx();
+      (ctx.services.templates as { applyTo: jest.Mock }).applyTo = jest.fn().mockResolvedValue({
+        vertices: [
+          { id: 'src', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'http.request' } },
+          { id: 'dst', type: 'component', position: { x: 200, y: 0 }, data: { componentId: 'core.template', text: 'Hi {{src.body.name}}' } },
+        ],
+        edges: [{ id: 'e-old', source: 'src', target: 'dst', sourceHandle: 'result', targetHandle: 'in' }],
+      });
+      await applyTemplateTool.handler({ templateId: 't-2' }, ctx);
+      const nodes = ctx.workingFlowData!.nodes;
+      const edges = ctx.workingFlowData!.edges;
+      // Node ids regenerated (not the template's 'src'/'dst') so instances never share UUIDs.
+      expect(nodes.map((n) => n.id)).not.toContain('src');
+      expect(nodes.map((n) => n.id)).not.toContain('dst');
+      const newSrc = nodes[0].id;
+      const newDst = nodes[1].id;
+      // Edge rewired to the new node ids + a fresh edge id; handles preserved.
+      expect(edges[0].id).not.toBe('e-old');
+      expect(edges[0].source).toBe(newSrc);
+      expect(edges[0].target).toBe(newDst);
+      expect((edges[0] as { sourceHandle?: string }).sourceHandle).toBe('result');
+      // Config template expression rewritten from the old ref to the new node id.
+      expect((nodes[1].data as { text: string }).text).toBe(`Hi {{${newSrc}.body.name}}`);
     });
 
     it('rejects when target flow already has nodes', async () => {

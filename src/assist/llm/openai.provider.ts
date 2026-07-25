@@ -12,6 +12,13 @@ import { toResponsesInput, toResponsesTools } from './openai-serialize.js';
  * ignored. Reasoning-effort tuning is deferred to a per-model capability map
  * (Task 13); temperature is omitted so reasoning-capable models don't 400.
  */
+// Wall-clock caps so a stalled OpenAI upstream (socket open, no bytes) can't pin a server
+// request/connection for the OpenAI SDK's ~10-min default (which also retries).
+// SVC-PERF-013: match Anthropic's 90s streamTurn cap. SVC-PERF-014: bound the single-shot
+// complete() calls (compaction summary, org-conversation titles, pro-service quote) too.
+const OPENAI_STREAM_TIMEOUT_MS = 90_000;
+const OPENAI_COMPLETE_TIMEOUT_MS = 60_000;
+
 export class OpenAiProvider implements LlmProvider {
   private readonly logger = new Logger(OpenAiProvider.name);
 
@@ -28,7 +35,7 @@ export class OpenAiProvider implements LlmProvider {
         store: false,
         stream: true,
       },
-      { signal },
+      { signal, timeout: OPENAI_STREAM_TIMEOUT_MS },
     );
 
     // Accumulate each function_call's chunked argument JSON by its output-item id;
@@ -60,9 +67,26 @@ export class OpenAiProvider implements LlmProvider {
       } else if (ev.type === 'response.completed') {
         const resp = (ev as { response?: { usage?: Parameters<typeof openaiResponsesUsage>[0] } }).response;
         yield { type: 'usage', usage: openaiResponsesUsage(resp?.usage) };
-      } else if (ev.type === 'response.failed' || ev.type === 'response.incomplete') {
-        const resp = (ev as { response?: { error?: { message?: string }; incomplete_details?: { reason?: string } } }).response;
-        throw new Error(`OpenAI Responses stream ${ev.type}: ${resp?.error?.message ?? resp?.incomplete_details?.reason ?? 'unknown'}`);
+      } else if (ev.type === 'response.incomplete') {
+        // SVC-BUG-036: an incomplete Response (e.g. max_output_tokens) STILL carries usage
+        // AND the partial text / tool-calls already yielded above. Meter the consumed tokens
+        // and end the turn gracefully — like Anthropic's message_stop at the cap — instead of
+        // throwing away the streamed content and letting the spend escape metering. Only a
+        // non-token-cap reason (e.g. content_filter) is a genuine failure worth surfacing, and
+        // even then usage is recorded first.
+        const resp = (ev as { response?: { usage?: Parameters<typeof openaiResponsesUsage>[0]; incomplete_details?: { reason?: string } } }).response;
+        yield { type: 'usage', usage: openaiResponsesUsage(resp?.usage) };
+        const reason = resp?.incomplete_details?.reason;
+        if (reason && reason !== 'max_output_tokens' && reason !== 'max_tokens') {
+          throw new Error(`OpenAI Responses stream incomplete: ${reason}`);
+        }
+        // Token-cap truncation → graceful stop with the partial content already streamed.
+      } else if (ev.type === 'response.failed') {
+        // SVC-BUG-036: record whatever usage the failed Response carries before surfacing the
+        // error, so tokens actually consumed on a failed turn are still metered.
+        const resp = (ev as { response?: { error?: { message?: string }; usage?: Parameters<typeof openaiResponsesUsage>[0] } }).response;
+        if (resp?.usage) yield { type: 'usage', usage: openaiResponsesUsage(resp.usage) };
+        throw new Error(`OpenAI Responses stream response.failed: ${resp?.error?.message ?? 'unknown'}`);
       }
     }
 
@@ -83,7 +107,9 @@ export class OpenAiProvider implements LlmProvider {
         // Left unset for every existing complete() caller (auto, SDK default).
         ...(req.forceToolUse === 'ANY' ? { tool_choice: 'required' } : {}),
       },
-      { signal },
+      // SVC-PERF-014: bound the single-shot completion (compaction/titles/quotes) — the SDK
+      // default is ~10 min. Any caller-supplied signal still aborts independently.
+      { signal, timeout: OPENAI_COMPLETE_TIMEOUT_MS },
     );
     const r = res as { output_text?: string; usage?: Parameters<typeof openaiResponsesUsage>[0]; output?: Array<{ type: string; id?: string; call_id?: string; name?: string; arguments?: string }> };
     const toolCalls = (r.output ?? [])

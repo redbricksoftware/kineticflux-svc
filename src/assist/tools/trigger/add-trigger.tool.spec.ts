@@ -94,4 +94,20 @@ describe('add_trigger tool', () => {
   it('rejects a schedule trigger with no schedule object', async () => {
     await expect(addTriggerTool.handler({ componentId: 'generic.schedule_trigger' }, buildCtx())).rejects.toThrow(/schedule/i);
   });
+
+  // SVC-BUG-200: configs that passed the OLD loose zod but died silently at flow save (the tool
+  // reported success + a false scheduleEcho) are now rejected at parse time so the model sees a
+  // real error instead of telling the user a schedule is live when the flow will never fire.
+  it('SVC-BUG-200: rejects an out-of-range atTime like "99:99" at parse time', () => {
+    expect(addTriggerTool.inputSchema.safeParse({ componentId: 'generic.schedule_trigger', schedule: { frequency: 'daily', atTime: '99:99' } }).success).toBe(false);
+  });
+  it('SVC-BUG-200: accepts a valid 24h atTime "23:59"', () => {
+    expect(addTriggerTool.inputSchema.safeParse({ componentId: 'generic.schedule_trigger', schedule: { frequency: 'daily', atTime: '23:59' } }).success).toBe(true);
+  });
+  it('SVC-BUG-200: rejects a non-IANA timezone at parse time', () => {
+    expect(addTriggerTool.inputSchema.safeParse({ componentId: 'generic.schedule_trigger', schedule: { frequency: 'daily', timezone: 'Not/AZone' } }).success).toBe(false);
+  });
+  it('SVC-BUG-200: accepts a valid IANA timezone', () => {
+    expect(addTriggerTool.inputSchema.safeParse({ componentId: 'generic.schedule_trigger', schedule: { frequency: 'daily', timezone: 'America/New_York' } }).success).toBe(true);
+  });
 });

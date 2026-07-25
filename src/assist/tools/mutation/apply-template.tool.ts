@@ -1,6 +1,7 @@
 import { z } from 'zod';
-import { AssistToolNameENUM, FlowEdge, FlowNode, PermissionENUM } from '@kineticflux/shared-dto';
+import { AssistToolNameENUM, FlowEdge, FlowNode, PermissionENUM, uuidv7 } from '@kineticflux/shared-dto';
 import { AssistToolDefinition } from '../types.js';
+import { rewriteRefsInConfigValue } from './rewrite-refs.js';
 
 const Input = z.object({ templateId: z.string().min(1) }).strict();
 const Output = z.object({
@@ -25,8 +26,32 @@ export const applyTemplateTool: AssistToolDefinition<z.infer<typeof Input>, z.in
     // field. The items themselves are already FlowNode-shaped (Template.nodes
     // is FlowNode[]). Rename at this boundary.
     const out = await (ctx.services.templates as { applyTo: (orgId: string, templateId: string) => Promise<{ vertices: unknown[]; edges: unknown[] }> }).applyTo(ctx.organizationId, args.templateId);
-    workingFlowData.nodes.push(...(out.vertices as FlowNode[]));
-    workingFlowData.edges.push(...(out.edges as FlowEdge[]));
-    return { appliedVertexCount: out.vertices.length, appliedEdgeCount: out.edges.length };
+    const rawVertices = out.vertices as FlowNode[];
+    const rawEdges = out.edges as FlowEdge[];
+
+    // SVC-BUG-189: regenerate vertex/edge ids (the description already promises this, but
+    // applyTo returned nodes/edges VERBATIM). Without this, every flow instantiated from a
+    // template SHARES node/edge UUIDs across flows — and, for PLATFORM templates, across orgs —
+    // and a template carrying duplicate ids is spliced in unchecked. Build an old→new node-id
+    // map, mint fresh ids, rewire every edge endpoint through the map, mint fresh edge ids, and
+    // rewrite any `{{oldNodeId…}}` template expressions in node config to the new ids so
+    // intra-template output references still resolve.
+    const idMap = new Map<string, string>();
+    for (const v of rawVertices) idMap.set(v.id, uuidv7());
+    const vertices: FlowNode[] = rawVertices.map((v) => ({
+      ...v,
+      id: idMap.get(v.id)!,
+      data: rewriteRefsInConfigValue(v.data, idMap) as FlowNode['data'],
+    }));
+    const edges: FlowEdge[] = rawEdges.map((e) => ({
+      ...e,
+      id: uuidv7(),
+      source: idMap.get(e.source) ?? e.source,
+      target: idMap.get(e.target) ?? e.target,
+    }));
+
+    workingFlowData.nodes.push(...vertices);
+    workingFlowData.edges.push(...edges);
+    return { appliedVertexCount: vertices.length, appliedEdgeCount: edges.length };
   },
 };

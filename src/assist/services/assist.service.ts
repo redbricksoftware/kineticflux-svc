@@ -898,7 +898,24 @@ export class AssistService {
       // streams the model with the result in hand.
       if (body.formSubmission && this.isConfirmationSubmission(body.formSubmission.values)) {
         const suspended = this.findSuspendedToolCall(allMsgs, body.formSubmission.callId);
-        if (suspended) {
+        // SVC-BUG-164: the suspended call is reconstructed from the PERSISTED (redacted)
+        // tool-call block — the original in-memory input is gone (resume is a NEW request).
+        // redactSecretsDeep redacts by VALUE, and run_flow inputs / propose_flow_fix set_field
+        // values can legitimately carry a high-entropy NON-secret (40-char hex, base64 blob,
+        // token-shaped external id) that was replaced with the sentinel. The confirmation card
+        // showed the REAL value (the user approved THAT), but replaying the sentinel would
+        // silently execute a run / write a field with the literal placeholder post-approval.
+        // Refuse instead: feed the model a tool_error so it re-issues the call with the value
+        // intact (or via request_user_input for a genuine secret), never corrupting a confirmed
+        // action. { variableName } refs are exempt from redaction, so the blessed secret path
+        // is unaffected.
+        if (suspended && this.inputContainsRedactionSentinel(suspended.input)) {
+          const message = `The confirmed ${suspended.name} call can't be safely re-run: one of its argument values was redacted when persisted, so replaying it would apply the literal placeholder "${SECRET_REDACTION_SENTINEL}" instead of the value you approved. Re-issue the call with the value inline; if it is a secret, capture it via request_user_input and pass the { variableName } reference.`;
+          const err = toToolFailure('redacted_arg_replay', message);
+          blocks.push({ kind: 'tool-result', callId: suspended.id, result: err, isError: true });
+          this.stream.emitToolResult(sink, assistantMsg.id, suspended.id, err, true);
+          pendingMessages = [...pendingMessages, { role: 'user', content: [{ kind: 'tool_result', toolUseId: suspended.id, content: JSON.stringify(err), isError: true }] }];
+        } else if (suspended) {
           const dctx: DispatchContext = { turnPerms, orgId, actorUserId, flowId, conversationId: conv.id, assistantMessageId: assistantMsg.id, workingFlowData, sink, blocks, history: allMsgs, autonomyOverrides };
           const outcome = await this.dispatchOneTool(suspended, dctx);
           // outcome.kind is always 'result' here: confirmationStatus is
@@ -989,6 +1006,20 @@ export class AssistService {
           // the enclosing finally releases the reservation so a transient
           // Anthropic failure doesn't leak cap.
           this.logger.error(`runTurn[${surface}]: provider stream error iter=${loop} model=${resolved.modelId} msg=${err.message}`, err.stack);
+          // SVC-BUG-165: a mid-turn provider error (429/529 — common in multi-tool turns)
+          // after earlier dispatch iterations COMPLETED must not (a) forfeit the usage those
+          // iterations accrued (no MESSAGE_COMPLETED → org cap never charged, reservation
+          // released → spend lost) nor (b) orphan the placeholder assistant row empty. Persist
+          // whatever was produced (+ an error block) and finalize with the accumulated totals
+          // BEFORE rethrowing to the controller. Best-effort: a finalize failure must not mask
+          // the original provider error.
+          try {
+            if (currentText) blocks.push({ kind: 'text', text: currentText });
+            blocks.push({ kind: 'error', code: 'provider_stream_error', message: redactSecretsFromText(err.message) });
+            await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
+          } catch (finalizeErr) {
+            this.logger.error(`runTurn[${surface}]: failed to finalize after provider stream error: ${finalizeErr instanceof Error ? finalizeErr.message : String(finalizeErr)}`);
+          }
           throw err;
         }
 
@@ -1542,6 +1573,24 @@ export class AssistService {
       }
     }
     return undefined;
+  }
+
+  /**
+   * SVC-BUG-164: deep-scan a reconstructed confirm-resume input for the redaction sentinel.
+   * `redactSecretsDeep` replaces each secret-shaped LEAF with exactly `SECRET_REDACTION_SENTINEL`
+   * (and a depth-cap subtree with the same), so an EXACT leaf match — never a substring — flags
+   * a value that was redacted before persistence. Its presence means a non-secret value the user
+   * actually confirmed can no longer be replayed faithfully, so the resume path refuses rather
+   * than silently applying the placeholder. Depth-capped, failing closed on pathological nesting.
+   */
+  private inputContainsRedactionSentinel(value: unknown, depth = 0): boolean {
+    if (depth > 64) return true;
+    if (typeof value === 'string') return value === SECRET_REDACTION_SENTINEL;
+    if (Array.isArray(value)) return value.some((v) => this.inputContainsRedactionSentinel(v, depth + 1));
+    if (value !== null && typeof value === 'object') {
+      return Object.values(value as Record<string, unknown>).some((v) => this.inputContainsRedactionSentinel(v, depth + 1));
+    }
+    return false;
   }
 
   // ─── helpers ─────────────────────────────────────────────────────────────────

@@ -6,6 +6,11 @@ import { mergeAdjacentUserToolResultTurns, dropOrphanedToolResults, repairOrphan
 
 type AnthropicWireMessage = { role: string; content: unknown };
 
+// SVC-PERF-014: wall-clock cap for the non-streaming complete() path (streamTurn already
+// caps at 90s). Bounds the compaction summary / title / quote calls so a hung provider can't
+// hold a request for the SDK's ~10-min default.
+const ANTHROPIC_COMPLETE_TIMEOUT_MS = 60_000;
+
 /**
  * Anthropic adapter — wraps the `@anthropic-ai/sdk` Messages API behind the
  * neutral {@link LlmProvider} contract. This is the extraction of the Anthropic-
@@ -110,7 +115,10 @@ export class AnthropicProvider implements LlmProvider {
         // pro-service quote) that passes tools:undefined.
         ...(req.forceToolUse === 'ANY' ? { tool_choice: { type: 'any' } as never } : {}),
       },
-      { signal },
+      // SVC-PERF-014: bound the single-shot completion (compaction summary, org-conversation
+      // titles, pro-service quote) — mirrors streamTurn's explicit cap so a hung provider can't
+      // pin a request for the SDK's ~10-min default. A caller-supplied signal still aborts too.
+      { signal, timeout: ANTHROPIC_COMPLETE_TIMEOUT_MS },
     );
     const content = (res as { content?: Array<{ type: string; text?: string; id?: string; name?: string; input?: unknown }> }).content ?? [];
     const text = content

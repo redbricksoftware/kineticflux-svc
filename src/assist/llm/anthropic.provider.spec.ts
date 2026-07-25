@@ -169,4 +169,13 @@ describe('AnthropicProvider.complete', () => {
     const call = (create.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
     expect(call.tool_choice).toBeUndefined();
   });
+
+  // SVC-PERF-014: complete() now carries a wall-clock timeout (streamTurn already had 90s).
+  it('SVC-PERF-014: passes a wall-clock timeout to complete()', async () => {
+    const create = jest.fn().mockResolvedValue({ content: [{ type: 'text', text: 'ok' }], usage: {} });
+    const client = { messages: { create } } as never;
+    const p = new AnthropicProvider(client);
+    await p.complete({ modelId: 'claude-x', messages: [], maxOutputTokens: 100 }, new AbortController().signal);
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-x' }), expect.objectContaining({ timeout: 60_000 }));
+  });
 });

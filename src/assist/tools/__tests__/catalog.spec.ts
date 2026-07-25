@@ -121,6 +121,22 @@ describe('catalog tools', () => {
     expect(r.compatibleOutputs).toEqual(expect.arrayContaining([expect.objectContaining({ componentId: 'http.request', outputName: 'body' })]));
   });
 
+  // SVC-PERF-050: a common wire type could fan the whole catalog (measured ~1879 rows) into the
+  // model's context. Cap the result set at 25 and flag `truncated` so the model narrows instead
+  // of assuming the list is exhaustive.
+  it('SVC-PERF-050: caps compatible outputs at 25 and flags truncated', async () => {
+    const manyManifests = Array.from({ length: 30 }, (_, i) => ({
+      componentId: `c.${i}`,
+      displayName: `C${i}`,
+      inputs: [{ name: 'text', type: 'STRING' }],
+      outputs: [{ name: 'out', type: 'DATA', handleType: 'string' }],
+    }));
+    const ctx = buildCtx({ services: { ...buildCtx().services, components: { listManifests: () => manyManifests } } });
+    const r = (await listCompatibleOutputsTool.handler({ componentId: 'c.0', inputName: 'text' }, ctx)) as { compatibleOutputs: unknown[]; truncated?: boolean };
+    expect(r.compatibleOutputs).toHaveLength(25);
+    expect(r.truncated).toBe(true);
+  });
+
   it('get_template_instructions pulls aiUsageNotes from TemplateService', async () => {
     const r = (await getTemplateInstructionsTool.handler({ templateId: 't-1' }, buildCtx())) as { aiUsageNotes: string };
     expect(r.aiUsageNotes).toBe('Use this for greeting');
