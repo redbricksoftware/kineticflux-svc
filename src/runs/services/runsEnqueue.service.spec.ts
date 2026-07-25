@@ -1269,5 +1269,30 @@ describe('RunsEnqueueService', () => {
       await expect(service.enqueue({ organizationId: ORG, flowId: FLOW_ID, triggeredBy: RunTriggerENUM.API, inputs: {} })).rejects.toMatchObject({ status: 422, response: { code: 'FLOW_INTERFACE_SCHEMA_ERROR' } });
       expect(mockTransactionEm.save).not.toHaveBeenCalled();
     });
+
+    // Reader-side regression for run 019f7c9b: a LEGACY FlowVersion whose interface was
+    // stamped with a lowercase declared type ('string') BEFORE stamp-time normalization
+    // existed. flowInterfaceInputsToZod must normalize that legacy type to z.string() so a
+    // malformed (double-wrapped) input is rejected — the old z.unknown() fallthrough let it
+    // slip through and stored garbage. No republish: the stored interface is exercised as-is.
+    it('rejects a double-wrapped object against an already-stamped lowercase interface (FLOW_INPUT_VALIDATION_FAILED)', async () => {
+      flowVersionReadRepo.findOne.mockResolvedValue(
+        buildVersion({
+          flowInterface: { callable: true, inputs: [{ name: 'associateOid', type: 'string' as unknown as FlowIoTypeENUM, required: true }], outputs: [], hash: 'legacy-lowercase-string' },
+        }),
+      );
+      await expect(service.enqueue({ organizationId: ORG, flowId: FLOW_ID, triggeredBy: RunTriggerENUM.API, inputs: { associateOid: { associateOid: 'G3ABC' } } })).rejects.toMatchObject({ status: 422, response: { code: 'FLOW_INPUT_VALIDATION_FAILED' } });
+      expect(mockTransactionEm.save).not.toHaveBeenCalled();
+    });
+
+    it('accepts a valid string against an already-stamped lowercase interface (normalization, not rejection)', async () => {
+      flowVersionReadRepo.findOne.mockResolvedValue(
+        buildVersion({
+          flowInterface: { callable: true, inputs: [{ name: 'associateOid', type: 'string' as unknown as FlowIoTypeENUM, required: true }], outputs: [], hash: 'legacy-lowercase-string' },
+        }),
+      );
+      await service.enqueue({ organizationId: ORG, flowId: FLOW_ID, triggeredBy: RunTriggerENUM.API, inputs: { associateOid: 'G3ABC' } });
+      expect(mockTransactionEm.save).toHaveBeenCalled();
+    });
   });
 });

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { UnprocessableEntityException } from '@nestjs/common';
 import type { FlowGraph, FlowNode, FlowInterfaceDTO, FlowIoFieldDTO } from '@kineticflux/shared-dto';
 import { FlowIoTypeENUM } from '@kineticflux/shared-dto';
+import { normalizeFlowIoType } from '@kineticflux/shared-dto/utils/flowIoToZod';
 
 const FLOW_INPUT_TRIGGER_ID = 'generic.flow_input_trigger';
 const FLOW_RETURN_ID = 'core.flow_return';
@@ -24,7 +25,7 @@ export const RESERVED_NAMES = new Set([
 ]);
 
 type InterfaceValidationError = {
-  code: 'FLOW_INTERFACE_INVALID_FIELD_NAME' | 'FLOW_INTERFACE_DUPLICATE_FIELD' | 'FLOW_INTERFACE_ENUM_MISSING_VALUES';
+  code: 'FLOW_INTERFACE_INVALID_FIELD_NAME' | 'FLOW_INTERFACE_DUPLICATE_FIELD' | 'FLOW_INTERFACE_ENUM_MISSING_VALUES' | 'FLOW_INTERFACE_INVALID_FIELD_TYPE';
   nodeId: string;
   fieldName: string;
 };
@@ -58,18 +59,31 @@ function normalizeFields(raw: unknown, nodeId: string): FlowIoFieldDTO[] {
       errors.push({ code: 'FLOW_INTERFACE_INVALID_FIELD_NAME', nodeId, fieldName: String(f?.name) });
     } else if (seen.has(f.name)) {
       errors.push({ code: 'FLOW_INTERFACE_DUPLICATE_FIELD', nodeId, fieldName: f.name });
-    } else if (f.type === FlowIoTypeENUM.ENUM && (!Array.isArray(f.enumValues) || f.enumValues.length === 0 || !f.enumValues.every((v) => typeof v === 'string' && v.length > 0))) {
-      errors.push({ code: 'FLOW_INTERFACE_ENUM_MISSING_VALUES', nodeId, fieldName: f.name });
     } else {
-      seen.add(f.name);
-      out.push({
-        name: f.name,
-        type: f.type,
-        required: Boolean(f.required),
-        ...(f.description !== undefined ? { description: f.description } : {}),
-        ...(f.default !== undefined ? { default: f.default } : {}),
-        ...(f.enumValues !== undefined ? { enumValues: f.enumValues } : {}),
-      });
+      // Normalize the declared type into a FlowIoTypeENUM member so the STAMPED interface
+      // carries the canonical (uppercase) value — never a lowercase/alias that later reads
+      // as an unknown type and degrades validation to z.unknown() (FLOWIO-TYPES). Normalize
+      // BEFORE the ENUM check so a lowercase 'enum' still reaches the enumValues validation.
+      let normalizedType: FlowIoTypeENUM;
+      try {
+        normalizedType = normalizeFlowIoType(f.type, f.name);
+      } catch {
+        errors.push({ code: 'FLOW_INTERFACE_INVALID_FIELD_TYPE', nodeId, fieldName: f.name });
+        continue;
+      }
+      if (normalizedType === FlowIoTypeENUM.ENUM && (!Array.isArray(f.enumValues) || f.enumValues.length === 0 || !f.enumValues.every((v) => typeof v === 'string' && v.length > 0))) {
+        errors.push({ code: 'FLOW_INTERFACE_ENUM_MISSING_VALUES', nodeId, fieldName: f.name });
+      } else {
+        seen.add(f.name);
+        out.push({
+          name: f.name,
+          type: normalizedType,
+          required: Boolean(f.required),
+          ...(f.description !== undefined ? { description: f.description } : {}),
+          ...(f.default !== undefined ? { default: f.default } : {}),
+          ...(f.enumValues !== undefined ? { enumValues: f.enumValues } : {}),
+        });
+      }
     }
   }
   if (errors.length) {

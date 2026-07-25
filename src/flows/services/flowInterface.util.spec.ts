@@ -1,5 +1,6 @@
 import { UnprocessableEntityException } from '@nestjs/common';
 import { computeFlowInterface, findFlowInputTriggerVertexId } from './flowInterface.util.js';
+import { FlowIoTypeENUM } from '@kineticflux/shared-dto';
 import type { FlowGraph } from '@kineticflux/shared-dto';
 
 function graph(nodes: unknown[]): FlowGraph {
@@ -83,6 +84,36 @@ describe('computeFlowInterface', () => {
     let caught: unknown;
     try {
       computeFlowInterface(graph([{ id: 't', data: { componentId: 'generic.flow_input_trigger', __inputs: [{ name: 'e', type: 'ENUM', required: true, enumValues: [null, 42, ''] }], __outputs: [] } }]));
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(UnprocessableEntityException);
+    const response = (caught as UnprocessableEntityException).getResponse() as { errors: Array<{ code: string }> };
+    expect(response.errors[0].code).toBe('FLOW_INTERFACE_ENUM_MISSING_VALUES');
+  });
+
+  it('normalizes lowercase/alias declared field types into FlowIoTypeENUM at stamp time', () => {
+    const r = computeFlowInterface(graph([{ id: 't', data: { componentId: 'generic.flow_input_trigger', __inputs: [{ name: 'associateOid', type: 'string', required: true }], __outputs: [] } }]));
+    expect(r.interface.inputs[0].type).toBe(FlowIoTypeENUM.STRING);
+  });
+
+  it('throws UnprocessableEntity with FLOW_INTERFACE_INVALID_FIELD_TYPE for an unknown declared type', () => {
+    let caught: unknown;
+    try {
+      computeFlowInterface(graph([{ id: 't', data: { componentId: 'generic.flow_input_trigger', __inputs: [{ name: 'x', type: 'banana', required: true }], __outputs: [] } }]));
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(UnprocessableEntityException);
+    const response = (caught as UnprocessableEntityException).getResponse() as { errors: Array<{ code: string; fieldName: string }> };
+    expect(response.errors[0].code).toBe('FLOW_INTERFACE_INVALID_FIELD_TYPE');
+    expect(response.errors[0].fieldName).toBe('x');
+  });
+
+  it('runs the enumValues check on a lowercase "enum" declared type (FLOW_INTERFACE_ENUM_MISSING_VALUES)', () => {
+    let caught: unknown;
+    try {
+      computeFlowInterface(graph([{ id: 't', data: { componentId: 'generic.flow_input_trigger', __inputs: [{ name: 'mode', type: 'enum', enumValues: [] }], __outputs: [] } }]));
     } catch (e) {
       caught = e;
     }
