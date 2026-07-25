@@ -100,8 +100,9 @@ export class DiagnosisEligibilityService {
       failingVertices: failingVertices.map((v) => ({ vertexId: v.vertexId, componentId: v.componentId, errorCode: v.error?.code ?? null })),
     });
 
-    // Gates 6-7 — same-error de-dupe + cooldown (outer check; re-checked inside the lock).
-    const dedupe = await this.evaluateSameErrorOrCooldown(organizationId, run.flowId, signature, flow.autoDiagnoseCooldownHours, Date.now());
+    // Gates 6-7 — same-error de-dupe + cooldown (outer check on the read replica;
+    // re-checked writer-consistently inside the lock).
+    const dedupe = await this.evaluateSameErrorOrCooldown(this.diagRead, organizationId, run.flowId, signature, flow.autoDiagnoseCooldownHours, Date.now());
     if (dedupe) return { skipped: dedupe };
 
     // Gate 8 — Assist must be configured for this org to run the diagnosis.
@@ -126,9 +127,17 @@ export class DiagnosisEligibilityService {
    * carries the identical signature — regardless of how old it is (a recurring
    * identical failure is never re-diagnosed). Otherwise returns 'COOLDOWN' when
    * that latest diagnosis is younger than the flow's cooldown window. `null` = clear.
+   *
+   * `repo` selects which pool answers the read. The OUTER (pre-lock) check passes
+   * the read replica — it is a best-effort optimization, so replica lag there only
+   * costs a wasted lock acquisition, never correctness. The IN-LOCK re-check passes
+   * the WRITER (`diagWrite`): the winning insert commits on the writer, so a
+   * straggler that acquires the lock just after the winner committed+released MUST
+   * read writer-consistent state or it would miss the winner's row and double-insert
+   * (duplicate LLM call + flux-credit spend; flow_diagnoses has no @Unique backstop).
    */
-  private async evaluateSameErrorOrCooldown(organizationId: string, flowId: string, signature: string, cooldownHours: number, nowMs: number): Promise<DiagnosisSkipReason | null> {
-    const latest = await this.diagRead.findOne({
+  private async evaluateSameErrorOrCooldown(repo: Repository<FlowDiagnosis>, organizationId: string, flowId: string, signature: string, cooldownHours: number, nowMs: number): Promise<DiagnosisSkipReason | null> {
+    const latest = await repo.findOne({
       where: { organizationId, flowId },
       order: { standardFields: { createdDate: 'DESC' } },
     });
@@ -164,7 +173,11 @@ export class DiagnosisEligibilityService {
       }
       acquired = true;
 
-      const dedupe = await this.evaluateSameErrorOrCooldown(organizationId, run.flowId, signature, cooldownHours, Date.now());
+      // In-lock re-check reads the WRITER pool so it sees the winner's just-committed
+      // row despite replica lag. Uses the injected repo (separate pooled connection),
+      // NOT the pinned runner — that stays reserved for the two lock statements only,
+      // per the orgVault deadlock-avoidance invariant.
+      const dedupe = await this.evaluateSameErrorOrCooldown(this.diagWrite, organizationId, run.flowId, signature, cooldownHours, Date.now());
       if (dedupe) return { skipped: dedupe };
 
       const created = await this.diagWrite.save(

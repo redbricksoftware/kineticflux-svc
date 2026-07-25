@@ -67,6 +67,8 @@ function build() {
   const diagWrite = {
     create: jest.fn((x: Partial<FlowDiagnosis>) => x as FlowDiagnosis),
     save: jest.fn(async (x: Partial<FlowDiagnosis>) => ({ diagnosisId: 'diag-new', ...x }) as FlowDiagnosis),
+    // In-lock re-check reads the WRITER pool (replication-lag safety); default clear.
+    findOne: jest.fn(async () => null as FlowDiagnosis | null),
   };
   const diagRead = { findOne: jest.fn(async () => null as FlowDiagnosis | null) };
   const runRead = { findOne: jest.fn(async () => makeRun()) };
@@ -221,13 +223,16 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
     expect(busyRunner.release).toHaveBeenCalled();
   });
 
-  it('single-winner: re-checks gates 6-7 INSIDE the lock (a concurrent insert lands after the outer check)', async () => {
+  it('single-winner: in-lock re-check consults the WRITER (a raced insert is committed but not yet on the replica)', async () => {
     const { service, diagRead, diagWrite, runner } = build();
-    diagRead.findOne
-      .mockResolvedValueOnce(null) // outer check: clear
-      .mockResolvedValueOnce({ errorSignature: 'SIG-DEFAULT', standardFields: { createdDate: new Date() } } as unknown as FlowDiagnosis); // inner: raced insert
+    // Outer check (read replica) sees nothing — replica lag hides the winner's row.
+    diagRead.findOne.mockResolvedValueOnce(null);
+    // In-lock re-check MUST hit the writer, where the winner's row is already committed.
+    diagWrite.findOne.mockResolvedValueOnce({ errorSignature: 'SIG-DEFAULT', standardFields: { createdDate: new Date() } } as unknown as FlowDiagnosis);
     const res = await service.evaluateAndCreate(PAYLOAD);
     expect(res).toEqual({ skipped: 'SAME_ERROR' });
+    // Proves the re-check read writer state, not the stale replica.
+    expect(diagWrite.findOne).toHaveBeenCalledTimes(1);
     expect(diagWrite.save).not.toHaveBeenCalled();
     // lock acquired then released
     expect(runner.query.mock.calls.some(([sql]) => String(sql).includes('pg_advisory_unlock'))).toBe(true);
