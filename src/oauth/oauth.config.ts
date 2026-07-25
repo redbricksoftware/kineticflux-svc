@@ -1,4 +1,5 @@
 import { isProductionLike } from '@kineticflux/shared-dto/env/isProductionLike';
+import { assertSecret } from '../auth/services/authStartupAssertions.js';
 
 const DEV_PUBLIC_BASE_URL = 'http://localhost:3000';
 const DEV_WEB_BASE_URL = 'http://localhost:5173';
@@ -40,6 +41,27 @@ export function getMcpOauthSigningSecret(): string {
 }
 
 /**
+ * Validate the STRENGTH of MCP_OAUTH_SIGNING_SECRET in production-like envs
+ * (SVC-SEC-124). The MCP OAuth 2.1 access/refresh tokens are HS256-signed with
+ * this secret (`oauthToken.service.ts`), so a weak, known-literal, or
+ * JWT-shared value lets an attacker forge MCP tokens offline. `getMcpOauth...`
+ * above only checks PRESENCE; this adds the assertJwtSecret-grade checks:
+ *  - min length + known-bad-literal rejection (incl. this module's dev default,
+ *    registered in `authStartupAssertions.KNOWN_BAD_LITERALS`) via `assertSecret`;
+ *  - a distinctness check against `JWT_ACCESS_SECRET` so the two independent
+ *    HMAC domains (platform JWT vs MCP OAuth) can never share a key — sharing
+ *    would couple their rotation and let one key's compromise forge both.
+ * No-op outside production/staging so local dev keeps the dev default.
+ */
+export function assertMcpOauthSigningSecret(value: string | undefined = process.env.MCP_OAUTH_SIGNING_SECRET, jwtAccessSecret: string | undefined = process.env.JWT_ACCESS_SECRET): void {
+  if (!isProductionLike()) return;
+  assertSecret('MCP_OAUTH_SIGNING_SECRET', value);
+  if (jwtAccessSecret !== undefined && value === jwtAccessSecret) {
+    throw new Error('FATAL: MCP_OAUTH_SIGNING_SECRET must not equal JWT_ACCESS_SECRET — the MCP OAuth and platform-JWT HMAC domains must use distinct signing keys.');
+  }
+}
+
+/**
  * Refuse to boot in production-like environments (production OR staging) if
  * any OAuth 2.1 config value is unset. Called from main.ts beside the other
  * boot assertions (assertVaultProductionConfig, assertAuthProductionConfig,
@@ -49,6 +71,7 @@ export function assertOauthProductionConfig(): void {
   getPublicBaseUrl();
   getWebBaseUrl();
   getMcpOauthSigningSecret();
+  assertMcpOauthSigningSecret();
 }
 
 /**

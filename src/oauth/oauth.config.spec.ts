@@ -1,4 +1,4 @@
-import { assertOauthProductionConfig, canonicalServerUrl, getMcpOauthSigningSecret, getPublicBaseUrl, getWebBaseUrl, parseCanonicalServerUrl } from './oauth.config.js';
+import { assertMcpOauthSigningSecret, assertOauthProductionConfig, canonicalServerUrl, getMcpOauthSigningSecret, getPublicBaseUrl, getWebBaseUrl, parseCanonicalServerUrl } from './oauth.config.js';
 
 /**
  * Tests for the pure OAuth 2.1 AS/RS config readers (program C task 4).
@@ -95,6 +95,70 @@ describe('oauth.config', () => {
       prodEnv({ NODE_ENV: 'staging' });
       delete process.env.MCP_OAUTH_SIGNING_SECRET;
       expect(() => getMcpOauthSigningSecret()).toThrow(/MCP_OAUTH_SIGNING_SECRET/);
+    });
+  });
+
+  /**
+   * SVC-SEC-124: MCP_OAUTH_SIGNING_SECRET signs the HS256 MCP OAuth
+   * access/refresh tokens, so a weak/known/JWT-shared value enables offline
+   * token forgery. `assertMcpOauthSigningSecret` mirrors assertJwtSecret
+   * (min length + known-bad-literal) and adds a distinctness check vs
+   * JWT_ACCESS_SECRET. All checks are prod-like-only; dev keeps the dev default.
+   */
+  describe('assertMcpOauthSigningSecret (SVC-SEC-124)', () => {
+    const STRONG = 'M'.repeat(48);
+    const OTHER_STRONG = 'J'.repeat(48);
+
+    function prodEnv(overrides: Partial<NodeJS.ProcessEnv> = {}): void {
+      process.env = {
+        ...orig,
+        NODE_ENV: 'production',
+        PUBLIC_BASE_URL: 'https://api.kineticflux.io',
+        WEB_BASE_URL: 'https://app.kineticflux.io',
+        MCP_OAUTH_SIGNING_SECRET: STRONG,
+        JWT_ACCESS_SECRET: OTHER_STRONG,
+        ...overrides,
+      };
+    }
+
+    it('is a no-op in dev even with a weak/dev-default secret', () => {
+      process.env = { ...orig, NODE_ENV: 'development', MCP_OAUTH_SIGNING_SECRET: 'dev-mcp-oauth-secret', JWT_ACCESS_SECRET: 'dev-mcp-oauth-secret' };
+      expect(() => assertMcpOauthSigningSecret()).not.toThrow();
+    });
+
+    it('rejects the public dev-default literal in production', () => {
+      prodEnv({ MCP_OAUTH_SIGNING_SECRET: 'dev-mcp-oauth-secret' });
+      expect(() => assertMcpOauthSigningSecret()).toThrow(/MCP_OAUTH_SIGNING_SECRET/);
+    });
+
+    it('rejects a generic known-bad literal (changeme) in production', () => {
+      prodEnv({ MCP_OAUTH_SIGNING_SECRET: 'changeme' });
+      expect(() => assertMcpOauthSigningSecret()).toThrow(/MCP_OAUTH_SIGNING_SECRET/);
+    });
+
+    it('rejects a too-short secret (< 32 chars) in production', () => {
+      prodEnv({ MCP_OAUTH_SIGNING_SECRET: 'x'.repeat(31) });
+      expect(() => assertMcpOauthSigningSecret()).toThrow(/at least 32/);
+    });
+
+    it('rejects a secret equal to JWT_ACCESS_SECRET (cross-domain key reuse)', () => {
+      prodEnv({ MCP_OAUTH_SIGNING_SECRET: STRONG, JWT_ACCESS_SECRET: STRONG });
+      expect(() => assertMcpOauthSigningSecret()).toThrow(/JWT_ACCESS_SECRET/);
+    });
+
+    it('accepts a strong secret distinct from JWT_ACCESS_SECRET', () => {
+      prodEnv();
+      expect(() => assertMcpOauthSigningSecret()).not.toThrow();
+    });
+
+    it('assertOauthProductionConfig enforces the strength+distinctness checks', () => {
+      prodEnv({ MCP_OAUTH_SIGNING_SECRET: STRONG, JWT_ACCESS_SECRET: STRONG });
+      expect(() => assertOauthProductionConfig()).toThrow(/JWT_ACCESS_SECRET/);
+    });
+
+    it('assertOauthProductionConfig passes with a strong, distinct secret', () => {
+      prodEnv();
+      expect(() => assertOauthProductionConfig()).not.toThrow();
     });
   });
 

@@ -1,6 +1,16 @@
 import { isProductionLike } from '@kineticflux/shared-dto/env/isProductionLike';
 
-const KNOWN_BAD_LITERALS: ReadonlySet<string> = new Set(['changeme', 'dev-access-secret', 'dev-refresh-secret', 'local-dev-access-secret', 'local-dev-refresh-secret']);
+const KNOWN_BAD_LITERALS: ReadonlySet<string> = new Set([
+  'changeme',
+  'dev-access-secret',
+  'dev-refresh-secret',
+  'local-dev-access-secret',
+  'local-dev-refresh-secret',
+  // MCP OAuth 2.1 signing-secret dev default (oauth.config.ts DEV_MCP_OAUTH_SIGNING_SECRET).
+  // Registered here so `assertSecret` rejects it for MCP_OAUTH_SIGNING_SECRET regardless of
+  // length (SVC-SEC-124) — the shared bad-literal registry, same pattern as the JWT dev defaults.
+  'dev-mcp-oauth-secret',
+]);
 
 const MIN_SECRET_LENGTH = 32;
 
@@ -16,7 +26,7 @@ export function assertJwtSecret(name: string, value: string | undefined): void {
   assertSecret(name, value);
 }
 
-function assertSecret(name: string, value: string | undefined): void {
+export function assertSecret(name: string, value: string | undefined): void {
   if (!value) {
     throw new Error(`FATAL: ${name} must be set in production.`);
   }
