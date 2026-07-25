@@ -136,9 +136,32 @@ export class ConnectorInstanceInternalService {
    * carve-out) and throws 400 CONNECTOR_HOST_NOT_ALLOWED (D4, non-retryable).
    * Signature takes the raw vendor so a future on-prem-agent carve-out can add
    * run-context here without touching call sites.
+   *
+   * `parsed` (the Vault payload) is supplied only by the E4 vault-backed dispatch;
+   * the vault-less arms (E1/E2/E3) pass metadata alone and take the single-guard
+   * path. When BOTH views exist they are guarded under BOTH merge orderings,
+   * because the materialisers downstream DISAGREE on which view they read: most
+   * consume the merged object, but the mcp/BEARER arm here plus the generic-http
+   * (`tokenUrl`), salesforce (`myDomainUrl`), azure (`accountName`) and
+   * woocommerce (`storeUrl`) materialisers read `instance.metadata[field]`
+   * directly. Guarding one ordering would validate a host the runner never dials
+   * while the host it DOES dial goes unchecked. The second dispatch is skipped
+   * when the two orderings are identical — i.e. no key collides with a differing
+   * value — so the universal disjoint-keys case costs no extra DNS resolution.
    */
-  private async guardEgress(vendor: string | undefined, merged: Record<string, unknown>): Promise<void> {
-    await this.ssrfGuard.enforceSchemaRegisteredUrlSsrfGuard(vendor ?? '', merged);
+  private async guardEgress(vendor: string | undefined, metadata: Record<string, unknown>, parsed?: Record<string, unknown>): Promise<void> {
+    const vendorKey = vendor ?? '';
+    if (!parsed) {
+      await this.ssrfGuard.enforceSchemaRegisteredUrlSsrfGuard(vendorKey, metadata);
+      return;
+    }
+    await this.ssrfGuard.enforceSchemaRegisteredUrlSsrfGuard(vendorKey, { ...metadata, ...parsed });
+    // Shallow own-key comparison only — a deep compare of unrelated credential
+    // values would be pointless work, and identity-inequality on a nested object
+    // merely costs one extra (fail-safe) guard pass.
+    const orderingsDiffer = Object.keys(metadata).some((key) => Object.hasOwn(parsed, key) && !Object.is(metadata[key], parsed[key]));
+    if (!orderingsDiffer) return;
+    await this.ssrfGuard.enforceSchemaRegisteredUrlSsrfGuard(vendorKey, { ...parsed, ...metadata });
   }
 
   /**
@@ -288,8 +311,9 @@ export class ConnectorInstanceInternalService {
     // E4: the single dispatch covering every vault-backed arm below (generic_http
     // modes, mcp BEARER, and the whole materialiser registry). A vendor's
     // host/URL field can sit on EITHER side of the schema-driven secret split, so
-    // the guard is handed the merged view — metadata under the vault payload.
-    await this.guardEgress(vendor, { ...(instance.metadata ?? {}), ...parsed });
+    // the guard is handed both views and merges them itself (see guardEgress —
+    // it guards both orderings when they disagree).
+    await this.guardEgress(vendor, instance.metadata ?? {}, parsed);
 
     // Phase 4: generic_http dispatch BEFORE the registry dispatch below.
     // Each mode has its own materialiser; the envelope arm tags with

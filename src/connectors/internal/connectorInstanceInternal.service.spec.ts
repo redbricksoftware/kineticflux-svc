@@ -495,6 +495,77 @@ describe('ConnectorInstanceInternalService', () => {
       expect(ssrfGuardFn).toHaveBeenCalledWith('generic_http', expect.objectContaining({ tokenUrl: 'https://auth.example.com/oauth/token', clientId: 'app-id' }));
     });
 
+    it('E4: guards BOTH merge orderings when metadata and the vault payload collide on a key', async () => {
+      // The E4 merge (`{...metadata, ...parsed}`) lets the vault payload win a key
+      // collision, but several materialisers read `instance.metadata[field]`
+      // DIRECTLY (mcp serverUrl, generic_http tokenUrl, salesforce myDomainUrl,
+      // azure accountName, woocommerce storeUrl). Guarding only the vault-wins view
+      // would validate a host the runner never dials while the metadata host — the
+      // one it DOES dial — goes unchecked. Both orderings must be dispatched.
+      const instance = buildMcpInstance({
+        authType: ConnectorAuthTypeENUM.BEARER,
+        secretRefId: SECRET_REF_ID,
+        metadata: { serverUrl: 'https://metadata-side.example.com' },
+        connector: connectorStub('mcp', ConnectorAuthTypeENUM.BEARER),
+      });
+      const { svc, ssrfGuardFn } = build({
+        instance,
+        vaultValue: JSON.stringify({ token: 'mcp-token', serverUrl: 'https://vault-side.example.com' }),
+      });
+
+      await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(ssrfGuardFn).toHaveBeenCalledTimes(2);
+      // vault-wins ordering (the pre-existing dispatch)
+      expect(ssrfGuardFn).toHaveBeenCalledWith('mcp', expect.objectContaining({ serverUrl: 'https://vault-side.example.com', token: 'mcp-token' }));
+      // metadata-wins ordering (what the mcp materialiser actually reads)
+      expect(ssrfGuardFn).toHaveBeenCalledWith('mcp', expect.objectContaining({ serverUrl: 'https://metadata-side.example.com', token: 'mcp-token' }));
+    });
+
+    it('E4: a rejection of the metadata-wins ordering alone aborts resolution', async () => {
+      // The whole point of the second dispatch: the vault-side host is benign, the
+      // metadata-side host is hostile, and the metadata side is what gets dialled.
+      const instance = buildMcpInstance({
+        authType: ConnectorAuthTypeENUM.BEARER,
+        secretRefId: SECRET_REF_ID,
+        metadata: { serverUrl: 'http://169.254.169.254/' },
+        connector: connectorStub('mcp', ConnectorAuthTypeENUM.BEARER),
+      });
+      const { svc, ssrfGuardFn } = build({
+        instance,
+        vaultValue: JSON.stringify({ token: 'mcp-token', serverUrl: 'https://vault-side.example.com' }),
+      });
+      ssrfGuardFn.mockImplementation((_vendor: string, fields: Record<string, unknown>) =>
+        fields.serverUrl === 'http://169.254.169.254/' ? Promise.reject(new BadRequestException({ message: 'host not allowed (resolves to private/loopback/metadata address)', code: 'CONNECTOR_HOST_NOT_ALLOWED', errors: [] })) : Promise.resolve(undefined),
+      );
+
+      await expect(svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('E4: does NOT double-dispatch when metadata and the vault payload share no colliding key', async () => {
+      // Cheap key-collision check only — disjoint keys (the universal case today)
+      // must stay at exactly one guard round-trip so we add no DNS resolutions.
+      const instance = buildEgressHttpInstance(ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS, {
+        metadata: { tokenUrl: 'https://auth.example.com/oauth/token' },
+      });
+      const { svc, ssrfGuardFn } = build({ instance, vaultValue: JSON.stringify({ clientId: 'app-id', clientSecret: 'app-secret' }) });
+
+      await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(ssrfGuardFn).toHaveBeenCalledTimes(1);
+    });
+
+    it('E4: does NOT double-dispatch when a colliding key carries an identical value', async () => {
+      const instance = buildEgressHttpInstance(ConnectorAuthTypeENUM.OAUTH2_CLIENT_CREDENTIALS, {
+        metadata: { tokenUrl: 'https://auth.example.com/oauth/token', clientId: 'app-id' },
+      });
+      const { svc, ssrfGuardFn } = build({ instance, vaultValue: JSON.stringify({ clientId: 'app-id', clientSecret: 'app-secret' }) });
+
+      await svc.resolveCredentialsEnvelope(INSTANCE_ID, ORG_ID);
+
+      expect(ssrfGuardFn).toHaveBeenCalledTimes(1);
+    });
+
     it('guard rejection aborts resolution before any materialiser runs (E4)', async () => {
       // The OAUTH2_CC materialiser mints a token via GenericHttpTokenService —
       // an observable outbound side effect that must NOT happen once the guard

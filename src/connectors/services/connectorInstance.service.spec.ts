@@ -4080,8 +4080,13 @@ describe('CONNSAVE-SSRF: save-time SSRF guard removed', () => {
 // 'cloudId', 'accountKey' are intentionally NOT matched (they are OAuth org IDs or
 // secret keys, not host-bearing fields). `myDomainUrl` added 2026-07-12: Salesforce
 // SOAP->OAuth cutover renamed the field (loginUrl retired, kept in the list above
-// as inert history — nothing registers it anymore).
-const URL_HOST_FIELD_RE = /^(url|host|baseUrl|serverUrl|instanceUrl|endpoint|domain|storeUrl|queueUrl|subdomain|realmHostname|accountName|apiHost|dataverseUrl|loginUrl|myDomainUrl|accountUrl|siteUrl|tokenUrl|instanceName|instance|site)$/i;
+// as inert history — nothing registers it anymore). `server` / `brokers` /
+// `connectionString` added 2026-07-25 (CONNSAVE-SSRF T9): all three are live
+// host-bearing keys (mssql.server, kafka.brokers, mongodb.connectionString) that
+// the regex did not match, so the invariant would have stayed SILENT if a new
+// vendor adopted one of those names without a dispatcher case.
+const URL_HOST_FIELD_RE =
+  /^(url|host|baseUrl|serverUrl|instanceUrl|endpoint|domain|storeUrl|queueUrl|subdomain|realmHostname|accountName|apiHost|dataverseUrl|loginUrl|myDomainUrl|accountUrl|siteUrl|tokenUrl|instanceName|instance|site|server|brokers|connectionString)$/i;
 
 /**
  * Vendors with a URL/host-bearing credential field that have a case in
@@ -4199,9 +4204,15 @@ describe('SSRF coverage invariant — every URL/host-field vendor must be dispat
     for (const [vendor, registration] of registry.entries()) {
       const { schema } = registration;
       for (const field of schema.fields) {
-        // Skip vault/secret fields — they don't reach the dispatcher (they
-        // never land in metadata / credsJson passed to the guard).
-        if (field.type === 'password' || field.type === 'file' || field.type === 'pem') {
+        // Skip only opaque blob fields — a file upload or a PEM cert cannot BE a
+        // hostname, so the dispatcher has nothing to guard. `password` is NOT
+        // skipped (CONNSAVE-SSRF T9): the egress dispatch in
+        // resolveCredentialsEnvelope hands the guard the VAULT payload merged with
+        // metadata, so a secret-typed host field does reach it. mongodb's
+        // `connectionString` is exactly that — password-typed, vault-resident, and
+        // cased in the dispatcher — and skipping password types would leave the
+        // `connectionString` alternative in the regex above permanently inert.
+        if (field.type === 'file' || field.type === 'pem') {
           continue;
         }
         if (!URL_HOST_FIELD_RE.test(field.key)) continue;
