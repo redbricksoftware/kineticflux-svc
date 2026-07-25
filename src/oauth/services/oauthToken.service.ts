@@ -3,6 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { JwtService } from '@nestjs/jwt';
 import { IsNull, MoreThan, Repository } from 'typeorm';
+import type { EntityManager } from 'typeorm';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { InvalidGrantError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { OAuthRefreshToken } from '@kineticflux/shared-dto/oauth/oauthRefreshToken.entity';
@@ -100,10 +101,16 @@ export class OAuthTokenService {
    * persists only its sha256 (30d expiry). `rotatedFromSha256` links a
    * successor back to the token it replaced, forming the audit chain that
    * `rotateRefreshToken` uses for reuse detection.
+   *
+   * `manager` lets a caller persist the row on an EntityManager other than the
+   * default repo — `rotateRefreshToken` passes its transactional manager so the
+   * consume(UPDATE)+mint(INSERT) commit or roll back together (a crash between
+   * them must NOT leave a successor-less tombstone; see there).
    */
-  async mintRefreshToken(p: { clientId: string; userId: string; organizationId: string; mcpServerId: string; scopes: string[]; resource: string; rotatedFromSha256?: string }): Promise<string> {
+  async mintRefreshToken(p: { clientId: string; userId: string; organizationId: string; mcpServerId: string; scopes: string[]; resource: string; rotatedFromSha256?: string }, manager?: EntityManager): Promise<string> {
     const raw = randomBytes(32).toString('base64url');
-    await this.refresh.save({
+    const repo = manager ? manager.getRepository(OAuthRefreshToken) : this.refresh;
+    await repo.save({
       tokenSha256: sha256Hex(raw),
       clientId: p.clientId,
       userId: p.userId,
@@ -139,23 +146,28 @@ export class OAuthTokenService {
    * Single-use SOFT-consume CAS rotation with multi-generation
    * refresh-token-reuse detection (spec C §7, SVC-SEC-112).
    *
-   * 1. Atomically consume the presented token: `UPDATE … SET consumedAt = now()
-   *    WHERE tokenSha256 AND clientId AND consumedAt IS NULL AND expiresAt >
-   *    now() RETURNING *`. The `consumedAt IS NULL` predicate is the single-use
-   *    guard — a concurrent double-spend row-locks and re-evaluates it, so at
-   *    most one caller wins; the loser matches zero rows. The row is NOT
-   *    deleted: it is retained as a tombstone (its `expiresAt` unchanged, so the
-   *    daily GC still prunes it at 30d).
-   * 2. One row consumed → mint a successor linked via `rotatedFromSha256` and
+   * 1. Atomically consume the presented token AND mint its successor in ONE
+   *    transaction: `UPDATE … SET consumedAt = now() WHERE tokenSha256 AND
+   *    clientId AND consumedAt IS NULL AND expiresAt > now() RETURNING *`, then
+   *    the successor `INSERT`. The `consumedAt IS NULL` predicate is the
+   *    single-use guard — a concurrent double-spend row-locks (inside the txn)
+   *    and re-evaluates it, so at most one caller wins; the loser matches zero
+   *    rows. Wrapping consume+mint together means a crash/error between them
+   *    ROLLS BACK the consume, so we never leave a successor-less tombstone that
+   *    a client's innocent retry would misread as reuse (false family revocation
+   *    + false audit). The consumed row is NOT deleted: it is retained as a
+   *    tombstone (its `expiresAt` unchanged, so the daily GC still prunes it at 30d).
+   * 2. One row consumed → the successor is minted via `rotatedFromSha256` and we
    *    return `{ row: <the consumed row>, newRaw }` (the caller re-checks
    *    tokenVersion / consent liveness off the consumed row before issuing a
    *    new access token).
-   * 3. Zero rows consumed → REUSE CHECK: look the row up by its (uniquely
-   *    indexed) `tokenSha256`, ignoring `consumedAt`/`expiresAt` so a tombstone
-   *    still matches. If it exists AND is already consumed (`consumedAt != null`)
-   *    the presented token was rotated at SOME earlier generation — a replay of
-   *    a spent token, detectable no matter how many rotations ago it happened.
-   *    Treat it as a stolen-token signal: revoke the WHOLE chain for that
+   * 3. Zero rows consumed → REUSE CHECK (outside the txn — nothing was
+   *    consumed): look the row up by its (uniquely indexed) `tokenSha256`,
+   *    ignoring `consumedAt`/`expiresAt` so a tombstone still matches. If it
+   *    exists AND is already consumed (`consumedAt != null`) the presented token
+   *    was rotated at SOME earlier generation — a replay of a spent token,
+   *    detectable no matter how many rotations ago it happened. Treat it as a
+   *    stolen-token signal: revoke the WHOLE chain for that
    *    (clientId,userId,mcpServerId) tuple (tombstones included), emit
    *    `oauth.refresh.reuse_detected` (IDs only — never token material), and
    *    throw `InvalidGrantError`.
@@ -165,28 +177,37 @@ export class OAuthTokenService {
   async rotateRefreshToken(raw: string, clientId: string): Promise<{ row: OAuthRefreshToken; newRaw: string }> {
     const sha = sha256Hex(raw);
 
-    const consumed = await this.refresh
-      .createQueryBuilder()
-      .update(OAuthRefreshToken)
-      .set({ consumedAt: () => 'now()' })
-      .where('"tokenSha256" = :sha AND "clientId" = :clientId AND "consumedAt" IS NULL AND "expiresAt" > now()', { sha, clientId })
-      .returning('*')
-      .execute();
+    // Consume + mint atomically: if the successor mint fails after the consume
+    // UPDATE, the whole transaction rolls back (no successor-less tombstone).
+    const rotated = await this.refresh.manager.transaction(async (manager): Promise<{ row: OAuthRefreshToken; newRaw: string } | null> => {
+      const consumed = await manager
+        .createQueryBuilder()
+        .update(OAuthRefreshToken)
+        .set({ consumedAt: () => 'now()' })
+        .where('"tokenSha256" = :sha AND "clientId" = :clientId AND "consumedAt" IS NULL AND "expiresAt" > now()', { sha, clientId })
+        .returning('*')
+        .execute();
 
-    const consumedRows = (consumed.raw as OAuthRefreshToken[] | undefined) ?? [];
-    if (consumedRows.length === 1) {
+      const consumedRows = (consumed.raw as OAuthRefreshToken[] | undefined) ?? [];
+      if (consumedRows.length !== 1) return null; // no row consumed → reuse-detect OUTSIDE the txn
+
       const row = consumedRows[0];
-      const newRaw = await this.mintRefreshToken({
-        clientId: row.clientId,
-        userId: row.userId,
-        organizationId: row.organizationId,
-        mcpServerId: row.mcpServerId,
-        scopes: row.scopes,
-        resource: row.resource,
-        rotatedFromSha256: sha,
-      });
+      const newRaw = await this.mintRefreshToken(
+        {
+          clientId: row.clientId,
+          userId: row.userId,
+          organizationId: row.organizationId,
+          mcpServerId: row.mcpServerId,
+          scopes: row.scopes,
+          resource: row.resource,
+          rotatedFromSha256: sha,
+        },
+        manager,
+      );
       return { row, newRaw };
-    }
+    });
+
+    if (rotated) return rotated;
 
     const existing = await this.refresh.findOne({ where: { tokenSha256: sha, clientId } });
     if (existing && existing.consumedAt !== null) {

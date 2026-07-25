@@ -112,6 +112,26 @@ describe('OAuthTokenService.rotateRefreshToken — real-Postgres single-use CAS 
     // only the deterministic single-use guarantee, not the post-revocation state.
   });
 
+  it('crash between consume and mint ROLLS BACK the consume (one transaction) — no successor-less tombstone, token stays usable, no false reuse alarm', async () => {
+    const raw = await seedLiveToken();
+
+    // Simulate a crash/error AFTER the consume UPDATE but during the successor
+    // mint, inside the rotation transaction.
+    const mintSpy = jest.spyOn(service, 'mintRefreshToken').mockRejectedValueOnce(new Error('boom during mint'));
+    await expect(service.rotateRefreshToken(raw, CLIENT)).rejects.toThrow('boom during mint');
+    mintSpy.mockRestore();
+
+    // The transaction rolled the consume back: still exactly one row, still
+    // un-consumed (consumedAt NULL) — NOT a successor-less tombstone.
+    const [{ n, consumed }] = await ds.query<Array<{ n: number; consumed: number }>>(`SELECT count(*)::int AS n, count("consumedAt")::int AS consumed FROM "oauth_refresh_tokens"`);
+    expect(n).toBe(1); // no successor was inserted
+    expect(consumed).toBe(0); // consumedAt is back to NULL
+    expect(audit.record).not.toHaveBeenCalled(); // no false reuse/revocation
+
+    // The client's innocent retry succeeds — the token was never actually spent.
+    await expect(service.rotateRefreshToken(raw, CLIENT)).resolves.toHaveProperty('newRaw');
+  });
+
   it('multi-generation reuse is detected against real Postgres: replaying a token rotated two generations ago is rejected and revokes the live chain (SVC-SEC-112)', async () => {
     const raw1 = await seedLiveToken();
     const { newRaw: raw2 } = await service.rotateRefreshToken(raw1, CLIENT); // generation 1

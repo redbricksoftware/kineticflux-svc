@@ -20,20 +20,60 @@ import { OAuthTokenInvalidError, type McpOAuthClaims } from '../oauth.types.js';
  * same raw matches zero rows (its consumedAt is no longer NULL). Keyed by
  * `tokenSha256`; the tombstone reuse-lookup and the tuple revocation iterate the
  * store. A freshly saved row defaults consumedAt to null, mirroring the DB column.
+ *
+ * `rotateRefreshToken` runs the consume+mint inside `this.refresh.manager
+ * .transaction(cb)`, doing the UPDATE via `manager.createQueryBuilder()` and the
+ * mint via `manager.getRepository(...).save()`. The fake's `manager` runs the
+ * callback against a manager-like object that shares the same store + save/CAS
+ * helpers (the map store is not transactional, so rollback-on-throw is proven in
+ * the real-Postgres int-spec, not here).
  */
 function makeRefreshRepoMock(store: Map<string, OAuthRefreshToken>) {
+  const save = jest.fn((row: Partial<OAuthRefreshToken>) => {
+    const saved = {
+      ...row,
+      refreshTokenId: row.refreshTokenId ?? randomUUID(),
+      createdAt: row.createdAt ?? new Date(),
+      rotatedFromSha256: row.rotatedFromSha256 ?? null,
+      consumedAt: row.consumedAt ?? null,
+    } as OAuthRefreshToken;
+    store.set(saved.tokenSha256, saved);
+    return Promise.resolve(saved);
+  });
+
+  // Models `.createQueryBuilder().update(Entity).set({consumedAt:()=>'now()'})
+  // .where(sql,{sha,clientId}).returning('*').execute()`. Atomic single-use
+  // soft-consume: stamps consumedAt on the matching un-consumed, unexpired row,
+  // RETAINS it in the store as a tombstone, and returns it in `.raw`.
+  const createQueryBuilder = () => {
+    let params: { sha?: string; clientId?: string } = {};
+    const qb = {
+      update: () => qb,
+      set: () => qb,
+      where: (_sql: string, p: { sha: string; clientId: string }) => {
+        params = p;
+        return qb;
+      },
+      returning: () => qb,
+      execute: () => {
+        const matches: OAuthRefreshToken[] = [];
+        for (const row of store.values()) {
+          if (row.tokenSha256 === params.sha && row.clientId === params.clientId && row.consumedAt === null && row.expiresAt.getTime() > Date.now()) {
+            row.consumedAt = new Date(); // stamp the tombstone; row stays in the store
+            matches.push(row);
+          }
+        }
+        return Promise.resolve({ raw: matches, affected: matches.length });
+      },
+    };
+    return qb;
+  };
+
+  // The transactional manager the consume+mint run against: same store/helpers.
+  const managerLike = { createQueryBuilder: jest.fn(createQueryBuilder), getRepository: jest.fn(() => ({ save })) };
+
   return {
-    save: jest.fn((row: Partial<OAuthRefreshToken>) => {
-      const saved = {
-        ...row,
-        refreshTokenId: row.refreshTokenId ?? randomUUID(),
-        createdAt: row.createdAt ?? new Date(),
-        rotatedFromSha256: row.rotatedFromSha256 ?? null,
-        consumedAt: row.consumedAt ?? null,
-      } as OAuthRefreshToken;
-      store.set(saved.tokenSha256, saved);
-      return Promise.resolve(saved);
-    }),
+    save,
     // Models both the non-consuming peek (`{ tokenSha256, clientId, consumedAt:
     // IsNull(), expiresAt: MoreThan(now) }`) and the tombstone reuse-lookup
     // (`{ tokenSha256, clientId }` — no consumedAt/expiresAt filter, so a
@@ -66,33 +106,9 @@ function makeRefreshRepoMock(store: Map<string, OAuthRefreshToken>) {
       }
       return Promise.resolve({ affected, raw: [] });
     }),
-    // Models `.createQueryBuilder().update(Entity).set({consumedAt:()=>'now()'})
-    // .where(sql,{sha,clientId}).returning('*').execute()`. Atomic single-use
-    // soft-consume: stamps consumedAt on the matching un-consumed, unexpired row,
-    // RETAINS it in the store as a tombstone, and returns it in `.raw`.
-    createQueryBuilder: jest.fn(() => {
-      let params: { sha?: string; clientId?: string } = {};
-      const qb = {
-        update: () => qb,
-        set: () => qb,
-        where: (_sql: string, p: { sha: string; clientId: string }) => {
-          params = p;
-          return qb;
-        },
-        returning: () => qb,
-        execute: () => {
-          const matches: OAuthRefreshToken[] = [];
-          for (const row of store.values()) {
-            if (row.tokenSha256 === params.sha && row.clientId === params.clientId && row.consumedAt === null && row.expiresAt.getTime() > Date.now()) {
-              row.consumedAt = new Date(); // stamp the tombstone; row stays in the store
-              matches.push(row);
-            }
-          }
-          return Promise.resolve({ raw: matches, affected: matches.length });
-        },
-      };
-      return qb;
-    }),
+    createQueryBuilder: jest.fn(createQueryBuilder),
+    // rotateRefreshToken wraps consume+mint in `manager.transaction(cb)`.
+    manager: { transaction: jest.fn((cb: (m: typeof managerLike) => Promise<unknown>) => cb(managerLike)) },
   };
 }
 
