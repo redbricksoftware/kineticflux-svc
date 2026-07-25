@@ -150,6 +150,26 @@ export class CredentialSsrfGuardService {
     // Gated here as well as in each delegate so the format-validation throws in
     // this switch (onelogin / workable subdomain shapes) also relax in dev.
     if (!isDeployedEnv()) return;
+    // CONNSAVE-SSRF invariant: every case below MUST read exactly ONE key off
+    // credsJson — including the constructed-host cases (subdomain/domain/instance/
+    // site/accountName), each of which reads a single field before building the
+    // host string. This holds for all ~46 cases today.
+    //
+    // Why it matters: guardEgress's both-orderings dispatch
+    // (connectorInstanceInternal.service.ts) guards a vendor twice — once as
+    // {...metadata,...parsed}, once as {...parsed,...metadata} — and relies on
+    // that being a COMPLETE check. With one key per case, the two orderings
+    // between them cover every value that key can hold across the two views, so
+    // one of the two dispatches always sees whatever value the materialiser
+    // actually reads. A case reading TWO keys breaks this: a materialiser could
+    // read metadata[a] mixed with parsed[b], a combination NEITHER ordering
+    // dispatches, silently reopening the mixed-view bypass (the class T9 proved
+    // live-exploitable).
+    //
+    // If a future vendor genuinely needs two fields, do NOT add a second key to
+    // its case here without also either (a) having guardEgress dispatch that
+    // vendor on both views explicitly, or (b) making every materialiser for it
+    // read one canonical view and dropping the second dispatch.
     switch (vendor) {
       case 'elasticsearch':
         await this.enforceUrlSsrfGuard(credsJson.baseUrl, 'baseUrl', 'Elasticsearch');

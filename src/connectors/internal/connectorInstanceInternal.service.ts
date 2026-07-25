@@ -148,6 +148,10 @@ export class ConnectorInstanceInternalService {
    * while the host it DOES dial goes unchecked. The second dispatch is skipped
    * when the two orderings are identical — i.e. no key collides with a differing
    * value — so the universal disjoint-keys case costs no extra DNS resolution.
+   *
+   * This completeness argument holds only because every case in
+   * `credentialSsrfGuard.service.ts`'s `enforceSchemaRegisteredUrlSsrfGuard`
+   * switch reads exactly one credsJson key — see the invariant comment there.
    */
   private async guardEgress(vendor: string | undefined, metadata: Record<string, unknown>, parsed?: Record<string, unknown>): Promise<void> {
     const vendorKey = vendor ?? '';
