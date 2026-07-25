@@ -12,12 +12,14 @@ import { OauthAuditService } from './oauthAudit.service.js';
 import { OAuthTokenInvalidError, type McpOAuthClaims } from '../oauth.types.js';
 
 /**
- * Map-backed fake for the refresh-token repository. Unlike a naive
- * findOne+delete stub, this models the ATOMIC "DELETE … WHERE tokenSha256 …
- * RETURNING *" contract that reuse detection depends on: the first rotation
- * of a raw token consumes (removes) the row and returns it; a SECOND rotation
- * of the same raw sees zero rows. Keyed by `tokenSha256` (its unique consume
- * key); the tuple / rotatedFromSha256 lookups iterate the store.
+ * Map-backed fake for the refresh-token repository. Models the ATOMIC SOFT-consume
+ * "UPDATE … SET consumedAt = now() WHERE tokenSha256 AND consumedAt IS NULL AND
+ * expiresAt > now() RETURNING *" contract that multi-generation reuse detection
+ * depends on (SVC-SEC-112): the first rotation of a raw token STAMPS consumedAt
+ * and returns the row but RETAINS it as a tombstone; a later rotation of the
+ * same raw matches zero rows (its consumedAt is no longer NULL). Keyed by
+ * `tokenSha256`; the tombstone reuse-lookup and the tuple revocation iterate the
+ * store. A freshly saved row defaults consumedAt to null, mirroring the DB column.
  */
 function makeRefreshRepoMock(store: Map<string, OAuthRefreshToken>) {
   return {
@@ -27,32 +29,33 @@ function makeRefreshRepoMock(store: Map<string, OAuthRefreshToken>) {
         refreshTokenId: row.refreshTokenId ?? randomUUID(),
         createdAt: row.createdAt ?? new Date(),
         rotatedFromSha256: row.rotatedFromSha256 ?? null,
+        consumedAt: row.consumedAt ?? null,
       } as OAuthRefreshToken;
       store.set(saved.tokenSha256, saved);
       return Promise.resolve(saved);
     }),
-    // Models both the reuse-detection lookup (`{ rotatedFromSha256 }`) and the
-    // non-consuming peek (`{ tokenSha256, clientId, expiresAt: MoreThan(now) }`).
-    // For the peek, honors clientId AND the MoreThan(now) FindOperator so
-    // wrong-client / expired rows resolve to null.
-    findOne: jest.fn(({ where }: { where: Partial<OAuthRefreshToken> & { expiresAt?: unknown } }) => {
+    // Models both the non-consuming peek (`{ tokenSha256, clientId, consumedAt:
+    // IsNull(), expiresAt: MoreThan(now) }`) and the tombstone reuse-lookup
+    // (`{ tokenSha256, clientId }` — no consumedAt/expiresAt filter, so a
+    // consumed tombstone still matches). Honors clientId, the IsNull() consumedAt
+    // operator, and the MoreThan(now) expiresAt operator.
+    findOne: jest.fn(({ where }: { where: Partial<OAuthRefreshToken> & { expiresAt?: unknown; consumedAt?: unknown } }) => {
       for (const row of store.values()) {
-        if (where.rotatedFromSha256 !== undefined && row.rotatedFromSha256 === where.rotatedFromSha256) return Promise.resolve(row);
-        if (where.tokenSha256 !== undefined) {
-          if (row.tokenSha256 !== where.tokenSha256) continue;
-          if (where.clientId !== undefined && row.clientId !== where.clientId) continue;
-          if (where.expiresAt !== undefined) {
-            // TypeORM MoreThan(date) → a FindOperator exposing `.value`; the row's
-            // expiry must be strictly after that bound.
-            const bound = (where.expiresAt as { value?: Date }).value ?? where.expiresAt;
-            if (!(row.expiresAt.getTime() > new Date(bound).getTime())) continue;
-          }
-          return Promise.resolve(row);
+        if (where.tokenSha256 === undefined || row.tokenSha256 !== where.tokenSha256) continue;
+        if (where.clientId !== undefined && row.clientId !== where.clientId) continue;
+        // consumedAt: IsNull() → row must be un-consumed (live).
+        if (where.consumedAt !== undefined && row.consumedAt !== null) continue;
+        if (where.expiresAt !== undefined) {
+          // TypeORM MoreThan(date) → a FindOperator exposing `.value`; the row's
+          // expiry must be strictly after that bound.
+          const bound = (where.expiresAt as { value?: Date }).value ?? where.expiresAt;
+          if (!(row.expiresAt.getTime() > new Date(bound).getTime())) continue;
         }
+        return Promise.resolve(row);
       }
       return Promise.resolve(null);
     }),
-    // Chain-revocation delete by (clientId,userId,mcpServerId) tuple.
+    // Chain-revocation delete by (clientId,userId,mcpServerId) tuple — tombstones included.
     delete: jest.fn((criteria: { clientId: string; userId: string; mcpServerId: string }) => {
       let affected = 0;
       for (const [key, row] of [...store.entries()]) {
@@ -63,13 +66,15 @@ function makeRefreshRepoMock(store: Map<string, OAuthRefreshToken>) {
       }
       return Promise.resolve({ affected, raw: [] });
     }),
-    // Models `.createQueryBuilder().delete().from().where(sql,{sha,clientId}).returning('*').execute()`.
-    // Atomic single-use consume: removes the matching unexpired row and returns it in `.raw`.
+    // Models `.createQueryBuilder().update(Entity).set({consumedAt:()=>'now()'})
+    // .where(sql,{sha,clientId}).returning('*').execute()`. Atomic single-use
+    // soft-consume: stamps consumedAt on the matching un-consumed, unexpired row,
+    // RETAINS it in the store as a tombstone, and returns it in `.raw`.
     createQueryBuilder: jest.fn(() => {
       let params: { sha?: string; clientId?: string } = {};
       const qb = {
-        delete: () => qb,
-        from: () => qb,
+        update: () => qb,
+        set: () => qb,
         where: (_sql: string, p: { sha: string; clientId: string }) => {
           params = p;
           return qb;
@@ -77,10 +82,10 @@ function makeRefreshRepoMock(store: Map<string, OAuthRefreshToken>) {
         returning: () => qb,
         execute: () => {
           const matches: OAuthRefreshToken[] = [];
-          for (const [key, row] of [...store.entries()]) {
-            if (row.tokenSha256 === params.sha && row.clientId === params.clientId && row.expiresAt.getTime() > Date.now()) {
+          for (const row of store.values()) {
+            if (row.tokenSha256 === params.sha && row.clientId === params.clientId && row.consumedAt === null && row.expiresAt.getTime() > Date.now()) {
+              row.consumedAt = new Date(); // stamp the tombstone; row stays in the store
               matches.push(row);
-              store.delete(key);
             }
           }
           return Promise.resolve({ raw: matches, affected: matches.length });
@@ -327,6 +332,33 @@ describe('OAuthTokenService', () => {
       // The event payload must NEVER carry token material.
       const payload = audit.record.mock.calls[0][1];
       expect(Object.keys(payload).sort()).toEqual(['clientId', 'mcpServerId', 'organizationId', 'userId']);
+    });
+
+    it('SVC-SEC-112: reuse is detected across MULTIPLE generations — replaying a token rotated twice ago still revokes the live chain', async () => {
+      const raw1 = await mint();
+      const { newRaw: raw2 } = await service.rotateRefreshToken(raw1, CLIENT_ID); // generation 1
+      const { newRaw: raw3 } = await service.rotateRefreshToken(raw2, CLIENT_ID); // generation 2 — raw3 is now the LIVE token
+
+      // Attacker replays raw1, TWO generations back. Under the old delete-based
+      // rotation raw1's row was gone and this was an undetectable plain miss; the
+      // retained tombstone makes it a detected reuse.
+      await expect(service.rotateRefreshToken(raw1, CLIENT_ID)).rejects.toBeInstanceOf(InvalidGrantError);
+      expect(audit.record).toHaveBeenCalledWith('oauth.refresh.reuse_detected', expect.objectContaining({ clientId: CLIENT_ID, userId: USER_ID, mcpServerId: SERVER_ID }));
+
+      // The whole chain — including the currently-LIVE raw3 — is revoked, cutting off the attacker.
+      const remaining = [...store.values()].filter((r) => r.clientId === CLIENT_ID && r.userId === USER_ID && r.mcpServerId === SERVER_ID);
+      expect(remaining).toHaveLength(0);
+      await expect(service.rotateRefreshToken(raw3, CLIENT_ID)).rejects.toBeInstanceOf(InvalidGrantError);
+    });
+
+    it('a rotated (consumed) token is retained as a tombstone but is no longer peekable as live', async () => {
+      const raw1 = await mint();
+      await service.rotateRefreshToken(raw1, CLIENT_ID);
+
+      // The tombstone stays in the store (needed for multi-gen detection)...
+      expect([...store.values()].some((r) => r.consumedAt !== null)).toBe(true);
+      // ...but peekRefreshRow (consumedAt IS NULL filter) must not treat it as live.
+      expect(await service.peekRefreshRow(raw1, CLIENT_ID)).toBeNull();
     });
 
     it('plain miss (unknown raw) → InvalidGrantError, no reuse event', async () => {

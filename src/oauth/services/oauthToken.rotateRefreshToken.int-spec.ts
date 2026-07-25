@@ -1,0 +1,139 @@
+import { config as loadEnv } from 'dotenv';
+loadEnv();
+
+import { DataSource } from 'typeorm';
+import { JwtService } from '@nestjs/jwt';
+import { InvalidGrantError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import { OAuthRefreshToken } from '@kineticflux/shared-dto/oauth/oauthRefreshToken.entity';
+import { ENTITIES } from '../../entities.js';
+import { OAuthTokenService } from './oauthToken.service.js';
+import type { OauthAuditService } from './oauthAudit.service.js';
+
+/**
+ * SVC-SEC-112 — real-Postgres proof of the soft-consume rotation CAS.
+ *
+ * WHY REAL POSTGRES: the single-use guarantee is a DB row-lock property. Two
+ * concurrent `UPDATE … SET consumedAt = now() WHERE consumedAt IS NULL …`
+ * statements against the SAME row serialize on the row lock — the second
+ * re-evaluates `consumedAt IS NULL` (now false) and matches zero rows. A mocked
+ * repo cannot exercise that; only Postgres can prove exactly one caller wins.
+ *
+ * Isolation: a throwaway database created/dropped per run, with an FK-free copy
+ * of the `oauth_refresh_tokens` DDL (baseline + the new `consumedAt` column).
+ * The FK REFERENCES to users/oauth_clients/mcp_servers are irrelevant to the CAS
+ * atomicity under test, so we omit them rather than stand up three parent tables.
+ *
+ * Int tier (`npm run test:int`) — real local Postgres.
+ */
+describe('OAuthTokenService.rotateRefreshToken — real-Postgres single-use CAS (SVC-SEC-112)', () => {
+  const DB = 'kf_svc_oauth_rotate_int';
+  const conn = {
+    type: 'postgres' as const,
+    host: process.env.DB_HOST ?? 'localhost',
+    port: Number(process.env.DB_PORT ?? 5432),
+    username: process.env.DB_USER ?? 'postgres',
+    password: process.env.DB_PASSWORD ?? 'postgres',
+  };
+
+  let admin: DataSource; // maintenance connection, used only to create/drop the throwaway DB
+  let ds: DataSource; // the throwaway DB the service talks to
+  let service: OAuthTokenService;
+  let audit: { record: jest.Mock<void, [string, Record<string, unknown>]> };
+
+  const CLIENT = 'client_int';
+  const USER = '11111111-1111-1111-1111-111111111111';
+  const ORG = '22222222-2222-2222-2222-222222222222';
+  const SERVER = '33333333-3333-3333-3333-333333333333';
+  const RESOURCE = 'https://api.example.test/organizations/x/mcp/y';
+
+  const seedLiveToken = (): Promise<string> => service.mintRefreshToken({ clientId: CLIENT, userId: USER, organizationId: ORG, mcpServerId: SERVER, scopes: ['mcp'], resource: RESOURCE });
+
+  beforeAll(async () => {
+    admin = new DataSource({ ...conn, database: 'postgres' });
+    await admin.initialize();
+    await admin.query(`DROP DATABASE IF EXISTS ${DB}`);
+    await admin.query(`CREATE DATABASE ${DB}`);
+
+    // Register the full entity set so TypeORM can build OAuthRefreshToken's
+    // ManyToOne relation metadata (client/user/mcpServer). synchronize:false, so
+    // NO tables are auto-created — we create only the one table the service touches.
+    ds = new DataSource({ ...conn, database: DB, entities: ENTITIES, synchronize: false, extra: { max: 5 } });
+    await ds.initialize();
+    await ds.query(`CREATE TABLE "oauth_refresh_tokens" (
+      "refreshTokenId" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      "tokenSha256" varchar(64) NOT NULL,
+      "clientId" varchar(80) NOT NULL,
+      "userId" uuid NOT NULL,
+      "organizationId" uuid NOT NULL,
+      "mcpServerId" uuid NOT NULL,
+      "scopes" jsonb NOT NULL,
+      "resource" text NOT NULL,
+      "expiresAt" timestamptz NOT NULL,
+      "rotatedFromSha256" varchar(64),
+      "consumedAt" timestamptz,
+      "createdAt" timestamptz NOT NULL DEFAULT now()
+    )`);
+    await ds.query(`CREATE UNIQUE INDEX "uq_ort_sha" ON "oauth_refresh_tokens" ("tokenSha256")`);
+
+    audit = { record: jest.fn<void, [string, Record<string, unknown>]>() };
+    service = new OAuthTokenService(new JwtService({}), ds.getRepository(OAuthRefreshToken), audit as unknown as OauthAuditService);
+  });
+
+  afterAll(async () => {
+    if (ds?.isInitialized) await ds.destroy();
+    if (admin?.isInitialized) {
+      await admin.query(`DROP DATABASE IF EXISTS ${DB}`);
+      await admin.destroy();
+    }
+  });
+
+  beforeEach(async () => {
+    audit.record.mockClear();
+    await ds.query(`TRUNCATE "oauth_refresh_tokens"`);
+  });
+
+  it('two parallel consumes of the same token: EXACTLY ONE wins, the other is rejected with InvalidGrantError (single-use CAS)', async () => {
+    const raw = await seedLiveToken();
+
+    // Both fire the soft-consume CAS against the same row. Postgres serializes on
+    // the row lock; the `consumedAt IS NULL` guard lets only the first win.
+    const results = await Promise.allSettled([service.rotateRefreshToken(raw, CLIENT), service.rotateRefreshToken(raw, CLIENT)]);
+
+    const fulfilled = results.filter((r): r is PromiseFulfilledResult<{ row: OAuthRefreshToken; newRaw: string }> => r.status === 'fulfilled');
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0].reason).toBeInstanceOf(InvalidGrantError);
+    expect(fulfilled[0].value.newRaw).not.toBe(raw);
+    // NOTE: the losing racer trips reuse-detection + family revocation — the
+    // documented, accepted T6 concurrent-double-submit residual (see
+    // kfOAuthServerProvider.exchangeRefreshToken). The peek-before-consume in the
+    // provider mitigates it for the normal client retry path; this test asserts
+    // only the deterministic single-use guarantee, not the post-revocation state.
+  });
+
+  it('multi-generation reuse is detected against real Postgres: replaying a token rotated two generations ago is rejected and revokes the live chain (SVC-SEC-112)', async () => {
+    const raw1 = await seedLiveToken();
+    const { newRaw: raw2 } = await service.rotateRefreshToken(raw1, CLIENT); // generation 1
+    const { newRaw: raw3 } = await service.rotateRefreshToken(raw2, CLIENT); // generation 2 — raw3 is the live token
+
+    // With the pre-fix hard-DELETE, raw1's row was gone and this replay was an
+    // undetectable plain miss. The retained tombstone makes it a detected reuse.
+    await expect(service.rotateRefreshToken(raw1, CLIENT)).rejects.toBeInstanceOf(InvalidGrantError);
+    expect(audit.record).toHaveBeenCalledWith('oauth.refresh.reuse_detected', expect.objectContaining({ clientId: CLIENT, organizationId: ORG, mcpServerId: SERVER }));
+
+    // The whole chain — including the currently-live raw3 — is revoked.
+    await expect(service.rotateRefreshToken(raw3, CLIENT)).rejects.toBeInstanceOf(InvalidGrantError);
+    const [{ n }] = await ds.query<Array<{ n: string }>>(`SELECT count(*)::text AS n FROM "oauth_refresh_tokens"`);
+    expect(n).toBe('0');
+  });
+
+  it('a naturally-expired (never-consumed) token is a plain miss, NOT a false reuse alarm', async () => {
+    const raw = await seedLiveToken();
+    // Backdate its expiry so the CAS `expiresAt > now()` guard excludes it while consumedAt stays NULL.
+    await ds.query(`UPDATE "oauth_refresh_tokens" SET "expiresAt" = now() - interval '1 second'`);
+
+    await expect(service.rotateRefreshToken(raw, CLIENT)).rejects.toBeInstanceOf(InvalidGrantError);
+    expect(audit.record).not.toHaveBeenCalled();
+  });
+});

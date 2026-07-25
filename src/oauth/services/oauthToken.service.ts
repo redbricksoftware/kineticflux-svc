@@ -2,7 +2,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { JwtService } from '@nestjs/jwt';
-import { MoreThan, Repository } from 'typeorm';
+import { IsNull, MoreThan, Repository } from 'typeorm';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { InvalidGrantError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { OAuthRefreshToken } from '@kineticflux/shared-dto/oauth/oauthRefreshToken.entity';
@@ -25,9 +25,12 @@ const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30d (spec C §7)
  *   the 1h lifetime bounds exposure; resource-time checks (Task 11 guard)
  *   handle password-change / client-disable revocation.
  * - **Refresh tokens** are opaque random strings; only their sha256 is
- *   stored. Rotation is single-use via an atomic `DELETE … RETURNING` CAS, so
- *   a replay of an already-rotated token is detectable — and treated as a
- *   stolen-token signal that revokes the entire (client,user,server) chain.
+ *   stored. Rotation is single-use via an atomic SOFT-consume CAS (`UPDATE …
+ *   SET consumedAt = now() WHERE consumedAt IS NULL … RETURNING`), and the
+ *   consumed row is RETAINED as a tombstone until its natural expiry. A replay
+ *   of an already-rotated token is therefore detectable at ANY generation (not
+ *   just the last one) — and treated as a stolen-token signal that revokes the
+ *   entire (client,user,server) chain (SVC-SEC-112).
  *
  * Audience/server/user-existence checks are intentionally NOT done here — the
  * resource-side guard (Task 11) owns them. `verifyAccessToken` validates only
@@ -129,36 +132,50 @@ export class OAuthTokenService {
    * client auth path.
    */
   async peekRefreshRow(raw: string, clientId: string): Promise<OAuthRefreshToken | null> {
-    return this.refresh.findOne({ where: { tokenSha256: sha256Hex(raw), clientId, expiresAt: MoreThan(new Date()) } });
+    return this.refresh.findOne({ where: { tokenSha256: sha256Hex(raw), clientId, consumedAt: IsNull(), expiresAt: MoreThan(new Date()) } });
   }
 
   /**
-   * Single-use CAS rotation with refresh-token-reuse detection (spec C §7).
+   * Single-use SOFT-consume CAS rotation with multi-generation
+   * refresh-token-reuse detection (spec C §7, SVC-SEC-112).
    *
-   * 1. Atomically consume the presented token: `DELETE … WHERE tokenSha256
-   *    AND clientId AND expiresAt > now() RETURNING *`. A concurrent
-   *    double-spend can win at most once — the loser sees zero rows.
+   * 1. Atomically consume the presented token: `UPDATE … SET consumedAt = now()
+   *    WHERE tokenSha256 AND clientId AND consumedAt IS NULL AND expiresAt >
+   *    now() RETURNING *`. The `consumedAt IS NULL` predicate is the single-use
+   *    guard — a concurrent double-spend row-locks and re-evaluates it, so at
+   *    most one caller wins; the loser matches zero rows. The row is NOT
+   *    deleted: it is retained as a tombstone (its `expiresAt` unchanged, so the
+   *    daily GC still prunes it at 30d).
    * 2. One row consumed → mint a successor linked via `rotatedFromSha256` and
    *    return `{ row: <the consumed row>, newRaw }` (the caller re-checks
    *    tokenVersion / consent liveness off the consumed row before issuing a
    *    new access token).
-   * 3. Zero rows consumed → REUSE CHECK: if a successor exists whose
-   *    `rotatedFromSha256` equals this token's sha, the presented token was
-   *    already rotated once — a replay of a spent token. Treat it as a
-   *    stolen-token signal: revoke the WHOLE chain for that
-   *    (clientId,userId,mcpServerId) tuple, emit `oauth.refresh.reuse_detected`
-   *    (IDs only — never token material), and throw `InvalidGrantError`.
-   * 4. Zero rows and no successor → a plain miss (unknown/expired) →
-   *    `InvalidGrantError`.
+   * 3. Zero rows consumed → REUSE CHECK: look the row up by its (uniquely
+   *    indexed) `tokenSha256`, ignoring `consumedAt`/`expiresAt` so a tombstone
+   *    still matches. If it exists AND is already consumed (`consumedAt != null`)
+   *    the presented token was rotated at SOME earlier generation — a replay of
+   *    a spent token, detectable no matter how many rotations ago it happened.
+   *    Treat it as a stolen-token signal: revoke the WHOLE chain for that
+   *    (clientId,userId,mcpServerId) tuple (tombstones included), emit
+   *    `oauth.refresh.reuse_detected` (IDs only — never token material), and
+   *    throw `InvalidGrantError`.
+   * 4. Zero rows and no consumed tombstone → a plain miss (unknown, or a
+   *    still-live token that had naturally expired) → `InvalidGrantError`.
    */
   async rotateRefreshToken(raw: string, clientId: string): Promise<{ row: OAuthRefreshToken; newRaw: string }> {
     const sha = sha256Hex(raw);
 
-    const consumed = await this.refresh.createQueryBuilder().delete().from(OAuthRefreshToken).where('"tokenSha256" = :sha AND "clientId" = :clientId AND "expiresAt" > now()', { sha, clientId }).returning('*').execute();
+    const consumed = await this.refresh
+      .createQueryBuilder()
+      .update(OAuthRefreshToken)
+      .set({ consumedAt: () => 'now()' })
+      .where('"tokenSha256" = :sha AND "clientId" = :clientId AND "consumedAt" IS NULL AND "expiresAt" > now()', { sha, clientId })
+      .returning('*')
+      .execute();
 
-    const deletedRows = (consumed.raw as OAuthRefreshToken[] | undefined) ?? [];
-    if (deletedRows.length === 1) {
-      const row = deletedRows[0];
+    const consumedRows = (consumed.raw as OAuthRefreshToken[] | undefined) ?? [];
+    if (consumedRows.length === 1) {
+      const row = consumedRows[0];
       const newRaw = await this.mintRefreshToken({
         clientId: row.clientId,
         userId: row.userId,
@@ -171,18 +188,18 @@ export class OAuthTokenService {
       return { row, newRaw };
     }
 
-    const successor = await this.refresh.findOne({ where: { rotatedFromSha256: sha } });
-    if (successor) {
+    const existing = await this.refresh.findOne({ where: { tokenSha256: sha, clientId } });
+    if (existing && existing.consumedAt !== null) {
       await this.refresh.delete({
-        clientId: successor.clientId,
-        userId: successor.userId,
-        mcpServerId: successor.mcpServerId,
+        clientId: existing.clientId,
+        userId: existing.userId,
+        mcpServerId: existing.mcpServerId,
       });
       this.audit.record(OAUTH_EVENTS.REFRESH_REUSE_DETECTED, {
-        clientId: successor.clientId,
-        userId: successor.userId,
-        mcpServerId: successor.mcpServerId,
-        organizationId: successor.organizationId,
+        clientId: existing.clientId,
+        userId: existing.userId,
+        mcpServerId: existing.mcpServerId,
+        organizationId: existing.organizationId,
       });
       throw new InvalidGrantError('refresh token reuse detected');
     }

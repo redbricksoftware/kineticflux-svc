@@ -63,6 +63,7 @@ import { AddFlowRunVertexResultParkedEventSeqs1780310000000 } from './1780310000
 import { HealDuplicateVertexPayloadStubRows1780320000000 } from './1780320000000-HealDuplicateVertexPayloadStubRows.js';
 import { AddFlowAutoDiagnoseColumns1780330000000 } from './1780330000000-AddFlowAutoDiagnoseColumns.js';
 import { CreateFlowDiagnoses1780340000000 } from './1780340000000-CreateFlowDiagnoses.js';
+import { AddConsumedAtToOauthRefreshTokens1780350000000 } from './1780350000000-AddConsumedAtToOauthRefreshTokens.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -136,4 +137,5 @@ export const MIGRATIONS = [
   HealDuplicateVertexPayloadStubRows1780320000000,
   AddFlowAutoDiagnoseColumns1780330000000,
   CreateFlowDiagnoses1780340000000,
+  AddConsumedAtToOauthRefreshTokens1780350000000,
 ];
