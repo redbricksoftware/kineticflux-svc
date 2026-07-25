@@ -38,6 +38,20 @@ type InterfaceValidationError = {
 const MAX_ERROR_VALUE_LEN = 100;
 const ALLOWED_FLOW_IO_TYPES: string[] = Object.values(FlowIoTypeENUM);
 
+/**
+ * The same vocabulary as `allowed`, as PROSE (FLOWIO-TYPES review). The per-entry
+ * `value`/`allowed` keys above serve machine consumers (web renders them into the
+ * field error); this string serves the consumers that only ever see a message —
+ * a human reading the 422, and Assist, whose describeFlowPersistError rendering
+ * summarizes codes and never reaches into the entries. Without it a rejected type
+ * makes the next attempt a guess, which matters because Assist authors `__inputs`
+ * via set_field_value and plausibly emits `date` / `any` / `str`.
+ *
+ * Derived from ALLOWED_FLOW_IO_TYPES so it cannot drift from FlowIoTypeENUM. The
+ * aliases are listed literally — they live in shared-dto's normalizer, not here.
+ */
+export const FLOW_IO_TYPE_VOCABULARY_HINT = `field \`type\` must be one of ${ALLOWED_FLOW_IO_TYPES.join(', ')} (the aliases text/int/integer/float/bool/json/list are also accepted, case-insensitively)`;
+
 function componentId(node: FlowNode): string {
   const raw = (node.data as Record<string, unknown>)?.componentId;
   return typeof raw === 'string' ? raw : '';
@@ -101,7 +115,11 @@ function normalizeFields(raw: unknown, nodeId: string): FlowIoFieldDTO[] {
     }
   }
   if (errors.length) {
-    throw new UnprocessableEntityException({ message: 'Flow interface invalid', errors });
+    const hasInvalidType = errors.some((e) => e.code === 'FLOW_INTERFACE_INVALID_FIELD_TYPE');
+    throw new UnprocessableEntityException({
+      message: hasInvalidType ? `Flow interface invalid — ${FLOW_IO_TYPE_VOCABULARY_HINT}` : 'Flow interface invalid',
+      errors,
+    });
   }
   return out;
 }

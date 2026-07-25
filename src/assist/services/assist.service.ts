@@ -56,6 +56,9 @@ import { AssistCompactionService } from './assist-compaction.service.js';
 import { OrgConversationTitleService } from './org-conversation-title.service.js';
 // Message-repair passes (tool_use<->tool_result pairing) moved into AnthropicProvider.
 import type { TriggerSecretReveal } from '../../flows/services/flow.service.js';
+// Value import (not type-only): flowInterface.util is a leaf helper — node:crypto +
+// @nestjs/common + shared-dto — so this adds no cycle back into the assist module.
+import { FLOW_IO_TYPE_VOCABULARY_HINT } from '../../flows/services/flowInterface.util.js';
 
 /**
  * Normalize the optional `requiredPermissions` field on a tool definition
@@ -101,9 +104,11 @@ function isVariableNameRef(v: unknown): boolean {
  * graph validator ({ message, errors }) summarize the first few error codes so
  * the user sees WHY the draft couldn't save; otherwise a generic transient line.
  * Only codes/componentIds are surfaced — never input values or {variable} refs
- * (mirrors persistWorkingFlow's log-hygiene catch).
+ * (mirrors persistWorkingFlow's log-hygiene catch). FLOW_INTERFACE_INVALID_FIELD_TYPE
+ * additionally carries the legal type vocabulary (a static constant, no user data)
+ * so this turn's failure is self-correcting rather than a guess (FLOWIO-TYPES review).
  */
-function describeFlowPersistError(e: unknown): string {
+export function describeFlowPersistError(e: unknown): string {
   const errors = (e as { response?: { errors?: Array<{ code?: string; componentId?: string }> } })?.response?.errors;
   if (Array.isArray(errors) && errors.length > 0) {
     const summary = errors
@@ -111,7 +116,8 @@ function describeFlowPersistError(e: unknown): string {
       .map((er) => (er.componentId ? `${er.code ?? 'error'} (${er.componentId})` : (er.code ?? 'error')))
       .join(', ');
     const more = errors.length > 3 ? ` (+${errors.length - 3} more)` : '';
-    return `I couldn't save the flow — it isn't valid yet: ${summary}${more}. Your in-progress changes are kept; ask me to fix them or adjust on the canvas.`;
+    const typeHint = errors.some((er) => er.code === 'FLOW_INTERFACE_INVALID_FIELD_TYPE') ? ` To fix: ${FLOW_IO_TYPE_VOCABULARY_HINT}.` : '';
+    return `I couldn't save the flow — it isn't valid yet: ${summary}${more}.${typeHint} Your in-progress changes are kept; ask me to fix them or adjust on the canvas.`;
   }
   return "I couldn't save the flow just now (a transient error). Your latest changes may not have persisted — try again in a moment.";
 }

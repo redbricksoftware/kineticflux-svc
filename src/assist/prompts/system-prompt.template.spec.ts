@@ -344,6 +344,25 @@ describe('buildSystemPrompt — callable flows: flow_input_trigger + flow_return
     expect(p).toMatch(/generic\.flow_input_trigger.*=.*callable with a typed input\/output contract/);
     expect(p).toMatch(/generic\.manual_trigger.*=.*user-initiated ad hoc/);
   });
+
+  // FLOWIO-TYPES review: the stamp-time gate hard-422s a flow SAVE on an unknown
+  // field type, and Assist had no way to know the vocabulary — 'date'/'any'/'str'
+  // are all plausible emissions. State it in the prompt so it never guesses.
+  it('states the closed __inputs/__outputs field-type vocabulary', () => {
+    const p = buildSystemPrompt(base);
+    for (const t of ['STRING', 'NUMBER', 'BOOLEAN', 'OBJECT', 'ARRAY', 'ENUM']) expect(p).toContain(t);
+    expect(p).toMatch(/CLOSED vocabulary/);
+    expect(p).toMatch(/canonical UPPERCASE/i);
+    expect(p).toContain('FLOW_INTERFACE_INVALID_FIELD_TYPE');
+  });
+
+  it('names the tolerated aliases and the rejected look-alikes so a date/id is modeled as STRING', () => {
+    const p = buildSystemPrompt(base);
+    for (const alias of ['text', 'int', 'integer', 'float', 'bool', 'json', 'list']) expect(p).toContain(`\`${alias}\``);
+    for (const bad of ['date', 'timestamp', 'any', 'str', 'uuid']) expect(p).toContain(`\`${bad}\``);
+    expect(p).toMatch(/date\/timestamp or an id as `STRING`/);
+    expect(p).toMatch(/`ENUM` field additionally needs a non-empty `enumValues`/);
+  });
 });
 
 describe('buildSystemPrompt — persist collected config before verification side-quests; no placeholders (F3, assist-eval baseline 2026-07-16)', () => {

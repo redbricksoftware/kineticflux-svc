@@ -8,7 +8,8 @@ import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudge
 import type { Repository } from 'typeorm';
 import { FindOperator } from 'typeorm';
 import type { AssistService as AssistServiceType } from './assist.service.js';
-import { endsInterrogative } from './assist.service.js';
+import { describeFlowPersistError, endsInterrogative } from './assist.service.js';
+import { FLOW_IO_TYPE_VOCABULARY_HINT } from '../../flows/services/flowInterface.util.js';
 import type { ResolvedAssistConfig } from '../../assist-config/services/assist-config.service.js';
 import type { AssistUserConfigService } from '../../assist-config/services/assist-user-config.service.js';
 import { AssistStreamService, type SseSink } from './assist-stream.service.js';
@@ -1941,6 +1942,35 @@ describe('endsInterrogative (F5 unit rows)', () => {
   it('multi-line text with a mid-text question but a declarative last line → false', () => {
     const text = 'Which URL should I use?\nActually, never mind — I will use the default.';
     expect(endsInterrogative(text)).toBe(false);
+  });
+});
+
+// FLOWIO-TYPES review: the stamp-time gate 422s a flow SAVE on an unknown field
+// type, and this string is what Assist (and the user) see when that happens — a
+// bare code makes the retry a guess, so the legal vocabulary rides along.
+describe('describeFlowPersistError — FLOW_INTERFACE_INVALID_FIELD_TYPE is self-correcting', () => {
+  const err = (errors: Array<{ code: string; componentId?: string }>) => ({ response: { message: 'Flow interface invalid', errors } });
+
+  it('appends the allowed type vocabulary when an invalid-field-type error is present', () => {
+    const msg = describeFlowPersistError(err([{ code: 'FLOW_INTERFACE_INVALID_FIELD_TYPE' }]));
+    expect(msg).toContain('FLOW_INTERFACE_INVALID_FIELD_TYPE');
+    expect(msg).toContain(FLOW_IO_TYPE_VOCABULARY_HINT);
+    expect(msg).toMatch(/STRING, NUMBER, BOOLEAN, OBJECT, ARRAY, ENUM/);
+  });
+
+  it('appends it once even when the code appears alongside other codes', () => {
+    const msg = describeFlowPersistError(err([{ code: 'FLOW_INTERFACE_DUPLICATE_FIELD' }, { code: 'FLOW_INTERFACE_INVALID_FIELD_TYPE' }]));
+    expect(msg.split('To fix:')).toHaveLength(2);
+  });
+
+  it('does not append it for unrelated persist errors', () => {
+    const msg = describeFlowPersistError(err([{ code: 'MISSING_REQUIRED_INPUT', componentId: 'slack.send_message' }]));
+    expect(msg).toContain('MISSING_REQUIRED_INPUT (slack.send_message)');
+    expect(msg).not.toContain(FLOW_IO_TYPE_VOCABULARY_HINT);
+  });
+
+  it('falls back to the generic transient line when the error carries no errors[]', () => {
+    expect(describeFlowPersistError(new Error('boom'))).toMatch(/transient error/);
   });
 });
 

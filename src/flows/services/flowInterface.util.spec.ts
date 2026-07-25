@@ -1,5 +1,5 @@
 import { UnprocessableEntityException } from '@nestjs/common';
-import { computeFlowInterface, findFlowInputTriggerVertexId } from './flowInterface.util.js';
+import { computeFlowInterface, findFlowInputTriggerVertexId, FLOW_IO_TYPE_VOCABULARY_HINT } from './flowInterface.util.js';
 import { FlowIoTypeENUM } from '@kineticflux/shared-dto';
 import type { FlowGraph } from '@kineticflux/shared-dto';
 
@@ -193,6 +193,35 @@ describe('computeFlowInterface', () => {
     const response = (caught as UnprocessableEntityException).getResponse() as { errors: Array<{ value?: string }> };
     expect(response.errors[0].value).toHaveLength(100);
     expect(response.errors[0].value).toBe(longType.slice(0, 100));
+  });
+
+  // FLOWIO-TYPES review: the 422 must be self-correcting — a bare code doesn't tell
+  // a human (or Assist, which authors __inputs via set_field_value) what is legal.
+  // The per-ENTRY half (`value`/`allowed`) landed in b1c66da0 and serves web; this is
+  // the prose half, which is what describeFlowPersistError renders back to Assist.
+  it('states the allowed type vocabulary in the top-level message for FLOW_INTERFACE_INVALID_FIELD_TYPE', () => {
+    let caught: unknown;
+    try {
+      computeFlowInterface(graph([{ id: 't', data: { componentId: 'generic.flow_input_trigger', __inputs: [{ name: 'when', type: 'date', required: true }], __outputs: [] } }]));
+    } catch (e) {
+      caught = e;
+    }
+    const response = (caught as UnprocessableEntityException).getResponse() as { message: string; errors: Array<{ code: string; nodeId: string; fieldName: string }> };
+    expect(response.message).toContain(FLOW_IO_TYPE_VOCABULARY_HINT);
+    expect(FLOW_IO_TYPE_VOCABULARY_HINT).toMatch(/STRING.*NUMBER.*BOOLEAN.*OBJECT.*ARRAY.*ENUM/);
+    // the message is the ONLY thing enriched here — entry keys stay exactly as b1c66da0 left them
+    expect(Object.keys(response.errors[0]).sort()).toEqual(['allowed', 'code', 'fieldName', 'nodeId', 'value']);
+  });
+
+  it('leaves the top-level message untouched for non-type interface errors', () => {
+    let caught: unknown;
+    try {
+      computeFlowInterface(graph([{ id: 't', data: { componentId: 'generic.flow_input_trigger', __inputs: [{ name: 'constructor', type: 'STRING', required: true }], __outputs: [] } }]));
+    } catch (e) {
+      caught = e;
+    }
+    const response = (caught as UnprocessableEntityException).getResponse() as { message: string };
+    expect(response.message).toBe('Flow interface invalid');
   });
 
   it('runs the enumValues check on a lowercase "enum" declared type (FLOW_INTERFACE_ENUM_MISSING_VALUES)', () => {
