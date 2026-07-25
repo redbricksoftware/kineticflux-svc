@@ -468,6 +468,8 @@ export class FlowService {
       if (patch.icon !== undefined) flow.icon = patch.icon;
       if (patch.gradient !== undefined) flow.gradient = patch.gradient;
       if (patch.flowFailureContact !== undefined) flow.flowFailureContact = patch.flowFailureContact;
+      if (patch.autoDiagnoseEnabled !== undefined) flow.autoDiagnoseEnabled = patch.autoDiagnoseEnabled;
+      if (patch.autoDiagnoseCooldownHours !== undefined) flow.autoDiagnoseCooldownHours = patch.autoDiagnoseCooldownHours;
 
       let triggerSecrets: { vertexId: string; signingSecret?: string; pollingSecret?: string }[] = [];
 

@@ -1004,6 +1004,41 @@ describe('FlowService flowFailureContact', () => {
   });
 });
 
+// ─── FlowService autoDiagnose fields (AUTODIAG T8 gap) ────────────────────────
+
+describe('FlowService autoDiagnose fields', () => {
+  it('updates autoDiagnoseEnabled via scalar patch', async () => {
+    const flow = buildFlow({ autoDiagnoseEnabled: false });
+    const { sut, em } = build(flow);
+
+    await sut.update(ORG, FLOW_ID, { autoDiagnoseEnabled: true }, ACTOR);
+
+    const savedFlow = em.save.mock.calls[0][1] as Partial<Flow>;
+    expect(savedFlow.autoDiagnoseEnabled).toBe(true);
+  });
+
+  it('updates autoDiagnoseCooldownHours via scalar patch', async () => {
+    const flow = buildFlow({ autoDiagnoseCooldownHours: 1 });
+    const { sut, em } = build(flow);
+
+    await sut.update(ORG, FLOW_ID, { autoDiagnoseCooldownHours: 24 }, ACTOR);
+
+    const savedFlow = em.save.mock.calls[0][1] as Partial<Flow>;
+    expect(savedFlow.autoDiagnoseCooldownHours).toBe(24);
+  });
+
+  it('leaves autoDiagnoseEnabled and autoDiagnoseCooldownHours unchanged when patch omits both', async () => {
+    const flow = buildFlow({ autoDiagnoseEnabled: true, autoDiagnoseCooldownHours: 6 });
+    const { sut, em } = build(flow);
+
+    await sut.update(ORG, FLOW_ID, { name: 'Renamed' }, ACTOR);
+
+    const savedFlow = em.save.mock.calls[0][1] as Partial<Flow>;
+    expect(savedFlow.autoDiagnoseEnabled).toBe(true);
+    expect(savedFlow.autoDiagnoseCooldownHours).toBe(6);
+  });
+});
+
 describe('FlowService.listForOrg', () => {
   it('returns slim row metadata without data jsonb, uses draft version for componentIds', async () => {
     const flowA = buildFlow({ flowId: 'flow-a', name: 'A', description: null, draftVersionId: DRAFT_VERSION_ID });
