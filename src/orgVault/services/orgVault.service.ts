@@ -426,7 +426,9 @@ export class OrgVaultService {
     // lock, pinned to a single session (SVC-BUG-143). Contention → 409.
     return this.withExclusiveRotationLock(orgId, async () => {
       // Step 2 — Load OrganizationVault. Throw if not ACTIVE.
-      const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+      // SVC-BUG-009: read from the WRITER (read-your-write) — a rotation deciding on a
+      // stale kekVersion/pending/canary from a lagged replica desyncs the DB from Vault.
+      const orgVault = await this.orgVaultWrite.findOne({ where: { organizationId: orgId } });
       this.assertNotStranded(orgVault);
       if (!orgVault || orgVault.status !== OrgVaultStatusENUM.ACTIVE) {
         throw new ConflictException(`Vault for org "${orgId}" is not ACTIVE (status: ${orgVault?.status ?? 'NOT_FOUND'})`);
@@ -539,7 +541,8 @@ export class OrgVaultService {
     return this.withExclusiveRotationLock(orgId, async () => {
       // Vault must exist and be ACTIVE. (A vault mid-LOCKED has K_derived
       // already evicted from cache; the user should /verify-token first.)
-      const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+      // SVC-BUG-009: mutation-path read from the WRITER (read-your-write vs a lagged replica).
+      const orgVault = await this.orgVaultWrite.findOne({ where: { organizationId: orgId } });
       this.assertNotStranded(orgVault);
       if (!orgVault || orgVault.status !== OrgVaultStatusENUM.ACTIVE) {
         throw new ConflictException(`Vault for org "${orgId}" is not ACTIVE (status: ${orgVault?.status ?? 'NOT_FOUND'})`);
@@ -674,7 +677,9 @@ export class OrgVaultService {
 
     let releaseLockOnError = true;
     try {
-      const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+      // SVC-BUG-009: mutation-path read from the WRITER — rotateCommit must see the
+      // pendingKekVersion/canary that rotatePreview just wrote, not a lagged replica.
+      const orgVault = await this.orgVaultWrite.findOne({ where: { organizationId: orgId } });
       this.assertNotStranded(orgVault);
       if (!orgVault || orgVault.pendingKekVersion == null) {
         throw new ConflictException('NO_ROTATION_IN_PROGRESS');
@@ -794,7 +799,8 @@ export class OrgVaultService {
       // Rewrap in batches of 50 with progress events and vault-status checks.
       for (const batch of this.chunks(refs, 50)) {
         // Before each batch: re-check vault status — if LOCKED, abort (spec §5.5).
-        const freshVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+        // SVC-BUG-009: read the WRITER so a mid-rotation LOCK is seen without replica lag.
+        const freshVault = await this.orgVaultWrite.findOne({ where: { organizationId: orgId } });
         if (!freshVault || freshVault.status === OrgVaultStatusENUM.LOCKED) {
           throw new Error('VAULT_LOCKED_DURING_ROTATION');
         }
@@ -940,7 +946,9 @@ export class OrgVaultService {
    */
   async resumeRotation(orgId: string, dto: ResumeRotateOrgVaultDTO, userId: string): Promise<RotateOrgVaultResult> {
     // Step 1 — Check pendingKekVersion without holding the lock (fast pre-check).
-    const orgVaultPre = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+    // SVC-BUG-009: read the WRITER — the pre-check decides whether a rotation is in
+    // progress; a stale replica read here spuriously 404s NO_ROTATION_IN_PROGRESS.
+    const orgVaultPre = await this.orgVaultWrite.findOne({ where: { organizationId: orgId } });
     if (!orgVaultPre) {
       throw new ConflictException('NO_ROTATION_IN_PROGRESS');
     }
@@ -953,7 +961,9 @@ export class OrgVaultService {
     // session (SVC-BUG-143). Contention → 409.
     return this.withExclusiveRotationLock(orgId, async () => {
       // Re-read inside the lock to get a consistent snapshot.
-      const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+      // SVC-BUG-009: the "consistent snapshot" must come from the WRITER — the comment's
+      // intent (a fresh, authoritative read) was defeated by reading the lagged replica.
+      const orgVault = await this.orgVaultWrite.findOne({ where: { organizationId: orgId } });
       if (!orgVault || orgVault.pendingKekVersion == null) {
         throw new ConflictException('NO_ROTATION_IN_PROGRESS');
       }
@@ -1336,7 +1346,9 @@ export class OrgVaultService {
     // on error paths + recordSuccess on the success path, but no isLockedOut gate.
 
     // Step 1 — Load OrganizationVault.
-    const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+    // SVC-BUG-009: recover is a mutation path (it re-splits shares + rewraps); read the
+    // WRITER so it acts on the authoritative kekVersion/canary, not a lagged replica.
+    const orgVault = await this.orgVaultWrite.findOne({ where: { organizationId: orgId } });
     if (!orgVault || !orgVault.canaryCiphertext) {
       throw new NotFoundException('No vault for this org');
     }
@@ -1448,7 +1460,9 @@ export class OrgVaultService {
 
       // Step 6d — Rewrap PHASE2 refs using extracted helper.
       // Re-read vault row to have the latest persisted state (pendingCanaryCiphertext written above).
-      const refreshed = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+      // SVC-BUG-009: read the WRITER — this re-read exists to see the row THIS method just
+      // wrote, so the read replica (which may not have it yet) is exactly the wrong source.
+      const refreshed = await this.orgVaultWrite.findOne({ where: { organizationId: orgId } });
       try {
         await this.rewrapPhase2Refs(orgId, refreshed ?? orgVault, kDerivedOld, kDerivedNew, newKekVersion);
 
@@ -1582,7 +1596,9 @@ export class OrgVaultService {
     try {
       // Step 1 — Load org vault, verify ACTIVE. Loaded INSIDE the lock so the
       // pendingKekVersion guard below is race-free against rotate/rotatePreview.
-      const orgVault = await this.orgVaultRead.findOne({ where: { organizationId: orgId } });
+      // SVC-BUG-009: read the WRITER — the race-free guard is only as fresh as its source,
+      // and a lagged replica reintroduces exactly the stale pendingKekVersion race.
+      const orgVault = await this.orgVaultWrite.findOne({ where: { organizationId: orgId } });
       this.assertNotStranded(orgVault);
       if (!orgVault || orgVault.status !== OrgVaultStatusENUM.ACTIVE) {
         throw new ConflictException('Org vault must be ACTIVE before migration');

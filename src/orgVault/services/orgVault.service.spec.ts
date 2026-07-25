@@ -905,14 +905,16 @@ describe('OrgVaultService', () => {
     // -----------------------------------------------------------------------
     // 13. Org-scoping: reads OrganizationVault filtered by organizationId
     // -----------------------------------------------------------------------
-    it('org-scoping: passes organizationId in where clause to orgVaultRead.findOne', async () => {
+    it('org-scoping: passes organizationId in the where clause to the vault-row gate (writer, SVC-BUG-009)', async () => {
       const { canaryCiphertext, canaryExpected } = buildRealVaultForRotate(ORG_ID, CURRENT_TOKEN);
       h.seedActiveOrg(ORG_ID, { canaryCiphertext, canaryExpected, kekVersion: 1 });
       h.repos.secretRefRead.find.mockResolvedValue([]);
 
       await h.service.rotate(ORG_ID, { currentToken: CURRENT_TOKEN, newToken: NEW_TOKEN }, USER_ID);
 
-      const findOneCalls = (h.repos.orgVaultRead.findOne as jest.Mock).mock.calls as Array<[Record<string, unknown>]>;
+      // SVC-BUG-009: rotate is a mutation path — its vault-row gate now reads the WRITER
+      // (read-your-write), so assert org-scoping against orgVaultWrite, not the replica.
+      const findOneCalls = (h.repos.orgVaultWrite.findOne as jest.Mock).mock.calls as Array<[Record<string, unknown>]>;
       expect(findOneCalls.length).toBeGreaterThan(0);
       expect(findOneCalls[0][0]).toMatchObject({ where: { organizationId: ORG_ID } });
     });
