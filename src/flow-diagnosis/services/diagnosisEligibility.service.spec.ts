@@ -130,7 +130,55 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
     expect(diagWrite.save).not.toHaveBeenCalled();
   });
 
-  it('gate 3 FLOW_NOT_FOUND: no org-scoped flow row', async () => {
+  // SVC-DIAG-4: the boot reconcilers force-FAIL every stranded run and emit
+  // `run.failed` for each. Without this gate a rolling deploy buys one PAID LLM
+  // diagnosis per distinct flow with autoDiagnoseEnabled, each asking the model to
+  // explain "svc pod restarted while run was active" — a platform incident, not a
+  // flow-authoring defect. The per-(org, flow) SAME_ERROR/cooldown de-dupe does not
+  // collapse a fan-out that spans flows, so nothing else bounds the spend.
+  describe('gate 3 PLATFORM_INCIDENT', () => {
+    it.each([
+      ['svc_restart', 'RunsReconcilerService.reconcileStaleRunningRuns'],
+      ['enqueue_failed', 'RunsReconcilerService.reconcileStaleQueuedRuns'],
+      ['agent_stale_heartbeat', 'AgentDispatcherService stale-heartbeat sweep'],
+      ['agent_offline', 'AgentDispatcherService offline sweep'],
+    ])('skips a run force-FAILED with error.type=%s (%s) before touching the flows table', async (errorType) => {
+      const { service, runRead, flowRead, diagWrite, assistConfig, budget } = build();
+      runRead.findOne.mockResolvedValueOnce(makeRun({ error: { type: errorType, message: 'infra went away' } as never }));
+      const res = await service.evaluateAndCreate(PAYLOAD);
+      expect(res).toEqual({ skipped: 'PLATFORM_INCIDENT' });
+      // Nothing downstream runs: no flow read, no Assist resolve, no budget call, no row.
+      expect(flowRead.findOne).not.toHaveBeenCalled();
+      expect(assistConfig.resolveForOrg).not.toHaveBeenCalled();
+      expect(budget.assertCanProceed).not.toHaveBeenCalled();
+      expect(diagWrite.save).not.toHaveBeenCalled();
+    });
+
+    it('also matches the terminal-bridge `errorType` spelling of the same jsonb', async () => {
+      const { service, runRead, diagWrite } = build();
+      runRead.findOne.mockResolvedValueOnce(makeRun({ error: { errorType: 'svc_restart', errorMessage: 'pod died' } as never }));
+      expect(await service.evaluateAndCreate(PAYLOAD)).toEqual({ skipped: 'PLATFORM_INCIDENT' });
+      expect(diagWrite.save).not.toHaveBeenCalled();
+    });
+
+    it('does NOT match on the human-readable message alone — the discriminator is the type, not a string search', async () => {
+      const { service, runRead, diagWrite } = build();
+      // A genuine component failure whose message happens to mention a restart.
+      runRead.findOne.mockResolvedValueOnce(makeRun({ error: { type: 'ComponentError', message: 'upstream API said: svc_restart in progress' } as never }));
+      const res = await service.evaluateAndCreate(PAYLOAD);
+      expect('created' in res).toBe(true);
+      expect(diagWrite.save).toHaveBeenCalledTimes(1);
+    });
+
+    it('lets an ordinary flow failure through', async () => {
+      const { service, diagWrite } = build();
+      const res = await service.evaluateAndCreate(PAYLOAD);
+      expect('created' in res).toBe(true);
+      expect(diagWrite.save).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('gate 4 FLOW_NOT_FOUND: no org-scoped flow row', async () => {
     const { service, flowRead, diagWrite } = build();
     flowRead.findOne.mockResolvedValueOnce(null);
     const res = await service.evaluateAndCreate(PAYLOAD);
@@ -139,7 +187,7 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
     expect(diagWrite.save).not.toHaveBeenCalled();
   });
 
-  it('gate 3 DISABLED: flow.autoDiagnoseEnabled=false', async () => {
+  it('gate 4 DISABLED: flow.autoDiagnoseEnabled=false', async () => {
     const { service, flowRead, diagWrite } = build();
     flowRead.findOne.mockResolvedValueOnce(makeFlow({ autoDiagnoseEnabled: false }));
     const res = await service.evaluateAndCreate(PAYLOAD);
@@ -147,7 +195,7 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
     expect(diagWrite.save).not.toHaveBeenCalled();
   });
 
-  it('gate 4 NOT_FULL_RUN: partial run', async () => {
+  it('gate 5 NOT_FULL_RUN: partial run', async () => {
     const { service, runRead, diagWrite } = build();
     runRead.findOne.mockResolvedValueOnce(makeRun({ kind: FlowRunKindENUM.PARTIAL }));
     const res = await service.evaluateAndCreate(PAYLOAD);
@@ -155,7 +203,7 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
     expect(diagWrite.save).not.toHaveBeenCalled();
   });
 
-  it('gate 5 NO_ERROR_CONTEXT: no failing vertices and no run.error', async () => {
+  it('gate 6 NO_ERROR_CONTEXT: no failing vertices and no run.error', async () => {
     const { service, runRead, vertexResults, diagWrite } = build();
     runRead.findOne.mockResolvedValueOnce(makeRun({ error: null }));
     vertexResults.findByRunId.mockResolvedValueOnce([]);
@@ -164,7 +212,7 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
     expect(diagWrite.save).not.toHaveBeenCalled();
   });
 
-  it('gate 6 SAME_ERROR: latest diagnosis has equal signature, even when older than cooldown', async () => {
+  it('gate 7 SAME_ERROR: latest diagnosis has equal signature, even when older than cooldown', async () => {
     const { service, diagRead, diagWrite } = build();
     diagRead.findOne.mockResolvedValueOnce({
       errorSignature: 'SIG-DEFAULT',
@@ -175,7 +223,7 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
     expect(diagWrite.save).not.toHaveBeenCalled();
   });
 
-  it('gate 7 COOLDOWN: latest diagnosis younger than cooldown with a different signature', async () => {
+  it('gate 8 COOLDOWN: latest diagnosis younger than cooldown with a different signature', async () => {
     const { service, diagRead, diagWrite } = build();
     diagRead.findOne.mockResolvedValueOnce({
       errorSignature: 'SIG-OTHER',
@@ -186,7 +234,7 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
     expect(diagWrite.save).not.toHaveBeenCalled();
   });
 
-  it('gate 6 SAME_ERROR: a COMPLETED latest diagnosis with an equal signature still skips, however old', async () => {
+  it('gate 7 SAME_ERROR: a COMPLETED latest diagnosis with an equal signature still skips, however old', async () => {
     const { service, diagRead, diagWrite } = build();
     diagRead.findOne.mockResolvedValueOnce({
       errorSignature: 'SIG-DEFAULT',
@@ -198,7 +246,7 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
     expect(diagWrite.save).not.toHaveBeenCalled();
   });
 
-  it('gate 6 SAME_ERROR: a FAILED latest diagnosis with an equal signature does NOT skip — re-diagnosis is allowed once the cooldown has elapsed', async () => {
+  it('gate 7 SAME_ERROR: a FAILED latest diagnosis with an equal signature does NOT skip — re-diagnosis is allowed once the cooldown has elapsed', async () => {
     const { service, diagRead, diagWrite, events } = build();
     // A transient LLM/provider failure (or a boot-sweep ORPHANED row) left FAILED behind.
     // It produced no diagnosis, so it must not dead-end this signature forever.
@@ -213,7 +261,7 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
     expect(events.emit).toHaveBeenCalledWith('diagnosis.created', expect.objectContaining({ organizationId: ORG, flowId: FLOW_ID }));
   });
 
-  it('gate 7 COOLDOWN: a FAILED latest diagnosis with an equal signature inside the window skips as COOLDOWN, not SAME_ERROR', async () => {
+  it('gate 8 COOLDOWN: a FAILED latest diagnosis with an equal signature inside the window skips as COOLDOWN, not SAME_ERROR', async () => {
     const { service, diagRead, diagWrite } = build();
     diagRead.findOne.mockResolvedValueOnce({
       errorSignature: 'SIG-DEFAULT',
@@ -225,7 +273,7 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
     expect(diagWrite.save).not.toHaveBeenCalled();
   });
 
-  it('gate 6 SAME_ERROR: an in-flight PENDING/RUNNING same-signature row still skips (the single-winner election depends on it)', async () => {
+  it('gate 7 SAME_ERROR: an in-flight PENDING/RUNNING same-signature row still skips (the single-winner election depends on it)', async () => {
     for (const status of [FlowDiagnosisStatusENUM.PENDING, FlowDiagnosisStatusENUM.RUNNING]) {
       const { service, diagRead, diagWrite } = build();
       diagRead.findOne.mockResolvedValueOnce({
@@ -239,7 +287,7 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
     }
   });
 
-  it('gate 8 ASSIST_NOT_CONFIGURED: resolveForOrg status !== OK', async () => {
+  it('gate 9 ASSIST_NOT_CONFIGURED: resolveForOrg status !== OK', async () => {
     const { service, assistConfig, diagWrite } = build();
     assistConfig.resolveForOrg.mockResolvedValueOnce({ status: 'NOT_CONFIGURED', reason: 'org_key_not_set' } as never);
     const res = await service.evaluateAndCreate(PAYLOAD);
@@ -247,7 +295,7 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
     expect(diagWrite.save).not.toHaveBeenCalled();
   });
 
-  it('gate 9 BUDGET: assertCanProceed throws BudgetExceededException', async () => {
+  it('gate 10 BUDGET: assertCanProceed throws BudgetExceededException', async () => {
     const { service, budget, diagWrite } = build();
     budget.assertCanProceed.mockRejectedValueOnce(new BudgetExceededException({ code: 'BUDGET_EXCEEDED', blockedBy: null as never, remaining: {} as never, cap: {} as never, currency: 'USD', message: 'cap' }));
     const res = await service.evaluateAndCreate(PAYLOAD);
@@ -255,7 +303,7 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
     expect(diagWrite.save).not.toHaveBeenCalled();
   });
 
-  it('gate 9 BUDGET: assertCreditsAvailable throws BudgetExceededException', async () => {
+  it('gate 10 BUDGET: assertCreditsAvailable throws BudgetExceededException', async () => {
     const { service, budget, diagWrite } = build();
     budget.assertCreditsAvailable.mockRejectedValueOnce(new BudgetExceededException({ code: 'BUDGET_EXCEEDED', blockedBy: null as never, remaining: {} as never, cap: {} as never, currency: 'CREDITS', message: 'credits' }));
     const res = await service.evaluateAndCreate(PAYLOAD);

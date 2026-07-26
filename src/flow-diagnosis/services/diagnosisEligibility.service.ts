@@ -8,15 +8,16 @@ import { AssistConfigService } from '../../assist-config/services/assist-config.
 import { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { computeAdvisoryLockKey } from '../../orgVault/utils/advisoryLock.util.js';
+import { isPlatformIncidentRunError } from '../../runs/platformIncidentError.util.js';
 import { computeErrorSignature } from './errorSignature.util.js';
 
 /**
- * Ordered skip vocabulary for the 9 eligibility gates. Every non-insert outcome
+ * Ordered skip vocabulary for the 10 eligibility gates. Every non-insert outcome
  * of {@link DiagnosisEligibilityService.evaluateAndCreate} resolves to exactly
  * one of these. Task 4's job + task 5's REST surface treat the `created` arm as
  * the only "work happened" signal.
  */
-export type DiagnosisSkipReason = 'KILL_SWITCH' | 'FLOW_NOT_FOUND' | 'DISABLED' | 'NOT_FULL_RUN' | 'RUN_NOT_FOUND' | 'NO_ERROR_CONTEXT' | 'SAME_ERROR' | 'COOLDOWN' | 'ASSIST_NOT_CONFIGURED' | 'BUDGET' | 'LOCK_BUSY';
+export type DiagnosisSkipReason = 'KILL_SWITCH' | 'FLOW_NOT_FOUND' | 'DISABLED' | 'NOT_FULL_RUN' | 'RUN_NOT_FOUND' | 'PLATFORM_INCIDENT' | 'NO_ERROR_CONTEXT' | 'SAME_ERROR' | 'COOLDOWN' | 'ASSIST_NOT_CONFIGURED' | 'BUDGET' | 'LOCK_BUSY';
 
 export type EvaluateAndCreateResult = { created: FlowDiagnosis } | { skipped: DiagnosisSkipReason };
 
@@ -31,9 +32,15 @@ interface RunErrorJson {
   errorMessage?: string | null;
 }
 
+/** The producer-agnostic `type` of a FlowRun.error jsonb (both spellings). */
+function readRunErrorType(error: unknown): string | null {
+  const e = (error ?? null) as RunErrorJson | null;
+  return e?.type ?? e?.errorType ?? null;
+}
+
 /**
  * AUTODIAG task 3 — the eligibility trigger. Consumes a terminal run-failure and
- * decides, through 9 ordered gates, whether to create a PENDING FlowDiagnosis
+ * decides, through 10 ordered gates, whether to create a PENDING FlowDiagnosis
  * row. The final insert runs under a per-(org, flow) Postgres advisory lock so
  * that concurrent failures of the same flow elect exactly one diagnosis winner.
  *
@@ -68,37 +75,51 @@ export class DiagnosisEligibilityService {
     const run = await this.runRead.findOne({ where: { flowRunId, organizationId } });
     if (!run) return { skipped: 'RUN_NOT_FOUND' };
 
-    // Gate 3 — the owning flow (org-scoped) + feature toggle.
+    // Gate 3 — platform incident, not a flow defect. Runs force-FAILED by a svc
+    // sweeper (boot reconciler, agent-offline sweep) carry a `run.error.type` from
+    // the closed PLATFORM_INCIDENT_RUN_ERROR vocabulary. Diagnosing those asks an
+    // LLM "why did the svc pod restart?" — a guaranteed-useless answer we would pay
+    // for once per affected flow. Sits FIRST among the run-derived gates because the
+    // storm it exists to stop is a boot-time burst: every stranded run in the fleet
+    // emits run.failed at once, and the per-(org, flow) SAME_ERROR/cooldown de-dupe
+    // does NOT collapse a fan-out that spans flows.
+    const runErrorType = readRunErrorType(run.error);
+    if (isPlatformIncidentRunError(runErrorType)) {
+      this.log.debug(`diagnosis skipped for run=${flowRunId}: platform-incident origin (error.type=${runErrorType})`);
+      return { skipped: 'PLATFORM_INCIDENT' };
+    }
+
+    // Gate 4 — the owning flow (org-scoped) + feature toggle.
     const flow = await this.flowRead.findOne({ where: { flowId: run.flowId, organizationId } });
     if (!flow) return { skipped: 'FLOW_NOT_FOUND' };
     if (!flow.autoDiagnoseEnabled) return { skipped: 'DISABLED' };
 
-    // Gate 4 — only whole-graph runs. A PARTIAL run exercises a subgraph and its
+    // Gate 5 — only whole-graph runs. A PARTIAL run exercises a subgraph and its
     // failure is not representative of the flow's health.
     if (run.kind !== FlowRunKindENUM.FULL) return { skipped: 'NOT_FULL_RUN' };
 
-    // Gate 5 — build the error signature from the failing vertices + run.error.
+    // Gate 6 — build the error signature from the failing vertices + run.error.
     const vertexResults = await this.vertexResults.findByRunId(organizationId, flowRunId);
     const failingVertices = vertexResults.filter((v) => v.status === VertexResultStatusENUM.FAILED || v.status === VertexResultStatusENUM.TIMED_OUT);
     const runErr = (run.error ?? null) as RunErrorJson | null;
     if (failingVertices.length === 0 && !runErr) return { skipped: 'NO_ERROR_CONTEXT' };
     const signature = computeErrorSignature({
-      errorType: runErr?.type ?? runErr?.errorType ?? null,
+      errorType: runErrorType,
       errorCode: runErr?.code ?? runErr?.errorCode ?? null,
       message: runErr?.message ?? runErr?.errorMessage ?? null,
       failingVertices: failingVertices.map((v) => ({ vertexId: v.vertexId, componentId: v.componentId, errorCode: v.error?.code ?? null })),
     });
 
-    // Gates 6-7 — same-error de-dupe + cooldown (outer check on the read replica;
+    // Gates 7-8 — same-error de-dupe + cooldown (outer check on the read replica;
     // re-checked writer-consistently inside the lock).
     const dedupe = await this.evaluateSameErrorOrCooldown(this.diagRead, organizationId, run.flowId, signature, flow.autoDiagnoseCooldownHours, Date.now());
     if (dedupe) return { skipped: dedupe };
 
-    // Gate 8 — Assist must be configured for this org to run the diagnosis.
+    // Gate 9 — Assist must be configured for this org to run the diagnosis.
     const assist = await this.assistConfig.resolveForOrg(organizationId);
     if (assist.status !== 'OK') return { skipped: 'ASSIST_NOT_CONFIGURED' };
 
-    // Gate 9 — org must be within budget AND have flux credits. Both fail-open in
+    // Gate 10 — org must be within budget AND have flux credits. Both fail-open in
     // BudgetGate on token-svc outage; only an explicit BudgetExceededException skips.
     try {
       await this.budget.assertCanProceed(organizationId);
@@ -112,7 +133,7 @@ export class DiagnosisEligibilityService {
   }
 
   /**
-   * Gates 6-7. Returns 'SAME_ERROR' when the latest diagnosis for this (org, flow)
+   * Gates 7-8. Returns 'SAME_ERROR' when the latest diagnosis for this (org, flow)
    * carries the identical signature and actually is (or is becoming) a diagnosis —
    * regardless of how old it is (a recurring identical failure that was already
    * diagnosed is never re-diagnosed). Otherwise returns 'COOLDOWN' when that latest
@@ -152,7 +173,7 @@ export class DiagnosisEligibilityService {
   /**
    * Single-winner insert. Acquires the per-(org, flow) advisory lock on a pinned
    * QueryRunner (`pg_try_advisory_lock`, non-blocking — a busy lock skips as
-   * LOCK_BUSY rather than waiting), re-checks gates 6-7 inside the lock (a prior
+   * LOCK_BUSY rather than waiting), re-checks gates 7-8 inside the lock (a prior
    * winner may have inserted between the outer check and lock acquisition), then
    * writes the PENDING row via the WRITER repo and emits `diagnosis.created`.
    *

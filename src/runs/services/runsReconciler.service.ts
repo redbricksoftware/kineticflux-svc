@@ -7,6 +7,7 @@ import { FlowRun, FlowRunVertexResult, RunStatusENUM, RunPriorityTierENUM, Verte
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { JOB_OPTS } from './runsEnqueue.service.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
+import { PLATFORM_INCIDENT_RUN_ERROR } from '../platformIncidentError.util.js';
 
 /**
  * How long a RUNNING run must be heartbeat-silent before we consider it
@@ -237,7 +238,9 @@ export class RunsReconcilerService implements OnApplicationBootstrap {
         {
           status: RunStatusENUM.FAILED,
           finishedAt: new Date(),
-          error: { type: 'svc_restart', message: 'svc pod restarted while run was active; run marked FAILED by boot-time reconciler' },
+          // Named constant, not a literal: auto-diagnosis eligibility gates on this
+          // exact type to keep the boot storm out of PAID LLM diagnosis (SVC-DIAG-4).
+          error: { type: PLATFORM_INCIDENT_RUN_ERROR.SVC_RESTART, message: 'svc pod restarted while run was active; run marked FAILED by boot-time reconciler' },
         },
       );
 
@@ -322,7 +325,7 @@ export class RunsReconcilerService implements OnApplicationBootstrap {
           {
             status: RunStatusENUM.FAILED,
             finishedAt: new Date(),
-            error: { type: 'enqueue_failed', message: 'svc boot-time reconciler: queue add failed; run marked FAILED' },
+            error: { type: PLATFORM_INCIDENT_RUN_ERROR.ENQUEUE_FAILED, message: 'svc boot-time reconciler: queue add failed; run marked FAILED' },
           },
         );
         if (res.affected && res.affected > 0) {

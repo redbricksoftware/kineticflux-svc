@@ -6,6 +6,7 @@ import { DataSource, In, IsNull, LessThanOrEqual, Repository } from 'typeorm';
 import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { mapStatusToEventName } from '../../runs/runStatusEvent.util.js';
+import { PLATFORM_INCIDENT_RUN_ERROR } from '../../runs/platformIncidentError.util.js';
 import type { Response } from 'express';
 import type { Pool, PoolClient, Notification } from 'pg';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
@@ -380,7 +381,9 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
         {
           status: RunStatusENUM.FAILED,
           finishedAt: new Date(),
-          error: { type: 'agent_stale_heartbeat', message: `Agent heartbeat stale beyond ${getOfflineTimeoutS()}s` },
+          // Named constant, not a literal: auto-diagnosis eligibility gates on this
+          // exact type so an agent outage doesn't buy a PAID LLM diagnosis (SVC-DIAG-4).
+          error: { type: PLATFORM_INCIDENT_RUN_ERROR.AGENT_STALE_HEARTBEAT, message: `Agent heartbeat stale beyond ${getOfflineTimeoutS()}s` },
         },
       );
 
@@ -433,7 +436,7 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
         {
           status: RunStatusENUM.FAILED,
           finishedAt: new Date(),
-          error: { type: 'agent_offline', message: 'Agent was offline for too long' },
+          error: { type: PLATFORM_INCIDENT_RUN_ERROR.AGENT_OFFLINE, message: 'Agent was offline for too long' },
         },
       );
 
