@@ -1,4 +1,4 @@
-import { metrics } from '@opentelemetry/api';
+import { metrics, ValueType } from '@opentelemetry/api';
 
 const meter = metrics.getMeter('kf-svc');
 
@@ -43,5 +43,24 @@ export const KFMetrics = {
   }),
   webhookPollIpRlRedisError: meter.createCounter('kf.webhook_poll_rate_limit.ip_redis_error_total', {
     description: 'Webhook-poll per-IP rate-limit Redis errors (fail-closed → 429)',
+  }),
+  // SVC-DIAG-16: auto-diagnosis gates on the org having flux credits but its usage
+  // post is ALWAYS providerSource=BYO, which by definition means "cost recorded,
+  // flux credits waived". For an org on the PLATFORM key that is exactly backwards:
+  // the platform funded the call and recovers nothing. These two counters are the
+  // standing measure of that leak — a KNOWN, quantified gap, not an incident.
+  //
+  // Both are needed: the cost sum is the money, but it silently under-reports a
+  // diagnosis whose model is not in the pricing catalog (cost null), which the
+  // occurrence counter still catches. Alert on either rising.
+  //
+  // Closing the leak requires a token-svc change (see DiagnosisJobService.recordUsage);
+  // until then these are the numbers a true-up would be reconciled against.
+  diagnosisUnbilledPlatformSpend: meter.createCounter('kf.flow_diagnosis.unbilled_platform_spend_total', {
+    description: 'Auto-diagnoses funded by the platform Assist key whose cost was never charged back to the org',
+  }),
+  diagnosisUnbilledPlatformCostMicroUsd: meter.createCounter('kf.flow_diagnosis.unbilled_platform_cost_micro_usd_total', {
+    description: 'Unrecovered platform-funded auto-diagnosis spend, in micro-USD (integer; 1e-6 USD)',
+    valueType: ValueType.INT,
   }),
 };

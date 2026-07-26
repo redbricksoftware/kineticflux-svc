@@ -8,6 +8,7 @@ import type { ComponentAIMetadataService } from '../../component-ai-metadata/ser
 import type { CostCalculatorService } from '../../assist/services/cost-calculator.service.js';
 import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import type { LlmCompleteRequest, LlmCompleteResult, LlmProvider } from '../../assist/llm/types.js';
 
 // ── ESM mock: the LLM provider factory. The job imports buildLlmProvider +
@@ -215,6 +216,74 @@ describe('DiagnosisJobService.run — providerSource mapping (tierKey contingenc
     const body = tokenSvc.recordUsageAdmin.mock.calls[0][0] as { providerSource: string; metadata: Record<string, unknown> };
     expect(body.providerSource).toBe(ProviderSourceENUM.BYO);
     expect('assistPlatformKey' in body.metadata).toBe(false);
+  });
+});
+
+/**
+ * SVC-DIAG-16 — the platform-key credit leak is OPEN by necessity (token-svc cannot
+ * price a credit-consuming post without a tierKey auto-diagnosis has no way to name),
+ * so what is testable is that it is MEASURED rather than silent. These lock in the
+ * three signals a true-up would reconcile from.
+ */
+describe('DiagnosisJobService.run — unbilled platform spend is tracked (SVC-DIAG-16)', () => {
+  // No metrics SDK is wired in unit tests, so OTEL's no-op MeterProvider hands back
+  // ONE shared instrument for every createCounter call — the two counters are
+  // genuinely distinct in production but share a single `add` here. Dedupe the
+  // instruments, collect every call, and tell them apart by argument shape.
+  let addCalls: Array<[number, Record<string, unknown>]>;
+  const occurrences = () => addCalls.filter(([, attrs]) => 'priced' in attrs);
+  const costs = () => addCalls.filter(([, attrs]) => !('priced' in attrs));
+
+  beforeEach(() => {
+    addCalls = [];
+    for (const instrument of new Set([KFMetrics.diagnosisUnbilledPlatformSpend, KFMetrics.diagnosisUnbilledPlatformCostMicroUsd])) {
+      jest.spyOn(instrument, 'add').mockImplementation((value, attrs) => {
+        addCalls.push([value, attrs ?? {}]);
+      });
+    }
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('counts the occurrence and the unrecovered micro-USD on a platform-funded diagnosis', async () => {
+    const { svc } = build({ source: 'platform' });
+    await svc.run(makeDiagnosis());
+    expect(occurrences()).toEqual([[1, { model: 'claude-sonnet-4-6', priced: true }]]);
+    // $0.001234 → 1234 micro-USD.
+    expect(costs()).toEqual([[1234, { model: 'claude-sonnet-4-6' }]]);
+  });
+
+  it('carries the unrecovered amount on the usage row so a true-up needs no price re-derivation', async () => {
+    const { svc, tokenSvc } = build({ source: 'platform' });
+    await svc.run(makeDiagnosis());
+    const body = tokenSvc.recordUsageAdmin.mock.calls[0][0] as { metadata: Record<string, unknown> };
+    expect(body.metadata.unbilledPlatformCostUsd).toBe('0.001234');
+  });
+
+  it('reports the SAME figure the diagnosis row was stamped with — one pricing call, not two', async () => {
+    const { svc, cost, diagWrite, tokenSvc } = build({ source: 'platform' });
+    await svc.run(makeDiagnosis());
+    expect(cost.calculate).toHaveBeenCalledTimes(1);
+    const completion = diagWrite.update.mock.calls[1] as unknown[];
+    expect((completion[1] as { costUsd: string }).costUsd).toBe('0.001234');
+    expect((tokenSvc.recordUsageAdmin.mock.calls[0][0] as { metadata: Record<string, unknown> }).metadata.unbilledPlatformCostUsd).toBe('0.001234');
+  });
+
+  it('still counts the occurrence when the model is uncatalogued — an unpriced leak must not read as zero', async () => {
+    const { svc, cost, tokenSvc } = build({ source: 'platform' });
+    cost.calculate.mockImplementationOnce(() => {
+      throw new Error('unknown model');
+    });
+    await svc.run(makeDiagnosis());
+    expect(occurrences()).toEqual([[1, { model: 'claude-sonnet-4-6', priced: false }]]);
+    expect(costs()).toEqual([]);
+    expect((tokenSvc.recordUsageAdmin.mock.calls[0][0] as { metadata: Record<string, unknown> }).metadata.unbilledPlatformCostUsd).toBeNull();
+  });
+
+  it('records NOTHING for an org-key diagnosis — the org already paid its provider directly, so nothing is unrecovered', async () => {
+    const { svc, tokenSvc } = build({ source: 'org' });
+    await svc.run(makeDiagnosis());
+    expect(addCalls).toEqual([]);
+    expect('unbilledPlatformCostUsd' in (tokenSvc.recordUsageAdmin.mock.calls[0][0] as { metadata: Record<string, unknown> }).metadata).toBe(false);
   });
 });
 

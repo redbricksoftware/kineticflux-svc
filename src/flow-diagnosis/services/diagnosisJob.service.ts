@@ -13,6 +13,7 @@ import { ComponentAIMetadataService } from '../../component-ai-metadata/services
 import { CostCalculatorService } from '../../assist/services/cost-calculator.service.js';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { buildDiagnosisContext, type DiagnosisComponentNote, type DiagnosisContext } from './diagnosisContext.util.js';
 import { buildDiagnosisMessages } from './diagnosisPrompt.js';
 
@@ -131,6 +132,10 @@ export class DiagnosisJobService {
     // 5. Persist COMPLETED. Guard status='RUNNING' so a concurrent sweep can't be
     //    clobbered (and vice-versa). summary = first non-empty markdown-stripped line.
     const markdown = result.text ?? '';
+    // Priced once and reused by the usage post — the row's cost and the amount
+    // reported as unbilled platform spend must be the same number, not two
+    // independent calls into a catalog that could be refreshed between them.
+    const costUsd = this.safeCost(resolved.modelId, result.usage);
     const done = await this.diagWrite.update(
       { diagnosisId, organizationId, status: FlowDiagnosisStatusENUM.RUNNING },
       {
@@ -140,7 +145,7 @@ export class DiagnosisJobService {
         model: resolved.modelId,
         inputTokens: String(result.usage.inputTokens),
         outputTokens: String(result.usage.outputTokens),
-        costUsd: this.safeCost(resolved.modelId, result.usage),
+        costUsd,
       },
     );
     if (!done.affected) {
@@ -150,7 +155,7 @@ export class DiagnosisJobService {
 
     // 6. Meter the spend (single attempt, never retried). A billing-post failure
     //    keeps the diagnosis COMPLETED and only stamps an advisory USAGE_POST_FAILED.
-    await this.recordUsage(diagnosis, resolved, result.usage);
+    await this.recordUsage(diagnosis, resolved, result.usage, costUsd);
 
     // 7. The diagnosis result is durable — signal success regardless of billing.
     this.events.emit('diagnosis.completed', { diagnosisId, organizationId, flowId, flowRunId });
@@ -196,18 +201,49 @@ export class DiagnosisJobService {
   /**
    * Meter the diagnosis spend on token-svc.
    *
-   * tierKey CONTINGENCY (recorded in the task-4 report): token-svc's UsageService
-   * fails LOUD on a `KF_TIER` post that lacks `tierKey`+`tierVersion`, and
-   * `resolveForOrg` yields NEITHER (Assist configs are direct provider keys, not
-   * tier-routed). So platform-sourced diagnosis usage cannot post as KF_TIER. We
-   * post ALL diagnosis usage as `BYO` (cost recorded, flux credits waived) and mark
-   * platform-key usage with `metadata.assistPlatformKey:true` so a later true-up
-   * can reconcile the platform-funded spend. The `assistant` flag is NEVER set —
-   * auto-diagnosis is a metered feature, not the bundled (waived) Assistant.
+   * ── SVC-DIAG-16: a KNOWN, MEASURED credit leak on the platform-key path ──
+   *
+   * Eligibility gate 11 refuses to diagnose an org with no flux credits, but every
+   * diagnosis posts `providerSource: BYO`, which by token-svc's own definition means
+   * "cost recorded, flux credits waived". When `resolved.source === 'org'` that is
+   * CORRECT — the org's own API key paid the provider directly, so there is nothing
+   * to charge back. When `resolved.source === 'platform'` it is exactly backwards:
+   * the platform's key funded the call and recovers nothing. The org is gated on
+   * credits it is never actually charged.
+   *
+   * Why this is not fixed here: the only credit-consuming alternative is
+   * `providerSource: KF_TIER`, and token-svc's `UsageService` hard-rejects a KF_TIER
+   * post that lacks `tierKey`+`tierVersion` ("KF_TIER usage requires both tierKey and
+   * tierVersion"), then prices the charge via `tierRates.resolveForCharge(tierKey,
+   * tierVersion)`. `TierKeyENUM` is the SWIFT/FOCUS/DEEP routing catalog: a tier is
+   * a routing decision the run pipeline makes, and the runner reports which tier
+   * actually served each vertex. Auto-diagnosis is not tier-routed at all — it
+   * resolves a direct provider key + modelId from the Assist config, so it has no
+   * tier to name. Naming one anyway would price the call at a tier rate it was never
+   * served through, which misstates the charge rather than fixing it. Closing this
+   * properly needs a token-svc capability that does not exist yet (see below), so it
+   * is deliberately left OPEN and INSTRUMENTED rather than papered over.
+   *
+   * CROSS-REPO FOLLOW-UP (token-svc): accept credit-consuming usage priced from
+   * ACTUAL cost rather than a tier rate — either a third `ProviderSourceENUM` member
+   * (e.g. `PLATFORM`) that debits credits using the posted `costUsd`, or relax the
+   * KF_TIER branch to allow a tier-less post carrying an explicit cost. Once that
+   * exists, this method switches to it for the `platform` branch and both counters
+   * below go to zero.
+   *
+   * Until then the leak is quantified, not silent: every platform-funded diagnosis
+   * increments `KFMetrics.diagnosisUnbilledPlatformSpend` /
+   * `diagnosisUnbilledPlatformCostMicroUsd`, logs at WARN, and carries the
+   * unrecovered amount on the usage row's metadata so a true-up can reconcile from
+   * token-svc data alone.
+   *
+   * The `assistant` flag is NEVER set — auto-diagnosis is a metered feature, not the
+   * bundled (waived) Assistant.
    */
-  private async recordUsage(diagnosis: FlowDiagnosis, resolved: Extract<ResolvedAssistConfig, { status: 'OK' }>, usage: LlmUsage): Promise<void> {
+  private async recordUsage(diagnosis: FlowDiagnosis, resolved: Extract<ResolvedAssistConfig, { status: 'OK' }>, usage: LlmUsage, costUsd: string | null): Promise<void> {
     const { diagnosisId, organizationId, flowId, flowRunId } = diagnosis;
     const platformKey = resolved.source === 'platform';
+    if (platformKey) this.trackUnbilledPlatformSpend(diagnosis, resolved.modelId, costUsd);
     const body: PostAdminUsageDTO = {
       orgId: organizationId,
       name: 'auto_diagnosis',
@@ -220,7 +256,15 @@ export class DiagnosisJobService {
       cacheReadTokens: String(usage.cacheReadTokens),
       idempotencyKey: diagnosisId,
       providerSource: ProviderSourceENUM.BYO,
-      metadata: { flowId, flowRunId, diagnosisId, ...(platformKey ? { assistPlatformKey: true } : {}) },
+      metadata: {
+        flowId,
+        flowRunId,
+        diagnosisId,
+        // `unbilledPlatformCostUsd` is what makes the marker actionable: a true-up
+        // can sum it straight out of token-svc without re-deriving prices from
+        // token counts against a pricing catalog that will have moved on by then.
+        ...(platformKey ? { assistPlatformKey: true, unbilledPlatformCostUsd: costUsd } : {}),
+      },
     };
     try {
       await this.tokenSvc.recordUsageAdmin(body);
@@ -228,6 +272,25 @@ export class DiagnosisJobService {
       this.log.warn(`diagnosis ${diagnosisId}: token-svc usage post failed (diagnosis stays COMPLETED, flagging USAGE_POST_FAILED): ${err instanceof Error ? err.message : String(err)}`);
       await this.diagWrite.update({ diagnosisId, organizationId }, { failReason: 'USAGE_POST_FAILED' });
     }
+  }
+
+  /**
+   * Record one platform-funded diagnosis whose cost is never charged back. See
+   * {@link recordUsage} for why the charge cannot be made today.
+   *
+   * An uncatalogued model yields a null cost — the occurrence still counts (that is
+   * why there are two counters), but the money is unknown and reported as such
+   * rather than as zero.
+   */
+  private trackUnbilledPlatformSpend(diagnosis: FlowDiagnosis, modelId: string, costUsd: string | null): void {
+    const { diagnosisId, organizationId } = diagnosis;
+    KFMetrics.diagnosisUnbilledPlatformSpend.add(1, { model: modelId, priced: costUsd !== null });
+    if (costUsd !== null) {
+      KFMetrics.diagnosisUnbilledPlatformCostMicroUsd.add(Math.round(Number(costUsd) * 1_000_000), { model: modelId });
+    }
+    this.log.warn(
+      `diagnosis ${diagnosisId}: platform-key spend of ${costUsd === null ? 'an unpriced amount' : `$${costUsd}`} is NOT charged back to org=${organizationId} (SVC-DIAG-16 — posts as BYO; needs a token-svc credit-consuming source priced from actual cost)`,
+    );
   }
 
   /** Cost via CostCalculatorService; null (not a failure) when the model is uncatalogued. */
