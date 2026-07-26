@@ -379,7 +379,19 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       // request after failover. A record with no providerSource is a BYO
       // (client-supplied key) call; default it explicitly so token-svc always
       // sees an explicit billing source rather than inferring one.
-      providerSource: (wire.providerSource as ProviderSourceENUM | undefined) ?? ProviderSourceENUM.BYO,
+      //
+      // SVC-DIAG-16 follow-up: an explicit ALLOWLIST, not a pass-through cast.
+      // The runner may only ever stamp KF_TIER (TierLlmClient, the field's only
+      // producer) or omit the field. PLATFORM is svc-originated (auto-diagnosis
+      // POSTs token-svc directly) and CONSUMES credits at actual cost, so
+      // honoring it off the wire would let a runner bug bill an org for its own
+      // BYO spend. The previous `as ProviderSourceENUM` was a compile-time
+      // fiction — LlmUsageWireDTO is a plain interface carried as JSON on a
+      // Redis stream, so nothing validated it at runtime. Anything
+      // unrecognized degrades to the waived default rather than being
+      // forwarded: for a value svc cannot independently verify, failing toward
+      // "we don't charge" is the only safe direction.
+      providerSource: wire.providerSource === ProviderSourceENUM.KF_TIER ? ProviderSourceENUM.KF_TIER : ProviderSourceENUM.BYO,
       ...(wire.tierKey !== undefined ? { tierKey: wire.tierKey as TierKeyENUM } : {}),
       ...(wire.tierVersion !== undefined ? { tierVersion: wire.tierVersion } : {}),
       idempotencyKey,
