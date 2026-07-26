@@ -126,6 +126,8 @@ function retryRow(overrides: Record<string, unknown> = {}) {
     createdAt: new Date('2026-05-21T00:00:00Z'),
     appliedEventSeqs: [EVENT_SEQ],
     parkedEventSeqs: [],
+    // One record per applied seq ⇒ per-record replayable (ROULETTE-2B-FU(e)).
+    recordCount: 1,
     ...overrides,
   };
 }
@@ -177,10 +179,10 @@ describe('idempotency-key equality across every submit/trace path', () => {
     });
 
     it('the belt does NOT claim record 0s key for an aggregate row it cannot decompose', async () => {
-      // aggregateUsageResults nulls modelSlug/providerSlug for a multi-record
-      // vertex — the row's tokens are a SUM across distinct billable calls, so
-      // there is no per-record submission to reconstruct.
-      const [trace] = await scheduleTraces([], [retryRow({ modelSlug: null, providerSlug: null })]);
+      // recordCount (2) exceeds the row's single applied seq — the tokens are a
+      // SUM across distinct billable calls, so there is no per-record submission
+      // to reconstruct. aggregateUsageResults also nulls modelSlug/providerSlug.
+      const [trace] = await scheduleTraces([], [retryRow({ modelSlug: null, providerSlug: null, recordCount: RECORDS.length })]);
 
       expect(trace.idempotencyKey).toBe(aggregateUsageTraceKey(RUN_ID, VERTEX_ID, EVENT_SEQ));
       expect(trace.reason).toBe('retry_age_out_unreplayable');
@@ -192,7 +194,7 @@ describe('idempotency-key equality across every submit/trace path', () => {
     });
 
     it('the cron retry window never live-POSTs an aggregate row (it cannot re-price summed cross-model tokens)', async () => {
-      const traces = await scheduleTraces([retryRow({ modelSlug: null, providerSlug: null })], []);
+      const traces = await scheduleTraces([retryRow({ modelSlug: null, providerSlug: null, recordCount: RECORDS.length })], []);
       expect(traces).toEqual([]);
     });
   });

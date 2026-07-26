@@ -423,6 +423,9 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
       tierKey: wire.tierKey ?? null,
       tierVersion: wire.tierVersion ?? null,
       usageOccurredAt: new Date(eventTs),
+      // Exactly one record — this IS the per-record resolution. aggregateUsageResults
+      // sums these when a vertex emitted several (ROULETTE-2B-FU(e)).
+      recordCount: 1,
     };
   }
 
@@ -564,6 +567,10 @@ function aggregateUsageResults(records: UsageResultInput[]): UsageResultInput {
     tierKey: null,
     tierVersion: null,
     usageOccurredAt: records[0].usageOccurredAt,
+    // ROULETTE-2B-FU(e): the honest count of billable calls behind the summed
+    // tokens. This is what makes the row's aggregate-ness an explicit stored
+    // fact rather than something the retry cron infers from a null modelSlug.
+    recordCount: records.reduce((s, r) => s + r.recordCount, 0),
   };
 }
 

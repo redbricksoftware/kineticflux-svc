@@ -32,7 +32,16 @@ interface RetryRow {
   createdAt: Date;
   appliedEventSeqs: string[];
   parkedEventSeqs: string[];
+  /** Number of individual LLM usage records folded into this row's tokens. */
+  recordCount: number;
 }
+
+/** The `SELECT` column list both sweeps read — kept in one place so the retry
+ *  window and the age-out belt can never drift into reading different fields. */
+const RETRY_ROW_COLUMNS = `"flowRunVertexResultId", "organizationId", "flowRunId", "vertexId",
+              "inputTokens", "outputTokens", "cacheCreationTokens", "cacheReadTokens",
+              "modelSlug", "providerSlug", "providerSource", "tierKey", "tierVersion", "usageOccurredAt", "createdAt",
+              "appliedEventSeqs", "parkedEventSeqs", "recordCount"`;
 
 /**
  * Every 5 minutes, sweep `flow_run_vertex_results` rows where `usageEventId`
@@ -68,20 +77,30 @@ export class UsageEventRetrySchedule {
   /**
    * True when the row cannot be replayed as a faithful per-record submission.
    *
-   * A multi-record vertex aggregates to `modelSlug`/`providerSlug` = null (see
-   * `aggregateUsageResults`): its persisted tokens are a SUM across distinct
-   * billable calls with no single model, so neither the per-record split nor
-   * the per-record models survive on the row. Legacy rows may simply be missing
-   * the columns. Either way the row's reconstructed body is NOT any one ingress
-   * record, so it must not claim a per-record idempotency key, and token-svc's
-   * `resolvePriceAt` rejects its empty model on replay.
+   * ROULETTE-2B-FU(e): decided from the EXPLICIT `recordCount` column, not
+   * inferred from a null `modelSlug`/`providerSlug`. A row is per-record
+   * replayable only when every applied event contributed exactly one usage
+   * record — `recordCount === appliedEventSeqs.length`. Anything else means at
+   * least one seq's stored tokens are a SUM across distinct billable calls
+   * (RAG's embed + chat): there is no single model to price it under, and
+   * submitting it under record 0's key would double-bill against the surviving
+   * per-record trace.
+   *
+   * `recordCount = 0` (a row predating the column) is deliberately NOT
+   * replayable: an unknown row is traced durably rather than re-billed on a
+   * guess. The old inference could not tell that case apart from a genuine
+   * aggregate, which is exactly why ops could not read a trace and know why.
    */
   private isUnreplayable(row: RetryRow): boolean {
-    return !row.modelSlug || !row.providerSlug;
+    return row.recordCount !== row.appliedEventSeqs.length;
   }
 
   /** Per-seq token-svc admin-usage bodies for a row, splitting aggregate tokens
-   *  exactly (remainder to the first seqs) so totals are preserved. */
+   *  exactly (remainder to the first seqs) so totals are preserved.
+   *
+   *  The body is BOTH what gets POSTed live and what gets stored on a reject
+   *  trace for later replay — one shape, so "what we stored" is by construction
+   *  "what we sent". */
   private perSeqBodies(row: RetryRow): Array<{ seq: string; idempotencyKey: string; body: Record<string, unknown> }> {
     const seqs = row.appliedEventSeqs;
     const n = seqs.length;
@@ -120,25 +139,32 @@ export class UsageEventRetrySchedule {
           outputTokens: outS[i],
           cacheWriteTokens: cwS[i],
           cacheReadTokens: crS[i],
+          // ROULETTE-2B-FU(e): the served billing identity travels with the
+          // retry, at full parity with live ingress (runEventsConsumer's
+          // resolveUsage). Without it token-svc applied its no-context default
+          // — billable, no waiver — so a BYO row (the org's own API key) got
+          // re-POSTed as a chargeable line item on the retry path while the
+          // live path correctly waived it, and a KF_TIER row silently recorded
+          // zero credits instead of its tier charge.
+          //
+          // A NULL column is NOT defaulted to BYO here. On the live path a
+          // missing providerSource means "the runner did not route through the
+          // tier client", i.e. genuinely BYO; on this path it means "we never
+          // persisted it" (legacy row / multi-record aggregate). Claiming a
+          // waiver we have no record of would be a revenue leak, so an unknown
+          // row falls through to token-svc's billable default instead.
+          ...(row.providerSource ? { providerSource: row.providerSource } : {}),
+          // token-svc REQUIRES both alongside providerSource=KF_TIER and 400s
+          // (permanently → traced + parked, with this same body stored for
+          // replay) if either is missing. That loud failure is the intended
+          // outcome: better a durable trace than a silent zero-credit charge.
+          ...(row.tierKey ? { tierKey: row.tierKey } : {}),
+          ...(row.tierVersion ? { tierVersion: row.tierVersion } : {}),
           idempotencyKey,
           metadata: { flowRunId: row.flowRunId, vertexId: row.vertexId, retried: true },
         },
       };
     });
-  }
-
-  /** Stored reject body for replay: the live body plus every served-identity field
-   *  present on the row (providerSource, tierKey, tierVersion). This lets a parked
-   *  record replay (Task 10) with its true served identity — critically for KF_TIER,
-   *  where token-svc requires tierKey+tierVersion. tierKey/tierVersion are populated
-   *  on the upsert by Task 8c; until then they are null and skipped. The LIVE POST
-   *  body is left unchanged, so cron retry billing semantics do not shift. */
-  private storedRejectBody(row: RetryRow, body: Record<string, unknown>): Record<string, unknown> {
-    const enriched: Record<string, unknown> = { ...body };
-    if (row.providerSource) enriched.providerSource = row.providerSource;
-    if (row.tierKey) enriched.tierKey = row.tierKey;
-    if (row.tierVersion) enriched.tierVersion = row.tierVersion;
-    return enriched;
   }
 
   @Cron(CronExpression.EVERY_5_MINUTES, { name: 'usage-event-retry' })
@@ -148,10 +174,7 @@ export class UsageEventRetrySchedule {
     // seq is already parked (permanently rejected / aged out) so they are never
     // re-selected or re-POSTed (ROULETTE-2B 8b, Hole 2).
     const rows: RetryRow[] = await this.repo.query(
-      `SELECT "flowRunVertexResultId", "organizationId", "flowRunId", "vertexId",
-              "inputTokens", "outputTokens", "cacheCreationTokens", "cacheReadTokens",
-              "modelSlug", "providerSlug", "providerSource", "tierKey", "tierVersion", "usageOccurredAt", "createdAt",
-              "appliedEventSeqs", "parkedEventSeqs"
+      `SELECT ${RETRY_ROW_COLUMNS}
          FROM "flow_run_vertex_results"
         WHERE "usageEventId" IS NULL
           AND ("inputTokens" + "outputTokens") > 0
@@ -166,11 +189,21 @@ export class UsageEventRetrySchedule {
       this.log.log(`usage-event-retry: sweeping ${rows.length} rows`);
 
       for (const row of rows) {
+        if (row.appliedEventSeqs.length === 0) continue;
+        // Two DISTINCT reasons a row must not be live-POSTed, logged separately
+        // so a skipped row says which one applied (ROULETTE-2B-FU(e)).
+        if (this.isUnreplayable(row)) {
+          // Its tokens are a sum across several billable calls, so no per-record
+          // body exists. The belt traces it as retry_age_out_unreplayable at 24h.
+          this.log.warn(`skipping retry row ${row.flowRunVertexResultId}: not per-record replayable (recordCount=${row.recordCount}, appliedEventSeqs=${row.appliedEventSeqs.length})`);
+          continue;
+        }
         if (!row.modelSlug || !row.providerSlug) {
+          // token-svc's resolvePriceAt cannot price an empty model — POSTing
+          // would earn a permanent 400 round-trip for nothing.
           this.log.warn(`skipping retry row ${row.flowRunVertexResultId}: missing model/provider`);
           continue;
         }
-        if (row.appliedEventSeqs.length === 0) continue;
 
         const parked = new Set(row.parkedEventSeqs);
         // Skip already-parked seqs — they are permanently rejected / aged out and
@@ -191,7 +224,7 @@ export class UsageEventRetrySchedule {
               // with NO trace (the exact untraced-loss this campaign closes). Leave
               // it unparked on a trace failure so the next tick retries both.
               const traced = await this.droppedUsage
-                .insertRejection({ organizationId: row.organizationId, flowRunId: row.flowRunId, vertexId: row.vertexId, idempotencyKey, reason: DROPPED_USAGE_REASON.UPSTREAM_CATALOG_MISS, submissionBody: this.storedRejectBody(row, body) })
+                .insertRejection({ organizationId: row.organizationId, flowRunId: row.flowRunId, vertexId: row.vertexId, idempotencyKey, reason: DROPPED_USAGE_REASON.UPSTREAM_CATALOG_MISS, submissionBody: body })
                 .then(() => true)
                 .catch((e) => {
                   // ROULETTE-2B-FU(d): a failed trace is the one state where
@@ -226,10 +259,7 @@ export class UsageEventRetrySchedule {
     // seq (retry_age_out) AND park it — parking makes the row drain, so there is
     // NO upper bound: the belt advances 200/tick through any backlog with no loss.
     const agedRows: RetryRow[] = await this.repo.query(
-      `SELECT "flowRunVertexResultId", "organizationId", "flowRunId", "vertexId",
-              "inputTokens", "outputTokens", "cacheCreationTokens", "cacheReadTokens",
-              "modelSlug", "providerSlug", "providerSource", "tierKey", "tierVersion", "usageOccurredAt", "createdAt",
-              "appliedEventSeqs", "parkedEventSeqs"
+      `SELECT ${RETRY_ROW_COLUMNS}
          FROM "flow_run_vertex_results"
         WHERE "usageEventId" IS NULL
           AND ("inputTokens" + "outputTokens") > 0
@@ -253,7 +283,7 @@ export class UsageEventRetrySchedule {
         // rule as the retry-window branch above. A trace failure leaves the seq
         // unparked so the next tick's belt SELECT re-traces it (self-heals).
         const traced = await this.droppedUsage
-          .insertRejection({ organizationId: row.organizationId, flowRunId: row.flowRunId, vertexId: row.vertexId, idempotencyKey, reason, submissionBody: this.storedRejectBody(row, body) })
+          .insertRejection({ organizationId: row.organizationId, flowRunId: row.flowRunId, vertexId: row.vertexId, idempotencyKey, reason, submissionBody: body })
           .then(() => true)
           .catch((e) => {
             this.meteringFailuresCounter.add(1, { reason: 'age_out_persist_failed', type: 'llm', org_id: row.organizationId });

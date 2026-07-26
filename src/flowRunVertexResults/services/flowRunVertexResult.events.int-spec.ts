@@ -80,6 +80,8 @@ const CREATE_SCHEMA_SQL = `
     "iterationIndex"        integer,
     "iterationTotal"        integer,
     "appliedEventSeqs"      BIGINT[] NOT NULL DEFAULT '{}'::bigint[],
+    -- ROULETTE-2B-FU(e): explicit per-record replayability signal for the retry cron.
+    "recordCount"           integer NOT NULL DEFAULT 0,
     "componentVersion"      integer,
     "createdAt"             timestamptz NOT NULL DEFAULT NOW(),
     "updatedAt"             timestamptz NOT NULL DEFAULT NOW()
@@ -208,6 +210,7 @@ function makeUsage(costMicros: bigint, usageEventId: string | null = null): Usag
     tierKey: null,
     tierVersion: null,
     usageOccurredAt: now,
+    recordCount: 1,
   };
 }
 

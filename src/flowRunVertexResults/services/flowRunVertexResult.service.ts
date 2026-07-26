@@ -224,6 +224,14 @@ export interface UsageResultInput {
   tierKey: string | null;
   tierVersion: string | null;
   usageOccurredAt: Date | null;
+  /**
+   * How many individual LLM usage records this payload folds together — 1 for a
+   * single-record vertex, N for a multi-record one (e.g. RAG's embed + chat).
+   * Accumulated onto the row alongside the tokens, so the billing-retry paths
+   * can tell an aggregate from a per-record row EXPLICITLY rather than
+   * inferring it from a null modelSlug (ROULETTE-2B-FU(e)).
+   */
+  recordCount: number;
 }
 
 /**
@@ -544,6 +552,10 @@ export class FlowRunVertexResultService {
         // flowRunVertexResultId param therefore shifts from $30 to $32.
         usage?.tierKey ?? null,
         usage?.tierVersion ?? null,
+        // $32: how many usage records this event folded together (ROULETTE-2B-FU(e)).
+        // Accumulated in lockstep with appliedEventSeqs below, so the retry paths
+        // can compare the two and know whether the row is per-record replayable.
+        usage?.recordCount ?? 0,
       ];
 
       if (!rowExists) {
@@ -560,7 +572,8 @@ export class FlowRunVertexResultService {
             "costMicros", "usageEventId", "modelSlug", "providerSlug", "usageOccurredAt",
             "appliedEventSeqs",
             "componentVersion",
-            "providerSource", "tierKey", "tierVersion"
+            "providerSource", "tierKey", "tierVersion",
+            "recordCount"
           ) VALUES (
             gen_random_uuid(),
             $1, $2, $3, $4, $5, $6,
@@ -572,7 +585,10 @@ export class FlowRunVertexResultService {
             $22, $23, $24, $25, $26,
             CASE WHEN $22::bigint > 0 THEN ARRAY[$27::bigint]::bigint[] ELSE ARRAY[]::bigint[] END,
             $28,
-            $29, $30, $31
+            $29, $30, $31,
+            -- Same gate as appliedEventSeqs above: a seq that did not contribute
+            -- tokens did not contribute records either, so the two never diverge.
+            CASE WHEN $22::bigint > 0 THEN $32::integer ELSE 0 END
           )
           `,
           upsertParams,
@@ -639,8 +655,16 @@ export class FlowRunVertexResultService {
             "componentVersion" = COALESCE($28, "componentVersion"),
             "providerSource"   = COALESCE($29, "providerSource"),
             "tierKey"          = COALESCE($30, "tierKey"),
-            "tierVersion"      = COALESCE($31, "tierVersion")
-          WHERE "flowRunVertexResultId" = $32
+            "tierVersion"      = COALESCE($31, "tierVersion"),
+            -- Accumulated under the SAME guard as appliedEventSeqs/tokens, so
+            -- "recordCount vs cardinality(appliedEventSeqs)" stays a meaningful
+            -- comparison for the retry paths no matter how many events land.
+            "recordCount"     = CASE
+              WHEN $22::bigint > 0 AND NOT ($27::bigint = ANY("appliedEventSeqs"))
+              THEN "recordCount" + $32::integer
+              ELSE "recordCount"
+            END
+          WHERE "flowRunVertexResultId" = $33
             AND "organizationId" = $1::uuid
             AND "flowRunId" = $2::uuid
             AND "vertexId" = $3::text

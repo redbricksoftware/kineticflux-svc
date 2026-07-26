@@ -378,6 +378,7 @@ describe('FlowRunVertexResultService', () => {
         tierKey: 'FOCUS',
         tierVersion: '1.0',
         usageOccurredAt: new Date(),
+        recordCount: 1,
       };
 
       await svc.upsertWithCost({
@@ -411,6 +412,7 @@ describe('FlowRunVertexResultService', () => {
       expect(params[28]).toBe('KF_TIER'); // $29: providerSource
       expect(params[29]).toBe('FOCUS'); // $30: tierKey
       expect(params[30]).toBe('1.0'); // $31: tierVersion
+      expect(params[31]).toBe(1); // $32: recordCount (ROULETTE-2B-FU(e))
     });
   });
 

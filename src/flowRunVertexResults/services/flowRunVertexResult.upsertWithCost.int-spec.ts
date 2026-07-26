@@ -78,6 +78,8 @@ const CREATE_SCHEMA_SQL = `
     "iterationIndex"        integer,
     "iterationTotal"        integer,
     "appliedEventSeqs"      BIGINT[] NOT NULL DEFAULT '{}'::bigint[],
+    -- ROULETTE-2B-FU(e): explicit per-record replayability signal for the retry cron.
+    "recordCount"           integer NOT NULL DEFAULT 0,
     "componentVersion"      integer,
     "createdAt"             timestamptz NOT NULL DEFAULT NOW(),
     "updatedAt"             timestamptz NOT NULL DEFAULT NOW()
@@ -105,6 +107,7 @@ interface VertexRow {
   modelSlug?: string | null;
   providerSlug?: string | null;
   providerSource?: string | null;
+  recordCount?: number;
 }
 
 interface RunRow {
@@ -114,7 +117,7 @@ interface RunRow {
 async function readVertexRow(ds: DataSource, flowRunId: string, vertexId: string): Promise<VertexRow | null> {
   const rows: VertexRow[] = await ds.query(
     `SELECT "appliedEventSeqs", "costMicros"::text, "inputTokens"::text, "usageEventId", "componentVersion", "durationMs",
-            "modelSlug", "providerSlug", "providerSource"
+            "modelSlug", "providerSlug", "providerSource", "recordCount"
      FROM "flow_run_vertex_results" WHERE "flowRunId" = $1 AND "vertexId" = $2`,
     [flowRunId, vertexId],
   );
@@ -227,6 +230,8 @@ function makeUsage(
   // callers pass 'FOCUS'/'1.0' alongside a 'KF_TIER' providerSource.
   tierKey: string | null = null,
   tierVersion: string | null = null,
+  // How many billable calls this event folded together (ROULETTE-2B-FU(e)).
+  recordCount = 1,
 ): UsageResultInput {
   return {
     costMicros,
@@ -241,6 +246,7 @@ function makeUsage(
     tierKey,
     tierVersion,
     usageOccurredAt: now,
+    recordCount,
   };
 }
 
@@ -301,6 +307,50 @@ describe('FlowRunVertexResultService.upsertWithCost', () => {
     // providerSource — COALESCE(null, "providerSource") preserves it.
     await svc.upsertWithCost({ ...baseInput(vertexId, '200'), status: VertexResultStatusENUM.BUILT });
     expect((await readVertexRow(ds, flowRunId, vertexId))!.providerSource).toBe('KF_TIER');
+  });
+
+  // ROULETTE-2B-FU(e): recordCount is what the billing-retry cron reads to decide
+  // whether a row can be replayed as per-record token-svc submissions, so it has to
+  // stay in exact lockstep with appliedEventSeqs through the real raw SQL — including
+  // the manually-renumbered params ($32 new column, $33 shifted WHERE-clause PK).
+  it('recordCount: INSERT persists the event‘s record count', async () => {
+    const vertexId = 'v-rc-insert';
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(5000n, null, 'BYO', null, null, 3) });
+    expect((await readVertexRow(ds, flowRunId, vertexId))!.recordCount).toBe(3);
+  });
+
+  it('recordCount: a second event ACCUMULATES, so a two-seq row of single-record events reads as replayable', async () => {
+    const vertexId = 'v-rc-accumulate';
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(1000n) });
+    await svc.upsertWithCost({ ...baseInput(vertexId, '200'), usage: makeUsage(1000n) });
+
+    const row = await readVertexRow(ds, flowRunId, vertexId);
+    expect(row!.appliedEventSeqs).toEqual(['100', '200']);
+    // Equal counts ⇒ every seq contributed exactly one record ⇒ replayable.
+    expect(row!.recordCount).toBe(row!.appliedEventSeqs.length);
+  });
+
+  it('recordCount: a multi-record event on ONE seq leaves the counts unequal ⇒ the row reads as an aggregate', async () => {
+    const vertexId = 'v-rc-aggregate';
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(1000n, null, null, null, null, 2) });
+
+    const row = await readVertexRow(ds, flowRunId, vertexId);
+    expect(row!.appliedEventSeqs).toEqual(['100']);
+    expect(row!.recordCount).toBe(2);
+  });
+
+  it('recordCount: a same-seq replay does NOT double-count (same guard as tokens/appliedEventSeqs)', async () => {
+    const vertexId = 'v-rc-replay';
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(1000n) });
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(1000n) });
+    expect((await readVertexRow(ds, flowRunId, vertexId))!.recordCount).toBe(1);
+  });
+
+  it('recordCount: an update with no usage leaves the accumulated count alone', async () => {
+    const vertexId = 'v-rc-preserve';
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(1000n, null, 'BYO', null, null, 2) });
+    await svc.upsertWithCost({ ...baseInput(vertexId, '200'), status: VertexResultStatusENUM.BUILT });
+    expect((await readVertexRow(ds, flowRunId, vertexId))!.recordCount).toBe(2);
   });
 
   it('durationMs is a STORED generated column derived from finishedAt - startedAt (P4)', async () => {

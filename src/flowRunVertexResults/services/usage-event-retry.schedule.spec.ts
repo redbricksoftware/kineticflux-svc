@@ -45,6 +45,7 @@ function baseRow(): {
   createdAt: Date;
   appliedEventSeqs: string[];
   parkedEventSeqs: string[];
+  recordCount: number;
 } {
   return {
     flowRunVertexResultId: 'result-1',
@@ -64,7 +65,15 @@ function baseRow(): {
     createdAt: new Date('2026-05-21T10:00:00Z'),
     appliedEventSeqs: ['evt-seq-1'],
     parkedEventSeqs: [],
+    // One record per applied seq ⇒ per-record replayable (ROULETTE-2B-FU(e)).
+    // Overriding tests that lengthen appliedEventSeqs must raise this in step.
+    recordCount: 1,
   };
+}
+
+/** A row whose seq count and recordCount agree — the replayable shape. */
+function makeReplayableRow(seqs: string[], overrides: Partial<ReturnType<typeof baseRow>> = {}) {
+  return makeRow({ appliedEventSeqs: seqs, recordCount: seqs.length, ...overrides });
 }
 
 describe('UsageEventRetrySchedule', () => {
@@ -108,7 +117,7 @@ describe('UsageEventRetrySchedule', () => {
   });
 
   it('age-out belt: an aged-out still-null row gets a retry_age_out reject record', async () => {
-    const aged = makeRow({ flowRunVertexResultId: 'result-aged', flowRunId: 'run-aged', vertexId: 'vertex-aged', appliedEventSeqs: ['seq-a'] });
+    const aged = makeReplayableRow(['seq-a'], { flowRunVertexResultId: 'result-aged', flowRunId: 'run-aged', vertexId: 'vertex-aged' });
     const { sched, droppedUsage } = makeSchedule([], [aged]);
 
     await sched.sweep();
@@ -117,7 +126,7 @@ describe('UsageEventRetrySchedule', () => {
   });
 
   it("age-out belt is idempotent across two consecutive cron ticks: both ticks actually run the age-out SELECT, and submit the identical idempotencyKey (dedup is enforced by insertRejection's DB-level ON CONFLICT DO NOTHING — see droppedLlmUsage.insertRejection.spec.ts — not by this schedule skipping a tick)", async () => {
-    const aged = makeRow({ flowRunVertexResultId: 'result-aged2', flowRunId: 'run-aged2', vertexId: 'vertex-aged2', appliedEventSeqs: ['seq-x'] });
+    const aged = makeReplayableRow(['seq-x'], { flowRunVertexResultId: 'result-aged2', flowRunId: 'run-aged2', vertexId: 'vertex-aged2' });
     const repo: RepoMock = {
       // No lease/lock in this schedule (unlike the sibling prune cron) — a real
       // DB keeps returning this row on every tick until it's traced, so the mock
@@ -168,6 +177,7 @@ describe('UsageEventRetrySchedule', () => {
       cacheCreationTokens: '60',
       cacheReadTokens: '30',
       appliedEventSeqs: ['seq-1', 'seq-2'],
+      recordCount: 2,
     });
     const { sched, tokenSvc } = makeSchedule([row]);
     await sched.sweep();
@@ -192,7 +202,7 @@ describe('UsageEventRetrySchedule', () => {
 
   it('writes back usageEventId from the most recent successful response', async () => {
     let callCount = 0;
-    const row = makeRow({ appliedEventSeqs: ['seq-a', 'seq-b', 'seq-c'] });
+    const row = makeReplayableRow(['seq-a', 'seq-b', 'seq-c']);
     const tokenSvc: TokenSvcMock = {
       recordUsageAdmin: (jest.fn() as TokenSvcMock['recordUsageAdmin']).mockImplementation(() => {
         callCount++;
@@ -242,7 +252,7 @@ describe('UsageEventRetrySchedule', () => {
   });
 
   it('does not write back usageEventId when all recordUsageAdmin calls fail', async () => {
-    const row = makeRow({ appliedEventSeqs: ['seq-1'] });
+    const row = makeReplayableRow(['seq-1']);
     const tokenSvc: TokenSvcMock = {
       recordUsageAdmin: (jest.fn() as TokenSvcMock['recordUsageAdmin']).mockRejectedValue(new Error('token-svc down')),
     };
@@ -262,7 +272,7 @@ describe('UsageEventRetrySchedule', () => {
     // response and marked the row complete — silently abandoning seq-2 forever.
     // The fix: only mark complete when ALL seqs succeed; a partial failure must
     // leave usageEventId NULL so the next sweep retries the remaining seqs.
-    const row = makeRow({ appliedEventSeqs: ['seq-1', 'seq-2'] });
+    const row = makeReplayableRow(['seq-1', 'seq-2']);
     let callN = 0;
     const tokenSvc: TokenSvcMock = {
       recordUsageAdmin: (jest.fn() as TokenSvcMock['recordUsageAdmin']).mockImplementation(() => {
@@ -335,7 +345,7 @@ describe('UsageEventRetrySchedule', () => {
   });
 
   it('retry loop skips an already-parked seq (no re-POST) and still retries the unparked seq', async () => {
-    const row = makeRow({ appliedEventSeqs: ['seq-a', 'seq-b'], parkedEventSeqs: ['seq-a'] });
+    const row = makeReplayableRow(['seq-a', 'seq-b'], { parkedEventSeqs: ['seq-a'] });
     const { sched, tokenSvc } = makeSchedule([row]);
     await sched.sweep();
     // Only seq-b is POSTed; seq-a (parked) is skipped.
@@ -351,7 +361,7 @@ describe('UsageEventRetrySchedule', () => {
   });
 
   it('belt traces AND parks every unparked seq of an aged row so it drains', async () => {
-    const aged = makeRow({ appliedEventSeqs: ['seq-x'], parkedEventSeqs: [] });
+    const aged = makeReplayableRow(['seq-x'], { parkedEventSeqs: [] });
     const { sched, droppedUsage, vertexResults } = makeSchedule([], [aged]);
     await sched.sweep();
     expect(droppedUsage.insertRejection).toHaveBeenCalledWith(expect.objectContaining({ idempotencyKey: 'run-1:vertex-1:seq-x', reason: 'retry_age_out' }));
@@ -367,21 +377,43 @@ describe('UsageEventRetrySchedule', () => {
   });
 
   it('belt: does NOT park when insertRejection fails (no park-without-trace — the seq stays unparked so the next tick re-traces it)', async () => {
-    const aged = makeRow({ appliedEventSeqs: ['seq-x'], parkedEventSeqs: [] });
+    const aged = makeReplayableRow(['seq-x'], { parkedEventSeqs: [] });
     const { sched, droppedUsage, vertexResults } = makeSchedule([], [aged]);
     droppedUsage.insertRejection.mockRejectedValueOnce(new Error('trace insert failed'));
     await sched.sweep();
     expect(vertexResults.parkEventSeq).not.toHaveBeenCalled();
   });
 
-  it('Minor: a cron reject record stores providerSource (non-KF_TIER) but the live POST body does not', async () => {
+  // ─── ROULETTE-2B-FU(e): BYO waiver parity between cron retry and live ingress ──
+  //
+  // token-svc waives Flux Credits only when the submission SAYS providerSource=BYO
+  // (UsageService.record: BYO ⇒ billable=false, waivedReason=BYO). The cron used to
+  // omit the field, so token-svc applied its no-context default — billable, no
+  // waiver — and an org running on its OWN API key was re-billed on the retry path
+  // for usage the live path had waived. The stored reject body carried the field
+  // but the live POST did not, so the two disagreed about the same money.
+
+  it('BYO waiver parity: the cron live-POST body carries providerSource=BYO, exactly as live ingress does', async () => {
+    const { sched, tokenSvc } = makeSchedule([makeRow({ providerSource: 'BYO' })]);
+    await sched.sweep();
+    expect(tokenSvc.recordUsageAdmin).toHaveBeenCalledTimes(1);
+    expect(tokenSvc.recordUsageAdmin.mock.calls[0][0]).toMatchObject({ providerSource: 'BYO' });
+  });
+
+  it('BYO waiver parity: the stored reject body is the SAME body that was POSTed (one shape, no drift)', async () => {
     const { sched, tokenSvc, droppedUsage } = makeSchedule([makeRow({ providerSource: 'BYO' })]);
     tokenSvc.recordUsageAdmin.mockRejectedValueOnce(new (await import('@nestjs/common')).BadRequestException('Unknown model'));
     await sched.sweep();
-    // Live POST body: unchanged (no providerSource) — no live billing change.
-    expect(tokenSvc.recordUsageAdmin.mock.calls[0][0]).not.toHaveProperty('providerSource');
-    // Stored reject body: enriched for faithful replay.
-    expect(droppedUsage.insertRejection).toHaveBeenCalledWith(expect.objectContaining({ submissionBody: expect.objectContaining({ providerSource: 'BYO' }) as unknown }));
+    const posted = tokenSvc.recordUsageAdmin.mock.calls[0][0];
+    const stored = droppedUsage.insertRejection.mock.calls[0][0].submissionBody as Record<string, unknown>;
+    expect(stored).toEqual(posted);
+    expect(stored).toMatchObject({ providerSource: 'BYO' });
+  });
+
+  it('KF_TIER parity: the live POST carries providerSource + tierKey + tierVersion, so the tier credit charge actually lands', async () => {
+    const { sched, tokenSvc } = makeSchedule([makeRow({ providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1.0' })]);
+    await sched.sweep();
+    expect(tokenSvc.recordUsageAdmin.mock.calls[0][0]).toMatchObject({ providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1.0' });
   });
 
   it('served identity: a row carrying KF_TIER + tierKey/tierVersion stores the FULL identity for faithful replay', async () => {
@@ -390,8 +422,46 @@ describe('UsageEventRetrySchedule', () => {
     await sched.sweep();
     const storedBody = droppedUsage.insertRejection.mock.calls[0][0].submissionBody as Record<string, unknown>;
     expect(storedBody).toMatchObject({ providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1.0' });
-    // Live POST body still carries none of them (no live billing change).
-    expect(tokenSvc.recordUsageAdmin.mock.calls[0][0]).not.toHaveProperty('tierKey');
+  });
+
+  it('a row with NO recorded providerSource omits the field rather than inventing a BYO waiver', async () => {
+    // Null here means "svc never persisted a billing source" (legacy row), which
+    // is NOT the same as live ingress's "the runner did not tier-route ⇒ BYO".
+    // Claiming a waiver we have no record of would be a revenue leak, so the row
+    // falls through to token-svc's billable default instead.
+    const { sched, tokenSvc } = makeSchedule([makeRow({ providerSource: null })]);
+    await sched.sweep();
+    expect(tokenSvc.recordUsageAdmin.mock.calls[0][0]).not.toHaveProperty('providerSource');
+  });
+
+  it('a BYO row with no tier identity does not smuggle empty tierKey/tierVersion into the body', async () => {
+    const { sched, tokenSvc } = makeSchedule([makeRow({ providerSource: 'BYO', tierKey: null, tierVersion: null })]);
+    await sched.sweep();
+    const call = tokenSvc.recordUsageAdmin.mock.calls[0][0];
+    expect(call).not.toHaveProperty('tierKey');
+    expect(call).not.toHaveProperty('tierVersion');
+  });
+
+  // The waiver is scoped to the LLM/agent usage charge ONLY. Flow-run compute
+  // credits (token-svc's flow_compute_events, charged per run from the run's own
+  // duration) are a separate ledger this path must never reach into: a retry or
+  // replay of dropped LLM usage must not extend, re-charge, or re-time the run
+  // that produced it. Structurally pinned here — the sweep's ONLY outbound call
+  // is recordUsageAdmin, and its ONLY write is the usageEventId writeback.
+  it('waiver is LLM-usage-only: the sweep never touches flow-run compute billing', async () => {
+    const { sched, tokenSvc, repo } = makeSchedule([makeRow()]);
+    await sched.sweep();
+
+    // Only the LLM usage endpoint is called — no run-level/compute submission.
+    const tokenSvcCalls = Object.entries(tokenSvc).filter(([, v]) => typeof v === 'function' && (v as jest.Mock).mock.calls.length > 0);
+    expect(tokenSvcCalls.map(([name]) => name)).toEqual(['recordUsageAdmin']);
+    // The POST prices the ORIGINAL LLM call time, never a retry wall-clock — so
+    // replaying cannot append time to the run it came from.
+    expect(tokenSvc.recordUsageAdmin.mock.calls[0][0].occurredAt).toBe('2026-05-21T10:00:00.000Z');
+    // The single write is the vertex-result writeback; flow_runs duration/cost
+    // columns are untouched by this path.
+    expect(repo.update).toHaveBeenCalledTimes(1);
+    expect(repo.update.mock.calls[0][1]).toEqual({ usageEventId: 'event-id-abc' });
   });
 
   // ─── ROULETTE-2B-FU(b): honest marking of rows the belt cannot reconstruct ──
@@ -400,10 +470,10 @@ describe('UsageEventRetrySchedule', () => {
   const tracedArg = (m: { mock: { calls: unknown[][] } }, i = 0): { reason: string; idempotencyKey: string } => m.mock.calls[i][0] as { reason: string; idempotencyKey: string };
 
   it('belt marks a multi-record aggregate row non-replayable — still traced (durability), but not passed off as a per-record submission', async () => {
-    // aggregateUsageResults nulls modelSlug/providerSlug for a multi-record
-    // vertex: the row's tokens are a SUM across distinct billable calls, so
-    // there is no per-record body to reconstruct and its model is unknown.
-    const aged = makeRow({ modelSlug: null, providerSlug: null, appliedEventSeqs: ['4242'] });
+    // Two billable calls behind ONE applied seq: the row's tokens are a SUM
+    // across distinct models, so there is no per-record body to reconstruct.
+    // aggregateUsageResults also nulls modelSlug/providerSlug for such a row.
+    const aged = makeRow({ modelSlug: null, providerSlug: null, appliedEventSeqs: ['4242'], recordCount: 2 });
     const { sched, droppedUsage, vertexResults } = makeSchedule([], [aged]);
 
     await sched.sweep();
@@ -422,9 +492,59 @@ describe('UsageEventRetrySchedule', () => {
   });
 
   it('belt keeps the plain retry_age_out reason and the per-record key for a row it CAN reconstruct', async () => {
-    const { sched, droppedUsage } = makeSchedule([], [makeRow({ appliedEventSeqs: ['4242'] })]);
+    const { sched, droppedUsage } = makeSchedule([], [makeReplayableRow(['4242'])]);
     await sched.sweep();
     expect(droppedUsage.insertRejection).toHaveBeenCalledWith(expect.objectContaining({ reason: 'retry_age_out', idempotencyKey: 'run-1:vertex-1:4242' }));
+  });
+
+  // ─── ROULETTE-2B-FU(e): replayability comes from recordCount, not inference ──
+  //
+  // The old signal was `!modelSlug || !providerSlug`, which could not tell a real
+  // aggregate apart from a legacy row or a non-LLM vertex. These pin that the
+  // decision now reads the stored count, so a trace says WHY it was refused.
+
+  it('recordCount is the signal, not the model columns: a row WITH a model but 2 records for 1 seq is still refused', async () => {
+    const aged = makeRow({ modelSlug: 'claude-sonnet-4-6', providerSlug: 'anthropic', appliedEventSeqs: ['4242'], recordCount: 2 });
+    const { sched, droppedUsage } = makeSchedule([], [aged]);
+    await sched.sweep();
+    const traced = tracedArg(droppedUsage.insertRejection);
+    expect(traced.reason).toBe('retry_age_out_unreplayable');
+    expect(traced.idempotencyKey).toBe('run-1:vertex-1:4242:aggregate');
+  });
+
+  it('recordCount is the signal, not the model columns: several seqs each contributing ONE record stay replayable', async () => {
+    const { sched, droppedUsage } = makeSchedule([], [makeReplayableRow(['s1', 's2'])]);
+    await sched.sweep();
+    expect(droppedUsage.insertRejection).toHaveBeenCalledTimes(2);
+    expect(tracedArg(droppedUsage.insertRejection, 0).reason).toBe('retry_age_out');
+    expect(tracedArg(droppedUsage.insertRejection, 1).reason).toBe('retry_age_out');
+  });
+
+  it('a row predating the column (recordCount=0) is treated as NOT replayable — traced durably rather than re-billed on a guess', async () => {
+    const legacy = makeRow({ appliedEventSeqs: ['4242'], recordCount: 0 });
+    const { sched, tokenSvc } = makeSchedule([legacy]);
+    await sched.sweep();
+    expect(tokenSvc.recordUsageAdmin).not.toHaveBeenCalled();
+  });
+
+  it('the retry window refuses an aggregate row before it can live-POST a summed body under record 0s key', async () => {
+    const row = makeRow({ modelSlug: 'claude-sonnet-4-6', providerSlug: 'anthropic', appliedEventSeqs: ['seq-1'], recordCount: 3 });
+    const { sched, tokenSvc } = makeSchedule([row]);
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    await sched.sweep();
+    expect(tokenSvc.recordUsageAdmin).not.toHaveBeenCalled();
+    // The log names the actual reason and the two numbers behind it, so the skip
+    // is readable without re-deriving it from the row.
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('not per-record replayable (recordCount=3, appliedEventSeqs=1)'));
+  });
+
+  it('a replayable row with no model is skipped for the DISTINCT missing-model reason', async () => {
+    const row = makeRow({ modelSlug: null, appliedEventSeqs: ['seq-1'], recordCount: 1 });
+    const { sched, tokenSvc } = makeSchedule([row]);
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    await sched.sweep();
+    expect(tokenSvc.recordUsageAdmin).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('missing model/provider'));
   });
 
   // ─── ROULETTE-2B-FU(d): trace-persist failure is metered, not log-only ─────
@@ -480,6 +600,7 @@ describe('UsageEventRetrySchedule', () => {
         cacheCreationTokens: '0',
         cacheReadTokens: '0',
         appliedEventSeqs: seqs,
+        recordCount: seqs.length,
       });
       const { sched, tokenSvc } = makeSchedule([row]);
       await sched.sweep();
@@ -525,6 +646,7 @@ describe('UsageEventRetrySchedule', () => {
         cacheCreationTokens: '0',
         cacheReadTokens: '0',
         appliedEventSeqs: ['s1', 's2'],
+        recordCount: 2,
       });
       const { sched, tokenSvc } = makeSchedule([row]);
       await sched.sweep();
