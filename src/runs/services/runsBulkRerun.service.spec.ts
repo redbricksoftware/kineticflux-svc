@@ -12,6 +12,9 @@ import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffl
 import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 import { ORG_RUN_RATE_LIMIT_PER_MIN } from '../guards/org-run-rate-limit.util.js';
 
+/** The cap is now passed INTO the Lua reserve, so every eval assertion carries it. */
+const LIMIT = String(ORG_RUN_RATE_LIMIT_PER_MIN);
+
 describe('RunsBulkRerunService', () => {
   let service: RunsBulkRerunService;
   const mockEnqueue = { enqueue: jest.fn() };
@@ -27,7 +30,7 @@ describe('RunsBulkRerunService', () => {
     // Default: rehydrate is a pass-through (inputs were not offloaded).
     mockPayloadOffload.rehydrate.mockImplementation((_org: string, v: unknown) => Promise.resolve(v));
     // Default: under the cap, whatever weight is debited.
-    mockRedis.eval.mockResolvedValue(1);
+    mockRedis.eval.mockResolvedValue([1, 1]);
     const module = await Test.createTestingModule({
       providers: [
         RunsBulkRerunService,
@@ -44,7 +47,7 @@ describe('RunsBulkRerunService', () => {
     it('debits the unique requested id count as tokens BEFORE doing any DB lookup', async () => {
       mockRepo.find.mockResolvedValue([]);
       await service.rerunBulk('org-1', ['run-1', 'run-2', 'run-3'], 'user-1');
-      expect(mockRedis.eval).toHaveBeenCalledWith(expect.any(String), 1, 'kf:run:org:org-1:rl', '60', '3');
+      expect(mockRedis.eval).toHaveBeenCalledWith(expect.any(String), 1, 'kf:run:org:org-1:rl', '60', '3', LIMIT);
       // The debit call happened before the DB find — invocation-order check via mock.invocationCallOrder.
       const evalOrder = mockRedis.eval.mock.invocationCallOrder[0];
       const findOrder = mockRepo.find.mock.invocationCallOrder[0];
@@ -54,7 +57,7 @@ describe('RunsBulkRerunService', () => {
     it('de-duplicates ids before weighting the debit', async () => {
       mockRepo.find.mockResolvedValue([]);
       await service.rerunBulk('org-1', ['run-1', 'run-1', 'run-1'], 'user-1');
-      expect(mockRedis.eval).toHaveBeenCalledWith(expect.any(String), 1, 'kf:run:org:org-1:rl', '60', '1');
+      expect(mockRedis.eval).toHaveBeenCalledWith(expect.any(String), 1, 'kf:run:org:org-1:rl', '60', '1', LIMIT);
     });
 
     it('is a no-op debit (no Redis call, no rejection) for an empty id list — rerunFailed resolving zero matching rows costs nothing', async () => {
@@ -65,7 +68,7 @@ describe('RunsBulkRerunService', () => {
     });
 
     it('throws 429 ORG_RUN_RATE_LIMIT_EXCEEDED and never touches the DB when the weighted debit exceeds the cap', async () => {
-      mockRedis.eval.mockResolvedValueOnce(ORG_RUN_RATE_LIMIT_PER_MIN + 1);
+      mockRedis.eval.mockResolvedValueOnce([0, ORG_RUN_RATE_LIMIT_PER_MIN]);
       await expect(service.rerunBulk('org-1', ['run-1'], 'user-1')).rejects.toMatchObject({
         status: HttpStatus.TOO_MANY_REQUESTS,
         response: { code: 'ORG_RUN_RATE_LIMIT_EXCEEDED' },
@@ -103,7 +106,7 @@ describe('RunsBulkRerunService', () => {
         // circuits before touching Redis — see orgTokenBucket.spec.ts), so a
         // truly zero-match call makes exactly one Redis round-trip.
         expect(mockRedis.eval).toHaveBeenCalledTimes(1);
-        expect(mockRedis.eval).toHaveBeenCalledWith(expect.any(String), 1, 'kf:run:org:org-1:rl', '60', '1');
+        expect(mockRedis.eval).toHaveBeenCalledWith(expect.any(String), 1, 'kf:run:org:org-1:rl', '60', '1', LIMIT);
         // The floor debit happened BEFORE the (now non-free) resolution query.
         const evalOrder = mockRedis.eval.mock.invocationCallOrder[0];
         const queryOrder = mockRepo.createQueryBuilder.mock.invocationCallOrder[0];
@@ -111,7 +114,7 @@ describe('RunsBulkRerunService', () => {
       });
 
       it('throws 429 on the floor debit alone and NEVER runs the resolution query — closes the "replay the SELECT for free at the IP-throttle rate" gap', async () => {
-        mockRedis.eval.mockResolvedValueOnce(ORG_RUN_RATE_LIMIT_PER_MIN + 1);
+        mockRedis.eval.mockResolvedValueOnce([0, ORG_RUN_RATE_LIMIT_PER_MIN]);
         const qb = mockQueryBuilder([]);
 
         await expect(service.rerunFailed('org-1', 'flow-1', new Date('2026-01-01'), new Date('2026-01-02'), 'user-1')).rejects.toMatchObject({
@@ -132,8 +135,8 @@ describe('RunsBulkRerunService', () => {
         await service.rerunFailed('org-1', 'flow-1', new Date('2026-01-01'), new Date('2026-01-02'), 'user-1');
 
         expect(mockRedis.eval).toHaveBeenCalledTimes(2);
-        expect(mockRedis.eval).toHaveBeenNthCalledWith(1, expect.any(String), 1, 'kf:run:org:org-1:rl', '60', '1');
-        expect(mockRedis.eval).toHaveBeenNthCalledWith(2, expect.any(String), 1, 'kf:run:org:org-1:rl', '60', '499');
+        expect(mockRedis.eval).toHaveBeenNthCalledWith(1, expect.any(String), 1, 'kf:run:org:org-1:rl', '60', '1', LIMIT);
+        expect(mockRedis.eval).toHaveBeenNthCalledWith(2, expect.any(String), 1, 'kf:run:org:org-1:rl', '60', '499', LIMIT);
         // 1 + 499 = 500 = N. Not 501.
       });
 
@@ -146,14 +149,74 @@ describe('RunsBulkRerunService', () => {
         await service.rerunFailed('org-1', 'flow-1', new Date('2026-01-01'), new Date('2026-01-02'), 'user-1');
 
         expect(mockRedis.eval).toHaveBeenCalledTimes(1);
-        expect(mockRedis.eval).toHaveBeenCalledWith(expect.any(String), 1, 'kf:run:org:org-1:rl', '60', '1');
+        expect(mockRedis.eval).toHaveBeenCalledWith(expect.any(String), 1, 'kf:run:org:org-1:rl', '60', '1', LIMIT);
       });
 
       it('the direct rerun-bulk route path is unaffected — still a single debit of uniqueFlowRunIds.length, no floor pre-charge', async () => {
         mockRepo.find.mockResolvedValue([]);
         await service.rerunBulk('org-1', ['run-1', 'run-2'], 'user-1');
         expect(mockRedis.eval).toHaveBeenCalledTimes(1);
-        expect(mockRedis.eval).toHaveBeenCalledWith(expect.any(String), 1, 'kf:run:org:org-1:rl', '60', '2');
+        expect(mockRedis.eval).toHaveBeenCalledWith(expect.any(String), 1, 'kf:run:org:org-1:rl', '60', '2', LIMIT);
+      });
+    });
+
+    // The tests above pin the CALL shape with a stateless mock. These pin the
+    // bucket-level invariant a rejected call must preserve, which needs the
+    // counter to actually persist between calls — so `eval` is backed by an
+    // in-memory bucket implementing the same reserve semantics as the Lua
+    // (only debit if the weight fits; reject without touching the counter).
+    describe('a rejected oversized bulk rerun must not poison the org bucket', () => {
+      /** Bucket level per key, surviving across debits within the test. */
+      let buckets: Map<string, number>;
+
+      beforeEach(() => {
+        buckets = new Map();
+        mockRedis.eval.mockImplementation((_lua: string, _numKeys: number, key: string, _win: string, weightArg: string, limitArg: string) => {
+          const weight = Number(weightArg);
+          const current = buckets.get(key) ?? 0;
+          if (current + weight > Number(limitArg)) return Promise.resolve([0, current]);
+          buckets.set(key, current + weight);
+          return Promise.resolve([1, current + weight]);
+        });
+      });
+
+      it('leaves the bucket at zero after a rerun-bulk far larger than the cap, so single-run creation still succeeds', async () => {
+        const oversized = Array.from({ length: 500 }, (_, i) => `run-${i}`);
+
+        await expect(service.rerunBulk('org-1', oversized, 'user-1')).rejects.toMatchObject({ status: HttpStatus.TOO_MANY_REQUESTS });
+
+        // Nothing was rerun, so nothing may have been charged. Before the
+        // reserve fix the bucket sat at 500 against a 60/min cap and every
+        // subsequent run creation for the org 429'd for the rest of the window.
+        expect(buckets.get('kf:run:org:org-1:rl') ?? 0).toBe(0);
+      });
+
+      it('leaves only the SVC-SEC-208 floor charged after an oversized rerun-failed, so single-run creation still succeeds', async () => {
+        const rows = Array.from({ length: 500 }, (_, i) => ({ flowRunId: `run-${i}`, flowId: 'flow-1', inputs: {}, status: RunStatusENUM.FAILED }));
+        mockQueryBuilder(rows);
+
+        await expect(service.rerunFailed('org-1', 'flow-1', new Date('2026-01-01'), new Date('2026-01-02'), 'user-1')).rejects.toMatchObject({ status: HttpStatus.TOO_MANY_REQUESTS });
+
+        // The floor of 1 is deliberately KEPT — the resolution query really ran,
+        // and charging for it is what stops a free-replay probe. The 499-token
+        // remainder, which bought nothing, is not charged.
+        expect(buckets.get('kf:run:org:org-1:rl')).toBe(1);
+        expect(mockEnqueue.enqueue).not.toHaveBeenCalled();
+      });
+
+      it('an org whose bucket a rejected bulk call just bounced can still create single runs up to the cap', async () => {
+        await expect(service.rerunBulk('org-1', Array.from({ length: 500 }, (_, i) => `run-${i}`), 'user-1')).rejects.toMatchObject({ status: HttpStatus.TOO_MANY_REQUESTS });
+
+        // A plain POST .../runs debits weight 1 through the same bucket via
+        // OrgRunRateLimitGuard. Every one of the cap's tokens is still available.
+        mockRepo.find.mockResolvedValue([]);
+        for (let i = 0; i < ORG_RUN_RATE_LIMIT_PER_MIN; i++) {
+          await expect(service.rerunBulk('org-1', [`single-${i}`], 'user-1')).resolves.toBeDefined();
+        }
+        expect(buckets.get('kf:run:org:org-1:rl')).toBe(ORG_RUN_RATE_LIMIT_PER_MIN);
+
+        // And the cap itself still bites once genuinely spent.
+        await expect(service.rerunBulk('org-1', ['one-too-many'], 'user-1')).rejects.toMatchObject({ status: HttpStatus.TOO_MANY_REQUESTS });
       });
     });
   });

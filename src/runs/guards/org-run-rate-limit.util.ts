@@ -1,7 +1,7 @@
 import { HttpException, HttpStatus, Logger } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
-import { debitOrgTokenBucket } from '../../shared/rateLimit/orgTokenBucket.js';
+import { reserveOrgTokenBucket } from '../../shared/rateLimit/orgTokenBucket.js';
 
 /**
  * Per-org run-enqueue rate cap (XC-dos-limits-F3, extended by SVC-SEC-049/208).
@@ -16,9 +16,24 @@ export const ORG_RUN_RATE_LIMIT_PER_MIN = requirePosIntEnv('ORG_RUN_RATE_LIMIT_P
 const WINDOW_SECONDS = 60;
 
 /**
- * Debits `weight` tokens from the org's shared run-enqueue bucket
- * (`kf:run:org:<orgId>:rl`) and throws 429 `ORG_RUN_RATE_LIMIT_EXCEEDED` if
- * the post-debit count exceeds `ORG_RUN_RATE_LIMIT_PER_MIN`.
+ * RESERVES `weight` tokens from the org's shared run-enqueue bucket
+ * (`kf:run:org:<orgId>:rl`), throwing 429 `ORG_RUN_RATE_LIMIT_EXCEEDED` — and
+ * debiting NOTHING — when the weight does not fit under
+ * `ORG_RUN_RATE_LIMIT_PER_MIN`.
+ *
+ * Reserve, not debit-then-check: a weighted caller that debits first poisons
+ * the bucket for the whole window. A `rerun-failed` resolving 500 rows against
+ * a 60/min cap used to apply all 500 tokens and only then throw — nothing was
+ * rerun, yet the bucket sat far over the cap, so every subsequent run creation
+ * for that org (including a plain `POST .../runs` through
+ * `OrgRunRateLimitGuard`) 429'd until the window rolled. Any caller holding
+ * FLOW_EXECUTE could trigger that deliberately, and a user recovering from a
+ * large outage hit it by accident. A rejected call now leaves the bucket
+ * untouched, so unrelated single-run creation keeps working.
+ *
+ * A `weight` above the cap can never be admitted at any fill level — see
+ * `reserveOrgTokenBucket`. That is the cap holding; bulk callers wanting
+ * partial progress must chunk.
  *
  * `weight` is the number of runs THIS call is about to create — 1 for every
  * single-run entry point (runFlow, runVertex, single rerun, partial-run) and
@@ -40,16 +55,16 @@ export async function debitOrgRunRateLimit(redis: Redis, organizationId: string,
   if (weight <= 0) return;
 
   const key = `kf:run:org:${organizationId}:rl`;
-  let count: number;
+  let reservation: { allowed: boolean; count: number };
   try {
-    count = await debitOrgTokenBucket(redis, key, weight, WINDOW_SECONDS);
+    reservation = await reserveOrgTokenBucket(redis, key, weight, WINDOW_SECONDS, ORG_RUN_RATE_LIMIT_PER_MIN);
   } catch (err) {
     logger.warn(`org run rate limit redis error (orgId=${organizationId}, weight=${weight}) — failing closed (429): ${(err as Error).message}`);
     throw new HttpException({ error: 'too_many_requests', code: 'ORG_RUN_RATE_LIMIT_EXCEEDED' }, HttpStatus.TOO_MANY_REQUESTS);
   }
 
-  if (count > ORG_RUN_RATE_LIMIT_PER_MIN) {
-    logger.warn(`org run rate limit exceeded orgId=${organizationId} count=${count} weight=${weight} limit=${ORG_RUN_RATE_LIMIT_PER_MIN}`);
+  if (!reservation.allowed) {
+    logger.warn(`org run rate limit exceeded orgId=${organizationId} count=${reservation.count} weight=${weight} limit=${ORG_RUN_RATE_LIMIT_PER_MIN}`);
     throw new HttpException({ error: 'too_many_requests', code: 'ORG_RUN_RATE_LIMIT_EXCEEDED' }, HttpStatus.TOO_MANY_REQUESTS);
   }
 }

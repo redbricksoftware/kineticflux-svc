@@ -22,26 +22,30 @@ function mockCtx(orgId: string | undefined): ExecutionContext {
   } as unknown as ExecutionContext;
 }
 
-function buildGuard(evalResult: number | Error) {
+// The bucket is a RESERVE: the Lua is handed the cap and returns
+// `[allowed, count]`, so an over-cap call is rejected without debiting.
+function buildGuard(evalResult: [number, number] | Error) {
   const redis = {
-    eval: jest.fn(typeof evalResult === 'number' ? () => Promise.resolve(evalResult) : () => Promise.reject(evalResult)),
+    eval: jest.fn(Array.isArray(evalResult) ? () => Promise.resolve(evalResult) : () => Promise.reject(evalResult)),
   } as unknown as Redis;
   return { guard: new OrgRunRateLimitGuard(redis), redis };
 }
 
+const ADMITTED: [number, number] = [1, 1];
+
 describe('OrgRunRateLimitGuard (XC-dos-limits-F3)', () => {
   it('passes when the org is under the per-minute cap', async () => {
-    const { guard } = buildGuard(1);
+    const { guard } = buildGuard(ADMITTED);
     await expect(guard.canActivate(mockCtx(ORG_ID))).resolves.toBe(true);
   });
 
   it('passes at exactly the limit', async () => {
-    const { guard } = buildGuard(ORG_RUN_RATE_LIMIT_PER_MIN);
+    const { guard } = buildGuard([1, ORG_RUN_RATE_LIMIT_PER_MIN]);
     await expect(guard.canActivate(mockCtx(ORG_ID))).resolves.toBe(true);
   });
 
-  it('throws 429 ORG_RUN_RATE_LIMIT_EXCEEDED when count exceeds the per-org cap', async () => {
-    const { guard } = buildGuard(ORG_RUN_RATE_LIMIT_PER_MIN + 1);
+  it('throws 429 ORG_RUN_RATE_LIMIT_EXCEEDED when the token does not fit under the per-org cap', async () => {
+    const { guard } = buildGuard([0, ORG_RUN_RATE_LIMIT_PER_MIN]);
     await expect(guard.canActivate(mockCtx(ORG_ID))).rejects.toMatchObject({
       status: HttpStatus.TOO_MANY_REQUESTS,
       response: { code: 'ORG_RUN_RATE_LIMIT_EXCEEDED' },
@@ -56,14 +60,14 @@ describe('OrgRunRateLimitGuard (XC-dos-limits-F3)', () => {
   });
 
   it('throws 400 bad_request when orgId is missing', async () => {
-    const { guard } = buildGuard(1);
+    const { guard } = buildGuard(ADMITTED);
     await expect(guard.canActivate(mockCtx(undefined))).rejects.toMatchObject({
       status: HttpStatus.BAD_REQUEST,
     });
   });
 
   it('keys by orgId (kf:run:org:<orgId>:rl), not by IP', async () => {
-    const redis = { eval: jest.fn().mockResolvedValue(1) } as unknown as Redis;
+    const redis = { eval: jest.fn().mockResolvedValue(ADMITTED) } as unknown as Redis;
     const guard = new OrgRunRateLimitGuard(redis);
     await guard.canActivate(mockCtx(ORG_ID));
     const callArgs = (redis.eval as jest.Mock).mock.calls[0] as unknown[];
@@ -72,7 +76,7 @@ describe('OrgRunRateLimitGuard (XC-dos-limits-F3)', () => {
 
   it('uses a different Redis key for a different orgId (tenant isolation)', async () => {
     const OTHER_ORG = '11111111-1111-4111-9111-111111111111';
-    const redis = { eval: jest.fn().mockResolvedValue(1) } as unknown as Redis;
+    const redis = { eval: jest.fn().mockResolvedValue(ADMITTED) } as unknown as Redis;
     const guard = new OrgRunRateLimitGuard(redis);
     await guard.canActivate(mockCtx(ORG_ID));
     await guard.canActivate(mockCtx(OTHER_ORG));

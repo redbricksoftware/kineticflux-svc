@@ -41,3 +41,39 @@ export async function debitOrgTokenBucket(redis: Redis, key: string, weight: num
   const result = await redis.eval(INCRBY_EXPIRE_LUA, 1, key, String(windowSeconds), String(weight));
   return result as number;
 }
+
+/**
+ * RESERVE variant: debits `weight` only if it FITS under `limit`, atomically.
+ *
+ * `debitOrgTokenBucket` above is debit-then-let-the-caller-check, which is fine
+ * for weight=1 but poisons the bucket for weighted callers: a weight-500 call
+ * against a 60/min bucket applies all 500 tokens and only then discovers it is
+ * over, leaving the bucket far past the cap for the rest of the window — so
+ * every unrelated weight-1 call from the same org is rejected too, even though
+ * the rejected call did no work at all.
+ *
+ * Reserving instead means a rejected call costs nothing and the bucket never
+ * climbs past `limit`. A weight larger than `limit` can therefore never be
+ * admitted at any fill level — that is the cap doing its job, and the caller is
+ * responsible for chunking if it wants partial progress.
+ *
+ * The check and the increment are one atomic Lua execution, so concurrent
+ * callers cannot both observe room for the last token. The EXPIRE-on-first-write
+ * rule is identical to `debitOrgTokenBucket`'s — see its comment.
+ *
+ * Returns `{ allowed, count }`; on rejection `count` is the bucket's CURRENT
+ * (undebited) level, for logging. Redis errors propagate — callers own their
+ * fail-open/fail-closed policy, same contract as `debitOrgTokenBucket`.
+ */
+const RESERVE_INCRBY_EXPIRE_LUA = `local w = tonumber(ARGV[2])
+local c = tonumber(redis.call('GET', KEYS[1]) or '0')
+if c + w > tonumber(ARGV[3]) then return {0, c} end
+local n = redis.call('INCRBY', KEYS[1], w)
+if n == w then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
+return {1, n}`;
+
+export async function reserveOrgTokenBucket(redis: Redis, key: string, weight: number, windowSeconds: number, limit: number): Promise<{ allowed: boolean; count: number }> {
+  if (weight <= 0) return { allowed: true, count: 0 };
+  const [allowed, count] = (await redis.eval(RESERVE_INCRBY_EXPIRE_LUA, 1, key, String(windowSeconds), String(weight), String(limit))) as [number, number];
+  return { allowed: allowed === 1, count };
+}
