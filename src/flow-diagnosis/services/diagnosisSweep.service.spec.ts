@@ -73,3 +73,44 @@ describe('DiagnosisSweepService', () => {
     await expect(svc.onApplicationBootstrap()).resolves.toBeUndefined();
   });
 });
+
+/**
+ * SVC-DIAG-20: `DIAGNOSIS_ORPHAN_STALE_MS` used to be `parseInt(env ?? default)`,
+ * which fails OPEN — a typo yields NaN, `new Date(Date.now() - NaN)` is an Invalid
+ * Date, and the parameterized `"createdDate" < :threshold` then errors in the
+ * driver. `onApplicationBootstrap`'s never-crash-boot handler swallows that, so the
+ * sweep is permanently a silent no-op and orphaned diagnoses spin forever in the UI.
+ * The knob now goes through `requirePosIntEnv` (the same helper the sibling
+ * `runsReconciler` knobs use), which refuses to boot on a malformed operator value.
+ *
+ * The knob is read at module scope, so these cases must re-evaluate the module —
+ * hence `resetModules()` + a fresh dynamic import per case.
+ */
+describe('DiagnosisSweepService — DIAGNOSIS_ORPHAN_STALE_MS parsing', () => {
+  const prev = process.env.DIAGNOSIS_ORPHAN_STALE_MS;
+  afterEach(() => {
+    if (prev === undefined) delete process.env.DIAGNOSIS_ORPHAN_STALE_MS;
+    else process.env.DIAGNOSIS_ORPHAN_STALE_MS = prev;
+    jest.resetModules();
+  });
+
+  it.each(['10 minutes', '', 'abc', '0', '-1', '1.5'])('refuses to load on a malformed value (%p) instead of silently disabling the sweep', async (bad) => {
+    process.env.DIAGNOSIS_ORPHAN_STALE_MS = bad;
+    jest.resetModules();
+    await expect(import('./diagnosisSweep.service.js')).rejects.toThrow(/DIAGNOSIS_ORPHAN_STALE_MS/);
+  });
+
+  it('honors a valid operator override', async () => {
+    process.env.DIAGNOSIS_ORPHAN_STALE_MS = String(30 * 60 * 1000);
+    jest.resetModules();
+    const mod = await import('./diagnosisSweep.service.js');
+    const { qb, calls } = makeUpdateQb();
+    const svc = new mod.DiagnosisSweepService({ createQueryBuilder: jest.fn(() => qb) } as unknown as Repository<FlowDiagnosis>);
+    const before = Date.now();
+    await svc.reconcileOrphanedDiagnoses();
+    const ageClause = calls.andWhere.find(([c]) => c.includes('createdDate'));
+    const ageMs = before - (ageClause![1] as { threshold: Date }).threshold.getTime();
+    expect(ageMs).toBeGreaterThanOrEqual(29 * 60 * 1000);
+    expect(ageMs).toBeLessThanOrEqual(31 * 60 * 1000);
+  });
+});

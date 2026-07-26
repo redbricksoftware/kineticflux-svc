@@ -2,6 +2,7 @@ import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { FlowDiagnosis, FlowDiagnosisStatusENUM } from '@kineticflux/shared-dto';
+import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
 
 /**
  * How long a diagnosis may sit in a non-terminal status (PENDING waiting for the
@@ -9,8 +10,17 @@ import { FlowDiagnosis, FlowDiagnosisStatusENUM } from '@kineticflux/shared-dto'
  * treats it as orphaned. The job's own hard ceiling is 120s (the LLM abort), so
  * 10 minutes is far past any legitimate in-flight diagnosis. Override via
  * `DIAGNOSIS_ORPHAN_STALE_MS`.
+ *
+ * SVC-DIAG-20: `parseInt(env ?? default, 10)` fails OPEN here in a way that is
+ * invisible — a typo yields NaN, `new Date(Date.now() - NaN)` is an Invalid Date,
+ * and the parameterized `"createdDate" < :threshold` then errors inside the driver.
+ * `onApplicationBootstrap`'s never-crash-boot handler catches and logs that, so the
+ * sweep becomes a permanent no-op with no alarm while orphaned PENDING/RUNNING
+ * diagnoses spin in the UI forever. `requirePosIntEnv` instead refuses to load on a
+ * malformed operator-set value — the same treatment the sibling `runsReconciler`
+ * staleness knobs got.
  */
-const DIAGNOSIS_ORPHAN_STALE_MS = parseInt(process.env.DIAGNOSIS_ORPHAN_STALE_MS ?? String(10 * 60 * 1000), 10);
+const DIAGNOSIS_ORPHAN_STALE_MS = requirePosIntEnv('DIAGNOSIS_ORPHAN_STALE_MS', process.env.DIAGNOSIS_ORPHAN_STALE_MS, 10 * 60 * 1000);
 
 /**
  * `@cross-org:` marker for the sweep's `.comment(...)`. The dev/CI
