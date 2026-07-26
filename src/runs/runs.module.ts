@@ -17,7 +17,9 @@ import { InternalRunOwnerController } from './controllers/internalRunOwner.contr
 import { InternalRunTerminalController } from './controllers/internalRunTerminal.controller.js';
 import { RunInspectorController } from './controllers/runInspector.controller.js';
 import { RunsController } from './controllers/runs.controller.js';
+import { runSubscribeRedisProvider } from './redis/runSubscribe.provider.js';
 import { RunInspectorService } from './services/runInspector.service.js';
+import { RunTerminalWaiter } from './services/runTerminalWaiter.service.js';
 import { RunsBulkRerunService } from './services/runsBulkRerun.service.js';
 import { RunsCancelService } from './services/runsCancel.service.js';
 import { RunsChainService } from './services/runsChain.service.js';
@@ -59,6 +61,12 @@ const READ_ONLY_ENTITIES = [FlowDiagnosis];
     RunsReconcilerService,
     VertexRunService,
     RunInspectorService,
+    // Blocking bridge shared by every synchronous route layered over async
+    // worker execution: the MCP `tools/call` dispatcher and VertexRunService.
+    // Owned here (not by McpServersModule, which imports this module) because
+    // it is a FlowRun-domain primitive.
+    RunTerminalWaiter,
+    runSubscribeRedisProvider,
     // Redis client for OrgRunRateLimitGuard (XC-dos-limits-F3).
     {
       provide: IB_REDIS_CLIENT,
@@ -69,7 +77,7 @@ const READ_ONLY_ENTITIES = [FlowDiagnosis];
         }),
     },
   ],
-  exports: [RunsEnqueueService, RunsRerunService, RunsBulkRerunService, RunsCancelService, RunsQueryService, VertexRunService, RunInspectorService],
+  exports: [RunsEnqueueService, RunsRerunService, RunsBulkRerunService, RunsCancelService, RunsQueryService, VertexRunService, RunInspectorService, RunTerminalWaiter],
   controllers: [FlowExecutionController, FlowPartialRunController, InternalRunOwnerController, InternalRunTerminalController, RunsController, RunInspectorController, FlowLatestVertexOutputController],
 })
 export class RunsModule {}

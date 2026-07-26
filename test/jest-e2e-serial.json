@@ -4,7 +4,7 @@
   "moduleFileExtensions": ["js", "json", "ts"],
   "rootDir": ".",
   "testEnvironment": "node",
-  "testMatch": ["<rootDir>/connectors/credentialFlow.e2e-spec.ts", "<rootDir>/runs/enqueue.e2e-spec.ts", "<rootDir>/platform-queue-health.e2e-spec.ts", "<rootDir>/platformHealth.e2e-spec.ts"],
+  "testMatch": ["<rootDir>/connectors/credentialFlow.e2e-spec.ts", "<rootDir>/runs/enqueue.e2e-spec.ts", "<rootDir>/runs/singleVertexRun.e2e-spec.ts", "<rootDir>/platform-queue-health.e2e-spec.ts", "<rootDir>/platformHealth.e2e-spec.ts"],
   "moduleNameMapper": { "^(\\.{1,2}/.*)\\.js$": "$1" },
   "transform": {
     "^.+\\.tsx?$": ["ts-jest", { "useESM": true, "tsconfig": "<rootDir>/../tsconfig.test.json" }]

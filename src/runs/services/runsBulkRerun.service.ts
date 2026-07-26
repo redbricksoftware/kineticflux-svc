@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
-import { FlowRun, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import { FlowRun, FlowRunKindENUM, RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
 import { In, Repository } from 'typeorm';
 import { RunsEnqueueService } from './runsEnqueue.service.js';
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
@@ -38,6 +38,7 @@ export class RunsBulkRerunService {
         flowId: true,
         inputs: true,
         status: true,
+        kind: true,
         rootFlowRunId: true,
         timeoutSeconds: true,
         priorityTier: true,
@@ -59,6 +60,16 @@ export class RunsBulkRerunService {
     for (const run of runs) {
       if (!TERMINAL_STATUSES.includes(run.status)) {
         rejected.push({ flowRunId: run.flowRunId, reason: `cannot rerun status=${run.status}` });
+        continue;
+      }
+      // Same FULL-only allowlist the single-run path enforces
+      // (runsRerun.service.ts) and the same rule `rerunnable` is computed from
+      // in runsQuery.service.ts. This path had NO kind check at all, so a
+      // non-FULL run reaching it was re-enqueued via `enqueue()` — i.e. rerun
+      // as a WHOLE-GRAPH run, discarding the targetVertexId that defined it.
+      // Rejected per-run (not thrown) so one bad id cannot fail the batch.
+      if (run.kind !== FlowRunKindENUM.FULL) {
+        rejected.push({ flowRunId: run.flowRunId, reason: `cannot rerun kind=${run.kind}` });
         continue;
       }
       try {

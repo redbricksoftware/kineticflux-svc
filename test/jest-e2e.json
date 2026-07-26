@@ -5,7 +5,7 @@
   "rootDir": ".",
   "testEnvironment": "node",
   "testRegex": ".e2e-spec.ts$",
-  "testPathIgnorePatterns": ["/node_modules/", "connectors/credentialFlow.e2e-spec.ts", "runs/enqueue.e2e-spec.ts", "platform-queue-health.e2e-spec.ts", "platformHealth.e2e-spec.ts"],
+  "testPathIgnorePatterns": ["/node_modules/", "connectors/credentialFlow.e2e-spec.ts", "runs/enqueue.e2e-spec.ts", "runs/singleVertexRun.e2e-spec.ts", "platform-queue-health.e2e-spec.ts", "platformHealth.e2e-spec.ts"],
   "moduleNameMapper": { "^(\\.{1,2}/.*)\\.js$": "$1" },
   "transform": {
     "^.+\\.tsx?$": ["ts-jest", { "useESM": true, "tsconfig": "<rootDir>/../tsconfig.test.json" }]

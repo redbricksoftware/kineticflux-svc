@@ -15,7 +15,7 @@ import { redactForbiddenValues, type OutputRedaction } from '../../mcp/shared/ou
 import { redactSecretsFromText } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import type { McpActor } from '../../oauth/oauth.types.js';
 import { McpServerToolsetService } from './mcpServerToolset.service.js';
-import { RunTerminalWaiter, TERMINAL_STATUSES, type TerminalOutcome } from './runTerminalWaiter.service.js';
+import { RunTerminalWaiter, TERMINAL_STATUSES, type TerminalOutcome } from '../../runs/services/runTerminalWaiter.service.js';
 import { McpServerAuditService } from './mcpServerAudit.service.js';
 import type { McpToolOutcome } from '../events/mcpServer.events.js';
 

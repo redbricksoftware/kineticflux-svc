@@ -4,7 +4,7 @@ import { Repository } from 'typeorm';
 import { FlowRun } from '@kineticflux/shared-dto/runs/flowRun.entity';
 import { RunStatusENUM } from '@kineticflux/shared-dto/enums/flowRun.enum';
 import { runEventsChannel } from '@kineticflux/shared-dto/run-events/keys';
-import { MCP_SUBSCRIBE_REDIS_FACTORY, type McpSubscribeRedisFactory } from '../redis/mcpSubscribe.provider.js';
+import { RUN_SUBSCRIBE_REDIS_FACTORY, type RunSubscribeRedisFactory } from '../redis/runSubscribe.provider.js';
 
 /**
  * Statuses that end a run's lifecycle — nothing more will be written.
@@ -29,8 +29,15 @@ const FIRST_POLL_MS = 1_000;
 const POLL_INTERVAL_MS = 2_000;
 
 /**
- * Program D — hybrid sync bridge that a virtual-MCP-server `tools/call` uses to
- * block until a flow run reaches a terminal state.
+ * Hybrid sync bridge: block until a flow run reaches a terminal state. The
+ * shared primitive behind every synchronous svc route layered over the
+ * asynchronous worker execution path — a virtual-MCP-server `tools/call`
+ * (program D) and the editor's single-vertex test run (`VertexRunService`,
+ * decision D1) both enqueue a run and then wait here.
+ *
+ * Lives in `runs/` rather than with either caller: it is a FlowRun-domain
+ * primitive, and `McpServersModule` already imports `RunsModule` (for
+ * `RunsEnqueueService`), so consuming it from here introduces no module cycle.
  *
  * Correctness model — **the DB read is authoritative; Redis pub/sub is only a
  * latency-reducing wake hint**:
@@ -51,7 +58,7 @@ const POLL_INTERVAL_MS = 2_000;
  *    return excepted, since it never subscribed), including when a read
  *    throws. Teardown deliberately does NOT await `unsubscribe`/`quit`: with
  *    `maxRetriesPerRequest: null` + ioredis's default forever retry strategy
- *    + the offline command queue (`mcpSubscribe.provider.ts`), those commands
+ *    + the offline command queue (`runSubscribe.provider.ts`), those commands
  *    never settle while Redis is unreachable, which would hang this
  *    `finally` — and therefore every MCP `tools/call` request — forever, even
  *    past `timeoutMs`. `disconnect()` is synchronous local socket teardown:
@@ -65,14 +72,14 @@ const POLL_INTERVAL_MS = 2_000;
  * The lookup is org-scoped (`flowRunId` + `organizationId`) exactly like every
  * other by-run read in svc (see `runInspector.service.ts`): `flow_runs` is a
  * tenant-scoped table, so a PK-only read would both risk a cross-org leak and
- * trip `MissingOrgFilterError` in dev/CI/staging. The caller (the org-scoped
- * MCP server that enqueued the run) already holds `organizationId`.
+ * trip `MissingOrgFilterError` in dev/CI/staging. Every caller enqueued the run
+ * itself and so already holds `organizationId`.
  */
 @Injectable()
 export class RunTerminalWaiter {
   constructor(
     @InjectRepository(FlowRun, 'read') private readonly runsRead: Repository<FlowRun>,
-    @Inject(MCP_SUBSCRIBE_REDIS_FACTORY) private readonly subscribeRedisFactory: McpSubscribeRedisFactory,
+    @Inject(RUN_SUBSCRIBE_REDIS_FACTORY) private readonly subscribeRedisFactory: RunSubscribeRedisFactory,
   ) {}
 
   /**

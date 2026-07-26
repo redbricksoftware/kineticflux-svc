@@ -326,28 +326,33 @@ describe('Flows CRUD (e2e)', () => {
   // ---------------------------------------------------------------------------
 
   describe('plural /vertices/:vid/runs URL', () => {
-    // SVC-TEST-001 (2026-07-02): REAL PRODUCT BUG, not test rot — skipped, not
-    // fixed. VertexRunService.runVertex (src/runs/services/vertexRun.service.ts)
-    // builds `new Graph(..., defaultRegistry)` from `@kineticflux/runner`'s
-    // engine-level component registry, but NOTHING in svc's process ever calls
-    // `defaultRegistry.register(...)` for any component — verified empirically
-    // (`import('@kineticflux/runner')` in a bare svc-context script shows 0/726
-    // manifests registered) and by grep (no `.register(` call on this registry
-    // anywhere under svc/src outside test fixtures). Every other svc consumer
-    // uses the pure-metadata `ALL_MANIFESTS`/`CORE_COMPONENTS` exports for
-    // validation/lookups; only this service tries to actually EXECUTE a vertex
-    // in-process. The service's own unit spec
-    // (vertexRun.service.spec.ts) has to manually monkey-patch
-    // `defaultRegistry.register('echo', EchoComponent)` as test setup — its
-    // author already knew the registry starts empty. Net effect: this endpoint
-    // throws "unknown component type" (uncaught -> 500) for EVERY componentId,
-    // not just ADP — it has probably never worked in any deployed environment.
-    // Needs a real fix (wire a registration bootstrap into svc's boot sequence,
-    // deciding whether that's CORE_COMPONENTS-only or full ALL_MANIFESTS given
-    // the connector-SDK memory/startup cost), not a one-line patch — out of
-    // scope for the e2e-rot triage this skip was added during. Un-skip once
-    // VertexRunService can actually execute a vertex.
-    it.skip('route is registered and does not return 404', async () => {
+    // SVC-TEST-001 (2026-07-02) skipped this as a REAL PRODUCT BUG:
+    // VertexRunService built `new Graph(..., defaultRegistry)` from the runner's
+    // engine-level component registry, which NOTHING in an svc process ever
+    // registers into — so the endpoint threw "unknown component type" → 500 for
+    // every componentId and had almost certainly never worked in a deployed
+    // environment.
+    //
+    // Fixed by decision D1 (delegate-to-worker): svc is not an execution host.
+    // The handler now enqueues a SINGLE_VERTEX FlowRun and blocks on
+    // RunTerminalWaiter. Un-skipped accordingly. Real end-to-end execution
+    // (worker actually runs the component and the output comes back inline) is
+    // proven in test/runs/singleVertexRun.e2e-spec.ts, which spawns a worker —
+    // this tier has none, so the assertion here stays what it was designed to
+    // be: the route is registered and the handler survives the request.
+    const originalSyncTimeout = process.env.VERTEX_RUN_SYNC_TIMEOUT_MS;
+    beforeAll(() => {
+      // No worker runs in the parallel e2e tier, so the run stays QUEUED and the
+      // synchronous wait rides its deadline out. Shorten it from the 60s default
+      // so this costs ~2s instead of a minute.
+      process.env.VERTEX_RUN_SYNC_TIMEOUT_MS = '2000';
+    });
+    afterAll(() => {
+      if (originalSyncTimeout === undefined) delete process.env.VERTEX_RUN_SYNC_TIMEOUT_MS;
+      else process.env.VERTEX_RUN_SYNC_TIMEOUT_MS = originalSyncTimeout;
+    });
+
+    it('route is registered and does not return 404', async () => {
       const createRes = await request(httpServer(app))
         .post(`/organizations/${orgAId}/flows`)
         .set('Authorization', `Bearer ${editorA.accessToken}`)
@@ -373,11 +378,14 @@ describe('Flows CRUD (e2e)', () => {
         .set('Authorization', `Bearer ${editorA.accessToken}`)
         .send({ inputs: {} });
 
-      // Route is registered and the handler is alive (not 404). Accept 200/201
-      // on enqueue success, 400/422 on validation/business-rule rejection, or
-      // 503 when the queue is unavailable in test — but NOT 404 (unregistered
-      // route) or 500 (unhandled exception, i.e. handler crash).
-      expect([200, 201, 400, 422, 503]).toContain(res.status);
+      // Route is registered and the handler is alive. Accept 200/201 (the run
+      // reached a terminal state — possible when a sibling suite's worker drains
+      // the shared queue), 504 (enqueued, still QUEUED at the wait deadline —
+      // the expected outcome in this workerless tier), 400/422 on a
+      // validation/business-rule rejection, 429 if the per-org bucket is
+      // exhausted, or 503 when the queue is unavailable. NOT 404 (unregistered
+      // route) and NOT 500 (unhandled exception — the original bug).
+      expect([200, 201, 400, 422, 429, 503, 504]).toContain(res.status);
     });
   });
 

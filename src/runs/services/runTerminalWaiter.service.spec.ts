@@ -5,7 +5,7 @@ import type { Redis } from 'ioredis';
 import { FlowRun } from '@kineticflux/shared-dto/runs/flowRun.entity';
 import { RunStatusENUM } from '@kineticflux/shared-dto/enums/flowRun.enum';
 import { runEventsChannel } from '@kineticflux/shared-dto/run-events/keys';
-import { MCP_SUBSCRIBE_REDIS_FACTORY } from '../redis/mcpSubscribe.provider.js';
+import { RUN_SUBSCRIBE_REDIS_FACTORY } from '../redis/runSubscribe.provider.js';
 import { RunTerminalWaiter, type TerminalOutcome } from './runTerminalWaiter.service.js';
 
 // ---------------------------------------------------------------------------
@@ -101,7 +101,7 @@ const CHANNEL = runEventsChannel(RUN_ID);
 
 async function buildWaiter(qb: FakeQb, factory: jest.Mock): Promise<RunTerminalWaiter> {
   const moduleRef = await Test.createTestingModule({
-    providers: [RunTerminalWaiter, { provide: getRepositoryToken(FlowRun, 'read'), useValue: makeRepo(qb) }, { provide: MCP_SUBSCRIBE_REDIS_FACTORY, useValue: factory }],
+    providers: [RunTerminalWaiter, { provide: getRepositoryToken(FlowRun, 'read'), useValue: makeRepo(qb) }, { provide: RUN_SUBSCRIBE_REDIS_FACTORY, useValue: factory }],
   }).compile();
   return moduleRef.get(RunTerminalWaiter);
 }

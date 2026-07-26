@@ -502,6 +502,25 @@ export class MutationAuditConsumer {
     });
   }
 
+  @OnEvent('run.single_vertex_enqueued')
+  async onRunSingleVertexEnqueued(p: Record<string, unknown>): Promise<void> {
+    // Audited like its run.enqueued / run.partial_enqueued siblings rather than
+    // skip-listed: a single-vertex test run is interactive and user-initiated
+    // (the editor's "test this node"), and it really executes the component —
+    // outbound HTTP, LLM spend, connector side effects. Exactly the kind of
+    // action the platform audit trail exists to record.
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'run.single_vertex_enqueued',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'flow_run',
+      targetResourceId: asStringOrNull(p['flowRunId']),
+      metadata: { targetVertexId: p['targetVertexId'] ?? null },
+    });
+  }
+
   @OnEvent('run.cancelled')
   async onRunCancelled(p: Record<string, unknown>): Promise<void> {
     const { actorUserId, actorRole } = this.actor(p);

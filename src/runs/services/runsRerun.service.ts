@@ -43,8 +43,21 @@ export class RunsRerunService {
     if (!TERMINAL_STATUSES_ALL.includes(original.status)) {
       throw new ConflictException({ code: 'RUN_NOT_TERMINAL', message: `Cannot rerun a run in status ${original.status}.` });
     }
-    if (original.kind === FlowRunKindENUM.PARTIAL) {
-      throw new ConflictException({ code: 'PARTIAL_RUN_NOT_RERUNNABLE', message: 'Partial runs cannot be rerun.' });
+    // ALLOWLIST, not a blocklist: only a FULL run is rerunnable. This mirrors
+    // how `rerunnable` is computed for the run-history row
+    // (runsQuery.service.ts, `=== FULL`), so the flag the UI renders and the
+    // rule this service enforces can never disagree — and an unrecognized
+    // future kind is refused rather than silently rerun as a full run.
+    // Adding SINGLE_VERTEX exposed the difference: under the previous
+    // `=== PARTIAL` blocklist a single-vertex test run would have passed this
+    // gate and been rerun as a FULL run against its synthetic one-node
+    // snapshot.
+    if (original.kind !== FlowRunKindENUM.FULL) {
+      throw new ConflictException(
+        original.kind === FlowRunKindENUM.PARTIAL
+          ? { code: 'PARTIAL_RUN_NOT_RERUNNABLE', message: 'Partial runs cannot be rerun.' }
+          : { code: 'RUN_KIND_NOT_RERUNNABLE', message: `Runs of kind ${original.kind} cannot be rerun.` },
+      );
     }
 
     // FIX (rerun-ux round-2, owner decision): body.inputs is a de-facto third

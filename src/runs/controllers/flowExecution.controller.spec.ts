@@ -1,7 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { GUARDS_METADATA } from '@nestjs/common/constants.js';
-import { RunTriggerENUM } from '@kineticflux/shared-dto';
-import type { VertexRunResult } from '@kineticflux/runner';
+import { RunStatusENUM, RunTriggerENUM } from '@kineticflux/shared-dto';
+import type { VertexRunResponse } from '../services/vertexRun.service.js';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { OrgRunRateLimitGuard } from '../guards/org-run-rate-limit.guard.js';
@@ -82,7 +82,7 @@ describe('FlowExecutionController', () => {
   });
 
   it('POST /vertices/:vertexId/runs delegates to VertexRunService', async () => {
-    const result: VertexRunResult = { vertexId: 'v1', output: { value: 'hi' } };
+    const result: VertexRunResponse = { vertexId: 'v1', flowRunId: '6f2c7e1a-7b1d-4e1d-9f2e-2a8b1c4d6e10', status: RunStatusENUM.SUCCEEDED, output: { value: 'hi' }, error: null };
     vertex.runVertex.mockResolvedValueOnce(result);
     const out = await controller.runVertex('org-1', 'flow-1', 'v1', { inputs: { value: 'hi' } }, { sub: 'user-2' } as unknown as RequestUser);
     expect(vertex.runVertex).toHaveBeenCalledWith('org-1', 'flow-1', 'v1', { value: 'hi' }, 'user-2');

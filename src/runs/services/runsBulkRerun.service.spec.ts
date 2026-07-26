@@ -1,7 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { HttpStatus } from '@nestjs/common';
-import { FlowRun, RunPriorityTierENUM, RunStatusENUM } from '@kineticflux/shared-dto';
+import { FlowRun, FlowRunKindENUM, RunPriorityTierENUM, RunStatusENUM } from '@kineticflux/shared-dto';
 
 // Mock @kineticflux/runner to avoid ESM transitive resolution issues
 jest.mock('@kineticflux/runner', () => ({ ALL_MANIFESTS: [], augmentAllManifestsWithErrorPort: (m: ReadonlyArray<unknown>) => m }));
@@ -230,12 +230,28 @@ describe('RunsBulkRerunService', () => {
   });
 
   it('re-enqueues valid runs and returns new IDs', async () => {
-    const fakeRun = { flowRunId: 'run-1', flowId: 'flow-1', inputs: {}, organizationId: 'org-1', status: RunStatusENUM.FAILED };
+    const fakeRun = { flowRunId: 'run-1', flowId: 'flow-1', inputs: {}, organizationId: 'org-1', kind: FlowRunKindENUM.FULL, status: RunStatusENUM.FAILED };
     mockRepo.find.mockResolvedValue([fakeRun]);
     mockEnqueue.enqueue.mockResolvedValue({ flowRunId: 'new-run-1' });
     const result = await service.rerunBulk('org-1', ['run-1'], 'user-1');
     expect(result.accepted).toEqual(['new-run-1']);
     expect(result.rejected).toHaveLength(0);
+  });
+
+  it.each([FlowRunKindENUM.PARTIAL, FlowRunKindENUM.SINGLE_VERTEX])('rejects a %s run instead of re-enqueueing it as a whole-graph run', async (kind) => {
+    // This path had no kind check at all, so a non-FULL run was re-enqueued via
+    // enqueue() — i.e. rerun as a FULL run, discarding the targetVertexId that
+    // defined it. Matches the FULL-only allowlist the single-run path enforces.
+    // FAILED so the status gate passes and the kind gate is what rejects it
+    // (this service's rerunnable set is FAILED/TIMED_OUT/CANCELLED only).
+    const fakeRun = { flowRunId: 'run-1', flowId: 'flow-1', inputs: {}, organizationId: 'org-1', kind, status: RunStatusENUM.FAILED };
+    mockRepo.find.mockResolvedValue([fakeRun]);
+
+    const result = await service.rerunBulk('org-1', ['run-1'], 'user-1');
+
+    expect(result.accepted).toHaveLength(0);
+    expect(result.rejected[0].reason).toBe(`cannot rerun kind=${kind}`);
+    expect(mockEnqueue.enqueue).not.toHaveBeenCalled();
   });
 
   it('rejects runs that are not in a terminal status', async () => {
@@ -249,7 +265,7 @@ describe('RunsBulkRerunService', () => {
 
   it('rehydrates offloaded inputs (a $ref marker) before re-enqueue (SVC-BUG-015)', async () => {
     const offloaded = { $ref: 's3://bucket/payloads/org-1/nonce-9/inputs.json.gz', sizeBytes: 999_999 };
-    const fakeRun = { flowRunId: 'run-1', flowId: 'flow-1', inputs: offloaded, organizationId: 'org-1', status: RunStatusENUM.FAILED };
+    const fakeRun = { flowRunId: 'run-1', flowId: 'flow-1', inputs: offloaded, organizationId: 'org-1', kind: FlowRunKindENUM.FULL, status: RunStatusENUM.FAILED };
     mockRepo.find.mockResolvedValue([fakeRun]);
     mockPayloadOffload.rehydrate.mockResolvedValueOnce({ big: 'payload' });
     mockEnqueue.enqueue.mockResolvedValue({ flowRunId: 'new-run-1' });
@@ -271,6 +287,7 @@ describe('RunsBulkRerunService', () => {
           flowId: true,
           inputs: true,
           status: true,
+          kind: true,
           rootFlowRunId: true,
           timeoutSeconds: true,
           priorityTier: true,
@@ -288,6 +305,7 @@ describe('RunsBulkRerunService', () => {
       inputs: {},
       organizationId: 'org-1',
       status: RunStatusENUM.FAILED,
+      kind: FlowRunKindENUM.FULL,
       rootFlowRunId: null,
       timeoutSeconds: 120,
       priorityTier: RunPriorityTierENUM.HIGH,
@@ -317,6 +335,7 @@ describe('RunsBulkRerunService', () => {
       inputs: {},
       organizationId: 'org-1',
       status: RunStatusENUM.FAILED,
+      kind: FlowRunKindENUM.FULL,
       rootFlowRunId: 'run-root',
       timeoutSeconds: null,
       priorityTier: RunPriorityTierENUM.DEFAULT,
@@ -340,7 +359,7 @@ describe('RunsBulkRerunService', () => {
   });
 
   it('handles a mix of valid and invalid runs', async () => {
-    const failedRun = { flowRunId: 'run-1', flowId: 'flow-1', inputs: {}, organizationId: 'org-1', status: RunStatusENUM.FAILED };
+    const failedRun = { flowRunId: 'run-1', flowId: 'flow-1', inputs: {}, organizationId: 'org-1', kind: FlowRunKindENUM.FULL, status: RunStatusENUM.FAILED };
     const runningRun = { flowRunId: 'run-2', flowId: 'flow-1', inputs: {}, organizationId: 'org-1', status: RunStatusENUM.RUNNING };
     mockRepo.find.mockResolvedValue([failedRun, runningRun]);
     mockEnqueue.enqueue.mockResolvedValue({ flowRunId: 'new-run-1' });

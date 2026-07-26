@@ -642,7 +642,130 @@ describe('RunsEnqueueService', () => {
     });
   });
 
+  describe('enqueueSingleVertex', () => {
+    /** A two-node chain so we can prove the upstream node is dropped from the snapshot. */
+    function makeGraphWithUpstream(targetId: string, upstreamId: string) {
+      return {
+        nodes: [
+          { id: upstreamId, type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'echo' } },
+          { id: targetId, type: COMPONENT_NODE_TYPE, position: { x: 200, y: 0 }, data: { componentId: 'echo' } },
+        ],
+        edges: [{ id: 'e1', source: upstreamId, target: targetId, sourceHandle: 'value', targetHandle: 'value' }],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      };
+    }
+
+    it('inserts a FlowRun with kind=SINGLE_VERTEX targeting the requested vertex', async () => {
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: makeGraphWithVertex('vertex-A') }));
+
+      const run = await service.enqueueSingleVertex({ organizationId: 'org-1', flowId: 'flow-1', vertexId: 'vertex-A', inputs: { value: 'hi' }, actorUserId: 'user-1' });
+
+      expect(run.kind).toBe(FlowRunKindENUM.SINGLE_VERTEX);
+      expect(run.targetVertexId).toBe('vertex-A');
+      expect(events.sendMessage).toHaveBeenCalledWith('run.single_vertex_enqueued', expect.objectContaining({ flowRunId: run.flowRunId, targetVertexId: 'vertex-A' }));
+    });
+
+    it('persists a snapshot of ONLY the target vertex, with every edge dropped', async () => {
+      // This is what makes the worker's existing sliceUpstream a no-op and gives
+      // the engine a root vertex it seeds straight from the caller's inputs.
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: makeGraphWithUpstream('vertex-A', 'vertex-UP') }));
+
+      await service.enqueueSingleVertex({ organizationId: 'org-1', flowId: 'flow-1', vertexId: 'vertex-A' });
+
+      const saved = savedFlowRun();
+      const snapshot = saved.flowSnapshot as { nodes: FlowNode[]; edges: unknown[] };
+      expect(snapshot.nodes.map((n) => n.id)).toEqual(['vertex-A']);
+      expect(snapshot.edges).toEqual([]);
+    });
+
+    it('keys the inputs by vertex id so the engine seeds the root vertex', async () => {
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: makeGraphWithVertex('vertex-A') }));
+
+      await service.enqueueSingleVertex({ organizationId: 'org-1', flowId: 'flow-1', vertexId: 'vertex-A', inputs: { value: 'hi' } });
+
+      expect(savedFlowRun().inputs).toEqual({ 'vertex-A': { value: 'hi' } });
+    });
+
+    it('defaults missing inputs to an empty seed rather than undefined', async () => {
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: makeGraphWithVertex('vertex-A') }));
+
+      await service.enqueueSingleVertex({ organizationId: 'org-1', flowId: 'flow-1', vertexId: 'vertex-A' });
+
+      expect(savedFlowRun().inputs).toEqual({ 'vertex-A': {} });
+    });
+
+    it('disables retries — a human is blocked on the response and side effects must not re-fire', async () => {
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: makeGraphWithVertex('vertex-A') }));
+
+      await service.enqueueSingleVertex({ organizationId: 'org-1', flowId: 'flow-1', vertexId: 'vertex-A' });
+
+      const saved = savedFlowRun();
+      expect(saved.maxRetries).toBe(0);
+      expect(saved.autoRetry).toBe(false);
+    });
+
+    it('runs against the DRAFT version (editor loop), recording its flowVersionId', async () => {
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ flowVersionId: DRAFT_VERSION_ID, data: makeGraphWithVertex('vertex-A') }));
+
+      await service.enqueueSingleVertex({ organizationId: 'org-1', flowId: 'flow-1', vertexId: 'vertex-A' });
+
+      expect(savedFlowRun().flowVersionId).toBe(DRAFT_VERSION_ID);
+    });
+
+    it('scopes the FlowVersion lookup by organizationId (audit svc-Vuln-2)', async () => {
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: makeGraphWithVertex('vertex-A') }));
+
+      await service.enqueueSingleVertex({ organizationId: 'org-1', flowId: 'flow-1', vertexId: 'vertex-A' });
+
+      expect(flowVersionReadRepo.findOne).toHaveBeenCalledWith({ where: { flowVersionId: DRAFT_VERSION_ID, organizationId: 'org-1' } });
+    });
+
+    it('throws BadRequest when the vertex is not in the graph', async () => {
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: makeGraphWithVertex('vertex-A') }));
+
+      await expect(service.enqueueSingleVertex({ organizationId: 'org-1', flowId: 'flow-1', vertexId: 'vertex-NOPE' })).rejects.toMatchObject({ response: { code: 'INVALID_VERTEX_TARGET' } });
+
+      expect(runsRepo.save).not.toHaveBeenCalled();
+    });
+
+    it('throws BadRequest when the vertex is not a component node', async () => {
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: makeGraphWithTriggerVertex('trigger-A') }));
+
+      await expect(service.enqueueSingleVertex({ organizationId: 'org-1', flowId: 'flow-1', vertexId: 'trigger-A' })).rejects.toMatchObject({ response: { code: 'INVALID_VERTEX_TARGET' } });
+    });
+
+    it('throws Conflict when the flow is disabled', async () => {
+      flowReadRepo.findOne.mockResolvedValueOnce(buildFlow({ isActive: false }));
+
+      await expect(service.enqueueSingleVertex({ organizationId: 'org-1', flowId: 'flow-1', vertexId: 'vertex-A' })).rejects.toMatchObject({ response: { code: 'FLOW_DISABLED' } });
+    });
+
+    it('throws NotFound for a soft-deleted or cross-org flow', async () => {
+      // N3: the deletedDate @DeleteDateColumn auto-filter excludes the deleted row.
+      flowReadRepo.findOne.mockResolvedValueOnce(null);
+
+      await expect(service.enqueueSingleVertex({ organizationId: 'org-1', flowId: 'flow-1', vertexId: 'vertex-A' })).rejects.toThrow(NotFoundException);
+
+      expect(runsRepo.save).not.toHaveBeenCalled();
+    });
+  });
+
   describe('previewReuse', () => {
+    it('excludes SINGLE_VERTEX runs from the reuse candidate set', async () => {
+      // A single-vertex test run produces a matching vertexConfigHash but its
+      // output came from inputs a human typed in the editor, not from the real
+      // upstream — reusing it would seed a partial run with fabricated data
+      // that is indistinguishable from an authentic upstream result.
+      const graphData = makeChain('A', 'B', 'C');
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: graphData }));
+      recentRunsGetMany.mockResolvedValueOnce([]);
+
+      await service.previewReuse({ organizationId: 'org-1', flowId: 'flow-1', targetVertexId: 'C' });
+
+      const qb = runsReadRepo.createQueryBuilder.mock.results[0]?.value as { andWhere: jest.Mock };
+      expect(qb.andWhere).toHaveBeenCalledWith('run.kind != :singleVertexKind', { singleVertexKind: FlowRunKindENUM.SINGLE_VERTEX });
+    });
+
     it('returns reusable=[] when there are no prior successful runs', async () => {
       const graphData = makeChain('A', 'B', 'C');
       flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: graphData }));

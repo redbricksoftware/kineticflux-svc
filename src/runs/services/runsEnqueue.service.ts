@@ -109,6 +109,17 @@ export interface EnqueuePartialInput {
   maxRetries?: number;
 }
 
+export interface EnqueueSingleVertexInput {
+  organizationId: string;
+  flowId: string;
+  vertexId: string;
+  /** Seed values for the vertex, merged over its authored config by the engine. */
+  inputs?: object;
+  actorUserId?: string;
+  priorityTier?: RunPriorityTierENUM;
+  timeoutSeconds?: number;
+}
+
 export interface EnqueueRunInput {
   organizationId: string;
   flowId: string;
@@ -662,6 +673,154 @@ export class RunsEnqueueService {
     return run;
   }
 
+  /**
+   * Enqueue a SINGLE_VERTEX run: execute exactly `vertexId` — no upstream cone,
+   * no incoming edges — seeded from the caller's `inputs`. This backs the
+   * editor's "test this node" endpoint
+   * (`POST /flows/:flowId/vertices/:vertexId/runs`), which previously tried to
+   * execute the component INSIDE svc against `defaultRegistry` (always empty in
+   * an svc process, so every componentId 500'd). Per decision D1, svc is not an
+   * execution host: the worker is the single execution host, and this method
+   * produces a run for it exactly like every other trigger.
+   *
+   * WHY THE PERSISTED SNAPSHOT IS JUST THE ONE NODE (and not the whole graph
+   * with the slicing left to the worker, the way PARTIAL works): the worker's
+   * one slicing rule — `sliceUpstream(graph, targetVertexId)` — means
+   * "target + transitive ancestors", which is precisely NOT what a single-vertex
+   * test run is. Rather than teach the execution host a second, svc-specific
+   * slicing mode (which would also mean bumping runner's shared-dto pin just to
+   * see this enum), svc hands it a graph that already IS the unit of execution:
+   * one node, zero edges. `sliceUpstream` then no-ops over it and the existing
+   * worker path produces exactly the right execution. It also keeps the run row
+   * internally consistent — `kind`, `targetVertexId`, and `flowSnapshot` all
+   * describe the same one vertex — whereas a full snapshot would misrepresent
+   * what ran. `TemplateTestRunService` already sets the precedent that svc
+   * authors the snapshot rather than always copying `FlowVersion.data` verbatim.
+   *
+   * With no incoming edges the engine treats the vertex as a ROOT, so
+   * `gatherInputsForVertex` merges `rootInputs[vertexId]` over the authored
+   * config and skips `{{template}}` resolution entirely — the same semantics the
+   * old in-process `Executor.runVertex` call had (it passed no manifest, so it
+   * also never resolved templates). Behavior is preserved; only the execution
+   * host changed.
+   */
+  async enqueueSingleVertex(input: EnqueueSingleVertexInput): Promise<FlowRun> {
+    this.log.log(`enqueueSingleVertex start org=${input.organizationId} flow=${input.flowId} vertex=${input.vertexId} actor=${input.actorUserId ?? '-'}`);
+    const org = await this.orgReadRepo.findOne({
+      where: { organizationId: input.organizationId },
+    });
+    if (!org) throw new NotFoundException(`Organization not found: ${input.organizationId}`);
+
+    const flow = await this.flowReadRepo.findOne({
+      where: { flowId: input.flowId, organizationId: input.organizationId },
+    });
+    if (!flow) throw new NotFoundException(`Flow not found: ${input.flowId}`);
+
+    if (!flow.isActive) {
+      throw new ConflictException({
+        code: 'FLOW_DISABLED',
+        message: `Flow ${input.flowId} is disabled and cannot be run.`,
+      });
+    }
+
+    // Editor-facing, like enqueuePartial: run the DRAFT graph so the author
+    // tests their work in progress, not what is published to triggers.
+    const targetVersionId = flow.draftVersionId ?? flow.publishedVersionId;
+    if (!targetVersionId) {
+      throw new ConflictException({
+        code: 'FLOW_HAS_NO_VERSION',
+        message: `Flow ${input.flowId} has no version to run against.`,
+      });
+    }
+
+    // SECURITY: scope the FlowVersion lookup by organizationId. FlowVersion is
+    // not in TENANT_SCOPED_TABLES, so installMissingOrgFilterGuard does not
+    // catch a missing predicate here (audit 2026-05-21 svc-Vuln-2).
+    const version = await this.flowVersionReadRepo.findOne({
+      where: { flowVersionId: targetVersionId, organizationId: input.organizationId },
+    });
+    if (!version) {
+      throw new NotFoundException(`FlowVersion ${targetVersionId} not found.`);
+    }
+
+    const node = version.data.nodes.find((n) => n.id === input.vertexId);
+    if (!node || node.type !== COMPONENT_NODE_TYPE) {
+      throw new BadRequestException({
+        code: 'INVALID_VERTEX_TARGET',
+        message: `Vertex ${input.vertexId} is not a component node.`,
+      });
+    }
+
+    // The unit of execution. Every guard below runs against THIS graph rather
+    // than the whole flow: only this vertex will execute, so gating on cost /
+    // artifacts / KF-tier contributed by vertices that will not run would
+    // reject test runs for reasons that cannot apply to them.
+    const singleVertexGraph: FlowGraph = {
+      ...version.data,
+      nodes: [node],
+      edges: [],
+    };
+
+    if (graphHasCostIncurringComponent(singleVertexGraph)) {
+      await this.budgetGate.assertCanProceed(input.organizationId);
+      await this.budgetGate.assertCreditsAvailable(input.organizationId);
+    }
+
+    if (violatesKfTierOnPremGuard(flow.executionTargetAgentId, singleVertexGraph)) {
+      throw new BadRequestException(KF_TIER_ON_PREM_MESSAGE);
+    }
+
+    const artifactValidation = await this.artifactValidation.validateForEnqueue(singleVertexGraph, null);
+    if (artifactValidation.errors.length > 0) {
+      throw new UnprocessableEntityException({
+        code: 'ARTIFACT_VALIDATION_FAILED',
+        message: 'Vertex references artifacts that cannot be resolved',
+        errors: artifactValidation.errors,
+      });
+    }
+
+    const { run, queueDescriptor } = await this.dataSource.transaction((em) =>
+      this.kickoffWithinTransaction(em, {
+        organizationId: input.organizationId,
+        flowId: input.flowId,
+        triggeredBy: RunTriggerENUM.MANUAL_UI,
+        triggerId: null,
+        actorUserId: input.actorUserId,
+        // Vertex-keyed, matching every other seeded-root path (webhook / schedule /
+        // FlowInputTrigger): the engine's root-vertex branch looks the seed up
+        // strictly as `rootInputs[vertex.id]`.
+        inputs: { [input.vertexId]: input.inputs ?? {} },
+        priorityTier: input.priorityTier ?? org.runsPriorityTier,
+        // A test execution gets exactly ONE attempt. The caller is a human
+        // blocking on a synchronous HTTP response, so a silent retry would only
+        // burn their deadline (and re-fire any side effect the component has).
+        maxRetries: 0,
+        autoRetry: false,
+        timeoutSeconds: input.timeoutSeconds,
+        flowSnapshot: singleVertexGraph,
+        flowVersionId: targetVersionId,
+        executionTargetAgentId: flow.executionTargetAgentId ?? null,
+        kind: FlowRunKindENUM.SINGLE_VERTEX,
+        targetVertexId: input.vertexId,
+      }),
+    );
+
+    await this.enqueueRun(queueDescriptor);
+    this.log.log(`enqueueSingleVertex queued flowRun=${run.flowRunId} vertex=${input.vertexId}`);
+
+    try {
+      await this.events.sendMessage('run.single_vertex_enqueued', {
+        flowRunId: run.flowRunId,
+        organizationId: run.organizationId,
+        targetVertexId: input.vertexId,
+      });
+    } catch (err) {
+      this.log.warn(`run.single_vertex_enqueued event failed (run already queued) flowRunId=${run.flowRunId}: ${(err as Error).message}`);
+    }
+
+    return run;
+  }
+
   async previewReuse(input: PreviewReuseInput): Promise<PreviewReuseResult> {
     const flow = await this.flowReadRepo.findOne({
       where: { flowId: input.flowId, organizationId: input.organizationId },
@@ -732,6 +891,12 @@ export class RunsEnqueueService {
       .where('run.flowId = :flowId', { flowId: input.flowId })
       .andWhere('run.organizationId = :orgId', { orgId: input.organizationId })
       .andWhere('run.status = :status', { status: RunStatusENUM.SUCCEEDED })
+      // A SINGLE_VERTEX run is never a valid reuse source. Its vertexConfigHash
+      // matches (same component, same config, same declared incoming edges), but
+      // its output was produced from inputs a human typed into the editor rather
+      // than from the real upstream — reusing it would silently seed a partial
+      // run with fabricated data that looks authentic.
+      .andWhere('run.kind != :singleVertexKind', { singleVertexKind: FlowRunKindENUM.SINGLE_VERTEX })
       .addSelect(['run.vertexConfigHashes', 'run.result'])
       .orderBy('run.enqueuedAt', 'DESC')
       .take(RECENT_RUN_LIMIT)

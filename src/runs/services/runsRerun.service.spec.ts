@@ -127,10 +127,18 @@ describe('RunsRerunService', () => {
     await expect(service.rerun('org-1', 'fr-orig', {})).resolves.toEqual({ flowRunId: 'fr-new' });
   });
 
-  // ── Partial-run gate ───────────────────────────────────────────────────
+  // ── Run-kind gate (FULL-only allowlist) ────────────────────────────────
   it('throws ConflictException PARTIAL_RUN_NOT_RERUNNABLE for a PARTIAL-kind original', async () => {
     mockOriginal(buildOriginal({ kind: FlowRunKindENUM.PARTIAL }));
     await expect(service.rerun('org-1', 'fr-orig', {})).rejects.toMatchObject({ status: 409, response: { code: 'PARTIAL_RUN_NOT_RERUNNABLE' } });
+    expect(enqueue.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('refuses a SINGLE_VERTEX original — rerunning it as a full run would execute the whole graph', async () => {
+    // The gate is an allowlist (kind must be FULL), so a non-FULL kind that is
+    // not PARTIAL is still refused rather than falling through.
+    mockOriginal(buildOriginal({ kind: FlowRunKindENUM.SINGLE_VERTEX }));
+    await expect(service.rerun('org-1', 'fr-orig', {})).rejects.toMatchObject({ status: 409, response: { code: 'RUN_KIND_NOT_RERUNNABLE' } });
     expect(enqueue.enqueue).not.toHaveBeenCalled();
   });
 

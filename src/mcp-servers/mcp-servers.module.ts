@@ -14,11 +14,9 @@ import { RunsModule } from '../runs/runs.module.js';
 import { OauthModule } from '../oauth/oauth.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { McpServerToolsetService } from './services/mcpServerToolset.service.js';
-import { RunTerminalWaiter } from './services/runTerminalWaiter.service.js';
 import { McpServerDispatchService } from './services/mcpServerDispatch.service.js';
 import { McpServerAuditService } from './services/mcpServerAudit.service.js';
 import { McpServerManagementService } from './services/mcpServerManagement.service.js';
-import { mcpSubscribeRedisProvider } from './redis/mcpSubscribe.provider.js';
 import { McpServerRuntimeController } from './controllers/mcpServerRuntime.controller.js';
 import { McpServerManagementController } from './controllers/mcpServerManagement.controller.js';
 import { McpServerClientsController } from './controllers/mcpServerClients.controller.js';
@@ -26,15 +24,20 @@ import { PerActorMcpThrottlerGuard } from './guards/perActorMcp.throttler.guard.
 
 /**
  * Program D (virtual MCP servers / flow-as-tool) module — the toolset
- * derivation service (task 4), the DB-authoritative run terminal waiter /
- * hybrid sync bridge (task 6), the `tools/call` dispatcher +
+ * derivation service (task 4), the `tools/call` dispatcher +
  * `kf_get_run_result` companion tool + audit (task 7), and the runtime
  * transport controller + per-actor throttle (task 8) that mounts program C's
  * `McpOAuthGuard` at `/organizations/:orgId/mcp/:slug`.
  *
+ * The DB-authoritative run terminal waiter / hybrid sync bridge (task 6) is NO
+ * LONGER owned here: it moved to `RunsModule` when the editor's single-vertex
+ * test-run endpoint became a second caller (decision D1). It arrives via the
+ * `RunsModule` import below, alongside `RunsEnqueueService`.
+ *
  * `McpServer`, `FlowRun`, `Flow`, `FlowVersion` are read-only here
  * (list/attribution/toolset-derivation + run-result queries). Dependencies for
- * the dispatcher: `RunsModule` (RunsEnqueueService), `AuthModule` (UserService,
+ * the dispatcher: `RunsModule` (RunsEnqueueService + RunTerminalWaiter),
+ * `AuthModule` (UserService,
  * for MCP user-actor permission derivation), `OrganizationModule`
  * (MembershipService, re-exposed under the 'MembershipService' string token
  * mirroring OauthModule/McpModule); `OauthModule` for its exported
@@ -70,16 +73,14 @@ import { PerActorMcpThrottlerGuard } from './guards/perActorMcp.throttler.guard.
   ],
   providers: [
     McpServerToolsetService,
-    RunTerminalWaiter,
     McpServerDispatchService,
     McpServerAuditService,
     McpServerManagementService,
     KFEventEmitterV2,
     PerActorMcpThrottlerGuard,
     { provide: 'MembershipService', useExisting: MembershipService },
-    mcpSubscribeRedisProvider,
   ],
   controllers: [McpServerRuntimeController, McpServerManagementController, McpServerClientsController],
-  exports: [McpServerToolsetService, RunTerminalWaiter, McpServerDispatchService, McpServerAuditService, McpServerManagementService],
+  exports: [McpServerToolsetService, McpServerDispatchService, McpServerAuditService, McpServerManagementService],
 })
 export class McpServersModule {}
