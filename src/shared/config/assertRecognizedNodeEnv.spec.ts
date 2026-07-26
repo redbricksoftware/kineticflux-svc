@@ -69,7 +69,7 @@ describe('assertRecognizedNodeEnv (SVC-SEC-133)', () => {
    * `assertRecognizedNodeEnv()`.
    *
    * PIN-REFRESH UPDATE (shared-dto R5, be8d14f, published as @kineticflux/shared-dto
-   * 0.0.263): `isProductionLike()` itself was inverted to the same fail-closed
+   * 0.0.261): `isProductionLike()` itself was inverted to the same fail-closed
    * ALLOWLIST shape as `isDeployedEnv()` — see its doc comment in
    * `node_modules/@kineticflux/shared-dto/dist/env/isProductionLike.js`. The two
    * helpers now AGREE (both TRUE) for unset/unrecognized NODE_ENV, so the

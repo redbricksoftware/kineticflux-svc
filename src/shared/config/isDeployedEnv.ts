@@ -1,3 +1,5 @@
+import { isProductionLike } from '@kineticflux/shared-dto/env/isProductionLike';
+
 /**
  * A "deployed" environment is production or staging — the only envs where svc runs
  * in the cloud, so a loopback / RFC-1918 target would mean svc's own network and
@@ -21,15 +23,19 @@
  * fewer, so it is fail-SAFER than before (mirrors the same normalization rationale
  * as shared-dto's `isProductionLike`, DTO-SEC-006).
  *
- * Deliberately DIVERGES from `isProductionLike` on an unset NODE_ENV:
- * `isProductionLike(undefined)` is `false` (not production-like), while
- * `isDeployedEnv()` with NODE_ENV unset is `true` (deployed). This is
- * intentional, not drift to reconcile: `isDeployedEnv()` gates a RELAXATION
- * (the dev-only SSRF carve-out) that must apply ONLY on an explicit opt-in, so
- * its safe default on an unrecognized env is "deployed" (relaxation OFF).
- * `isProductionLike` gates the opposite direction (controls that must be
- * ACTIVE in production/staging) and is unrelated to this SVC-SEC-009 fix — do
- * not change `isDeployedEnv()` to match its unset-default.
+ * Now IDENTICAL to shared-dto's `isProductionLike()` (R5, shared-dto 0.0.261):
+ * both compute `!{development,test}.has(normalized)`, so unset and unrecognized
+ * values resolve to strict in both. The earlier comment describing the unset-case
+ * divergence as "intentional, not drift" is obsolete — R5 reconciled it in the
+ * direction this function already had right. The SVC-SEC-133 UPDATE note below
+ * stands: the divergence WAS the bug.
+ *
+ * Rationale for delegating rather than keeping a second copy: two hand-maintained
+ * copies of one security predicate produced two live divergences (DTO-SEC-033's
+ * normalization gap; the unset case). One predicate, two intent-named surfaces —
+ * the wrapper is kept because the NAME is what ~30 call sites read: `isDeployedEnv()`
+ * gates relaxations that may only be ON locally, `isProductionLike()` gates controls
+ * that must be ON in the cloud. Same boolean, opposite reading direction.
  *
  * SVC-SEC-133 UPDATE: that divergence was itself the bug — an unset/unrecognized
  * NODE_ENV made this function strict while making `isProductionLike` permissive,
@@ -37,12 +43,9 @@
  * is now unreachable in a booted svc: `assertRecognizedNodeEnv()` (main.ts, first
  * assertion) refuses to boot on anything outside development/test/staging/
  * production, so this function only ever sees a recognized value at runtime. The
- * unset-default above is kept anyway — belt-and-braces, and this module is also
- * imported directly by tests.
+ * fail-safe unset-default is kept anyway — belt-and-braces, and this module is
+ * also imported directly by tests.
  */
-const DEV_RELAXED_NODE_ENVS = new Set(['development', 'test']);
-
 export function isDeployedEnv(): boolean {
-  const normalized = process.env.NODE_ENV?.trim().toLowerCase() ?? '';
-  return !DEV_RELAXED_NODE_ENVS.has(normalized);
+  return isProductionLike();
 }

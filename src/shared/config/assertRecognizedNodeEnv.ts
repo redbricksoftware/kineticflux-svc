@@ -13,13 +13,14 @@ const MAX_ECHOED_VALUE_LENGTH = 64;
  * (SVC-SEC-133).
  *
  * WHY THIS IS FATAL RATHER THAN A WARNING — svc derives its security posture
- * from NODE_ENV through two functions that DISAGREE on an unrecognized value:
+ * from NODE_ENV, and the two predicates it reads that posture through USED TO
+ * DISAGREE on an unrecognized value:
  *
  *   - `isDeployedEnv()` (SVC-SEC-009) is a fail-SAFE allowlist: only an explicit
  *     `development`/`test` relaxes; unset or unrecognized ⇒ deployed ⇒ strict.
- *   - `isProductionLike()` (shared-dto) is the OPPOSITE direction and returns
- *     FALSE for unset or unrecognized — so every control gated on it silently
- *     no-ops.
+ *   - `isProductionLike()` (shared-dto) USED TO be the OPPOSITE direction,
+ *     returning FALSE for unset or unrecognized — so every control gated on it
+ *     silently no-op'd.
  *
  * A deploy manifest that omits NODE_ENV, or sets the very common `prod`, used to
  * boot happily into that second branch and take the whole production-gated set
@@ -42,12 +43,23 @@ const MAX_ECHOED_VALUE_LENGTH = 64;
  * "healthy". A single typo is therefore worth a hard stop: an operator who sees
  * this error fixes one env var, whereas the silent branch ships forgeable tokens.
  *
- * This is the SVC-LOCAL closure of that window. `isProductionLike()` itself lives
- * in shared-dto and is consumed by runner, token-svc, eval-svc, sse-gateway and
- * web, so inverting ITS unset-semantics is a cross-repo contract change and is
- * deliberately NOT done here. Because svc cannot boot with an unrecognized value,
- * every one of svc's ~30 `isProductionLike()` call sites is guaranteed to run
- * under a recognized env regardless.
+ * This assertion was the SVC-LOCAL closure of that window, landed while
+ * `isProductionLike()`'s unset-semantics were still fail-open. That cross-repo
+ * inversion HAS SINCE BEEN DONE (shared-dto be8d14f / 0.0.261, R5): the helper
+ * is now the same fail-closed allowlist as `isDeployedEnv()`, and the two agree
+ * on every input. The blast radius that made the inversion look expensive was
+ * overstated in this comment's first version — it named runner, token-svc,
+ * eval-svc, sse-gateway and web as consumers, but a fleet-wide grep finds only
+ * TWO: svc and sse-gateway. The other four never imported it.
+ *
+ * The guard stays regardless, and its purpose is now the narrower, still-real
+ * one: a typo'd deploy manifest becomes a one-line operator error at boot
+ * instead of a silently over-strict posture nobody chose. Post-R5 an
+ * unrecognized NODE_ENV no longer disables controls — it turns them all ON,
+ * including in what the operator believed was a dev box. Failing loudly on the
+ * typo is still better than either silent direction. And because svc cannot boot
+ * with an unrecognized value, every `isProductionLike()` / `isDeployedEnv()` call
+ * site in svc is guaranteed to run under a recognized env regardless.
  *
  * Local dev is unaffected: `.env` ships `NODE_ENV=development` on line 1, and
  * @nestjs/config's `ConfigModule.forRoot()` — evaluated when `app.module.js` is
@@ -66,6 +78,6 @@ export function assertRecognizedNodeEnv(nodeEnv: string | undefined = process.en
   const echoed = nodeEnv === undefined ? '<unset>' : JSON.stringify(nodeEnv.slice(0, MAX_ECHOED_VALUE_LENGTH));
   throw new Error(
     `FATAL: NODE_ENV is ${echoed}, which svc does not recognize. It must be exactly one of: ${RECOGNIZED_NODE_ENVS.join(', ')} (case and surrounding whitespace are ignored). ` +
-      `NODE_ENV selects this service's security posture — an unrecognized value silently disables the production/staging startup assertions (OAuth signing-secret strength, JWT secret, CORS allowlist, TRUST_PROXY, Swagger auth) instead of enforcing them. Refusing to boot.`,
+      `NODE_ENV selects this service's security posture: an unrecognized value is treated as production-like, forcing every production/staging control ON (OAuth secret strength, JWT secret, CORS allowlist, TRUST_PROXY, Swagger auth). Refusing to boot.`,
   );
 }
