@@ -21,6 +21,20 @@
  * therefore ALLOWS `create()` in slackOauth.service.ts but ASSERTS that file
  * still carries both `markInactive` and `dataSource.transaction`.
  *
+ * TWO WAYS TO SATISFY THE INVARIANT (updated for the 90aaefce/0cc7848c helper
+ * migration): a callback may call `secretRefService.reissueActive(...)` directly,
+ * OR route through the shared `reissueOAuthSecretAndUpsertInstance` helper — which
+ * all 16 migrated vendors now do, so ZERO services call reissueActive directly.
+ * The guard previously knew only the direct form and additionally required at
+ * least one direct call to exist, so post-migration it reported "the SVC-BUG-244
+ * fix appears to have been reverted" on a repo where the invariant was in fact
+ * intact. That false failure went unnoticed for the same reason it was worth
+ * fixing: the guard was never actually executed (no `pretest` key existed). It is
+ * now wired into `npm test`, so the anchor check below targets the ONE place the
+ * invariant now lives — the helper itself must call `reissueActive`, or the
+ * indirection would be free to hide exactly the regression this guard exists to
+ * catch.
+ *
  * No DB, no network, no build — a pure static scan of the OAuth service files.
  * Run: node scripts/check-oauth-reissue.mjs  (wired into `npm test` via pretest).
  */
@@ -47,10 +61,19 @@ if (oauthFiles.length === 0) {
   process.exit(2);
 }
 
+/**
+ * The shared helper the migrated vendors route through. Routing through it is
+ * equivalent to a direct `reissueActive()` call ONLY as long as the helper itself
+ * still calls `reissueActive` — asserted separately below.
+ */
+const REISSUE_HELPER_FILE = 'reissueOAuthInstance.util.ts';
+const REISSUE_HELPER_FN = 'reissueOAuthSecretAndUpsertInstance';
+
 const failures = [];
 let checked = 0;
 let slackChecked = 0;
-let reissueSites = 0; // concrete callers of reissueActive across all OAuth files
+let reissueSites = 0; // OAuth files satisfying the invariant, directly or via the helper
+let viaHelper = 0;
 
 for (const file of oauthFiles) {
   const raw = readFileSync(join(SERVICES_DIR, file), 'utf8');
@@ -62,7 +85,9 @@ for (const file of oauthFiles) {
 
   const usesCreate = /secretRefService\.create\s*\(/.test(src);
   const usesReissue = /secretRefService\.reissueActive\s*\(/.test(src);
-  if (usesReissue) reissueSites++;
+  const usesHelper = new RegExp(`${REISSUE_HELPER_FN}\\s*\\(`).test(src);
+  if (usesReissue || usesHelper) reissueSites++;
+  if (usesHelper) viaHelper++;
 
   if (/^slackOauth\.service\.ts$/i.test(file)) {
     // Reference-correct exception: create() is allowed, but ONLY inside the
@@ -84,10 +109,32 @@ for (const file of oauthFiles) {
   }
 }
 
-// Sanity: the helper must actually be wired somewhere — a repo where NO OAuth
-// file calls reissueActive means the fix was reverted wholesale.
+// Sanity: the fix must actually be wired somewhere — a repo where NO OAuth file
+// reaches reissueActive (directly or through the shared helper) means it was
+// reverted wholesale.
 if (reissueSites === 0) {
-  failures.push('no OAuth service calls secretRefService.reissueActive() anywhere — the SVC-BUG-244 fix appears to have been reverted.');
+  failures.push(`no OAuth service reaches secretRefService.reissueActive() — neither directly nor via ${REISSUE_HELPER_FN}() — so the SVC-BUG-244 fix appears to have been reverted.`);
+}
+
+// ANCHOR CHECK: since every migrated vendor now satisfies the invariant through
+// the shared helper, the helper is where the invariant actually lives. If it
+// stopped calling reissueActive (or was renamed/deleted), all 16 callers would
+// silently regress while still "routing correctly" by the check above.
+if (viaHelper > 0) {
+  let helperSrc;
+  try {
+    helperSrc = stripComments(readFileSync(join(SERVICES_DIR, REISSUE_HELPER_FILE), 'utf8'));
+  } catch {
+    failures.push(`${viaHelper} OAuth service(s) route their secret through ${REISSUE_HELPER_FN}(), but ${REISSUE_HELPER_FILE} is missing — path drift, or the helper was removed out from under its callers.`);
+  }
+  if (helperSrc !== undefined) {
+    if (!/secretRefService\.reissueActive\s*\(/.test(helperSrc) && !/\.reissueActive\s*\(/.test(helperSrc)) {
+      failures.push(`${REISSUE_HELPER_FILE} no longer calls reissueActive() — the ${viaHelper} OAuth service(s) delegating to it have silently regressed to the UQ_secret_refs_org_name collision.`);
+    }
+    if (/\.create\s*\(\s*$|secretRefService\.create\s*\(/.test(helperSrc)) {
+      failures.push(`${REISSUE_HELPER_FILE} calls secretRefService.create() — the shared helper must use reissueActive(), or every vendor delegating to it strands accounts on reconnect.`);
+    }
+  }
 }
 
 if (failures.length > 0) {
@@ -99,5 +146,8 @@ if (failures.length > 0) {
   process.exit(1);
 }
 
-console.log(`✓ oauth-reissue guard: ${checked} non-Slack OAuth service(s) route their OAuth secret through reissueActive(); Slack (${slackChecked}) verified on the markInactive+transaction reference pattern.`);
+console.log(
+  `✓ oauth-reissue guard: ${checked} non-Slack OAuth service(s) keep their OAuth secret off the plain create() path ` +
+    `(${viaHelper} via ${REISSUE_HELPER_FN}, which was verified to call reissueActive); Slack (${slackChecked}) verified on the markInactive+transaction reference pattern.`,
+);
 process.exit(0);
