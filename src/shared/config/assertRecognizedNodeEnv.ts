@@ -61,6 +61,24 @@ const MAX_ECHOED_VALUE_LENGTH = 64;
  * with an unrecognized value, every `isProductionLike()` / `isDeployedEnv()` call
  * site in svc is guaranteed to run under a recognized env regardless.
  *
+ * MAINTENANCE RULE — two lists sit on this axis, and a new environment value
+ * (say `staging2`) has to be added to BOTH:
+ *
+ *   - shared-dto's `NON_PRODUCTION_NODE_ENVS` (inside `isProductionLike`), the
+ *     single security predicate now that `isDeployedEnv()` delegates to it.
+ *   - `RECOGNIZED_NODE_ENVS` here, which boot-refuses everything else.
+ *
+ * Missing either list is safe, just differently visible. Added to shared-dto's
+ * set but not here, svc refuses to boot — loud and inert. Added here but not
+ * there, the value simply takes the strict posture — silent but correct.
+ * Neither half-edit can relax a control.
+ *
+ * Edit shared-dto's set the more carefully of the two, because this file's
+ * assertion protects svc ONLY. Consumers with no equivalent boot gate — today
+ * sse-gateway (`bootValidation.ts`), tomorrow any new one — take the shared
+ * set's effect immediately, with no refusal to signal it. The full blast-radius
+ * note lives on the shared-dto side.
+ *
  * Local dev is unaffected: `.env` ships `NODE_ENV=development` on line 1, and
  * @nestjs/config's `ConfigModule.forRoot()` — evaluated when `app.module.js` is
  * imported, i.e. BEFORE main.ts's top-level statements run — assigns it into
