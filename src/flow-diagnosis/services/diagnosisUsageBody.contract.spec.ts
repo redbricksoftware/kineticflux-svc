@@ -67,6 +67,20 @@ describe('svc → token-svc diagnosis usage body ⟷ PostAdminUsageWithHoldsDTO 
     expect(validateSync(dto, VALIDATION_OPTS)).toHaveLength(0);
   });
 
+  // R1: the platform-key branch posts PLATFORM instead of BYO. If shared-dto's
+  // @IsEnum on providerSource ever loses that member — a pin rollback, a
+  // hand-edited enum — token-svc 400s the post and platform-funded spend stops
+  // billing again, silently, exactly the way SVC-DIAG-16 did.
+  it('validates providerSource=PLATFORM (the platform-key branch)', () => {
+    const dto = plainToInstance(PostAdminUsageWithHoldsDTO, diagnosisUsageBody({ providerSource: 'PLATFORM' }));
+    expect(validateSync(dto, VALIDATION_OPTS)).toHaveLength(0);
+  });
+
+  it('rejects a providerSource outside the enum — the field is really enum-validated, not a free string', () => {
+    const dto = plainToInstance(PostAdminUsageWithHoldsDTO, diagnosisUsageBody({ providerSource: 'PLATFROM' }));
+    expect(validateSync(dto, VALIDATION_OPTS).length).toBeGreaterThan(0);
+  });
+
   it('rejects a non-UUID reservation handle (token-svc validates with @IsUUID)', () => {
     const dto = plainToInstance(PostAdminUsageWithHoldsDTO, diagnosisUsageBody({ budgetReservationId: 'resv-1' }));
     expect(validateSync(dto, VALIDATION_OPTS).length).toBeGreaterThan(0);

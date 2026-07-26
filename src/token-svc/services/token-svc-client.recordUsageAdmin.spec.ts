@@ -1,6 +1,7 @@
 import { ConfigService } from '@nestjs/config';
 import { BadGatewayException } from '@nestjs/common';
 import nock from 'nock';
+import { ProviderSourceENUM } from '@kineticflux/shared-dto/enums/providerSource.enum';
 import { TokenSvcClientService } from './token-svc-client.service.js';
 
 describe('TokenSvcClientService.recordUsageAdmin', () => {
@@ -84,6 +85,29 @@ describe('TokenSvcClientService.recordUsageAdmin', () => {
         outputTokens: '1',
       }),
     ).rejects.toBeInstanceOf(BadGatewayException);
+  });
+
+  // R1: the billing decision only takes effect if it survives serialization. The
+  // service-level spec proves the job CHOOSES PLATFORM; this proves the client
+  // puts it on the wire rather than dropping an unknown field.
+  it('forwards providerSource=PLATFORM in the serialized body', async () => {
+    const scope = nock(baseUrl)
+      .post('/v1/admin/usage', (body: Record<string, unknown>) => body.providerSource === 'PLATFORM')
+      .matchHeader('x-admin-key', adminKey)
+      .reply(201, { id: 'evt-platform', replayed: false, costCents: '5', costUsd: '$0.05' });
+
+    const result = await svc.recordUsageAdmin({
+      orgId: 'org-4',
+      name: 'auto_diagnosis',
+      occurredAt: '2026-07-26T00:00:00.000Z',
+      llm: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      inputTokens: '100',
+      outputTokens: '50',
+      providerSource: ProviderSourceENUM.PLATFORM,
+    });
+    expect(result.id).toBe('evt-platform');
+    expect(scope.isDone()).toBe(true);
   });
 
   it('includes idempotencyKey and metadata when provided', async () => {

@@ -44,7 +44,7 @@ import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import nock from 'nock';
 import request from 'supertest';
-import { AssistProviderENUM, Flow, FlowDiagnosis, FlowDiagnosisStatusENUM, FlowRun, FlowRunVertexResult, PermissionENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, VertexResultStatusENUM } from '@kineticflux/shared-dto';
+import { AssistProviderENUM, Flow, FlowDiagnosis, FlowDiagnosisStatusENUM, FlowRun, FlowRunVertexResult, PermissionENUM, ProviderSourceENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import type { RunDiagnosisResponseDTO } from '@kineticflux/shared-dto';
 import type { LlmCompleteRequest, LlmCompleteResult, LlmProvider } from '../src/assist/llm/types.js';
 import type { RunTerminalEventPayload } from '@kineticflux/shared-dto/runs/postRunTerminal.dto';
@@ -296,6 +296,11 @@ describe('Flow Diagnosis pipeline (e2e)', () => {
         name: 'auto_diagnosis',
         idempotencyKey: diag1Id,
         orgId,
+        // R1: this fixture resolves Assist from the ORG's own key, so the post
+        // must waive credits. Pinned here because the dangerous regression is the
+        // inverse of the bug R1 fixed — flipping every diagnosis to PLATFORM would
+        // charge orgs for spend they already paid their provider for directly.
+        providerSource: ProviderSourceENUM.BYO,
       }),
     );
   });

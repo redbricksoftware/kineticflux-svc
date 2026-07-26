@@ -44,23 +44,29 @@ export const KFMetrics = {
   webhookPollIpRlRedisError: meter.createCounter('kf.webhook_poll_rate_limit.ip_redis_error_total', {
     description: 'Webhook-poll per-IP rate-limit Redis errors (fail-closed → 429)',
   }),
-  // SVC-DIAG-16: auto-diagnosis gates on the org having flux credits but its usage
-  // post is ALWAYS providerSource=BYO, which by definition means "cost recorded,
-  // flux credits waived". For an org on the PLATFORM key that is exactly backwards:
-  // the platform funded the call and recovers nothing. These two counters are the
-  // standing measure of that leak — a KNOWN, quantified gap, not an incident.
+  // Auto-diagnoses funded by the PLATFORM Assist key. These began life (SVC-DIAG-16)
+  // as `unbilled_platform_*`, measuring a real credit leak: every diagnosis posted
+  // providerSource=BYO ("cost recorded, credits waived"), so platform-funded calls
+  // recovered nothing while the org was still gated on credits it never spent. R1
+  // closed that — the platform branch now posts providerSource=PLATFORM and token-svc
+  // charges credits from the actual cost — so the counters were RENAMED rather than
+  // deleted: the volume and the money are still worth watching (platform-key spend is
+  // cash the platform fronts), they just no longer measure a loss. A rise is a cost
+  // signal, not an incident; alerts written against the old `unbilled_*` names must be
+  // repointed, and any that treated non-zero as a defect should be retired outright.
   //
   // Both are needed: the cost sum is the money, but it silently under-reports a
   // diagnosis whose model is not in the pricing catalog (cost null), which the
-  // occurrence counter still catches. Alert on either rising.
+  // occurrence counter still catches.
   //
-  // Closing the leak requires a token-svc change (see DiagnosisJobService.recordUsage);
-  // until then these are the numbers a true-up would be reconciled against.
-  diagnosisUnbilledPlatformSpend: meter.createCounter('kf.flow_diagnosis.unbilled_platform_spend_total', {
-    description: 'Auto-diagnoses funded by the platform Assist key whose cost was never charged back to the org',
+  // The amounts are svc's OWN CostCalculatorService estimate, recorded at post time.
+  // token-svc prices the authoritative charge from its own catalog, so these are a
+  // leading indicator, never the billing record.
+  diagnosisBilledPlatformSpend: meter.createCounter('kf.flow_diagnosis.billed_platform_spend_total', {
+    description: 'Auto-diagnoses funded by the platform Assist key and charged back to the org as providerSource=PLATFORM',
   }),
-  diagnosisUnbilledPlatformCostMicroUsd: meter.createCounter('kf.flow_diagnosis.unbilled_platform_cost_micro_usd_total', {
-    description: 'Unrecovered platform-funded auto-diagnosis spend, in micro-USD (integer; 1e-6 USD)',
+  diagnosisBilledPlatformCostMicroUsd: meter.createCounter('kf.flow_diagnosis.billed_platform_cost_micro_usd_total', {
+    description: "Platform-funded auto-diagnosis spend charged back to orgs, in micro-USD (integer; 1e-6 USD); svc's own cost estimate",
     valueType: ValueType.INT,
   }),
   // FLOWIO-TYPES-FU (f): a flow whose PUBLISHED interface was valid when it was
