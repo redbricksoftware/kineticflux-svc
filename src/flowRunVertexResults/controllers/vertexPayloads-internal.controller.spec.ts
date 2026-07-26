@@ -9,7 +9,7 @@
 
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, NotFoundException, ValidationPipe, type ArgumentMetadata } from '@nestjs/common';
-import { CreateVertexPayloadDTO } from '@kineticflux/shared-dto';
+import { CreateVertexPayloadDTO, LOOP_ITERATION_PATH_MAX_LENGTH } from '@kineticflux/shared-dto';
 import { VertexPayloadsInternalController } from './vertexPayloads-internal.controller.js';
 import { FlowRunVertexResultService } from '../services/flowRunVertexResult.service.js';
 import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
@@ -182,7 +182,9 @@ describe('CreateVertexPayloadDTO validation (real ValidationPipe, main.ts option
     await expect(pipe.transform({ vertexId: 'v1', iterationIndex: 1, loopIterationPath: path }, meta)).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('rejects a loopIterationPath longer than 256 chars (@MaxLength)', async () => {
-    await expect(pipe.transform({ vertexId: 'v1', iterationIndex: 1, loopIterationPath: Array(200).fill('11').join('.') }, meta)).rejects.toBeInstanceOf(BadRequestException);
+  it(`rejects a loopIterationPath longer than ${LOOP_ITERATION_PATH_MAX_LENGTH} chars (@MaxLength)`, async () => {
+    const tooLong = Array(200).fill('11').join('.');
+    expect(tooLong.length).toBeGreaterThan(LOOP_ITERATION_PATH_MAX_LENGTH); // guard the fixture against a future cap bump
+    await expect(pipe.transform({ vertexId: 'v1', iterationIndex: 1, loopIterationPath: tooLong }, meta)).rejects.toBeInstanceOf(BadRequestException);
   });
 });

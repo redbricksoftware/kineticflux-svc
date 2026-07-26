@@ -919,6 +919,45 @@ describe('toDTO', () => {
     expect(dto.createdAt).toBe('2026-01-01T00:00:00.500Z');
   });
 
+  // R2 read path: `FlowRunVertexResultDTO.loopIterationPath` is OPTIONAL in
+  // shared-dto (so svc kept compiling before this mapping existed), which means
+  // the COMPILER cannot catch a dropped mapping — these tests are the only
+  // thing standing between a silent regression and web losing its ability to
+  // tell nested-loop iterations apart. Do not delete them if the field is ever
+  // made required; make them redundant instead.
+  describe('loopIterationPath', () => {
+    const rowWith = (loopIterationPath: string | null): FlowRunVertexResult =>
+      ({
+        flowRunVertexResultId: 'rv',
+        organizationId: 'org',
+        flowRunId: 'r',
+        vertexId: 'v',
+        componentId: 'a.b',
+        status: VertexResultStatusENUM.BUILT,
+        startedAt: null,
+        finishedAt: null,
+        eventSeq: '1',
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        iterationIndex: 1,
+        loopIterationPath,
+      }) as unknown as FlowRunVertexResult;
+
+    it('serves a nested path verbatim', () => {
+      expect(toDTO(rowWith('2.0.7')).loopIterationPath).toBe('2.0.7');
+    });
+
+    it('serves null for a non-loop vertex (and for rows predating the column)', () => {
+      expect(toDTO(rowWith(null)).loopIterationPath).toBeNull();
+    });
+
+    it('distinguishes two rows that share an iterationIndex — the whole point of the field', () => {
+      const a = toDTO(rowWith('0.1'));
+      const b = toDTO(rowWith('1.1'));
+      expect(a.iterationIndex).toBe(b.iterationIndex);
+      expect(a.loopIterationPath).not.toBe(b.loopIterationPath);
+    });
+  });
+
   // SEC-B-01 (security review, Flux B Task 21): the actual-served
   // provider/model of a KF-tier vertex must reach org users ONLY through the
   // TIER_MODEL_DISCLOSE-gated served-models endpoint — never this general

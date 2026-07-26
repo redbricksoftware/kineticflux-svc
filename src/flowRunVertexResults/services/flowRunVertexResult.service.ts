@@ -2,12 +2,21 @@ import { BadRequestException, Injectable, Logger, NotFoundException } from '@nes
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm';
-import { FlowRun, FlowRunVertexResult, FlowRunVertexResultDTO, LOOP_ITERATION_PATH_PATTERN, type LoopIterationFields, RunEvent, VertexErrorPayload, VertexIOSummary, VertexResultStatusENUM, VertexSkipReason } from '@kineticflux/shared-dto';
+import {
+  FlowRun,
+  FlowRunVertexResult,
+  FlowRunVertexResultDTO,
+  LOOP_ITERATION_PATH_MAX_LENGTH,
+  LOOP_ITERATION_PATH_PATTERN,
+  type LoopIterationFields,
+  RunEvent,
+  VertexErrorPayload,
+  VertexIOSummary,
+  VertexResultStatusENUM,
+  VertexSkipReason,
+} from '@kineticflux/shared-dto';
 import { ProviderSourceENUM } from '@kineticflux/shared-dto/enums/providerSource.enum';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-
-/** Mirrors `CreateVertexPayloadDTO`'s `@MaxLength(256)` on the same field. */
-const LOOP_ITERATION_PATH_MAX_LENGTH = 256;
 
 /**
  * Resolve the upsert-key discriminator for one vertex event / payload write.
@@ -1162,6 +1171,10 @@ export function toDTO(row: FlowRunVertexResult): FlowRunVertexResultDTO {
     vertexId: row.vertexId,
     loopVertexId: row.loopVertexId,
     iterationIndex: row.iterationIndex,
+    // The upsert-key discriminator (R2). Serving it is what lets clients dedupe
+    // and address nested-loop iterations, which share an iterationIndex — the
+    // DTO field is optional only so svc kept compiling before this line landed.
+    loopIterationPath: row.loopIterationPath,
     iterationTotal: row.iterationTotal,
     componentId: row.componentId,
     vendor: row.vendor,
