@@ -1,4 +1,4 @@
-import { ComponentCategoryENUM, ComponentKindENUM, type ComponentManifestDTO, type FlowNode, InputTypeENUM } from '@kineticflux/shared-dto';
+import { ComponentCategoryENUM, ComponentKindENUM, type ComponentManifestDTO, type FlowNode, InputTypeENUM, VERTEX_SAMPLE_OUTPUTS_KEY, VertexSampleSourceENUM } from '@kineticflux/shared-dto';
 import { blankSecretFieldsForServe } from './templateFieldClassifier.js';
 
 // ── Fixtures — REAL FLAT node shape ──────────────────────────────────────────
@@ -133,5 +133,35 @@ describe('blankSecretFieldsForServe — serve/clone secret backstop (SVC-SEC-146
     const out = blankSecretFieldsForServe(nodes, MANIFESTS);
     expect(field(out, 'n1', 'flag')).toBe(true);
     expect(field(out, 'n1', 'count')).toBe(3);
+  });
+});
+
+// The backstop matters most for rows written BEFORE this fix: a template
+// published while captured samples still shipped must shed them on the way out
+// and on the way into the installing org's flow.
+describe('blankSecretFieldsForServe — captured samples (SVC-SEC-171)', () => {
+  const authored = { label: 'Example', data: { name: 'Jane Example' }, source: VertexSampleSourceENUM.USER_PASTED };
+  const captured = {
+    label: 'From last run',
+    data: { ssn: '123-45-6789' },
+    source: VertexSampleSourceENUM.CAPTURED_RUN,
+    capturedFromRunId: SECRET_REF_UUID,
+    capturedAt: '2026-07-20T10:00:00.000Z',
+  };
+
+  it('strips captured samples from an already-stored template row, keeping the authored ones', () => {
+    const out = blankSecretFieldsForServe([node('n1', { [VERTEX_SAMPLE_OUTPUTS_KEY]: [authored, captured] })], MANIFESTS);
+    expect(field(out, 'n1', VERTEX_SAMPLE_OUTPUTS_KEY)).toEqual([authored]);
+  });
+
+  it('drops the key when every stored sample was captured', () => {
+    const out = blankSecretFieldsForServe([node('n1', { [VERTEX_SAMPLE_OUTPUTS_KEY]: [captured] })], MANIFESTS);
+    expect(field(out, 'n1', VERTEX_SAMPLE_OUTPUTS_KEY)).toBeUndefined();
+  });
+
+  it('leaves an all-authored sample list untouched and returns the node by identity', () => {
+    const nodes = [node('n1', { [VERTEX_SAMPLE_OUTPUTS_KEY]: [authored] })];
+    const out = blankSecretFieldsForServe(nodes, MANIFESTS);
+    expect(out[0]).toBe(nodes[0]);
   });
 });

@@ -1,4 +1,4 @@
-import { ComponentCategoryENUM, ComponentKindENUM, type ComponentManifestDTO, type FlowNode, InputTypeENUM } from '@kineticflux/shared-dto';
+import { ComponentCategoryENUM, ComponentKindENUM, type ComponentManifestDTO, type FlowNode, InputTypeENUM, VERTEX_SAMPLE_OUTPUTS_KEY, VertexSampleSourceENUM } from '@kineticflux/shared-dto';
 import { applyBlanking } from './templateBlanking.js';
 
 // ── Fixtures — REAL FLAT node shape ──────────────────────────────────────────
@@ -160,5 +160,50 @@ describe('applyBlanking — flat manifest-driven secret blanking (SVC-SEC-146)',
     const nodes: FlowNode[] = [{ id: 'n1', type: 'component', position: { x: 0, y: 0 }, data: {} }];
     const out = applyBlanking(nodes, [], MANIFESTS);
     expect(out[0].data).toEqual({});
+  });
+});
+
+// ── SVC-SEC-171: captured-run sample data must never cross an org boundary ───
+describe('applyBlanking — captured-run sample data', () => {
+  const authored = { label: 'Example', data: { name: 'Jane Example' }, source: VertexSampleSourceENUM.USER_PASTED };
+  const captured = {
+    label: 'From last run',
+    data: { ssn: '123-45-6789', email: 'real.person@customer.example' },
+    source: VertexSampleSourceENUM.CAPTURED_RUN,
+    capturedFromRunId: SECRET_REF_UUID,
+    capturedAt: '2026-07-20T10:00:00.000Z',
+  };
+
+  it('strips the captured sample and keeps the hand-authored one', () => {
+    const out = applyBlanking([node('n1', { [VERTEX_SAMPLE_OUTPUTS_KEY]: [authored, captured] })], [], MANIFESTS);
+    expect(field(out, 'n1', VERTEX_SAMPLE_OUTPUTS_KEY)).toEqual([authored]);
+  });
+
+  it('drops the key entirely when every sample was captured, restoring the manifest fallback', () => {
+    const out = applyBlanking([node('n1', { [VERTEX_SAMPLE_OUTPUTS_KEY]: [captured] })], [], MANIFESTS);
+    expect(field(out, 'n1', VERTEX_SAMPLE_OUTPUTS_KEY)).toBeUndefined();
+  });
+
+  it('leaves an all-hand-authored sample list untouched (the authoring aid still ships)', () => {
+    const samples = [authored, authored];
+    const out = applyBlanking([node('n1', { [VERTEX_SAMPLE_OUTPUTS_KEY]: samples })], [], MANIFESTS);
+    expect(field(out, 'n1', VERTEX_SAMPLE_OUTPUTS_KEY)).toEqual(samples);
+  });
+
+  it('honours an explicit opt-in to blank the sample field wholesale', () => {
+    const out = applyBlanking([node('n1', { [VERTEX_SAMPLE_OUTPUTS_KEY]: [authored] })], [{ nodeId: 'n1', fieldName: VERTEX_SAMPLE_OUTPUTS_KEY }], MANIFESTS);
+    expect(field(out, 'n1', VERTEX_SAMPLE_OUTPUTS_KEY)).toBeUndefined();
+  });
+
+  it('fails closed on a malformed (non-array) sample value', () => {
+    const out = applyBlanking([node('n1', { [VERTEX_SAMPLE_OUTPUTS_KEY]: { rogue: true } })], [], MANIFESTS);
+    expect(field(out, 'n1', VERTEX_SAMPLE_OUTPUTS_KEY)).toBeUndefined();
+  });
+
+  it('does not mutate the caller graph', () => {
+    const samples = [authored, captured];
+    const nodes = [node('n1', { [VERTEX_SAMPLE_OUTPUTS_KEY]: samples })];
+    applyBlanking(nodes, [], MANIFESTS);
+    expect(nodes[0].data?.[VERTEX_SAMPLE_OUTPUTS_KEY]).toHaveLength(2);
   });
 });

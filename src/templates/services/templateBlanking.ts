@@ -1,5 +1,5 @@
 import type { BlankedFieldDTO, ComponentManifestDTO, FlowNode } from '@kineticflux/shared-dto';
-import { RESERVED_NODE_DATA_KEYS, classifyTemplateField } from '../../shared/templates/templateFieldClassifier.js';
+import { templateFieldAction } from '../../shared/templates/templateFieldClassifier.js';
 
 // Compound key for the client-supplied opt-in set (nodeId + fieldName),
 // NUL-separated so a nodeId or fieldName can never glue into an adjacent key.
@@ -24,6 +24,11 @@ const blankKey = (nodeId: string, fieldName: string): string => `${nodeId}\u0000
  * Blank op = DELETE the key (matches `FlowGraphValidator.sanitizeForTemplate`);
  * the installer's canvas falls back to the manifest default for an absent key.
  *
+ * SVC-SEC-171 adds the one exception: `__sampleOutputs` is REWRITTEN rather than
+ * deleted, keeping the hand-authored samples and dropping only the ones captured
+ * from a real run in the publishing org. An explicit `blankedFields` opt-in on
+ * that key still deletes it outright.
+ *
  * Pure / non-mutating on the input. Reserved framework keys (`componentId`,
  * `componentVersion`, `errorPolicy`) are never touched.
  *
@@ -39,12 +44,9 @@ export function applyBlanking(nodes: FlowNode[], blankedFields: BlankedFieldDTO[
     const manifest = componentId ? manifestById.get(componentId) : undefined;
     const data = { ...rawData };
     for (const [fieldName, value] of Object.entries(rawData)) {
-      if (RESERVED_NODE_DATA_KEYS.has(fieldName)) continue;
-      const kind = classifyTemplateField(manifest, fieldName, value);
-      const serverAuthoritative = kind === 'SECRET_LOCKED' || kind === 'SECRET_SUSPECTED';
-      if (serverAuthoritative || blankSet.has(blankKey(node.id, fieldName))) {
-        delete data[fieldName];
-      }
+      const action = templateFieldAction(manifest, fieldName, value, blankSet.has(blankKey(node.id, fieldName)));
+      if (action.op === 'delete') delete data[fieldName];
+      else if (action.op === 'replace') data[fieldName] = action.value;
     }
     return { ...node, data };
   });

@@ -1,4 +1,4 @@
-import { InputTypeENUM, type ComponentManifestDTO, type FlowNode } from '@kineticflux/shared-dto';
+import { LOCKED_INPUT_TYPES, RESERVED_NODE_DATA_KEYS, VERTEX_SAMPLE_OUTPUTS_KEY, isServerAuthoritativeStrip, scrubVertexSamplesForTemplate, type ComponentManifestDTO, type FlowNode, type TemplateFieldKind } from '@kineticflux/shared-dto';
 import { looksLikeSecret } from '../../assist/tools/mutation/secret-pattern-detector.js';
 
 // ── FLAT node-data secret classification (SVC-SEC-146) ───────────────────────
@@ -13,29 +13,18 @@ import { looksLikeSecret } from '../../assist/tools/mutation/secret-pattern-dete
 // can never reveal that the field is a secret. Only `manifest.inputs[].type`
 // can. Keying off the manifest is the fix, not polish.
 //
-// This module is the SINGLE definition of the classification so every svc
+// This module is the SINGLE svc definition of the classification so every svc
 // consumer — publish-time `applyBlanking`, and the serve/clone-time backstop
 // `blankSecretFieldsForServe` (below, used by the catalog/detail serve mappers'
 // services AND by `FlowGraphValidator.sanitizeForTemplate`) — cannot drift. The
-// web review scanner (`web/src/modals/shared/scanFields.ts`) re-implements the
-// IDENTICAL predicate — web cannot import svc code, so the two must be kept in
-// lockstep by hand + parity tests (SVC-SEC-146 / WEB-SEC-170).
+// classification PRIMITIVES themselves now come from shared-dto
+// (`templates/templateFieldClassification.ts`), which both svc and the web review
+// scanner (`web/src/modals/shared/scanFields.ts`) import — the earlier
+// hand-duplicated copies are gone (SVC-SEC-146 / WEB-SEC-170, closed out by
+// SVC-SEC-171/172).
 
-/** Keys on `node.data` that are framework metadata, never component inputs. */
-export const RESERVED_NODE_DATA_KEYS: ReadonlySet<string> = new Set(['componentId', 'componentVersion', 'errorPolicy']);
-
-/**
- * Manifest input types whose stored value MUST NOT ship in a shared template:
- *  - SECRET / SECRET_FILE — hold a bare `secretRefId` (org-scoped Vault ref,
- *    leak-prone + useless cross-org).
- *  - CONNECTOR_INSTANCE — holds an org-specific connector-instance id the
- *    installer must re-pick; carrying it cross-org is a dangling binding
- *    (decision ACCEPTED: blank at publish — SEC-084/146).
- * All three are stripped at publish.
- */
-const LOCKED_INPUT_TYPES: ReadonlySet<InputTypeENUM> = new Set([InputTypeENUM.SECRET, InputTypeENUM.SECRET_FILE, InputTypeENUM.CONNECTOR_INSTANCE]);
-
-export type TemplateFieldKind = 'SECRET_LOCKED' | 'SECRET_SUSPECTED' | 'OPTIONAL';
+export type { TemplateFieldKind };
+export { RESERVED_NODE_DATA_KEYS };
 
 /**
  * Classify a single FLAT field value `node.data[fieldName]`.
@@ -45,6 +34,8 @@ export type TemplateFieldKind = 'SECRET_LOCKED' | 'SECRET_SUSPECTED' | 'OPTIONAL
  *  - SECRET_SUSPECTED — not locked, but the string value looks like a raw
  *    credential (`looksLikeSecret`). Blanked by default; defense-in-depth for a
  *    secret pasted into a plain-text field.
+ *  - CAPTURED_SAMPLE — `__sampleOutputs` carrying CAPTURED_RUN entries
+ *    (SVC-SEC-171). The captured entries are stripped; hand-authored ones stay.
  *  - OPTIONAL — everything else.
  *
  * The manifest input TYPE is the primary gate; the content heuristic is the
@@ -55,8 +46,40 @@ export type TemplateFieldKind = 'SECRET_LOCKED' | 'SECRET_SUSPECTED' | 'OPTIONAL
 export function classifyTemplateField(manifest: ComponentManifestDTO | undefined, fieldName: string, value: unknown): TemplateFieldKind {
   const input = manifest?.inputs.find((i) => i.name === fieldName);
   if (input && LOCKED_INPUT_TYPES.has(input.type)) return 'SECRET_LOCKED';
+  // The sample key is scanned as sample data, never as a config value — a plain
+  // secret scan would delete the whole key and take the legitimate hand-authored
+  // samples with it.
+  if (fieldName === VERTEX_SAMPLE_OUTPUTS_KEY) {
+    return scrubVertexSamplesForTemplate(value).changed ? 'CAPTURED_SAMPLE' : 'OPTIONAL';
+  }
   if (typeof value === 'string' && looksLikeSecret(value)) return 'SECRET_SUSPECTED';
   return 'OPTIONAL';
+}
+
+/** What the blankers must do with one `node.data` entry. */
+export type TemplateFieldAction = { op: 'keep' } | { op: 'delete' } | { op: 'replace'; value: unknown };
+
+/**
+ * The single per-field decision shared by publish-time `applyBlanking` and the
+ * serve/clone backstop `blankSecretFieldsForServe`, so the two cannot diverge.
+ *
+ * `optedIn` is the publisher's explicit "blank this too" choice; it is ignored
+ * for reserved framework keys and is additive to (never able to override) the
+ * server-authoritative strips.
+ */
+export function templateFieldAction(manifest: ComponentManifestDTO | undefined, fieldName: string, value: unknown, optedIn: boolean): TemplateFieldAction {
+  if (RESERVED_NODE_DATA_KEYS.has(fieldName)) return { op: 'keep' };
+  const kind = classifyTemplateField(manifest, fieldName, value);
+  if (kind === 'CAPTURED_SAMPLE') {
+    // Opting in blanks the samples wholesale; otherwise keep only the
+    // hand-authored entries. An empty result drops the key, which restores the
+    // installer's own manifest samples via `effectiveSamples()`.
+    if (optedIn) return { op: 'delete' };
+    const { retained } = scrubVertexSamplesForTemplate(value);
+    return retained.length === 0 ? { op: 'delete' } : { op: 'replace', value: retained };
+  }
+  if (isServerAuthoritativeStrip(kind) || optedIn) return { op: 'delete' };
+  return { op: 'keep' };
 }
 
 /**
@@ -84,6 +107,11 @@ export function classifyTemplateField(manifest: ComponentManifestDTO | undefined
  * framework keys (`componentId`, `componentVersion`, `errorPolicy`) are never
  * touched. Nodes whose `componentId` has no manifest still get the content
  * heuristic (the type gate simply can't fire).
+ *
+ * SVC-SEC-171: also scrubs CAPTURED_RUN entries out of `__sampleOutputs`. That
+ * one is a value REWRITE rather than a key delete — hand-authored samples are
+ * kept — so a template row written before this fix still sheds its captured run
+ * data on the way out and on the way into a new org's flow.
  */
 export function blankSecretFieldsForServe(nodes: FlowNode[], manifestById: ReadonlyMap<string, ComponentManifestDTO>): FlowNode[] {
   return nodes.map((node) => {
@@ -92,12 +120,11 @@ export function blankSecretFieldsForServe(nodes: FlowNode[], manifestById: Reado
     const manifest = componentId ? manifestById.get(componentId) : undefined;
     let data: Record<string, unknown> | undefined;
     for (const [fieldName, value] of Object.entries(rawData)) {
-      if (RESERVED_NODE_DATA_KEYS.has(fieldName)) continue;
-      const kind = classifyTemplateField(manifest, fieldName, value);
-      if (kind === 'SECRET_LOCKED' || kind === 'SECRET_SUSPECTED') {
-        data ??= { ...rawData };
-        delete data[fieldName];
-      }
+      const action = templateFieldAction(manifest, fieldName, value, false);
+      if (action.op === 'keep') continue;
+      data ??= { ...rawData };
+      if (action.op === 'delete') delete data[fieldName];
+      else data[fieldName] = action.value;
     }
     return data === undefined ? node : { ...node, data };
   });
