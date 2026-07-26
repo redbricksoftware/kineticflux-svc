@@ -2187,8 +2187,10 @@ export class AssistService {
   private async buildProvider(resolved: { provider: AssistProviderENUM; apiKey: string; baseUrl: string | null }): Promise<LlmProvider> {
     // Select + construct the vendor provider (Anthropic / Ollama / OpenAI) from the
     // resolved config. SSRF gating of an admin/user-supplied baseUrl lives in
-    // buildLlmProvider (assertAssistBaseUrlAllowed — strict in cloud, dev carve-out
-    // for local Ollama). Provider selection makes org-BYO OpenAI actually run.
+    // buildLlmProvider -> buildApiKeyClient's resolveAndValidatePinnedTarget call
+    // (provider.factory.ts, SVC-SEC-048 pinned fetch — strict in cloud, dev
+    // carve-out for local Ollama). Provider selection makes org-BYO OpenAI
+    // actually run.
     return this.testProvider ?? buildLlmProvider({ provider: resolved.provider, credential: apiKeyCredential(resolved.apiKey, resolved.baseUrl) });
   }
 

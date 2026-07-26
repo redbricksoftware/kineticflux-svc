@@ -8,7 +8,6 @@ import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudge
 import type { Repository } from 'typeorm';
 import { FindOperator } from 'typeorm';
 import type { AssistService as AssistServiceType } from './assist.service.js';
-import { describeFlowPersistError, endsInterrogative } from './assist.service.js';
 import { FLOW_IO_TYPE_VOCABULARY_HINT } from '../../flows/services/flowInterface.util.js';
 import type { ResolvedAssistConfig } from '../../assist-config/services/assist-config.service.js';
 import type { AssistUserConfigService } from '../../assist-config/services/assist-user-config.service.js';
@@ -83,9 +82,11 @@ type RegistryTools = {
 let assistToolsOverride: RegistryTools | null = null;
 
 // ── ESM mock: assertPublicUrlAsync from shared-dto/network ───────────────────
-// buildClient awaits this guard before constructing the Anthropic client so an
-// admin-supplied baseUrl can't point the SDK at an internal host (SSRF, P0.4).
-// Default: resolves (public host). Tests override per-case to reject.
+// Used by assertAssistBaseUrlAllowed (the assist-config resolve-path guard) —
+// NOT by AssistService.buildProvider, which routes its own baseUrl SSRF gate
+// through resolveAndValidatePinnedTarget (see the fetchPinned.ts mock below).
+// Kept here because other AssistService paths reach assertAssistBaseUrlAllowed
+// indirectly. Default: resolves (public host). Tests override per-case to reject.
 const assertPublicUrlAsyncMock = jestEsm.fn<(url: string, field: string) => Promise<void>>().mockResolvedValue(undefined);
 jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
   assertPublicUrlAsync: assertPublicUrlAsyncMock,
@@ -94,6 +95,49 @@ jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
   // normalizeNumericHost; include them so the ESM mock doesn't reject.
   isBlockedIp: jest.fn().mockReturnValue(false),
   normalizeNumericHost: jest.fn((h: string) => h),
+}));
+
+// ── ESM mock: shared/network/fetchPinned.ts (LOCAL module, not shared-dto) ───
+// AssistService.buildProvider's actual baseUrl SSRF gate is
+// provider.factory.ts's buildApiKeyClient, which calls
+// resolveAndValidatePinnedTarget directly — not assertAssistBaseUrlAllowed /
+// assertPublicUrlAsync (the mock above). resolveAndValidatePinnedTarget does a
+// REAL `dns.lookup` for any non-literal-IP, non-localhost hostname (e.g.
+// 'ollama.example.com'), which is unresolvable outside a controlled DNS zone —
+// mocking it here is what makes the buildProvider specs hermetic. Default:
+// resolves to a harmless RFC 5737 TEST-NET-3 address so callers that don't care
+// about the exact pinned address (every buildProvider test — none inspect the
+// constructed client's baseURL/dispatcher) get a working PinnedTarget without
+// touching the network. buildPinnedAgent/pinnedFetch are stubbed too since
+// buildApiKeyClient always calls them next; neither performs I/O just by being
+// referenced — no buildProvider test actually issues an HTTP request.
+const resolveAndValidatePinnedTargetMock = jestEsm
+  .fn<(rawUrl: string, field?: string, allowPrivateTargets?: boolean) => Promise<{ url: string; addresses: ReadonlyArray<{ address: string; family: number }> }>>()
+  .mockImplementation((rawUrl: string) => Promise.resolve({ url: rawUrl, addresses: [{ address: '203.0.113.10', family: 4 }] }));
+jestEsm.unstable_mockModule(new URL('../../shared/network/fetchPinned.ts', import.meta.url).href, () => ({
+  resolveAndValidatePinnedTarget: resolveAndValidatePinnedTargetMock,
+  buildPinnedAgent: jest.fn().mockReturnValue({}),
+  pinnedFetch: jest.fn(),
+  // Unused by buildProvider but statically re-exported/imported elsewhere in
+  // AssistService's transitive graph (assist-user-config -> ... -> other
+  // fetchPinned consumers); the mock factory must provide every named export
+  // fetchPinned.ts has or ESM linking fails with "does not provide an export
+  // named X" for whichever one is missing, regardless of whether this spec
+  // file's tests actually exercise that path.
+  fetchPinned: jest.fn(),
+  resolveAllAddresses: jest.fn().mockResolvedValue([{ address: '203.0.113.10', family: 4 }]),
+  SsrfPolicyError: class SsrfPolicyError extends Error {
+    constructor(message: string) {
+      super(message);
+      this.name = 'SsrfPolicyError';
+    }
+  },
+  RedirectPolicyError: class RedirectPolicyError extends Error {
+    constructor(message: string) {
+      super(message);
+      this.name = 'RedirectPolicyError';
+    }
+  },
 }));
 
 // ── ESM mock: @kineticflux/runner ─────────────────────────────────────────────
@@ -128,7 +172,16 @@ jestEsm.unstable_mockModule(new URL('../tools/registry.ts', import.meta.url).hre
 }));
 
 // SUT imported dynamically after the mock so it picks up the intercepted registry.
-const { AssistService } = await import('./assist.service.js');
+// describeFlowPersistError/endsInterrogative come from this SAME dynamic import
+// (not a static top-of-file import) so assist.service.ts's whole module graph —
+// including provider.factory.ts -> fetchPinned.ts -> @kineticflux/shared-dto/network
+// — resolves AFTER every unstable_mockModule above has registered. A static import
+// of this module anywhere in the file hoists ahead of these mock registrations
+// (ESM modules link+evaluate before the importing module's own top-level code
+// runs), silently loading the REAL fetchPinned.ts/shared-dto/network with no
+// mock applied — which is what let the buildProvider specs' real `dns.lookup`
+// calls through despite the mocks above appearing to cover them.
+const { AssistService, describeFlowPersistError, endsInterrogative } = await import('./assist.service.js');
 
 // Convenience type aliases for the private-interface constructor params that
 // are not exported from assist.service.ts. Using ConstructorParameters lets us
@@ -3059,6 +3112,8 @@ describe('AssistService.buildProvider', () => {
   beforeEach(() => {
     assertPublicUrlAsyncMock.mockReset();
     assertPublicUrlAsyncMock.mockResolvedValue(undefined);
+    resolveAndValidatePinnedTargetMock.mockReset();
+    resolveAndValidatePinnedTargetMock.mockImplementation((rawUrl: string) => Promise.resolve({ url: rawUrl, addresses: [{ address: '203.0.113.10', family: 4 }] }));
   });
 
   it('returns an AnthropicProvider when a custom baseUrl is provided', async () => {
@@ -3067,15 +3122,18 @@ describe('AssistService.buildProvider', () => {
     expect(provider).toBeInstanceOf(AnthropicProvider);
   });
 
-  it('validates the baseUrl via assertPublicUrlAsync in a DEPLOYED env before constructing the client', async () => {
-    // ASSIST-OLLAMA-LOCAL: the baseUrl SSRF gate is dev-carved-out, so it only runs
-    // in production/staging. Force a deployed env for this assertion.
+  it('validates the baseUrl via resolveAndValidatePinnedTarget before constructing the client', async () => {
+    // buildApiKeyClient (provider.factory.ts) is the actual baseUrl SSRF gate for
+    // buildProvider — it calls resolveAndValidatePinnedTarget unconditionally
+    // whenever a baseUrl is present (deployed-vs-dev strictness is decided INSIDE
+    // that function via isDeployedEnv(), not by skipping the call). Force a
+    // deployed env anyway so this test documents that the gate also fires there.
     const prevNodeEnv = process.env.NODE_ENV;
     process.env.NODE_ENV = 'production';
     try {
       const svc = newStubSvc();
       await svc.buildProvider({ provider: AssistProviderENUM.OLLAMA, apiKey: 'ollama', baseUrl: 'http://ollama.example.com:11434' });
-      expect(assertPublicUrlAsyncMock).toHaveBeenCalledWith('http://ollama.example.com:11434', 'baseUrl');
+      expect(resolveAndValidatePinnedTargetMock).toHaveBeenCalledWith('http://ollama.example.com:11434', 'baseUrl', true);
     } finally {
       process.env.NODE_ENV = prevNodeEnv;
     }
@@ -3093,7 +3151,11 @@ describe('AssistService.buildProvider', () => {
     const prevNodeEnv = process.env.NODE_ENV;
     process.env.NODE_ENV = 'production';
     try {
-      assertPublicUrlAsyncMock.mockRejectedValueOnce(new Error('baseUrl: host not allowed'));
+      // The real resolveAndValidatePinnedTarget throws this exact message for a
+      // blocked target (see fetchPinned.ts) — reproduce it via the mock so the
+      // test exercises buildProvider's propagation of that rejection without
+      // depending on fetchPinned's live isBlockedIp classification.
+      resolveAndValidatePinnedTargetMock.mockRejectedValueOnce(new Error('baseUrl: host not allowed'));
       const svc = newStubSvc();
       await expect(svc.buildProvider({ provider: AssistProviderENUM.OLLAMA, apiKey: 'ollama', baseUrl: 'http://169.254.169.254' })).rejects.toThrow(/host not allowed/i);
     } finally {
