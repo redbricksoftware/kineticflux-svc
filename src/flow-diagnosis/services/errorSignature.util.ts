@@ -30,12 +30,7 @@ export function normalizeErrorMessage(message: string | null | undefined): strin
   return m.trim().toLowerCase();
 }
 
-export function computeErrorSignature(input: {
-  errorType?: string | null;
-  errorCode?: string | null;
-  message?: string | null;
-  failingVertices: Array<{ vertexId: string; componentId: string; errorCode: string | null }>;
-}): string {
+export function computeErrorSignature(input: { errorType?: string | null; errorCode?: string | null; message?: string | null; failingVertices: Array<{ vertexId: string; componentId: string; errorCode: string | null }> }): string {
   // Sort failing vertices so signature identity doesn't depend on iteration
   // order (the diagnosis job may collect them from a Map/Set with no
   // guaranteed order).

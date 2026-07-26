@@ -15,8 +15,8 @@ const bridgePayload = { organizationId: ORG, flowId: FLOW_ID, flowName: 'Slack W
 const reconcilerPayload = { flowRunId: RUN_ID, flowId: FLOW_ID, organizationId: ORG, status: 'FAILED', actorUserId: null };
 
 function build(result: EvaluateAndCreateResult = { created: { diagnosisId: 'diag-1', flowId: FLOW_ID, flowRunId: RUN_ID } as FlowDiagnosis }) {
-  const evaluateAndCreate = jest.fn(async () => result);
-  const run = jest.fn(async () => undefined);
+  const evaluateAndCreate = jest.fn(() => Promise.resolve(result));
+  const run = jest.fn(() => Promise.resolve(undefined));
   const eligibility = { evaluateAndCreate } as unknown as DiagnosisEligibilityService;
   const job = { run } as unknown as DiagnosisJobService;
   const consumer = new RunFailureDiagnosisConsumer(eligibility, job);

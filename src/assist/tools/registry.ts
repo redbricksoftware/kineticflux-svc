@@ -1,7 +1,21 @@
 // svc/src/assist/tools/registry.ts
 import { AssistToolDefinition } from './types.js';
 import { listCategoriesTool, searchComponentsTool, getComponentSchemaTool, listCompatibleOutputsTool, getVertexHandlesTool, getTemplateInstructionsTool, listConnectorInstancesTool, getCredentialSchemaTool } from './catalog/index.js';
-import { addNodeTool, addEdgeTool, removeNodeTool, removeEdgeTool, setFieldValueTool, setErrorPolicyTool, applyTemplateTool, generateFlowTool, createConnectorInstanceTool, testCredentialsTool, updateConnectorInstanceTool, deleteConnectorInstanceTool, publishFlowTool } from './mutation/index.js';
+import {
+  addNodeTool,
+  addEdgeTool,
+  removeNodeTool,
+  removeEdgeTool,
+  setFieldValueTool,
+  setErrorPolicyTool,
+  applyTemplateTool,
+  generateFlowTool,
+  createConnectorInstanceTool,
+  testCredentialsTool,
+  updateConnectorInstanceTool,
+  deleteConnectorInstanceTool,
+  publishFlowTool,
+} from './mutation/index.js';
 import { requestUserInputTool } from './inline-form/index.js';
 import { listUserVariablesTool } from './secrets/index.js';
 import { proposeConfigUpdateTool } from '../../component-assist/tools/propose-config-update.tool.js';

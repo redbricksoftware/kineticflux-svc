@@ -57,30 +57,30 @@ function makeVertex(over: Partial<FlowRunVertexResultDTO> = {}): FlowRunVertexRe
 }
 
 function makeRunner(acquired = true) {
-  const query = jest.fn(async (sql: string) => {
-    if (String(sql).includes('pg_try_advisory_lock')) return [{ acquired }];
-    return [{ pg_advisory_unlock: true }];
+  const query = jest.fn((sql: string) => {
+    if (String(sql).includes('pg_try_advisory_lock')) return Promise.resolve([{ acquired }]);
+    return Promise.resolve([{ pg_advisory_unlock: true }]);
   });
-  return { connect: jest.fn(async () => undefined), query, release: jest.fn(async () => undefined) };
+  return { connect: jest.fn(() => Promise.resolve(undefined)), query, release: jest.fn(() => Promise.resolve(undefined)) };
 }
 
 function build() {
   const diagWrite = {
     create: jest.fn((x: Partial<FlowDiagnosis>) => x as FlowDiagnosis),
-    save: jest.fn(async (x: Partial<FlowDiagnosis>) => ({ diagnosisId: 'diag-new', ...x }) as FlowDiagnosis),
+    save: jest.fn((x: Partial<FlowDiagnosis>) => Promise.resolve({ diagnosisId: 'diag-new', ...x } as FlowDiagnosis)),
     // In-lock re-check reads the WRITER pool (replication-lag safety); default clear.
-    findOne: jest.fn(async () => null as FlowDiagnosis | null),
+    findOne: jest.fn(() => Promise.resolve(null as FlowDiagnosis | null)),
   };
-  const diagRead = { findOne: jest.fn(async () => null as FlowDiagnosis | null) };
+  const diagRead = { findOne: jest.fn(() => Promise.resolve(null as FlowDiagnosis | null)) };
   // Explicit <Return, Args> so the gate tests can both resolve null (not-found
   // gates) and assert on the org-scoped `where` passed to findOne.
-  const runRead = { findOne: jest.fn<Promise<FlowRun | null>, [FindOneOptions<FlowRun>]>(async () => makeRun()) };
-  const flowRead = { findOne: jest.fn<Promise<Flow | null>, [FindOneOptions<Flow>]>(async () => makeFlow()) };
+  const runRead = { findOne: jest.fn<Promise<FlowRun | null>, [FindOneOptions<FlowRun>]>(() => Promise.resolve(makeRun())) };
+  const flowRead = { findOne: jest.fn<Promise<Flow | null>, [FindOneOptions<Flow>]>(() => Promise.resolve(makeFlow())) };
   const runner = makeRunner(true);
   const dataSource = { createQueryRunner: jest.fn(() => runner) };
-  const vertexResults = { findByRunId: jest.fn(async () => [makeVertex()] as FlowRunVertexResultDTO[]) };
-  const assistConfig = { resolveForOrg: jest.fn(async () => ({ status: 'OK' })) };
-  const budget = { assertCanProceed: jest.fn(async () => undefined), assertCreditsAvailable: jest.fn(async () => undefined) };
+  const vertexResults = { findByRunId: jest.fn(() => Promise.resolve([makeVertex()] as FlowRunVertexResultDTO[])) };
+  const assistConfig = { resolveForOrg: jest.fn(() => Promise.resolve({ status: 'OK' })) };
+  const budget = { assertCanProceed: jest.fn(() => Promise.resolve(undefined)), assertCreditsAvailable: jest.fn(() => Promise.resolve(undefined)) };
   const events = { emit: jest.fn(() => true) };
 
   const service = new DiagnosisEligibilityService(
@@ -249,9 +249,7 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
 
   it('gate 9 BUDGET: assertCanProceed throws BudgetExceededException', async () => {
     const { service, budget, diagWrite } = build();
-    budget.assertCanProceed.mockRejectedValueOnce(
-      new BudgetExceededException({ code: 'BUDGET_EXCEEDED', blockedBy: null as never, remaining: {} as never, cap: {} as never, currency: 'USD', message: 'cap' }),
-    );
+    budget.assertCanProceed.mockRejectedValueOnce(new BudgetExceededException({ code: 'BUDGET_EXCEEDED', blockedBy: null as never, remaining: {} as never, cap: {} as never, currency: 'USD', message: 'cap' }));
     const res = await service.evaluateAndCreate(PAYLOAD);
     expect(res).toEqual({ skipped: 'BUDGET' });
     expect(diagWrite.save).not.toHaveBeenCalled();
@@ -259,9 +257,7 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
 
   it('gate 9 BUDGET: assertCreditsAvailable throws BudgetExceededException', async () => {
     const { service, budget, diagWrite } = build();
-    budget.assertCreditsAvailable.mockRejectedValueOnce(
-      new BudgetExceededException({ code: 'BUDGET_EXCEEDED', blockedBy: null as never, remaining: {} as never, cap: {} as never, currency: 'CREDITS', message: 'credits' }),
-    );
+    budget.assertCreditsAvailable.mockRejectedValueOnce(new BudgetExceededException({ code: 'BUDGET_EXCEEDED', blockedBy: null as never, remaining: {} as never, cap: {} as never, currency: 'CREDITS', message: 'credits' }));
     const res = await service.evaluateAndCreate(PAYLOAD);
     expect(res).toEqual({ skipped: 'BUDGET' });
     expect(diagWrite.save).not.toHaveBeenCalled();

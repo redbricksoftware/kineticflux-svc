@@ -34,16 +34,7 @@ import { DiagnosisSweepService } from './services/diagnosisSweep.service.js';
 const ENTITIES = [FlowDiagnosis, Flow, FlowRun];
 
 @Module({
-  imports: [
-    TypeOrmModule.forFeature(ENTITIES),
-    TypeOrmModule.forFeature(ENTITIES, 'read'),
-    BudgetModule,
-    AssistConfigModule,
-    FlowRunVertexResultsModule,
-    CostModule,
-    ComponentAIMetadataModule,
-    TokenSvcModule,
-  ],
+  imports: [TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read'), BudgetModule, AssistConfigModule, FlowRunVertexResultsModule, CostModule, ComponentAIMetadataModule, TokenSvcModule],
   providers: [KFEventEmitterV2, CostCalculatorService, DiagnosisEligibilityService, DiagnosisJobService, DiagnosisQueryService, DiagnosisSweepService, RunFailureDiagnosisConsumer],
   exports: [DiagnosisEligibilityService, DiagnosisJobService, DiagnosisQueryService],
   // AUTODIAG task 5: FlowDiagnosisController owns GET .../runs/:flowRunId/diagnosis

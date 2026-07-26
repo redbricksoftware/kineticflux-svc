@@ -1,7 +1,18 @@
 import express from 'express';
 import helmet from 'helmet';
 import request from 'supertest';
-import { buildGlobalHelmetOptions, CORS_ALLOWED_HEADERS, GLOBAL_JSON_BODY_LIMIT, getCspNonce, isSwaggerEnabled, oauthCallbackCspMiddleware, swaggerRequiresAuth, WEBHOOK_INGRESS_PREFIXES, WEBHOOK_JSON_BODY_LIMIT, resolveTrustProxy } from './httpHardening.js';
+import {
+  buildGlobalHelmetOptions,
+  CORS_ALLOWED_HEADERS,
+  GLOBAL_JSON_BODY_LIMIT,
+  getCspNonce,
+  isSwaggerEnabled,
+  oauthCallbackCspMiddleware,
+  swaggerRequiresAuth,
+  WEBHOOK_INGRESS_PREFIXES,
+  WEBHOOK_JSON_BODY_LIMIT,
+  resolveTrustProxy,
+} from './httpHardening.js';
 
 describe('resolveTrustProxy (L2 hardening)', () => {
   it('defaults to 1 hop when unset', () => {

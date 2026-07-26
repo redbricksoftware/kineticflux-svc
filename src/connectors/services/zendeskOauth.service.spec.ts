@@ -42,9 +42,9 @@ function build() {
   };
 
   const instanceWrite = {
-    findOne: jest.fn().mockResolvedValue(null), // default: no existing instance (create path)
-    create: jest.fn().mockImplementation((d: Partial<ConnectorInstance>) => ({ ...d, connectorInstanceId: 'new-instance-id' })),
-    save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' })),
+    findOne: jest.fn<Promise<unknown>, [unknown]>().mockResolvedValue(null), // default: no existing instance (create path)
+    create: jest.fn<unknown, [Partial<ConnectorInstance>]>().mockImplementation((d: Partial<ConnectorInstance>) => ({ ...d, connectorInstanceId: 'new-instance-id' })),
+    save: jest.fn<Promise<unknown>, [ConnectorInstance]>().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' })),
     // SVC-BUG-244 WS-E follow-up: the reissue + instance repoint now run in ONE txn on
     // the instance repo's EntityManager. The em delegates to the same findOne/create/save
     // jest.fns (dropping the EntityTarget first arg) so the existing assertions still hold.

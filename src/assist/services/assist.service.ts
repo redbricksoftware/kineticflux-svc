@@ -1345,10 +1345,7 @@ export class AssistService {
     // RBAC (Assist tools bypass the controller PermissionsRESTGuard). The type now requires the
     // field; this backstops a runtime object that casts around it.
     if (required.length === 0 || !this.actorHolds(turnPerms, orgId, required)) {
-      const message =
-        required.length === 0
-          ? `${tu.name} cannot be dispatched: it declares no required permissions (configuration error).`
-          : `You do not have permission to use ${tu.name} (requires ${required.join(', ')}).`;
+      const message = required.length === 0 ? `${tu.name} cannot be dispatched: it declares no required permissions (configuration error).` : `You do not have permission to use ${tu.name} (requires ${required.join(', ')}).`;
       // Deliberately structured `{ error: { code, message } }` (NOT a flat
       // error string like the other dispatch error paths): the nested
       // `code` gives the model AND the web client a stable, machine-readable

@@ -74,7 +74,7 @@ describe('buildDiagnosisContext', () => {
 
   it('includes the failing vertex config but STRIPS secret-named keys (apiKey/token/secret/password/credential)', () => {
     const ctx = buildDiagnosisContext(makeInput());
-    const cfg = ctx.failingVertices[0].config as Record<string, unknown>;
+    const cfg = ctx.failingVertices[0].config;
     // Safe fields survive.
     expect(cfg.url).toBe('https://api.example.com');
     expect(cfg.method).toBe('GET');
@@ -89,7 +89,7 @@ describe('buildDiagnosisContext', () => {
         vertexResults: [makeVertex({ vertexId: 'v-slack', componentId: 'slack.postMessage' })],
       }),
     );
-    const cfg = ctx.failingVertices[0].config as Record<string, unknown>;
+    const cfg = ctx.failingVertices[0].config;
     expect('token' in cfg).toBe(false);
     const nested = cfg.nested as Record<string, unknown>;
     expect('password' in nested).toBe(false);
@@ -120,7 +120,7 @@ describe('buildDiagnosisContext', () => {
     const input = makeInput();
     (input.run.flowSnapshot!.nodes[0].data as Record<string, unknown>).url = 'sk-ant-abcdefghijklmnopqrstuvwxyz012345';
     const ctx = buildDiagnosisContext(input);
-    const cfg = ctx.failingVertices[0].config as Record<string, unknown>;
+    const cfg = ctx.failingVertices[0].config;
     expect(cfg.url).toBe('[REDACTED]');
   });
 });

@@ -129,11 +129,7 @@ async function runSweep(): Promise<void> {
 }
 
 beforeAll(async () => {
-  container = await new GenericContainer('postgres:16-alpine')
-    .withExposedPorts(5432)
-    .withEnvironment({ POSTGRES_DB: 'kf_test', POSTGRES_USER: 'postgres', POSTGRES_PASSWORD: 'password' })
-    .withStartupTimeout(60_000)
-    .start();
+  container = await new GenericContainer('postgres:16-alpine').withExposedPorts(5432).withEnvironment({ POSTGRES_DB: 'kf_test', POSTGRES_USER: 'postgres', POSTGRES_PASSWORD: 'password' }).withStartupTimeout(60_000).start();
 
   ds = new DataSource({
     type: 'postgres',

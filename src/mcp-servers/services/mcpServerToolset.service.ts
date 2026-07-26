@@ -109,7 +109,7 @@ export class McpServerToolsetService {
     for (const { flow, iface, assignment, publishedVersionId } of eligible) {
       let inputSchema: Record<string, unknown>;
       try {
-        inputSchema = z.toJSONSchema(flowInterfaceInputsToZod(iface.inputs), { target: 'draft-7' }) as Record<string, unknown>;
+        inputSchema = z.toJSONSchema(flowInterfaceInputsToZod(iface.inputs), { target: 'draft-7' });
       } catch (err) {
         // Malformed stamped interface: advertise nothing rather than an untruthful
         // "anything" schema, and never 500 the whole toolset for one bad flow. Derived

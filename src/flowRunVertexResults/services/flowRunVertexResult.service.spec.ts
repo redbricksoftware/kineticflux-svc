@@ -43,10 +43,12 @@ function makeDataSourceMock() {
 
 function makeRepoMock() {
   return {
-    query: jest.fn().mockResolvedValue([]),
+    // `query`/`insert` call args are read back in assertions below; explicit
+    // <Return, Args> keeps those read-backs typed rather than `any`.
+    query: jest.fn<Promise<unknown>, [string, unknown[]?]>().mockResolvedValue([]),
     find: jest.fn().mockResolvedValue([]),
     findOne: jest.fn().mockResolvedValue(null),
-    insert: jest.fn().mockResolvedValue(undefined),
+    insert: jest.fn<Promise<unknown>, [unknown]>().mockResolvedValue(undefined),
     update: jest.fn().mockResolvedValue(undefined),
     createQueryBuilder: jest.fn((): MockQb => {
       const calls: QbCalls = { whereClauses: [] };
@@ -322,7 +324,7 @@ describe('FlowRunVertexResultService', () => {
     it('delegates to the transactional upsertWithCost path (no broken ON CONFLICT) and keys non-loop rows with the NULL-aware predicate', async () => {
       // Capture the mgr the transaction callback runs against so we can inspect
       // the SELECT…FOR UPDATE keying.
-      const mgrQuery = jest.fn().mockResolvedValue([]);
+      const mgrQuery = jest.fn<Promise<unknown>, [string, unknown[]?]>().mockResolvedValue([]);
       dataSourceMock.transaction.mockImplementation((cb: (mgr: unknown) => Promise<unknown>) => cb({ query: mgrQuery }));
 
       await svc.upsert({
@@ -358,7 +360,7 @@ describe('FlowRunVertexResultService', () => {
     });
 
     it('upsert persists served tierKey/tierVersion from the usage input', async () => {
-      const mgrQuery = jest.fn().mockResolvedValue([]);
+      const mgrQuery = jest.fn<Promise<unknown>, [string, unknown[]?]>().mockResolvedValue([]);
       dataSourceMock.transaction.mockImplementation((cb: (mgr: unknown) => Promise<unknown>) => cb({ query: mgrQuery }));
 
       const usage: UsageResultInput = {

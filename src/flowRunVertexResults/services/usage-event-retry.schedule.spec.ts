@@ -9,7 +9,7 @@ import type { FlowRunVertexResultService } from './flowRunVertexResult.service.j
 import { UsageEventRetrySchedule } from './usage-event-retry.schedule.js';
 
 interface RepoMock {
-  query: jest.Mock;
+  query: jest.Mock<Promise<unknown>, [string, unknown[]?]>;
   update: jest.Mock<Promise<{ affected: number }>, [Record<string, unknown>, Record<string, unknown>]>;
 }
 interface TokenSvcMock {
@@ -84,13 +84,13 @@ describe('UsageEventRetrySchedule', () => {
   function makeSchedule(retryRows: ReturnType<typeof baseRow>[] = [], ageOutRows: ReturnType<typeof baseRow>[] = []) {
     const repo: RepoMock = {
       // First query = retry window; second query = age-out band (Task 8).
-      query: jest.fn().mockResolvedValueOnce(retryRows).mockResolvedValueOnce(ageOutRows),
+      query: jest.fn<Promise<unknown>, [string, unknown[]?]>().mockResolvedValueOnce(retryRows).mockResolvedValueOnce(ageOutRows),
       update: (jest.fn() as RepoMock['update']).mockResolvedValue({ affected: 1 }),
     };
     const tokenSvc: TokenSvcMock = {
       recordUsageAdmin: (jest.fn() as TokenSvcMock['recordUsageAdmin']).mockResolvedValue({ id: 'event-id-abc', replayed: false, costCents: '100', costUsd: '0.01' }),
     };
-    const droppedUsage = { insertRejection: jest.fn().mockResolvedValue(true) };
+    const droppedUsage = { insertRejection: jest.fn<Promise<boolean>, [Record<string, unknown>]>().mockResolvedValue(true) };
     const vertexResults = makeVertexResults();
     const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc), droppedUsage as unknown as DroppedLlmUsageService, asVertexResults(vertexResults));
     return { sched, repo, tokenSvc, droppedUsage, vertexResults };
@@ -116,13 +116,13 @@ describe('UsageEventRetrySchedule', () => {
     expect(droppedUsage.insertRejection).toHaveBeenCalledWith(expect.objectContaining({ flowRunId: 'run-aged', vertexId: 'vertex-aged', idempotencyKey: 'run-aged:vertex-aged:seq-a', reason: 'retry_age_out' }));
   });
 
-  it('age-out belt is idempotent across two consecutive cron ticks: both ticks actually run the age-out SELECT, and submit the identical idempotencyKey (dedup is enforced by insertRejection\'s DB-level ON CONFLICT DO NOTHING — see droppedLlmUsage.insertRejection.spec.ts — not by this schedule skipping a tick)', async () => {
+  it("age-out belt is idempotent across two consecutive cron ticks: both ticks actually run the age-out SELECT, and submit the identical idempotencyKey (dedup is enforced by insertRejection's DB-level ON CONFLICT DO NOTHING — see droppedLlmUsage.insertRejection.spec.ts — not by this schedule skipping a tick)", async () => {
     const aged = makeRow({ flowRunVertexResultId: 'result-aged2', flowRunId: 'run-aged2', vertexId: 'vertex-aged2', appliedEventSeqs: ['seq-x'] });
     const repo: RepoMock = {
       // No lease/lock in this schedule (unlike the sibling prune cron) — a real
       // DB keeps returning this row on every tick until it's traced, so the mock
       // does the same: tick 1 retry=[] age-out=[aged], tick 2 retry=[] age-out=[aged].
-      query: jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([aged]).mockResolvedValueOnce([]).mockResolvedValueOnce([aged]),
+      query: jest.fn<Promise<unknown>, [string, unknown[]?]>().mockResolvedValueOnce([]).mockResolvedValueOnce([aged]).mockResolvedValueOnce([]).mockResolvedValueOnce([aged]),
       update: (jest.fn() as RepoMock['update']).mockResolvedValue({ affected: 1 }),
     };
     const tokenSvc: TokenSvcMock = {
@@ -131,7 +131,7 @@ describe('UsageEventRetrySchedule', () => {
     // Simulates the DB-level ON CONFLICT DO NOTHING: tick 1 inserts (true), tick 2
     // hits the existing row and no-ops (false) — the schedule doesn't branch on
     // this return value either way (fire-and-forget), so behavior is identical.
-    const droppedUsage = { insertRejection: jest.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false) };
+    const droppedUsage = { insertRejection: jest.fn<Promise<boolean>, [Record<string, unknown>]>().mockResolvedValueOnce(true).mockResolvedValueOnce(false) };
     const vertexResults = makeVertexResults();
     const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc), droppedUsage as unknown as DroppedLlmUsageService, asVertexResults(vertexResults));
 
@@ -200,10 +200,10 @@ describe('UsageEventRetrySchedule', () => {
       }),
     };
     const repo: RepoMock = {
-      query: jest.fn().mockResolvedValue([row]),
+      query: jest.fn<Promise<unknown>, [string, unknown[]?]>().mockResolvedValue([row]),
       update: (jest.fn() as RepoMock['update']).mockResolvedValue({ affected: 1 }),
     };
-    const droppedUsage = { insertRejection: jest.fn().mockResolvedValue(true) };
+    const droppedUsage = { insertRejection: jest.fn<Promise<boolean>, [Record<string, unknown>]>().mockResolvedValue(true) };
     const vertexResults = makeVertexResults();
     const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc), droppedUsage as unknown as DroppedLlmUsageService, asVertexResults(vertexResults));
     await sched.sweep();
@@ -247,10 +247,10 @@ describe('UsageEventRetrySchedule', () => {
       recordUsageAdmin: (jest.fn() as TokenSvcMock['recordUsageAdmin']).mockRejectedValue(new Error('token-svc down')),
     };
     const repo: RepoMock = {
-      query: jest.fn().mockResolvedValue([row]),
+      query: jest.fn<Promise<unknown>, [string, unknown[]?]>().mockResolvedValue([row]),
       update: (jest.fn() as RepoMock['update']).mockResolvedValue({ affected: 1 }),
     };
-    const droppedUsage = { insertRejection: jest.fn().mockResolvedValue(true) };
+    const droppedUsage = { insertRejection: jest.fn<Promise<boolean>, [Record<string, unknown>]>().mockResolvedValue(true) };
     const vertexResults = makeVertexResults();
     const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc), droppedUsage as unknown as DroppedLlmUsageService, asVertexResults(vertexResults));
     await sched.sweep();
@@ -272,10 +272,10 @@ describe('UsageEventRetrySchedule', () => {
       }),
     };
     const repo: RepoMock = {
-      query: jest.fn().mockResolvedValue([row]),
+      query: jest.fn<Promise<unknown>, [string, unknown[]?]>().mockResolvedValue([row]),
       update: (jest.fn() as RepoMock['update']).mockResolvedValue({ affected: 1 }),
     };
-    const droppedUsage = { insertRejection: jest.fn().mockResolvedValue(true) };
+    const droppedUsage = { insertRejection: jest.fn<Promise<boolean>, [Record<string, unknown>]>().mockResolvedValue(true) };
     const vertexResults = makeVertexResults();
     const sched = new UsageEventRetrySchedule(asRepo(repo), asTokenSvc(tokenSvc), droppedUsage as unknown as DroppedLlmUsageService, asVertexResults(vertexResults));
     await sched.sweep();
@@ -294,7 +294,7 @@ describe('UsageEventRetrySchedule', () => {
   // providerSource and does not call toDTO at all), so masking cannot reach
   // it structurally — this test pins that invariant against regression.
   it('SEC-B-01 pin: forwards the REAL (unmasked) modelSlug/providerSlug to token-svc even for a row that would be masked on read (providerSource=KF_TIER)', async () => {
-    const row = makeRow({ modelSlug: 'claude-sonnet-4-6', providerSlug: 'anthropic', providerSource: 'KF_TIER' } as unknown as Partial<ReturnType<typeof baseRow>>);
+    const row = makeRow({ modelSlug: 'claude-sonnet-4-6', providerSlug: 'anthropic', providerSource: 'KF_TIER' });
     const { sched, tokenSvc } = makeSchedule([row]);
     await sched.sweep();
 
@@ -381,7 +381,7 @@ describe('UsageEventRetrySchedule', () => {
     // Live POST body: unchanged (no providerSource) — no live billing change.
     expect(tokenSvc.recordUsageAdmin.mock.calls[0][0]).not.toHaveProperty('providerSource');
     // Stored reject body: enriched for faithful replay.
-    expect(droppedUsage.insertRejection).toHaveBeenCalledWith(expect.objectContaining({ submissionBody: expect.objectContaining({ providerSource: 'BYO' }) }));
+    expect(droppedUsage.insertRejection).toHaveBeenCalledWith(expect.objectContaining({ submissionBody: expect.objectContaining({ providerSource: 'BYO' }) as unknown }));
   });
 
   it('served identity: a row carrying KF_TIER + tierKey/tierVersion stores the FULL identity for faithful replay', async () => {

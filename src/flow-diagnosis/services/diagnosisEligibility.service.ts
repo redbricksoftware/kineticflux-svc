@@ -16,18 +16,7 @@ import { computeErrorSignature } from './errorSignature.util.js';
  * one of these. Task 4's job + task 5's REST surface treat the `created` arm as
  * the only "work happened" signal.
  */
-export type DiagnosisSkipReason =
-  | 'KILL_SWITCH'
-  | 'FLOW_NOT_FOUND'
-  | 'DISABLED'
-  | 'NOT_FULL_RUN'
-  | 'RUN_NOT_FOUND'
-  | 'NO_ERROR_CONTEXT'
-  | 'SAME_ERROR'
-  | 'COOLDOWN'
-  | 'ASSIST_NOT_CONFIGURED'
-  | 'BUDGET'
-  | 'LOCK_BUSY';
+export type DiagnosisSkipReason = 'KILL_SWITCH' | 'FLOW_NOT_FOUND' | 'DISABLED' | 'NOT_FULL_RUN' | 'RUN_NOT_FOUND' | 'NO_ERROR_CONTEXT' | 'SAME_ERROR' | 'COOLDOWN' | 'ASSIST_NOT_CONFIGURED' | 'BUDGET' | 'LOCK_BUSY';
 
 export type EvaluateAndCreateResult = { created: FlowDiagnosis } | { skipped: DiagnosisSkipReason };
 

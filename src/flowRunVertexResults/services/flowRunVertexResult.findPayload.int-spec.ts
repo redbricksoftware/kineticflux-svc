@@ -20,6 +20,13 @@ import { VERTEX_PAYLOAD_READ_ROW_SQL } from './flowRunVertexResult.service.js';
 
 const uuid = (): string => randomUUID();
 
+/** Shape of the columns VERTEX_PAYLOAD_READ_ROW_SQL projects. */
+type PayloadReadRow = {
+  inputPayload: unknown;
+  outputPayload: unknown;
+  payloadPurgedAt: string | Date | null;
+};
+
 const CREATE_SCHEMA_SQL = `
   CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
   DO $$ BEGIN
@@ -78,11 +85,7 @@ async function insertRow(row: {
 }
 
 beforeAll(async () => {
-  container = await new GenericContainer('postgres:16-alpine')
-    .withExposedPorts(5432)
-    .withEnvironment({ POSTGRES_DB: 'kf_test', POSTGRES_USER: 'postgres', POSTGRES_PASSWORD: 'password' })
-    .withStartupTimeout(60_000)
-    .start();
+  container = await new GenericContainer('postgres:16-alpine').withExposedPorts(5432).withEnvironment({ POSTGRES_DB: 'kf_test', POSTGRES_USER: 'postgres', POSTGRES_PASSWORD: 'password' }).withStartupTimeout(60_000).start();
 
   ds = new DataSource({
     type: 'postgres',
@@ -115,7 +118,7 @@ describe('VERTEX_PAYLOAD_READ_ROW_SQL (findPayload NULL-safe read path)', () => 
   it('a null iterationIndex param matches the NULL-keyed non-loop row and returns its payload columns', async () => {
     await insertRow({ flowRunId, vertexId: 'v1', iterationIndex: null, organizationId: 'org-1', inputPayload: { host: 'sftp.example.com' }, outputPayload: { ok: true } });
 
-    const rows = await ds.query(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v1', 'org-1', null]);
+    const rows = await ds.query<PayloadReadRow[]>(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v1', 'org-1', null]);
     expect(rows).toHaveLength(1);
     expect(rows[0].inputPayload).toEqual({ host: 'sftp.example.com' });
     expect(rows[0].outputPayload).toEqual({ ok: true });
@@ -124,7 +127,7 @@ describe('VERTEX_PAYLOAD_READ_ROW_SQL (findPayload NULL-safe read path)', () => 
   it('an iterationIndex=0 param does NOT match when only a NULL-keyed row exists (strict back-compat: 0 means loop-iteration-0, not "non-loop")', async () => {
     await insertRow({ flowRunId, vertexId: 'v1', iterationIndex: null, organizationId: 'org-1', outputPayload: { ok: true } });
 
-    const rows = await ds.query(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v1', 'org-1', 0]);
+    const rows = await ds.query<PayloadReadRow[]>(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v1', 'org-1', 0]);
     expect(rows).toHaveLength(0);
   });
 
@@ -133,15 +136,15 @@ describe('VERTEX_PAYLOAD_READ_ROW_SQL (findPayload NULL-safe read path)', () => 
     await insertRow({ flowRunId, vertexId: 'v-loop', iterationIndex: 0, organizationId: 'org-1', outputPayload: { iter: 0 } });
     await insertRow({ flowRunId, vertexId: 'v-loop', iterationIndex: 2, organizationId: 'org-1', outputPayload: { iter: 2 } });
 
-    const iter2 = await ds.query(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v-loop', 'org-1', 2]);
+    const iter2 = await ds.query<PayloadReadRow[]>(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v-loop', 'org-1', 2]);
     expect(iter2).toHaveLength(1);
     expect(iter2[0].outputPayload).toEqual({ iter: 2 });
 
-    const iter0 = await ds.query(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v-loop', 'org-1', 0]);
+    const iter0 = await ds.query<PayloadReadRow[]>(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v-loop', 'org-1', 0]);
     expect(iter0).toHaveLength(1);
     expect(iter0[0].outputPayload).toEqual({ iter: 0 });
 
-    const nonLoop = await ds.query(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v-loop', 'org-1', null]);
+    const nonLoop = await ds.query<PayloadReadRow[]>(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v-loop', 'org-1', null]);
     expect(nonLoop).toHaveLength(1);
     expect(nonLoop[0].outputPayload).toEqual({ nonLoop: true });
   });
@@ -149,7 +152,7 @@ describe('VERTEX_PAYLOAD_READ_ROW_SQL (findPayload NULL-safe read path)', () => 
   it('does not match a row belonging to a different organizationId (SQL-level org-scoping)', async () => {
     await insertRow({ flowRunId, vertexId: 'v1', iterationIndex: null, organizationId: 'org-attacker', outputPayload: { secret: true } });
 
-    const rows = await ds.query(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v1', 'org-victim', null]);
+    const rows = await ds.query<PayloadReadRow[]>(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v1', 'org-victim', null]);
     expect(rows).toHaveLength(0);
   });
 
@@ -157,11 +160,11 @@ describe('VERTEX_PAYLOAD_READ_ROW_SQL (findPayload NULL-safe read path)', () => 
     const purgedAt = new Date('2026-07-19T00:00:00.000Z');
     await insertRow({ flowRunId, vertexId: 'v1', iterationIndex: null, organizationId: 'org-1', inputPayload: null, outputPayload: null, payloadPurgedAt: purgedAt });
 
-    const rows = await ds.query(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v1', 'org-1', null]);
+    const rows = await ds.query<PayloadReadRow[]>(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v1', 'org-1', null]);
     expect(rows).toHaveLength(1);
     expect(rows[0].inputPayload).toBeNull();
     expect(rows[0].outputPayload).toBeNull();
-    expect(new Date(rows[0].payloadPurgedAt).toISOString()).toBe(purgedAt.toISOString());
+    expect(new Date(rows[0].payloadPurgedAt!).toISOString()).toBe(purgedAt.toISOString());
   });
 
   it('when a duplicate NULL-keyed pair exists (residual write race), the payload-bearing row wins over a payload-less duplicate even with a lower eventSeq', async () => {
@@ -173,7 +176,7 @@ describe('VERTEX_PAYLOAD_READ_ROW_SQL (findPayload NULL-safe read path)', () => 
     await insertRow({ flowRunId, vertexId: 'v1', iterationIndex: null, organizationId: 'org-1', status: 'BUILT', eventSeq: 900, inputPayload: null, outputPayload: null });
     await insertRow({ flowRunId, vertexId: 'v1', iterationIndex: null, organizationId: 'org-1', status: 'BUILDING', eventSeq: 100, inputPayload: { host: 'sftp.example.com' }, outputPayload: { ok: true } });
 
-    const rows = await ds.query(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v1', 'org-1', null]);
+    const rows = await ds.query<PayloadReadRow[]>(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v1', 'org-1', null]);
     expect(rows).toHaveLength(1);
     expect(rows[0].inputPayload).toEqual({ host: 'sftp.example.com' });
     expect(rows[0].outputPayload).toEqual({ ok: true });

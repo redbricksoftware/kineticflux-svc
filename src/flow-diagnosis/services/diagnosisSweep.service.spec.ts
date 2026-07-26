@@ -22,7 +22,7 @@ function makeUpdateQb(executeImpl?: () => Promise<{ affected: number }>) {
     calls.comment.push(c);
     return qb;
   };
-  qb.execute = jest.fn(executeImpl ?? (async () => ({ affected: 2 })));
+  qb.execute = jest.fn(executeImpl ?? (() => Promise.resolve({ affected: 2 })));
   return { qb, calls };
 }
 
@@ -69,9 +69,7 @@ describe('DiagnosisSweepService', () => {
   });
 
   it('onApplicationBootstrap runs the sweep and NEVER throws when the UPDATE rejects', async () => {
-    const { svc } = build(async () => {
-      throw new Error('db down at boot');
-    });
+    const { svc } = build(() => Promise.reject(new Error('db down at boot')));
     await expect(svc.onApplicationBootstrap()).resolves.toBeUndefined();
   });
 });

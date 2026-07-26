@@ -137,13 +137,13 @@ describe('CreateVertexPayloadDTO validation (real ValidationPipe, main.ts option
   const meta: ArgumentMetadata = { type: 'body', metatype: CreateVertexPayloadDTO };
 
   it('accepts iterationIndex: null (non-loop vertex) and yields a DTO instance with null preserved', async () => {
-    const out: CreateVertexPayloadDTO = await pipe.transform({ vertexId: 'http-request-1', iterationIndex: null, outputPayload: { status: 200 } }, meta);
+    const out = (await pipe.transform({ vertexId: 'http-request-1', iterationIndex: null, outputPayload: { status: 200 } }, meta)) as CreateVertexPayloadDTO;
     expect(out).toBeInstanceOf(CreateVertexPayloadDTO);
     expect(out.iterationIndex).toBeNull();
   });
 
   it('accepts a numeric iterationIndex (loop iteration)', async () => {
-    const out: CreateVertexPayloadDTO = await pipe.transform({ vertexId: 'v1', iterationIndex: 2 }, meta);
+    const out = (await pipe.transform({ vertexId: 'v1', iterationIndex: 2 }, meta)) as CreateVertexPayloadDTO;
     expect(out.iterationIndex).toBe(2);
   });
 

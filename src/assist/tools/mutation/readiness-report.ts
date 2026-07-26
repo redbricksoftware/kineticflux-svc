@@ -145,8 +145,7 @@ export function buildReadinessReport(graph: ReadinessGraph, components: Componen
   // MISSING_REQUIRED_INPUT owns undefined/''; this owns set-but-empty.
   const SKIP_TYPES = new Set(['HANDLE', 'SECRET', 'SECRET_FILE', 'CONNECTOR_INSTANCE', 'TAB']);
   // Same activeWhen semantics as validateInputCompleteness (flowGraph.validator.ts).
-  const isActive = (input: ScanInput, data: Record<string, unknown>): boolean =>
-    !input.activeWhen || Object.entries(input.activeWhen).every(([k, v]) => data[k] === v);
+  const isActive = (input: ScanInput, data: Record<string, unknown>): boolean => !input.activeWhen || Object.entries(input.activeWhen).every(([k, v]) => data[k] === v);
   const isSetButEmpty = (value: unknown, inputType: string): boolean => {
     if (value === undefined || value === '') return false; // MISSING_REQUIRED_INPUT's territory
     if (typeof value === 'string') return value.trim() === '';

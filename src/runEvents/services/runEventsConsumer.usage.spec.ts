@@ -414,11 +414,7 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
     expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.anything(), EVENT_SEQ, expect.objectContaining({ providerSource: 'KF_TIER', modelSlug: 'gpt5', providerSlug: 'openai' }));
     // ROULETTE-2B 8c: served-tier identity is ALSO persisted, so cron/belt
     // reject-body enrichment (8b) has something to read.
-    expect(results.upsertFromEvent).toHaveBeenCalledWith(
-      expect.anything(),
-      EVENT_SEQ,
-      expect.objectContaining({ providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1.0' }),
-    );
+    expect(results.upsertFromEvent).toHaveBeenCalledWith(expect.anything(), EVENT_SEQ, expect.objectContaining({ providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1.0' }));
   });
 
   it('defaults providerSource to BYO and omits tierKey/tierVersion when the wire record carries none', async () => {
@@ -466,7 +462,7 @@ describe('RunEventsConsumerService — resolveUsage wiring', () => {
         vertexId: 'v-perm',
         idempotencyKey: `fr-perm:v-perm:${EVENT_SEQ}`,
         reason: 'upstream_catalog_miss',
-        submissionBody: expect.objectContaining({ llm: 'openai', model: 'gpt-uncatalogued' }),
+        submissionBody: expect.objectContaining({ llm: 'openai', model: 'gpt-uncatalogued' }) as unknown,
       }),
     );
     // The bug: the old code ALWAYS enqueued a retry. It must NOT here.

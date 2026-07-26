@@ -22,7 +22,19 @@ function makeSvc(raw: Array<Record<string, string>>) {
 }
 
 describe('DroppedLlmUsageService.aggregate — source', () => {
-  const raw = [{ organizationId: 'org-1', flowId: 'flow-1', componentType: null as unknown as string, source: 'TOKEN_SVC_REJECT', droppedCount: '2', totalInputTokens: '10', totalOutputTokens: '5', firstOccurredAt: '2026-07-01T00:00:00.000Z', lastOccurredAt: '2026-07-02T00:00:00.000Z' }];
+  const raw = [
+    {
+      organizationId: 'org-1',
+      flowId: 'flow-1',
+      componentType: null as unknown as string,
+      source: 'TOKEN_SVC_REJECT',
+      droppedCount: '2',
+      totalInputTokens: '10',
+      totalOutputTokens: '5',
+      firstOccurredAt: '2026-07-01T00:00:00.000Z',
+      lastOccurredAt: '2026-07-02T00:00:00.000Z',
+    },
+  ];
 
   it('returns source on each aggregate row', async () => {
     const { svc } = makeSvc(raw);

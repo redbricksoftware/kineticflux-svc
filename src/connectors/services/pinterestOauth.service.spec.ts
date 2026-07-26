@@ -10,9 +10,9 @@ import { IB_REDIS_CLIENT } from '../../runEvents/services/runEvents.service.js';
 
 const mockConnectorRead = { findOne: jest.fn() };
 const mockInstanceWrite = {
-  findOne: jest.fn(),
+  findOne: jest.fn<Promise<unknown>, [unknown]>(),
   create: jest.fn<unknown, [Record<string, unknown>]>(),
-  save: jest.fn(),
+  save: jest.fn<Promise<unknown>, [unknown]>(),
   // SVC-BUG-244 WS-E follow-up: reissue + repoint now run in ONE txn on the instance
   // repo's EntityManager; delegate the em ops to the same findOne/create/save jest.fns.
   manager: {

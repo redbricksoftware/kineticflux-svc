@@ -16,7 +16,7 @@ import type { LlmCompleteRequest, LlmCompleteResult, LlmProvider } from '../../a
 // `jestEsm.fn` (@jest/globals) takes the whole function type as one type arg;
 // the ambient `jest.fn` from @types/jest takes <Return, Args> instead.
 const fakeComplete = jestEsm.fn<(req: LlmCompleteRequest, signal: AbortSignal) => Promise<LlmCompleteResult>>();
-const buildLlmProvider = jest.fn(async () => ({ complete: fakeComplete } as unknown as LlmProvider));
+const buildLlmProvider = jest.fn(() => Promise.resolve({ complete: fakeComplete } as unknown as LlmProvider));
 const apiKeyCredential = jest.fn((apiKey: string, baseUrl: string | null) => ({ kind: 'api_key', apiKey, baseUrl }));
 jestEsm.unstable_mockModule('../../assist/llm/provider.factory.js', () => ({ buildLlmProvider, apiKeyCredential }));
 
@@ -63,52 +63,66 @@ function makeQb(run: FlowRun | null) {
   qb.andWhere = () => qb;
   qb.leftJoinAndSelect = () => qb;
   qb.addSelect = () => qb;
-  qb.getOne = async () => run;
+  qb.getOne = () => Promise.resolve(run);
   return qb;
 }
 
 function build(over: { source?: 'platform' | 'org' | 'user'; run?: FlowRun | null } = {}) {
   const casResult = { affected: 1 };
+  // Plain jest.Mock bags; cast to the real collaborator type only at the
+  // constructor boundary, so `expect(dep.method)` is not an unbound-method ref
+  // and the `.mock.calls` read-backs below stay typed rather than `any`.
   const diagWrite = {
-    update: jest.fn(async () => casResult),
-  } as unknown as jest.Mocked<Repository<FlowDiagnosis>>;
+    update: jest.fn<Promise<{ affected: number }>, [unknown, unknown]>(() => Promise.resolve(casResult)),
+  };
 
   const runRead = {
     createQueryBuilder: jest.fn(() => makeQb(over.run === undefined ? makeRun() : over.run)),
-  } as unknown as jest.Mocked<Repository<FlowRun>>;
+  };
 
   const vertexResults = {
-    findByRunId: jest.fn(async () => [makeVertex()]),
+    findByRunId: jest.fn(() => Promise.resolve([makeVertex()])),
     findPayload: jest.fn(),
-  } as unknown as jest.Mocked<FlowRunVertexResultService>;
+  };
 
   const assistConfig = {
-    resolveForOrg: jest.fn(async () => ({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-sonnet-4-6', apiKey: 'secret-key', baseUrl: null, source: over.source ?? 'platform' })),
-  } as unknown as jest.Mocked<AssistConfigService>;
+    resolveForOrg: jest.fn(() => Promise.resolve({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-sonnet-4-6', apiKey: 'secret-key', baseUrl: null, source: over.source ?? 'platform' })),
+  };
 
   const componentAiMetadata = {
-    resolveForComponent: jest.fn(async () => ({ aiSummary: 'HTTP request.', aiSystemPromptNotes: 'Check URL + auth.' })),
-  } as unknown as jest.Mocked<ComponentAIMetadataService>;
+    resolveForComponent: jest.fn(() => Promise.resolve({ aiSummary: 'HTTP request.', aiSystemPromptNotes: 'Check URL + auth.' })),
+  };
 
   const cost = {
     calculate: jest.fn(() => ({ costUsd: '0.001234' })),
-  } as unknown as jest.Mocked<CostCalculatorService>;
+  };
 
   const tokenSvc = {
-    recordUsageAdmin: jest.fn(async () => ({ id: 'evt-1', replayed: false, costCents: '1', costUsd: '0.01' })),
-  } as unknown as jest.Mocked<TokenSvcClientService>;
+    recordUsageAdmin: jest.fn<Promise<{ id: string; replayed: boolean; costCents: string; costUsd: string }>, [unknown]>(() => Promise.resolve({ id: 'evt-1', replayed: false, costCents: '1', costUsd: '0.01' })),
+  };
 
-  const events = { emit: jest.fn() } as unknown as jest.Mocked<KFEventEmitterV2>;
+  const events = { emit: jest.fn() };
 
-  const svc = new DiagnosisJobService(diagWrite, runRead, vertexResults, assistConfig, componentAiMetadata, cost, tokenSvc, events);
+  const svc = new DiagnosisJobService(
+    diagWrite as unknown as Repository<FlowDiagnosis>,
+    runRead as unknown as Repository<FlowRun>,
+    vertexResults as unknown as FlowRunVertexResultService,
+    assistConfig as unknown as AssistConfigService,
+    componentAiMetadata as unknown as ComponentAIMetadataService,
+    cost as unknown as CostCalculatorService,
+    tokenSvc as unknown as TokenSvcClientService,
+    events as unknown as KFEventEmitterV2,
+  );
   return { svc, diagWrite, runRead, vertexResults, assistConfig, componentAiMetadata, cost, tokenSvc, events };
 }
 
-function completedCall(diagWrite: jest.Mocked<Repository<FlowDiagnosis>>) {
-  return (diagWrite.update as jest.Mock).mock.calls.find((c) => (c[1] as { status?: string })?.status === FlowDiagnosisStatusENUM.COMPLETED);
+type DiagWriteMock = ReturnType<typeof build>['diagWrite'];
+
+function completedCall(diagWrite: DiagWriteMock) {
+  return diagWrite.update.mock.calls.find((c) => (c[1] as { status?: string })?.status === FlowDiagnosisStatusENUM.COMPLETED);
 }
-function failedCall(diagWrite: jest.Mocked<Repository<FlowDiagnosis>>) {
-  return (diagWrite.update as jest.Mock).mock.calls.find((c) => (c[1] as { status?: string })?.status === FlowDiagnosisStatusENUM.FAILED);
+function failedCall(diagWrite: DiagWriteMock) {
+  return diagWrite.update.mock.calls.find((c) => (c[1] as { status?: string })?.status === FlowDiagnosisStatusENUM.FAILED);
 }
 
 beforeEach(() => {
@@ -122,7 +136,7 @@ describe('DiagnosisJobService.run — happy path', () => {
   it('CAS transitions PENDING → RUNNING before any LLM work', async () => {
     const { svc, diagWrite } = build();
     await svc.run(makeDiagnosis());
-    expect((diagWrite.update as jest.Mock).mock.calls[0]).toEqual([{ diagnosisId: DIAG_ID, organizationId: ORG, status: FlowDiagnosisStatusENUM.PENDING }, { status: FlowDiagnosisStatusENUM.RUNNING }]);
+    expect(diagWrite.update.mock.calls[0]).toEqual([{ diagnosisId: DIAG_ID, organizationId: ORG, status: FlowDiagnosisStatusENUM.PENDING }, { status: FlowDiagnosisStatusENUM.RUNNING }]);
   });
 
   it('calls provider.complete with the resolved modelId and the diagnosis system prompt', async () => {
@@ -157,7 +171,7 @@ describe('DiagnosisJobService.run — happy path', () => {
     const { svc, tokenSvc } = build();
     await svc.run(makeDiagnosis());
     expect(tokenSvc.recordUsageAdmin).toHaveBeenCalledTimes(1);
-    const body = (tokenSvc.recordUsageAdmin as jest.Mock).mock.calls[0][0] as Record<string, unknown>;
+    const body = tokenSvc.recordUsageAdmin.mock.calls[0][0] as Record<string, unknown>;
     expect(body).toMatchObject({
       orgId: ORG,
       name: 'auto_diagnosis',
@@ -166,7 +180,7 @@ describe('DiagnosisJobService.run — happy path', () => {
       inputTokens: '100',
       outputTokens: '50',
       idempotencyKey: DIAG_ID,
-      metadata: expect.objectContaining({ flowId: FLOW_ID, flowRunId: RUN_ID, diagnosisId: DIAG_ID }),
+      metadata: expect.objectContaining({ flowId: FLOW_ID, flowRunId: RUN_ID, diagnosisId: DIAG_ID }) as unknown,
     });
     expect('assistant' in body).toBe(false);
     expect(typeof body.occurredAt).toBe('string');
@@ -190,7 +204,7 @@ describe('DiagnosisJobService.run — providerSource mapping (tierKey contingenc
   it('platform source → BYO with metadata.assistPlatformKey=true (KF_TIER needs tierKey we lack)', async () => {
     const { svc, tokenSvc } = build({ source: 'platform' });
     await svc.run(makeDiagnosis());
-    const body = (tokenSvc.recordUsageAdmin as jest.Mock).mock.calls[0][0] as { providerSource: string; metadata: Record<string, unknown> };
+    const body = tokenSvc.recordUsageAdmin.mock.calls[0][0] as { providerSource: string; metadata: Record<string, unknown> };
     expect(body.providerSource).toBe(ProviderSourceENUM.BYO);
     expect(body.metadata.assistPlatformKey).toBe(true);
   });
@@ -198,7 +212,7 @@ describe('DiagnosisJobService.run — providerSource mapping (tierKey contingenc
   it('org/user source → BYO without the assistPlatformKey marker', async () => {
     const { svc, tokenSvc } = build({ source: 'org' });
     await svc.run(makeDiagnosis());
-    const body = (tokenSvc.recordUsageAdmin as jest.Mock).mock.calls[0][0] as { providerSource: string; metadata: Record<string, unknown> };
+    const body = tokenSvc.recordUsageAdmin.mock.calls[0][0] as { providerSource: string; metadata: Record<string, unknown> };
     expect(body.providerSource).toBe(ProviderSourceENUM.BYO);
     expect('assistPlatformKey' in body.metadata).toBe(false);
   });
@@ -207,7 +221,7 @@ describe('DiagnosisJobService.run — providerSource mapping (tierKey contingenc
 describe('DiagnosisJobService.run — CAS contention', () => {
   it('returns without LLM work when the PENDING→RUNNING CAS affects 0 rows', async () => {
     const { svc, diagWrite, assistConfig, events } = build();
-    (diagWrite.update as jest.Mock).mockResolvedValueOnce({ affected: 0 });
+    diagWrite.update.mockResolvedValueOnce({ affected: 0 });
     await svc.run(makeDiagnosis());
     expect(assistConfig.resolveForOrg).not.toHaveBeenCalled();
     expect(fakeComplete).not.toHaveBeenCalled();
@@ -228,7 +242,7 @@ describe('DiagnosisJobService.run — failure paths (never throws)', () => {
 
   it('resolveForOrg REJECTING (transient DB/Vault infra error) → FAILED LLM_ERROR, no LLM call, no usage post', async () => {
     const { svc, diagWrite, assistConfig, tokenSvc, events } = build();
-    (assistConfig.resolveForOrg as jest.Mock).mockRejectedValueOnce(new Error('Vault unreachable'));
+    assistConfig.resolveForOrg.mockRejectedValueOnce(new Error('Vault unreachable'));
     await expect(svc.run(makeDiagnosis())).resolves.toBeUndefined();
     const call = failedCall(diagWrite)!;
     expect(call[1]).toMatchObject({ status: FlowDiagnosisStatusENUM.FAILED, failReason: 'LLM_ERROR' });
@@ -275,12 +289,12 @@ describe('DiagnosisJobService.run — failure paths (never throws)', () => {
 describe('DiagnosisJobService.run — billing resilience', () => {
   it('usage-post failure keeps status COMPLETED and stamps failReason USAGE_POST_FAILED', async () => {
     const { svc, diagWrite, tokenSvc, events } = build();
-    (tokenSvc.recordUsageAdmin as jest.Mock).mockRejectedValueOnce(new Error('token-svc 503'));
+    tokenSvc.recordUsageAdmin.mockRejectedValueOnce(new Error('token-svc 503'));
     await svc.run(makeDiagnosis());
     // The COMPLETED write still happened.
     expect(completedCall(diagWrite)).toBeDefined();
     // A follow-up update stamps the USAGE_POST_FAILED marker WITHOUT flipping status.
-    const marker = (diagWrite.update as jest.Mock).mock.calls.find((c) => (c[1] as { failReason?: string })?.failReason === 'USAGE_POST_FAILED');
+    const marker = diagWrite.update.mock.calls.find((c) => (c[1] as { failReason?: string })?.failReason === 'USAGE_POST_FAILED');
     expect(marker).toBeDefined();
     expect((marker![1] as { status?: string }).status).toBeUndefined();
     // The diagnosis still succeeded, so completed is emitted.

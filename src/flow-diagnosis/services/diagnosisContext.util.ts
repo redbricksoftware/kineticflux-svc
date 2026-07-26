@@ -100,7 +100,7 @@ export function stripSecretKeysDeep(value: unknown, depth = 0): unknown {
 
 function labelOf(data: Record<string, unknown>): string {
   for (const field of ['label', 'name', 'displayName', 'componentId'] as const) {
-    if (typeof data[field] === 'string' && (data[field] as string).length > 0) return data[field] as string;
+    if (typeof data[field] === 'string' && data[field].length > 0) return data[field];
   }
   return '(unnamed)';
 }

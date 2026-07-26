@@ -16,7 +16,7 @@ const Output = z.object({ removedEdgeCount: z.number() });
 export const removeEdgeTool: AssistToolDefinition<z.infer<typeof Input>, z.infer<typeof Output>> = {
   name: AssistToolNameENUM.REMOVE_EDGE,
   description:
-    'Disconnect vertices in the working flow. With only sourceVertexId + targetVertexId, removes EVERY edge between that pair; pass sourceOutput/targetInput (handle names from get_vertex_handles) to remove one specific connection. Errors if no matching edge exists — never claim a disconnection you didn\'t perform.',
+    "Disconnect vertices in the working flow. With only sourceVertexId + targetVertexId, removes EVERY edge between that pair; pass sourceOutput/targetInput (handle names from get_vertex_handles) to remove one specific connection. Errors if no matching edge exists — never claim a disconnection you didn't perform.",
   inputSchema: Input,
   outputSchema: Output,
   mcpReadOnly: false,

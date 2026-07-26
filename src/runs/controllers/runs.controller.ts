@@ -1,5 +1,5 @@
 import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
-import { ApiBadRequestResponse, ApiBearerAuth, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProperty, ApiResponse, ApiTags, ApiTooManyRequestsResponse, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { ApiBadRequestResponse, ApiBearerAuth, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiProperty, ApiResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { FlowRun, PermissionENUM, RunChainEntryDTO } from '@kineticflux/shared-dto';
 import { CurrentUser } from '../../auth/decorators/user.decorator.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
@@ -100,7 +100,10 @@ export class RunsController {
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id to rerun failed runs for' })
   @ApiResponse({ status: 202, type: BulkRerunResponseDTO, description: 'Rerun-failed results.' })
   @ApiBadRequestResponse({ description: 'Validation failure on the request body.' })
-  @ApiResponse({ status: 429, description: 'Per-org enqueue rate limit exceeded (ORG_RUN_RATE_LIMIT_EXCEEDED) — weighted by the number of terminal runs found in the window (up to 500), debited by RunsBulkRerunService.rerunBulk before enqueueing any of them.' })
+  @ApiResponse({
+    status: 429,
+    description: 'Per-org enqueue rate limit exceeded (ORG_RUN_RATE_LIMIT_EXCEEDED) — weighted by the number of terminal runs found in the window (up to 500), debited by RunsBulkRerunService.rerunBulk before enqueueing any of them.',
+  })
   @RequirePermissions(PermissionENUM.FLOW_EXECUTE)
   // Same as rerunBulk: no route-level guard — this delegates straight into
   // RunsBulkRerunService.rerunBulk (SVC-SEC-208's exact "500 runs/call"

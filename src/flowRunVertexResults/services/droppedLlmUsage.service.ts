@@ -112,6 +112,9 @@ export class DroppedLlmUsageService {
    */
   async insertRejection(input: DroppedUsageRejectionInput): Promise<boolean> {
     const b = input.submissionBody;
+    // Narrowed to the primitives a usage submission actually carries, so the
+    // String() below stringifies a scalar rather than Object's default form.
+    const durationSecRaw = b['durationSec'] as string | number | null | undefined;
     // Entity-typed partial; cast to QueryDeepPartialEntity at the repo boundary
     // below (TypeORM maps jsonb columns recursively and rejects the bare
     // Record<string, unknown> field type otherwise) — same pattern as
@@ -130,7 +133,7 @@ export class DroppedLlmUsageService {
       outputTokens: toInt(b['outputTokens']),
       cacheCreationTokens: toInt(b['cacheWriteTokens']),
       cacheReadTokens: toInt(b['cacheReadTokens']),
-      durationSec: b['durationSec'] != null ? String(b['durationSec']) : null,
+      durationSec: durationSecRaw != null ? String(durationSecRaw) : null,
       characterCount: b['characterCount'] != null ? toInt(b['characterCount']) : null,
       occurredAt: new Date(String(b['occurredAt'])),
     };

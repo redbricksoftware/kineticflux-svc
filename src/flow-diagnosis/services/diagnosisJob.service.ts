@@ -161,12 +161,7 @@ export class DiagnosisJobService {
   private async assembleContext(diagnosis: FlowDiagnosis): Promise<DiagnosisContext> {
     const { organizationId, flowRunId } = diagnosis;
 
-    const run = await this.runRead
-      .createQueryBuilder('run')
-      .where('run.flowRunId = :flowRunId', { flowRunId })
-      .andWhere('run.organizationId = :organizationId', { organizationId })
-      .addSelect(['run.flowSnapshot'])
-      .getOne();
+    const run = await this.runRead.createQueryBuilder('run').where('run.flowRunId = :flowRunId', { flowRunId }).andWhere('run.organizationId = :organizationId', { organizationId }).addSelect(['run.flowSnapshot']).getOne();
     if (!run) throw new Error(`FlowRun ${flowRunId} not found for org ${organizationId} (diagnosis ${diagnosis.diagnosisId})`);
 
     const vertexResults = await this.vertexResults.findByRunId(organizationId, flowRunId);
@@ -256,7 +251,11 @@ export class DiagnosisJobService {
  * summary line; this defends against a model that still prefixes one.
  */
 function firstLineSummary(text: string): string {
-  const line = text.split('\n').map((l) => l.trim()).find((l) => l.length > 0) ?? '';
+  const line =
+    text
+      .split('\n')
+      .map((l) => l.trim())
+      .find((l) => l.length > 0) ?? '';
   return line
     .replace(/^#+\s*/, '')
     .replace(/^[-*+]\s+/, '')

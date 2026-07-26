@@ -44,22 +44,9 @@ import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import nock from 'nock';
 import request from 'supertest';
-import {
-  AssistProviderENUM,
-  Flow,
-  FlowDiagnosis,
-  FlowDiagnosisStatusENUM,
-  FlowRun,
-  FlowRunVertexResult,
-  PermissionENUM,
-  RunPriorityTierENUM,
-  RunStatusENUM,
-  RunTriggerENUM,
-  VertexResultStatusENUM,
-} from '@kineticflux/shared-dto';
+import { AssistProviderENUM, Flow, FlowDiagnosis, FlowDiagnosisStatusENUM, FlowRun, FlowRunVertexResult, PermissionENUM, RunPriorityTierENUM, RunStatusENUM, RunTriggerENUM, VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import type { RunDiagnosisResponseDTO } from '@kineticflux/shared-dto';
 import type { LlmCompleteRequest, LlmCompleteResult, LlmProvider } from '../src/assist/llm/types.js';
-import type { DiagnosisSkipReason } from '../src/flow-diagnosis/services/diagnosisEligibility.service.js';
 import type { RunTerminalEventPayload } from '@kineticflux/shared-dto/runs/postRunTerminal.dto';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer, jsonBody } from './helpers/http.js';
@@ -72,7 +59,7 @@ import { disableUpstreamNet, tokenSvcAdminNock } from './helpers/tokenSvcNock.js
 // `jestEsm.fn` (@jest/globals) takes the whole function type as one type arg;
 // the ambient `jest.fn` from @types/jest takes <Return, Args> instead.
 const fakeComplete = jestEsm.fn<(req: LlmCompleteRequest, signal: AbortSignal) => Promise<LlmCompleteResult>>();
-const buildLlmProviderMock = jest.fn(async () => ({ complete: fakeComplete }) as unknown as LlmProvider);
+const buildLlmProviderMock = jest.fn(() => Promise.resolve({ complete: fakeComplete } as unknown as LlmProvider));
 const apiKeyCredentialMock = jest.fn((apiKey: string, baseUrl: string | null) => ({ kind: 'api_key' as const, apiKey, baseUrl }));
 jestEsm.unstable_mockModule('../src/assist/llm/provider.factory.js', () => ({ buildLlmProvider: buildLlmProviderMock, apiKeyCredential: apiKeyCredentialMock }));
 
@@ -88,8 +75,7 @@ const { DiagnosisEligibilityService } = await import('../src/flow-diagnosis/serv
 const { AssistConfigService } = await import('../src/assist-config/services/assist-config.service.js');
 const { TokenSvcClientService } = await import('../src/token-svc/services/token-svc-client.service.js');
 
-const DIAGNOSIS_TEXT =
-  'The HTTP request step failed because the upstream API returned a server error.\n## Root cause\nThe external order-processing service is failing under load.\n## Suggested fix\nAdd a retry policy or check the vendor status page.';
+const DIAGNOSIS_TEXT = 'The HTTP request step failed because the upstream API returned a server error.\n## Root cause\nThe external order-processing service is failing under load.\n## Suggested fix\nAdd a retry policy or check the vendor status page.';
 
 /** Base failure fixture — reused for cases 1, 2, and 7 to produce IDENTICAL error signatures. */
 const BASE_ERROR = {
@@ -289,7 +275,10 @@ describe('Flow Diagnosis pipeline (e2e)', () => {
     // DB read lands; with a mocked LLM + local Postgres the whole pipeline
     // can complete inside a handful of microtasks). Only existence is
     // asserted here; the terminal-state poll below is the real assertion.
-    const initial = await pollUntil(() => getDiagnosisRow(flowRun1Id), (v) => v !== null);
+    const initial = await pollUntil(
+      () => getDiagnosisRow(flowRun1Id),
+      (v) => v !== null,
+    );
     expect(initial).not.toBeNull();
     diag1Id = initial!.diagnosisId;
 
@@ -320,7 +309,7 @@ describe('Flow Diagnosis pipeline (e2e)', () => {
 
     const result = await eligibility.evaluateAndCreate({ organizationId: orgId, flowRunId: flowRun2Id });
 
-    expect('skipped' in result && (result as { skipped: DiagnosisSkipReason }).skipped).toBe('SAME_ERROR');
+    expect('skipped' in result && result.skipped).toBe('SAME_ERROR');
     expect(await getDiagnosisRow(flowRun2Id)).toBeNull();
   });
 
@@ -333,7 +322,7 @@ describe('Flow Diagnosis pipeline (e2e)', () => {
 
     const result = await eligibility.evaluateAndCreate({ organizationId: orgId, flowRunId: flowRun3Id });
 
-    expect('skipped' in result && (result as { skipped: DiagnosisSkipReason }).skipped).toBe('COOLDOWN');
+    expect('skipped' in result && result.skipped).toBe('COOLDOWN');
     expect(await getDiagnosisRow(flowRun3Id)).toBeNull();
   });
 
@@ -346,7 +335,7 @@ describe('Flow Diagnosis pipeline (e2e)', () => {
     flowRun4Id = await seedFailedRun(orgId, disabledFixture.flow.flowId, BASE_ERROR);
 
     const blocked = await eligibility.evaluateAndCreate({ organizationId: orgId, flowRunId: flowRun4Id });
-    expect('skipped' in blocked && (blocked as { skipped: DiagnosisSkipReason }).skipped).toBe('DISABLED');
+    expect('skipped' in blocked && blocked.skipped).toBe('DISABLED');
     expect(await getDiagnosisRow(flowRun4Id)).toBeNull();
 
     // Sensitivity flip — prove DISABLED was really the blocker, not a
@@ -372,7 +361,7 @@ describe('Flow Diagnosis pipeline (e2e)', () => {
       expect(body.diagnosis.diagnosisId).toBe(diag1Id);
     });
 
-    it("falls back to LATEST_FOR_FLOW for a different failed run of the same flow with no own diagnosis", async () => {
+    it('falls back to LATEST_FOR_FLOW for a different failed run of the same flow with no own diagnosis', async () => {
       const orgId = mainFixture.org.organizationId;
       // flowRun3Id was skipped (COOLDOWN) in case 3 — it has no own diagnosis row.
       expect(await getDiagnosisRow(flowRun3Id)).toBeNull();
@@ -423,7 +412,7 @@ describe('Flow Diagnosis pipeline (e2e)', () => {
     process.env.AUTO_DIAGNOSIS_ENABLED = 'false';
     try {
       const blocked = await eligibility.evaluateAndCreate({ organizationId: orgId, flowRunId: flowRun7Id });
-      expect('skipped' in blocked && (blocked as { skipped: DiagnosisSkipReason }).skipped).toBe('KILL_SWITCH');
+      expect('skipped' in blocked && blocked.skipped).toBe('KILL_SWITCH');
       expect(await getDiagnosisRow(flowRun7Id)).toBeNull();
     } finally {
       delete process.env.AUTO_DIAGNOSIS_ENABLED;
@@ -434,7 +423,7 @@ describe('Flow Diagnosis pipeline (e2e)', () => {
     // resolve SAME_ERROR — a DIFFERENT, specific reason, proving the switch
     // (not something else) was blocking the first call.
     const afterFlip = await eligibility.evaluateAndCreate({ organizationId: orgId, flowRunId: flowRun7Id });
-    expect('skipped' in afterFlip && (afterFlip as { skipped: DiagnosisSkipReason }).skipped).toBe('SAME_ERROR');
+    expect('skipped' in afterFlip && afterFlip.skipped).toBe('SAME_ERROR');
     expect(await getDiagnosisRow(flowRun7Id)).toBeNull();
   });
 });

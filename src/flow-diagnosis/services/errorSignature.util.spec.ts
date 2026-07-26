@@ -22,9 +22,7 @@ describe('computeErrorSignature', () => {
 
   it('differs on error type / code / vertex', () => {
     expect(computeErrorSignature({ ...base, errorType: 'TimeoutError' })).not.toBe(computeErrorSignature(base));
-    expect(
-      computeErrorSignature({ ...base, failingVertices: [{ vertexId: 'v-2', componentId: 'core.json-transform', errorCode: null }] }),
-    ).not.toBe(computeErrorSignature(base));
+    expect(computeErrorSignature({ ...base, failingVertices: [{ vertexId: 'v-2', componentId: 'core.json-transform', errorCode: null }] })).not.toBe(computeErrorSignature(base));
   });
 
   it('tolerates null/empty fields', () => {

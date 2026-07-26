@@ -43,11 +43,7 @@ describe('UsageRetryProcessor', () => {
     const tokenSvc = makeTokenSvc();
     const vertexResultSvc = makeVertexResultSvc();
     const droppedUsage = makeDroppedUsage();
-    const processor = new UsageRetryProcessor(
-      tokenSvc as unknown as TokenSvcClientService,
-      vertexResultSvc as unknown as FlowRunVertexResultService,
-      droppedUsage as unknown as DroppedLlmUsageService,
-    );
+    const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService);
 
     const job = makeJob({
       type: 'llm',
@@ -84,11 +80,7 @@ describe('UsageRetryProcessor', () => {
     const tokenSvc = makeTokenSvc();
     const vertexResultSvc = makeVertexResultSvc();
     const droppedUsage = makeDroppedUsage();
-    const processor = new UsageRetryProcessor(
-      tokenSvc as unknown as TokenSvcClientService,
-      vertexResultSvc as unknown as FlowRunVertexResultService,
-      droppedUsage as unknown as DroppedLlmUsageService,
-    );
+    const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService);
     const warnSpy = jest.spyOn((processor as unknown as { logger: { warn: (msg: string, meta?: unknown) => void } }).logger, 'warn');
 
     const job = makeJob({
@@ -125,11 +117,7 @@ describe('UsageRetryProcessor', () => {
     const tokenSvc = makeTokenSvc();
     const vertexResultSvc = makeVertexResultSvc();
     const droppedUsage = makeDroppedUsage();
-    const processor = new UsageRetryProcessor(
-      tokenSvc as unknown as TokenSvcClientService,
-      vertexResultSvc as unknown as FlowRunVertexResultService,
-      droppedUsage as unknown as DroppedLlmUsageService,
-    );
+    const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService);
 
     const job = makeJob({
       type: 'connector',
@@ -165,7 +153,18 @@ describe('UsageRetryProcessor', () => {
     const job = makeJob({
       type: 'llm',
       orgId: 'org-1',
-      body: { orgId: 'org-1', name: 'flow-run:v1', occurredAt: '2026-05-24T00:00:00Z', llm: 'openai', model: 'gpt-uncatalogued', inputTokens: '100', outputTokens: '50', cacheWriteTokens: '0', cacheReadTokens: '0', idempotencyKey: 'run-1:v1:170000000000000123' },
+      body: {
+        orgId: 'org-1',
+        name: 'flow-run:v1',
+        occurredAt: '2026-05-24T00:00:00Z',
+        llm: 'openai',
+        model: 'gpt-uncatalogued',
+        inputTokens: '100',
+        outputTokens: '50',
+        cacheWriteTokens: '0',
+        cacheReadTokens: '0',
+        idempotencyKey: 'run-1:v1:170000000000000123',
+      },
       flowRunId: 'run-1',
       vertexId: 'v1',
       eventSeq: '170000000000000123',
@@ -183,14 +182,27 @@ describe('UsageRetryProcessor', () => {
     const droppedUsage = makeDroppedUsage();
     const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService);
 
-    await processor.process(makeJob({
-      type: 'llm',
-      orgId: 'org-1',
-      body: { orgId: 'org-1', name: 'flow-run:v1', occurredAt: '2026-05-24T00:00:00Z', llm: 'openai', model: 'gpt-uncatalogued', inputTokens: '100', outputTokens: '50', cacheWriteTokens: '0', cacheReadTokens: '0', idempotencyKey: 'run-1:v1:170000000000000123' },
-      flowRunId: 'run-1',
-      vertexId: 'v1',
-      eventSeq: '170000000000000123',
-    }));
+    await processor.process(
+      makeJob({
+        type: 'llm',
+        orgId: 'org-1',
+        body: {
+          orgId: 'org-1',
+          name: 'flow-run:v1',
+          occurredAt: '2026-05-24T00:00:00Z',
+          llm: 'openai',
+          model: 'gpt-uncatalogued',
+          inputTokens: '100',
+          outputTokens: '50',
+          cacheWriteTokens: '0',
+          cacheReadTokens: '0',
+          idempotencyKey: 'run-1:v1:170000000000000123',
+        },
+        flowRunId: 'run-1',
+        vertexId: 'v1',
+        eventSeq: '170000000000000123',
+      }),
+    );
 
     expect(droppedUsage.insertRejection).toHaveBeenCalled();
     expect(vertexResultSvc.parkEventSeq).toHaveBeenCalledWith('org-1', 'run-1', 'v1', '170000000000000123');
@@ -208,7 +220,18 @@ describe('UsageRetryProcessor', () => {
     const job = makeJob({
       type: 'llm',
       orgId: 'org-1',
-      body: { orgId: 'org-1', name: 'flow-run:v1', occurredAt: '2026-05-24T00:00:00Z', llm: 'openai', model: 'gpt-uncatalogued', inputTokens: '100', outputTokens: '50', cacheWriteTokens: '0', cacheReadTokens: '0', idempotencyKey: 'run-1:v1:170000000000000123:1' },
+      body: {
+        orgId: 'org-1',
+        name: 'flow-run:v1',
+        occurredAt: '2026-05-24T00:00:00Z',
+        llm: 'openai',
+        model: 'gpt-uncatalogued',
+        inputTokens: '100',
+        outputTokens: '50',
+        cacheWriteTokens: '0',
+        cacheReadTokens: '0',
+        idempotencyKey: 'run-1:v1:170000000000000123:1',
+      },
       flowRunId: 'run-1',
       vertexId: 'v1',
       eventSeq: '170000000000000123:1',
@@ -226,7 +249,25 @@ describe('UsageRetryProcessor', () => {
     const droppedUsage = makeDroppedUsage();
     const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService);
 
-    const job = makeJob({ type: 'llm', orgId: 'org-1', body: { orgId: 'org-1', name: 'flow-run:v1', occurredAt: '2026-05-24T00:00:00Z', llm: 'anthropic', model: 'claude-sonnet-4-6', inputTokens: '100', outputTokens: '50', cacheWriteTokens: '0', cacheReadTokens: '0', idempotencyKey: 'run-1:v1:170000000000000123' }, flowRunId: 'run-1', vertexId: 'v1', eventSeq: '170000000000000123' });
+    const job = makeJob({
+      type: 'llm',
+      orgId: 'org-1',
+      body: {
+        orgId: 'org-1',
+        name: 'flow-run:v1',
+        occurredAt: '2026-05-24T00:00:00Z',
+        llm: 'anthropic',
+        model: 'claude-sonnet-4-6',
+        inputTokens: '100',
+        outputTokens: '50',
+        cacheWriteTokens: '0',
+        cacheReadTokens: '0',
+        idempotencyKey: 'run-1:v1:170000000000000123',
+      },
+      flowRunId: 'run-1',
+      vertexId: 'v1',
+      eventSeq: '170000000000000123',
+    });
 
     await expect(processor.process(job)).rejects.toThrow();
     expect(droppedUsage.insertRejection).not.toHaveBeenCalled();
@@ -243,7 +284,18 @@ describe('UsageRetryProcessor', () => {
     const job = makeJob({
       type: 'llm',
       orgId: 'org-1',
-      body: { orgId: 'org-1', name: 'flow-run:v1', occurredAt: '2026-05-24T00:00:00Z', llm: 'openai', model: 'gpt-uncatalogued', inputTokens: '100', outputTokens: '50', cacheWriteTokens: '0', cacheReadTokens: '0', idempotencyKey: 'run-1:v1:170000000000000123' },
+      body: {
+        orgId: 'org-1',
+        name: 'flow-run:v1',
+        occurredAt: '2026-05-24T00:00:00Z',
+        llm: 'openai',
+        model: 'gpt-uncatalogued',
+        inputTokens: '100',
+        outputTokens: '50',
+        cacheWriteTokens: '0',
+        cacheReadTokens: '0',
+        idempotencyKey: 'run-1:v1:170000000000000123',
+      },
       flowRunId: 'run-1',
       vertexId: 'v1',
       eventSeq: '170000000000000123',

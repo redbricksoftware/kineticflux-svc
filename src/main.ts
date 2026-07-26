@@ -52,7 +52,9 @@ function assertRedisNotPublic(redisUrl: string): void {
 // operator sees for what is actually a missing/forgotten NODE_ENV, not a
 // missing secret. This one line runs first and names the real cause.
 if (process.env.NODE_ENV === undefined) {
-  new Logger('Bootstrap').warn('NODE_ENV is unset — treated as a DEPLOYED (production-like) environment (SVC-SEC-009 fail-safe default), which enables every production/staging startup assertion below. If this is local dev, set NODE_ENV=development (see .env / .env.example line 1).');
+  new Logger('Bootstrap').warn(
+    'NODE_ENV is unset — treated as a DEPLOYED (production-like) environment (SVC-SEC-009 fail-safe default), which enables every production/staging startup assertion below. If this is local dev, set NODE_ENV=development (see .env / .env.example line 1).',
+  );
 }
 
 assertRedisNotPublic(process.env.REDIS_URL ?? 'redis://localhost:6379');

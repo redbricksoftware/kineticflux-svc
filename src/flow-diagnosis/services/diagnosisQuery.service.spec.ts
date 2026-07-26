@@ -15,11 +15,7 @@ describe('DiagnosisQueryService', () => {
     runRead = { findOne: jest.fn() };
 
     const moduleRef: TestingModule = await Test.createTestingModule({
-      providers: [
-        DiagnosisQueryService,
-        { provide: getRepositoryToken(FlowDiagnosis, 'read'), useValue: diagRead },
-        { provide: getRepositoryToken(FlowRun, 'read'), useValue: runRead },
-      ],
+      providers: [DiagnosisQueryService, { provide: getRepositoryToken(FlowDiagnosis, 'read'), useValue: diagRead }, { provide: getRepositoryToken(FlowRun, 'read'), useValue: runRead }],
     }).compile();
 
     service = moduleRef.get(DiagnosisQueryService);

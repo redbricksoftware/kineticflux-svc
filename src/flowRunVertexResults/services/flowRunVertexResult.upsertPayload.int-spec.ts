@@ -74,16 +74,7 @@ async function insertRow(row: {
     `INSERT INTO "flow_run_vertex_results"
        ("flowRunId","vertexId","iterationIndex","componentId","status","eventSeq","inputPayload","outputPayload")
      VALUES ($1,$2,$3,$4,$5::frvr_status_enum,$6,$7,$8)`,
-    [
-      row.flowRunId,
-      row.vertexId,
-      row.iterationIndex,
-      row.componentId ?? '',
-      row.status ?? 'BUILDING',
-      row.eventSeq ?? '0',
-      row.inputPayload ? JSON.stringify(row.inputPayload) : null,
-      row.outputPayload ? JSON.stringify(row.outputPayload) : null,
-    ],
+    [row.flowRunId, row.vertexId, row.iterationIndex, row.componentId ?? '', row.status ?? 'BUILDING', row.eventSeq ?? '0', row.inputPayload ? JSON.stringify(row.inputPayload) : null, row.outputPayload ? JSON.stringify(row.outputPayload) : null],
   );
 }
 
@@ -107,11 +98,7 @@ async function runMigration(): Promise<void> {
 }
 
 beforeAll(async () => {
-  container = await new GenericContainer('postgres:16-alpine')
-    .withExposedPorts(5432)
-    .withEnvironment({ POSTGRES_DB: 'kf_test', POSTGRES_USER: 'postgres', POSTGRES_PASSWORD: 'password' })
-    .withStartupTimeout(60_000)
-    .start();
+  container = await new GenericContainer('postgres:16-alpine').withExposedPorts(5432).withEnvironment({ POSTGRES_DB: 'kf_test', POSTGRES_USER: 'postgres', POSTGRES_PASSWORD: 'password' }).withStartupTimeout(60_000).start();
 
   ds = new DataSource({
     type: 'postgres',

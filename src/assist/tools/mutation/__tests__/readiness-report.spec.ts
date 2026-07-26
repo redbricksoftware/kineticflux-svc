@@ -161,9 +161,7 @@ describe('EMPTY_REQUIRED_CONFIG', () => {
   it('flags a data-mapper whose seeded config has empty mappings', () => {
     const graph = { nodes: [node('dm', 'core.data-mapper', { config: { mappings: [] } })], edges: [] };
     const report = buildReadinessReport(graph, componentsWith([dmManifest]), []);
-    expect(report.issues).toContainEqual(
-      expect.objectContaining({ code: 'EMPTY_REQUIRED_CONFIG', vertexId: 'dm', field: 'config', bucket: 'config' }),
-    );
+    expect(report.issues).toContainEqual(expect.objectContaining({ code: 'EMPTY_REQUIRED_CONFIG', vertexId: 'dm', field: 'config', bucket: 'config' }));
     expect(report.ready).toBe(false);
   });
 

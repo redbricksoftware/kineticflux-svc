@@ -38,12 +38,12 @@ function build() {
   };
 
   const instanceWrite = {
-    findOne: jest.fn().mockResolvedValue(null), // default: no existing instance (first-connect INSERT path)
-    create: jest.fn().mockImplementation((d: Partial<ConnectorInstance>) => ({
+    findOne: jest.fn<Promise<unknown>, [unknown]>().mockResolvedValue(null), // default: no existing instance (first-connect INSERT path)
+    create: jest.fn<unknown, [Partial<ConnectorInstance>]>().mockImplementation((d: Partial<ConnectorInstance>) => ({
       ...d,
       connectorInstanceId: 'new-instance-id',
     })),
-    save: jest.fn().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' })),
+    save: jest.fn<Promise<unknown>, [ConnectorInstance]>().mockImplementation((e: ConnectorInstance) => Promise.resolve({ ...e, connectorInstanceId: e.connectorInstanceId ?? 'new-instance-id' })),
     // SVC-BUG-244 WS-E follow-up: reissue + repoint now run in ONE txn on the instance
     // repo's EntityManager; delegate the em ops to the same findOne/create/save jest.fns.
     manager: {

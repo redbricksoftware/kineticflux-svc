@@ -1,3 +1,4 @@
+import type { Server } from 'node:http';
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
@@ -87,7 +88,7 @@ describe('FlowDiagnosisController routing — not shadowed by RunsController/Run
     await app?.close();
   });
 
-  it('registers both new diagnosis routes on the Express router — and empirically, AFTER RunsController/RunInspectorController\'s (see the class docstring for why)', () => {
+  it("registers both new diagnosis routes on the Express router — and empirically, AFTER RunsController/RunInspectorController's (see the class docstring for why)", () => {
     // Use Nest's adapter to get the Express instance. Express 5 exposes routes via
     // the public `router` property rather than the private `_router` used in Express 4.
     const expressApp = app.getHttpAdapter().getInstance() as { router?: { stack: { route?: { path: string } }[] } };
@@ -118,11 +119,11 @@ describe('FlowDiagnosisController routing — not shadowed by RunsController/Run
     expect(diagnosisIdx).toBeGreaterThan(runInspectorErrorIdx);
   });
 
-  it('an unauthenticated GET .../runs/:flowRunId/diagnosis is MATCHED (401 from the global AccessTokenGuard) — not swallowed by RunsController\'s catch-all (registered earlier on the stack) or left unmatched', async () => {
+  it("an unauthenticated GET .../runs/:flowRunId/diagnosis is MATCHED (401 from the global AccessTokenGuard) — not swallowed by RunsController's catch-all (registered earlier on the stack) or left unmatched", async () => {
     const orgId = '11111111-1111-1111-1111-111111111111';
     const flowRunId = '22222222-2222-2222-2222-222222222222';
 
-    const res = await request(app.getHttpServer()).get(`/organizations/${orgId}/runs/${flowRunId}/diagnosis`);
+    const res = await request(app.getHttpServer() as Server).get(`/organizations/${orgId}/runs/${flowRunId}/diagnosis`);
 
     // 401, not 404: the request WAS routed into a controller's guard chain.
     // Had it been shadowed (dispatched to RunsController's :flowRunId catch-all
@@ -138,17 +139,17 @@ describe('FlowDiagnosisController routing — not shadowed by RunsController/Run
     const orgId = '11111111-1111-1111-1111-111111111111';
     const flowId = '33333333-3333-3333-3333-333333333333';
 
-    const res = await request(app.getHttpServer()).get(`/organizations/${orgId}/flows/${flowId}/diagnoses`);
+    const res = await request(app.getHttpServer() as Server).get(`/organizations/${orgId}/flows/${flowId}/diagnoses`);
 
     expect(res.status).toBe(401);
   });
 
   it('control: a genuinely unmatched sibling path 404s with "Cannot GET" — distinguishing "matched, unauthenticated" (401 above) from "never routed at all"', async () => {
-    const res = await request(app.getHttpServer()).get('/organizations/x/runs/y/this-route-does-not-exist-anywhere');
+    const res = await request(app.getHttpServer() as Server).get('/organizations/x/runs/y/this-route-does-not-exist-anywhere');
 
     expect(res.status).toBe(404);
     // Unmatched routes never reach a Nest guard — this is Express/Nest's own
     // fallback 404, not a NotFoundException our code threw.
-    expect(String(res.body?.message ?? res.text)).toMatch(/Cannot GET/i);
+    expect(String((res.body as { message?: string })?.message ?? res.text)).toMatch(/Cannot GET/i);
   });
 });

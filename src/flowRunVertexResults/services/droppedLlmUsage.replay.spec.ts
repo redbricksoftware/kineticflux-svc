@@ -19,14 +19,21 @@ function makeSvc(record: Partial<DroppedLlmUsageRecord> | null) {
   return { svc, findOne, update, emit, recordUsageAdmin };
 }
 
-const REJECT = { id: 'drop-1', organizationId: 'org-1', flowRunId: 'run-1', source: 'TOKEN_SVC_REJECT', resolvedAt: null, submissionBody: { orgId: 'org-1', llm: 'openai', model: 'gpt-nowcatalogued', inputTokens: '100', outputTokens: '50', occurredAt: '2026-07-18T00:00:00.000Z', idempotencyKey: 'run-1:v-1:1' } } as unknown as DroppedLlmUsageRecord;
+const REJECT = {
+  id: 'drop-1',
+  organizationId: 'org-1',
+  flowRunId: 'run-1',
+  source: 'TOKEN_SVC_REJECT',
+  resolvedAt: null,
+  submissionBody: { orgId: 'org-1', llm: 'openai', model: 'gpt-nowcatalogued', inputTokens: '100', outputTokens: '50', occurredAt: '2026-07-18T00:00:00.000Z', idempotencyKey: 'run-1:v-1:1' },
+} as unknown as DroppedLlmUsageRecord;
 
 describe('DroppedLlmUsageService.replayRejection', () => {
   it('re-POSTs the submission body, stamps resolvedAt + usageEventId, and emits metering.record_replayed', async () => {
     const { svc, update, emit, recordUsageAdmin } = makeSvc(REJECT);
     const result = await svc.replayRejection('drop-1');
     expect(recordUsageAdmin).toHaveBeenCalledWith(expect.objectContaining({ model: 'gpt-nowcatalogued' }));
-    expect(update).toHaveBeenCalledWith({ id: 'drop-1' }, expect.objectContaining({ resolvedUsageEventId: 'evt-replayed', resolvedAt: expect.any(Date) }));
+    expect(update).toHaveBeenCalledWith({ id: 'drop-1' }, expect.objectContaining({ resolvedUsageEventId: 'evt-replayed', resolvedAt: expect.any(Date) as unknown }));
     expect(emit).toHaveBeenCalledWith('metering.record_replayed', expect.objectContaining({ id: 'drop-1', organizationId: 'org-1', usageEventId: 'evt-replayed' }));
     expect(result).toEqual({ resolved: true, usageEventId: 'evt-replayed' });
   });
@@ -46,14 +53,14 @@ describe('DroppedLlmUsageService.replayRejection', () => {
   });
 
   it('409s when already resolved', async () => {
-    const { svc, emit, recordUsageAdmin } = makeSvc({ ...REJECT, resolvedAt: new Date() } as unknown as DroppedLlmUsageRecord);
+    const { svc, emit, recordUsageAdmin } = makeSvc({ ...REJECT, resolvedAt: new Date() });
     await expect(svc.replayRejection('drop-1')).rejects.toBeInstanceOf(ConflictException);
     expect(recordUsageAdmin).not.toHaveBeenCalled();
     expect(emit).not.toHaveBeenCalled();
   });
 
   it('400s when the record has no stored submission body', async () => {
-    const { svc, emit, recordUsageAdmin } = makeSvc({ ...REJECT, submissionBody: null } as unknown as DroppedLlmUsageRecord);
+    const { svc, emit, recordUsageAdmin } = makeSvc({ ...REJECT, submissionBody: null });
     await expect(svc.replayRejection('drop-1')).rejects.toBeInstanceOf(BadRequestException);
     expect(recordUsageAdmin).not.toHaveBeenCalled();
     expect(emit).not.toHaveBeenCalled();

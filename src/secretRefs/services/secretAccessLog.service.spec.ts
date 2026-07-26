@@ -52,7 +52,9 @@ describe('SecretAccessLogService', () => {
   });
 
   it('record() inserts a row with the supplied fields', async () => {
-    svc.record({
+    // Deliberately NOT awaited — record() is fire-and-forget; the `void` keeps
+    // that semantic while satisfying no-floating-promises.
+    void svc.record({
       organizationId: 'org-1',
       secretRefId: 'sr-1',
       actorType: SecretAccessActorTypeENUM.USER,
@@ -101,7 +103,7 @@ describe('SecretAccessLogService', () => {
   it('record() logs at ERROR level when insert fails — failure is observable', async () => {
     const logErrorSpy = jest.spyOn((svc as unknown as { logger: { error: jest.Mock } }).logger, 'error').mockImplementation(() => {});
     repo.insert.mockRejectedValueOnce(new Error('connection refused'));
-    svc.record({
+    void svc.record({
       organizationId: 'org-99',
       actorType: SecretAccessActorTypeENUM.USER,
       actorId: 'u-99',

@@ -595,7 +595,7 @@ describe('SecretRefService', () => {
         kekVersion: KEK_VERSION,
         organization: UNSET_ORG_RELATION,
         standardFields: UNSET_STANDARD_FIELDS,
-      } as unknown as SecretRef);
+      });
       // Writer sees the fresh LOCKED status; replica still lags ACTIVE.
       h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault({ status: OrgVaultStatusENUM.LOCKED }));
       h.repos.orgVaultRead.findOne.mockResolvedValue(makeActiveVault());

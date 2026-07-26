@@ -42,9 +42,11 @@ describe('RunsReconcilerService', () => {
   // Chainable UPDATE builder the vertex sweep drives.
   let vertexUpdateBuilder: {
     update: jest.Mock;
-    set: jest.Mock;
+    // `set`/`comment` call args are read back below; typing them `unknown`
+    // (rather than the implicit `any`) keeps the read-back assertions honest.
+    set: jest.Mock<unknown, [unknown]>;
     where: jest.Mock;
-    comment: jest.Mock;
+    comment: jest.Mock<unknown, [unknown]>;
     execute: jest.Mock;
   };
   let queryBuilder: {
@@ -86,9 +88,9 @@ describe('RunsReconcilerService', () => {
     // onApplicationBootstrap don't loop.
     vertexUpdateBuilder = {
       update: jest.fn(),
-      set: jest.fn(),
+      set: jest.fn<unknown, [unknown]>(),
       where: jest.fn(),
-      comment: jest.fn(),
+      comment: jest.fn<unknown, [unknown]>(),
       execute: jest.fn().mockResolvedValue({ affected: 0 }),
     };
     vertexUpdateBuilder.update.mockReturnValue(vertexUpdateBuilder);
@@ -284,7 +286,7 @@ describe('RunsReconcilerService', () => {
         userMessage: null,
       });
       // Orphan predicate: BUILDING vertices whose parent run is terminal.
-      expect(ORPHANED_VERTEX_ID_SUBQUERY).toContain("vv.\"status\" = 'BUILDING'");
+      expect(ORPHANED_VERTEX_ID_SUBQUERY).toContain('vv."status" = \'BUILDING\'');
       expect(ORPHANED_VERTEX_ID_SUBQUERY).toContain('JOIN "flow_runs"');
       expect(ORPHANED_VERTEX_ID_SUBQUERY).toContain("'SUCCEEDED', 'FAILED', 'CANCELLED', 'TIMED_OUT'");
       expect(ORPHANED_VERTEX_ID_SUBQUERY).toContain('LIMIT :limit');

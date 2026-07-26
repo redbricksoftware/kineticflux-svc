@@ -206,8 +206,8 @@ export class RunsQueryService {
    */
   private async attachHasDiagnosis(organizationId: string, rows: FlowRun[]): Promise<void> {
     const flowRunIds = rows.map((r) => r.flowRunId);
-    const diagnosed = await this.diagnosisReadRepo.query('SELECT DISTINCT "flowRunId" FROM flow_diagnoses WHERE "organizationId" = $1 AND "flowRunId" = ANY($2)', [organizationId, flowRunIds]);
-    const diagnosedIds = new Set((diagnosed as Array<{ flowRunId: string }>).map((d) => d.flowRunId));
+    const diagnosed = await this.diagnosisReadRepo.query<Array<{ flowRunId: string }>>('SELECT DISTINCT "flowRunId" FROM flow_diagnoses WHERE "organizationId" = $1 AND "flowRunId" = ANY($2)', [organizationId, flowRunIds]);
+    const diagnosedIds = new Set(diagnosed.map((d) => d.flowRunId));
     for (const r of rows) {
       r.hasDiagnosis = diagnosedIds.has(r.flowRunId);
     }

@@ -243,7 +243,12 @@ describe('McpServerDispatchService', () => {
   });
 
   it('SVC-SEC-056: SUCCEEDED output with a secret embedded in free text under a benign key is scrubbed', async () => {
-    waiter.waitForTerminal.mockResolvedValue({ state: 'terminal', status: RunStatusENUM.SUCCEEDED, result: { kind: FLOW_OUTPUTS_KIND, outputs: { detail: 'response denied: token sk-ant-api03-abcdefghijklmnopqrstuvwxyz1234567890 rejected' } }, error: null });
+    waiter.waitForTerminal.mockResolvedValue({
+      state: 'terminal',
+      status: RunStatusENUM.SUCCEEDED,
+      result: { kind: FLOW_OUTPUTS_KIND, outputs: { detail: 'response denied: token sk-ant-api03-abcdefghijklmnopqrstuvwxyz1234567890 rejected' } },
+      error: null,
+    });
     const res = await service.dispatchToolCall(makeUserActor(), makeServer(), 'greet', {});
     const parsed = JSON.parse(res.content![0].text) as { detail: string };
     expect(parsed.detail).not.toContain('sk-ant-api03');

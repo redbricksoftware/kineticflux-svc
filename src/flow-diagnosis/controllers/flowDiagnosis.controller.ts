@@ -56,7 +56,7 @@ export class FlowDiagnosisController {
   })
   @ApiParam({ name: 'orgId', type: String, format: 'uuid', description: 'Owning organization id' })
   @ApiParam({ name: 'flowId', type: String, format: 'uuid', description: 'Flow id' })
-  @ApiOkResponse({ type: [FlowDiagnosis], description: 'The flow\'s diagnoses, newest first.' })
+  @ApiOkResponse({ type: [FlowDiagnosis], description: "The flow's diagnoses, newest first." })
   @RequirePermissions(PermissionENUM.FLOW_READ)
   listForFlow(@Param('orgId', ParseUUIDPipe) orgId: string, @Param('flowId', ParseUUIDPipe) flowId: string, @Query() q: ListFlowDiagnosesQueryDTO): Promise<FlowDiagnosis[]> {
     return this.diagnosisQuery.listForFlow(orgId, flowId, q.limit);
