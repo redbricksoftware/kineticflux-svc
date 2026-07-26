@@ -1083,6 +1083,167 @@ describe('AssistService — sendUserMessage', () => {
     expect(sink.events.at(-1)?.type).toBe('done');
   });
 
+  // ---- Q4 (FLOWIO-TYPES-FU): end-of-turn 422 repair note + bounded retry ----
+  //
+  // Distinct from the suspend-persist test above: onEndOfTurn is the ONLY
+  // persist path where the dispatch loop is still live, so a model-fixable
+  // validation failure (422) can be turned into an in-band repair note and
+  // retried within the SAME turn — mirroring F5's settle-nudge mechanism. A
+  // non-422 (transient/infra) failure, or a SECOND consecutive failure, must
+  // still fall back to today's unchanged flow_persist_failed error block.
+  describe('Q4: end-of-turn flow-save 422 repair note', () => {
+    function setFieldValueStream(callId: string) {
+      return asyncIterable([
+        {
+          type: 'content_block_start',
+          index: 0,
+          content_block: { type: 'tool_use', id: callId, name: AssistToolNameENUM.SET_FIELD_VALUE, input: { vertexId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', fieldName: 'url', value: 'https://example.com' } },
+        },
+        { type: 'content_block_stop', index: 0 },
+        { type: 'message_stop', usage: { input_tokens: 10, output_tokens: 5 } },
+      ]);
+    }
+    function textOnlyStream(text: string) {
+      return asyncIterable([{ type: 'content_block_delta', delta: { type: 'text_delta', text } }, { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 3 } }]);
+    }
+    function buildSvc2(updateData: jest.Mock) {
+      const components = { listManifests: () => [{ componentId: 'http.request', displayName: 'HTTP', inputs: [{ name: 'url', type: InputTypeENUM.STRING }], outputs: [] }] };
+      const flowsService = {
+        getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, data: { nodes: [{ id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'http.request' } }], edges: [] }, basedOnTemplateId: null }),
+        updateData,
+        publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
+      };
+      return new AssistService(
+        repos.conv as unknown as Repository<AssistConversation>,
+        repos.conv as unknown as Repository<AssistConversation>,
+        repos.msg as unknown as Repository<AssistMessage>,
+        repos.msg as unknown as Repository<AssistMessage>,
+        eventEmitter as unknown as KFEventEmitterV2,
+        new CostCalculatorService(makeCache()),
+        new CanvasSummaryService(),
+        fakeFlowTemplateContext(),
+        new AssistStreamService(),
+        flowsService,
+        fakeTemplatesService(),
+        {} as unknown as SecretRefsServiceP,
+        components as unknown as ComponentsServiceP,
+        {} as unknown as ComponentAIMetadataServiceP,
+        {} as unknown as ConnectorInstanceServiceP,
+        defaultOkUserResolver,
+        {} as unknown as ConnectorRegistryServiceP,
+        { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+        fakeUserService(AUTHORIZED_ASSIST_PERMS),
+        null as unknown as RunsEnqueueService,
+        null as unknown as RunsQueryService,
+        null as unknown as RunsRerunService,
+        null as unknown as RunsCancelService,
+        null as unknown as RunInspectorService,
+        fakeAssistUndoService(),
+        fakeAssistCompaction(),
+        nullOrgConfigRead,
+        fakeOrgTitleService(),
+      );
+    }
+
+    it('(1) a 422 end-of-turn save is surfaced as an in-band repair note, NOT a user-visible error — the turn continues and the retry succeeds', async () => {
+      const persistError = new UnprocessableEntityException({ message: 'Flow graph invalid', errors: [{ code: 'MISSING_REQUIRED_INPUT', nodeId: 'v1', componentId: 'http.request' }] });
+      const updateData = jest.fn().mockRejectedValueOnce(persistError).mockResolvedValueOnce([]);
+      const svc2 = buildSvc2(updateData);
+      const anthropicBypass = {
+        messages: {
+          stream: jest
+            .fn()
+            .mockReturnValueOnce(setFieldValueStream('tu-q4-1'))
+            .mockReturnValueOnce(textOnlyStream('Done.'))
+            .mockReturnValueOnce(textOnlyStream('Fixed and saved.')),
+        },
+      };
+      spyBuildClient(svc2, anthropicBypass);
+      const sink = fakeSink();
+
+      await svc2.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'set the url' }, sink);
+
+      // Three LLM round-trips this turn: the tool call, the settle that hit the
+      // 422, and the retry after the repair note.
+      expect(anthropicBypass.messages.stream).toHaveBeenCalledTimes(3);
+      expect(updateData).toHaveBeenCalledTimes(2);
+
+      // The 3rd call's messages carry the repair note as a plain user turn —
+      // in-band, reaching the model like any other context.
+      const thirdCallMessages = (anthropicBypass.messages.stream.mock.calls[2] as [{ messages: Array<{ role: string; content: unknown }> }])[0].messages;
+      const noteTurn = thirdCallMessages.find((m) => m.role === 'user' && JSON.stringify(m.content).includes('System note:') && JSON.stringify(m.content).includes('MISSING_REQUIRED_INPUT'));
+      expect(noteTurn).toBeTruthy();
+
+      // NOT surfaced to the user: no flow_persist_failed block/event, and the
+      // note text itself is never persisted (transient — mirrors F5).
+      const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+      const persistedBlocks = (assistantMsg?.blocks ?? []) as Array<{ kind: string; code?: string }>;
+      expect(persistedBlocks.find((b) => b.kind === 'error' && b.code === 'flow_persist_failed')).toBeUndefined();
+      expect(persistedBlocks.some((b) => JSON.stringify(b).includes('System note:'))).toBe(false);
+      expect(sink.events.some((e) => e.type === 'error')).toBe(false);
+      expect(sink.events.some((e) => JSON.stringify(e).includes('System note:'))).toBe(false);
+
+      // Turn still finalizes cleanly: exactly one assistant row, one `done` event.
+      expect(repos.messages.filter((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT)).toHaveLength(1);
+      expect(sink.events.at(-1)?.type).toBe('done');
+    });
+
+    it('(2) a NON-422 (transient) end-of-turn save failure rethrows exactly as today — no repair note, standard flow_persist_failed block, no retry', async () => {
+      const transientError = new Error('ECONNREFUSED: database unavailable');
+      const updateData = jest.fn().mockRejectedValueOnce(transientError);
+      const svc2 = buildSvc2(updateData);
+      const anthropicBypass = {
+        messages: {
+          stream: jest.fn().mockReturnValueOnce(setFieldValueStream('tu-q4-2')).mockReturnValueOnce(textOnlyStream('Done.')),
+        },
+      };
+      spyBuildClient(svc2, anthropicBypass);
+      const sink = fakeSink();
+
+      await svc2.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'set the url' }, sink);
+
+      // No retry round-trip: exactly the tool call + the settle. A transient
+      // failure is not model-fixable, so there is nothing to repair-and-retry.
+      expect(anthropicBypass.messages.stream).toHaveBeenCalledTimes(2);
+      expect(updateData).toHaveBeenCalledTimes(1);
+
+      const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+      const persistedBlocks = (assistantMsg?.blocks ?? []) as Array<{ kind: string; code?: string }>;
+      expect(persistedBlocks.find((b) => b.kind === 'error' && b.code === 'flow_persist_failed')).toBeTruthy();
+      expect(sink.events.find((e) => e.type === 'error' && (e as { code?: string }).code === 'flow_persist_failed')).toBeTruthy();
+      expect(sink.events.at(-1)?.type).toBe('done');
+    });
+
+    it('(3) a SECOND consecutive 422 (the model did not fix it) falls back to the standard error block — bounded retry, no infinite loop', async () => {
+      const persistError1 = new UnprocessableEntityException({ message: 'Flow graph invalid', errors: [{ code: 'MISSING_REQUIRED_INPUT', nodeId: 'v1', componentId: 'http.request' }] });
+      const persistError2 = new UnprocessableEntityException({ message: 'Flow graph invalid', errors: [{ code: 'MISSING_REQUIRED_INPUT', nodeId: 'v1', componentId: 'http.request' }] });
+      const updateData = jest.fn().mockRejectedValueOnce(persistError1).mockRejectedValueOnce(persistError2);
+      const svc2 = buildSvc2(updateData);
+      const anthropicBypass = {
+        messages: {
+          stream: jest
+            .fn()
+            .mockReturnValueOnce(setFieldValueStream('tu-q4-3'))
+            .mockReturnValueOnce(textOnlyStream('Done.'))
+            .mockReturnValueOnce(textOnlyStream('Still done.')),
+        },
+      };
+      spyBuildClient(svc2, anthropicBypass);
+      const sink = fakeSink();
+
+      await svc2.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'set the url' }, sink);
+
+      // Exactly ONE repair round-trip is granted — the second failure stands.
+      expect(anthropicBypass.messages.stream).toHaveBeenCalledTimes(3);
+      expect(updateData).toHaveBeenCalledTimes(2);
+
+      const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+      const persistedBlocks = (assistantMsg?.blocks ?? []) as Array<{ kind: string; code?: string }>;
+      expect(persistedBlocks.filter((b) => b.kind === 'error' && b.code === 'flow_persist_failed')).toHaveLength(1);
+      expect(sink.events.at(-1)?.type).toBe('done');
+    });
+  });
+
   it('pushes the signing secret out-of-band (SSE) and records a plaintext-free block', async () => {
     // Arrange: a flow that already has a connector webhook trigger node (wh1).
     // The LLM requests user input — this triggers onSuspendPersist (unconditional

@@ -110,6 +110,33 @@ export class McpServerToolsetService {
       let inputSchema: Record<string, unknown>;
       try {
         inputSchema = z.toJSONSchema(flowInterfaceInputsToZod(iface.inputs), { target: 'draft-7' });
+        // Q3 (FLOWIO-TYPES-FU): truthful optionality. This schema describes what a
+        // CALLER must supply, not the parsed (post-default) shape. zod's `required`
+        // (in EITHER io mode) reflects the parsed shape — a field with a default is
+        // always present after parsing (via .prefault(), see flowIoFieldToZod), so
+        // zod marks it required and omits the default, which is untruthful for a
+        // tool-input schema the caller may legitimately omit it from. `io: 'input'`
+        // does not fix this cleanly either: every STRING/NUMBER/BOOLEAN field is
+        // wrapped in `z.preprocess()` for coercion (flowIoFieldToZod), and zod
+        // treats a preprocess's `optin` as unconditionally "optional" — under
+        // `io: 'input'` that swallows truly-required fields too (verified: an
+        // all-preprocessed shape loses its ENTIRE `required` array). So: derive
+        // `required`/`default` directly from the flow interface's OWN
+        // required/default flags — the actual source of truth — rather than
+        // trusting either zod io mode. A field is required iff `required===true`
+        // AND it has no default (a default always makes omission safe, regardless
+        // of `required`, since `.prefault()` never fails on an absent value).
+        const properties = inputSchema.properties as Record<string, Record<string, unknown>> | undefined;
+        const requiredNames: string[] = [];
+        for (const f of iface.inputs) {
+          if (f.default !== undefined) {
+            if (properties?.[f.name]) properties[f.name].default = f.default;
+          } else if (f.required) {
+            requiredNames.push(f.name);
+          }
+        }
+        if (requiredNames.length > 0) inputSchema.required = requiredNames;
+        else delete inputSchema.required;
       } catch (err) {
         // Malformed stamped interface: advertise nothing rather than an untruthful
         // "anything" schema, and never 500 the whole toolset for one bad flow. Derived

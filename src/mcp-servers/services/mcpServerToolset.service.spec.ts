@@ -350,6 +350,79 @@ describe('McpServerToolsetService', () => {
     expect(tools[0].toolName).toBe('shared_name');
   });
 
+  // ---- truthful optionality (Q3, FLOWIO-TYPES-FU) -------------------------
+  //
+  // flowIoFieldToZod wraps a defaulted field in `.prefault()`, not `.optional()`
+  // — the field is always PRESENT in the parsed (output) shape because the
+  // default fills it in. `z.toJSONSchema` defaults to `io: 'output'`, which
+  // reflects that post-parse view and (wrongly, for a tool-input schema) marks
+  // the field `required`. The derived schema here describes what a CALLER must
+  // supply — the input side — so a defaulted field must be optional and its
+  // default value advertised for MCP clients / LLMs to see the real contract.
+
+  it('a defaulted field is excluded from `required` and its default value is advertised on the property', async () => {
+    const server = makeServer({ mcpServerId: 's-defaulted', mode: McpServerModeENUM.ALL_EXCEPT });
+    const flow = makeFlow({ flowId: 'flow-defaulted', name: 'Defaulted Flow', publishedVersionId: 'v-defaulted' });
+    wireFlowRead([flow]);
+    wireVersionRead([
+      makeVersion({
+        flowVersionId: 'v-defaulted',
+        flowId: flow.flowId,
+        flowInterface: {
+          inputs: [
+            { name: 'id', type: FlowIoTypeENUM.STRING, required: true },
+            { name: 'mode', type: FlowIoTypeENUM.STRING, required: false, default: 'auto' },
+          ],
+          outputs: [],
+          hash: 'h',
+          callable: true,
+        },
+      }),
+    ]);
+    mockAssignRead.find.mockResolvedValue([]);
+
+    const tools = await service.resolveToolset(server);
+
+    expect(tools).toHaveLength(1);
+    const { inputSchema } = tools[0];
+    expect(inputSchema.required).toEqual(['id']);
+    expect((inputSchema.properties as Record<string, unknown>).mode).toMatchObject({ type: 'string', default: 'auto' });
+    expect((inputSchema.properties as Record<string, unknown>).id).toMatchObject({ type: 'string' });
+  });
+
+  it('a truly-required field (no default) stays in `required` alongside a defaulted sibling', async () => {
+    const server = makeServer({ mcpServerId: 's-required-sibling', mode: McpServerModeENUM.ALL_EXCEPT });
+    const flow = makeFlow({ flowId: 'flow-required-sibling', name: 'Required Sibling Flow', publishedVersionId: 'v-rs' });
+    wireFlowRead([flow]);
+    wireVersionRead([
+      makeVersion({
+        flowVersionId: 'v-rs',
+        flowId: flow.flowId,
+        flowInterface: {
+          inputs: [
+            { name: 'accountId', type: FlowIoTypeENUM.STRING, required: true },
+            { name: 'limit', type: FlowIoTypeENUM.NUMBER, required: false, default: 10 },
+            { name: 'note', type: FlowIoTypeENUM.STRING, required: false },
+          ],
+          outputs: [],
+          hash: 'h',
+          callable: true,
+        },
+      }),
+    ]);
+    mockAssignRead.find.mockResolvedValue([]);
+
+    const tools = await service.resolveToolset(server);
+
+    const { inputSchema } = tools[0];
+    // Only the truly-required field is in `required`; the defaulted field is
+    // optional WITH its default advertised, and the plain-optional (no
+    // default) field is optional with no `default` key.
+    expect(inputSchema.required).toEqual(['accountId']);
+    expect((inputSchema.properties as Record<string, unknown>).limit).toMatchObject({ type: 'number', default: 10 });
+    expect((inputSchema.properties as Record<string, unknown>).note).not.toHaveProperty('default');
+  });
+
   it('two flows that both derive to the same reserved name get distinct sequential suffixes, ordered by flowId', async () => {
     const server = makeServer({ mcpServerId: 's-reserved-multi', mode: McpServerModeENUM.ALL_EXCEPT });
     const flowA = makeFlow({ flowId: 'flow-a1', name: 'KF List Runs', publishedVersionId: 'v-a1' });

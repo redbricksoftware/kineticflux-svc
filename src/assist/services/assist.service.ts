@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull, MoreThanOrEqual, Repository } from 'typeorm';
 import { z } from 'zod';
@@ -120,6 +120,41 @@ export function describeFlowPersistError(e: unknown): string {
     return `I couldn't save the flow — it isn't valid yet: ${summary}${more}.${typeHint} Your in-progress changes are kept; ask me to fix them or adjust on the canvas.`;
   }
   return "I couldn't save the flow just now (a transient error). Your latest changes may not have persisted — try again in a moment.";
+}
+
+/**
+ * True when `e` is specifically the flow-graph validator's 422 (the model's own
+ * graph is invalid — a missing field, bad type, dangling edge, etc.) as opposed
+ * to a transient/infra failure (DB error, lock conflict, size limit). Scopes the
+ * Q4 (FLOWIO-TYPES-FU) in-band repair-note behavior to failures the MODEL can
+ * actually fix by calling more tools — everything else keeps today's non-fatal
+ * error-block behavior via persistFlowSafely / persistEndOfTurnWithRepair's
+ * fallback branch.
+ */
+function isFlowValidation422(e: unknown): boolean {
+  return e instanceof UnprocessableEntityException;
+}
+
+/**
+ * Build the transient (never persisted, never shown to the user) note fed to
+ * the model when its own end-of-turn flow save fails validation. Mirrors F5's
+ * SETTLE_NUDGE_TEXT shape — a "System note:" prefix the model recognizes as
+ * steering, not a real user turn — and reuses describeFlowPersistError's
+ * error-code summarization so the codes/componentIds surfaced to the model
+ * never drift from what a user would eventually see if the repair fails.
+ */
+function buildFlowSaveRepairNote(e: unknown): string {
+  const errors = (e as { response?: { errors?: Array<{ code?: string; componentId?: string }> } })?.response?.errors;
+  if (Array.isArray(errors) && errors.length > 0) {
+    const summary = errors
+      .slice(0, 3)
+      .map((er) => (er.componentId ? `${er.code ?? 'error'} (${er.componentId})` : (er.code ?? 'error')))
+      .join(', ');
+    const more = errors.length > 3 ? ` (+${errors.length - 3} more)` : '';
+    const typeHint = errors.some((er) => er.code === 'FLOW_INTERFACE_INVALID_FIELD_TYPE') ? ` Legal types: ${FLOW_IO_TYPE_VOCABULARY_HINT}.` : '';
+    return `System note: your last change left the flow invalid, so it was NOT saved yet: ${summary}${more}.${typeHint} Fix this now (e.g. via set_field_value / add_edge / adjust the declared interface), then finish your turn as normal — the flow saves automatically once it is valid. Do not mention this note to the user.`;
+  }
+  return 'System note: your last change could not be saved (the flow failed validation). Review the flow and fix it, then finish your turn as normal. Do not mention this note to the user.';
 }
 
 const MAX_DISPATCH_LOOPS = 16; // safety cap on tool-call back-and-forth per turn (16 lets an autonomous fix loop run its full run-cap; the F0 cap + token budget remain the real bounds)
@@ -888,6 +923,14 @@ export class AssistService {
       let pendingMessages: LlmMessage[] = this.toNeutralMessages(allMsgs);
       // F5: one-shot per dispatch — set the first (and only) time the settle-nudge fires below.
       let settleNudgeUsed = false;
+      // Q4 (FLOWIO-TYPES-FU): one-shot per dispatch — set the first (and only) time
+      // the end-of-turn flow-save repair note fires below (mirrors settleNudgeUsed).
+      let flowSaveRepairUsed = false;
+      // Set once the natural-settle branch has attempted the end-of-turn persist
+      // (success, repair-note-and-retry, or a final non-422 failure) — the
+      // after-loop fallback below then skips a redundant second attempt. Stays
+      // false only when the loop instead exits via the MAX_DISPATCH_LOOPS cap.
+      let endOfTurnPersisted = false;
 
       // ─── Confirmation resume pre-step ───────────────────────────────────────
       // When this turn resumes a confirmation (formSubmission carrying
@@ -1056,6 +1099,23 @@ export class AssistService {
             pendingMessages = [...pendingMessages, { role: 'assistant', content: [{ kind: 'text', text: currentText }] }, { role: 'user', content: [{ kind: 'text', text: SETTLE_NUDGE_TEXT }] }];
             continue;
           }
+
+          // Q4 (FLOWIO-TYPES-FU): attempt the end-of-turn flow save HERE, at the
+          // natural settle point, so a model-fixable validation failure (422) can
+          // be surfaced in-band and retried within the SAME turn — mirroring F5's
+          // settle-nudge mechanism above. One repair chance per dispatch
+          // (flowSaveRepairUsed); the retry's outcome (saved, or still invalid)
+          // stands either way. The after-loop fallback below is skipped once this
+          // fires (endOfTurnPersisted) so a cap-exhaustion exit never double-persists.
+          if (onEndOfTurn) {
+            const repairNote = await this.persistEndOfTurnWithRepair(onEndOfTurn, blocks, sink, assistantMsg.id, flowSaveRepairUsed);
+            endOfTurnPersisted = true;
+            if (repairNote) {
+              flowSaveRepairUsed = true;
+              pendingMessages = [...pendingMessages, { role: 'assistant', content: [{ kind: 'text', text: currentText }] }, { role: 'user', content: [{ kind: 'text', text: repairNote }] }];
+              continue;
+            }
+          }
           break; // no more tool calls — final text reached
         }
 
@@ -1124,8 +1184,16 @@ export class AssistService {
       // undo snapshot). The ORG surface has no working graph, so it omits this.
       // Non-fatal: a failed end-of-turn persist must not skip the finalize below
       // (which would lose the whole assistant message from history) — surface it
-      // as an error block instead and still close the turn cleanly.
-      await this.persistFlowSafely(onEndOfTurn && (() => onEndOfTurn(blocks)), blocks, sink, assistantMsg.id);
+      // as an error block instead and still close the turn cleanly. Skipped when
+      // the natural-settle branch above already attempted it (endOfTurnPersisted)
+      // — this fallback only fires on a MAX_DISPATCH_LOOPS cap exit, which never
+      // reaches that branch. `repairAlreadyUsed` is forced `true` here regardless
+      // of `flowSaveRepairUsed`: there is no loop left to continue on a 422, so a
+      // repair note would otherwise be silently discarded instead of surfaced —
+      // this keeps a cap-exhaustion 422 on today's unchanged error-block path.
+      if (!endOfTurnPersisted) {
+        await this.persistEndOfTurnWithRepair(onEndOfTurn, blocks, sink, assistantMsg.id, true);
+      }
       await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
     } finally {
       // ASMISC-2-GAP2: free the pre-turn reservation now that the turn has
@@ -1170,6 +1238,52 @@ export class AssistService {
       this.logger.error(`persistFlowSafely: working-flow persist failed (non-fatal — turn continues): ${message}`, (e as Error)?.stack);
       blocks.push({ kind: 'error', code: 'flow_persist_failed', message });
       this.stream.emitError(sink, messageId, 'flow_persist_failed', message);
+    }
+  }
+
+  /**
+   * End-of-turn flow persist with ONE model-facing repair retry (Q4,
+   * FLOWIO-TYPES-FU). A 422 from the flow-graph validator is something the MODEL
+   * caused and can fix (missing field, bad type, dangling edge) — unlike a
+   * transient/infra failure, handing the user a static "flow_persist_failed"
+   * block just makes them relay the error back to the model manually, killing
+   * the model's chance to self-correct within the same turn. Instead: the FIRST
+   * 422 this turn (repairAlreadyUsed=false) is caught here and converted into an
+   * in-band "System note" (transient — mirrors F5's SETTLE_NUDGE_TEXT, never
+   * pushed to `blocks`) which the caller feeds back into pendingMessages and
+   * loops once more (runTurn's settle branch). Calls `onEndOfTurn` EXACTLY ONCE
+   * — never delegates to persistFlowSafely, which would re-invoke it.
+   *
+   * A SECOND failure this turn (repairAlreadyUsed=true) — or any NON-422 failure
+   * even on the first attempt — falls back to today's unchanged behavior: a
+   * user-visible `flow_persist_failed` error block, logged, turn still
+   * finalizes normally. Returns the repair note on a first-attempt 422, else
+   * undefined.
+   */
+  private async persistEndOfTurnWithRepair(
+    onEndOfTurn: ((finalBlocks: AssistMessageBlock[]) => Promise<void>) | undefined,
+    blocks: AssistMessageBlock[],
+    sink: SseSink,
+    messageId: string,
+    repairAlreadyUsed: boolean,
+  ): Promise<string | undefined> {
+    if (!onEndOfTurn) return undefined;
+    try {
+      await onEndOfTurn(blocks);
+      return undefined;
+    } catch (e) {
+      if (!repairAlreadyUsed && isFlowValidation422(e)) {
+        this.logger.log(`persistEndOfTurnWithRepair: end-of-turn flow save failed validation (422) — issuing an in-band repair note, turn continues: ${(e as Error)?.message}`);
+        return buildFlowSaveRepairNote(e);
+      }
+      // Non-422, OR a 422 with the one repair chance already spent: rethrow
+      // exactly as today's persistFlowSafely — non-fatal, user-visible error
+      // block, turn still finalizes.
+      const message = describeFlowPersistError(e);
+      this.logger.error(`persistEndOfTurnWithRepair: end-of-turn flow persist failed (non-fatal — turn continues): ${message}`, (e as Error)?.stack);
+      blocks.push({ kind: 'error', code: 'flow_persist_failed', message });
+      this.stream.emitError(sink, messageId, 'flow_persist_failed', message);
+      return undefined;
     }
   }
 
