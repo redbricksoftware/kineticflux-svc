@@ -157,10 +157,12 @@ const DOCUMENTED_SKIP: ReadonlySet<string> = new Set<string>([
 
   // MCP-server management + OAuth-provider subsystems — distinct features with
   // their own event streams; candidates for audit coverage but out of scope.
+  // EXCEPTION: `mcp_server.tool.invoked` IS audited (see the consumer handler) —
+  // it is the runtime, externally-reachable surface of a virtual MCP server, so
+  // its invocation trail belongs in the durable platform audit sink.
   'mcp_server.created',
   'mcp_server.updated',
   'mcp_server.deleted',
-  'mcp_server.tool.invoked',
   'mcp_server.flow.assigned',
   'mcp_server.flow.removed',
   'mcp_server.client.created',

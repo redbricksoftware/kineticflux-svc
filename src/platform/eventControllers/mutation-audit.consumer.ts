@@ -1029,6 +1029,53 @@ export class MutationAuditConsumer {
     });
   }
 
+  // ─── mcp_server.tool.invoked ─────────────────────────────────────────────────
+
+  /**
+   * Program D's VIRTUAL MCP SERVER dispatch path (`McpServerAuditService`),
+   * distinct from the `mcp.tool.invoked` handler above (that one belongs to the
+   * Assist `src/mcp/` feature). Every `tools/call` / `kf_get_run_result` emits
+   * exactly one of these from the dispatcher's `finally`, so this handler
+   * mirrors the whole invocation stream into the durable audit sink.
+   *
+   * Actor mapping: the payload is actor-KIND-flavored, not user-flavored —
+   * `actorId` is a user uuid when `actorKind === 'user'`, but an OAuth
+   * `client_<32hex>` id when it is 'client'. `actorUserId` is a uuid column, so
+   * a client id CANNOT be written there (the INSERT would fail and write()
+   * would swallow the row entirely); client invocations are stamped with the
+   * SYSTEM actor and the real client id is preserved in `metadata.actorId`.
+   * Normalizing the user case into `actorUserId` lets the shared actor() helper
+   * own the role precedence (including a role an emitter threads later).
+   *
+   * The payload type (`McpServerToolInvokedPayload`) carries no tool inputs and
+   * no flow outputs by construction, so mirroring it here cannot leak argument
+   * or result data.
+   */
+  @OnEvent('mcp_server.tool.invoked')
+  async onMcpServerToolInvoked(p: Record<string, unknown>): Promise<void> {
+    const actorKind = asStringOrNull(p['actorKind']);
+    const actorId = asStringOrNull(p['actorId']);
+    const isUserActor = actorKind === 'user' && actorId !== null;
+    const { actorUserId, actorRole } = this.actor(isUserActor ? { ...p, actorUserId: actorId } : p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'mcp_server.tool.invoked',
+      targetOrgId: asStringOrNull(p['organizationId']),
+      targetResourceType: 'mcp_server',
+      targetResourceId: asStringOrNull(p['mcpServerId']),
+      metadata: {
+        toolName: p['toolName'] ?? null,
+        outcome: p['outcome'] ?? null,
+        durationMs: p['durationMs'] ?? null,
+        flowRunId: p['flowRunId'] ?? null,
+        errorId: p['errorId'] ?? null,
+        actorKind: actorKind,
+        actorId: actorId,
+      },
+    });
+  }
+
   // ─── membership.grant_blocked (SVC-SEC-002 — blocked cross-org vault-role grant) ─
 
   /**

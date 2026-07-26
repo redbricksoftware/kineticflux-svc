@@ -13,6 +13,9 @@ const CONNECTOR_ID = 'ffffffff-ffff-ffff-ffff-ffffffffffff';
 const ACTOR_ID = '11111111-1111-1111-1111-111111111111';
 const ALERT_ID = '22222222-2222-2222-2222-222222222222';
 const QUOTE_ID = '33333333-3333-3333-3333-333333333333';
+const MCP_SERVER_ID = '44444444-4444-4444-4444-444444444444';
+// OAuth client ids are `client_<32hex>` strings, NOT uuids — see OAuthClient.clientId.
+const OAUTH_CLIENT_ID = 'client_0123456789abcdef0123456789abcdef';
 
 function build() {
   const save = jest.fn() as jest.Mock<Promise<void>, [Partial<PlatformAuditLog>]>;
@@ -651,6 +654,54 @@ describe('MutationAuditConsumer', () => {
       const { consumer, auditWrite } = build();
       await consumer.onMcpToolInvoked({ organizationId: ORG_A, toolName: 'list_flows', outcome: 'forbidden', durationMs: 1 });
       expect(saved(auditWrite).actorUserId).toBe(SYSTEM_USER);
+    });
+  });
+
+  // ─── mcp_server.tool.invoked (virtual MCP servers — distinct from mcp.* above) ─
+
+  describe('mcp_server.tool.invoked', () => {
+    it('maps a user actor onto actorUserId with server/tool attribution', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onMcpServerToolInvoked({
+        organizationId: ORG_A,
+        mcpServerId: MCP_SERVER_ID,
+        toolName: 'get_worker',
+        actorKind: 'user',
+        actorId: ACTOR_ID,
+        flowRunId: RUN_ID,
+        outcome: 'success',
+        durationMs: 120,
+      });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('mcp_server.tool.invoked');
+      expect(row.actorUserId).toBe(ACTOR_ID);
+      expect(row.targetOrgId).toBe(ORG_A);
+      expect(row.targetResourceType).toBe('mcp_server');
+      expect(row.targetResourceId).toBe(MCP_SERVER_ID);
+      expect(row.metadata).toMatchObject({ toolName: 'get_worker', outcome: 'success', durationMs: 120, flowRunId: RUN_ID, actorKind: 'user', actorId: ACTOR_ID });
+    });
+
+    it('stamps the SYSTEM actor for an OAuth-client actor (client ids are not uuids) and keeps the client id in metadata', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onMcpServerToolInvoked({
+        organizationId: ORG_A,
+        mcpServerId: MCP_SERVER_ID,
+        toolName: 'get_worker',
+        actorKind: 'client',
+        actorId: OAUTH_CLIENT_ID,
+        outcome: 'failed',
+        durationMs: 7,
+        errorId: 'err-1',
+      });
+      const row = saved(auditWrite);
+      expect(row.actorUserId).toBe(SYSTEM_USER);
+      expect(row.metadata).toMatchObject({ actorKind: 'client', actorId: OAUTH_CLIENT_ID, outcome: 'failed', errorId: 'err-1' });
+    });
+
+    it('swallows DB errors without throwing', async () => {
+      const { consumer, auditWrite } = build();
+      auditWrite.save.mockRejectedValueOnce(new Error('db down'));
+      await expect(consumer.onMcpServerToolInvoked({ organizationId: ORG_A, mcpServerId: MCP_SERVER_ID, toolName: 'get_worker', actorKind: 'user', actorId: ACTOR_ID, outcome: 'success', durationMs: 1 })).resolves.toBeUndefined();
     });
   });
 
