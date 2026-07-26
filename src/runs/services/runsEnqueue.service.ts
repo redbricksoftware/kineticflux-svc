@@ -12,8 +12,8 @@ import { ArtifactValidationService } from '../../artifacts/services/artifact-val
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { PayloadOffloadService } from '../../payloadOffload/services/payloadOffload.service.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
-import { flowInterfaceInputsToZod } from '@kineticflux/shared-dto/utils/flowIoToZod';
 import { findFlowInputTriggerVertexId } from '../../flows/services/flowInterface.util.js';
+import { deriveFlowInputSchema } from '../../flows/services/flowInterfaceSchema.util.js';
 
 const MANIFEST_BY_ID: ReadonlyMap<string, ComponentManifestDTO> = new Map(ALL_MANIFESTS.map((m) => [m.componentId, m] as const));
 
@@ -355,16 +355,18 @@ export class RunsEnqueueService {
       }
     }
     if (firedFlowInputTrigger && version.flowInterface?.callable) {
-      let schema;
-      try {
-        schema = flowInterfaceInputsToZod(version.flowInterface.inputs);
-      } catch {
+      // One derivability predicate across every consumer of a stamped
+      // interface (FLOWIO-TYPES-FU b) — see deriveFlowInputSchema's doc for why
+      // "derivable" must mean the same thing here as it does to MCP eligibility.
+      const derived = deriveFlowInputSchema(version.flowInterface);
+      if (!derived.ok) {
         throw new UnprocessableEntityException({
           code: 'FLOW_INTERFACE_SCHEMA_ERROR',
           message: 'Flow interface is malformed and cannot validate inputs',
+          detail: derived.detail,
         });
       }
-      const parsed = schema.safeParse(effectiveInputs);
+      const parsed = derived.zod.safeParse(effectiveInputs);
       if (!parsed.success) {
         throw new UnprocessableEntityException({
           code: 'FLOW_INPUT_VALIDATION_FAILED',
@@ -843,12 +845,12 @@ export class RunsEnqueueService {
     // If the flow declares a typed I/O contract, verify that a schedule-triggered
     // run (which carries no caller-supplied inputs) can satisfy it with defaults only.
     if (version.flowInterface?.callable) {
-      try {
-        const schema = flowInterfaceInputsToZod(version.flowInterface.inputs);
-        if (!schema.safeParse({}).success) return { fire: false, reason: 'INTERFACE_REQUIRES_INPUTS' };
-      } catch {
-        return { fire: false, reason: 'FLOW_INTERFACE_SCHEMA_ERROR' };
-      }
+      // Same derivability predicate the MCP eligibility/toolset paths use, so a
+      // flow that went dark because its stamped interface no longer derives
+      // reports the one reason everywhere (FLOWIO-TYPES-FU b/f).
+      const derived = deriveFlowInputSchema(version.flowInterface);
+      if (!derived.ok) return { fire: false, reason: 'FLOW_INTERFACE_SCHEMA_ERROR' };
+      if (!derived.zod.safeParse({}).success) return { fire: false, reason: 'INTERFACE_REQUIRES_INPUTS' };
     }
 
     // Budget gate: only enforce for flows that actually incur LLM/AI cost.

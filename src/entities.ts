@@ -68,6 +68,7 @@ import { ConversationMessage } from '@kineticflux/shared-dto/conversations/conve
 import { Notification } from '@kineticflux/shared-dto/notification/notification.entity';
 import { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
 import { McpServerFlow } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.entity';
+import { McpServerToolName } from '@kineticflux/shared-dto/mcp-server/mcpServerToolName.entity';
 import { OAuthClient } from '@kineticflux/shared-dto/oauth/oauthClient.entity';
 import { OAuthPendingAuthorization } from '@kineticflux/shared-dto/oauth/oauthPendingAuthorization.entity';
 import { OAuthAuthorizationCode } from '@kineticflux/shared-dto/oauth/oauthAuthorizationCode.entity';
@@ -114,6 +115,7 @@ export const ENTITIES = [
   ImpersonationSession,
   McpServer,
   McpServerFlow,
+  McpServerToolName,
   Notification,
   OAuthAuthorizationCode,
   OAuthClient,

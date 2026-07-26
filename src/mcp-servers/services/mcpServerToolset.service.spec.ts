@@ -2,6 +2,7 @@ import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
 import { McpServerFlow } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.entity';
+import { McpServerToolName } from '@kineticflux/shared-dto/mcp-server/mcpServerToolName.entity';
 import { McpServerModeENUM } from '@kineticflux/shared-dto/enums/mcpServer.enum';
 import { McpServerFlowKindENUM } from '@kineticflux/shared-dto/enums/mcpServerFlow.enum';
 import { Flow } from '@kineticflux/shared-dto/runs/flow.entity';
@@ -59,19 +60,53 @@ function makeAssignment(overrides: Partial<McpServerFlow> = {}): McpServerFlow {
 
 // --- test suite ---------------------------------------------------------
 
+function makeReservation(overrides: Partial<McpServerToolName> = {}): McpServerToolName {
+  return {
+    mcpServerToolNameId: 'reservation-default',
+    mcpServerId: 'server-default',
+    flowId: 'flow-default',
+    toolName: 'reserved_default',
+    ...overrides,
+  } as McpServerToolName;
+}
+
 describe('McpServerToolsetService', () => {
   const mockAssignRead = { find: jest.fn() };
   const mockFlowRead = { find: jest.fn() };
   const mockVersionRead = { find: jest.fn() };
+  const mockToolNameRead = { find: jest.fn() };
+  // `persistReservations` builds an insert().values().orIgnore().execute() chain.
+  const insertExecute = jest.fn();
+  interface ReservationRow {
+    mcpServerId: string;
+    flowId: string;
+    toolName: string;
+  }
+  const insertValues = jest.fn<{ orIgnore: () => { execute: () => Promise<unknown> } }, [ReservationRow[]]>();
+  const mockToolNameWrite = { createQueryBuilder: jest.fn() };
+
+  /** The rows `resolveToolset` froze as reservations on the last call. */
+  function reservedRows(): ReservationRow[] {
+    const last = insertValues.mock.calls.at(-1);
+    return last ? last[0] : [];
+  }
 
   let service: McpServerToolsetService;
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    insertExecute.mockResolvedValue({ raw: [] });
+    insertValues.mockReturnValue({ orIgnore: () => ({ execute: insertExecute }) });
+    mockToolNameWrite.createQueryBuilder.mockReturnValue({ insert: () => ({ into: () => ({ values: insertValues }) }) });
+    // Default: no pairing has a frozen name yet. Tests that exercise stickiness
+    // override this with explicit reservation rows.
+    mockToolNameRead.find.mockResolvedValue([]);
     const module = await Test.createTestingModule({
       providers: [
         McpServerToolsetService,
         { provide: getRepositoryToken(McpServerFlow, 'read'), useValue: mockAssignRead },
+        { provide: getRepositoryToken(McpServerToolName, 'read'), useValue: mockToolNameRead },
+        { provide: getRepositoryToken(McpServerToolName), useValue: mockToolNameWrite },
         { provide: getRepositoryToken(Flow, 'read'), useValue: mockFlowRead },
         { provide: getRepositoryToken(FlowVersion, 'read'), useValue: mockVersionRead },
       ],
@@ -217,11 +252,11 @@ describe('McpServerToolsetService', () => {
     expect(tools[0].description).toBe('Overridden description');
   });
 
-  it('an explicit override that collides with an already-assigned default name gets suffixed', async () => {
+  it("a PERSISTED override outranks another flow's freshly-derived slug, which is suffixed instead", async () => {
     const server = makeServer({ mcpServerId: 's-override-collision', mode: McpServerModeENUM.ALL_EXCEPT });
-    // flow-x1 sorts first and has no override, so it claims the default slug 'zeta'.
+    // flow-x1 sorts first and has no override; its default slug would be 'zeta'.
     const flowDefault = makeFlow({ flowId: 'flow-x1', name: 'Zeta', publishedVersionId: 'v-x1' });
-    // flow-x2 sorts second and carries an explicit override that collides with flow-x1's default.
+    // flow-x2 sorts second and carries an explicit override that collides with it.
     const flowOverride = makeFlow({ flowId: 'flow-x2', name: 'Totally Different Name', publishedVersionId: 'v-x2' });
     wireFlowRead([flowDefault, flowOverride]);
     wireVersionRead([makeVersion({ flowVersionId: 'v-x1', flowId: flowDefault.flowId }), makeVersion({ flowVersionId: 'v-x2', flowId: flowOverride.flowId })]);
@@ -229,8 +264,13 @@ describe('McpServerToolsetService', () => {
 
     const tools = await service.resolveToolset(server);
 
-    expect(tools.find((t) => t.flowId === flowDefault.flowId)?.toolName).toBe('zeta');
-    expect(tools.find((t) => t.flowId === flowOverride.flowId)?.toolName).toBe('zeta_2');
+    // Name stability (FLOWIO-TYPES-FU c) inverted the old positional outcome, and
+    // deliberately: a PERSISTED name — override or reservation — is one a client may
+    // already have saved, so it claims before any name derived on the fly. assignFlow
+    // still refuses a NEW override that collides with an existing tool name, so the
+    // only way to reach this state is an override that predates the other flow.
+    expect(tools.find((t) => t.flowId === flowOverride.flowId)?.toolName).toBe('zeta');
+    expect(tools.find((t) => t.flowId === flowDefault.flowId)?.toolName).toBe('zeta_2');
   });
 
   // ---- reserved companion tool names (finding #5) --------------------------
@@ -313,14 +353,26 @@ describe('McpServerToolsetService', () => {
     ]);
     mockAssignRead.find.mockResolvedValue([]);
 
-    const loggerWarnSpy = jest.spyOn(service['logger'] as { warn: (msg: string) => void }, 'warn').mockImplementation(() => undefined);
+    const loggerWarnSpy = jest.spyOn(service['logger'] as { warn: (msg: string, meta?: unknown) => void }, 'warn').mockImplementation(() => undefined);
 
     const tools = await service.resolveToolset(server);
 
     expect(tools).toHaveLength(1);
     expect(tools[0].flowId).toBe(healthyFlow.flowId);
     expect(tools.find((t) => t.flowId === brokenFlow.flowId)).toBeUndefined();
-    expect(loggerWarnSpy).toHaveBeenCalledWith(expect.stringContaining(brokenFlow.flowId));
+    // Structured meta, not a string-interpolated message (FLOWIO-TYPES-FU f):
+    // the org/flow/reason fields are what an alert queries on, and `detail` is
+    // what tells the admin which field to fix.
+    expect(loggerWarnSpy).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        organizationId: server.organizationId,
+        mcpServerId: server.mcpServerId,
+        flowId: brokenFlow.flowId,
+        reason: 'SCHEMA_UNDERIVABLE',
+        detail: expect.stringContaining('bogus') as unknown,
+      }),
+    );
 
     loggerWarnSpy.mockRestore();
   });
@@ -436,5 +488,128 @@ describe('McpServerToolsetService', () => {
 
     expect(tools.find((t) => t.flowId === flowA.flowId)?.toolName).toBe('kf_list_runs_2');
     expect(tools.find((t) => t.flowId === flowB.flowId)?.toolName).toBe('kf_list_runs_3');
+  });
+  // ---- sticky tool names (FLOWIO-TYPES-FU c) -------------------------------
+  //
+  // Suffixes used to be handed out positionally over whatever set happened to be
+  // eligible, so one flow entering or leaving could renumber the others out from
+  // under MCP clients that had saved their names. Every name a client can see is
+  // now frozen in mcp_server_tool_names on first assignment.
+
+  it('freezes each newly-assigned name as a reservation', async () => {
+    const server = makeServer({ mcpServerId: 's-freeze', mode: McpServerModeENUM.ALL_EXCEPT });
+    const flowA = makeFlow({ flowId: 'flow-aaa', name: 'Get Worker', publishedVersionId: 'v-a' });
+    const flowB = makeFlow({ flowId: 'flow-bbb', name: 'Get Worker', publishedVersionId: 'v-b' });
+    wireFlowRead([flowA, flowB]);
+    wireVersionRead([makeVersion({ flowVersionId: 'v-a', flowId: flowA.flowId }), makeVersion({ flowVersionId: 'v-b', flowId: flowB.flowId })]);
+    mockAssignRead.find.mockResolvedValue([]);
+
+    const tools = await service.resolveToolset(server);
+
+    expect(tools.map((t) => t.toolName)).toEqual(['get_worker', 'get_worker_2']);
+    expect(reservedRows()).toEqual([
+      { mcpServerId: server.mcpServerId, flowId: flowA.flowId, toolName: 'get_worker' },
+      { mcpServerId: server.mcpServerId, flowId: flowB.flowId, toolName: 'get_worker_2' },
+    ]);
+  });
+
+  it('a flow re-entering the toolset does NOT renumber the flows already in it', async () => {
+    // The regression this whole feature exists for. flow-aaa sorts FIRST, so under
+    // positional assignment its return would take the bare `get_worker` and shove
+    // flow-bbb — which clients have been calling as `get_worker` — to `get_worker_2`.
+    const server = makeServer({ mcpServerId: 's-reenter', mode: McpServerModeENUM.ALL_EXCEPT });
+    const returning = makeFlow({ flowId: 'flow-aaa', name: 'Get Worker', publishedVersionId: 'v-a' });
+    const incumbent = makeFlow({ flowId: 'flow-bbb', name: 'Get Worker', publishedVersionId: 'v-b' });
+    wireFlowRead([returning, incumbent]);
+    wireVersionRead([makeVersion({ flowVersionId: 'v-a', flowId: returning.flowId }), makeVersion({ flowVersionId: 'v-b', flowId: incumbent.flowId })]);
+    mockAssignRead.find.mockResolvedValue([]);
+    // The incumbent froze `get_worker` while the other flow was broken/unpublished.
+    mockToolNameRead.find.mockResolvedValue([makeReservation({ mcpServerId: server.mcpServerId, flowId: incumbent.flowId, toolName: 'get_worker' })]);
+
+    const tools = await service.resolveToolset(server);
+
+    expect(tools.find((t) => t.flowId === incumbent.flowId)?.toolName).toBe('get_worker');
+    expect(tools.find((t) => t.flowId === returning.flowId)?.toolName).toBe('get_worker_2');
+    // Only the returning flow needed a new reservation.
+    expect(reservedRows()).toEqual([{ mcpServerId: server.mcpServerId, flowId: returning.flowId, toolName: 'get_worker_2' }]);
+  });
+
+  it('a reservation held by a currently-INELIGIBLE flow still blocks its name', async () => {
+    // Releasing it would let the newcomer take `get_worker` and force the broken
+    // flow onto a different name when it is fixed — the same reshuffle, deferred.
+    const server = makeServer({ mcpServerId: 's-holds', mode: McpServerModeENUM.ALL_EXCEPT });
+    const broken = makeFlow({ flowId: 'flow-aaa', name: 'Get Worker', publishedVersionId: null });
+    const newcomer = makeFlow({ flowId: 'flow-bbb', name: 'Get Worker', publishedVersionId: 'v-b' });
+    wireFlowRead([broken, newcomer]);
+    wireVersionRead([makeVersion({ flowVersionId: 'v-b', flowId: newcomer.flowId })]);
+    mockAssignRead.find.mockResolvedValue([]);
+    mockToolNameRead.find.mockResolvedValue([makeReservation({ mcpServerId: server.mcpServerId, flowId: broken.flowId, toolName: 'get_worker' })]);
+
+    const tools = await service.resolveToolset(server);
+
+    expect(tools).toHaveLength(1);
+    expect(tools[0].toolName).toBe('get_worker_2');
+  });
+
+  it('reuses an existing reservation instead of writing it again', async () => {
+    const server = makeServer({ mcpServerId: 's-noop-write', mode: McpServerModeENUM.ALL_EXCEPT });
+    const flow = makeFlow({ flowId: 'flow-steady', name: 'Steady Flow', publishedVersionId: 'v-s' });
+    wireFlowRead([flow]);
+    wireVersionRead([makeVersion({ flowVersionId: 'v-s', flowId: flow.flowId })]);
+    mockAssignRead.find.mockResolvedValue([]);
+    mockToolNameRead.find.mockResolvedValue([makeReservation({ mcpServerId: server.mcpServerId, flowId: flow.flowId, toolName: 'steady_flow' })]);
+
+    const tools = await service.resolveToolset(server);
+
+    expect(tools[0].toolName).toBe('steady_flow');
+    expect(mockToolNameWrite.createQueryBuilder).not.toHaveBeenCalled();
+  });
+
+  it('a flow under an explicit override takes no reservation', async () => {
+    const server = makeServer({ mcpServerId: 's-override-noreserve', mode: McpServerModeENUM.ALL_EXCEPT });
+    const flow = makeFlow({ flowId: 'flow-ovr', name: 'Some Flow', publishedVersionId: 'v-o' });
+    wireFlowRead([flow]);
+    wireVersionRead([makeVersion({ flowVersionId: 'v-o', flowId: flow.flowId })]);
+    mockAssignRead.find.mockResolvedValue([makeAssignment({ mcpServerId: server.mcpServerId, flowId: flow.flowId, toolName: 'my_tool' })]);
+
+    const tools = await service.resolveToolset(server);
+
+    expect(tools[0].toolName).toBe('my_tool');
+    expect(mockToolNameWrite.createQueryBuilder).not.toHaveBeenCalled();
+  });
+
+  it('a failed reservation write still returns the toolset', async () => {
+    // Best-effort by design: this runs on tools/list and tools/call, and a write
+    // failure must not take the call down with it.
+    const server = makeServer({ mcpServerId: 's-write-fails', mode: McpServerModeENUM.ALL_EXCEPT });
+    const flow = makeFlow({ flowId: 'flow-wf', name: 'Write Fail Flow', publishedVersionId: 'v-wf' });
+    wireFlowRead([flow]);
+    wireVersionRead([makeVersion({ flowVersionId: 'v-wf', flowId: flow.flowId })]);
+    mockAssignRead.find.mockResolvedValue([]);
+    insertExecute.mockRejectedValue(new Error('deadlock detected'));
+    const warnSpy = jest.spyOn(service['logger'] as { warn: (msg: string, meta?: unknown) => void }, 'warn').mockImplementation(() => undefined);
+
+    const tools = await service.resolveToolset(server);
+
+    expect(tools.map((t) => t.toolName)).toEqual(['write_fail_flow']);
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('reservation failed'), expect.objectContaining({ mcpServerId: server.mcpServerId }));
+    warnSpy.mockRestore();
+  });
+
+  it('clamps a long derived name so the de-dup suffix still fits varchar(64)', async () => {
+    const server = makeServer({ mcpServerId: 's-long', mode: McpServerModeENUM.ALL_EXCEPT });
+    const longName = 'A'.repeat(80);
+    const flowA = makeFlow({ flowId: 'flow-l1', name: longName, publishedVersionId: 'v-l1' });
+    const flowB = makeFlow({ flowId: 'flow-l2', name: longName, publishedVersionId: 'v-l2' });
+    wireFlowRead([flowA, flowB]);
+    wireVersionRead([makeVersion({ flowVersionId: 'v-l1', flowId: flowA.flowId }), makeVersion({ flowVersionId: 'v-l2', flowId: flowB.flowId })]);
+    mockAssignRead.find.mockResolvedValue([]);
+
+    const tools = await service.resolveToolset(server);
+
+    expect(tools[0].toolName).toHaveLength(64);
+    expect(tools[1].toolName).toHaveLength(64);
+    expect(tools[1].toolName.endsWith('_2')).toBe(true);
+    expect(tools[0].toolName).not.toBe(tools[1].toolName);
   });
 });

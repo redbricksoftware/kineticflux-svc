@@ -1,16 +1,16 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
-import { z } from 'zod';
 import { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
 import { McpServerFlow } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.entity';
+import { McpServerToolName } from '@kineticflux/shared-dto/mcp-server/mcpServerToolName.entity';
 import { MCP_GET_RUN_RESULT_TOOL, MCP_LIST_FLOWS_TOOL, MCP_LIST_RUNS_TOOL } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.constants';
 import { McpServerModeENUM } from '@kineticflux/shared-dto/enums/mcpServer.enum';
 import { McpServerFlowKindENUM } from '@kineticflux/shared-dto/enums/mcpServerFlow.enum';
 import { Flow } from '@kineticflux/shared-dto/runs/flow.entity';
 import { FlowVersion } from '@kineticflux/shared-dto/runs/flowVersion.entity';
-import { flowInterfaceInputsToZod } from '@kineticflux/shared-dto/utils/flowIoToZod';
-import type { FlowInterfaceDTO } from '@kineticflux/shared-dto/runs/flowInterface.dto';
+import { evaluateFlowToolEligibility } from '../../flows/services/flowInterfaceSchema.util.js';
+import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 
 export interface ResolvedTool {
   toolName: string;
@@ -44,6 +44,18 @@ export function slugifyToolName(name: string): string {
  */
 export const RESERVED_TOOL_NAMES: ReadonlySet<string> = new Set([MCP_GET_RUN_RESULT_TOOL, MCP_LIST_FLOWS_TOOL, MCP_LIST_RUNS_TOOL]);
 
+/** `varchar(64)` on both `mcp_server_flows.toolName` and `mcp_server_tool_names.toolName`. */
+const MAX_TOOL_NAME_LEN = 64;
+
+/**
+ * Clamp a candidate name so `<base>_<n>` still fits the column. Truncating the
+ * BASE (not the suffix) keeps the disambiguating counter intact — the loop in
+ * `resolveToolset` relies on `_2`, `_3`, … actually differing.
+ */
+function clampToolName(base: string, suffix: string): string {
+  return `${base.slice(0, MAX_TOOL_NAME_LEN - suffix.length)}${suffix}`;
+}
+
 /**
  * Single source of truth for a virtual MCP server's advertised toolset.
  * Consumed by BOTH `tools/list` and `tools/call` (call resolves
@@ -55,12 +67,14 @@ export class McpServerToolsetService {
 
   constructor(
     @InjectRepository(McpServerFlow, 'read') private readonly assignRead: Repository<McpServerFlow>,
+    @InjectRepository(McpServerToolName, 'read') private readonly toolNameRead: Repository<McpServerToolName>,
+    @InjectRepository(McpServerToolName) private readonly toolNameWrite: Repository<McpServerToolName>,
     @InjectRepository(Flow, 'read') private readonly flowRead: Repository<Flow>,
     @InjectRepository(FlowVersion, 'read') private readonly versionRead: Repository<FlowVersion>,
   ) {}
 
   async resolveToolset(server: McpServer): Promise<ResolvedTool[]> {
-    const assignments = await this.assignRead.find({ where: { mcpServerId: server.mcpServerId } });
+    const [assignments, reservations] = await Promise.all([this.assignRead.find({ where: { mcpServerId: server.mcpServerId } }), this.toolNameRead.find({ where: { mcpServerId: server.mcpServerId } })]);
     const excludeIds = new Set(assignments.filter((a) => a.kind === McpServerFlowKindENUM.EXCLUDE).map((a) => a.flowId));
     const includeByFlow = new Map(assignments.filter((a) => a.kind === McpServerFlowKindENUM.INCLUDE).map((a) => [a.flowId, a]));
 
@@ -85,81 +99,141 @@ export class McpServerToolsetService {
     const versions = versionIds.length ? await this.versionRead.find({ where: { flowVersionId: In(versionIds) }, select: { flowVersionId: true, flowInterface: true } }) : [];
     const versionById = new Map(versions.map((v) => [v.flowVersionId, v]));
 
-    // filter to published + callable
-    const eligible: Array<{ flow: Flow; version: FlowVersion; iface: FlowInterfaceDTO; assignment?: McpServerFlow; publishedVersionId: string }> = [];
+    // Filter to exposable flows through the SHARED predicate — the same call
+    // `McpServerManagementService.evaluateEligibility`/`assertCallable` make,
+    // so `GET /:id/eligible-flows` can never report a flow eligible that is
+    // then missing from tools/list.
+    const eligible: Array<{ flow: Flow; assignment?: McpServerFlow; inputSchema: Record<string, unknown>; publishedVersionId: string }> = [];
     for (const flow of candidateFlows) {
-      const publishedVersionId = flow.publishedVersionId;
-      if (!publishedVersionId) continue;
-      const version = versionById.get(publishedVersionId);
-      const iface = version?.flowInterface;
-      if (!version || !iface || iface.callable !== true) continue;
       const assignment = includeByFlow.get(flow.flowId);
       if (server.mode === McpServerModeENUM.SELECTED && assignment && !assignment.enabled) continue;
-      eligible.push({ flow, version, iface, assignment, publishedVersionId });
-    }
 
-    // deterministic dedup by flowId asc
-    eligible.sort((a, b) => a.flow.flowId.localeCompare(b.flow.flowId));
-    // Pre-seed with the reserved companion names (finding #5) so a derived or
-    // overridden name that collides with one is treated exactly like any
-    // other collision — suffixed away, never allowed to shadow the companion
-    // handler.
-    const used = new Set<string>(RESERVED_TOOL_NAMES);
-    const tools: ResolvedTool[] = [];
-    for (const { flow, iface, assignment, publishedVersionId } of eligible) {
-      let inputSchema: Record<string, unknown>;
-      try {
-        inputSchema = z.toJSONSchema(flowInterfaceInputsToZod(iface.inputs), { target: 'draft-7' });
-        // Q3 (FLOWIO-TYPES-FU): truthful optionality. This schema describes what a
-        // CALLER must supply, not the parsed (post-default) shape. zod's `required`
-        // (in EITHER io mode) reflects the parsed shape — a field with a default is
-        // always present after parsing (via .prefault(), see flowIoFieldToZod), so
-        // zod marks it required and omits the default, which is untruthful for a
-        // tool-input schema the caller may legitimately omit it from. `io: 'input'`
-        // does not fix this cleanly either: every STRING/NUMBER/BOOLEAN field is
-        // wrapped in `z.preprocess()` for coercion (flowIoFieldToZod), and zod
-        // treats a preprocess's `optin` as unconditionally "optional" — under
-        // `io: 'input'` that swallows truly-required fields too (verified: an
-        // all-preprocessed shape loses its ENTIRE `required` array). So: derive
-        // `required`/`default` directly from the flow interface's OWN
-        // required/default flags — the actual source of truth — rather than
-        // trusting either zod io mode. A field is required iff `required===true`
-        // AND it has no default (a default always makes omission safe, regardless
-        // of `required`, since `.prefault()` never fails on an absent value).
-        const properties = inputSchema.properties as Record<string, Record<string, unknown>> | undefined;
-        const requiredNames: string[] = [];
-        for (const f of iface.inputs) {
-          if (f.default !== undefined) {
-            if (properties?.[f.name]) properties[f.name].default = f.default;
-          } else if (f.required) {
-            requiredNames.push(f.name);
-          }
+      const verdict = evaluateFlowToolEligibility(flow, versionById.get(flow.publishedVersionId ?? ''));
+      if (!verdict.eligible) {
+        // An unpublished/non-callable flow is an ordinary, expected miss — the
+        // admin sees it as such on the eligible-flows read. SCHEMA_UNDERIVABLE
+        // is not: the flow WAS exposable when it was authored and went dark on
+        // its own when the I/O vocabulary tightened under it, so it gets a
+        // counter and a WARN (FLOWIO-TYPES-FU f). Surfaced for platform admins
+        // by `GET /platform/flow-interface-health`.
+        if (verdict.reason === 'SCHEMA_UNDERIVABLE') {
+          KFMetrics.flowInterfaceUnderivable.add(1, { surface: 'mcp_toolset' });
+          this.logger.warn(`MCP tool omitted: flow interface schema not derivable`, {
+            organizationId: server.organizationId,
+            mcpServerId: server.mcpServerId,
+            flowId: flow.flowId,
+            reason: verdict.reason,
+            detail: verdict.detail,
+          });
         }
-        if (requiredNames.length > 0) inputSchema.required = requiredNames;
-        else delete inputSchema.required;
-      } catch (err) {
-        // Malformed stamped interface: advertise nothing rather than an untruthful
-        // "anything" schema, and never 500 the whole toolset for one bad flow. Derived
-        // BEFORE name assignment so a skipped tool never reserves its slug (a healthy
-        // flow that would otherwise collide keeps the unsuffixed name).
-        this.logger.warn(`Skipping MCP tool for flow ${flow.flowId}: interface schema derivation failed (${(err as Error).message})`);
         continue;
       }
-      let name = assignment?.toolName ?? slugifyToolName(flow.name);
-      if (used.has(name)) {
-        let n = 2;
-        while (used.has(`${name}_${n}`)) n++;
-        name = `${name}_${n}`;
-      }
-      used.add(name);
-      tools.push({
-        toolName: name,
+      eligible.push({ flow, assignment, inputSchema: verdict.inputSchema, publishedVersionId: verdict.publishedVersionId });
+    }
+
+    const { nameByFlow, unreserved } = this.assignToolNames(eligible, assignments, reservations);
+    if (unreserved.length) await this.persistReservations(server, unreserved);
+
+    // deterministic order by flowId asc (matches the assignment order above)
+    return eligible
+      .slice()
+      .sort((a, b) => a.flow.flowId.localeCompare(b.flow.flowId))
+      .map(({ flow, assignment, inputSchema, publishedVersionId }) => ({
+        toolName: nameByFlow.get(flow.flowId)!,
         description: assignment?.toolDescription ?? flow.description ?? flow.name,
         inputSchema,
         flowId: flow.flowId,
         publishedVersionId,
+      }));
+  }
+
+  /**
+   * Assign every eligible flow its tool name, PINNING any name the pairing
+   * already owns.
+   *
+   * The de-dup suffix used to be positional over the currently-eligible set,
+   * which made a flow's advertised name a function of the whole server's
+   * membership: fix and republish one long-broken flow and it re-enters,
+   * shifting `foo_2` onto a flow an MCP client had already saved as `foo`.
+   * Two persisted sources pin a name instead — the admin's explicit
+   * `mcp_server_flows.toolName` override, and the auto-assigned
+   * `mcp_server_tool_names.toolName` reservation. Only a pairing with neither
+   * draws a fresh name, and it then reserves it, so no name a client has ever
+   * seen moves because of another flow.
+   *
+   * Reservations held by flows that are NOT currently eligible still occupy
+   * their name. That is deliberate: releasing it would let a newcomer take it
+   * and force the original flow onto a different name when it recovers, which
+   * is precisely the reshuffle this exists to prevent.
+   */
+  private assignToolNames(eligible: ReadonlyArray<{ flow: Flow }>, assignments: readonly McpServerFlow[], reservations: readonly McpServerToolName[]): { nameByFlow: Map<string, string>; unreserved: Array<{ flowId: string; toolName: string }> } {
+    const pinned = new Map<string, string>();
+    const used = new Set<string>(RESERVED_TOOL_NAMES);
+
+    /** Take `desired` for this flow, suffixing if something already holds it. */
+    const claim = (flowId: string, desired: string): string => {
+      const already = pinned.get(flowId);
+      if (already) return already;
+      const base = desired.slice(0, MAX_TOOL_NAME_LEN);
+      let name = base;
+      if (used.has(name)) {
+        let n = 2;
+        while (used.has(clampToolName(base, `_${n}`))) n++;
+        name = clampToolName(base, `_${n}`);
+      }
+      used.add(name);
+      pinned.set(flowId, name);
+      return name;
+    };
+
+    // PERSISTED names claim before any freshly-derived slug does, so a new flow
+    // can never take a name another pairing already owns. Overrides go first:
+    // setting one deletes that pairing's reservation, so seeing both at once is
+    // a read-replica lag window, not a real conflict. Each loop walks
+    // flowId-sorted so the outcome is identical on every pod.
+    const byFlowId = <T extends { flowId: string }>(rows: readonly T[]): T[] => [...rows].sort((a, b) => a.flowId.localeCompare(b.flowId));
+    for (const row of byFlowId(assignments)) if (row.toolName) claim(row.flowId, row.toolName);
+    for (const row of byFlowId(reservations)) claim(row.flowId, row.toolName);
+
+    const nameByFlow = new Map<string, string>();
+    const unreserved: Array<{ flowId: string; toolName: string }> = [];
+    for (const { flow } of [...eligible].sort((a, b) => a.flow.flowId.localeCompare(b.flow.flowId))) {
+      const pin = pinned.get(flow.flowId);
+      nameByFlow.set(flow.flowId, pin ?? claim(flow.flowId, slugifyToolName(flow.name)));
+      if (!pin) unreserved.push({ flowId: flow.flowId, toolName: nameByFlow.get(flow.flowId)! });
+    }
+    return { nameByFlow, unreserved };
+  }
+
+  /**
+   * Freeze newly-assigned names. `ON CONFLICT DO NOTHING` covers both unique
+   * indexes, so a peer pod that raced us to the same pairing (or to the same
+   * name) simply wins — its row is equally valid and the loser converges on
+   * the next resolve.
+   *
+   * Best-effort by design: this runs on a read path (`tools/list` /
+   * `tools/call`) and a write failure must not fail the call. The names
+   * returned to THIS caller are still correct; they are merely not yet
+   * frozen, and the next resolve retries. The counter is the signal that a
+   * server's names are staying unstable.
+   */
+  private async persistReservations(server: McpServer, rows: ReadonlyArray<{ flowId: string; toolName: string }>): Promise<void> {
+    try {
+      await this.toolNameWrite
+        .createQueryBuilder()
+        .insert()
+        .into(McpServerToolName)
+        .values(rows.map((r) => ({ mcpServerId: server.mcpServerId, flowId: r.flowId, toolName: r.toolName })))
+        .orIgnore()
+        .execute();
+    } catch (err) {
+      KFMetrics.mcpToolNameReservationFailed.add(1);
+      this.logger.warn(`MCP tool-name reservation failed — names may reshuffle on a later build`, {
+        organizationId: server.organizationId,
+        mcpServerId: server.mcpServerId,
+        count: rows.length,
+        error: (err as Error).message,
       });
     }
-    return tools;
   }
 }

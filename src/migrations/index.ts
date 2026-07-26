@@ -65,6 +65,7 @@ import { AddFlowAutoDiagnoseColumns1780330000000 } from './1780330000000-AddFlow
 import { CreateFlowDiagnoses1780340000000 } from './1780340000000-CreateFlowDiagnoses.js';
 import { AddConsumedAtToOauthRefreshTokens1780350000000 } from './1780350000000-AddConsumedAtToOauthRefreshTokens.js';
 import { AddFlowRunVertexResultRecordCount1780450000000 } from './1780450000000-AddFlowRunVertexResultRecordCount.js';
+import { CreateMcpServerToolNames1780460000000 } from './1780460000000-CreateMcpServerToolNames.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -140,4 +141,5 @@ export const MIGRATIONS = [
   CreateFlowDiagnoses1780340000000,
   AddConsumedAtToOauthRefreshTokens1780350000000,
   AddFlowRunVertexResultRecordCount1780450000000,
+  CreateMcpServerToolNames1780460000000,
 ];

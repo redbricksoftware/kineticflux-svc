@@ -63,4 +63,22 @@ export const KFMetrics = {
     description: 'Unrecovered platform-funded auto-diagnosis spend, in micro-USD (integer; 1e-6 USD)',
     valueType: ValueType.INT,
   }),
+  // FLOWIO-TYPES-FU (f): a flow whose PUBLISHED interface was valid when it was
+  // saved but no longer derives to a schema — a field `type` that fell out of
+  // the I/O vocabulary, an ENUM with no values. Nothing re-validates rows at
+  // rest, so these flows go dark on their own: the scheduler stops firing them
+  // and their MCP tool disappears, each with only a log line. The `surface`
+  // attribute says which use site noticed (`schedule_poll` | `mcp_toolset`).
+  // Any sustained non-zero rate is a real outage for those flows — alert on it
+  // and reconcile against GET /platform/flow-interface-health, which lists them.
+  flowInterfaceUnderivable: meter.createCounter('kf.flow_interface.underivable_total', {
+    description: 'Uses of a published flow interface that could not be derived to a schema, by surface',
+  }),
+  // The tool-name reservation write is best-effort on a read path. A sustained
+  // non-zero rate means names are NOT being frozen, so the de-dup suffixes can
+  // still reshuffle under MCP clients — the exact failure reservations exist
+  // to prevent.
+  mcpToolNameReservationFailed: meter.createCounter('kf.mcp_tool_name.reservation_failed_total', {
+    description: 'Failed writes of an auto-assigned MCP tool-name reservation',
+  }),
 };

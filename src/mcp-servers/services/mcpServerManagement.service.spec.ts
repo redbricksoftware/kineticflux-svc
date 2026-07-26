@@ -5,6 +5,9 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { QueryFailedError } from 'typeorm';
 import { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
 import { McpServerFlow } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.entity';
+import { McpServerToolName } from '@kineticflux/shared-dto/mcp-server/mcpServerToolName.entity';
+import { MCP_FLOW_INELIGIBILITY_REASONS } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.constants';
+import { FlowIoTypeENUM } from '@kineticflux/shared-dto/enums/flowIo.enum';
 import { MCP_SERVER_SLUG_REGEX } from '@kineticflux/shared-dto/mcp-server/mcpServer.constants';
 import { McpServerModeENUM } from '@kineticflux/shared-dto/enums/mcpServer.enum';
 import { McpServerFlowKindENUM } from '@kineticflux/shared-dto/enums/mcpServerFlow.enum';
@@ -202,11 +205,13 @@ describe('McpServerManagementService', () => {
   let versionStore: FlowVersion[];
   let clientStore: OAuthClient[];
   let assignStore: Map<string, McpServerFlow>;
+  let toolNameStore: McpServerToolName[];
 
   // Exposed so the concurrency tests can make a single write throw the
   // unique-violation a racing transaction would have caused.
   let serverRepo: ReturnType<typeof makeArrayRepo<McpServer>>;
   let assignmentRepo: ReturnType<typeof makeAssignmentRepo>;
+  let toolNameRepo: ReturnType<typeof makeArrayRepo<McpServerToolName>>;
 
   let toolset: { resolveToolset: jest.Mock };
   let oauthClientService: { disableClient: jest.Mock; mintConfidentialClient: jest.Mock };
@@ -220,6 +225,7 @@ describe('McpServerManagementService', () => {
     versionStore = [];
     clientStore = [];
     assignStore = new Map();
+    toolNameStore = [];
 
     toolset = { resolveToolset: jest.fn().mockResolvedValue([]) };
     oauthClientService = {
@@ -237,6 +243,7 @@ describe('McpServerManagementService', () => {
     const flowRepo = makeArrayRepo(flowStore, 'flowId');
     const versionRepo = makeArrayRepo(versionStore, 'flowVersionId');
     const clientRepo = makeArrayRepo(clientStore, 'clientId');
+    toolNameRepo = makeArrayRepo(toolNameStore, 'mcpServerToolNameId');
 
     const moduleRef = await Test.createTestingModule({
       providers: [
@@ -245,6 +252,8 @@ describe('McpServerManagementService', () => {
         { provide: getRepositoryToken(McpServer, 'read'), useValue: serverRepo },
         { provide: getRepositoryToken(McpServerFlow), useValue: assignmentRepo },
         { provide: getRepositoryToken(McpServerFlow, 'read'), useValue: assignmentRepo },
+        { provide: getRepositoryToken(McpServerToolName), useValue: toolNameRepo },
+        { provide: getRepositoryToken(McpServerToolName, 'read'), useValue: toolNameRepo },
         { provide: getRepositoryToken(Flow, 'read'), useValue: flowRepo },
         { provide: getRepositoryToken(FlowVersion, 'read'), useValue: versionRepo },
         { provide: getRepositoryToken(OAuthClient, 'read'), useValue: clientRepo },
@@ -507,6 +516,42 @@ describe('McpServerManagementService', () => {
       await expect(call).rejects.toMatchObject({ response: expect.objectContaining({ code: 'NOT_PUBLISHED' }) as Record<string, unknown> });
     });
 
+    it('INCLUDE on a flow whose interface no longer derives -> 422 SCHEMA_UNDERIVABLE', async () => {
+      // Previously a 200: assertCallable stopped at published+callable, so the
+      // assignment was accepted and the tool then never appeared (FLOWIO-TYPES-FU b).
+      flowStore.push(makeFlow({ flowId: 'flow-1', publishedVersionId: 'version-1' }));
+      versionStore.push(
+        makeVersion({
+          flowVersionId: 'version-1',
+          flowInterface: { inputs: [{ name: 'bogus', type: 'banana' as unknown as FlowIoTypeENUM, required: true }], outputs: [], hash: 'h', callable: true },
+        }),
+      );
+      const call = service.assignFlow(ORG, 'server-1', 'flow-1', { kind: McpServerFlowKindENUM.INCLUDE }, USER);
+      await expect(call).rejects.toMatchObject({ response: expect.objectContaining({ code: 'SCHEMA_UNDERIVABLE' }) as Record<string, unknown> });
+    });
+
+    it('an override that another flow has RESERVED -> 409', async () => {
+      // resolveToolset only sees flows currently in the toolset; a reservation held
+      // by a temporarily-broken flow must block the name too, or that flow loses it
+      // the moment it recovers (FLOWIO-TYPES-FU c).
+      flowStore.push(makeFlow({ flowId: 'flow-1', publishedVersionId: 'version-1' }));
+      versionStore.push(makeVersion({ flowVersionId: 'version-1' }));
+      toolNameStore.push({ mcpServerToolNameId: 'r-1', mcpServerId: 'server-1', flowId: 'flow-other', toolName: 'taken_name' } as McpServerToolName);
+
+      const call = service.assignFlow(ORG, 'server-1', 'flow-1', { kind: McpServerFlowKindENUM.INCLUDE, toolName: 'taken_name' }, USER);
+      await expect(call).rejects.toMatchObject({ response: expect.objectContaining({ code: 'MCP_TOOL_NAME_CONFLICT' }) as Record<string, unknown> });
+    });
+
+    it("setting an explicit override drops that pairing's auto-assigned reservation", async () => {
+      flowStore.push(makeFlow({ flowId: 'flow-1', publishedVersionId: 'version-1' }));
+      versionStore.push(makeVersion({ flowVersionId: 'version-1' }));
+      toolNameStore.push({ mcpServerToolNameId: 'r-1', mcpServerId: 'server-1', flowId: 'flow-1', toolName: 'auto_name' } as McpServerToolName);
+
+      await service.assignFlow(ORG, 'server-1', 'flow-1', { kind: McpServerFlowKindENUM.INCLUDE, toolName: 'chosen_name' }, USER);
+
+      expect(toolNameRepo.delete).toHaveBeenCalledWith({ mcpServerId: 'server-1', flowId: 'flow-1' });
+    });
+
     it('INCLUDE on a published-but-non-callable flow -> 422 NOT_CALLABLE', async () => {
       flowStore.push(makeFlow({ flowId: 'flow-1', publishedVersionId: 'version-1' }));
       versionStore.push(makeVersion({ flowVersionId: 'version-1', flowInterface: { inputs: [], outputs: [], hash: 'h', callable: false } }));
@@ -698,13 +743,30 @@ describe('McpServerManagementService', () => {
       expect(row).not.toHaveProperty('reason');
     });
 
-    it('never emits a PRIVATE-flavored reason — only NOT_PUBLISHED | NOT_CALLABLE', async () => {
+    it('never emits a PRIVATE-flavored reason — only the shared vocabulary', async () => {
       flowStore.push(makeFlow({ flowId: 'flow-1', publishedVersionId: null }), makeFlow({ flowId: 'flow-2', publishedVersionId: 'version-2' }));
       versionStore.push(makeVersion({ flowVersionId: 'version-2', flowId: 'flow-2', flowInterface: { inputs: [], outputs: [], hash: 'h', callable: false } }));
       const rows = await service.eligibleFlows(ORG, 'server-1');
       for (const row of rows) {
-        if (row.reason !== undefined) expect(['NOT_PUBLISHED', 'NOT_CALLABLE']).toContain(row.reason);
+        if (row.reason !== undefined) expect(MCP_FLOW_INELIGIBILITY_REASONS).toContain(row.reason);
       }
+    });
+
+    // FLOWIO-TYPES-FU (b): eligibility and toolset inclusion answer the same
+    // question now. Before, a flow whose stamped interface no longer derived read
+    // back eligible here and then quietly failed to appear in tools/list.
+    it('annotates SCHEMA_UNDERIVABLE (with detail) for a callable flow whose interface no longer derives', async () => {
+      flowStore.push(makeFlow({ flowId: 'flow-1', publishedVersionId: 'version-1' }));
+      versionStore.push(
+        makeVersion({
+          flowVersionId: 'version-1',
+          // 'banana' is not a known flow I/O type or alias -> normalizeFlowIoType throws.
+          flowInterface: { inputs: [{ name: 'bogus', type: 'banana' as unknown as FlowIoTypeENUM, required: true }], outputs: [], hash: 'h', callable: true },
+        }),
+      );
+      const [row] = await service.eligibleFlows(ORG, 'server-1');
+      expect(row).toMatchObject({ flowId: 'flow-1', eligible: false, reason: 'SCHEMA_UNDERIVABLE' });
+      expect(row.reasonDetail).toContain('bogus');
     });
 
     it('includes the current assignment for a flow already attached to this server', async () => {

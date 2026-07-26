@@ -4,7 +4,9 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { In, QueryFailedError, Repository } from 'typeorm';
 import { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
 import { McpServerFlow } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.entity';
+import { McpServerToolName } from '@kineticflux/shared-dto/mcp-server/mcpServerToolName.entity';
 import { MCP_SERVER_RESERVED_SLUGS, MCP_SERVER_SLUG_REGEX } from '@kineticflux/shared-dto/mcp-server/mcpServer.constants';
+import type { McpFlowIneligibilityReason } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.constants';
 import type { CreateMcpServerDTO } from '@kineticflux/shared-dto/mcp-server/dto/createMcpServer.dto';
 import type { UpdateMcpServerDTO } from '@kineticflux/shared-dto/mcp-server/dto/updateMcpServer.dto';
 import type { UpsertMcpServerFlowDTO } from '@kineticflux/shared-dto/mcp-server/dto/upsertMcpServerFlow.dto';
@@ -15,6 +17,7 @@ import { McpServerFlowKindENUM } from '@kineticflux/shared-dto/enums/mcpServerFl
 import { Flow } from '@kineticflux/shared-dto/runs/flow.entity';
 import { FlowVersion } from '@kineticflux/shared-dto/runs/flowVersion.entity';
 import { OAuthClient } from '@kineticflux/shared-dto/oauth/oauthClient.entity';
+import { evaluateFlowToolEligibility, type FlowToolEligibility } from '../../flows/services/flowInterfaceSchema.util.js';
 import { canonicalServerUrl } from '../../oauth/oauth.config.js';
 import { OAuthClientService } from '../../oauth/services/oauthClient.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -40,6 +43,13 @@ const MIN_SLUG_LEN = 2;
 // org state; past that we ask the caller for an explicit slug instead of
 // hanging the event loop.
 const MAX_SUGGESTION_ATTEMPTS = 1000;
+
+/** One message per ineligibility reason — the 422 body and the eligible-flows read stay in step. */
+const ELIGIBILITY_MESSAGES: Record<McpFlowIneligibilityReason, string> = {
+  NOT_PUBLISHED: 'Flow has no published version and cannot be exposed as an MCP tool.',
+  NOT_CALLABLE: 'Flow interface is not callable (no FlowInputTrigger) and cannot be exposed as an MCP tool.',
+  SCHEMA_UNDERIVABLE: 'Flow interface declares inputs that cannot be turned into a tool schema. Fix the offending field on the FlowInputTrigger and republish.',
+};
 
 /**
  * Lowercases + transliterates a display name into a slug BODY that already
@@ -163,6 +173,8 @@ export class McpServerManagementService {
     @InjectRepository(McpServer, 'read') private readonly serverRead: Repository<McpServer>,
     @InjectRepository(McpServerFlow) private readonly assignWrite: Repository<McpServerFlow>,
     @InjectRepository(McpServerFlow, 'read') private readonly assignRead: Repository<McpServerFlow>,
+    @InjectRepository(McpServerToolName) private readonly toolNameWrite: Repository<McpServerToolName>,
+    @InjectRepository(McpServerToolName, 'read') private readonly toolNameRead: Repository<McpServerToolName>,
     @InjectRepository(Flow, 'read') private readonly flowRead: Repository<Flow>,
     @InjectRepository(FlowVersion, 'read') private readonly versionRead: Repository<FlowVersion>,
     @InjectRepository(OAuthClient, 'read') private readonly oauthClientRead: Repository<OAuthClient>,
@@ -458,6 +470,15 @@ export class McpServerManagementService {
       if (derivedConflict) {
         throw new ConflictException({ code: 'MCP_TOOL_NAME_CONFLICT', message: `toolName '${dto.toolName}' is already used by another flow's derived name on this server.` });
       }
+
+      // `resolved` only covers flows CURRENTLY in the toolset. A flow that is
+      // temporarily unpublished/broken still holds its auto-assigned
+      // reservation — that is the point of reservations — so handing its name
+      // to someone else here would break its stability the moment it recovers.
+      const reserved = await this.toolNameRead.findOne({ where: { mcpServerId, toolName: dto.toolName } });
+      if (reserved && reserved.flowId !== flowId) {
+        throw new ConflictException({ code: 'MCP_TOOL_NAME_CONFLICT', message: `toolName '${dto.toolName}' is reserved by another flow on this server.` });
+      }
     }
 
     const assignment: McpServerFlowAssignmentDTO = {
@@ -504,6 +525,14 @@ export class McpServerManagementService {
       throw err;
     }
 
+    // An explicit override supersedes any auto-assigned reservation for this
+    // pairing: the override IS the stable name now, and leaving the old
+    // reservation behind would hold its name hostage forever (reservations are
+    // honoured even while their flow is ineligible, by design). Dropping the
+    // override later lets the flow draw a fresh name — an explicit admin act
+    // on THAT flow, not the cross-flow reshuffle reservations exist to prevent.
+    if (assignment.toolName !== null) await this.toolNameWrite.delete({ mcpServerId, flowId });
+
     this.events.emit(MCP_SERVER_EVENTS.FLOW_ASSIGNED, {
       organizationId,
       mcpServerId,
@@ -528,10 +557,11 @@ export class McpServerManagementService {
 
   /**
    * `GET /:id/eligible-flows`. Every org flow, annotated with whether it CAN
-   * be exposed as an MCP tool — `reason` is ONLY `NOT_PUBLISHED` or
-   * `NOT_CALLABLE` (spec D §15 explicitly has no `PRIVATE_NEEDS_EXPLICIT`
-   * variant; a flow's `AccessTypeENUM` visibility is not a gate here) —
-   * plus the flow's current assignment on THIS server, if any.
+   * be exposed as an MCP tool — `reason` is drawn from
+   * `MCP_FLOW_INELIGIBILITY_REASONS` (spec D §15 explicitly has no
+   * `PRIVATE_NEEDS_EXPLICIT` variant; a flow's `AccessTypeENUM` visibility is
+   * not a gate here) — plus the flow's current assignment on THIS server, if
+   * any.
    */
   async eligibleFlows(organizationId: string, mcpServerId: string): Promise<EligibleFlowDTO[]> {
     await this.getOrgScopedOrThrow(organizationId, mcpServerId);
@@ -547,12 +577,16 @@ export class McpServerManagementService {
 
     return flows.map((flow) => {
       const assignment = assignmentByFlow.get(flow.flowId);
-      const { eligible, reason } = this.evaluateEligibility(flow, versionById);
+      const verdict = this.evaluateEligibility(flow, versionById);
+      const { eligible } = verdict;
+      const reason = verdict.eligible ? undefined : verdict.reason;
+      const reasonDetail = verdict.eligible ? undefined : verdict.detail;
       return {
         flowId: flow.flowId,
         flowName: flow.name,
         eligible,
         ...(reason ? { reason } : {}),
+        ...(reasonDetail ? { reasonDetail } : {}),
         ...(assignment ? { assignment: { kind: assignment.kind, toolName: assignment.toolName, toolDescription: assignment.toolDescription, enabled: assignment.enabled } } : {}),
       };
     });
@@ -634,24 +668,31 @@ export class McpServerManagementService {
 
   // ---- internals ----------------------------------------------------------
 
-  private evaluateEligibility(flow: Flow, versionById: Map<string, FlowVersion>): { eligible: boolean; reason?: 'NOT_PUBLISHED' | 'NOT_CALLABLE' } {
-    if (!flow.publishedVersionId) return { eligible: false, reason: 'NOT_PUBLISHED' };
-    const version = versionById.get(flow.publishedVersionId);
-    const iface = version?.flowInterface;
-    if (!version || !iface || iface.callable !== true) return { eligible: false, reason: 'NOT_CALLABLE' };
-    return { eligible: true };
+  /**
+   * Both eligibility surfaces delegate to `evaluateFlowToolEligibility`, the
+   * SAME predicate `McpServerToolsetService.resolveToolset` filters on. Before
+   * that was shared, these two answered "published + callable" while the
+   * builder additionally required a derivable input schema — so a flow with a
+   * stamped interface that no longer derives (a field `type` that fell out of
+   * the I/O vocabulary, an ENUM with no values) read back `eligible: true`,
+   * accepted an INCLUDE assignment with a 200, and then simply never appeared
+   * in `tools/list`. It is now an explicit `SCHEMA_UNDERIVABLE` verdict here
+   * and a 422 on assign.
+   */
+  private evaluateEligibility(flow: Flow, versionById: Map<string, FlowVersion>): FlowToolEligibility {
+    return evaluateFlowToolEligibility(flow, versionById.get(flow.publishedVersionId ?? ''));
   }
 
-  /** Throws the same 422s `evaluateEligibility` would report, for the assignFlow INCLUDE path. */
+  /** Throws the same reasons `evaluateEligibility` would report, for the assignFlow INCLUDE path. */
   private async assertCallable(flow: Flow): Promise<void> {
-    if (!flow.publishedVersionId) {
-      throw new UnprocessableEntityException({ code: 'NOT_PUBLISHED', message: 'Flow has no published version and cannot be exposed as an MCP tool.' });
-    }
-    const version = await this.versionRead.findOne({ where: { flowVersionId: flow.publishedVersionId }, select: { flowVersionId: true, flowInterface: true } });
-    const iface = version?.flowInterface;
-    if (!version || !iface || iface.callable !== true) {
-      throw new UnprocessableEntityException({ code: 'NOT_CALLABLE', message: 'Flow interface is not callable (no FlowInputTrigger) and cannot be exposed as an MCP tool.' });
-    }
+    const version = flow.publishedVersionId ? await this.versionRead.findOne({ where: { flowVersionId: flow.publishedVersionId }, select: { flowVersionId: true, flowInterface: true } }) : undefined;
+    const verdict = evaluateFlowToolEligibility(flow, version);
+    if (verdict.eligible) return;
+    throw new UnprocessableEntityException({
+      code: verdict.reason,
+      message: ELIGIBILITY_MESSAGES[verdict.reason],
+      ...(verdict.detail ? { detail: verdict.detail } : {}),
+    });
   }
 
   private async getOrgScopedOrThrow(organizationId: string, mcpServerId: string, repo: Repository<McpServer> = this.serverRead): Promise<McpServer> {

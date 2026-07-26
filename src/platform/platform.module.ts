@@ -2,7 +2,9 @@ import { MiddlewareConsumer, Module, NestModule, RequestMethod } from '@nestjs/c
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { Flow, FlowRun, FlowVersion, ImpersonationElevation, ImpersonationSession, Organization, PlatformAuditLog, PlatformEventLog, RoleMembership, User } from '@kineticflux/shared-dto';
+import { Flow, FlowRun, FlowVersion, ImpersonationElevation, ImpersonationSession, Organization, PlatformAuditLog, PlatformEventLog, RoleMembership, Trigger, User } from '@kineticflux/shared-dto';
+import { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
+import { McpServerFlow } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.entity';
 import { AuthModule } from '../auth/auth.module.js';
 import { ComponentDriftModule } from '../component-drift/component-drift.module.js';
 import { ComponentsModule } from '../components/components.module.js';
@@ -12,6 +14,7 @@ import { PlatformAuditLogController } from './controllers/platformAuditLog.contr
 import { PlatformDashboardController } from './controllers/platformDashboard.controller.js';
 import { PlatformDeletedFlowsController } from './controllers/platformDeletedFlows.controller.js';
 import { PlatformDriftController } from './controllers/platformDrift.controller.js';
+import { PlatformFlowInterfaceHealthController } from './controllers/platformFlowInterfaceHealth.controller.js';
 import { PlatformEventLogController } from './controllers/platformEventLog.controller.js';
 import { PlatformFlowRestoreController } from './controllers/platformFlowRestore.controller.js';
 import { PlatformOrgRunSettingsController } from './controllers/platformOrgRunSettings.controller.js';
@@ -27,6 +30,7 @@ import { AuditPlatformAccessInterceptor } from './interceptors/auditPlatformAcce
 import { PlatformAuditLogService } from './services/platformAuditLog.service.js';
 import { PlatformDashboardService } from './services/platformDashboard.service.js';
 import { PlatformDriftService } from './services/platformDrift.service.js';
+import { PlatformFlowInterfaceHealthService } from './services/platformFlowInterfaceHealth.service.js';
 import { PlatformEventLogService } from './services/platformEventLog.service.js';
 import { PlatformEventLogListener } from './services/platformEventLog.listener.js';
 import { PlatformEventLogStream } from './services/platformEventLogStream.js';
@@ -44,13 +48,19 @@ import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 
 const ENTITIES = [PlatformAuditLog, PlatformEventLog, RoleMembership, Flow, FlowVersion, FlowRun, Organization, ImpersonationSession, ImpersonationElevation, User];
 
+// Read-only additions for PlatformFlowInterfaceHealthService's impact columns
+// (is a schedule pointed at this flow, would an MCP server expose it). Kept out
+// of ENTITIES because nothing here ever writes them.
+const READ_ONLY_ENTITIES = [...ENTITIES, Trigger, McpServer, McpServerFlow];
+
 @Module({
-  imports: [AuthModule, ComponentDriftModule, ComponentsModule, ScheduleModule.forRoot(), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(ENTITIES, 'read')],
+  imports: [AuthModule, ComponentDriftModule, ComponentsModule, ScheduleModule.forRoot(), TypeOrmModule.forFeature(ENTITIES), TypeOrmModule.forFeature(READ_ONLY_ENTITIES, 'read')],
   providers: [
     PlatformAdminGuard,
     PlatformAuditLogService,
     PlatformDashboardService,
     PlatformDriftService,
+    PlatformFlowInterfaceHealthService,
     PlatformEventLogService,
     PlatformEventLogListener,
     PlatformEventLogStream,
@@ -79,6 +89,7 @@ const ENTITIES = [PlatformAuditLog, PlatformEventLog, RoleMembership, Flow, Flow
     PlatformDashboardController,
     PlatformDeletedFlowsController,
     PlatformDriftController,
+    PlatformFlowInterfaceHealthController,
     PlatformEventLogController,
     PlatformFlowRestoreController,
     PlatformFlowsController,

@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
 import { McpServerFlow } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.entity';
+import { McpServerToolName } from '@kineticflux/shared-dto/mcp-server/mcpServerToolName.entity';
 import { FlowRun } from '@kineticflux/shared-dto/runs/flowRun.entity';
 import { Flow } from '@kineticflux/shared-dto/runs/flow.entity';
 import { FlowVersion } from '@kineticflux/shared-dto/runs/flowVersion.entity';
@@ -59,7 +60,14 @@ import { PerActorMcpThrottlerGuard } from './guards/perActorMcp.throttler.guard.
  * delete-cascade path.
  */
 @Module({
-  imports: [TypeOrmModule.forFeature([McpServerFlow, McpServer]), TypeOrmModule.forFeature([McpServerFlow, McpServer, FlowRun, Flow, FlowVersion, OAuthClient], 'read'), AuthModule, OrganizationModule, RunsModule, OauthModule],
+  imports: [
+    TypeOrmModule.forFeature([McpServerFlow, McpServer, McpServerToolName]),
+    TypeOrmModule.forFeature([McpServerFlow, McpServer, McpServerToolName, FlowRun, Flow, FlowVersion, OAuthClient], 'read'),
+    AuthModule,
+    OrganizationModule,
+    RunsModule,
+    OauthModule,
+  ],
   providers: [
     McpServerToolsetService,
     RunTerminalWaiter,

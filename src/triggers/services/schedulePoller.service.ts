@@ -31,6 +31,7 @@ import type { ScheduleTriggerConfig } from '@kineticflux/shared-dto';
 import { RunsEnqueueService, type QueueDescriptor } from '../../runs/services/runsEnqueue.service.js';
 import { cronNext } from './scheduleCron.util.js';
 import { posIntEnv } from '../../shared/config/posIntEnv.js';
+import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 
 const CANDIDATE_LIMIT = posIntEnv(process.env.SCHEDULE_CANDIDATE_LIMIT, 200);
 const OVERLAP_LOOKBACK_MS = posIntEnv(process.env.SCHEDULE_OVERLAP_LOOKBACK_MS, 24 * 60 * 60 * 1000);
@@ -147,7 +148,25 @@ export class SchedulePollerService implements OnModuleInit, OnModuleDestroy {
       const tier = cfg.priorityTier ? (cfg.priorityTier as RunPriorityTierENUM) : undefined;
       const resolution = await this.enqueue.resolveScheduledKickoffInput(em, row.organizationId, row.flowId, row.triggerId, tier, dueAt, tz, row.vertexId);
       if (!resolution.fire) {
-        this.log.log(`schedule fire skipped: trigger=${row.triggerId} reason=${resolution.reason}`);
+        // FLOW_INTERFACE_SCHEMA_ERROR is not an ordinary skip. Every other
+        // reason describes a state somebody chose (disabled, unpublished, over
+        // budget, inputs required) and can see in the UI. This one means the
+        // flow's PUBLISHED interface was valid when it was saved and stopped
+        // deriving underneath it when the I/O vocabulary tightened — the
+        // schedule silently stops firing with nobody notified. Counter + WARN
+        // here, and the affected flows are listed at
+        // `GET /platform/flow-interface-health` (FLOWIO-TYPES-FU f).
+        if (resolution.reason === 'FLOW_INTERFACE_SCHEMA_ERROR') {
+          KFMetrics.flowInterfaceUnderivable.add(1, { surface: 'schedule_poll' });
+          this.log.warn(`schedule fire skipped: flow interface schema not derivable`, {
+            organizationId: row.organizationId,
+            flowId: row.flowId,
+            triggerId: row.triggerId,
+            reason: resolution.reason,
+          });
+        } else {
+          this.log.log(`schedule fire skipped: trigger=${row.triggerId} reason=${resolution.reason}`);
+        }
         return null;
       }
 

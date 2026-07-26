@@ -18,9 +18,9 @@ export class MissingOrgFilterError extends Error {
  * either require a per-table exemption or false-positive on legitimate global
  * reads.
  *
- * `mcp_server_flows` is intentionally NOT in this list either (MCP-server
- * review follow-up, 2026-07-26): the `McpServerFlow` entity has NO
- * `organizationId` column at all — it is join-scoped through
+ * `mcp_server_flows` and `mcp_server_tool_names` are intentionally NOT in this
+ * list either (MCP-server review follow-up, 2026-07-26): neither entity has an
+ * `organizationId` column at all — both are join-scoped through
  * `mcpServerId` → `mcp_servers.organizationId` (and `flowId` → `flows`), and
  * `McpServerManagementService` / `McpServerToolsetService` always load the
  * parent `McpServer` org-scoped FIRST, then query the children by
