@@ -129,11 +129,20 @@ export class ConnectorInstanceInternalService {
   }
 
   /**
-   * CONNSAVE-SSRF: egress-time SSRF gate. Save persists any shape-valid config;
+   * CONNSAVE-SSRF: resolution-time SSRF gate. Save persists any shape-valid config;
    * THIS is where host publicness is enforced — one dispatch per resolution arm,
    * covering all resolution callers (runner endpoint, agent runtime, trigger
    * poll/stream, loadOptions). Guard self-gates on isDeployedEnv() (D3 dev
    * carve-out) and throws 400 CONNECTOR_HOST_NOT_ALLOWED (D4, non-retryable).
+   *
+   * NOT egress-time, despite what this comment used to say (SVC-SEC-136). svc
+   * resolves and checks, then hands the runner a HOSTNAME; the runner resolves
+   * again and opens the socket. The check therefore happens strictly BEFORE
+   * egress, in a different process, and cannot close DNS rebinding on its own —
+   * that is the runner's dial-time pinning's job, which covers every transport
+   * except SFTP's data path and the mongodb credential probe. Full assessment and
+   * the recommended runner-local follow-up: the ACCEPTED RISK note at the top of
+   * credentialSsrfGuard.service.ts.
    * Signature takes the raw vendor so a future on-prem-agent carve-out can add
    * run-context here without touching call sites.
    *

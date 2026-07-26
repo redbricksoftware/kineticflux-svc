@@ -52,6 +52,47 @@ export function parseMongoConnectionHosts(connectionString: string): string[] {
     .filter((host): host is string => host !== null && host.length > 0);
 }
 
+/**
+ * ACCEPTED RISK — what this guard does and does NOT close (SVC-SEC-136).
+ *
+ * Every check in this service is a RESOLVE-AND-CHECK performed by svc. svc does
+ * not open the connection: it hands the credential envelope — carrying the
+ * HOSTNAME, never a pinned IP — to the runner, which resolves again and dials.
+ * Between svc's resolution and the runner's there is a window in which an
+ * attacker who controls the DNS for their own connector host can flip the answer
+ * to an internal address. This guard therefore CANNOT close DNS rebinding on its
+ * own, and earlier wording here that claimed it did ("DNS-resolving (closes the
+ * DNS-rebinding hole)") was wrong: that claim is true of `fetchPinned`, which svc
+ * uses for calls svc ITSELF makes, and was copied to a guard whose target is
+ * dialled by a different process.
+ *
+ * What this guard IS worth: it rejects the overwhelmingly common cases (a host
+ * that is statically private/loopback/metadata, or whose DNS simply resolves
+ * there) at save AND at every resolution, cheaply and with a clear user-facing
+ * error. CONNSAVE-SSRF T8 made private-IP hosts persist at save, so this re-runs
+ * per resolution rather than once.
+ *
+ * WHY THE RESIDUAL IS NARROW IN PRACTICE (verified against runner @ 7f02c344,
+ * the SHA svc pins): the runner independently pins at dial time for most
+ * transports, so rebinding is already closed there —
+ *   - all HTTP connectors via `connectorFetch` -> `resolveAndValidatePinnedTarget`
+ *     + `buildPinnedAgent` + `pinnedFetch` (re-validates on every redirect hop);
+ *   - kafka, mongodb, rabbitmq, redis-streams, ldap, and the mysql/mssql/postgres/
+ *     smtp credential-test paths via `resolveAndValidatePinnedHost`.
+ * The transports that still resolve-then-connect are SFTP's data path
+ * (`buildSftpConnectConfig` passes `host: creds.host` to ssh2) and mongodb's
+ * `_testCredentials` TCP probe. SFTP additionally requires a pinned SSH host-key
+ * fingerprint in production, so a rebound internal address fails the handshake
+ * unless an operator has set SFTP_ALLOW_UNPINNED_HOST_KEY=true.
+ *
+ * CORRECT FIX (runner-local, NOT the cross-repo envelope change it first looks
+ * like): route SFTP and the mongodb probe through the pinned-resolution helper
+ * the runner ALREADY owns. Pinning an IP into the envelope would change the
+ * svc<->runner contract for no added benefit, since the runner can resolve-and-pin
+ * in one step at the moment it dials — which is strictly better than trusting an
+ * IP svc resolved earlier. Tracked as the follow-up to this note; deliberately not
+ * done from svc, which cannot fix a socket it does not open.
+ */
 @Injectable()
 export class CredentialSsrfGuardService {
   /**
@@ -60,9 +101,10 @@ export class CredentialSsrfGuardService {
    * both code paths enforce the same gate.
    *
    * Uses `assertPublicUrlAsync` from `@kineticflux/shared-dto/network` —
-   * DNS-resolving (closes the DNS-rebinding hole), enforced in deployed envs
-   * (isDeployedEnv); dev/test relaxed (CONNSAVE-SSRF D3). Replaces the legacy
-   * prod-only inline blocklist (sec G6).
+   * DNS-resolving, enforced in deployed envs (isDeployedEnv); dev/test relaxed
+   * (CONNSAVE-SSRF D3). Replaces the legacy prod-only inline blocklist (sec G6).
+   * Does NOT close DNS rebinding by itself — see the class-level ACCEPTED RISK
+   * note above; SFTP is one of the two transports still unpinned runner-side.
    */
   async enforceSftpHostSsrfGuard(host: unknown): Promise<void> {
     // CONNSAVE-SSRF D3: SSRF enforcement is an egress-time control for DEPLOYED
@@ -91,9 +133,10 @@ export class CredentialSsrfGuardService {
    * SFTP, Redis, RabbitMQ, Postgres, MySQL, MSSQL.
    *
    * Uses `assertPublicUrlAsync` from `@kineticflux/shared-dto/network` —
-   * DNS-resolving (closes the DNS-rebinding hole), enforced in deployed envs
-   * (isDeployedEnv); dev/test relaxed (CONNSAVE-SSRF D3). Replaces the legacy
-   * prod-only `isBlockedSsrfHostname` (sec G6).
+   * DNS-resolving, enforced in deployed envs (isDeployedEnv); dev/test relaxed
+   * (CONNSAVE-SSRF D3). Replaces the legacy prod-only `isBlockedSsrfHostname`
+   * (sec G6). Does NOT close DNS rebinding by itself — the runner opens these
+   * sockets, not svc; see the class-level ACCEPTED RISK note above.
    *
    * `_vendorLabel` no longer reaches the user-facing message (it named the wrong
    * culprit — the credentials — for a blocked host). The parameter is retained,
@@ -280,8 +323,10 @@ export class CredentialSsrfGuardService {
         await this.enforceHostSsrfGuard(credsJson.site, 'Datadog');
         break;
       // freshdesk: tenant supplies a subdomain; runner builds https://${subdomain}.freshdesk.com.
-      // Validate the fully-qualified host so a DNS-rebinding attack on the constructed
-      // hostname is caught (same pattern as onelogin).
+      // Validate the FULLY-QUALIFIED host — guarding the bare subdomain would check a
+      // name nobody dials (same pattern as onelogin). This catches a subdomain whose DNS
+      // resolves to a private address; rebinding on this host is closed by the runner's
+      // own pinning in connectorFetch, not here (see the class-level ACCEPTED RISK note).
       case 'freshdesk':
         if (typeof credsJson.subdomain === 'string' && credsJson.subdomain) {
           await this.enforceHostSsrfGuard(`${credsJson.subdomain}.freshdesk.com`, 'Freshdesk');
@@ -382,9 +427,11 @@ export class CredentialSsrfGuardService {
         await this.enforceUrlSsrfGuard(credsJson.baseUrl, 'baseUrl', 'Ollama');
         break;
       // zendesk: tenant supplies a subdomain → https://${subdomain}.zendesk.com.
-      // The runner validates format but NOT DNS — a DNS-rebinding attack via a
-      // real zendesk subdomain pointing at a private IP is still possible without
-      // this guard. Guard the fully-qualified constructed host.
+      // The runner validates the subdomain's FORMAT but does not resolve it, so
+      // without this guard a real zendesk subdomain pointing at a private IP would
+      // reach egress unchecked. Guard the fully-qualified constructed host. (The
+      // rebinding variant is closed by the runner's connectorFetch pinning, not by
+      // this check — see the class-level ACCEPTED RISK note.)
       case 'zendesk':
         if (typeof credsJson.subdomain === 'string' && credsJson.subdomain) {
           await this.enforceHostSsrfGuard(`${credsJson.subdomain}.zendesk.com`, 'Zendesk');
