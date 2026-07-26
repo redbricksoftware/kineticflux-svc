@@ -5,6 +5,7 @@ import { IsNull, MoreThan, Repository } from 'typeorm';
 import { Queue } from 'bullmq';
 import { FlowRunVertexResult } from '@kineticflux/shared-dto';
 import { UsageRetryJobData } from '../processors/usage-retry.processor.js';
+import { usageIdempotencyKey } from '../../token-svc/usageIdempotencyKey.js';
 import { isRunEventsConsumerEnabled } from '../runEvents.constants.js';
 
 /**
@@ -66,6 +67,13 @@ export class UsageRetryReconciler implements OnApplicationBootstrap {
         cacheCreationTokens: true,
         cacheReadTokens: true,
         usageOccurredAt: true,
+        // The served billing identity. Omitting these from the SELECT is what
+        // made the leak below structural rather than a body-building slip — an
+        // unselected column is undefined on the hydrated row, so no downstream
+        // code could have carried it.
+        providerSource: true,
+        tierKey: true,
+        tierVersion: true,
       },
     });
 
@@ -98,7 +106,37 @@ export class UsageRetryReconciler implements OnApplicationBootstrap {
           outputTokens: String(row.outputTokens ?? 0),
           cacheWriteTokens: String(row.cacheCreationTokens ?? 0),
           cacheReadTokens: String(row.cacheReadTokens ?? 0),
-          idempotencyKey: `${row.flowRunId}:${row.vertexId}:${String(row.eventSeq)}`,
+          // ROULETTE-2B-FU(e) parity: token-svc waives Flux Credits only when
+          // the submission SAYS providerSource=BYO. Omitting the field earned
+          // token-svc's no-context default — billable, no waiver — so this boot
+          // scan re-billed an org running on its OWN API key for usage live
+          // ingress had correctly waived. A KF_TIER row leaked the mirror image:
+          // without tierKey/tierVersion it recorded zero credits instead of its
+          // tier charge. The cron retry path fixed this in b2a9845b; the boot
+          // scan is the third path and had been missed.
+          //
+          // A NULL column is NOT defaulted to BYO. On the live path a missing
+          // providerSource means "the runner did not route through the tier
+          // client", i.e. genuinely BYO; on a persisted row it means "we never
+          // stored it" (legacy row). Claiming a waiver we have no record of is a
+          // revenue leak, so an unknown row falls through to token-svc's
+          // billable default instead.
+          ...(row.providerSource ? { providerSource: row.providerSource } : {}),
+          // token-svc REQUIRES both alongside providerSource=KF_TIER and 400s if
+          // either is missing. That permanent error is the intended outcome —
+          // the processor traces it via insertRejection and parks the seq, so a
+          // half-populated KF_TIER row fails loud rather than silently charging
+          // zero credits.
+          ...(row.tierKey ? { tierKey: row.tierKey } : {}),
+          ...(row.tierVersion ? { tierVersion: row.tierVersion } : {}),
+          // ROULETTE-2B-FU(a): derived through the shared helper so this key is
+          // byte-identical to the one live ingress, the cron window and the
+          // age-out belt derive for the same record. The hand-rolled literal
+          // this replaces already produced the same string for record 0 (the
+          // only shape a single-eventSeq row can take), so replay identity for
+          // previously-parked rows is unchanged — but the grammar now lives in
+          // exactly one place.
+          idempotencyKey: usageIdempotencyKey(row.flowRunId, row.vertexId, String(row.eventSeq)),
           metadata: { flowRunId: row.flowRunId, vertexId: row.vertexId },
         };
         const jobData: UsageRetryJobData = {
