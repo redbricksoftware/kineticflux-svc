@@ -30,6 +30,15 @@
  * `isProductionLike` gates the opposite direction (controls that must be
  * ACTIVE in production/staging) and is unrelated to this SVC-SEC-009 fix — do
  * not change `isDeployedEnv()` to match its unset-default.
+ *
+ * SVC-SEC-133 UPDATE: that divergence was itself the bug — an unset/unrecognized
+ * NODE_ENV made this function strict while making `isProductionLike` permissive,
+ * so the auth/OAuth/CORS/trust-proxy/Swagger controls silently switched off. It
+ * is now unreachable in a booted svc: `assertRecognizedNodeEnv()` (main.ts, first
+ * assertion) refuses to boot on anything outside development/test/staging/
+ * production, so this function only ever sees a recognized value at runtime. The
+ * unset-default above is kept anyway — belt-and-braces, and this module is also
+ * imported directly by tests.
  */
 const DEV_RELAXED_NODE_ENVS = new Set(['development', 'test']);
 

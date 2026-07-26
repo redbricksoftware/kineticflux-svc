@@ -2,7 +2,7 @@
 // `node --import ./dist/instrument.js` (see package.json). Under native ESM the
 // old in-file `initTracing()` call would run after all imports are hoisted and
 // evaluated — too late to instrument the libraries main.ts pulls in.
-import { Logger, ValidationPipe } from '@nestjs/common';
+import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { KFLogger } from '@kineticflux/logger';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
@@ -26,6 +26,7 @@ import { mountOauth } from './oauth/express/mountOauth.js';
 import { isProductionLike } from '@kineticflux/shared-dto/env/isProductionLike';
 import { assertVaultProductionConfig, logVaultAuthMethod } from './secretRefs/services/vaultStartupAssertions.js';
 import { installProcessGuards } from './process-guards.js';
+import { assertRecognizedNodeEnv } from './shared/config/assertRecognizedNodeEnv.js';
 
 /**
  * Refuse to boot in production OR staging if REDIS_URL appears to be
@@ -41,21 +42,24 @@ function assertRedisNotPublic(redisUrl: string): void {
   }
 }
 
-// SVC-SEC-009 (Phase-1 W2.1 review): since isDeployedEnv()'s fail-safe fix, an
-// UNSET NODE_ENV now resolves as deployed/strict everywhere — including the
-// assertVaultProductionConfig/assertAuthProductionConfig/etc. FATALs called
-// immediately below, which run at module top level and can throw BEFORE
-// bootstrap() is ever invoked (bootstrap() is called at the bottom of this
-// file). Deliberately placed here rather than inside bootstrap(): a warn
-// planted inside bootstrap() would never fire in that exact scenario, leaving
-// the misleading "must be set in production" FATAL as the only signal an
-// operator sees for what is actually a missing/forgotten NODE_ENV, not a
-// missing secret. This one line runs first and names the real cause.
-if (process.env.NODE_ENV === undefined) {
-  new Logger('Bootstrap').warn(
-    'NODE_ENV is unset — treated as a DEPLOYED (production-like) environment (SVC-SEC-009 fail-safe default), which enables every production/staging startup assertion below. If this is local dev, set NODE_ENV=development (see .env / .env.example line 1).',
-  );
-}
+// SVC-SEC-133: NODE_ENV must be one of the four recognized values BEFORE any
+// other assertion runs — every one of them derives its posture from it.
+//
+// This REPLACES a warning that was actively misleading: it told the operator an
+// unset NODE_ENV "enables every production/staging startup assertion below",
+// which was true only for the isDeployedEnv()-gated Vault/SSRF controls and
+// FALSE for everything gated on isProductionLike() — auth, OAuth, CORS,
+// trust-proxy and Swagger all silently went the OTHER way and disabled
+// themselves (see assertRecognizedNodeEnv's doc comment for what that costs;
+// the headline is a committed-literal MCP OAuth signing secret).
+//
+// Placed at module top level, before the assertions below, for the same reason
+// the old warn was: these run during module evaluation and can throw before
+// bootstrap() is ever invoked, so a check inside bootstrap() would never fire.
+// `.env` is already applied by now — importing app.module.js above evaluates
+// ConfigModule.forRoot(), which assigns it into process.env synchronously — so
+// local dev (NODE_ENV=development on line 1 of .env) is unaffected.
+assertRecognizedNodeEnv();
 
 assertRedisNotPublic(process.env.REDIS_URL ?? 'redis://localhost:6379');
 if (process.env.HEALTH_REDIS_URL && process.env.HEALTH_REDIS_URL !== process.env.REDIS_URL) {
