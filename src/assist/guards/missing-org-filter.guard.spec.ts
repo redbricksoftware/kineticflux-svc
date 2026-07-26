@@ -167,6 +167,25 @@ describe('installMissingOrgFilterGuard', () => {
     await expect(qr.query('SELECT * FROM "assist_user_configs" WHERE "userId" = $1 AND "organizationId" = $2', ['u1', 'org-A'])).resolves.toEqual([]);
   });
 
+  // MCP-server review follow-up (2026-07-26): `mcp_server_flows` is join-scoped
+  // (no organizationId column — see the TENANT_SCOPED_TABLES doc), so the
+  // service's real child query must NOT trip the guard. This also pins the
+  // `\bflows\b` word boundary the `flows` entry relies on: underscores are word
+  // characters, so `flows` must not match inside `mcp_server_flows`.
+  it('does not throw for the join-scoped mcp_server_flows child query (and `flows` does not match inside it)', async () => {
+    const { ds } = makeFakeDataSource();
+    installMissingOrgFilterGuard(ds);
+    const qr = ds.createQueryRunner();
+    await expect(qr.query('SELECT * FROM "mcp_server_flows" WHERE "mcpServerId" = $1', ['server-1'])).resolves.toEqual([]);
+  });
+
+  it('still throws for a genuine unscoped `flows` query (the boundary above does not blunt the real check)', async () => {
+    const { ds } = makeFakeDataSource();
+    installMissingOrgFilterGuard(ds);
+    const qr = ds.createQueryRunner();
+    await expect(qr.query('SELECT * FROM "flows" WHERE "flowId" = $1', ['f1'])).rejects.toBeInstanceOf(MissingOrgFilterError);
+  });
+
   // svc-04-F4: document and test the known false-negative classes.
   // The guard is a best-effort safety net; these cases are known limitations.
   it('false-negative: an organizationId predicate in a subquery satisfies the guard even if the outer table is unscoped', async () => {

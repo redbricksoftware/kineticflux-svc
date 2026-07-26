@@ -17,6 +17,17 @@ export class MissingOrgFilterError extends Error {
  * have `organizationId IS NULL` and are queried that way; including it would
  * either require a per-table exemption or false-positive on legitimate global
  * reads.
+ *
+ * `mcp_server_flows` is intentionally NOT in this list either (MCP-server
+ * review follow-up, 2026-07-26): the `McpServerFlow` entity has NO
+ * `organizationId` column at all — it is join-scoped through
+ * `mcpServerId` → `mcp_servers.organizationId` (and `flowId` → `flows`), and
+ * `McpServerManagementService` / `McpServerToolsetService` always load the
+ * parent `McpServer` org-scoped FIRST, then query the children by
+ * `mcpServerId` alone. Listing it here would therefore throw on every
+ * legitimate child query rather than catch anything. Adding it would only make
+ * sense alongside a migration that denormalizes `organizationId` onto the
+ * table — a schema change, not a guard change.
  */
 export const TENANT_SCOPED_TABLES = [
   'alerts',
