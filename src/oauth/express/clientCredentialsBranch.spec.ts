@@ -174,4 +174,23 @@ describe('clientCredentialsBranch', () => {
     expect(sentinelHits).toBe(1);
     expect(clientService.authenticateConfidential).not.toHaveBeenCalled();
   });
+
+  // Same normalization defect class as SVC-SEC-132 (oauthThrottle): Express 5
+  // routes `/Token` and `/token/` to the `/token` handler, but an exact `req.path
+  // !== '/token'` compare falls through, so the SDK router — which REFUSES
+  // client_credentials — answers instead. A client that spells the path with a
+  // capital or a trailing slash silently loses the grant it is entitled to, and
+  // the attempt never reaches this branch's audit trail.
+  it.each(['/token/', '/Token', '/TOKEN/'])('acts on %s — Express routes it to /token, so the branch must too', async (path) => {
+    clientService.authenticateConfidential.mockResolvedValue(fakeClient);
+    serverLookup.findByIdInOrg.mockResolvedValue(fakeServer);
+
+    const basic = Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString('base64');
+    const res = await request(app).post(path).set('Authorization', `Basic ${basic}`).type('form').send({ grant_type: 'client_credentials' });
+
+    expect(res.status).toBe(200);
+    expect(body(res)).toHaveProperty('access_token');
+    // Did NOT fall through to the SDK router (which would refuse the grant).
+    expect(sentinelHits).toBe(0);
+  });
 });

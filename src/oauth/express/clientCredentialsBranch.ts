@@ -5,6 +5,7 @@ import type { OAuthTokenService } from '../services/oauthToken.service.js';
 import type { McpServerLookupService } from '../services/mcpServerLookup.service.js';
 import type { OauthAuditService } from '../services/oauthAudit.service.js';
 import { OAUTH_EVENTS } from '../events/oauth.events.js';
+import { normalizeOauthPath } from './normalizeOauthPath.js';
 
 /** RFC 6749 §5.2 error response for a failed/absent client authentication. */
 function respondInvalidClient(res: Response, description: string): void {
@@ -140,7 +141,12 @@ async function handleClientCredentials(req: Request, res: Response, clientServic
  */
 export function clientCredentialsBranch(clientService: OAuthClientService, tokenService: OAuthTokenService, serverLookup: McpServerLookupService, auditService: OauthAuditService): RequestHandler {
   return (req, res, next) => {
-    if (req.method !== 'POST' || req.path !== '/token') {
+    // Compare the NORMALIZED path (SVC-SEC-132's sibling): Express routes
+    // `/token/`, `/Token` and `/TOKEN/` to the same handler, so an exact compare
+    // would fall through to the SDK router — which explicitly REFUSES
+    // client_credentials — and the client would lose a grant it is entitled to
+    // with no record of the attempt in this branch's audit trail.
+    if (req.method !== 'POST' || normalizeOauthPath(req.path) !== '/token') {
       next();
       return;
     }
