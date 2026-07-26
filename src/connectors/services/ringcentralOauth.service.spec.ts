@@ -1,7 +1,7 @@
 import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { Connector, ConnectorInstance } from '@kineticflux/shared-dto';
 import { createHmac } from 'node:crypto';
-import { Repository } from 'typeorm';
+import { FindOneOptions, Repository } from 'typeorm';
 import type { Redis } from 'ioredis';
 import { RingcentralOauthService } from './ringcentralOauth.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -48,7 +48,7 @@ function build() {
     manager: {
       transaction: jest.fn((cb: (em: unknown) => Promise<unknown>) =>
         cb({
-          findOne: (_t: unknown, opts: unknown) => instanceWrite.findOne(opts),
+          findOne: (_t: unknown, opts: FindOneOptions<ConnectorInstance>) => instanceWrite.findOne(opts),
           create: (_t: unknown, obj: Partial<ConnectorInstance>) => instanceWrite.create(obj),
           save: (e: ConnectorInstance) => instanceWrite.save(e),
         }),
