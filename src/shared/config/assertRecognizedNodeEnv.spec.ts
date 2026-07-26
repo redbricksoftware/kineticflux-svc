@@ -58,24 +58,36 @@ describe('assertRecognizedNodeEnv (SVC-SEC-133)', () => {
   });
 
   /**
-   * The reason this assertion exists. `isProductionLike()` returns FALSE for an
-   * unset or unrecognized NODE_ENV, so every control gated on it silently
-   * no-ops: MCP_OAUTH_SIGNING_SECRET keeps the committed literal
-   * 'dev-mcp-oauth-secret' (forgeable HS256 MCP tokens), JWT_ACCESS_SECRET falls
-   * back to 'dev-access-secret', Swagger mounts unauthenticated, CORS defaults
-   * to localhost instead of FATAL, and the TRUST_PROXY fail-closed check is
-   * skipped. `isDeployedEnv()` meanwhile treats the SAME value as deployed. These
-   * tests pin that divergence as the motivation, and the assertion as what makes
-   * it unreachable in a booted svc.
+   * The reason this assertion exists. `isProductionLike()` USED TO return FALSE
+   * for an unset or unrecognized NODE_ENV, so every control gated on it silently
+   * no-op'd: MCP_OAUTH_SIGNING_SECRET kept the committed literal
+   * 'dev-mcp-oauth-secret' (forgeable HS256 MCP tokens), JWT_ACCESS_SECRET fell
+   * back to 'dev-access-secret', Swagger mounted unauthenticated, CORS defaulted
+   * to localhost instead of FATAL, and the TRUST_PROXY fail-closed check was
+   * skipped. `isDeployedEnv()` meanwhile treated the SAME value as deployed — a
+   * divergence this describe block originally pinned as the motivation for
+   * `assertRecognizedNodeEnv()`.
+   *
+   * PIN-REFRESH UPDATE (shared-dto R5, be8d14f, published as @kineticflux/shared-dto
+   * 0.0.263): `isProductionLike()` itself was inverted to the same fail-closed
+   * ALLOWLIST shape as `isDeployedEnv()` — see its doc comment in
+   * `node_modules/@kineticflux/shared-dto/dist/env/isProductionLike.js`. The two
+   * helpers now AGREE (both TRUE) for unset/unrecognized NODE_ENV, so the
+   * divergence itself no longer exists. `assertRecognizedNodeEnv()` remains the
+   * belt-and-braces boot-refusal regardless — it never called `isProductionLike()`
+   * (grep confirms) and refuses to boot on these values purely off its own
+   * `RECOGNIZED_NODE_ENVS` allowlist. These tests now pin the CONVERGENCE (and
+   * that the boot-refusal holds independent of it) rather than the closed
+   * divergence.
    */
   describe('the fail-open window it closes', () => {
-    it.each([undefined, 'prod', ''])('isProductionLike is FALSE for %s while isDeployedEnv is TRUE — the two disagree', (value) => {
+    it.each([undefined, 'prod', ''])('isProductionLike now agrees with isDeployedEnv (both TRUE) for %s — post shared-dto-R5 convergence', (value) => {
       if (value === undefined) delete process.env.NODE_ENV;
       else process.env.NODE_ENV = value;
 
-      expect(isProductionLike()).toBe(false); // → every production-gated control off
-      expect(isDeployedEnv()).toBe(true); // → but SSRF strictness on
-      expect(() => assertRecognizedNodeEnv()).toThrow(/FATAL/); // → so svc must refuse to boot
+      expect(isProductionLike()).toBe(true); // → every production-gated control ON (fail-closed, shared-dto R5)
+      expect(isDeployedEnv()).toBe(true); // → SSRF strictness also on — the two now agree
+      expect(() => assertRecognizedNodeEnv()).toThrow(/FATAL/); // → svc still refuses to boot regardless
     });
 
     it.each(['production', 'staging'])('the two AGREE for %s, and boot is allowed', (value) => {
