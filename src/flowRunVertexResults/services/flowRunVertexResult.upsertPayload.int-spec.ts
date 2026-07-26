@@ -160,6 +160,46 @@ describe('VERTEX_PAYLOAD_ROW_LOOKUP_SQL (NULL-safe iterationIndex match)', () =>
   });
 });
 
+describe('VERTEX_PAYLOAD_ROW_LOOKUP_SQL (duplicate-row tie-break)', () => {
+  // `flow_run_vertex_results` is RANGE-partitioned on createdAt and has no
+  // unique constraint on (flowRunId, vertexId, iterationIndex), so a genuine
+  // race between the run-events consumer and the payload HTTP path (both
+  // SELECT-miss, both INSERT) leaves duplicate rows. The READ path
+  // (VERTEX_PAYLOAD_READ_ROW_SQL) already tie-breaks those deterministically;
+  // the WRITE path must break the tie the SAME way, or the two disagree about
+  // which row is authoritative and a later payload lands on the wrong one.
+  it('picks the payload-bearing duplicate, so a second payload POST cannot split input/output across rows', async () => {
+    //   A: consumer row — real eventSeq, no payloads
+    //   B: payload stub — eventSeq 0, carries inputPayload
+    await insertRow({ flowRunId, vertexId: 'v-dup', iterationIndex: null, componentId: 'sftp.sftp_upload', status: 'FAILED', eventSeq: '900' });
+    await insertRow({ flowRunId, vertexId: 'v-dup', iterationIndex: null, status: 'BUILDING', eventSeq: '0', inputPayload: { host: 'sftp.example.com' } });
+
+    const picked: Array<{ flowRunVertexResultId: string }> = await ds.query(VERTEX_PAYLOAD_ROW_LOOKUP_SQL, [flowRunId, 'v-dup', null]);
+    expect(picked).toHaveLength(1);
+
+    // The UPDATE branch of upsertPayload: a second POST carrying outputPayload
+    // writes to whichever row the lookup returned.
+    await ds.query(`UPDATE "flow_run_vertex_results" SET "outputPayload" = $2 WHERE "flowRunVertexResultId" = $1`, [picked[0].flowRunVertexResultId, JSON.stringify({ bytesWritten: 42 })]);
+
+    // Both payloads must converge on ONE row. Splitting them across rows is
+    // unrecoverable downstream: findPayload returns a single row, so the
+    // inputPayload on the losing row is silently reported as null.
+    const merged = (await rowsFor('v-dup')).filter((r) => r.inputPayload !== null && r.outputPayload !== null);
+    expect(merged).toHaveLength(1);
+    expect(merged[0].inputPayload).toEqual({ host: 'sftp.example.com' });
+    expect(merged[0].outputPayload).toEqual({ bytesWritten: 42 });
+  });
+
+  it('breaks a payload-bearing tie by the higher eventSeq — the read path ordering, verbatim', async () => {
+    await insertRow({ flowRunId, vertexId: 'v-tie', iterationIndex: null, eventSeq: '10', inputPayload: { which: 'older' } });
+    await insertRow({ flowRunId, vertexId: 'v-tie', iterationIndex: null, eventSeq: '900', inputPayload: { which: 'newer' } });
+
+    const picked: Array<{ flowRunVertexResultId: string }> = await ds.query(VERTEX_PAYLOAD_ROW_LOOKUP_SQL, [flowRunId, 'v-tie', null]);
+    const newer = (await rowsFor('v-tie')).find((r) => r.eventSeq === '900')!;
+    expect(picked[0].flowRunVertexResultId).toBe(newer.flowRunVertexResultId);
+  });
+});
+
 describe('HealDuplicateVertexPayloadStubRows migration', () => {
   it('merges stub payloads onto the NULL-keyed sibling and deletes the stub (one row remains)', async () => {
     // The real-world shape: consumer wrote the NULL-keyed terminal row with NULL

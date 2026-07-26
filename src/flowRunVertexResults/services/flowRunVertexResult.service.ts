@@ -333,6 +333,17 @@ export class FlowRunSnapshotCache implements FlowRunSnapshotLookup {
  * intentionally NOT in the MissingOrgFilter guard's table list, so the marker is
  * documentary here rather than guard-required.)
  *
+ * The ORDER BY is the SAME tie-break VERTEX_PAYLOAD_READ_ROW_SQL uses, and must
+ * stay that way. This table has no unique constraint on (flowRunId, vertexId,
+ * iterationIndex) — it is RANGE-partitioned on createdAt — so the residual
+ * duplicates documented on the INSERT branch of `upsertPayload` really do occur.
+ * With a bare `LIMIT 1` the write path picked a NONDETERMINISTIC row among them:
+ * a payload POST carrying outputPayload could land on the consumer's
+ * payload-less row while an earlier POST's inputPayload sat on the stub, and
+ * `findPayload` — which returns exactly ONE row, preferring the payload-bearing
+ * one — would then report that inputPayload as null. Writer and reader must
+ * agree on which duplicate is authoritative.
+ *
  * Exported so the int-spec exercises the exact SQL the service runs.
  * Positional params: $1 = flowRunId, $2 = vertexId, $3 = iterationIndex (nullable).
  */
@@ -341,6 +352,7 @@ export const VERTEX_PAYLOAD_ROW_LOOKUP_SQL = `SELECT "flowRunVertexResultId"
      /* @cross-org: vertexPayloads internal endpoint resolves orgId from FlowRun row. */
      WHERE "flowRunId" = $1 AND "vertexId" = $2
        AND ("iterationIndex" = $3 OR ($3::integer IS NULL AND "iterationIndex" IS NULL))
+     ORDER BY ("inputPayload" IS NOT NULL OR "outputPayload" IS NOT NULL) DESC, "eventSeq" DESC
      LIMIT 1`;
 
 /**
@@ -368,6 +380,10 @@ export const VERTEX_PAYLOAD_ROW_LOOKUP_SQL = `SELECT "flowRunVertexResultId"
  * robust to that residual duplication: a row carrying payload data always
  * outranks a payload-less duplicate, and within a payload tier the row with
  * the higher eventSeq (more recently updated) wins.
+ *
+ * VERTEX_PAYLOAD_ROW_LOOKUP_SQL (the write path) carries this exact ORDER BY —
+ * keep the two in lockstep, or a payload write and the read that follows it can
+ * disagree about which duplicate is authoritative.
  *
  * Positional params: $1 = flowRunId, $2 = vertexId, $3 = organizationId,
  * $4 = iterationIndex (nullable).
