@@ -1413,10 +1413,12 @@ describe('ConnectorInstanceService', () => {
           expect((saved.metadata as Record<string, unknown>).endpoint).toBe('https://minio.example.com');
         });
 
-        it('S3 PATCH with bad accessKeyId format is rejected (constraint mentions matches regex)', async () => {
+        it('S3 PATCH with bad accessKeyId format is rejected (isS3AccessKeyId constraint)', async () => {
           const { svc } = build([buildS3FastPathInstance()], [buildS3Connector()]);
-          // S3 accessKeyId regex is /^[A-Z0-9]{16,128}$/. 'bad' fails both length and char class.
-          await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { accessKeyId: 'bad' } }, ACTOR), { messagePattern: /invalid credsjsonpatch/i, property: 'accessKeyId', constraintKey: 'matches' });
+          // shared-dto validates accessKeyId with the custom IsS3AccessKeyId constraint
+          // (^[A-Za-z0-9]{min,128}$) rather than @Matches — lowercase is accepted so
+          // S3-compatible endpoints work. 'bad' is still rejected on length.
+          await expectRejectionResponse(svc.update(ORG_A, INSTANCE_ID, { credsJsonPatch: { accessKeyId: 'bad' } }, ACTOR), { messagePattern: /invalid credsjsonpatch/i, property: 'accessKeyId', constraintKey: 'isS3AccessKeyId' });
         });
 
         it('S3 PATCH with a valid accessKeyId succeeds', async () => {
