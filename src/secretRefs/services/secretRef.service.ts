@@ -29,11 +29,11 @@ export class SecretRefService {
     @InjectRepository(SecretRef) private readonly repo: Repository<SecretRef>,
     @InjectRepository(FlowSecretBinding)
     private readonly bindingRepo: Repository<FlowSecretBinding>,
-    @InjectRepository(OrganizationVault, 'read')
-    private readonly orgVaultRead: Repository<OrganizationVault>,
-    // SVC-BUG-009: mutation GATES (create/update LOCKED-check + phase routing) read
-    // the org-vault row from the WRITER so a just-rotated/locked kekVersion/status is
-    // never stale (read-your-write). The read replica stays for resolve() (a read path).
+    // SVC-BUG-009 + SVC-SEC-131: EVERY org-vault read in this service comes from the
+    // WRITER. Each one feeds a gate — create/update's LOCKED check and phase routing,
+    // and (since SVC-SEC-131) resolve()'s LOCKED check — so read-your-write is a
+    // correctness requirement, not an optimization. The 'read' replica injection was
+    // removed with SVC-SEC-131: resolve() was its only consumer.
     @InjectRepository(OrganizationVault)
     private readonly orgVaultWrite: Repository<OrganizationVault>,
     @InjectRepository(SecretAccessLog)
@@ -533,7 +533,31 @@ export class SecretRefService {
     const ref = await this.readRepo.findOne({ where: { secretRefId, organizationId, isActive: true } });
     if (!ref) throw new NotFoundException(`SecretRef ${secretRefId} not found or inactive`);
 
-    const orgVault = await this.orgVaultRead.findOne({ where: { organizationId } });
+    // SVC-BUG-009 / SVC-SEC-131: read the vault row from the WRITER. This row drives an
+    // AUTHORIZATION gate (the LOCKED check immediately below), and a gate served off a
+    // lagging replica re-opens the very window it exists to close. Same rationale as
+    // create()'s gate at the top of this file and resolveSecretsForRun's in orgVault.service.
+    const orgVault = await this.orgVaultWrite.findOne({ where: { organizationId } });
+
+    // SVC-SEC-131: FAIL CLOSED on a LOCKED vault — the read-path sibling of the
+    // SVC-SEC-129 gate in OrgVaultService.resolveSecretsForRun. SVC-SEC-129 gated
+    // only the run-secrets path; resolve() is the OTHER secret read path (runner
+    // credential resolution, ADP mTLS proxy, webhook HMAC secrets, S3 signed URLs,
+    // Assist LLM keys — ~18 call sites), and it consulted `orgVault.status` for
+    // Phase-2 ROUTING only. A LOCKED vault therefore made isPhase2 false and fell
+    // straight through to the Phase-1 plaintext KV read at the bottom of this
+    // method, so after a platform admin locked a compromised org every caller kept
+    // receiving secrets — the lock was advisory for the precise incident it exists
+    // for. Reject BEFORE any decrypt or plaintext read. (A null orgVault is a
+    // Phase-1-only org with no vault row — legitimately resolvable.)
+    //
+    // ConflictException (409), not orgVault's ServiceUnavailable (503): every other
+    // VAULT_LOCKED throw in THIS service is a 409, and callers already handle that
+    // contract. Both are non-retryable-by-the-caller; an admin must /verify-token.
+    if (orgVault?.status === OrgVaultStatusENUM.LOCKED) {
+      await this.recordVaultLockedRefusalAudit(organizationId, secretRefId, callerContext);
+      throw new ConflictException('VAULT_LOCKED — admin must run /verify-token before secrets can be read');
+    }
 
     // Phase 2 read requires all three — vault ACTIVE, ref already migrated to PHASE2, and DEK
     // present. The migration state machine guarantees wrappedDek != null iff migrationState ==
@@ -637,6 +661,32 @@ export class SecretRefService {
    * hot resolve loop's added latency to one bounded round-trip, same as the
    * DEK_WRAP write path.
    */
+  private async recordVaultLockedRefusalAudit(organizationId: string, secretRefId: string, actorId: string): Promise<void> {
+    try {
+      await this.secretAccessLogWrite.save({
+        organizationId,
+        secretRefId,
+        actorType: SecretAccessActorTypeENUM.SYSTEM,
+        actorId,
+        source: SecretAccessSourceENUM.SVC,
+        // KEK_VERIFY + 'vault-locked-on-resolve' deliberately mirrors the SVC-SEC-129
+        // gate in orgVault.service so ONE audit query surfaces every lock refusal
+        // across both secret-read paths.
+        action: SecretAccessActionENUM.KEK_VERIFY,
+        succeeded: false,
+        errorReason: 'vault-locked-on-resolve',
+      });
+    } catch (auditErr) {
+      // Same policy as recordDekUnwrapAudit: never silently drop, never let the
+      // audit sink change the outcome — the refusal below throws regardless.
+      this.logger.error('SecretAccessLog vault-locked refusal insert failed — audit entry dropped', {
+        message: (auditErr as Error)?.message,
+        secretRefId,
+        organizationId,
+      });
+    }
+  }
+
   private async recordDekUnwrapAudit(organizationId: string, secretRefId: string, actorId: string, succeeded: boolean, errorReason?: string): Promise<void> {
     try {
       await this.secretAccessLogWrite.save({

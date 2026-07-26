@@ -1122,6 +1122,102 @@ describe('SecretRefService', () => {
   });
 
   // -------------------------------------------------------------------------
+  // resolve — LOCKED vault gate (SVC-SEC-131)
+  //
+  // Sibling of the SVC-SEC-129 gate in OrgVaultService.resolveSecretsForRun.
+  // resolve() is the OTHER secret-read path (~18 call sites: runner credential
+  // resolution, ADP proxy, webhook HMAC, S3 signed URLs, Assist keys), so a
+  // gate on only one of the two leaves the admin lock advisory.
+  // -------------------------------------------------------------------------
+
+  describe('resolve — LOCKED vault gate (SVC-SEC-131)', () => {
+    const SECRET_REF_ID = 'ref-locked-test';
+
+    function makeRef(overrides?: Partial<SecretRef>): SecretRef {
+      return {
+        secretRefId: SECRET_REF_ID,
+        organizationId: ORG_ID,
+        organization: UNSET_ORG_RELATION,
+        name: 'locked-secret',
+        kind: SecretKindENUM.API_KEY,
+        vaultPath: `orgs/${ORG_ID}/${SECRET_REF_ID}`,
+        isActive: true,
+        standardFields: UNSET_STANDARD_FIELDS,
+        migrationState: SecretRefMigrationStateENUM.PHASE1,
+        wrappedDek: undefined,
+        kekVersion: undefined,
+        ...overrides,
+      };
+    }
+
+    it('refuses a PHASE1 ref on a LOCKED vault — no plaintext KV read', async () => {
+      // The bug this pins: a LOCKED vault makes isPhase2 false, so resolve()
+      // fell THROUGH to the Phase-1 plaintext read and handed out the secret.
+      h.repos.secretRefRead.findOne.mockResolvedValue(makeRef());
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault({ status: OrgVaultStatusENUM.LOCKED }));
+
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).rejects.toThrow(/VAULT_LOCKED/i);
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).rejects.toBeInstanceOf(ConflictException);
+      expect(h.vault.read).not.toHaveBeenCalled();
+    });
+
+    it('refuses a PHASE2 ref on a LOCKED vault before any decrypt, even with K_derived still warm in cache', async () => {
+      // The lock exists precisely for a compromised org; a pod whose K_derived
+      // cache is still warm must not keep decrypting after the admin locks.
+      h.repos.secretRefRead.findOne.mockResolvedValue(makeRef({ migrationState: SecretRefMigrationStateENUM.PHASE2, wrappedDek: 'vault:v1:dek', kekVersion: KEK_VERSION }));
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault({ status: OrgVaultStatusENUM.LOCKED }));
+      h.kDerivedCache.setCurrent(ORG_ID, { kDerived: Buffer.alloc(32, 0xab), kekVersion: KEK_VERSION, populatedAt: new Date(), populatedBy: 'initialize' });
+
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).rejects.toThrow(/VAULT_LOCKED/i);
+      expect(h.vault.tokenCreate).not.toHaveBeenCalled();
+      expect(h.vault.transitDecrypt).not.toHaveBeenCalled();
+      expect(h.vault.kvReadVersion).not.toHaveBeenCalled();
+      expect(h.vault.read).not.toHaveBeenCalled();
+    });
+
+    it('gates on the WRITER — a writer-LOCKED vault refuses even while the read replica still lags ACTIVE (SVC-BUG-009)', async () => {
+      h.repos.secretRefRead.findOne.mockResolvedValue(makeRef());
+      // Fresh writer sees the lock; the replica has not caught up yet. Reading
+      // the gate off the replica would re-open the exact window the lock closes.
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault({ status: OrgVaultStatusENUM.LOCKED }));
+      h.repos.orgVaultRead.findOne.mockResolvedValue(makeActiveVault());
+
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).rejects.toThrow(/VAULT_LOCKED/i);
+      expect(h.repos.orgVaultWrite.findOne).toHaveBeenCalledWith({ where: { organizationId: ORG_ID } });
+      expect(h.vault.read).not.toHaveBeenCalled();
+    });
+
+    it('audits the refusal (succeeded=false) so a locked-org read attempt is never invisible', async () => {
+      h.repos.secretRefRead.findOne.mockResolvedValue(makeRef());
+      h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault({ status: OrgVaultStatusENUM.LOCKED }));
+
+      await expect(h.service.resolve(ORG_ID, SECRET_REF_ID, 'runner-credential-resolver')).rejects.toThrow(/VAULT_LOCKED/i);
+
+      expect(h.repos.secretAccessLogWrite.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          organizationId: ORG_ID,
+          secretRefId: SECRET_REF_ID,
+          actorId: 'runner-credential-resolver',
+          action: SecretAccessActionENUM.KEK_VERIFY,
+          succeeded: false,
+          errorReason: 'vault-locked-on-resolve',
+        }),
+      );
+    });
+
+    it('still resolves on every non-LOCKED status (regression — the gate must be LOCKED-only)', async () => {
+      for (const status of [OrgVaultStatusENUM.ACTIVE, OrgVaultStatusENUM.UNINITIALIZED]) {
+        jest.clearAllMocks();
+        h.repos.secretRefRead.findOne.mockResolvedValue(makeRef());
+        h.repos.orgVaultWrite.findOne.mockResolvedValue(makeActiveVault({ status }));
+        h.vault.read.mockResolvedValue('plaintext-ok');
+
+        await expect(h.service.resolve(ORG_ID, SECRET_REF_ID)).resolves.toBe('plaintext-ok');
+      }
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // reissueActive — OAuth-reconnect recovery primitive (SVC-BUG-244)
   // -------------------------------------------------------------------------
 
