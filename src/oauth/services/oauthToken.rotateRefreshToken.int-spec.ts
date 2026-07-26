@@ -105,11 +105,17 @@ describe('OAuthTokenService.rotateRefreshToken — real-Postgres single-use CAS 
     expect(rejected).toHaveLength(1);
     expect(rejected[0].reason).toBeInstanceOf(InvalidGrantError);
     expect(fulfilled[0].value.newRaw).not.toBe(raw);
-    // NOTE: the losing racer trips reuse-detection + family revocation — the
-    // documented, accepted T6 concurrent-double-submit residual (see
-    // kfOAuthServerProvider.exchangeRefreshToken). The peek-before-consume in the
-    // provider mitigates it for the normal client retry path; this test asserts
-    // only the deterministic single-use guarantee, not the post-revocation state.
+
+    // SVC-SEC-135: the losing racer no longer shreds the grant. This NOTE used to
+    // read "the losing racer trips reuse-detection + family revocation — the
+    // documented, accepted T6 concurrent-double-submit residual"; that acceptance
+    // predated SVC-SEC-112 changing the CONSEQUENCE from a harmless single-token
+    // invalid_grant to full family revocation plus a false stolen-token alarm.
+    // The loser is still rejected (single-use is absolute), but the grant survives:
+    // the winner's successor is still the live head, so the client — which holds it
+    // from the winning response — keeps working.
+    expect(audit.record).not.toHaveBeenCalledWith('oauth.refresh.reuse_detected', expect.anything());
+    await expect(service.rotateRefreshToken(fulfilled[0].value.newRaw, CLIENT)).resolves.toHaveProperty('newRaw');
   });
 
   it('crash between consume and mint ROLLS BACK the consume (one transaction) — no successor-less tombstone, token stays usable, no false reuse alarm', async () => {

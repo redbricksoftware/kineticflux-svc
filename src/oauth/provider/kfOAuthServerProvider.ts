@@ -191,10 +191,19 @@ export class KfOAuthServerProvider implements OAuthServerProvider {
    * (`hasUnrevokedConsent`) is the durable kill switch for the whole chain. This
    * is deliberate, not a forgotten check; do NOT add a schema column to "fix" it.
    *
-   * KNOWN residual (accepted, T6 Minor — do NOT try to fix here): a genuine
-   * CONCURRENT double-submit of the same still-valid token can lose the
-   * peek→rotate race and still trip reuse detection. The remedy (grace window /
-   * return-existing-successor) is a spec-owner decision out of this scope.
+   * The old T6 residual documented here — "a genuine CONCURRENT double-submit can
+   * lose the peek→rotate race and still trip reuse detection" — is CLOSED by
+   * SVC-SEC-135 in `OAuthTokenService.rotateRefreshToken`, one layer down. The
+   * loser of the race is still rejected (single-use is absolute), but it no longer
+   * revokes the family or raises a false stolen-token alarm when the winner's
+   * successor is still the live head. Nothing to add here: the peek-before-consume
+   * above remains the first line of defence, and the grace decision belongs next to
+   * the tombstone it inspects.
+   *
+   * Residual that REMAINS (narrow, deliberate): an attacker replaying a stolen
+   * token inside the grace window, before the legitimate client uses the successor,
+   * gets an invalid_grant with no alarm. They obtain no token either way — the cost
+   * is a missed detection signal for a few seconds, not access.
    */
   async exchangeRefreshToken(client: OAuthClientInformationFull, refreshToken: string, _scopes?: string[], resource?: URL): Promise<OAuthTokens> {
     try {

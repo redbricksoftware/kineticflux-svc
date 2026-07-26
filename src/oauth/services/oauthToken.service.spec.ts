@@ -10,6 +10,7 @@ import { getMcpOauthSigningSecret, getPublicBaseUrl, canonicalServerUrl } from '
 import { OAuthTokenService } from './oauthToken.service.js';
 import { OauthAuditService } from './oauthAudit.service.js';
 import { OAuthTokenInvalidError, type McpOAuthClaims } from '../oauth.types.js';
+import { sha256Hex } from '../oauth.crypto.js';
 
 /**
  * Map-backed fake for the refresh-token repository. Models the ATOMIC SOFT-consume
@@ -81,7 +82,12 @@ function makeRefreshRepoMock(store: Map<string, OAuthRefreshToken>) {
     // operator, and the MoreThan(now) expiresAt operator.
     findOne: jest.fn(({ where }: { where: Partial<OAuthRefreshToken> & { expiresAt?: unknown; consumedAt?: unknown } }) => {
       for (const row of store.values()) {
-        if (where.tokenSha256 === undefined || row.tokenSha256 !== where.tokenSha256) continue;
+        // Lookups are keyed by EITHER tokenSha256 (peek / tombstone reuse-check)
+        // OR rotatedFromSha256 (successor lookup, SVC-SEC-135). Requiring
+        // tokenSha256 unconditionally would silently return null for the latter.
+        if (where.tokenSha256 !== undefined && row.tokenSha256 !== where.tokenSha256) continue;
+        if (where.rotatedFromSha256 !== undefined && row.rotatedFromSha256 !== where.rotatedFromSha256) continue;
+        if (where.tokenSha256 === undefined && where.rotatedFromSha256 === undefined) continue;
         if (where.clientId !== undefined && row.clientId !== where.clientId) continue;
         // consumedAt: IsNull() → row must be un-consumed (live).
         if (where.consumedAt !== undefined && row.consumedAt !== null) continue;
@@ -115,6 +121,7 @@ function makeRefreshRepoMock(store: Map<string, OAuthRefreshToken>) {
 describe('OAuthTokenService', () => {
   let service: OAuthTokenService;
   let store: Map<string, OAuthRefreshToken>;
+  let refreshRepo: ReturnType<typeof makeRefreshRepoMock>;
   let audit: { record: jest.Mock<void, [string, Record<string, unknown>]> };
 
   const secret = getMcpOauthSigningSecret();
@@ -131,6 +138,7 @@ describe('OAuthTokenService', () => {
     store = new Map();
     audit = { record: jest.fn<void, [string, Record<string, unknown>]>() };
     const repo = makeRefreshRepoMock(store);
+    refreshRepo = repo;
 
     const moduleRef = await Test.createTestingModule({
       imports: [JwtModule.register({})],
@@ -327,9 +335,22 @@ describe('OAuthTokenService', () => {
       expect(second.newRaw).not.toBe(newRaw);
     });
 
-    it('double-rotate of the SAME raw → InvalidGrantError, revokes the whole chain, and records oauth.refresh.reuse_detected', async () => {
+    /**
+     * Age a consumed tombstone so a replay of it falls OUTSIDE the SVC-SEC-135
+     * concurrent-replay grace window. An immediate replay is now treated as a
+     * benign double-submit (see the grace-window block below), so a test that
+     * means "a genuine later replay" must say so explicitly.
+     */
+    function ageTombstone(rawToken: string, msAgo = 60_000) {
+      const row = store.get(sha256Hex(rawToken));
+      if (!row?.consumedAt) throw new Error('ageTombstone: token is not a consumed tombstone');
+      row.consumedAt = new Date(Date.now() - msAgo);
+    }
+
+    it('double-rotate of the SAME raw (outside the grace window) → InvalidGrantError, revokes the whole chain, and records oauth.refresh.reuse_detected', async () => {
       const raw1 = await mint();
       await service.rotateRefreshToken(raw1, CLIENT_ID); // legit first rotation
+      ageTombstone(raw1); // a genuine later replay, not a concurrent double-submit
 
       // Replay of the spent raw1: reuse detected.
       await expect(service.rotateRefreshToken(raw1, CLIENT_ID)).rejects.toBeInstanceOf(InvalidGrantError);
@@ -365,6 +386,91 @@ describe('OAuthTokenService', () => {
       const remaining = [...store.values()].filter((r) => r.clientId === CLIENT_ID && r.userId === USER_ID && r.mcpServerId === SERVER_ID);
       expect(remaining).toHaveLength(0);
       await expect(service.rotateRefreshToken(raw3, CLIENT_ID)).rejects.toBeInstanceOf(InvalidGrantError);
+    });
+
+    // -----------------------------------------------------------------------
+    // SVC-SEC-135 — concurrent-replay grace window
+    //
+    // SVC-SEC-112 escalated a benign concurrent double-submit into FULL family
+    // revocation: two in-flight requests present the same still-valid token, the
+    // loser blocks on the row lock, re-evaluates `consumedAt IS NULL`, matches
+    // zero rows, falls to the reuse path, finds the tombstone the WINNER just
+    // wrote, and wipes the whole grant + raises a false stolen-token alarm.
+    // Pre-SVC-SEC-112 the same race was a harmless single-token invalid_grant.
+    //
+    // The discriminator is NOT time alone — it is whether the replayed token's
+    // SUCCESSOR is still the live head. Concurrent double-submit: the successor
+    // the winner just minted is unconsumed. Genuine multi-generation replay: the
+    // successor was itself already rotated away. Both conditions must hold.
+    // -----------------------------------------------------------------------
+    describe('SVC-SEC-135: concurrent-replay grace window', () => {
+      it('a replay inside the window whose successor is still live does NOT revoke the family and raises NO stolen-token alarm', async () => {
+        const raw1 = await mint();
+        const { newRaw } = await service.rotateRefreshToken(raw1, CLIENT_ID); // the winning request
+
+        // The loser of the race replays the same token microseconds later.
+        await expect(service.rotateRefreshToken(raw1, CLIENT_ID)).rejects.toBeInstanceOf(InvalidGrantError);
+
+        // The grant SURVIVES: the successor the winner minted is still usable, so
+        // the client (which already holds it from the winning response) keeps working.
+        const remaining = [...store.values()].filter((r) => r.clientId === CLIENT_ID && r.userId === USER_ID && r.mcpServerId === SERVER_ID);
+        expect(remaining.length).toBeGreaterThan(0);
+        await expect(service.rotateRefreshToken(newRaw, CLIENT_ID)).resolves.toHaveProperty('newRaw');
+
+        // No FALSE stolen-token alarm.
+        expect(audit.record).not.toHaveBeenCalledWith('oauth.refresh.reuse_detected', expect.anything());
+      });
+
+      it('records the race under its own event name so the benign case stays observable without paging anyone', async () => {
+        const raw1 = await mint();
+        await service.rotateRefreshToken(raw1, CLIENT_ID);
+        await expect(service.rotateRefreshToken(raw1, CLIENT_ID)).rejects.toBeInstanceOf(InvalidGrantError);
+
+        expect(audit.record).toHaveBeenCalledWith('oauth.refresh.replay_grace', {
+          clientId: CLIENT_ID,
+          userId: USER_ID,
+          mcpServerId: SERVER_ID,
+          organizationId: ORG,
+        });
+        // Payload hygiene: ids only, never token material.
+        const graceCall = audit.record.mock.calls.find((c) => c[0] === 'oauth.refresh.replay_grace');
+        expect(Object.keys(graceCall![1] as object).sort()).toEqual(['clientId', 'mcpServerId', 'organizationId', 'userId']);
+      });
+
+      it('a replay whose SUCCESSOR was already rotated away still revokes, even inside the time window', async () => {
+        // This is the attack the window must not cover: T1 -> T2 -> T3 in quick
+        // succession, then T1 replayed. Everything is within the grace window in
+        // WALL-CLOCK terms, but T1's successor (T2) is consumed, so this is a
+        // genuine multi-generation replay, not a double-submit.
+        const raw1 = await mint();
+        const { newRaw: raw2 } = await service.rotateRefreshToken(raw1, CLIENT_ID);
+        await service.rotateRefreshToken(raw2, CLIENT_ID);
+
+        await expect(service.rotateRefreshToken(raw1, CLIENT_ID)).rejects.toBeInstanceOf(InvalidGrantError);
+
+        expect(audit.record).toHaveBeenCalledWith('oauth.refresh.reuse_detected', expect.objectContaining({ clientId: CLIENT_ID }));
+        const remaining = [...store.values()].filter((r) => r.clientId === CLIENT_ID && r.userId === USER_ID && r.mcpServerId === SERVER_ID);
+        expect(remaining).toHaveLength(0);
+      });
+
+      it('a replay OUTSIDE the time window still revokes even though the successor is live (a stolen token replayed later)', async () => {
+        const raw1 = await mint();
+        await service.rotateRefreshToken(raw1, CLIENT_ID);
+        ageTombstone(raw1); // consumed a minute ago — no longer a plausible in-flight race
+
+        await expect(service.rotateRefreshToken(raw1, CLIENT_ID)).rejects.toBeInstanceOf(InvalidGrantError);
+
+        expect(audit.record).toHaveBeenCalledWith('oauth.refresh.reuse_detected', expect.objectContaining({ clientId: CLIENT_ID }));
+        const remaining = [...store.values()].filter((r) => r.clientId === CLIENT_ID && r.userId === USER_ID && r.mcpServerId === SERVER_ID);
+        expect(remaining).toHaveLength(0);
+      });
+
+      it('an unknown token is still a plain invalid_grant — no revocation, no alarm, no grace event', async () => {
+        await expect(service.rotateRefreshToken('never-issued-token', CLIENT_ID)).rejects.toBeInstanceOf(InvalidGrantError);
+
+        expect(refreshRepo.delete).not.toHaveBeenCalled();
+        expect(audit.record).not.toHaveBeenCalled();
+      });
     });
 
     it('a rotated (consumed) token is retained as a tombstone but is no longer peekable as live', async () => {

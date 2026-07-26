@@ -17,6 +17,17 @@ const ACCESS_TOKEN_TTL_SECONDS = 3600; // 1h (spec C §6)
 const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30d (spec C §7)
 
 /**
+ * How long after a token is consumed a replay of it can still be treated as a
+ * concurrent double-submit rather than a stolen-token replay (SVC-SEC-135).
+ *
+ * Sized to cover an in-flight HTTP round-trip that lost a row-lock race —
+ * seconds, not minutes. It is only ever the OUTER bound: the successor-still-live
+ * check in `isBenignConcurrentReplay` is what actually separates the two cases, so
+ * widening this alone cannot let a multi-generation replay through.
+ */
+const REFRESH_REPLAY_GRACE_MS = 10_000;
+
+/**
  * OAuth 2.1 token service (spec C §6/§7).
  *
  * - **Access tokens** are stateless HS256 JWTs signed with the dedicated
@@ -211,6 +222,27 @@ export class OAuthTokenService {
 
     const existing = await this.refresh.findOne({ where: { tokenSha256: sha, clientId } });
     if (existing && existing.consumedAt !== null) {
+      // SVC-SEC-135: distinguish a BENIGN concurrent double-submit from a genuine
+      // replay before revoking anything. Two in-flight requests presenting the same
+      // still-valid token is ordinary client behaviour (parallel calls on an expired
+      // access token); the loser blocks on the row lock, re-evaluates
+      // `consumedAt IS NULL`, matches zero rows and lands right here. Pre-SVC-SEC-112
+      // that was a harmless single-token invalid_grant; SVC-SEC-112 escalated it to
+      // wiping the entire grant plus a false stolen-token alarm.
+      if (await this.isBenignConcurrentReplay(existing, sha, clientId)) {
+        this.audit.record(OAUTH_EVENTS.REFRESH_REPLAY_GRACE, {
+          clientId: existing.clientId,
+          userId: existing.userId,
+          mcpServerId: existing.mcpServerId,
+          organizationId: existing.organizationId,
+        });
+        // Still a failed grant — this request loses the race and gets nothing. The
+        // client already holds the successor from the WINNING request's response, so
+        // it makes progress regardless. We cannot hand out the successor here even
+        // if we wanted to: only its sha256 is persisted, never the raw token.
+        throw new InvalidGrantError('refresh token already rotated by a concurrent request');
+      }
+
       await this.refresh.delete({
         clientId: existing.clientId,
         userId: existing.userId,
@@ -226,6 +258,37 @@ export class OAuthTokenService {
     }
 
     throw new InvalidGrantError('invalid refresh token');
+  }
+
+  /**
+   * True when a replay of an already-consumed token is a benign concurrent
+   * double-submit rather than a stolen-token replay (SVC-SEC-135).
+   *
+   * BOTH conditions must hold:
+   *
+   *  1. The token was consumed within `REFRESH_REPLAY_GRACE_MS`. A replay of
+   *     something spent minutes ago is not an in-flight race.
+   *  2. The successor minted from it is STILL THE LIVE HEAD — unconsumed and
+   *     unexpired. This is the sharp discriminator, and the reason time alone is
+   *     not enough. In a double-submit the winner's successor has just been minted
+   *     and nobody has used it yet. In a genuine multi-generation replay
+   *     (T1 -> T2 -> T3, attacker replays T1) T1's successor T2 was itself already
+   *     rotated away — so however fast the chain moved, condition 2 fails and the
+   *     full SVC-SEC-112 revocation runs.
+   *
+   * The residual this accepts is narrow and deliberate: an attacker who steals a
+   * refresh token AND replays it within the grace window AND before the legitimate
+   * client uses the successor gets an `invalid_grant` with no family revocation and
+   * no alarm. They obtain NO token either way — the response is a failure in both
+   * branches — so the cost is a missed detection signal in a several-second window,
+   * paid to stop shredding real users' grants on ordinary parallel requests.
+   */
+  private async isBenignConcurrentReplay(consumed: OAuthRefreshToken, sha: string, clientId: string): Promise<boolean> {
+    if (consumed.consumedAt === null) return false;
+    if (Date.now() - consumed.consumedAt.getTime() > REFRESH_REPLAY_GRACE_MS) return false;
+
+    const successor = await this.refresh.findOne({ where: { rotatedFromSha256: sha, clientId } });
+    return successor != null && successor.consumedAt === null && successor.expiresAt.getTime() > Date.now();
   }
 
   /**

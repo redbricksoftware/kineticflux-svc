@@ -12,7 +12,8 @@ export const OAUTH_EVENTS = {
   CONSENT_DENIED: 'oauth.consent.denied',
   TOKEN_ISSUED: 'oauth.token.issued',
   TOKEN_REFUSED: 'oauth.token.refused',
-  REFRESH_REUSE_DETECTED: 'oauth.refresh.reuse_detected',
+  REFRESH_REUSE_DETECTED: 'oauth.refresh.reuse_detected', // genuine replay of a spent token — family revoked
+  REFRESH_REPLAY_GRACE: 'oauth.refresh.replay_grace', // benign concurrent double-submit inside the grace window — NOT an alarm (SVC-SEC-135)
   GC_SWEPT: 'oauth.gc.swept', // daily garbage-collector summary (row counts only)
 } as const;
 

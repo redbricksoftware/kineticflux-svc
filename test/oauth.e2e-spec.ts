@@ -118,6 +118,7 @@ describe('OAuth 2.1 dance (e2e)', () => {
   let userAccessToken: string; // access token from the authorization_code exchange (server1)
   let refreshR1: string; // first refresh token
   let refreshR2: string; // successor minted by the first rotation
+  let refreshR3: string; // successor minted by rotating R2 — the live head before the reuse test
 
   const capturedEvents: CapturedOauthEvent[] = [];
   const OAUTH_EVENT_NAMES = new Set<string>(Object.values(OAUTH_EVENTS));
@@ -420,14 +421,36 @@ describe('OAuth 2.1 dance (e2e)', () => {
       expect(issued).toHaveLength(1);
     });
 
-    it('replaying the OLD refresh token → 400 (reuse detected) and emits oauth.refresh.reuse_detected', async () => {
+    // SVC-SEC-135: replaying R1 while its successor R2 is STILL LIVE is the
+    // concurrent double-submit shape, not a stolen-token replay — it is refused
+    // but must NOT shred the grant or raise the alarm. Genuine reuse (below)
+    // needs the successor to have been rotated away first.
+    it('replaying the OLD refresh token while its successor is still live → 400, NO family revocation, NO stolen-token alarm', async () => {
       await request(httpServer(app)).post('/token').type('form').send({ grant_type: 'refresh_token', refresh_token: refreshR1, client_id: clientId }).expect(400);
+
       const reuse = eventsNamed(OAUTH_EVENTS.REFRESH_REUSE_DETECTED).filter((e) => e.payload.clientId === clientId && e.payload.userId === eligibleUser.user.userId && e.payload.mcpServerId === server1.mcpServerId);
-      expect(reuse).toHaveLength(1);
+      expect(reuse).toHaveLength(0);
+
+      const grace = eventsNamed(OAUTH_EVENTS.REFRESH_REPLAY_GRACE).filter((e) => e.payload.clientId === clientId && e.payload.userId === eligibleUser.user.userId && e.payload.mcpServerId === server1.mcpServerId);
+      expect(grace).toHaveLength(1);
     });
 
-    it('the successor refresh token is now also dead (chain revoked) → 400', async () => {
-      await request(httpServer(app)).post('/token').type('form').send({ grant_type: 'refresh_token', refresh_token: refreshR2, client_id: clientId }).expect(400);
+    it('the successor refresh token still works — the benign race did not revoke the grant', async () => {
+      const res = await request(httpServer(app)).post('/token').type('form').send({ grant_type: 'refresh_token', refresh_token: refreshR2, client_id: clientId }).expect(200);
+      refreshR3 = jsonBody<{ refresh_token: string }>(res).refresh_token;
+      expect(refreshR3).toBeTruthy();
+    });
+
+    it('replaying R1 once its successor R2 has itself been rotated away → 400 (genuine multi-generation reuse), emits oauth.refresh.reuse_detected, revokes the chain', async () => {
+      // R2 was consumed by the previous test, so R1's successor is no longer the
+      // live head — this is unambiguously a replay, not an in-flight race.
+      await request(httpServer(app)).post('/token').type('form').send({ grant_type: 'refresh_token', refresh_token: refreshR1, client_id: clientId }).expect(400);
+
+      const reuse = eventsNamed(OAUTH_EVENTS.REFRESH_REUSE_DETECTED).filter((e) => e.payload.clientId === clientId && e.payload.userId === eligibleUser.user.userId && e.payload.mcpServerId === server1.mcpServerId);
+      expect(reuse).toHaveLength(1);
+
+      // Chain revoked: the currently-live R3 is dead too.
+      await request(httpServer(app)).post('/token').type('form').send({ grant_type: 'refresh_token', refresh_token: refreshR3, client_id: clientId }).expect(400);
     });
   });
 

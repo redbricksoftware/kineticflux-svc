@@ -175,6 +175,12 @@ const DOCUMENTED_SKIP: ReadonlySet<string> = new Set<string>([
   'oauth.token.issued',
   'oauth.token.refused',
   'oauth.refresh.reuse_detected',
+  // SVC-SEC-135: the BENIGN half of the reuse signal — a concurrent double-submit
+  // whose successor is still live. Deliberately not a durable audit row: it is
+  // ordinary client behaviour (parallel refreshes), emitted for rate observability
+  // only, and auditing it would reintroduce the noise this event exists to separate
+  // OUT of the reuse_detected alarm.
+  'oauth.refresh.replay_grace',
   'oauth.gc.swept',
 
   // Org-scoped tier config (distinct from platform tier_registry.*, which IS
