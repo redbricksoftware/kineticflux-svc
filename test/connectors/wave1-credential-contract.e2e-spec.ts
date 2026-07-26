@@ -65,6 +65,7 @@ import {
   SecretRef,
 } from '@kineticflux/shared-dto';
 import { AppModule } from '../../src/app.module.js';
+import { GlobalExceptionFilter } from '../../src/exception.filter.js';
 import { ConnectorRegistryService } from '../../src/connectors/services/connectorRegistry.service.js';
 import { ZohoTokenService } from '../../src/connectors/services/zohoToken.service.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from '../helpers/authBootstrap.js';
@@ -183,6 +184,11 @@ describe('Wave-1 credential-contract gate (e2e)', () => {
     // v2 HMAC body-binding (same pattern as phase2-creds-resolve.e2e-spec.ts).
     app = moduleRef.createNestApplication({ bodyParser: false });
     app.useGlobalPipes(prodValidationPipe());
+    // CONNSAVE-SSRF T4 fix round: attach the real filter (same ordering as
+    // triggers/webhookSync.e2e-spec.ts, which also combines rawBody capture with
+    // this filter) so case 3's assertions prove the body survives OUR filter, not
+    // just Nest's default pass-through.
+    app.useGlobalFilters(new GlobalExceptionFilter());
     const captureRawBody = (req: IncomingMessage & { rawBody?: Buffer }, _res: ServerResponse, buf: Buffer): void => {
       req.rawBody = Buffer.from(buf);
     };
@@ -861,6 +867,9 @@ describe('Wave-1 credential-contract gate (e2e)', () => {
   // fires only at egress (resolveCredentialsEnvelope → CredentialSsrfGuardService).
   // ---------------------------------------------------------------------------
   describe('CONNSAVE-SSRF: save never blocks on SSRF; egress enforces (redis-streams)', () => {
+    // This block must run WHOLE, in declaration order — cases 2/3 consume the
+    // instanceId case 1 creates, so `-t`-targeting any single case below case 1
+    // alone will fail (instanceId undefined).
     let instanceId: string;
 
     it('saves a redis-streams connector instance whose host is a private IP (dev-relaxed env)', async () => {
@@ -876,10 +885,17 @@ describe('Wave-1 credential-contract gate (e2e)', () => {
           environment: ConnectorEnvironmentENUM.PRODUCTION,
         });
 
-      // Pre-Task-3, `enforceSchemaRegisteredUrlSsrfGuard` ran inline inside
-      // validateCredsShape and this would 400 here — save-time SSRF blocking
-      // is exactly what CONNSAVE-SSRF removed. Post-Task-3, shape/presence
-      // validation still runs (case below) but publicness does not.
+      // This request runs under NODE_ENV=test (the only way this suite runs), so
+      // it characterizes DEV-relaxed save behavior only: enforceHostSsrfGuard has
+      // self-gated on isDeployedEnv() since T1 (landed before T2/T3), so a request
+      // here would NOT have 400'd even before Task 3 removed the save-time call
+      // site — verified live by reinstating that call and re-running this exact
+      // request under NODE_ENV=test (still 201). The composed-stack proof that
+      // save never blocks in a DEPLOYED env is the next describe block (NODE_ENV
+      // flipped on the POST). For the env-agnostic unit-level proof that the guard
+      // method itself is never even invoked at save (mock-spy, any env), see
+      // connectorInstance.service.spec.ts's "save runs no host guard" describes
+      // (~:588-608 SFTP, ~:629-652 Postgres).
       expect(res.status).toBe(201);
       const body = jsonBody<{ connectorInstanceId: string }>(res);
       instanceId = body.connectorInstanceId;
@@ -912,8 +928,49 @@ describe('Wave-1 credential-contract gate (e2e)', () => {
         expect(body.code).toBe('CONNECTOR_HOST_NOT_ALLOWED');
         expect(body.message).toBe('host not allowed (resolves to private/loopback/metadata address)');
       } finally {
-        process.env.NODE_ENV = prev; // ALWAYS restore — other call-time readers exist (DB names resolve at import time, not affected here, but other guards do read at call time too)
+        // ALWAYS restore — other call-time readers exist. `prev === undefined`
+        // means NODE_ENV was unset before this test; `= undefined` would instead
+        // set the key to the string "undefined", so delete it to truly restore.
+        if (prev === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = prev;
       }
+    });
+
+    // CONNSAVE-SSRF T4 fix round (FIX 3): the campaign's headline claim — "save
+    // never blocks on SSRF" — had no composed-stack proof in a DEPLOYED env; every
+    // other case in this block runs under NODE_ENV=test. Mirrors the case above's
+    // flip, but on the POST (create) path. Safe to flip around a single request:
+    // the SSRF guard is the only call-time env reader in the create path (no
+    // NODE_ENV reads in InternalRunnerGuard; installMissingOrgFilterGuard reads
+    // env once at module install, not per-call). This would have 400'd pre-Task-3
+    // (the removed call site was already isDeployedEnv()-gated by then, same as
+    // egress) — case 1 above cannot show that since it always runs dev-relaxed.
+    it('save never blocks on SSRF even in a deployed env (NODE_ENV flipped on the POST)', async () => {
+      const connectorId = await connectorIdByVendor(ds, 'redis-streams');
+      const prev = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'staging';
+      let res;
+      try {
+        res = await request(httpServer(app))
+          .post(`/organizations/${fixture.org.organizationId}/connectors`)
+          .set('Authorization', `Bearer ${admin.accessToken}`)
+          .send({
+            connectorId,
+            name: 'E2E CONNSAVE-SSRF Redis Streams Deployed-Env Save',
+            credsJson: { host: '10.0.0.2', port: 6379 },
+            environment: ConnectorEnvironmentENUM.PRODUCTION,
+          });
+      } finally {
+        if (prev === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = prev;
+      }
+
+      expect(res.status).toBe(201);
+      const body = jsonBody<{ connectorInstanceId: string }>(res);
+      expect(body.connectorInstanceId).toBeTruthy();
+
+      const inst = await ds.getRepository(ConnectorInstance).findOneOrFail({ where: { connectorInstanceId: body.connectorInstanceId, organizationId: fixture.org.organizationId } });
+      expect(inst.metadata).toMatchObject({ host: '10.0.0.2', port: 6379 });
     });
 
     it('shape-invalid credsJson still 400s on save (D1 regression tripwire)', async () => {
