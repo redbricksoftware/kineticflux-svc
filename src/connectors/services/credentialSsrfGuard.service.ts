@@ -72,26 +72,46 @@ export function parseMongoConnectionHosts(connectionString: string): string[] {
  * error. CONNSAVE-SSRF T8 made private-IP hosts persist at save, so this re-runs
  * per resolution rather than once.
  *
- * WHY THE RESIDUAL IS NARROW IN PRACTICE (verified against runner @ 7f02c344,
- * the SHA svc pins): the runner independently pins at dial time for most
- * transports, so rebinding is already closed there —
+ * WHY THE RESIDUAL IS NARROW IN PRACTICE (verified against runner @ b40925b2,
+ * the SHA svc pins): the runner pins at dial time on every transport whose target
+ * an operator can supply, so rebinding is closed there, not here —
  *   - all HTTP connectors via `connectorFetch` -> `resolveAndValidatePinnedTarget`
  *     + `buildPinnedAgent` + `pinnedFetch` (re-validates on every redirect hop);
- *   - kafka, mongodb, rabbitmq, redis-streams, ldap, and the mysql/mssql/postgres/
- *     smtp credential-test paths via `resolveAndValidatePinnedHost`.
- * The transports that still resolve-then-connect are SFTP's data path
- * (`buildSftpConnectConfig` passes `host: creds.host` to ssh2) and mongodb's
- * `_testCredentials` TCP probe. SFTP additionally requires a pinned SSH host-key
- * fingerprint in production, so a rebound internal address fails the handshake
- * unless an operator has set SFTP_ALLOW_UNPINNED_HOST_KEY=true.
+ *   - kafka, mongodb, rabbitmq, redis-streams, sftp, and the mysql/mssql/postgres/
+ *     smtp credential-test paths substitute a validated IP at construction
+ *     (`resolveAndValidatePinnedHost`); ldap pins the same way but via
+ *     `resolveAndValidatePinnedTarget`, rewriting its URL host to the IP literal;
+ *   - the AWS-SDK surfaces (sqs, s3, databricks) intercept the resolver instead,
+ *     which re-validates on every connection a cached client opens.
+ * The runner's `pinnedHost.ts` header carries the authoritative per-driver table —
+ * read it there rather than duplicating it here.
  *
- * CORRECT FIX (runner-local, NOT the cross-repo envelope change it first looks
- * like): route SFTP and the mongodb probe through the pinned-resolution helper
- * the runner ALREADY owns. Pinning an IP into the envelope would change the
- * svc<->runner contract for no added benefit, since the runner can resolve-and-pin
- * in one step at the moment it dials — which is strictly better than trusting an
- * IP svc resolved earlier. Tracked as the follow-up to this note; deliberately not
- * done from svc, which cannot fix a socket it does not open.
+ * The two gaps this note used to name are BOTH now consumed by the pin bump to
+ * b40925b2: SFTP's connect path (RUN-SEC-060, runner 14807cf5) no longer hands
+ * ssh2 a hostname, and mongodb's `_testCredentials` TCP probe (RUN-SEC-073,
+ * runner 9d714d61) now dials the validated addresses. The mongodb probe was the
+ * more urgent of the two because it runs INSIDE svc's own process on a "Test
+ * connection" click — a rebind there reached svc's Vault and metadata endpoint,
+ * not a worker's network. SFTP additionally requires a pinned SSH host-key
+ * fingerprint in production, so it was defended twice over even before the pin.
+ *
+ * WHAT IS ACTUALLY LEFT is a discipline hazard, not a specific transport: there
+ * is no choke point, so each new driver-backed connector must add its own pin,
+ * and nothing fails closed to remind the author. Until that pin exists, THIS
+ * guard is the only thing in front of the new transport — which is the standing
+ * reason to keep it, independent of its rebinding limitation. A pin can also
+ * only ever be added runner-side: pinning an IP into the credential envelope
+ * would change the svc<->runner contract for no benefit, since the runner can
+ * resolve-and-pin in one step at the moment it dials, which beats trusting an IP
+ * svc resolved earlier.
+ *
+ * FUNCTIONAL SIDE EFFECT, svc-visible: the mongodb probe fails closed on
+ * `mongodb+srv://`. An Atlas seed publishes SRV/TXT but no A/AAAA, so pinned
+ * resolution cannot resolve it and "Test connection" returns not-reachable for
+ * credentials that are in fact valid. Pre-existing (the probe never handled
+ * +srv), documented at the runner call site, and fixing it needs the SRV
+ * resolver extracted to a driver-free module — an architecture call, not a
+ * security one.
  */
 @Injectable()
 export class CredentialSsrfGuardService {
@@ -104,7 +124,9 @@ export class CredentialSsrfGuardService {
    * DNS-resolving, enforced in deployed envs (isDeployedEnv); dev/test relaxed
    * (CONNSAVE-SSRF D3). Replaces the legacy prod-only inline blocklist (sec G6).
    * Does NOT close DNS rebinding by itself — see the class-level ACCEPTED RISK
-   * note above; SFTP is one of the two transports still unpinned runner-side.
+   * note above. Since the pin bump to runner b40925b2, SFTP's connect path IS
+   * pinned runner-side (RUN-SEC-060), so this is early rejection with a clear
+   * error rather than the last line of defence it once was.
    */
   async enforceSftpHostSsrfGuard(host: unknown): Promise<void> {
     // CONNSAVE-SSRF D3: SSRF enforcement is an egress-time control for DEPLOYED
