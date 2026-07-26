@@ -2,6 +2,7 @@
 import { Test } from '@nestjs/testing';
 import { BadRequestException, ConflictException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { getRepositoryToken } from '@nestjs/typeorm';
+import { QueryFailedError } from 'typeorm';
 import { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
 import { McpServerFlow } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.entity';
 import { MCP_SERVER_SLUG_REGEX } from '@kineticflux/shared-dto/mcp-server/mcpServer.constants';
@@ -185,12 +186,27 @@ function makeAssignmentRepo(store: Map<string, McpServerFlow>) {
 
 // --- suite -------------------------------------------------------------
 
+/**
+ * A Postgres unique-violation as TypeORM surfaces it: a `QueryFailedError`
+ * carrying the driver's SQLSTATE on `code` (the shape
+ * `McpServerManagementService.isUniqueViolation` narrows, mirroring
+ * `organization.service.ts`'s `rethrowSlugConflict`).
+ */
+function uniqueViolation(constraint: string): QueryFailedError {
+  return Object.assign(new QueryFailedError('INSERT …', [], new Error('duplicate key value violates unique constraint')), { code: '23505', constraint });
+}
+
 describe('McpServerManagementService', () => {
   let serverStore: McpServer[];
   let flowStore: Flow[];
   let versionStore: FlowVersion[];
   let clientStore: OAuthClient[];
   let assignStore: Map<string, McpServerFlow>;
+
+  // Exposed so the concurrency tests can make a single write throw the
+  // unique-violation a racing transaction would have caused.
+  let serverRepo: ReturnType<typeof makeArrayRepo<McpServer>>;
+  let assignmentRepo: ReturnType<typeof makeAssignmentRepo>;
 
   let toolset: { resolveToolset: jest.Mock };
   let oauthClientService: { disableClient: jest.Mock; mintConfidentialClient: jest.Mock };
@@ -216,8 +232,8 @@ describe('McpServerManagementService', () => {
     // token point at — real writer/reader replicas eventually agree, and the
     // service reads its own writes back out (e.g. update() re-fetches via the
     // write repo, list()/findDetail() via the read repo).
-    const serverRepo = makeArrayRepo(serverStore, 'mcpServerId');
-    const assignmentRepo = makeAssignmentRepo(assignStore);
+    serverRepo = makeArrayRepo(serverStore, 'mcpServerId');
+    assignmentRepo = makeAssignmentRepo(assignStore);
     const flowRepo = makeArrayRepo(flowStore, 'flowId');
     const versionRepo = makeArrayRepo(versionStore, 'flowVersionId');
     const clientRepo = makeArrayRepo(clientStore, 'clientId');
@@ -374,6 +390,31 @@ describe('McpServerManagementService', () => {
       toolset.resolveToolset.mockResolvedValueOnce([{ toolName: 't1' }, { toolName: 't2' }]);
       const result = await service.create(ORG, { name: 'Sales Bots' }, USER);
       expect(result.toolCount).toBe(2);
+    });
+
+    // ---- check-then-insert race (MCP-MINORS f) -------------------------------
+
+    it('409s (not 500s) when a concurrent create wins the (organizationId, slug) unique index between the pre-check and the INSERT', async () => {
+      // Both requests read an empty slug set, so the pre-check passes for both;
+      // the loser's INSERT is the one the DB rejects with 23505.
+      serverRepo.save.mockRejectedValueOnce(uniqueViolation('uq_mcp_servers_org_slug'));
+
+      const call = service.create(ORG, { name: 'Sales Bots', slug: 'sales-bots' }, USER);
+
+      await expect(call).rejects.toBeInstanceOf(ConflictException);
+      // Same error body the pre-check returns, so a client sees one shape either way.
+      await expect(call).rejects.toMatchObject({ response: expect.objectContaining({ code: 'MCP_SERVER_SLUG_CONFLICT' }) as Record<string, unknown> });
+    });
+
+    it('does not emit mcp_server.created when the INSERT loses the slug race', async () => {
+      serverRepo.save.mockRejectedValueOnce(uniqueViolation('uq_mcp_servers_org_slug'));
+      await expect(service.create(ORG, { name: 'Sales Bots' }, USER)).rejects.toBeInstanceOf(ConflictException);
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('rethrows a non-unique-violation DB error untouched (never masks an unrelated failure as a 409)', async () => {
+      serverRepo.save.mockRejectedValueOnce(new Error('connection terminated'));
+      await expect(service.create(ORG, { name: 'Sales Bots' }, USER)).rejects.toThrow('connection terminated');
     });
   });
 
@@ -583,6 +624,38 @@ describe('McpServerManagementService', () => {
     it('404s org-scoped — no such server in this org', async () => {
       flowStore.push(makeFlow({ flowId: 'flow-1' }));
       await expect(service.assignFlow(OTHER_ORG, 'server-1', 'flow-1', { kind: McpServerFlowKindENUM.INCLUDE }, USER)).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    // ---- check-then-insert race (MCP-MINORS f) -------------------------------
+
+    it('409s (not 500s) when a concurrent assign claims the same toolName — the upsert conflicts on (mcpServerId, flowId), so the partial-unique (mcpServerId, toolName) index escapes it', async () => {
+      flowStore.push(makeFlow({ flowId: 'flow-1', publishedVersionId: 'version-1' }));
+      versionStore.push(makeVersion({ flowVersionId: 'version-1' }));
+      // Both requests pass the persisted-row + derived-name pre-checks; the
+      // loser's INSERT trips uq_msf_server_toolname.
+      assignmentRepo.upsert.mockRejectedValueOnce(uniqueViolation('uq_msf_server_toolname'));
+
+      const call = service.assignFlow(ORG, 'server-1', 'flow-1', { kind: McpServerFlowKindENUM.INCLUDE, toolName: 'get_worker' }, USER);
+
+      await expect(call).rejects.toBeInstanceOf(ConflictException);
+      await expect(call).rejects.toMatchObject({ response: expect.objectContaining({ code: 'MCP_TOOL_NAME_CONFLICT' }) as Record<string, unknown> });
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('rethrows a unique violation on an assign with NO toolName — the partial index cannot fire there, so translating it to a name conflict would be a lie', async () => {
+      flowStore.push(makeFlow({ flowId: 'flow-1', publishedVersionId: 'version-1' }));
+      versionStore.push(makeVersion({ flowVersionId: 'version-1' }));
+      assignmentRepo.upsert.mockRejectedValueOnce(uniqueViolation('some_other_index'));
+
+      await expect(service.assignFlow(ORG, 'server-1', 'flow-1', { kind: McpServerFlowKindENUM.INCLUDE }, USER)).rejects.toBeInstanceOf(QueryFailedError);
+    });
+
+    it('rethrows a non-unique-violation DB error untouched', async () => {
+      flowStore.push(makeFlow({ flowId: 'flow-1', publishedVersionId: 'version-1' }));
+      versionStore.push(makeVersion({ flowVersionId: 'version-1' }));
+      assignmentRepo.upsert.mockRejectedValueOnce(new Error('connection terminated'));
+
+      await expect(service.assignFlow(ORG, 'server-1', 'flow-1', { kind: McpServerFlowKindENUM.INCLUDE, toolName: 'get_worker' }, USER)).rejects.toThrow('connection terminated');
     });
   });
 

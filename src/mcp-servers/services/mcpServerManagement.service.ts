@@ -1,7 +1,7 @@
 // svc/src/mcp-servers/services/mcpServerManagement.service.ts
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { In, QueryFailedError, Repository } from 'typeorm';
 import { McpServer } from '@kineticflux/shared-dto/mcp-server/mcpServer.entity';
 import { McpServerFlow } from '@kineticflux/shared-dto/mcp-server/mcpServerFlow.entity';
 import { MCP_SERVER_RESERVED_SLUGS, MCP_SERVER_SLUG_REGEX } from '@kineticflux/shared-dto/mcp-server/mcpServer.constants';
@@ -96,6 +96,19 @@ function appendSuffixSafely(base: string, suffix: string): string {
   const maxBaseLen = Math.max(1, MAX_SLUG_LEN - suffix.length);
   const truncatedBase = base.length > maxBaseLen ? base.slice(0, maxBaseLen).replace(/-+$/g, '') : base;
   return `${truncatedBase}${suffix}`;
+}
+
+/**
+ * Narrow a thrown value to a Postgres unique-violation (SQLSTATE 23505) as
+ * TypeORM surfaces it — same shape `organization.service.ts`'s
+ * `rethrowSlugConflict` checks. Both write paths below pre-check for a
+ * conflict (so the common case still gets a descriptive 409 without touching
+ * the DB), but a check-then-insert is not atomic: a concurrent request can
+ * claim the name in the window between the SELECT and the INSERT, and only the
+ * unique index catches that. Without this, the loser's request 500s.
+ */
+function isUniqueViolation(err: unknown): boolean {
+  return err instanceof QueryFailedError && (err as QueryFailedError & { code?: string }).code === '23505';
 }
 
 /**
@@ -218,18 +231,30 @@ export class McpServerManagementService {
       slug = suggestSlug(dto.name, existingSlugs);
     }
 
-    const server = await this.serverWrite.save(
-      this.serverWrite.create({
-        organizationId,
-        name: dto.name,
-        slug,
-        description: dto.description ?? null,
-        mode: dto.mode ?? McpServerModeENUM.SELECTED,
-        syncTimeoutMs: dto.syncTimeoutMs ?? 30000,
-        isEnabled: true,
-        createdBy: actorUserId,
-      }),
-    );
+    // `uq_mcp_servers_org_slug` (migration 1780280000000) is the only unique
+    // index on this table besides the uuidv7 PK, so a 23505 here is always the
+    // slug losing a race with a concurrent create — translate it to the SAME
+    // 409 body the pre-check above returns rather than surfacing a 500.
+    let server: McpServer;
+    try {
+      server = await this.serverWrite.save(
+        this.serverWrite.create({
+          organizationId,
+          name: dto.name,
+          slug,
+          description: dto.description ?? null,
+          mode: dto.mode ?? McpServerModeENUM.SELECTED,
+          syncTimeoutMs: dto.syncTimeoutMs ?? 30000,
+          isEnabled: true,
+          createdBy: actorUserId,
+        }),
+      );
+    } catch (err) {
+      if (isUniqueViolation(err)) {
+        throw new ConflictException({ code: 'MCP_SERVER_SLUG_CONFLICT', message: `slug '${slug}' is already in use in this organization` });
+      }
+      throw err;
+    }
 
     this.events.emit(MCP_SERVER_EVENTS.CREATED, {
       organizationId,
@@ -450,17 +475,34 @@ export class McpServerManagementService {
     // the stricter QueryDeepPartialEntity, which rejects an object typed to
     // carry the entity's relation properties — this scalar/FK-only literal
     // assigns directly.
-    await this.assignWrite.upsert(
-      {
-        mcpServerId,
-        flowId,
-        kind: assignment.kind,
-        toolName: assignment.toolName,
-        toolDescription: assignment.toolDescription,
-        enabled: assignment.enabled,
-      },
-      { conflictPaths: ['mcpServerId', 'flowId'] },
-    );
+    //
+    // The upsert's conflict target is (mcpServerId, flowId) ONLY, so the
+    // partial-unique `uq_msf_server_toolname` index (mcpServerId, toolName)
+    // WHERE toolName IS NOT NULL escapes the DO UPDATE and raises 23505
+    // instead: two concurrent assigns of DIFFERENT flows claiming the SAME
+    // toolName both pass the pre-checks above (neither row is persisted yet)
+    // and the loser hits the index. Translate that to the same 409 the
+    // persisted-row pre-check returns. Only reachable with an override name —
+    // with `toolName: null` the partial index does not apply, so a 23505 there
+    // is some other constraint and must surface unchanged.
+    try {
+      await this.assignWrite.upsert(
+        {
+          mcpServerId,
+          flowId,
+          kind: assignment.kind,
+          toolName: assignment.toolName,
+          toolDescription: assignment.toolDescription,
+          enabled: assignment.enabled,
+        },
+        { conflictPaths: ['mcpServerId', 'flowId'] },
+      );
+    } catch (err) {
+      if (assignment.toolName !== null && isUniqueViolation(err)) {
+        throw new ConflictException({ code: 'MCP_TOOL_NAME_CONFLICT', message: `toolName '${assignment.toolName}' is already used by another flow on this server.` });
+      }
+      throw err;
+    }
 
     this.events.emit(MCP_SERVER_EVENTS.FLOW_ASSIGNED, {
       organizationId,
