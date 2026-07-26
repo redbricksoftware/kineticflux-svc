@@ -1,4 +1,5 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, Logger } from '@nestjs/common';
+import * as opentelemetry from '@opentelemetry/api';
 import type { Repository } from 'typeorm';
 import type { FlowRunVertexResult } from '@kineticflux/shared-dto';
 import type { PostAdminUsageDTO } from '../../token-svc/dto/index.js';
@@ -67,6 +68,19 @@ function baseRow(): {
 }
 
 describe('UsageEventRetrySchedule', () => {
+  // The schedule builds its OTEL counter from the global meter in its
+  // CONSTRUCTOR, so the meter has to be stubbed before makeSchedule() runs
+  // (ROULETTE-2B-FU(d)). jest.mock is not usable here — this suite runs as
+  // native ESM.
+  let counterAdd: jest.Mock;
+  beforeEach(() => {
+    counterAdd = jest.fn();
+    jest.spyOn(opentelemetry.metrics, 'getMeter').mockReturnValue({ createCounter: () => ({ add: counterAdd }) } as unknown as ReturnType<typeof opentelemetry.metrics.getMeter>);
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   function makeSchedule(retryRows: ReturnType<typeof baseRow>[] = [], ageOutRows: ReturnType<typeof baseRow>[] = []) {
     const repo: RepoMock = {
       // First query = retry window; second query = age-out band (Task 8).
@@ -378,6 +392,72 @@ describe('UsageEventRetrySchedule', () => {
     expect(storedBody).toMatchObject({ providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1.0' });
     // Live POST body still carries none of them (no live billing change).
     expect(tokenSvc.recordUsageAdmin.mock.calls[0][0]).not.toHaveProperty('tierKey');
+  });
+
+  // ─── ROULETTE-2B-FU(b): honest marking of rows the belt cannot reconstruct ──
+
+  /** The DroppedUsageRejectionInput a mocked insertRejection was called with. */
+  const tracedArg = (m: { mock: { calls: unknown[][] } }, i = 0): { reason: string; idempotencyKey: string } => m.mock.calls[i][0] as { reason: string; idempotencyKey: string };
+
+  it('belt marks a multi-record aggregate row non-replayable — still traced (durability), but not passed off as a per-record submission', async () => {
+    // aggregateUsageResults nulls modelSlug/providerSlug for a multi-record
+    // vertex: the row's tokens are a SUM across distinct billable calls, so
+    // there is no per-record body to reconstruct and its model is unknown.
+    const aged = makeRow({ modelSlug: null, providerSlug: null, appliedEventSeqs: ['4242'] });
+    const { sched, droppedUsage, vertexResults } = makeSchedule([], [aged]);
+
+    await sched.sweep();
+
+    // Durability is unchanged — silently skipping the row would reintroduce the
+    // untraced billing loss this campaign closed.
+    expect(droppedUsage.insertRejection).toHaveBeenCalledTimes(1);
+    const traced = tracedArg(droppedUsage.insertRejection);
+    expect(traced.reason).toBe('retry_age_out_unreplayable');
+    // Its own key namespace: replaying it AND a surviving per-record trace is
+    // the double-bill this closes, so it must not claim record 0's key.
+    expect(traced.idempotencyKey).toBe('run-1:vertex-1:4242:aggregate');
+    expect(traced.idempotencyKey).not.toBe('run-1:vertex-1:4242');
+    // Still parked, so the row drains off the belt.
+    expect(vertexResults.parkEventSeq).toHaveBeenCalledWith('org-1', 'run-1', 'vertex-1', '4242');
+  });
+
+  it('belt keeps the plain retry_age_out reason and the per-record key for a row it CAN reconstruct', async () => {
+    const { sched, droppedUsage } = makeSchedule([], [makeRow({ appliedEventSeqs: ['4242'] })]);
+    await sched.sweep();
+    expect(droppedUsage.insertRejection).toHaveBeenCalledWith(expect.objectContaining({ reason: 'retry_age_out', idempotencyKey: 'run-1:vertex-1:4242' }));
+  });
+
+  // ─── ROULETTE-2B-FU(d): trace-persist failure is metered, not log-only ─────
+  //
+  // A failed trace INSERT is the one remaining state where billing can still be
+  // lost, so it has to be alertable on the same metric ops already watch.
+
+  it('increments kf_metering_failures_total when the retry-window trace INSERT fails', async () => {
+    const { sched, tokenSvc, droppedUsage } = makeSchedule([makeRow()]);
+    tokenSvc.recordUsageAdmin.mockRejectedValueOnce(new BadRequestException('Unknown model'));
+    droppedUsage.insertRejection.mockRejectedValueOnce(new Error('trace insert failed'));
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    await sched.sweep();
+
+    expect(counterAdd).toHaveBeenCalledWith(1, { reason: 'reject_persist_failed', type: 'llm', org_id: 'org-1' });
+    // The warn stays — the counter tells ops it happened, the log says which row.
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('reject-record persist failed row result-1'));
+  });
+
+  it('increments kf_metering_failures_total with a distinguishing reason when the age-out trace INSERT fails', async () => {
+    const { sched, droppedUsage } = makeSchedule([], [makeRow()]);
+    droppedUsage.insertRejection.mockRejectedValueOnce(new Error('trace insert failed'));
+
+    await sched.sweep();
+
+    expect(counterAdd).toHaveBeenCalledWith(1, { reason: 'age_out_persist_failed', type: 'llm', org_id: 'org-1' });
+  });
+
+  it('does not increment the failure counter when traces persist normally', async () => {
+    const { sched } = makeSchedule([makeRow()], []);
+    await sched.sweep();
+    expect(counterAdd).not.toHaveBeenCalled();
   });
 
   // ─── svc-18-F1: billing-conservation invariant ────────────────────────────

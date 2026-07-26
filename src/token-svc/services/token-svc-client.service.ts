@@ -11,6 +11,7 @@ import {
   NotFoundException,
   OnModuleDestroy,
   UnauthorizedException,
+  UnprocessableEntityException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import axios, { AxiosError, AxiosInstance, AxiosResponse } from 'axios';
@@ -286,6 +287,14 @@ export class TokenSvcClientService implements OnModuleDestroy {
         return new NotFoundException(detail, message);
       case 409:
         return new ConflictException(detail, message);
+      case 422:
+        // ROULETTE-2B-FU(c): 422 is in tokenSvcErrorClass's PERMANENT_4XX set
+        // (well-formed body, uncatalogued content — resubmitting it can never
+        // succeed). Without this arm it fell through to the 502 default, so
+        // isPermanentTokenSvcError never observed it and every caller treated a
+        // permanent rejection as a transient failure to retry for 24h. Same
+        // full-body `detail` shape as the 400 arm.
+        return new UnprocessableEntityException(detail, message);
       default:
         return new BadGatewayException(detail, message);
     }

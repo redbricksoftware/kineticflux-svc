@@ -16,6 +16,7 @@ import { DroppedLlmUsageService } from '../../flowRunVertexResults/services/drop
 import { FlowRunVertexResultService, UsageResultInput } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { isPermanentTokenSvcError, tokenSvcStatus } from '../../token-svc/tokenSvcErrorClass.js';
+import { eventSeqToken, usageIdempotencyKey } from '../../token-svc/usageIdempotencyKey.js';
 import { STREAM_REDIS_CLIENT } from './runEvents.service.js';
 import { StepTraceFlushService } from './stepTraceFlush.service.js';
 import { RUN_EVENTS_STREAM_KEY, RUN_EVENTS_CONSUMER_GROUP, RUN_EVENTS_DLQ_STREAM_KEY, isRunEventsConsumerEnabled } from '../runEvents.constants.js';
@@ -355,7 +356,9 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
     // Per-record idempotency key. Record 0 keeps the legacy key so single-record
     // vertices (the common case) dedupe exactly against the cron-retry backstop;
     // records ≥1 (e.g. RAG's chat call after the embed call) append the index.
-    const idempotencyKey = recordIndex === 0 ? `${runId}:${vertexId}:${eventSeq}` : `${runId}:${vertexId}:${eventSeq}:${recordIndex}`;
+    // Shared derivation (ROULETTE-2B-FU(a)) — every other path that can submit
+    // or trace this record derives its key from the same helper.
+    const idempotencyKey = usageIdempotencyKey(runId, vertexId, eventSeq, recordIndex);
 
     let usageEventId: string | null = null;
     const usageBody = {
@@ -400,7 +403,7 @@ export class RunEventsConsumerService implements OnModuleInit, OnApplicationShut
         this.logger.warn(`token-svc usage record failed; will retry. err=${(err as Error).message}`);
         this.meteringEventsCounter.add(1, { status: 'failed', type: 'llm', org_id: orgId });
         this.meteringFailuresCounter.add(1, { reason: classifyMeteringError(err), type: 'llm', org_id: orgId });
-        await this.enqueueRetry('llm', usageBody, runId, vertexId, recordIndex === 0 ? eventSeq : `${eventSeq}:${recordIndex}`);
+        await this.enqueueRetry('llm', usageBody, runId, vertexId, eventSeqToken(eventSeq, recordIndex));
       }
     }
 

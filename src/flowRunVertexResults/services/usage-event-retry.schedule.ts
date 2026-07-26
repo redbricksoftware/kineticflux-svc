@@ -2,10 +2,13 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import * as opentelemetry from '@opentelemetry/api';
+import type { Counter } from '@opentelemetry/api';
 import { FlowRunVertexResult } from '@kineticflux/shared-dto';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { isPermanentTokenSvcError } from '../../token-svc/tokenSvcErrorClass.js';
-import { DroppedLlmUsageService } from './droppedLlmUsage.service.js';
+import { aggregateUsageTraceKey, usageIdempotencyKey } from '../../token-svc/usageIdempotencyKey.js';
+import { DroppedLlmUsageService, DROPPED_USAGE_REASON } from './droppedLlmUsage.service.js';
 import { FlowRunVertexResultService } from './flowRunVertexResult.service.js';
 
 const BATCH = 200;
@@ -46,6 +49,7 @@ interface RetryRow {
 @Injectable()
 export class UsageEventRetrySchedule {
   private readonly log = new Logger(UsageEventRetrySchedule.name);
+  private readonly meteringFailuresCounter: Counter;
 
   constructor(
     @InjectRepository(FlowRunVertexResult)
@@ -53,7 +57,28 @@ export class UsageEventRetrySchedule {
     private readonly tokenSvc: TokenSvcClientService,
     private readonly droppedUsage: DroppedLlmUsageService,
     private readonly vertexResults: FlowRunVertexResultService,
-  ) {}
+  ) {
+    // Same meter + metric as runEventsConsumer / UsageRetryProcessor, so a
+    // failure to persist a durable trace is visible on the ONE dashboard ops
+    // already watches for metering loss (ROULETTE-2B-FU(d)).
+    const meter = opentelemetry.metrics.getMeter('kineticflux-svc');
+    this.meteringFailuresCounter = meter.createCounter('kf_metering_failures_total', { description: 'Total metering event failures' });
+  }
+
+  /**
+   * True when the row cannot be replayed as a faithful per-record submission.
+   *
+   * A multi-record vertex aggregates to `modelSlug`/`providerSlug` = null (see
+   * `aggregateUsageResults`): its persisted tokens are a SUM across distinct
+   * billable calls with no single model, so neither the per-record split nor
+   * the per-record models survive on the row. Legacy rows may simply be missing
+   * the columns. Either way the row's reconstructed body is NOT any one ingress
+   * record, so it must not claim a per-record idempotency key, and token-svc's
+   * `resolvePriceAt` rejects its empty model on replay.
+   */
+  private isUnreplayable(row: RetryRow): boolean {
+    return !row.modelSlug || !row.providerSlug;
+  }
 
   /** Per-seq token-svc admin-usage bodies for a row, splitting aggregate tokens
    *  exactly (remainder to the first seqs) so totals are preserved. */
@@ -75,23 +100,31 @@ export class UsageEventRetrySchedule {
     const outS = split(row.outputTokens);
     const cwS = split(row.cacheCreationTokens);
     const crS = split(row.cacheReadTokens);
-    return seqs.map((seq, i) => ({
-      seq,
-      idempotencyKey: `${row.flowRunId}:${row.vertexId}:${seq}`,
-      body: {
-        orgId: row.organizationId,
-        name: `flow-run:${row.vertexId}`,
-        occurredAt: (row.usageOccurredAt ?? row.createdAt).toISOString(),
-        llm: row.providerSlug ?? '',
-        model: row.modelSlug ?? '',
-        inputTokens: inS[i],
-        outputTokens: outS[i],
-        cacheWriteTokens: cwS[i],
-        cacheReadTokens: crS[i],
-        idempotencyKey: `${row.flowRunId}:${row.vertexId}:${seq}`,
-        metadata: { flowRunId: row.flowRunId, vertexId: row.vertexId, retried: true },
-      },
-    }));
+    return seqs.map((seq, i) => {
+      // ROULETTE-2B-FU(a): derived through the shared helper, so this key is
+      // byte-identical to the one consumer ingress and the BullMQ retry
+      // processor derive for the same record. An unreplayable (aggregate) row
+      // gets its own namespace instead — it is not record 0 and must never
+      // claim record 0's key. Cross-path proof: usageIdempotencyKey.crossPath.spec.ts.
+      const idempotencyKey = this.isUnreplayable(row) ? aggregateUsageTraceKey(row.flowRunId, row.vertexId, seq) : usageIdempotencyKey(row.flowRunId, row.vertexId, seq);
+      return {
+        seq,
+        idempotencyKey,
+        body: {
+          orgId: row.organizationId,
+          name: `flow-run:${row.vertexId}`,
+          occurredAt: (row.usageOccurredAt ?? row.createdAt).toISOString(),
+          llm: row.providerSlug ?? '',
+          model: row.modelSlug ?? '',
+          inputTokens: inS[i],
+          outputTokens: outS[i],
+          cacheWriteTokens: cwS[i],
+          cacheReadTokens: crS[i],
+          idempotencyKey,
+          metadata: { flowRunId: row.flowRunId, vertexId: row.vertexId, retried: true },
+        },
+      };
+    });
   }
 
   /** Stored reject body for replay: the live body plus every served-identity field
@@ -158,9 +191,14 @@ export class UsageEventRetrySchedule {
               // with NO trace (the exact untraced-loss this campaign closes). Leave
               // it unparked on a trace failure so the next tick retries both.
               const traced = await this.droppedUsage
-                .insertRejection({ organizationId: row.organizationId, flowRunId: row.flowRunId, vertexId: row.vertexId, idempotencyKey, reason: 'upstream_catalog_miss', submissionBody: this.storedRejectBody(row, body) })
+                .insertRejection({ organizationId: row.organizationId, flowRunId: row.flowRunId, vertexId: row.vertexId, idempotencyKey, reason: DROPPED_USAGE_REASON.UPSTREAM_CATALOG_MISS, submissionBody: this.storedRejectBody(row, body) })
                 .then(() => true)
                 .catch((e) => {
+                  // ROULETTE-2B-FU(d): a failed trace is the one state where
+                  // billing can still be lost (the seq stays unparked and is
+                  // re-swept, but nothing durable exists yet), so it must be
+                  // alertable — not log-only.
+                  this.meteringFailuresCounter.add(1, { reason: 'reject_persist_failed', type: 'llm', org_id: row.organizationId });
                   this.log.warn(`reject-record persist failed row ${row.flowRunVertexResultId}: ${(e as Error).message}`);
                   return false;
                 });
@@ -203,14 +241,22 @@ export class UsageEventRetrySchedule {
     );
     for (const row of agedRows) {
       const parked = new Set(row.parkedEventSeqs);
+      // ROULETTE-2B-FU(b): the belt still traces EVERY aged-out row — silently
+      // dropping one would reintroduce the billing loss this campaign closed —
+      // but a row it cannot faithfully reconstruct is marked as such rather
+      // than passed off as a replayable per-record submission. replayRejection
+      // refuses these instead of forwarding a body token-svc is certain to
+      // reject on its empty model.
+      const reason = this.isUnreplayable(row) ? DROPPED_USAGE_REASON.RETRY_AGE_OUT_UNREPLAYABLE : DROPPED_USAGE_REASON.RETRY_AGE_OUT;
       for (const { seq, idempotencyKey, body } of this.perSeqBodies(row).filter((b) => !parked.has(b.seq))) {
         // Park is GATED on the trace INSERT succeeding — same no-park-without-trace
         // rule as the retry-window branch above. A trace failure leaves the seq
         // unparked so the next tick's belt SELECT re-traces it (self-heals).
         const traced = await this.droppedUsage
-          .insertRejection({ organizationId: row.organizationId, flowRunId: row.flowRunId, vertexId: row.vertexId, idempotencyKey, reason: 'retry_age_out', submissionBody: this.storedRejectBody(row, body) })
+          .insertRejection({ organizationId: row.organizationId, flowRunId: row.flowRunId, vertexId: row.vertexId, idempotencyKey, reason, submissionBody: this.storedRejectBody(row, body) })
           .then(() => true)
           .catch((e) => {
+            this.meteringFailuresCounter.add(1, { reason: 'age_out_persist_failed', type: 'llm', org_id: row.organizationId });
             this.log.warn(`age-out reject persist failed row ${row.flowRunVertexResultId}: ${(e as Error).message}`);
             return false;
           });

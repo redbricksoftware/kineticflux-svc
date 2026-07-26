@@ -1,8 +1,9 @@
 import { ConfigService } from '@nestjs/config';
-import { BadGatewayException, ForbiddenException, GatewayTimeoutException, NotFoundException } from '@nestjs/common';
+import { BadGatewayException, ForbiddenException, GatewayTimeoutException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import type { AxiosInstance } from 'axios';
 import nock from 'nock';
 import * as http from 'node:http';
+import { isPermanentTokenSvcError } from '../tokenSvcErrorClass.js';
 import { TokenSvcClientService } from './token-svc-client.service.js';
 
 // Exposes the service's private axios client for whitebox assertions on the
@@ -65,6 +66,26 @@ describe('TokenSvcClientService', () => {
     nock(baseUrl).post('/v1/admin/organizations', { name: 'x' }).reply(403, { code: 'FORBIDDEN', message: 'nope' });
 
     await expect(svc.adminPost('/v1/admin/organizations', { name: 'x' })).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  // ROULETTE-2B-FU(c): 422 sits in tokenSvcErrorClass's PERMANENT_4XX set, but
+  // fromUpstream had no 422 arm, so it fell through to the 502 default and
+  // isPermanentTokenSvcError could never observe it — every permanent
+  // rejection was mis-handled as a transient failure and retried for 24h.
+  it('maps upstream 422 to UnprocessableEntityException so it classifies as permanent', async () => {
+    nock(baseUrl).post('/v1/admin/usage', { orgId: 'org-1' }).reply(422, { code: 'MODEL_NOT_CATALOGUED', message: 'unknown model' });
+
+    let caught: unknown;
+    try {
+      await svc.adminPost('/v1/admin/usage', { orgId: 'org-1' });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(UnprocessableEntityException);
+    expect(isPermanentTokenSvcError(caught)).toBe(true);
+    // Full upstream body surfaced, same shape as the 400 arm.
+    expect((caught as UnprocessableEntityException).getResponse()).toMatchObject({ code: 'MODEL_NOT_CATALOGUED', upstreamStatus: 422, upstreamPath: '/v1/admin/usage' });
+    expect((caught as UnprocessableEntityException).message).toBe('unknown model');
   });
 
   it('maps network 5xx to BadGatewayException', async () => {

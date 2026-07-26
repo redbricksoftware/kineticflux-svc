@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import type { Repository } from 'typeorm';
 import type { FlowRun } from '@kineticflux/shared-dto';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -57,5 +57,40 @@ describe('DroppedLlmUsageService.replayRejection', () => {
     await expect(svc.replayRejection('drop-1')).rejects.toBeInstanceOf(BadRequestException);
     expect(recordUsageAdmin).not.toHaveBeenCalled();
     expect(emit).not.toHaveBeenCalled();
+  });
+
+  // ROULETTE-2B-FU(b): the 24h age-out belt traces EVERY unbilled row for
+  // durability, including multi-record aggregates whose body it could not
+  // reconstruct faithfully (no single provider/model). Those used to be
+  // forwarded verbatim and came back as a confusing upstream 400 from
+  // token-svc's price lookup; now they are rejected here with the real reason.
+  describe('non-replayable bodies (422 instead of a doomed round-trip)', () => {
+    const withBody = (submissionBody: Record<string, unknown>, reason = 'retry_age_out_unreplayable') => ({ ...REJECT, reason, submissionBody }) as unknown as DroppedLlmUsageRecord;
+
+    it('422s on an empty model rather than POSTing a body token-svc cannot price', async () => {
+      const { svc, emit, recordUsageAdmin } = makeSvc(withBody({ ...(REJECT.submissionBody as Record<string, unknown>), llm: '', model: '' }));
+      await expect(svc.replayRejection('drop-1')).rejects.toBeInstanceOf(UnprocessableEntityException);
+      expect(recordUsageAdmin).not.toHaveBeenCalled();
+      expect(emit).not.toHaveBeenCalled();
+    });
+
+    it('names the missing fields and the reason so an operator knows what to do', async () => {
+      const { svc } = makeSvc(withBody({ ...(REJECT.submissionBody as Record<string, unknown>), llm: '', model: '' }));
+      await expect(svc.replayRejection('drop-1')).rejects.toThrow(/missing llm, model \(reason=retry_age_out_unreplayable\)/);
+    });
+
+    it('422s when the body carries no idempotencyKey — replaying it would bypass dedup and double-bill', async () => {
+      const body = { ...(REJECT.submissionBody as Record<string, unknown>) };
+      delete body.idempotencyKey;
+      const { svc, recordUsageAdmin } = makeSvc(withBody(body, 'upstream_catalog_miss'));
+      await expect(svc.replayRejection('drop-1')).rejects.toBeInstanceOf(UnprocessableEntityException);
+      expect(recordUsageAdmin).not.toHaveBeenCalled();
+    });
+
+    it('still replays a well-formed retry_age_out body — durability is unchanged', async () => {
+      const { svc, recordUsageAdmin } = makeSvc(withBody(REJECT.submissionBody as Record<string, unknown>, 'retry_age_out'));
+      await expect(svc.replayRejection('drop-1')).resolves.toEqual({ resolved: true, usageEventId: 'evt-replayed' });
+      expect(recordUsageAdmin).toHaveBeenCalledTimes(1);
+    });
   });
 });

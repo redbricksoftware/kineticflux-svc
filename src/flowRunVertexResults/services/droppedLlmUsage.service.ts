@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm';
@@ -11,13 +11,43 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { withPlatformContext } from '../../platform/helpers/withPlatformContext.js';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 
+/**
+ * Reasons a TOKEN_SVC_REJECT trace row exists. Free-form `text` on the entity —
+ * these constants exist so the writers (consumer ingress, retry processor, the
+ * cron/belt) cannot drift apart on the spelling.
+ */
+export const DROPPED_USAGE_REASON = {
+  /** token-svc permanently rejected the submission (e.g. uncatalogued model). */
+  UPSTREAM_CATALOG_MISS: 'upstream_catalog_miss',
+  /** Crossed the 24h retry window; traced + parked with a replayable body. */
+  RETRY_AGE_OUT: 'retry_age_out',
+  /**
+   * Crossed the 24h retry window on a row that CANNOT be replayed as-is: a
+   * multi-record vertex aggregates to no single provider/model, so its stored
+   * body carries an empty model that token-svc's pricing lookup rejects, and
+   * its tokens are a sum that overlaps the surviving per-record traces.
+   * `replayRejection` refuses these — re-billing them means reconstructing the
+   * per-record calls from the run's usage, not forwarding this body.
+   */
+  RETRY_AGE_OUT_UNREPLAYABLE: 'retry_age_out_unreplayable',
+} as const;
+
+/**
+ * Fields token-svc's admin-usage endpoint requires before it can price and
+ * dedup a submission. An empty `model`/`llm` makes `resolvePriceAt` throw
+ * (surfacing as a confusing upstream 400 at the end of a replay round-trip),
+ * and a missing `idempotencyKey` would bypass dedup entirely — replaying such
+ * a body is how the same tokens get billed twice.
+ */
+const REPLAY_REQUIRED_BODY_FIELDS = ['orgId', 'llm', 'model', 'occurredAt', 'idempotencyKey'] as const;
+
 export interface DroppedUsageRejectionInput {
   organizationId: string;
   flowRunId: string;
   vertexId: string;
   /** The rejected usage idempotencyKey — the reject-row dedup key. */
   idempotencyKey: string;
-  /** 'upstream_catalog_miss' | 'retry_age_out'. */
+  /** One of DROPPED_USAGE_REASON. */
   reason: string;
   /** The exact token-svc admin-usage body that was rejected (replay source of truth). */
   submissionBody: Record<string, unknown>;
@@ -138,6 +168,25 @@ export class DroppedLlmUsageService {
     if (record.source !== DroppedUsageSourceENUM.TOKEN_SVC_REJECT) throw new BadRequestException('only TOKEN_SVC_REJECT records are replayable');
     if (record.resolvedAt) throw new ConflictException('record already resolved');
     if (!record.submissionBody) throw new BadRequestException('record has no stored submission body to replay');
+
+    // ROULETTE-2B-FU(b): validate BEFORE the round-trip. The 24h age-out belt
+    // traces every unbilled row for durability, including rows whose stored
+    // body it could not reconstruct faithfully (a multi-record vertex has no
+    // single provider/model — see DROPPED_USAGE_REASON.RETRY_AGE_OUT_UNREPLAYABLE).
+    // Forwarding one of those produced a confusing upstream 400 from token-svc's
+    // price lookup; fail here with the actual reason and the remedy instead.
+    const body = record.submissionBody;
+    const missing = REPLAY_REQUIRED_BODY_FIELDS.filter((f) => {
+      const v = body[f];
+      return typeof v !== 'string' || v.length === 0;
+    });
+    if (missing.length > 0) {
+      throw new UnprocessableEntityException(
+        `record ${id} is not replayable as-is: its stored submission body is missing ${missing.join(', ')} (reason=${record.reason}). ` +
+          `Rows traced as '${DROPPED_USAGE_REASON.RETRY_AGE_OUT_UNREPLAYABLE}' aggregate several billable calls and carry no single provider/model — ` +
+          `re-bill them by submitting the run's per-record usage to token-svc directly, not by replaying this row.`,
+      );
+    }
 
     const resp = await this.tokenSvc.recordUsageAdmin(record.submissionBody as never);
 

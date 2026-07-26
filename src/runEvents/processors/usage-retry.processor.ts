@@ -6,6 +6,7 @@ import type { Counter } from '@opentelemetry/api';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 import { isPermanentTokenSvcError } from '../../token-svc/tokenSvcErrorClass.js';
+import { usageIdempotencyKeyFromToken } from '../../token-svc/usageIdempotencyKey.js';
 import { DroppedLlmUsageService } from '../../flowRunVertexResults/services/droppedLlmUsage.service.js';
 
 export interface UsageRetryJobData {
@@ -110,13 +111,12 @@ export class UsageRetryProcessor extends WorkerHost {
   /**
    * The reject-record dedup key. Prefers the idempotencyKey already carried on
    * the job body (the normal case — every usage body built at ingress carries
-   * one). The fallback mirrors runEventsConsumer's recordIndex=0 derivation
-   * (`${flowRunId}:${vertexId}:${eventSeq}`) exactly — NOT an empty-segment
-   * variant — so a reject persisted here can still dedup against a
-   * same-record reject persisted elsewhere. If eventSeq is also absent there
-   * is no way to derive a correct key: throw rather than silently persist a
-   * malformed one (a failed job is recoverable via BullMQ retry; a bad dedup
-   * key is not).
+   * one). The fallback goes through the shared derivation, whose token form
+   * reproduces the ingress key for BOTH shapes the job's `eventSeq` can take:
+   * a bare bigint (record 0) and the compound `<seq>:<recordIndex>` (records
+   * ≥1). If eventSeq is also absent there is no way to derive a correct key:
+   * throw rather than silently persist a malformed one (a failed job is
+   * recoverable via BullMQ retry; a bad dedup key is not).
    */
   private resolveRejectIdempotencyKey(body: Record<string, unknown>, flowRunId: string, vertexId: string, eventSeq?: string): string {
     const carried = body['idempotencyKey'];
@@ -124,7 +124,7 @@ export class UsageRetryProcessor extends WorkerHost {
     if (eventSeq === undefined) {
       throw new Error(`usage-retry: cannot derive a reject idempotencyKey — job body has no idempotencyKey and no eventSeq (flowRunId=${flowRunId}, vertexId=${vertexId})`);
     }
-    return `${flowRunId}:${vertexId}:${eventSeq}`;
+    return usageIdempotencyKeyFromToken(flowRunId, vertexId, eventSeq);
   }
 
   /**
