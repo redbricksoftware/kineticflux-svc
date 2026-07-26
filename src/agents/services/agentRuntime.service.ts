@@ -4,7 +4,21 @@ import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
 import type { Redis } from 'ioredis';
 import type { BudgetVerdictDTO, RunEvent } from '@kineticflux/shared-dto';
-import { FlowRun, Flow, FlowVersion, RunStatusENUM, RunSnapshotDto, RunSnapshotFlowRunDto, RunSnapshotFlowDto, RunSnapshotActorContextDto, RunTerminalDto } from '@kineticflux/shared-dto';
+import {
+  FlowRun,
+  Flow,
+  FlowVersion,
+  RunStatusENUM,
+  RunSnapshotDto,
+  RunSnapshotFlowRunDto,
+  RunSnapshotFlowDto,
+  RunSnapshotActorContextDto,
+  RunSnapshotLimitsDto,
+  RunTerminalDto,
+  SCHEMA_VALIDATE_TIMEOUT_MS_SETTING_KEY,
+  SCHEMA_VALIDATE_TIMEOUT_MS_DEFAULT,
+  clampSchemaValidateTimeoutMs,
+} from '@kineticflux/shared-dto';
 import type { CreateRunArtifactDTO } from '@kineticflux/shared-dto/run-artifact/dto/create-run-artifact.dto';
 import type { RunArtifact } from '@kineticflux/shared-dto/run-artifact/run-artifact.entity';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -16,6 +30,7 @@ import { ConnectorInstanceInternalService } from '../../connectors/internal/conn
 import type { ResolvedConnectorCredentialsEnvelope } from '../../connectors/internal/credentials/envelope.js';
 import { RUN_EVENTS_STREAM_KEY } from '../../runEvents/runEvents.constants.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
+import { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
 
 export const AGENT_STREAM_REDIS_CLIENT = 'AGENT_STREAM_REDIS_CLIENT';
 
@@ -106,6 +121,7 @@ export class AgentRuntimeService {
     private readonly artifactService: RunArtifactService,
     private readonly connectorCredentials: ConnectorInstanceInternalService,
     @Inject(AGENT_STREAM_REDIS_CLIENT) private readonly streamRedis: Redis,
+    private readonly platformSettings: PlatformSettingsService,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -196,6 +212,26 @@ export class AgentRuntimeService {
     snapshot.flow = flowDto;
     snapshot.actorContext = actorCtx;
     snapshot.resolvedSecrets = resolvedSecrets;
+
+    // FU#13: resolve the platform-wide schema-validate deadline FRESH on every
+    // snapshot fetch (not at enqueue time), so an operator's change takes
+    // effect for any dispatched run the agent has not fetched yet.
+    // `PlatformSettingsService.getInt` already reads the replica; one extra
+    // read per agent-run dispatch is negligible, so there is no cache.
+    //
+    // A settings blip must NEVER fail snapshot assembly — warn and omit
+    // `limits`, and the agent falls through to its own env → compiled default.
+    try {
+      const rawTimeoutMs = await this.platformSettings.getInt(SCHEMA_VALIDATE_TIMEOUT_MS_SETTING_KEY, SCHEMA_VALIDATE_TIMEOUT_MS_DEFAULT);
+      const limits = new RunSnapshotLimitsDto();
+      // Clamp at READ time; the stored row is deliberately never rewritten.
+      limits.schemaValidateTimeoutMs = clampSchemaValidateTimeoutMs(rawTimeoutMs);
+      snapshot.limits = limits;
+    } catch (err) {
+      // NestJS Logger's second arg is the context string, not structured
+      // metadata, so the detail goes in the message.
+      this.logger.warn(`schema-validate deadline lookup failed for run ${flowRunId}; omitting snapshot.limits: ${(err as Error).message}`);
+    }
 
     return snapshot;
   }

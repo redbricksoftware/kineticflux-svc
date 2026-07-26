@@ -16,9 +16,10 @@ import { AgentStreamController } from './controllers/agentStream.controller.js';
 import { BudgetModule } from '../budget/budget.module.js';
 import { ArtifactsModule } from '../artifacts/artifacts.module.js';
 import { ConnectorsModule } from '../connectors/connectors.module.js';
+import { PlatformSettingsModule } from '../platform-settings/platform-settings.module.js';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Agent, FlowRun, Flow, FlowVersion]), TypeOrmModule.forFeature([Agent, FlowRun, Flow, FlowVersion], 'read'), BudgetModule, ArtifactsModule, ConnectorsModule],
+  imports: [TypeOrmModule.forFeature([Agent, FlowRun, Flow, FlowVersion]), TypeOrmModule.forFeature([Agent, FlowRun, Flow, FlowVersion], 'read'), BudgetModule, ArtifactsModule, ConnectorsModule, PlatformSettingsModule],
   providers: [
     AgentAuthService,
     AgentsService,

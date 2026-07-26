@@ -1,6 +1,6 @@
 // svc/src/agents/services/agentRuntime.service.spec.ts
 import { Test } from '@nestjs/testing';
-import { ConflictException, ForbiddenException, GoneException, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, GoneException, Logger, NotFoundException } from '@nestjs/common';
 import { getRepositoryToken, getDataSourceToken } from '@nestjs/typeorm';
 import { FlowRun, Flow, FlowVersion, RunStatusENUM, RunTerminalDto } from '@kineticflux/shared-dto';
 import { AgentRuntimeService, AGENT_STREAM_REDIS_CLIENT } from './agentRuntime.service.js';
@@ -8,8 +8,10 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { RunArtifactService } from '../../artifacts/services/run-artifact.service.js';
 import { ConnectorInstanceInternalService } from '../../connectors/internal/connectorInstanceInternal.service.js';
+import { PlatformSettingsService } from '../../platform-settings/services/platform-settings.service.js';
 import type { AgentContext } from './agentAuth.service.js';
 import { AgentStatusENUM } from '@kineticflux/shared-dto';
+import { SCHEMA_VALIDATE_TIMEOUT_MS_DEFAULT, SCHEMA_VALIDATE_TIMEOUT_MS_SETTING_KEY } from '@kineticflux/shared-dto';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -82,6 +84,7 @@ describe('AgentRuntimeService', () => {
   let artifactService: { createBatch: jest.Mock };
   let connectorCredentials: { resolveCredentialsEnvelopeForRun: jest.Mock };
   let streamRedis: { xadd: jest.Mock };
+  let platformSettings: { getInt: jest.Mock };
 
   beforeEach(async () => {
     qbMock = {
@@ -103,6 +106,7 @@ describe('AgentRuntimeService', () => {
     artifactService = { createBatch: jest.fn() };
     connectorCredentials = { resolveCredentialsEnvelopeForRun: jest.fn() };
     streamRedis = { xadd: jest.fn().mockResolvedValue('1234-0') };
+    platformSettings = { getInt: jest.fn().mockResolvedValue(SCHEMA_VALIDATE_TIMEOUT_MS_DEFAULT) };
 
     const module = await Test.createTestingModule({
       providers: [
@@ -119,6 +123,7 @@ describe('AgentRuntimeService', () => {
         { provide: RunArtifactService, useValue: artifactService },
         { provide: ConnectorInstanceInternalService, useValue: connectorCredentials },
         { provide: AGENT_STREAM_REDIS_CLIENT, useValue: streamRedis },
+        { provide: PlatformSettingsService, useValue: platformSettings },
       ],
     }).compile();
 
@@ -184,6 +189,69 @@ describe('AgentRuntimeService', () => {
       expect(result.flow.data).toBeNull();
       // ds.manager.findOne should not have been called for FlowVersion
       expect(dsManager.findOne).not.toHaveBeenCalled();
+    });
+
+    it('populates limits.schemaValidateTimeoutMs from the platform setting', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+      flowsRead.findOne.mockResolvedValue(makeFlow());
+      dsManager.findOne.mockResolvedValue(makeFlowVersion());
+      platformSettings.getInt.mockResolvedValue(250);
+
+      const result = await svc.getSnapshot('run-1', agentCtx);
+
+      expect(platformSettings.getInt).toHaveBeenCalledWith(SCHEMA_VALIDATE_TIMEOUT_MS_SETTING_KEY, SCHEMA_VALIDATE_TIMEOUT_MS_DEFAULT);
+      expect(result.limits).toEqual({ schemaValidateTimeoutMs: 250 });
+    });
+
+    it('clamps an out-of-range stored value at read time', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+      flowsRead.findOne.mockResolvedValue(makeFlow());
+      dsManager.findOne.mockResolvedValue(makeFlowVersion());
+
+      platformSettings.getInt.mockResolvedValue(999_999);
+      await expect(svc.getSnapshot('run-1', agentCtx)).resolves.toMatchObject({
+        limits: { schemaValidateTimeoutMs: 5000 },
+      });
+
+      platformSettings.getInt.mockResolvedValue(1);
+      await expect(svc.getSnapshot('run-1', agentCtx)).resolves.toMatchObject({
+        limits: { schemaValidateTimeoutMs: 10 },
+      });
+    });
+
+    it('warns and omits limits (without throwing) when the settings read fails', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+      flowsRead.findOne.mockResolvedValue(makeFlow());
+      dsManager.findOne.mockResolvedValue(makeFlowVersion());
+      platformSettings.getInt.mockRejectedValue(new Error('replica down'));
+      const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+
+      const result = await svc.getSnapshot('run-1', agentCtx);
+
+      expect(result.limits).toBeUndefined();
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('replica down'));
+      // The rest of the snapshot must be fully assembled — a settings blip is
+      // never allowed to degrade the run payload itself.
+      expect(result.flowRun.flowRunId).toBe('run-1');
+      expect(result.flow.flowId).toBe('flow-1');
+      expect(result.resolvedSecrets).toEqual({});
+
+      warnSpy.mockRestore();
+    });
+
+    it('leaves every other snapshot field unchanged', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+      flowsRead.findOne.mockResolvedValue(makeFlow());
+      dsManager.findOne.mockResolvedValue(makeFlowVersion());
+      platformSettings.getInt.mockResolvedValue(250);
+
+      const result = await svc.getSnapshot('run-1', agentCtx);
+
+      expect(result.flowRun.timeoutSeconds).toBe(300);
+      expect(result.flowRun.attempt).toBe(1);
+      expect(result.flowRun.maxRetries).toBe(3);
+      expect(result.actorContext.userId).toBe('user-1');
+      expect(result.flow.name).toBe('My Flow');
     });
   });
 
