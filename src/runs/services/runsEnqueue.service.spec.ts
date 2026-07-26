@@ -78,6 +78,34 @@ function buildCallableVersion(overrides: Partial<FlowVersion> = {}): FlowVersion
   });
 }
 
+const WEBHOOK_TRIGGER_VERTEX = 'webhook-vertex-1';
+
+/**
+ * A flow carrying BOTH a FlowInputTrigger and a webhook trigger — the shape
+ * that exposes the "which trigger fired?" question. `callable` defaults on
+ * (matching buildCallableVersion) but can be dropped to null to cover the
+ * legacy / non-callable half.
+ */
+function buildBothTriggersVersion(overrides: Partial<FlowVersion> = {}): FlowVersion {
+  return buildVersion({
+    data: {
+      nodes: [
+        { id: FLOW_INPUT_TRIGGER_VERTEX, type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'generic.flow_input_trigger', __inputs: [{ name: 'count', type: FlowIoTypeENUM.NUMBER, required: true }] } },
+        { id: WEBHOOK_TRIGGER_VERTEX, type: COMPONENT_NODE_TYPE, position: { x: 200, y: 0 }, data: { componentId: 'generic.webhook_trigger' } },
+      ],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    },
+    flowInterface: {
+      callable: true,
+      inputs: [{ name: 'count', type: FlowIoTypeENUM.NUMBER, required: true }],
+      outputs: [],
+      hash: 'callable-hash',
+    },
+    ...overrides,
+  });
+}
+
 function buildFlow(overrides: Partial<Flow> = {}): Flow {
   return {
     flowId: 'flow-1',
@@ -378,6 +406,67 @@ describe('RunsEnqueueService', () => {
       });
 
       expect(savedFlowRun().inputs).toEqual({ anything: 'passthrough' });
+    });
+
+    // A flow may contain a FlowInputTrigger AND a webhook/queue trigger at the
+    // same time. Graph containment of the former says nothing about which
+    // trigger fired, so the unwrap / interface-validation / re-key block must
+    // key on `triggerVertexId` (the FIRING trigger) instead.
+    describe('flow with BOTH a FlowInputTrigger and a webhook trigger', () => {
+      const WEBHOOK_PAYLOAD = { body: { hello: 'world' }, headers: { 'content-type': 'application/json' }, query: {} };
+
+      it('delivers a webhook payload to the webhook vertex untouched (no 422, no re-key under the FlowInputTrigger)', async () => {
+        flowVersionReadRepo.findOne.mockResolvedValueOnce(buildBothTriggersVersion());
+
+        await service.enqueue({
+          organizationId: 'org-1',
+          flowId: 'flow-1',
+          triggeredBy: RunTriggerENUM.WEBHOOK,
+          triggerId: 'trigger-1',
+          triggerVertexId: WEBHOOK_TRIGGER_VERTEX,
+          inputs: { [WEBHOOK_TRIGGER_VERTEX]: WEBHOOK_PAYLOAD },
+        });
+
+        // The declared interface (required NUMBER `count`) belongs to the
+        // FlowInputTrigger, not to this delivery — validating against it would
+        // 422 the webhook; re-keying would leave the webhook vertex with nothing.
+        expect(savedFlowRun().inputs).toEqual({ [WEBHOOK_TRIGGER_VERTEX]: WEBHOOK_PAYLOAD });
+      });
+
+      it('delivers a queue/message payload untouched on a non-callable (legacy flowInterface=null) flow', async () => {
+        flowVersionReadRepo.findOne.mockResolvedValueOnce(buildBothTriggersVersion({ flowInterface: null }));
+
+        const messagePayload = { messageId: 'm-1', body: { n: 1 }, metadata: {} };
+        await service.enqueue({
+          organizationId: 'org-1',
+          flowId: 'flow-1',
+          triggeredBy: RunTriggerENUM.POLLING,
+          triggerId: 'trigger-2',
+          triggerVertexId: WEBHOOK_TRIGGER_VERTEX,
+          inputs: { [WEBHOOK_TRIGGER_VERTEX]: messagePayload },
+        });
+
+        expect(savedFlowRun().inputs).toEqual({ [WEBHOOK_TRIGGER_VERTEX]: messagePayload });
+      });
+
+      it('still validates + re-keys when the FlowInputTrigger is the one that fired', async () => {
+        flowVersionReadRepo.findOne.mockResolvedValueOnce(buildBothTriggersVersion());
+
+        await service.enqueue({
+          organizationId: 'org-1',
+          flowId: 'flow-1',
+          triggeredBy: RunTriggerENUM.MCP,
+          inputs: { count: '5' },
+        });
+
+        expect(savedFlowRun().inputs).toEqual({ [FLOW_INPUT_TRIGGER_VERTEX]: { count: 5 } });
+      });
+
+      it('still 422s a FlowInputTrigger invocation whose inputs violate the interface', async () => {
+        flowVersionReadRepo.findOne.mockResolvedValueOnce(buildBothTriggersVersion());
+
+        await expect(service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.MCP, inputs: { count: 'not-a-number' } })).rejects.toMatchObject({ status: 422, response: { code: 'FLOW_INPUT_VALIDATION_FAILED' } });
+      });
     });
   });
 

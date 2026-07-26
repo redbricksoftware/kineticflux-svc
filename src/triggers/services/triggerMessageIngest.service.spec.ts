@@ -21,6 +21,9 @@ describe('TriggerMessageIngest', () => {
       flowId: 'flow-1',
       triggeredBy: RunTriggerENUM.STREAMING,
       triggerId: 'trg-1',
+      // Names the FIRING trigger vertex so enqueue() does not re-key this
+      // payload under a FlowInputTrigger the flow may also contain.
+      triggerVertexId: 'vx-1',
       inputs: { 'vx-1': { messageId: 'topic-0-5', body: { a: 1 }, metadata: { offset: '5' } } },
       priorityTier: RunPriorityTierENUM.DEFAULT,
     });

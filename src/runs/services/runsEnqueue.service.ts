@@ -115,6 +115,20 @@ export interface EnqueueRunInput {
   triggeredBy: RunTriggerENUM;
   /** Trigger that initiated this run; null/omitted for manual or scheduled runs. */
   triggerId?: string | null;
+  /**
+   * The GRAPH VERTEX of the trigger that fired, when `inputs` is already keyed
+   * by it. Every ingress path that owns a trigger vertex (webhook ingress, the
+   * connector event controllers, queue/stream message ingest) passes its own
+   * `trigger.vertexId` here alongside `inputs: { [vertexId]: payload }`.
+   *
+   * Omitted/null means the run came in through the callable path — a manual/API
+   * invocation, an MCP `tools/call`, a subflow call, or a rerun — whose vertex
+   * is the flow's FlowInputTrigger. That distinction is what the
+   * unwrap / interface-validation / re-key block in `enqueue` keys on: a flow
+   * can contain a FlowInputTrigger AND a webhook trigger at once, so graph
+   * containment alone cannot tell us which one fired.
+   */
+  triggerVertexId?: string | null;
   actorUserId?: string;
   inputs?: object;
   priorityTier?: RunPriorityTierENUM;
@@ -312,6 +326,20 @@ export class RunsEnqueueService {
     // node); those keep their inputs shape unchanged.
     const flowInputTriggerVertexId = findFlowInputTriggerVertexId(version.data);
 
+    // Did the FlowInputTrigger fire, or another trigger? A flow can contain a
+    // FlowInputTrigger AND a webhook/queue trigger simultaneously, so graph
+    // CONTAINMENT of the former cannot answer that — only the caller can, via
+    // `triggerVertexId`. Ingress callers name their own trigger vertex (and have
+    // already keyed `inputs` by it, the same shape the schedule poller uses);
+    // everything else omits it and is by definition the callable path.
+    //
+    // Everything below — the rerun unwrap, the interface validation, and the
+    // re-key — applies ONLY to the FlowInputTrigger path. The declared interface
+    // describes THAT vertex's contract: validating a webhook body against it
+    // would 422 the delivery (any required field) or strip it to `{}`, and the
+    // re-key would then hand the webhook's own vertex nothing at all.
+    const firedFlowInputTrigger = input.triggerVertexId == null || input.triggerVertexId === flowInputTriggerVertexId;
+
     // Coercive interface validation: if the flow declares a typed I/O contract
     // (callable=true), validate + coerce the caller's inputs against it now —
     // before any transaction opens — so a mismatch returns 422 with no run created.
@@ -320,13 +348,13 @@ export class RunsEnqueueService {
     // inputs, already keyed by the trigger vertex id. Unwrap back to the flat
     // declared-field map before validation — the validator keys on the declared
     // fields, so the wrapper key would otherwise be stripped and the inputs lost.
-    if (flowInputTriggerVertexId && isSoleKeyedBy(effectiveInputs, flowInputTriggerVertexId)) {
+    if (firedFlowInputTrigger && flowInputTriggerVertexId && isSoleKeyedBy(effectiveInputs, flowInputTriggerVertexId)) {
       const inner = effectiveInputs[flowInputTriggerVertexId];
       if (inner !== null && typeof inner === 'object' && !Array.isArray(inner)) {
         effectiveInputs = inner as Record<string, unknown>;
       }
     }
-    if (version.flowInterface?.callable) {
+    if (firedFlowInputTrigger && version.flowInterface?.callable) {
       let schema;
       try {
         schema = flowInterfaceInputsToZod(version.flowInterface.inputs);
@@ -347,8 +375,10 @@ export class RunsEnqueueService {
       effectiveInputs = parsed.data;
     }
     // Normalize storage to the vertex-keyed shape for callable flows so the
-    // executor seeds the FlowInputTrigger via `rootInputs[vertex.id]`.
-    const inputsForRun: Record<string, unknown> = flowInputTriggerVertexId ? { [flowInputTriggerVertexId]: effectiveInputs } : effectiveInputs;
+    // executor seeds the FlowInputTrigger via `rootInputs[vertex.id]`. Inputs
+    // from any other trigger are ALREADY vertex-keyed by their own ingress and
+    // pass through untouched.
+    const inputsForRun: Record<string, unknown> = firedFlowInputTrigger && flowInputTriggerVertexId ? { [flowInputTriggerVertexId]: effectiveInputs } : effectiveInputs;
 
     // Budget gate: only enforce for flows that actually incur LLM/AI cost.
     if (graphHasCostIncurringComponent(version.data)) {

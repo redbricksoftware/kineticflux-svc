@@ -322,6 +322,7 @@ export class SlackEventsTriggerController {
         flowId: trigger.flowId,
         triggeredBy: RunTriggerENUM.WEBHOOK,
         triggerId: trigger.triggerId,
+        triggerVertexId: trigger.vertexId,
         sessionId: chat.sessionId,
         principalId: chat.principalId,
         inputs: {
@@ -383,6 +384,7 @@ export class SlackEventsTriggerController {
       flowId: trigger.flowId,
       triggeredBy: RunTriggerENUM.WEBHOOK,
       triggerId: trigger.triggerId,
+      triggerVertexId: trigger.vertexId,
       inputs: {
         [trigger.vertexId]: { data: JSON.stringify(normalized) },
       },

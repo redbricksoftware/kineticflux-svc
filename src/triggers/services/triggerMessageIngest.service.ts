@@ -75,6 +75,7 @@ export class TriggerMessageIngest {
         flowId: trigger.flowId,
         triggeredBy,
         triggerId: trigger.triggerId,
+        triggerVertexId: trigger.vertexId,
         inputs: {
           [trigger.vertexId]: {
             messageId: message.id,

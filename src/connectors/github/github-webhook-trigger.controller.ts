@@ -246,6 +246,7 @@ export class GitHubWebhookTriggerController {
       flowId: trigger.flowId,
       triggeredBy: RunTriggerENUM.WEBHOOK,
       triggerId: trigger.triggerId,
+      triggerVertexId: trigger.vertexId,
       inputs: {
         [trigger.vertexId]: { data: JSON.stringify(normalized) },
       },
