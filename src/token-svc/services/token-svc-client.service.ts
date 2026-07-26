@@ -18,7 +18,7 @@ import axios, { AxiosError, AxiosInstance, AxiosResponse } from 'axios';
 import http from 'node:http';
 import https from 'node:https';
 import type { Readable } from 'node:stream';
-import type { PostAdminUsageDTO } from '../dto/index.js';
+import type { PostAdminUsageWithHoldsDTO } from '../dto/index.js';
 import type { PostConnectorUsageDTO } from '@kineticflux/shared-dto/token-svc/postConnectorUsage.dto';
 import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
 import type { CrossOrgCostSummaryDTO } from '@kineticflux/shared-dto/cost/platformCostUsage.dto';
@@ -83,6 +83,78 @@ export interface ReserveBudgetResponse {
   cap?: BudgetCapCents;
 }
 
+/**
+ * WS-D/R4 — token-svc's credit reservation (hold) lifecycle, as served by
+ * token-svc `c6ff162`. Declared locally for the same reason
+ * {@link ReserveBudgetResponse} is: token-svc keeps `CreditReserveBlockerENUM`
+ * and the four result shapes in its OWN module rather than shared-dto, because
+ * the DTOs they type are token-svc-owned. Promote to shared-dto if/when it does.
+ *
+ * Lifecycle: `reserveCredits` → (`extendCredits` heartbeat while the work runs)
+ * → settle by either naming the hold on the usage POST (atomic in-transaction
+ * netting, TOK-BUG-038) or `consumeCredits`/`releaseCredits`.
+ *
+ * UNITS: credits are micro-credits (1 credit = 1_000_000), NOT cents. Budget
+ * reservations are cents. The two ledgers are independent.
+ */
+export interface ReserveCreditResponse {
+  /** false when the org has no credit policy — proceed without a hold. */
+  configured: boolean;
+  canProceed: boolean;
+  /** Non-null iff `configured && canProceed`. A refusal ALWAYS carries null. */
+  reservationId: string | null;
+  /**
+   * OPEN string set — deliberately not typed as an enum. token-svc's
+   * `CreditReserveBlockerENUM` (CREDITS | BILLING | IDEMPOTENCY_REPLAYED |
+   * IDEMPOTENCY_MISMATCH | STALE_PERIOD) is a superset of shared-dto's
+   * `TokenBudgetBlockerENUM`, is token-svc-local, and may grow again. Callers
+   * must handle an unrecognized value rather than assume exhaustiveness; see
+   * `BudgetGate.reserveCredits`.
+   */
+  blockedBy: string | null;
+  billingMode: string;
+  /** All credit amounts below are WHOLE credits as integer strings (bigint-derived). */
+  allotmentCredits: string;
+  grantedCredits: string;
+  spentCredits: string;
+  /** Includes this reservation when it was granted. */
+  heldCredits: string;
+  /** granted − spent − held; may be NEGATIVE under postpaid overage. */
+  remainingCredits: string;
+  overageCapCredits: string | null;
+  effectiveLimitCredits: string;
+}
+
+/**
+ * `extended` slides the hold's expiry to `min(periodEnd, now + maxHoldMs)`.
+ * There is no cap on how many times it may be called — the only ceiling is the
+ * billing period end, so no heartbeat can push a hold past the period it gates.
+ * `expired` is TERMINAL: token-svc has no un-expire path.
+ */
+export interface CreditExtendResponse {
+  extended: boolean;
+  status: 'extended' | 'expired' | 'noop';
+  /** ISO-8601, or null on a non-`extended` status. */
+  expiresAt: string | null;
+}
+
+/**
+ * `expired` means the reaper reclaimed the hold and its capacity may ALREADY be
+ * re-reserved by someone else — it is not a benign duplicate. Callers must
+ * re-gate and must not bill against it. `noop` covers unknown/released/
+ * already-consumed and is safely idempotent.
+ */
+export interface CreditConsumeResponse {
+  consumed: boolean;
+  status: 'consumed' | 'expired' | 'noop';
+}
+
+/** Release has no `expired` arm — token-svc folds expired into `noop` here. */
+export interface CreditReleaseResponse {
+  released: boolean;
+  status: 'released' | 'noop';
+}
+
 @Injectable()
 export class TokenSvcClientService implements OnModuleDestroy {
   private readonly logger = new Logger(TokenSvcClientService.name);
@@ -124,7 +196,16 @@ export class TokenSvcClientService implements OnModuleDestroy {
     return this.run<T>('DELETE', path, { headers: this.adminHeaders() });
   }
 
-  recordUsageAdmin(body: PostAdminUsageDTO): Promise<RecordUsageAdminResponse> {
+  /**
+   * WS-D/R4: the body type is `PostAdminUsageWithHoldsDTO` (a superset of
+   * shared-dto's `PostAdminUsageDTO` — both handle fields are optional, so every
+   * existing caller still type-checks). A caller that holds a budget and/or
+   * credit reservation for the spend being recorded SHOULD name it here: doing
+   * so nets the hold against the charge inside token-svc's own usage
+   * transaction, instead of leaving both counted against the cap until a
+   * separate release lands.
+   */
+  recordUsageAdmin(body: PostAdminUsageWithHoldsDTO): Promise<RecordUsageAdminResponse> {
     return this.adminPost('/v1/admin/usage', body);
   }
 
@@ -155,6 +236,51 @@ export class TokenSvcClientService implements OnModuleDestroy {
    */
   creditCheck(orgId: string, signal?: AbortSignal): Promise<CreditVerdictDTO> {
     return this.adminPost<CreditVerdictDTO>(`/v1/admin/organizations/${orgId}/credit/check`, {}, undefined, signal);
+  }
+
+  /**
+   * WS-D/R4 — atomically hold `amountCreditsMicro` (MICRO-credits, integer
+   * string) against the org's credit allotment for the current billing period.
+   * Same in-band-refusal contract as {@link reserveBudget}: over-allotment is a
+   * 200 with `canProceed:false`, not a 4xx.
+   *
+   * `idempotencyKey` is scoped to (orgId, key) and is how a retried reserve
+   * avoids taking a second hold. A key that matches a row which is no longer
+   * `held`, is from a different period, or was taken for a different amount is
+   * REFUSED (blockedBy IDEMPOTENCY_REPLAYED / STALE_PERIOD /
+   * IDEMPOTENCY_MISMATCH respectively) rather than silently granted — so the
+   * key must be unique per logical unit of work, not per process attempt.
+   */
+  reserveCredits(orgId: string, amountCreditsMicro: string, idempotencyKey?: string, signal?: AbortSignal): Promise<ReserveCreditResponse> {
+    return this.adminPost<ReserveCreditResponse>(`/v1/admin/organizations/${orgId}/credit/reserve`, { amountCreditsMicro, ...(idempotencyKey ? { idempotencyKey } : {}) }, undefined, signal);
+  }
+
+  /**
+   * WS-D/R4 — heartbeat a live hold so token-svc's absolute max-hold TTL
+   * (`CREDIT_RESERVATION_MAX_HOLD_MS`, 15 min by default) does not reclaim it
+   * mid-work. Idempotent by state machine — there is no idempotency key and
+   * repeating it only slides `expiresAt` forward. Drive it from
+   * {@link CreditHoldHeartbeat} rather than calling it ad hoc.
+   */
+  extendCredits(orgId: string, reservationId: string, signal?: AbortSignal): Promise<CreditExtendResponse> {
+    return this.adminPost<CreditExtendResponse>(`/v1/admin/organizations/${orgId}/credit/extend`, { reservationId }, undefined, signal);
+  }
+
+  /**
+   * WS-D/R4 — settle a hold as spent WITHOUT a usage POST. Prefer naming the
+   * hold via `creditReservationId` on the usage body when there is one: that
+   * nets the hold against the charge inside token-svc's own transaction, where
+   * this is a separate round-trip that briefly double-counts. Use this only for
+   * holders that have no usage POST, or when the caller needs the `expired`
+   * signal (the usage path discards it).
+   */
+  consumeCredits(orgId: string, reservationId: string, signal?: AbortSignal): Promise<CreditConsumeResponse> {
+    return this.adminPost<CreditConsumeResponse>(`/v1/admin/organizations/${orgId}/credit/consume`, { reservationId }, undefined, signal);
+  }
+
+  /** WS-D/R4 — hand a hold's capacity back on abort/failure. Idempotent. */
+  releaseCredits(orgId: string, reservationId: string): Promise<CreditReleaseResponse> {
+    return this.adminPost<CreditReleaseResponse>(`/v1/admin/organizations/${orgId}/credit/release`, { reservationId });
   }
 
   recordConnectorUsageAdmin(body: PostConnectorUsageDTO): Promise<{ id?: string; replayed?: boolean; skipped?: boolean }> {

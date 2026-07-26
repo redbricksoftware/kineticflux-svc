@@ -2,7 +2,8 @@ import { Injectable, Logger } from '@nestjs/common';
 import type { BudgetVerdictDTO, OrgBudgetConfigDTO, BudgetExceededErrorDTO } from '@kineticflux/shared-dto';
 import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
-import { TokenSvcClientService, type BudgetCapCents, type ReserveBudgetResponse } from '../../token-svc/services/token-svc-client.service.js';
+import { TokenSvcClientService, type BudgetCapCents, type ReserveBudgetResponse, type ReserveCreditResponse } from '../../token-svc/services/token-svc-client.service.js';
+import { CreditReserveBlockerENUM } from '../../token-svc/dto/credit.dto.js';
 import { BudgetExceededException } from '../exceptions/budgetExceeded.exception.js';
 
 const BUDGET_CHECK_TIMEOUT_MS = 2_000;
@@ -18,6 +19,28 @@ export interface BudgetReservation {
   reservationId: string | null;
   warningTriggered: boolean;
 }
+
+/**
+ * WS-D/R4 — outcome of a credit reservation. Mirrors {@link BudgetReservation},
+ * plus `refusedBy`: token-svc's credit-reserve path can refuse for reasons that
+ * are NOT the org running out of credits (a reused idempotency key, or a stalled
+ * reaper). Those must not block the customer, but they must not be silent
+ * either, so the refusal travels back with the null id.
+ *
+ * `reservationId` and `refusedBy` are never both non-null.
+ */
+export interface CreditReservation {
+  reservationId: string | null;
+  refusedBy: CreditReserveBlockerENUM | null;
+}
+
+/**
+ * Result of a heartbeat/settlement round-trip. `unknown` means the call itself
+ * failed — deliberately distinct from `expired`, so a degraded token-svc is
+ * never mistaken for a reclaimed hold.
+ */
+export type CreditHeartbeatResult = 'extended' | 'expired' | 'noop' | 'unknown';
+export type CreditSettlement = 'consumed' | 'expired' | 'noop' | 'unknown';
 
 function periodLabel(p: TokenBudgetBlockerENUM): string {
   const map: Record<TokenBudgetBlockerENUM, string> = {
@@ -36,7 +59,11 @@ function periodLabel(p: TokenBudgetBlockerENUM): string {
     // This entry exists only to keep the map exhaustive against the enum.
     [TokenBudgetBlockerENUM.BILLING]: 'Billing',
   };
-  return map[p];
+  // WS-D/R4: `p` arrives from the wire via an `as` cast, so the mapped type
+  // above is a build-time guarantee about the ENUM, not about the VALUE. A
+  // token-svc that grows a new blocker used to render "undefined budget cap
+  // reached" here; fall back to the generic noun instead.
+  return map[p] ?? 'Budget';
 }
 
 function extractCaps(cfg: OrgBudgetConfigDTO): BudgetExceededErrorDTO['cap'] {
@@ -182,16 +209,169 @@ export class BudgetGate {
     // SUSPENDED orgs and CANCELED orgs past currentPeriodEnd (configured
     // forced true in that case) — propagate it distinctly from an ordinary
     // CREDITS exhaustion so the client can render the billing-specific copy.
-    const blocker = v.blockedBy ?? TokenBudgetBlockerENUM.CREDITS;
-    throw new BudgetExceededException({
+    throw this.creditExceeded(v.blockedBy ?? TokenBudgetBlockerENUM.CREDITS, v.remainingCredits, v.effectiveLimitCredits);
+  }
+
+  /**
+   * The credit-denominated {@link BudgetExceededException}. Shared by the
+   * read-only gate ({@link assertCreditsAvailable}) and the atomic hold
+   * ({@link reserveCredits}) so the two can never disagree about the body web
+   * renders its toast from.
+   */
+  private creditExceeded(blocker: TokenBudgetBlockerENUM, remainingCredits: string, effectiveLimitCredits: string): BudgetExceededException {
+    return new BudgetExceededException({
       code: 'BUDGET_EXCEEDED',
       blockedBy: blocker,
       // credit balance surfaces via remaining.year (reuse the existing string-cents slot) — web renders the credit toast off blockedBy=CREDITS/BILLING
-      remaining: { day: null, week: null, month: null, year: v.remainingCredits },
-      cap: { day: null, week: null, month: null, year: v.effectiveLimitCredits },
+      remaining: { day: null, week: null, month: null, year: remainingCredits },
+      cap: { day: null, week: null, month: null, year: effectiveLimitCredits },
       currency: 'CREDITS',
       message: blocker === TokenBudgetBlockerENUM.BILLING ? 'Subscription inactive — billing period ended' : 'Credit balance exhausted',
     });
+  }
+
+  /**
+   * WS-D/R4 — credit-denominated counterpart to {@link reserve}: atomically
+   * hold `amountCreditsMicro` (MICRO-credits, integer string) against the org's
+   * allotment for the current billing period, closing the check-then-act race
+   * that {@link assertCreditsAvailable} cannot.
+   *
+   * Same fail-open posture as every other method here: a down or slow token-svc
+   * yields `{ reservationId: null }` and the work proceeds unheld.
+   *
+   * `idempotencyKey`, when supplied, must be unique per LOGICAL UNIT OF WORK and
+   * stable across retries of it — token-svc scopes it to (orgId, key) and
+   * refuses, rather than silently re-grants, when the key matches a row that has
+   * already settled, belongs to an older period, or was taken for a different
+   * amount. See {@link handleCreditRefusal} for what each refusal means.
+   *
+   * The caller owns settlement: name the returned id on the usage POST
+   * (`creditReservationId` — nets inside token-svc's own transaction, preferred)
+   * or call {@link consumeCredits}; on abort call {@link releaseCredits}. For
+   * the duration of the work, heartbeat the hold via `CreditHoldHeartbeat` —
+   * otherwise token-svc's absolute max-hold TTL reclaims it underneath you.
+   */
+  async reserveCredits(orgId: string, amountCreditsMicro: string, idempotencyKey?: string): Promise<CreditReservation> {
+    const ac = new AbortController();
+    let res: ReserveCreditResponse;
+    try {
+      res = await this.race(this.tokenSvc.reserveCredits(orgId, amountCreditsMicro, idempotencyKey, ac.signal), BUDGET_CHECK_TIMEOUT_MS, 'credit/reserve', ac);
+    } catch (err) {
+      this.log.warn(`credit-reserve failed orgId=${orgId} err=${String(err)} — allowing (fail-open)`);
+      return { reservationId: null, refusedBy: null };
+    }
+
+    // An unconfigured org has no allotment to hold against; a granted hold
+    // carries its id. Both proceed.
+    if (!res.configured || res.canProceed) return { reservationId: res.reservationId, refusedBy: null };
+
+    return this.handleCreditRefusal(orgId, res);
+  }
+
+  /**
+   * Map a `canProceed:false` credit-reserve verdict onto svc behaviour.
+   *
+   * The split is between refusals that are ABOUT THE ORG's money and refusals
+   * that are about our own plumbing:
+   *
+   *  - `CREDITS` / `BILLING` — the org genuinely may not proceed. Throw.
+   *  - `IDEMPOTENCY_REPLAYED` — a hold under this key already existed and has
+   *    settled, i.e. this unit of work has already had its reservation. Taking a
+   *    second hold under a fresh key would let the same work be charged twice,
+   *    so we deliberately do NOT retry. Proceed unheld and report it; the caller
+   *    is the only layer that can tell a legitimate retry from a duplicate.
+   *  - `IDEMPOTENCY_MISMATCH` — the same key was reused for a different amount.
+   *    That is a defect in the CALLER's key derivation (or a non-deterministic
+   *    estimate), not an org condition. Loud, non-blocking.
+   *  - `STALE_PERIOD` — the matched hold belongs to a previous billing period,
+   *    which only happens when token-svc's reservation reaper has stopped
+   *    running. An infrastructure fault must never present as a customer's
+   *    credit block. Loud, non-blocking.
+   *  - anything else (including `null`) — an unrecognised refusal from a healthy
+   *    token-svc. Fail CLOSED here: the values we know to be safe to ignore are
+   *    enumerated above, and everything else is more likely to be a new
+   *    financial guard than a new plumbing signal. Logged at ERROR so a
+   *    token-svc that grows a blocker is noisy rather than quietly over-refusing.
+   */
+  private handleCreditRefusal(orgId: string, res: ReserveCreditResponse): CreditReservation {
+    switch (res.blockedBy) {
+      case CreditReserveBlockerENUM.CREDITS:
+        throw this.creditExceeded(TokenBudgetBlockerENUM.CREDITS, res.remainingCredits, res.effectiveLimitCredits);
+      case CreditReserveBlockerENUM.BILLING:
+        throw this.creditExceeded(TokenBudgetBlockerENUM.BILLING, res.remainingCredits, res.effectiveLimitCredits);
+      case CreditReserveBlockerENUM.IDEMPOTENCY_REPLAYED:
+        this.log.warn(`credit-reserve replayed orgId=${orgId} — a hold for this idempotency key has already settled; proceeding WITHOUT a hold rather than double-reserving`);
+        return { reservationId: null, refusedBy: CreditReserveBlockerENUM.IDEMPOTENCY_REPLAYED };
+      case CreditReserveBlockerENUM.IDEMPOTENCY_MISMATCH:
+        this.log.error(`credit-reserve idempotency mismatch orgId=${orgId} — the same key was reused for a different amount; the caller's key is not unique per unit of work. Proceeding WITHOUT a hold.`);
+        return { reservationId: null, refusedBy: CreditReserveBlockerENUM.IDEMPOTENCY_MISMATCH };
+      case CreditReserveBlockerENUM.STALE_PERIOD:
+        this.log.error(`credit-reserve stale period orgId=${orgId} — token-svc matched a hold from a previous billing period, which means its reservation reaper is not running. Proceeding WITHOUT a hold (this is our fault, not the org's).`);
+        return { reservationId: null, refusedBy: CreditReserveBlockerENUM.STALE_PERIOD };
+      default:
+        this.log.error(`credit-reserve refused orgId=${orgId} with an unrecognised blockedBy=${String(res.blockedBy)} — treating as a credit refusal (fail-closed). Teach BudgetGate this value if token-svc added one.`);
+        throw this.creditExceeded(TokenBudgetBlockerENUM.CREDITS, res.remainingCredits, res.effectiveLimitCredits);
+    }
+  }
+
+  /**
+   * WS-D/R4 — one heartbeat tick against a live credit hold, sliding its expiry
+   * forward so token-svc's absolute max-hold TTL does not reclaim it mid-work.
+   * Idempotent (no key — the reservation id IS the key).
+   *
+   * `expired` is TERMINAL and not revivable: stop heartbeating, and treat the
+   * hold as gone. `unknown` is a failed CALL, not a dead hold — keep going, the
+   * next tick may land. Drive this from `CreditHoldHeartbeat`, not by hand.
+   */
+  async extendCredits(orgId: string, reservationId: string): Promise<CreditHeartbeatResult> {
+    const ac = new AbortController();
+    try {
+      const res = await this.race(this.tokenSvc.extendCredits(orgId, reservationId, ac.signal), BUDGET_CHECK_TIMEOUT_MS, 'credit/extend', ac);
+      return res.status;
+    } catch (err) {
+      this.log.warn(`credit-extend failed orgId=${orgId} reservationId=${reservationId} err=${String(err)} — hold keeps its current expiry`);
+      return 'unknown';
+    }
+  }
+
+  /**
+   * WS-D/R4 — settle a credit hold as spent without a usage POST.
+   *
+   * PREFER naming the hold on the usage body (`creditReservationId`): token-svc
+   * consumes it inside the same transaction that records the charge, so the hold
+   * and the charge are never both counted against the allotment. This method is
+   * a separate round-trip and exists for two cases — holders with no usage POST,
+   * and callers that need the `expired` signal, which the usage path discards.
+   *
+   * `expired` means token-svc's reaper already handed the capacity back and it
+   * may ALREADY belong to another reservation. Re-gate; do not bill against it.
+   */
+  async consumeCredits(orgId: string, reservationId: string): Promise<CreditSettlement> {
+    const ac = new AbortController();
+    try {
+      const res = await this.race(this.tokenSvc.consumeCredits(orgId, reservationId, ac.signal), BUDGET_CHECK_TIMEOUT_MS, 'credit/consume', ac);
+      if (res.status === 'expired') {
+        this.log.warn(`credit-consume found an EXPIRED hold orgId=${orgId} reservationId=${reservationId} — the capacity was reclaimed and may be re-reserved; the caller must re-gate rather than charge against it`);
+      }
+      return res.status;
+    } catch (err) {
+      this.log.warn(`credit-consume failed orgId=${orgId} reservationId=${reservationId} err=${String(err)}`);
+      return 'unknown';
+    }
+  }
+
+  /**
+   * WS-D/R4 — credit counterpart to {@link release}. Fire-and-forget: a failed
+   * release is a temporary over-reservation that token-svc's TTL reaps, so it
+   * must never surface to the user. No-ops on a null id.
+   */
+  async releaseCredits(orgId: string, reservationId: string | null): Promise<void> {
+    if (!reservationId) return;
+    try {
+      await this.tokenSvc.releaseCredits(orgId, reservationId);
+    } catch (err) {
+      this.log.warn(`credit-release failed orgId=${orgId} reservationId=${reservationId} err=${String(err)} — reservation will expire via TTL`);
+    }
   }
 
   /**

@@ -24,6 +24,38 @@ export class CreditPegRowDTO {
   createdAt!: string;
 }
 
+/**
+ * WS-D/R4 — the blocker vocabulary token-svc's credit **reserve** path can
+ * return on `canProceed:false`.
+ *
+ * This is a svc-local mirror of token-svc's own `CreditReserveBlockerENUM`, and
+ * it is deliberately NOT `TokenBudgetBlockerENUM` from shared-dto:
+ *
+ *  - `CREDITS` and `BILLING` are byte-identical to the shared enum's members, so
+ *    a caller that only understood those two is unaffected;
+ *  - the three `IDEMPOTENCY_*` / `STALE_PERIOD` members exist ONLY on
+ *    `POST .../credit/reserve`. `credit/check`, `budget/check` and
+ *    `budget/reserve` cannot emit them, which is why the shared enum does not
+ *    carry them and why `BudgetGate.assertCreditsAvailable` does not handle them.
+ *
+ * token-svc keeps its copy local (the DTO it types is token-svc-owned), so svc
+ * mirrors rather than promotes. Treat the WIRE value as an open string set —
+ * `BudgetGate.reserveCredits` handles an unrecognized member explicitly rather
+ * than assuming exhaustiveness.
+ */
+export enum CreditReserveBlockerENUM {
+  /** Allotment (plus any postpaid overage cap) would be exceeded by this hold. */
+  CREDITS = 'CREDITS',
+  /** Subscription inactive — outranks the credit arithmetic. */
+  BILLING = 'BILLING',
+  /** A hold already exists under this (org, idempotencyKey) and is no longer `held`. */
+  IDEMPOTENCY_REPLAYED = 'IDEMPOTENCY_REPLAYED',
+  /** Same (org, idempotencyKey), different amount — the key is not unique per unit of work. */
+  IDEMPOTENCY_MISMATCH = 'IDEMPOTENCY_MISMATCH',
+  /** The matched hold belongs to a previous billing period — token-svc's reaper is not running. */
+  STALE_PERIOD = 'STALE_PERIOD',
+}
+
 /** GET /v1/admin/credit/peg — currently-effective peg only (no row metadata). */
 export class CreditPegCurrentDTO {
   @ApiProperty({ type: String, description: 'USD value of one credit, in micro-cents (non-negative integer string).' })

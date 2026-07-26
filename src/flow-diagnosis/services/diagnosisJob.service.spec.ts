@@ -187,6 +187,33 @@ describe('DiagnosisJobService.run — happy path', () => {
     expect(typeof body.occurredAt).toBe('string');
   });
 
+  // WS-D/R4 item 3 — the reservation handles token-svc needs to net this charge
+  // against the hold eligibility took for it, inside its own usage transaction.
+  describe('reservation handles on the usage POST', () => {
+    it('puts budgetReservationId on the wire when the lease carried one', async () => {
+      const { svc, tokenSvc } = build();
+      await svc.run(makeDiagnosis(), { budgetReservationId: 'resv-1' });
+      expect(tokenSvc.recordUsageAdmin.mock.calls[0][0]).toMatchObject({ budgetReservationId: 'resv-1' });
+    });
+
+    it('puts creditReservationId on the wire when one is supplied', async () => {
+      const { svc, tokenSvc } = build();
+      await svc.run(makeDiagnosis(), { creditReservationId: 'cred-1' });
+      expect(tokenSvc.recordUsageAdmin.mock.calls[0][0]).toMatchObject({ creditReservationId: 'cred-1' });
+    });
+
+    it.each([
+      ['no holds argument at all', undefined],
+      ['a fail-open reserve (null ids)', { budgetReservationId: null, creditReservationId: null }],
+    ])('omits BOTH keys entirely for %s — an absent hold must not put a null on the wire', async (_label, holds) => {
+      const { svc, tokenSvc } = build();
+      await svc.run(makeDiagnosis(), holds ?? undefined);
+      const body = tokenSvc.recordUsageAdmin.mock.calls[0][0] as Record<string, unknown>;
+      expect('budgetReservationId' in body).toBe(false);
+      expect('creditReservationId' in body).toBe(false);
+    });
+  });
+
   it('emits diagnosis.completed mirroring the diagnosis.created payload shape', async () => {
     const { svc, events } = build();
     await svc.run(makeDiagnosis());

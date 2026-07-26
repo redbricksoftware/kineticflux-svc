@@ -67,7 +67,12 @@ export class RunFailureDiagnosisConsumer {
       // be given back the instant the job is dispatched. The previous `void … .catch`
       // released nothing and let N bursty failures run N concurrent 120s calls.
       try {
-        await this.job.run(result.created);
+        // R4 item 3: hand the job the holds eligibility took on its behalf so
+        // its usage POST can net the charge against them inside token-svc's own
+        // transaction. The `finally` below still releases unconditionally —
+        // release is idempotent and answers `noop` for a hold the usage post
+        // already consumed, so the two cannot double-free.
+        await this.job.run(result.created, { budgetReservationId: result.lease.budgetReservationId });
       } catch (err) {
         this.log.error(`diagnosis job dispatch failed for diagnosis=${result.created.diagnosisId} run=${flowRunId}`, err instanceof Error ? err.stack : String(err));
       } finally {

@@ -3,7 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { AssistProviderENUM, FlowDiagnosis, FlowDiagnosisStatusENUM, FlowRun, VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import { ProviderSourceENUM } from '@kineticflux/shared-dto/enums/providerSource.enum';
-import type { PostAdminUsageDTO } from '../../token-svc/dto/index.js';
+import type { PostAdminUsageWithHoldsDTO } from '../../token-svc/dto/index.js';
 import { buildLlmProvider, apiKeyCredential } from '../../assist/llm/provider.factory.js';
 import type { LlmCompleteResult, LlmUsage } from '../../assist/llm/types.js';
 import type { ResolvedAssistConfig } from '../../assist-config/services/assist-config.service.js';
@@ -41,6 +41,26 @@ export type DiagnosisFailReason = 'LLM_ERROR' | 'LLM_TIMEOUT' | 'CONTEXT_ERROR' 
 export const DIAGNOSIS_TIMEOUT_MS = 120_000;
 
 /**
+ * WS-D/R4 item 3 — the token-svc reservation handles this job's spend should be
+ * netted against, taken from the {@link DiagnosisLease} eligibility handed over.
+ *
+ * Naming a hold on the usage POST is not decoration: token-svc consumes it
+ * INSIDE the transaction that records the charge, so the cap gate that runs next
+ * sees the freed headroom instead of counting the hold and the charge it was
+ * reserving for. Without it, both sit against the org's cap from the moment the
+ * usage lands until the lease is released after the job settles — a window in
+ * which a second diagnosis (or an Assist turn) can be falsely refused.
+ *
+ * `creditReservationId` is declared because it is half of token-svc's contract
+ * and travels the same lease; svc does not take credit holds yet (see
+ * BudgetGate.reserveCredits) so it is currently always absent.
+ */
+export interface UsageReservationHolds {
+  budgetReservationId?: string | null;
+  creditReservationId?: string | null;
+}
+
+/**
  * AUTODIAG task 4 — the diagnosis job. The eligibility consumer fire-and-forgets
  * `run(created)` on a freshly-inserted PENDING row. This:
  *   1. CAS-transitions PENDING → RUNNING (a 0-row update means another instance or
@@ -67,7 +87,7 @@ export class DiagnosisJobService {
     private readonly events: KFEventEmitterV2,
   ) {}
 
-  async run(diagnosis: FlowDiagnosis): Promise<void> {
+  async run(diagnosis: FlowDiagnosis, holds: UsageReservationHolds = {}): Promise<void> {
     const { diagnosisId, organizationId, flowId, flowRunId } = diagnosis;
 
     // 1. CAS PENDING → RUNNING. The WHERE status='PENDING' is load-bearing: exactly
@@ -155,7 +175,7 @@ export class DiagnosisJobService {
 
     // 6. Meter the spend (single attempt, never retried). A billing-post failure
     //    keeps the diagnosis COMPLETED and only stamps an advisory USAGE_POST_FAILED.
-    await this.recordUsage(diagnosis, resolved, result.usage, costUsd);
+    await this.recordUsage(diagnosis, resolved, result.usage, costUsd, holds);
 
     // 7. The diagnosis result is durable — signal success regardless of billing.
     this.events.emit('diagnosis.completed', { diagnosisId, organizationId, flowId, flowRunId });
@@ -240,11 +260,11 @@ export class DiagnosisJobService {
    * The `assistant` flag is NEVER set — auto-diagnosis is a metered feature, not the
    * bundled (waived) Assistant.
    */
-  private async recordUsage(diagnosis: FlowDiagnosis, resolved: Extract<ResolvedAssistConfig, { status: 'OK' }>, usage: LlmUsage, costUsd: string | null): Promise<void> {
+  private async recordUsage(diagnosis: FlowDiagnosis, resolved: Extract<ResolvedAssistConfig, { status: 'OK' }>, usage: LlmUsage, costUsd: string | null, holds: UsageReservationHolds): Promise<void> {
     const { diagnosisId, organizationId, flowId, flowRunId } = diagnosis;
     const platformKey = resolved.source === 'platform';
     if (platformKey) this.trackUnbilledPlatformSpend(diagnosis, resolved.modelId, costUsd);
-    const body: PostAdminUsageDTO = {
+    const body: PostAdminUsageWithHoldsDTO = {
       orgId: organizationId,
       name: 'auto_diagnosis',
       occurredAt: new Date().toISOString(),
@@ -256,6 +276,14 @@ export class DiagnosisJobService {
       cacheReadTokens: String(usage.cacheReadTokens),
       idempotencyKey: diagnosisId,
       providerSource: ProviderSourceENUM.BYO,
+      // R4 item 3: net this charge against the holds eligibility took for it,
+      // inside token-svc's usage transaction. Spread conditionally so a
+      // fail-open reserve (null id) sends no key at all — matching how the
+      // sibling `durationSec`/`tierKey` fields on this wire are built, and
+      // keeping the body identical to what it was before this change whenever
+      // there is no hold to name.
+      ...(holds.budgetReservationId ? { budgetReservationId: holds.budgetReservationId } : {}),
+      ...(holds.creditReservationId ? { creditReservationId: holds.creditReservationId } : {}),
       metadata: {
         flowId,
         flowRunId,

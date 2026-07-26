@@ -61,11 +61,21 @@ describe('RunFailureDiagnosisConsumer', () => {
     expect(evaluateAndCreate).toHaveBeenCalledWith({ organizationId: ORG, flowRunId: RUN_ID });
   });
 
-  it('on {created}: runs the job', async () => {
+  // WS-D/R4 item 3: the job's usage POST names the hold so token-svc nets the
+  // charge against it in the same transaction. Without this hand-off the hold
+  // and the charge both sit against the org's cap until releaseLease lands.
+  it('on {created}: runs the job, handing it the lease’s budget reservation', async () => {
     const created = { diagnosisId: 'diag-9', flowId: FLOW_ID, flowRunId: RUN_ID } as FlowDiagnosis;
     const { consumer, run } = build({ created, lease: makeLease() });
     await consumer.onRunFailed(bridgePayload);
-    expect(run).toHaveBeenCalledWith(created);
+    expect(run).toHaveBeenCalledWith(created, { budgetReservationId: 'resv-1' });
+  });
+
+  it('hands over a null reservation unchanged when eligibility fail-opened (nothing was held)', async () => {
+    const created = { diagnosisId: 'diag-9', flowId: FLOW_ID, flowRunId: RUN_ID } as FlowDiagnosis;
+    const { consumer, run } = build({ created, lease: { slotToken: 'slot-1', budgetReservationId: null } });
+    await consumer.onRunFailed(bridgePayload);
+    expect(run).toHaveBeenCalledWith(created, { budgetReservationId: null });
   });
 
   it('on {skipped}: does NOT dispatch the job', async () => {
