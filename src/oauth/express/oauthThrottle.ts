@@ -1,6 +1,7 @@
 import type { RequestHandler } from 'express';
 import type { Redis } from 'ioredis';
 import { InProcessRateLimiter } from './inProcessRateLimiter.js';
+import { normalizeOauthPath } from './normalizeOauthPath.js';
 
 /**
  * Redis key prefix for the OAuth per-IP throttle counters. Env-overridable so a
@@ -13,10 +14,13 @@ export const OAUTH_THROTTLE_KEY_PREFIX = process.env.OAUTH_THROTTLE_KEY_PREFIX ?
 const WINDOW_SECONDS = 60;
 
 /**
- * Per-route request budgets per IP per minute (spec C §11). Keyed by the exact
- * root-mounted path the mcpAuthRouter serves. `/token` is the argon2-costed
- * grant endpoint; `/register` (unauthenticated DCR) is the most abuse-sensitive
- * so it gets the tightest budget.
+ * Per-route request budgets per IP per minute (spec C §11). Keyed by the
+ * NORMALIZED root-mounted path the mcpAuthRouter serves (see
+ * `normalizeOauthPath` — lowercase, no trailing slash), NOT the raw `req.path`.
+ * Every key here must therefore be lowercase and slash-free at the end, or it
+ * can never match. `/token` is the argon2-costed grant endpoint; `/register`
+ * (unauthenticated DCR) is the most abuse-sensitive so it gets the tightest
+ * budget.
  */
 const OAUTH_ROUTE_LIMITS: Readonly<Record<string, number>> = {
   '/token': 20,
@@ -70,20 +74,30 @@ export function oauthThrottle(redis: Redis): RequestHandler {
   const fallback = new InProcessRateLimiter();
 
   return (req, res, next) => {
-    const limit = OAUTH_ROUTE_LIMITS[req.path];
+    // SVC-SEC-132: look up (and bucket) by the NORMALIZED path. Express routes
+    // `/token`, `/token/`, `/Token` and `/TOKEN/` to the same handler, so an
+    // exact-match lookup on the raw `req.path` missed on every spelling but the
+    // canonical one — `limit` came back undefined and the request passed with
+    // neither the Redis counter nor the per-pod fallback consulted, disabling the
+    // control on all four routes (including unauthenticated `/register`, a DB row
+    // per request, and `/token`, an argon2 verify per attempt).
+    const normalizedPath = normalizeOauthPath(req.path);
+    const limit = OAUTH_ROUTE_LIMITS[normalizedPath];
     if (limit === undefined) {
       next();
       return;
     }
 
-    const route = req.path.slice(1); // strip the leading '/'
+    // Bucket on the normalized route too, so cycling spellings cannot mint a
+    // fresh budget per spelling.
+    const route = normalizedPath.slice(1); // strip the leading '/'
     const ip = req.ip ?? 'unknown';
     const key = `${OAUTH_THROTTLE_KEY_PREFIX}:${route}:${ip}`;
 
     void (async () => {
       const hits = (await redis.eval(INCR_AND_EXPIRE_LUA, 1, key, WINDOW_SECONDS)) as number;
       if (hits > limit) {
-        res.status(429).json({ error: 'slow_down', error_description: `rate limit exceeded for ${req.path}` });
+        res.status(429).json({ error: 'slow_down', error_description: `rate limit exceeded for ${normalizedPath}` });
         return;
       }
       next();
@@ -96,7 +110,7 @@ export function oauthThrottle(redis: Redis): RequestHandler {
       if (res.headersSent) return;
       const limited = fallback.hit(`${route}:${ip}`, limit, WINDOW_SECONDS * 1000);
       if (limited) {
-        res.status(429).json({ error: 'slow_down', error_description: `rate limit exceeded for ${req.path}` });
+        res.status(429).json({ error: 'slow_down', error_description: `rate limit exceeded for ${normalizedPath}` });
         return;
       }
       next();

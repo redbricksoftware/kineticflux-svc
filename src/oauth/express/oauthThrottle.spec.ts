@@ -142,4 +142,53 @@ describe('oauthThrottle', () => {
     expect(sixth.status).toBe(429);
     expect(errorOf(sixth)).toBe('slow_down');
   });
+
+  // -------------------------------------------------------------------------
+  // Path normalization (SVC-SEC-132)
+  //
+  // Express 5 routers are non-strict and case-INsensitive, so `/token/`,
+  // `/Token` and `/TOKEN/` all reach the same handler. A throttle that looks
+  // its limit up by EXACT `req.path` misses on every one of those, leaving
+  // `limit` undefined and calling next() with neither the Redis counter nor
+  // the SVC-SEC-008 per-pod fallback consulted — the control is off.
+  // -------------------------------------------------------------------------
+
+  describe('path normalization (SVC-SEC-132)', () => {
+    // Every variant Express 5.2 actually routes to the `/register` handler.
+    // (`//register` and `/%72egister` are NOT routed — they 404 — so they are
+    // not bypasses and are deliberately absent.)
+    const VARIANTS = ['/register', '/register/', '/Register', '/REGISTER/', '/ReGiStEr'];
+
+    it.each(VARIANTS)('enforces the limit on %s', async (path) => {
+      for (let i = 0; i < 5; i++) {
+        expect((await request(app).post(path).type('form').send({})).status).toBe(200);
+      }
+      const sixth = await request(app).post(path).type('form').send({});
+      expect(sixth.status).toBe(429);
+      expect(errorOf(sixth)).toBe('slow_down');
+    });
+
+    it('shares ONE bucket across all casing/trailing-slash variants — rotating them must not multiply the budget', async () => {
+      // The load-bearing case: if normalization fixed only the LOOKUP but kept
+      // keying the Redis bucket on the raw path, an attacker would simply cycle
+      // spellings for a fresh 5-request budget each. 5 requests spread across 5
+      // spellings must exhaust the single shared bucket.
+      for (const path of VARIANTS) {
+        expect((await request(app).post(path).type('form').send({})).status).toBe(200);
+      }
+
+      const sixth = await request(app).post('/register').type('form').send({});
+      expect(sixth.status).toBe(429);
+
+      // One bucket, not five.
+      expect([...redis.store.keys()]).toEqual([`${OAUTH_THROTTLE_KEY_PREFIX}:register:::ffff:127.0.0.1`]);
+    });
+
+    it('still passes genuinely non-OAuth paths straight through without consulting Redis', async () => {
+      for (let i = 0; i < 10; i++) {
+        expect((await request(app).get('/healthz')).status).toBe(200);
+      }
+      expect(redis.eval).not.toHaveBeenCalled();
+    });
+  });
 });
