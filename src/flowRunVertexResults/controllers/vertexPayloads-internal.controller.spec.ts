@@ -158,4 +158,31 @@ describe('CreateVertexPayloadDTO validation (real ValidationPipe, main.ts option
   it('rejects a negative iterationIndex (@Min(0))', async () => {
     await expect(pipe.transform({ vertexId: 'v1', iterationIndex: -1 }, meta)).rejects.toBeInstanceOf(BadRequestException);
   });
+
+  // R2 — the upsert-key discriminator crosses this same gate. The runner's
+  // engine builds the body; if the pipe stripped or rejected the field, the
+  // nested-loop rows would silently collapse again with no error anywhere.
+  it('accepts a nested loopIterationPath and preserves it on the DTO instance', async () => {
+    const out = (await pipe.transform({ vertexId: 'v1', iterationIndex: 7, loopIterationPath: '2.0.7' }, meta)) as CreateVertexPayloadDTO;
+    expect(out.loopIterationPath).toBe('2.0.7');
+    expect(out.iterationIndex).toBe(7);
+  });
+
+  it('accepts an omitted loopIterationPath (runner predating the field)', async () => {
+    const out = (await pipe.transform({ vertexId: 'v1', iterationIndex: 1 }, meta)) as CreateVertexPayloadDTO;
+    expect(out.loopIterationPath).toBeUndefined();
+  });
+
+  it('accepts loopIterationPath: null (non-loop vertex — what the engine sends outside a loop)', async () => {
+    const out = (await pipe.transform({ vertexId: 'v1', iterationIndex: null, loopIterationPath: null }, meta)) as CreateVertexPayloadDTO;
+    expect(out.loopIterationPath).toBeNull();
+  });
+
+  it.each(['1.', '.1', 'a', '1..2', '-1', '1 2'])('rejects malformed loopIterationPath %p', async (path) => {
+    await expect(pipe.transform({ vertexId: 'v1', iterationIndex: 1, loopIterationPath: path }, meta)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('rejects a loopIterationPath longer than 256 chars (@MaxLength)', async () => {
+    await expect(pipe.transform({ vertexId: 'v1', iterationIndex: 1, loopIterationPath: Array(200).fill('11').join('.') }, meta)).rejects.toBeInstanceOf(BadRequestException);
+  });
 });

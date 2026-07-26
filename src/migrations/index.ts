@@ -66,6 +66,7 @@ import { CreateFlowDiagnoses1780340000000 } from './1780340000000-CreateFlowDiag
 import { AddConsumedAtToOauthRefreshTokens1780350000000 } from './1780350000000-AddConsumedAtToOauthRefreshTokens.js';
 import { AddSingleVertexFlowRunKind1780360000000 } from './1780360000000-AddSingleVertexFlowRunKind.js';
 import { AllowSingleVertexTargetVertexId1780360001000 } from './1780360001000-AllowSingleVertexTargetVertexId.js';
+import { AddFlowRunVertexResultLoopIterationPath1780400000000 } from './1780400000000-AddFlowRunVertexResultLoopIterationPath.js';
 import { AddFlowRunVertexResultRecordCount1780450000000 } from './1780450000000-AddFlowRunVertexResultRecordCount.js';
 import { CreateMcpServerToolNames1780460000000 } from './1780460000000-CreateMcpServerToolNames.js';
 
@@ -144,6 +145,7 @@ export const MIGRATIONS = [
   AddConsumedAtToOauthRefreshTokens1780350000000,
   AddSingleVertexFlowRunKind1780360000000,
   AllowSingleVertexTargetVertexId1780360001000,
+  AddFlowRunVertexResultLoopIterationPath1780400000000,
   AddFlowRunVertexResultRecordCount1780450000000,
   CreateMcpServerToolNames1780460000000,
 ];

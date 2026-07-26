@@ -1,6 +1,6 @@
 import { BadRequestException, Controller, Get, Header, Param, ParseIntPipe, ParseUUIDPipe, Query, UseFilters, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
-import { FlowRunVertexResultDTO, PermissionENUM } from '@kineticflux/shared-dto';
+import { FlowRunVertexResultDTO, LOOP_ITERATION_PATH_PATTERN, PermissionENUM } from '@kineticflux/shared-dto';
 import type { DroppedLlmUsageRecordDTO } from '@kineticflux/shared-dto/runs/droppedLlmUsage.dto';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
@@ -62,10 +62,16 @@ export class FlowRunVertexResultsController {
    * that only has a NULL-keyed (non-loop) row is NOT FOUND — 0 now
    * unambiguously means loop-iteration-0. Stale clients that still send 0 for
    * non-loop vertices 404 until they pick up the updated web build.
+   *
+   * `loopIterationPath` (R2) is the exact key both writers store, e.g. `2.0.7`.
+   * Supply it to address ONE iteration of a NESTED loop, where several rows
+   * share an `iterationIndex` and the index alone cannot tell them apart. When
+   * omitted the lookup falls back to `iterationIndex`, so existing clients are
+   * unaffected.
    */
   @ApiOperation({ summary: 'Get full I/O payload for a single vertex in a run' })
   @ApiResponse({ status: 200, description: '{ inputPayload, outputPayload, payloadPurgedAt }' })
-  @ApiResponse({ status: 400, description: 'iterationIndex was negative.' })
+  @ApiResponse({ status: 400, description: 'iterationIndex was negative, or loopIterationPath was malformed.' })
   @ApiResponse({ status: 404, description: 'Vertex result not found.' })
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @Header('Cache-Control', 'private, max-age=60')
@@ -75,10 +81,16 @@ export class FlowRunVertexResultsController {
     @Param('flowRunId', ParseUUIDPipe) flowRunId: string,
     @Param('vertexId') vertexId: string,
     @Query('iterationIndex', new ParseIntPipe({ optional: true })) iterationIndex: number | undefined,
+    @Query('loopIterationPath') loopIterationPath?: string,
   ) {
     if (iterationIndex !== undefined && iterationIndex < 0) {
       throw new BadRequestException('iterationIndex must be a non-negative integer');
     }
-    return this.svc.findPayload(orgId, flowRunId, vertexId, iterationIndex ?? null);
+    // Same pattern the DTO enforces on the write side, so a value that could
+    // never have been stored is a 400 rather than a silent 404.
+    if (loopIterationPath !== undefined && !LOOP_ITERATION_PATH_PATTERN.test(loopIterationPath)) {
+      throw new BadRequestException('loopIterationPath must be dot-separated non-negative integers, e.g. "2.0.7"');
+    }
+    return this.svc.findPayload(orgId, flowRunId, vertexId, iterationIndex ?? null, loopIterationPath ?? null);
   }
 }

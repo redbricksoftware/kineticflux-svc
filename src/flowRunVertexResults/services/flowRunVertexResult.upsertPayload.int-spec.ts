@@ -1,19 +1,22 @@
 /**
- * Integration tests (real Postgres testcontainer) for the VERTEXFIX
- * iterationIndex NULL-vs-0 fix. Covers the two SQL-semantic pieces that a mock
- * cannot prove:
+ * Integration tests (real Postgres testcontainer) for the vertex-payload write
+ * path's row lookup. Covers the SQL-semantic pieces that a mock cannot prove:
  *
  *   1. VERTEX_PAYLOAD_ROW_LOOKUP_SQL — the NULL-safe existing-row lookup that
- *      upsertPayload runs. A null param must match a NULL-keyed row and NOT a
- *      `iterationIndex = 0` row (and vice-versa); a numeric param must match the
- *      exact loop row. `= NULL` never matches — that was the original bug.
+ *      upsertPayload runs, keyed on `loopIterationPath` since R2. A null param
+ *      must match a NULL-keyed row and NOT a `loopIterationPath = '0'` row (and
+ *      vice-versa); a path param must match that exact iteration, INCLUDING two
+ *      nested-loop iterations that share an `iterationIndex`. `= NULL` never
+ *      matches — that was the original VERTEXFIX bug, and the same trap applies
+ *      to the text key.
  *   2. HealDuplicateVertexPayloadStubRows migration — merges the stub payloads
  *      onto the NULL-keyed sibling + deletes the stub, and re-keys orphan stubs
- *      to NULL, leaving exactly one row per vertex.
+ *      to NULL, leaving exactly one row per vertex. (Pre-R2 migration; it keys
+ *      on `iterationIndex` and is unaffected by the discriminator change.)
  *
  * A minimal, non-partitioned schema is used — partitioning is orthogonal to the
  * SQL logic under test and is validated separately by the dev-DB rehearsal
- * (iterationIndex is not the partition key, so re-keying is an in-place UPDATE).
+ * (neither key column is the partition key, so re-keying is an in-place UPDATE).
  */
 import { randomUUID } from 'node:crypto';
 import { GenericContainer, StartedTestContainer } from 'testcontainers';
@@ -35,6 +38,7 @@ const CREATE_SCHEMA_SQL = `
     "flowRunId"      uuid NOT NULL,
     "vertexId"       text NOT NULL,
     "iterationIndex" integer,
+    "loopIterationPath" text,
     "componentId"    text NOT NULL DEFAULT '',
     "status"         frvr_status_enum NOT NULL DEFAULT 'BUILDING',
     "eventSeq"       bigint NOT NULL DEFAULT 0,
@@ -44,11 +48,14 @@ const CREATE_SCHEMA_SQL = `
   );
   CREATE INDEX IF NOT EXISTS ix_frvr_run_vertex_iter
     ON "flow_run_vertex_results" ("flowRunId", "vertexId", "iterationIndex");
+  CREATE INDEX IF NOT EXISTS ix_frvr_run_vertex_path
+    ON "flow_run_vertex_results" ("flowRunId", "vertexId", "loopIterationPath");
 `;
 
 interface Row {
   flowRunVertexResultId: string;
   iterationIndex: number | null;
+  loopIterationPath: string | null;
   status: string;
   componentId: string;
   eventSeq: string;
@@ -64,25 +71,28 @@ async function insertRow(row: {
   flowRunId: string;
   vertexId: string;
   iterationIndex: number | null;
+  /** Defaults to what both writers derive from `iterationIndex` for an old runner. */
+  loopIterationPath?: string | null;
   componentId?: string;
   status?: string;
   eventSeq?: string;
   inputPayload?: Record<string, unknown> | null;
   outputPayload?: Record<string, unknown> | null;
 }): Promise<void> {
+  const path = row.loopIterationPath !== undefined ? row.loopIterationPath : row.iterationIndex === null ? null : String(row.iterationIndex);
   await ds.query(
     `INSERT INTO "flow_run_vertex_results"
-       ("flowRunId","vertexId","iterationIndex","componentId","status","eventSeq","inputPayload","outputPayload")
-     VALUES ($1,$2,$3,$4,$5::frvr_status_enum,$6,$7,$8)`,
-    [row.flowRunId, row.vertexId, row.iterationIndex, row.componentId ?? '', row.status ?? 'BUILDING', row.eventSeq ?? '0', row.inputPayload ? JSON.stringify(row.inputPayload) : null, row.outputPayload ? JSON.stringify(row.outputPayload) : null],
+       ("flowRunId","vertexId","iterationIndex","loopIterationPath","componentId","status","eventSeq","inputPayload","outputPayload")
+     VALUES ($1,$2,$3,$4,$5,$6::frvr_status_enum,$7,$8,$9)`,
+    [row.flowRunId, row.vertexId, row.iterationIndex, path, row.componentId ?? '', row.status ?? 'BUILDING', row.eventSeq ?? '0', row.inputPayload ? JSON.stringify(row.inputPayload) : null, row.outputPayload ? JSON.stringify(row.outputPayload) : null],
   );
 }
 
 async function rowsFor(vertexId: string): Promise<Row[]> {
   return ds.query(
-    `SELECT "flowRunVertexResultId","iterationIndex","status"::text,"componentId","eventSeq"::text,"inputPayload","outputPayload"
+    `SELECT "flowRunVertexResultId","iterationIndex","loopIterationPath","status"::text,"componentId","eventSeq"::text,"inputPayload","outputPayload"
        FROM "flow_run_vertex_results" WHERE "flowRunId" = $1 AND "vertexId" = $2
-       ORDER BY "iterationIndex" NULLS FIRST`,
+       ORDER BY "loopIterationPath" NULLS FIRST, "eventSeq"`,
     [flowRunId, vertexId],
   );
 }
@@ -127,36 +137,60 @@ afterEach(async () => {
   await ds.query(`DELETE FROM "flow_run_vertex_results"`);
 });
 
-describe('VERTEX_PAYLOAD_ROW_LOOKUP_SQL (NULL-safe iterationIndex match)', () => {
-  it('a null param matches the NULL-keyed row, not a same-vertex iterationIndex=0 row', async () => {
+describe('VERTEX_PAYLOAD_ROW_LOOKUP_SQL (NULL-safe loopIterationPath match)', () => {
+  it("a null param matches the NULL-keyed row, not a same-vertex path-'0' row", async () => {
     await insertRow({ flowRunId, vertexId: 'v1', iterationIndex: null, componentId: 'a.b', status: 'BUILT', eventSeq: '500' });
     await insertRow({ flowRunId, vertexId: 'v1', iterationIndex: 0, status: 'BUILDING' });
 
     const rows: Array<{ flowRunVertexResultId: string }> = await ds.query(VERTEX_PAYLOAD_ROW_LOOKUP_SQL, [flowRunId, 'v1', null]);
     expect(rows).toHaveLength(1);
-    const nullRow = (await rowsFor('v1')).find((r) => r.iterationIndex === null)!;
+    const nullRow = (await rowsFor('v1')).find((r) => r.loopIterationPath === null)!;
     expect(rows[0].flowRunVertexResultId).toBe(nullRow.flowRunVertexResultId);
   });
 
-  it('a null param returns nothing when only an iterationIndex=0 row exists (0 is NOT NULL)', async () => {
+  it("a null param returns nothing when only a path-'0' row exists ('0' is NOT NULL)", async () => {
     await insertRow({ flowRunId, vertexId: 'v-zero-only', iterationIndex: 0 });
     const rows: unknown[] = await ds.query(VERTEX_PAYLOAD_ROW_LOOKUP_SQL, [flowRunId, 'v-zero-only', null]);
     expect(rows).toHaveLength(0);
   });
 
-  it('a numeric param matches only the exact loop-iteration row', async () => {
+  it('a path param matches only the exact loop-iteration row', async () => {
     await insertRow({ flowRunId, vertexId: 'v-loop', iterationIndex: null, status: 'BUILT' });
     await insertRow({ flowRunId, vertexId: 'v-loop', iterationIndex: 0, status: 'BUILT' });
     await insertRow({ flowRunId, vertexId: 'v-loop', iterationIndex: 2, status: 'BUILT' });
 
-    const two: Array<{ flowRunVertexResultId: string }> = await ds.query(VERTEX_PAYLOAD_ROW_LOOKUP_SQL, [flowRunId, 'v-loop', 2]);
+    const two: Array<{ flowRunVertexResultId: string }> = await ds.query(VERTEX_PAYLOAD_ROW_LOOKUP_SQL, [flowRunId, 'v-loop', '2']);
     expect(two).toHaveLength(1);
-    const iter2 = (await rowsFor('v-loop')).find((r) => r.iterationIndex === 2)!;
+    const iter2 = (await rowsFor('v-loop')).find((r) => r.loopIterationPath === '2')!;
     expect(two[0].flowRunVertexResultId).toBe(iter2.flowRunVertexResultId);
 
-    const zero: Array<{ flowRunVertexResultId: string }> = await ds.query(VERTEX_PAYLOAD_ROW_LOOKUP_SQL, [flowRunId, 'v-loop', 0]);
-    const iter0 = (await rowsFor('v-loop')).find((r) => r.iterationIndex === 0)!;
+    const zero: Array<{ flowRunVertexResultId: string }> = await ds.query(VERTEX_PAYLOAD_ROW_LOOKUP_SQL, [flowRunId, 'v-loop', '0']);
+    const iter0 = (await rowsFor('v-loop')).find((r) => r.loopIterationPath === '0')!;
     expect(zero[0].flowRunVertexResultId).toBe(iter0.flowRunVertexResultId);
+  });
+
+  // The R2 defect, in SQL: four nested iterations of the same body vertex, only
+  // TWO distinct iterationIndex values between them. Keyed on the index, two of
+  // the four payload POSTs land on a sibling's row and overwrite it.
+  it('separates nested-loop iterations that share an iterationIndex', async () => {
+    for (const [inner, path] of [
+      [0, '0.0'],
+      [1, '0.1'],
+      [0, '1.0'],
+      [1, '1.1'],
+    ] as Array<[number, string]>) {
+      await insertRow({ flowRunId, vertexId: 'v-nested', iterationIndex: inner, loopIterationPath: path, status: 'BUILT' });
+    }
+
+    const all = await rowsFor('v-nested');
+    expect(all).toHaveLength(4);
+    expect(new Set(all.map((r) => r.iterationIndex)).size).toBe(2); // the collision the index alone cannot resolve
+
+    for (const path of ['0.0', '0.1', '1.0', '1.1']) {
+      const hit: Array<{ flowRunVertexResultId: string }> = await ds.query(VERTEX_PAYLOAD_ROW_LOOKUP_SQL, [flowRunId, 'v-nested', path]);
+      expect(hit).toHaveLength(1);
+      expect(hit[0].flowRunVertexResultId).toBe(all.find((r) => r.loopIterationPath === path)!.flowRunVertexResultId);
+    }
   });
 });
 

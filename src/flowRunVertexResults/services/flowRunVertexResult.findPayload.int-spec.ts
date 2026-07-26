@@ -40,6 +40,7 @@ const CREATE_SCHEMA_SQL = `
     "flowRunId"      uuid NOT NULL,
     "vertexId"       text NOT NULL,
     "iterationIndex" integer,
+    "loopIterationPath" text,
     "componentId"    text NOT NULL DEFAULT '',
     "status"         frvr_read_status_enum NOT NULL DEFAULT 'BUILDING',
     "eventSeq"       bigint NOT NULL DEFAULT 0,
@@ -49,6 +50,8 @@ const CREATE_SCHEMA_SQL = `
   );
   CREATE INDEX IF NOT EXISTS ix_frvr_read_run_vertex_iter
     ON "flow_run_vertex_results" ("flowRunId", "vertexId", "iterationIndex");
+  CREATE INDEX IF NOT EXISTS ix_frvr_read_run_vertex_path
+    ON "flow_run_vertex_results" ("flowRunId", "vertexId", "loopIterationPath");
 `;
 
 let container: StartedTestContainer;
@@ -59,6 +62,8 @@ async function insertRow(row: {
   flowRunId: string;
   vertexId: string;
   iterationIndex: number | null;
+  /** Defaults to what both writers derive from `iterationIndex` for an old runner. */
+  loopIterationPath?: string | null;
   organizationId?: string;
   inputPayload?: Record<string, unknown> | null;
   outputPayload?: Record<string, unknown> | null;
@@ -68,13 +73,14 @@ async function insertRow(row: {
 }): Promise<void> {
   await ds.query(
     `INSERT INTO "flow_run_vertex_results"
-       ("organizationId","flowRunId","vertexId","iterationIndex","inputPayload","outputPayload","payloadPurgedAt","status","eventSeq")
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+       ("organizationId","flowRunId","vertexId","iterationIndex","loopIterationPath","inputPayload","outputPayload","payloadPurgedAt","status","eventSeq")
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
     [
       row.organizationId ?? 'org-1',
       row.flowRunId,
       row.vertexId,
       row.iterationIndex,
+      row.loopIterationPath !== undefined ? row.loopIterationPath : row.iterationIndex === null ? null : String(row.iterationIndex),
       row.inputPayload ? JSON.stringify(row.inputPayload) : null,
       row.outputPayload ? JSON.stringify(row.outputPayload) : null,
       row.payloadPurgedAt ?? null,
@@ -118,7 +124,7 @@ describe('VERTEX_PAYLOAD_READ_ROW_SQL (findPayload NULL-safe read path)', () => 
   it('a null iterationIndex param matches the NULL-keyed non-loop row and returns its payload columns', async () => {
     await insertRow({ flowRunId, vertexId: 'v1', iterationIndex: null, organizationId: 'org-1', inputPayload: { host: 'sftp.example.com' }, outputPayload: { ok: true } });
 
-    const rows = await ds.query<PayloadReadRow[]>(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v1', 'org-1', null]);
+    const rows = await ds.query<PayloadReadRow[]>(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v1', 'org-1', null, null]);
     expect(rows).toHaveLength(1);
     expect(rows[0].inputPayload).toEqual({ host: 'sftp.example.com' });
     expect(rows[0].outputPayload).toEqual({ ok: true });
@@ -127,7 +133,7 @@ describe('VERTEX_PAYLOAD_READ_ROW_SQL (findPayload NULL-safe read path)', () => 
   it('an iterationIndex=0 param does NOT match when only a NULL-keyed row exists (strict back-compat: 0 means loop-iteration-0, not "non-loop")', async () => {
     await insertRow({ flowRunId, vertexId: 'v1', iterationIndex: null, organizationId: 'org-1', outputPayload: { ok: true } });
 
-    const rows = await ds.query<PayloadReadRow[]>(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v1', 'org-1', 0]);
+    const rows = await ds.query<PayloadReadRow[]>(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v1', 'org-1', null, 0]);
     expect(rows).toHaveLength(0);
   });
 
@@ -136,15 +142,15 @@ describe('VERTEX_PAYLOAD_READ_ROW_SQL (findPayload NULL-safe read path)', () => 
     await insertRow({ flowRunId, vertexId: 'v-loop', iterationIndex: 0, organizationId: 'org-1', outputPayload: { iter: 0 } });
     await insertRow({ flowRunId, vertexId: 'v-loop', iterationIndex: 2, organizationId: 'org-1', outputPayload: { iter: 2 } });
 
-    const iter2 = await ds.query<PayloadReadRow[]>(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v-loop', 'org-1', 2]);
+    const iter2 = await ds.query<PayloadReadRow[]>(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v-loop', 'org-1', null, 2]);
     expect(iter2).toHaveLength(1);
     expect(iter2[0].outputPayload).toEqual({ iter: 2 });
 
-    const iter0 = await ds.query<PayloadReadRow[]>(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v-loop', 'org-1', 0]);
+    const iter0 = await ds.query<PayloadReadRow[]>(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v-loop', 'org-1', null, 0]);
     expect(iter0).toHaveLength(1);
     expect(iter0[0].outputPayload).toEqual({ iter: 0 });
 
-    const nonLoop = await ds.query<PayloadReadRow[]>(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v-loop', 'org-1', null]);
+    const nonLoop = await ds.query<PayloadReadRow[]>(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v-loop', 'org-1', null, null]);
     expect(nonLoop).toHaveLength(1);
     expect(nonLoop[0].outputPayload).toEqual({ nonLoop: true });
   });
@@ -152,7 +158,7 @@ describe('VERTEX_PAYLOAD_READ_ROW_SQL (findPayload NULL-safe read path)', () => 
   it('does not match a row belonging to a different organizationId (SQL-level org-scoping)', async () => {
     await insertRow({ flowRunId, vertexId: 'v1', iterationIndex: null, organizationId: 'org-attacker', outputPayload: { secret: true } });
 
-    const rows = await ds.query<PayloadReadRow[]>(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v1', 'org-victim', null]);
+    const rows = await ds.query<PayloadReadRow[]>(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v1', 'org-victim', null, null]);
     expect(rows).toHaveLength(0);
   });
 
@@ -160,7 +166,7 @@ describe('VERTEX_PAYLOAD_READ_ROW_SQL (findPayload NULL-safe read path)', () => 
     const purgedAt = new Date('2026-07-19T00:00:00.000Z');
     await insertRow({ flowRunId, vertexId: 'v1', iterationIndex: null, organizationId: 'org-1', inputPayload: null, outputPayload: null, payloadPurgedAt: purgedAt });
 
-    const rows = await ds.query<PayloadReadRow[]>(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v1', 'org-1', null]);
+    const rows = await ds.query<PayloadReadRow[]>(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v1', 'org-1', null, null]);
     expect(rows).toHaveLength(1);
     expect(rows[0].inputPayload).toBeNull();
     expect(rows[0].outputPayload).toBeNull();
@@ -176,9 +182,59 @@ describe('VERTEX_PAYLOAD_READ_ROW_SQL (findPayload NULL-safe read path)', () => 
     await insertRow({ flowRunId, vertexId: 'v1', iterationIndex: null, organizationId: 'org-1', status: 'BUILT', eventSeq: 900, inputPayload: null, outputPayload: null });
     await insertRow({ flowRunId, vertexId: 'v1', iterationIndex: null, organizationId: 'org-1', status: 'BUILDING', eventSeq: 100, inputPayload: { host: 'sftp.example.com' }, outputPayload: { ok: true } });
 
-    const rows = await ds.query<PayloadReadRow[]>(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v1', 'org-1', null]);
+    const rows = await ds.query<PayloadReadRow[]>(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v1', 'org-1', null, null]);
     expect(rows).toHaveLength(1);
     expect(rows[0].inputPayload).toEqual({ host: 'sftp.example.com' });
     expect(rows[0].outputPayload).toEqual({ ok: true });
+  });
+});
+
+describe('VERTEX_PAYLOAD_READ_ROW_SQL (loopIterationPath addressing, R2)', () => {
+  /** Four nested iterations of one body vertex; only TWO distinct iterationIndex values. */
+  async function seedNested(): Promise<void> {
+    for (const [inner, path] of [
+      [0, '0.0'],
+      [1, '0.1'],
+      [0, '1.0'],
+      [1, '1.1'],
+    ] as Array<[number, string]>) {
+      await insertRow({ flowRunId, vertexId: 'v-nested', iterationIndex: inner, loopIterationPath: path, organizationId: 'org-1', outputPayload: { path } });
+    }
+  }
+
+  it('a path param reaches ONE nested iteration — the index alone cannot', async () => {
+    await seedNested();
+
+    for (const path of ['0.0', '0.1', '1.0', '1.1']) {
+      const rows = await ds.query<PayloadReadRow[]>(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v-nested', 'org-1', path, null]);
+      expect(rows).toHaveLength(1);
+      expect(rows[0].outputPayload).toEqual({ path });
+    }
+  });
+
+  it('the path wins over a conflicting iterationIndex — it is the key, the index is display', async () => {
+    await seedNested();
+
+    const rows = await ds.query<PayloadReadRow[]>(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v-nested', 'org-1', '1.1', 0]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].outputPayload).toEqual({ path: '1.1' });
+  });
+
+  it('omitting the path falls back to the iterationIndex predicate, so pre-R2 clients keep working', async () => {
+    await seedNested();
+
+    // Two rows share iterationIndex 0 ('0.0' and '1.0'); without a path the
+    // caller gets one of them via the ORDER BY rather than an error or a 404 —
+    // the same best-effort answer they got before the discriminator existed.
+    const rows = await ds.query<PayloadReadRow[]>(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v-nested', 'org-1', null, 0]);
+    expect(rows).toHaveLength(1);
+    expect(['0.0', '1.0']).toContain((rows[0].outputPayload as { path: string }).path);
+  });
+
+  it('does not cross orgs when addressed by path', async () => {
+    await insertRow({ flowRunId, vertexId: 'v-nested', iterationIndex: 1, loopIterationPath: '1.1', organizationId: 'org-attacker', outputPayload: { secret: true } });
+
+    const rows = await ds.query<PayloadReadRow[]>(VERTEX_PAYLOAD_READ_ROW_SQL, [flowRunId, 'v-nested', 'org-victim', '1.1', null]);
+    expect(rows).toHaveLength(0);
   });
 });

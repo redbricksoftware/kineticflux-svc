@@ -69,23 +69,36 @@ describe('FlowRunVertexResultsController', () => {
     it('forwards null when iterationIndex is absent from the query string (non-loop vertex)', async () => {
       svc.findPayload.mockResolvedValue({ inputPayload: null, outputPayload: null, payloadPurgedAt: null });
       await controller.getPayload('org-1', 'run-1', 'v1', undefined);
-      expect(svc.findPayload).toHaveBeenCalledWith('org-1', 'run-1', 'v1', null);
+      expect(svc.findPayload).toHaveBeenCalledWith('org-1', 'run-1', 'v1', null, null);
     });
 
     it('forwards the numeric iterationIndex when present (loop iteration)', async () => {
       svc.findPayload.mockResolvedValue({ inputPayload: null, outputPayload: null, payloadPurgedAt: null });
       await controller.getPayload('org-1', 'run-1', 'v1', 2);
-      expect(svc.findPayload).toHaveBeenCalledWith('org-1', 'run-1', 'v1', 2);
+      expect(svc.findPayload).toHaveBeenCalledWith('org-1', 'run-1', 'v1', 2, null);
     });
 
     it('forwards iterationIndex=0 as the numeric 0, not null (loop iteration 0 is distinct from absent)', async () => {
       svc.findPayload.mockResolvedValue({ inputPayload: null, outputPayload: null, payloadPurgedAt: null });
       await controller.getPayload('org-1', 'run-1', 'v1', 0);
-      expect(svc.findPayload).toHaveBeenCalledWith('org-1', 'run-1', 'v1', 0);
+      expect(svc.findPayload).toHaveBeenCalledWith('org-1', 'run-1', 'v1', 0, null);
     });
 
     it('rejects a negative iterationIndex without calling the service', async () => {
       await expect(controller.getPayload('org-1', 'run-1', 'v1', -1)).rejects.toBeInstanceOf(BadRequestException);
+      expect(svc.findPayload).not.toHaveBeenCalled();
+    });
+
+    // R2 — addressing one iteration of a NESTED loop needs the path; the index
+    // alone is ambiguous there.
+    it('forwards a well-formed loopIterationPath alongside the display index', async () => {
+      svc.findPayload.mockResolvedValue({ inputPayload: null, outputPayload: null, payloadPurgedAt: null });
+      await controller.getPayload('org-1', 'run-1', 'v1', 7, '2.0.7');
+      expect(svc.findPayload).toHaveBeenCalledWith('org-1', 'run-1', 'v1', 7, '2.0.7');
+    });
+
+    it.each(['1.', 'a', '1..2', '-1'])('rejects malformed loopIterationPath %p without calling the service', async (path) => {
+      await expect(controller.getPayload('org-1', 'run-1', 'v1', 1, path)).rejects.toBeInstanceOf(BadRequestException);
       expect(svc.findPayload).not.toHaveBeenCalled();
     });
   });

@@ -2,9 +2,38 @@ import { BadRequestException, Injectable, Logger, NotFoundException } from '@nes
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm';
-import { FlowRun, FlowRunVertexResult, FlowRunVertexResultDTO, type LoopIterationFields, RunEvent, VertexErrorPayload, VertexIOSummary, VertexResultStatusENUM, VertexSkipReason } from '@kineticflux/shared-dto';
+import { FlowRun, FlowRunVertexResult, FlowRunVertexResultDTO, LOOP_ITERATION_PATH_PATTERN, type LoopIterationFields, RunEvent, VertexErrorPayload, VertexIOSummary, VertexResultStatusENUM, VertexSkipReason } from '@kineticflux/shared-dto';
 import { ProviderSourceENUM } from '@kineticflux/shared-dto/enums/providerSource.enum';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+
+/** Mirrors `CreateVertexPayloadDTO`'s `@MaxLength(256)` on the same field. */
+const LOOP_ITERATION_PATH_MAX_LENGTH = 256;
+
+/**
+ * Resolve the upsert-key discriminator for one vertex event / payload write.
+ *
+ * BOTH writers — the run-events Redis consumer (`mapEventToUpsert`) and the
+ * payload-write HTTP path (`upsertPayload`) — call this, and that is the point:
+ * they key the SAME row, so any divergence in how they derive the key would
+ * stop them converging and leave a payload the consumer's row never picks up.
+ *
+ * A runner that predates the field sends no path. Falling back to
+ * `iterationIndex` as text reproduces exactly what such a runner's rows were
+ * keyed on before (and what migration 1780400000000 backfilled onto them), so
+ * old runners keep working — they just keep the nested-loop collision the path
+ * exists to fix, which is unavoidable without a discriminator on the wire.
+ *
+ * A malformed path is treated as absent rather than thrown on: the HTTP path
+ * already rejects one at the DTO (`@Matches(LOOP_ITERATION_PATH_PATTERN)`), and
+ * the Redis path has no validation layer, where degrading to the old key beats
+ * poisoning the key with attacker-shaped text or dropping the row entirely.
+ */
+export function resolveLoopIterationPath(candidate: string | null | undefined, iterationIndex: number | null | undefined): string | null {
+  if (typeof candidate === 'string' && candidate.length > 0 && candidate.length <= LOOP_ITERATION_PATH_MAX_LENGTH && LOOP_ITERATION_PATH_PATTERN.test(candidate)) {
+    return candidate;
+  }
+  return iterationIndex == null ? null : String(iterationIndex);
+}
 
 /**
  * Inputs to the consumer's per-event upsert. The consumer pre-computes these
@@ -16,7 +45,13 @@ export interface VertexResultUpsertInput {
   flowRunId: string;
   vertexId: string;
   loopVertexId: string | null;
+  /** Display value only — see `loopIterationPath` for the key. */
   iterationIndex: number | null;
+  /**
+   * Upsert-key discriminator: dot-separated outer→inner loop iteration indices
+   * ('2.0.7'), or null outside a loop. Resolved via `resolveLoopIterationPath`.
+   */
+  loopIterationPath: string | null;
   iterationTotal: number | null;
   componentId: string;
   // Nullable at this layer to tolerate callers without a version; the snapshot
@@ -60,6 +95,7 @@ function loopFieldsOf(event: RunEvent): LoopIterationFields {
     loopVertexId: 'loopVertexId' in event ? event.loopVertexId : undefined,
     iterationIndex: 'iterationIndex' in event ? event.iterationIndex : undefined,
     iterationTotal: 'iterationTotal' in event ? event.iterationTotal : undefined,
+    loopIterationPath: 'loopIterationPath' in event ? event.loopIterationPath : undefined,
   };
 }
 
@@ -91,6 +127,7 @@ export function mapEventToUpsert(event: RunEvent, componentId: string, component
     vertexId: event.vertexId,
     loopVertexId: loop.loopVertexId ?? null,
     iterationIndex: loop.iterationIndex ?? null,
+    loopIterationPath: resolveLoopIterationPath(loop.loopIterationPath, loop.iterationIndex),
     iterationTotal: loop.iterationTotal ?? null,
     componentId,
     componentVersion,
@@ -326,14 +363,21 @@ export class FlowRunSnapshotCache implements FlowRunSnapshotLookup {
  * NULL-safe existing-row lookup used by `upsertPayload` (both the initial
  * SELECT and the unique-violation retry SELECT).
  *
- * Non-loop vertices key `iterationIndex = NULL` — both here (the runner now
- * sends `iterationIndex: null` for them) and in the run-events consumer's
- * rows. A plain `"iterationIndex" = $3` NEVER matches a NULL row (`NULL = NULL`
- * is NULL, not true), so the pre-fix lookup missed the consumer-created row and
- * INSERTed a duplicate BUILDING stub the consumer could never merge. The
- * explicit `($3::integer IS NULL AND "iterationIndex" IS NULL)` branch mirrors
- * the consumer's own predicate (upsertWithCost, ~line 409) so a null param
- * matches the null row and a numeric param still matches the exact loop row.
+ * Keyed on `loopIterationPath`, NOT `iterationIndex` (R2). `iterationIndex`
+ * carries only the INNERMOST loop's index, so under nested loops the same
+ * (flowRunId, vertexId, iterationIndex) triple recurs on every outer iteration
+ * and this lookup matched a sibling iteration's row — silently overwriting it.
+ * The path is injective for arbitrary nesting depth. `iterationIndex` is still
+ * stored and served; it is a display value, not part of the key.
+ *
+ * Non-loop vertices key `loopIterationPath = NULL` — both here and in the
+ * run-events consumer's rows. A plain `"loopIterationPath" = $3` NEVER matches a
+ * NULL row (`NULL = NULL` is NULL, not true), so the explicit
+ * `($3::text IS NULL AND "loopIterationPath" IS NULL)` branch mirrors the
+ * consumer's own predicate (upsertWithCost) — a null param matches the null row
+ * and a path param still matches that exact loop iteration. Without it the
+ * lookup would miss the consumer-created row and INSERT a duplicate BUILDING
+ * stub the consumer could never merge.
  *
  * Raw SQL (not QueryBuilder) because TypeORM binds a null named param awkwardly.
  * The `@cross-org` marker is kept for convention: orgId is derived from the
@@ -343,7 +387,7 @@ export class FlowRunSnapshotCache implements FlowRunSnapshotLookup {
  *
  * The ORDER BY is the SAME tie-break VERTEX_PAYLOAD_READ_ROW_SQL uses, and must
  * stay that way. This table has no unique constraint on (flowRunId, vertexId,
- * iterationIndex) — it is RANGE-partitioned on createdAt — so the residual
+ * loopIterationPath) — it is RANGE-partitioned on createdAt — so the residual
  * duplicates documented on the INSERT branch of `upsertPayload` really do occur.
  * With a bare `LIMIT 1` the write path picked a NONDETERMINISTIC row among them:
  * a payload POST carrying outputPayload could land on the consumer's
@@ -353,25 +397,37 @@ export class FlowRunSnapshotCache implements FlowRunSnapshotLookup {
  * agree on which duplicate is authoritative.
  *
  * Exported so the int-spec exercises the exact SQL the service runs.
- * Positional params: $1 = flowRunId, $2 = vertexId, $3 = iterationIndex (nullable).
+ * Positional params: $1 = flowRunId, $2 = vertexId, $3 = loopIterationPath (nullable).
  */
 export const VERTEX_PAYLOAD_ROW_LOOKUP_SQL = `SELECT "flowRunVertexResultId"
      FROM "flow_run_vertex_results"
      /* @cross-org: vertexPayloads internal endpoint resolves orgId from FlowRun row. */
      WHERE "flowRunId" = $1 AND "vertexId" = $2
-       AND ("iterationIndex" = $3 OR ($3::integer IS NULL AND "iterationIndex" IS NULL))
+       AND ("loopIterationPath" = $3 OR ($3::text IS NULL AND "loopIterationPath" IS NULL))
      ORDER BY ("inputPayload" IS NOT NULL OR "outputPayload" IS NOT NULL) DESC, "eventSeq" DESC
      LIMIT 1`;
 
 /**
- * NULL-safe row lookup used by `findPayload` (the org-scoped READ path,
- * VERTEXFIX Task 6). Same NULL-safe iterationIndex predicate as
- * VERTEX_PAYLOAD_ROW_LOOKUP_SQL above — see its comment for why a plain
- * `"iterationIndex" = $n` can never match a NULL-keyed non-loop row — but
- * additionally scoped by organizationId directly in the WHERE (this endpoint
- * is genuinely org-scoped, unlike the internal upsert path, so the predicate
- * is load-bearing here, not documentary) and selecting the payload columns in
- * one round trip since there is no follow-up INSERT/UPDATE.
+ * Row lookup used by `findPayload` (the org-scoped READ path, VERTEXFIX Task 6).
+ * Scoped by organizationId directly in the WHERE (this endpoint is genuinely
+ * org-scoped, unlike the internal upsert path, so the predicate is load-bearing
+ * here, not documentary) and selecting the payload columns in one round trip
+ * since there is no follow-up INSERT/UPDATE.
+ *
+ * TWO addressing modes, because the reader and the writers know different things:
+ *
+ *  - `loopIterationPath` supplied ($4) → address the exact row the writers keyed
+ *    (R2). This is the only mode that can reach one specific iteration of a
+ *    NESTED loop, where several rows share an `iterationIndex`.
+ *  - `loopIterationPath` absent → fall back to the pre-R2 NULL-safe
+ *    `iterationIndex` predicate ($5). Clients that only have the display index
+ *    (every client today — `FlowRunVertexResultDTO` does not carry the path) keep
+ *    working unchanged; under nested loops they get whichever of the iteration's
+ *    rows the ORDER BY ranks first, which is what they got before R2 as well.
+ *
+ * A plain `= $n` never matches a NULL row (`NULL = NULL` is NULL, not true), so
+ * the fallback keeps its explicit `($5::integer IS NULL AND "iterationIndex" IS
+ * NULL)` branch for non-loop vertices.
  *
  * Raw SQL (not QueryBuilder) for the same reason as VERTEX_PAYLOAD_ROW_LOOKUP_SQL:
  * TypeORM binds a null named param awkwardly in QueryBuilder `.andWhere()`.
@@ -381,7 +437,7 @@ export const VERTEX_PAYLOAD_ROW_LOOKUP_SQL = `SELECT "flowRunVertexResultId"
  * 0 now unambiguously means loop-iteration-0; see the controller's JSDoc).
  *
  * `flow_run_vertex_results` is PARTITION BY RANGE ("createdAt") with no unique
- * constraint on (flowRunId, vertexId, iterationIndex) — only a plain btree
+ * constraint on (flowRunId, vertexId, loopIterationPath) — only a plain btree
  * index — so a genuine write race between the run-events consumer and the
  * payload HTTP path (both SELECT-miss, both INSERT) can leave duplicate
  * NULL-keyed rows for the same vertex. The ORDER BY below makes this query
@@ -394,12 +450,15 @@ export const VERTEX_PAYLOAD_ROW_LOOKUP_SQL = `SELECT "flowRunVertexResultId"
  * disagree about which duplicate is authoritative.
  *
  * Positional params: $1 = flowRunId, $2 = vertexId, $3 = organizationId,
- * $4 = iterationIndex (nullable).
+ * $4 = loopIterationPath (nullable), $5 = iterationIndex (nullable).
  */
 export const VERTEX_PAYLOAD_READ_ROW_SQL = `SELECT "flowRunVertexResultId", "inputPayload", "outputPayload", "payloadPurgedAt"
      FROM "flow_run_vertex_results"
      WHERE "flowRunId" = $1 AND "vertexId" = $2 AND "organizationId" = $3
-       AND ("iterationIndex" = $4 OR ($4::integer IS NULL AND "iterationIndex" IS NULL))
+       AND (
+         ($4::text IS NOT NULL AND "loopIterationPath" = $4)
+         OR ($4::text IS NULL AND ("iterationIndex" = $5 OR ($5::integer IS NULL AND "iterationIndex" IS NULL)))
+       )
      ORDER BY ("inputPayload" IS NOT NULL OR "outputPayload" IS NOT NULL) DESC, "eventSeq" DESC
      LIMIT 1`;
 
@@ -430,19 +489,19 @@ export class FlowRunVertexResultService {
   }
 
   /**
-   * Idempotent upsert keyed on (flowRunId, vertexId, iterationIndex). The
+   * Idempotent upsert keyed on (flowRunId, vertexId, loopIterationPath). The
    * eventSeq guard defends against out-of-order delivery — a regression-update
    * is silently dropped (its eventSeq is older than the row's persisted eventSeq).
    *
    * Delegates to upsertWithCost (without a usage payload). The previous bespoke
-   * `INSERT … ON CONFLICT ("flowRunId","vertexId","iterationIndex")` was broken
+   * `INSERT … ON CONFLICT ("flowRunId","vertexId","loopIterationPath")` was broken
    * two ways: (1) there is NO unique index on that triple — only a plain btree
-   * `idx_flow_run_vertex_result_run_vertex_iter` — so ON CONFLICT could not infer
+   * `idx_flow_run_vertex_result_run_vertex_path` — so ON CONFLICT could not infer
    * an arbiter and would error at runtime; (2) even with a unique index, a NULL
-   * iterationIndex (every non-loop vertex) is DISTINCT under standard unique
+   * loopIterationPath (every non-loop vertex) is DISTINCT under standard unique
    * semantics, so the conflict would never fire and each event would duplicate a
    * row. upsertWithCost's SELECT…FOR UPDATE → branch path keys non-loop rows with
-   * the explicit `($n::integer IS NULL AND "iterationIndex" IS NULL)` predicate,
+   * the explicit `($n::text IS NULL AND "loopIterationPath" IS NULL)` predicate,
    * which matches correctly WHEN a row already exists — the FOR UPDATE lock only
    * serializes against a row it can find. Convergence with the other writer
    * (upsertPayload's internal HTTP path) is therefore best-effort, not
@@ -496,9 +555,9 @@ export class FlowRunVertexResultService {
                 ($1::bigint = ANY("appliedEventSeqs")) AS "seqApplied"
          FROM "flow_run_vertex_results"
          WHERE "flowRunId" = $2 AND "vertexId" = $3
-           AND ("iterationIndex" = $4 OR ($4::integer IS NULL AND "iterationIndex" IS NULL))
+           AND ("loopIterationPath" = $4 OR ($4::text IS NULL AND "loopIterationPath" IS NULL))
          FOR UPDATE`,
-        [eventSeqText, input.flowRunId, input.vertexId, input.iterationIndex],
+        [eventSeqText, input.flowRunId, input.vertexId, input.loopIterationPath],
       );
       const rowExists = existingRows.length > 0;
       const seqAlreadyApplied = rowExists && existingRows[0].seqApplied === true;
@@ -507,7 +566,7 @@ export class FlowRunVertexResultService {
       // The param array ($1-$28) is identical for both branches; the UPDATE
       // branch appends $29 = the existing row's PK for its WHERE clause.
       // Partitioned tables cannot have a unique constraint on (flowRunId,
-      // vertexId, iterationIndex) without the partition key createdAt, so
+      // vertexId, loopIterationPath) without the partition key createdAt, so
       // ON CONFLICT is not usable here — explicit SELECT→branch replaces it.
       // durationMs is a STORED generated column (P4): Postgres derives it from
       // (finishedAt - startedAt), so it is NOT a param and is never written here.
@@ -556,6 +615,10 @@ export class FlowRunVertexResultService {
         // Accumulated in lockstep with appliedEventSeqs below, so the retry paths
         // can compare the two and know whether the row is per-record replayable.
         usage?.recordCount ?? 0,
+        // $33: the upsert-key discriminator (R2), appended at the END so every
+        // existing $1-$32 reference is untouched. NOTE: the UPDATE branch's WHERE
+        // flowRunVertexResultId param therefore shifts from $33 to $34.
+        input.loopIterationPath,
       ];
 
       if (!rowExists) {
@@ -573,7 +636,8 @@ export class FlowRunVertexResultService {
             "appliedEventSeqs",
             "componentVersion",
             "providerSource", "tierKey", "tierVersion",
-            "recordCount"
+            "recordCount",
+            "loopIterationPath"
           ) VALUES (
             gen_random_uuid(),
             $1, $2, $3, $4, $5, $6,
@@ -588,7 +652,8 @@ export class FlowRunVertexResultService {
             $29, $30, $31,
             -- Same gate as appliedEventSeqs above: a seq that did not contribute
             -- tokens did not contribute records either, so the two never diverge.
-            CASE WHEN $22::bigint > 0 THEN $32::integer ELSE 0 END
+            CASE WHEN $22::bigint > 0 THEN $32::integer ELSE 0 END,
+            $33
           )
           `,
           upsertParams,
@@ -616,6 +681,11 @@ export class FlowRunVertexResultService {
             "vendor"          = COALESCE($8, "vendor"),
             "componentId"     = COALESCE(NULLIF($7, ''), "componentId"),
             "loopVertexId"    = COALESCE($4, "loopVertexId"),
+            -- iterationIndex is the DISPLAY value, not the key (R2), so an
+            -- existing row keyed by loopIterationPath may not have it yet — the
+            -- payload-write path inserts a stub before the first event arrives.
+            -- First non-null wins, mirroring startedAt.
+            "iterationIndex"  = COALESCE("iterationIndex", $5),
             "iterationTotal"  = COALESCE($6, "iterationTotal"),
             "updatedAt"       = NOW(),
             "inputTokens"     = CASE
@@ -664,11 +734,11 @@ export class FlowRunVertexResultService {
               THEN "recordCount" + $32::integer
               ELSE "recordCount"
             END
-          WHERE "flowRunVertexResultId" = $33
+          WHERE "flowRunVertexResultId" = $34
             AND "organizationId" = $1::uuid
             AND "flowRunId" = $2::uuid
             AND "vertexId" = $3::text
-            AND ("iterationIndex" = $5::integer OR ($5::integer IS NULL AND "iterationIndex" IS NULL))
+            AND ("loopIterationPath" = $33::text OR ($33::text IS NULL AND "loopIterationPath" IS NULL))
             AND ("eventSeq" <= $17::bigint OR $22::bigint > 0)
           `,
           [...upsertParams, existingRows[0].flowRunVertexResultId],
@@ -763,7 +833,7 @@ export class FlowRunVertexResultService {
    * Uses the writer repo (default injection) — this is a mutation.
    *
    * A `(flowRunId, vertexId)` pair can have MANY rows — one per loop iteration,
-   * keyed `(flowRunId, vertexId, iterationIndex)`. A blanket update on just the
+   * keyed `(flowRunId, vertexId, loopIterationPath)`. A blanket update on just the
    * pair would mis-attribute the retried usage event to every iteration. The
    * exact iteration that absorbed this event recorded its `eventSeq` in the
    * `appliedEventSeqs` array, so we target that single row via `= ANY(...)`.
@@ -844,6 +914,12 @@ export class FlowRunVertexResultService {
   /**
    * Read-replica: fetch full I/O payload for a single vertex result.
    *
+   * `loopIterationPath` addresses ONE iteration exactly — the same key both
+   * writers use (R2). Pass it whenever the caller has it; it is the only way to
+   * reach a specific iteration of a NESTED loop, where several rows share an
+   * `iterationIndex`. When it is absent, the query falls back to the pre-R2
+   * `iterationIndex` predicate (see VERTEX_PAYLOAD_READ_ROW_SQL).
+   *
    * `iterationIndex` is `null` for non-loop vertices (VERTEXFIX Task 6 — the
    * write path made this NULL-keyed in Task 3; the read path was out of that
    * scope and kept defaulting to 0, which never matches a NULL row and 404s
@@ -860,7 +936,13 @@ export class FlowRunVertexResultService {
    * worker has purged them. Returns null payloads + null `payloadPurgedAt`
    * for pre-feature rows that never had payloads written.
    */
-  async findPayload(orgId: string, flowRunId: string, vertexId: string, iterationIndex: number | null): Promise<{ inputPayload: Record<string, unknown> | null; outputPayload: Record<string, unknown> | null; payloadPurgedAt: string | null }> {
+  async findPayload(
+    orgId: string,
+    flowRunId: string,
+    vertexId: string,
+    iterationIndex: number | null,
+    loopIterationPath: string | null = null,
+  ): Promise<{ inputPayload: Record<string, unknown> | null; outputPayload: Record<string, unknown> | null; payloadPurgedAt: string | null }> {
     // Assert run ownership — a miss collapses "wrong org" + "no such run" into 404
     // (svc-flows-runs-9: standardized "don't confirm existence" idiom).
     const owns = await this.readRuns.findOne({
@@ -873,6 +955,10 @@ export class FlowRunVertexResultService {
       flowRunId,
       vertexId,
       orgId,
+      // A malformed path degrades to the iterationIndex fallback rather than
+      // matching nothing; the controller rejects one with a 400 before we get
+      // here, so this only guards non-HTTP callers.
+      loopIterationPath !== null && LOOP_ITERATION_PATH_PATTERN.test(loopIterationPath) ? loopIterationPath : null,
       iterationIndex,
     ]);
     const row = rows[0];
@@ -888,7 +974,7 @@ export class FlowRunVertexResultService {
 
   /**
    * Internal write endpoint: upsert inputPayload / outputPayload onto the
-   * vertex-result row identified by (flowRunId, vertexId, iterationIndex).
+   * vertex-result row identified by (flowRunId, vertexId, loopIterationPath).
    *
    * organizationId is derived server-side from the FlowRun FK — never
    * accepted from the caller. If the RunEventsConsumer already created the
@@ -899,7 +985,10 @@ export class FlowRunVertexResultService {
    * Returns the resolved organizationId so the controller can log it without
    * a second DB round-trip.
    */
-  async upsertPayload(flowRunId: string, dto: { vertexId: string; iterationIndex: number | null; inputPayload?: Record<string, unknown> | null; outputPayload?: Record<string, unknown> | null }): Promise<{ organizationId: string }> {
+  async upsertPayload(
+    flowRunId: string,
+    dto: { vertexId: string; iterationIndex: number | null; loopIterationPath?: string | null; inputPayload?: Record<string, unknown> | null; outputPayload?: Record<string, unknown> | null },
+  ): Promise<{ organizationId: string }> {
     // Cross-org by design: the internal endpoint receives flowRunId only;
     // we resolve organizationId from the FlowRun row on the read replica.
     const run = await this.readRuns.createQueryBuilder('r').comment('@cross-org: vertexPayloads internal endpoint resolves orgId from FlowRun row.').select(['r.flowRunId', 'r.organizationId']).where('r.flowRunId = :flowRunId', { flowRunId }).getOne();
@@ -920,12 +1009,17 @@ export class FlowRunVertexResultService {
       throw new BadRequestException(`vertexId '${dto.vertexId}' not found in run flowSnapshot`);
     }
 
+    // Resolved through the SAME helper the run-events consumer uses, so the two
+    // writers cannot key the row differently (R2). An old runner sends no path
+    // and both fall back to iterationIndex-as-text.
+    const loopIterationPath = resolveLoopIterationPath(dto.loopIterationPath, dto.iterationIndex);
+
     // Partitioned tables cannot use ON CONFLICT without the partition key
     // (createdAt), so we use an explicit SELECT → INSERT/UPDATE instead. The
-    // lookup is NULL-safe on iterationIndex (VERTEX_PAYLOAD_ROW_LOOKUP_SQL) so a
-    // non-loop vertex (iterationIndex NULL) matches the consumer-created row
-    // instead of INSERTing a duplicate stub.
-    const existing: Array<{ flowRunVertexResultId: string }> = await this.repo.query(VERTEX_PAYLOAD_ROW_LOOKUP_SQL, [flowRunId, dto.vertexId, dto.iterationIndex]);
+    // lookup is NULL-safe on loopIterationPath (VERTEX_PAYLOAD_ROW_LOOKUP_SQL) so
+    // a non-loop vertex (path NULL) matches the consumer-created row instead of
+    // INSERTing a duplicate stub.
+    const existing: Array<{ flowRunVertexResultId: string }> = await this.repo.query(VERTEX_PAYLOAD_ROW_LOOKUP_SQL, [flowRunId, dto.vertexId, loopIterationPath]);
 
     // Entity-typed partial; cast to QueryDeepPartialEntity at the repo boundary
     // below (TypeORM maps jsonb columns recursively and rejects the bare
@@ -941,10 +1035,10 @@ export class FlowRunVertexResultService {
     } else {
       // Row doesn't exist yet — the event consumer hasn't processed the
       // vertex-started Redis event. Insert a stub carrying the payloads, keyed
-      // on dto.iterationIndex (NULL for a non-loop vertex — the same key the
+      // on loopIterationPath (NULL for a non-loop vertex — the same key the
       // consumer uses). When the consumer's NULL-safe SELECT…FOR UPDATE lookup
       // (upsertWithCost) later matches this exact (flowRunId, vertexId,
-      // iterationIndex) row, its UPDATE branch fills in status/componentId/
+      // loopIterationPath) row, its UPDATE branch fills in status/componentId/
       // eventSeq while leaving inputPayload/outputPayload untouched — so the two
       // writers converge on ONE row best-effort. Convergence is not guaranteed:
       // the only unique key here is the row's own PK, so a concurrent
@@ -959,6 +1053,7 @@ export class FlowRunVertexResultService {
         organizationId: run.organizationId,
         vertexId: dto.vertexId,
         iterationIndex: dto.iterationIndex,
+        loopIterationPath,
         componentId: '',
         status: VertexResultStatusENUM.BUILDING,
         eventSeq: '0',

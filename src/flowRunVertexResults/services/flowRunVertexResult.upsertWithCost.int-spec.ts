@@ -76,6 +76,7 @@ const CREATE_SCHEMA_SQL = `
     "usageOccurredAt"       timestamptz,
     "loopVertexId"          text,
     "iterationIndex"        integer,
+    "loopIterationPath"     text,
     "iterationTotal"        integer,
     "appliedEventSeqs"      BIGINT[] NOT NULL DEFAULT '{}'::bigint[],
     -- ROULETTE-2B-FU(e): explicit per-record replayability signal for the retry cron.
@@ -92,6 +93,8 @@ const CREATE_SCHEMA_SQL = `
   -- FOR-UPDATE, so it does not exercise the actual production locking semantics).
   CREATE INDEX "ix_flow_run_vertex_result_run_vertex_iter"
     ON "flow_run_vertex_results" ("flowRunId", "vertexId", "iterationIndex");
+  CREATE INDEX "ix_flow_run_vertex_result_run_vertex_path"
+    ON "flow_run_vertex_results" ("flowRunId", "vertexId", "loopIterationPath");
 `;
 
 // ---------------------------------------------------------------------------
@@ -206,6 +209,7 @@ function baseInput(vertexId: string, eventSeq: string): VertexResultUpsertInput 
     vertexId,
     loopVertexId: null,
     iterationIndex: null,
+    loopIterationPath: null,
     iterationTotal: null,
     componentId: 'anthropic.agent',
     componentVersion: null,

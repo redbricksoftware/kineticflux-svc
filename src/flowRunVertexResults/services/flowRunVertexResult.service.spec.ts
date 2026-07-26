@@ -3,7 +3,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { FlowRun, FlowRunVertexResult, RunEvent, VertexResultStatusENUM } from '@kineticflux/shared-dto';
-import { FlowRunSnapshotCache, FlowRunVertexResultService, mapEventToUpsert, toDTO } from './flowRunVertexResult.service.js';
+import { FlowRunSnapshotCache, FlowRunVertexResultService, mapEventToUpsert, resolveLoopIterationPath, toDTO } from './flowRunVertexResult.service.js';
 import type { UsageResultInput } from './flowRunVertexResult.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
@@ -194,6 +194,75 @@ describe('mapEventToUpsert', () => {
     expect(mapEventToUpsert(ev, 'github.action.create', null, orgId, seq)?.vendor).toBe('github');
     expect(mapEventToUpsert(ev, 'noVendor', null, orgId, seq)?.vendor).toBeNull();
   });
+
+  // R2 — the consumer half of the upsert key.
+  describe('loopIterationPath (upsert-key discriminator)', () => {
+    const builtIn = (fields: Partial<{ iterationIndex: number; loopIterationPath: string }>): RunEvent => ({ type: 'vertex-built', runId: 'r', vertexId: 'v1', ts, category: 'terminal', loopVertexId: 'L', iterationTotal: 2, ...fields });
+
+    it('carries the path straight off the wire when the runner sends one', () => {
+      const out = mapEventToUpsert(builtIn({ iterationIndex: 1, loopIterationPath: '0.1' }), 'a.b', null, orgId, seq)!;
+      expect(out.loopIterationPath).toBe('0.1');
+      expect(out.iterationIndex).toBe(1); // display value survives untouched
+    });
+
+    it('separates nested iterations that share an iterationIndex', () => {
+      const a = mapEventToUpsert(builtIn({ iterationIndex: 0, loopIterationPath: '0.0' }), 'a.b', null, orgId, seq)!;
+      const b = mapEventToUpsert(builtIn({ iterationIndex: 0, loopIterationPath: '1.0' }), 'a.b', null, orgId, seq)!;
+      expect(a.iterationIndex).toBe(b.iterationIndex);
+      expect(a.loopIterationPath).not.toBe(b.loopIterationPath);
+    });
+
+    it('falls back to iterationIndex-as-text for a runner predating the field', () => {
+      expect(mapEventToUpsert(builtIn({ iterationIndex: 3 }), 'a.b', null, orgId, seq)!.loopIterationPath).toBe('3');
+    });
+
+    it('is null for a non-loop vertex (no iteration fields at all)', () => {
+      const ev: RunEvent = { type: 'vertex-built', runId: 'r', vertexId: 'v1', ts, category: 'terminal' };
+      expect(mapEventToUpsert(ev, 'a.b', null, orgId, seq)!.loopIterationPath).toBeNull();
+    });
+
+    it('rejects a malformed path and degrades to the index — a stream event has no DTO validation layer', () => {
+      expect(mapEventToUpsert(builtIn({ iterationIndex: 2, loopIterationPath: "2'; DROP" }), 'a.b', null, orgId, seq)!.loopIterationPath).toBe('2');
+      expect(mapEventToUpsert(builtIn({ iterationIndex: 2, loopIterationPath: '' }), 'a.b', null, orgId, seq)!.loopIterationPath).toBe('2');
+      expect(mapEventToUpsert(builtIn({ iterationIndex: 2, loopIterationPath: '1.'.repeat(200) }), 'a.b', null, orgId, seq)!.loopIterationPath).toBe('2');
+    });
+  });
+});
+
+/**
+ * The two writers converge on ONE row only if they derive the SAME key from the
+ * SAME iteration. They read different wires — a Redis RunEvent vs an HTTP
+ * CreateVertexPayloadDTO — so this pins agreement across both, including the
+ * mixed case where one wire predates the field.
+ */
+describe('cross-writer key agreement (R2)', () => {
+  const ts = '2026-05-08T12:00:00.000Z';
+
+  const consumerKey = (iterationIndex: number | null, loopIterationPath?: string): string | null => {
+    const ev = {
+      type: 'vertex-built',
+      runId: 'r',
+      vertexId: 'v1',
+      ts,
+      category: 'terminal',
+      ...(iterationIndex === null ? {} : { iterationIndex }),
+      ...(loopIterationPath === undefined ? {} : { loopIterationPath }),
+    } as RunEvent;
+    return mapEventToUpsert(ev, 'a.b', null, 'org-1', '1')!.loopIterationPath;
+  };
+
+  const payloadKey = (iterationIndex: number | null, loopIterationPath?: string): string | null => resolveLoopIterationPath(loopIterationPath, iterationIndex);
+
+  it.each([
+    ['non-loop vertex', null, undefined],
+    ['old runner, flat loop', 2, undefined],
+    ['new runner, flat loop', 2, '2'],
+    ['new runner, nested loop', 1, '0.1'],
+    ['new runner, deeply nested', 7, '2.0.7'],
+    ['malformed path from either side', 4, 'nope'],
+  ] as Array<[string, number | null, string | undefined]>)('%s', (_name, iterationIndex, path) => {
+    expect(payloadKey(iterationIndex, path)).toBe(consumerKey(iterationIndex, path));
+  });
 });
 
 describe('FlowRunSnapshotCache', () => {
@@ -333,6 +402,7 @@ describe('FlowRunVertexResultService', () => {
         vertexId: 'v',
         loopVertexId: null,
         iterationIndex: null, // non-loop vertex
+        loopIterationPath: null,
         iterationTotal: null,
         componentId: 'a.b',
         componentVersion: null,
@@ -353,10 +423,12 @@ describe('FlowRunVertexResultService', () => {
       expect(writeRepo.query).not.toHaveBeenCalled();
 
       // The first round-trip is the SELECT … FOR UPDATE existence/keying check,
-      // which matches a non-loop (NULL iterationIndex) row via the IS NULL predicate.
-      const firstSql = (mgrQuery.mock.calls[0] as [string, unknown[]])[0];
-      expect(firstSql).toContain('FOR UPDATE');
-      expect(firstSql).toContain('IS NULL AND "iterationIndex" IS NULL');
+      // which matches a non-loop (NULL loopIterationPath) row via the IS NULL
+      // predicate — the R2 key, not iterationIndex.
+      const firstCall = mgrQuery.mock.calls[0] as [string, unknown[]];
+      expect(firstCall[0]).toContain('FOR UPDATE');
+      expect(firstCall[0]).toContain('IS NULL AND "loopIterationPath" IS NULL');
+      expect(firstCall[1][3]).toBeNull();
     });
 
     it('upsert persists served tierKey/tierVersion from the usage input', async () => {
@@ -387,6 +459,7 @@ describe('FlowRunVertexResultService', () => {
         vertexId: 'v',
         loopVertexId: null,
         iterationIndex: null,
+        loopIterationPath: null,
         iterationTotal: null,
         componentId: 'a.b',
         componentVersion: null,
@@ -651,9 +724,9 @@ describe('FlowRunVertexResultService', () => {
 
       expect(writeRepo.update).toHaveBeenCalledWith('consumer-row', expect.objectContaining({ outputPayload: { ok: true } }));
       expect(writeRepo.insert).not.toHaveBeenCalled();
-      // The lookup used the NULL-safe predicate and bound a null iterationIndex param.
+      // The lookup used the NULL-safe predicate and bound a null path param.
       const [sql, params] = writeRepo.query.mock.calls[0] as [string, unknown[]];
-      expect(sql).toMatch(/"iterationIndex" IS NULL/);
+      expect(sql).toMatch(/"loopIterationPath" IS NULL/);
       expect(params).toEqual(['run-1', 'v1', null]);
     });
 
@@ -664,7 +737,7 @@ describe('FlowRunVertexResultService', () => {
       await svc.upsertPayload('run-1', { vertexId: 'v1', iterationIndex: null, inputPayload: { a: 1 } });
 
       expect(writeRepo.insert).toHaveBeenCalledTimes(1);
-      expect(writeRepo.insert.mock.calls[0][0]).toMatchObject({ vertexId: 'v1', iterationIndex: null, componentId: '', eventSeq: '0' });
+      expect(writeRepo.insert.mock.calls[0][0]).toMatchObject({ vertexId: 'v1', iterationIndex: null, loopIterationPath: null, componentId: '', eventSeq: '0' });
     });
 
     it('numeric iterationIndex still matches the exact loop-iteration row (loop rows unaffected)', async () => {
@@ -675,7 +748,41 @@ describe('FlowRunVertexResultService', () => {
 
       expect(writeRepo.update).toHaveBeenCalledWith('loop-iter-2', expect.objectContaining({ outputPayload: { ok: true } }));
       expect(writeRepo.insert).not.toHaveBeenCalled();
-      expect((writeRepo.query.mock.calls[0] as [string, unknown[]])[1]).toEqual(['run-1', 'v1', 2]);
+      // No path on the wire (old runner) → the key falls back to the index as text.
+      expect((writeRepo.query.mock.calls[0] as [string, unknown[]])[1]).toEqual(['run-1', 'v1', '2']);
+    });
+
+    // R2 — the payload writer must key on the path, not the index, or nested
+    // iterations sharing an iterationIndex overwrite each other.
+    it('keys the lookup on the DTO loopIterationPath when the runner sends one', async () => {
+      writeRuns.setSnapshotResolver({ flowRunId: 'run-1', organizationId: 'org-1', flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'a.b' } }] } });
+      writeRepo.query.mockResolvedValue([]);
+
+      await svc.upsertPayload('run-1', { vertexId: 'v1', iterationIndex: 1, loopIterationPath: '0.1', inputPayload: { a: 1 } });
+
+      expect((writeRepo.query.mock.calls[0] as [string, unknown[]])[1]).toEqual(['run-1', 'v1', '0.1']);
+      expect(writeRepo.insert.mock.calls[0][0]).toMatchObject({ iterationIndex: 1, loopIterationPath: '0.1' });
+    });
+
+    it('two nested iterations sharing an iterationIndex produce DIFFERENT lookup keys', async () => {
+      writeRuns.setSnapshotResolver({ flowRunId: 'run-1', organizationId: 'org-1', flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'a.b' } }] } });
+      writeRepo.query.mockResolvedValue([]);
+
+      await svc.upsertPayload('run-1', { vertexId: 'v1', iterationIndex: 0, loopIterationPath: '0.0', inputPayload: { outer: 0 } });
+      await svc.upsertPayload('run-1', { vertexId: 'v1', iterationIndex: 0, loopIterationPath: '1.0', inputPayload: { outer: 1 } });
+
+      const keys = writeRepo.query.mock.calls.map((c) => (c as [string, unknown[]])[1][2]);
+      expect(keys).toEqual(['0.0', '1.0']);
+      expect(writeRepo.insert).toHaveBeenCalledTimes(2);
+    });
+
+    it('falls back to the index when the path is malformed, rather than keying on junk', async () => {
+      writeRuns.setSnapshotResolver({ flowRunId: 'run-1', organizationId: 'org-1', flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'a.b' } }] } });
+      writeRepo.query.mockResolvedValue([]);
+
+      await svc.upsertPayload('run-1', { vertexId: 'v1', iterationIndex: 3, loopIterationPath: '3; DROP TABLE', inputPayload: { a: 1 } });
+
+      expect((writeRepo.query.mock.calls[0] as [string, unknown[]])[1]).toEqual(['run-1', 'v1', '3']);
     });
   });
 
@@ -694,9 +801,9 @@ describe('FlowRunVertexResultService', () => {
 
       expect(result).toEqual({ inputPayload: { a: 1 }, outputPayload: { b: 2 }, payloadPurgedAt: null });
       const [sql, params] = readRepo.query.mock.calls[0] as [string, unknown[]];
-      // NULL-safe predicate — same shape as VERTEX_PAYLOAD_ROW_LOOKUP_SQL (the write path).
-      expect(sql).toMatch(/"iterationIndex" = \$4 OR \(\$4::integer IS NULL AND "iterationIndex" IS NULL\)/);
-      expect(params).toEqual(['run-1', 'v1', 'org-1', null]);
+      // NULL-safe fallback predicate, used when no path is supplied.
+      expect(sql).toMatch(/"iterationIndex" = \$5 OR \(\$5::integer IS NULL AND "iterationIndex" IS NULL\)/);
+      expect(params).toEqual(['run-1', 'v1', 'org-1', null, null]);
     });
 
     it('numeric iterationIndex binds the exact loop-iteration index', async () => {
@@ -707,7 +814,27 @@ describe('FlowRunVertexResultService', () => {
 
       expect(result.outputPayload).toEqual({ ok: true });
       const [, params] = readRepo.query.mock.calls[0] as [string, unknown[]];
-      expect(params).toEqual(['run-1', 'v1', 'org-1', 2]);
+      expect(params).toEqual(['run-1', 'v1', 'org-1', null, 2]);
+    });
+
+    it('binds loopIterationPath when supplied, addressing one nested iteration exactly (R2)', async () => {
+      readRuns.findOne.mockResolvedValue({ flowRunId: 'run-1' });
+      readRepo.query.mockResolvedValue([{ flowRunVertexResultId: 'rv-1-1', inputPayload: null, outputPayload: { ok: true }, payloadPurgedAt: null }]);
+
+      await svc.findPayload('org-1', 'run-1', 'v1', 1, '1.1');
+
+      const [sql, params] = readRepo.query.mock.calls[0] as [string, unknown[]];
+      expect(sql).toMatch(/\$4::text IS NOT NULL AND "loopIterationPath" = \$4/);
+      expect(params).toEqual(['run-1', 'v1', 'org-1', '1.1', 1]);
+    });
+
+    it('degrades a malformed path to the iterationIndex fallback rather than matching nothing', async () => {
+      readRuns.findOne.mockResolvedValue({ flowRunId: 'run-1' });
+      readRepo.query.mockResolvedValue([{ flowRunVertexResultId: 'rv-1', inputPayload: null, outputPayload: null, payloadPurgedAt: null }]);
+
+      await svc.findPayload('org-1', 'run-1', 'v1', 1, 'not-a-path');
+
+      expect((readRepo.query.mock.calls[0] as [string, unknown[]])[1]).toEqual(['run-1', 'v1', 'org-1', null, 1]);
     });
 
     it('throws NotFoundException when no row matches (e.g. explicit iterationIndex=0 request against a NULL-keyed-only vertex — strict back-compat semantics)', async () => {
