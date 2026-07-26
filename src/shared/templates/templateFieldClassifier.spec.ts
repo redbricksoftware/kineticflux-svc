@@ -136,10 +136,10 @@ describe('blankSecretFieldsForServe — serve/clone secret backstop (SVC-SEC-146
   });
 });
 
-// The backstop matters most for rows written BEFORE this fix: a template
+// The backstop matters most for rows written BEFORE these fixes: a template
 // published while captured samples still shipped must shed them on the way out
 // and on the way into the installing org's flow.
-describe('blankSecretFieldsForServe — captured samples (SVC-SEC-171)', () => {
+describe('blankSecretFieldsForServe — captured samples + nested credentials (SVC-SEC-171/172)', () => {
   const authored = { label: 'Example', data: { name: 'Jane Example' }, source: VertexSampleSourceENUM.USER_PASTED };
   const captured = {
     label: 'From last run',
@@ -159,9 +159,26 @@ describe('blankSecretFieldsForServe — captured samples (SVC-SEC-171)', () => {
     expect(field(out, 'n1', VERTEX_SAMPLE_OUTPUTS_KEY)).toBeUndefined();
   });
 
+  it('deletes an object-valued field carrying a nested bearer token', () => {
+    const out = blankSecretFieldsForServe([node('n1', { headers: { Authorization: `Bearer ${ANTHROPIC_KEY}` } })], MANIFESTS);
+    expect(field(out, 'n1', 'headers')).toBeUndefined();
+  });
+
+  it('keeps an ordinary table config and returns the node by identity when nothing changes', () => {
+    const nodes = [node('n1', { headers: [{ key: 'Accept', value: 'application/json' }] })];
+    const out = blankSecretFieldsForServe(nodes, MANIFESTS);
+    expect(out[0]).toBe(nodes[0]);
+  });
+
   it('leaves an all-authored sample list untouched and returns the node by identity', () => {
     const nodes = [node('n1', { [VERTEX_SAMPLE_OUTPUTS_KEY]: [authored] })];
     const out = blankSecretFieldsForServe(nodes, MANIFESTS);
     expect(out[0]).toBe(nodes[0]);
+  });
+
+  it('still catches a nested credential on a node whose componentId has no manifest', () => {
+    const nodes: FlowNode[] = [{ id: 'n1', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'unknown.component', cfg: { apiToken: SLACK_TOKEN } } }];
+    const out = blankSecretFieldsForServe(nodes, MANIFESTS);
+    expect(field(out, 'n1', 'cfg')).toBeUndefined();
   });
 });

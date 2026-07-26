@@ -1,4 +1,14 @@
-import { LOCKED_INPUT_TYPES, RESERVED_NODE_DATA_KEYS, VERTEX_SAMPLE_OUTPUTS_KEY, isServerAuthoritativeStrip, scrubVertexSamplesForTemplate, type ComponentManifestDTO, type FlowNode, type TemplateFieldKind } from '@kineticflux/shared-dto';
+import {
+  LOCKED_INPUT_TYPES,
+  RESERVED_NODE_DATA_KEYS,
+  VERTEX_SAMPLE_OUTPUTS_KEY,
+  containsNestedSecret,
+  isServerAuthoritativeStrip,
+  scrubVertexSamplesForTemplate,
+  type ComponentManifestDTO,
+  type FlowNode,
+  type TemplateFieldKind,
+} from '@kineticflux/shared-dto';
 import { looksLikeSecret } from '../../assist/tools/mutation/secret-pattern-detector.js';
 
 // ── FLAT node-data secret classification (SVC-SEC-146) ───────────────────────
@@ -31,9 +41,10 @@ export { RESERVED_NODE_DATA_KEYS };
  *
  *  - SECRET_LOCKED — manifest input type ∈ {SECRET, SECRET_FILE,
  *    CONNECTOR_INSTANCE}. Always blanked, server-authoritative.
- *  - SECRET_SUSPECTED — not locked, but the string value looks like a raw
- *    credential (`looksLikeSecret`). Blanked by default; defense-in-depth for a
- *    secret pasted into a plain-text field.
+ *  - SECRET_SUSPECTED — not locked, but the value looks like a raw credential —
+ *    either the string itself, or something NESTED inside an object/array value
+ *    (SVC-SEC-172). Blanked by default; defense-in-depth for a secret pasted
+ *    into a plain-text field or dropped into a headers/table config.
  *  - CAPTURED_SAMPLE — `__sampleOutputs` carrying CAPTURED_RUN entries
  *    (SVC-SEC-171). The captured entries are stripped; hand-authored ones stay.
  *  - OPTIONAL — everything else.
@@ -50,9 +61,15 @@ export function classifyTemplateField(manifest: ComponentManifestDTO | undefined
   // secret scan would delete the whole key and take the legitimate hand-authored
   // samples with it.
   if (fieldName === VERTEX_SAMPLE_OUTPUTS_KEY) {
-    return scrubVertexSamplesForTemplate(value).changed ? 'CAPTURED_SAMPLE' : 'OPTIONAL';
+    const { retained, changed } = scrubVertexSamplesForTemplate(value);
+    // A hand-authored sample can still have a credential pasted into it; if so
+    // the field is a secret, not merely a captured-sample field.
+    if (retained.length > 0 && containsNestedSecret(retained, looksLikeSecret)) return 'SECRET_SUSPECTED';
+    return changed ? 'CAPTURED_SAMPLE' : 'OPTIONAL';
   }
-  if (typeof value === 'string' && looksLikeSecret(value)) return 'SECRET_SUSPECTED';
+  // Handles strings AND object/array values (DATA, TABLE, DATA_MAPPER_CONFIG,
+  // JSON_SCHEMA) — for a string this is exactly `looksLikeSecret`.
+  if (containsNestedSecret(value, looksLikeSecret)) return 'SECRET_SUSPECTED';
   return 'OPTIONAL';
 }
 

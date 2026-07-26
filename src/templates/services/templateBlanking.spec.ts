@@ -195,6 +195,12 @@ describe('applyBlanking — captured-run sample data', () => {
     expect(field(out, 'n1', VERTEX_SAMPLE_OUTPUTS_KEY)).toBeUndefined();
   });
 
+  it('deletes the whole key when a hand-authored sample has a credential pasted into it', () => {
+    const poisoned = { label: 'Example', data: { headers: { Authorization: `Bearer ${ANTHROPIC_KEY}` } }, source: VertexSampleSourceENUM.USER_PASTED };
+    const out = applyBlanking([node('n1', { [VERTEX_SAMPLE_OUTPUTS_KEY]: [poisoned] })], [], MANIFESTS);
+    expect(field(out, 'n1', VERTEX_SAMPLE_OUTPUTS_KEY)).toBeUndefined();
+  });
+
   it('fails closed on a malformed (non-array) sample value', () => {
     const out = applyBlanking([node('n1', { [VERTEX_SAMPLE_OUTPUTS_KEY]: { rogue: true } })], [], MANIFESTS);
     expect(field(out, 'n1', VERTEX_SAMPLE_OUTPUTS_KEY)).toBeUndefined();
@@ -205,5 +211,34 @@ describe('applyBlanking — captured-run sample data', () => {
     const nodes = [node('n1', { [VERTEX_SAMPLE_OUTPUTS_KEY]: samples })];
     applyBlanking(nodes, [], MANIFESTS);
     expect(nodes[0].data?.[VERTEX_SAMPLE_OUTPUTS_KEY]).toHaveLength(2);
+  });
+});
+
+// ── SVC-SEC-172: object/array-valued fields hide credentials ─────────────────
+describe('applyBlanking — nested credentials in object/array-valued fields', () => {
+  it('deletes a DATA-typed headers object carrying a bearer token (the reported leak)', () => {
+    // http-request declares `headers` as Input.data(...), so the stored value is
+    // an object the old string-only heuristic never looked inside.
+    const out = applyBlanking([node('n1', { headers: { Authorization: `Bearer ${ANTHROPIC_KEY}` }, channel: '#ops' })], [], MANIFESTS);
+    expect(field(out, 'n1', 'headers')).toBeUndefined();
+    expect(field(out, 'n1', 'channel')).toBe('#ops');
+  });
+
+  it('deletes a credential nested deep inside a config object, and inside an array', () => {
+    const out = applyBlanking([node('n1', { cfg: { auth: { nested: [{ apiKey: SLACK_TOKEN }] } }, rows: [{ token: ANTHROPIC_KEY }] })], [], MANIFESTS);
+    expect(field(out, 'n1', 'cfg')).toBeUndefined();
+    expect(field(out, 'n1', 'rows')).toBeUndefined();
+  });
+
+  it('keeps an ordinary {key,value} table config — the structural `key` column is not a credential', () => {
+    const rows = [{ key: 'Content-Type', value: 'application/json' }];
+    const out = applyBlanking([node('n1', { headers: rows })], [], MANIFESTS);
+    expect(field(out, 'n1', 'headers')).toEqual(rows);
+  });
+
+  it('keeps an ordinary data-mapper config object', () => {
+    const cfg = { mappings: [{ sourcePath: 'worker.legalName', targetPath: 'employee.name' }] };
+    const out = applyBlanking([node('n1', { mapper: cfg })], [], MANIFESTS);
+    expect(field(out, 'n1', 'mapper')).toEqual(cfg);
   });
 });
