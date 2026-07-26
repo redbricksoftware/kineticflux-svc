@@ -19,8 +19,9 @@ export interface RunTerminalDiagnosisPayload {
 
 /**
  * AUTODIAG task 3 — subscribes to terminal run-failure events and drives the
- * eligibility trigger. On an eligible run it dispatches the (task-4) diagnosis
- * job fire-and-forget. NEVER throws into the event bus: the whole handler is
+ * eligibility trigger. On an eligible run it runs the (task-4) diagnosis job to
+ * completion, then hands back the concurrency slot + budget hold that eligibility
+ * took on the job's behalf. NEVER throws into the event bus: the whole handler is
  * wrapped in try/catch and every skip is logged at debug.
  */
 @Injectable()
@@ -58,12 +59,22 @@ export class RunFailureDiagnosisConsumer {
         return;
       }
 
-      // Fire-and-forget: task 4's job runs asynchronously; a job failure must not
-      // block or fail the event handler. Detach with .catch so the rejection is
-      // logged, not swallowed into an unhandled promise.
-      void this.job.run(result.created).catch((err) => {
+      // SVC-DIAG-5: AWAIT the job rather than detaching it. `handle` is already
+      // detached from the bus — KFEventEmitterV2.emit is a synchronous
+      // EventEmitter2.emit that never awaits its handlers — so awaiting here blocks
+      // nothing, and it is what makes the eligibility service's concurrency slot
+      // mean anything: the slot must stay held for the LLM call's real duration, not
+      // be given back the instant the job is dispatched. The previous `void … .catch`
+      // released nothing and let N bursty failures run N concurrent 120s calls.
+      try {
+        await this.job.run(result.created);
+      } catch (err) {
         this.log.error(`diagnosis job dispatch failed for diagnosis=${result.created.diagnosisId} run=${flowRunId}`, err instanceof Error ? err.stack : String(err));
-      });
+      } finally {
+        // The concurrency slot + budget hold belong to this diagnosis until the job
+        // settles, however it settles. releaseLease never throws.
+        await this.eligibility.releaseLease(organizationId, result.lease);
+      }
     } catch (err) {
       // Never throw into the event bus — a consumer exception would surface as an
       // unhandled emitter rejection and could disrupt other listeners.

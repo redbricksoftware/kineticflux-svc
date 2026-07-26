@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import { EVENT_LISTENER_METADATA } from '@nestjs/event-emitter/dist/constants.js';
 import type { FlowDiagnosis } from '@kineticflux/shared-dto';
-import type { DiagnosisEligibilityService, EvaluateAndCreateResult } from '../services/diagnosisEligibility.service.js';
+import type { DiagnosisEligibilityService, DiagnosisLease, EvaluateAndCreateResult } from '../services/diagnosisEligibility.service.js';
 import type { DiagnosisJobService } from '../services/diagnosisJob.service.js';
 import { RunFailureDiagnosisConsumer } from './runFailure.consumer.js';
 
@@ -14,13 +14,16 @@ const bridgePayload = { organizationId: ORG, flowId: FLOW_ID, flowName: 'Slack W
 // Reconciler / agent shape: status + actorUserId, no flowName/errorMessage.
 const reconcilerPayload = { flowRunId: RUN_ID, flowId: FLOW_ID, organizationId: ORG, status: 'FAILED', actorUserId: null };
 
-function build(result: EvaluateAndCreateResult = { created: { diagnosisId: 'diag-1', flowId: FLOW_ID, flowRunId: RUN_ID } as FlowDiagnosis }) {
+const makeLease = (): DiagnosisLease => ({ slotToken: 'slot-1', budgetReservationId: 'resv-1' });
+
+function build(result: EvaluateAndCreateResult = { created: { diagnosisId: 'diag-1', flowId: FLOW_ID, flowRunId: RUN_ID } as FlowDiagnosis, lease: makeLease() }) {
   const evaluateAndCreate = jest.fn(() => Promise.resolve(result));
+  const releaseLease = jest.fn(() => Promise.resolve(undefined));
   const run = jest.fn(() => Promise.resolve(undefined));
-  const eligibility = { evaluateAndCreate } as unknown as DiagnosisEligibilityService;
+  const eligibility = { evaluateAndCreate, releaseLease } as unknown as DiagnosisEligibilityService;
   const job = { run } as unknown as DiagnosisJobService;
   const consumer = new RunFailureDiagnosisConsumer(eligibility, job);
-  return { consumer, evaluateAndCreate, run };
+  return { consumer, evaluateAndCreate, releaseLease, run };
 }
 
 /** Collect every event name any @OnEvent-decorated method on the class subscribes to. */
@@ -58,9 +61,9 @@ describe('RunFailureDiagnosisConsumer', () => {
     expect(evaluateAndCreate).toHaveBeenCalledWith({ organizationId: ORG, flowRunId: RUN_ID });
   });
 
-  it('on {created}: dispatches the job fire-and-forget', async () => {
+  it('on {created}: runs the job', async () => {
     const created = { diagnosisId: 'diag-9', flowId: FLOW_ID, flowRunId: RUN_ID } as FlowDiagnosis;
-    const { consumer, run } = build({ created });
+    const { consumer, run } = build({ created, lease: makeLease() });
     await consumer.onRunFailed(bridgePayload);
     expect(run).toHaveBeenCalledWith(created);
   });
@@ -69,6 +72,46 @@ describe('RunFailureDiagnosisConsumer', () => {
     const { consumer, run } = build({ skipped: 'COOLDOWN' });
     await consumer.onRunFailed(bridgePayload);
     expect(run).not.toHaveBeenCalled();
+  });
+
+  // SVC-DIAG-5: the concurrency slot + budget hold that eligibility took are what
+  // bound the fan-out, and they are only meaningful if they are held for the LLM
+  // call's real duration and then actually given back.
+  describe('lease lifecycle', () => {
+    it('awaits the job before releasing — the slot must cover the whole LLM call, not just the dispatch', async () => {
+      const lease = makeLease();
+      let jobSettled = false;
+      const { consumer, run, releaseLease } = build({ created: { diagnosisId: 'diag-9' } as FlowDiagnosis, lease });
+      (run as jest.Mock).mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) =>
+            setImmediate(() => {
+              jobSettled = true;
+              resolve();
+            }),
+          ),
+      );
+      await consumer.onRunFailed(bridgePayload);
+      expect(jobSettled).toBe(true);
+      expect(releaseLease).toHaveBeenCalledWith(ORG, lease);
+      // Ordering, not just occurrence: a release that landed first would hand the
+      // slot to the next burst member while this call was still in flight.
+      expect((releaseLease as jest.Mock).mock.invocationCallOrder[0]).toBeGreaterThan((run as jest.Mock).mock.invocationCallOrder[0]);
+    });
+
+    it('releases the lease when the job rejects — a failed diagnosis must not strand its slot for the full TTL', async () => {
+      const lease = makeLease();
+      const { consumer, run, releaseLease } = build({ created: { diagnosisId: 'diag-9' } as FlowDiagnosis, lease });
+      (run as jest.Mock).mockRejectedValueOnce(new Error('job blew up'));
+      await expect(consumer.onRunFailed(bridgePayload)).resolves.toBeUndefined();
+      expect(releaseLease).toHaveBeenCalledWith(ORG, lease);
+    });
+
+    it('does not release on a {skipped} result — eligibility already released whatever it held', async () => {
+      const { consumer, releaseLease } = build({ skipped: 'CONCURRENCY_LIMIT' });
+      await consumer.onRunFailed(bridgePayload);
+      expect(releaseLease).not.toHaveBeenCalled();
+    });
   });
 
   it('skips (does not call eligibility) when organizationId is missing', async () => {
@@ -90,11 +133,9 @@ describe('RunFailureDiagnosisConsumer', () => {
     expect(run).not.toHaveBeenCalled();
   });
 
-  it('never throws when the fire-and-forget job rejects', async () => {
+  it('never throws when the job rejects', async () => {
     const { consumer, run } = build();
     (run as jest.Mock).mockRejectedValueOnce(new Error('job blew up'));
     await expect(consumer.onRunFailed(bridgePayload)).resolves.toBeUndefined();
-    // give the detached .catch() a tick to settle
-    await new Promise((r) => setImmediate(r));
   });
 });

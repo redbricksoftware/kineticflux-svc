@@ -1,25 +1,86 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
+import type { Redis } from 'ioredis';
 import { Flow, FlowDiagnosis, FlowDiagnosisStatusENUM, FlowRun, FlowRunKindENUM, VertexResultStatusENUM } from '@kineticflux/shared-dto';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
+import { CostCalculatorService } from '../../assist/services/cost-calculator.service.js';
 import { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { SHARED_REDIS_CLIENT } from '../../shared/shared.constants.js';
+import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
+import { acquireSemaphoreSlot, releaseSemaphoreSlot } from '../../shared/rateLimit/redisSemaphore.js';
 import { computeAdvisoryLockKey } from '../../orgVault/utils/advisoryLock.util.js';
 import { isPlatformIncidentRunError } from '../../runs/platformIncidentError.util.js';
+import { DIAGNOSIS_TIMEOUT_MS } from './diagnosisJob.service.js';
+import { DIAGNOSIS_MAX_OUTPUT_TOKENS } from './diagnosisPrompt.js';
 import { computeErrorSignature } from './errorSignature.util.js';
 
 /**
- * Ordered skip vocabulary for the 10 eligibility gates. Every non-insert outcome
+ * How many diagnoses one org may have in flight at once, across ALL svc pods.
+ *
+ * SVC-DIAG-5: nothing used to bound this. `KFEventEmitterV2.emit` is a synchronous
+ * `EventEmitter2.emit` — handlers are never awaited — and the consumer then
+ * dispatched the job detached, so N terminal failures in a burst produced N
+ * concurrent LLM calls, each holding a 120s AbortController. A shared upstream
+ * outage that fails 200 of an org's flows at once is exactly that burst, and the
+ * per-(org, flow) SAME_ERROR/cooldown de-dupe does not collapse it because the
+ * failures span flows.
+ *
+ * 3 is deliberately low: a diagnosis is a background nicety with a 120s ceiling,
+ * so the cost of deferring one to the flow's next failure is far below the cost of
+ * a fan-out. Override via `DIAGNOSIS_MAX_CONCURRENT_PER_ORG`; `requirePosIntEnv`
+ * refuses to boot on a malformed value rather than silently unbounding the cap.
+ */
+const DIAGNOSIS_MAX_CONCURRENT_PER_ORG = requirePosIntEnv('DIAGNOSIS_MAX_CONCURRENT_PER_ORG', process.env.DIAGNOSIS_MAX_CONCURRENT_PER_ORG, 3);
+
+/**
+ * Ceiling on how long a slot may be held before Redis reclaims it. Derived from the
+ * job's own hard timeout plus headroom for context assembly, the status writeback
+ * and the token-svc usage post — a slot that lapses while its holder is still
+ * working would hand the same slot to a second job and defeat the bound.
+ */
+const DIAGNOSIS_SLOT_TTL_MS = DIAGNOSIS_TIMEOUT_MS + 60_000;
+
+/**
+ * Upper-bound token shape of ONE diagnosis call, used ONLY to size the pre-flight
+ * budget reservation. Over-estimating is the safe direction: the hold is released
+ * the moment the job settles, and the real spend is reconciled by the usage post.
+ * Output is the provider-enforced cap; input is a generous bound on a context of
+ * flow snapshot + failing-vertex summaries + component notes.
+ */
+const DIAGNOSIS_ESTIMATED_INPUT_TOKENS = 30_000;
+
+const diagnosisInflightKey = (organizationId: string): string => `kf:diag:org:${organizationId}:inflight`;
+
+/**
+ * Resources held on behalf of a diagnosis that has been handed to the job: the
+ * cross-pod concurrency slot and the token-svc budget hold. The CALLER that
+ * receives a `created` result owns releasing these via
+ * {@link DiagnosisEligibilityService.releaseLease} once the job settles — every
+ * path that does NOT hand a row over releases them internally first.
+ *
+ * A `null` field means nothing was held (fail-open reservation, unconfigured org)
+ * and there is nothing to give back.
+ */
+export interface DiagnosisLease {
+  slotToken: string | null;
+  budgetReservationId: string | null;
+}
+
+/**
+ * Ordered skip vocabulary for the 11 eligibility gates. Every non-insert outcome
  * of {@link DiagnosisEligibilityService.evaluateAndCreate} resolves to exactly
  * one of these. Task 4's job + task 5's REST surface treat the `created` arm as
  * the only "work happened" signal.
  */
-export type DiagnosisSkipReason = 'KILL_SWITCH' | 'FLOW_NOT_FOUND' | 'DISABLED' | 'NOT_FULL_RUN' | 'RUN_NOT_FOUND' | 'PLATFORM_INCIDENT' | 'NO_ERROR_CONTEXT' | 'SAME_ERROR' | 'COOLDOWN' | 'ASSIST_NOT_CONFIGURED' | 'BUDGET' | 'LOCK_BUSY';
+export type DiagnosisSkipReason =
+  'KILL_SWITCH' | 'FLOW_NOT_FOUND' | 'DISABLED' | 'NOT_FULL_RUN' | 'RUN_NOT_FOUND' | 'PLATFORM_INCIDENT' | 'NO_ERROR_CONTEXT' | 'SAME_ERROR' | 'COOLDOWN' | 'ASSIST_NOT_CONFIGURED' | 'CONCURRENCY_LIMIT' | 'BUDGET' | 'LOCK_BUSY';
 
-export type EvaluateAndCreateResult = { created: FlowDiagnosis } | { skipped: DiagnosisSkipReason };
+export type EvaluateAndCreateResult = { created: FlowDiagnosis; lease: DiagnosisLease } | { skipped: DiagnosisSkipReason };
 
 /** Loose read of the FlowRun.error jsonb — its shape varies by producer ({type,message} from the
  *  reconciler/sweep; {errorType,errorMessage} from the terminal bridge). Read both spellings. */
@@ -34,18 +95,25 @@ interface RunErrorJson {
 
 /** The producer-agnostic `type` of a FlowRun.error jsonb (both spellings). */
 function readRunErrorType(error: unknown): string | null {
-  const e = (error ?? null) as RunErrorJson | null;
-  return e?.type ?? e?.errorType ?? null;
+  if (typeof error !== 'object' || error === null) return null;
+  const e = error as RunErrorJson;
+  return e.type ?? e.errorType ?? null;
 }
 
 /**
  * AUTODIAG task 3 — the eligibility trigger. Consumes a terminal run-failure and
- * decides, through 10 ordered gates, whether to create a PENDING FlowDiagnosis
+ * decides, through 11 ordered gates, whether to create a PENDING FlowDiagnosis
  * row. The final insert runs under a per-(org, flow) Postgres advisory lock so
  * that concurrent failures of the same flow elect exactly one diagnosis winner.
  *
  * Reads use the `'read'` replica; the insert uses the writer. Every query is
  * org-scoped (the dev/CI missing-org-filter guard throws otherwise).
+ *
+ * Two of the gates cost something outside this process and are therefore RELEASABLE
+ * rather than pure predicates — the concurrency slot (gate 10) and the budget hold
+ * (gate 11). They are taken in that order, cheapest-to-give-back first, and a
+ * `created` result hands both to the caller as a {@link DiagnosisLease}. Every other
+ * exit releases them before returning; see {@link releaseLease}.
  */
 @Injectable()
 export class DiagnosisEligibilityService {
@@ -61,6 +129,8 @@ export class DiagnosisEligibilityService {
     private readonly assistConfig: AssistConfigService,
     private readonly budget: BudgetGate,
     private readonly events: KFEventEmitterV2,
+    private readonly cost: CostCalculatorService,
+    @Inject(SHARED_REDIS_CLIENT) private readonly redis: Redis,
   ) {}
 
   async evaluateAndCreate(payload: { organizationId: string; flowRunId: string }): Promise<EvaluateAndCreateResult> {
@@ -119,17 +189,99 @@ export class DiagnosisEligibilityService {
     const assist = await this.assistConfig.resolveForOrg(organizationId);
     if (assist.status !== 'OK') return { skipped: 'ASSIST_NOT_CONFIGURED' };
 
-    // Gate 10 — org must be within budget AND have flux credits. Both fail-open in
-    // BudgetGate on token-svc outage; only an explicit BudgetExceededException skips.
+    // Gate 10 — bound this org's in-flight diagnoses across ALL pods. Sits ahead of
+    // the budget call so a burst costs one Redis round-trip per event instead of one
+    // token-svc round-trip per event.
+    //
+    // Fail CLOSED on a Redis error: a concurrency cap that evaporates the moment
+    // Redis is degraded is not a cap, and this one guards spend. A skipped diagnosis
+    // is recoverable (the flow's next failure outside the cooldown gets one); an
+    // unbounded LLM fan-out is not.
+    const lease: DiagnosisLease = { slotToken: null, budgetReservationId: null };
+    const slotToken = randomUUID();
+    let admitted: boolean;
     try {
-      await this.budget.assertCanProceed(organizationId);
-      await this.budget.assertCreditsAvailable(organizationId);
+      admitted = await acquireSemaphoreSlot(this.redis, diagnosisInflightKey(organizationId), DIAGNOSIS_MAX_CONCURRENT_PER_ORG, DIAGNOSIS_SLOT_TTL_MS, slotToken);
     } catch (err) {
-      if (err instanceof BudgetExceededException) return { skipped: 'BUDGET' };
-      throw err;
+      this.log.warn(`diagnosis concurrency slot unavailable for org=${organizationId} (redis error) — failing closed: ${err instanceof Error ? err.message : String(err)}`);
+      return { skipped: 'CONCURRENCY_LIMIT' };
     }
+    if (!admitted) {
+      this.log.debug(`diagnosis concurrency cap (${DIAGNOSIS_MAX_CONCURRENT_PER_ORG}) reached for org=${organizationId} — skipping run=${flowRunId}`);
+      return { skipped: 'CONCURRENCY_LIMIT' };
+    }
+    lease.slotToken = slotToken;
 
-    return this.insertUnderLock(organizationId, run, signature, flow.autoDiagnoseCooldownHours);
+    // From here every exit owes a release. `handedOff` flips only on the one path
+    // that transfers ownership of the lease to the caller.
+    let handedOff = false;
+    try {
+      // Gate 11 — org must be within budget AND have flux credits.
+      //
+      // `reserve` (not `assertCanProceed`): the read-only verdict was check-then-act
+      // with no hold, so every member of a burst passed the same pre-burst spend
+      // snapshot and the org overshot its cap by the whole burst. token-svc
+      // decrements the reservation atomically, so the Nth concurrent caller sees the
+      // first N-1 holds. Both calls still fail OPEN inside BudgetGate on a token-svc
+      // outage; only an explicit BudgetExceededException skips.
+      try {
+        const reservation = await this.budget.reserve(organizationId, this.estimateDiagnosisCostCents(assist.modelId));
+        lease.budgetReservationId = reservation.reservationId;
+        await this.budget.assertCreditsAvailable(organizationId);
+      } catch (err) {
+        if (err instanceof BudgetExceededException) return { skipped: 'BUDGET' };
+        throw err;
+      }
+
+      const result = await this.insertUnderLock(organizationId, run, signature, flow.autoDiagnoseCooldownHours);
+      if ('skipped' in result) return result;
+      handedOff = true;
+      return { created: result.created, lease };
+    } finally {
+      if (!handedOff) await this.releaseLease(organizationId, lease);
+    }
+  }
+
+  /**
+   * Give back whatever a {@link DiagnosisLease} still holds. Idempotent (each field
+   * is cleared as it is released) and never throws — it runs on cleanup paths,
+   * including the consumer's `finally` after the job settles, where a throw would
+   * become an unhandled rejection.
+   *
+   * A failed slot release is not retried: the slot carries its own expiry score, so
+   * the worst case is one slot unavailable for the remainder of its TTL.
+   */
+  async releaseLease(organizationId: string, lease: DiagnosisLease): Promise<void> {
+    const { slotToken, budgetReservationId } = lease;
+    lease.slotToken = null;
+    lease.budgetReservationId = null;
+    if (slotToken) {
+      try {
+        await releaseSemaphoreSlot(this.redis, diagnosisInflightKey(organizationId), slotToken);
+      } catch (err) {
+        this.log.warn(`diagnosis slot release failed for org=${organizationId} — it will lapse via its ${DIAGNOSIS_SLOT_TTL_MS}ms expiry: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    // BudgetGate.release is already fire-and-forget and swallows its own errors.
+    if (budgetReservationId) await this.budget.release(organizationId, budgetReservationId);
+  }
+
+  /**
+   * Upper-bound cost of one diagnosis in integer cents, for the pre-flight
+   * reservation only. `'0'` for an uncatalogued model — the same posture
+   * `AssistService.estimateTurnCostCents` takes: we do not block a diagnosis because
+   * we cannot price its model, and the real spend is metered after the fact.
+   */
+  private estimateDiagnosisCostCents(modelId: string): string {
+    if (!this.cost.isKnownModel(modelId)) return '0';
+    const { costUsd } = this.cost.calculate({
+      modelId,
+      inputTokens: DIAGNOSIS_ESTIMATED_INPUT_TOKENS,
+      outputTokens: DIAGNOSIS_MAX_OUTPUT_TOKENS,
+      cacheCreationTokens: 0,
+      cacheReadTokens: 0,
+    });
+    return String(Math.ceil(Number(costUsd) * 100));
   }
 
   /**
@@ -182,7 +334,7 @@ export class DiagnosisEligibilityService {
    * (the re-check read, the insert) uses the injected repos, which draw separate
    * pooled connections. The runner is always released in `finally`.
    */
-  private async insertUnderLock(organizationId: string, run: FlowRun, signature: string, cooldownHours: number): Promise<EvaluateAndCreateResult> {
+  private async insertUnderLock(organizationId: string, run: FlowRun, signature: string, cooldownHours: number): Promise<{ created: FlowDiagnosis } | { skipped: DiagnosisSkipReason }> {
     const lockKey = computeAdvisoryLockKey(organizationId, `diagnose:${run.flowId}`);
     const runner = this.dataSource.createQueryRunner();
     await runner.connect();

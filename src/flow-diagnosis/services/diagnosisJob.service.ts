@@ -32,8 +32,12 @@ import { buildDiagnosisMessages } from './diagnosisPrompt.js';
  */
 export type DiagnosisFailReason = 'LLM_ERROR' | 'LLM_TIMEOUT' | 'CONTEXT_ERROR' | 'USAGE_POST_FAILED' | 'ORPHANED';
 
-/** Hard ceiling on a single diagnosis LLM call. */
-const DIAGNOSIS_TIMEOUT_MS = 120_000;
+/**
+ * Hard ceiling on a single diagnosis LLM call. Exported because the eligibility
+ * service derives the TTL of its concurrency slot from it — a slot that lapses
+ * while its holder is still mid-call would silently defeat the bound.
+ */
+export const DIAGNOSIS_TIMEOUT_MS = 120_000;
 
 /**
  * AUTODIAG task 4 — the diagnosis job. The eligibility consumer fire-and-forgets
