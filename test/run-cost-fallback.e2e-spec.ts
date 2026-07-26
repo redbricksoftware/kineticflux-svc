@@ -23,9 +23,9 @@ import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
 import { disableUpstreamNet, tokenSvcAdminNock } from './helpers/tokenSvcNock.js';
 import type { Redis } from 'ioredis';
 
-// BOOTSTRAP_PRICING for claude-sonnet-4-6: inputPerMtok=3.0, outputPerMtok=15.0
+// BOOTSTRAP_PRICING for claude-sonnet-5: inputPerMtok=3.0, outputPerMtok=15.0
 // 1000 input * 3 + 500 output * 15 = 3000 + 7500 = 10500 micros
-const MODEL = 'claude-sonnet-4-6';
+const MODEL = 'claude-sonnet-5';
 const PROVIDER = 'anthropic';
 const INPUT_TOKENS = 1000;
 const OUTPUT_TOKENS = 500;

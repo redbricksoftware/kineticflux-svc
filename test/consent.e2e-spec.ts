@@ -35,11 +35,18 @@ import { httpServer, jsonBody } from './helpers/http.js';
  * one plain @NoPermissionCheck() route with no feature gate (still subject to
  * the guard's always-on APP_WIDE check).
  */
+// Probe uses COMMUNITY_FORUM (not COMMUNITY_TEMPLATES): the
+// SeedCommunityTemplatesDisclaimer migration seeds a real ACTIVE
+// FEATURE/COMMUNITY_TEMPLATES notice on every fresh DB (production fixture,
+// shipped 2026-07-11), which would gate this probe before the suite ever
+// creates its own notice and make "DRAFT never gates" + the notices[0]
+// ordering assertions depend on migration-owned data. COMMUNITY_FORUM has no
+// seed — this suite's own notice is the only one that can ever gate it.
 @UseGuards(AccessTokenGuard, PermissionsRESTGuard)
 @Controller('organizations/:orgId/consent-probe')
 class ConsentProbeController {
   @NoPermissionCheck()
-  @RequiresConsent(ConsentFeatureKeyENUM.COMMUNITY_TEMPLATES)
+  @RequiresConsent(ConsentFeatureKeyENUM.COMMUNITY_FORUM)
   @Get('gated')
   gated(): { ok: boolean } {
     return { ok: true };
@@ -114,11 +121,11 @@ describe('Consent notices (e2e)', () => {
   describe('1. DRAFT notice does not gate', () => {
     it('admin creates a FEATURE/PER_USER/EVERY_TIME notice → 201 DRAFT', async () => {
       const dto: CreateConsentNoticeDTO = {
-        key: `community-templates-e2e-${Date.now()}`,
-        title: 'Community Templates Disclaimer',
-        body: 'Templates in the community library are user-submitted and not vetted by kineticflux.',
+        key: `consent-probe-feature-e2e-${Date.now()}`,
+        title: 'Community Forum Disclaimer',
+        body: 'The community forum is user-submitted and not vetted by kineticflux.',
         gateType: ConsentGateTypeENUM.FEATURE,
-        featureKey: ConsentFeatureKeyENUM.COMMUNITY_TEMPLATES,
+        featureKey: ConsentFeatureKeyENUM.COMMUNITY_FORUM,
         ackMode: ConsentAckModeENUM.PER_USER,
         targetRoles: [],
         frequency: ConsentFrequencyENUM.EVERY_TIME,

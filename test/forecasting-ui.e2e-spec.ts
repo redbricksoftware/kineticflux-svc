@@ -175,7 +175,7 @@ describe('Forecasting UI (e2e) — /organizations/:orgId/token-svc/usage/*', () 
     };
     // assertOrgKnown fires GET /v1/admin/organizations/:orgId before the proxy call.
     tokenSvcAdminNock().get(`/v1/admin/organizations/${orgId}`).reply(200, { id: orgId });
-    tokenSvcAdminNock().get(`/v1/admin/usage/${orgId}/breakdown`).query({ from: FROM, to: TO, by: 'vendor' }).reply(200, upstreamBody);
+    tokenSvcAdminNock().get(`/v1/admin/usage/${orgId}/breakdown`).query({ from: FROM, to: TO, by: 'vendor', maskTierServed: true }).reply(200, upstreamBody);
 
     const res = await request(httpServer(app)).get(`/organizations/${orgId}/token-svc/usage/breakdown`).query({ from: FROM, to: TO, by: 'vendor' }).set('Authorization', `Bearer ${owner.accessToken}`);
 
@@ -195,7 +195,7 @@ describe('Forecasting UI (e2e) — /organizations/:orgId/token-svc/usage/*', () 
     // assertOrgKnown fires GET /v1/admin/organizations/:orgId before the proxy call.
     tokenSvcAdminNock().get(`/v1/admin/organizations/${orgId}`).reply(200, { id: orgId });
     // svc maps friendly `flow` → `flow_run_id`; assert the remapping fires.
-    tokenSvcAdminNock().get(`/v1/admin/usage/${orgId}/breakdown`).query({ from: FROM, to: TO, by: 'flow_run_id' }).reply(200, upstreamBody);
+    tokenSvcAdminNock().get(`/v1/admin/usage/${orgId}/breakdown`).query({ from: FROM, to: TO, by: 'flow_run_id', maskTierServed: true }).reply(200, upstreamBody);
 
     const res = await request(httpServer(app)).get(`/organizations/${orgId}/token-svc/usage/breakdown`).query({ from: FROM, to: TO, by: 'flow' }).set('Authorization', `Bearer ${owner.accessToken}`);
 

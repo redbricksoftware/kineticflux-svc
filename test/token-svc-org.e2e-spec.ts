@@ -93,7 +93,7 @@ describe('Token-svc proxy — org-self routes (e2e)', () => {
 
   it('GET /organizations/:orgId/token-svc/usage forwards pagination', async () => {
     tokenSvcAdminNock().get(`/v1/admin/organizations/${orgAId}`).reply(200, { id: orgAId });
-    tokenSvcAdminNock().get(`/v1/admin/organizations/${orgAId}/usage`).query({ cursor: 'c1' }).reply(200, { items: [], nextCursor: null });
+    tokenSvcAdminNock().get(`/v1/admin/organizations/${orgAId}/usage`).query({ cursor: 'c1', maskTierServed: true }).reply(200, { items: [], nextCursor: null });
     await request(httpServer(app)).get(`/organizations/${orgAId}/token-svc/usage?cursor=c1`).set('Authorization', `Bearer ${memberA.accessToken}`).expect(200);
   });
 
@@ -108,7 +108,7 @@ describe('Token-svc proxy — org-self routes (e2e)', () => {
       tokenSvcAdminNock().get(`/v1/admin/organizations/${orgAId}`).reply(200, { id: orgAId });
       tokenSvcAdminNock()
         .get(`/v1/admin/organizations/${orgAId}/usage.csv`)
-        .query({ from: FROM, to: TO })
+        .query({ from: FROM, to: TO, maskTierServed: true })
         .reply(200, () => Readable.from(csv), {
           'content-type': 'text/csv; charset=utf-8',
           'content-disposition': `attachment; filename="usage-${orgAId}-${FROM}-${TO}.csv"`,

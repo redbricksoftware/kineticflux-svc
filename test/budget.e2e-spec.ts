@@ -242,6 +242,24 @@ describe('Budget cap enforcement (e2e)', () => {
         estimatedCostCents: '0',
         remaining: { day: null, week: null, month: '99899', year: '99999899' },
       });
+    // Flux D Task 8/9: assertCanProceed (above) is cents-dimension only —
+    // runsEnqueue also awaits BudgetGate.assertCreditsAvailable, which races
+    // TokenSvcClientService.creditCheck (POST .../credit/check). Without this
+    // mock the call fails open (NetConnectNotAllowedError, caught+logged), so
+    // the test passed by accident; mock a real allow verdict so the assertion
+    // reflects an actual healthy token-svc round-trip.
+    tokenSvcAdminNock().post(`/v1/admin/organizations/${orgId}/credit/check`, {}).reply(200, {
+      configured: true,
+      canProceed: true,
+      blockedBy: null,
+      billingMode: 'PREPAID',
+      allotmentCredits: '1000',
+      grantedCredits: '1000',
+      spentCredits: '10',
+      remainingCredits: '990',
+      overageCapCredits: null,
+      effectiveLimitCredits: '1000',
+    });
 
     const res = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${flowId}/runs`).set('Authorization', `Bearer ${owner.accessToken}`).send({});
 
