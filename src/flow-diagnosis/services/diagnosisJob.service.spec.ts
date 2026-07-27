@@ -8,6 +8,7 @@ import type { ComponentAIMetadataService } from '../../component-ai-metadata/ser
 import type { CostCalculatorService } from '../../assist/services/cost-calculator.service.js';
 import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import type { CreditHoldHeartbeat } from '../../budget/services/creditHoldHeartbeat.service.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import type { LlmCompleteRequest, LlmCompleteResult, LlmProvider } from '../../assist/llm/types.js';
 
@@ -109,6 +110,12 @@ function build(over: { source?: 'platform' | 'org' | 'user'; run?: FlowRun | nul
 
   const events = { emit: jest.fn() };
 
+  // R4b: the heartbeat that keeps a credit hold alive for the job's duration.
+  // `start` is only called when a credit hold was handed over; the handle's
+  // `isAlive` is what decides whether the hold is named on the usage post.
+  const creditHoldHandle = { reservationId: 'cred-1', isAlive: jest.fn(() => true), stop: jest.fn() };
+  const creditHeartbeat = { start: jest.fn(() => creditHoldHandle) };
+
   const svc = new DiagnosisJobService(
     diagWrite as unknown as Repository<FlowDiagnosis>,
     runRead as unknown as Repository<FlowRun>,
@@ -118,8 +125,9 @@ function build(over: { source?: 'platform' | 'org' | 'user'; run?: FlowRun | nul
     cost as unknown as CostCalculatorService,
     tokenSvc as unknown as TokenSvcClientService,
     events as unknown as KFEventEmitterV2,
+    creditHeartbeat as unknown as CreditHoldHeartbeat,
   );
-  return { svc, diagWrite, runRead, vertexResults, assistConfig, componentAiMetadata, cost, tokenSvc, events };
+  return { svc, diagWrite, runRead, vertexResults, assistConfig, componentAiMetadata, cost, tokenSvc, events, creditHeartbeat, creditHoldHandle };
 }
 
 type DiagWriteMock = ReturnType<typeof build>['diagWrite'];
@@ -216,6 +224,63 @@ describe('DiagnosisJobService.run — happy path', () => {
       const body = tokenSvc.recordUsageAdmin.mock.calls[0][0] as Record<string, unknown>;
       expect('budgetReservationId' in body).toBe(false);
       expect('creditReservationId' in body).toBe(false);
+    });
+  });
+
+  // ── R4b: the credit hold must outlive the job, and must not be named if it dies ──
+  describe('credit-hold heartbeat', () => {
+    it('heartbeats the credit hold for the job’s duration and stops when it settles', async () => {
+      const { svc, creditHeartbeat, creditHoldHandle } = build();
+      await svc.run(makeDiagnosis(), { creditReservationId: 'cred-1' });
+
+      expect(creditHeartbeat.start).toHaveBeenCalledWith(ORG, 'cred-1');
+      expect(creditHoldHandle.stop).toHaveBeenCalledTimes(1);
+    });
+
+    it('starts no heartbeat when there is no credit hold (org-key diagnosis)', async () => {
+      const { svc, creditHeartbeat } = build();
+      await svc.run(makeDiagnosis(), { budgetReservationId: 'resv-1' });
+      expect(creditHeartbeat.start).not.toHaveBeenCalled();
+    });
+
+    it('stops the heartbeat even when the job bails early (CAS lost) — a leaked timer would tick forever', async () => {
+      const { svc, diagWrite, creditHoldHandle } = build();
+      diagWrite.update.mockResolvedValueOnce({ affected: 0 });
+
+      await svc.run(makeDiagnosis(), { creditReservationId: 'cred-1' });
+      expect(creditHoldHandle.stop).toHaveBeenCalledTimes(1);
+    });
+
+    it('names the hold on the usage post while it is still alive', async () => {
+      const { svc, tokenSvc, creditHoldHandle } = build();
+      creditHoldHandle.isAlive.mockReturnValue(true);
+
+      await svc.run(makeDiagnosis(), { creditReservationId: 'cred-1' });
+      expect(tokenSvc.recordUsageAdmin.mock.calls[0][0]).toMatchObject({ creditReservationId: 'cred-1' });
+    });
+
+    it('DROPS the hold id when it died mid-diagnosis — billing against a reclaimed reservation could settle someone else’s hold', async () => {
+      const { svc, tokenSvc, creditHoldHandle } = build();
+      creditHoldHandle.isAlive.mockReturnValue(false);
+
+      await svc.run(makeDiagnosis(), { creditReservationId: 'cred-1' });
+
+      const body = tokenSvc.recordUsageAdmin.mock.calls[0][0] as Record<string, unknown>;
+      expect('creditReservationId' in body).toBe(false);
+      // The diagnosis still completes and the spend is still posted: token-svc
+      // prices PLATFORM credits from actual cost, so the charge lands without
+      // the hold. Dropping the id loses only the netting a dead hold no longer
+      // needs. Verified against token-svc 4e32e65.
+      expect(tokenSvc.recordUsageAdmin).toHaveBeenCalledTimes(1);
+      expect(body.providerSource).toBe(ProviderSourceENUM.PLATFORM);
+    });
+
+    it('a dead credit hold does not disturb the budget hold — they settle independently', async () => {
+      const { svc, tokenSvc, creditHoldHandle } = build();
+      creditHoldHandle.isAlive.mockReturnValue(false);
+
+      await svc.run(makeDiagnosis(), { budgetReservationId: 'resv-1', creditReservationId: 'cred-1' });
+      expect(tokenSvc.recordUsageAdmin.mock.calls[0][0]).toMatchObject({ budgetReservationId: 'resv-1' });
     });
   });
 

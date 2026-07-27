@@ -14,7 +14,7 @@ const bridgePayload = { organizationId: ORG, flowId: FLOW_ID, flowName: 'Slack W
 // Reconciler / agent shape: status + actorUserId, no flowName/errorMessage.
 const reconcilerPayload = { flowRunId: RUN_ID, flowId: FLOW_ID, organizationId: ORG, status: 'FAILED', actorUserId: null };
 
-const makeLease = (): DiagnosisLease => ({ slotToken: 'slot-1', budgetReservationId: 'resv-1' });
+const makeLease = (): DiagnosisLease => ({ slotToken: 'slot-1', budgetReservationId: 'resv-1', creditReservationId: 'cred-1' });
 
 function build(result: EvaluateAndCreateResult = { created: { diagnosisId: 'diag-1', flowId: FLOW_ID, flowRunId: RUN_ID } as FlowDiagnosis, lease: makeLease() }) {
   const evaluateAndCreate = jest.fn(() => Promise.resolve(result));
@@ -68,14 +68,14 @@ describe('RunFailureDiagnosisConsumer', () => {
     const created = { diagnosisId: 'diag-9', flowId: FLOW_ID, flowRunId: RUN_ID } as FlowDiagnosis;
     const { consumer, run } = build({ created, lease: makeLease() });
     await consumer.onRunFailed(bridgePayload);
-    expect(run).toHaveBeenCalledWith(created, { budgetReservationId: 'resv-1' });
+    expect(run).toHaveBeenCalledWith(created, { budgetReservationId: 'resv-1', creditReservationId: 'cred-1' });
   });
 
   it('hands over a null reservation unchanged when eligibility fail-opened (nothing was held)', async () => {
     const created = { diagnosisId: 'diag-9', flowId: FLOW_ID, flowRunId: RUN_ID } as FlowDiagnosis;
-    const { consumer, run } = build({ created, lease: { slotToken: 'slot-1', budgetReservationId: null } });
+    const { consumer, run } = build({ created, lease: { slotToken: 'slot-1', budgetReservationId: null, creditReservationId: null } });
     await consumer.onRunFailed(bridgePayload);
-    expect(run).toHaveBeenCalledWith(created, { budgetReservationId: null });
+    expect(run).toHaveBeenCalledWith(created, { budgetReservationId: null, creditReservationId: null });
   });
 
   it('on {skipped}: does NOT dispatch the job', async () => {

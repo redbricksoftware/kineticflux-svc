@@ -58,17 +58,20 @@ const diagnosisInflightKey = (organizationId: string): string => `kf:diag:org:${
 
 /**
  * Resources held on behalf of a diagnosis that has been handed to the job: the
- * cross-pod concurrency slot and the token-svc budget hold. The CALLER that
- * receives a `created` result owns releasing these via
+ * cross-pod concurrency slot, the token-svc budget hold (cents), and — on the
+ * platform-key path only — the token-svc credit hold. The CALLER that receives a
+ * `created` result owns releasing these via
  * {@link DiagnosisEligibilityService.releaseLease} once the job settles — every
  * path that does NOT hand a row over releases them internally first.
  *
- * A `null` field means nothing was held (fail-open reservation, unconfigured org)
- * and there is nothing to give back.
+ * A `null` field means nothing was held (fail-open reservation, unconfigured org,
+ * or — for `creditReservationId` — an org-key diagnosis, which consumes no
+ * credits) and there is nothing to give back.
  */
 export interface DiagnosisLease {
   slotToken: string | null;
   budgetReservationId: string | null;
+  creditReservationId: string | null;
 }
 
 /**
@@ -197,7 +200,7 @@ export class DiagnosisEligibilityService {
     // Redis is degraded is not a cap, and this one guards spend. A skipped diagnosis
     // is recoverable (the flow's next failure outside the cooldown gets one); an
     // unbounded LLM fan-out is not.
-    const lease: DiagnosisLease = { slotToken: null, budgetReservationId: null };
+    const lease: DiagnosisLease = { slotToken: null, budgetReservationId: null, creditReservationId: null };
     const slotToken = randomUUID();
     let admitted: boolean;
     try {
@@ -224,10 +227,16 @@ export class DiagnosisEligibilityService {
       // decrements the reservation atomically, so the Nth concurrent caller sees the
       // first N-1 holds. Both calls still fail OPEN inside BudgetGate on a token-svc
       // outage; only an explicit BudgetExceededException skips.
+      //
+      // R4b: the credits dimension now gets the same treatment on the platform-key
+      // path, where R1 made a diagnosis genuinely consume credits — see
+      // {@link reserveCreditsFor}. Both dimensions are sized from the SAME cost
+      // estimate, so a change to the estimate can never move one without the other.
       try {
-        const reservation = await this.budget.reserve(organizationId, this.estimateDiagnosisCostCents(assist.modelId));
+        const estimatedCostCents = this.estimateDiagnosisCostCents(assist.modelId);
+        const reservation = await this.budget.reserve(organizationId, estimatedCostCents);
         lease.budgetReservationId = reservation.reservationId;
-        await this.budget.assertCreditsAvailable(organizationId);
+        await this.reserveCreditsFor(organizationId, assist.source, estimatedCostCents, lease);
       } catch (err) {
         if (err instanceof BudgetExceededException) return { skipped: 'BUDGET' };
         throw err;
@@ -243,6 +252,67 @@ export class DiagnosisEligibilityService {
   }
 
   /**
+   * The credits half of gate 11.
+   *
+   * ── Why this is a HOLD on the platform path and only a check elsewhere ────
+   * R1 made a platform-key diagnosis genuinely consume flux credits
+   * (`providerSource=PLATFORM`, priced from actual cost at the credit peg). That
+   * turned the old read-only `assertCreditsAvailable` into the same
+   * check-then-act race the budget dimension already fixed: the verdict carries
+   * no hold, so every member of a burst reads the same pre-burst balance and all
+   * of them proceed. The Redis semaphore caps that burst at
+   * DIAGNOSIS_MAX_CONCURRENT_PER_ORG, so the overspend is bounded — but bounded
+   * is not zero, and it is real money now. An atomic reserve makes the Nth
+   * caller see the first N-1 holds.
+   *
+   * An ORG-key diagnosis is untouched: token-svc waives credits for `BYO`, so
+   * there is no charge to reserve against and holding credits for one would
+   * refuse work that costs the org nothing. It keeps the read-only gate exactly
+   * as R1 left it — R1's reasoning stands, that without SOME credits gate a
+   * credit-less org could still drive platform spend.
+   *
+   * ── Why the reserve REPLACES rather than precedes the check ───────────────
+   * `credit/reserve` subsumes `credit/check`: it evaluates the same billing and
+   * allotment conditions and refuses with the same CREDITS/BILLING blockers,
+   * which BudgetGate renders into the identical `BudgetExceededException`. Doing
+   * both would be a wasted round-trip on a path that already makes several. It
+   * IS strictly stricter — an org with some credits but not enough for THIS
+   * diagnosis now skips where it previously proceeded. That tightening is the
+   * point.
+   *
+   * ── Why no idempotency key ────────────────────────────────────────────────
+   * There is no stable identifier for this unit of work yet: the FlowDiagnosis
+   * row is inserted two steps later, so `diagnosisId` does not exist here. The
+   * available alternative — keying on `flowRunId` — would be actively wrong,
+   * because two concurrent attempts for the same run would be handed the SAME
+   * reservation id and the first one's release would free a hold the second is
+   * still relying on. A duplicate hold is self-correcting instead: every exit
+   * from this method releases, and the semaphore bounds how many can coexist.
+   *
+   * Falls back to the read-only gate whenever no hold was taken for a reason
+   * that is OUR fault (a replayed/mismatched key, a stalled token-svc reaper, an
+   * unpriceable model, a bad peg) so the credits gate itself never silently
+   * disappears along with the hold.
+   *
+   * ── The job re-resolves the Assist config, so `source` can differ by then ──
+   * Both directions of that TOCTOU are benign. Held-but-not-charged (we saw
+   * platform, the job resolves org and posts BYO): the hold is simply released
+   * unconsumed. Charged-but-not-held (we saw org, the job resolves platform):
+   * the charge lands without netting, which is exactly the pre-R4b behaviour,
+   * and the org still passed the read-only credits gate on the way in.
+   */
+  private async reserveCreditsFor(organizationId: string, source: 'user' | 'org' | 'platform', estimatedCostCents: string, lease: DiagnosisLease): Promise<void> {
+    if (source !== 'platform') {
+      await this.budget.assertCreditsAvailable(organizationId);
+      return;
+    }
+
+    const credit = await this.budget.reserveCreditsForPlatformCost(organizationId, estimatedCostCents);
+    lease.creditReservationId = credit.reservationId;
+    if (!credit.reservationId) await this.budget.assertCreditsAvailable(organizationId);
+  }
+
+  /**
    * Give back whatever a {@link DiagnosisLease} still holds. Idempotent (each field
    * is cleared as it is released) and never throws — it runs on cleanup paths,
    * including the consumer's `finally` after the job settles, where a throw would
@@ -252,9 +322,10 @@ export class DiagnosisEligibilityService {
    * the worst case is one slot unavailable for the remainder of its TTL.
    */
   async releaseLease(organizationId: string, lease: DiagnosisLease): Promise<void> {
-    const { slotToken, budgetReservationId } = lease;
+    const { slotToken, budgetReservationId, creditReservationId } = lease;
     lease.slotToken = null;
     lease.budgetReservationId = null;
+    lease.creditReservationId = null;
     if (slotToken) {
       try {
         await releaseSemaphoreSlot(this.redis, diagnosisInflightKey(organizationId), slotToken);
@@ -262,8 +333,13 @@ export class DiagnosisEligibilityService {
         this.log.warn(`diagnosis slot release failed for org=${organizationId} — it will lapse via its ${DIAGNOSIS_SLOT_TTL_MS}ms expiry: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
-    // BudgetGate.release is already fire-and-forget and swallows its own errors.
+    // BudgetGate.release/releaseCredits are already fire-and-forget and swallow
+    // their own errors. Both stay unconditional even though the job's usage post
+    // may have consumed them already: token-svc's release is idempotent and
+    // answers `noop` for a hold that is no longer held, so a consumed hold and a
+    // released one cannot be double-freed.
     if (budgetReservationId) await this.budget.release(organizationId, budgetReservationId);
+    if (creditReservationId) await this.budget.releaseCredits(organizationId, creditReservationId);
   }
 
   /**

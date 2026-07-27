@@ -6,7 +6,7 @@ import type { FlowRunVertexResultDTO } from '@kineticflux/shared-dto/runs/flowRu
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
 import type { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 import type { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
-import type { BudgetGate } from '../../budget/services/budgetGate.service.js';
+import type { BudgetGate, CreditReservation } from '../../budget/services/budgetGate.service.js';
 import type { CostCalculatorService } from '../../assist/services/cost-calculator.service.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
@@ -91,6 +91,11 @@ function build() {
     release: jest.fn(() => Promise.resolve(undefined)),
     assertCanProceed: jest.fn(() => Promise.resolve(undefined)),
     assertCreditsAvailable: jest.fn(() => Promise.resolve(undefined)),
+    // R4b: the credits dimension takes an ATOMIC hold on the platform-key path,
+    // where R1 made a diagnosis genuinely consume credits. Org-key diagnoses
+    // still only get the read-only check (token-svc waives BYO credits).
+    reserveCreditsForPlatformCost: jest.fn<Promise<CreditReservation>, [string, string, (string | undefined)?]>(() => Promise.resolve({ reservationId: 'cred-1', refusedBy: null })),
+    releaseCredits: jest.fn(() => Promise.resolve(undefined)),
   };
   const events = { emit: jest.fn(() => true) };
   const cost = { isKnownModel: jest.fn(() => true), calculate: jest.fn(() => ({ costUsd: '0.030000' })) };
@@ -423,14 +428,88 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
     });
   });
 
+  // ── R4b: gate 11's credits half ────────────────────────────────────────────
+  // R1 made a PLATFORM-key diagnosis genuinely consume flux credits, which turned
+  // the read-only credit verdict into a check-then-act race: up to
+  // DIAGNOSIS_MAX_CONCURRENT_PER_ORG members of a burst read the same pre-burst
+  // balance and all proceed. The platform path now takes an atomic hold instead.
+  describe('gate 11 — credits', () => {
+    const okConfig = (source: 'user' | 'org' | 'platform') => () => Promise.resolve({ status: 'OK', modelId: MODEL_ID, source });
+
+    it('platform key: takes an atomic credit hold sized from the SAME cost estimate as the budget hold', async () => {
+      const { service, assistConfig, budget, cost } = build();
+      assistConfig.resolveForOrg.mockImplementation(okConfig('platform'));
+      cost.calculate.mockReturnValue({ costUsd: '0.030000' });
+
+      const res = await service.evaluateAndCreate(PAYLOAD);
+
+      // 0.03 USD → ceil to 3 cents; both dimensions are handed the same string.
+      expect(budget.reserve).toHaveBeenCalledWith(ORG, '3');
+      expect(budget.reserveCreditsForPlatformCost).toHaveBeenCalledWith(ORG, '3');
+      expect('created' in res && res.lease.creditReservationId).toBe('cred-1');
+    });
+
+    it('platform key: the atomic reserve REPLACES the read-only check (reserve subsumes it — no wasted round-trip)', async () => {
+      const { service, assistConfig, budget } = build();
+      assistConfig.resolveForOrg.mockImplementation(okConfig('platform'));
+
+      await service.evaluateAndCreate(PAYLOAD);
+      expect(budget.assertCreditsAvailable).not.toHaveBeenCalled();
+    });
+
+    it.each(['org', 'user'] as const)('%s key: keeps R1’s read-only gate and takes NO credit hold (token-svc waives BYO credits)', async (source) => {
+      const { service, assistConfig, budget } = build();
+      assistConfig.resolveForOrg.mockImplementation(okConfig(source));
+
+      const res = await service.evaluateAndCreate(PAYLOAD);
+
+      expect(budget.assertCreditsAvailable).toHaveBeenCalledWith(ORG);
+      expect(budget.reserveCreditsForPlatformCost).not.toHaveBeenCalled();
+      expect('created' in res && res.lease.creditReservationId).toBeNull();
+    });
+
+    it('platform key: an over-allotment refusal skips BUDGET, exactly as the read-only gate did', async () => {
+      const { service, assistConfig, budget } = build();
+      assistConfig.resolveForOrg.mockImplementation(okConfig('platform'));
+      budget.reserveCreditsForPlatformCost.mockRejectedValue(new BudgetExceededException({ code: 'BUDGET_EXCEEDED', blockedBy: null as never, remaining: {} as never, cap: {} as never, currency: 'CREDITS', message: 'Credit balance exhausted' }));
+
+      await expect(service.evaluateAndCreate(PAYLOAD)).resolves.toEqual({ skipped: 'BUDGET' });
+    });
+
+    it('platform key: falls back to the read-only gate when no hold was taken, so the gate never silently disappears', async () => {
+      const { service, assistConfig, budget } = build();
+      assistConfig.resolveForOrg.mockImplementation(okConfig('platform'));
+      // Fail-open reserve (token-svc down, unpriceable model, bad peg, or a
+      // non-financial refusal) — none of which are the org's fault.
+      budget.reserveCreditsForPlatformCost.mockResolvedValue({ reservationId: null, refusedBy: null });
+
+      const res = await service.evaluateAndCreate(PAYLOAD);
+
+      expect(budget.assertCreditsAvailable).toHaveBeenCalledWith(ORG);
+      expect('created' in res && res.lease.creditReservationId).toBeNull();
+    });
+
+    it('releases the credit hold when a later gate refuses to hand the lease over', async () => {
+      const { service, assistConfig, budget, runner } = build();
+      assistConfig.resolveForOrg.mockImplementation(okConfig('platform'));
+      // Lose the advisory lock → LOCK_BUSY, which exits without handing over.
+      runner.query.mockImplementation((sql: string) => (String(sql).includes('pg_try_advisory_lock') ? Promise.resolve([{ acquired: false }]) : Promise.resolve([{ pg_advisory_unlock: true }])));
+
+      await expect(service.evaluateAndCreate(PAYLOAD)).resolves.toEqual({ skipped: 'LOCK_BUSY' });
+      expect(budget.releaseCredits).toHaveBeenCalledWith(ORG, 'cred-1');
+    });
+  });
+
   describe('releaseLease', () => {
     it('returns the slot and the reservation, and clears the lease so a double call is a no-op', async () => {
       const { service, redis, budget } = build();
-      const lease = { slotToken: 'slot-x', budgetReservationId: 'resv-x' };
+      const lease = { slotToken: 'slot-x', budgetReservationId: 'resv-x', creditReservationId: null };
       await service.releaseLease(ORG, lease);
       expect(redis.zrem).toHaveBeenCalledWith(`kf:diag:org:${ORG}:inflight`, 'slot-x');
       expect(budget.release).toHaveBeenCalledWith(ORG, 'resv-x');
-      expect(lease).toEqual({ slotToken: null, budgetReservationId: null });
+      // R4b: a null credit hold (org-key diagnosis) must not produce a call.
+      expect(budget.releaseCredits).not.toHaveBeenCalled();
+      expect(lease).toEqual({ slotToken: null, budgetReservationId: null, creditReservationId: null });
 
       await service.releaseLease(ORG, lease);
       expect(redis.zrem).toHaveBeenCalledTimes(1);
@@ -440,14 +519,30 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
     it('never throws when Redis is down — it runs on cleanup paths where a throw becomes an unhandled rejection', async () => {
       const { service, redis, budget } = build();
       redis.zrem.mockRejectedValueOnce(new Error('redis: ECONNREFUSED'));
-      await expect(service.releaseLease(ORG, { slotToken: 'slot-x', budgetReservationId: 'resv-x' })).resolves.toBeUndefined();
+      await expect(service.releaseLease(ORG, { slotToken: 'slot-x', budgetReservationId: 'resv-x', creditReservationId: null })).resolves.toBeUndefined();
       // The budget hold is still released even though the slot release blew up.
       expect(budget.release).toHaveBeenCalledWith(ORG, 'resv-x');
     });
 
+    it('releases BOTH holds and clears both fields when a platform-key lease carried a credit hold', async () => {
+      const { service, budget } = build();
+      const lease = { slotToken: 'slot-x', budgetReservationId: 'resv-x', creditReservationId: 'cred-x' };
+
+      await service.releaseLease(ORG, lease);
+
+      expect(budget.release).toHaveBeenCalledWith(ORG, 'resv-x');
+      expect(budget.releaseCredits).toHaveBeenCalledWith(ORG, 'cred-x');
+      expect(lease).toEqual({ slotToken: null, budgetReservationId: null, creditReservationId: null });
+
+      // Idempotent: a second call after the job already settled must not
+      // re-release a hold the usage post may have consumed.
+      await service.releaseLease(ORG, lease);
+      expect(budget.releaseCredits).toHaveBeenCalledTimes(1);
+    });
+
     it('is a no-op on an empty lease', async () => {
       const { service, redis, budget } = build();
-      await service.releaseLease(ORG, { slotToken: null, budgetReservationId: null });
+      await service.releaseLease(ORG, { slotToken: null, budgetReservationId: null, creditReservationId: null });
       expect(redis.zrem).not.toHaveBeenCalled();
       expect(budget.release).not.toHaveBeenCalled();
     });

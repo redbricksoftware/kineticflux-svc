@@ -4,6 +4,7 @@ import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditC
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
 import { TokenSvcClientService, type BudgetCapCents, type ReserveBudgetResponse, type ReserveCreditResponse } from '../../token-svc/services/token-svc-client.service.js';
 import { CreditReserveBlockerENUM } from '../../token-svc/dto/credit.dto.js';
+import { platformCreditsMicroForCostCents } from '../../token-svc/creditEstimate.js';
 import { BudgetExceededException } from '../exceptions/budgetExceeded.exception.js';
 
 const BUDGET_CHECK_TIMEOUT_MS = 2_000;
@@ -312,6 +313,63 @@ export class BudgetGate {
         this.log.error(`credit-reserve refused orgId=${orgId} with an unrecognised blockedBy=${String(res.blockedBy)} — treating as a credit refusal (fail-closed). Teach BudgetGate this value if token-svc added one.`);
         throw this.creditExceeded(TokenBudgetBlockerENUM.CREDITS, res.remainingCredits, res.effectiveLimitCredits);
     }
+  }
+
+  /**
+   * WS-D/R4b — take a credit hold for work that will be billed as
+   * `ProviderSourceENUM.PLATFORM`, sized from an estimated cost in cents.
+   *
+   * This is the bridge callers actually want. `reserveCredits` speaks
+   * micro-credits, but nothing in svc knows a credit-denominated cost: credits
+   * are token-svc's unit. For PLATFORM usage — and ONLY for PLATFORM usage —
+   * the conversion is knowable, because token-svc prices that arm from the
+   * event's own cost at the credit peg rather than from a tier rate card. So we
+   * read the peg and apply token-svc's own formula (see `creditEstimate.ts`,
+   * whose spec is the contract test if that formula ever moves).
+   *
+   * Do NOT reach for this on the KF_TIER path: those credits come from a
+   * per-tier rate card and this conversion would misprice them.
+   *
+   * Two ways to end up with no hold, both deliberate and both non-blocking:
+   *  - the cost could not be estimated (`'0'` from an uncatalogued model, or any
+   *    non-positive/unparseable value) — we do not hold against a number we do
+   *    not have, matching the existing posture that an unpriceable model is not
+   *    a reason to refuse work;
+   *  - the peg is missing, non-positive or unreadable — that is a token-svc
+   *    misconfiguration or outage, never the org's fault.
+   *
+   * In both cases the caller gets `{ reservationId: null, refusedBy: null }` and
+   * should fall back to the read-only credit gate so the gate itself is not lost
+   * along with the hold. A genuine over-allotment still throws.
+   */
+  async reserveCreditsForPlatformCost(orgId: string, estimatedCostCents: string, idempotencyKey?: string): Promise<CreditReservation> {
+    const costCents = this.parseNonNegativeBigInt(estimatedCostCents);
+    if (costCents === null || costCents === 0n) {
+      this.log.debug(`credit-reserve skipped orgId=${orgId} — no usable cost estimate (${estimatedCostCents}); no hold taken`);
+      return { reservationId: null, refusedBy: null };
+    }
+
+    const ac = new AbortController();
+    let peg: bigint | null;
+    try {
+      const res = await this.race(this.tokenSvc.getCreditPeg(ac.signal), BUDGET_CHECK_TIMEOUT_MS, 'credit/peg', ac);
+      peg = this.parseNonNegativeBigInt(res?.creditValueMicroCents);
+    } catch (err) {
+      this.log.warn(`credit-peg fetch failed orgId=${orgId} err=${String(err)} — no credit hold taken (fail-open)`);
+      return { reservationId: null, refusedBy: null };
+    }
+    if (peg === null || peg === 0n) {
+      this.log.error(`credit peg is missing or non-positive — cannot price a PLATFORM credit hold for orgId=${orgId}; no hold taken. token-svc will 400 the usage post for the same reason, so fix the peg.`);
+      return { reservationId: null, refusedBy: null };
+    }
+
+    return this.reserveCredits(orgId, platformCreditsMicroForCostCents(costCents, peg).toString(), idempotencyKey);
+  }
+
+  /** Integer-string → bigint, or null for anything that is not a non-negative integer. */
+  private parseNonNegativeBigInt(raw: string | undefined): bigint | null {
+    if (!raw || !/^\d+$/.test(raw)) return null;
+    return BigInt(raw);
   }
 
   /**

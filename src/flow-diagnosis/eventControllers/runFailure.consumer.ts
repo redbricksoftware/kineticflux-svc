@@ -72,7 +72,10 @@ export class RunFailureDiagnosisConsumer {
         // transaction. The `finally` below still releases unconditionally —
         // release is idempotent and answers `noop` for a hold the usage post
         // already consumed, so the two cannot double-free.
-        await this.job.run(result.created, { budgetReservationId: result.lease.budgetReservationId });
+        await this.job.run(result.created, {
+          budgetReservationId: result.lease.budgetReservationId,
+          creditReservationId: result.lease.creditReservationId,
+        });
       } catch (err) {
         this.log.error(`diagnosis job dispatch failed for diagnosis=${result.created.diagnosisId} run=${flowRunId}`, err instanceof Error ? err.stack : String(err));
       } finally {

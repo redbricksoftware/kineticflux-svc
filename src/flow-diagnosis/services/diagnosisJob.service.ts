@@ -12,6 +12,7 @@ import { FlowRunVertexResultService } from '../../flowRunVertexResults/services/
 import { ComponentAIMetadataService } from '../../component-ai-metadata/services/component-ai-metadata.service.js';
 import { CostCalculatorService } from '../../assist/services/cost-calculator.service.js';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
+import { CreditHoldHeartbeat, type CreditHoldHandle } from '../../budget/services/creditHoldHeartbeat.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { buildDiagnosisContext, type DiagnosisComponentNote, type DiagnosisContext } from './diagnosisContext.util.js';
@@ -51,9 +52,9 @@ export const DIAGNOSIS_TIMEOUT_MS = 120_000;
  * usage lands until the lease is released after the job settles — a window in
  * which a second diagnosis (or an Assist turn) can be falsely refused.
  *
- * `creditReservationId` is declared because it is half of token-svc's contract
- * and travels the same lease; svc does not take credit holds yet (see
- * BudgetGate.reserveCredits) so it is currently always absent.
+ * `creditReservationId` is present only on the platform-key path: an org-key
+ * diagnosis posts `BYO`, which token-svc waives credits for, so eligibility
+ * takes no credit hold for one (see `DiagnosisEligibilityService`).
  */
 export interface UsageReservationHolds {
   budgetReservationId?: string | null;
@@ -85,9 +86,32 @@ export class DiagnosisJobService {
     private readonly cost: CostCalculatorService,
     private readonly tokenSvc: TokenSvcClientService,
     private readonly events: KFEventEmitterV2,
+    private readonly creditHeartbeat: CreditHoldHeartbeat,
   ) {}
 
+  /**
+   * WS-D/R4b — keep the credit hold alive for the job's real duration, then
+   * settle. Eligibility takes the hold; this method is the only thing that knows
+   * how long the work actually takes, so it owns the heartbeat while the
+   * consumer keeps owning the release.
+   *
+   * A diagnosis is bounded by DIAGNOSIS_TIMEOUT_MS (120s) on the LLM call alone,
+   * but context assembly reads run + vertex-result rows and the whole job sits
+   * behind whatever queueing the event bus imposes, so the total can approach
+   * token-svc's 15-minute max-hold TTL. Without the heartbeat the reaper can
+   * reclaim the hold mid-diagnosis; with it, the hold lives exactly as long as
+   * the work does.
+   */
   async run(diagnosis: FlowDiagnosis, holds: UsageReservationHolds = {}): Promise<void> {
+    const creditHold = holds.creditReservationId ? this.creditHeartbeat.start(diagnosis.organizationId, holds.creditReservationId) : null;
+    try {
+      await this.execute(diagnosis, holds, creditHold);
+    } finally {
+      creditHold?.stop();
+    }
+  }
+
+  private async execute(diagnosis: FlowDiagnosis, holds: UsageReservationHolds, creditHold: CreditHoldHandle | null): Promise<void> {
     const { diagnosisId, organizationId, flowId, flowRunId } = diagnosis;
 
     // 1. CAS PENDING → RUNNING. The WHERE status='PENDING' is load-bearing: exactly
@@ -175,7 +199,7 @@ export class DiagnosisJobService {
 
     // 6. Meter the spend (single attempt, never retried). A billing-post failure
     //    keeps the diagnosis COMPLETED and only stamps an advisory USAGE_POST_FAILED.
-    await this.recordUsage(diagnosis, resolved, result.usage, costUsd, holds);
+    await this.recordUsage(diagnosis, resolved, result.usage, costUsd, holds, creditHold);
 
     // 7. The diagnosis result is durable — signal success regardless of billing.
     this.events.emit('diagnosis.completed', { diagnosisId, organizationId, flowId, flowRunId });
@@ -260,10 +284,11 @@ export class DiagnosisJobService {
    * The `assistant` flag is NEVER set — auto-diagnosis is a metered feature, not the
    * bundled (waived) Assistant.
    */
-  private async recordUsage(diagnosis: FlowDiagnosis, resolved: Extract<ResolvedAssistConfig, { status: 'OK' }>, usage: LlmUsage, costUsd: string | null, holds: UsageReservationHolds): Promise<void> {
+  private async recordUsage(diagnosis: FlowDiagnosis, resolved: Extract<ResolvedAssistConfig, { status: 'OK' }>, usage: LlmUsage, costUsd: string | null, holds: UsageReservationHolds, creditHold: CreditHoldHandle | null): Promise<void> {
     const { diagnosisId, organizationId, flowId, flowRunId } = diagnosis;
     const platformKey = resolved.source === 'platform';
     if (platformKey) this.trackBilledPlatformSpend(diagnosis, resolved.modelId, costUsd);
+    const creditReservationId = this.liveCreditHoldId(diagnosis, holds, creditHold);
     const body: PostAdminUsageWithHoldsDTO = {
       orgId: organizationId,
       name: 'auto_diagnosis',
@@ -283,7 +308,7 @@ export class DiagnosisJobService {
       // keeping the body identical to what it was before this change whenever
       // there is no hold to name.
       ...(holds.budgetReservationId ? { budgetReservationId: holds.budgetReservationId } : {}),
-      ...(holds.creditReservationId ? { creditReservationId: holds.creditReservationId } : {}),
+      ...(creditReservationId ? { creditReservationId } : {}),
       metadata: {
         flowId,
         flowRunId,
@@ -303,6 +328,45 @@ export class DiagnosisJobService {
       this.log.warn(`diagnosis ${diagnosisId}: token-svc usage post failed (diagnosis stays COMPLETED, flagging USAGE_POST_FAILED): ${err instanceof Error ? err.message : String(err)}`);
       await this.diagWrite.update({ diagnosisId, organizationId }, { failReason: 'USAGE_POST_FAILED' });
     }
+  }
+
+  /**
+   * WS-D/R4b — the credit hold to name on the usage POST, or null if it died.
+   *
+   * ── What "re-gate on expired" means once the diagnosis has already run ────
+   * The heartbeat flips the handle dead when token-svc reports the hold
+   * `expired` (reaper reclaimed it) or `noop` (already released/consumed). By
+   * the time we are here the LLM call has happened and the money is spent, so
+   * "re-gate" cannot mean "refuse" — throwing the work away would lose the
+   * result AND leave real spend unbilled. It means exactly two things:
+   *
+   *  1. Do not name the dead id. The capacity behind an expired reservation was
+   *     handed back and may already belong to a DIFFERENT hold, so consuming it
+   *     would settle someone else's reservation with this diagnosis's charge.
+   *  2. Let the next diagnosis's reserve see the truth. Nothing to do — an
+   *     expired hold is already out of `heldCredits`, so the next gate reads a
+   *     correct balance on its own.
+   *
+   * Dropping the id costs nothing but the netting, and a dead hold has nothing
+   * left to net. VERIFIED against token-svc `4e32e65`: the PLATFORM arm computes
+   * `creditsChargedMicro` from the event's own `costCents` and the peg, and
+   * records it independently of `holds.creditReservationId`, which only drives
+   * `CreditReservationService.consumeIn`. So the hold is the belt and the
+   * post-time charge is the suspenders — the org is billed correctly either way.
+   *
+   * WARN, not debug: a hold dying under an active heartbeat means either
+   * token-svc was unreachable for longer than the max-hold TTL or its reaper is
+   * racing the heartbeat, and both are worth seeing.
+   */
+  private liveCreditHoldId(diagnosis: FlowDiagnosis, holds: UsageReservationHolds, creditHold: CreditHoldHandle | null): string | null {
+    if (!holds.creditReservationId) return null;
+    if (creditHold && !creditHold.isAlive()) {
+      this.log.warn(
+        `diagnosis ${diagnosis.diagnosisId}: credit hold ${holds.creditReservationId} died mid-diagnosis — posting usage WITHOUT it. The charge still lands (token-svc prices PLATFORM credits from actual cost, not from the hold); only the netting is lost, and the hold is already out of heldCredits.`,
+      );
+      return null;
+    }
+    return holds.creditReservationId;
   }
 
   /**

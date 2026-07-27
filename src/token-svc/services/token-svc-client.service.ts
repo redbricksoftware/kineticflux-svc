@@ -18,7 +18,7 @@ import axios, { AxiosError, AxiosInstance, AxiosResponse } from 'axios';
 import http from 'node:http';
 import https from 'node:https';
 import type { Readable } from 'node:stream';
-import type { PostAdminUsageWithHoldsDTO } from '../dto/index.js';
+import type { CreditPegCurrentDTO, PostAdminUsageWithHoldsDTO } from '../dto/index.js';
 import type { PostConnectorUsageDTO } from '@kineticflux/shared-dto/token-svc/postConnectorUsage.dto';
 import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
 import type { CrossOrgCostSummaryDTO } from '@kineticflux/shared-dto/cost/platformCostUsage.dto';
@@ -236,6 +236,22 @@ export class TokenSvcClientService implements OnModuleDestroy {
    */
   creditCheck(orgId: string, signal?: AbortSignal): Promise<CreditVerdictDTO> {
     return this.adminPost<CreditVerdictDTO>(`/v1/admin/organizations/${orgId}/credit/check`, {}, undefined, signal);
+  }
+
+  /**
+   * WS-D/R4b — the currently-effective credit peg (USD value of one credit, in
+   * micro-cents). Platform-wide, not org-scoped.
+   *
+   * svc needs it to denominate a credit RESERVATION in the same units token-svc
+   * will use to charge: the PLATFORM arm prices credits from the event's actual
+   * cost at the peg resolved at `occurredAt`, so a hold priced any other way
+   * would be systematically wrong. See `creditEstimate.ts`.
+   *
+   * The admin proxy controller already exposes this route; this is the typed
+   * client method the reservation path calls directly.
+   */
+  getCreditPeg(signal?: AbortSignal): Promise<CreditPegCurrentDTO> {
+    return this.run<CreditPegCurrentDTO>('GET', '/v1/admin/credit/peg', { headers: this.adminHeaders(), signal });
   }
 
   /**
