@@ -186,13 +186,31 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
       expect(run.flowRunId).toBe('fr-credit-1');
     });
 
-    it('enqueue skips assertCreditsAvailable for an LLM-free flow (mirrors assertCanProceed skip)', async () => {
+    /**
+     * The gate split (flow-compute billing, ruling #3). This assertion is the
+     * inverse of what it was: an LLM-free flow used to skip BOTH gates, because
+     * credits were only ever spent on LLM calls. Now every run that starts is
+     * charged for its compute time, so a pure-integration flow must clear the
+     * credits gate — otherwise an org at a zero balance runs them free forever.
+     * The cents gate still skips: that budget caps platform LLM spend, which
+     * this flow cannot incur.
+     */
+    it('enqueue checks credits for an LLM-free flow but still skips the cents gate', async () => {
       flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: NON_COST_FLOW_DATA }));
 
       await service.enqueue({ organizationId: ORG_ID, flowId: FLOW_ID, triggeredBy: RunTriggerENUM.API });
 
-      expect(budgetGateMock.assertCreditsAvailable).not.toHaveBeenCalled();
+      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID);
       expect(budgetGateMock.assertCanProceed).not.toHaveBeenCalled();
+    });
+
+    it('enqueue blocks an LLM-free flow when the org has no credits left, and creates no FlowRun row', async () => {
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: NON_COST_FLOW_DATA }));
+      budgetGateMock.assertCreditsAvailable.mockRejectedValueOnce(creditsExceeded);
+
+      await expect(service.enqueue({ organizationId: ORG_ID, flowId: FLOW_ID, triggeredBy: RunTriggerENUM.API })).rejects.toThrow(BudgetExceededException);
+
+      expect(mockDataSource.transaction).not.toHaveBeenCalled();
     });
 
     it('enqueue propagates BudgetExceededException (blockedBy=CREDITS) from assertCreditsAvailable and creates no FlowRun row', async () => {
@@ -235,7 +253,7 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
       expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID);
     });
 
-    it('enqueuePartial skips assertCreditsAvailable for an LLM-free flow', async () => {
+    it('enqueuePartial checks credits for an LLM-free flow but still skips the cents gate', async () => {
       const graphData = {
         nodes: [{ id: 'v-halt', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'core.halt' } }],
         edges: [],
@@ -245,7 +263,42 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
 
       await service.enqueuePartial({ organizationId: ORG_ID, flowId: FLOW_ID, targetVertexId: 'v-halt' });
 
-      expect(budgetGateMock.assertCreditsAvailable).not.toHaveBeenCalled();
+      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID);
+      expect(budgetGateMock.assertCanProceed).not.toHaveBeenCalled();
+    });
+
+    /**
+     * The fourth gate site. A single-vertex test run from the editor is still a
+     * run: it occupies a worker for real wall-clock time, so it is charged and
+     * therefore gated, even when the one vertex under test is a pure integration
+     * node that incurs no LLM spend.
+     */
+    it('enqueueSingleVertex checks credits for an LLM-free vertex but still skips the cents gate', async () => {
+      const graphData = {
+        nodes: [{ id: 'v-halt', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'core.halt' } }],
+        edges: [],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      };
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: graphData }));
+
+      await service.enqueueSingleVertex({ organizationId: ORG_ID, flowId: FLOW_ID, vertexId: 'v-halt' });
+
+      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID);
+      expect(budgetGateMock.assertCanProceed).not.toHaveBeenCalled();
+    });
+
+    it('enqueueSingleVertex blocks a credit-exhausted org and creates no FlowRun row', async () => {
+      const graphData = {
+        nodes: [{ id: 'v-halt', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'core.halt' } }],
+        edges: [],
+        viewport: { x: 0, y: 0, zoom: 1 },
+      };
+      flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: graphData }));
+      budgetGateMock.assertCreditsAvailable.mockRejectedValueOnce(creditsExceeded);
+
+      await expect(service.enqueueSingleVertex({ organizationId: ORG_ID, flowId: FLOW_ID, vertexId: 'v-halt' })).rejects.toThrow(BudgetExceededException);
+
+      expect(mockDataSource.transaction).not.toHaveBeenCalled();
     });
 
     it('enqueuePartial propagates BudgetExceededException (blockedBy=CREDITS) and creates no FlowRun row', async () => {
@@ -333,12 +386,29 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
       expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID);
     });
 
-    it('does not call assertCreditsAvailable for a non-cost-incurring flow', async () => {
+    it('checks credits for a non-cost-incurring flow but still skips the cents gate', async () => {
       const em = buildEmMock({ org: { organizationId: ORG_ID, runsPriorityTier: RunPriorityTierENUM.DEFAULT } as unknown as Organization, flow: buildFlow(), version: buildVersion({ data: NON_COST_FLOW_DATA }) });
 
-      await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+      const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
 
-      expect(budgetGateMock.assertCreditsAvailable).not.toHaveBeenCalled();
+      expect(result.fire).toBe(true);
+      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID);
+      expect(budgetGateMock.assertCanProceed).not.toHaveBeenCalled();
+    });
+
+    /**
+     * A scheduled tick reports instead of throwing, so an exhausted balance has
+     * to reach the caller as a skipped fire — the same shape an exhausted cents
+     * budget already produced. If this leaked the exception instead, the poller
+     * would log a claim/fire failure and retry the trigger every 10 seconds.
+     */
+    it('returns fire:false reason:OVER_BUDGET for a credit-exhausted org on a non-cost-incurring flow', async () => {
+      budgetGateMock.assertCreditsAvailable.mockRejectedValueOnce(creditsExceeded);
+      const em = buildEmMock({ org: { organizationId: ORG_ID, runsPriorityTier: RunPriorityTierENUM.DEFAULT } as unknown as Organization, flow: buildFlow(), version: buildVersion({ data: NON_COST_FLOW_DATA }) });
+
+      const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+
+      expect(result).toEqual({ fire: false, reason: 'OVER_BUDGET' });
     });
 
     it('returns fire:false reason:OVER_BUDGET (non-throwing) when assertCreditsAvailable rejects on a cost-incurring flow', async () => {

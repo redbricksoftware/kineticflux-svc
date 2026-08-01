@@ -85,6 +85,12 @@ const DOCUMENTED_SKIP: ReadonlySet<string> = new Set<string>([
   'artifact.sweep_failed',
   'run.artifacts_reconciled',
   'run.cost_rolled_up',
+  // Flow-compute flux-credit debit, emitted once per run by a terminal-event
+  // listener or the catch-up sweep — system-generated, no interactive actor,
+  // one per run. The durable record of the charge is token-svc's
+  // flow_compute_events row (which is what the balance is computed from); a
+  // platform_audit_logs row would duplicate it without adding accountability.
+  'run.compute_charged',
   'run.failed',
   'run.retrying',
   'run.vertex.usage_recorded',

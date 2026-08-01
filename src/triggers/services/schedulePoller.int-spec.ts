@@ -33,13 +33,21 @@ import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { installMissingOrgFilterGuard } from '../../assist/guards/missing-org-filter.guard.js';
 import { SchedulePollerService } from './schedulePoller.service.js';
 
-// A budget gate that must never be consulted: the test flow has no
+// The two gates part company here (flow-compute billing, ruling #3).
+//
+// The CENTS gate must still never be consulted: the test flow has no
 // cost-incurring component, so graphHasCostIncurringComponent() is false and
-// assertCanProceed() is never called. Throw loudly if it ever is.
+// assertCanProceed() is never reached. Throw loudly if it ever is.
+//
+// The CREDITS gate now IS consulted, on this flow and every other, because a
+// scheduled run of a pure-integration flow still consumes billable compute
+// time. It resolves here so the poller fires; the credit-exhausted path is
+// covered as a unit test in runsEnqueue.credit.spec.ts.
 const budgetGateStub = {
   assertCanProceed: jest.fn(() => {
     throw new Error('BudgetGate.assertCanProceed should not be called for a cost-free flow');
   }),
+  assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
 };
 
 // A cost-free single-node graph (no manifest -> no costContract).
@@ -213,9 +221,13 @@ describe('SchedulePollerService — exactly-once integration', () => {
     const now = new Date();
     const due = new Date(now.getTime() - 1000); // 1s ago -> due
     await stage({ nextFireAt: due });
+    budgetGateStub.assertCreditsAvailable.mockClear();
 
     await poller.runOnce(now);
 
+    // The gate split reached the scheduled path end-to-end: this cost-free flow
+    // cleared the credits gate (and, per the stub, never touched the cents one).
+    expect(budgetGateStub.assertCreditsAvailable).toHaveBeenCalledWith(orgId);
     expect(await countRuns()).toBe(1);
     const run = await runRepo.findOneOrFail({ where: { triggerId, organizationId: orgId } });
     expect(run.triggeredBy).toBe(RunTriggerENUM.SCHEDULE);

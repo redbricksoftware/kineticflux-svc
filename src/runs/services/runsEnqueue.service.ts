@@ -393,14 +393,27 @@ export class RunsEnqueueService {
     // pass through untouched.
     const inputsForRun: Record<string, unknown> = firedFlowInputTrigger && flowInputTriggerVertexId ? { [flowInputTriggerVertexId]: effectiveInputs } : effectiveInputs;
 
-    // Budget gate: only enforce for flows that actually incur LLM/AI cost.
+    // Two gates in two different currencies, and only one of them is
+    // LLM-conditional (flow-compute billing, bryced ruling 2026-08-01 #3):
+    //
+    //   assertCanProceed  — CENTS. Caps what the PLATFORM spends on LLM calls
+    //     for this org. A flow with no cost-incurring component incurs none of
+    //     that spend, so gating it there would reject a run for a budget it
+    //     cannot touch.
+    //
+    //   assertCreditsAvailable — CREDITS. Every run that starts is now charged
+    //     for its compute time, LLM or not, so this one runs unconditionally.
+    //     It was the LLM-only companion of the cents gate until compute became
+    //     billable; leaving it inside the conditional would let an org with a
+    //     zero balance run pure-integration flows for free forever.
+    //
+    // Check-then-act, no reservation (ruled): overshoot is bounded at roughly
+    // one credit per concurrent run. Fail-open + bounded-overshoot semantics
+    // live entirely in BudgetGate.assertCreditsAvailable — not re-wrapped here.
     if (graphHasCostIncurringComponent(version.data)) {
       await this.budgetGate.assertCanProceed(input.organizationId);
-      // Flux D Task 9: read-only credit-balance check alongside the cents
-      // guardrail above. Fail-open + bounded-overshoot semantics live entirely
-      // in BudgetGate.assertCreditsAvailable (Task 8) — not re-wrapped here.
-      await this.budgetGate.assertCreditsAvailable(input.organizationId);
     }
+    await this.budgetGate.assertCreditsAvailable(input.organizationId);
 
     // KF-tier / on-prem guardrail: fail fast, before any transaction opens, so
     // a rejected enqueue never touches the DB. kickoffWithinTransaction below
@@ -591,12 +604,12 @@ export class RunsEnqueueService {
       throw new NotFoundException(`FlowVersion ${targetVersionId} not found.`);
     }
 
-    // Budget gate: only enforce for flows that actually incur LLM/AI cost.
+    // Cents gate stays LLM-conditional, credits gate is unconditional — see
+    // enqueue() for why the two split.
     if (graphHasCostIncurringComponent(version.data)) {
       await this.budgetGate.assertCanProceed(input.organizationId);
-      // Flux D Task 9: read-only credit-balance check — see enqueue() for rationale.
-      await this.budgetGate.assertCreditsAvailable(input.organizationId);
     }
+    await this.budgetGate.assertCreditsAvailable(input.organizationId);
 
     // KF-tier / on-prem guardrail: see enqueue() for rationale.
     if (violatesKfTierOnPremGuard(flow.executionTargetAgentId, version.data)) {
@@ -761,10 +774,13 @@ export class RunsEnqueueService {
       edges: [],
     };
 
+    // Gated on THIS vertex's graph, per the note above: the cents gate asks
+    // whether the vertex about to run incurs LLM spend. The credits gate does
+    // not ask — a single-vertex test run still consumes compute time.
     if (graphHasCostIncurringComponent(singleVertexGraph)) {
       await this.budgetGate.assertCanProceed(input.organizationId);
-      await this.budgetGate.assertCreditsAvailable(input.organizationId);
     }
+    await this.budgetGate.assertCreditsAvailable(input.organizationId);
 
     if (violatesKfTierOnPremGuard(flow.executionTargetAgentId, singleVertexGraph)) {
       throw new BadRequestException(KF_TIER_ON_PREM_MESSAGE);
@@ -1031,15 +1047,17 @@ export class RunsEnqueueService {
       if (!derived.zod.safeParse({}).success) return { fire: false, reason: 'INTERFACE_REQUIRES_INPUTS' };
     }
 
-    // Budget gate: only enforce for flows that actually incur LLM/AI cost.
-    if (graphHasCostIncurringComponent(version.data)) {
-      try {
+    // Same cents-conditional / credits-unconditional split as enqueue(), but a
+    // scheduled tick reports rather than throws: an exhausted balance skips this
+    // fire and lets the next tick try again, exactly as an exhausted cents
+    // budget already did.
+    try {
+      if (graphHasCostIncurringComponent(version.data)) {
         await this.budgetGate.assertCanProceed(organizationId);
-        // Flux D Task 9: read-only credit-balance check — see enqueue() for rationale.
-        await this.budgetGate.assertCreditsAvailable(organizationId);
-      } catch {
-        return { fire: false, reason: 'OVER_BUDGET' };
       }
+      await this.budgetGate.assertCreditsAvailable(organizationId);
+    } catch {
+      return { fire: false, reason: 'OVER_BUDGET' };
     }
 
     const tier = tierOverride ?? org.runsPriorityTier;
