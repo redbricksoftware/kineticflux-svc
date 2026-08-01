@@ -69,6 +69,17 @@ export const KFMetrics = {
     description: "Platform-funded auto-diagnosis spend charged back to orgs, in micro-USD (integer; 1e-6 USD); svc's own cost estimate",
     valueType: ValueType.INT,
   }),
+  // An Assist LLM call whose usage POST to token-svc failed. Every non-zero
+  // increment is spend that happened and was NOT billed: the org consumed real
+  // provider tokens (and, on a platform-funded turn, real platform cash) with no
+  // usage_event to charge it against, and there is no automatic retry — the post
+  // is fire-and-forget by design so a token-svc blip can never break a live turn.
+  // `event` says which call site (assist_turn | assist_title | component_assist)
+  // and `source` which key funded it, so a spike on source=platform is a revenue
+  // leak while the same spike on source=org is only a lost cost record.
+  assistUsagePostFailed: meter.createCounter('kf.assist.usage_post_failed_total', {
+    description: 'Assist LLM usage posts to token-svc that failed — spend that happened but was not billed',
+  }),
   // FLOWIO-TYPES-FU (f): a flow whose PUBLISHED interface was valid when it was
   // saved but no longer derives to a schema — a field `type` that fell out of
   // the I/O vocabulary, an ENUM with no values. Nothing re-validates rows at

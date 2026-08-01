@@ -17,6 +17,7 @@ import { ConnectorInstanceService } from '../connectors/services/connectorInstan
 import { ConnectorRegistryService } from '../connectors/services/connectorRegistry.service.js';
 import { CostModule } from '../cost/cost.module.js';
 import { BudgetModule } from '../budget/budget.module.js';
+import { TokenSvcModule } from '../token-svc/token-svc.module.js';
 import { RunsModule } from '../runs/runs.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { AssistController } from './controllers/assist.controller.js';
@@ -34,6 +35,7 @@ import { CostCalculatorService } from './services/cost-calculator.service.js';
 import { FlowTemplateContextService } from './services/flow-template-context.service.js';
 import { SecretFromFormService } from './services/secret-from-form.service.js';
 import { AssistCompactionService } from './services/assist-compaction.service.js';
+import { AssistUsageRecorder } from './services/assistUsageRecorder.service.js';
 import { OrgConversationTitleService } from './services/org-conversation-title.service.js';
 
 @Module({
@@ -50,6 +52,10 @@ import { OrgConversationTitleService } from './services/org-conversation-title.s
     ConnectorsModule,
     CostModule,
     BudgetModule,
+    // Assist meters every LLM call it makes on token-svc (AssistUsageRecorder).
+    // TokenSvcModule exports TokenSvcClientService and imports neither
+    // AssistModule nor AssistConfigModule, so this edge adds no cycle.
+    TokenSvcModule,
     RunsModule,
   ],
   controllers: [AssistController, OrgAssistController, SecretsFromFormController],
@@ -62,6 +68,7 @@ import { OrgConversationTitleService } from './services/org-conversation-title.s
     AssistService,
     AssistUndoService,
     AssistCompactionService,
+    AssistUsageRecorder,
     OrgConversationTitleService,
     SecretFromFormService,
     // String-token bindings: AssistService injects cross-module services via
@@ -76,6 +83,10 @@ import { OrgConversationTitleService } from './services/org-conversation-title.s
     { provide: 'ConnectorInstanceService', useExisting: ConnectorInstanceService },
     { provide: 'ConnectorRegistryService', useExisting: ConnectorRegistryService },
   ],
-  exports: [CostCalculatorService, CanvasSummaryService, FlowTemplateContextService, AssistStreamService, AssistService, AssistUndoService],
+  // AssistUsageRecorder is exported for ComponentAssistModule (which already
+  // imports AssistModule) so the popover surface meters through the same wire
+  // builder. AssistModule does not import ComponentAssistModule, so re-using it
+  // this way keeps the recorder in one place without introducing a cycle.
+  exports: [CostCalculatorService, CanvasSummaryService, FlowTemplateContextService, AssistStreamService, AssistService, AssistUndoService, AssistUsageRecorder],
 })
 export class AssistModule {}
