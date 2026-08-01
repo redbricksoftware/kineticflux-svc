@@ -1,5 +1,6 @@
 import { PermissionENUM } from '@kineticflux/shared-dto';
 import { evaluateUserPermissions } from './permission-evaluator.js';
+import { PLATFORM_EXCLUDED_PERMISSIONS } from './platformExcludedPermissions.js';
 
 const orgA = '00000000-0000-0000-0000-00000000000a';
 const orgB = '00000000-0000-0000-0000-00000000000b';
@@ -77,6 +78,22 @@ describe('evaluateUserPermissions', () => {
       expect(evaluateUserPermissions(superAdminPlusOrgAdmin, orgA, { requireAny: [PermissionENUM.MANAGE_ORG_VAULT] })).toBe(true); // legit on their own org
       expect(evaluateUserPermissions(superAdminPlusOrgAdmin, orgB, { requireAny: [PermissionENUM.MANAGE_ORG_VAULT] })).toBe(false); // bypass no longer rescues cross-org
       expect(evaluateUserPermissions(superAdminPlusOrgAdmin, orgB, { requireAny: [PermissionENUM.SECRET_MANAGE] })).toBe(true); // non-vault wildcard intact
+    });
+  });
+
+  // FU-3 (2026-06-05 web-GA follow-ups, ST-RBAC-5 rec #2): the evaluator's internal
+  // `WILDCARD_EXEMPT_PERMISSIONS` is not exported, so this asserts SET-EQUALITY
+  // behaviorally — for every real PermissionENUM member, the wildcard denies it
+  // if and only if it is in `PLATFORM_EXCLUDED_PERMISSIONS`. If a future edit
+  // re-inlines a literal Set in permission-evaluator.ts instead of importing the
+  // shared constant, any divergence fails here instead of reopening the
+  // vault-isolation bypass silently.
+  describe('WILDCARD_EXEMPT_PERMISSIONS stays in sync with PLATFORM_EXCLUDED_PERMISSIONS (FU-3)', () => {
+    const superAdmin = { sub: 'sa', userPermissions: [{ organizationId: null, permissions: [PermissionENUM.SUPER_ADMIN_SUPER_ADMIN] }] };
+
+    it.each(Object.values(PermissionENUM))('wildcard grant/denial for %s matches PLATFORM_EXCLUDED_PERMISSIONS membership', (perm) => {
+      const granted = evaluateUserPermissions(superAdmin, orgA, { requireAny: [perm] });
+      expect(granted).toBe(!PLATFORM_EXCLUDED_PERMISSIONS.has(perm));
     });
   });
 
