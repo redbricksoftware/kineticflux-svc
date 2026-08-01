@@ -6,6 +6,7 @@ import type { LlmProvider, LlmMessage, LlmToolDef, LlmTurnRequest } from '../../
 import { xmlEscape } from '../../assist/services/canvas-summary.service.js';
 import { redactSecretsDeep, redactSecretsFromText } from '../../assist/tools/mutation/secret-pattern-detector.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
+import { AssistUsageRecorder } from '../../assist/services/assistUsageRecorder.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
 import { proposeConfigUpdateTool } from '../tools/propose-config-update.tool.js';
 import { buildComponentSystemPrompt } from '../prompts/component-system-prompt.template.js';
@@ -91,6 +92,7 @@ export class ComponentAssistService {
     private readonly componentAiMetadataService: ComponentAIMetadataServiceLike,
     private readonly assistConfig: AssistConfigService,
     private readonly budgetGate: BudgetGate,
+    private readonly usageRecorder: AssistUsageRecorder,
   ) {}
 
   /** Test seam — inject a fake LlmProvider. NEVER call from production paths. */
@@ -208,134 +210,200 @@ export class ComponentAssistService {
     let lastError: string | null = null;
     // Track the prior assistant turn's tool_use block (if any) for retry.
     let priorAssistantToolUseBlock: { id: string; input: Record<string, unknown>; rationale: string } | null = null;
+    // Spend across ALL attempts of this request. A validation retry is a second
+    // real provider call, so both attempts' tokens belong to the single event
+    // `messageId` keys — accumulating here rather than posting per attempt is
+    // what keeps that key one-per-unit-of-work.
+    const usage = { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 };
 
-    for (let attempt = 0; attempt < MAX_VALIDATION_RETRIES; attempt++) {
-      // Build the messages array. On attempt 0 it is a plain user turn.
-      // On retry (attempt > 0, priorAssistantToolUseBlock != null) we extend
-      // the conversation with the prior assistant tool_use + a tool_result error.
-      let messages: LlmMessage[];
-      if (attempt === 0 || !priorAssistantToolUseBlock) {
-        messages = [{ role: 'user', content: [{ kind: 'text', text: userPrompt }] }];
-      } else {
-        // Multi-turn retry: prior turn → assistant tool_use → user tool_result error.
-        messages = [
-          { role: 'user', content: [{ kind: 'text', text: userPrompt }] },
+    // The meter runs on EVERY exit below — proposal emitted, retries exhausted,
+    // or a provider/client-disconnect throw on the way out. Unlike the panel turn
+    // (which leaves an aborted turn unmetered because a half-turn has no obvious
+    // idempotency key), this request's key is fixed before the first attempt and
+    // does not depend on how the request ended, so there is no reason to let a
+    // failed request's burn go unbilled.
+    try {
+      for (let attempt = 0; attempt < MAX_VALIDATION_RETRIES; attempt++) {
+        // Build the messages array. On attempt 0 it is a plain user turn.
+        // On retry (attempt > 0, priorAssistantToolUseBlock != null) we extend
+        // the conversation with the prior assistant tool_use + a tool_result error.
+        let messages: LlmMessage[];
+        if (attempt === 0 || !priorAssistantToolUseBlock) {
+          messages = [{ role: 'user', content: [{ kind: 'text', text: userPrompt }] }];
+        } else {
+          // Multi-turn retry: prior turn → assistant tool_use → user tool_result error.
+          messages = [
+            { role: 'user', content: [{ kind: 'text', text: userPrompt }] },
+            {
+              role: 'assistant',
+              content: [
+                {
+                  kind: 'tool_use',
+                  id: priorAssistantToolUseBlock.id,
+                  name: proposeConfigUpdateTool.name,
+                  input: { patch: priorAssistantToolUseBlock.input, rationale: priorAssistantToolUseBlock.rationale },
+                },
+              ],
+            },
+            {
+              role: 'user',
+              content: [
+                {
+                  kind: 'tool_result',
+                  toolUseId: priorAssistantToolUseBlock.id,
+                  isError: true,
+                  content: lastError ?? 'Validation failed',
+                },
+              ],
+            },
+          ];
+        }
+        this.logger.debug(`attempt ${attempt + 1}/${MAX_VALIDATION_RETRIES} validFieldNames=${JSON.stringify(validFieldNames)}${lastError ? ` lastError="${lastError}"` : ''}`);
+
+        // Neutral turn request. The Anthropic adapter serializes the wire and applies
+        // no prompt caching (component-assist uses a plain system prompt), then emits
+        // a COMPLETE tool-call once propose_config_update's arguments are fully parsed.
+        const tools: LlmToolDef[] = [
           {
-            role: 'assistant',
-            content: [
-              {
-                kind: 'tool_use',
-                id: priorAssistantToolUseBlock.id,
-                name: proposeConfigUpdateTool.name,
-                input: { patch: priorAssistantToolUseBlock.input, rationale: priorAssistantToolUseBlock.rationale },
+            name: proposeConfigUpdateTool.name,
+            description: proposeConfigUpdateTool.description,
+            parametersJsonSchema: {
+              type: 'object',
+              properties: {
+                patch: { type: 'object' },
+                rationale: { type: 'string' },
               },
-            ],
-          },
-          {
-            role: 'user',
-            content: [
-              {
-                kind: 'tool_result',
-                toolUseId: priorAssistantToolUseBlock.id,
-                isError: true,
-                content: lastError ?? 'Validation failed',
-              },
-            ],
+              required: ['patch', 'rationale'],
+            },
           },
         ];
-      }
-      this.logger.debug(`attempt ${attempt + 1}/${MAX_VALIDATION_RETRIES} validFieldNames=${JSON.stringify(validFieldNames)}${lastError ? ` lastError="${lastError}"` : ''}`);
+        const req: LlmTurnRequest = {
+          modelId: resolved.modelId,
+          system: { text: systemPrompt, cacheable: false },
+          messages,
+          tools,
+          maxOutputTokens: 1024,
+        };
 
-      // Neutral turn request. The Anthropic adapter serializes the wire and applies
-      // no prompt caching (component-assist uses a plain system prompt), then emits
-      // a COMPLETE tool-call once propose_config_update's arguments are fully parsed.
-      const tools: LlmToolDef[] = [
-        {
-          name: proposeConfigUpdateTool.name,
-          description: proposeConfigUpdateTool.description,
-          parametersJsonSchema: {
-            type: 'object',
-            properties: {
-              patch: { type: 'object' },
-              rationale: { type: 'string' },
-            },
-            required: ['patch', 'rationale'],
-          },
-        },
-      ];
-      const req: LlmTurnRequest = {
-        modelId: resolved.modelId,
-        system: { text: systemPrompt, cacheable: false },
-        messages,
-        tools,
-        maxOutputTokens: 1024,
-      };
+        let proposedPatch: Record<string, unknown> | null = null;
+        let proposedRationale = '';
+        let toolUseId = '';
 
-      let proposedPatch: Record<string, unknown> | null = null;
-      let proposedRationale = '';
-      let toolUseId = '';
-
-      // Stream lifecycle (W15): the turn-level AbortController is threaded into the
-      // provider so a client disconnect terminates the vendor stream. The adapter
-      // accumulates + parses the chunked tool arguments and emits one tool-call.
-      for await (const ev of provider.streamTurn(req, abortCtrl.signal)) {
-        // ev.name is the raw string tool name reported by the LLM stream (LlmStreamEvent);
-        // proposeConfigUpdateTool.name is AssistToolNameENUM. Cast to string for the
-        // comparison rather than widening the stream event's type — a hallucinated/unknown
-        // tool name must still be representable as a plain string there.
-        if (ev.type === 'tool-call' && ev.name === (proposeConfigUpdateTool.name as string)) {
-          toolUseId = ev.id;
-          const input = (ev.input ?? {}) as { patch?: Record<string, unknown>; rationale?: string };
-          proposedPatch = input.patch ?? null;
-          proposedRationale = input.rationale ?? '';
+        // Stream lifecycle (W15): the turn-level AbortController is threaded into the
+        // provider so a client disconnect terminates the vendor stream. The adapter
+        // accumulates + parses the chunked tool arguments and emits one tool-call.
+        for await (const ev of provider.streamTurn(req, abortCtrl.signal)) {
+          // ev.name is the raw string tool name reported by the LLM stream (LlmStreamEvent);
+          // proposeConfigUpdateTool.name is AssistToolNameENUM. Cast to string for the
+          // comparison rather than widening the stream event's type — a hallucinated/unknown
+          // tool name must still be representable as a plain string there.
+          if (ev.type === 'tool-call' && ev.name === (proposeConfigUpdateTool.name as string)) {
+            toolUseId = ev.id;
+            const input = (ev.input ?? {}) as { patch?: Record<string, unknown>; rationale?: string };
+            proposedPatch = input.patch ?? null;
+            proposedRationale = input.rationale ?? '';
+          } else if (ev.type === 'usage') {
+            // These used to be dropped on the floor with the text deltas, which
+            // made the popover the one Assist surface whose LLM spend was
+            // completely invisible to token-svc.
+            usage.inputTokens += ev.usage.inputTokens;
+            usage.outputTokens += ev.usage.outputTokens;
+            usage.cacheCreationTokens += ev.usage.cacheCreationTokens;
+            usage.cacheReadTokens += ev.usage.cacheReadTokens;
+          }
+          // text-delta / stop: component-assist only consumes the tool call.
         }
-        // text-delta / usage / stop: component-assist only consumes the tool call.
+        // svc-10-F2: log structural metadata only; drop raw patch values and
+        // rationale text (LLM-controlled; may echo a credential from the prompt).
+        this.logger.debug(`turn complete toolUseId=${toolUseId || '(none)'} patchKeys=${proposedPatch ? JSON.stringify(Object.keys(proposedPatch)) : '(none)'}`);
+
+        if (!proposedPatch) {
+          lastError = 'No proposal returned. Call propose_config_update.';
+          this.logger.debug(`no proposal captured this turn — retrying`);
+          priorAssistantToolUseBlock = null; // No tool_use to reference in retry
+          continue;
+        }
+
+        // Capture the tool-use block for a potential retry (svc-10-F3).
+        priorAssistantToolUseBlock = { id: toolUseId, input: proposedPatch, rationale: proposedRationale };
+
+        // Validate every patch key against the manifest's input names.
+        const invalid = Object.keys(proposedPatch).filter((k) => !validFieldNames.includes(k));
+        if (invalid.length > 0) {
+          lastError = `Invalid field names: ${invalid.join(', ')}. Only these are valid: ${validFieldNames.join(', ')}.`;
+          this.logger.debug(`invalid field names: ${invalid.join(', ')} — retrying`);
+          continue;
+        }
+
+        // Success — emit tool-call + tool-result + done and return.
+        // SVC-SEC-004: redact the STREAMED copy before it crosses the SSE
+        // boundary. The REAL patch was already validated against the manifest
+        // above and is not mutated; only the emitted copy is scrubbed so a secret
+        // the model echoed from the prompt/config never reaches the browser.
+        // Mirrors AssistService.dispatchOneTool — redactSecretsDeep on the tool
+        // args (whole-value / sensitive-key matches), redactSecretsFromText on the
+        // free-form rationale (inline token matches).
+        const redactedPatch = redactSecretsDeep(proposedPatch);
+        const redactedRationale = redactSecretsFromText(proposedRationale);
+        this.logger.debug(`emitting proposal — keys=${Object.keys(proposedPatch).join(',')}`);
+        this.stream.emitToolCall(sink, messageId, toolUseId, AssistToolNameENUM.PROPOSE_CONFIG_UPDATE, { patch: redactedPatch, rationale: redactedRationale });
+        this.stream.emitToolResult(sink, messageId, toolUseId, {
+          patch: redactedPatch,
+          rationale: redactedRationale,
+        });
+        this.stream.emitDone(sink, messageId);
+        return;
       }
-      // svc-10-F2: log structural metadata only; drop raw patch values and
-      // rationale text (LLM-controlled; may echo a credential from the prompt).
-      this.logger.debug(`turn complete toolUseId=${toolUseId || '(none)'} patchKeys=${proposedPatch ? JSON.stringify(Object.keys(proposedPatch)) : '(none)'}`);
 
-      if (!proposedPatch) {
-        lastError = 'No proposal returned. Call propose_config_update.';
-        this.logger.debug(`no proposal captured this turn — retrying`);
-        priorAssistantToolUseBlock = null; // No tool_use to reference in retry
-        continue;
-      }
-
-      // Capture the tool-use block for a potential retry (svc-10-F3).
-      priorAssistantToolUseBlock = { id: toolUseId, input: proposedPatch, rationale: proposedRationale };
-
-      // Validate every patch key against the manifest's input names.
-      const invalid = Object.keys(proposedPatch).filter((k) => !validFieldNames.includes(k));
-      if (invalid.length > 0) {
-        lastError = `Invalid field names: ${invalid.join(', ')}. Only these are valid: ${validFieldNames.join(', ')}.`;
-        this.logger.debug(`invalid field names: ${invalid.join(', ')} — retrying`);
-        continue;
-      }
-
-      // Success — emit tool-call + tool-result + done and return.
-      // SVC-SEC-004: redact the STREAMED copy before it crosses the SSE
-      // boundary. The REAL patch was already validated against the manifest
-      // above and is not mutated; only the emitted copy is scrubbed so a secret
-      // the model echoed from the prompt/config never reaches the browser.
-      // Mirrors AssistService.dispatchOneTool — redactSecretsDeep on the tool
-      // args (whole-value / sensitive-key matches), redactSecretsFromText on the
-      // free-form rationale (inline token matches).
-      const redactedPatch = redactSecretsDeep(proposedPatch);
-      const redactedRationale = redactSecretsFromText(proposedRationale);
-      this.logger.debug(`emitting proposal — keys=${Object.keys(proposedPatch).join(',')}`);
-      this.stream.emitToolCall(sink, messageId, toolUseId, AssistToolNameENUM.PROPOSE_CONFIG_UPDATE, { patch: redactedPatch, rationale: redactedRationale });
-      this.stream.emitToolResult(sink, messageId, toolUseId, {
-        patch: redactedPatch,
-        rationale: redactedRationale,
-      });
+      // Both attempts failed — surface the last validation error and close.
+      this.logger.warn(`exhausted ${MAX_VALIDATION_RETRIES} attempts for vertex=${vertexId} component=${componentId}; lastError="${lastError}"`);
+      this.stream.emitError(sink, messageId, 'invalid_proposal', lastError ?? 'Validation failed');
       this.stream.emitDone(sink, messageId);
-      return;
+    } finally {
+      await this.meterPopoverSpend({ orgId, flowId, vertexId, componentId, messageId, resolved, usage });
     }
+  }
 
-    // Both attempts failed — surface the last validation error and close.
-    this.logger.warn(`exhausted ${MAX_VALIDATION_RETRIES} attempts for vertex=${vertexId} component=${componentId}; lastError="${lastError}"`);
-    this.stream.emitError(sink, messageId, 'invalid_proposal', lastError ?? 'Validation failed');
-    this.stream.emitDone(sink, messageId);
+  /**
+   * Meter one popover request's spend on token-svc.
+   *
+   * `messageId` is the idempotency key. It is not a durable row id — the popover
+   * surface persists nothing — but it is minted once per request and shared by
+   * every validation attempt within it, which is what the key has to be: one
+   * value per unit of work, stable for as long as that work lasts.
+   *
+   * Guarded and never rethrown: this runs in the request's `finally`, so a throw
+   * here would replace the real outcome (or the real error) with a billing
+   * failure. `recordAssistUsage` already promises not to throw; this exists so a
+   * regression in that promise degrades to an unbilled proposal.
+   */
+  private async meterPopoverSpend(params: {
+    orgId: string;
+    flowId: string;
+    vertexId: string;
+    componentId: string;
+    messageId: string;
+    resolved: { provider: AssistProviderENUM; modelId: string; source: 'user' | 'org' | 'platform' };
+    usage: { inputTokens: number; outputTokens: number; cacheCreationTokens: number; cacheReadTokens: number };
+  }): Promise<void> {
+    const { orgId, flowId, vertexId, componentId, messageId, resolved, usage } = params;
+    // Nothing burned — a provider that reported no usage, or a request that threw
+    // before its first stream. A zero-token event is ledger noise.
+    if (usage.inputTokens + usage.outputTokens + usage.cacheCreationTokens + usage.cacheReadTokens === 0) return;
+    try {
+      await this.usageRecorder.recordAssistUsage({
+        organizationId: orgId,
+        eventName: 'component_assist',
+        idempotencyKey: messageId,
+        source: resolved.source,
+        provider: resolved.provider,
+        modelId: resolved.modelId,
+        usage,
+        occurredAt: new Date(),
+        metadata: { flowId, vertexId, componentId },
+      });
+    } catch (e) {
+      this.logger.warn(`component-assist usage metering threw for message=${messageId}: ${(e as Error).message} — the proposal stands, the spend is unbilled`);
+    }
   }
 }

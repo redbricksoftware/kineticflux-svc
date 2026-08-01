@@ -15,6 +15,10 @@ import { ComponentAssistService } from './services/component-assist.service.js';
 @Module({
   // SECURITY (XC-dos-limits-F1): BudgetModule added so ComponentAssistService
   // can enforce the per-org LLM budget cap on platform/org-funded popover calls.
+  //
+  // AssistUsageRecorder (this surface meters its LLM spend on token-svc) comes
+  // from the AssistModule import already here, which exports it — so the popover
+  // and the panel share one wire builder and no new module edge is needed.
   imports: [AuthModule, ComponentsModule, ComponentAIMetadataModule, FlowsModule, AssistModule, AssistConfigModule, BudgetModule],
   controllers: [ComponentAssistController],
   // String-token bindings re-declared locally so this module is self-sufficient.

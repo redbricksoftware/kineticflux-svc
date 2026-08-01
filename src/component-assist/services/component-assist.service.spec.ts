@@ -3,6 +3,7 @@ import { ForbiddenException, Logger, NotFoundException, ServiceUnavailableExcept
 import { AssistStreamService } from '../../assist/services/assist-stream.service.js';
 import { AssistConfigService } from '../../assist-config/services/assist-config.service.js';
 import { SECRET_REDACTION_SENTINEL } from '../../assist/tools/mutation/secret-pattern-detector.js';
+import type { AssistUsageRecorder } from '../../assist/services/assistUsageRecorder.service.js';
 import type { BudgetGate } from '../../budget/services/budgetGate.service.js';
 
 // ── ESM mock: assertPublicUrlAsync from shared-dto/network ───────────────────
@@ -97,6 +98,11 @@ describe('ComponentAssistService', () => {
     assertCanProceed: jest.fn().mockResolvedValue(undefined),
   } as unknown as BudgetGate;
 
+  // Every popover request meters its token spend on token-svc. Shared instance,
+  // cleared per test; the metering block below reads its calls.
+  const recordAssistUsage = jest.fn().mockResolvedValue('posted');
+  const recorder = { recordAssistUsage } as unknown as AssistUsageRecorder;
+
   function fakeSink() {
     const events: Array<{ type: string; [k: string]: unknown }> = [];
     return {
@@ -109,13 +115,15 @@ describe('ComponentAssistService', () => {
   beforeEach(() => {
     flows.getById.mockClear();
     ai.resolveForComponent.mockClear();
+    recordAssistUsage.mockClear();
+    recordAssistUsage.mockResolvedValue('posted');
     assertPublicUrlAsyncMock.mockReset();
     assertPublicUrlAsyncMock.mockResolvedValue(undefined);
   });
 
   it('emits a valid proposal on first attempt when patch fields match manifest', async () => {
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder);
 
     const anth = {
       messages: {
@@ -153,7 +161,7 @@ describe('ComponentAssistService', () => {
     // content_block_delta. The dispatcher must accumulate and parse those
     // chunks at content_block_stop.
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder);
 
     const fullJson = JSON.stringify({ patch: { url: 'https://example.com' }, rationale: 'docs' });
     const half = Math.floor(fullJson.length / 2);
@@ -202,7 +210,7 @@ describe('ComponentAssistService', () => {
     };
     const componentsSecret = { listManifests: () => [secretManifest] };
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsSecret, ai, okConfig, passingBudget);
+    const svc = new ComponentAssistService(stream, flows, componentsSecret, ai, okConfig, passingBudget, recorder);
 
     const SECRET_VALUE = 'sk_live_abcdefghijklmnopqrstuvwxyz0123456789';
     const INLINE_SECRET = 'AKIAIOSFODNN7EXAMPLE';
@@ -245,7 +253,7 @@ describe('ComponentAssistService', () => {
 
   it('SVC-XUX-006: logs only rawLen (never raw content) when streamed tool input fails to parse', async () => {
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder);
     // Tool-input parse-fail logging now lives in the AnthropicProvider adapter (its
     // own Logger instance), so spy on the Logger prototype to catch it end-to-end.
     const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
@@ -279,7 +287,7 @@ describe('ComponentAssistService', () => {
 
   it('retries once on invalid field name and surfaces error on second failure', async () => {
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder);
 
     const anth = {
       messages: {
@@ -370,7 +378,7 @@ describe('ComponentAssistService', () => {
     // MAX_VALIDATION_RETRIES times. After exhausting retries, an error event
     // is emitted (code: 'invalid_proposal').
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder);
 
     const anth = {
       messages: {
@@ -403,7 +411,7 @@ describe('ComponentAssistService', () => {
     const disabledManifest = { ...enabledManifest, assistEnabled: false };
     const componentsDisabled = { listManifests: () => [disabledManifest] };
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsDisabled, ai, okConfig, passingBudget);
+    const svc = new ComponentAssistService(stream, flows, componentsDisabled, ai, okConfig, passingBudget, recorder);
 
     const sink = fakeSink();
     await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'x', sink)).rejects.toThrow(NotFoundException);
@@ -414,7 +422,7 @@ describe('ComponentAssistService', () => {
       resolveForOrg: jest.fn().mockResolvedValue({ status: 'DISABLED' }),
     } as unknown as AssistConfigService;
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, disabledConfig, passingBudget);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, disabledConfig, passingBudget, recorder);
 
     const sink = fakeSink();
     await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', sink)).rejects.toThrow(ForbiddenException);
@@ -425,7 +433,7 @@ describe('ComponentAssistService', () => {
       resolveForOrg: jest.fn().mockResolvedValue({ status: 'NOT_CONFIGURED', reason: 'platform_key_not_set' }),
     } as unknown as AssistConfigService;
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, unconfigured, passingBudget);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, unconfigured, passingBudget, recorder);
 
     const sink = fakeSink();
     await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', sink)).rejects.toThrow(ServiceUnavailableException);
@@ -451,7 +459,7 @@ describe('ComponentAssistService', () => {
     } as unknown as AssistConfigService;
     const budgetMock = { assertCanProceed: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, orgFundedConfig, budgetMock);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, orgFundedConfig, budgetMock, recorder);
     const anth = {
       messages: {
         stream: jest.fn().mockReturnValue(
@@ -483,7 +491,7 @@ describe('ComponentAssistService', () => {
     } as unknown as AssistConfigService;
     const budgetMock2 = { assertCanProceed: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, platformFundedConfig, budgetMock2);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, platformFundedConfig, budgetMock2, recorder);
     const anth = {
       messages: {
         stream: jest.fn().mockReturnValue(
@@ -515,7 +523,7 @@ describe('ComponentAssistService', () => {
     } as unknown as AssistConfigService;
     const budgetMock3 = { assertCanProceed: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, userFundedConfig, budgetMock3);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, userFundedConfig, budgetMock3, recorder);
     const anth = {
       messages: {
         stream: jest.fn().mockReturnValue(
@@ -552,11 +560,178 @@ describe('ComponentAssistService', () => {
       ),
     } as unknown as BudgetGate;
     const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, blockedBudget);
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, blockedBudget, recorder);
     const anth = { messages: { stream: jest.fn() } };
     svc.setProviderForTest(new AnthropicProvider(anth as never));
     await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink())).rejects.toBeInstanceOf(BudgetExceededException);
     // LLM stream must never be invoked when the org is over budget.
     expect(anth.messages.stream).not.toHaveBeenCalled();
+  });
+
+  // ── usage metering (site D) ───────────────────────────────────────────────
+  //
+  // The popover was the one Assist surface whose spend was completely invisible
+  // to token-svc: its usage events were discarded alongside the text deltas.
+
+  /** A tool_use proposal plus the message_start/message_delta pair usage rides on. */
+  function proposalWithUsage(patch: Record<string, unknown>, u: { input: number; output: number; cacheWrite?: number; cacheRead?: number }) {
+    return asyncIter([
+      { type: 'message_start', message: { usage: { input_tokens: u.input, cache_creation_input_tokens: u.cacheWrite ?? 0, cache_read_input_tokens: u.cacheRead ?? 0 } } },
+      { type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-1', name: 'propose_config_update', input: { patch, rationale: 'r' } } },
+      { type: 'message_delta', usage: { output_tokens: u.output } },
+    ]);
+  }
+
+  function firstUsageCall(): Record<string, unknown> {
+    return (recordAssistUsage.mock.calls as unknown as unknown[][])[0][0] as Record<string, unknown>;
+  }
+
+  it('meters a successful proposal under the request message id', async () => {
+    const stream = new AssistStreamService();
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder);
+    svc.setProviderForTest(new AnthropicProvider({ messages: { stream: jest.fn().mockReturnValue(proposalWithUsage({ url: 'https://x.com' }, { input: 300, output: 40, cacheWrite: 5, cacheRead: 90 })) } } as never));
+
+    const sink = fakeSink();
+    await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', sink);
+
+    expect(recordAssistUsage).toHaveBeenCalledTimes(1);
+    const posted = firstUsageCall();
+    expect(posted).toMatchObject({
+      organizationId: 'org-1',
+      eventName: 'component_assist',
+      source: 'org',
+      modelId: 'claude-opus-4-7',
+      usage: { inputTokens: 300, outputTokens: 40, cacheCreationTokens: 5, cacheReadTokens: 90 },
+      metadata: { flowId: 'flow-1', vertexId: 'v-1', componentId: 'http.request' },
+    });
+    // The key is the request's message id — the same one the SSE events carry.
+    const doneEvent = sink.events.find((e) => e.type === 'done');
+    expect(posted['idempotencyKey']).toBe(doneEvent?.['messageId']);
+  });
+
+  // A validation retry is a second REAL provider call. Both attempts' tokens
+  // belong to the one request, so they must be summed under one key rather than
+  // posted twice (which the shared key would dedupe into an under-charge) or
+  // counted once (which would drop the first attempt's burn).
+  it('sums both attempts of a validation retry into ONE event', async () => {
+    const stream = new AssistStreamService();
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder);
+    svc.setProviderForTest(
+      new AnthropicProvider({
+        messages: {
+          stream: jest
+            .fn()
+            .mockReturnValueOnce(proposalWithUsage({ not_a_field: 1 }, { input: 100, output: 10 }))
+            .mockReturnValueOnce(proposalWithUsage({ url: 'https://x.com' }, { input: 250, output: 25 })),
+        },
+      } as never),
+    );
+
+    await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
+
+    expect(recordAssistUsage).toHaveBeenCalledTimes(1);
+    expect(firstUsageCall()).toMatchObject({ usage: { inputTokens: 350, outputTokens: 35 } });
+  });
+
+  it('meters a request that exhausted its attempts — the tokens burned either way', async () => {
+    const stream = new AssistStreamService();
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder);
+    svc.setProviderForTest(new AnthropicProvider({ messages: { stream: jest.fn().mockReturnValue(proposalWithUsage({ nope: 1 }, { input: 60, output: 6 })) } } as never));
+
+    const sink = fakeSink();
+    await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', sink);
+
+    expect(sink.events.find((e) => e.type === 'error')).toBeTruthy();
+    expect(recordAssistUsage).toHaveBeenCalledTimes(1);
+    expect(firstUsageCall()).toMatchObject({ usage: { inputTokens: 120, outputTokens: 12 } });
+  });
+
+  it('threads the funding source through so a BYO popover is recorded and waived', async () => {
+    const userFunded = {
+      resolveForOrg: jest.fn().mockResolvedValue({ status: 'OK', provider: 'ANTHROPIC', modelId: 'claude-opus-4-7', apiKey: 'sk-byo', source: 'user' }),
+    } as unknown as AssistConfigService;
+    const stream = new AssistStreamService();
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, userFunded, passingBudget, recorder);
+    svc.setProviderForTest(new AnthropicProvider({ messages: { stream: jest.fn().mockReturnValue(proposalWithUsage({ url: 'https://x.com' }, { input: 10, output: 1 })) } } as never));
+
+    await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
+
+    expect(firstUsageCall()).toMatchObject({ source: 'user' });
+  });
+
+  // Unlike the panel turn, a popover request's idempotency key is fixed before
+  // the first attempt, so a mid-stream failure has somewhere to bill to.
+  it('meters what burned before a provider throw, and lets the error through', async () => {
+    const stream = new AssistStreamService();
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder);
+    svc.setProviderForTest(
+      new AnthropicProvider({
+        messages: {
+          stream: jest
+            .fn()
+            .mockReturnValueOnce(proposalWithUsage({ not_a_field: 1 }, { input: 100, output: 10 }))
+            .mockImplementationOnce(() => ({ [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(new Error('anthropic 529')) }) })),
+        },
+      } as never),
+    );
+
+    await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink())).rejects.toThrow('anthropic 529');
+    expect(recordAssistUsage).toHaveBeenCalledTimes(1);
+    expect(firstUsageCall()).toMatchObject({ usage: { inputTokens: 100, outputTokens: 10 } });
+  });
+
+  it('posts nothing when the provider reported no usage at all', async () => {
+    const stream = new AssistStreamService();
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder);
+    svc.setProviderForTest(
+      new AnthropicProvider({
+        messages: {
+          stream: jest.fn().mockReturnValue(asyncIter([{ type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-1', name: 'propose_config_update', input: { patch: { url: 'x' }, rationale: 'r' } } }])),
+        },
+      } as never),
+    );
+
+    const sink = fakeSink();
+    await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', sink);
+
+    expect(sink.events.find((e) => e.type === 'tool-result')).toBeTruthy();
+    expect(recordAssistUsage).not.toHaveBeenCalled();
+  });
+
+  // The meter runs in the request's `finally`, so a throw out of it would
+  // REPLACE the proposal the user is waiting on with a billing error.
+  it('a metering failure never breaks the proposal', async () => {
+    recordAssistUsage.mockRejectedValueOnce(new Error('token-svc exploded'));
+    const stream = new AssistStreamService();
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, passingBudget, recorder);
+    svc.setProviderForTest(new AnthropicProvider({ messages: { stream: jest.fn().mockReturnValue(proposalWithUsage({ url: 'https://x.com' }, { input: 10, output: 1 })) } } as never));
+
+    const sink = fakeSink();
+    await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', sink)).resolves.toBeUndefined();
+    expect(sink.events.find((e) => e.type === 'tool-result')).toBeTruthy();
+    expect(sink.events.find((e) => e.type === 'done')).toBeTruthy();
+  });
+
+  it('does not meter a request blocked at the budget gate — it never reached a provider', async () => {
+    const { BudgetExceededException } = await import('../../budget/exceptions/budgetExceeded.exception.js');
+    const { TokenBudgetBlockerENUM } = await import('@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum');
+    const blocked = {
+      assertCanProceed: jest.fn().mockRejectedValue(
+        new BudgetExceededException({
+          code: 'BUDGET_EXCEEDED',
+          blockedBy: TokenBudgetBlockerENUM.MONTH,
+          remaining: { day: null, week: null, month: '0', year: null },
+          cap: { day: null, week: null, month: '10000', year: null },
+          currency: 'USD',
+          message: 'Budget cap reached',
+        }),
+      ),
+    } as unknown as BudgetGate;
+    const stream = new AssistStreamService();
+    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, blocked, recorder);
+    svc.setProviderForTest(new AnthropicProvider({ messages: { stream: jest.fn() } } as never));
+
+    await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink())).rejects.toBeInstanceOf(BudgetExceededException);
+    expect(recordAssistUsage).not.toHaveBeenCalled();
   });
 });
