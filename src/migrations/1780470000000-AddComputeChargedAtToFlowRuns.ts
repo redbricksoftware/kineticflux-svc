@@ -30,9 +30,7 @@ export class AddComputeChargedAtToFlowRuns1780470000000 implements MigrationInte
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(`ALTER TABLE "flow_runs" ADD COLUMN IF NOT EXISTS "computeChargedAt" timestamptz`);
-    await queryRunner.query(
-      `CREATE INDEX IF NOT EXISTS "idx_flow_runs_compute_uncharged" ON "flow_runs" ("finishedAt") WHERE "computeChargedAt" IS NULL AND "startedAt" IS NOT NULL`,
-    );
+    await queryRunner.query(`CREATE INDEX IF NOT EXISTS "idx_flow_runs_compute_uncharged" ON "flow_runs" ("finishedAt") WHERE "computeChargedAt" IS NULL AND "startedAt" IS NOT NULL`);
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {

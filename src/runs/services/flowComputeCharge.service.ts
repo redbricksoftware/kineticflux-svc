@@ -8,9 +8,21 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { isPermanentTokenSvcError } from '../../token-svc/tokenSvcErrorClass.js';
 
-export type FlowComputeChargeOutcome = 'charged' | 'skipped_not_found' | 'skipped_not_started' | 'skipped_already_charged' | 'skipped_not_terminal' | 'failed';
+/**
+ * The two failure arms are distinct because the sweep batches oldest-first: a
+ * permanently-rejected run sits at the head of every future batch forever, so
+ * breaking the batch on it would starve every run behind it. Only a transient
+ * failure means "token-svc is down, stop trying this tick".
+ */
+export type FlowComputeChargeOutcome = 'charged' | 'skipped_not_found' | 'skipped_not_started' | 'skipped_already_charged' | 'skipped_not_terminal' | 'failed_permanent' | 'failed_transient';
 
-const TERMINAL_STATUSES: ReadonlySet<RunStatusENUM> = new Set([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED]);
+/**
+ * The statuses a run can be charged in. Exported because the catch-up sweep
+ * selects on exactly this set — if the two drifted, the sweep would either keep
+ * re-selecting runs this service refuses to charge or stop finding a whole
+ * status' worth of them.
+ */
+export const TERMINAL_STATUSES: ReadonlySet<RunStatusENUM> = new Set([RunStatusENUM.SUCCEEDED, RunStatusENUM.FAILED, RunStatusENUM.TIMED_OUT, RunStatusENUM.CANCELLED]);
 
 /**
  * Charges a finished flow run's compute time in flux credits.
@@ -101,10 +113,10 @@ export class FlowComputeChargeService {
         // the marker NULL so the run stays visibly uncharged rather than being
         // written off silently, and log loudly enough to be found.
         this.log.error(`flow-compute charge REJECTED by token-svc (permanent — run stays uncharged) ${detail}`);
-      } else {
-        this.log.warn(`flow-compute charge failed (transient — sweep will retry) ${detail}`);
+        return 'failed_permanent';
       }
-      return 'failed';
+      this.log.warn(`flow-compute charge failed (transient — sweep will retry) ${detail}`);
+      return 'failed_transient';
     }
   }
 }

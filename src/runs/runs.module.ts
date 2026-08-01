@@ -1,5 +1,6 @@
 import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
+import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Redis } from 'ioredis';
 import { Flow, FlowDiagnosis, FlowRun, FlowRunVertexResult, FlowVersion, Organization } from '@kineticflux/shared-dto';
@@ -20,6 +21,7 @@ import { RunInspectorController } from './controllers/runInspector.controller.js
 import { RunsController } from './controllers/runs.controller.js';
 import { FlowComputeChargeEventController } from './eventControllers/flowComputeCharge.eventController.js';
 import { runSubscribeRedisProvider } from './redis/runSubscribe.provider.js';
+import { FlowComputeSweepSchedule } from './schedules/flowComputeSweep.schedule.js';
 import { FlowComputeChargeService } from './services/flowComputeCharge.service.js';
 import { RunInspectorService } from './services/runInspector.service.js';
 import { RunTerminalWaiter } from './services/runTerminalWaiter.service.js';
@@ -48,8 +50,10 @@ const READ_ONLY_ENTITIES = [FlowDiagnosis];
     ArtifactsModule,
     BudgetModule,
     // Flow-compute flux-credit billing: FlowComputeChargeService posts the
-    // time-debit to token-svc at run terminal.
+    // time-debit to token-svc at run terminal, and FlowComputeSweepSchedule
+    // re-drives whatever that missed — hence SchedulerRegistry.
     TokenSvcModule,
+    ScheduleModule.forRoot(),
     TypeOrmModule.forFeature([...ENTITIES, ...WRITER_ONLY_ENTITIES]),
     TypeOrmModule.forFeature([...ENTITIES, ...READ_ONLY_ENTITIES], 'read'),
     BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }),
@@ -69,6 +73,7 @@ const READ_ONLY_ENTITIES = [FlowDiagnosis];
     RunInspectorService,
     FlowComputeChargeService,
     FlowComputeChargeEventController,
+    FlowComputeSweepSchedule,
     // Blocking bridge shared by every synchronous route layered over async
     // worker execution: the MCP `tools/call` dispatcher and VertexRunService.
     // Owned here (not by McpServersModule, which imports this module) because

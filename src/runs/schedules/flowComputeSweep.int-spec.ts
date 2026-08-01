@@ -1,0 +1,240 @@
+/**
+ * Integration tests (real Postgres testcontainer) for the flow-compute catch-up
+ * sweep and the migration that makes it possible.
+ *
+ * Two things here cannot be proven by a mock, and both are load-bearing:
+ *
+ *   1. **The migration on a PARTITIONED parent.** `flow_runs` is
+ *      `PARTITION BY RANGE ("enqueuedAt")`. The migration's claim is that
+ *      `ADD COLUMN` and a non-unique partial `CREATE INDEX` recurse into every
+ *      existing partition AND auto-attach to partitions created later (which
+ *      PartitionMaintenanceService does at every boot). If that second half were
+ *      wrong, next month's runs would silently fall off the index and the sweep
+ *      would sequential-scan the whole table. This file runs the REAL migration
+ *      class against a real partitioned table and then attaches a new partition
+ *      to check.
+ *
+ *   2. **The candidate predicate.** Imported as {@link UNCHARGED_TERMINAL_RUNS_SQL}
+ *      rather than paraphrased, so a change to the sweep's WHERE is exercised
+ *      here for real: NULL-vs-NOT-NULL semantics, the `make_interval` grace
+ *      window, enum comparison, ordering, and the LIMIT.
+ *
+ * Harness mirrors runsReconciler.vertexSweep.int-spec.ts (testcontainers
+ * Postgres, hand-rolled minimal schema, per-test cleanup).
+ */
+import { randomUUID } from 'node:crypto';
+import { GenericContainer, StartedTestContainer } from 'testcontainers';
+import { DataSource } from 'typeorm';
+import { AddComputeChargedAtToFlowRuns1780470000000 } from '../../migrations/1780470000000-AddComputeChargedAtToFlowRuns.js';
+import { SWEEP_BATCH_SIZE, SWEEP_GRACE_SECONDS, UNCHARGED_TERMINAL_RUNS_SQL } from './flowComputeSweep.schedule.js';
+
+const uuid = (): string => randomUUID();
+
+const INDEX_NAME = 'idx_flow_runs_compute_uncharged';
+
+/**
+ * `flow_runs` reduced to the columns the sweep touches, but partitioned exactly
+ * as the real table is — the partitioning is the point of this file, so it is
+ * the one structural detail that is NOT simplified away.
+ */
+const CREATE_SCHEMA_SQL = `
+  DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'run_compute_status_enum') THEN
+      CREATE TYPE run_compute_status_enum AS ENUM
+        ('QUEUED','RUNNING','SUCCEEDED','FAILED','TIMED_OUT','CANCELLED');
+    END IF;
+  END $$;
+  CREATE TABLE IF NOT EXISTS "flow_runs" (
+    "flowRunId"      uuid NOT NULL,
+    "organizationId" text NOT NULL,
+    "status"         run_compute_status_enum NOT NULL,
+    "enqueuedAt"     timestamptz NOT NULL,
+    "startedAt"      timestamptz,
+    "finishedAt"     timestamptz,
+    PRIMARY KEY ("flowRunId", "enqueuedAt")
+  ) PARTITION BY RANGE ("enqueuedAt");
+  CREATE TABLE IF NOT EXISTS "flow_runs_2026_08" PARTITION OF "flow_runs"
+    FOR VALUES FROM ('2026-08-01') TO ('2026-09-01');
+  CREATE TABLE IF NOT EXISTS "flow_runs_default" PARTITION OF "flow_runs" DEFAULT;
+`;
+
+interface CandidateRow {
+  flowRunId: string;
+  organizationId: string;
+}
+
+let container: StartedTestContainer;
+let ds: DataSource;
+
+/** Minutes ago, as a timestamp — the grace window is expressed in minutes here. */
+function minutesAgo(n: number): Date {
+  return new Date(Date.now() - n * 60_000);
+}
+
+async function insertRun(row: { status: string; organizationId?: string; startedAt?: Date | null; finishedAt?: Date | null; computeChargedAt?: Date | null; enqueuedAt?: Date }): Promise<string> {
+  const flowRunId = uuid();
+  await ds.query(
+    `INSERT INTO "flow_runs" ("flowRunId","organizationId","status","enqueuedAt","startedAt","finishedAt","computeChargedAt")
+     VALUES ($1,$2,$3::run_compute_status_enum,$4,$5,$6,$7)`,
+    [flowRunId, row.organizationId ?? 'org-a', row.status, row.enqueuedAt ?? new Date('2026-08-15T00:00:00Z'), row.startedAt ?? null, row.finishedAt ?? null, row.computeChargedAt ?? null],
+  );
+  return flowRunId;
+}
+
+/** Runs the real sweep SELECT and returns the run ids it would charge, in order. */
+async function pickCandidates(limit = SWEEP_BATCH_SIZE): Promise<string[]> {
+  const rows: CandidateRow[] = await ds.query(UNCHARGED_TERMINAL_RUNS_SQL, [limit, SWEEP_GRACE_SECONDS]);
+  return rows.map((r) => r.flowRunId);
+}
+
+/** Every relation (parent or partition) carrying the sweep's partial index. */
+async function tablesWithSweepIndex(): Promise<string[]> {
+  const rows: Array<{ tablename: string }> = await ds.query(`SELECT tablename FROM pg_indexes WHERE indexname LIKE $1 ORDER BY tablename`, [`${INDEX_NAME}%`]);
+  return rows.map((r) => r.tablename);
+}
+
+beforeAll(async () => {
+  container = await new GenericContainer('postgres:16-alpine').withExposedPorts(5432).withEnvironment({ POSTGRES_DB: 'kf_test', POSTGRES_USER: 'postgres', POSTGRES_PASSWORD: 'password' }).withStartupTimeout(60_000).start();
+
+  ds = new DataSource({
+    type: 'postgres',
+    host: container.getHost(),
+    port: container.getMappedPort(5432),
+    username: 'postgres',
+    password: 'password',
+    database: 'kf_test',
+    entities: [],
+    logging: false,
+  });
+  await ds.initialize();
+  await ds.query(CREATE_SCHEMA_SQL);
+
+  // The REAL migration, against the REAL partitioned shape.
+  const qr = ds.createQueryRunner();
+  try {
+    await new AddComputeChargedAtToFlowRuns1780470000000().up(qr);
+  } finally {
+    await qr.release();
+  }
+}, 120_000);
+
+afterAll(async () => {
+  if (ds?.isInitialized) await ds.destroy();
+  await container?.stop();
+});
+
+afterEach(async () => {
+  await ds.query(`DELETE FROM "flow_runs"`);
+});
+
+describe('migration 1780470000000 on a partitioned flow_runs', () => {
+  it('adds computeChargedAt to the parent and every existing partition', async () => {
+    const rows: Array<{ table_name: string }> = await ds.query(`SELECT table_name FROM information_schema.columns WHERE column_name = 'computeChargedAt' ORDER BY table_name`);
+    expect(rows.map((r) => r.table_name)).toEqual(expect.arrayContaining(['flow_runs', 'flow_runs_2026_08', 'flow_runs_default']));
+  });
+
+  it('creates the partial index on the parent and recurses into existing partitions', async () => {
+    expect(await tablesWithSweepIndex()).toEqual(expect.arrayContaining(['flow_runs', 'flow_runs_2026_08', 'flow_runs_default']));
+  });
+
+  /**
+   * The claim the migration comment makes and the one that would fail silently:
+   * PartitionMaintenanceService adds next month's partition at boot, long after
+   * this migration ran. If the partitioned index did not propagate, those runs
+   * would fall off the index and the sweep would degrade to a full scan.
+   */
+  it('auto-creates the index on a partition attached AFTER the migration ran', async () => {
+    await ds.query(`CREATE TABLE "flow_runs_2027_01" PARTITION OF "flow_runs" FOR VALUES FROM ('2027-01-01') TO ('2027-02-01')`);
+    try {
+      expect(await tablesWithSweepIndex()).toContain('flow_runs_2027_01');
+    } finally {
+      await ds.query(`DROP TABLE "flow_runs_2027_01"`);
+    }
+  });
+
+  it('is reversible: down() drops the index and the column, and up() restores them', async () => {
+    const migration = new AddComputeChargedAtToFlowRuns1780470000000();
+    const qr = ds.createQueryRunner();
+    try {
+      await migration.down(qr);
+      expect(await tablesWithSweepIndex()).toEqual([]);
+      const cols: unknown[] = await ds.query(`SELECT 1 FROM information_schema.columns WHERE table_name = 'flow_runs' AND column_name = 'computeChargedAt'`);
+      expect(cols).toHaveLength(0);
+
+      await migration.up(qr);
+      expect(await tablesWithSweepIndex()).toContain('flow_runs');
+    } finally {
+      await qr.release();
+    }
+  });
+});
+
+describe('UNCHARGED_TERMINAL_RUNS_SQL against real Postgres', () => {
+  it('picks a started, finished, terminal, unmarked run past the grace window', async () => {
+    const id = await insertRun({ status: 'SUCCEEDED', startedAt: minutesAgo(20), finishedAt: minutesAgo(10) });
+    expect(await pickCandidates()).toEqual([id]);
+  });
+
+  it.each(['SUCCEEDED', 'FAILED', 'TIMED_OUT', 'CANCELLED'])('picks a %s run — every terminal status is billable compute', async (status) => {
+    const id = await insertRun({ status, startedAt: minutesAgo(20), finishedAt: minutesAgo(10) });
+    expect(await pickCandidates()).toEqual([id]);
+  });
+
+  it.each(['QUEUED', 'RUNNING'])('ignores a %s run', async (status) => {
+    await insertRun({ status, startedAt: minutesAgo(20), finishedAt: minutesAgo(10) });
+    expect(await pickCandidates()).toEqual([]);
+  });
+
+  it('ignores a run that never started — queued-then-cancelled is free by ruling', async () => {
+    await insertRun({ status: 'CANCELLED', startedAt: null, finishedAt: minutesAgo(10) });
+    expect(await pickCandidates()).toEqual([]);
+  });
+
+  it('ignores an already-marked run — this is what stops the sweep re-posting forever', async () => {
+    await insertRun({ status: 'SUCCEEDED', startedAt: minutesAgo(20), finishedAt: minutesAgo(10), computeChargedAt: new Date() });
+    expect(await pickCandidates()).toEqual([]);
+  });
+
+  it('leaves a freshly-finished run to the terminal listener until the grace window elapses', async () => {
+    const id = await insertRun({ status: 'SUCCEEDED', startedAt: minutesAgo(5), finishedAt: minutesAgo(1) });
+    expect(await pickCandidates()).toEqual([]);
+
+    await ds.query(`UPDATE "flow_runs" SET "finishedAt" = $2 WHERE "flowRunId" = $1`, [id, minutesAgo(10)]);
+    expect(await pickCandidates()).toEqual([id]);
+  });
+
+  it('returns oldest-finished first so a backlog drains in order', async () => {
+    const newest = await insertRun({ status: 'SUCCEEDED', startedAt: minutesAgo(30), finishedAt: minutesAgo(5) });
+    const oldest = await insertRun({ status: 'FAILED', startedAt: minutesAgo(90), finishedAt: minutesAgo(60) });
+    const middle = await insertRun({ status: 'SUCCEEDED', startedAt: minutesAgo(60), finishedAt: minutesAgo(30) });
+
+    expect(await pickCandidates()).toEqual([oldest, middle, newest]);
+  });
+
+  it('caps the batch and resumes from where it stopped on the next pass', async () => {
+    const ids: string[] = [];
+    for (let i = 5; i >= 1; i--) ids.push(await insertRun({ status: 'SUCCEEDED', startedAt: minutesAgo(i * 20), finishedAt: minutesAgo(i * 10) }));
+    const oldestFirst = [...ids].reverse();
+
+    const firstPass = await pickCandidates(2);
+    expect(firstPass).toEqual(oldestFirst.slice(0, 2));
+
+    // Stamping the marker is what removes a row from the candidate set.
+    await ds.query(`UPDATE "flow_runs" SET "computeChargedAt" = NOW() WHERE "flowRunId" = ANY($1)`, [firstPass]);
+    expect(await pickCandidates(2)).toEqual(oldestFirst.slice(2, 4));
+  });
+
+  it('sweeps every organization in one pass — it is a system job with no request org', async () => {
+    const a = await insertRun({ status: 'SUCCEEDED', organizationId: 'org-a', startedAt: minutesAgo(40), finishedAt: minutesAgo(30) });
+    const b = await insertRun({ status: 'FAILED', organizationId: 'org-b', startedAt: minutesAgo(30), finishedAt: minutesAgo(20) });
+
+    expect(await pickCandidates()).toEqual([a, b]);
+  });
+
+  it('finds runs in the default partition and a dated one alike', async () => {
+    const dated = await insertRun({ status: 'SUCCEEDED', enqueuedAt: new Date('2026-08-15T00:00:00Z'), startedAt: minutesAgo(40), finishedAt: minutesAgo(30) });
+    const defaulted = await insertRun({ status: 'SUCCEEDED', enqueuedAt: new Date('2030-01-01T00:00:00Z'), startedAt: minutesAgo(30), finishedAt: minutesAgo(20) });
+
+    expect(await pickCandidates()).toEqual([dated, defaulted]);
+  });
+});

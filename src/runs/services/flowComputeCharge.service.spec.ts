@@ -22,13 +22,13 @@ function harness(run: Partial<FlowRun> | null) {
   const recordFlowComputeAdmin = jest.fn().mockResolvedValue({ id: 'fc-1', creditsChargedMicro: '3000000', replayed: false });
   const sendMessage = jest.fn().mockResolvedValue(undefined);
 
-  const svc = new FlowComputeChargeService(
-    { update } as unknown as Repository<FlowRun>,
-    { findOne } as unknown as Repository<FlowRun>,
-    { recordFlowComputeAdmin } as unknown as TokenSvcClientService,
-    { sendMessage } as unknown as KFEventEmitterV2,
-  );
+  const svc = new FlowComputeChargeService({ update } as unknown as Repository<FlowRun>, { findOne } as unknown as Repository<FlowRun>, { recordFlowComputeAdmin } as unknown as TokenSvcClientService, { sendMessage } as unknown as KFEventEmitterV2);
   return { svc, findOne, update, recordFlowComputeAdmin, sendMessage };
+}
+
+/** First argument of a mock's first call, typed at the call site. */
+function firstArg<T>(mock: jest.Mock): T {
+  return (mock.mock.calls[0] as [T])[0];
 }
 
 describe('FlowComputeChargeService.chargeForRun', () => {
@@ -48,7 +48,7 @@ describe('FlowComputeChargeService.chargeForRun', () => {
         idempotencyKey: RUN_ID,
       }),
     );
-    expect(h.update).toHaveBeenCalledWith({ flowRunId: RUN_ID, organizationId: ORG_ID }, expect.objectContaining({ computeChargedAt: expect.any(Date) }));
+    expect(h.update).toHaveBeenCalledWith({ flowRunId: RUN_ID, organizationId: ORG_ID }, expect.objectContaining({ computeChargedAt: expect.any(Date) as Date }));
     expect(h.sendMessage).toHaveBeenCalledWith('run.compute_charged', expect.objectContaining({ flowRunId: RUN_ID, organizationId: ORG_ID, creditsChargedMicro: '3000000' }));
   });
 
@@ -66,7 +66,7 @@ describe('FlowComputeChargeService.chargeForRun', () => {
   it('never loads flowSnapshot — the explicit select keeps the graph blob off this hot path', async () => {
     const h = harness(makeRun());
     await h.svc.chargeForRun(RUN_ID, ORG_ID);
-    const select = (h.findOne.mock.calls[0][0] as { select: Record<string, boolean> }).select;
+    const { select } = firstArg<{ select: Record<string, boolean> }>(h.findOne);
     expect(select).toEqual({ flowRunId: true, organizationId: true, status: true, startedAt: true, finishedAt: true, computeChargedAt: true });
   });
 
@@ -104,7 +104,7 @@ describe('FlowComputeChargeService.chargeForRun', () => {
   it('falls back to now() for a terminal run with a null finishedAt, and never posts a negative duration', async () => {
     const h = harness(makeRun({ finishedAt: null, startedAt: new Date(Date.now() - 60_000) }));
     await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('charged');
-    const body = h.recordFlowComputeAdmin.mock.calls[0][0] as { durationMs: string };
+    const body = firstArg<{ durationMs: string }>(h.recordFlowComputeAdmin);
     expect(Number(body.durationMs)).toBeGreaterThanOrEqual(60_000);
     expect(body.durationMs).not.toMatch(/-/);
   });
@@ -112,7 +112,7 @@ describe('FlowComputeChargeService.chargeForRun', () => {
   it('clamps a clock-skewed finishedAt < startedAt to zero rather than posting a negative duration', async () => {
     const h = harness(makeRun({ startedAt: FINISHED, finishedAt: STARTED }));
     await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('charged');
-    expect(h.recordFlowComputeAdmin.mock.calls[0][0]).toMatchObject({ durationMs: '0' });
+    expect(firstArg(h.recordFlowComputeAdmin)).toMatchObject({ durationMs: '0' });
   });
 
   it('reports replayed charges as charged and still stamps the marker (the crash-between-POST-and-stamp heal)', async () => {
@@ -128,6 +128,11 @@ describe('FlowComputeChargeService.chargeForRun', () => {
    * would burn a sweep slot every 5 minutes for a POST that can never succeed —
    * so it must NOT stamp the marker (the run stays visibly uncharged) and must
    * log loudly enough to be found.
+   *
+   * It reports `failed_permanent` rather than a bare `failed` so the sweep can
+   * step over it: batches are ordered oldest-first, so a poison run treated as
+   * "token-svc is down" would sit at the head of every future batch and starve
+   * every run behind it.
    */
   it('leaves the run uncharged and logs at ERROR on a permanent 4xx', async () => {
     const h = harness(makeRun());
@@ -136,7 +141,7 @@ describe('FlowComputeChargeService.chargeForRun', () => {
     const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
 
     try {
-      await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('failed');
+      await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('failed_permanent');
       expect(h.update).not.toHaveBeenCalled();
       expect(h.sendMessage).not.toHaveBeenCalled();
       expect(errorSpy).toHaveBeenCalled();
@@ -154,7 +159,7 @@ describe('FlowComputeChargeService.chargeForRun', () => {
     const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
 
     try {
-      await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('failed');
+      await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('failed_transient');
       expect(h.update).not.toHaveBeenCalled();
       expect(warnSpy).toHaveBeenCalled();
       expect(errorSpy).not.toHaveBeenCalled();
@@ -167,7 +172,7 @@ describe('FlowComputeChargeService.chargeForRun', () => {
   it('never throws out of chargeForRun — callers are fire-and-forget', async () => {
     const h = harness(makeRun());
     h.recordFlowComputeAdmin.mockRejectedValue(new Error('socket hang up'));
-    await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('failed');
+    await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('failed_transient');
   });
 
   /**
@@ -178,6 +183,6 @@ describe('FlowComputeChargeService.chargeForRun', () => {
   it('reports failed rather than throwing when the run lookup itself errors', async () => {
     const h = harness(makeRun());
     h.findOne.mockRejectedValue(new Error('read replica unavailable'));
-    await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('failed');
+    await expect(h.svc.chargeForRun(RUN_ID, ORG_ID)).resolves.toBe('failed_transient');
   });
 });

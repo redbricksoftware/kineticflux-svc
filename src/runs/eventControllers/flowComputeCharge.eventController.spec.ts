@@ -61,7 +61,7 @@ describe('FlowComputeChargeEventController', () => {
     const { controller, chargeForRun } = harness();
     const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     try {
-      controller.onRunCompleted(payload as never);
+      controller.onRunCompleted(payload);
       await flush();
       expect(chargeForRun).not.toHaveBeenCalled();
       expect(warnSpy).toHaveBeenCalled();
