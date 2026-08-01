@@ -64,6 +64,21 @@ const KF_TIER_LLM_FLOW_DATA = {
   viewport: { x: 0, y: 0, zoom: 1 },
 };
 
+/**
+ * A flow carrying BOTH a schedule trigger and a FlowInputTrigger. Only one of
+ * them fires per run, but the executor runs EVERY in-degree-0 vertex — so an
+ * unseeded FlowInputTrigger still executes on a schedule-initiated run.
+ */
+const DUAL_TRIGGER_FLOW_DATA = {
+  nodes: [
+    { id: VERTEX_ID, type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'generic.schedule_trigger' } },
+    { id: 'vertex-flow-input', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'generic.flow_input_trigger' } },
+    { id: 'n1', type: 'echo', position: { x: 0, y: 0 }, data: {} },
+  ],
+  edges: [],
+  viewport: { x: 0, y: 0, zoom: 1 },
+};
+
 /** Zero-node published graph — bug 1c root cause (PUBLISHED_GRAPH_EMPTY). */
 const EMPTY_FLOW_DATA = {
   nodes: [],
@@ -269,10 +284,13 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
     expect(budgetGateMock.assertCanProceed).not.toHaveBeenCalled();
   });
 
-  it('returns INTERFACE_REQUIRES_INPUTS when the callable interface has a required input a scheduled run cannot supply', async () => {
-    // A scheduled run carries no caller inputs, so a callable flow whose typed
-    // interface declares a required (no-default) input can never satisfy it.
+  it('returns INTERFACE_REQUIRES_INPUTS when a co-resident FlowInputTrigger declares a required input a scheduled run cannot supply', async () => {
+    // Dual-trigger flow. The schedule fire seeds ONLY its own vertex, and the
+    // executor runs every in-degree-0 vertex — so the unseeded FlowInputTrigger
+    // executes and throws on the missing required field. Skipping the fire beats
+    // minting a run that is guaranteed to fail on every tick.
     const version = buildVersion({
+      data: DUAL_TRIGGER_FLOW_DATA,
       flowInterface: {
         callable: true,
         inputs: [{ name: 'customerId', type: FlowIoTypeENUM.STRING, required: true }],
@@ -288,8 +306,30 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
     expect(budgetGateMock.assertCanProceed).not.toHaveBeenCalled();
   });
 
-  it('fires when the callable interface has only optional inputs (defaults satisfy it)', async () => {
+  it('fires despite a required declared input when the published graph carries NO FlowInputTrigger vertex', async () => {
+    // A stamped `callable` interface whose graph has no FlowInputTrigger node
+    // (legacy/pruned row) has no consumer for the declared fields — nothing gets
+    // seeded and nothing throws, so skipping the fire would be a false positive
+    // that silently disables the schedule.
     const version = buildVersion({
+      data: PLAIN_FLOW_DATA,
+      flowInterface: {
+        callable: true,
+        inputs: [{ name: 'customerId', type: FlowIoTypeENUM.STRING, required: true }],
+        outputs: [],
+        signatureHash: 'hash',
+      },
+    } as unknown as Partial<FlowVersion>);
+    const em = buildEmMock({ org: buildOrg(), flow: buildFlow(), version });
+
+    const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
+
+    expect(result.fire).toBe(true);
+  });
+
+  it('fires when a co-resident FlowInputTrigger declares only optional inputs (defaults satisfy it)', async () => {
+    const version = buildVersion({
+      data: DUAL_TRIGGER_FLOW_DATA,
       flowInterface: {
         callable: true,
         inputs: [{ name: 'note', type: FlowIoTypeENUM.STRING, required: false }],

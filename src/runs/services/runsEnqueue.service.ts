@@ -1009,7 +1009,20 @@ export class RunsEnqueueService {
 
     // If the flow declares a typed I/O contract, verify that a schedule-triggered
     // run (which carries no caller-supplied inputs) can satisfy it with defaults only.
-    if (version.flowInterface?.callable) {
+    //
+    // Scoped to graphs that ACTUALLY carry the FlowInputTrigger vertex: the declared
+    // contract only has a consumer if that vertex is published. A stamped `callable`
+    // interface over a graph with no trigger node (the same legacy/pruned case
+    // `enqueue` carves out) seeds nothing and fails nothing, so skipping the fire
+    // there silently disables the schedule for no reason.
+    //
+    // Deliberately NOT dropped for the dual-trigger case, unlike `enqueue`'s
+    // firing-trigger gate: a schedule fire seeds only its own vertex, but the
+    // executor runs EVERY in-degree-0 vertex, so a co-resident FlowInputTrigger
+    // executes unseeded and throws on its required fields. Skipping is cheaper and
+    // far more legible than minting a run guaranteed to fail on every tick.
+    const scheduledFlowInputTriggerVertexId = findFlowInputTriggerVertexId(version.data);
+    if (scheduledFlowInputTriggerVertexId && version.flowInterface?.callable) {
       // Same derivability predicate the MCP eligibility/toolset paths use, so a
       // flow that went dark because its stamped interface no longer derives
       // reports the one reason everywhere (FLOWIO-TYPES-FU b/f).
