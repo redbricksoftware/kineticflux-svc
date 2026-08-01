@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, Logger } from '@nestjs/common';
 import { AssistProviderENUM } from '@kineticflux/shared-dto';
 import type { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { AssistUsageRecorder, buildAssistUsageBody, type AssistUsageInput } from './assistUsageRecorder.service.js';
@@ -118,5 +118,25 @@ describe('AssistUsageRecorder.recordAssistUsage', () => {
   it('a non-throwing client yields posted — the failure tests are not vacuous', async () => {
     const recorder = new AssistUsageRecorder(fakeTokenSvc(jest.fn().mockResolvedValue({})));
     await expect(recorder.recordAssistUsage(input({ source: 'org' }))).resolves.toBe('posted');
+  });
+
+  // `assist_messages` has no column to stamp a failed post on (blocks, the four
+  // token counters, costUsd, modelId — that is the whole row), and adding one is
+  // a migration this work does not take. So the WARN is the record, and it has
+  // to carry everything a manual replay needs. Asserting its contents is not
+  // log-text pedantry: drop a field and a lost charge becomes unrecoverable.
+  it('logs every field a manual replay needs when the post fails', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    try {
+      const recorder = new AssistUsageRecorder(fakeTokenSvc(jest.fn().mockRejectedValue(new Error('ECONNREFUSED'))));
+      await recorder.recordAssistUsage(input({ idempotencyKey: MESSAGE_ID }));
+
+      const line = String((warn.mock.calls as unknown as unknown[][])[0][0]);
+      for (const fragment of [ORG_ID, 'assist_turn', MESSAGE_ID, 'source=platform', 'llm=anthropic', 'model=claude-sonnet-4-6', 'in=1200', 'out=340', 'cacheWrite=88', 'cacheRead=9000', '2026-08-01T12:00:00.000Z']) {
+        expect(line).toContain(fragment);
+      }
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

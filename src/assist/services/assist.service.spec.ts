@@ -29,6 +29,8 @@ import type { RunsCancelService } from '../../runs/services/runsCancel.service.j
 import type { RunInspectorService } from '../../runs/services/runInspector.service.js';
 import type { AssistUndoService } from './assist-undo.service.js';
 import type { AssistCompactionService } from './assist-compaction.service.js';
+import type { AssistUsageRecorder } from './assistUsageRecorder.service.js';
+import type { CreditHoldHeartbeat } from '../../budget/services/creditHoldHeartbeat.service.js';
 import type { OrgConversationTitleService } from './org-conversation-title.service.js';
 import { AnthropicProvider } from '../llm/anthropic.provider.js';
 import type { LlmProvider } from '../llm/types.js';
@@ -197,7 +199,7 @@ type ConnectorRegistryServiceP = P[16];
 // Constructs a fully-stubbed AssistService (all 26 deps null) for tests that only
 // exercise buildClient / resolveOrThrow with a per-test injected config.
 function newStubSvc(): SvcWithSpies {
-  const nulls = Array.from({ length: 28 }, () => null) as unknown as ConstructorParameters<typeof AssistService>;
+  const nulls = Array.from({ length: 30 }, () => null) as unknown as ConstructorParameters<typeof AssistService>;
   return new AssistService(...nulls) as unknown as SvcWithSpies;
 }
 
@@ -225,6 +227,53 @@ function fakeAssistCompaction(): AssistCompactionService {
 // instance so tests can assert invocation.
 function fakeOrgTitleService(): OrgConversationTitleService {
   return { generateAndPersist: jest.fn().mockResolvedValue(undefined) } as unknown as OrgConversationTitleService;
+}
+
+// Default no-op metering stub. The turn always posts its spend to token-svc on a
+// completed turn, so every construction needs one; the metering describe block
+// below builds its own spy-able instances to assert the POST body.
+function fakeUsageRecorder(recordAssistUsage: jest.Mock = jest.fn().mockResolvedValue('posted')): AssistUsageRecorder {
+  return { recordAssistUsage } as unknown as AssistUsageRecorder;
+}
+
+/**
+ * Default credit-heartbeat stub. Records which holds were started and how many
+ * times a handle was stopped — the turn MUST stop its handle on every terminal
+ * path, or the interval keeps extending a hold for work that already finished.
+ *
+ * Plain counters rather than jest.Mocks: reading `heartbeat.start` off a
+ * class-typed object trips @typescript-eslint/unbound-method.
+ */
+interface FakeHeartbeat {
+  started: Array<{ orgId: string; reservationId: string }>;
+  stopped: number;
+  asService: CreditHoldHeartbeat;
+}
+
+function fakeCreditHeartbeat(alive = true): FakeHeartbeat {
+  const hb: FakeHeartbeat = {
+    started: [],
+    stopped: 0,
+    asService: null as unknown as CreditHoldHeartbeat,
+  };
+  hb.asService = {
+    start: (orgId: string, reservationId: string) => {
+      hb.started.push({ orgId, reservationId });
+      return {
+        reservationId,
+        isAlive: () => alive,
+        stop: () => {
+          hb.stopped += 1;
+        },
+      };
+    },
+  } as unknown as CreditHoldHeartbeat;
+  return hb;
+}
+
+/** First argument of a mock's first call, typed — `mock.calls[0][0]` is `any`. */
+function firstCallArg(mock: jest.Mock): Record<string, unknown> {
+  return (mock.mock.calls as unknown as unknown[][])[0][0] as Record<string, unknown>;
 }
 
 function makeCache(): PricingCacheService {
@@ -477,6 +526,8 @@ describe('AssistService — greet/load/reset', () => {
       fakeAssistCompaction(),
       nullOrgConfigRead,
       fakeOrgTitleService(),
+      fakeUsageRecorder(),
+      fakeCreditHeartbeat().asService,
     );
   });
 
@@ -549,6 +600,8 @@ describe('AssistService — greet/load/reset', () => {
         fakeAssistCompaction(),
         nullOrgConfigRead,
         fakeOrgTitleService(),
+        fakeUsageRecorder(),
+        fakeCreditHeartbeat().asService,
       );
 
       // First greet creates the conversation.
@@ -614,6 +667,8 @@ describe('AssistService — greet/load/reset', () => {
         fakeAssistCompaction(),
         nullOrgConfigRead,
         fakeOrgTitleService(),
+        fakeUsageRecorder(),
+        fakeCreditHeartbeat().asService,
       );
       await expect(svcWithReject.loadConversation('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
     });
@@ -651,6 +706,8 @@ describe('AssistService — greet/load/reset', () => {
         fakeAssistCompaction(),
         nullOrgConfigRead,
         fakeOrgTitleService(),
+        fakeUsageRecorder(),
+        fakeCreditHeartbeat().asService,
       );
       await expect(svcWithReject.loadConversation('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
       expect(localRepos.conversations).toHaveLength(0);
@@ -696,6 +753,8 @@ describe('AssistService — greet/load/reset', () => {
         fakeAssistCompaction(),
         nullOrgConfigRead,
         fakeOrgTitleService(),
+        fakeUsageRecorder(),
+        fakeCreditHeartbeat().asService,
       );
       await expect(svcWithReject.reset('org-a', 'flow-belongs-to-org-b', 'user-1')).rejects.toThrow(NotFoundException);
     });
@@ -733,6 +792,8 @@ describe('AssistService — greet/load/reset', () => {
         fakeAssistCompaction(),
         nullOrgConfigRead,
         fakeOrgTitleService(),
+        fakeUsageRecorder(),
+        fakeCreditHeartbeat().asService,
       );
       await expect(svcWithReject.reset('org-a', 'flow-x', 'user-1')).rejects.toThrow(NotFoundException);
       expect(localRepos.conversations).toHaveLength(0);
@@ -859,6 +920,8 @@ describe('AssistService — sendUserMessage', () => {
       assistCompactionMock,
       nullOrgConfigRead,
       fakeOrgTitleService(),
+      fakeUsageRecorder(),
+      fakeCreditHeartbeat().asService,
     );
     // Stub buildClient so tests control the Anthropic SDK mock without network.
     spyBuildClient(svc, anthropicMock);
@@ -1040,6 +1103,8 @@ describe('AssistService — sendUserMessage', () => {
       fakeAssistCompaction(),
       nullOrgConfigRead,
       fakeOrgTitleService(),
+      fakeUsageRecorder(),
+      fakeCreditHeartbeat().asService,
     );
     spyBuildClient(svc2, anthropicMock);
     const sink = fakeSink();
@@ -1113,6 +1178,8 @@ describe('AssistService — sendUserMessage', () => {
       fakeAssistCompaction(),
       nullOrgConfigRead,
       fakeOrgTitleService(),
+      fakeUsageRecorder(),
+      fakeCreditHeartbeat().asService,
     );
     spyBuildClient(svc2, anthropicMock);
     const sink = fakeSink();
@@ -1157,12 +1224,16 @@ describe('AssistService — sendUserMessage', () => {
       ]);
     }
     function textOnlyStream(text: string) {
-      return asyncIterable([{ type: 'content_block_delta', delta: { type: 'text_delta', text } }, { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 3 } }]);
+      return asyncIterable([
+        { type: 'content_block_delta', delta: { type: 'text_delta', text } },
+        { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 3 } },
+      ]);
     }
     function buildSvc2(updateData: jest.Mock) {
       const components = { listManifests: () => [{ componentId: 'http.request', displayName: 'HTTP', inputs: [{ name: 'url', type: InputTypeENUM.STRING }], outputs: [] }] };
       const flowsService = {
-        getById: (_orgId: string, flowId: string) => Promise.resolve({ id: flowId, data: { nodes: [{ id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'http.request' } }], edges: [] }, basedOnTemplateId: null }),
+        getById: (_orgId: string, flowId: string) =>
+          Promise.resolve({ id: flowId, data: { nodes: [{ id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', type: 'component', position: { x: 0, y: 0 }, data: { componentId: 'http.request' } }], edges: [] }, basedOnTemplateId: null }),
         updateData,
         publish: jest.fn().mockResolvedValue({ publishedVersionId: 'v1', publishedVersionNumber: 1, publishedAt: new Date() }),
       };
@@ -1179,7 +1250,7 @@ describe('AssistService — sendUserMessage', () => {
         flowsService,
         fakeTemplatesService(),
         {} as unknown as SecretRefsServiceP,
-        components as unknown as ComponentsServiceP,
+        components,
         {} as unknown as ComponentAIMetadataServiceP,
         {} as unknown as ConnectorInstanceServiceP,
         defaultOkUserResolver,
@@ -1195,6 +1266,8 @@ describe('AssistService — sendUserMessage', () => {
         fakeAssistCompaction(),
         nullOrgConfigRead,
         fakeOrgTitleService(),
+        fakeUsageRecorder(),
+        fakeCreditHeartbeat().asService,
       );
     }
 
@@ -1204,11 +1277,7 @@ describe('AssistService — sendUserMessage', () => {
       const svc2 = buildSvc2(updateData);
       const anthropicBypass = {
         messages: {
-          stream: jest
-            .fn()
-            .mockReturnValueOnce(setFieldValueStream('tu-q4-1'))
-            .mockReturnValueOnce(textOnlyStream('Done.'))
-            .mockReturnValueOnce(textOnlyStream('Fixed and saved.')),
+          stream: jest.fn().mockReturnValueOnce(setFieldValueStream('tu-q4-1')).mockReturnValueOnce(textOnlyStream('Done.')).mockReturnValueOnce(textOnlyStream('Fixed and saved.')),
         },
       };
       spyBuildClient(svc2, anthropicBypass);
@@ -1274,11 +1343,7 @@ describe('AssistService — sendUserMessage', () => {
       const svc2 = buildSvc2(updateData);
       const anthropicBypass = {
         messages: {
-          stream: jest
-            .fn()
-            .mockReturnValueOnce(setFieldValueStream('tu-q4-3'))
-            .mockReturnValueOnce(textOnlyStream('Done.'))
-            .mockReturnValueOnce(textOnlyStream('Still done.')),
+          stream: jest.fn().mockReturnValueOnce(setFieldValueStream('tu-q4-3')).mockReturnValueOnce(textOnlyStream('Done.')).mockReturnValueOnce(textOnlyStream('Still done.')),
         },
       };
       spyBuildClient(svc2, anthropicBypass);
@@ -1360,6 +1425,8 @@ describe('AssistService — sendUserMessage', () => {
       fakeAssistCompaction(),
       nullOrgConfigRead,
       fakeOrgTitleService(),
+      fakeUsageRecorder(),
+      fakeCreditHeartbeat().asService,
     );
     spyBuildClient(svc2, anthropicMock);
 
@@ -1426,6 +1493,8 @@ describe('AssistService — sendUserMessage', () => {
       fakeAssistCompaction(),
       nullOrgConfigRead,
       fakeOrgTitleService(),
+      fakeUsageRecorder(),
+      fakeCreditHeartbeat().asService,
     );
     spyBuildClient(svc2, anthropicMock);
     const sink = fakeSink();
@@ -1959,6 +2028,8 @@ describe('AssistService — sendUserMessage', () => {
         assistCompactionMock,
         nullOrgConfigRead,
         fakeOrgTitleService(),
+        fakeUsageRecorder(),
+        fakeCreditHeartbeat().asService,
       );
       spyBuildClient(s, anthropicMock);
       return s;
@@ -2272,6 +2343,8 @@ describe('AssistService — outputSchema dispatch validation', () => {
       fakeAssistCompaction(),
       nullOrgConfigRead,
       fakeOrgTitleService(),
+      fakeUsageRecorder(),
+      fakeCreditHeartbeat().asService,
     );
 
     const anthropicMock2 = {
@@ -2397,6 +2470,8 @@ describe('AssistService — tool-result redaction (P0.1 Phase 2)', () => {
       fakeAssistCompaction(),
       nullOrgConfigRead,
       fakeOrgTitleService(),
+      fakeUsageRecorder(),
+      fakeCreditHeartbeat().asService,
     );
 
     const anthropicMockResult = {
@@ -2548,6 +2623,8 @@ describe('AssistService — get_credential_schema redaction exemption (Round-4 T
       fakeAssistCompaction(),
       nullOrgConfigRead,
       fakeOrgTitleService(),
+      fakeUsageRecorder(),
+      fakeCreditHeartbeat().asService,
     );
 
     const anthropicMockSchema = {
@@ -2629,6 +2706,8 @@ describe('AssistService — get_credential_schema redaction exemption (Round-4 T
       fakeAssistCompaction(),
       nullOrgConfigRead,
       fakeOrgTitleService(),
+      fakeUsageRecorder(),
+      fakeCreditHeartbeat().asService,
     );
 
     const anthropicMockControl = {
@@ -2738,6 +2817,8 @@ describe('AssistService — config resolver gates', () => {
       fakeAssistCompaction(),
       nullOrgConfigRead,
       fakeOrgTitleService(),
+      fakeUsageRecorder(),
+      fakeCreditHeartbeat().asService,
     );
   });
 
@@ -2813,11 +2894,35 @@ describe('AssistService — sendUserMessage budget gate', () => {
     ]);
   }
 
-  function buildSvc(budgetGateMock: { reserve: jest.Mock; release?: jest.Mock }) {
+  /**
+   * The hold lifecycle now belongs to PLATFORM-funded turns ONLY — a BYO turn
+   * (source 'org' or 'user') pays its own provider and takes no holds at all —
+   * so this block's default resolver is a platform-funded one. That keeps every
+   * pre-existing assertion in this describe (block UX, warning, fail-open,
+   * once-per-turn, release-on-every-terminal-path) pinning the same behaviour it
+   * always did, on the arm that behaviour now lives on. The BYO arms are
+   * asserted explicitly by the (T4-*) tests below.
+   */
+  interface BudgetGateMock {
+    reserve: jest.Mock;
+    release?: jest.Mock;
+    reserveCreditsForPlatformCost?: jest.Mock;
+    releaseCredits?: jest.Mock;
+    assertCreditsAvailable?: jest.Mock;
+  }
+
+  function platformResolver(modelId = 'claude-opus-4-7'): AssistUserConfigService {
+    return fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId, apiKey: 'sk-plat-test', baseUrl: null, source: 'platform' });
+  }
+
+  function buildSvc(budgetGateMock: BudgetGateMock, opts?: { resolver?: AssistUserConfigService; recorder?: AssistUsageRecorder; heartbeat?: CreditHoldHeartbeat }) {
     repos = fakeRepoFactory();
     events.length = 0;
     anthropicMock.messages.stream = jest.fn() as jest.Mock<unknown, [{ messages: unknown[]; model?: string }]>;
     budgetGateMock.release ??= jest.fn().mockResolvedValue(undefined);
+    budgetGateMock.reserveCreditsForPlatformCost ??= jest.fn().mockResolvedValue({ reservationId: 'cr-1', refusedBy: null });
+    budgetGateMock.releaseCredits ??= jest.fn().mockResolvedValue(undefined);
+    budgetGateMock.assertCreditsAvailable ??= jest.fn().mockResolvedValue(undefined);
 
     const msg = repos.msg as unknown as {
       update: (where: { id: string }, partial: Record<string, unknown>) => Promise<unknown>;
@@ -2844,7 +2949,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
       {} as unknown as ComponentsServiceP,
       {} as unknown as ComponentAIMetadataServiceP,
       {} as unknown as ConnectorInstanceServiceP,
-      defaultOkUserResolver,
+      opts?.resolver ?? platformResolver(),
       {} as unknown as ConnectorRegistryServiceP,
       budgetGateMock as unknown as BudgetGate,
       fakeUserService(AUTHORIZED_ASSIST_PERMS), // authorized assist user (see AUTHORIZED_ASSIST_PERMS) — request_user_input requires FLOW_EDIT
@@ -2857,6 +2962,8 @@ describe('AssistService — sendUserMessage budget gate', () => {
       fakeAssistCompaction(),
       nullOrgConfigRead,
       fakeOrgTitleService(),
+      opts?.recorder ?? fakeUsageRecorder(),
+      opts?.heartbeat ?? fakeCreditHeartbeat().asService,
     );
     spyBuildClient(svc, anthropicMock);
     return svc;
@@ -3074,37 +3181,342 @@ describe('AssistService — sendUserMessage budget gate', () => {
     expect(release).toHaveBeenCalledWith('org-1', 'r-throw');
   });
 
-  // T4 — budget bypass for user-funded (BYO-key) turns
-  it('(T4-a) source:user turn does NOT call budgetGate.reserve — bypasses org budget cap', async () => {
+  // T4 — a BYO turn takes NO holds at all. `source` says which key paid the
+  // provider, and the two BYO values ('user' and 'org') are identical in that
+  // respect: the org's own key was charged directly, so there is no platform
+  // spend to gate and token-svc waives credits for it. Holding budget or credits
+  // against a turn that will never be charged only refuses work the org is
+  // already paying for out-of-band.
+  it.each([
+    ['user', 'sk-usr-test'],
+    ['org', 'sk-org-test'],
+  ] as const)('(T4) source:%s (BYO) takes ZERO holds — no cents reserve, no credit reserve', async (source, apiKey) => {
     const reserve = jest.fn().mockResolvedValue({ reservationId: 'r-should-not-happen', warningTriggered: false });
     const release = jest.fn().mockResolvedValue(undefined);
-    const budgetGate = { reserve, release };
-    const svc = buildSvc(budgetGate);
-    // Override the user resolver to return source:'user'
-    svc.setAssistUserConfigForTest(fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-usr-test', baseUrl: null, source: 'user' }));
+    const reserveCreditsForPlatformCost = jest.fn().mockResolvedValue({ reservationId: 'cr-should-not-happen', refusedBy: null });
+    const releaseCredits = jest.fn().mockResolvedValue(undefined);
+    const budgetGate = { reserve, release, reserveCreditsForPlatformCost, releaseCredits };
+    const svc = buildSvc(budgetGate, { resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey, baseUrl: null, source }) });
     anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
     const sink = fakeSink();
-    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'user funded hi' }, sink);
-    // Turn completed normally
+
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'byo funded hi' }, sink);
+
     expect(sink.events.at(-1)?.type).toBe('done');
-    // reserve was NOT called for a user-funded turn
     expect(reserve).not.toHaveBeenCalled();
-    // release is called from the finally block with null (no-op) — nothing was actually reserved
+    expect(reserveCreditsForPlatformCost).not.toHaveBeenCalled();
+    // The finally still releases — with nulls, so both are no-ops.
     expect(release).toHaveBeenCalledWith('org-1', null);
+    expect(releaseCredits).toHaveBeenCalledWith('org-1', null);
   });
 
-  it('(T4-b) source:org turn DOES call budgetGate.reserve — preserving existing behavior', async () => {
-    const reserve = jest.fn().mockResolvedValue({ reservationId: 'r-org', warningTriggered: false });
-    const release = jest.fn().mockResolvedValue(undefined);
-    const budgetGate = { reserve, release };
+  // Negative control for the pair above: the SAME construction with a
+  // platform-funded resolver DOES take both holds. Without this, "not called"
+  // could just as well mean the turn never reached the reserve block.
+  it('(T4-neg) source:platform DOES take both holds — the BYO assertions above are not vacuous', async () => {
+    const reserve = jest.fn().mockResolvedValue({ reservationId: 'r-plat', warningTriggered: false });
+    const reserveCreditsForPlatformCost = jest.fn().mockResolvedValue({ reservationId: 'cr-plat', refusedBy: null });
+    const budgetGate = { reserve, reserveCreditsForPlatformCost };
     const svc = buildSvc(budgetGate);
-    // Default defaultOkUserResolver returns source:'org', so no override needed.
     anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
-    const sink = fakeSink();
-    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'org funded hi' }, sink);
-    expect(sink.events.at(-1)?.type).toBe('done');
-    // reserve WAS called for an org-funded turn
+
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'platform funded hi' }, fakeSink());
+
     expect(reserve).toHaveBeenCalledTimes(1);
+    expect(reserveCreditsForPlatformCost).toHaveBeenCalledTimes(1);
+    // Both holds are sized from the SAME per-turn cents estimate — the credit
+    // hold converts it at the peg inside BudgetGate, so a divergent second
+    // estimate would systematically mis-size one of them.
+    const creditArgs = reserveCreditsForPlatformCost.mock.calls as unknown as unknown[][];
+    const centsArgs = reserve.mock.calls as unknown as unknown[][];
+    expect(creditArgs[0][1]).toBe(centsArgs[0][1]);
+  });
+});
+
+// ─── Turn metering + platform credit lifecycle ────────────────────────────────
+//
+// The turn's spend is posted to token-svc when the turn COMPLETES (natural
+// settle or a form-prompt suspend — both finalize a durable assistant message
+// whose id is the idempotency key). A platform-funded turn additionally settles
+// its credit hold by naming it on that same POST, which token-svc consumes
+// inside the recording transaction.
+
+describe('AssistService — turn usage metering (site A)', () => {
+  let repos: ReturnType<typeof fakeRepoFactory>;
+  const eventEmitter = { emit: jest.fn().mockReturnValue(true) };
+
+  const anthropicMock: { messages: { stream: jest.Mock<unknown, [{ messages: unknown[]; model?: string }]> } } = {
+    messages: { stream: jest.fn() as jest.Mock<unknown, [{ messages: unknown[]; model?: string }]> },
+  };
+
+  function fakeSink() {
+    const sinkEvents: Array<{ type: string; [k: string]: unknown }> = [];
+    return { events: sinkEvents, emit: (e: { type: string; [k: string]: unknown }) => sinkEvents.push(e), close: jest.fn() };
+  }
+
+  /** One iteration, 5 in / 2 out / 3 cache-write / 7 cache-read, then settle. */
+  function usageStream() {
+    return asyncIterable([
+      { type: 'content_block_delta', delta: { type: 'text_delta', text: 'ok' } },
+      { type: 'message_stop', usage: { input_tokens: 5, output_tokens: 2, cache_creation_input_tokens: 3, cache_read_input_tokens: 7 } },
+    ]);
+  }
+
+  function build(opts: { source?: 'user' | 'org' | 'platform'; recordAssistUsage?: jest.Mock; heartbeat?: ReturnType<typeof fakeCreditHeartbeat>; budgetGate?: Record<string, jest.Mock> } = {}) {
+    repos = fakeRepoFactory();
+    anthropicMock.messages.stream = jest.fn() as jest.Mock<unknown, [{ messages: unknown[]; model?: string }]>;
+    const msg = repos.msg as unknown as { update: (where: { id: string }, partial: Record<string, unknown>) => Promise<unknown>; delete: (where: { id: string }) => Promise<unknown> };
+    msg.update = (where, partial) => {
+      const row = repos.messages.find((m) => m.id === where.id);
+      if (row) Object.assign(row, partial);
+      return Promise.resolve({ affected: row ? 1 : 0 });
+    };
+    // The abort branch deletes an assistant row that produced no blocks.
+    msg.delete = (where) => {
+      const idx = repos.messages.findIndex((m) => m.id === where.id);
+      if (idx >= 0) repos.messages.splice(idx, 1);
+      return Promise.resolve({ affected: idx >= 0 ? 1 : 0 });
+    };
+
+    const recordAssistUsage = opts.recordAssistUsage ?? jest.fn().mockResolvedValue('posted');
+    const heartbeat = opts.heartbeat ?? fakeCreditHeartbeat();
+    const budgetGate = {
+      reserve: jest.fn().mockResolvedValue({ reservationId: 'budget-res-1', warningTriggered: false }),
+      release: jest.fn().mockResolvedValue(undefined),
+      reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: 'credit-res-1', refusedBy: null }),
+      releaseCredits: jest.fn().mockResolvedValue(undefined),
+      assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
+      ...opts.budgetGate,
+    };
+
+    const svc = new AssistService(
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.conv as unknown as Repository<AssistConversation>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      repos.msg as unknown as Repository<AssistMessage>,
+      eventEmitter as unknown as KFEventEmitterV2,
+      new CostCalculatorService(makeCache()),
+      new CanvasSummaryService(),
+      fakeFlowTemplateContext(),
+      new AssistStreamService(),
+      fakeFlowsService(),
+      fakeTemplatesService(),
+      {} as unknown as SecretRefsServiceP,
+      {} as unknown as ComponentsServiceP,
+      {} as unknown as ComponentAIMetadataServiceP,
+      {} as unknown as ConnectorInstanceServiceP,
+      fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-sonnet-4-6', apiKey: 'sk-test', baseUrl: null, source: opts.source ?? 'platform' }),
+      {} as unknown as ConnectorRegistryServiceP,
+      budgetGate as unknown as BudgetGate,
+      fakeUserService(AUTHORIZED_ASSIST_PERMS),
+      null as unknown as RunsEnqueueService,
+      null as unknown as RunsQueryService,
+      null as unknown as RunsRerunService,
+      null as unknown as RunsCancelService,
+      null as unknown as RunInspectorService,
+      fakeAssistUndoService(),
+      fakeAssistCompaction(),
+      nullOrgConfigRead,
+      fakeOrgTitleService(),
+      fakeUsageRecorder(recordAssistUsage),
+      heartbeat.asService,
+    );
+    spyBuildClient(svc, anthropicMock);
+    return { svc, recordAssistUsage, budgetGate, heartbeat };
+  }
+
+  beforeEach(() => {
+    eventEmitter.emit.mockClear();
+  });
+
+  it('posts the turn totals with the assistant message id as the idempotency key', async () => {
+    const { svc, recordAssistUsage } = build({ source: 'org' });
+    anthropicMock.messages.stream.mockReturnValueOnce(usageStream());
+
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, fakeSink());
+
+    const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+    expect(recordAssistUsage).toHaveBeenCalledTimes(1);
+    expect(firstCallArg(recordAssistUsage)).toMatchObject({
+      organizationId: 'org-1',
+      eventName: 'assist_turn',
+      idempotencyKey: assistantMsg?.id,
+      source: 'org',
+      provider: AssistProviderENUM.ANTHROPIC,
+      modelId: 'claude-sonnet-4-6',
+      usage: { inputTokens: 5, outputTokens: 2, cacheCreationTokens: 3, cacheReadTokens: 7 },
+    });
+  });
+
+  it('a BYO turn names no reservation handles', async () => {
+    const { svc, recordAssistUsage } = build({ source: 'org' });
+    anthropicMock.messages.stream.mockReturnValueOnce(usageStream());
+
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, fakeSink());
+
+    const posted = firstCallArg(recordAssistUsage);
+    expect(posted['budgetReservationId']).toBeFalsy();
+    expect(posted['creditReservationId']).toBeFalsy();
+  });
+
+  it('a platform turn settles BOTH holds by naming them on the usage POST, then releases them', async () => {
+    const { svc, recordAssistUsage, budgetGate } = build({ source: 'platform' });
+    anthropicMock.messages.stream.mockReturnValueOnce(usageStream());
+
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, fakeSink());
+
+    expect(firstCallArg(recordAssistUsage)).toMatchObject({ source: 'platform', budgetReservationId: 'budget-res-1', creditReservationId: 'credit-res-1' });
+    // Released unconditionally after the post. token-svc's release answers
+    // `noop` for a hold its usage transaction already consumed, so this cannot
+    // double-free — and it is what frees a hold whose POST failed.
+    expect(budgetGate.release).toHaveBeenCalledWith('org-1', 'budget-res-1');
+    expect(budgetGate.releaseCredits).toHaveBeenCalledWith('org-1', 'credit-res-1');
+  });
+
+  it('heartbeats the credit hold for the life of the turn and stops it when the turn settles', async () => {
+    const heartbeat = fakeCreditHeartbeat();
+    const { svc } = build({ source: 'platform', heartbeat });
+    anthropicMock.messages.stream.mockReturnValueOnce(usageStream());
+
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, fakeSink());
+
+    expect(heartbeat.started).toEqual([{ orgId: 'org-1', reservationId: 'credit-res-1' }]);
+    expect(heartbeat.stopped).toBe(1);
+  });
+
+  // A hold that died under an active heartbeat had its capacity handed back and
+  // may already belong to a DIFFERENT reservation — consuming it would settle
+  // someone else's hold with this turn's charge. Drop the id; the charge still
+  // lands (token-svc prices PLATFORM credits from actual cost, not from the
+  // hold), only the netting is lost.
+  it('drops a credit-hold id that died mid-turn — posts WITHOUT it rather than settling a reclaimed hold', async () => {
+    const { svc, recordAssistUsage } = build({ source: 'platform', heartbeat: fakeCreditHeartbeat(false) });
+    anthropicMock.messages.stream.mockReturnValueOnce(usageStream());
+
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, fakeSink());
+
+    const posted = firstCallArg(recordAssistUsage);
+    expect(posted['creditReservationId']).toBeFalsy();
+    // The cents hold is unaffected — it has its own lifecycle and no heartbeat.
+    expect(posted['budgetReservationId']).toBe('budget-res-1');
+  });
+
+  // An unpriceable model (or an unreadable peg) yields no credit hold. That is
+  // token-svc's problem or ours, never the org's, so the turn proceeds — but the
+  // credits GATE must not disappear along with the hold.
+  it('falls back to the read-only credit gate when no credit hold could be taken', async () => {
+    const { svc, recordAssistUsage, budgetGate } = build({
+      source: 'platform',
+      budgetGate: { reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }) },
+    });
+    anthropicMock.messages.stream.mockReturnValueOnce(usageStream());
+
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, fakeSink());
+
+    expect(budgetGate.assertCreditsAvailable).toHaveBeenCalledWith('org-1');
+    expect(firstCallArg(recordAssistUsage)['creditReservationId']).toBeFalsy();
+  });
+
+  it('does NOT call the read-only credit gate when a real hold was taken — the reserve subsumes it', async () => {
+    const { svc, budgetGate } = build({ source: 'platform' });
+    anthropicMock.messages.stream.mockReturnValueOnce(usageStream());
+
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, fakeSink());
+
+    expect(budgetGate.assertCreditsAvailable).not.toHaveBeenCalled();
+  });
+
+  it('meters a form-prompt suspend — the turn burned real tokens and its message row is durable', async () => {
+    const { svc, recordAssistUsage } = build({ source: 'org' });
+    anthropicMock.messages.stream.mockReturnValueOnce(
+      asyncIterable([
+        { type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-1', name: AssistToolNameENUM.REQUEST_USER_INPUT, input: { fields: [{ name: 'apiKey', label: 'API Key', kind: 'secret', required: true }] } } },
+        { type: 'message_stop', usage: { input_tokens: 11, output_tokens: 4 } },
+      ]),
+    );
+
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, fakeSink());
+
+    expect(recordAssistUsage).toHaveBeenCalledTimes(1);
+    expect(firstCallArg(recordAssistUsage)).toMatchObject({ usage: { inputTokens: 11, outputTokens: 4 } });
+  });
+
+  // A turn blocked at the budget gate never reached the provider: zero tokens,
+  // nothing to bill. Posting a zero-token event would put a meaningless row in
+  // the org's ledger for every blocked attempt.
+  it('posts nothing when the turn burned no tokens (budget-blocked before the first stream)', async () => {
+    const { svc, recordAssistUsage } = build({
+      source: 'platform',
+      budgetGate: {
+        reserve: jest.fn().mockRejectedValue(
+          new BudgetExceededException({
+            code: 'BUDGET_EXCEEDED',
+            blockedBy: TokenBudgetBlockerENUM.MONTH,
+            remaining: { day: null, week: null, month: '0', year: null },
+            cap: { day: null, week: null, month: '0', year: null },
+            currency: 'USD',
+            message: 'Monthly budget cap reached',
+          }),
+        ),
+      },
+    });
+
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, fakeSink());
+
+    expect(recordAssistUsage).not.toHaveBeenCalled();
+  });
+
+  // A cents hold taken before the credits half refuses is outside the turn's
+  // release finally on this early-return path — it must still be handed back or
+  // it sits on the org's cap until its TTL.
+  it('releases an already-taken cents hold when the CREDITS half then refuses', async () => {
+    const { svc, budgetGate } = build({
+      source: 'platform',
+      budgetGate: {
+        reserveCreditsForPlatformCost: jest.fn().mockRejectedValue(
+          new BudgetExceededException({
+            code: 'BUDGET_EXCEEDED',
+            blockedBy: TokenBudgetBlockerENUM.CREDITS,
+            remaining: { day: null, week: null, month: null, year: '0' },
+            cap: { day: null, week: null, month: null, year: '0' },
+            currency: 'CREDITS',
+            message: 'Out of credits',
+          }),
+        ),
+      },
+    });
+
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, fakeSink());
+
+    expect(budgetGate.release).toHaveBeenCalledWith('org-1', 'budget-res-1');
+  });
+
+  it('does not meter an aborted turn (client disconnect mid-stream)', async () => {
+    const { svc, recordAssistUsage } = build({ source: 'org' });
+    const sink = fakeSink();
+    // Closing the sink fires the turn's AbortController; the vendor stream then
+    // rejects, which is exactly the shape a client disconnect produces.
+    anthropicMock.messages.stream.mockImplementationOnce(() => ({
+      [Symbol.asyncIterator]: () => ({
+        next: () => {
+          sink.close();
+          return Promise.reject(new Error('aborted'));
+        },
+      }),
+    }));
+
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink);
+
+    expect(recordAssistUsage).not.toHaveBeenCalled();
+  });
+
+  it('a failed usage post never breaks the turn — the reply still completes', async () => {
+    const { svc } = build({ source: 'org', recordAssistUsage: jest.fn().mockResolvedValue('failed') });
+    const sink = fakeSink();
+    anthropicMock.messages.stream.mockReturnValueOnce(usageStream());
+
+    await expect(svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink)).resolves.toBeUndefined();
+    expect(sink.events.at(-1)?.type).toBe('done');
   });
 });
 
@@ -3333,6 +3745,8 @@ describe('AssistService — per-turn permission cache (Task 5)', () => {
       fakeAssistCompaction(),
       nullOrgConfigRead,
       fakeOrgTitleService(),
+      fakeUsageRecorder(),
+      fakeCreditHeartbeat().asService,
     );
 
     const anthropicMockPerms = {
@@ -3435,6 +3849,8 @@ describe('AssistService — per-tool RBAC gate (Task 6)', () => {
         fakeAssistCompaction(),
         nullOrgConfigRead,
         fakeOrgTitleService(),
+        fakeUsageRecorder(),
+        fakeCreditHeartbeat().asService,
       );
       return { localSvc, repos };
     });
@@ -3569,6 +3985,8 @@ describe('AssistService — getOrCreateActive uses the writer (ASMISC-3)', () =>
       fakeAssistCompaction(),
       nullOrgConfigRead,
       fakeOrgTitleService(),
+      fakeUsageRecorder(),
+      fakeCreditHeartbeat().asService,
     );
 
     // greet() → getOrCreateActive() → findOne on the WRITER
@@ -3661,6 +4079,8 @@ describe('AssistService — consequence confirmation gate (U4)', () => {
       fakeAssistCompaction(),
       nullOrgConfigRead,
       fakeOrgTitleService(),
+      fakeUsageRecorder(),
+      fakeCreditHeartbeat().asService,
     );
     return { localSvc, repos };
   }
@@ -4011,6 +4431,8 @@ describe('AssistService — autonomy backstop gate (B1)', () => {
       fakeAssistCompaction(),
       nullOrgConfigRead,
       fakeOrgTitleService(),
+      fakeUsageRecorder(),
+      fakeCreditHeartbeat().asService,
     );
 
     // Fake LLM: emits run_flow{mode:'test'} 4 times (one per loop iteration).
@@ -4172,6 +4594,8 @@ describe('AssistService — B1 auto-apply bypass (Task 5)', () => {
       fakeAssistCompaction(),
       nullOrgConfigRead,
       fakeOrgTitleService(),
+      fakeUsageRecorder(),
+      fakeCreditHeartbeat().asService,
     );
     return { localSvc, repos };
   }
@@ -4484,6 +4908,8 @@ describe('AssistService — org surface (O4)', () => {
       fakeAssistCompaction(),
       nullOrgConfigRead,
       orgTitle,
+      fakeUsageRecorder(),
+      fakeCreditHeartbeat().asService,
     );
     if (opts?.anthropic) spyBuildClient(svc, opts.anthropic);
     return { svc, flowsService, undo, orgTitle };
@@ -4787,6 +5213,8 @@ describe('AssistService — org conversation list/get/delete (Task 3)', () => {
       fakeAssistCompaction(),
       nullOrgConfigRead,
       fakeOrgTitleService(),
+      fakeUsageRecorder(),
+      fakeCreditHeartbeat().asService,
     );
   }
 
@@ -5015,7 +5443,7 @@ interface SvcWithLoadMessagesForTurn {
 
 describe('AssistService — bounded history load for turns (SVC-PERF-005)', () => {
   function buildSvcWithMsgRepo(msgRepoRead: { find: jest.Mock; findOne: jest.Mock }): SvcWithLoadMessagesForTurn {
-    const nulls = Array.from({ length: 28 }, () => null) as unknown[];
+    const nulls = Array.from({ length: 30 }, () => null) as unknown[];
     nulls[3] = msgRepoRead; // constructor param index 3 = msgRepoRead
     return new AssistService(...(nulls as ConstructorParameters<typeof AssistService>)) as unknown as SvcWithLoadMessagesForTurn;
   }

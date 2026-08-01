@@ -129,6 +129,12 @@ export function buildAssistUsageBody(input: AssistUsageInput): PostAdminUsageWit
  * There is deliberately NO retry pipeline here: a failed post is a lost charge
  * until someone replays it, and that durability gap is tracked separately rather
  * than papered over with an in-process retry that a pod restart would lose.
+ *
+ * The WARN therefore carries every field a manual replay needs — org, event
+ * name, idempotency key, provider/model and all four token counters — because
+ * the log line IS the record. There is no column on `assist_messages` to stamp
+ * (see the entity: blocks/tokens/costUsd/modelId and nothing else), and adding
+ * one is a migration, which this work deliberately does not take.
  */
 @Injectable()
 export class AssistUsageRecorder {
@@ -142,8 +148,11 @@ export class AssistUsageRecorder {
       return 'posted';
     } catch (err) {
       KFMetrics.assistUsagePostFailed.add(1, { event: input.eventName, source: input.source });
+      const { inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens } = input.usage;
       this.log.warn(
-        `assist usage post failed org=${input.organizationId} event=${input.eventName} idempotencyKey=${input.idempotencyKey} source=${input.source} model=${input.modelId} — the spend is NOT billed and there is no automatic retry: ${err instanceof Error ? err.message : String(err)}`,
+        `assist usage post failed org=${input.organizationId} event=${input.eventName} idempotencyKey=${input.idempotencyKey} source=${input.source} llm=${input.provider.toLowerCase()} model=${input.modelId} ` +
+          `in=${inputTokens} out=${outputTokens} cacheWrite=${cacheCreationTokens} cacheRead=${cacheReadTokens} occurredAt=${input.occurredAt.toISOString()} ` +
+          `— the spend is NOT billed and there is no automatic retry; replay from these fields: ${err instanceof Error ? err.message : String(err)}`,
       );
       return 'failed';
     }

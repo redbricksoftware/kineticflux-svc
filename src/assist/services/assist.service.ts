@@ -38,6 +38,7 @@ import { looksLikeSecret, redactSecretsDeep, redactSecretsFromText, SECRET_REDAC
 import { buildSystemPrompt, buildOrgSystemPrompt } from '../prompts/system-prompt.template.js';
 import { AssistUserConfigService } from '../../assist-config/services/assist-user-config.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
+import { CreditHoldHeartbeat, type CreditHoldHandle } from '../../budget/services/creditHoldHeartbeat.service.js';
 import { BudgetExceededException } from '../../budget/exceptions/budgetExceeded.exception.js';
 import { UserService } from '../../auth/services/user.service.js';
 import { evaluateUserPermissions } from '../../auth/services/permission-evaluator.js';
@@ -53,6 +54,7 @@ import { stableGraphHash } from './stable-graph-hash.js';
 import { fixRebindsConnectorInstance, fixTargetsSecretField } from '../tools/mutation/apply-set-field.js';
 import { AssistUndoService } from './assist-undo.service.js';
 import { AssistCompactionService } from './assist-compaction.service.js';
+import { AssistUsageRecorder } from './assistUsageRecorder.service.js';
 import { OrgConversationTitleService } from './org-conversation-title.service.js';
 // Message-repair passes (tool_use<->tool_result pairing) moved into AnthropicProvider.
 import type { TriggerSecretReveal } from '../../flows/services/flow.service.js';
@@ -273,7 +275,6 @@ interface RunTurnParams {
   allMsgs: AssistMessage[];
   provider: LlmProvider;
   resolved: { provider: AssistProviderENUM; modelId: string; apiKey: string; baseUrl: string | null; source: 'user' | 'org' | 'platform' };
-  userFunded: boolean;
   body: StartAssistMessageDTO;
   sink: SseSink;
   abortCtrl: AbortController;
@@ -293,6 +294,22 @@ interface RunTurnParams {
   onSuspendPersist?: () => Promise<void>;
   /** FLOW only — end-of-turn tail (unwired-flow lint + persist + undo snapshot). */
   onEndOfTurn?: (blocks: AssistMessageBlock[]) => Promise<void>;
+}
+
+/**
+ * The pre-authorisation a PLATFORM-funded turn holds while it runs. All three
+ * fields stay null on a BYO turn, which takes no holds at all.
+ *
+ * Mutable and threaded by reference so the turn-wide `finally` sees whatever was
+ * taken, no matter which branch took it or where the turn ended.
+ */
+interface TurnSpendHolds {
+  /** Cents against the org's budget caps (`BudgetGate.reserve`). */
+  budgetReservationId: string | null;
+  /** Flux credits, sized from the same cents estimate at the credit peg. */
+  creditReservationId: string | null;
+  /** Keeps the credit hold alive past token-svc's max-hold TTL; null when there is no hold. */
+  creditHold: CreditHoldHandle | null;
 }
 
 @Injectable()
@@ -335,6 +352,8 @@ export class AssistService {
     private readonly assistCompaction: AssistCompactionService,
     @InjectRepository(AssistOrgConfig, 'read') private readonly orgConfigRead: Repository<AssistOrgConfig>,
     private readonly orgTitle: OrgConversationTitleService,
+    private readonly usageRecorder: AssistUsageRecorder,
+    private readonly creditHeartbeat: CreditHoldHeartbeat,
   ) {}
 
   // ─── public API: greet / loadConversation / reset ────────────────────────────
@@ -597,7 +616,6 @@ export class AssistService {
     // accretes one orphan history row (fallback title, no reply) per failed
     // send attempt.
     const resolved = await this.resolveOrThrow(orgId, actorUserId);
-    const userFunded = resolved.source === 'user';
     this.logger.log(`sendOrgUserMessage: resolved provider=${resolved.provider} model=${resolved.modelId} source=${resolved.source}`);
     const provider = await this.buildProvider(resolved);
 
@@ -647,7 +665,6 @@ export class AssistService {
       allMsgs,
       provider,
       resolved,
-      userFunded,
       body,
       sink,
       abortCtrl,
@@ -732,7 +749,6 @@ export class AssistService {
 
     this.logger.log(`sendUserMessage: resolving assist config for org=${orgId}`);
     const resolved = await this.resolveOrThrow(orgId, actorUserId);
-    const userFunded = resolved.source === 'user';
     this.logger.log(`sendUserMessage: resolved provider=${resolved.provider} model=${resolved.modelId} apiKeyPresent=${Boolean(resolved.apiKey)} source=${resolved.source}`);
     const provider = await this.buildProvider(resolved);
 
@@ -753,7 +769,6 @@ export class AssistService {
       allMsgs,
       provider,
       resolved,
-      userFunded,
       body,
       sink,
       abortCtrl,
@@ -826,99 +841,129 @@ export class AssistService {
    * source of truth for the dispatch loop — keep both entries calling it.
    */
   private async runTurn(params: RunTurnParams): Promise<void> {
-    const {
-      surface,
-      conv,
-      assistantMsg,
-      blocks,
-      provider,
-      resolved,
-      userFunded,
-      body,
-      sink,
-      abortCtrl,
-      turnPerms,
-      autonomyOverrides,
-      orgId,
-      actorUserId,
-      flowId,
-      workingFlowData,
-      buildSystemPromptFor,
-      onConfirmResumePersist,
-      onSuspendPersist,
-      onEndOfTurn,
-    } = params;
+    const { surface, conv, assistantMsg, blocks, provider, resolved, body, sink, abortCtrl, turnPerms, autonomyOverrides, orgId, actorUserId, flowId, workingFlowData, buildSystemPromptFor, onConfirmResumePersist, onSuspendPersist, onEndOfTurn } = params;
     let allMsgs = params.allMsgs;
     let totalCacheCreationTokens = 0;
     let totalCacheReadTokens = 0;
+    let totalInputTokens = 0;
+    let totalOutputTokens = 0;
 
-    // ASMISC-2 + ASMISC-9: reserve the turn's budget ONCE, before the dispatch
-    // loop, instead of re-checking per iteration (up to 12×). The atomic reserve
-    // closes the check-then-use race (concurrent turns can't all pass a stale
-    // check and overspend); doing it once per turn also bounds a degraded
-    // token-svc to a single 2s wait per turn rather than 12×2s. The reservation
-    // is released on abort/stream-error before usage is recorded; on success the
-    // actual spend is reconciled via the usage-recording pipeline downstream.
-    // T4: a user-funded turn (BYO-key) bypasses the org budget cap — no reserve/release. Usage is still recorded; tagged source=user.
-    let budgetReservationId: string | null = null;
-    if (!userFunded) {
-      try {
-        const reservation = await this.budgetGate.reserve(orgId, this.estimateTurnCostCents(resolved.modelId));
-        budgetReservationId = reservation.reservationId;
-        if (reservation.warningTriggered) {
-          this.stream.emitWarning(sink, assistantMsg.id, 'BUDGET_WARNING', 'Approaching your LLM budget cap.');
-        }
-      } catch (e) {
-        if (e instanceof BudgetExceededException) {
-          // Graceful in-stream budget block (preserves the prior SSE UX): emit the
-          // error, persist an error block + finalize so the placeholder assistant
-          // message isn't left empty/orphaned. No reservation was held. (F7)
-          const errBody = e.getResponse() as { blockedBy?: string; message?: string };
-          // F2 review: the raw blockedBy enum reads poorly for BILLING
-          // ("BILLING cap reached — assistant paused."). Prefer the richer
-          // human message BudgetGate already built (e.g. "Subscription
-          // inactive — billing period ended"), falling back to the old
-          // enum-based template only if the exception body carries no message.
-          const budgetMsg = errBody.message ? `${errBody.message} — assistant paused.` : `${errBody.blockedBy ?? 'Budget'} cap reached — assistant paused.`;
-          this.stream.emitError(sink, assistantMsg.id, 'BUDGET_EXCEEDED', budgetMsg);
-          blocks.push({ kind: 'error', code: 'BUDGET_EXCEEDED', message: budgetMsg });
-          // Budget-exceeded path: token counters are 0 at this point (no compaction ran).
-          await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, 0, 0, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
-          return;
-        }
-        throw e;
-      }
-    }
+    // Only a PLATFORM-funded turn spends money the org has to be gated on. On
+    // the two BYO sources ('org' and 'user') the org's own API key paid the
+    // provider directly, token-svc waives credits for the recorded event, and
+    // there is no platform spend to reserve against — so holding budget or
+    // credits for one would refuse work the org is already paying for
+    // out-of-band. Same rule the auto-diagnosis path applies
+    // (`diagnosisEligibility.reserveCreditsFor`).
+    //
+    // This replaces a `source === 'user'` test that treated org-BYO as
+    // platform-funded and took a cents hold for it.
+    const platformFunded = resolved.source === 'platform';
+    const holds: TurnSpendHolds = { budgetReservationId: null, creditReservationId: null, creditHold: null };
 
-    // T3: auto-compaction — roll older turns into a rolling summary when the
-    // verbatim window crosses COMPACT_TRIGGER. Best-effort: any failure returns
-    // the prior summary + a safe verbatim slice and never throws (see
-    // AssistCompactionService.maybeCompact). Runs AFTER the budget reserve so
-    // an over-budget org never pays a summary-call cost. maybeCompact's flowId
-    // arg is purely diagnostic (a log line); the ORG surface passes conv.id so
-    // the log still ties to a concrete entity.
-    const { summary: priorSummary, verbatimMessages, summaryUsage } = await this.assistCompaction.maybeCompact(conv, allMsgs, provider, resolved.modelId, orgId, flowId ?? conv.id);
-    allMsgs = verbatimMessages;
-
-    // Seed the token totals with the compaction summary call's usage so the
-    // finalizeAssistantMessage cost/usage event includes the full turn spend.
-    let totalInputTokens = summaryUsage.inputTokens;
-    let totalOutputTokens = summaryUsage.outputTokens;
-
-    // Build the system prompt AFTER compaction so the summary is available.
-    const systemPrompt = buildSystemPromptFor(priorSummary ?? undefined);
-
-    // ASMISC-2-GAP2: release the reservation on EVERY terminal path below — not
-    // just abort/stream-error. The pre-turn hold's only job is pre-authorization;
-    // once the dispatch loop ends (success, form-prompt suspend, abort, or error)
-    // the ACTUAL spend has either been recorded via finalizeAssistantMessage
-    // (→ MESSAGE_COMPLETED → usage pipeline) or there was nothing to spend, so the
-    // hold MUST be freed. Leaving it held until its TTL double-counts the spend
-    // (reserved_cents + total_cost_cents) and causes false budget blocks for
-    // high-frequency Assist users. release() is idempotent + fire-and-forget and
-    // swallows its own errors, so the finally never surfaces into the response
-    // path. Success was the previously-missing case.
+    // ASMISC-2-GAP2 + R4b: release both holds on EVERY terminal path below —
+    // success, form-prompt suspend, abort, error, and the budget-block early
+    // return. A hold's only job is pre-authorisation: once the turn settles, the
+    // spend has either been metered on token-svc (which consumes the named holds
+    // inside its own recording transaction) or there was nothing to spend, so
+    // the holds MUST be freed. Leaving one held until its TTL double-counts the
+    // spend (reserved + charged) and causes false budget blocks for
+    // high-frequency Assist users. Both release calls are idempotent and
+    // fire-and-forget, and token-svc answers `noop` for a hold its usage
+    // transaction already consumed — so releasing after a settle cannot
+    // double-free.
+    //
+    // The reserve itself is INSIDE this try so that a refusal from the credits
+    // half (or a throw out of compaction / system-prompt build) cannot strand
+    // the cents hold the previous line just took.
     try {
+      // ASMISC-2 + ASMISC-9: reserve the turn's budget ONCE, before the dispatch
+      // loop, instead of re-checking per iteration (up to 16×). The atomic reserve
+      // closes the check-then-use race (concurrent turns can't all pass a stale
+      // check and overspend); doing it once per turn also bounds a degraded
+      // token-svc to a single 2s wait per turn rather than 16×2s.
+      //
+      // R4b: the cents hold is joined by a CREDIT hold, because a platform-funded
+      // turn now really consumes flux credits (token-svc's PLATFORM arm prices
+      // them from the event's actual cost at the peg). Both are sized from the
+      // same per-turn estimate — `reserveCreditsForPlatformCost` converts it at
+      // the peg using token-svc's own formula — and both are settled by being
+      // named on the usage POST when the turn completes.
+      if (platformFunded) {
+        try {
+          const estimatedCostCents = this.estimateTurnCostCents(resolved.modelId);
+          const reservation = await this.budgetGate.reserve(orgId, estimatedCostCents);
+          holds.budgetReservationId = reservation.reservationId;
+          if (reservation.warningTriggered) {
+            this.stream.emitWarning(sink, assistantMsg.id, 'BUDGET_WARNING', 'Approaching your LLM budget cap.');
+          }
+
+          const credit = await this.budgetGate.reserveCreditsForPlatformCost(orgId, estimatedCostCents);
+          holds.creditReservationId = credit.reservationId;
+          if (credit.reservationId) {
+            // The hold outlives a single request only as long as this process
+            // does, which is exactly right: if the pod dies the turn died with
+            // it, and token-svc's max-hold TTL reclaims the orphan. `start` is
+            // used rather than `withHeartbeat` because the drain point is the
+            // existing turn-wide `finally` below — wrapping the whole dispatch
+            // loop in a closure to get the same guarantee would restructure this
+            // method for no additional safety.
+            holds.creditHold = this.creditHeartbeat.start(orgId, credit.reservationId);
+          } else {
+            // No hold, for a reason that is OUR fault (unpriceable model, missing
+            // or unreadable peg, a replayed key) — never the org's. Fall back to
+            // the read-only gate so the credits CHECK does not silently disappear
+            // along with the hold. A genuine over-allotment still throws.
+            await this.budgetGate.assertCreditsAvailable(orgId);
+          }
+        } catch (e) {
+          if (e instanceof BudgetExceededException) {
+            // Graceful in-stream budget block (preserves the prior SSE UX): emit the
+            // error, persist an error block + finalize so the placeholder assistant
+            // message isn't left empty/orphaned. (F7)
+            const errBody = e.getResponse() as { blockedBy?: string; message?: string };
+            // F2 review: the raw blockedBy enum reads poorly for BILLING
+            // ("BILLING cap reached — assistant paused."). Prefer the richer
+            // human message BudgetGate already built (e.g. "Subscription
+            // inactive — billing period ended"), falling back to the old
+            // enum-based template only if the exception body carries no message.
+            const budgetMsg = errBody.message ? `${errBody.message} — assistant paused.` : `${errBody.blockedBy ?? 'Budget'} cap reached — assistant paused.`;
+            this.stream.emitError(sink, assistantMsg.id, 'BUDGET_EXCEEDED', budgetMsg);
+            blocks.push({ kind: 'error', code: 'BUDGET_EXCEEDED', message: budgetMsg });
+            // Token counters are all still at their zero seed here (the turn
+            // never reached the provider, and compaction has not run), so there
+            // is nothing to meter — the enclosing finally releases whichever hold
+            // was already taken. Note the credits half can refuse AFTER the cents
+            // half succeeded; that is precisely why this return runs through the
+            // finally.
+            await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
+            return;
+          }
+          throw e;
+        }
+      }
+
+      // T3: auto-compaction — roll older turns into a rolling summary when the
+      // verbatim window crosses COMPACT_TRIGGER. Best-effort: any failure returns
+      // the prior summary + a safe verbatim slice and never throws (see
+      // AssistCompactionService.maybeCompact). Runs AFTER the budget reserve so
+      // an over-budget org never pays a summary-call cost. maybeCompact's flowId
+      // arg is purely diagnostic (a log line); the ORG surface passes conv.id so
+      // the log still ties to a concrete entity.
+      const { summary: priorSummary, verbatimMessages, summaryUsage } = await this.assistCompaction.maybeCompact(conv, allMsgs, provider, resolved.modelId, orgId, flowId ?? conv.id);
+      allMsgs = verbatimMessages;
+
+      // Seed the token totals with the compaction summary call's usage so both
+      // the finalizeAssistantMessage cost/usage event AND the token-svc usage
+      // POST cover the full turn spend. The summary call is billed as part of the
+      // turn rather than separately: it has no durable row of its own, so folding
+      // it in keeps one idempotency key per unit of work.
+      totalInputTokens = summaryUsage.inputTokens;
+      totalOutputTokens = summaryUsage.outputTokens;
+
+      // Build the system prompt AFTER compaction so the summary is available.
+      const systemPrompt = buildSystemPromptFor(priorSummary ?? undefined);
+
       // Tool dispatch loop
       let pendingMessages: LlmMessage[] = this.toNeutralMessages(allMsgs);
       // F5: one-shot per dispatch — set the first (and only) time the settle-nudge fires below.
@@ -1044,24 +1089,31 @@ export class AssistService {
             } else {
               await this.msgRepo.delete({ id: assistantMsg.id, organizationId: orgId });
             }
-            // ASMISC-2 / ASMISC-2-GAP2: the reserved-but-unused budget for this
-            // aborted turn is released by the enclosing finally (covers every
+            // ASMISC-2 / ASMISC-2-GAP2: the reserved-but-unused holds for this
+            // aborted turn are released by the enclosing finally (covers every
             // terminal path, success included), so a client disconnect can't
             // permanently shrink the org's remaining cap.
-            this.logger.log(`runTurn[${surface}]: stream aborted (client disconnect) iter=${loop} — finalized ${blocks.length} partial block(s)`);
+            //
+            // KNOWN GAP: whatever tokens the completed iterations burned before
+            // the disconnect are NOT metered — an aborted turn posts nothing, so
+            // that spend goes unbilled. Diagnosis takes the same posture (only
+            // successful work is metered), and closing it needs a decision about
+            // what a half-turn's idempotency key is, not a patch here.
+            this.logger.log(`runTurn[${surface}]: stream aborted (client disconnect) iter=${loop} — finalized ${blocks.length} partial block(s); usage NOT metered`);
             return;
           }
-          // ASMISC-2 / ASMISC-2-GAP2: stream error before usage was recorded —
-          // the enclosing finally releases the reservation so a transient
-          // Anthropic failure doesn't leak cap.
+          // ASMISC-2 / ASMISC-2-GAP2: the enclosing finally releases both holds
+          // so a transient Anthropic failure doesn't leak cap.
           this.logger.error(`runTurn[${surface}]: provider stream error iter=${loop} model=${resolved.modelId} msg=${err.message}`, err.stack);
           // SVC-BUG-165: a mid-turn provider error (429/529 — common in multi-tool turns)
-          // after earlier dispatch iterations COMPLETED must not (a) forfeit the usage those
-          // iterations accrued (no MESSAGE_COMPLETED → org cap never charged, reservation
-          // released → spend lost) nor (b) orphan the placeholder assistant row empty. Persist
-          // whatever was produced (+ an error block) and finalize with the accumulated totals
-          // BEFORE rethrowing to the controller. Best-effort: a finalize failure must not mask
-          // the original provider error.
+          // after earlier dispatch iterations COMPLETED must not orphan the placeholder
+          // assistant row empty. Persist whatever was produced (+ an error block) and
+          // finalize with the accumulated totals BEFORE rethrowing to the controller.
+          // Best-effort: a finalize failure must not mask the original provider error.
+          //
+          // The token counts land on the assist_messages row, but — like the abort
+          // branch above — this path does NOT post them to token-svc, so the burn
+          // is recorded and not billed. Same accepted gap, same reason.
           try {
             if (currentText) blocks.push({ kind: 'text', text: currentText });
             blocks.push({ kind: 'error', code: 'provider_stream_error', message: redactSecretsFromText(err.message) });
@@ -1143,6 +1195,21 @@ export class AssistService {
             // the resumed form-submission orphans its tool_result → permanent 400.
             await this.persistFlowSafely(onSuspendPersist, blocks, sink, assistantMsg.id);
             await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
+            // A suspend is COMPLETED work, not an interruption: the model ran,
+            // real tokens burned, and this assistant message is finalized and
+            // durable. The resumed turn writes a NEW message with its own id, so
+            // metering here cannot double-charge. Skipping it would leave every
+            // form-driven Assist turn unbilled.
+            await this.meterTurnSpend({
+              orgId,
+              surface,
+              conv,
+              flowId,
+              assistantMessageId: assistantMsg.id,
+              resolved,
+              holds,
+              usage: { inputTokens: totalInputTokens, outputTokens: totalOutputTokens, cacheCreationTokens: totalCacheCreationTokens, cacheReadTokens: totalCacheReadTokens },
+            });
             return;
           }
           toolResults.push({ tool_use_id: tu.id, content: outcome.content, isError: outcome.isError });
@@ -1195,26 +1262,122 @@ export class AssistService {
         await this.persistEndOfTurnWithRepair(onEndOfTurn, blocks, sink, assistantMsg.id, true);
       }
       await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
+      await this.meterTurnSpend({
+        orgId,
+        surface,
+        conv,
+        flowId,
+        assistantMessageId: assistantMsg.id,
+        resolved,
+        holds,
+        usage: { inputTokens: totalInputTokens, outputTokens: totalOutputTokens, cacheCreationTokens: totalCacheCreationTokens, cacheReadTokens: totalCacheReadTokens },
+      });
     } finally {
-      // ASMISC-2-GAP2: free the pre-turn reservation now that the turn has
-      // reached a terminal state. The real spend was recorded by
-      // finalizeAssistantMessage on the success/suspend paths (and the abort
-      // path persists/deletes before returning), so keeping the hold alive would
-      // double-count against the org's cap until the reservation TTL reaps it.
-      // release() is idempotent (no-op on a null id / unknown id). No-op when the
-      // reservation fail-opened (budgetReservationId === null).
+      // ASMISC-2-GAP2 + R4b: free the pre-turn holds now that the turn has
+      // reached a terminal state. On the success/suspend paths the spend was
+      // just metered, and naming the holds on that POST already consumed them
+      // inside token-svc's own transaction — these releases then answer `noop`,
+      // which is exactly why they can stay unconditional. On every other path
+      // (abort, stream error, budget block) nothing was consumed and this is
+      // what actually hands the capacity back; leaving a hold to its TTL
+      // double-counts the spend and causes false budget blocks for
+      // high-frequency Assist users.
       //
-      // Belt-and-braces: BudgetGate.release already swallows its own errors, but
-      // we ALSO guard here so a contract regression in release() can never throw
-      // out of this finally and mask the turn's real outcome (or, on the error
-      // path, replace the original error). A failed release is at worst a brief
-      // over-reservation that token-svc's TTL reaps — never user-visible.
+      // The heartbeat is stopped FIRST: a timer still extending a hold we are
+      // about to release is pure load on token-svc, and `stop()` deliberately
+      // does not alter `isAlive()` (which the settle above has already read).
+      //
+      // Belt-and-braces: BudgetGate.release/releaseCredits already swallow their
+      // own errors, but we ALSO guard here so a contract regression in either can
+      // never throw out of this finally and mask the turn's real outcome (or, on
+      // the error path, replace the original error). A failed release is at worst
+      // a brief over-reservation that token-svc's TTL reaps — never user-visible.
       try {
-        await this.budgetGate.release(orgId, budgetReservationId);
+        holds.creditHold?.stop();
+        await this.budgetGate.release(orgId, holds.budgetReservationId);
+        await this.budgetGate.releaseCredits(orgId, holds.creditReservationId);
       } catch (releaseErr) {
-        this.logger.warn(`runTurn[${surface}]: budget release failed orgId=${orgId} reservationId=${budgetReservationId ?? 'null'} err=${String(releaseErr)} — reservation will expire via TTL`);
+        this.logger.warn(
+          `runTurn[${surface}]: hold release failed orgId=${orgId} budgetReservationId=${holds.budgetReservationId ?? 'null'} creditReservationId=${holds.creditReservationId ?? 'null'} err=${String(releaseErr)} — reservations will expire via TTL`,
+        );
       }
     }
+  }
+
+  /**
+   * Meter one completed turn's spend on token-svc, settling the platform holds
+   * against the charge in the same POST.
+   *
+   * Called on the two terminal paths that finalize a durable assistant message
+   * with real token counts — natural settle and form-prompt suspend. NOT on
+   * abort or stream-error: those paths may also have burned tokens, but they are
+   * failed work, and diagnosis sets the precedent that only successful work is
+   * metered. That is a known, accepted under-billing (see the plan's residuals),
+   * not an oversight — revisit it with a decision, not a patch.
+   *
+   * `assistantMessageId` is the idempotency key: it is the durable PK of the row
+   * this spend produced, so a replay of the same turn can never double-charge.
+   */
+  private async meterTurnSpend(params: {
+    orgId: string;
+    surface: AssistSurface;
+    conv: AssistConversation;
+    flowId?: string;
+    assistantMessageId: string;
+    resolved: RunTurnParams['resolved'];
+    holds: TurnSpendHolds;
+    usage: { inputTokens: number; outputTokens: number; cacheCreationTokens: number; cacheReadTokens: number };
+  }): Promise<void> {
+    const { orgId, surface, conv, flowId, assistantMessageId, resolved, holds, usage } = params;
+    // A turn that never reached the provider (budget block, an empty resume)
+    // burned nothing. Posting a zero-token event would put a meaningless row in
+    // the org's ledger for every blocked attempt.
+    if (usage.inputTokens + usage.outputTokens + usage.cacheCreationTokens + usage.cacheReadTokens === 0) return;
+
+    await this.usageRecorder.recordAssistUsage({
+      organizationId: orgId,
+      eventName: 'assist_turn',
+      idempotencyKey: assistantMessageId,
+      source: resolved.source,
+      provider: resolved.provider,
+      modelId: resolved.modelId,
+      usage,
+      occurredAt: new Date(),
+      budgetReservationId: holds.budgetReservationId,
+      creditReservationId: this.liveCreditHoldId(orgId, surface, holds),
+      metadata: { surface, conversationId: conv.id, assistantMessageId, ...(flowId ? { flowId } : {}) },
+    });
+  }
+
+  /**
+   * The credit hold to name on the usage POST, or null if it died mid-turn.
+   *
+   * The heartbeat flips the handle dead when token-svc reports the hold
+   * `expired` (reaper reclaimed it) or `noop` (already released/consumed). By
+   * the time we are here the LLM call has happened and the money is spent, so
+   * "re-gate" cannot mean "refuse" — it means exactly one thing: do not name the
+   * dead id. The capacity behind an expired reservation was handed back and may
+   * already belong to a DIFFERENT hold, so consuming it would settle someone
+   * else's reservation with this turn's charge.
+   *
+   * Dropping the id costs only the netting. The charge itself still lands:
+   * token-svc's PLATFORM arm computes the credit charge from the event's own
+   * cost and the peg, independently of `creditReservationId`, which only drives
+   * `CreditReservationService.consumeIn`.
+   *
+   * WARN, not debug: a hold dying under an active heartbeat means either
+   * token-svc was unreachable for longer than the max-hold TTL or its reaper is
+   * racing the heartbeat, and both are worth seeing.
+   */
+  private liveCreditHoldId(orgId: string, surface: AssistSurface, holds: TurnSpendHolds): string | null {
+    if (!holds.creditReservationId) return null;
+    if (holds.creditHold && !holds.creditHold.isAlive()) {
+      this.logger.warn(
+        `runTurn[${surface}]: credit hold ${holds.creditReservationId} for org=${orgId} died mid-turn — posting usage WITHOUT it. The charge still lands (token-svc prices PLATFORM credits from actual cost, not from the hold); only the netting is lost.`,
+      );
+      return null;
+    }
+    return holds.creditReservationId;
   }
 
   /**
@@ -1260,13 +1423,7 @@ export class AssistService {
    * finalizes normally. Returns the repair note on a first-attempt 422, else
    * undefined.
    */
-  private async persistEndOfTurnWithRepair(
-    onEndOfTurn: ((finalBlocks: AssistMessageBlock[]) => Promise<void>) | undefined,
-    blocks: AssistMessageBlock[],
-    sink: SseSink,
-    messageId: string,
-    repairAlreadyUsed: boolean,
-  ): Promise<string | undefined> {
+  private async persistEndOfTurnWithRepair(onEndOfTurn: ((finalBlocks: AssistMessageBlock[]) => Promise<void>) | undefined, blocks: AssistMessageBlock[], sink: SseSink, messageId: string, repairAlreadyUsed: boolean): Promise<string | undefined> {
     if (!onEndOfTurn) return undefined;
     try {
       await onEndOfTurn(blocks);
@@ -1875,14 +2032,19 @@ export class AssistService {
   }
 
   /**
-   * ASMISC-2 — conservative pre-turn cost estimate (integer cents) used as the
-   * reservation amount. A turn may run up to MAX_DISPATCH_LOOPS dispatch
+   * ASMISC-2 — conservative pre-turn cost estimate (integer cents), used to size
+   * BOTH of a platform-funded turn's holds: the cents reserve directly, and the
+   * credit reserve after `BudgetGate.reserveCreditsForPlatformCost` converts it
+   * at the credit peg. A turn may run up to MAX_DISPATCH_LOOPS dispatch
    * iterations, each capped at 4096 output tokens (the `max_tokens` we send);
-   * we bound input per iteration at ~8K tokens (system prompt + history). The
-   * actual spend is reconciled by the usage pipeline after the turn, so
-   * over-estimating only briefly reserves headroom — it never over-charges. For
-   * an unknown/unpriced model the estimate is 0 (token-svc then treats it as a
-   * no-cost reservation; an unconfigured org short-circuits regardless).
+   * we bound input per iteration at ~8K tokens (system prompt + history).
+   *
+   * Over-estimating only reserves headroom for the length of the turn — it never
+   * over-CHARGES, because the charge is a separate thing: token-svc prices the
+   * real spend from the token counts on the usage POST at settle time, and the
+   * hold is consumed rather than billed. For an unknown/unpriced model the
+   * estimate is 0, which takes no credit hold at all (the read-only credits gate
+   * still runs) and which token-svc treats as a no-cost cents reservation.
    */
   private estimateTurnCostCents(modelId: string): string {
     if (!this.cost.isKnownModel(modelId)) return '0';
