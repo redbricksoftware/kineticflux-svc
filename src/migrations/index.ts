@@ -69,6 +69,7 @@ import { AllowSingleVertexTargetVertexId1780360001000 } from './1780360001000-Al
 import { AddFlowRunVertexResultLoopIterationPath1780400000000 } from './1780400000000-AddFlowRunVertexResultLoopIterationPath.js';
 import { AddFlowRunVertexResultRecordCount1780450000000 } from './1780450000000-AddFlowRunVertexResultRecordCount.js';
 import { CreateMcpServerToolNames1780460000000 } from './1780460000000-CreateMcpServerToolNames.js';
+import { AddComputeChargedAtToFlowRuns1780470000000 } from './1780470000000-AddComputeChargedAtToFlowRuns.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -148,4 +149,5 @@ export const MIGRATIONS = [
   AddFlowRunVertexResultLoopIterationPath1780400000000,
   AddFlowRunVertexResultRecordCount1780450000000,
   CreateMcpServerToolNames1780460000000,
+  AddComputeChargedAtToFlowRuns1780470000000,
 ];

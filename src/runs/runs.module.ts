@@ -7,6 +7,7 @@ import { AuthModule } from '../auth/auth.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { ArtifactsModule } from '../artifacts/artifacts.module.js';
 import { BudgetModule } from '../budget/budget.module.js';
+import { TokenSvcModule } from '../token-svc/token-svc.module.js';
 import { InternalRunnerGuard } from '../artifacts/guards/internal-runner.guard.js';
 import { IB_REDIS_CLIENT } from '../runEvents/services/runEvents.service.js';
 import { OrgRunRateLimitGuard } from './guards/org-run-rate-limit.guard.js';
@@ -17,7 +18,9 @@ import { InternalRunOwnerController } from './controllers/internalRunOwner.contr
 import { InternalRunTerminalController } from './controllers/internalRunTerminal.controller.js';
 import { RunInspectorController } from './controllers/runInspector.controller.js';
 import { RunsController } from './controllers/runs.controller.js';
+import { FlowComputeChargeEventController } from './eventControllers/flowComputeCharge.eventController.js';
 import { runSubscribeRedisProvider } from './redis/runSubscribe.provider.js';
+import { FlowComputeChargeService } from './services/flowComputeCharge.service.js';
 import { RunInspectorService } from './services/runInspector.service.js';
 import { RunTerminalWaiter } from './services/runTerminalWaiter.service.js';
 import { RunsBulkRerunService } from './services/runsBulkRerun.service.js';
@@ -44,6 +47,9 @@ const READ_ONLY_ENTITIES = [FlowDiagnosis];
     AuthModule,
     ArtifactsModule,
     BudgetModule,
+    // Flow-compute flux-credit billing: FlowComputeChargeService posts the
+    // time-debit to token-svc at run terminal.
+    TokenSvcModule,
     TypeOrmModule.forFeature([...ENTITIES, ...WRITER_ONLY_ENTITIES]),
     TypeOrmModule.forFeature([...ENTITIES, ...READ_ONLY_ENTITIES], 'read'),
     BullModule.registerQueue({ name: 'runs-default' }, { name: 'runs-high' }, { name: 'runs-low' }),
@@ -61,6 +67,8 @@ const READ_ONLY_ENTITIES = [FlowDiagnosis];
     RunsReconcilerService,
     VertexRunService,
     RunInspectorService,
+    FlowComputeChargeService,
+    FlowComputeChargeEventController,
     // Blocking bridge shared by every synchronous route layered over async
     // worker execution: the MCP `tools/call` dispatcher and VertexRunService.
     // Owned here (not by McpServersModule, which imports this module) because
