@@ -19,6 +19,7 @@ import http from 'node:http';
 import https from 'node:https';
 import type { Readable } from 'node:stream';
 import type { CreditPegCurrentDTO, PostAdminUsageWithHoldsDTO } from '../dto/index.js';
+import type { FlowComputeEventDTO, PostAdminFlowComputeDTO } from '@kineticflux/shared-dto/token-svc/flowCompute.dto';
 import type { PostConnectorUsageDTO } from '@kineticflux/shared-dto/token-svc/postConnectorUsage.dto';
 import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
 import type { CrossOrgCostSummaryDTO } from '@kineticflux/shared-dto/cost/platformCostUsage.dto';
@@ -207,6 +208,21 @@ export class TokenSvcClientService implements OnModuleDestroy {
    */
   recordUsageAdmin(body: PostAdminUsageWithHoldsDTO): Promise<RecordUsageAdminResponse> {
     return this.adminPost('/v1/admin/usage', body);
+  }
+
+  /**
+   * Flow-compute time debit for a finished run. Idempotent on
+   * (orgId, body.idempotencyKey) — svc passes the flowRunId, so the terminal
+   * listener and the catch-up sweep can both post the same run without double
+   * charging; `replayed` says which one got there first.
+   *
+   * Like every other method here, a 4xx comes back as the matching typed
+   * HttpException (BadRequest/Unauthorized/...) and a 5xx as BadGatewayException —
+   * see `run()`/`fromUpstream`. Callers classify with `isPermanentTokenSvcError`
+   * rather than reading a status off the resolved value.
+   */
+  recordFlowComputeAdmin(body: PostAdminFlowComputeDTO): Promise<FlowComputeEventDTO> {
+    return this.adminPost('/v1/admin/flow-compute', body);
   }
 
   /**
