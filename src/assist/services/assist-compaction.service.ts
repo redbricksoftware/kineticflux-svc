@@ -20,13 +20,30 @@ const SUMMARY_SYSTEM =
   'preferences, the current intended flow state, unresolved threads, and any constraints. ' +
   'Be concise and factual. Fold the prior summary in. Output only the summary prose.';
 
+/**
+ * The summary call's spend. All four counters travel, not just input/output:
+ * the caller folds this into the turn totals and those totals are what
+ * token-svc bills the turn from, so a dropped cache counter is a real
+ * under-report — cache reads are the bulk of a long conversation's summarizer
+ * input, and cache writes carry a price premium over plain input tokens.
+ *
+ * `reasoningTokens` is deliberately absent: `PostAdminUsageDTO` has no field for
+ * it, so there is nowhere for it to land on the wire (tracked as a residual).
+ */
+export interface CompactionUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheCreationTokens: number;
+  cacheReadTokens: number;
+}
+
 export interface CompactionResult {
   summary: string | null;
   verbatimMessages: AssistMessage[];
-  summaryUsage: { inputTokens: number; outputTokens: number };
+  summaryUsage: CompactionUsage;
 }
 
-const ZERO_USAGE = { inputTokens: 0, outputTokens: 0 };
+const ZERO_USAGE: CompactionUsage = { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 };
 // SVC-PERF-014: the compaction summary is a best-effort call awaited INSIDE the user turn
 // before the main stream. A hung provider must not stall first-token / hold a request for the
 // SDK's ~10-min default, so bound it with a wall-clock signal that degrades to the prior-summary
@@ -74,7 +91,7 @@ export class AssistCompactionService {
     return idx >= 0 ? all.slice(idx + 1) : all;
   }
 
-  private async summarize(provider: LlmProvider, modelId: string, priorSummary: string | null, transcript: string): Promise<{ summary: string; usage: { inputTokens: number; outputTokens: number } }> {
+  private async summarize(provider: LlmProvider, modelId: string, priorSummary: string | null, transcript: string): Promise<{ summary: string; usage: CompactionUsage }> {
     const userContent = `${priorSummary ? `PRIOR SUMMARY:\n${priorSummary}\n\n` : ''}CONVERSATION TO FOLD IN:\n${transcript}`;
     // SVC-PERF-014: bound this best-effort summary with a wall-clock signal so a hung
     // provider degrades to the prior-summary fallback instead of stalling the user turn
@@ -90,7 +107,12 @@ export class AssistCompactionService {
     );
     return {
       summary: res.text.trim(),
-      usage: { inputTokens: res.usage.inputTokens, outputTokens: res.usage.outputTokens },
+      usage: {
+        inputTokens: res.usage.inputTokens,
+        outputTokens: res.usage.outputTokens,
+        cacheCreationTokens: res.usage.cacheCreationTokens,
+        cacheReadTokens: res.usage.cacheReadTokens,
+      },
     };
   }
 }

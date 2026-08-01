@@ -652,7 +652,8 @@ export class AssistService {
     // Concurrent with the turn (NOT sequential): emitDone closes the sink at the
     // end of runTurn, so a title emitted after the turn would never reach the
     // client. Starts only for a lazily-created conversation's first text turn.
-    const titlePromise = isNewConversation && body.text ? this.orgTitle.generateAndPersist({ provider, modelId: resolved.modelId, orgId, conversationId: conv.id, userText: body.text, sink }) : null;
+    const titlePromise =
+      isNewConversation && body.text ? this.orgTitle.generateAndPersist({ llm: provider, provider: resolved.provider, modelId: resolved.modelId, source: resolved.source, orgId, conversationId: conv.id, userText: body.text, sink }) : null;
 
     const assistantMsg = await this.persistMessage(conv.id, orgId, AssistMessageRoleENUM.ASSISTANT, []);
     const blocks: AssistMessageBlock[] = [];
@@ -958,8 +959,14 @@ export class AssistService {
       // POST cover the full turn spend. The summary call is billed as part of the
       // turn rather than separately: it has no durable row of its own, so folding
       // it in keeps one idempotency key per unit of work.
+      //
+      // All FOUR counters, not just input/output: the summarizer sees the same
+      // cached system prompt the dispatch loop does, and dropping its cache
+      // counters under-reported every compacting turn's spend.
       totalInputTokens = summaryUsage.inputTokens;
       totalOutputTokens = summaryUsage.outputTokens;
+      totalCacheCreationTokens = summaryUsage.cacheCreationTokens;
+      totalCacheReadTokens = summaryUsage.cacheReadTokens;
 
       // Build the system prompt AFTER compaction so the summary is available.
       const systemPrompt = buildSystemPromptFor(priorSummary ?? undefined);

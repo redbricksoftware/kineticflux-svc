@@ -216,9 +216,9 @@ function fakeAssistUndoService(): AssistUndoService {
   } as unknown as AssistUndoService;
 }
 
-function fakeAssistCompaction(): AssistCompactionService {
+function fakeAssistCompaction(summaryUsage = { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 }): AssistCompactionService {
   return {
-    maybeCompact: jest.fn((_conv: unknown, msgs: unknown[]) => Promise.resolve({ summary: null, verbatimMessages: msgs, summaryUsage: { inputTokens: 0, outputTokens: 0 } })),
+    maybeCompact: jest.fn((_conv: unknown, msgs: unknown[]) => Promise.resolve({ summary: null, verbatimMessages: msgs, summaryUsage })),
   } as unknown as AssistCompactionService;
 }
 
@@ -3262,7 +3262,15 @@ describe('AssistService — turn usage metering (site A)', () => {
     ]);
   }
 
-  function build(opts: { source?: 'user' | 'org' | 'platform'; recordAssistUsage?: jest.Mock; heartbeat?: ReturnType<typeof fakeCreditHeartbeat>; budgetGate?: Record<string, jest.Mock> } = {}) {
+  function build(
+    opts: {
+      source?: 'user' | 'org' | 'platform';
+      recordAssistUsage?: jest.Mock;
+      heartbeat?: ReturnType<typeof fakeCreditHeartbeat>;
+      budgetGate?: Record<string, jest.Mock>;
+      compactionUsage?: { inputTokens: number; outputTokens: number; cacheCreationTokens: number; cacheReadTokens: number };
+    } = {},
+  ) {
     repos = fakeRepoFactory();
     anthropicMock.messages.stream = jest.fn() as jest.Mock<unknown, [{ messages: unknown[]; model?: string }]>;
     const msg = repos.msg as unknown as { update: (where: { id: string }, partial: Record<string, unknown>) => Promise<unknown>; delete: (where: { id: string }) => Promise<unknown> };
@@ -3315,7 +3323,7 @@ describe('AssistService — turn usage metering (site A)', () => {
       null as unknown as RunsCancelService,
       null as unknown as RunInspectorService,
       fakeAssistUndoService(),
-      fakeAssistCompaction(),
+      fakeAssistCompaction(opts.compactionUsage),
       nullOrgConfigRead,
       fakeOrgTitleService(),
       fakeUsageRecorder(recordAssistUsage),
@@ -3345,6 +3353,25 @@ describe('AssistService — turn usage metering (site A)', () => {
       provider: AssistProviderENUM.ANTHROPIC,
       modelId: 'claude-sonnet-4-6',
       usage: { inputTokens: 5, outputTokens: 2, cacheCreationTokens: 3, cacheReadTokens: 7 },
+    });
+  });
+
+  // Site B: the compaction summary is a real provider call made inside the turn.
+  // It has no durable row of its own, so it is billed as part of the turn — its
+  // counters seed the totals rather than getting their own idempotency key. All
+  // four counters must survive that fold, cache included.
+  it("folds the compaction summary call's full usage — cache counters included — into the turn's POST", async () => {
+    const { svc, recordAssistUsage } = build({
+      source: 'org',
+      compactionUsage: { inputTokens: 900, outputTokens: 120, cacheCreationTokens: 40, cacheReadTokens: 2000 },
+    });
+    anthropicMock.messages.stream.mockReturnValueOnce(usageStream());
+
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, fakeSink());
+
+    // Summary (900/120/40/2000) + the one dispatch iteration (5/2/3/7).
+    expect(firstCallArg(recordAssistUsage)).toMatchObject({
+      usage: { inputTokens: 905, outputTokens: 122, cacheCreationTokens: 43, cacheReadTokens: 2007 },
     });
   });
 

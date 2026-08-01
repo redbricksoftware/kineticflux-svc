@@ -12,15 +12,18 @@ const CONV = '00000000-0000-0000-0000-0000000000cc';
 
 const textMsg = (id: string, role: AssistMessageRoleENUM, text: string): AssistMessage => ({ id, role, blocks: [{ kind: 'text', text }] }) as unknown as AssistMessage;
 
+/** The four-counter no-spend shape every non-summarizing return uses. */
+const ZERO = { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 };
+
 // 32 alternating U/A rows → a USER row sits at every even index (so the boundary at i=16 is a USER row).
 function gen(n: number): AssistMessage[] {
   return Array.from({ length: n }, (_, i) => textMsg(`m${i}`, i % 2 === 0 ? U : A, `t${i}`));
 }
 
-function build(convPatch: Partial<AssistConversation> = {}) {
+function build(convPatch: Partial<AssistConversation> = {}, createImpl?: () => Promise<unknown>) {
   const conv = { id: CONV, organizationId: ORG, flowId: FLOW, summary: null, summarizedThroughMessageId: null, ...convPatch } as AssistConversation;
   const convRepo = { update: jest.fn(() => Promise.resolve(undefined)) };
-  const create = jest.fn(() => Promise.resolve({ content: [{ type: 'text', text: 'NEW SUMMARY' }], usage: { input_tokens: 100, output_tokens: 20 } }));
+  const create = jest.fn(createImpl ?? (() => Promise.resolve({ content: [{ type: 'text', text: 'NEW SUMMARY' }], usage: { input_tokens: 100, output_tokens: 20 } })));
   // Wrap the fake Anthropic client in a real AnthropicProvider — maybeCompact now
   // takes an LlmProvider and calls provider.complete() (which calls messages.create).
   const client = new AnthropicProvider({ messages: { create } } as never);
@@ -33,7 +36,7 @@ describe('AssistCompactionService.maybeCompact', () => {
     const h = build({ summary: 'OLD' });
     const window = gen(10);
     const r = await h.svc.maybeCompact(h.conv, window, h.client, 'model-x', ORG, FLOW);
-    expect(r).toEqual({ summary: 'OLD', verbatimMessages: window, summaryUsage: { inputTokens: 0, outputTokens: 0 } });
+    expect(r).toEqual({ summary: 'OLD', verbatimMessages: window, summaryUsage: ZERO });
     expect(h.create).not.toHaveBeenCalled();
     expect(h.convRepo.update).not.toHaveBeenCalled();
   });
@@ -45,8 +48,23 @@ describe('AssistCompactionService.maybeCompact', () => {
     expect(h.create).toHaveBeenCalledTimes(1);
     expect(r.summary).toBe('NEW SUMMARY');
     expect(r.verbatimMessages.map((m) => m.id)).toEqual(window.slice(16).map((m) => m.id));
-    expect(r.summaryUsage).toEqual({ inputTokens: 100, outputTokens: 20 });
+    expect(r.summaryUsage).toEqual({ inputTokens: 100, outputTokens: 20, cacheCreationTokens: 0, cacheReadTokens: 0 });
     expect(h.convRepo.update).toHaveBeenCalledWith({ id: CONV, organizationId: ORG }, expect.objectContaining({ summary: 'NEW SUMMARY', summarizedThroughMessageId: 'm15' }));
+  });
+
+  // The summary call is folded into the turn's totals and metered on token-svc
+  // as part of the turn. Dropping the cache counters here under-reports the
+  // turn's spend — cache-read tokens are the cheap-but-not-free majority of a
+  // long conversation's summarizer input, and cache WRITES cost a premium.
+  it('propagates the summary call cache counters, not just input/output', async () => {
+    const h = build(undefined, () =>
+      Promise.resolve({
+        content: [{ type: 'text', text: 'NEW SUMMARY' }],
+        usage: { input_tokens: 100, output_tokens: 20, cache_creation_input_tokens: 7, cache_read_input_tokens: 4096 },
+      }),
+    );
+    const r = await h.svc.maybeCompact(h.conv, gen(32), h.client, 'model-x', ORG, FLOW);
+    expect(r.summaryUsage).toEqual({ inputTokens: 100, outputTokens: 20, cacheCreationTokens: 7, cacheReadTokens: 4096 });
   });
 
   it('folds the prior summary into the summarizer input', async () => {
@@ -64,7 +82,7 @@ describe('AssistCompactionService.maybeCompact', () => {
     const r = await h.svc.maybeCompact(h.conv, window, h.client, 'model-x', ORG, FLOW);
     expect(r.summary).toBe('OLD');
     expect(r.verbatimMessages.map((m) => m.id)).toEqual(window.slice(16).map((m) => m.id));
-    expect(r.summaryUsage).toEqual({ inputTokens: 0, outputTokens: 0 });
+    expect(r.summaryUsage).toEqual(ZERO);
     expect(h.convRepo.update).not.toHaveBeenCalled();
   });
 
