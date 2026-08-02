@@ -58,11 +58,10 @@ const diagnosisInflightKey = (organizationId: string): string => `kf:diag:org:${
 
 /**
  * Resources held on behalf of a diagnosis that has been handed to the job: the
- * cross-pod concurrency slot, the token-svc budget hold (cents), and — on the
- * platform-key path only — the token-svc credit hold. The CALLER that receives a
- * `created` result owns releasing these via
- * {@link DiagnosisEligibilityService.releaseLease} once the job settles — every
- * path that does NOT hand a row over releases them internally first.
+ * cross-pod concurrency slot and — on the platform-key path only — the token-svc
+ * credit hold. The CALLER that receives a `created` result owns releasing these
+ * via {@link DiagnosisEligibilityService.releaseLease} once the job settles —
+ * every path that does NOT hand a row over releases them internally first.
  *
  * A `null` field means nothing was held (fail-open reservation, unconfigured org,
  * or — for `creditReservationId` — an org-key diagnosis, which consumes no
@@ -70,7 +69,6 @@ const diagnosisInflightKey = (organizationId: string): string => `kf:diag:org:${
  */
 export interface DiagnosisLease {
   slotToken: string | null;
-  budgetReservationId: string | null;
   creditReservationId: string | null;
 }
 
@@ -113,7 +111,7 @@ function readRunErrorType(error: unknown): string | null {
  * org-scoped (the dev/CI missing-org-filter guard throws otherwise).
  *
  * Two of the gates cost something outside this process and are therefore RELEASABLE
- * rather than pure predicates — the concurrency slot (gate 10) and the budget hold
+ * rather than pure predicates — the concurrency slot (gate 10) and the credit hold
  * (gate 11). They are taken in that order, cheapest-to-give-back first, and a
  * `created` result hands both to the caller as a {@link DiagnosisLease}. Every other
  * exit releases them before returning; see {@link releaseLease}.
@@ -200,7 +198,7 @@ export class DiagnosisEligibilityService {
     // Redis is degraded is not a cap, and this one guards spend. A skipped diagnosis
     // is recoverable (the flow's next failure outside the cooldown gets one); an
     // unbounded LLM fan-out is not.
-    const lease: DiagnosisLease = { slotToken: null, budgetReservationId: null, creditReservationId: null };
+    const lease: DiagnosisLease = { slotToken: null, creditReservationId: null };
     const slotToken = randomUUID();
     let admitted: boolean;
     try {
@@ -219,23 +217,18 @@ export class DiagnosisEligibilityService {
     // that transfers ownership of the lease to the caller.
     let handedOff = false;
     try {
-      // Gate 11 — org must be within budget AND have flux credits.
+      // Gate 11 — org must have flux credits.
       //
-      // `reserve` (not `assertCanProceed`): the read-only verdict was check-then-act
-      // with no hold, so every member of a burst passed the same pre-burst spend
-      // snapshot and the org overshot its cap by the whole burst. token-svc
-      // decrements the reservation atomically, so the Nth concurrent caller sees the
-      // first N-1 holds. Both calls still fail OPEN inside BudgetGate on a token-svc
-      // outage; only an explicit BudgetExceededException skips.
-      //
-      // R4b: the credits dimension now gets the same treatment on the platform-key
-      // path, where R1 made a diagnosis genuinely consume credits — see
-      // {@link reserveCreditsFor}. Both dimensions are sized from the SAME cost
-      // estimate, so a change to the estimate can never move one without the other.
+      // A HOLD, not the read-only check, on the platform-key path where R1 made a
+      // diagnosis genuinely consume credits — see {@link reserveCreditsFor}. The
+      // read-only verdict is check-then-act with no hold, so every member of a
+      // burst passes the same pre-burst balance snapshot and the org overshoots by
+      // the whole burst; token-svc decrements the reservation atomically, so the
+      // Nth concurrent caller sees the first N-1 holds. It still fails OPEN inside
+      // BudgetGate on a token-svc outage; only an explicit
+      // BudgetExceededException skips.
       try {
         const estimatedCostCents = this.estimateDiagnosisCostCents(assist.modelId);
-        const reservation = await this.budget.reserve(organizationId, estimatedCostCents);
-        lease.budgetReservationId = reservation.reservationId;
         await this.reserveCreditsFor(organizationId, assist.source, estimatedCostCents, lease);
       } catch (err) {
         if (err instanceof BudgetExceededException) return { skipped: 'BUDGET' };
@@ -322,9 +315,8 @@ export class DiagnosisEligibilityService {
    * the worst case is one slot unavailable for the remainder of its TTL.
    */
   async releaseLease(organizationId: string, lease: DiagnosisLease): Promise<void> {
-    const { slotToken, budgetReservationId, creditReservationId } = lease;
+    const { slotToken, creditReservationId } = lease;
     lease.slotToken = null;
-    lease.budgetReservationId = null;
     lease.creditReservationId = null;
     if (slotToken) {
       try {
@@ -333,12 +325,11 @@ export class DiagnosisEligibilityService {
         this.log.warn(`diagnosis slot release failed for org=${organizationId} — it will lapse via its ${DIAGNOSIS_SLOT_TTL_MS}ms expiry: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
-    // BudgetGate.release/releaseCredits are already fire-and-forget and swallow
-    // their own errors. Both stay unconditional even though the job's usage post
-    // may have consumed them already: token-svc's release is idempotent and
-    // answers `noop` for a hold that is no longer held, so a consumed hold and a
+    // BudgetGate.releaseCredits is already fire-and-forget and swallows its own
+    // errors. It stays unconditional even though the job's usage post may have
+    // consumed the hold already: token-svc's release is idempotent and answers
+    // `noop` for a hold that is no longer held, so a consumed hold and a
     // released one cannot be double-freed.
-    if (budgetReservationId) await this.budget.release(organizationId, budgetReservationId);
     if (creditReservationId) await this.budget.releaseCredits(organizationId, creditReservationId);
   }
 

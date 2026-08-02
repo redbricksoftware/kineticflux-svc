@@ -57,7 +57,6 @@ export const DIAGNOSIS_TIMEOUT_MS = 120_000;
  * takes no credit hold for one (see `DiagnosisEligibilityService`).
  */
 export interface UsageReservationHolds {
-  budgetReservationId?: string | null;
   creditReservationId?: string | null;
 }
 
@@ -307,7 +306,6 @@ export class DiagnosisJobService {
       // sibling `durationSec`/`tierKey` fields on this wire are built, and
       // keeping the body identical to what it was before this change whenever
       // there is no hold to name.
-      ...(holds.budgetReservationId ? { budgetReservationId: holds.budgetReservationId } : {}),
       ...(creditReservationId ? { creditReservationId } : {}),
       metadata: {
         flowId,

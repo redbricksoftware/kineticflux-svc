@@ -30,7 +30,6 @@ const VALIDATION_OPTS = { whitelist: true, forbidNonWhitelisted: true };
 
 const ORG_ID = '00000000-0000-4000-8000-000000000000';
 const MESSAGE_ID = '33333333-3333-4333-8333-333333333333';
-const BUDGET_RES_ID = '11111111-1111-4111-8111-111111111111';
 const CREDIT_RES_ID = '22222222-2222-4222-8222-222222222222';
 
 function input(overrides: Partial<AssistUsageInput> = {}): AssistUsageInput {
@@ -53,13 +52,13 @@ describe('svc → token-svc assist usage body ⟷ PostAdminUsageWithHoldsDTO con
     expect(validateSync(dto, VALIDATION_OPTS)).toHaveLength(0);
   });
 
-  it('validates a body carrying BOTH reservation handles (the platform shape)', () => {
-    const body = buildAssistUsageBody(input({ source: 'platform', budgetReservationId: BUDGET_RES_ID, creditReservationId: CREDIT_RES_ID }));
+  it('validates a body carrying the reservation handle (the platform shape)', () => {
+    const body = buildAssistUsageBody(input({ source: 'platform', creditReservationId: CREDIT_RES_ID }));
     const dto = plainToInstance(PostAdminUsageWithHoldsDTO, body);
     expect(validateSync(dto, VALIDATION_OPTS)).toHaveLength(0);
   });
 
-  it('still rejects an unknown top-level property — the mirror widens the DTO by exactly two fields, not arbitrarily', () => {
+  it('still rejects an unknown top-level property — the mirror widens the DTO by exactly one field, not arbitrarily', () => {
     const dto = plainToInstance(PostAdminUsageWithHoldsDTO, { ...buildAssistUsageBody(input()), injected: 'evil' });
     expect(validateSync(dto, VALIDATION_OPTS).length).toBeGreaterThan(0);
   });
@@ -70,11 +69,11 @@ describe('svc → token-svc assist usage body ⟷ PostAdminUsageWithHoldsDTO con
   });
 
   it('rejects a non-UUID reservation handle (token-svc validates with @IsUUID)', () => {
-    const dto = plainToInstance(PostAdminUsageWithHoldsDTO, { ...buildAssistUsageBody(input({ source: 'platform' })), budgetReservationId: 'resv-1' });
+    const dto = plainToInstance(PostAdminUsageWithHoldsDTO, { ...buildAssistUsageBody(input({ source: 'platform' })), creditReservationId: 'resv-1' });
     expect(validateSync(dto, VALIDATION_OPTS).length).toBeGreaterThan(0);
   });
 
-  it('the BARE shared-dto PostAdminUsageDTO rejects the handles — which is why the mirror exists', () => {
+  it('the BARE shared-dto PostAdminUsageDTO rejects the handle — which is why the mirror exists', () => {
     const body = buildAssistUsageBody(input({ source: 'platform', creditReservationId: CREDIT_RES_ID }));
     const dto = plainToInstance(PostAdminUsageDTO, body);
     expect(validateSync(dto, VALIDATION_OPTS).length).toBeGreaterThan(0);

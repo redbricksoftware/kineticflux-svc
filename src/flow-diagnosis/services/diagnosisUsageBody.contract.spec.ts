@@ -24,7 +24,6 @@ import { PostAdminUsageDTO, PostAdminUsageWithHoldsDTO } from '../../token-svc/d
 
 const VALIDATION_OPTS = { whitelist: true, forbidNonWhitelisted: true };
 
-const BUDGET_RES_ID = '11111111-1111-4111-8111-111111111111';
 const CREDIT_RES_ID = '22222222-2222-4222-8222-222222222222';
 
 /** The exact shape recordUsage builds. */
@@ -52,18 +51,8 @@ describe('svc → token-svc diagnosis usage body ⟷ PostAdminUsageWithHoldsDTO 
     expect(validateSync(dto, VALIDATION_OPTS)).toHaveLength(0);
   });
 
-  it('validates a body carrying budgetReservationId', () => {
-    const dto = plainToInstance(PostAdminUsageWithHoldsDTO, diagnosisUsageBody({ budgetReservationId: BUDGET_RES_ID }));
-    expect(validateSync(dto, VALIDATION_OPTS)).toHaveLength(0);
-  });
-
   it('validates a body carrying creditReservationId', () => {
     const dto = plainToInstance(PostAdminUsageWithHoldsDTO, diagnosisUsageBody({ creditReservationId: CREDIT_RES_ID }));
-    expect(validateSync(dto, VALIDATION_OPTS)).toHaveLength(0);
-  });
-
-  it('validates a body carrying BOTH handles', () => {
-    const dto = plainToInstance(PostAdminUsageWithHoldsDTO, diagnosisUsageBody({ budgetReservationId: BUDGET_RES_ID, creditReservationId: CREDIT_RES_ID }));
     expect(validateSync(dto, VALIDATION_OPTS)).toHaveLength(0);
   });
 
@@ -82,17 +71,17 @@ describe('svc → token-svc diagnosis usage body ⟷ PostAdminUsageWithHoldsDTO 
   });
 
   it('rejects a non-UUID reservation handle (token-svc validates with @IsUUID)', () => {
-    const dto = plainToInstance(PostAdminUsageWithHoldsDTO, diagnosisUsageBody({ budgetReservationId: 'resv-1' }));
+    const dto = plainToInstance(PostAdminUsageWithHoldsDTO, diagnosisUsageBody({ creditReservationId: 'resv-1' }));
     expect(validateSync(dto, VALIDATION_OPTS).length).toBeGreaterThan(0);
   });
 
-  it('still rejects an unknown top-level property — the mirror widens the DTO by exactly two fields, not arbitrarily', () => {
+  it('still rejects an unknown top-level property — the mirror widens the DTO by exactly one field, not arbitrarily', () => {
     const dto = plainToInstance(PostAdminUsageWithHoldsDTO, diagnosisUsageBody({ injected: 'evil' }));
     expect(validateSync(dto, VALIDATION_OPTS).length).toBeGreaterThan(0);
   });
 
-  it('the BARE shared-dto PostAdminUsageDTO rejects the handles — which is why the mirror exists', () => {
-    const dto = plainToInstance(PostAdminUsageDTO, diagnosisUsageBody({ budgetReservationId: BUDGET_RES_ID }));
+  it('the BARE shared-dto PostAdminUsageDTO rejects the handle — which is why the mirror exists', () => {
+    const dto = plainToInstance(PostAdminUsageDTO, diagnosisUsageBody({ creditReservationId: CREDIT_RES_ID }));
     expect(validateSync(dto, VALIDATION_OPTS).length).toBeGreaterThan(0);
   });
 });

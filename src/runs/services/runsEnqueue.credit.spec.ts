@@ -1,12 +1,11 @@
 /**
  * Unit tests for Flux D Task 9's wiring of BudgetGate.assertCreditsAvailable
  * (Task 8) into RunsEnqueueService's enqueue/enqueuePartial/
- * resolveScheduledKickoffInput — the read-only credit check that runs
- * alongside the existing cents-denominated assertCanProceed gate. Kept in a
- * standalone spec file (rather than extending runsEnqueue.service.spec.ts /
- * runsEnqueue.scheduled.spec.ts directly) to avoid merge collisions with other
- * concurrent Flux D/B work on those shared files — same rationale as
- * budgetGate.credit.spec.ts sitting alongside budgetGate.service.spec.ts.
+ * resolveScheduledKickoffInput. Since FLUX-UX-1 C3 retired the cents dimension
+ * this read-only credit check is the SOLE enqueue gate, and it is
+ * unconditional. Kept in a standalone spec file (rather than extending
+ * runsEnqueue.service.spec.ts / runsEnqueue.scheduled.spec.ts directly) to
+ * avoid merge collisions with other concurrent work on those shared files.
  *
  * Mocking strategy for enqueue/enqueuePartial mirrors runsEnqueue.service.spec.ts;
  * resolveScheduledKickoffInput mirrors runsEnqueue.scheduled.spec.ts (it reads via
@@ -110,7 +109,7 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
       'runs-low': { add: jest.fn() },
     };
     const events = { sendMessage: jest.fn() };
-    const budgetGateMock = { assertCanProceed: jest.fn(), assertCreditsAvailable: jest.fn() };
+    const budgetGateMock = { assertCreditsAvailable: jest.fn() };
 
     let mockTransactionEm: Partial<DataSource['manager']> = {};
     const mockDataSource = {
@@ -124,8 +123,6 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
       queues['runs-low'].add.mockReset();
       events.sendMessage.mockReset();
       mockDataSource.transaction.mockReset();
-      budgetGateMock.assertCanProceed.mockReset();
-      budgetGateMock.assertCanProceed.mockResolvedValue(undefined);
       budgetGateMock.assertCreditsAvailable.mockReset();
       budgetGateMock.assertCreditsAvailable.mockResolvedValue(undefined);
 
@@ -177,31 +174,27 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
       service = moduleRef.get(RunsEnqueueService);
     });
 
-    it('enqueue calls assertCreditsAvailable exactly once, alongside assertCanProceed, for a cost-incurring flow', async () => {
+    it('enqueue calls assertCreditsAvailable exactly once for a cost-incurring flow', async () => {
       const run = await service.enqueue({ organizationId: ORG_ID, flowId: FLOW_ID, triggeredBy: RunTriggerENUM.API });
 
       expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledTimes(1);
       expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID);
-      expect(budgetGateMock.assertCanProceed).toHaveBeenCalledWith(ORG_ID);
       expect(run.flowRunId).toBe('fr-credit-1');
     });
 
     /**
-     * The gate split (flow-compute billing, ruling #3). This assertion is the
-     * inverse of what it was: an LLM-free flow used to skip BOTH gates, because
-     * credits were only ever spent on LLM calls. Now every run that starts is
-     * charged for its compute time, so a pure-integration flow must clear the
-     * credits gate — otherwise an org at a zero balance runs them free forever.
-     * The cents gate still skips: that budget caps platform LLM spend, which
-     * this flow cannot incur.
+     * Flow-compute billing (ruling #3). This assertion is the inverse of what it
+     * once was: an LLM-free flow used to skip the gate, because spend was only
+     * ever incurred on LLM calls. Now every run that starts is charged for its
+     * compute time, so a pure-integration flow must clear the credits gate —
+     * otherwise an org at a zero balance runs them free forever.
      */
-    it('enqueue checks credits for an LLM-free flow but still skips the cents gate', async () => {
+    it('enqueue checks credits for an LLM-free flow', async () => {
       flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: NON_COST_FLOW_DATA }));
 
       await service.enqueue({ organizationId: ORG_ID, flowId: FLOW_ID, triggeredBy: RunTriggerENUM.API });
 
       expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID);
-      expect(budgetGateMock.assertCanProceed).not.toHaveBeenCalled();
     });
 
     it('enqueue blocks an LLM-free flow when the org has no credits left, and creates no FlowRun row', async () => {
@@ -219,24 +212,6 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
       await expect(service.enqueue({ organizationId: ORG_ID, flowId: FLOW_ID, triggeredBy: RunTriggerENUM.API })).rejects.toThrow(BudgetExceededException);
 
       expect(mockDataSource.transaction).not.toHaveBeenCalled();
-    });
-
-    it('enqueue still calls assertCanProceed even when it is the cents gate (not credits) that runs first — ordering: cents before credits', async () => {
-      // Both gates are awaited in sequence inside the same `if` block; assertCanProceed
-      // must be attempted before assertCreditsAvailable is reached.
-      const callOrder: string[] = [];
-      budgetGateMock.assertCanProceed.mockImplementationOnce(() => {
-        callOrder.push('cents');
-        return Promise.resolve();
-      });
-      budgetGateMock.assertCreditsAvailable.mockImplementationOnce(() => {
-        callOrder.push('credits');
-        return Promise.resolve();
-      });
-
-      await service.enqueue({ organizationId: ORG_ID, flowId: FLOW_ID, triggeredBy: RunTriggerENUM.API });
-
-      expect(callOrder).toEqual(['cents', 'credits']);
     });
 
     it('enqueuePartial calls assertCreditsAvailable exactly once for a cost-incurring flow', async () => {
@@ -264,7 +239,6 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
       await service.enqueuePartial({ organizationId: ORG_ID, flowId: FLOW_ID, targetVertexId: 'v-halt' });
 
       expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID);
-      expect(budgetGateMock.assertCanProceed).not.toHaveBeenCalled();
     });
 
     /**
@@ -284,7 +258,6 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
       await service.enqueueSingleVertex({ organizationId: ORG_ID, flowId: FLOW_ID, vertexId: 'v-halt' });
 
       expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID);
-      expect(budgetGateMock.assertCanProceed).not.toHaveBeenCalled();
     });
 
     it('enqueueSingleVertex blocks a credit-exhausted org and creates no FlowRun row', async () => {
@@ -318,7 +291,7 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
 
   describe('resolveScheduledKickoffInput', () => {
     let service: RunsEnqueueService;
-    const budgetGateMock = { assertCanProceed: jest.fn(), assertCreditsAvailable: jest.fn() };
+    const budgetGateMock = { assertCreditsAvailable: jest.fn() };
     const queues = {
       'runs-default': { add: jest.fn() },
       'runs-high': { add: jest.fn() },
@@ -343,8 +316,6 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
     }
 
     beforeEach(async () => {
-      budgetGateMock.assertCanProceed.mockReset();
-      budgetGateMock.assertCanProceed.mockResolvedValue(undefined);
       budgetGateMock.assertCreditsAvailable.mockReset();
       budgetGateMock.assertCreditsAvailable.mockResolvedValue(undefined);
 
@@ -376,7 +347,7 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
       service = moduleRef.get(RunsEnqueueService);
     });
 
-    it('calls assertCreditsAvailable exactly once, after assertCanProceed, for a cost-incurring flow on the fire path', async () => {
+    it('calls assertCreditsAvailable exactly once for a cost-incurring flow on the fire path', async () => {
       const em = buildEmMock({ org: { organizationId: ORG_ID, runsPriorityTier: RunPriorityTierENUM.DEFAULT } as unknown as Organization, flow: buildFlow(), version: buildVersion({ data: LLM_FLOW_DATA }) });
 
       const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
@@ -386,14 +357,13 @@ describe('RunsEnqueueService — credit gate wiring (Flux D Task 9)', () => {
       expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID);
     });
 
-    it('checks credits for a non-cost-incurring flow but still skips the cents gate', async () => {
+    it('checks credits for a non-cost-incurring flow', async () => {
       const em = buildEmMock({ org: { organizationId: ORG_ID, runsPriorityTier: RunPriorityTierENUM.DEFAULT } as unknown as Organization, flow: buildFlow(), version: buildVersion({ data: NON_COST_FLOW_DATA }) });
 
       const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
 
       expect(result.fire).toBe(true);
       expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID);
-      expect(budgetGateMock.assertCanProceed).not.toHaveBeenCalled();
     });
 
     /**

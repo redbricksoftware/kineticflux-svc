@@ -189,7 +189,7 @@ describe('RunsEnqueueService', () => {
     'runs-low': { add: jest.fn() },
   };
   const events = { sendMessage: jest.fn() };
-  const budgetGateMock = { assertCanProceed: jest.fn(), assertCreditsAvailable: jest.fn() };
+  const budgetGateMock = { assertCreditsAvailable: jest.fn() };
 
   // DataSource mock: transaction() just calls the callback with a minimal em.
   // Individual tests can override `mockTransactionEm` before calling enqueue().
@@ -215,8 +215,8 @@ describe('RunsEnqueueService', () => {
     queues['runs-low'].add.mockReset();
     events.sendMessage.mockReset();
     mockDataSource.transaction.mockReset();
-    budgetGateMock.assertCanProceed.mockReset();
-    budgetGateMock.assertCanProceed.mockResolvedValue(undefined);
+    budgetGateMock.assertCreditsAvailable.mockReset();
+    budgetGateMock.assertCreditsAvailable.mockResolvedValue(undefined);
     budgetGateMock.assertCreditsAvailable.mockReset();
     budgetGateMock.assertCreditsAvailable.mockResolvedValue(undefined);
 
@@ -1198,7 +1198,7 @@ describe('RunsEnqueueService', () => {
     };
 
     it('enqueue passes through when gate resolves (happy path)', async () => {
-      budgetGateMock.assertCanProceed.mockResolvedValueOnce(undefined);
+      budgetGateMock.assertCreditsAvailable.mockResolvedValueOnce(undefined);
       flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: LLM_FLOW_DATA }));
 
       const run = await service.enqueue({
@@ -1207,20 +1207,20 @@ describe('RunsEnqueueService', () => {
         triggeredBy: RunTriggerENUM.API,
       });
 
-      expect(budgetGateMock.assertCanProceed).toHaveBeenCalledWith('org-1');
+      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith('org-1');
       expect(run.flowRunId).toBe('fr-1');
     });
 
     it('enqueue propagates BudgetExceededException and creates no FlowRun row', async () => {
       const exception = new BudgetExceededException({
         code: 'BUDGET_EXCEEDED',
-        blockedBy: TokenBudgetBlockerENUM.MONTH,
-        remaining: { day: null, week: null, month: '0', year: '50000' },
-        cap: { day: null, week: null, month: '10000', year: '120000' },
-        currency: 'USD',
-        message: 'Monthly budget cap reached',
+        blockedBy: TokenBudgetBlockerENUM.CREDITS,
+        remaining: { day: null, week: null, month: null, year: '0' },
+        cap: { day: null, week: null, month: null, year: '0' },
+        currency: 'CREDITS',
+        message: 'Credit balance exhausted',
       });
-      budgetGateMock.assertCanProceed.mockRejectedValueOnce(exception);
+      budgetGateMock.assertCreditsAvailable.mockRejectedValueOnce(exception);
       flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: LLM_FLOW_DATA }));
 
       await expect(service.enqueue({ organizationId: 'org-1', flowId: 'flow-1', triggeredBy: RunTriggerENUM.API })).rejects.toThrow(BudgetExceededException);
@@ -1229,7 +1229,13 @@ describe('RunsEnqueueService', () => {
       expect(mockDataSource.transaction).not.toHaveBeenCalled();
     });
 
-    it('skips assertCanProceed for an LLM-free flow (enqueue)', async () => {
+    // FLUX-UX-1 C3 inverted this pair. The retired cents gate SKIPPED an LLM-free
+    // flow, because a graph with no cost-incurring component could not touch the
+    // org's USD cap. The credit gate does not skip: flow-compute is billable
+    // (bryced ruling 2026-08-01 #3), so a pure-integration flow is gated too —
+    // otherwise a zero-balance org runs them free forever. These two tests are
+    // the regression guard for that inversion.
+    it('gates an LLM-FREE flow too — flow-compute is billable (enqueue)', async () => {
       flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: NON_COST_FLOW_DATA }));
 
       await service.enqueue({
@@ -1238,10 +1244,10 @@ describe('RunsEnqueueService', () => {
         triggeredBy: RunTriggerENUM.API,
       });
 
-      expect(budgetGateMock.assertCanProceed).not.toHaveBeenCalled();
+      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith('org-1');
     });
 
-    it('calls assertCanProceed for a flow containing an LLM component (enqueue)', async () => {
+    it('gates a flow containing an LLM component (enqueue)', async () => {
       flowVersionReadRepo.findOne.mockResolvedValueOnce(buildVersion({ data: LLM_FLOW_DATA }));
 
       await service.enqueue({
@@ -1250,10 +1256,10 @@ describe('RunsEnqueueService', () => {
         triggeredBy: RunTriggerENUM.API,
       });
 
-      expect(budgetGateMock.assertCanProceed).toHaveBeenCalledWith('org-1');
+      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith('org-1');
     });
 
-    it('skips assertCanProceed for an LLM-free flow (enqueuePartial)', async () => {
+    it('gates an LLM-FREE enqueuePartial too — a single-vertex test run still burns compute', async () => {
       const graphData = {
         nodes: [{ id: 'v-halt', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'core.halt' } }],
         edges: [],
@@ -1267,10 +1273,10 @@ describe('RunsEnqueueService', () => {
         targetVertexId: 'v-halt',
       });
 
-      expect(budgetGateMock.assertCanProceed).not.toHaveBeenCalled();
+      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith('org-1');
     });
 
-    it('calls assertCanProceed for enqueuePartial flow containing an LLM component', async () => {
+    it('gates an enqueuePartial flow containing an LLM component', async () => {
       const graphData = {
         nodes: [{ id: 'v-llm', type: COMPONENT_NODE_TYPE, position: { x: 0, y: 0 }, data: { componentId: 'kineticflux.llm' } }],
         edges: [],
@@ -1284,7 +1290,7 @@ describe('RunsEnqueueService', () => {
         targetVertexId: 'v-llm',
       });
 
-      expect(budgetGateMock.assertCanProceed).toHaveBeenCalledWith('org-1');
+      expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith('org-1');
     });
   });
 

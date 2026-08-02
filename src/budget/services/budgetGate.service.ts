@@ -1,8 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
-import type { BudgetVerdictDTO, OrgBudgetConfigDTO, BudgetExceededErrorDTO } from '@kineticflux/shared-dto';
 import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
 import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
-import { TokenSvcClientService, type BudgetCapCents, type ReserveBudgetResponse, type ReserveCreditResponse } from '../../token-svc/services/token-svc-client.service.js';
+import { TokenSvcClientService, type ReserveCreditResponse } from '../../token-svc/services/token-svc-client.service.js';
 import { CreditReserveBlockerENUM } from '../../token-svc/dto/credit.dto.js';
 import { platformCreditsMicroForCostCents } from '../../token-svc/creditEstimate.js';
 import { BudgetExceededException } from '../exceptions/budgetExceeded.exception.js';
@@ -10,23 +9,11 @@ import { BudgetExceededException } from '../exceptions/budgetExceeded.exception.
 const BUDGET_CHECK_TIMEOUT_MS = 2_000;
 
 /**
- * ASMISC-2 — outcome of a budget reservation. `reservationId` is non-null only
- * when token-svc actually held a reservation (configured org, fit under caps);
- * callers MUST pass it to `release()` on abort/failure. A fail-open reservation
- * (token-svc down/timeout) or an unconfigured org yields `reservationId: null`
- * and `warningTriggered: false` — nothing to release.
- */
-export interface BudgetReservation {
-  reservationId: string | null;
-  warningTriggered: boolean;
-}
-
-/**
- * WS-D/R4 — outcome of a credit reservation. Mirrors {@link BudgetReservation},
- * plus `refusedBy`: token-svc's credit-reserve path can refuse for reasons that
- * are NOT the org running out of credits (a reused idempotency key, or a stalled
- * reaper). Those must not block the customer, but they must not be silent
- * either, so the refusal travels back with the null id.
+ * WS-D/R4 — outcome of a credit reservation. `refusedBy` exists because
+ * token-svc's credit-reserve path can refuse for reasons that are NOT the org
+ * running out of credits (a reused idempotency key, or a stalled reaper). Those
+ * must not block the customer, but they must not be silent either, so the
+ * refusal travels back with the null id.
  *
  * `reservationId` and `refusedBy` are never both non-null.
  */
@@ -43,39 +30,6 @@ export interface CreditReservation {
 export type CreditHeartbeatResult = 'extended' | 'expired' | 'noop' | 'unknown';
 export type CreditSettlement = 'consumed' | 'expired' | 'noop' | 'unknown';
 
-function periodLabel(p: TokenBudgetBlockerENUM): string {
-  const map: Record<TokenBudgetBlockerENUM, string> = {
-    [TokenBudgetBlockerENUM.DAY]: 'Daily',
-    [TokenBudgetBlockerENUM.WEEK]: 'Weekly',
-    [TokenBudgetBlockerENUM.MONTH]: 'Monthly',
-    [TokenBudgetBlockerENUM.YEAR]: 'Yearly',
-    // Flux D Task 8: cents-dimension callers (assertCanProceed/reserve) never
-    // produce blockedBy=CREDITS — assertCreditsAvailable builds its own
-    // BudgetExceededException message directly and does not call periodLabel.
-    // This entry exists only to keep the map exhaustive against the enum.
-    [TokenBudgetBlockerENUM.CREDITS]: 'Credit',
-    // F2: cents-dimension callers (assertCanProceed/reserve) never produce
-    // blockedBy=BILLING either — assertCreditsAvailable builds its own
-    // BudgetExceededException message directly and does not call periodLabel.
-    // This entry exists only to keep the map exhaustive against the enum.
-    [TokenBudgetBlockerENUM.BILLING]: 'Billing',
-  };
-  // WS-D/R4: `p` arrives from the wire via an `as` cast, so the mapped type
-  // above is a build-time guarantee about the ENUM, not about the VALUE. A
-  // token-svc that grows a new blocker used to render "undefined budget cap
-  // reached" here; fall back to the generic noun instead.
-  return map[p] ?? 'Budget';
-}
-
-function extractCaps(cfg: OrgBudgetConfigDTO): BudgetExceededErrorDTO['cap'] {
-  return {
-    day: cfg.dailyCutoffCents ?? null,
-    week: cfg.weeklyCutoffCents ?? null,
-    month: cfg.monthlyCutoffCents ?? null,
-    year: cfg.yearlyCutoffCents,
-  };
-}
-
 @Injectable()
 export class BudgetGate {
   private readonly log = new Logger(BudgetGate.name);
@@ -83,118 +37,14 @@ export class BudgetGate {
   constructor(private readonly tokenSvc: TokenSvcClientService) {}
 
   /**
-   * Read-only budget verdict (no reservation). Use for polling/observability
-   * surfaces (agent budgetCheck, internal run gate). For the check-then-use race
-   * on the LLM-call path, use {@link reserve} instead — `verdict` carries no
-   * atomicity guarantee (see ASMISC-2).
-   */
-  async verdict(orgId: string): Promise<BudgetVerdictDTO | null> {
-    // svc-09-F3: pass an AbortController so race() can cancel the in-flight
-    // request when the 2s timeout wins, rather than letting it run for up to
-    // the full 10s axios default.
-    const ac = new AbortController();
-    try {
-      return await this.race(this.tokenSvc.adminPost<BudgetVerdictDTO>(`/v1/admin/organizations/${orgId}/budget/check`, {}, undefined, ac.signal), BUDGET_CHECK_TIMEOUT_MS, 'budget/check', ac);
-    } catch (err) {
-      this.log.warn(`budget-check failed orgId=${orgId} err=${String(err)} — allowing (fail-open)`);
-      return null;
-    }
-  }
-
-  /**
-   * ASMISC-2 — atomically reserve `estimatedCostCents` against the org's caps
-   * BEFORE an LLM call. Closes the check-then-use race: token-svc decrements
-   * remaining atomically, so N concurrent callers can no longer all pass a stale
-   * check and collectively overspend.
+   * FLUX-UX-1 C2 — the raw read-only credit verdict, returned rather than
+   * thrown, for the surfaces that report a verdict instead of enforcing one (the
+   * mid-run budget-check endpoints served to the runner worker and the on-prem
+   * agent).
    *
-   * - Configured + fits: returns a non-null `reservationId` (release on abort).
-   * - Configured + does NOT fit: throws {@link BudgetExceededException}.
-   * - Not configured (no caps): returns `{ reservationId: null }` — proceed.
-   * - token-svc down/timeout: FAIL-OPEN — returns `{ reservationId: null }`
-   *   (same posture as `verdict`; availability of the LLM path is not gated on
-   *   the budget service being up). Nothing is reserved, so nothing to release.
-   *
-   * NOTE (integration dependency): the token-svc `POST .../budget/reserve`
-   * endpoint is being built in a parallel PR. Until it ships, this method
-   * fail-opens on the resulting 404/network error — production Assist is
-   * unaffected, and the atomicity guarantee activates the moment token-svc
-   * exposes the endpoint. No svc redeploy required for the cutover.
-   */
-  async reserve(orgId: string, estimatedCostCents: string): Promise<BudgetReservation> {
-    let res: ReserveBudgetResponse;
-    // svc-09-F3: AbortController so the losing race() branch cancels the
-    // in-flight token-svc request instead of letting it run for up to 10s.
-    const ac = new AbortController();
-    try {
-      res = await this.race(this.tokenSvc.reserveBudget(orgId, estimatedCostCents, ac.signal), BUDGET_CHECK_TIMEOUT_MS, 'budget/reserve', ac);
-    } catch (err) {
-      this.log.warn(`budget-reserve failed orgId=${orgId} err=${String(err)} — allowing (fail-open)`);
-      return { reservationId: null, warningTriggered: false };
-    }
-
-    if (res.configured && !res.canProceed) {
-      // ASMISC-24: prefer the inline cap from the reserve response (no extra
-      // round-trip); fall back to the GET /budget-config fetch only when absent.
-      const cap = await this.resolveCap(orgId, res.cap);
-      throw new BudgetExceededException({
-        code: 'BUDGET_EXCEEDED',
-        blockedBy: (res.blockedBy as TokenBudgetBlockerENUM | null) ?? TokenBudgetBlockerENUM.DAY,
-        remaining: res.remaining,
-        cap,
-        currency: res.currency,
-        message: `${periodLabel((res.blockedBy as TokenBudgetBlockerENUM | null) ?? TokenBudgetBlockerENUM.DAY)} budget cap reached`,
-      });
-    }
-
-    return { reservationId: res.reservationId, warningTriggered: res.warningTriggered };
-  }
-
-  /**
-   * ASMISC-2 — release a reservation (credit the amount back) when the reserved
-   * LLM call was aborted/failed before usage was recorded. Fire-and-forget:
-   * a failed release is a worst-case temporary over-reservation that token-svc's
-   * reservation TTL reaps, so it must never surface to the user. No-ops on a null
-   * id (fail-open reservation or unconfigured org — nothing was held).
-   */
-  async release(orgId: string, reservationId: string | null): Promise<void> {
-    if (!reservationId) return;
-    try {
-      await this.tokenSvc.releaseBudget(orgId, reservationId);
-    } catch (err) {
-      this.log.warn(`budget-release failed orgId=${orgId} reservationId=${reservationId} err=${String(err)} — reservation will expire via TTL`);
-    }
-  }
-
-  async assertCanProceed(orgId: string): Promise<void> {
-    const v = await this.verdict(orgId);
-    if (!v) return;
-    if (!v.configured) return;
-    if (v.canProceed) return;
-
-    // ASMISC-24: prefer the inline cap from the verdict response — always
-    // populated now that shared-dto's BudgetVerdictDTO.cap is required
-    // (TOKSVC-ARCH-005); the `as` cast this used to need is gone.
-    const cap = await this.resolveCap(orgId, v.cap);
-
-    throw new BudgetExceededException({
-      code: 'BUDGET_EXCEEDED',
-      blockedBy: v.blockedBy!,
-      remaining: v.remaining,
-      cap,
-      currency: v.currency,
-      message: `${periodLabel(v.blockedBy!)} budget cap reached`,
-    });
-  }
-
-  /**
-   * FLUX-UX-1 C2 — credit-denominated counterpart to {@link verdict}: the raw
-   * read-only credit verdict, returned rather than thrown, for the surfaces that
-   * report a verdict instead of enforcing one (the mid-run budget-check
-   * endpoints served to the runner worker and the on-prem agent).
-   *
-   * Same fail-open posture as {@link verdict}: a down or slow token-svc yields
-   * `null`, and the caller substitutes its own allow-verdict. Mid-run checks in
-   * particular must never turn a token-svc outage into a stalled run.
+   * Fail-open: a down or slow token-svc yields `null`, and the caller
+   * substitutes its own allow-verdict. Mid-run checks in particular must never
+   * turn a token-svc outage into a stalled run.
    *
    * The verdict carries `boundWindow` (T2), which names WHICH window bound a
    * refusal — DAY/WEEK velocity cap vs the billing PERIOD allotment.
@@ -210,7 +60,8 @@ export class BudgetGate {
   }
 
   /**
-   * Flux D Task 8 — credit-denominated counterpart to {@link assertCanProceed}.
+   * Flux D Task 8 — the enforcing read-only gate: the only gate the enqueue path
+   * runs, now that the cents dimension is retired (FLUX-UX-1 C3).
    * Read-only (no reservation): races `TokenSvcClientService.creditCheck`
    * against the same 2s timeout and fails open on error/timeout/unconfigured
    * org. Throws {@link BudgetExceededException} on an explicit `canProceed=false`
@@ -249,7 +100,7 @@ export class BudgetGate {
   }
 
   /**
-   * WS-D/R4 — credit-denominated counterpart to {@link reserve}: atomically
+   * WS-D/R4 — atomically
    * hold `amountCreditsMicro` (MICRO-credits, integer string) against the org's
    * allotment for the current billing period, closing the check-then-act race
    * that {@link assertCreditsAvailable} cannot.
@@ -436,7 +287,7 @@ export class BudgetGate {
   }
 
   /**
-   * WS-D/R4 — credit counterpart to {@link release}. Fire-and-forget: a failed
+   * WS-D/R4 — give a credit hold back. Fire-and-forget: a failed
    * release is a temporary over-reservation that token-svc's TTL reaps, so it
    * must never surface to the user. No-ops on a null id.
    */
@@ -447,19 +298,6 @@ export class BudgetGate {
     } catch (err) {
       this.log.warn(`credit-release failed orgId=${orgId} reservationId=${reservationId} err=${String(err)} — reservation will expire via TTL`);
     }
-  }
-
-  /**
-   * ASMISC-24: resolve the cap for a BudgetExceededException. Prefers the
-   * `inlineCap` carried on the primary verdict/reserve response (no extra
-   * round-trip); falls back to GET /budget-config only when token-svc has not
-   * (yet) populated it. Fail-open: a failed secondary fetch yields an all-null
-   * cap rather than throwing.
-   */
-  private async resolveCap(orgId: string, inlineCap: BudgetCapCents | undefined): Promise<BudgetExceededErrorDTO['cap']> {
-    if (inlineCap) return inlineCap;
-    const cfg = await this.tokenSvc.adminGet<OrgBudgetConfigDTO>(`/v1/admin/organizations/${orgId}/budget-config`).catch(() => null);
-    return cfg ? extractCaps(cfg) : { day: null, week: null, month: null, year: null };
   }
 
   /**

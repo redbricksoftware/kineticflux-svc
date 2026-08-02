@@ -448,132 +448,6 @@ describe('ComponentAssistService', () => {
   // describe block (which delegates to buildLlmProvider) + the ProviderFactory spec;
   // component-assist delegates client construction, so it no longer re-tests the gate.
 
-  // ── XC-dos-limits-F1: budget gate coverage ────────────────────────────────
-
-  it('XC-dos-limits-F1: calls budgetGate.assertCanProceed for org-funded source before LLM call', async () => {
-    const orgFundedConfig = {
-      resolveForOrg: jest.fn().mockResolvedValue({
-        status: 'OK',
-        provider: 'ANTHROPIC',
-        modelId: 'claude-opus-4-7',
-        apiKey: 'sk-test',
-        source: 'org',
-      }),
-    } as unknown as AssistConfigService;
-    const budgetMock = { assertCanProceed: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
-    const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, orgFundedConfig, budgetMock, recorder);
-    const anth = {
-      messages: {
-        stream: jest.fn().mockReturnValue(
-          asyncIter([
-            {
-              type: 'content_block_start',
-              content_block: { type: 'tool_use', id: 'tu-1', name: 'propose_config_update', input: { patch: { url: 'x' }, rationale: 'r' } },
-            },
-          ]),
-        ),
-      },
-    };
-    svc.setProviderForTest(new AnthropicProvider(anth as never));
-    await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
-    // eslint-disable-next-line @typescript-eslint/unbound-method
-    const assertCanProceedMock = budgetMock.assertCanProceed as jest.Mock;
-    expect(assertCanProceedMock).toHaveBeenCalledWith('org-1');
-  });
-
-  it('XC-dos-limits-F1: calls budgetGate.assertCanProceed for platform-funded source', async () => {
-    const platformFundedConfig = {
-      resolveForOrg: jest.fn().mockResolvedValue({
-        status: 'OK',
-        provider: 'ANTHROPIC',
-        modelId: 'claude-opus-4-7',
-        apiKey: 'sk-test',
-        source: 'platform',
-      }),
-    } as unknown as AssistConfigService;
-    const budgetMock2 = { assertCanProceed: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
-    const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, platformFundedConfig, budgetMock2, recorder);
-    const anth = {
-      messages: {
-        stream: jest.fn().mockReturnValue(
-          asyncIter([
-            {
-              type: 'content_block_start',
-              content_block: { type: 'tool_use', id: 'tu-1', name: 'propose_config_update', input: { patch: { url: 'x' }, rationale: 'r' } },
-            },
-          ]),
-        ),
-      },
-    };
-    svc.setProviderForTest(new AnthropicProvider(anth as never));
-    await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
-    // eslint-disable-next-line @typescript-eslint/unbound-method
-    const assertCanProceedPlatform = budgetMock2.assertCanProceed as jest.Mock;
-    expect(assertCanProceedPlatform).toHaveBeenCalledWith('org-1');
-  });
-
-  it('XC-dos-limits-F1: skips budgetGate.assertCanProceed for user-funded (BYO-key) source', async () => {
-    const userFundedConfig = {
-      resolveForOrg: jest.fn().mockResolvedValue({
-        status: 'OK',
-        provider: 'ANTHROPIC',
-        modelId: 'claude-opus-4-7',
-        apiKey: 'sk-byo',
-        source: 'user',
-      }),
-    } as unknown as AssistConfigService;
-    const budgetMock3 = { assertCanProceed: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
-    const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, userFundedConfig, budgetMock3, recorder);
-    const anth = {
-      messages: {
-        stream: jest.fn().mockReturnValue(
-          asyncIter([
-            {
-              type: 'content_block_start',
-              content_block: { type: 'tool_use', id: 'tu-1', name: 'propose_config_update', input: { patch: { url: 'x' }, rationale: 'r' } },
-            },
-          ]),
-        ),
-      },
-    };
-    svc.setProviderForTest(new AnthropicProvider(anth as never));
-    await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
-    // User-funded: the CENTS gate must NOT be consulted (unchanged policy — a
-    // user's own key never spends against the org's USD cap). The CREDIT gate
-    // still is; that arm is asserted in the credit block below.
-    // eslint-disable-next-line @typescript-eslint/unbound-method
-    const assertCanProceedUser = budgetMock3.assertCanProceed as jest.Mock;
-    expect(assertCanProceedUser).not.toHaveBeenCalled();
-  });
-
-  it('XC-dos-limits-F1: propagates BudgetExceededException from assertCanProceed before LLM call', async () => {
-    const { BudgetExceededException } = await import('../../budget/exceptions/budgetExceeded.exception.js');
-    const { TokenBudgetBlockerENUM } = await import('@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum');
-    const blockedBudget = {
-      assertCanProceed: jest.fn().mockRejectedValue(
-        new BudgetExceededException({
-          code: 'BUDGET_EXCEEDED',
-          blockedBy: TokenBudgetBlockerENUM.MONTH,
-          remaining: { day: null, week: null, month: '0', year: null },
-          cap: { day: null, week: null, month: '10000', year: null },
-          currency: 'USD',
-          message: 'Budget cap reached',
-        }),
-      ),
-      assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
-    } as unknown as BudgetGate;
-    const stream = new AssistStreamService();
-    const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, blockedBudget, recorder);
-    const anth = { messages: { stream: jest.fn() } };
-    svc.setProviderForTest(new AnthropicProvider(anth as never));
-    await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink())).rejects.toBeInstanceOf(BudgetExceededException);
-    // LLM stream must never be invoked when the org is over budget.
-    expect(anth.messages.stream).not.toHaveBeenCalled();
-  });
-
   // ── BYO credit-check posture (bryced ruling 2026-08-02) ───────────────────
   //
   // The popover burns real provider tokens whoever's key pays for them, so the
@@ -806,17 +680,16 @@ describe('ComponentAssistService', () => {
     const { BudgetExceededException } = await import('../../budget/exceptions/budgetExceeded.exception.js');
     const { TokenBudgetBlockerENUM } = await import('@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum');
     const blocked = {
-      assertCanProceed: jest.fn().mockRejectedValue(
+      assertCreditsAvailable: jest.fn().mockRejectedValue(
         new BudgetExceededException({
           code: 'BUDGET_EXCEEDED',
-          blockedBy: TokenBudgetBlockerENUM.MONTH,
-          remaining: { day: null, week: null, month: '0', year: null },
-          cap: { day: null, week: null, month: '10000', year: null },
-          currency: 'USD',
-          message: 'Budget cap reached',
+          blockedBy: TokenBudgetBlockerENUM.CREDITS,
+          remaining: { day: null, week: null, month: null, year: '0' },
+          cap: { day: null, week: null, month: null, year: '0' },
+          currency: 'CREDITS',
+          message: 'Credit balance exhausted',
         }),
       ),
-      assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
     } as unknown as BudgetGate;
     const stream = new AssistStreamService();
     const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, blocked, recorder);

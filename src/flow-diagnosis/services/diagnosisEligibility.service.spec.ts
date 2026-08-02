@@ -84,12 +84,6 @@ function build() {
   const vertexResults = { findByRunId: jest.fn(() => Promise.resolve([makeVertex()] as FlowRunVertexResultDTO[])) };
   const assistConfig = { resolveForOrg: jest.fn(() => Promise.resolve({ status: 'OK', modelId: MODEL_ID })) };
   const budget = {
-    // SVC-DIAG-5: the cents dimension now goes through the ATOMIC reserve, not the
-    // read-only assertCanProceed. assertCanProceed stays mocked so a regression back
-    // to it is visible as an unexpected call rather than a silent pass.
-    reserve: jest.fn(() => Promise.resolve({ reservationId: 'resv-1', warningTriggered: false })),
-    release: jest.fn(() => Promise.resolve(undefined)),
-    assertCanProceed: jest.fn(() => Promise.resolve(undefined)),
     assertCreditsAvailable: jest.fn(() => Promise.resolve(undefined)),
     // R4b: the credits dimension takes an ATOMIC hold on the platform-key path,
     // where R1 made a diagnosis genuinely consume credits. Org-key diagnoses
@@ -171,7 +165,7 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
       // Nothing downstream runs: no flow read, no Assist resolve, no budget call, no row.
       expect(flowRead.findOne).not.toHaveBeenCalled();
       expect(assistConfig.resolveForOrg).not.toHaveBeenCalled();
-      expect(budget.assertCanProceed).not.toHaveBeenCalled();
+      expect(budget.assertCreditsAvailable).not.toHaveBeenCalled();
       expect(diagWrite.save).not.toHaveBeenCalled();
     });
 
@@ -316,49 +310,34 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
     expect(diagWrite.save).not.toHaveBeenCalled();
   });
 
-  // SVC-DIAG-5 (half 2): the cents dimension was `assertCanProceed`, a read-only
-  // verdict with no hold — so every member of a burst passed the same pre-burst
-  // spend snapshot and the org overshot its cap by the whole burst. token-svc's
-  // reserve decrements atomically, so the Nth concurrent caller sees the first N-1.
+  // SVC-DIAG-5 (half 2): the gate was a read-only verdict with no hold — so every
+  // member of a burst passed the same pre-burst snapshot and the org overshot by
+  // the whole burst. token-svc's reserve decrements atomically, so the Nth
+  // concurrent caller sees the first N-1.
   describe('gate 11 BUDGET', () => {
-    it('takes an ATOMIC reservation rather than a read-only verdict', async () => {
-      const { service, budget } = build();
-      await service.evaluateAndCreate(PAYLOAD);
-      expect(budget.reserve).toHaveBeenCalledWith(ORG, expect.any(String));
-      expect(budget.assertCanProceed).not.toHaveBeenCalled();
-    });
-
-    it('sizes the reservation from the resolved model via the cost calculator', async () => {
+    it('sizes the estimate from the resolved model via the cost calculator', async () => {
       const { service, cost, budget } = build();
       await service.evaluateAndCreate(PAYLOAD);
       expect(cost.calculate).toHaveBeenCalledWith(expect.objectContaining({ modelId: MODEL_ID }));
-      // '0.030000' USD → 3 cents, rounded up.
-      expect(budget.reserve).toHaveBeenCalledWith(ORG, '3');
+      // Org-key default resolver → the read-only gate, not a hold.
+      expect(budget.assertCreditsAvailable).toHaveBeenCalledWith(ORG);
     });
 
-    it('reserves 0 for an uncatalogued model instead of blocking the diagnosis', async () => {
+    it('does not price an uncatalogued model instead of blocking the diagnosis', async () => {
       const { service, cost, budget } = build();
       cost.isKnownModel.mockReturnValueOnce(false);
       await service.evaluateAndCreate(PAYLOAD);
-      expect(budget.reserve).toHaveBeenCalledWith(ORG, '0');
       expect(cost.calculate).not.toHaveBeenCalled();
+      expect(budget.assertCreditsAvailable).toHaveBeenCalledWith(ORG);
     });
 
-    it('skips BUDGET when reserve throws BudgetExceededException — and gives the concurrency slot back', async () => {
-      const { service, budget, diagWrite, redis } = build();
-      budget.reserve.mockRejectedValueOnce(new BudgetExceededException({ code: 'BUDGET_EXCEEDED', blockedBy: null as never, remaining: {} as never, cap: {} as never, currency: 'USD', message: 'cap' }));
-      expect(await service.evaluateAndCreate(PAYLOAD)).toEqual({ skipped: 'BUDGET' });
-      expect(diagWrite.save).not.toHaveBeenCalled();
-      expect(redis.zrem).toHaveBeenCalledTimes(1);
-    });
-
-    it('skips BUDGET when assertCreditsAvailable throws — and gives BOTH the slot and the reservation back', async () => {
+    it('skips BUDGET when the credit gate throws — and gives the concurrency slot back', async () => {
       const { service, budget, diagWrite, redis } = build();
       budget.assertCreditsAvailable.mockRejectedValueOnce(new BudgetExceededException({ code: 'BUDGET_EXCEEDED', blockedBy: null as never, remaining: {} as never, cap: {} as never, currency: 'CREDITS', message: 'credits' }));
       expect(await service.evaluateAndCreate(PAYLOAD)).toEqual({ skipped: 'BUDGET' });
       expect(diagWrite.save).not.toHaveBeenCalled();
       expect(redis.zrem).toHaveBeenCalledTimes(1);
-      expect(budget.release).toHaveBeenCalledWith(ORG, 'resv-1');
+      expect(budget.releaseCredits).not.toHaveBeenCalled();
     });
   });
 
@@ -371,14 +350,14 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
       await service.evaluateAndCreate(PAYLOAD);
       expect(redis.eval).toHaveBeenCalledTimes(1);
       expect((redis.eval.mock.calls[0] as unknown[])[2]).toBe(`kf:diag:org:${ORG}:inflight`);
-      expect((redis.eval as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan((budget.reserve as jest.Mock).mock.invocationCallOrder[0]);
+      expect((redis.eval as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan((budget.assertCreditsAvailable as jest.Mock).mock.invocationCallOrder[0]);
     });
 
     it('skips when the org is already at its cap — no row, no budget call, no LLM spend', async () => {
       const { service, redis, budget, diagWrite, events } = build();
       redis.eval.mockResolvedValueOnce(0);
       expect(await service.evaluateAndCreate(PAYLOAD)).toEqual({ skipped: 'CONCURRENCY_LIMIT' });
-      expect(budget.reserve).not.toHaveBeenCalled();
+      expect(budget.assertCreditsAvailable).not.toHaveBeenCalled();
       expect(diagWrite.save).not.toHaveBeenCalled();
       expect(events.emit).not.toHaveBeenCalled();
       // Nothing was taken, so nothing is given back.
@@ -389,7 +368,7 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
       const { service, redis, budget, diagWrite } = build();
       redis.eval.mockRejectedValueOnce(new Error('redis: ECONNREFUSED'));
       expect(await service.evaluateAndCreate(PAYLOAD)).toEqual({ skipped: 'CONCURRENCY_LIMIT' });
-      expect(budget.reserve).not.toHaveBeenCalled();
+      expect(budget.assertCreditsAvailable).not.toHaveBeenCalled();
       expect(diagWrite.save).not.toHaveBeenCalled();
     });
 
@@ -398,9 +377,9 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
       const res = await service.evaluateAndCreate(PAYLOAD);
       if (!('created' in res)) throw new Error(`expected a created result, got skipped=${res.skipped}`);
       expect(typeof res.lease.slotToken).toBe('string');
-      expect(res.lease.budgetReservationId).toBe('resv-1');
+      expect(res.lease.creditReservationId).toBe(null);
       expect(redis.zrem).not.toHaveBeenCalled();
-      expect(budget.release).not.toHaveBeenCalled();
+      expect(budget.releaseCredits).not.toHaveBeenCalled();
     });
 
     it('releases the slot when the in-lock election is lost (LOCK_BUSY) — a loser must not pin a slot for the full TTL', async () => {
@@ -408,7 +387,7 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
       dataSource.createQueryRunner.mockReturnValueOnce(makeRunner(false));
       expect(await service.evaluateAndCreate(PAYLOAD)).toEqual({ skipped: 'LOCK_BUSY' });
       expect(redis.zrem).toHaveBeenCalledTimes(1);
-      expect(budget.release).toHaveBeenCalledWith(ORG, 'resv-1');
+      expect(budget.releaseCredits).not.toHaveBeenCalled();
     });
 
     it('releases the slot when the in-lock re-check finds a winner (SAME_ERROR)', async () => {
@@ -416,7 +395,7 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
       diagWrite.findOne.mockResolvedValueOnce({ errorSignature: 'SIG-DEFAULT', standardFields: { createdDate: new Date() } } as unknown as FlowDiagnosis);
       expect(await service.evaluateAndCreate(PAYLOAD)).toEqual({ skipped: 'SAME_ERROR' });
       expect(redis.zrem).toHaveBeenCalledTimes(1);
-      expect(budget.release).toHaveBeenCalledWith(ORG, 'resv-1');
+      expect(budget.releaseCredits).not.toHaveBeenCalled();
     });
 
     it('releases the slot when an unexpected error escapes the insert', async () => {
@@ -424,7 +403,7 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
       diagWrite.save.mockRejectedValueOnce(new Error('deadlock detected'));
       await expect(service.evaluateAndCreate(PAYLOAD)).rejects.toThrow('deadlock detected');
       expect(redis.zrem).toHaveBeenCalledTimes(1);
-      expect(budget.release).toHaveBeenCalledWith(ORG, 'resv-1');
+      expect(budget.releaseCredits).not.toHaveBeenCalled();
     });
   });
 
@@ -443,8 +422,7 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
 
       const res = await service.evaluateAndCreate(PAYLOAD);
 
-      // 0.03 USD → ceil to 3 cents; both dimensions are handed the same string.
-      expect(budget.reserve).toHaveBeenCalledWith(ORG, '3');
+      // 0.03 USD → ceil to 3 cents, the estimate the credit hold is priced from.
       expect(budget.reserveCreditsForPlatformCost).toHaveBeenCalledWith(ORG, '3');
       expect('created' in res && res.lease.creditReservationId).toBe('cred-1');
     });
@@ -501,38 +479,35 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
   });
 
   describe('releaseLease', () => {
-    it('returns the slot and the reservation, and clears the lease so a double call is a no-op', async () => {
+    it('returns the slot, and clears the lease so a double call is a no-op', async () => {
       const { service, redis, budget } = build();
-      const lease = { slotToken: 'slot-x', budgetReservationId: 'resv-x', creditReservationId: null };
+      const lease = { slotToken: 'slot-x', creditReservationId: null };
       await service.releaseLease(ORG, lease);
       expect(redis.zrem).toHaveBeenCalledWith(`kf:diag:org:${ORG}:inflight`, 'slot-x');
-      expect(budget.release).toHaveBeenCalledWith(ORG, 'resv-x');
       // R4b: a null credit hold (org-key diagnosis) must not produce a call.
       expect(budget.releaseCredits).not.toHaveBeenCalled();
-      expect(lease).toEqual({ slotToken: null, budgetReservationId: null, creditReservationId: null });
+      expect(lease).toEqual({ slotToken: null, creditReservationId: null });
 
       await service.releaseLease(ORG, lease);
       expect(redis.zrem).toHaveBeenCalledTimes(1);
-      expect(budget.release).toHaveBeenCalledTimes(1);
     });
 
     it('never throws when Redis is down — it runs on cleanup paths where a throw becomes an unhandled rejection', async () => {
       const { service, redis, budget } = build();
       redis.zrem.mockRejectedValueOnce(new Error('redis: ECONNREFUSED'));
-      await expect(service.releaseLease(ORG, { slotToken: 'slot-x', budgetReservationId: 'resv-x', creditReservationId: null })).resolves.toBeUndefined();
-      // The budget hold is still released even though the slot release blew up.
-      expect(budget.release).toHaveBeenCalledWith(ORG, 'resv-x');
+      await expect(service.releaseLease(ORG, { slotToken: 'slot-x', creditReservationId: 'cred-x' })).resolves.toBeUndefined();
+      // The credit hold is still released even though the slot release blew up.
+      expect(budget.releaseCredits).toHaveBeenCalledWith(ORG, 'cred-x');
     });
 
-    it('releases BOTH holds and clears both fields when a platform-key lease carried a credit hold', async () => {
+    it('releases the hold and clears the field when a platform-key lease carried a credit hold', async () => {
       const { service, budget } = build();
-      const lease = { slotToken: 'slot-x', budgetReservationId: 'resv-x', creditReservationId: 'cred-x' };
+      const lease = { slotToken: 'slot-x', creditReservationId: 'cred-x' };
 
       await service.releaseLease(ORG, lease);
 
-      expect(budget.release).toHaveBeenCalledWith(ORG, 'resv-x');
       expect(budget.releaseCredits).toHaveBeenCalledWith(ORG, 'cred-x');
-      expect(lease).toEqual({ slotToken: null, budgetReservationId: null, creditReservationId: null });
+      expect(lease).toEqual({ slotToken: null, creditReservationId: null });
 
       // Idempotent: a second call after the job already settled must not
       // re-release a hold the usage post may have consumed.
@@ -542,9 +517,9 @@ describe('DiagnosisEligibilityService.evaluateAndCreate', () => {
 
     it('is a no-op on an empty lease', async () => {
       const { service, redis, budget } = build();
-      await service.releaseLease(ORG, { slotToken: null, budgetReservationId: null, creditReservationId: null });
+      await service.releaseLease(ORG, { slotToken: null, creditReservationId: null });
       expect(redis.zrem).not.toHaveBeenCalled();
-      expect(budget.release).not.toHaveBeenCalled();
+      expect(budget.releaseCredits).not.toHaveBeenCalled();
     });
   });
 

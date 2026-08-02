@@ -6,7 +6,6 @@ import { AssistUsageRecorder, buildAssistUsageBody, type AssistUsageInput } from
 const ORG_ID = '00000000-0000-4000-8000-000000000000';
 const MESSAGE_ID = '33333333-3333-4333-8333-333333333333';
 const CREDIT_RES_ID = '22222222-2222-4222-8222-222222222222';
-const BUDGET_RES_ID = '11111111-1111-4111-8111-111111111111';
 
 function input(overrides: Partial<AssistUsageInput> = {}): AssistUsageInput {
   return {
@@ -52,19 +51,16 @@ describe('buildAssistUsageBody', () => {
     expect('tierVersion' in body).toBe(false);
   });
 
-  it('omits both reservation keys entirely when there is no hold (not `undefined` values)', () => {
+  it('omits the reservation key entirely when there is no hold (not an `undefined` value)', () => {
     const body = buildAssistUsageBody(input({ source: 'org' })) as unknown as Record<string, unknown>;
-    expect('budgetReservationId' in body).toBe(false);
     expect('creditReservationId' in body).toBe(false);
   });
 
-  it('spreads each reservation handle only when it is a non-empty id', () => {
-    const both = buildAssistUsageBody(input({ budgetReservationId: BUDGET_RES_ID, creditReservationId: CREDIT_RES_ID }));
-    expect(both.budgetReservationId).toBe(BUDGET_RES_ID);
-    expect(both.creditReservationId).toBe(CREDIT_RES_ID);
+  it('spreads the reservation handle only when it is a non-empty id', () => {
+    const held = buildAssistUsageBody(input({ creditReservationId: CREDIT_RES_ID }));
+    expect(held.creditReservationId).toBe(CREDIT_RES_ID);
 
-    const nulls = buildAssistUsageBody(input({ budgetReservationId: null, creditReservationId: null })) as unknown as Record<string, unknown>;
-    expect('budgetReservationId' in nulls).toBe(false);
+    const nulls = buildAssistUsageBody(input({ creditReservationId: null })) as unknown as Record<string, unknown>;
     expect('creditReservationId' in nulls).toBe(false);
   });
 

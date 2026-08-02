@@ -297,16 +297,14 @@ interface RunTurnParams {
 }
 
 /**
- * The pre-authorisation a PLATFORM-funded turn holds while it runs. All three
- * fields stay null on a BYO turn, which takes no holds at all.
+ * The pre-authorisation a PLATFORM-funded turn holds while it runs. Both fields
+ * stay null on a BYO turn, which takes no holds at all.
  *
  * Mutable and threaded by reference so the turn-wide `finally` sees whatever was
  * taken, no matter which branch took it or where the turn ended.
  */
 interface TurnSpendHolds {
-  /** Cents against the org's budget caps (`BudgetGate.reserve`). */
-  budgetReservationId: string | null;
-  /** Flux credits, sized from the same cents estimate at the credit peg. */
+  /** Flux credits, sized from the turn's cost estimate at the credit peg. */
   creditReservationId: string | null;
   /** Keeps the credit hold alive past token-svc's max-hold TTL; null when there is no hold. */
   creditHold: CreditHoldHandle | null;
@@ -864,45 +862,38 @@ export class AssistService {
     // `DiagnosisEligibilityService.reserveCreditsFor` is the reference
     // implementation of this posture — keep the two in step.
     const platformFunded = resolved.source === 'platform';
-    const holds: TurnSpendHolds = { budgetReservationId: null, creditReservationId: null, creditHold: null };
+    const holds: TurnSpendHolds = { creditReservationId: null, creditHold: null };
 
-    // ASMISC-2-GAP2 + R4b: release both holds on EVERY terminal path below —
+    // ASMISC-2-GAP2 + R4b: release the hold on EVERY terminal path below —
     // success, form-prompt suspend, abort, error, and the budget-block early
     // return. A hold's only job is pre-authorisation: once the turn settles, the
-    // spend has either been metered on token-svc (which consumes the named holds
+    // spend has either been metered on token-svc (which consumes the named hold
     // inside its own recording transaction) or there was nothing to spend, so
-    // the holds MUST be freed. Leaving one held until its TTL double-counts the
+    // the hold MUST be freed. Leaving one held until its TTL double-counts the
     // spend (reserved + charged) and causes false budget blocks for
-    // high-frequency Assist users. Both release calls are idempotent and
+    // high-frequency Assist users. The release call is idempotent and
     // fire-and-forget, and token-svc answers `noop` for a hold its usage
     // transaction already consumed — so releasing after a settle cannot
     // double-free.
     //
-    // The reserve itself is INSIDE this try so that a refusal from the credits
-    // half (or a throw out of compaction / system-prompt build) cannot strand
-    // the cents hold the previous line just took.
+    // The reserve itself is INSIDE this try so that a throw out of compaction /
+    // system-prompt build cannot strand the hold.
     try {
-      // ASMISC-2 + ASMISC-9: reserve the turn's budget ONCE, before the dispatch
+      // ASMISC-2 + ASMISC-9: reserve the turn's credits ONCE, before the dispatch
       // loop, instead of re-checking per iteration (up to 16×). The atomic reserve
       // closes the check-then-use race (concurrent turns can't all pass a stale
       // check and overspend); doing it once per turn also bounds a degraded
       // token-svc to a single 2s wait per turn rather than 16×2s.
       //
-      // R4b: the cents hold is joined by a CREDIT hold, because a platform-funded
-      // turn now really consumes flux credits (token-svc's PLATFORM arm prices
-      // them from the event's actual cost at the peg). Both are sized from the
-      // same per-turn estimate — `reserveCreditsForPlatformCost` converts it at
-      // the peg using token-svc's own formula — and both are settled by being
-      // named on the usage POST when the turn completes.
+      // R4b: a platform-funded turn really consumes flux credits (token-svc's
+      // PLATFORM arm prices them from the event's actual cost at the peg), so
+      // the hold is sized from the per-turn cost estimate —
+      // `reserveCreditsForPlatformCost` converts it at the peg using token-svc's
+      // own formula — and settled by being named on the usage POST when the turn
+      // completes.
       try {
         if (platformFunded) {
           const estimatedCostCents = this.estimateTurnCostCents(resolved.modelId);
-          const reservation = await this.budgetGate.reserve(orgId, estimatedCostCents);
-          holds.budgetReservationId = reservation.reservationId;
-          if (reservation.warningTriggered) {
-            this.stream.emitWarning(sink, assistantMsg.id, 'BUDGET_WARNING', 'Approaching your LLM budget cap.');
-          }
-
           const credit = await this.budgetGate.reserveCreditsForPlatformCost(orgId, estimatedCostCents);
           holds.creditReservationId = credit.reservationId;
           if (credit.reservationId) {
@@ -948,10 +939,10 @@ export class AssistService {
           blocks.push({ kind: 'error', code: 'BUDGET_EXCEEDED', message: budgetMsg });
           // Token counters are all still at their zero seed here (the turn
           // never reached the provider, and compaction has not run), so there
-          // is nothing to meter — the enclosing finally releases whichever hold
-          // was already taken. Note the credits half can refuse AFTER the cents
-          // half succeeded; that is precisely why this return runs through the
-          // finally. On the BYO arm nothing was held, so the release is a no-op.
+          // is nothing to meter — the enclosing finally releases the hold if one
+          // was already taken, which is why this return runs through it rather
+          // than returning directly. On the BYO arm nothing was held, so the
+          // release is a no-op.
           await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
           return;
         }
@@ -1308,18 +1299,17 @@ export class AssistService {
       // about to release is pure load on token-svc, and `stop()` deliberately
       // does not alter `isAlive()` (which the settle above has already read).
       //
-      // Belt-and-braces: BudgetGate.release/releaseCredits already swallow their
-      // own errors, but we ALSO guard here so a contract regression in either can
+      // Belt-and-braces: BudgetGate.releaseCredits already swallows its own
+      // errors, but we ALSO guard here so a contract regression in it can
       // never throw out of this finally and mask the turn's real outcome (or, on
       // the error path, replace the original error). A failed release is at worst
       // a brief over-reservation that token-svc's TTL reaps — never user-visible.
       try {
         holds.creditHold?.stop();
-        await this.budgetGate.release(orgId, holds.budgetReservationId);
         await this.budgetGate.releaseCredits(orgId, holds.creditReservationId);
       } catch (releaseErr) {
         this.logger.warn(
-          `runTurn[${surface}]: hold release failed orgId=${orgId} budgetReservationId=${holds.budgetReservationId ?? 'null'} creditReservationId=${holds.creditReservationId ?? 'null'} err=${String(releaseErr)} — reservations will expire via TTL`,
+          `runTurn[${surface}]: hold release failed orgId=${orgId} creditReservationId=${holds.creditReservationId ?? 'null'} err=${String(releaseErr)} — the reservation will expire via TTL`,
         );
       }
     }
@@ -1364,7 +1354,6 @@ export class AssistService {
       modelId: resolved.modelId,
       usage,
       occurredAt: new Date(),
-      budgetReservationId: holds.budgetReservationId,
       creditReservationId: this.liveCreditHoldId(orgId, surface, holds),
       metadata: { surface, conversationId: conv.id, assistantMessageId, ...(flowId ? { flowId } : {}) },
     });

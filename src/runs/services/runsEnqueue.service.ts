@@ -18,25 +18,6 @@ import { deriveFlowInputSchema } from '../../flows/services/flowInterfaceSchema.
 const MANIFEST_BY_ID: ReadonlyMap<string, ComponentManifestDTO> = new Map(ALL_MANIFESTS.map((m) => [m.componentId, m] as const));
 
 /**
- * Returns true iff the flow graph contains at least one component node whose
- * manifest declares a costContract (LLM, agent, embedding, data-mapper, etc.).
- * Only flows that are cost-incurring need to pass the budget gate.
- *
- * Accepts `FlowGraph` (the authoritative shared-dto type) rather than `unknown`
- * to avoid the inline structural cast.
- */
-function graphHasCostIncurringComponent(data: FlowGraph): boolean {
-  const nodes = data.nodes ?? [];
-  for (const n of nodes) {
-    if (n.type !== COMPONENT_NODE_TYPE) continue;
-    // FlowNodeData is Record<string, unknown>; componentId is a well-known key.
-    const id = typeof n.data['componentId'] === 'string' ? n.data['componentId'] : undefined;
-    if (id && MANIFEST_BY_ID.get(id)?.costContract != null) return true;
-  }
-  return false;
-}
-
-/**
  * The `llm` component's manifest componentId is `${vendor}.${componentName}`
  * (see runner's manifestOf()) — `kineticflux.llm`, NOT the bare `llm` used in
  * earlier drafts of this guard. Kept as a local constant (same duplication-over-
@@ -393,26 +374,16 @@ export class RunsEnqueueService {
     // pass through untouched.
     const inputsForRun: Record<string, unknown> = firedFlowInputTrigger && flowInputTriggerVertexId ? { [flowInputTriggerVertexId]: effectiveInputs } : effectiveInputs;
 
-    // Two gates in two different currencies, and only one of them is
-    // LLM-conditional (flow-compute billing, bryced ruling 2026-08-01 #3):
-    //
-    //   assertCanProceed  — CENTS. Caps what the PLATFORM spends on LLM calls
-    //     for this org. A flow with no cost-incurring component incurs none of
-    //     that spend, so gating it there would reject a run for a budget it
-    //     cannot touch.
-    //
-    //   assertCreditsAvailable — CREDITS. Every run that starts is now charged
-    //     for its compute time, LLM or not, so this one runs unconditionally.
-    //     It was the LLM-only companion of the cents gate until compute became
-    //     billable; leaving it inside the conditional would let an org with a
-    //     zero balance run pure-integration flows for free forever.
+    // The ONLY enqueue gate, since FLUX-UX-1 C3 retired the cents dimension.
+    // It is unconditional by design (flow-compute billing, bryced ruling
+    // 2026-08-01 #3): every run that starts is charged for its compute time,
+    // LLM or not, so gating it on the graph containing a cost-incurring
+    // component would let an org with a zero balance run pure-integration flows
+    // for free forever.
     //
     // Check-then-act, no reservation (ruled): overshoot is bounded at roughly
     // one credit per concurrent run. Fail-open + bounded-overshoot semantics
     // live entirely in BudgetGate.assertCreditsAvailable — not re-wrapped here.
-    if (graphHasCostIncurringComponent(version.data)) {
-      await this.budgetGate.assertCanProceed(input.organizationId);
-    }
     await this.budgetGate.assertCreditsAvailable(input.organizationId);
 
     // KF-tier / on-prem guardrail: fail fast, before any transaction opens, so
@@ -604,11 +575,8 @@ export class RunsEnqueueService {
       throw new NotFoundException(`FlowVersion ${targetVersionId} not found.`);
     }
 
-    // Cents gate stays LLM-conditional, credits gate is unconditional — see
-    // enqueue() for why the two split.
-    if (graphHasCostIncurringComponent(version.data)) {
-      await this.budgetGate.assertCanProceed(input.organizationId);
-    }
+    // Unconditional credits gate — see enqueue() for why it does not ask
+    // whether the graph is cost-incurring.
     await this.budgetGate.assertCreditsAvailable(input.organizationId);
 
     // KF-tier / on-prem guardrail: see enqueue() for rationale.
@@ -765,7 +733,7 @@ export class RunsEnqueueService {
     }
 
     // The unit of execution. Every guard below runs against THIS graph rather
-    // than the whole flow: only this vertex will execute, so gating on cost /
+    // than the whole flow: only this vertex will execute, so gating on
     // artifacts / KF-tier contributed by vertices that will not run would
     // reject test runs for reasons that cannot apply to them.
     const singleVertexGraph: FlowGraph = {
@@ -774,12 +742,8 @@ export class RunsEnqueueService {
       edges: [],
     };
 
-    // Gated on THIS vertex's graph, per the note above: the cents gate asks
-    // whether the vertex about to run incurs LLM spend. The credits gate does
-    // not ask — a single-vertex test run still consumes compute time.
-    if (graphHasCostIncurringComponent(singleVertexGraph)) {
-      await this.budgetGate.assertCanProceed(input.organizationId);
-    }
+    // The credits gate is graph-independent — a single-vertex test run still
+    // consumes compute time.
     await this.budgetGate.assertCreditsAvailable(input.organizationId);
 
     if (violatesKfTierOnPremGuard(flow.executionTargetAgentId, singleVertexGraph)) {
@@ -1047,14 +1011,10 @@ export class RunsEnqueueService {
       if (!derived.zod.safeParse({}).success) return { fire: false, reason: 'INTERFACE_REQUIRES_INPUTS' };
     }
 
-    // Same cents-conditional / credits-unconditional split as enqueue(), but a
-    // scheduled tick reports rather than throws: an exhausted balance skips this
-    // fire and lets the next tick try again, exactly as an exhausted cents
-    // budget already did.
+    // Same unconditional credits gate as enqueue(), but a scheduled tick reports
+    // rather than throws: an exhausted balance skips this fire and lets the next
+    // tick try again.
     try {
-      if (graphHasCostIncurringComponent(version.data)) {
-        await this.budgetGate.assertCanProceed(organizationId);
-      }
       await this.budgetGate.assertCreditsAvailable(organizationId);
     } catch {
       return { fire: false, reason: 'OVER_BUDGET' };

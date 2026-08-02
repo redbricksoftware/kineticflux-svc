@@ -35,68 +35,19 @@ export interface RecordUsageAdminResponse {
 }
 
 /**
- * ASMISC-2 — atomic budget reservation contract.
- *
- * These shapes describe the token-svc `POST /v1/admin/organizations/:orgId/budget/reserve`
- * and `.../budget/release` endpoints. They are declared locally here (rather
- * than imported from shared-dto) because the token-svc endpoint + the matching
- * `ReserveBudgetDTO`/`BudgetReservationDTO` are being built in a parallel PR.
- * Once shared-dto ships those DTOs, replace these with the imported types.
- *
- * Contract (token-svc MUST match):
- *  - reserve body: { estimatedCostCents: string }  // integer-string cents, ≥ 0
- *  - reserve 200:  ReserveBudgetResponse below
- *      • atomically decrements remaining by estimatedCostCents IFF it fits the
- *        most-constraining active cap; returns canProceed accordingly.
- *      • when canProceed=true a reservationId MUST be returned (used by release).
- *      • when configured=false (no caps) → canProceed=true, reservationId=null.
- *      • blockedBy/remaining/currency mirror BudgetVerdictDTO for the block toast.
- *  - release body: { reservationId: string }  → credits the reserved amount back.
- *      • idempotent: releasing an unknown/expired/already-released id is a 200 no-op.
- */
-export interface BudgetCapCents {
-  day: string | null;
-  week: string | null;
-  month: string | null;
-  year: string | null;
-}
-
-export interface ReserveBudgetResponse {
-  /** true when no budget caps are configured for the org. */
-  configured: boolean;
-  /** true when the reservation fit under every active cap (and was applied). */
-  canProceed: boolean;
-  /** Present iff canProceed && configured; pass to release() on abort/failure. */
-  reservationId: string | null;
-  /** Set when canProceed=false: which cap period blocked the reservation. */
-  blockedBy: string | null;
-  /** true when the post-reservation remaining crossed the warning threshold. */
-  warningTriggered: boolean;
-  currency: string;
-  /** Remaining-after-reservation per period (integer-string cents or null). */
-  remaining: { day: string | null; week: string | null; month: string | null; year: string | null };
-  /**
-   * ASMISC-24 (OPTIONAL): the org's configured cap per period. When token-svc
-   * populates this on the block path, svc skips the secondary budget-config
-   * round-trip when building the BudgetExceededException. Absent → svc falls
-   * back to the GET /budget-config fetch (current behavior).
-   */
-  cap?: BudgetCapCents;
-}
-
-/**
  * WS-D/R4 — token-svc's credit reservation (hold) lifecycle, as served by
- * token-svc `c6ff162`. Declared locally for the same reason
- * {@link ReserveBudgetResponse} is: token-svc keeps `CreditReserveBlockerENUM`
- * and the four result shapes in its OWN module rather than shared-dto, because
- * the DTOs they type are token-svc-owned. Promote to shared-dto if/when it does.
+ * token-svc `c6ff162`. Declared locally rather than imported from shared-dto
+ * because token-svc keeps `CreditReserveBlockerENUM` and the four result shapes
+ * in its OWN module, since the DTOs they type are token-svc-owned. Promote to
+ * shared-dto if/when it does.
  *
  * Lifecycle: `reserveCredits` → (`extendCredits` heartbeat while the work runs)
  * → settle by either naming the hold on the usage POST (atomic in-transaction
  * netting, TOK-BUG-038) or `consumeCredits`/`releaseCredits`.
  *
- * UNITS: credits are micro-credits (1 credit = 1_000_000), NOT cents. Budget
- * reservations are cents. The two ledgers are independent.
+ * UNITS: credits are micro-credits (1 credit = 1_000_000). Since FLUX-UX-1 C3
+ * retired the cents dimension, this is the only reservation ledger svc holds
+ * against.
  */
 export interface ReserveCreditResponse {
   /** false when the org has no credit policy — proceed without a hold. */
@@ -226,29 +177,10 @@ export class TokenSvcClientService implements OnModuleDestroy {
   }
 
   /**
-   * ASMISC-2 — atomically reserve `estimatedCostCents` against the org's budget
-   * caps BEFORE an LLM call, closing the check-then-use race. token-svc applies
-   * the decrement atomically (Redis DECRBY or `UPDATE ... WHERE remaining >= amount`).
-   */
-  reserveBudget(orgId: string, estimatedCostCents: string, signal?: AbortSignal): Promise<ReserveBudgetResponse> {
-    return this.adminPost<ReserveBudgetResponse>(`/v1/admin/organizations/${orgId}/budget/reserve`, { estimatedCostCents }, undefined, signal);
-  }
-
-  /**
-   * ASMISC-2 — release a previously-acquired reservation (credit the amount back)
-   * when the reserved LLM call is aborted or fails before usage is recorded.
-   * Idempotent on the token-svc side.
-   */
-  releaseBudget(orgId: string, reservationId: string): Promise<void> {
-    return this.adminPost<void>(`/v1/admin/organizations/${orgId}/budget/release`, { reservationId });
-  }
-
-  /**
    * Flux D Task 8 — read-only credit verdict for the org's current billing
-   * period (backed by `CreditGateService.creditVerdict`, Task 5). Mirrors the
-   * cents-denominated `verdict()`/`reserveBudget()` shape: no reservation, just
-   * a check. `remainingCredits` may be a negative string under postpaid
-   * overage — that is expected, not an error.
+   * period (backed by `CreditGateService.creditVerdict`, Task 5). No
+   * reservation, just a check. `remainingCredits` may be a negative string under
+   * postpaid overage — that is expected, not an error.
    */
   creditCheck(orgId: string, signal?: AbortSignal): Promise<CreditVerdictDTO> {
     return this.adminPost<CreditVerdictDTO>(`/v1/admin/organizations/${orgId}/credit/check`, {}, undefined, signal);

@@ -73,13 +73,12 @@ export class RunFailureDiagnosisConsumer {
         // release is idempotent and answers `noop` for a hold the usage post
         // already consumed, so the two cannot double-free.
         await this.job.run(result.created, {
-          budgetReservationId: result.lease.budgetReservationId,
           creditReservationId: result.lease.creditReservationId,
         });
       } catch (err) {
         this.log.error(`diagnosis job dispatch failed for diagnosis=${result.created.diagnosisId} run=${flowRunId}`, err instanceof Error ? err.stack : String(err));
       } finally {
-        // The concurrency slot + budget hold belong to this diagnosis until the job
+        // The concurrency slot + credit hold belong to this diagnosis until the job
         // settles, however it settles. releaseLease never throws.
         await this.eligibility.releaseLease(organizationId, result.lease);
       }

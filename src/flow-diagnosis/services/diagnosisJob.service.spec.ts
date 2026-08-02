@@ -200,15 +200,9 @@ describe('DiagnosisJobService.run — happy path', () => {
     expect(typeof body.occurredAt).toBe('string');
   });
 
-  // WS-D/R4 item 3 — the reservation handles token-svc needs to net this charge
+  // WS-D/R4 item 3 — the reservation handle token-svc needs to net this charge
   // against the hold eligibility took for it, inside its own usage transaction.
-  describe('reservation handles on the usage POST', () => {
-    it('puts budgetReservationId on the wire when the lease carried one', async () => {
-      const { svc, tokenSvc } = build();
-      await svc.run(makeDiagnosis(), { budgetReservationId: 'resv-1' });
-      expect(tokenSvc.recordUsageAdmin.mock.calls[0][0]).toMatchObject({ budgetReservationId: 'resv-1' });
-    });
-
+  describe('reservation handle on the usage POST', () => {
     it('puts creditReservationId on the wire when one is supplied', async () => {
       const { svc, tokenSvc } = build();
       await svc.run(makeDiagnosis(), { creditReservationId: 'cred-1' });
@@ -217,12 +211,11 @@ describe('DiagnosisJobService.run — happy path', () => {
 
     it.each([
       ['no holds argument at all', undefined],
-      ['a fail-open reserve (null ids)', { budgetReservationId: null, creditReservationId: null }],
-    ])('omits BOTH keys entirely for %s — an absent hold must not put a null on the wire', async (_label, holds) => {
+      ['a fail-open reserve (null id)', { creditReservationId: null }],
+    ])('omits the key entirely for %s — an absent hold must not put a null on the wire', async (_label, holds) => {
       const { svc, tokenSvc } = build();
       await svc.run(makeDiagnosis(), holds ?? undefined);
       const body = tokenSvc.recordUsageAdmin.mock.calls[0][0] as Record<string, unknown>;
-      expect('budgetReservationId' in body).toBe(false);
       expect('creditReservationId' in body).toBe(false);
     });
   });
@@ -239,7 +232,7 @@ describe('DiagnosisJobService.run — happy path', () => {
 
     it('starts no heartbeat when there is no credit hold (org-key diagnosis)', async () => {
       const { svc, creditHeartbeat } = build();
-      await svc.run(makeDiagnosis(), { budgetReservationId: 'resv-1' });
+      await svc.run(makeDiagnosis(), {});
       expect(creditHeartbeat.start).not.toHaveBeenCalled();
     });
 
@@ -275,13 +268,6 @@ describe('DiagnosisJobService.run — happy path', () => {
       expect(body.providerSource).toBe(ProviderSourceENUM.PLATFORM);
     });
 
-    it('a dead credit hold does not disturb the budget hold — they settle independently', async () => {
-      const { svc, tokenSvc, creditHoldHandle } = build();
-      creditHoldHandle.isAlive.mockReturnValue(false);
-
-      await svc.run(makeDiagnosis(), { budgetReservationId: 'resv-1', creditReservationId: 'cred-1' });
-      expect(tokenSvc.recordUsageAdmin.mock.calls[0][0]).toMatchObject({ budgetReservationId: 'resv-1' });
-    });
   });
 
   it('emits diagnosis.completed mirroring the diagnosis.created payload shape', async () => {

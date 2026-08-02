@@ -196,16 +196,6 @@ export class ComponentAssistService {
     // `DiagnosisEligibilityService.reserveCreditsFor`.
     await this.budgetGate.assertCreditsAvailable(orgId);
 
-    // CENTS — unchanged: skipped only for a user-supplied key, whose spend never
-    // reaches the org's USD cap. NOTE this arm is deliberately NARROWER than the
-    // panel's BYO test (`source === 'platform'`): org-level BYO is cents-gated
-    // here but not there. The comment this replaces claimed the two were the
-    // same policy; they are not, and the cents dimension is being retired, so
-    // the divergence is left alone rather than papered over.
-    if (resolved.source !== 'user') {
-      await this.budgetGate.assertCanProceed(orgId);
-    }
-
     const provider = await this.buildProvider(resolved);
     // svc-10-F2: log key metadata only; drop raw userPrompt value (user-controlled,
     // may contain a credential typed into the free-form prompt field).

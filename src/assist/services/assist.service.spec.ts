@@ -2893,7 +2893,10 @@ describe('AssistService — sendUserMessage budget gate', () => {
    * asserted explicitly by the (T4-*) tests below.
    */
   interface BudgetGateMock {
-    reserve: jest.Mock;
+    // `reserve`/`release` are the retired CENTS pair (FLUX-UX-1 C3). Kept as
+    // optional slots so a spec may still stub them to prove they are NEVER
+    // called; BudgetGate itself no longer declares them.
+    reserve?: jest.Mock;
     release?: jest.Mock;
     reserveCreditsForPlatformCost?: jest.Mock;
     releaseCredits?: jest.Mock;
@@ -2964,14 +2967,14 @@ describe('AssistService — sendUserMessage budget gate', () => {
   // catching the exception and emitting the SSE error + finalizing.
   it('(a) reserve blocked → emits SSE error with BUDGET_EXCEEDED and never opens anthropic stream', async () => {
     const budgetGate = {
-      reserve: jest.fn().mockRejectedValue(
+      reserveCreditsForPlatformCost: jest.fn().mockRejectedValue(
         new BudgetExceededException({
           code: 'BUDGET_EXCEEDED',
-          blockedBy: TokenBudgetBlockerENUM.MONTH,
-          remaining: { day: null, week: null, month: '0', year: null },
-          cap: { day: null, week: null, month: '10000', year: null },
-          currency: 'USD',
-          message: 'Monthly budget cap reached',
+          blockedBy: TokenBudgetBlockerENUM.CREDITS,
+          remaining: { day: null, week: null, month: null, year: '0' },
+          cap: { day: null, week: null, month: null, year: '0' },
+          currency: 'CREDITS',
+          message: 'Credit balance exhausted',
         }),
       ),
     };
@@ -2987,7 +2990,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
     const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
     // F2 review: the pause copy now prefers the exception's own `message`
     // field (built by BudgetGate) over the raw blockedBy enum template.
-    expect(assistantMsg?.blocks).toEqual([{ kind: 'error', code: 'BUDGET_EXCEEDED', message: 'Monthly budget cap reached — assistant paused.' }]);
+    expect(assistantMsg?.blocks).toEqual([{ kind: 'error', code: 'BUDGET_EXCEEDED', message: 'Credit balance exhausted — assistant paused.' }]);
   });
 
   // F2 review: blockedBy=BILLING previously rendered "BILLING cap reached —
@@ -2995,7 +2998,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
   // human message BudgetGate.assertCreditsAvailable already built.
   it('(a2) reserve blocked by BILLING → pause copy uses the exception message, not the raw blockedBy enum', async () => {
     const budgetGate = {
-      reserve: jest.fn().mockRejectedValue(
+      reserveCreditsForPlatformCost: jest.fn().mockRejectedValue(
         new BudgetExceededException({
           code: 'BUDGET_EXCEEDED',
           blockedBy: TokenBudgetBlockerENUM.BILLING,
@@ -3015,21 +3018,8 @@ describe('AssistService — sendUserMessage budget gate', () => {
     expect(assistantMsg?.blocks).toEqual([{ kind: 'error', code: 'BUDGET_EXCEEDED', message: 'Subscription inactive — billing period ended — assistant paused.' }]);
   });
 
-  it('(b) warningTriggered:true → exactly one warning event then proceeds', async () => {
-    const budgetGate = { reserve: jest.fn().mockResolvedValue({ reservationId: 'r-1', warningTriggered: true }) };
-    const svc = buildSvc(budgetGate);
-    anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
-    const sink = fakeSink();
-    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink);
-    const warningEvents = sink.events.filter((e) => e.type === 'warning');
-    expect(warningEvents).toHaveLength(1);
-    expect(warningEvents[0]).toMatchObject({ type: 'warning', code: 'BUDGET_WARNING' });
-    expect(anthropicMock.messages.stream).toHaveBeenCalledTimes(1);
-    expect(sink.events.at(-1)?.type).toBe('done');
-  });
-
   it('(c) fail-open reservation (null id) → no BUDGET_EXCEEDED error, proceeds normally', async () => {
-    const budgetGate = { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }) };
+    const budgetGate = { reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: null, refusedBy: null }) };
     const svc = buildSvc(budgetGate);
     anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
     const sink = fakeSink();
@@ -3041,7 +3031,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
   });
 
   it('(d) reserve once per turn (not per dispatch iteration) — ASMISC-2/ASMISC-9', async () => {
-    const budgetGate = { reserve: jest.fn().mockResolvedValue({ reservationId: 'r-1', warningTriggered: false }) };
+    const budgetGate = { reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: 'r-1', refusedBy: null }) };
     const svc = buildSvc(budgetGate);
     // Two-iteration turn: first stream emits a tool_use, second a final text.
     anthropicMock.messages.stream
@@ -3058,12 +3048,12 @@ describe('AssistService — sendUserMessage budget gate', () => {
     await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'set a field' }, sink);
     // Stream ran twice (tool dispatch loop) but reserve was called exactly once.
     expect(anthropicMock.messages.stream.mock.calls.length).toBeGreaterThanOrEqual(2);
-    expect(budgetGate.reserve).toHaveBeenCalledTimes(1);
+    expect(budgetGate.reserveCreditsForPlatformCost).toHaveBeenCalledTimes(1);
   });
 
   it('(e) stream error releases the reservation before rethrow — ASMISC-2', async () => {
-    const release = jest.fn().mockResolvedValue(undefined);
-    const budgetGate = { reserve: jest.fn().mockResolvedValue({ reservationId: 'r-99', warningTriggered: false }), release };
+    const releaseCredits = jest.fn().mockResolvedValue(undefined);
+    const budgetGate = { reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: 'r-99', refusedBy: null }), releaseCredits };
     const svc = buildSvc(budgetGate);
     // Reject mid-iteration (NOT abort) — like the SDK on a transient error. The
     // dispatch loop's try/catch must release the reservation, then rethrow.
@@ -3076,13 +3066,13 @@ describe('AssistService — sendUserMessage budget gate', () => {
     });
     const sink = fakeSink();
     await expect(svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink)).rejects.toThrow('anthropic exploded');
-    expect(release).toHaveBeenCalledWith('org-1', 'r-99');
+    expect(releaseCredits).toHaveBeenCalledWith('org-1', 'r-99');
   });
 
   // SVC-BUG-165: a mid-turn provider error AFTER an earlier iteration completed must not forfeit
   // the usage that iteration accrued nor orphan the placeholder assistant row empty.
   it('(e2) SVC-BUG-165: mid-turn error after a completed iteration finalizes — records usage + an error block, still rethrows', async () => {
-    const budgetGate = { reserve: jest.fn().mockResolvedValue({ reservationId: 'r-1', warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) };
+    const budgetGate = { reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: 'r-1', refusedBy: null }), releaseCredits: jest.fn().mockResolvedValue(undefined) };
     const svc = buildSvc(budgetGate);
     // Iteration 1 COMPLETES with a tool_use + usage; iteration 2 (after the tool result) rejects.
     anthropicMock.messages.stream
@@ -3120,21 +3110,21 @@ describe('AssistService — sendUserMessage budget gate', () => {
   // previously only wired on the abort/stream-error paths, so a successful turn
   // left the hold alive until TTL.
   it('(f) successful turn releases the reservation after usage is recorded — ASMISC-2-GAP2', async () => {
-    const release = jest.fn().mockResolvedValue(undefined);
-    const budgetGate = { reserve: jest.fn().mockResolvedValue({ reservationId: 'r-ok', warningTriggered: false }), release };
+    const releaseCredits = jest.fn().mockResolvedValue(undefined);
+    const budgetGate = { reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: 'r-ok', refusedBy: null }), releaseCredits };
     const svc = buildSvc(budgetGate);
     anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
     const sink = fakeSink();
     await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink);
     // Turn completed (done emitted) AND the reservation was freed.
     expect(sink.events.at(-1)?.type).toBe('done');
-    expect(release).toHaveBeenCalledWith('org-1', 'r-ok');
-    expect(release).toHaveBeenCalledTimes(1);
+    expect(releaseCredits).toHaveBeenCalledWith('org-1', 'r-ok');
+    expect(releaseCredits).toHaveBeenCalledTimes(1);
   });
 
   it('(g) form-prompt suspend releases the reservation after usage is recorded — ASMISC-2-GAP2', async () => {
-    const release = jest.fn().mockResolvedValue(undefined);
-    const budgetGate = { reserve: jest.fn().mockResolvedValue({ reservationId: 'r-form', warningTriggered: false }), release };
+    const releaseCredits = jest.fn().mockResolvedValue(undefined);
+    const budgetGate = { reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: 'r-form', refusedBy: null }), releaseCredits };
     const svc = buildSvc(budgetGate);
     anthropicMock.messages.stream.mockReturnValueOnce(
       asyncIterable([
@@ -3154,12 +3144,12 @@ describe('AssistService — sendUserMessage budget gate', () => {
     await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'connect to slack' }, sink);
     // The turn suspended on a form-prompt (usage finalized) — the hold must be freed.
     expect(sink.events.find((e) => e.type === 'form-prompt')).toBeTruthy();
-    expect(release).toHaveBeenCalledWith('org-1', 'r-form');
+    expect(releaseCredits).toHaveBeenCalledWith('org-1', 'r-form');
   });
 
   it('(h) a release that rejects does not surface into the response path — ASMISC-2-GAP2', async () => {
-    const release = jest.fn().mockRejectedValue(new Error('token-svc down'));
-    const budgetGate = { reserve: jest.fn().mockResolvedValue({ reservationId: 'r-throw', warningTriggered: false }), release };
+    const releaseCredits = jest.fn().mockRejectedValue(new Error('token-svc down'));
+    const budgetGate = { reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: 'r-throw', refusedBy: null }), releaseCredits };
     const svc = buildSvc(budgetGate);
     anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
     const sink = fakeSink();
@@ -3167,7 +3157,7 @@ describe('AssistService — sendUserMessage budget gate', () => {
     // swallows its own errors, but the call site must also not await-throw).
     await expect(svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, sink)).resolves.toBeUndefined();
     expect(sink.events.at(-1)?.type).toBe('done');
-    expect(release).toHaveBeenCalledWith('org-1', 'r-throw');
+    expect(releaseCredits).toHaveBeenCalledWith('org-1', 'r-throw');
   });
 
   // T4 — a BYO turn takes NO holds, but IS credit-CHECKED. `source` says which
@@ -3201,8 +3191,16 @@ describe('AssistService — sendUserMessage budget gate', () => {
     expect(assertCreditsAvailable).toHaveBeenCalledWith('org-1');
     expect(reserve).not.toHaveBeenCalled();
     expect(reserveCreditsForPlatformCost).not.toHaveBeenCalled();
-    // The finally still releases — with nulls, so both are no-ops.
-    expect(release).toHaveBeenCalledWith('org-1', null);
+    // FLUX-UX-1 C3: the retired cents pair is not merely unused on this arm —
+    // BudgetGate does not declare it at all, so neither stub can ever be
+    // reached. Both are still STUBBED (asserted live below) so that "never
+    // called" is a real observation rather than a missing spy. This replaced
+    // `expect(release).toHaveBeenCalledWith('org-1', null)`, which pinned the
+    // cents finally that no longer exists.
+    expect(jest.isMockFunction(reserve)).toBe(true);
+    expect(jest.isMockFunction(release)).toBe(true);
+    expect(release).not.toHaveBeenCalled();
+    // The finally still runs — with a null id, so the credit release is a no-op.
     expect(releaseCredits).toHaveBeenCalledWith('org-1', null);
   });
 
@@ -3239,26 +3237,35 @@ describe('AssistService — sendUserMessage budget gate', () => {
     expect(assistantMsg?.blocks).toEqual([{ kind: 'error', code: 'BUDGET_EXCEEDED', message: 'Out of credits — assistant paused.' }]);
   });
 
-  // Negative control for the pair above: the SAME construction with a
-  // platform-funded resolver DOES take both holds. Without this, "not called"
-  // could just as well mean the turn never reached the reserve block.
-  it('(T4-neg) source:platform DOES take both holds — the BYO assertions above are not vacuous', async () => {
-    const reserve = jest.fn().mockResolvedValue({ reservationId: 'r-plat', warningTriggered: false });
-    const reserveCreditsForPlatformCost = jest.fn().mockResolvedValue({ reservationId: 'cr-plat', refusedBy: null });
-    const budgetGate = { reserve, reserveCreditsForPlatformCost };
-    const svc = buildSvc(budgetGate);
+  // Negative control for the pair above. Without it, "not called" could just as
+  // well mean the turn never reached the reserve block at all.
+  //
+  // It used to assert that a platform turn took BOTH holds; FLUX-UX-1 C3
+  // deleted the cents one, so the invariant it guards is now credits-only —
+  // PLATFORM-FUNDED TAKES THE CREDIT HOLD, BYO TAKES NONE. Both arms run here,
+  // from the same construction, so the control discriminates in both
+  // directions: it fails if anyone re-adds a hold to the BYO arm, and it fails
+  // if anyone drops the hold from the platform arm.
+  it('(T4-neg) source:platform DOES take the credit hold while BYO takes none — the BYO assertions above are not vacuous', async () => {
+    const platformHold = jest.fn().mockResolvedValue({ reservationId: 'cr-plat', refusedBy: null });
+    const platformSvc = buildSvc({ reserveCreditsForPlatformCost: platformHold });
     anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
+    await platformSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'platform funded hi' }, fakeSink());
 
-    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'platform funded hi' }, fakeSink());
+    // buildSvc re-seeds repos + the anthropic mock, so the second arm starts clean.
+    const byoHold = jest.fn().mockResolvedValue({ reservationId: 'cr-should-not-happen', refusedBy: null });
+    const byoSvc = buildSvc(
+      { reserveCreditsForPlatformCost: byoHold },
+      { resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey: 'sk-org-test', baseUrl: null, source: 'org' }) },
+    );
+    anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
+    await byoSvc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'byo funded hi' }, fakeSink());
 
-    expect(reserve).toHaveBeenCalledTimes(1);
-    expect(reserveCreditsForPlatformCost).toHaveBeenCalledTimes(1);
-    // Both holds are sized from the SAME per-turn cents estimate — the credit
-    // hold converts it at the peg inside BudgetGate, so a divergent second
-    // estimate would systematically mis-size one of them.
-    const creditArgs = reserveCreditsForPlatformCost.mock.calls as unknown as unknown[][];
-    const centsArgs = reserve.mock.calls as unknown as unknown[][];
-    expect(creditArgs[0][1]).toBe(centsArgs[0][1]);
+    expect(platformHold).toHaveBeenCalledTimes(1);
+    expect(byoHold).not.toHaveBeenCalled();
+    // The hold is sized from the turn's own cost estimate, not a constant — a
+    // missing or non-numeric amount would mean it is not pricing the turn.
+    expect((platformHold.mock.calls as unknown as unknown[][])[0][1]).toEqual(expect.stringMatching(/^\d+$/));
   });
 });
 
@@ -3318,8 +3325,6 @@ describe('AssistService — turn usage metering (site A)', () => {
     const recordAssistUsage = opts.recordAssistUsage ?? jest.fn().mockResolvedValue('posted');
     const heartbeat = opts.heartbeat ?? fakeCreditHeartbeat();
     const budgetGate = {
-      reserve: jest.fn().mockResolvedValue({ reservationId: 'budget-res-1', warningTriggered: false }),
-      release: jest.fn().mockResolvedValue(undefined),
       reserveCreditsForPlatformCost: jest.fn().mockResolvedValue({ reservationId: 'credit-res-1', refusedBy: null }),
       releaseCredits: jest.fn().mockResolvedValue(undefined),
       assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
@@ -3411,21 +3416,19 @@ describe('AssistService — turn usage metering (site A)', () => {
     await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, fakeSink());
 
     const posted = firstCallArg(recordAssistUsage);
-    expect(posted['budgetReservationId']).toBeFalsy();
     expect(posted['creditReservationId']).toBeFalsy();
   });
 
-  it('a platform turn settles BOTH holds by naming them on the usage POST, then releases them', async () => {
+  it('a platform turn settles its hold by naming it on the usage POST, then releases it', async () => {
     const { svc, recordAssistUsage, budgetGate } = build({ source: 'platform' });
     anthropicMock.messages.stream.mockReturnValueOnce(usageStream());
 
     await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, fakeSink());
 
-    expect(firstCallArg(recordAssistUsage)).toMatchObject({ source: 'platform', budgetReservationId: 'budget-res-1', creditReservationId: 'credit-res-1' });
+    expect(firstCallArg(recordAssistUsage)).toMatchObject({ source: 'platform', creditReservationId: 'credit-res-1' });
     // Released unconditionally after the post. token-svc's release answers
     // `noop` for a hold its usage transaction already consumed, so this cannot
     // double-free — and it is what frees a hold whose POST failed.
-    expect(budgetGate.release).toHaveBeenCalledWith('org-1', 'budget-res-1');
     expect(budgetGate.releaseCredits).toHaveBeenCalledWith('org-1', 'credit-res-1');
   });
 
@@ -3453,8 +3456,6 @@ describe('AssistService — turn usage metering (site A)', () => {
 
     const posted = firstCallArg(recordAssistUsage);
     expect(posted['creditReservationId']).toBeFalsy();
-    // The cents hold is unaffected — it has its own lifecycle and no heartbeat.
-    expect(posted['budgetReservationId']).toBe('budget-res-1');
   });
 
   // An unpriceable model (or an unreadable peg) yields no credit hold. That is
@@ -3504,14 +3505,14 @@ describe('AssistService — turn usage metering (site A)', () => {
     const { svc, recordAssistUsage } = build({
       source: 'platform',
       budgetGate: {
-        reserve: jest.fn().mockRejectedValue(
+        reserveCreditsForPlatformCost: jest.fn().mockRejectedValue(
           new BudgetExceededException({
             code: 'BUDGET_EXCEEDED',
-            blockedBy: TokenBudgetBlockerENUM.MONTH,
-            remaining: { day: null, week: null, month: '0', year: null },
-            cap: { day: null, week: null, month: '0', year: null },
-            currency: 'USD',
-            message: 'Monthly budget cap reached',
+            blockedBy: TokenBudgetBlockerENUM.CREDITS,
+            remaining: { day: null, week: null, month: null, year: '0' },
+            cap: { day: null, week: null, month: null, year: '0' },
+            currency: 'CREDITS',
+            message: 'Credit balance exhausted',
           }),
         ),
       },
@@ -3520,31 +3521,6 @@ describe('AssistService — turn usage metering (site A)', () => {
     await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, fakeSink());
 
     expect(recordAssistUsage).not.toHaveBeenCalled();
-  });
-
-  // A cents hold taken before the credits half refuses is outside the turn's
-  // release finally on this early-return path — it must still be handed back or
-  // it sits on the org's cap until its TTL.
-  it('releases an already-taken cents hold when the CREDITS half then refuses', async () => {
-    const { svc, budgetGate } = build({
-      source: 'platform',
-      budgetGate: {
-        reserveCreditsForPlatformCost: jest.fn().mockRejectedValue(
-          new BudgetExceededException({
-            code: 'BUDGET_EXCEEDED',
-            blockedBy: TokenBudgetBlockerENUM.CREDITS,
-            remaining: { day: null, week: null, month: null, year: '0' },
-            cap: { day: null, week: null, month: null, year: '0' },
-            currency: 'CREDITS',
-            message: 'Out of credits',
-          }),
-        ),
-      },
-    });
-
-    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'hi' }, fakeSink());
-
-    expect(budgetGate.release).toHaveBeenCalledWith('org-1', 'budget-res-1');
   });
 
   it('does not meter an aborted turn (client disconnect mid-stream)', async () => {

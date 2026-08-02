@@ -159,7 +159,7 @@ function buildEmMock(entityResults: { org?: Organization | null; flow?: Flow | n
 
 describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
   let service: RunsEnqueueService;
-  const budgetGateMock = { assertCanProceed: jest.fn(), assertCreditsAvailable: jest.fn() };
+  const budgetGateMock = { assertCreditsAvailable: jest.fn() };
 
   const queues = {
     'runs-default': { add: jest.fn() },
@@ -173,8 +173,8 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
   const stubRepo = { findOne: jest.fn(), createQueryBuilder: jest.fn() };
 
   beforeEach(async () => {
-    budgetGateMock.assertCanProceed.mockReset();
-    budgetGateMock.assertCanProceed.mockResolvedValue(undefined);
+    budgetGateMock.assertCreditsAvailable.mockReset();
+    budgetGateMock.assertCreditsAvailable.mockResolvedValue(undefined);
     budgetGateMock.assertCreditsAvailable.mockReset();
     budgetGateMock.assertCreditsAvailable.mockResolvedValue(undefined);
 
@@ -216,7 +216,7 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
     const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
 
     expect(result).toEqual({ fire: false, reason: 'FLOW_NOT_PUBLISHED' });
-    expect(budgetGateMock.assertCanProceed).not.toHaveBeenCalled();
+    expect(budgetGateMock.assertCreditsAvailable).not.toHaveBeenCalled();
   });
 
   it('returns FLOW_DISABLED when flow.isActive is false', async () => {
@@ -225,11 +225,11 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
     const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
 
     expect(result).toEqual({ fire: false, reason: 'FLOW_DISABLED' });
-    expect(budgetGateMock.assertCanProceed).not.toHaveBeenCalled();
+    expect(budgetGateMock.assertCreditsAvailable).not.toHaveBeenCalled();
   });
 
-  it('returns OVER_BUDGET when budgetGate.assertCanProceed rejects on a cost-incurring flow', async () => {
-    budgetGateMock.assertCanProceed.mockRejectedValueOnce(new Error('Budget exceeded'));
+  it('returns OVER_BUDGET when budgetGate.assertCreditsAvailable rejects', async () => {
+    budgetGateMock.assertCreditsAvailable.mockRejectedValueOnce(new Error('Credit balance exhausted'));
     const em = buildEmMock({ org: buildOrg(), flow: buildFlow(), version: buildVersion({ data: LLM_FLOW_DATA }) });
 
     const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
@@ -272,7 +272,7 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
     const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
 
     expect(result).toEqual({ fire: false, reason: 'PUBLISHED_GRAPH_EMPTY' });
-    expect(budgetGateMock.assertCanProceed).not.toHaveBeenCalled();
+    expect(budgetGateMock.assertCreditsAvailable).not.toHaveBeenCalled();
   });
 
   it('returns TRIGGER_VERTEX_NOT_PUBLISHED when the firing vertex is absent from the (non-empty) published graph', async () => {
@@ -281,7 +281,7 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
     const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
 
     expect(result).toEqual({ fire: false, reason: 'TRIGGER_VERTEX_NOT_PUBLISHED' });
-    expect(budgetGateMock.assertCanProceed).not.toHaveBeenCalled();
+    expect(budgetGateMock.assertCreditsAvailable).not.toHaveBeenCalled();
   });
 
   it('returns INTERFACE_REQUIRES_INPUTS when a co-resident FlowInputTrigger declares a required input a scheduled run cannot supply', async () => {
@@ -303,7 +303,7 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
     const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
 
     expect(result).toEqual({ fire: false, reason: 'INTERFACE_REQUIRES_INPUTS' });
-    expect(budgetGateMock.assertCanProceed).not.toHaveBeenCalled();
+    expect(budgetGateMock.assertCreditsAvailable).not.toHaveBeenCalled();
   });
 
   it('fires despite a required declared input when the published graph carries NO FlowInputTrigger vertex', async () => {
@@ -388,12 +388,14 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
     }
   });
 
-  it('does NOT call budgetGate for a non-cost-incurring flow', async () => {
+  // FLUX-UX-1 C3: the retired cents gate skipped a non-cost-incurring flow; the
+  // credit gate does not, because flow-compute is billable on every tick.
+  it('DOES call budgetGate for a non-cost-incurring flow — flow-compute is billable', async () => {
     const em = buildEmMock({ org: buildOrg(), flow: buildFlow(), version: buildVersion() }); // PLAIN_FLOW_DATA has no LLM node
 
     await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
 
-    expect(budgetGateMock.assertCanProceed).not.toHaveBeenCalled();
+    expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID);
   });
 
   it('calls budgetGate for a cost-incurring flow on the fire path', async () => {
@@ -402,7 +404,7 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
     const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
 
     expect(result.fire).toBe(true);
-    expect(budgetGateMock.assertCanProceed).toHaveBeenCalledWith(ORG_ID);
+    expect(budgetGateMock.assertCreditsAvailable).toHaveBeenCalledWith(ORG_ID);
   });
 
   it('includes scheduledFor and timezone in the inputs payload', async () => {
@@ -449,7 +451,7 @@ describe('RunsEnqueueService.resolveScheduledKickoffInput', () => {
     const result = await service.resolveScheduledKickoffInput(em, ORG_ID, FLOW_ID, TRIGGER_ID, undefined, SCHEDULED_FOR, TIMEZONE, VERTEX_ID);
 
     expect(result).toEqual({ fire: false, reason: 'KF_TIER_ON_PREM_AGENT' });
-    expect(budgetGateMock.assertCanProceed).not.toHaveBeenCalled();
+    expect(budgetGateMock.assertCreditsAvailable).not.toHaveBeenCalled();
   });
 
   it('fires for a KF-tier LLM vertex when the flow has no on-prem target (cloud run)', async () => {

@@ -37,7 +37,6 @@ export interface AssistUsageInput {
   occurredAt: Date;
   /** Platform-funded turns only, and only while the hold is still live (see the caller's liveness check). */
   creditReservationId?: string | null;
-  budgetReservationId?: string | null;
   metadata?: Record<string, unknown>;
 }
 
@@ -97,7 +96,6 @@ export function buildAssistUsageBody(input: AssistUsageInput): PostAdminUsageWit
     // Spread conditionally so a fail-open reserve (null id) sends no key at all
     // rather than an explicit `undefined` — the body must be byte-identical to
     // the hold-less shape whenever there is no hold to name.
-    ...(input.budgetReservationId ? { budgetReservationId: input.budgetReservationId } : {}),
     ...(input.creditReservationId ? { creditReservationId: input.creditReservationId } : {}),
     metadata: {
       ...input.metadata,
