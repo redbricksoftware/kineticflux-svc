@@ -495,6 +495,28 @@ describe('MutationAuditConsumer', () => {
     });
   });
 
+  describe('token_svc.credit_grant.created (FLUX-UX-3 C2 / T5)', () => {
+    it('maps payload → PlatformAuditLog row with the REAL threaded actor (unlike its token_svc.* siblings, which fall back to SYSTEM)', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTokenSvcCreditGrantCreated({ orgId: ORG_A, grantId: 'grant-1', amountCredits: '500', actorUserId: ACTOR_ID, actorRole: 'PLATFORM_ADMIN' });
+      const row = saved(auditWrite);
+      expect(row.action).toBe('token_svc.credit_grant.created');
+      expect(row.actorUserId).toBe(ACTOR_ID);
+      expect(row.actorRole).toBe('PLATFORM_ADMIN');
+      expect(row.targetOrgId).toBe(ORG_A);
+      expect(row.targetResourceType).toBe('credit_grant');
+      expect(row.targetResourceId).toBe('grant-1');
+      expect(row.metadata).toMatchObject({ amountCredits: '500' });
+    });
+
+    it('captures a negative (clawback) amountCredits in metadata unchanged', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onTokenSvcCreditGrantCreated({ orgId: ORG_A, grantId: 'grant-2', amountCredits: '-200', actorUserId: ACTOR_ID, actorRole: 'PLATFORM_ADMIN' });
+      const row = saved(auditWrite);
+      expect(row.metadata).toMatchObject({ amountCredits: '-200' });
+    });
+  });
+
   // ─── componentaimetadata.* ──────────────────────────────────────────────────
 
   describe('componentaimetadata.upserted', () => {

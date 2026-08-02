@@ -13,14 +13,18 @@ import type { MintPromoCodeDTO } from '@kineticflux/shared-dto/billing/promoCode
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
+import { CurrentUser } from '../../auth/decorators/user.decorator.js';
+import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { TokenSvcClientService } from '../services/token-svc-client.service.js';
 import {
   BillingExportRunRowDTO,
+  CreateCreditGrantDTO,
   CreateLlmDTO,
   CreateModelDTO,
   CreateOrgApiKeyDTO,
   CreateOrgDTO,
+  CreditGrantRowDTO,
   CreditPegCurrentDTO,
   CreditPegRowDTO,
   LlmRowDTO,
@@ -182,6 +186,35 @@ export class AdminTokenSvcController {
   async updateCreditPolicy(@Param('id', ParseUUIDPipe) id: string, @Body() body: UpdateCreditPolicyDTO): Promise<CreditPolicyDTO> {
     const row = await this.client.adminPatch<CreditPolicyDTO>(`/v1/admin/organizations/${id}/credit/policy`, body);
     this.events.emit('token_svc.credit_policy.updated', { orgId: id });
+    return row;
+  }
+
+  /**
+   * FLUX-UX-3 C2 (T5) — the ops manual credit-grant capability: give (or claw
+   * back from, via a negative amountCredits) an org's balance without a Stripe
+   * payment. token-svc always records `source: ADJUSTMENT` (plan correction K3
+   * — no new enum member) and `metadata.kind: 'OPS_ADJUSTMENT'` for provenance.
+   *
+   * `actorUserId` is deliberately NOT part of `CreateCreditGrantDTO` (the
+   * caller-facing body) — it is derived here from the verified JWT and threaded
+   * into the forwarded body, so the audit trail (both this durable svc row AND
+   * token-svc's grant-row metadata) always names the real acting admin, never a
+   * caller-supplied value.
+   */
+  @Post('orgs/:id/credit/grants')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
+  @ApiOperation({ summary: "Issue (or claw back) an ops credit grant for an org (source=ADJUSTMENT, metadata.kind='OPS_ADJUSTMENT')." })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiBody({ type: CreateCreditGrantDTO })
+  @ApiCreatedResponse({ type: CreditGrantRowDTO })
+  async issueCreditGrant(@Param('id', ParseUUIDPipe) id: string, @Body() body: CreateCreditGrantDTO, @CurrentUser() user: RequestUser): Promise<CreditGrantRowDTO> {
+    const row = await this.client.adminPost<CreditGrantRowDTO>(`/v1/admin/organizations/${id}/credit/grants`, { ...body, actorUserId: user.sub });
+    // Unlike its token_svc.* siblings (documented GAP in mutation-audit.consumer.ts —
+    // this proxy family doesn't thread user context), this event DOES carry a real
+    // actor: user.sub is available here for free, and a financial mutation is exactly
+    // the case the platform audit trail exists for.
+    this.events.emit('token_svc.credit_grant.created', { orgId: id, grantId: row.id, amountCredits: row.amountCredits, actorUserId: user.sub, actorRole: 'PLATFORM_ADMIN' });
     return row;
   }
 

@@ -847,6 +847,29 @@ export class MutationAuditConsumer {
     });
   }
 
+  /**
+   * FLUX-UX-3 C2 (T5) — ops manual credit-grant capability. Unlike its
+   * token_svc.* siblings above (documented GAP: the admin-token-svc proxy
+   * family doesn't thread user context), this event DOES carry a real actor —
+   * AdminTokenSvcController.issueCreditGrant threads `actorUserId`/`actorRole`
+   * from the verified JWT, so the shared actor() helper (not the SYSTEM
+   * sentinel) resolves it correctly. A financial mutation is exactly the case
+   * the platform audit trail exists for.
+   */
+  @OnEvent('token_svc.credit_grant.created')
+  async onTokenSvcCreditGrantCreated(p: Record<string, unknown>): Promise<void> {
+    const { actorUserId, actorRole } = this.actor(p);
+    await this.write({
+      actorUserId,
+      actorRole,
+      action: 'token_svc.credit_grant.created',
+      targetOrgId: asStringOrNull(p['orgId']),
+      targetResourceType: 'credit_grant',
+      targetResourceId: asStringOrNull(p['grantId']),
+      metadata: { amountCredits: p['amountCredits'] ?? null },
+    });
+  }
+
   // ─── componentaimetadata.* ──────────────────────────────────────────────────
 
   /**

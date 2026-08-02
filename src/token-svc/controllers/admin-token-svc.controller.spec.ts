@@ -15,6 +15,7 @@ import { PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator.js';
+import type { RequestUser } from '../../auth/decorators/user.decorator.js';
 import { AdminTokenSvcController } from './admin-token-svc.controller.js';
 import { TokenSvcClientService } from '../services/token-svc-client.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -248,6 +249,32 @@ describe('AdminTokenSvcController — catalog routes', () => {
       const reflector = new Reflector();
       const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
       const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.updateCreditPolicy);
+      expect(perms).toEqual([PermissionENUM.PLATFORM_ADMIN]);
+    });
+  });
+
+  // ─── FLUX-UX-3 C2 (T5): POST admin/token-svc/orgs/:id/credit/grants ────────
+
+  describe('POST orgs/:id/credit/grants (T5)', () => {
+    const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    const ADMIN: RequestUser = { sub: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', username: 'platform-admin', tokenVersion: 1, userPermissions: [], mustChangePassword: false };
+    const body = { amountCredits: '500', reason: 'seed', idempotencyKey: 'ops-grant:1' };
+    const row = { id: 'grant-1', orgId: ORG, source: 'ADJUSTMENT', amountCredits: '500', grantedAt: '2026-08-02T00:00:00.000Z', expiresAt: null, periodKey: null, metadata: { kind: 'OPS_ADJUSTMENT', actorUserId: ADMIN.sub, reason: 'seed' }, idempotencyKey: 'ops-grant:1', createdAt: '2026-08-02T00:00:00.000Z' };
+
+    it('threads the acting admin userId (never caller-supplied) into the forwarded body and emits token_svc.credit_grant.created', async () => {
+      clientMock.adminPost.mockResolvedValueOnce(row);
+
+      const result = await controller.issueCreditGrant(ORG, body as never, ADMIN);
+
+      expect(result).toBe(row);
+      expect(clientMock.adminPost).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/credit/grants`, { ...body, actorUserId: ADMIN.sub });
+      expect(eventsMock.emit).toHaveBeenCalledWith('token_svc.credit_grant.created', { orgId: ORG, grantId: 'grant-1', amountCredits: '500', actorUserId: ADMIN.sub, actorRole: 'PLATFORM_ADMIN' });
+    });
+
+    it('is decorated with PLATFORM_ADMIN permission', () => {
+      const reflector = new Reflector();
+      const proto = AdminTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.issueCreditGrant);
       expect(perms).toEqual([PermissionENUM.PLATFORM_ADMIN]);
     });
   });

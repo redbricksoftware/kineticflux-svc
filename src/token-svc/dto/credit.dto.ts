@@ -1,4 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { IsNotEmpty, IsString, Matches, MaxLength } from 'class-validator';
 
 /**
  * Task 17b — response shape for POST /v1/admin/credit/peg (and, minus id/effectiveFrom/
@@ -60,4 +61,69 @@ export enum CreditReserveBlockerENUM {
 export class CreditPegCurrentDTO {
   @ApiProperty({ type: String, description: 'USD value of one credit, in micro-cents (non-negative integer string).' })
   creditValueMicroCents!: string;
+}
+
+/**
+ * FLUX-UX-3 C2 (T5) — CALLER-FACING request body for
+ * POST admin/token-svc/orgs/:id/credit/grants. Deliberately narrower than
+ * token-svc's own CreateCreditGrantDTO: it has NO `actorUserId` field. The
+ * proxy controller (AdminTokenSvcController.issueCreditGrant) derives the
+ * acting admin from the verified JWT (`@CurrentUser()`) and threads it into
+ * the forwarded body itself — accepting it here would let a caller spoof the
+ * audit trail, and svc's global ValidationPipe (whitelist + forbidNonWhitelisted)
+ * would strip an attempted `actorUserId` in the raw JSON body anyway.
+ *
+ * `amountCredits` allows a leading minus (clawback) — see token-svc's
+ * create-credit-grant.dto.ts for the full rationale; this DTO only mirrors the
+ * shape so svc 400s on a malformed body before ever calling token-svc.
+ */
+export class CreateCreditGrantDTO {
+  @ApiProperty({ type: 'string', description: 'Whole credits to grant. A negative value is a clawback and is floored at a zero org balance by token-svc.' })
+  @Matches(/^-?\d+$/, { message: 'amountCredits must be an integer string, optionally prefixed with -' })
+  amountCredits!: string;
+
+  @ApiProperty({ type: 'string', description: 'Why this grant/clawback was made — persisted in the grant row metadata for provenance.' })
+  @IsNotEmpty()
+  @IsString()
+  @MaxLength(1000)
+  reason!: string;
+
+  @ApiProperty({ type: 'string', description: 'Caller-supplied dedup key; a retry returns the original grant rather than creating a second one.' })
+  @IsNotEmpty()
+  @IsString()
+  @MaxLength(200)
+  idempotencyKey!: string;
+}
+
+/** Response shape for POST admin/token-svc/orgs/:id/credit/grants — token-svc's created (or idempotently-replayed) grant row, passed through unchanged. */
+export class CreditGrantRowDTO {
+  @ApiProperty({ type: String, format: 'uuid' })
+  id!: string;
+
+  @ApiProperty({ type: String, format: 'uuid' })
+  orgId!: string;
+
+  @ApiProperty({ type: String, description: "Always 'ADJUSTMENT' for grants issued through this endpoint (see K3)." })
+  source!: string;
+
+  @ApiProperty({ type: String, description: 'Whole credits (signed integer string).' })
+  amountCredits!: string;
+
+  @ApiProperty({ type: String, format: 'date-time' })
+  grantedAt!: string;
+
+  @ApiPropertyOptional({ type: String, format: 'date-time', nullable: true })
+  expiresAt!: string | null;
+
+  @ApiPropertyOptional({ type: String, nullable: true })
+  periodKey!: string | null;
+
+  @ApiProperty({ type: Object })
+  metadata!: Record<string, unknown>;
+
+  @ApiPropertyOptional({ type: String, nullable: true })
+  idempotencyKey!: string | null;
+
+  @ApiProperty({ type: String, format: 'date-time' })
+  createdAt!: string;
 }
