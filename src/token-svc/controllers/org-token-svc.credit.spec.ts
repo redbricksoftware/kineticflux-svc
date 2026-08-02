@@ -26,6 +26,7 @@ import { TokenSvcClientService } from '../services/token-svc-client.service.js';
 import { OrgKeyResolverService } from '../services/org-key-resolver.service.js';
 import { TokenSvcProvisioningService } from '../services/token-svc-provisioning.service.js';
 import { TopFlowsEnrichmentService } from '../services/topFlowsEnrichment.service.js';
+import { CreditEstimateService } from '../services/credit-estimate.service.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 
@@ -56,6 +57,7 @@ describe('OrgTokenSvcController — credit policy (Flux D Task 9)', () => {
   let clientMock: jest.Mocked<Pick<TokenSvcClientService, 'adminGet' | 'adminPatch'>>;
   let resolverMock: jest.Mocked<Pick<OrgKeyResolverService, 'verifyOrgKnown'>>;
   const eventsMock = { emit: jest.fn() };
+  const creditEstimateMock = { estimate: jest.fn() };
 
   beforeEach(async () => {
     clientMock = { adminGet: jest.fn(), adminPatch: jest.fn() };
@@ -70,6 +72,7 @@ describe('OrgTokenSvcController — credit policy (Flux D Task 9)', () => {
         { provide: TokenSvcProvisioningService, useValue: { provisionByOrgId: jest.fn() } },
         { provide: TopFlowsEnrichmentService, useValue: { enrich: jest.fn() } },
         { provide: KFEventEmitterV2, useValue: eventsMock },
+        { provide: CreditEstimateService, useValue: creditEstimateMock },
       ],
     })
       .overrideGuard(AccessTokenGuard)
@@ -105,6 +108,45 @@ describe('OrgTokenSvcController — credit policy (Flux D Task 9)', () => {
       const proto = OrgTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
       const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.creditPolicy);
       expect(perms).toEqual([PermissionENUM.FLOW_READ]);
+    });
+  });
+
+  // ─── POST credit/estimate (FLUX-UX-1 C3 / T7d) ─────────────────────────────
+
+  describe('POST credit/estimate', () => {
+    const body = { llm: 'anthropic', model: 'claude-opus-4-7', estimate: { inputTokens: '1000', outputTokens: '100' } };
+
+    it('delegates to CreditEstimateService and returns its answer verbatim', async () => {
+      const estimate = { modelKnown: true, estimatedCreditsMicro: '450000' };
+      creditEstimateMock.estimate.mockResolvedValueOnce(estimate);
+
+      await expect(controller.creditEstimateFor(ORG, body)).resolves.toBe(estimate);
+      expect(creditEstimateMock.estimate).toHaveBeenCalledWith(body);
+    });
+
+    it('calls assertOrgKnown before pricing', async () => {
+      creditEstimateMock.estimate.mockResolvedValueOnce({ modelKnown: true, estimatedCreditsMicro: '1' });
+      await controller.creditEstimateFor(ORG, body);
+      expect(resolverMock.verifyOrgKnown).toHaveBeenCalledWith(ORG);
+    });
+
+    /**
+     * The retired `POST budget/check` this replaces was FLOW_READ. Pricing a
+     * hypothetical call reads no org balance, so anything stricter (notably
+     * PLATFORM_ADMIN) would put the canvas Cost tab out of reach of the org
+     * members it exists for — the exact failure mode FLUX-UX-3 documents.
+     */
+    it('is decorated with FLOW_READ — same gate as the cents route it replaces', () => {
+      const reflector = new Reflector();
+      const proto = OrgTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.creditEstimateFor);
+      expect(perms).toEqual([PermissionENUM.FLOW_READ]);
+      expect(perms).not.toContain(PermissionENUM.PLATFORM_ADMIN);
+    });
+
+    it('passes a null estimate straight through rather than coercing it to a number', async () => {
+      creditEstimateMock.estimate.mockResolvedValueOnce({ modelKnown: false, estimatedCreditsMicro: null });
+      await expect(controller.creditEstimateFor(ORG, body)).resolves.toEqual({ modelKnown: false, estimatedCreditsMicro: null });
     });
   });
 

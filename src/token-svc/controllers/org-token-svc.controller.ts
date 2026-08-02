@@ -8,6 +8,7 @@ import { TopFlowsResponseDTO } from '@kineticflux/shared-dto/cost/topFlows.dto';
 import { UsageBreakdownDimensionENUM } from '@kineticflux/shared-dto/enums/usageBreakdownDimension.enum';
 import { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
 import { CreditPolicyDTO, UpdateCreditPolicyDTO } from '@kineticflux/shared-dto/token-svc/creditPolicy.dto';
+import { CreditEstimateDTO, CreditEstimateRequestDTO } from '@kineticflux/shared-dto/token-svc/creditEstimate.dto';
 import { CreditRateCardDTO } from '@kineticflux/shared-dto/credit/creditRateCard.dto';
 import type { SubscriptionDTO } from '@kineticflux/shared-dto/billing/subscription.dto';
 import type { InvoiceListDTO } from '@kineticflux/shared-dto/billing/invoiceSummary.dto';
@@ -22,6 +23,7 @@ import { TokenSvcClientService } from '../services/token-svc-client.service.js';
 import { OrgKeyResolverService } from '../services/org-key-resolver.service.js';
 import { TokenSvcProvisioningService } from '../services/token-svc-provisioning.service.js';
 import { TopFlowsEnrichmentService, TokenSvcTopFlowRunsResponse } from '../services/topFlowsEnrichment.service.js';
+import { CreditEstimateService } from '../services/credit-estimate.service.js';
 import { BudgetCheckDTO, BudgetVerdictDTO, OrgBudgetConfigDTO, UpdateOrgBudgetConfigDTO } from '../dto/index.js';
 
 /**
@@ -123,6 +125,7 @@ export class OrgTokenSvcController {
     protected readonly provisioning: TokenSvcProvisioningService,
     protected readonly enrichment: TopFlowsEnrichmentService,
     protected readonly events: KFEventEmitterV2,
+    protected readonly creditEstimate: CreditEstimateService,
   ) {}
 
   private async assertOrgKnown(orgId: string): Promise<void> {
@@ -363,6 +366,24 @@ export class OrgTokenSvcController {
     const updated = await this.client.adminPatch<CreditPolicyDTO>(`/v1/admin/organizations/${orgId}/credit/policy`, body);
     this.events.emit('token_svc.credit_policy.updated', { orgId, platformFieldsTouched: touchesPlatformOnly });
     return updated;
+  }
+
+  /**
+   * FLUX-UX-1 C3 (T7d) — the credit-denominated successor to the retired
+   * `POST budget/check`, and gated identically (FLOW_READ): it prices a
+   * hypothetical call, it does not read the org's balance. The balance half of
+   * the old route lives on at `GET credit/balance` above.
+   */
+  @Post('credit/estimate')
+  @HttpCode(200)
+  @RequirePermissions(PermissionENUM.FLOW_READ)
+  @ApiOperation({ summary: 'Price a planned LLM call in credits (no balance read, no reservation)' })
+  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
+  @ApiBody({ type: CreditEstimateRequestDTO })
+  @ApiOkResponse({ type: CreditEstimateDTO })
+  async creditEstimateFor(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: CreditEstimateRequestDTO): Promise<CreditEstimateDTO> {
+    await this.assertOrgKnown(orgId);
+    return this.creditEstimate.estimate(body);
   }
 
   @Get('credit/rate-card')

@@ -33,6 +33,7 @@ import { TokenSvcClientService } from '../services/token-svc-client.service.js';
 import { OrgKeyResolverService } from '../services/org-key-resolver.service.js';
 import { TokenSvcProvisioningService } from '../services/token-svc-provisioning.service.js';
 import { TopFlowsEnrichmentService } from '../services/topFlowsEnrichment.service.js';
+import { CreditEstimateService } from '../services/credit-estimate.service.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 
@@ -63,6 +64,7 @@ describe('OrgTokenSvcController', () => {
   let resolverMock: jest.Mocked<Pick<OrgKeyResolverService, 'verifyOrgKnown'>>;
   let provisioningMock: jest.Mocked<Pick<TokenSvcProvisioningService, 'provisionByOrgId'>>;
   const enrichmentMock = { enrich: jest.fn() };
+  const creditEstimateMock = { estimate: jest.fn() };
   const eventsMock = { emit: jest.fn() };
 
   beforeEach(async () => {
@@ -86,6 +88,7 @@ describe('OrgTokenSvcController', () => {
         { provide: TokenSvcProvisioningService, useValue: provisioningMock },
         { provide: TopFlowsEnrichmentService, useValue: enrichmentMock },
         { provide: KFEventEmitterV2, useValue: eventsMock },
+        { provide: CreditEstimateService, useValue: creditEstimateMock },
       ],
     })
       .overrideGuard(AccessTokenGuard)
