@@ -47,9 +47,13 @@ function decodeRunsCursor(cursor: string): RunsPaginationCursor | null {
 }
 
 type RawRunRow = Omit<PlatformFailedRunRowDTO, 'startedAt' | 'finishedAt' | 'error'> & {
-  startedAt: Date;
+  // SVC-BUG-214: null for a run that FAILED before a worker claimed it.
+  startedAt: Date | null;
   finishedAt: Date | null;
   error: Record<string, unknown> | null;
+  // Effective sort/window key = COALESCE(startedAt, enqueuedAt); always set
+  // (enqueuedAt is NOT NULL) so it is safe to sort/keyset-paginate on.
+  sortAt: Date;
 };
 
 type RawDetailRow = {
@@ -76,6 +80,20 @@ export class PlatformRunsService {
   constructor(@InjectRepository(FlowRun, 'read') private readonly runs: Repository<FlowRun>) {}
 
   async listFailedRuns(input: ListFailedRunsInput): Promise<PlatformFailedRunsListDTO> {
+    // SVC-BUG-214: startedAt is NULL until a worker claims the run, so a bare
+    // `startedAt >= NOW()-INTERVAL` predicate (and an ORDER BY startedAt) is
+    // NULL-hostile and drops every run that FAILED before being claimed
+    // (e.g. stale-QUEUED reconciliation). COALESCE(startedAt, enqueuedAt) is
+    // the effective "when did this run last matter" timestamp — always set,
+    // since enqueuedAt is NOT NULL.
+    //
+    // SVC-PERF-057: flow_runs is PARTITION BY RANGE(enqueuedAt); a COALESCE
+    // expression is opaque to Postgres's partition pruning, so the extra
+    // `r.enqueuedAt >= NOW() - INTERVAL` predicate restores it. Safe to reuse
+    // the same interval — runsReconciler auto-fails any run stuck QUEUED past
+    // STALE_QUEUED_THRESHOLD_MS (10 minutes), so enqueuedAt and the COALESCE
+    // value are never more than ~10 minutes apart, negligible against the
+    // smallest window (24h).
     const qb = this.runs
       .createQueryBuilder('r')
       .innerJoin(Flow, 'f', 'f.flowId = r.flowId')
@@ -90,18 +108,20 @@ export class PlatformRunsService {
       .addSelect('r.startedAt', 'startedAt')
       .addSelect('r.finishedAt', 'finishedAt')
       .addSelect('r.error', 'error')
+      .addSelect('COALESCE(r.startedAt, r.enqueuedAt)', 'sortAt')
       .where(`r.status = 'FAILED'`)
-      .andWhere(`r.startedAt >= NOW() - INTERVAL '${INTERVAL[input.window]}'`)
-      .orderBy('r.startedAt', 'DESC')
+      .andWhere(`COALESCE(r.startedAt, r.enqueuedAt) >= NOW() - INTERVAL '${INTERVAL[input.window]}'`)
+      .andWhere(`r.enqueuedAt >= NOW() - INTERVAL '${INTERVAL[input.window]}'`)
+      .orderBy('COALESCE(r.startedAt, r.enqueuedAt)', 'DESC')
       .addOrderBy('r.flowRunId', 'DESC')
       .limit(input.limit + 1);
 
     if (input.cursor) {
-      // Composite (startedAt, flowRunId) keyset cursor prevents silent row
-      // skipping/duplication when two rows share the same startedAt millisecond.
+      // Composite (sortAt, flowRunId) keyset cursor prevents silent row
+      // skipping/duplication when two rows share the same sortAt millisecond.
       const decoded = decodeRunsCursor(input.cursor);
       if (decoded) {
-        qb.andWhere('(r.startedAt, r."flowRunId") < (:cAt::timestamptz, :cId)', { cAt: decoded.t, cId: decoded.i });
+        qb.andWhere('(COALESCE(r.startedAt, r.enqueuedAt), r."flowRunId") < (:cAt::timestamptz, :cId)', { cAt: decoded.t, cId: decoded.i });
       }
     }
     if (input.organizationId) {
@@ -119,7 +139,7 @@ export class PlatformRunsService {
       flowId: r.flowId,
       flowName: r.flowName,
       status: 'FAILED' as const,
-      startedAt: r.startedAt instanceof Date ? r.startedAt.toISOString() : new Date(r.startedAt).toISOString(),
+      startedAt: r.startedAt instanceof Date ? r.startedAt.toISOString() : r.startedAt ? new Date(r.startedAt).toISOString() : null,
       finishedAt: r.finishedAt instanceof Date ? r.finishedAt.toISOString() : r.finishedAt ? new Date(r.finishedAt).toISOString() : null,
       error: r.error
         ? {
@@ -132,7 +152,7 @@ export class PlatformRunsService {
     const last = pageRows[pageRows.length - 1];
     return {
       items,
-      nextCursor: hasMore && last ? encodeRunsCursor(last.startedAt instanceof Date ? last.startedAt : new Date(last.startedAt), last.flowRunId) : null,
+      nextCursor: hasMore && last ? encodeRunsCursor(last.sortAt instanceof Date ? last.sortAt : new Date(last.sortAt), last.flowRunId) : null,
     };
   }
 

@@ -73,6 +73,49 @@ describe('PlatformRunsService', () => {
     expect(qb.addOrderBy).toHaveBeenCalledWith('r.flowRunId', 'DESC');
   });
 
+  // SVC-BUG-214 + SVC-PERF-057
+  it('windows on COALESCE(startedAt, enqueuedAt) and restores partition pruning via an enqueuedAt bound', async () => {
+    const qb = makeQb([]);
+    runs.createQueryBuilder.mockReturnValue(asQb(qb));
+    await svc.listFailedRuns({ limit: 20, cursor: null, window: '24h' });
+
+    const andWhereSqls = (qb.andWhere.mock.calls as Array<[string]>).map(([sql]) => sql).filter((sql) => typeof sql === 'string');
+    expect(andWhereSqls.some((sql) => sql.includes('COALESCE(r.startedAt, r.enqueuedAt)'))).toBe(true);
+    // The pruning-restoring predicate is a DIRECT predicate on the partition
+    // key column, not wrapped in COALESCE.
+    expect(andWhereSqls.some((sql) => sql === `r.enqueuedAt >= NOW() - INTERVAL '24 hours'`)).toBe(true);
+    expect(qb.orderBy).toHaveBeenCalledWith('COALESCE(r.startedAt, r.enqueuedAt)', 'DESC');
+  });
+
+  // SVC-BUG-214: a run that FAILED before being claimed (stale-QUEUED
+  // reconciliation) has startedAt=NULL — must surface with a null startedAt
+  // in the DTO, not a bogus epoch date from `new Date(null)`.
+  it('includes a run that FAILED before being claimed, with startedAt null (not epoch)', async () => {
+    const rows = [
+      {
+        flowRunId: 'r-preclaim',
+        organizationId: 'o1',
+        organizationName: 'Acme',
+        externalOrgId: null,
+        flowId: 'f1',
+        flowName: 'Flow1',
+        status: 'FAILED',
+        startedAt: null,
+        finishedAt: new Date('2026-05-17T09:05:00Z'),
+        error: null,
+        sortAt: new Date('2026-05-17T09:00:00Z'), // COALESCE fallback: enqueuedAt
+      },
+    ];
+    const qb = makeQb(rows);
+    runs.createQueryBuilder.mockReturnValue(asQb(qb));
+
+    const result = await svc.listFailedRuns({ limit: 20, cursor: null, window: '24h' });
+
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0].startedAt).toBeNull();
+    expect(result.items[0].finishedAt).toBe('2026-05-17T09:05:00.000Z');
+  });
+
   it('applies composite (startedAt, flowRunId) cursor when cursor is provided', async () => {
     const qb = makeQb([]);
     runs.createQueryBuilder.mockReturnValue(asQb(qb));
@@ -159,6 +202,8 @@ describe('PlatformRunsService', () => {
       status: 'FAILED',
       startedAt: new Date(2026, 4, 17, 10, 0, 0, i),
       finishedAt: null,
+      // sortAt = COALESCE(startedAt, enqueuedAt); every row here has a startedAt.
+      sortAt: new Date(2026, 4, 17, 10, 0, 0, i),
     }));
     const qb = makeQb(rows);
     runs.createQueryBuilder.mockReturnValue(asQb(qb));

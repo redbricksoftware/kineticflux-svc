@@ -78,6 +78,26 @@ describe('PlatformDashboardService', () => {
     expect(addSelectCalls.some((s) => s.includes('externalOrgId'))).toBe(true);
   });
 
+  // SVC-BUG-214 + SVC-PERF-057
+  it('windows on COALESCE(startedAt, enqueuedAt) and adds a direct enqueuedAt bound for partition pruning', async () => {
+    const kpiQb = makeQbReturning({ runsTotal: 0, runsFailed: 0, activeOrgs: 0, runP95Ms: 0 });
+    const bucketQb = makeQbReturning(null, []);
+    const topOrgsQb = makeQbReturning(null, []);
+    runs.createQueryBuilder.mockReturnValueOnce(asQb(kpiQb)).mockReturnValueOnce(asQb(bucketQb)).mockReturnValueOnce(asQb(topOrgsQb));
+
+    await svc.getDashboard({ window: '24h' });
+
+    for (const qb of [kpiQb, bucketQb, topOrgsQb]) {
+      expect(qb.where).toHaveBeenCalledWith(expect.stringContaining('COALESCE(r.startedAt, r.enqueuedAt)'));
+      const andWhereSqls = (qb.andWhere.mock.calls as Array<[string]>).map(([sql]) => sql).filter((sql) => typeof sql === 'string');
+      // Direct predicate on the partition-key column (not wrapped in COALESCE) — restores pruning.
+      expect(andWhereSqls.some((sql) => sql === `r.enqueuedAt >= NOW() - INTERVAL '24 hours'`)).toBe(true);
+    }
+    // The bucket query's date_trunc must key off the same NULL-safe expression.
+    const bucketSelectCalls = (bucketQb.select.mock.calls as Array<[string]>).map((c) => String(c[0]));
+    expect(bucketSelectCalls.some((s) => s.includes('COALESCE(r.startedAt, r.enqueuedAt)'))).toBe(true);
+  });
+
   it('defaults all KPIs to 0 when the aggregate row is missing', async () => {
     const kpiQb = makeQbReturning(undefined);
     const bucketQb = makeQbReturning(null, []);

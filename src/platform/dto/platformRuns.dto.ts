@@ -8,7 +8,9 @@ export class PlatformFailedRunRowDTO {
   @ApiProperty() flowId!: string;
   @ApiProperty() flowName!: string;
   @ApiProperty() status!: 'FAILED';
-  @ApiProperty() startedAt!: string;
+  // SVC-BUG-214: null for a run that FAILED before a worker claimed it
+  // (e.g. stale-QUEUED reconciliation) — startedAt is never set in that case.
+  @ApiProperty({ nullable: true }) startedAt!: string | null;
   @ApiProperty({ nullable: true }) finishedAt!: string | null;
   @ApiProperty({
     description: 'Error info derived from FlowRun.error jsonb. Null if no error was recorded.',

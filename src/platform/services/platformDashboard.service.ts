@@ -20,44 +20,69 @@ export class PlatformDashboardService {
   async getDashboard(input: { window: Window }): Promise<PlatformDashboardDTO> {
     const interval = windowToInterval(input.window);
 
-    const kpiRow = await this.runs
-      .createQueryBuilder('r')
-      .select('COUNT(*)::int', 'runsTotal')
-      .addSelect(`COUNT(*) FILTER (WHERE r.status = 'FAILED')::int`, 'runsFailed')
-      .addSelect(`COUNT(DISTINCT r.organizationId)::int`, 'activeOrgs')
-      .addSelect(`COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (r.finishedAt - r.startedAt)) * 1000), 0)::int`, 'runP95Ms')
-      .where(`r.startedAt >= NOW() - INTERVAL '${interval}'`)
-      .getRawOne<{ runsTotal: number; runsFailed: number; activeOrgs: number; runP95Ms: number }>();
-
-    const totalOrgs = await this.orgs.count();
+    // SVC-BUG-214: startedAt is NULL until a worker claims the run — a run
+    // that FAILED before being claimed (e.g. stale-QUEUED reconciliation)
+    // never gets a startedAt, so a bare `startedAt >= NOW()-INTERVAL` predicate
+    // is NULL-hostile and drops exactly the pre-execution failure class these
+    // KPIs exist to surface. COALESCE(startedAt, enqueuedAt) folds those rows
+    // back in using the only timestamp they have.
+    //
+    // SVC-PERF-057: flow_runs is PARTITION BY RANGE(enqueuedAt) (InitialSchema),
+    // and Postgres partition pruning only understands a direct predicate on the
+    // partition-key COLUMN — a COALESCE(...) expression is opaque to it. The
+    // extra `r.enqueuedAt >= NOW() - INTERVAL` predicate below restores pruning.
+    // Reusing the SAME interval as the correctness predicate is safe: a run
+    // cannot sit QUEUED (unclaimed) indefinitely — runsReconciler auto-fails
+    // any run stuck QUEUED past STALE_QUEUED_THRESHOLD_MS (10 minutes), so
+    // enqueuedAt and COALESCE(startedAt, enqueuedAt) are never more than ~10
+    // minutes apart, negligible against the smallest window (24h).
+    const enqueuedWindow = `r.enqueuedAt >= NOW() - INTERVAL '${interval}'`;
+    const activityWindow = `COALESCE(r.startedAt, r.enqueuedAt) >= NOW() - INTERVAL '${interval}'`;
 
     const bucket = input.window === '24h' ? 'hour' : 'day';
-    const buckets = await this.runs
-      .createQueryBuilder('r')
-      .select(`date_trunc('${bucket}', r.startedAt)`, 'at')
-      .addSelect(`COUNT(*) FILTER (WHERE r.status = 'SUCCEEDED')::int`, 'success')
-      .addSelect(`COUNT(*) FILTER (WHERE r.status = 'FAILED')::int`, 'failure')
-      .where(`r.startedAt >= NOW() - INTERVAL '${interval}'`)
-      .groupBy('1')
-      .orderBy('1', 'ASC')
-      .getRawMany<{ at: Date; success: number; failure: number }>();
 
-    const topOrgs = await this.runs
-      .createQueryBuilder('r')
-      .innerJoin(Organization, 'o', 'o.organizationId = r.organizationId')
-      .select('o.organizationId', 'organizationId')
-      .addSelect('o.name', 'name')
-      .addSelect('o.externalOrgId', 'externalOrgId')
-      .addSelect('COUNT(*)::int', 'runsTotal')
-      .addSelect(`COUNT(*) FILTER (WHERE r.status = 'FAILED')::int`, 'runsFailed')
-      .addSelect(`COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (r.finishedAt - r.startedAt)) * 1000), 0)::int`, 'runP95Ms')
-      .where(`r.startedAt >= NOW() - INTERVAL '${interval}'`)
-      .groupBy('o.organizationId')
-      .addGroupBy('o.name')
-      .addGroupBy('o.externalOrgId')
-      .orderBy('"runsTotal"', 'DESC')
-      .limit(10)
-      .getRawMany<PlatformDashboardTopOrgRowDTO>();
+    // PERF-057: the KPI row, throughput buckets, top-orgs breakdown, and total
+    // org count are four independent reads — run them concurrently instead of
+    // four sequential awaits.
+    const [kpiRow, totalOrgs, buckets, topOrgs] = await Promise.all([
+      this.runs
+        .createQueryBuilder('r')
+        .select('COUNT(*)::int', 'runsTotal')
+        .addSelect(`COUNT(*) FILTER (WHERE r.status = 'FAILED')::int`, 'runsFailed')
+        .addSelect(`COUNT(DISTINCT r.organizationId)::int`, 'activeOrgs')
+        .addSelect(`COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (r.finishedAt - r.startedAt)) * 1000), 0)::int`, 'runP95Ms')
+        .where(activityWindow)
+        .andWhere(enqueuedWindow)
+        .getRawOne<{ runsTotal: number; runsFailed: number; activeOrgs: number; runP95Ms: number }>(),
+      this.orgs.count(),
+      this.runs
+        .createQueryBuilder('r')
+        .select(`date_trunc('${bucket}', COALESCE(r.startedAt, r.enqueuedAt))`, 'at')
+        .addSelect(`COUNT(*) FILTER (WHERE r.status = 'SUCCEEDED')::int`, 'success')
+        .addSelect(`COUNT(*) FILTER (WHERE r.status = 'FAILED')::int`, 'failure')
+        .where(activityWindow)
+        .andWhere(enqueuedWindow)
+        .groupBy('1')
+        .orderBy('1', 'ASC')
+        .getRawMany<{ at: Date; success: number; failure: number }>(),
+      this.runs
+        .createQueryBuilder('r')
+        .innerJoin(Organization, 'o', 'o.organizationId = r.organizationId')
+        .select('o.organizationId', 'organizationId')
+        .addSelect('o.name', 'name')
+        .addSelect('o.externalOrgId', 'externalOrgId')
+        .addSelect('COUNT(*)::int', 'runsTotal')
+        .addSelect(`COUNT(*) FILTER (WHERE r.status = 'FAILED')::int`, 'runsFailed')
+        .addSelect(`COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (r.finishedAt - r.startedAt)) * 1000), 0)::int`, 'runP95Ms')
+        .where(activityWindow)
+        .andWhere(enqueuedWindow)
+        .groupBy('o.organizationId')
+        .addGroupBy('o.name')
+        .addGroupBy('o.externalOrgId')
+        .orderBy('"runsTotal"', 'DESC')
+        .limit(10)
+        .getRawMany<PlatformDashboardTopOrgRowDTO>(),
+    ]);
 
     return {
       kpis: {
