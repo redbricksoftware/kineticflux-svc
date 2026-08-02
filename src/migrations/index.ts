@@ -74,6 +74,7 @@ import { AddAssistConversationOrgOwnerRecentIndex1780480000000 } from './1780480
 import { CreateBillingEventDeliveries1780490000000 } from './1780490000000-CreateBillingEventDeliveries.js';
 import { AddFlowRunsRecentFailuresIndex1780500000000 } from './1780500000000-AddFlowRunsRecentFailuresIndex.js';
 import { AddAgentsOrgActivePendingUniqueIndex1780510000000 } from './1780510000000-AddAgentsOrgActivePendingUniqueIndex.js';
+import { AddFlowSecretBindingFlowVersionId1780520000000 } from './1780520000000-AddFlowSecretBindingFlowVersionId.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -158,4 +159,5 @@ export const MIGRATIONS = [
   CreateBillingEventDeliveries1780490000000,
   AddFlowRunsRecentFailuresIndex1780500000000,
   AddAgentsOrgActivePendingUniqueIndex1780510000000,
+  AddFlowSecretBindingFlowVersionId1780520000000,
 ];
