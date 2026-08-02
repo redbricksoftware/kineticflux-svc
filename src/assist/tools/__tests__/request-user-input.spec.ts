@@ -90,4 +90,50 @@ describe('request_user_input', () => {
     const form = ((emit.mock.calls[0] as unknown[])[0] as { form: { vendor?: string } }).form;
     expect(form.vendor).toBeUndefined();
   });
+
+  // SVC-TEST-150: FIELD_NAME_SCHEMA (SB-6) is the SOLE control against
+  // JSONB-key/SQL injection via field names — the excluded characters
+  // (' " \ ; ( )) matter because field names become JSONB object keys in a
+  // parameterized SQL expression downstream. This charset had zero hostile-
+  // name test coverage, so a loosened regex would ship 100% green.
+  describe('FIELD_NAME_SCHEMA charset guard (SVC-TEST-150 / SB-6)', () => {
+    function fieldsWithName(name: string) {
+      return { title: 'x', fields: [{ name, label: 'L', kind: 'text' as const }] };
+    }
+
+    it.each([
+      ["single quote — '", "client'id"],
+      ['double quote — "', 'client"id'],
+      ['backslash — \\', 'client\\id'],
+      ['semicolon — ;', 'client;id'],
+      ['open paren — (', 'client(id'],
+      ['close paren — )', 'client)id'],
+    ])('rejects a field name containing %s', async (_label, name) => {
+      await expect(requestUserInputTool.inputSchema.parseAsync(fieldsWithName(name))).rejects.toThrow();
+    });
+
+    it('rejects a field name over the 64-character limit', async () => {
+      const tooLong = 'a'.repeat(65);
+      await expect(requestUserInputTool.inputSchema.parseAsync(fieldsWithName(tooLong))).rejects.toThrow();
+    });
+
+    it('accepts a field name at exactly the 64-character limit', async () => {
+      const atLimit = 'a'.repeat(64);
+      await expect(requestUserInputTool.inputSchema.parseAsync(fieldsWithName(atLimit))).resolves.toBeDefined();
+    });
+
+    it('accepts a realistic legitimate LLM-generated field name ("API Secret")', async () => {
+      const parsed = await requestUserInputTool.inputSchema.parseAsync(fieldsWithName('API Secret'));
+      expect(parsed.fields[0].name).toBe('API Secret');
+    });
+
+    it('accepts underscore/hyphen field names ("client_id", "api-key")', async () => {
+      await expect(requestUserInputTool.inputSchema.parseAsync(fieldsWithName('client_id'))).resolves.toBeDefined();
+      await expect(requestUserInputTool.inputSchema.parseAsync(fieldsWithName('api-key'))).resolves.toBeDefined();
+    });
+
+    it('rejects an empty field name', async () => {
+      await expect(requestUserInputTool.inputSchema.parseAsync(fieldsWithName(''))).rejects.toThrow();
+    });
+  });
 });
