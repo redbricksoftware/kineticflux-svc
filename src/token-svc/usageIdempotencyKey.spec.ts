@@ -1,4 +1,4 @@
-import { AGGREGATE_KEY_SEGMENT, aggregateUsageTraceKey, eventSeqToken, usageIdempotencyKey, usageIdempotencyKeyFromToken } from './usageIdempotencyKey.js';
+import { AGGREGATE_KEY_SEGMENT, aggregateUsageTraceKey, bareEventSeq, eventSeqToken, isPlainEventSeqToken, usageIdempotencyKey, usageIdempotencyKeyFromToken } from './usageIdempotencyKey.js';
 
 const RUN = 'fr-1';
 const VERTEX = 'v-abc';
@@ -33,5 +33,40 @@ describe('usageIdempotencyKey', () => {
     for (let recordIndex = 0; recordIndex < 50; recordIndex++) {
       expect(aggregate).not.toBe(usageIdempotencyKey(RUN, VERTEX, SEQ, recordIndex));
     }
+  });
+});
+
+// SVC-BUG-084: `bareEventSeq` is the inverse of `eventSeqToken` — it recovers the
+// value that `appliedEventSeqs` (bigint[], one entry per run EVENT) actually holds.
+describe('bareEventSeq / isPlainEventSeqToken', () => {
+  it('round-trips every eventSeqToken back to the bare seq', () => {
+    for (const recordIndex of [0, 1, 5, 42]) {
+      expect(bareEventSeq(eventSeqToken(SEQ, recordIndex))).toBe(SEQ);
+    }
+  });
+
+  it('recognizes only the record-0 shape as plain (parkEventSeq\'s $4::bigint contract)', () => {
+    expect(isPlainEventSeqToken(eventSeqToken(SEQ, 0))).toBe(true);
+    expect(isPlainEventSeqToken(eventSeqToken(SEQ, 1))).toBe(false);
+    // Stricter than the Number.isInteger(Number(x)) check it replaced: these all
+    // pass that test but Postgres still rejects them as bigint literals.
+    for (const bad of ['1e5', '12.0', ' 42', '', '-7']) {
+      expect(isPlainEventSeqToken(bad)).toBe(false);
+    }
+  });
+
+  it('returns null rather than throwing for a token with no bigint prefix', () => {
+    for (const bad of ['garbage', '', ':3', 'abc:1']) {
+      expect(bareEventSeq(bad)).toBeNull();
+    }
+  });
+
+  it('preserves full bigint precision (the seq exceeds 2^53)', () => {
+    // Deliberately a value that does NOT round-trip through Number(): if the
+    // fold ever went via Number(), `= ANY(appliedEventSeqs)` would match zero
+    // rows and the backfill would silently no-op (P0.3 billing-integrity).
+    const lossySeq = '170000000000000123';
+    expect(lossySeq).not.toBe(String(Number(lossySeq))); // sanity
+    expect(bareEventSeq(`${lossySeq}:9`)).toBe(lossySeq);
   });
 });

@@ -76,6 +76,54 @@ describe('UsageRetryProcessor', () => {
     expect(vertexResultSvc.setUsageEventId).toHaveBeenCalledWith('org-1', 'run-1', 'v1', '170000000000000123', 'llm-event-id');
   });
 
+  // SVC-BUG-084: a record ≥1 of a multi-record usage event carries the compound
+  // `<seq>:<recordIndex>` token. `appliedEventSeqs` is bigint[] with ONE entry per
+  // run event, so the backfill must match on the bare seq. Passing the compound
+  // form through made Postgres reject the `::bigint` cast (22P02) — the throw
+  // escaped process(), BullMQ burned all 5 attempts, and the run raised a FALSE
+  // `retry_exhausted` billing-integrity alarm even though the POST had succeeded.
+  it('folds a multi-record compound eventSeq down to the bare bigint for the usageEventId backfill', async () => {
+    const tokenSvc = makeTokenSvc();
+    const vertexResultSvc = makeVertexResultSvc();
+    const droppedUsage = makeDroppedUsage();
+    const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService);
+
+    const job = makeJob({
+      type: 'llm',
+      orgId: 'org-1',
+      body: { orgId: 'org-1', idempotencyKey: 'run-1:v1:170000000000000123:1' },
+      flowRunId: 'run-1',
+      vertexId: 'v1',
+      eventSeq: '170000000000000123:1',
+    });
+
+    await expect(processor.process(job)).resolves.toBeUndefined(); // no throw
+    expect(vertexResultSvc.setUsageEventId).toHaveBeenCalledWith('org-1', 'run-1', 'v1', '170000000000000123', 'llm-event-id');
+    // NEGATIVE CONTROL: the compound token must never reach the ::bigint cast.
+    expect(vertexResultSvc.setUsageEventId).not.toHaveBeenCalledWith('org-1', 'run-1', 'v1', '170000000000000123:1', 'llm-event-id');
+  });
+
+  it('warns and skips the backfill when the eventSeq token carries no usable bigint prefix', async () => {
+    const tokenSvc = makeTokenSvc();
+    const vertexResultSvc = makeVertexResultSvc();
+    const droppedUsage = makeDroppedUsage();
+    const processor = new UsageRetryProcessor(tokenSvc as unknown as TokenSvcClientService, vertexResultSvc as unknown as FlowRunVertexResultService, droppedUsage as unknown as DroppedLlmUsageService);
+    const warnSpy = jest.spyOn((processor as unknown as { logger: { warn: (msg: string, meta?: unknown) => void } }).logger, 'warn');
+
+    const job = makeJob({
+      type: 'llm',
+      orgId: 'org-1',
+      body: { orgId: 'org-1', idempotencyKey: 'run-1:v1:garbage' },
+      flowRunId: 'run-1',
+      vertexId: 'v1',
+      eventSeq: 'garbage',
+    });
+
+    await expect(processor.process(job)).resolves.toBeUndefined();
+    expect(vertexResultSvc.setUsageEventId).not.toHaveBeenCalled();
+    expect(warnSpy).toHaveBeenCalled();
+  });
+
   it('warns (no secret) and skips backfill when an LLM retry job has eventSeq undefined', async () => {
     const tokenSvc = makeTokenSvc();
     const vertexResultSvc = makeVertexResultSvc();

@@ -854,6 +854,15 @@ export class FlowRunVertexResultService {
    * could write a `usageEventId` onto another tenant's vertex-result row. The
    * caller (UsageRetryProcessor) has `orgId` on the job, so we thread it through
    * and make it the DB-layer guard.
+   *
+   * `eventSeq` must be the BARE bigint seq, never a `<seq>:<recordIndex>` token —
+   * the caller folds it via `bareEventSeq` (SVC-BUG-084). Because that seq is
+   * shared by every record of a multi-record event, a record-≥1 retry would
+   * otherwise OVERWRITE the id record 0 already minted; the `usageEventId IS NULL`
+   * predicate keeps `aggregateUsageResults`' documented "first record that
+   * actually minted an event wins" contract, and makes the write a genuine
+   * backfill (the only reason a retry job exists is that ingress minted nothing,
+   * so the column is null on the single-record path anyway).
    */
   async setUsageEventId(orgId: string, flowRunId: string, vertexId: string, eventSeq: string, usageEventId: string): Promise<void> {
     await this.repo
@@ -863,6 +872,7 @@ export class FlowRunVertexResultService {
       .where('"flowRunId" = :flowRunId', { flowRunId })
       .andWhere('"vertexId" = :vertexId', { vertexId })
       .andWhere('"organizationId" = :orgId', { orgId })
+      .andWhere('"usageEventId" IS NULL')
       // eventSeq is a bigint carried as a text param; cast to ::bigint so it
       // compares element-wise against the bigint[] column. Binding it as a JS
       // number would round any value above 2^53 (eventSeq is ~1.7e17) and match

@@ -6,7 +6,7 @@ import type { Counter } from '@opentelemetry/api';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { FlowRunVertexResultService } from '../../flowRunVertexResults/services/flowRunVertexResult.service.js';
 import { isPermanentTokenSvcError } from '../../token-svc/tokenSvcErrorClass.js';
-import { usageIdempotencyKeyFromToken } from '../../token-svc/usageIdempotencyKey.js';
+import { bareEventSeq, isPlainEventSeqToken, usageIdempotencyKeyFromToken } from '../../token-svc/usageIdempotencyKey.js';
 import { DroppedLlmUsageService } from '../../flowRunVertexResults/services/droppedLlmUsage.service.js';
 
 export interface UsageRetryJobData {
@@ -76,12 +76,16 @@ export class UsageRetryProcessor extends WorkerHost {
           // parkEventSeq needs the raw applied-seq bigint, so skip when unknown
           // (the cron will park it on its next sweep). It may also carry the
           // multi-record compound form `${seq}:${recordIndex}` (runEventsConsumer
-          // resolveUsage, recordIndex > 0) — parkEventSeq's `$4::bigint` cast
-          // rejects that shape, so skip it too rather than throwing after
-          // insertRejection has already persisted. Pre-existing multi-record
-          // limitation (same class as setUsageEventId's eventSeq handling
-          // above): multi-record parking rides the cron/belt drain path instead.
-          if (eventSeq !== undefined && this.isPlainEventSeq(eventSeq)) {
+          // resolveUsage, recordIndex > 0).
+          //
+          // Unlike the usageEventId backfill below, parking deliberately does NOT
+          // fold the compound token down to its bare seq (SVC-BUG-084): the seq is
+          // shared by every record of the event, so parking it would declare the
+          // WHOLE event resolved while a sibling record may still be pending —
+          // draining the row and losing that record's retry. Multi-record parking
+          // rides the cron/belt drain path instead, which reasons over the row's
+          // recordCount vs cardinality(appliedEventSeqs).
+          if (eventSeq !== undefined && isPlainEventSeqToken(eventSeq)) {
             await this.vertexResultSvc.parkEventSeq(orgId, flowRunId, vertexId, eventSeq);
           }
           return;
@@ -89,10 +93,24 @@ export class UsageRetryProcessor extends WorkerHost {
         throw err; // transient → let BullMQ retry
       }
       if (resp.id && eventSeq !== undefined) {
+        // SVC-BUG-084: `eventSeq` here is a TOKEN, not necessarily a bigint — a
+        // record ≥1 of a multi-record event carries `<seq>:<recordIndex>`. The
+        // backfill matches against `appliedEventSeqs` (bigint[]), which stores one
+        // entry per run EVENT, so it needs the bare seq. Passing the compound form
+        // straight through made Postgres reject the `::bigint` cast (22P02), the
+        // throw escaped process(), and BullMQ burned all 5 attempts before firing
+        // `kf_metering_failures_total{reason:'retry_exhausted'}` — a false
+        // billing-integrity alarm on a retry whose POST had in fact just succeeded.
+        //
         // Pass orgId so the backfill UPDATE is org-scoped at the DB layer (the
-        // raw QueryBuilder bypasses the dev-only org-filter guard). eventSeq is a
+        // raw QueryBuilder bypasses the dev-only org-filter guard). The seq is a
         // bigint-as-string — threaded through verbatim, never via Number() (P0.3).
-        await this.vertexResultSvc.setUsageEventId(orgId, flowRunId, vertexId, eventSeq, resp.id);
+        const appliedSeq = bareEventSeq(eventSeq);
+        if (appliedSeq === null) {
+          this.logger.warn(`usage-retry LLM job eventSeq is not a bigint token; skipping usageEventId backfill`, { flowRunId, vertexId, orgId });
+        } else {
+          await this.vertexResultSvc.setUsageEventId(orgId, flowRunId, vertexId, appliedSeq, resp.id);
+        }
       } else if (eventSeq === undefined) {
         // The token-svc re-POST succeeded but we cannot backfill usageEventId onto
         // the vertex-result row without the eventSeq. Surface the otherwise-silent
@@ -125,17 +143,6 @@ export class UsageRetryProcessor extends WorkerHost {
       throw new Error(`usage-retry: cannot derive a reject idempotencyKey — job body has no idempotencyKey and no eventSeq (flowRunId=${flowRunId}, vertexId=${vertexId})`);
     }
     return usageIdempotencyKeyFromToken(flowRunId, vertexId, eventSeq);
-  }
-
-  /**
-   * True only for a plain bigint-as-string (the shape `parkEventSeq`'s
-   * `$4::bigint` cast accepts). False for the multi-record compound form
-   * `${seq}:${recordIndex}` (contains ':') or anything else that doesn't
-   * round-trip through `Number.isInteger` — both are rejected by Postgres's
-   * bigint cast, which would throw AFTER insertRejection already persisted.
-   */
-  private isPlainEventSeq(eventSeq: string): boolean {
-    return !eventSeq.includes(':') && Number.isInteger(Number(eventSeq));
   }
 
   @OnWorkerEvent('failed')

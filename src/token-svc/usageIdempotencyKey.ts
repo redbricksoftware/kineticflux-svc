@@ -29,6 +29,41 @@ export function eventSeqToken(eventSeq: string, recordIndex: number): string {
   return recordIndex === 0 ? eventSeq : `${eventSeq}:${recordIndex}`;
 }
 
+/** A bare Postgres-bigint literal — the only shape `$n::bigint` accepts. */
+const BARE_EVENT_SEQ = /^\d+$/;
+
+/**
+ * True only for the record-0 shape: a bare bigint literal with no `:recordIndex`
+ * suffix. This is what `parkEventSeq`'s `$4::bigint` cast accepts.
+ *
+ * Stricter than the old `Number.isInteger(Number(x))` check it replaces, which
+ * accepted exponent/decimal shapes (`'1e5'`) that Postgres would still reject.
+ */
+export function isPlainEventSeqToken(token: string): boolean {
+  return BARE_EVENT_SEQ.test(token);
+}
+
+/**
+ * The inverse of {@link eventSeqToken}: recover the run-event's APPLIED eventSeq
+ * from a token of either shape.
+ *
+ * SVC-BUG-084: `appliedEventSeqs` stores one bigint per run EVENT — every record
+ * of a multi-record event shares that single seq — so any array membership test
+ * (`$n::bigint = ANY("appliedEventSeqs")`) must use the bare value. Threading the
+ * compound `<seq>:<recordIndex>` token straight into that predicate made Postgres
+ * fail the cast (22P02) server-side, which threw out of the retry processor and
+ * burned all 5 BullMQ attempts — raising a FALSE `retry_exhausted` billing-integrity
+ * alarm for the exact scenario the retry queue exists to handle (the first attempt's
+ * POST had already landed, so no billing was lost).
+ *
+ * Returns null for a token that carries no usable bigint prefix, so callers can
+ * skip-and-warn rather than throw after work has already been committed upstream.
+ */
+export function bareEventSeq(token: string): string | null {
+  const bare = token.split(':')[0];
+  return BARE_EVENT_SEQ.test(bare) ? bare : null;
+}
+
 /** The idempotency key for one billable record of one run event. */
 export function usageIdempotencyKey(flowRunId: string, vertexId: string, eventSeq: string, recordIndex = 0): string {
   return usageIdempotencyKeyFromToken(flowRunId, vertexId, eventSeqToken(eventSeq, recordIndex));
