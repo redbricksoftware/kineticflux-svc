@@ -11,7 +11,7 @@
 
 import { Test, TestingModule } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
-import { ConflictException, Logger } from '@nestjs/common';
+import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import type { Relation } from 'typeorm';
 import type { DeepPartial } from 'typeorm';
 import { DataSource, EntityManager, ObjectLiteral, Repository } from 'typeorm';
@@ -1401,6 +1401,154 @@ describe('SecretRefService', () => {
     it('throws NotFoundException when the ref does not exist', async () => {
       h.repos.secretRefWrite.findOne.mockResolvedValue(null);
       await expect(h.service.softDelete(ORG_ID, DEL_REF_ID, USER_ID)).rejects.toThrow(/not found/i);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // SVC-TEST-004: markInactive direct coverage (the reissueActive tests only
+  // exercise it indirectly, never its own affected===0 throw case).
+  // -------------------------------------------------------------------------
+  describe('markInactive (SVC-TEST-004)', () => {
+    it('throws NotFoundException when the (secretRefId, organizationId) pair matches no row (affected===0)', async () => {
+      h.em.update.mockResolvedValueOnce({ affected: 0 });
+      await expect(h.service.markInactive(h.em as unknown as EntityManager, ORG_ID, 'ref-does-not-exist', USER_ID)).rejects.toThrow(NotFoundException);
+      // A NotFoundException on the update must not still write the audit row.
+      expect(h.em.save).not.toHaveBeenCalled();
+    });
+
+    it('flips isActive to false and writes a DELETE SecretAccessLog audit entry through the SAME EntityManager', async () => {
+      h.em.update.mockResolvedValueOnce({ affected: 1 });
+      await h.service.markInactive(h.em as unknown as EntityManager, ORG_ID, 'ref-1', USER_ID);
+
+      expect(h.em.update).toHaveBeenCalledWith(SecretRef, { secretRefId: 'ref-1', organizationId: ORG_ID }, { isActive: false });
+      expect(h.em.save).toHaveBeenCalledWith(
+        SecretAccessLog,
+        expect.objectContaining({
+          organizationId: ORG_ID,
+          secretRefId: 'ref-1',
+          actorType: SecretAccessActorTypeENUM.USER,
+          actorId: USER_ID,
+          source: SecretAccessSourceENUM.SVC,
+          action: SecretAccessActionENUM.DELETE,
+          succeeded: true,
+        }),
+      );
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // SVC-TEST-004: createFromForm — zero prior coverage.
+  // -------------------------------------------------------------------------
+  describe('createFromForm (SVC-TEST-004)', () => {
+    it('builds a KF_VAR_<slug>_<rand> variable name from displayName and delegates to create()', async () => {
+      const createSpy = jest.spyOn(h.service, 'create').mockResolvedValue({ name: 'KF_VAR_api_secret_abcd1234', secretRefId: 'ref-form-1' } as unknown as SecretRef);
+
+      const result = await h.service.createFromForm(ORG_ID, 'flow-1', USER_ID, 'plaintext-value', 'API Secret!');
+
+      expect(createSpy).toHaveBeenCalledWith(
+        ORG_ID,
+        expect.objectContaining({
+          name: expect.stringMatching(/^KF_VAR_api_secret_[0-9a-f]{8}$/) as unknown as string,
+          kind: SecretKindENUM.GENERIC,
+          value: 'plaintext-value',
+        }),
+        USER_ID,
+      );
+      // Returns the CREATED ref's name/id, not a locally-recomputed name.
+      expect(result).toEqual({ variableName: 'KF_VAR_api_secret_abcd1234', secretRefId: 'ref-form-1' });
+    });
+
+    it('falls back to the "secret" slug when displayName is omitted', async () => {
+      const createSpy = jest.spyOn(h.service, 'create').mockResolvedValue({ name: 'KF_VAR_secret_deadbeef', secretRefId: 'ref-form-2' } as unknown as SecretRef);
+
+      await h.service.createFromForm(ORG_ID, 'flow-1', USER_ID, 'plaintext-value');
+
+      expect(createSpy).toHaveBeenCalledWith(ORG_ID, expect.objectContaining({ name: expect.stringMatching(/^KF_VAR_secret_[0-9a-f]{8}$/) as unknown as string }), USER_ID);
+    });
+
+    it('slugifies a displayName with punctuation/spaces into lowercase-underscore form', async () => {
+      const createSpy = jest.spyOn(h.service, 'create').mockResolvedValue({ name: 'KF_VAR_hubspot_api_key_11112222', secretRefId: 'ref-form-3' } as unknown as SecretRef);
+
+      await h.service.createFromForm(ORG_ID, 'flow-1', USER_ID, 'v', 'HubSpot API Key!!');
+
+      expect(createSpy).toHaveBeenCalledWith(ORG_ID, expect.objectContaining({ name: expect.stringMatching(/^KF_VAR_hubspot_api_key_[0-9a-f]{8}$/) as unknown as string }), USER_ID);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // SVC-TEST-004: resolveByVariableName — zero prior coverage.
+  // -------------------------------------------------------------------------
+  describe('resolveByVariableName (SVC-TEST-004)', () => {
+    it('looks up the ACTIVE ref by (organizationId, name) then delegates to resolve() with the resolved secretRefId', async () => {
+      h.repos.secretRefRead.findOne.mockResolvedValue({ secretRefId: 'ref-9', organizationId: ORG_ID, name: 'KF_VAR_x', isActive: true } as unknown as SecretRef);
+      const resolveSpy = jest.spyOn(h.service, 'resolve').mockResolvedValue('decrypted-value');
+
+      const out = await h.service.resolveByVariableName(ORG_ID, 'KF_VAR_x', 'test-caller');
+
+      expect(h.repos.secretRefRead.findOne).toHaveBeenCalledWith({ where: { organizationId: ORG_ID, name: 'KF_VAR_x', isActive: true } });
+      expect(resolveSpy).toHaveBeenCalledWith(ORG_ID, 'ref-9', 'test-caller');
+      expect(out).toBe('decrypted-value');
+    });
+
+    it('defaults callerContext to "assist-creds-ref-resolver" when omitted', async () => {
+      h.repos.secretRefRead.findOne.mockResolvedValue({ secretRefId: 'ref-9', organizationId: ORG_ID, name: 'KF_VAR_x', isActive: true } as unknown as SecretRef);
+      const resolveSpy = jest.spyOn(h.service, 'resolve').mockResolvedValue('decrypted-value');
+
+      await h.service.resolveByVariableName(ORG_ID, 'KF_VAR_x');
+
+      expect(resolveSpy).toHaveBeenCalledWith(ORG_ID, 'ref-9', 'assist-creds-ref-resolver');
+    });
+
+    it('throws NotFoundException when no active ref matches the variable name in this org', async () => {
+      h.repos.secretRefRead.findOne.mockResolvedValue(null);
+      await expect(h.service.resolveByVariableName(ORG_ID, 'KF_VAR_missing')).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // SVC-TEST-004: listVariableNamesForFlow — zero prior coverage. This is the
+  // method the finding flags as the "langflow regression" risk: it MUST filter
+  // by BOTH organizationId AND flowId (via a join to FlowSecretBinding), or a
+  // one-predicate regression leaks variable names across orgs/flows.
+  // -------------------------------------------------------------------------
+  describe('listVariableNamesForFlow (SVC-TEST-004)', () => {
+    function makeQb(rows: Array<{ name: string; kind: string | null }>) {
+      const qb = {
+        innerJoin: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        select: jest.fn().mockReturnThis(),
+        addSelect: jest.fn().mockReturnThis(),
+        distinct: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        getRawMany: jest.fn().mockResolvedValue(rows),
+      };
+      (h.repos.secretRefRead as unknown as { createQueryBuilder: jest.Mock }).createQueryBuilder = jest.fn().mockReturnValue(qb);
+      return qb;
+    }
+
+    it('scopes the join by BOTH organizationId AND flowId (langflow-regression guard)', async () => {
+      const qb = makeQb([{ name: 'KF_VAR_api_key_1', kind: 'API_KEY' }]);
+
+      const out = await h.service.listVariableNamesForFlow(ORG_ID, 'flow-1');
+
+      expect(qb.innerJoin).toHaveBeenCalledWith(FlowSecretBinding, 'fsb', 'fsb.secretRefId = sr.secretRefId');
+      expect(qb.where).toHaveBeenCalledWith('sr.organizationId = :organizationId', { organizationId: ORG_ID });
+      expect(qb.andWhere).toHaveBeenCalledWith('sr.isActive = TRUE');
+      expect(qb.andWhere).toHaveBeenCalledWith('fsb.flowId = :flowId', { flowId: 'flow-1' });
+      expect(out).toEqual([{ variableName: 'KF_VAR_api_key_1', displayName: 'KF_VAR_api_key_1', kind: 'API_KEY' }]);
+    });
+
+    it('maps a null kind to null (never undefined) on the output', async () => {
+      makeQb([{ name: 'KF_VAR_x', kind: null }]);
+      const out = await h.service.listVariableNamesForFlow(ORG_ID, 'flow-1');
+      expect(out[0].kind).toBeNull();
+    });
+
+    it('returns an empty array when the flow has no bound secrets', async () => {
+      makeQb([]);
+      const out = await h.service.listVariableNamesForFlow(ORG_ID, 'flow-1');
+      expect(out).toEqual([]);
     });
   });
 });
