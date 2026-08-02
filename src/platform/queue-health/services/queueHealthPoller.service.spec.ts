@@ -6,6 +6,8 @@ import type { QueueHealthSnapshotService, QueueHealthBuildResult } from './queue
 import type { KFEventEmitterV2 } from '../../../shared/events/kfEventEmitterV2.service.js';
 import type { RedisLeaderLockService } from '../../../shared/redisLeaderLock.js';
 import type { QueueHealthSnapshotDTO, WorkerRowDTO, QueueHealthEventDTO, PlatformWorkerTransitionPayload } from '@kineticflux/shared-dto/health/queueHealth.dto';
+import { FakeFanoutHub } from '../../../../test-support/fakeFanoutBus.js';
+import { FakeRedisKvStore } from '../../../../test-support/fakeRedisKv.js';
 
 const w = (id: string): WorkerRowDTO => ({ workerId: id, queue: 'runs-default', version: '0.42.1', startedAt: 'iso', state: 'idle', currentJob: null });
 const snap = (workers: WorkerRowDTO[]): QueueHealthSnapshotDTO => ({ queues: [], workers, wedgedCount: 0, recentFailures: [], generatedAt: '2026-05-23T00:00:00.000Z' });
@@ -27,13 +29,37 @@ function makeLeaderLock(results: boolean[]): RedisLeaderLockService {
 const releaseMock = (lock: RedisLeaderLockService): jest.Mock => (lock as unknown as { release: jest.Mock }).release;
 const renewMock = (lock: RedisLeaderLockService): jest.Mock => (lock as unknown as { acquireOrRenew: jest.Mock }).acquireOrRenew;
 
+/**
+ * Poller on the leader pod, SSE broadcaster on a DIFFERENT pod, wired over one
+ * fan-out hub and one snapshot-cache store.
+ *
+ * Every SSE assertion below therefore reads the frames as they arrive on a pod
+ * that never ran the poller — which is the ADR's P3 property, and which
+ * delivered nothing before the conversion (the poller pushed straight into the
+ * leader's own `Subject`).
+ */
+function makeRig(build: jest.Mocked<Partial<QueueHealthSnapshotService>>, lock: RedisLeaderLockService) {
+  const hub = new FakeFanoutHub();
+  const store = new FakeRedisKvStore();
+  const leaderState = new QueueHealthStateService(store.client());
+  const followerState = new QueueHealthStateService(store.client());
+  const events: jest.Mocked<Partial<KFEventEmitterV2>> = { emit: jest.fn().mockReturnValue(true) };
+  const poller = new QueueHealthPollerService(build as QueueHealthSnapshotService, leaderState, hub.bus(), events as KFEventEmitterV2, lock);
+
+  const followerSse = new QueueHealthSseBroadcasterService(hub.bus());
+  followerSse.onApplicationBootstrap();
+  const sseSpy = jest.fn<void, [QueueHealthEventDTO]>();
+  followerSse.subject$.subscribe(sseSpy);
+
+  const emitCalls = (): Array<[string, PlatformWorkerTransitionPayload]> => (events.emit as jest.Mock<boolean, [string, PlatformWorkerTransitionPayload]>).mock.calls;
+
+  return { hub, store, leaderState, followerState, events, poller, sseSpy, emitCalls };
+}
+
 describe('QueueHealthPollerService', () => {
   it('skips the tick when the leader lock is not acquired', async () => {
     const snapshotSvc: jest.Mocked<Partial<QueueHealthSnapshotService>> = { build: jest.fn() };
-    const state = new QueueHealthStateService();
-    const sse = new QueueHealthSseBroadcasterService();
-    const events: jest.Mocked<Partial<KFEventEmitterV2>> = { emit: jest.fn().mockReturnValue(true) };
-    const poller = new QueueHealthPollerService(snapshotSvc as QueueHealthSnapshotService, state, sse, events as KFEventEmitterV2, makeLeaderLock([false]));
+    const { poller } = makeRig(snapshotSvc, makeLeaderLock([false]));
     await poller.runOnce();
     expect(snapshotSvc.build).not.toHaveBeenCalled();
   });
@@ -45,20 +71,14 @@ describe('QueueHealthPollerService', () => {
         .mockResolvedValueOnce(buildResult([w('a')]))
         .mockResolvedValueOnce(buildResult([w('a'), w('b')])),
     };
-    const state = new QueueHealthStateService();
-    const sse = new QueueHealthSseBroadcasterService();
-    const sseSpy = jest.fn<void, [QueueHealthEventDTO]>();
-    sse.subject$.subscribe(sseSpy);
-    const events: jest.Mocked<Partial<KFEventEmitterV2>> = { emit: jest.fn().mockReturnValue(true) };
-    const poller = new QueueHealthPollerService(snapshotSvc as QueueHealthSnapshotService, state, sse, events as KFEventEmitterV2, makeLeaderLock([true, true]));
+    const { poller, sseSpy, emitCalls } = makeRig(snapshotSvc, makeLeaderLock([true, true]));
 
     await poller.runOnce();
     await poller.runOnce();
 
     expect(sseSpy.mock.calls.some(([e]) => e.type === 'snapshot')).toBe(true);
     expect(sseSpy.mock.calls.some(([e]) => e.type === 'workerOnline' && e.worker?.workerId === 'b')).toBe(true);
-    const emitCalls = (events.emit as jest.Mock<boolean, [string, PlatformWorkerTransitionPayload]>).mock.calls;
-    const transitionCall = emitCalls.find(([name]) => name === 'platform.worker.transition');
+    const transitionCall = emitCalls().find(([name]) => name === 'platform.worker.transition');
     expect(transitionCall).toBeDefined();
     expect(transitionCall![1].workerId).toBe('b');
     expect(transitionCall![1].next).toBe('online');
@@ -71,19 +91,13 @@ describe('QueueHealthPollerService', () => {
         .mockResolvedValueOnce(buildResult([w('a'), w('b')]))
         .mockResolvedValueOnce(buildResult([w('a')])),
     };
-    const state = new QueueHealthStateService();
-    const sse = new QueueHealthSseBroadcasterService();
-    const sseSpy = jest.fn<void, [QueueHealthEventDTO]>();
-    sse.subject$.subscribe(sseSpy);
-    const events: jest.Mocked<Partial<KFEventEmitterV2>> = { emit: jest.fn().mockReturnValue(true) };
-    const poller = new QueueHealthPollerService(snapshotSvc as QueueHealthSnapshotService, state, sse, events as KFEventEmitterV2, makeLeaderLock([true, true]));
+    const { poller, sseSpy, emitCalls } = makeRig(snapshotSvc, makeLeaderLock([true, true]));
 
     await poller.runOnce();
     await poller.runOnce();
 
     expect(sseSpy.mock.calls.some(([e]) => e.type === 'workerOffline')).toBe(true);
-    const emitCalls = (events.emit as jest.Mock<boolean, [string, PlatformWorkerTransitionPayload]>).mock.calls;
-    const offlineCall = emitCalls.find(([name, payload]) => name === 'platform.worker.transition' && payload.next === 'offline');
+    const offlineCall = emitCalls().find(([name, payload]) => name === 'platform.worker.transition' && payload.next === 'offline');
     expect(offlineCall).toBeDefined();
     expect(offlineCall![1].workerId).toBe('b');
   });
@@ -92,11 +106,8 @@ describe('QueueHealthPollerService', () => {
     // The old model released after every build, churning leadership and
     // corrupting the process-local worker delta. Now the leader renews and holds.
     const snapshotSvc: jest.Mocked<Partial<QueueHealthSnapshotService>> = { build: jest.fn().mockResolvedValue(buildResult([w('a')])) };
-    const state = new QueueHealthStateService();
-    const sse = new QueueHealthSseBroadcasterService();
-    const events: jest.Mocked<Partial<KFEventEmitterV2>> = { emit: jest.fn().mockReturnValue(true) };
     const lock = makeLeaderLock([true, true]);
-    const poller = new QueueHealthPollerService(snapshotSvc as QueueHealthSnapshotService, state, sse, events as KFEventEmitterV2, lock);
+    const { poller } = makeRig(snapshotSvc, lock);
 
     await poller.runOnce();
     await poller.runOnce();
@@ -107,11 +118,8 @@ describe('QueueHealthPollerService', () => {
 
   it('releases the lock on application shutdown', async () => {
     const snapshotSvc: jest.Mocked<Partial<QueueHealthSnapshotService>> = { build: jest.fn() };
-    const state = new QueueHealthStateService();
-    const sse = new QueueHealthSseBroadcasterService();
-    const events: jest.Mocked<Partial<KFEventEmitterV2>> = { emit: jest.fn().mockReturnValue(true) };
     const lock = makeLeaderLock([]);
-    const poller = new QueueHealthPollerService(snapshotSvc as QueueHealthSnapshotService, state, sse, events as KFEventEmitterV2, lock);
+    const { poller } = makeRig(snapshotSvc, lock);
 
     await poller.onApplicationShutdown();
     expect(releaseMock(lock)).toHaveBeenCalledTimes(1);
@@ -119,15 +127,12 @@ describe('QueueHealthPollerService', () => {
 
   it('skips without throwing when the leader lock rejects (Redis outage)', async () => {
     const snapshotSvc: jest.Mocked<Partial<QueueHealthSnapshotService>> = { build: jest.fn() };
-    const state = new QueueHealthStateService();
-    const sse = new QueueHealthSseBroadcasterService();
-    const events: jest.Mocked<Partial<KFEventEmitterV2>> = { emit: jest.fn().mockReturnValue(true) };
     const lock: RedisLeaderLockService = {
       acquire: jest.fn(),
       acquireOrRenew: jest.fn().mockRejectedValue(new Error('Redis down')),
       release: jest.fn().mockResolvedValue(undefined),
     } as unknown as RedisLeaderLockService;
-    const poller = new QueueHealthPollerService(snapshotSvc as QueueHealthSnapshotService, state, sse, events as KFEventEmitterV2, lock);
+    const { poller } = makeRig(snapshotSvc, lock);
 
     await expect(poller.runOnce()).resolves.toBeUndefined();
     expect(snapshotSvc.build).not.toHaveBeenCalled();
@@ -138,13 +143,8 @@ describe('QueueHealthPollerService', () => {
   // NOT release the lock (leadership is held across ticks; next tick retries).
   it('does not push SSE, emit, or release the lock when snapshotSvc.build rejects', async () => {
     const snapshotSvc: jest.Mocked<Partial<QueueHealthSnapshotService>> = { build: jest.fn().mockRejectedValue(new Error('build failed')) };
-    const state = new QueueHealthStateService();
-    const sse = new QueueHealthSseBroadcasterService();
-    const sseSpy = jest.fn<void, [QueueHealthEventDTO]>();
-    sse.subject$.subscribe(sseSpy);
-    const events: jest.Mocked<Partial<KFEventEmitterV2>> = { emit: jest.fn().mockReturnValue(true) };
     const lock = makeLeaderLock([true]);
-    const poller = new QueueHealthPollerService(snapshotSvc as QueueHealthSnapshotService, state, sse, events as KFEventEmitterV2, lock);
+    const { poller, sseSpy, events } = makeRig(snapshotSvc, lock);
 
     await expect(poller.runOnce()).resolves.toBeUndefined();
 
@@ -165,12 +165,7 @@ describe('QueueHealthPollerService', () => {
         .mockResolvedValueOnce(buildResult([], true)) // tick2: DEGRADED empty read
         .mockResolvedValueOnce(buildResult([w('a'), w('b')])), // tick3: healthy again, same workers
     };
-    const state = new QueueHealthStateService();
-    const sse = new QueueHealthSseBroadcasterService();
-    const sseSpy = jest.fn<void, [QueueHealthEventDTO]>();
-    sse.subject$.subscribe(sseSpy);
-    const events: jest.Mocked<Partial<KFEventEmitterV2>> = { emit: jest.fn().mockReturnValue(true) };
-    const poller = new QueueHealthPollerService(snapshotSvc as QueueHealthSnapshotService, state, sse, events as KFEventEmitterV2, makeLeaderLock([true, true, true]));
+    const { poller, sseSpy, emitCalls } = makeRig(snapshotSvc, makeLeaderLock([true, true, true]));
 
     await poller.runOnce();
     await poller.runOnce();
@@ -178,11 +173,52 @@ describe('QueueHealthPollerService', () => {
 
     // No offline (or any worker) transition ever fired — the degraded empty read
     // was skipped and the baseline [a,b] survived it, so tick3 is a no-op.
-    const emitCalls = (events.emit as jest.Mock<boolean, [string, PlatformWorkerTransitionPayload]>).mock.calls;
-    expect(emitCalls.some(([name]) => name === 'platform.worker.transition')).toBe(false);
+    expect(emitCalls().some(([name]) => name === 'platform.worker.transition')).toBe(false);
     expect(sseSpy.mock.calls.some(([e]) => e.type === 'workerOffline')).toBe(false);
     expect(sseSpy.mock.calls.some(([e]) => e.type === 'workerOnline')).toBe(false);
     // The degraded snapshot is still broadcast (dashboard stays live).
     expect(sseSpy.mock.calls.filter(([e]) => e.type === 'snapshot').length).toBe(3);
+  });
+
+  // ADR 2026-08-02 §2.3/P3: the snapshot the cold-GET path serves must be
+  // readable from a pod that never held the poller lock.
+  it('publishes its snapshot into the shared cache, readable from a non-leader pod', async () => {
+    const snapshotSvc: jest.Mocked<Partial<QueueHealthSnapshotService>> = { build: jest.fn().mockResolvedValue(buildResult([w('a')])) };
+    const { poller, followerState } = makeRig(snapshotSvc, makeLeaderLock([true]));
+
+    await expect(followerState.getLatest()).resolves.toBeNull();
+    await poller.runOnce();
+
+    await expect(followerState.getLatest()).resolves.toEqual(snap([w('a')]));
+  });
+
+  // "Cold" must track THIS pod's worker baseline, not the shared snapshot cache:
+  // on a leadership handover the cache is warm while the new leader's baseline is
+  // empty, and that first tick must still emit no transitions.
+  it('emits no worker transitions on a new leader’s first tick even though the shared cache is warm', async () => {
+    const snapshotSvc: jest.Mocked<Partial<QueueHealthSnapshotService>> = { build: jest.fn().mockResolvedValue(buildResult([w('a')])) };
+    const { poller, store, hub, sseSpy, emitCalls } = makeRig(snapshotSvc, makeLeaderLock([true]));
+
+    // A previous leader already cached a snapshot listing a different worker set.
+    const previousLeader = new QueueHealthStateService(store.client());
+    await previousLeader.setLatest(snap([w('z')]));
+
+    await poller.runOnce();
+
+    expect(emitCalls().some(([name]) => name === 'platform.worker.transition')).toBe(false);
+    expect(sseSpy.mock.calls.some(([e]) => e.type === 'workerOnline' || e.type === 'workerOffline')).toBe(false);
+    // The snapshot frame still went out on the fan-out channel.
+    expect(hub.published.some((p) => (p.payload as QueueHealthEventDTO).type === 'snapshot')).toBe(true);
+  });
+
+  // Redis pub/sub is fire-and-forget and publish() never throws; a cache-write
+  // fault must not abort the tick that still has transitions to fan out.
+  it('still fans out frames when the snapshot cache write fails', async () => {
+    const snapshotSvc: jest.Mocked<Partial<QueueHealthSnapshotService>> = { build: jest.fn().mockResolvedValue(buildResult([w('a')])) };
+    const { poller, store, sseSpy } = makeRig(snapshotSvc, makeLeaderLock([true]));
+    store.failing = true;
+
+    await expect(poller.runOnce()).resolves.toBeUndefined();
+    expect(sseSpy.mock.calls.some(([e]) => e.type === 'snapshot')).toBe(true);
   });
 });

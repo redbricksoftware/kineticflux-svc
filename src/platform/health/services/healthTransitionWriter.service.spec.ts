@@ -2,6 +2,8 @@
 import { Repository } from 'typeorm';
 import { PlatformHealthTransition } from '@kineticflux/shared-dto/platform/platformHealthTransition.entity';
 import { KFEventEmitterV2 } from '../../../shared/events/kfEventEmitterV2.service.js';
+import { FakeFanoutHub } from '../../../../test-support/fakeFanoutBus.js';
+import { HEALTH_TRANSITIONS_FANOUT_CHANNEL } from '../../../shared/eventing/fanout.constants.js';
 import { HealthSseBroadcasterService } from './healthSseBroadcaster.service.js';
 import { HealthTransitionWriterService } from './healthTransitionWriter.service.js';
 import type { ComputedTransition } from './healthState.service.js';
@@ -20,16 +22,19 @@ function transition(overrides: Partial<ComputedTransition> = {}): ComputedTransi
 describe('HealthTransitionWriterService', () => {
   let repo: { save: jest.Mock };
   let events: { emit: jest.Mock };
-  let sse: { push: jest.Mock };
+  let hub: FakeFanoutHub;
   let svc: HealthTransitionWriterService;
+
+  /** Transitions this writer fanned out, as they came off the channel. */
+  const fannedOut = (): Array<Record<string, unknown>> => hub.published.filter((p) => p.channel === HEALTH_TRANSITIONS_FANOUT_CHANNEL).map((p) => p.payload as Record<string, unknown>);
 
   beforeEach(() => {
     repo = {
       save: jest.fn().mockImplementation((x: Partial<PlatformHealthTransition>) => Promise.resolve({ ...x, createdAt: new Date() })),
     };
     events = { emit: jest.fn() };
-    sse = { push: jest.fn() };
-    svc = new HealthTransitionWriterService(repo as unknown as Repository<PlatformHealthTransition>, events as unknown as KFEventEmitterV2, sse as unknown as HealthSseBroadcasterService);
+    hub = new FakeFanoutHub();
+    svc = new HealthTransitionWriterService(repo as unknown as Repository<PlatformHealthTransition>, events as unknown as KFEventEmitterV2, hub.bus());
   });
 
   it('persists, emits, and broadcasts a transition on the happy path', async () => {
@@ -44,7 +49,7 @@ describe('HealthTransitionWriterService', () => {
       }),
     );
     expect(events.emit).toHaveBeenCalledWith('platform.health.transition', expect.objectContaining({ entityId: 'postgres-primary', toStatus: 'down' }));
-    expect(sse.push).toHaveBeenCalledWith(expect.objectContaining({ entityId: 'postgres-primary', toStatus: 'down', id: expect.any(String) as string }));
+    expect(fannedOut()).toEqual([expect.objectContaining({ entityId: 'postgres-primary', toStatus: 'down', id: expect.any(String) as string })]);
     expect(svc.pendingDepth()).toBe(0);
   });
 
@@ -53,9 +58,33 @@ describe('HealthTransitionWriterService', () => {
 
     await svc.write(transition());
 
-    expect(sse.push).toHaveBeenCalledTimes(1);
+    expect(fannedOut()).toHaveLength(1);
     expect(events.emit).toHaveBeenCalledTimes(1);
     expect(svc.pendingDepth()).toBe(1);
+  });
+
+  // ADR 2026-08-02 P2: the writer only ever runs on the pod holding the sticky
+  // health-poller leader lock, so publishing to the bus (rather than pushing into
+  // its own pod's Subject) is the whole fix. Assert the frame reaches a
+  // broadcaster living on a DIFFERENT bus instance.
+  it('reaches a health broadcaster on another pod (cross-replica)', async () => {
+    const podB = new HealthSseBroadcasterService(hub.bus());
+    podB.onApplicationBootstrap();
+    const seen: Array<{ entityId: string }> = [];
+    podB.subject$.subscribe((t) => seen.push(t));
+
+    await svc.write(transition({ entityId: 'redis' }));
+
+    expect(seen.map((t) => t.entityId)).toEqual(['redis']);
+  });
+
+  // The payload crosses a JSON boundary now, so a Date on it would arrive as a
+  // string and break every consumer. toPayload() already stringifies atTs; pin it.
+  it('fans out a JSON-round-trippable payload (atTs is an ISO string, not a Date)', async () => {
+    await svc.write(transition({ atTs: new Date('2026-05-21T10:00:20Z') }));
+
+    const [payload] = fannedOut();
+    expect(payload['atTs']).toBe('2026-05-21T10:00:20.000Z');
   });
 
   it('queues across multiple failures then drains in FIFO order on the next success, preserving original timestamps', async () => {

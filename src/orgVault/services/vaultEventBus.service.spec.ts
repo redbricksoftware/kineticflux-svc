@@ -1,4 +1,6 @@
 import type { Response } from 'express';
+import { FakeFanoutHub } from '../../../test-support/fakeFanoutBus.js';
+import { vaultFanoutChannel } from '../../shared/eventing/fanout.constants.js';
 import { VaultEventBusService } from './vaultEventBus.service.js';
 
 // ---------------------------------------------------------------------------
@@ -16,16 +18,22 @@ function makeMockRes(): { write: jest.Mock<boolean, [string]>; writableEnded: bo
   };
 }
 
+// Retention default from vaultEventBus.service.ts — the window a slot (and its
+// replay buffer) survives after its last subscriber leaves.
+const RETENTION_MS = 60_000;
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
 describe('VaultEventBusService', () => {
+  let hub: FakeFanoutHub;
   let svc: VaultEventBusService;
 
   beforeEach(() => {
     jest.useFakeTimers();
-    svc = new VaultEventBusService();
+    hub = new FakeFanoutHub();
+    svc = new VaultEventBusService(hub.bus());
   });
 
   afterEach(() => {
@@ -34,28 +42,37 @@ describe('VaultEventBusService', () => {
   });
 
   // -------------------------------------------------------------------------
-  // 1. Monotonic IDs per org (separate counters for different orgs)
+  // 1. Event ids are cluster-unique cursors
   // -------------------------------------------------------------------------
 
-  describe('monotonic IDs', () => {
-    it('assigns sequential IDs starting at org-vault-1 per org', () => {
+  describe('event ids', () => {
+    it('mints a distinct org-vault-prefixed id per event', () => {
       const e1 = svc.publish('org-A', 'test.event', {});
       const e2 = svc.publish('org-A', 'test.event', {});
       const e3 = svc.publish('org-A', 'test.event', {});
 
-      expect(e1.id).toBe('org-vault-1');
-      expect(e2.id).toBe('org-vault-2');
-      expect(e3.id).toBe('org-vault-3');
+      for (const e of [e1, e2, e3]) expect(e.id).toMatch(/^org-vault-[0-9a-f-]{36}$/);
+      expect(new Set([e1.id, e2.id, e3.id]).size).toBe(3);
     });
 
-    it('maintains separate counters for different orgs', () => {
+    // The reason the per-org counter had to go: two pods each publishing their
+    // first event for an org both minted `org-vault-1`, and replay matches by
+    // equality on the FIRST buffer hit — so a colliding id resumes a
+    // reconnecting wizard from the wrong point.
+    it('never collides across pods publishing for the same org', () => {
+      const podB = new VaultEventBusService(hub.bus());
+
+      const a = svc.publish('org-A', 'rotation.progress', {});
+      const b = podB.publish('org-A', 'rotation.progress', {});
+
+      expect(a.id).not.toBe(b.id);
+    });
+
+    it('mints distinct ids across orgs', () => {
       const a1 = svc.publish('org-A', 'test.event', {});
       const b1 = svc.publish('org-B', 'test.event', {});
-      const a2 = svc.publish('org-A', 'test.event', {});
 
-      expect(a1.id).toBe('org-vault-1');
-      expect(b1.id).toBe('org-vault-1');
-      expect(a2.id).toBe('org-vault-2');
+      expect(a1.id).not.toBe(b1.id);
     });
   });
 
@@ -84,10 +101,37 @@ describe('VaultEventBusService', () => {
       svc.subscribe('org-A', res as unknown as Response);
       svc.publish('org-A', 'rotation.progress', {});
 
-      // subscribe replays nothing (no lastEventId, no prior events)
-      // publish should skip the ended response
-      const writeCalls = res.write.mock.calls;
-      expect(writeCalls.length).toBe(0);
+      expect(res.write.mock.calls.length).toBe(0);
+    });
+
+    it('publishes on the org channel rather than writing locally', () => {
+      svc.publish('org-A', 'rotation.progress', { rewrapped: 1 });
+
+      expect(hub.published.map((p) => p.channel)).toEqual([vaultFanoutChannel('org-A')]);
+    });
+
+    // ADR 2026-08-02, P4: the rotation loop runs on whichever pod took the POST
+    // while the wizard's EventSource sits on an arbitrary pod. Before the
+    // conversion this delivered nothing — a progress bar frozen at 0 %.
+    it('delivers to a wizard connected on ANOTHER pod (cross-replica)', () => {
+      const podB = new VaultEventBusService(hub.bus());
+      const res = makeMockRes();
+      podB.subscribe('org-A', res as unknown as Response);
+
+      svc.publish('org-A', 'rotation.progress', { operationId: 'op-1', rewrapped: 10, total: 100 });
+
+      expect(res.write).toHaveBeenCalledTimes(1);
+      expect(res.write.mock.calls[0][0]).toContain('event: rotation.progress');
+    });
+
+    // Negative control for the test above — a pod that never subscribed for the
+    // org opens no channel, so the delivery is genuinely going through the bus
+    // and not through some object the two services happen to share.
+    it('opens no subscription for an org with no local wizard', () => {
+      svc.publish('org-A', 'rotation.progress', {});
+
+      expect(hub.activeChannels()).not.toContain(vaultFanoutChannel('org-A'));
+      expect(svc.localSubscriberCount('org-A')).toBe(0);
     });
   });
 
@@ -109,17 +153,35 @@ describe('VaultEventBusService', () => {
       expect(resB.write).not.toHaveBeenCalled();
     });
 
-    it('does not replay org-A buffer events to org-B subscriber', () => {
-      // Put two events in org-A buffer
-      svc.publish('org-A', 'rotation.progress', { step: 1 });
+    it('does not replay org-A buffer events to an org-B subscriber', () => {
+      const resA = makeMockRes();
+      svc.subscribe('org-A', resA as unknown as Response);
+      const e1 = svc.publish('org-A', 'rotation.progress', { step: 1 });
       svc.publish('org-A', 'rotation.progress', { step: 2 });
 
       const resB = makeMockRes();
-      // Subscribe to org-B with a lastEventId that matches org-A IDs — should still get nothing
-      svc.subscribe('org-B', resB as unknown as Response, 'org-vault-1');
+      // Subscribe to org-B with a lastEventId that matches an org-A event —
+      // should still get nothing.
+      svc.subscribe('org-B', resB as unknown as Response, e1.id);
 
-      // write was not called (no org-B events, subscribe heartbeat only advances timer)
       expect(resB.write).not.toHaveBeenCalled();
+    });
+
+    it('drops a frame whose orgId does not match the channel it arrived on', () => {
+      const res = makeMockRes();
+      svc.subscribe('org-A', res as unknown as Response);
+
+      // Only reachable via a mis-published frame; assert we drop rather than
+      // hand another tenant's event to an org-A wizard.
+      void hub.bus().publish(vaultFanoutChannel('org-A'), {
+        id: 'org-vault-forged',
+        type: 'rotation.progress',
+        orgId: 'org-B',
+        timestamp: new Date().toISOString(),
+        data: {},
+      });
+
+      expect(res.write).not.toHaveBeenCalled();
     });
   });
 
@@ -129,50 +191,74 @@ describe('VaultEventBusService', () => {
 
   describe('Last-Event-ID replay', () => {
     it('replays events that occurred after the matching lastEventId', () => {
-      svc.publish('org-A', 'rotation.progress', { step: 1 }); // org-vault-1
-      svc.publish('org-A', 'rotation.progress', { step: 2 }); // org-vault-2
-      svc.publish('org-A', 'rotation.progress', { step: 3 }); // org-vault-3
+      const anchor = makeMockRes();
+      svc.subscribe('org-A', anchor as unknown as Response);
+      const e1 = svc.publish('org-A', 'rotation.progress', { step: 1 });
+      const e2 = svc.publish('org-A', 'rotation.progress', { step: 2 });
+      const e3 = svc.publish('org-A', 'rotation.progress', { step: 3 });
 
       const res = makeMockRes();
-      // Subscribe starting after org-vault-1 — should receive events 2 and 3
-      svc.subscribe('org-A', res as unknown as Response, 'org-vault-1');
+      svc.subscribe('org-A', res as unknown as Response, e1.id);
 
       expect(res.write).toHaveBeenCalledTimes(2);
       const calls = res.write.mock.calls.map((c) => c[0]);
-      expect(calls[0]).toContain('id: org-vault-2');
-      expect(calls[1]).toContain('id: org-vault-3');
+      expect(calls[0]).toContain(`id: ${e2.id}`);
+      expect(calls[1]).toContain(`id: ${e3.id}`);
+    });
+
+    // The replay half of the P4 fix: the buffer is fed FROM the subscription, so
+    // it holds events published by any pod, not just this one. Previously a
+    // wizard reconnecting to a pod that had not run the rotation replayed
+    // nothing at all.
+    it('replays events published by another pod', () => {
+      const podA = new VaultEventBusService(hub.bus());
+      const podB = svc;
+
+      const held = makeMockRes();
+      podB.subscribe('org-A', held as unknown as Response);
+      const e1 = podA.publish('org-A', 'rotation.progress', { step: 1 });
+      const e2 = podA.publish('org-A', 'rotation.progress', { step: 2 });
+
+      const reconnected = makeMockRes();
+      podB.subscribe('org-A', reconnected as unknown as Response, e1.id);
+
+      expect(reconnected.write).toHaveBeenCalledTimes(1);
+      expect(reconnected.write.mock.calls[0][0]).toContain(`id: ${e2.id}`);
     });
 
     it('replays nothing when lastEventId is not found in the buffer', () => {
+      const anchor = makeMockRes();
+      svc.subscribe('org-A', anchor as unknown as Response);
       svc.publish('org-A', 'rotation.progress', {});
 
       const res = makeMockRes();
-      svc.subscribe('org-A', res as unknown as Response, 'org-vault-999');
+      svc.subscribe('org-A', res as unknown as Response, 'org-vault-not-a-real-cursor');
 
       expect(res.write).not.toHaveBeenCalled();
     });
 
     it('replays nothing when lastEventId is the last event in the buffer', () => {
-      svc.publish('org-A', 'rotation.progress', {}); // org-vault-1
-      svc.publish('org-A', 'rotation.progress', {}); // org-vault-2
+      const anchor = makeMockRes();
+      svc.subscribe('org-A', anchor as unknown as Response);
+      svc.publish('org-A', 'rotation.progress', {});
+      const e2 = svc.publish('org-A', 'rotation.progress', {});
 
       const res = makeMockRes();
-      svc.subscribe('org-A', res as unknown as Response, 'org-vault-2');
+      svc.subscribe('org-A', res as unknown as Response, e2.id);
 
       expect(res.write).not.toHaveBeenCalled();
     });
 
-    it('replays all events when no lastEventId is provided', () => {
-      svc.publish('org-A', 'rotation.progress', {}); // org-vault-1
-      svc.publish('org-A', 'rotation.progress', {}); // org-vault-2
+    it('replays nothing when no lastEventId is provided, then delivers live events', () => {
+      const anchor = makeMockRes();
+      svc.subscribe('org-A', anchor as unknown as Response);
+      svc.publish('org-A', 'rotation.progress', {});
+      svc.publish('org-A', 'rotation.progress', {});
 
       const res = makeMockRes();
-      // No lastEventId — subscribe does not replay, only future events are delivered
       svc.subscribe('org-A', res as unknown as Response);
-
       expect(res.write).not.toHaveBeenCalled();
 
-      // Next publish should land
       svc.publish('org-A', 'rotation.progress', {});
       expect(res.write).toHaveBeenCalledTimes(1);
     });
@@ -180,8 +266,9 @@ describe('VaultEventBusService', () => {
 
   // -------------------------------------------------------------------------
   // 5. Vault SSE is METADATA-ONLY — share material never traverses the stream,
-  //    on EITHER the live write OR the buffered replay, for ANY event type (V1).
-  //    Recovery shares are delivered exclusively in the HTTP response body.
+  //    on the live write, the buffered replay, OR the fan-out channel itself,
+  //    for ANY event type (V1). Recovery shares are delivered exclusively in the
+  //    HTTP response body.
   // -------------------------------------------------------------------------
 
   describe('vault SSE is metadata-only (shares never on the wire)', () => {
@@ -209,19 +296,28 @@ describe('VaultEventBusService', () => {
       expect(written).toContain('threshold');
     });
 
+    // The strip now happens upstream of the wire, so share material never even
+    // enters the fan-out channel — no pod's buffer can hold it.
+    it('never puts share material on the fan-out channel', () => {
+      svc.publish('org-A', 'rotation.completed', { operationId: 'op-1', shares: ['share-A'], kekVersion: 2 });
+
+      expect(JSON.stringify(hub.published)).not.toContain('share-A');
+      expect(JSON.stringify(hub.published)).not.toContain('shares');
+    });
+
     it('strips shares from the buffered rotation.completed payload on replay', () => {
-      const svc2 = new VaultEventBusService();
-      svc2.publish('org-A', 'rotation.progress', {}); // org-vault-1
-      svc2.publish('org-A', 'rotation.completed', {
+      const anchor = makeMockRes();
+      svc.subscribe('org-A', anchor as unknown as Response);
+      const e1 = svc.publish('org-A', 'rotation.progress', {});
+      svc.publish('org-A', 'rotation.completed', {
         operationId: 'op-1',
         shares: ['share-A', 'share-B'],
         kekVersion: 2,
-      }); // org-vault-2
+      });
 
       const lateRes = makeMockRes();
-      svc2.subscribe('org-A', lateRes as unknown as Response, 'org-vault-1');
+      svc.subscribe('org-A', lateRes as unknown as Response, e1.id);
 
-      // Should have replayed org-vault-2 (rotation.completed) without shares
       expect(lateRes.write).toHaveBeenCalledTimes(1);
       const written = lateRes.write.mock.calls[0][0];
       expect(written).not.toContain('share-A');
@@ -231,26 +327,23 @@ describe('VaultEventBusService', () => {
     });
 
     it('strips shares from ALL event types, not just rotation.completed (live + replay)', () => {
-      // Live delivery for a non-rotation.completed event must also be share-free.
       const liveRes = makeMockRes();
       svc.subscribe('org-A', liveRes as unknown as Response);
+      const anchor = svc.publish('org-A', 'rotation.progress', {});
       svc.publish('org-A', 'recovery.completed', {
         operationId: 'op-1',
         shares: ['share-X'],
         totalShares: 4,
       });
-      const liveWritten = liveRes.write.mock.calls[0][0];
+
+      const liveWritten = liveRes.write.mock.calls[1][0];
       expect(liveWritten).not.toContain('share-X');
       expect(liveWritten).not.toContain('shares');
       expect(liveWritten).toContain('totalShares');
 
       // Replay for the same event type must also be share-free.
-      const svc2 = new VaultEventBusService();
-      svc2.publish('org-A', 'rotation.progress', {}); // anchor at org-vault-1
-      svc2.publish('org-A', 'recovery.completed', { shares: ['share-X'], totalShares: 4 }); // org-vault-2
-
       const lateRes = makeMockRes();
-      svc2.subscribe('org-A', lateRes as unknown as Response, 'org-vault-1');
+      svc.subscribe('org-A', lateRes as unknown as Response, anchor.id);
 
       expect(lateRes.write).toHaveBeenCalledTimes(1);
       const written = lateRes.write.mock.calls[0][0];
@@ -339,7 +432,86 @@ describe('VaultEventBusService', () => {
   });
 
   // -------------------------------------------------------------------------
-  // 8. SSE wire format correctness
+  // 8. Slot lifetime — refcounted per org, with a retention window so the
+  //    replay buffer outlives a browser reconnect (~1–3 s).
+  // -------------------------------------------------------------------------
+
+  describe('slot lifetime', () => {
+    it('opens the org channel on the first subscriber and keeps it while any remain', () => {
+      const res1 = makeMockRes();
+      const res2 = makeMockRes();
+      svc.subscribe('org-A', res1 as unknown as Response);
+      svc.subscribe('org-A', res2 as unknown as Response);
+
+      expect(hub.activeChannels()).toEqual([vaultFanoutChannel('org-A')]);
+
+      svc.unsubscribe('org-A', res1 as unknown as Response);
+      jest.advanceTimersByTime(RETENTION_MS * 2);
+      expect(hub.activeChannels()).toEqual([vaultFanoutChannel('org-A')]);
+    });
+
+    it('releases the org channel once the retention window elapses after the last subscriber', () => {
+      const res = makeMockRes();
+      svc.subscribe('org-A', res as unknown as Response);
+      svc.unsubscribe('org-A', res as unknown as Response);
+
+      // Still held through the window — a reconnecting wizard can replay.
+      jest.advanceTimersByTime(RETENTION_MS - 1);
+      expect(hub.activeChannels()).toContain(vaultFanoutChannel('org-A'));
+
+      jest.advanceTimersByTime(2);
+      expect(hub.activeChannels()).not.toContain(vaultFanoutChannel('org-A'));
+    });
+
+    it('keeps the populated buffer when a wizard reconnects inside the retention window', () => {
+      const first = makeMockRes();
+      svc.subscribe('org-A', first as unknown as Response);
+      const e1 = svc.publish('org-A', 'rotation.progress', { step: 1 });
+      const e2 = svc.publish('org-A', 'rotation.progress', { step: 2 });
+
+      svc.unsubscribe('org-A', first as unknown as Response);
+      jest.advanceTimersByTime(3_000); // typical EventSource reconnect delay
+
+      const reconnected = makeMockRes();
+      svc.subscribe('org-A', reconnected as unknown as Response, e1.id);
+
+      expect(reconnected.write).toHaveBeenCalledTimes(1);
+      expect(reconnected.write.mock.calls[0][0]).toContain(`id: ${e2.id}`);
+
+      // And the cancelled reap must not fire later and drop a live slot.
+      jest.advanceTimersByTime(RETENTION_MS * 2);
+      expect(hub.activeChannels()).toContain(vaultFanoutChannel('org-A'));
+    });
+
+    it('starts from an empty buffer once the retention window has elapsed', () => {
+      const first = makeMockRes();
+      svc.subscribe('org-A', first as unknown as Response);
+      const e1 = svc.publish('org-A', 'rotation.progress', { step: 1 });
+      svc.publish('org-A', 'rotation.progress', { step: 2 });
+
+      svc.unsubscribe('org-A', first as unknown as Response);
+      jest.advanceTimersByTime(RETENTION_MS + 1);
+
+      const reconnected = makeMockRes();
+      svc.subscribe('org-A', reconnected as unknown as Response, e1.id);
+
+      expect(reconnected.write).not.toHaveBeenCalled();
+    });
+
+    it('clears heartbeats, reap timers and channel subscriptions on shutdown', async () => {
+      const res = makeMockRes();
+      svc.subscribe('org-A', res as unknown as Response);
+
+      await svc.onApplicationShutdown();
+
+      expect(hub.activeChannels()).toEqual([]);
+      jest.advanceTimersByTime(RETENTION_MS * 2);
+      expect(res.write).not.toHaveBeenCalled();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // 9. SSE wire format correctness
   // -------------------------------------------------------------------------
 
   describe('SSE wire format', () => {
@@ -347,12 +519,12 @@ describe('VaultEventBusService', () => {
       const res = makeMockRes();
       svc.subscribe('org-A', res as unknown as Response);
 
-      svc.publish('org-A', 'rotation.progress', { operationId: 'op-1', rewrapped: 150, total: 500 });
+      const event = svc.publish('org-A', 'rotation.progress', { operationId: 'op-1', rewrapped: 150, total: 500 });
 
       const written = res.write.mock.calls[0][0];
       const lines = written.split('\n');
 
-      expect(lines[0]).toBe('id: org-vault-1');
+      expect(lines[0]).toBe(`id: ${event.id}`);
       expect(lines[1]).toBe('event: rotation.progress');
       expect(lines[2]).toMatch(/^data: /);
       expect(lines[3]).toBe('');

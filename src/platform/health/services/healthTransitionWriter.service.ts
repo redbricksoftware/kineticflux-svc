@@ -6,7 +6,8 @@ import { Repository } from 'typeorm';
 import { PlatformHealthTransition } from '@kineticflux/shared-dto/platform/platformHealthTransition.entity';
 import { uuidv7 } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../../shared/events/kfEventEmitterV2.service.js';
-import { HealthSseBroadcasterService } from './healthSseBroadcaster.service.js';
+import { RedisFanoutBus } from '../../../shared/eventing/redisFanoutBus.service.js';
+import { HEALTH_TRANSITIONS_FANOUT_CHANNEL } from '../../../shared/eventing/fanout.constants.js';
 import type { ComputedTransition } from './healthState.service.js';
 
 interface QueuedTransition extends ComputedTransition {
@@ -27,7 +28,7 @@ export class HealthTransitionWriterService implements OnApplicationBootstrap {
   constructor(
     @InjectRepository(PlatformHealthTransition) private readonly repo: Repository<PlatformHealthTransition>,
     private readonly events: KFEventEmitterV2,
-    private readonly sse: HealthSseBroadcasterService,
+    private readonly bus: RedisFanoutBus,
   ) {}
 
   /**
@@ -55,10 +56,15 @@ export class HealthTransitionWriterService implements OnApplicationBootstrap {
    * Ordering of effects, intentional:
    *   1. WAL log line — stdout pino is process-local and survives any DB
    *      outage. This is the durable record when (3) fails.
-   *   2. Live broadcast — event emit + SSE push fire BEFORE the DB write,
+   *   2. Live broadcast — event emit + SSE fan-out fire BEFORE the DB write,
    *      so connected clients see the transition even while the DB is down.
    *      The id is generated app-side (uuidv7, time-ordered) so the SSE
-   *      payload is complete pre-persist.
+   *      payload is complete pre-persist. The fan-out goes to Redis rather
+   *      than to this pod's `Subject`, because this method only ever runs on
+   *      the pod holding the sticky health-poller leader lock while the admin
+   *      watching the console is on an arbitrary pod (ADR 2026-08-02, P2).
+   *      `RedisFanoutBus.publish` never throws, so a Redis outage cannot
+   *      break the WAL line or the persist below.
    *   3. DB persist — on success, drain any queued transitions in FIFO
    *      order, preserving each row's original id and `atTs`. On failure,
    *      enqueue and never throw — the next successful write drains.
@@ -73,7 +79,7 @@ export class HealthTransitionWriterService implements OnApplicationBootstrap {
       this.log.log('health-transition WAL entry', { event: 'health.transition.wal', transition: payload });
     }
     this.events.emit('platform.health.transition', payload);
-    this.sse.push(payload);
+    await this.bus.publish(HEALTH_TRANSITIONS_FANOUT_CHANNEL, payload);
 
     try {
       await this.repo.save(this.toRow(queued));

@@ -78,3 +78,36 @@ export function notificationFanoutChannel(userId: string): string {
  * untouched.
  */
 export const PLATFORM_EVENT_LOG_FANOUT_CHANNEL = process.env.KF_PLATFORM_EVENT_LOG_FANOUT_CHANNEL ?? 'kf:platform-event-log';
+
+/**
+ * Single channel carrying platform health transitions (P2).
+ *
+ * Produced only by the leader-elected `HealthPoller` → `HealthTransitionWriter`,
+ * so exactly one pod publishes; every pod subscribes because any pod may be
+ * serving `/admin/platform/health/events`. One channel is right here — the
+ * surface has no per-client filtering, and transitions fire only on an actual
+ * status flip.
+ */
+export const HEALTH_TRANSITIONS_FANOUT_CHANNEL = process.env.KF_HEALTH_TRANSITIONS_FANOUT_CHANNEL ?? 'kf:health:transitions';
+
+/**
+ * Single channel carrying queue-health snapshots + worker online/offline
+ * transitions (P3). Same producer shape as {@link HEALTH_TRANSITIONS_FANOUT_CHANNEL}
+ * — one leader-elected poller publishes, every pod subscribes.
+ */
+export const QUEUE_HEALTH_FANOUT_CHANNEL = process.env.KF_QUEUE_HEALTH_FANOUT_CHANNEL ?? 'kf:queue-health:events';
+
+/**
+ * Per-org org-vault operation channel prefix (P4).
+ *
+ * Per-org rather than one broadcast channel because the surface is tenant-scoped
+ * (`MANAGE_ORG_VAULT` on `:orgId`): a pod only ever receives frames for orgs that
+ * actually have a vault wizard attached to it, and an org's rotation traffic is
+ * never parsed by a pod serving a different tenant.
+ */
+export const VAULT_FANOUT_CHANNEL_PREFIX = process.env.KF_VAULT_FANOUT_CHANNEL_PREFIX ?? 'kf:vault:';
+
+/** Channel carrying vault lifecycle events for a single organization. */
+export function vaultFanoutChannel(orgId: string): string {
+  return `${VAULT_FANOUT_CHANNEL_PREFIX}${orgId}`;
+}

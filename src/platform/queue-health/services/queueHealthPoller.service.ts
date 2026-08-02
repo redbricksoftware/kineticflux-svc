@@ -5,9 +5,10 @@ import { RedisLeaderLockService } from '../../../shared/redisLeaderLock.js';
 import { withTimeout } from '../../../shared/withTimeout.js';
 import { KFEventEmitterV2 } from '../../../shared/events/kfEventEmitterV2.service.js';
 import type { PlatformWorkerTransitionPayload, QueueHealthEventDTO, WorkerRowDTO } from '@kineticflux/shared-dto/health/queueHealth.dto';
+import { RedisFanoutBus } from '../../../shared/eventing/redisFanoutBus.service.js';
+import { QUEUE_HEALTH_FANOUT_CHANNEL } from '../../../shared/eventing/fanout.constants.js';
 import { QueueHealthSnapshotService, type QueueHealthBuildResult } from './queueHealthSnapshot.service.js';
 import { QueueHealthStateService } from './queueHealthState.service.js';
-import { QueueHealthSseBroadcasterService } from './queueHealthSseBroadcaster.service.js';
 
 // Lock name (namespaced to kf:leaderlock:<name> by the shared util).
 const LOCK_NAME = 'queue-health:poller-leader';
@@ -26,7 +27,7 @@ export class QueueHealthPollerService implements OnApplicationShutdown {
   constructor(
     private readonly snapshotSvc: QueueHealthSnapshotService,
     private readonly state: QueueHealthStateService,
-    private readonly sse: QueueHealthSseBroadcasterService,
+    private readonly bus: RedisFanoutBus,
     private readonly events: KFEventEmitterV2,
     private readonly leaderLock: RedisLeaderLockService,
   ) {}
@@ -70,11 +71,20 @@ export class QueueHealthPollerService implements OnApplicationShutdown {
     }
     const { snapshot, degraded } = result;
 
-    const isCold = this.state.getLatest() === null;
-    this.state.setLatest(snapshot);
+    // "Cold" is a property of THIS pod's worker baseline, not of the (now
+    // cluster-wide) snapshot cache: on a leadership handover the cache is warm
+    // while the new leader's baseline is empty, and transitions must still be
+    // suppressed for that first tick. applyWorkerDelta also returns an empty
+    // delta on a cold baseline, so this is belt-and-braces — but reading the
+    // cache for it would have quietly become the wrong question.
+    const isCold = !this.state.hasWorkerBaseline();
+    await this.state.setLatest(snapshot);
 
     // Always broadcast the latest snapshot (cold or warm; degraded or not).
-    this.sse.push({ type: 'snapshot', at: snapshot.generatedAt, snapshot });
+    // Published to Redis rather than pushed into this pod's Subject: this method
+    // only runs on the sticky leader, while the admin watching the console is on
+    // an arbitrary pod (ADR 2026-08-02, P3). publish() never throws.
+    await this.bus.publish(QUEUE_HEALTH_FANOUT_CHANNEL, { type: 'snapshot', at: snapshot.generatedAt, snapshot } satisfies QueueHealthEventDTO);
 
     // SVC-BUG-229: a degraded (empty) workers read must never look like "all
     // workers offline". Skip the delta entirely — do NOT touch the baseline and
@@ -88,7 +98,7 @@ export class QueueHealthPollerService implements OnApplicationShutdown {
 
     for (const w of delta.online) {
       const evt: QueueHealthEventDTO = { type: 'workerOnline', at: snapshot.generatedAt, worker: w };
-      this.sse.push(evt);
+      await this.bus.publish(QUEUE_HEALTH_FANOUT_CHANNEL, evt);
       const payload: PlatformWorkerTransitionPayload = { workerId: w.workerId, prev: 'offline', next: 'online', queue: w.queue, version: w.version, at: snapshot.generatedAt };
       this.events.emit('platform.worker.transition', payload);
     }
@@ -108,7 +118,7 @@ export class QueueHealthPollerService implements OnApplicationShutdown {
         currentJob: null,
       };
       const evt: QueueHealthEventDTO = { type: 'workerOffline', at: snapshot.generatedAt, worker: offlineWorkerStub };
-      this.sse.push(evt);
+      await this.bus.publish(QUEUE_HEALTH_FANOUT_CHANNEL, evt);
       const payload: PlatformWorkerTransitionPayload = { workerId: id, prev: 'online', next: 'offline', queue: null, version: 'unknown', at: snapshot.generatedAt };
       this.events.emit('platform.worker.transition', payload);
     }
