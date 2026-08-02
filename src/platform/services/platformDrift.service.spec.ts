@@ -16,6 +16,15 @@ interface DriftQbMock {
   getRawMany: jest.Mock;
 }
 
+// SVC-BUG-215: cursor is base64url(JSON) — mirrors the service's own codec so
+// tests assert on the decoded shape rather than a brittle joined string.
+function decodeCursor(cursor: string): { o: string; f: string; v: string } {
+  return JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as { o: string; f: string; v: string };
+}
+function encodeCursor(o: string, f: string, v: string): string {
+  return Buffer.from(JSON.stringify({ o, f, v })).toString('base64url');
+}
+
 describe('PlatformDriftService', () => {
   let svc: PlatformDriftService;
   let flows: jest.Mocked<Pick<Repository<Flow>, 'createQueryBuilder'>>;
@@ -124,7 +133,7 @@ describe('PlatformDriftService', () => {
     drift.computeDrift.mockImplementation((_org, _flow) => Promise.resolve({ flowVersionId: 'v', computedAt: '', drift: [{ vertexId: 'v', componentId: 'c', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] }] }));
     const result = await svc.listDrift({ limit: 2, cursor: null, minVersionsBehind: 1 });
     expect(result.items).toHaveLength(2);
-    expect(result.nextCursor).toBe('o|f1|v');
+    expect(decodeCursor(result.nextCursor!)).toEqual({ o: 'o', f: 'f1', v: 'v' });
   });
 
   it('pushes a LIMIT into the flow query and stops computing drift once the page is full', async () => {
@@ -155,7 +164,7 @@ describe('PlatformDriftService', () => {
     expect(result.items).toHaveLength(3);
     // Bounded: never drift more flows than needed to fill the page.
     expect(drift.computeDrift.mock.calls.length).toBeLessThanOrEqual(3);
-    expect(result.nextCursor).toBe('o|f2|v');
+    expect(decodeCursor(result.nextCursor!)).toEqual({ o: 'o', f: 'f2', v: 'v' });
   });
 
   // svc-28-F3: cursor resume is deterministic because drift rows are sorted by
@@ -188,7 +197,7 @@ describe('PlatformDriftService', () => {
     const page1 = await svc.listDrift({ limit: 1, cursor: null, minVersionsBehind: 1 });
     expect(page1.items).toHaveLength(1);
     expect(page1.items[0].vertexId).toBe('a-vertex');
-    expect(page1.nextCursor).toBe('o1|f1|a-vertex');
+    expect(decodeCursor(page1.nextCursor!)).toEqual({ o: 'o1', f: 'f1', v: 'a-vertex' });
 
     // Reset the QB mock for the page-2 call
     flows.createQueryBuilder.mockReturnValue(asQb(makeQb([flowRow])));
@@ -198,5 +207,44 @@ describe('PlatformDriftService', () => {
     expect(page2.items).toHaveLength(1);
     expect(page2.items[0].vertexId).toBe('z-vertex');
     expect(page2.nextCursor).toBeNull();
+  });
+
+  // SVC-BUG-215: a malformed cursor must never 500 — it decodes to null and
+  // the listing silently restarts from the beginning (matches platformRuns'
+  // sibling convention).
+  it('SVC-BUG-215: ignores a malformed cursor gracefully instead of throwing', async () => {
+    flows.createQueryBuilder.mockReturnValue(asQb(makeQb([{ flowId: 'f', flowName: 'F', organizationId: 'o', organizationName: 'N', externalOrgId: null }])));
+    drift.computeDrift.mockResolvedValue({
+      flowVersionId: 'v',
+      computedAt: '',
+      drift: [{ vertexId: 'v1', componentId: 'c', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] }],
+    });
+
+    await expect(svc.listDrift({ limit: 50, cursor: 'not-valid-base64url-json', minVersionsBehind: 1 })).resolves.toMatchObject({ items: [{ vertexId: 'v1' }] });
+    // A cursor with no pipe historically produced `afterFlow=undefined`; the
+    // new codec must reject it the same way — no crash, no predicate applied.
+    await expect(svc.listDrift({ limit: 50, cursor: 'no-pipe-here', minVersionsBehind: 1 })).resolves.toMatchObject({ items: [{ vertexId: 'v1' }] });
+  });
+
+  // SVC-BUG-215: a vertexId containing '|' (user-authored graph JSON) must not
+  // corrupt the cursor — the old pipe-joined codec split it into extra parts.
+  it('SVC-BUG-215: round-trips a vertexId containing a pipe character without corrupting the cursor', async () => {
+    const pipedVertexId = 'loop|iteration|2';
+    const cursor = encodeCursor('o1', 'f1', pipedVertexId);
+    const decoded = decodeCursor(cursor);
+    expect(decoded).toEqual({ o: 'o1', f: 'f1', v: pipedVertexId });
+
+    // Resuming from this cursor must not throw and must decode the full
+    // pipe-containing vertexId intact (old `.split('|')` would have produced
+    // 4 parts and truncated skipVertexUpTo to just "loop").
+    flows.createQueryBuilder.mockReturnValue(asQb(makeQb([{ flowId: 'f1', flowName: 'F1', organizationId: 'o1', organizationName: 'N', externalOrgId: null }])));
+    drift.computeDrift.mockResolvedValue({
+      flowVersionId: 'v',
+      computedAt: '',
+      drift: [{ vertexId: pipedVertexId, componentId: 'c', stampedVersion: 1, liveVersion: 2, hasBreaking: false, entries: [] }],
+    });
+    const result = await svc.listDrift({ limit: 50, cursor, minVersionsBehind: 1 });
+    // The cursor's own vertex is skipped (already emitted on the prior page).
+    expect(result.items).toHaveLength(0);
   });
 });

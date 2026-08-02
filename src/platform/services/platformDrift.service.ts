@@ -30,6 +30,55 @@ interface FlowRow {
  */
 const FLOW_FETCH_BATCH = 50;
 
+// ── Pagination cursor helpers (SVC-BUG-215) ──────────────────────────────────
+//
+// The previous cursor was a raw `${orgId}|${flowId}|${vertexId}` string,
+// split back apart with `.split('|')` and never shape-checked: a cursor
+// without a pipe left `afterFlow` undefined (binding `undefined` into a
+// TypeORM param → 500), a non-UUID first segment reached Postgres as a raw
+// uuid comparison (22P02 → 500), and — since vertexId comes from
+// user-authored graph JSON — a vertexId containing '|' split the cursor into
+// more than 3 parts, corrupting `skipVertexUpTo` and silently
+// dropping/duplicating rows across pages. The sibling lists
+// (platformRuns.service.ts, platformFlows.service.ts) already use a
+// base64url-JSON cursor with a type guard and silent-ignore on malformed;
+// this adopts the same codec.
+interface PlatformDriftCursor {
+  o: string;
+  f: string;
+  v: string;
+}
+
+function isPlatformDriftCursor(v: unknown): v is PlatformDriftCursor {
+  return typeof v === 'object' && v !== null && typeof (v as Record<string, unknown>).o === 'string' && typeof (v as Record<string, unknown>).f === 'string' && typeof (v as Record<string, unknown>).v === 'string';
+}
+
+function encodeDriftCursor(organizationId: string, flowId: string, vertexId: string): string {
+  return Buffer.from(JSON.stringify({ o: organizationId, f: flowId, v: vertexId })).toString('base64url');
+}
+
+function decodeDriftCursor(cursor: string): PlatformDriftCursor | null {
+  try {
+    const obj: unknown = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+    return isPlatformDriftCursor(obj) ? obj : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Compare two (organizationId, flowId, vertexId) keyset tuples field-by-field
+ * (never as a joined string — a joined-string compare is what let an
+ * embedded '|' corrupt page boundaries in the pre-fix implementation).
+ */
+function compareDriftCursorTuple(a: PlatformDriftCursor, b: PlatformDriftCursor): number {
+  const byOrg = a.o.localeCompare(b.o);
+  if (byOrg !== 0) return byOrg;
+  const byFlow = a.f.localeCompare(b.f);
+  if (byFlow !== 0) return byFlow;
+  return a.v.localeCompare(b.v);
+}
+
 @Injectable()
 export class PlatformDriftService {
   constructor(
@@ -39,15 +88,17 @@ export class PlatformDriftService {
 
   async listDrift(input: ListDriftInput): Promise<PlatformDriftListDTO> {
     const minBehind = input.minVersionsBehind ?? 1;
-    const cursorParts = input.cursor ? input.cursor.split('|') : null;
+    const decodedCursor = input.cursor ? decodeDriftCursor(input.cursor) : null;
 
     // Keyset start: when resuming, begin AT the cursor's flow (inclusive) so we
     // can finish any vertices of that flow not yet emitted, then skip the
-    // already-seen vertices via the in-flow skip below.
-    let afterOrg = cursorParts ? cursorParts[0] : null;
-    let afterFlow = cursorParts ? cursorParts[1] : null;
-    const skipVertexUpTo = cursorParts ? cursorParts[2] : null;
-    let skipping = !!cursorParts;
+    // already-seen vertices via the in-flow skip below. A malformed cursor
+    // decodes to null and is silently ignored (starts from the beginning),
+    // matching the sibling lists' convention.
+    let afterOrg = decodedCursor ? decodedCursor.o : null;
+    let afterFlow = decodedCursor ? decodedCursor.f : null;
+    const skipVertexUpTo = decodedCursor ? decodedCursor.v : null;
+    let skipping = !!decodedCursor;
 
     const items: PlatformDriftRowDTO[] = [];
     let hasMore = false;
@@ -55,7 +106,7 @@ export class PlatformDriftService {
     // On the first resumed batch, include the cursor's boundary flow (GTE) so we
     // can drain its remaining vertices; on every later batch, advance past the
     // last flow seen (GT). `inclusiveBoundary` flips after the first batch.
-    let inclusiveBoundary = !!cursorParts;
+    let inclusiveBoundary = !!decodedCursor;
 
     // Pull flows in bounded keyset batches; stop as soon as the page is full.
     // The previous implementation loaded ALL flows (no LIMIT) and computed drift
@@ -120,10 +171,12 @@ export class PlatformDriftService {
 
           // Skip vertices already emitted on a prior page. Only applies inside
           // the cursor's boundary flow; once we pass it, skipping is done.
+          // Compared as a tuple (never a joined string — see SVC-BUG-215) so a
+          // vertexId containing '|' can never corrupt the comparison.
           if (skipping) {
-            const rowKey = `${fr.organizationId}|${fr.flowId}|${d.vertexId}`;
-            const cursorKey = `${afterOrg}|${afterFlow}|${skipVertexUpTo}`;
-            if (rowKey.localeCompare(cursorKey) <= 0) continue;
+            const rowKey: PlatformDriftCursor = { o: fr.organizationId, f: fr.flowId, v: d.vertexId };
+            const cursorKey: PlatformDriftCursor = { o: afterOrg ?? '', f: afterFlow ?? '', v: skipVertexUpTo ?? '' };
+            if (compareDriftCursorTuple(rowKey, cursorKey) <= 0) continue;
             skipping = false;
           }
 
@@ -161,7 +214,7 @@ export class PlatformDriftService {
       if (flowRows.length < FLOW_FETCH_BATCH) break;
     }
 
-    const nextCursor = hasMore && items.length > 0 ? `${items[items.length - 1].organizationId}|${items[items.length - 1].flowId}|${items[items.length - 1].vertexId}` : null;
+    const nextCursor = hasMore && items.length > 0 ? encodeDriftCursor(items[items.length - 1].organizationId, items[items.length - 1].flowId, items[items.length - 1].vertexId) : null;
 
     return { items, nextCursor };
   }
