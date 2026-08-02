@@ -2,6 +2,7 @@ import { Permission, Role, RolePermission } from '@kineticflux/shared-dto';
 import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { RbacSeedService } from './rbacSeed.service.js';
+import { PLATFORM_EXCLUDED_PERMISSIONS } from '../services/platformExcludedPermissions.js';
 
 function buildRepoMock<T extends object>(initialRows: T[] = []): Repository<T> & { rows: T[] } {
   const rows = [...initialRows];
@@ -125,6 +126,23 @@ describe('vault permission grants', () => {
     const { rpRows } = await seedAndGetGrants();
     expect(hasGrant(rpRows, RoleENUM.SUPER_ADMIN, PermissionENUM.MANAGE_ORG_VAULT)).toBe(false);
     expect(hasGrant(rpRows, RoleENUM.SUPER_ADMIN, PermissionENUM.VIEW_ORG_VAULT_STATUS)).toBe(false);
+  });
+});
+
+// Same-shape pin as permission-evaluator.spec.ts's FU-3 test (svc d9458f3a), applied to the
+// SEED side. GRANT_MATRIX[SUPER_ADMIN] in rbacSeed.service.ts currently computes its grant
+// list directly from PLATFORM_EXCLUDED_PERMISSIONS
+// (`Object.values(PermissionENUM).filter((p) => !PLATFORM_EXCLUDED_PERMISSIONS.has(p))`), but
+// nothing pinned that relationship on the seed side — re-inlining a literal array here (e.g.
+// dropping/adding a vault permission) would silently reopen the ST-RBAC-5 super-admin
+// vault-isolation bypass at the seed layer with every existing test still green.
+// Asserts SET-EQUALITY behaviorally over the whole PermissionENUM domain: the seeded
+// SUPER_ADMIN role_permission row for a permission exists iff that permission is NOT in
+// PLATFORM_EXCLUDED_PERMISSIONS. Covers both drift directions (under- and over-exclusion).
+describe('SUPER_ADMIN grant table stays in sync with PLATFORM_EXCLUDED_PERMISSIONS (seed-side pin)', () => {
+  it.each(Object.values(PermissionENUM))('SUPER_ADMIN grant for %s matches PLATFORM_EXCLUDED_PERMISSIONS membership', async (perm) => {
+    const { rpRows } = await seedAndGetGrants();
+    expect(hasGrant(rpRows, RoleENUM.SUPER_ADMIN, perm)).toBe(!PLATFORM_EXCLUDED_PERMISSIONS.has(perm));
   });
 });
 
