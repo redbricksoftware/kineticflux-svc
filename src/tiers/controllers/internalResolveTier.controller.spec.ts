@@ -2,6 +2,25 @@ import { NotFoundException } from '@nestjs/common';
 import { TierKeyENUM } from '@kineticflux/shared-dto/enums/tierKey.enum';
 import { InternalResolveTierController } from './internalResolveTier.controller.js';
 import { TierCapabilityMissError } from '../errors/tierResolution.errors.js';
+import { InternalRunnerGuard } from '../../artifacts/guards/internal-runner.guard.js';
+import { assertControllerGuardMetadata } from '../../../test-support/assertControllerGuardMetadata.js';
+
+describe('InternalResolveTierController — authz wiring (SVC-TEST-103)', () => {
+  // This is the ONE controller that mints plaintext platform LLM credentials.
+  // It is @Public() (exempt from the global AccessTokenGuard/PermissionsRESTGuard
+  // pair) BECAUSE its own InternalRunnerGuard (SVC_INTERNAL_TOKEN bearer + v2
+  // HMAC) is the entire auth story. If @UseGuards(InternalRunnerGuard) were
+  // ever dropped while @Public() remained, the route would be fully
+  // UNAUTHENTICATED — Public() exempts BOTH global APP_GUARDs, and nothing
+  // else stands in front of this handler. Pin both halves of that contract.
+  it('carries InternalRunnerGuard AND @Public() together (dropping either half is a live authn hole)', () => {
+    assertControllerGuardMetadata({
+      controllerClass: InternalResolveTierController,
+      expectedGuards: [InternalRunnerGuard],
+      expectPublic: true,
+    });
+  });
+});
 
 describe('InternalResolveTierController', () => {
   const flowRunRead = { findOne: jest.fn() };
