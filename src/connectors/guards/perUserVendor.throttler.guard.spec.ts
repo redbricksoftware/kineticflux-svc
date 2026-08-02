@@ -1,6 +1,6 @@
 import { Reflector } from '@nestjs/core';
-import type { ThrottlerModuleOptions, ThrottlerStorage } from '@nestjs/throttler';
-import { PerUserVendorThrottlerGuard, MAX_VENDOR_TRACKER_LEN } from './perUserVendor.throttler.guard.js';
+import type { ThrottlerModuleOptions, ThrottlerOptions, ThrottlerStorage } from '@nestjs/throttler';
+import { CRED_TEST_DEFAULT_LIMIT, CRED_TEST_DEFAULT_TTL_MS, CRED_TEST_THROTTLER_NAME, PerUserVendorThrottlerGuard, MAX_VENDOR_TRACKER_LEN } from './perUserVendor.throttler.guard.js';
 
 /** The protected `getTracker` surface this unit test drives directly. */
 interface GuardInternals {
@@ -10,6 +10,13 @@ interface GuardInternals {
 /** Reaches the protected `getTracker` via one typed boundary cast. */
 function trackerOf(guard: PerUserVendorThrottlerGuard, req: Record<string, unknown>): Promise<string> {
   return (guard as unknown as GuardInternals).getTracker(req);
+}
+
+/** The protected `throttlers`/`commonOptions` surface + lifecycle hook SVC-BUG-320's fix drives. */
+interface GuardModuleInitInternals {
+  onModuleInit(): Promise<void>;
+  throttlers: ThrottlerOptions[];
+  commonOptions: { skipIf?: (ctx: unknown) => boolean };
 }
 
 describe('PerUserVendorThrottlerGuard', () => {
@@ -72,5 +79,39 @@ describe('PerUserVendorThrottlerGuard', () => {
     const req = { user: { sub: 'user-A' }, body: { vendor: 'v'.repeat(10_000) }, params: {} };
     const tracker = await trackerOf(guard, req);
     expect(tracker.length).toBeLessThanOrEqual('cred-test:sub:user-A:'.length + MAX_VENDOR_TRACKER_LEN);
+  });
+
+  // SVC-BUG-320 -------------------------------------------------------------
+
+  describe('onModuleInit — dedicated throttlers list, independent of the app-wide config', () => {
+    it('replaces this.throttlers with a single cred-test-named entry, ignoring whatever the injected app-wide config declares', async () => {
+      // Models the REAL app-wide config (app.module.ts): a single unnamed
+      // ('default') entry at 300/min. If this guard's `this.throttlers` ever
+      // fell back to reading straight from the injected options (rather than
+      // overriding them), it would end up sharing 'default' with the global
+      // guard again — exactly the regression this test guards against.
+      const skipIfFn = () => true;
+      const options = { throttlers: [{ ttl: 60_000, limit: 300 }], skipIf: skipIfFn } as unknown as ThrottlerModuleOptions;
+      const storage = {} as unknown as ThrottlerStorage;
+      const g = new PerUserVendorThrottlerGuard(options, storage, new Reflector());
+      const internals = g as unknown as GuardModuleInitInternals;
+
+      await internals.onModuleInit();
+
+      expect(internals.throttlers).toEqual([{ name: CRED_TEST_THROTTLER_NAME, ttl: CRED_TEST_DEFAULT_TTL_MS, limit: CRED_TEST_DEFAULT_LIMIT }]);
+      expect(internals.throttlers.some((t) => t.name === 'default')).toBe(false);
+    });
+
+    it('still runs super.onModuleInit() first — the app-wide skipIf (NODE_ENV=test bypass) survives into commonOptions', async () => {
+      const skipIfFn = () => true;
+      const options = { throttlers: [{ ttl: 60_000, limit: 300 }], skipIf: skipIfFn } as unknown as ThrottlerModuleOptions;
+      const storage = {} as unknown as ThrottlerStorage;
+      const g = new PerUserVendorThrottlerGuard(options, storage, new Reflector());
+      const internals = g as unknown as GuardModuleInitInternals;
+
+      await internals.onModuleInit();
+
+      expect(internals.commonOptions.skipIf).toBe(skipIfFn);
+    });
   });
 });

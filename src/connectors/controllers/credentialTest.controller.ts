@@ -1,5 +1,5 @@
 import { Body, Controller, HttpCode, HttpStatus, Logger, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
-import { Throttle } from '@nestjs/throttler';
+import { SkipThrottle, Throttle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiBadRequestResponse, ApiForbiddenResponse, ApiMethodNotAllowedResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { CredentialTestRequestDTO, CredentialTestResponseDTO, PermissionENUM } from '@kineticflux/shared-dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
@@ -7,7 +7,7 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js
 import { RequirePermissions } from '../../auth/decorators/permissions.decorator.js';
 import { ConnectorRegistryService } from '../services/connectorRegistry.service.js';
 import { CredentialSsrfGuardService } from '../services/credentialSsrfGuard.service.js';
-import { PerUserVendorThrottlerGuard } from '../guards/perUserVendor.throttler.guard.js';
+import { CRED_TEST_DEFAULT_LIMIT, CRED_TEST_DEFAULT_TTL_MS, CRED_TEST_THROTTLER_NAME, PerUserVendorThrottlerGuard } from '../guards/perUserVendor.throttler.guard.js';
 
 // Per-(user, vendor) throttle for the credential-test probe. Caps the
 // brute-force surface against vendor token endpoints (an attacker who has
@@ -17,7 +17,13 @@ import { PerUserVendorThrottlerGuard } from '../guards/perUserVendor.throttler.g
 // tracker is keyed by PerUserVendorThrottlerGuard.getTracker so co-tenants
 // behind a shared egress IP can't grief each other and so different vendors
 // don't share a budget (one stripe brute-force shouldn't lock out adp).
-const CREDENTIAL_TEST_THROTTLE = { default: { ttl: 60_000, limit: 5 } } as const;
+//
+// SVC-BUG-320: keyed by CRED_TEST_THROTTLER_NAME ('cred-test'), NOT 'default'.
+// PerUserVendorThrottlerGuard owns that name exclusively (see its
+// `onModuleInit` doc) — the app-wide, IP-keyed, pre-auth global ThrottlerGuard
+// never processes it, so this override can never leak into that guard's
+// enforcement the way overriding 'default' used to.
+const CREDENTIAL_TEST_THROTTLE = { [CRED_TEST_THROTTLER_NAME]: { ttl: CRED_TEST_DEFAULT_TTL_MS, limit: CRED_TEST_DEFAULT_LIMIT } } as const;
 
 @ApiTags('Connectors — Credential Test')
 @ApiBearerAuth()
@@ -38,6 +44,14 @@ export class CredentialTestController {
   @RequirePermissions(PermissionENUM.CONNECTOR_MANAGE)
   @UseGuards(PerUserVendorThrottlerGuard)
   @Throttle(CREDENTIAL_TEST_THROTTLE)
+  // SVC-BUG-320: skip the global, IP-keyed, pre-auth 'default' ThrottlerGuard
+  // for this route — PerUserVendorThrottlerGuard's 'cred-test'-named budget
+  // (above) is the sole rate limit here, by design. Without this, the global
+  // guard's generic 300/min-per-IP budget still applies (harmless — it's
+  // wide open and shared with every other route), but the point of this
+  // guard is that the CO-TENANT-SAFE per-(user,vendor) limit fully replaces
+  // IP-based limiting on this specific route rather than layering under it.
+  @SkipThrottle()
   @ApiOperation({
     summary: 'Test connector credentials without persisting',
     description:
