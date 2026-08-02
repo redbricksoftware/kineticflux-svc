@@ -40,6 +40,20 @@ export class ConsentEvaluationService {
   private cachedNotices: ConsentNotice[] | null = null;
   private cachedNoticesAt = 0;
 
+  // SVC-PERF-003: per-request cache of getCallerOrgRole(), keyed by an opaque
+  // "request scope" object (ConsentGuard passes the raw HTTP request). A
+  // single request can trigger up to two evaluation calls (assertAppWideConsent
+  // + assertFeatureConsent via @RequiresConsent) that each need the caller's
+  // org role — without this, that's an uncached membershipReadRepo.findOne
+  // PER call. A WeakMap means every entry's lifetime is tied to its
+  // request-scope object: no TTL, no manual invalidation, and no cross-request
+  // leakage (a second request's object is a different key, and the first
+  // entry is GC'd once the request object itself is). Callers with no
+  // request-scope object (computePending's controller call, acknowledge())
+  // fall through to the uncached lookup — correctness is identical either
+  // way, they just don't get the reuse.
+  private readonly callerRoleCache = new WeakMap<object, Map<string, Promise<RoleENUM | null>>>();
+
   constructor(
     @InjectRepository(ConsentNotice) private readonly noticeRepo: Repository<ConsentNotice>,
     @InjectRepository(ConsentNotice, 'read') private readonly noticeReadRepo: Repository<ConsentNotice>,
@@ -72,6 +86,23 @@ export class ConsentEvaluationService {
     return membership?.role?.roleENUM ?? null;
   }
 
+  /** getCallerOrgRole(), reused across calls that share the same requestScope object (see callerRoleCache). */
+  private getCallerOrgRoleCached(userId: string, organizationId: string, requestScope?: object): Promise<RoleENUM | null> {
+    if (!requestScope) return this.getCallerOrgRole(userId, organizationId);
+    let perRequest = this.callerRoleCache.get(requestScope);
+    if (!perRequest) {
+      perRequest = new Map();
+      this.callerRoleCache.set(requestScope, perRequest);
+    }
+    const cacheKey = `${userId}:${organizationId}`;
+    let pending = perRequest.get(cacheKey);
+    if (!pending) {
+      pending = this.getCallerOrgRole(userId, organizationId);
+      perRequest.set(cacheKey, pending);
+    }
+    return pending;
+  }
+
   /** True when a valid ack exists for (notice-current-version, org [, user]), honoring EVERY_TIME TTL. */
   async isSatisfied(notice: ConsentNotice, organizationId: string, userId: string, callerRole: RoleENUM | null): Promise<boolean> {
     // Satisfaction is role-agnostic — an ORG ack (userId: null) clears the
@@ -99,13 +130,18 @@ export class ConsentEvaluationService {
     return evaluated.filter(({ notice, satisfied }) => !satisfied || notice.frequency === ConsentFrequencyENUM.EVERY_TIME).map(({ notice, callerRole, satisfied }) => this.toDTO(notice, callerRole, satisfied));
   }
 
-  /** Throws ConsentRequiredException listing the blocking notices; no-op when clear. */
-  async assertFeatureConsent(featureKey: ConsentFeatureKeyENUM, organizationId: string, userId: string): Promise<void> {
-    await this.assertClear(organizationId, userId, (notice) => notice.gateType === ConsentGateTypeENUM.FEATURE && notice.featureKey === featureKey);
+  /**
+   * Throws ConsentRequiredException listing the blocking notices; no-op when clear.
+   * `requestScope` (optional) lets ConsentGuard share one getCallerOrgRole
+   * lookup across this call and a sibling assertAppWideConsent/assertFeatureConsent
+   * call within the same request (SVC-PERF-003) — see callerRoleCache.
+   */
+  async assertFeatureConsent(featureKey: ConsentFeatureKeyENUM, organizationId: string, userId: string, requestScope?: object): Promise<void> {
+    await this.assertClear(organizationId, userId, (notice) => notice.gateType === ConsentGateTypeENUM.FEATURE && notice.featureKey === featureKey, requestScope);
   }
 
-  async assertAppWideConsent(organizationId: string, userId: string): Promise<void> {
-    await this.assertClear(organizationId, userId, (notice) => notice.gateType === ConsentGateTypeENUM.APP_WIDE);
+  async assertAppWideConsent(organizationId: string, userId: string, requestScope?: object): Promise<void> {
+    await this.assertClear(organizationId, userId, (notice) => notice.gateType === ConsentGateTypeENUM.APP_WIDE, requestScope);
   }
 
   async acknowledge(organizationId: string, userId: string, noticeId: string, dto: AcknowledgeConsentDTO): Promise<void> {
@@ -198,10 +234,21 @@ export class ConsentEvaluationService {
     };
   }
 
-  /** Active notices matching `predicate` that target this caller, each evaluated for current satisfaction. */
-  private async evaluateTargeted(organizationId: string, userId: string, predicate: (notice: ConsentNotice) => boolean = () => true): Promise<EvaluatedNotice[]> {
-    const [notices, callerRole] = await Promise.all([this.getActiveNotices(), this.getCallerOrgRole(userId, organizationId)]);
-    const targeted = notices.filter((notice) => predicate(notice) && this.isTargeted(notice, callerRole));
+  /**
+   * Active notices matching `predicate` that target this caller, each evaluated for current satisfaction.
+   *
+   * SVC-PERF-003: filters the (10s-cached) notice list against `predicate`
+   * BEFORE fetching the caller's org role — when no notice survives the
+   * predicate, getCallerOrgRole is never called, so a request with no
+   * pending notices costs zero DB queries here (matching ConsentGuard's
+   * docstring, which the unconditional role lookup used to contradict).
+   */
+  private async evaluateTargeted(organizationId: string, userId: string, predicate: (notice: ConsentNotice) => boolean = () => true, requestScope?: object): Promise<EvaluatedNotice[]> {
+    const notices = await this.getActiveNotices();
+    const candidates = notices.filter(predicate);
+    if (candidates.length === 0) return [];
+    const callerRole = await this.getCallerOrgRoleCached(userId, organizationId, requestScope);
+    const targeted = candidates.filter((notice) => this.isTargeted(notice, callerRole));
     const evaluated: EvaluatedNotice[] = [];
     for (const notice of targeted) {
       const satisfied = await this.isSatisfied(notice, organizationId, userId, callerRole);
@@ -210,8 +257,8 @@ export class ConsentEvaluationService {
     return evaluated;
   }
 
-  private async assertClear(organizationId: string, userId: string, predicate: (notice: ConsentNotice) => boolean): Promise<void> {
-    const evaluated = await this.evaluateTargeted(organizationId, userId, predicate);
+  private async assertClear(organizationId: string, userId: string, predicate: (notice: ConsentNotice) => boolean, requestScope?: object): Promise<void> {
+    const evaluated = await this.evaluateTargeted(organizationId, userId, predicate, requestScope);
     const blocking = evaluated.filter(({ satisfied }) => !satisfied).map(({ notice, callerRole, satisfied }) => this.toDTO(notice, callerRole, satisfied));
     if (blocking.length > 0) {
       throw new ConsentRequiredException(blocking);

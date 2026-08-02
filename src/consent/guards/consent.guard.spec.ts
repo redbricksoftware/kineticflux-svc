@@ -91,7 +91,7 @@ describe('ConsentGuard', () => {
     const guard = new ConsentGuard(reflector, evaluation as unknown as ConsentEvaluationService);
 
     await expect(guard.canActivate(ctx)).rejects.toBeInstanceOf(ConsentRequiredException);
-    expect(evaluation.assertAppWideConsent).toHaveBeenCalledWith('org-A', 'u1');
+    expect(evaluation.assertAppWideConsent).toHaveBeenCalledWith('org-A', 'u1', expect.any(Object));
     try {
       await guard.canActivate(ctx);
       throw new Error('expected canActivate to throw');
@@ -109,7 +109,7 @@ describe('ConsentGuard', () => {
     const guard = new ConsentGuard(reflector, evaluation as unknown as ConsentEvaluationService);
 
     await expect(guard.canActivate(ctx)).rejects.toBeInstanceOf(ConsentRequiredException);
-    expect(evaluation.assertFeatureConsent).toHaveBeenCalledWith(ConsentFeatureKeyENUM.COMMUNITY_TEMPLATES, 'org-A', 'u1');
+    expect(evaluation.assertFeatureConsent).toHaveBeenCalledWith(ConsentFeatureKeyENUM.COMMUNITY_TEMPLATES, 'org-A', 'u1', expect.any(Object));
   });
 
   it('passes when @RequiresConsent is satisfied (assertFeatureConsent no-ops)', async () => {
@@ -117,8 +117,20 @@ describe('ConsentGuard', () => {
     const guard = new ConsentGuard(reflector, evaluation as unknown as ConsentEvaluationService);
 
     await expect(guard.canActivate(ctx)).resolves.toBe(true);
-    expect(evaluation.assertAppWideConsent).toHaveBeenCalledWith('org-A', 'u1');
-    expect(evaluation.assertFeatureConsent).toHaveBeenCalledWith(ConsentFeatureKeyENUM.COMMUNITY_TEMPLATES, 'org-A', 'u1');
+    expect(evaluation.assertAppWideConsent).toHaveBeenCalledWith('org-A', 'u1', expect.any(Object));
+    expect(evaluation.assertFeatureConsent).toHaveBeenCalledWith(ConsentFeatureKeyENUM.COMMUNITY_TEMPLATES, 'org-A', 'u1', expect.any(Object));
+  });
+
+  it('SVC-PERF-003: passes the SAME request-scope object to both assertAppWideConsent and assertFeatureConsent, so ConsentEvaluationService can share one role lookup between them', async () => {
+    const { ctx, reflector } = buildScenario({ requiresConsent: ConsentFeatureKeyENUM.COMMUNITY_TEMPLATES, user: { sub: 'u1' }, params: { orgId: 'org-A' } });
+    const guard = new ConsentGuard(reflector, evaluation as unknown as ConsentEvaluationService);
+
+    await guard.canActivate(ctx);
+
+    const appWideArg = (evaluation.assertAppWideConsent.mock.calls[0] as unknown[])[2];
+    const featureArg = (evaluation.assertFeatureConsent.mock.calls[0] as unknown[])[3];
+    expect(appWideArg).toBeDefined();
+    expect(appWideArg).toBe(featureArg);
   });
 
   it('throws a dev-time misuse Error when @RequiresConsent decorates a route with no :orgId', async () => {

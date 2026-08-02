@@ -481,6 +481,65 @@ describe('ConsentEvaluationService', () => {
     });
   });
 
+  describe('SVC-PERF-003: zero-query fast path + request-scoped caller-role cache', () => {
+    it('never calls getCallerOrgRole (membershipReadRepo.findOne) when no active notice survives the predicate', async () => {
+      noticeReadRepo.find.mockResolvedValue([]);
+
+      await service.assertAppWideConsent(ORG_ID, USER_ID);
+
+      expect(membershipReadRepo.findOne).not.toHaveBeenCalled();
+    });
+
+    it('never calls getCallerOrgRole when the only active notices fail the predicate (e.g. all FEATURE, asserting APP_WIDE)', async () => {
+      const notice = makeNotice({ gateType: ConsentGateTypeENUM.FEATURE, featureKey: ConsentFeatureKeyENUM.COMMUNITY_TEMPLATES });
+      noticeReadRepo.find.mockResolvedValue([notice]);
+
+      await service.assertAppWideConsent(ORG_ID, USER_ID);
+
+      expect(membershipReadRepo.findOne).not.toHaveBeenCalled();
+    });
+
+    it('reuses one getCallerOrgRole lookup across assertAppWideConsent + assertFeatureConsent when they share a requestScope object', async () => {
+      const appWideNotice = makeNotice({ noticeId: 'app-wide-notice-id', gateType: ConsentGateTypeENUM.APP_WIDE, featureKey: null, targetRoles: [] });
+      const featureNotice = makeNotice({ gateType: ConsentGateTypeENUM.FEATURE, featureKey: ConsentFeatureKeyENUM.COMMUNITY_TEMPLATES, targetRoles: [] });
+      noticeReadRepo.find.mockResolvedValue([appWideNotice, featureNotice]);
+      membershipReadRepo.findOne.mockResolvedValue(makeMembership(RoleENUM.MEMBER));
+      ackReadRepo.findOne.mockResolvedValue({ ackId: 'a1' }); // satisfied — no throw
+
+      const requestScope = {};
+      await service.assertAppWideConsent(ORG_ID, USER_ID, requestScope);
+      await service.assertFeatureConsent(ConsentFeatureKeyENUM.COMMUNITY_TEMPLATES, ORG_ID, USER_ID, requestScope);
+
+      expect(membershipReadRepo.findOne).toHaveBeenCalledTimes(1);
+    });
+
+    it('does NOT share the caller-role cache across two different requestScope objects (no cross-request leakage)', async () => {
+      const notice = makeNotice({ gateType: ConsentGateTypeENUM.APP_WIDE, featureKey: null, targetRoles: [] });
+      noticeReadRepo.find.mockResolvedValue([notice]);
+      membershipReadRepo.findOne.mockResolvedValue(makeMembership(RoleENUM.MEMBER));
+      ackReadRepo.findOne.mockResolvedValue({ ackId: 'a1' });
+
+      // Two distinct "requests" — each gets its own opaque scope object, the
+      // same way ConsentGuard passes a fresh HTTP request object per call.
+      await service.assertAppWideConsent(ORG_ID, USER_ID, {});
+      await service.assertAppWideConsent(ORG_ID, USER_ID, {});
+
+      expect(membershipReadRepo.findOne).toHaveBeenCalledTimes(2);
+    });
+
+    it('falls back to an uncached lookup on every call when no requestScope is passed (e.g. computePending)', async () => {
+      const notice = makeNotice({ gateType: ConsentGateTypeENUM.APP_WIDE, featureKey: null, targetRoles: [] });
+      noticeReadRepo.find.mockResolvedValue([notice]);
+      membershipReadRepo.findOne.mockResolvedValue(makeMembership(RoleENUM.MEMBER));
+      ackReadRepo.findOne.mockResolvedValue({ ackId: 'a1' });
+
+      await service.assertAppWideConsent(ORG_ID, USER_ID);
+      await service.assertAppWideConsent(ORG_ID, USER_ID);
+
+      expect(membershipReadRepo.findOne).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe('acknowledge()', () => {
     function makeDto(overrides: Partial<AcknowledgeConsentDTO> = {}): AcknowledgeConsentDTO {
       return { noticeVersion: 1, ...overrides };

@@ -15,9 +15,13 @@ interface RequestUser {
  * metadata lookups, org id from the path) but runs independently of
  * permission checks — a route can be permission-allowed and consent-blocked.
  *
- * Fast path: ConsentEvaluationService caches the ACTIVE-notice list for 10s
- * and both assert methods short-circuit on it, so a request with no pending
- * notices costs zero DB queries here.
+ * Fast path (SVC-PERF-003): ConsentEvaluationService caches the ACTIVE-notice
+ * list for 10s and filters it against each assert's predicate BEFORE ever
+ * looking up the caller's org role, so a request with no pending notices
+ * costs zero DB queries here. When a route needs BOTH assertAppWideConsent
+ * and assertFeatureConsent, the raw `request` object is passed through as a
+ * request-scoped cache key so the (at most one) role lookup is shared
+ * between the two calls instead of running twice.
  */
 @Injectable()
 export class ConsentGuard implements CanActivate {
@@ -42,7 +46,7 @@ export class ConsentGuard implements CanActivate {
 
     const orgId = request.params?.orgId ?? null;
     if (orgId) {
-      await this.evaluation.assertAppWideConsent(orgId, user.sub);
+      await this.evaluation.assertAppWideConsent(orgId, user.sub, request);
     }
 
     const featureKey = this.reflector.getAllAndOverride<Parameters<ConsentEvaluationService['assertFeatureConsent']>[0] | undefined>(REQUIRES_CONSENT_KEY, [ctx.getHandler(), ctx.getClass()]);
@@ -53,7 +57,7 @@ export class ConsentGuard implements CanActivate {
         // tests/CI rather than silently 200-ing in prod.
         throw new Error('@RequiresConsent used on a route without :orgId');
       }
-      await this.evaluation.assertFeatureConsent(featureKey, orgId, user.sub);
+      await this.evaluation.assertFeatureConsent(featureKey, orgId, user.sub, request);
     }
 
     return true;
