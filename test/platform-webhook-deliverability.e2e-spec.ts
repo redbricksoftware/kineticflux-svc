@@ -93,7 +93,10 @@ describe('GET /platform/webhook-deliverability (e2e)', () => {
         result: WebhookDeliveryResultENUM.NOT_FOUND,
         status: 404,
         receivedAt: hAgo(3),
-        userAgent: 'Slack-Webhook/1.0',
+        // SVC-BUG-231: the real Slack Events API delivery UA. The old fixture
+        // used a fabricated 'Slack-Webhook/1.0' that only ever matched the
+        // (equally fabricated) 'slack-' prefix in VENDOR_MAP.
+        userAgent: 'Slackbot 1.0 (+https://api.slack.com/robots)',
         direction: WebhookDirectionENUM.INBOUND,
       },
       // 25h ago — excluded by 24h window

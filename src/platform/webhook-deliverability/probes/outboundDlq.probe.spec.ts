@@ -27,6 +27,7 @@ describe('OutboundDlqProbe', () => {
         result: 'ERROR',
         errorMessage: 'boom',
         receivedAt: new Date('2026-05-24T10:00:00Z'),
+        attemptCount: '1',
       },
     ]);
     const probe = new OutboundDlqProbe(asRepo(repo));
@@ -59,6 +60,7 @@ describe('OutboundDlqProbe', () => {
         result: 'ERROR',
         errorMessage: null,
         receivedAt: new Date('2026-05-24T11:00:00Z'),
+        attemptCount: '1',
       },
     ]);
     const probe = new OutboundDlqProbe(asRepo(repo));
@@ -68,14 +70,97 @@ describe('OutboundDlqProbe', () => {
     expect(result[0].flowRunId).toBeNull();
   });
 
-  it('sends the right SQL with 7d filter, ACCEPTED exclusion, ORDER + LIMIT 50', async () => {
-    const repo = makeRepo([]);
-    await new OutboundDlqProbe(asRepo(repo)).probe();
-    const sql = repo.query.mock.calls[0][0];
-    expect(sql).toMatch(/d\.direction\s*=\s*'outbound'/);
-    expect(sql).toMatch(/d\.result\s*<>\s*'ACCEPTED'/);
-    expect(sql).toMatch(/interval\s*'7 days'/);
-    expect(sql).toMatch(/ORDER BY d\."receivedAt" DESC/);
-    expect(sql).toMatch(/LIMIT 50/);
+  describe('SVC-BUG-230 — per-delivery rollup', () => {
+    function row(overrides: RawRow = {}): RawRow {
+      return {
+        webhookDeliveryId: 'd1',
+        organizationId: 'o1',
+        organizationName: 'Acme',
+        flowId: 'f1',
+        flowName: 'My flow',
+        flowRunId: 'r1',
+        status: 503,
+        result: 'ERROR',
+        errorMessage: '503 Service Unavailable',
+        receivedAt: new Date('2026-05-24T10:00:00Z'),
+        attemptCount: '1',
+        ...overrides,
+      };
+    }
+
+    it('annotates a multi-attempt dead letter with the attempts it burned', async () => {
+      // `pg` hands COUNT(*) back as a bigint STRING — the probe must not compare
+      // it numerically without parsing (a '4' > 1 string compare is a coin flip).
+      const probe = new OutboundDlqProbe(asRepo(makeRepo([row({ attemptCount: '4' })])));
+      const [result] = await probe.probe();
+      expect(result.errorMessage).toBe('(4 failed attempts) 503 Service Unavailable');
+    });
+
+    it('leaves a single-attempt row byte-identical to the underlying message', async () => {
+      const probe = new OutboundDlqProbe(asRepo(makeRepo([row({ attemptCount: '1' })])));
+      const [result] = await probe.probe();
+      expect(result.errorMessage).toBe('503 Service Unavailable');
+    });
+
+    it('handles a null errorMessage on a multi-attempt delivery without emitting "null"', async () => {
+      const probe = new OutboundDlqProbe(asRepo(makeRepo([row({ attemptCount: '3', errorMessage: null })])));
+      const [result] = await probe.probe();
+      expect(result.errorMessage).toBe('(3 failed attempts)');
+    });
+
+    it('tolerates a numeric attemptCount and a missing one', async () => {
+      const probe = new OutboundDlqProbe(asRepo(makeRepo([row({ attemptCount: 2 }), row({ webhookDeliveryId: 'd2', attemptCount: undefined })])));
+      const results = await probe.probe();
+      expect(results[0].errorMessage).toBe('(2 failed attempts) 503 Service Unavailable');
+      expect(results[1].errorMessage).toBe('503 Service Unavailable');
+    });
+  });
+
+  describe('SVC-BUG-230 — SQL contract', () => {
+    // The rollup lives in SQL (the LIMIT 50 must apply AFTER collapsing, so it
+    // cannot move into TypeScript). These assert the clauses that carry the
+    // semantics; execution against a real Postgres is the e2e tier's job
+    // (`npm run test:e2e:webhook-deliverability`).
+    let sql: string;
+
+    beforeAll(async () => {
+      const repo = makeRepo([]);
+      await new OutboundDlqProbe(asRepo(repo)).probe();
+      sql = repo.query.mock.calls[0][0];
+    });
+
+    it('still scopes to outbound, non-ACCEPTED, 7 days, newest first, capped at 50', () => {
+      expect(sql).toMatch(/d\.direction\s*=\s*'outbound'/);
+      expect(sql).toMatch(/result\s*<>\s*'ACCEPTED'/);
+      expect(sql).toMatch(/interval\s*'7 days'/);
+      expect(sql).toMatch(/ORDER BY d\."receivedAt" DESC/);
+      expect(sql).toMatch(/LIMIT 50/);
+    });
+
+    it('correlates attempts of one delivery by flowRunId, falling back to the row id', () => {
+      // Without the COALESCE fallback every NULL-flowRunId row would share one
+      // partition and a single unrelated success could suppress all of them.
+      expect(sql).toMatch(/COALESCE\(d\."flowRunId"::text, d\."webhookDeliveryId"::text\)\s+AS\s+"deliveryKey"/);
+    });
+
+    it('drops attempts that were followed by a later ACCEPTED for the same delivery', () => {
+      expect(sql).toMatch(/MAX\(CASE WHEN d\.result = 'ACCEPTED' THEN d\."receivedAt" END\)/);
+      expect(sql).toMatch(/"lastAcceptedAt" IS NULL OR "lastAcceptedAt" < "receivedAt"/);
+    });
+
+    it('collapses each delivery to its most recent attempt and counts the attempts', () => {
+      expect(sql).toMatch(/ROW_NUMBER\(\)\s+OVER \(PARTITION BY o\."deliveryKey" ORDER BY o\."receivedAt" DESC\)/);
+      expect(sql).toMatch(/COUNT\(\*\)\s+OVER \(PARTITION BY o\."deliveryKey"\)/);
+      expect(sql).toMatch(/WHERE d\.rn = 1/);
+    });
+
+    it('does not fold ACCEPTED rows out before the correlation is computed', () => {
+      // Negative control on the query shape: the success rows must survive into
+      // the window pass, otherwise `lastAcceptedAt` is always NULL and the
+      // retried-then-delivered case is "fixed" vacuously.
+      const attemptsCte = /WITH attempts AS \(([\s\S]*?)\n\s*\),/.exec(sql)?.[1] ?? '';
+      expect(attemptsCte).not.toMatch(/<>\s*'ACCEPTED'/);
+      expect(attemptsCte).toMatch(/d\.direction\s*=\s*'outbound'/);
+    });
   });
 });
