@@ -5,6 +5,18 @@ import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
 import { PlatformSearchController } from './platformSearch.controller.js';
 import { PlatformSearchService } from '../services/platformSearch.service.js';
 import { PlatformAuditLogService } from '../services/platformAuditLog.service.js';
+import { PermissionENUM } from '@kineticflux/shared-dto';
+import { assertControllerGuardMetadata } from '../../../test-support/assertControllerGuardMetadata.js';
+
+describe('PlatformSearchController — authz wiring (SVC-TEST-117)', () => {
+  it('carries the platform guard trio and requires PLATFORM_ADMIN (class-level)', () => {
+    assertControllerGuardMetadata({
+      controllerClass: PlatformSearchController,
+      expectedGuards: [AccessTokenGuard, PermissionsRESTGuard, PlatformAdminGuard],
+      classPermissions: [PermissionENUM.PLATFORM_ADMIN],
+    });
+  });
+});
 
 describe('PlatformSearchController', () => {
   let ctrl: PlatformSearchController;

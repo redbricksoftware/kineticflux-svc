@@ -6,6 +6,20 @@ import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
 import { PlatformLookupController } from './platformLookup.controller.js';
 import { PlatformLookupService } from '../services/platformLookup.service.js';
 import { PlatformAuditLogService } from '../services/platformAuditLog.service.js';
+import { PermissionENUM } from '@kineticflux/shared-dto';
+import { assertControllerGuardMetadata } from '../../../test-support/assertControllerGuardMetadata.js';
+
+describe('PlatformLookupController — authz wiring (SVC-TEST-117)', () => {
+  // PLATFORM_IMPERSONATE (not PLATFORM_ADMIN) — this endpoint backs the
+  // impersonation target-picker UI, not general platform oversight.
+  it('carries the platform guard trio and requires PLATFORM_IMPERSONATE (class-level)', () => {
+    assertControllerGuardMetadata({
+      controllerClass: PlatformLookupController,
+      expectedGuards: [AccessTokenGuard, PermissionsRESTGuard, PlatformAdminGuard],
+      classPermissions: [PermissionENUM.PLATFORM_IMPERSONATE],
+    });
+  });
+});
 
 describe('PlatformLookupController', () => {
   let ctrl: PlatformLookupController;

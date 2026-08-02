@@ -7,6 +7,18 @@ import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
 import { PlatformRunsService } from '../services/platformRuns.service.js';
 import { PlatformRunDetailController } from './platformRunDetail.controller.js';
 import type { PlatformRequest } from '../helpers/platformRequest.js';
+import { PermissionENUM } from '@kineticflux/shared-dto';
+import { assertControllerGuardMetadata } from '../../../test-support/assertControllerGuardMetadata.js';
+
+describe('PlatformRunDetailController — authz wiring (SVC-TEST-117)', () => {
+  it('carries the platform guard trio and requires PLATFORM_ADMIN (class-level)', () => {
+    assertControllerGuardMetadata({
+      controllerClass: PlatformRunDetailController,
+      expectedGuards: [AccessTokenGuard, PermissionsRESTGuard, PlatformAdminGuard],
+      classPermissions: [PermissionENUM.PLATFORM_ADMIN],
+    });
+  });
+});
 
 describe('PlatformRunDetailController', () => {
   let ctrl: PlatformRunDetailController;

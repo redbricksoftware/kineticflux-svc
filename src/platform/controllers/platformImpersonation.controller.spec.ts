@@ -5,6 +5,29 @@ import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js
 import { PlatformAdminGuard } from '../guards/platformAdmin.guard.js';
 import { PlatformImpersonationController } from './platformImpersonation.controller.js';
 import { PlatformImpersonationService } from '../services/platformImpersonation.service.js';
+import { PermissionENUM } from '@kineticflux/shared-dto';
+import { assertControllerGuardMetadata } from '../../../test-support/assertControllerGuardMetadata.js';
+
+describe('PlatformImpersonationController — authz wiring (SVC-TEST-117)', () => {
+  // The per-route permission SPLIT is the point of this pin: start/end/current
+  // are gated by the lighter PLATFORM_IMPERSONATE, while history/sessionDetail
+  // (oversight of OTHER admins' sessions) require the stronger PLATFORM_ADMIN.
+  // A downgrade of either handler (e.g. history silently dropping to
+  // PLATFORM_IMPERSONATE) previously passed every unit test green.
+  it('carries the platform guard trio + the PLATFORM_IMPERSONATE/PLATFORM_ADMIN handler split', () => {
+    assertControllerGuardMetadata({
+      controllerClass: PlatformImpersonationController,
+      expectedGuards: [AccessTokenGuard, PermissionsRESTGuard, PlatformAdminGuard],
+      handlerPermissions: {
+        start: [PermissionENUM.PLATFORM_IMPERSONATE],
+        end: [PermissionENUM.PLATFORM_IMPERSONATE],
+        current: [PermissionENUM.PLATFORM_IMPERSONATE],
+        history: [PermissionENUM.PLATFORM_ADMIN],
+        sessionDetail: [PermissionENUM.PLATFORM_ADMIN],
+      },
+    });
+  });
+});
 
 describe('PlatformImpersonationController', () => {
   let ctrl: PlatformImpersonationController;

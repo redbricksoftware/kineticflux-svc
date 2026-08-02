@@ -11,6 +11,18 @@ import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.j
 import type { PlatformRequest } from '../helpers/platformRequest.js';
 import { UpdateOrgRunSettingsDTO } from '../dto/platformOrgRunSettings.dto.js';
 import { PlatformOrgRunSettingsController } from './platformOrgRunSettings.controller.js';
+import { PermissionENUM } from '@kineticflux/shared-dto';
+import { assertControllerGuardMetadata } from '../../../test-support/assertControllerGuardMetadata.js';
+
+describe('PlatformOrgRunSettingsController — authz wiring (SVC-TEST-117)', () => {
+  it('carries the platform guard trio and requires PLATFORM_ADMIN (class-level)', () => {
+    assertControllerGuardMetadata({
+      controllerClass: PlatformOrgRunSettingsController,
+      expectedGuards: [AccessTokenGuard, PermissionsRESTGuard, PlatformAdminGuard],
+      classPermissions: [PermissionENUM.PLATFORM_ADMIN],
+    });
+  });
+});
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const ACTOR = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
