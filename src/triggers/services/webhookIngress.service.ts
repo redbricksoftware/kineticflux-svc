@@ -582,7 +582,21 @@ export class WebhookIngressService {
     // Complete the reservation: the row already exists (it IS the claim), so
     // this stamps the run id + latency onto it rather than inserting a second
     // ACCEPTED row — which the partial unique index would reject anyway.
-    await this.delivery.attachRunToClaim(claim.webhookDeliveryId, runId, Date.now() - startedAt);
+    //
+    // Logged, not thrown: the run is already enqueued at this point, so 500-ing
+    // on a failed audit UPDATE would tell a truthful sender its delivery failed
+    // and provoke a retry for a run that exists. The cost of swallowing is a
+    // reservation left without a run id, which makes retries of this exact body
+    // 409 until the dedup window elapses — strictly better than reporting a
+    // successful delivery as failed.
+    try {
+      await this.delivery.attachRunToClaim(claim.webhookDeliveryId, runId, Date.now() - startedAt);
+    } catch (err) {
+      this.logger.error(`Failed to stamp run ${runId} onto webhook delivery claim ${claim.webhookDeliveryId}: ${(err as Error).message}`, {
+        triggerId: trigger.triggerId,
+        org_id: trigger.organizationId,
+      });
+    }
 
     await this.events.sendMessage('webhook.accepted', {
       triggerId: trigger.triggerId,

@@ -690,6 +690,24 @@ describe('WebhookIngressService — body-hash dedup claim (HIGH-3 / SVC-BUG-251)
     expect(claimA[0].bodyHash).toBe(claimB[0].bodyHash);
   });
 
+  it('a failed run-id stamp does not fail a delivery whose run WAS enqueued', async () => {
+    // The run exists by this point; 500-ing on the audit UPDATE would tell the
+    // sender its delivery failed and provoke a retry for a run that happened.
+    const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { delivery } = makeClaimTable();
+    delivery.attachRunToClaim.mockRejectedValueOnce(new Error('update failed'));
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(TRIGGER_ROW) },
+      enqueue: { enqueue: enqueueMock },
+      delivery,
+    });
+
+    const result = await svc.ingress(baseArgs);
+
+    expect(result.flowRunId).toBe('run-1');
+    expect(enqueueMock).toHaveBeenCalledTimes(1);
+  });
+
   it('never enqueues without holding the claim — a failing claim 500s instead', async () => {
     const enqueueMock = jest.fn();
     const { delivery } = makeClaimTable();
