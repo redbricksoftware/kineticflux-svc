@@ -12,7 +12,10 @@ describe('VendorBreakdownProbe', () => {
       makeRepo([
         { userAgent: 'Stripe/1.0', result: 'ACCEPTED', n: '6' },
         { userAgent: 'Stripe/1.0', result: 'SIGNATURE_INVALID', n: '2' },
-        { userAgent: 'Slack-Webhook/1.0', result: 'NOT_FOUND', n: '1' },
+        // SVC-BUG-231: real Slack Events API UA — the old fixture used a
+        // fabricated 'Slack-Webhook/1.0' that matched only the (also fabricated)
+        // 'slack-' map prefix.
+        { userAgent: 'Slackbot 1.0 (+https://api.slack.com/robots)', result: 'NOT_FOUND', n: '1' },
         { userAgent: 'curl/7.84', result: 'BAD_REQUEST', n: '1' },
         { userAgent: null, result: 'NOT_FOUND', n: '1' },
       ]),
