@@ -3,7 +3,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { FlowRun, FlowRunVertexResult, RunEvent, VertexResultStatusENUM } from '@kineticflux/shared-dto';
-import { FlowRunSnapshotCache, FlowRunVertexResultService, mapEventToUpsert, resolveLoopIterationPath, toDTO } from './flowRunVertexResult.service.js';
+import { FlowRunSnapshotCache, FlowRunVertexResultService, mapEventToUpsert, resolveLoopIterationPath, toDTO, vertexRowLockKey } from './flowRunVertexResult.service.js';
 import type { UsageResultInput } from './flowRunVertexResult.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
@@ -29,13 +29,21 @@ interface MockQb {
   execute: jest.Mock;
 }
 
-function makeDataSourceMock() {
+/**
+ * The transaction manager both write paths now run inside (SVC-BUG-032 added
+ * one to `upsertPayload` too). `insert`/`update` forward to the writer-repo mock
+ * with the repo arity, so the assertions in this file keep reading
+ * `writeRepo.insert/update` regardless of which surface issued the write.
+ */
+function makeDataSourceMock(repo?: ReturnType<typeof makeRepoMock>) {
   return {
     transaction: jest.fn().mockImplementation((cb: (mgr: unknown) => Promise<unknown>) =>
       cb({
         // Pre-flight SELECT FOR UPDATE returns { seqApplied: boolean };
         // default to empty array (row not found → seqAlreadyApplied = false).
-        query: jest.fn().mockResolvedValue([]),
+        query: repo ? repo.query : jest.fn().mockResolvedValue([]),
+        insert: jest.fn((_target: unknown, entity: unknown) => (repo ? repo.insert(entity) : Promise.resolve(undefined))),
+        update: jest.fn((_target: unknown, criteria: unknown, partial: unknown) => (repo ? repo.update(criteria, partial) : Promise.resolve(undefined))),
       }),
     ),
   };
@@ -372,7 +380,7 @@ describe('FlowRunVertexResultService', () => {
       setSnapshotResolver: snapshotMock.setResolver,
     };
     readRuns = { findOne: jest.fn(), createQueryBuilder: jest.fn() };
-    dataSourceMock = makeDataSourceMock();
+    dataSourceMock = makeDataSourceMock(writeRepo);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -422,13 +430,20 @@ describe('FlowRunVertexResultService', () => {
       expect(dataSourceMock.transaction).toHaveBeenCalledTimes(1);
       expect(writeRepo.query).not.toHaveBeenCalled();
 
-      // The first round-trip is the SELECT … FOR UPDATE existence/keying check,
+      // SVC-BUG-032: the FIRST round-trip must be the advisory lock — it has to
+      // precede the existence check, since SELECT…FOR UPDATE cannot lock a row
+      // that does not exist yet (the double-INSERT / double-cost-rollup race).
+      const lockCall = mgrQuery.mock.calls[0] as [string, unknown[]];
+      expect(lockCall[0]).toContain('pg_advisory_xact_lock');
+      expect(lockCall[1]).toEqual([vertexRowLockKey('r', 'v', null)]);
+
+      // The next round-trip is the SELECT … FOR UPDATE existence/keying check,
       // which matches a non-loop (NULL loopIterationPath) row via the IS NULL
       // predicate — the R2 key, not iterationIndex.
-      const firstCall = mgrQuery.mock.calls[0] as [string, unknown[]];
-      expect(firstCall[0]).toContain('FOR UPDATE');
-      expect(firstCall[0]).toContain('IS NULL AND "loopIterationPath" IS NULL');
-      expect(firstCall[1][3]).toBeNull();
+      const forUpdateCall = mgrQuery.mock.calls[1] as [string, unknown[]];
+      expect(forUpdateCall[0]).toContain('FOR UPDATE');
+      expect(forUpdateCall[0]).toContain('IS NULL AND "loopIterationPath" IS NULL');
+      expect(forUpdateCall[1][3]).toBeNull();
     });
 
     it('upsert persists served tierKey/tierVersion from the usage input', async () => {
@@ -486,6 +501,133 @@ describe('FlowRunVertexResultService', () => {
       expect(params[29]).toBe('FOCUS'); // $30: tierKey
       expect(params[30]).toBe('1.0'); // $31: tierVersion
       expect(params[31]).toBe(1); // $32: recordCount (ROULETTE-2B-FU(e))
+      // SVC-BUG-038: $34 is the "usage present" gate. This event carries usage
+      // with costMicros=0n (a pricing-cache MISS, i.e. a BYO/uncatalogued model),
+      // which must NOT suppress the token/seq bookkeeping.
+      expect(params[33]).toBe(true); // $34: usagePresent
+    });
+
+    // ---- SVC-BUG-038: usage-present, not cost, gates the row bookkeeping ----
+
+    function zeroCostUsage(overrides: Partial<UsageResultInput> = {}): UsageResultInput {
+      return {
+        costMicros: 0n, // pricing-cache MISS — tokens were still spent
+        usageEventId: 'evt-1',
+        inputTokens: 10,
+        outputTokens: 20,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        modelSlug: 'byo-model',
+        providerSlug: 'ollama',
+        providerSource: null,
+        tierKey: null,
+        tierVersion: null,
+        usageOccurredAt: new Date(),
+        recordCount: 1,
+        ...overrides,
+      };
+    }
+
+    function upsertInput(usage?: UsageResultInput, eventSeq = '100') {
+      return {
+        organizationId: 'org-1',
+        flowRunId: 'r',
+        vertexId: 'v',
+        loopVertexId: null,
+        iterationIndex: null,
+        loopIterationPath: null,
+        iterationTotal: null,
+        componentId: 'a.b',
+        componentVersion: null,
+        vendor: 'a',
+        status: VertexResultStatusENUM.BUILT,
+        startedAt: new Date(),
+        finishedAt: new Date(),
+        inputSummary: null,
+        outputSummary: null,
+        error: null,
+        skipReason: null,
+        reusedFromRunId: null,
+        eventSeq,
+        ...(usage ? { usage } : {}),
+      };
+    }
+
+    it('INSERT gates appliedEventSeqs/recordCount on $34 (usage present), never on costMicros > 0', async () => {
+      const mgrQuery = jest.fn<Promise<unknown>, [string, unknown[]?]>().mockResolvedValue([]);
+      dataSourceMock.transaction.mockImplementation((cb: (mgr: unknown) => Promise<unknown>) => cb({ query: mgrQuery }));
+
+      await svc.upsertWithCost(upsertInput(zeroCostUsage()));
+
+      const insertSql = String(mgrQuery.mock.calls.find((c) => String(c[0]).includes('INSERT INTO "flow_run_vertex_results"'))![0]);
+      expect(insertSql).toContain('CASE WHEN $34::boolean THEN ARRAY[$27::bigint]::bigint[] ELSE ARRAY[]::bigint[] END');
+      expect(insertSql).toContain('CASE WHEN $34::boolean THEN $32::integer ELSE 0 END');
+      // NEGATIVE CONTROL: the old cost gate must be gone from both CASEs — with
+      // it, a pricing-miss row got appliedEventSeqs=[] and no idempotency guard.
+      expect(insertSql).not.toContain('CASE WHEN $22::bigint > 0 THEN');
+    });
+
+    it('carries $34=false when the event has NO usage at all (plain status upsert)', async () => {
+      const mgrQuery = jest.fn<Promise<unknown>, [string, unknown[]?]>().mockResolvedValue([]);
+      dataSourceMock.transaction.mockImplementation((cb: (mgr: unknown) => Promise<unknown>) => cb({ query: mgrQuery }));
+
+      await svc.upsertWithCost(upsertInput());
+
+      const params = mgrQuery.mock.calls.find((c) => String(c[0]).includes('INSERT INTO "flow_run_vertex_results"'))![1] as unknown[];
+      expect(params[33]).toBe(false);
+    });
+
+    it('UPDATE accumulates tokens/seqs on the usage-present gate and keeps the PK param at $35', async () => {
+      const mgrQuery = jest.fn<Promise<unknown>, [string, unknown[]?]>().mockImplementation((sql: string) => {
+        // Row already exists and has NOT applied this seq -> UPDATE branch.
+        if (sql.includes('FOR UPDATE')) return Promise.resolve([{ flowRunVertexResultId: 'row-1', seqApplied: false }]);
+        return Promise.resolve([]);
+      });
+      dataSourceMock.transaction.mockImplementation((cb: (mgr: unknown) => Promise<unknown>) => cb({ query: mgrQuery }));
+
+      await svc.upsertWithCost(upsertInput(zeroCostUsage(), '200'));
+
+      const updateCall = mgrQuery.mock.calls.find((c) => String(c[0]).startsWith('\n          UPDATE "flow_run_vertex_results"'));
+      expect(updateCall).toBeDefined();
+      const updateSql = String(updateCall![0]);
+      // Every accumulator moved off the cost gate...
+      expect(updateSql).not.toContain('$22::bigint > 0 AND NOT');
+      for (const col of ['"inputTokens"', '"outputTokens"', '"cacheCreationTokens"', '"cacheReadTokens"', '"costMicros"', '"appliedEventSeqs"', '"recordCount"']) {
+        expect(updateSql).toContain(col);
+      }
+      // Exactly SEVEN accumulators are gated: the 4 token columns, costMicros,
+      // appliedEventSeqs and recordCount. A future column that forgets the gate
+      // (or one that loses it) moves this count.
+      expect(updateSql.match(/\$34::boolean AND NOT \(\$27::bigint = ANY\("appliedEventSeqs"\)\)/g)).toHaveLength(7);
+      // ...and the out-of-order gate lets a zero-cost usage event through too.
+      expect(updateSql).toContain('AND ("eventSeq" <= $17::bigint OR $34::boolean)');
+      // The appended usagePresent param shifted the PK predicate to $35.
+      expect(updateSql).toContain('WHERE "flowRunVertexResultId" = $35');
+      const updateParams = updateCall![1] as unknown[];
+      expect(updateParams[33]).toBe(true); // $34
+      expect(updateParams[34]).toBe('row-1'); // $35
+    });
+
+    it('does NOT roll money onto flow_runs for a zero-cost (pricing-miss) usage event', async () => {
+      const mgrQuery = jest.fn<Promise<unknown>, [string, unknown[]?]>().mockResolvedValue([]);
+      dataSourceMock.transaction.mockImplementation((cb: (mgr: unknown) => Promise<unknown>) => cb({ query: mgrQuery }));
+
+      await svc.upsertWithCost(upsertInput(zeroCostUsage()));
+
+      // The flow_runs rollup is the ONE place costMicros > 0 still gates.
+      expect(mgrQuery.mock.calls.some((c) => String(c[0]).includes('UPDATE "flow_runs"'))).toBe(false);
+    });
+
+    it('DOES roll money onto flow_runs when the usage carries a real cost', async () => {
+      const mgrQuery = jest.fn<Promise<unknown>, [string, unknown[]?]>().mockImplementation((sql: string) => {
+        if (sql.includes('UPDATE "flow_runs"')) return Promise.resolve([[{ totalCostMicros: '500' }], 1]);
+        return Promise.resolve([]);
+      });
+      dataSourceMock.transaction.mockImplementation((cb: (mgr: unknown) => Promise<unknown>) => cb({ query: mgrQuery }));
+
+      await svc.upsertWithCost(upsertInput(zeroCostUsage({ costMicros: 500n })));
+
+      expect(mgrQuery.mock.calls.some((c) => String(c[0]).includes('UPDATE "flow_runs"'))).toBe(true);
     });
   });
 
@@ -659,6 +801,14 @@ describe('FlowRunVertexResultService', () => {
       return jest.fn(() => qb);
     }
 
+    /**
+     * SVC-BUG-032: `upsertPayload` now runs inside a transaction whose FIRST
+     * statement is the advisory lock, so the writer mock sees two kinds of
+     * `query` call. These helpers separate them rather than indexing blindly.
+     */
+    const rowLookupCalls = (): Array<[string, unknown[]]> => writeRepo.query.mock.calls.filter((c) => !String(c[0]).includes('pg_advisory_xact_lock')) as Array<[string, unknown[]]>;
+    const advisoryLockCalls = (): Array<[string, unknown[]]> => writeRepo.query.mock.calls.filter((c) => String(c[0]).includes('pg_advisory_xact_lock')) as Array<[string, unknown[]]>;
+
     beforeEach(() => {
       // readRuns resolves the orgId row for the run.
       readRuns.createQueryBuilder = stageGetOne({ flowRunId: 'run-1', organizationId: 'org-1' });
@@ -667,6 +817,32 @@ describe('FlowRunVertexResultService', () => {
       writeRepo.query.mockResolvedValue([]);
       writeRepo.insert.mockResolvedValue(undefined);
       writeRepo.update.mockResolvedValue(undefined);
+    });
+
+    // SVC-BUG-032 / SVC-BUG-039: this path and the run-events consumer must take
+    // the SAME advisory lock on the SAME key, or their concurrent SELECT-misses
+    // both INSERT (duplicate rows; the old isPgUniqueViolation catch could never
+    // fire because a RANGE-partitioned table admits no unique index on the triple).
+    it('takes the shared advisory lock on the upsert key before the existence lookup', async () => {
+      writeRuns.setSnapshotResolver({ flowRunId: 'run-1', organizationId: 'org-1', flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'a.b' } }] } });
+
+      await svc.upsertPayload('run-1', { vertexId: 'v1', iterationIndex: 1, loopIterationPath: '0.1', inputPayload: { a: 1 } });
+
+      expect(dataSourceMock.transaction).toHaveBeenCalledTimes(1);
+      // Lock FIRST, lookup second — the order is what makes it an arbiter.
+      expect(String(writeRepo.query.mock.calls[0][0])).toContain('pg_advisory_xact_lock');
+      expect(advisoryLockCalls()).toHaveLength(1);
+      expect(advisoryLockCalls()[0][1]).toEqual([vertexRowLockKey('run-1', 'v1', '0.1')]);
+      // ...and it is the IDENTICAL key the consumer's upsertWithCost locks on.
+      expect(vertexRowLockKey('run-1', 'v1', '0.1')).toBe(vertexRowLockKey('run-1', 'v1', '0.1'));
+    });
+
+    it('locks the same key a non-loop consumer row uses (NULL path === no path)', async () => {
+      writeRuns.setSnapshotResolver({ flowRunId: 'run-1', organizationId: 'org-1', flowSnapshot: { nodes: [{ id: 'v1', data: { componentId: 'a.b' } }] } });
+
+      await svc.upsertPayload('run-1', { vertexId: 'v1', iterationIndex: null, inputPayload: { a: 1 } });
+
+      expect(advisoryLockCalls()[0][1]).toEqual([vertexRowLockKey('run-1', 'v1', null)]);
     });
 
     it('throws BadRequestException when vertexId is NOT in the run flowSnapshot (phantom-vertex forgery)', async () => {
@@ -725,7 +901,7 @@ describe('FlowRunVertexResultService', () => {
       expect(writeRepo.update).toHaveBeenCalledWith('consumer-row', expect.objectContaining({ outputPayload: { ok: true } }));
       expect(writeRepo.insert).not.toHaveBeenCalled();
       // The lookup used the NULL-safe predicate and bound a null path param.
-      const [sql, params] = writeRepo.query.mock.calls[0] as [string, unknown[]];
+      const [sql, params] = rowLookupCalls()[0];
       expect(sql).toMatch(/"loopIterationPath" IS NULL/);
       expect(params).toEqual(['run-1', 'v1', null]);
     });
@@ -749,7 +925,7 @@ describe('FlowRunVertexResultService', () => {
       expect(writeRepo.update).toHaveBeenCalledWith('loop-iter-2', expect.objectContaining({ outputPayload: { ok: true } }));
       expect(writeRepo.insert).not.toHaveBeenCalled();
       // No path on the wire (old runner) → the key falls back to the index as text.
-      expect((writeRepo.query.mock.calls[0] as [string, unknown[]])[1]).toEqual(['run-1', 'v1', '2']);
+      expect(rowLookupCalls()[0][1]).toEqual(['run-1', 'v1', '2']);
     });
 
     // R2 — the payload writer must key on the path, not the index, or nested
@@ -760,7 +936,7 @@ describe('FlowRunVertexResultService', () => {
 
       await svc.upsertPayload('run-1', { vertexId: 'v1', iterationIndex: 1, loopIterationPath: '0.1', inputPayload: { a: 1 } });
 
-      expect((writeRepo.query.mock.calls[0] as [string, unknown[]])[1]).toEqual(['run-1', 'v1', '0.1']);
+      expect(rowLookupCalls()[0][1]).toEqual(['run-1', 'v1', '0.1']);
       expect(writeRepo.insert.mock.calls[0][0]).toMatchObject({ iterationIndex: 1, loopIterationPath: '0.1' });
     });
 
@@ -771,7 +947,7 @@ describe('FlowRunVertexResultService', () => {
       await svc.upsertPayload('run-1', { vertexId: 'v1', iterationIndex: 0, loopIterationPath: '0.0', inputPayload: { outer: 0 } });
       await svc.upsertPayload('run-1', { vertexId: 'v1', iterationIndex: 0, loopIterationPath: '1.0', inputPayload: { outer: 1 } });
 
-      const keys = writeRepo.query.mock.calls.map((c) => (c as [string, unknown[]])[1][2]);
+      const keys = rowLookupCalls().map((c) => c[1][2]);
       expect(keys).toEqual(['0.0', '1.0']);
       expect(writeRepo.insert).toHaveBeenCalledTimes(2);
     });
@@ -782,7 +958,7 @@ describe('FlowRunVertexResultService', () => {
 
       await svc.upsertPayload('run-1', { vertexId: 'v1', iterationIndex: 3, loopIterationPath: '3; DROP TABLE', inputPayload: { a: 1 } });
 
-      expect((writeRepo.query.mock.calls[0] as [string, unknown[]])[1]).toEqual(['run-1', 'v1', '3']);
+      expect(rowLookupCalls()[0][1]).toEqual(['run-1', 'v1', '3']);
     });
   });
 

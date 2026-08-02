@@ -461,6 +461,54 @@ export const VERTEX_PAYLOAD_ROW_LOOKUP_SQL = `SELECT "flowRunVertexResultId"
  * Positional params: $1 = flowRunId, $2 = vertexId, $3 = organizationId,
  * $4 = loopIterationPath (nullable), $5 = iterationIndex (nullable).
  */
+/**
+ * SVC-BUG-032 / SVC-BUG-039 — the REAL arbiter for the (flowRunId, vertexId,
+ * loopIterationPath) upsert key.
+ *
+ * Both writers (the run-events consumer's `upsertWithCost` and the internal
+ * payload endpoint's `upsertPayload`) previously did SELECT-then-INSERT with no
+ * mutual exclusion on a row that does not exist yet. `SELECT … FOR UPDATE` locks
+ * only rows that ALREADY exist and takes no gap lock under READ COMMITTED, so on
+ * the FIRST delivery for a triple both writers saw zero rows, both INSERTed, and
+ * both ran `flow_runs.totalCostMicros += cost` — duplicate vertex-result rows
+ * (each with its own single-element `appliedEventSeqs`, defeating the per-row
+ * idempotency guard) and a DOUBLE-COUNTED run cost. The concrete production
+ * trigger is `runEventsConsumer.reaperSweep`: it reprocesses idle pending stream
+ * entries without XCLAIM, so two pods can sweep the same entry concurrently.
+ *
+ * Why a lock and not a unique index + ON CONFLICT: `flow_run_vertex_results` is
+ * `PARTITION BY RANGE ("createdAt")`, and Postgres requires every partitioning
+ * column to be part of any unique constraint on a partitioned table. A unique
+ * index would therefore have to be (flowRunId, vertexId, loopIterationPath,
+ * createdAt) — which permits exactly the duplicates we are trying to prevent
+ * (two inserts, two different `now()` values, no conflict) and gives ON CONFLICT
+ * an arbiter that can never fire. A NULL `loopIterationPath` (every non-loop
+ * vertex) would also be DISTINCT under standard unique semantics. So the only
+ * real options were an advisory lock or a separate non-partitioned claim table;
+ * the lock needs no schema, no dual-write, and no retention story.
+ *
+ * `pg_advisory_xact_lock` is TRANSACTION-scoped: it releases on commit/rollback
+ * and is safe under PgBouncer transaction pooling (a session-scoped
+ * `pg_advisory_lock` would not be). Both writers take it as the FIRST statement
+ * of their transaction, before any row lock, so the lock order is identical on
+ * both paths and cannot deadlock against the row locks that follow.
+ *
+ * Hash collisions between two distinct keys are possible (any 64-bit hash) and
+ * are harmless: they only over-serialize two unrelated vertex rows.
+ */
+export const VERTEX_ROW_ADVISORY_LOCK_SQL = `SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0::bigint))`;
+
+/**
+ * The advisory-lock key text for one upsert key. The ` ` separator cannot
+ * occur in a uuid, a vertex id, or a dot-separated loop path, so distinct keys
+ * cannot alias each other by concatenation (a NULL path and an empty-string path
+ * still map to the same key, which is correct — both mean "not a loop iteration"
+ * and must serialize together).
+ */
+export function vertexRowLockKey(flowRunId: string, vertexId: string, loopIterationPath: string | null): string {
+  return `frvr ${flowRunId} ${vertexId} ${loopIterationPath ?? ''}`;
+}
+
 export const VERTEX_PAYLOAD_READ_ROW_SQL = `SELECT "flowRunVertexResultId", "inputPayload", "outputPayload", "payloadPurgedAt"
      FROM "flow_run_vertex_results"
      WHERE "flowRunId" = $1 AND "vertexId" = $2 AND "organizationId" = $3
@@ -512,12 +560,18 @@ export class FlowRunVertexResultService {
    * row. upsertWithCost's SELECT…FOR UPDATE → branch path keys non-loop rows with
    * the explicit `($n::text IS NULL AND "loopIterationPath" IS NULL)` predicate,
    * which matches correctly WHEN a row already exists — the FOR UPDATE lock only
-   * serializes against a row it can find. Convergence with the other writer
-   * (upsertPayload's internal HTTP path) is therefore best-effort, not
-   * guaranteed: a genuine concurrent SELECT-miss on both paths can still insert
-   * two NULL-keyed rows for the same vertex. Backstops: VERTEX_PAYLOAD_READ_ROW_SQL
-   * orders payload-bearing rows first, web dedupes client-side, and migration
-   * 1780320000000 heals existing duplicates. Mirrors spec §3.5.
+   * serializes against a row it can find.
+   *
+   * SVC-BUG-032: convergence with the other writer (upsertPayload's internal HTTP
+   * path) used to be best-effort for exactly that reason. Both paths now take
+   * {@link VERTEX_ROW_ADVISORY_LOCK_SQL} on {@link vertexRowLockKey} as the first
+   * statement of their transaction, which serializes the not-yet-existing-row
+   * case the FOR UPDATE cannot cover — so the double-INSERT (and the double
+   * `totalCostMicros` rollup it caused) can no longer happen. The read-side
+   * backstops remain for rows written before this landed:
+   * VERTEX_PAYLOAD_READ_ROW_SQL orders payload-bearing rows first, web dedupes
+   * client-side, and migration 1780320000000 heals existing duplicates. Mirrors
+   * spec §3.5.
    */
   async upsert(input: VertexResultUpsertInput): Promise<void> {
     await this.upsertWithCost(input);
@@ -528,6 +582,10 @@ export class FlowRunVertexResultService {
    * rolls up onto `flow_runs.totalCostMicros` in the same transaction.
    *
    * appliedEventSeqs guards against double-counting the same eventSeq:
+   * - Step 0: pg_advisory_xact_lock on the upsert key (SVC-BUG-032) — the only
+   *   thing that serializes two writers when the row does NOT exist yet. See
+   *   {@link VERTEX_ROW_ADVISORY_LOCK_SQL} for why a unique index can't do this
+   *   on a partitioned table.
    * - Step 1: a SELECT … FOR UPDATE pre-flight check determines whether
    *   this eventSeq was already applied. The FOR UPDATE lock serializes
    *   concurrent consumers (e.g., Redis stream redelivery racing against the
@@ -539,6 +597,15 @@ export class FlowRunVertexResultService {
    *   idempotent even under concurrent redelivery.
    * - Step 3: UPDATE flow_runs only when costMicros > 0 AND the pre-flight
    *   confirmed the seq was NOT yet applied (seqAlreadyApplied=false).
+   *
+   * SVC-BUG-038: the per-row token/seq bookkeeping is gated on USAGE BEING
+   * PRESENT ($34), never on costMicros > 0. `costMicros = 0` means the svc
+   * pricing cache had no row for the model (a BYO/uncatalogued model), which
+   * says nothing about whether tokens were spent — gating on it meant a second
+   * distinct-seq zero-cost usage on the same vertex (agent multi-call, loop
+   * iteration) skipped token accumulation entirely, and appliedEventSeqs never
+   * tracked those seqs so the row had no idempotency guard at all. ONLY the
+   * step-3 `flow_runs` money rollup stays gated on costMicros > 0.
    *
    * Spec: meta/docs/superpowers/specs/2026-05-21-agent-runtime-cache-tokens-and-post-run-cost-design.md §6.4-6.6
    */
@@ -554,6 +621,14 @@ export class FlowRunVertexResultService {
     const txOut = await this.dataSource.transaction(async (mgr): Promise<{ costDelta: bigint | null; newTotalMicros: string | null }> => {
       let costDelta: bigint | null = null;
       let newTotalMicros: string | null = null;
+
+      // Step 0 (SVC-BUG-032): serialize every writer of this upsert key BEFORE
+      // the existence check. `FOR UPDATE` below cannot lock a row that does not
+      // exist yet, so without this two concurrent first-deliveries both missed,
+      // both INSERTed, and both rolled up the cost. Must be the FIRST statement
+      // in the transaction so both writers acquire locks in the same order.
+      await mgr.query(VERTEX_ROW_ADVISORY_LOCK_SQL, [vertexRowLockKey(input.flowRunId, input.vertexId, input.loopIterationPath)]);
+
       // Step 1: Always SELECT FOR UPDATE — checks row existence AND whether
       // this eventSeq was already applied in a single round-trip.
       // The row-level lock prevents concurrent consumer pods (Redis pending
@@ -572,8 +647,8 @@ export class FlowRunVertexResultService {
       const seqAlreadyApplied = rowExists && existingRows[0].seqApplied === true;
 
       // Step 2: INSERT when no row exists, UPDATE when it does.
-      // The param array ($1-$28) is identical for both branches; the UPDATE
-      // branch appends $29 = the existing row's PK for its WHERE clause.
+      // The param array ($1-$34) is identical for both branches; the UPDATE
+      // branch appends $35 = the existing row's PK for its WHERE clause.
       // Partitioned tables cannot have a unique constraint on (flowRunId,
       // vertexId, loopIterationPath) without the partition key createdAt, so
       // ON CONFLICT is not usable here — explicit SELECT→branch replaces it.
@@ -626,8 +701,14 @@ export class FlowRunVertexResultService {
         usage?.recordCount ?? 0,
         // $33: the upsert-key discriminator (R2), appended at the END so every
         // existing $1-$32 reference is untouched. NOTE: the UPDATE branch's WHERE
-        // flowRunVertexResultId param therefore shifts from $33 to $34.
+        // flowRunVertexResultId param therefore shifts from $33 to $35.
         input.loopIterationPath,
+        // $34 (SVC-BUG-038): "this event carried usage", the gate for every
+        // token column, `appliedEventSeqs` and `recordCount`. Deliberately NOT
+        // `costMicros > 0` — a zero cost only means the svc pricing cache had no
+        // row for the model, while the tokens were spent all the same. Appended
+        // at the END so the existing $1-$33 references are untouched.
+        usage !== undefined,
       ];
 
       if (!rowExists) {
@@ -656,12 +737,17 @@ export class FlowRunVertexResultService {
             $15, $16, $17,
             $18, $19, $20, $21,
             $22, $23, $24, $25, $26,
-            CASE WHEN $22::bigint > 0 THEN ARRAY[$27::bigint]::bigint[] ELSE ARRAY[]::bigint[] END,
+            -- SVC-BUG-038: gate on "usage present" ($34), not on cost. A
+            -- pricing-cache miss (BYO / uncatalogued model) yields costMicros=0
+            -- for real token spend; leaving appliedEventSeqs empty for those rows
+            -- left them with NO idempotency guard and made every later usage on
+            -- the same vertex skip token accumulation on the UPDATE branch.
+            CASE WHEN $34::boolean THEN ARRAY[$27::bigint]::bigint[] ELSE ARRAY[]::bigint[] END,
             $28,
             $29, $30, $31,
             -- Same gate as appliedEventSeqs above: a seq that did not contribute
             -- tokens did not contribute records either, so the two never diverge.
-            CASE WHEN $22::bigint > 0 THEN $32::integer ELSE 0 END,
+            CASE WHEN $34::boolean THEN $32::integer ELSE 0 END,
             $33
           )
           `,
@@ -698,27 +784,27 @@ export class FlowRunVertexResultService {
             "iterationTotal"  = COALESCE($6, "iterationTotal"),
             "updatedAt"       = NOW(),
             "inputTokens"     = CASE
-              WHEN $22::bigint > 0 AND NOT ($27::bigint = ANY("appliedEventSeqs"))
+              WHEN $34::boolean AND NOT ($27::bigint = ANY("appliedEventSeqs"))
               THEN "inputTokens" + $18::bigint
               ELSE "inputTokens"
             END,
             "outputTokens"    = CASE
-              WHEN $22::bigint > 0 AND NOT ($27::bigint = ANY("appliedEventSeqs"))
+              WHEN $34::boolean AND NOT ($27::bigint = ANY("appliedEventSeqs"))
               THEN "outputTokens" + $19::bigint
               ELSE "outputTokens"
             END,
             "cacheCreationTokens" = CASE
-              WHEN $22::bigint > 0 AND NOT ($27::bigint = ANY("appliedEventSeqs"))
+              WHEN $34::boolean AND NOT ($27::bigint = ANY("appliedEventSeqs"))
               THEN "cacheCreationTokens" + $20::bigint
               ELSE "cacheCreationTokens"
             END,
             "cacheReadTokens" = CASE
-              WHEN $22::bigint > 0 AND NOT ($27::bigint = ANY("appliedEventSeqs"))
+              WHEN $34::boolean AND NOT ($27::bigint = ANY("appliedEventSeqs"))
               THEN "cacheReadTokens" + $21::bigint
               ELSE "cacheReadTokens"
             END,
             "costMicros"      = CASE
-              WHEN $22::bigint > 0 AND NOT ($27::bigint = ANY("appliedEventSeqs"))
+              WHEN $34::boolean AND NOT ($27::bigint = ANY("appliedEventSeqs"))
               THEN "costMicros" + $22::bigint
               ELSE "costMicros"
             END,
@@ -727,7 +813,7 @@ export class FlowRunVertexResultService {
             "providerSlug"    = COALESCE($25, "providerSlug"),
             "usageOccurredAt" = COALESCE("usageOccurredAt", $26),
             "appliedEventSeqs" = CASE
-              WHEN $22::bigint > 0 AND NOT ($27::bigint = ANY("appliedEventSeqs"))
+              WHEN $34::boolean AND NOT ($27::bigint = ANY("appliedEventSeqs"))
               THEN array_append("appliedEventSeqs", $27::bigint)
               ELSE "appliedEventSeqs"
             END,
@@ -739,22 +825,32 @@ export class FlowRunVertexResultService {
             -- "recordCount vs cardinality(appliedEventSeqs)" stays a meaningful
             -- comparison for the retry paths no matter how many events land.
             "recordCount"     = CASE
-              WHEN $22::bigint > 0 AND NOT ($27::bigint = ANY("appliedEventSeqs"))
+              WHEN $34::boolean AND NOT ($27::bigint = ANY("appliedEventSeqs"))
               THEN "recordCount" + $32::integer
               ELSE "recordCount"
             END
-          WHERE "flowRunVertexResultId" = $34
+          WHERE "flowRunVertexResultId" = $35
             AND "organizationId" = $1::uuid
             AND "flowRunId" = $2::uuid
             AND "vertexId" = $3::text
             AND ("loopIterationPath" = $33::text OR ($33::text IS NULL AND "loopIterationPath" IS NULL))
-            AND ("eventSeq" <= $17::bigint OR $22::bigint > 0)
+            -- Let an OUT-OF-ORDER event through when it carries usage, not merely
+            -- when it carries cost (SVC-BUG-038). $22>0 implies $34, so this only
+            -- widens the gate — and it has to widen: a late-arriving zero-cost
+            -- (pricing-miss) usage event would otherwise match no row at all and
+            -- its tokens would be dropped on the floor. The per-column CASEs above
+            -- still keep the write idempotent, and the status column has its own
+            -- $17 >= "eventSeq" regression guard.
+            AND ("eventSeq" <= $17::bigint OR $34::boolean)
           `,
           [...upsertParams, existingRows[0].flowRunVertexResultId],
         );
       }
 
-      // Step 3: accumulate cost onto flow_runs (skip if no usage or already applied).
+      // Step 3: accumulate MONEY onto flow_runs. This is the ONE place that
+      // legitimately gates on costMicros > 0 (SVC-BUG-038) — adding a zero delta
+      // would be a no-op write and would emit a meaningless cost_rolled_up event.
+      // Skip if no usage, no cost, or the seq was already applied.
       // RETURNING captures the post-update total for the run.cost_rolled_up event.
       //
       // `organizationId` predicate is required (not just `flowRunId`) — the
@@ -1033,13 +1129,6 @@ export class FlowRunVertexResultService {
     // and both fall back to iterationIndex-as-text.
     const loopIterationPath = resolveLoopIterationPath(dto.loopIterationPath, dto.iterationIndex);
 
-    // Partitioned tables cannot use ON CONFLICT without the partition key
-    // (createdAt), so we use an explicit SELECT → INSERT/UPDATE instead. The
-    // lookup is NULL-safe on loopIterationPath (VERTEX_PAYLOAD_ROW_LOOKUP_SQL) so
-    // a non-loop vertex (path NULL) matches the consumer-created row instead of
-    // INSERTing a duplicate stub.
-    const existing: Array<{ flowRunVertexResultId: string }> = await this.repo.query(VERTEX_PAYLOAD_ROW_LOOKUP_SQL, [flowRunId, dto.vertexId, loopIterationPath]);
-
     // Entity-typed partial; cast to QueryDeepPartialEntity at the repo boundary
     // below (TypeORM maps jsonb columns recursively and rejects the bare
     // Record<string, unknown> field type otherwise).
@@ -1049,36 +1138,52 @@ export class FlowRunVertexResultService {
     };
     const payloadUpdate = payloadFields as QueryDeepPartialEntity<FlowRunVertexResult>;
 
-    if (existing.length > 0) {
-      await this.repo.update(existing[0].flowRunVertexResultId, payloadUpdate);
-    } else {
-      // Row doesn't exist yet — the event consumer hasn't processed the
-      // vertex-started Redis event. Insert a stub carrying the payloads, keyed
-      // on loopIterationPath (NULL for a non-loop vertex — the same key the
-      // consumer uses). When the consumer's NULL-safe SELECT…FOR UPDATE lookup
-      // (upsertWithCost) later matches this exact (flowRunId, vertexId,
-      // loopIterationPath) row, its UPDATE branch fills in status/componentId/
-      // eventSeq while leaving inputPayload/outputPayload untouched — so the two
-      // writers converge on ONE row best-effort. Convergence is not guaranteed:
-      // the only unique key here is the row's own PK, so a concurrent
-      // SELECT-miss from this path and the consumer's SELECT…FOR UPDATE path can
-      // still both insert, leaving a payload-less duplicate alongside this one.
-      // VERTEX_PAYLOAD_READ_ROW_SQL's ordering prefers the payload-bearing row
-      // when that happens, and migration 1780320000000 heals existing
-      // duplicates. No unique-violation retry is needed here: the primary key
-      // is a fresh uuidv7 generated per-insert, so this INSERT cannot collide.
-      await this.repo.insert({
-        flowRunId,
-        organizationId: run.organizationId,
-        vertexId: dto.vertexId,
-        iterationIndex: dto.iterationIndex,
-        loopIterationPath,
-        componentId: '',
-        status: VertexResultStatusENUM.BUILDING,
-        eventSeq: '0',
-        ...payloadFields,
-      } as QueryDeepPartialEntity<FlowRunVertexResult>);
-    }
+    // SVC-BUG-032 / SVC-BUG-039: the lookup→INSERT below is the OTHER half of
+    // the write race. It now runs inside a transaction that takes the same
+    // advisory lock (on the same key) as `upsertWithCost`, so this path and the
+    // run-events consumer can no longer both SELECT-miss and both insert.
+    //
+    // This also retires the old `catch(isPgUniqueViolation)` retry that used to
+    // wrap the INSERT: there is no unique constraint on the triple (the table is
+    // RANGE-partitioned on createdAt, which any unique index would have to
+    // include), so no 23505 could ever be raised and the catch was unreachable —
+    // a false sense of safety, now replaced by an arbiter that actually holds.
+    await this.dataSource.transaction(async (mgr) => {
+      await mgr.query(VERTEX_ROW_ADVISORY_LOCK_SQL, [vertexRowLockKey(flowRunId, dto.vertexId, loopIterationPath)]);
+
+      // Partitioned tables cannot use ON CONFLICT without the partition key
+      // (createdAt), so we use an explicit SELECT → INSERT/UPDATE instead. The
+      // lookup is NULL-safe on loopIterationPath (VERTEX_PAYLOAD_ROW_LOOKUP_SQL) so
+      // a non-loop vertex (path NULL) matches the consumer-created row instead of
+      // INSERTing a duplicate stub.
+      const existing: Array<{ flowRunVertexResultId: string }> = await mgr.query(VERTEX_PAYLOAD_ROW_LOOKUP_SQL, [flowRunId, dto.vertexId, loopIterationPath]);
+
+      if (existing.length > 0) {
+        await mgr.update(FlowRunVertexResult, existing[0].flowRunVertexResultId, payloadUpdate);
+      } else {
+        // Row doesn't exist yet — the event consumer hasn't processed the
+        // vertex-started Redis event. Insert a stub carrying the payloads, keyed
+        // on loopIterationPath (NULL for a non-loop vertex — the same key the
+        // consumer uses). When the consumer's NULL-safe SELECT…FOR UPDATE lookup
+        // (upsertWithCost) later matches this exact (flowRunId, vertexId,
+        // loopIterationPath) row, its UPDATE branch fills in status/componentId/
+        // eventSeq while leaving inputPayload/outputPayload untouched — so the two
+        // writers converge on ONE row. VERTEX_PAYLOAD_READ_ROW_SQL's ordering
+        // prefers the payload-bearing row for duplicates written BEFORE the
+        // advisory lock landed, and migration 1780320000000 heals those.
+        await mgr.insert(FlowRunVertexResult, {
+          flowRunId,
+          organizationId: run.organizationId,
+          vertexId: dto.vertexId,
+          iterationIndex: dto.iterationIndex,
+          loopIterationPath,
+          componentId: '',
+          status: VertexResultStatusENUM.BUILDING,
+          eventSeq: '0',
+          ...payloadFields,
+        } as QueryDeepPartialEntity<FlowRunVertexResult>);
+      }
+    });
 
     return { organizationId: run.organizationId };
   }

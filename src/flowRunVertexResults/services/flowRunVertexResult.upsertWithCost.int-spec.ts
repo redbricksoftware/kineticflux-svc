@@ -372,6 +372,45 @@ describe('FlowRunVertexResultService.upsertWithCost', () => {
     expect((await readVertexRow(ds, flowRunId, v2))!.durationMs).toBe(500);
   });
 
+  // ---- SVC-BUG-038: pricing-miss (costMicros = 0) usage is still real spend ----
+
+  it('accumulates tokens and appliedEventSeqs across TWO distinct zero-cost (pricing-miss) events', async () => {
+    const vertexId = 'v-zero-cost-multi';
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(0n) }); // INSERT branch
+    await svc.upsertWithCost({ ...baseInput(vertexId, '200'), usage: makeUsage(0n) }); // UPDATE branch
+
+    const row = await readVertexRow(ds, flowRunId, vertexId);
+    // Pre-fix: appliedEventSeqs stayed [] (no idempotency guard at all) and the
+    // second event's tokens were dropped entirely, so inputTokens read 100.
+    expect(row!.appliedEventSeqs).toEqual(['100', '200']);
+    expect(BigInt(row!.inputTokens)).toBe(200n);
+    expect(row!.recordCount).toBe(2);
+    // ...and no money was invented for a pricing-cache miss.
+    expect(BigInt(row!.costMicros)).toBe(0n);
+    expect(BigInt((await readFlowRun(ds, flowRunId))!.totalCostMicros)).toBe(0n);
+  });
+
+  it('a same-seq zero-cost replay is idempotent (the guard the empty appliedEventSeqs used to defeat)', async () => {
+    const vertexId = 'v-zero-cost-replay';
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(0n) });
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(0n) });
+
+    const row = await readVertexRow(ds, flowRunId, vertexId);
+    expect(row!.appliedEventSeqs).toEqual(['100']);
+    expect(BigInt(row!.inputTokens)).toBe(100n);
+    expect(row!.recordCount).toBe(1);
+  });
+
+  it('an event with NO usage writes no tokens and no applied seq', async () => {
+    const vertexId = 'v-no-usage';
+    await svc.upsertWithCost({ ...baseInput(vertexId, '100') });
+
+    const row = await readVertexRow(ds, flowRunId, vertexId);
+    expect(row!.appliedEventSeqs).toEqual([]);
+    expect(BigInt(row!.inputTokens)).toBe(0n);
+    expect(row!.recordCount).toBe(0);
+  });
+
   it('same-seq replay does NOT increment tokens or cost', async () => {
     const vertexId = 'v2';
     await svc.upsertWithCost({ ...baseInput(vertexId, '100'), usage: makeUsage(5000n) });
