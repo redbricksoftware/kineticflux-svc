@@ -31,14 +31,12 @@ import {
   ModelPriceRowDTO,
   ModelRowDTO,
   OrgApiKeyIssuedDTO,
-  OrgBudgetConfigDTO,
   OrgRowDTO,
   OrgWebhooksDTO,
   PublicLlmDTO,
   PublicModelDTO,
   SetModelPriceDTO,
   SystemEnvDTO,
-  UpdateOrgBudgetConfigDTO,
   UpdateOrgDTO,
   UpdateOrgWebhooksDTO,
 } from '../dto/index.js';
@@ -155,19 +153,6 @@ export class AdminTokenSvcController {
   async revokeOrgApiKey(@Param('id', ParseUUIDPipe) id: string, @Param('keyId', ParseUUIDPipe) keyId: string): Promise<void> {
     await this.client.adminDelete(`/v1/admin/organizations/${id}/api-keys/${keyId}`);
     this.events.emit('token_svc.api_key.revoked', { orgId: id, keyId });
-  }
-
-  // ─── T12: Budget config + webhooks ──────────────────────────────────
-
-  @Put('orgs/:id/budget-config')
-  @RequirePermissions(PermissionENUM.PLATFORM_ADMIN)
-  @ApiOperation({ summary: 'Set the org budget configuration (yearly required, lower periods optional)' })
-  @ApiParam({ name: 'id', type: String, format: 'uuid' })
-  @ApiOkResponse({ type: OrgBudgetConfigDTO })
-  async putBudgetConfig(@Param('id', ParseUUIDPipe) id: string, @Body() body: UpdateOrgBudgetConfigDTO): Promise<OrgBudgetConfigDTO> {
-    const row = await this.client.adminPut<OrgBudgetConfigDTO>(`/v1/admin/organizations/${id}/budget-config`, body);
-    this.events.emit('token_svc.budget_config.updated', { orgId: id });
-    return row;
   }
 
   /**

@@ -5,11 +5,11 @@ import { DataSource } from 'typeorm';
 import { Readable } from 'node:stream';
 import nock from 'nock';
 import request from 'supertest';
+import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
 import { PermissionENUM, RoleENUM } from '@kineticflux/shared-dto';
 import { AppModule } from '../src/app.module.js';
 import { GlobalExceptionFilter } from '../src/exception.filter.js';
 import { OrgKeyResolverService } from '../src/token-svc/services/org-key-resolver.service.js';
-import { BudgetVerdictDTO } from '../src/token-svc/dto/index.js';
 import { bootstrapTestUser, deleteBootstrappedUser, type BootstrappedUser } from './helpers/authBootstrap.js';
 import { httpServer, jsonBody } from './helpers/http.js';
 import { seedOrgAndFlow, deleteSeededOrg } from './helpers/seedFixtures.js';
@@ -49,47 +49,6 @@ describe('Token-svc proxy — org-self routes (e2e)', () => {
     resolver.resetCache();
   });
   afterEach(() => nock.cleanAll());
-
-  it('POST /organizations/:orgId/token-svc/budget/check returns the verdict', async () => {
-    tokenSvcAdminNock().get(`/v1/admin/organizations/${orgAId}`).reply(200, { id: orgAId });
-    tokenSvcAdminNock()
-      .post(`/v1/admin/organizations/${orgAId}/budget/check`)
-      .reply(200, {
-        canProceed: true,
-        warningTriggered: false,
-        blockedBy: null,
-        currency: 'USD',
-        estimatedCostCents: '0',
-        remaining: { day: null, week: null, month: null, year: '10000000' },
-      });
-    const res = await request(httpServer(app)).post(`/organizations/${orgAId}/token-svc/budget/check`).set('Authorization', `Bearer ${memberA.accessToken}`).send({ llm: 'anthropic', model: 'claude-sonnet-4-6' }).expect(200);
-    expect(jsonBody<BudgetVerdictDTO>(res).canProceed).toBe(true);
-  });
-
-  it('GET /organizations/:orgId/token-svc/balances derives from no-estimate check', async () => {
-    tokenSvcAdminNock().get(`/v1/admin/organizations/${orgAId}`).reply(200, { id: orgAId });
-    tokenSvcAdminNock()
-      .post(`/v1/admin/organizations/${orgAId}/budget/check`, {})
-      .reply(200, {
-        canProceed: true,
-        warningTriggered: false,
-        blockedBy: null,
-        currency: 'USD',
-        estimatedCostCents: '0',
-        remaining: { day: '100', week: '700', month: '3000', year: '10000000' },
-      });
-    const res = await request(httpServer(app)).get(`/organizations/${orgAId}/token-svc/balances`).set('Authorization', `Bearer ${memberA.accessToken}`).expect(200);
-    // /balances returns the FULL budget verdict — the token-svc-ui OrgBudgetStatus
-    // panel reads .remaining, .currency, and .warningTriggered off this response.
-    expect(jsonBody<BudgetVerdictDTO>(res)).toEqual({
-      canProceed: true,
-      warningTriggered: false,
-      blockedBy: null,
-      currency: 'USD',
-      estimatedCostCents: '0',
-      remaining: { day: '100', week: '700', month: '3000', year: '10000000' },
-    });
-  });
 
   it('GET /organizations/:orgId/token-svc/usage forwards pagination', async () => {
     tokenSvcAdminNock().get(`/v1/admin/organizations/${orgAId}`).reply(200, { id: orgAId });
@@ -165,19 +124,24 @@ describe('Token-svc proxy — org-self routes (e2e)', () => {
     tokenSvcAdminNock().put(`/v1/admin/organizations/${orgAId}/webhooks`).reply(200, {});
     // Re-verify: now known.
     tokenSvcAdminNock().get(`/v1/admin/organizations/${orgAId}`).reply(200, { id: orgAId });
-    // Actual budget check.
+    // Actual org-scoped read (any assertOrgKnown-guarded route will do).
     tokenSvcAdminNock()
-      .post(`/v1/admin/organizations/${orgAId}/budget/check`)
+      .get(`/v1/organizations/${orgAId}/credit/balance`)
       .reply(200, {
+        configured: true,
         canProceed: true,
-        warningTriggered: false,
         blockedBy: null,
-        currency: 'USD',
-        estimatedCostCents: '0',
-        remaining: { day: null, week: null, month: null, year: '10000000' },
+        boundWindow: null,
+        billingMode: 'PREPAID',
+        allotmentCredits: '1000',
+        grantedCredits: '1000',
+        spentCredits: '0',
+        remainingCredits: '1000',
+        overageCapCredits: null,
+        effectiveLimitCredits: '1000',
       });
-    const res = await request(httpServer(app)).post(`/organizations/${orgAId}/token-svc/budget/check`).set('Authorization', `Bearer ${memberA.accessToken}`).send({ llm: 'anthropic', model: 'claude-sonnet-4-6' }).expect(200);
-    expect(jsonBody<BudgetVerdictDTO>(res).canProceed).toBe(true);
+    const res = await request(httpServer(app)).get(`/organizations/${orgAId}/token-svc/credit/balance`).set('Authorization', `Bearer ${memberA.accessToken}`).expect(200);
+    expect(jsonBody<CreditVerdictDTO>(res).canProceed).toBe(true);
   });
 
   it('returns 403 when org is unknown and lazy provision still leaves it unknown', async () => {
@@ -187,7 +151,7 @@ describe('Token-svc proxy — org-self routes (e2e)', () => {
     tokenSvcAdminNock().post(`/v1/admin/organizations`).reply(500, 'upstream broken');
     // Re-verify: still unknown.
     tokenSvcAdminNock().get(`/v1/admin/organizations/${orgAId}`).reply(404, { code: 'ORG_NOT_FOUND' });
-    await request(httpServer(app)).post(`/organizations/${orgAId}/token-svc/budget/check`).set('Authorization', `Bearer ${memberA.accessToken}`).send({ llm: 'anthropic', model: 'claude-sonnet-4-6' }).expect(403);
+    await request(httpServer(app)).get(`/organizations/${orgAId}/token-svc/credit/balance`).set('Authorization', `Bearer ${memberA.accessToken}`).expect(403);
   });
 
   it('cross-org isolation: org B member cannot call /organizations/:orgAId/token-svc/* routes', async () => {
@@ -200,7 +164,7 @@ describe('Token-svc proxy — org-self routes (e2e)', () => {
       // Member B uses org A's path — the PermissionsRESTGuard evaluates
       // :orgId in the route against the user's org-scoped permissions and must
       // reject with 403.
-      await request(httpServer(app)).post(`/organizations/${orgAId}/token-svc/budget/check`).set('Authorization', `Bearer ${memberB.accessToken}`).send({ llm: 'anthropic', model: 'claude-sonnet-4-6' }).expect(403);
+      await request(httpServer(app)).get(`/organizations/${orgAId}/token-svc/credit/balance`).set('Authorization', `Bearer ${memberB.accessToken}`).expect(403);
     } finally {
       await deleteBootstrappedUser(ds, memberB);
       await deleteSeededOrg(ds, orgBId).catch(() => {

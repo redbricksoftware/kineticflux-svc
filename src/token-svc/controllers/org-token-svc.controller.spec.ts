@@ -24,7 +24,6 @@ import type { InvoiceListDTO } from '@kineticflux/shared-dto/billing/invoiceSumm
 import type { CheckoutSessionDTO } from '@kineticflux/shared-dto/billing/checkoutSession.dto';
 import type { PortalSessionDTO } from '@kineticflux/shared-dto/billing/portalSession.dto';
 import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
-import type { UpdateOrgBudgetConfigDTO } from '../dto/index.js';
 import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
 import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -102,72 +101,12 @@ describe('OrgTokenSvcController', () => {
 
   // ─── GET budget-config ──────────────────────────────────────────────────────
 
-  describe('GET budget-config', () => {
-    it('returns the upstream OrgBudgetConfig when caller has FLOW_READ', async () => {
-      const config = {
-        dailyCutoffCents: '1000',
-        weeklyCutoffCents: null,
-        monthlyCutoffCents: '100000',
-        yearlyCutoffCents: '1000000',
-      };
-      clientMock.adminGet.mockResolvedValueOnce(config);
-
-      const result = await controller.getBudgetConfig(ORG);
-
-      expect(result).toBe(config);
-      expect(clientMock.adminGet).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/budget-config`);
-    });
-
-    it('propagates upstream errors (e.g. 404) to the caller', async () => {
-      const err = Object.assign(new Error('Not Found'), { response: { status: 404 } });
-      clientMock.adminGet.mockRejectedValueOnce(err);
-
-      await expect(controller.getBudgetConfig(ORG)).rejects.toThrow(err);
-    });
-
-    it('is decorated with FLOW_READ permission', () => {
-      const reflector = new Reflector();
-      const proto = OrgTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
-      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.getBudgetConfig);
-      expect(perms).toEqual([PermissionENUM.FLOW_READ]);
-    });
-  });
-
-  // ─── PUT budget-config ──────────────────────────────────────────────────────
-
-  describe('PUT budget-config', () => {
-    it('forwards body and returns updated config', async () => {
-      const body: UpdateOrgBudgetConfigDTO = { yearlyWarningCents: '900000', yearlyCutoffCents: '1000000', dailyCutoffCents: '500', monthlyCutoffCents: '50000' };
-      const updated = {
-        dailyCutoffCents: '500',
-        weeklyCutoffCents: null,
-        monthlyCutoffCents: '50000',
-        yearlyCutoffCents: null,
-      };
-      clientMock.adminPut.mockResolvedValueOnce(updated);
-
-      const result = await controller.updateBudgetConfig(ORG, body);
-
-      expect(result).toBe(updated);
-      expect(clientMock.adminPut).toHaveBeenCalledWith(`/v1/admin/organizations/${ORG}/budget-config`, body);
-    });
-
-    it('is decorated with ORG_BUDGET_MANAGE permission (required for 403 enforcement)', () => {
-      const reflector = new Reflector();
-      const proto = OrgTokenSvcController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
-      const perms = reflector.get<PermissionENUM[]>(PERMISSIONS_KEY, proto.updateBudgetConfig);
-      expect(perms).toEqual([PermissionENUM.ORG_BUDGET_MANAGE]);
-    });
-  });
-
-  // ─── assertOrgKnown lazy-provision ─────────────────────────────────────────
-
   describe('assertOrgKnown', () => {
     it('throws ForbiddenException when org is not known and provision fails', async () => {
       resolverMock.verifyOrgKnown.mockResolvedValue(false);
       provisioningMock.provisionByOrgId.mockResolvedValue('org_not_found');
 
-      await expect(controller.getBudgetConfig(ORG)).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(controller.creditBalance(ORG)).rejects.toBeInstanceOf(ForbiddenException);
     });
   });
 

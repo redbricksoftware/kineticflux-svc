@@ -35,8 +35,8 @@ export class CreditPegRowDTO {
  *  - `CREDITS` and `BILLING` are byte-identical to the shared enum's members, so
  *    a caller that only understood those two is unaffected;
  *  - the three `IDEMPOTENCY_*` / `STALE_PERIOD` members exist ONLY on
- *    `POST .../credit/reserve`. `credit/check`, `budget/check` and
- *    `budget/reserve` cannot emit them, which is why the shared enum does not
+ *    `POST .../credit/reserve`. `credit/check` cannot emit them, which is why
+ *    the shared enum does not
  *    carry them and why `BudgetGate.assertCreditsAvailable` does not handle them.
  *
  * token-svc keeps its copy local (the DTO it types is token-svc-owned), so svc

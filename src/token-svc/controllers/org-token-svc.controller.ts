@@ -24,7 +24,6 @@ import { OrgKeyResolverService } from '../services/org-key-resolver.service.js';
 import { TokenSvcProvisioningService } from '../services/token-svc-provisioning.service.js';
 import { TopFlowsEnrichmentService, TokenSvcTopFlowRunsResponse } from '../services/topFlowsEnrichment.service.js';
 import { CreditEstimateService } from '../services/credit-estimate.service.js';
-import { BudgetCheckDTO, BudgetVerdictDTO, OrgBudgetConfigDTO, UpdateOrgBudgetConfigDTO } from '../dto/index.js';
 
 /**
  * Flux D Task 9 — billing-terms fields on UpdateCreditPolicyDTO that are
@@ -141,33 +140,6 @@ export class OrgTokenSvcController {
     }
   }
 
-  @Post('budget/check')
-  @HttpCode(200)
-  @RequirePermissions(PermissionENUM.FLOW_READ)
-  @ApiOperation({ summary: 'Pre-flight budget check for a planned LLM call' })
-  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
-  @ApiOkResponse({ type: BudgetVerdictDTO })
-  async budgetCheck(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: BudgetCheckDTO): Promise<BudgetVerdictDTO> {
-    await this.assertOrgKnown(orgId);
-    // Per spec §5.3: in v1 (perOrgKeys=false) all org-self calls use the admin key.
-    // The admin path includes the orgId in the URL, which scopes the answer.
-    return this.client.adminPost<BudgetVerdictDTO>(`/v1/admin/organizations/${orgId}/budget/check`, body);
-  }
-
-  @Get('balances')
-  @RequirePermissions(PermissionENUM.FLOW_READ)
-  @ApiOperation({ summary: 'Current budget verdict including remaining balances per period' })
-  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
-  @ApiOkResponse({ type: BudgetVerdictDTO })
-  async balances(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<BudgetVerdictDTO> {
-    await this.assertOrgKnown(orgId);
-    // Returns the full verdict (canProceed/currency/warningTriggered/remaining): the
-    // token-svc-ui OrgBudgetStatus panel consumes .remaining, .currency, and
-    // .warningTriggered off this response. Do NOT narrow to verdict.remaining —
-    // that breaks the UI (svc e2e + token-svc-ui mocks would not catch it).
-    return this.client.adminPost<BudgetVerdictDTO>(`/v1/admin/organizations/${orgId}/budget/check`, {});
-  }
-
   @Get('usage')
   @RequirePermissions(PermissionENUM.FLOW_READ)
   @ApiOperation({ summary: 'Paginated usage events for the calling org' })
@@ -235,26 +207,6 @@ export class OrgTokenSvcController {
     });
 
     upstream.data.pipe(res);
-  }
-
-  @Get('budget-config')
-  @RequirePermissions(PermissionENUM.FLOW_READ)
-  @ApiOperation({ summary: 'Get budget caps for the org' })
-  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
-  @ApiOkResponse({ type: OrgBudgetConfigDTO })
-  async getBudgetConfig(@Param('orgId', ParseUUIDPipe) orgId: string): Promise<OrgBudgetConfigDTO> {
-    await this.assertOrgKnown(orgId);
-    return this.client.adminGet<OrgBudgetConfigDTO>(`/v1/admin/organizations/${orgId}/budget-config`);
-  }
-
-  @Put('budget-config')
-  @RequirePermissions(PermissionENUM.ORG_BUDGET_MANAGE)
-  @ApiOperation({ summary: 'Update budget caps for the org' })
-  @ApiParam({ name: 'orgId', type: String, format: 'uuid' })
-  @ApiOkResponse({ type: OrgBudgetConfigDTO })
-  async updateBudgetConfig(@Param('orgId', ParseUUIDPipe) orgId: string, @Body() body: UpdateOrgBudgetConfigDTO): Promise<OrgBudgetConfigDTO> {
-    await this.assertOrgKnown(orgId);
-    return this.client.adminPut<OrgBudgetConfigDTO>(`/v1/admin/organizations/${orgId}/budget-config`, body);
   }
 
   @Get('usage/rollups')
