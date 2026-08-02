@@ -100,4 +100,44 @@ describe('DroppedLlmUsageService.replayRejection', () => {
       expect(recordUsageAdmin).toHaveBeenCalledTimes(1);
     });
   });
+
+  // ROULETTE-2B-FU(e), admin half: a delivery failure must never change what an
+  // org owes. token-svc waives Flux Credits only when the submission SAYS
+  // providerSource=BYO, so the billable/waived classification lives entirely in
+  // the stored body — and this endpoint's only job is to hand that body back
+  // unchanged. The cron half is pinned in usage-event-retry.schedule.spec.ts
+  // ('the stored reject body is the SAME body that was POSTed'); together the
+  // two cover parked → replayed for both replay drivers.
+  describe('billable/waived classification survives an admin replay', () => {
+    const withBody = (submissionBody: Record<string, unknown>) => ({ ...REJECT, reason: 'upstream_catalog_miss', submissionBody }) as unknown as DroppedLlmUsageRecord;
+    const base = REJECT.submissionBody as Record<string, unknown>;
+
+    it('a parked BYO row replays as BYO — it lands waived, not re-billed', async () => {
+      const { svc, recordUsageAdmin } = makeSvc(withBody({ ...base, providerSource: 'BYO' }));
+      await svc.replayRejection('drop-1');
+      expect(recordUsageAdmin).toHaveBeenCalledWith(expect.objectContaining({ providerSource: 'BYO' }));
+    });
+
+    it('forwards the stored body byte-for-byte, so no field of the classification can be recomputed', async () => {
+      const stored = { ...base, providerSource: 'BYO' };
+      const { svc, recordUsageAdmin } = makeSvc(withBody(stored));
+      await svc.replayRejection('drop-1');
+      expect(recordUsageAdmin.mock.calls[0][0]).toEqual(stored);
+    });
+
+    // Mirror leak, and the negative control for the pair above: pass-through has
+    // to be faithful in BOTH directions, or "providerSource survived" would just
+    // mean "we stamp BYO on everything".
+    it('a parked KF_TIER row replays as KF_TIER with its tier identity — the tier charge still lands', async () => {
+      const { svc, recordUsageAdmin } = makeSvc(withBody({ ...base, providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1.0' }));
+      await svc.replayRejection('drop-1');
+      expect(recordUsageAdmin).toHaveBeenCalledWith(expect.objectContaining({ providerSource: 'KF_TIER', tierKey: 'FOCUS', tierVersion: '1.0' }));
+    });
+
+    it('a row whose body records no providerSource is not handed an invented BYO waiver', async () => {
+      const { svc, recordUsageAdmin } = makeSvc(withBody({ ...base }));
+      await svc.replayRejection('drop-1');
+      expect(recordUsageAdmin.mock.calls[0][0]).not.toHaveProperty('providerSource');
+    });
+  });
 });
