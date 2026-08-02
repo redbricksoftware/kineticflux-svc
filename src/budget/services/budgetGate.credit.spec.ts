@@ -179,6 +179,43 @@ describe('BudgetGate.assertCreditsAvailable', () => {
     expect(body.message).toBe('Subscription inactive — billing period ended');
   });
 
+  // ─── FLUX-UX-1 C2: the raw verdict the mid-run budget-check endpoints read ──
+  describe('creditVerdict', () => {
+    it('returns the verdict verbatim, including the bounding window', async () => {
+      tokenSvc.creditCheck.mockResolvedValue(makeCreditVerdict({ canProceed: false, blockedBy: 'CREDITS', boundWindow: 'DAY' }));
+      const v = await gate.creditVerdict('org-1');
+      expect(v).toMatchObject({ canProceed: false, blockedBy: 'CREDITS', boundWindow: 'DAY' });
+      expect(tokenSvc.creditCheck).toHaveBeenCalledWith('org-1', expect.any(AbortSignal));
+    });
+
+    it('returns null (fail-open) when token-svc throws — it never rethrows', async () => {
+      tokenSvc.creditCheck.mockRejectedValue(new Error('ECONNREFUSED'));
+      await expect(gate.creditVerdict('org-1')).resolves.toBeNull();
+    });
+
+    it('returns null (fail-open) when token-svc exceeds the 2s budget', async () => {
+      jest.useFakeTimers();
+      tokenSvc.creditCheck.mockImplementationOnce(
+        () =>
+          new Promise(() => {
+            /* never resolves */
+          }),
+      );
+      const promise = gate.creditVerdict('org-1');
+      jest.advanceTimersByTime(2_100);
+      await expect(promise).resolves.toBeNull();
+      jest.useRealTimers();
+    });
+
+    it('does NOT fail open on a healthy refusal — a real canProceed:false survives', async () => {
+      // Negative control for the two tests above: null must mean "outage", not
+      // "refused". If creditVerdict ever swallowed refusals the endpoints would
+      // substitute their ALLOW constant and silently stop enforcing credits.
+      tokenSvc.creditCheck.mockResolvedValue(makeCreditVerdict({ canProceed: false, blockedBy: 'CREDITS' }));
+      await expect(gate.creditVerdict('org-1')).resolves.not.toBeNull();
+    });
+  });
+
   it('keeps CREDITS behavior when blockedBy is CREDITS or null', async () => {
     tokenSvc.creditCheck.mockResolvedValue(
       makeCreditVerdict({

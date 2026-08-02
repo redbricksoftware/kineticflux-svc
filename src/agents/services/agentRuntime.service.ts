@@ -3,7 +3,9 @@ import { ForbiddenException, Inject, Injectable, Logger, NotFoundException, Conf
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
 import type { Redis } from 'ioredis';
-import type { BudgetVerdictDTO, RunEvent } from '@kineticflux/shared-dto';
+import type { RunEvent } from '@kineticflux/shared-dto';
+import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
+import { BillingModeENUM } from '@kineticflux/shared-dto/enums/billingMode.enum';
 import {
   FlowRun,
   Flow,
@@ -63,17 +65,24 @@ const MAX_RESULT_BYTES = 64 * 1024; // 64 KB
 // (no exact trimming, so actual length may be slightly above this value).
 const STREAM_MAXLEN = 100_000;
 
-const AGENT_BUDGET_ALLOW: BudgetVerdictDTO = {
+/**
+ * FLUX-UX-1 C2: the fail-open verdict substituted when token-svc cannot be
+ * reached. Same shape and rationale as the internal route's ALLOW
+ * (`budget/controllers/internalBudget.controller.ts`) — a degraded check reads
+ * as "nothing to enforce", never as a healthy org with credits to spend.
+ */
+const AGENT_BUDGET_ALLOW: CreditVerdictDTO = {
   configured: false,
   canProceed: true,
-  warningTriggered: false,
   blockedBy: null,
-  currency: 'USD',
-  estimatedCostCents: '0',
-  remaining: { day: null, week: null, month: null, year: '0' },
-  // TOKSVC-ARCH-005: BudgetVerdictDTO.cap is now required (always present on
-  // the real token-svc verdict, all-null for an unconfigured org).
-  cap: { day: null, week: null, month: null, year: null },
+  boundWindow: null,
+  billingMode: BillingModeENUM.PREPAID,
+  allotmentCredits: '0',
+  grantedCredits: '0',
+  spentCredits: '0',
+  remainingCredits: '0',
+  overageCapCredits: null,
+  effectiveLimitCredits: '0',
 };
 
 // CANCELLED is included so an agent cannot overwrite a server-initiated
@@ -436,9 +445,14 @@ export class AgentRuntimeService {
   // budgetCheck
   // ---------------------------------------------------------------------------
 
-  async budgetCheck(flowRunId: string, agent: AgentContext): Promise<BudgetVerdictDTO> {
+  /**
+   * FLUX-UX-1 C2: sourced from the CREDIT verdict, not the retiring cents one.
+   * `canProceed` keeps its meaning and is the only field the agent reads
+   * (`runner/src/agent/cloud-client.ts` narrows to `{ canProceed }`).
+   */
+  async budgetCheck(flowRunId: string, agent: AgentContext): Promise<CreditVerdictDTO> {
     const orgId = await this.resolveRunOrg(flowRunId, agent);
-    return (await this.gate.verdict(orgId)) ?? AGENT_BUDGET_ALLOW;
+    return (await this.gate.creditVerdict(orgId)) ?? AGENT_BUDGET_ALLOW;
   }
 
   // ---------------------------------------------------------------------------

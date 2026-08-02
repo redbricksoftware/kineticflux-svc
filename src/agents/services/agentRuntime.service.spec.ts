@@ -3,6 +3,10 @@ import { Test } from '@nestjs/testing';
 import { ConflictException, ForbiddenException, GoneException, Logger, NotFoundException } from '@nestjs/common';
 import { getRepositoryToken, getDataSourceToken } from '@nestjs/typeorm';
 import { FlowRun, Flow, FlowVersion, RunStatusENUM, RunTerminalDto } from '@kineticflux/shared-dto';
+import { BillingModeENUM } from '@kineticflux/shared-dto/enums/billingMode.enum';
+import { CreditCapWindowENUM } from '@kineticflux/shared-dto/enums/creditCapWindow.enum';
+import { TokenBudgetBlockerENUM } from '@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum';
+import type { CreditVerdictDTO } from '@kineticflux/shared-dto/token-svc/creditCheck.dto';
 import { AgentRuntimeService, AGENT_STREAM_REDIS_CLIENT } from './agentRuntime.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { BudgetGate } from '../../budget/services/budgetGate.service.js';
@@ -23,6 +27,22 @@ const agentCtx: AgentContext = {
   status: AgentStatusENUM.ACTIVE,
   runsMaxConcurrent: 5,
 };
+
+/** A healthy, configured, in-budget credit verdict — the base every case varies. */
+const creditVerdict = (over: Partial<CreditVerdictDTO> = {}): CreditVerdictDTO => ({
+  configured: true,
+  canProceed: true,
+  blockedBy: null,
+  boundWindow: null,
+  billingMode: BillingModeENUM.PREPAID,
+  allotmentCredits: '1000',
+  grantedCredits: '1000',
+  spentCredits: '250',
+  remainingCredits: '750',
+  overageCapCredits: null,
+  effectiveLimitCredits: '1000',
+  ...over,
+});
 
 const makeFlowRun = (overrides: Partial<FlowRun> = {}): FlowRun =>
   ({
@@ -80,7 +100,9 @@ describe('AgentRuntimeService', () => {
   };
   // Plain jest.Mock so `expect(events.emit)` does not trip unbound-method.
   let events: { emit: jest.Mock };
-  let gate: { verdict: jest.Mock };
+  // `verdict` (cents) is still mocked so the budget-check tests can assert it is
+  // NOT consulted — the mid-run gate is credit-sourced as of FLUX-UX-1 C2.
+  let gate: { verdict: jest.Mock; creditVerdict: jest.Mock };
   let artifactService: { createBatch: jest.Mock };
   let connectorCredentials: { resolveCredentialsEnvelopeForRun: jest.Mock };
   let streamRedis: { xadd: jest.Mock };
@@ -102,7 +124,7 @@ describe('AgentRuntimeService', () => {
       createQueryBuilder: jest.fn().mockReturnValue(qbMock),
     };
     events = { emit: jest.fn() };
-    gate = { verdict: jest.fn() };
+    gate = { verdict: jest.fn(), creditVerdict: jest.fn() };
     artifactService = { createBatch: jest.fn() };
     connectorCredentials = { resolveCredentialsEnvelopeForRun: jest.fn() };
     streamRedis = { xadd: jest.fn().mockResolvedValue('1234-0') };
@@ -546,25 +568,54 @@ describe('AgentRuntimeService', () => {
   // -------------------------------------------------------------------------
 
   describe('budgetCheck', () => {
-    it('budgetCheck returns the gate verdict for the run org', async () => {
+    it('allows a configured org that is still inside its credit limit', async () => {
       flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
-      gate.verdict.mockResolvedValueOnce({ configured: true, canProceed: false, warningTriggered: false, blockedBy: 'YEAR', currency: 'USD', estimatedCostCents: '0', remaining: {} });
-      const v = await svc.budgetCheck('run-1', agentCtx);
-      expect(v.canProceed).toBe(false);
-    });
-
-    it('budgetCheck returns synthetic allow when verdict is null', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
-      gate.verdict.mockResolvedValueOnce(null);
+      gate.creditVerdict.mockResolvedValueOnce(creditVerdict());
       const v = await svc.budgetCheck('run-1', agentCtx);
       expect(v.canProceed).toBe(true);
+      expect(v.remainingCredits).toBe('750');
+    });
+
+    it('refuses an org whose credits are exhausted', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+      gate.creditVerdict.mockResolvedValueOnce(creditVerdict({ canProceed: false, blockedBy: TokenBudgetBlockerENUM.CREDITS, boundWindow: CreditCapWindowENUM.PERIOD, spentCredits: '1000', remainingCredits: '0' }));
+      const v = await svc.budgetCheck('run-1', agentCtx);
+      expect(v.canProceed).toBe(false);
+      expect(v.blockedBy).toBe(TokenBudgetBlockerENUM.CREDITS);
+    });
+
+    it('reports WHICH window bound the refusal when a velocity cap is what binds (T2)', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+      // Period allotment is barely touched — only the weekly cap binds.
+      gate.creditVerdict.mockResolvedValueOnce(creditVerdict({ canProceed: false, blockedBy: TokenBudgetBlockerENUM.CREDITS, boundWindow: CreditCapWindowENUM.WEEK, spentCredits: '250', remainingCredits: '750' }));
+      const v = await svc.budgetCheck('run-1', agentCtx);
+      expect(v.canProceed).toBe(false);
+      expect(v.boundWindow).toBe(CreditCapWindowENUM.WEEK);
+      expect(v.remainingCredits).toBe('750');
+    });
+
+    it('fails OPEN with a synthetic allow-verdict when token-svc is unreachable', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+      gate.creditVerdict.mockResolvedValueOnce(null);
+      const v = await svc.budgetCheck('run-1', agentCtx);
+      expect(v).toMatchObject({ configured: false, canProceed: true, blockedBy: null, boundWindow: null });
+      // Negative control: a degraded check must not fabricate spendable balance.
+      expect(v.remainingCredits).toBe('0');
+      expect(v.effectiveLimitCredits).toBe('0');
     });
 
     it('scopes the budget check to the run org (not a caller-supplied value)', async () => {
       flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ organizationId: 'org-1' }));
-      gate.verdict.mockResolvedValueOnce(null);
+      gate.creditVerdict.mockResolvedValueOnce(null);
       await svc.budgetCheck('run-1', agentCtx);
-      expect(gate.verdict).toHaveBeenCalledWith('org-1');
+      expect(gate.creditVerdict).toHaveBeenCalledWith('org-1');
+    });
+
+    it('no longer consults the cents verdict', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
+      gate.creditVerdict.mockResolvedValueOnce(creditVerdict());
+      await svc.budgetCheck('run-1', agentCtx);
+      expect(gate.verdict).not.toHaveBeenCalled();
     });
 
     it('throws NotFoundException when run not found or not bound to agent', async () => {

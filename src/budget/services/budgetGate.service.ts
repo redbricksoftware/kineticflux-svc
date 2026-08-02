@@ -187,6 +187,29 @@ export class BudgetGate {
   }
 
   /**
+   * FLUX-UX-1 C2 — credit-denominated counterpart to {@link verdict}: the raw
+   * read-only credit verdict, returned rather than thrown, for the surfaces that
+   * report a verdict instead of enforcing one (the mid-run budget-check
+   * endpoints served to the runner worker and the on-prem agent).
+   *
+   * Same fail-open posture as {@link verdict}: a down or slow token-svc yields
+   * `null`, and the caller substitutes its own allow-verdict. Mid-run checks in
+   * particular must never turn a token-svc outage into a stalled run.
+   *
+   * The verdict carries `boundWindow` (T2), which names WHICH window bound a
+   * refusal — DAY/WEEK velocity cap vs the billing PERIOD allotment.
+   */
+  async creditVerdict(orgId: string): Promise<CreditVerdictDTO | null> {
+    const ac = new AbortController();
+    try {
+      return await this.race(this.tokenSvc.creditCheck(orgId, ac.signal), BUDGET_CHECK_TIMEOUT_MS, 'credit/check', ac);
+    } catch (err) {
+      this.log.warn(`credit-check failed orgId=${orgId} err=${String(err)} — allowing (fail-open)`);
+      return null;
+    }
+  }
+
+  /**
    * Flux D Task 8 — credit-denominated counterpart to {@link assertCanProceed}.
    * Read-only (no reservation): races `TokenSvcClientService.creditCheck`
    * against the same 2s timeout and fails open on error/timeout/unconfigured
@@ -197,14 +220,8 @@ export class BudgetGate {
    * past currentPeriodEnd) — propagated as-is from `CreditVerdictDTO.blockedBy`.
    */
   async assertCreditsAvailable(orgId: string): Promise<void> {
-    const ac = new AbortController();
-    let v: CreditVerdictDTO | null;
-    try {
-      v = await this.race(this.tokenSvc.creditCheck(orgId, ac.signal), BUDGET_CHECK_TIMEOUT_MS, 'credit/check', ac);
-    } catch (err) {
-      this.log.warn(`credit-check failed orgId=${orgId} err=${String(err)} — allowing (fail-open)`);
-      return;
-    }
+    const v = await this.creditVerdict(orgId);
+    if (!v) return;
     if (!v.configured || v.canProceed) return;
     // F2: token-svc's credit/check verdict carries blockedBy=BILLING for
     // SUSPENDED orgs and CANCELED orgs past currentPeriodEnd (configured
