@@ -521,6 +521,16 @@ describe('mutation tools', () => {
       pushNode(ctx, 'pre', 'http.request');
       await expect(applyTemplateTool.handler({ templateId: 't-1' }, ctx)).rejects.toThrow(/empty/i);
     });
+
+    // SVC-TEST-151: applyTo's org-scoping call args were never asserted — the
+    // default mock (`jest.fn().mockResolvedValue(...)`) accepts ANY arguments,
+    // so a regression passing the wrong org (or omitting it) to the template
+    // fetch would pass every other test in this block green.
+    it('calls templates.applyTo with (organizationId, templateId) — org-scoping of the template fetch', async () => {
+      const ctx = buildCtx();
+      await applyTemplateTool.handler({ templateId: 't-1' }, ctx);
+      expect((ctx.services.templates as { applyTo: jest.Mock }).applyTo).toHaveBeenCalledWith('org-1', 't-1');
+    });
   });
 
   // ── AS1-FU1: isSensitiveKey word-boundary tightening ──────────────────────
