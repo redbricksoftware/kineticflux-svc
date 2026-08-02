@@ -1,0 +1,196 @@
+// svc/src/agents/controllers/agentStream.controller.spec.ts
+import { Test } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import type { Request, Response } from 'express';
+import { Agent, AgentStatusENUM } from '@kineticflux/shared-dto';
+import { AgentStreamController } from './agentStream.controller.js';
+import { AgentAuthService } from '../services/agentAuth.service.js';
+import { AgentDispatcherService } from '../services/agentDispatcher.service.js';
+import type { AgentContext } from '../services/agentAuth.service.js';
+
+// ── Fake HTTP helpers ────────────────────────────────────────────────────────
+
+function fakeResponse(): jest.Mocked<Pick<Response, 'status' | 'json' | 'set' | 'flushHeaders' | 'write' | 'end'>> & { _statusCode: number } {
+  const res = {
+    _statusCode: 200,
+    status: jest.fn().mockReturnThis(),
+    json: jest.fn().mockReturnThis(),
+    set: jest.fn().mockReturnThis(),
+    flushHeaders: jest.fn().mockReturnThis(),
+    write: jest.fn().mockReturnThis(),
+    end: jest.fn().mockReturnThis(),
+  };
+  res.status.mockImplementation((code: number) => {
+    res._statusCode = code;
+    return res;
+  });
+  return res;
+}
+
+type CloseListener = () => void;
+function fakeRequest(): { headers: { authorization: string }; ip: string; socket: { remoteAddress: string }; on: jest.Mock; _fireClose: () => void } {
+  let closeListener: CloseListener | undefined;
+  return {
+    headers: { authorization: 'Bearer test-token' },
+    ip: '203.0.113.5',
+    socket: { remoteAddress: '203.0.113.5' },
+    on: jest.fn((event: string, cb: CloseListener) => {
+      if (event === 'close') closeListener = cb;
+    }),
+    _fireClose: () => closeListener?.(),
+  };
+}
+
+const agentCtx: AgentContext = {
+  agentId: 'agent-1',
+  organizationId: 'org-1',
+  status: AgentStatusENUM.ACTIVE,
+  runsMaxConcurrent: 5,
+};
+
+describe('AgentStreamController', () => {
+  let ctrl: AgentStreamController;
+  let auth: { verifyBearer: jest.Mock };
+  let dispatcher: { registerConnection: jest.Mock; unregisterConnection: jest.Mock; touchConnection: jest.Mock };
+  let agents: { update: jest.Mock };
+
+  beforeEach(async () => {
+    auth = { verifyBearer: jest.fn().mockResolvedValue(agentCtx) };
+    dispatcher = {
+      registerConnection: jest.fn().mockResolvedValue(true),
+      unregisterConnection: jest.fn(),
+      touchConnection: jest.fn(),
+    };
+    agents = { update: jest.fn().mockResolvedValue({ affected: 1 }) };
+
+    const mod = await Test.createTestingModule({
+      controllers: [AgentStreamController],
+      providers: [
+        { provide: AgentAuthService, useValue: auth },
+        { provide: AgentDispatcherService, useValue: dispatcher },
+        { provide: getRepositoryToken(Agent), useValue: agents },
+      ],
+    }).compile();
+
+    ctrl = mod.get(AgentStreamController);
+
+    // Every successful `stream()` call starts a real 30s setInterval ping
+    // timer; without fake timers that leaks across tests (jest warns "worker
+    // process has failed to exit gracefully"). Fake timers don't affect
+    // Promise/microtask resolution, so the `await Promise.resolve()` calls
+    // below still work.
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  // SVC-BUG-005 -----------------------------------------------------------
+
+  it('registers with the dispatcher and attaches the close handler even when the connect-metadata write rejects', async () => {
+    const dbError = new Error('connection terminated unexpectedly');
+    agents.update.mockRejectedValueOnce(dbError);
+    const res = fakeResponse();
+    const req = fakeRequest();
+
+    await expect(ctrl.stream(req as unknown as Request, res as unknown as Response)).resolves.toBeUndefined();
+
+    // Registration and the close handler must both have happened — the
+    // rejected metadata write must not have prevented either.
+    expect(dispatcher.registerConnection).toHaveBeenCalledWith('agent-1', 'org-1', 5, res);
+    expect(req.on).toHaveBeenCalledWith('close', expect.any(Function));
+  });
+
+  it('does not await the connect-metadata write before registering with the dispatcher (fire-and-forget ordering)', async () => {
+    // A metadata write that never resolves must not block registration.
+    let releaseUpdate: () => void = () => {};
+    agents.update.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseUpdate = () => resolve({ affected: 1 });
+        }),
+    );
+    const res = fakeResponse();
+    const req = fakeRequest();
+
+    await ctrl.stream(req as unknown as Request, res as unknown as Response);
+
+    expect(dispatcher.registerConnection).toHaveBeenCalled();
+    releaseUpdate();
+  });
+
+  it('a rejected connect-metadata write is caught and logged, not thrown', async () => {
+    const dbError = new Error('boom');
+    agents.update.mockRejectedValueOnce(dbError);
+    const warnSpy = jest.spyOn(ctrl['logger'], 'warn').mockImplementation(() => undefined);
+    const res = fakeResponse();
+    const req = fakeRequest();
+
+    await ctrl.stream(req as unknown as Request, res as unknown as Response);
+    // Let the fire-and-forget rejection's .catch() microtask run.
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('boom'));
+    warnSpy.mockRestore();
+  });
+
+  it('still writes the connect-metadata update with organizationId scoping on the happy path', async () => {
+    const res = fakeResponse();
+    const req = fakeRequest();
+
+    await ctrl.stream(req as unknown as Request, res as unknown as Response);
+    await Promise.resolve();
+
+    expect(agents.update).toHaveBeenCalledWith({ agentId: 'agent-1', organizationId: 'org-1' }, expect.objectContaining({ lastConnectedFromIp: '203.0.113.5' }));
+  });
+
+  it('clears the ping timer and unregisters on req close, independent of the metadata write outcome', async () => {
+    agents.update.mockRejectedValueOnce(new Error('boom'));
+    const res = fakeResponse();
+    const req = fakeRequest();
+
+    await ctrl.stream(req as unknown as Request, res as unknown as Response);
+    const clearIntervalSpy = jest.spyOn(global, 'clearInterval');
+
+    req._fireClose();
+
+    expect(clearIntervalSpy).toHaveBeenCalled();
+    expect(dispatcher.unregisterConnection).toHaveBeenCalledWith('agent-1', res);
+  });
+
+  // Baseline coverage -------------------------------------------------------
+
+  it('returns 401 without flushing headers when the bearer token is missing', async () => {
+    const res = fakeResponse();
+    const req = fakeRequest();
+    req.headers.authorization = '';
+
+    await ctrl.stream(req as unknown as Request, res as unknown as Response);
+
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.flushHeaders).not.toHaveBeenCalled();
+  });
+
+  it('returns 401 without flushing headers when verifyBearer rejects', async () => {
+    auth.verifyBearer.mockRejectedValueOnce(new Error('bad token'));
+    const res = fakeResponse();
+    const req = fakeRequest();
+
+    await ctrl.stream(req as unknown as Request, res as unknown as Response);
+
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.flushHeaders).not.toHaveBeenCalled();
+  });
+
+  it('does not register or attach a close handler when the dispatcher rejects the connection (org cap)', async () => {
+    dispatcher.registerConnection.mockResolvedValueOnce(false);
+    const res = fakeResponse();
+    const req = fakeRequest();
+
+    await ctrl.stream(req as unknown as Request, res as unknown as Response);
+
+    expect(req.on).not.toHaveBeenCalled();
+  });
+});

@@ -63,10 +63,6 @@ export class AgentStreamController {
     // Write connected event
     res.write(`event: connected\ndata: ${JSON.stringify({ agentId: agentCtx.agentId })}\n\n`);
 
-    // Update agent connection metadata — scope by organizationId so a
-    // mismatched agentId in another org can never overwrite connection state.
-    await this.agents.update({ agentId: agentCtx.agentId, organizationId: agentCtx.organizationId }, { lastConnectedAt: new Date(), lastConnectedFromIp: sourceIp });
-
     // Register with dispatcher — pass organizationId for per-org cap (svc-01-F3).
     // registerConnection returns false and ends res when the org cap is hit.
     const registered = await this.dispatcher.registerConnection(agentCtx.agentId, agentCtx.organizationId, agentCtx.runsMaxConcurrent, res);
@@ -91,6 +87,10 @@ export class AgentStreamController {
     // H45: pass `res` as `expectedRes` so the dispatcher performs a
     // compare-and-delete.  If the agent reconnected between this close event
     // and the map write, the new connection entry is left intact.
+    //
+    // SVC-BUG-005: dispatcher registration + this close handler are wired up
+    // BEFORE the connect-metadata write below, so a DB blip there can never
+    // leave the SSE socket un-registered / un-cleaned-up.
     req.on('close', () => {
       clearInterval(pingTimer);
       this.dispatcher.unregisterConnection(agentCtx.agentId, res);
@@ -98,6 +98,19 @@ export class AgentStreamController {
         // best-effort
       });
       this.logger.log(`Agent ${agentCtx.agentId} disconnected`);
+    });
+
+    // Update agent connection metadata — scope by organizationId so a
+    // mismatched agentId in another org can never overwrite connection state.
+    // SVC-BUG-005: best-effort / `.catch()`-guarded, matching the sibling
+    // disconnect write above. This used to be an unguarded `await` that ran
+    // BEFORE dispatcher registration and the close handler; a rejection here
+    // (DB blip, or an invalid `inet` value — SVC-BUG-006/007-agent) propagated
+    // out of the handler and left the agent holding an open SSE socket svc
+    // never registered with the dispatcher and never attached a close handler
+    // to — no dispatches, no cleanup. Now it can never block those.
+    this.agents.update({ agentId: agentCtx.agentId, organizationId: agentCtx.organizationId }, { lastConnectedAt: new Date(), lastConnectedFromIp: sourceIp }).catch((err) => {
+      this.logger.warn(`Failed to record connect metadata for agent ${agentCtx.agentId}: ${(err as Error).message}`);
     });
 
     this.logger.log(`Agent ${agentCtx.agentId} connected from ${sourceIp}`);
