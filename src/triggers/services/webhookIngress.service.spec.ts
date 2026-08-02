@@ -457,6 +457,23 @@ describe('WebhookIngressService — body-hash dedup claim (HIGH-3 / SVC-BUG-251)
     signingSecretRefId: null,
   };
 
+  /**
+   * Resolves once `n` deliveries have been REFUSED the claim, so a test can
+   * release the winner at a deterministic point in the race instead of guessing
+   * a wall-clock delay (which would make the assertion machine-speed-dependent).
+   */
+  function losesClaim(delivery: { claimAccepted: jest.Mock }, n: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      let losses = 0;
+      const inner = delivery.claimAccepted.getMockImplementation() as (args: ClaimAcceptedArgs) => Promise<WebhookDeliveryClaim>;
+      delivery.claimAccepted.mockImplementation(async (args: ClaimAcceptedArgs) => {
+        const outcome = await inner(args);
+        if (!outcome.won && (losses += 1) >= n) resolve();
+        return outcome;
+      });
+    });
+  }
+
   /** An enqueue that parks until released — opens the concurrency window. */
   function parkedEnqueue(flowRunId: string): { enqueue: jest.Mock; started: Promise<void>; release: () => void } {
     let markStarted!: () => void;
@@ -513,9 +530,9 @@ describe('WebhookIngressService — body-hash dedup claim (HIGH-3 / SVC-BUG-251)
     await Promise.resolve();
     expect(firstSettled).toBe(false);
 
+    const lost = losesClaim(delivery, 1);
     const second = svc.ingress(baseArgs);
-    // Let the loser observe the in-flight claim, then let the winner finish.
-    await new Promise((r) => setTimeout(r, 5));
+    await lost; // the loser has been refused the claim and is now waiting on it
     release();
 
     const [firstResult, secondResult] = await Promise.all([first, second]);
@@ -537,8 +554,9 @@ describe('WebhookIngressService — body-hash dedup claim (HIGH-3 / SVC-BUG-251)
 
     const first = svc.ingress(baseArgs);
     await started;
+    const lost = losesClaim(delivery, 2);
     const rest = [svc.ingress(baseArgs), svc.ingress(baseArgs)];
-    await new Promise((r) => setTimeout(r, 5));
+    await lost; // both losers have been refused the claim
     release();
 
     const results = await Promise.all([first, ...rest]);
