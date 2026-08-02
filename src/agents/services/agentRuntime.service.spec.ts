@@ -214,7 +214,10 @@ describe('AgentRuntimeService', () => {
     });
 
     it('SVC-BUG-003: resolves the graph from the run-pinned flowSnapshot, never the flow live version', async () => {
-      const pinnedSnapshot = { nodes: [{ id: 'pinned-node' }], edges: [] };
+      // Cast: test fixtures deliberately use minimal node shapes, not the full
+      // FlowNode contract (position/data) — irrelevant to the resolution-priority
+      // behavior under test.
+      const pinnedSnapshot = { nodes: [{ id: 'pinned-node' }], edges: [] } as unknown as FlowRun['flowSnapshot'];
       flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: pinnedSnapshot, flowVersionId: 'ignored-version' }));
       // A different flow live version — if this were consulted the wrong
       // graph would leak into the agent's dispatch.
@@ -816,7 +819,7 @@ describe('AgentRuntimeService', () => {
 
     it('SVC-BUG-003: run-reference gate scans the run-pinned flowSnapshot, not the flow live version', async () => {
       const otherId = '22222222-2222-2222-2222-222222222222';
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: makeGraphWithConnectorIds(CONNECTOR_ID) }));
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: makeGraphWithConnectorIds(CONNECTOR_ID) as unknown as FlowRun['flowSnapshot'] }));
       // The flow's live graph references a DIFFERENT connector — under the
       // old live-version resolution this would 403 the pinned reference.
       dsManager.findOne.mockResolvedValue({ data: makeGraphWithConnectorIds(otherId) });
@@ -827,7 +830,7 @@ describe('AgentRuntimeService', () => {
     });
 
     it('SVC-BUG-003: run-reference gate rejects a connectorInstanceId only present in the flow live version, not the pinned snapshot', async () => {
-      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: makeGraphWithConnectorIds() }));
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: makeGraphWithConnectorIds() as unknown as FlowRun['flowSnapshot'] }));
       // The flow's live graph references CONNECTOR_ID, but the run's pinned
       // snapshot does not — the live version must never be consulted here.
       dsManager.findOne.mockResolvedValue({ data: makeGraphWithConnectorIds(CONNECTOR_ID) });

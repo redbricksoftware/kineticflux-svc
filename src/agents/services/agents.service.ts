@@ -1,7 +1,7 @@
 // svc/src/agents/services/agents.service.ts
 import { ConflictException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, QueryFailedError, Repository } from 'typeorm';
 import { randomBytes } from 'node:crypto';
 import * as argon2 from 'argon2';
 import { Agent, AgentStatusENUM, Flow, CreateAgentDto, AgentResponseDto, AgentRegistrationResponseDto, AgentRegisterRequestDto, AgentRegisterResponseDto } from '@kineticflux/shared-dto';
@@ -11,8 +11,19 @@ import { AgentAuthService, deriveLookupKey } from './agentAuth.service.js';
 const SSE_BASE_URL = process.env.SVC_PUBLIC_URL ?? 'http://localhost:3000';
 const OTT_EXPIRY_MS = 60 * 60 * 1000; // 1 hour
 
+const AGENT_ONE_PER_ORG_MESSAGE = 'An agent already exists for this organization. Revoke or delete it first.';
+
 function generateToken(): string {
   return randomBytes(32).toString('hex'); // 64-char hex
+}
+
+/**
+ * Narrow a thrown value to a Postgres unique-violation (SQLSTATE 23505) as
+ * TypeORM surfaces it — same shape mcpServerManagement.service.ts's
+ * `isUniqueViolation` checks.
+ */
+function isUniqueViolation(err: unknown): boolean {
+  return err instanceof QueryFailedError && (err as QueryFailedError & { code?: string }).code === '23505';
 }
 
 @Injectable()
@@ -31,7 +42,13 @@ export class AgentsService {
   // -----------------------------------------------------------------------
 
   async create(orgId: string, dto: CreateAgentDto, actorUserId: string): Promise<AgentRegistrationResponseDto> {
-    // One-per-org: reject if any active or pending agent already exists
+    // One-per-org fast path: reject if any active or pending agent already
+    // exists. This pre-check alone is a TOCTOU race (SVC-BUG-004) — two
+    // concurrent creates can both observe count=0 and both proceed to
+    // save() — so it exists purely for the common-case descriptive 409
+    // without a round trip to hit the DB constraint. The authoritative guard
+    // is the partial unique index `UQ_agents_org_active_pending`
+    // (migration 1780510000000), enforced below.
     const existing = await this.agents.count({
       where: [
         { organizationId: orgId, status: AgentStatusENUM.ACTIVE },
@@ -39,22 +56,34 @@ export class AgentsService {
       ],
     });
     if (existing > 0) {
-      throw new ConflictException('An agent already exists for this organization. Revoke or delete it first.');
+      throw new ConflictException(AGENT_ONE_PER_ORG_MESSAGE);
     }
 
     const ott = generateToken();
     const hash = await argon2.hash(ott, { type: argon2.argon2id });
     const expiry = new Date(Date.now() + OTT_EXPIRY_MS);
 
-    const agent = await this.agents.save({
-      organizationId: orgId,
-      name: dto.name,
-      description: dto.description ?? null,
-      egressIpAllowlist: dto.egressIpAllowlist ?? null,
-      status: AgentStatusENUM.PENDING_REGISTRATION,
-      registrationTokenHash: hash,
-      registrationTokenExpiresAt: expiry,
-    } as Partial<Agent>);
+    // `UQ_agents_org_active_pending` (migration 1780510000000) is the only
+    // unique index on this table besides the uuidv7 PK, so a 23505 here is
+    // always a concurrent create winning the race the pre-check above cannot
+    // close — translate it to the SAME 409 body rather than surfacing a 500.
+    let agent: Agent;
+    try {
+      agent = await this.agents.save({
+        organizationId: orgId,
+        name: dto.name,
+        description: dto.description ?? null,
+        egressIpAllowlist: dto.egressIpAllowlist ?? null,
+        status: AgentStatusENUM.PENDING_REGISTRATION,
+        registrationTokenHash: hash,
+        registrationTokenExpiresAt: expiry,
+      } as Partial<Agent>);
+    } catch (err) {
+      if (isUniqueViolation(err)) {
+        throw new ConflictException(AGENT_ONE_PER_ORG_MESSAGE);
+      }
+      throw err;
+    }
 
     this.events.emit('agent.created', {
       agentId: agent.agentId,

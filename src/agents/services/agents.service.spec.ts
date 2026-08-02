@@ -2,6 +2,7 @@
 import { Test } from '@nestjs/testing';
 import { ConflictException, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { getRepositoryToken, getDataSourceToken } from '@nestjs/typeorm';
+import { QueryFailedError } from 'typeorm';
 import { Agent, AgentStatusENUM, Flow } from '@kineticflux/shared-dto';
 import { jest as jestEsm } from '@jest/globals';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
@@ -36,6 +37,14 @@ function callArg<T>(fn: jest.Mock, argIndex = 0, callIndex = 0): T {
 // (the class-method shape under jest.Mocked<T> does).
 type EventsStub = KFEventEmitterV2 & { emit: jest.Mock };
 type AuthStub = AgentAuthServiceType & { invalidate: jest.Mock };
+
+/**
+ * A Postgres unique-violation as TypeORM surfaces it — same shape
+ * mcpServerManagement.service.spec.ts's `uniqueViolation` helper.
+ */
+function uniqueViolation(constraint: string): QueryFailedError {
+  return Object.assign(new QueryFailedError('INSERT …', [], new Error('duplicate key value violates unique constraint')), { code: '23505', constraint });
+}
 
 const makeAgent = (overrides: Partial<Agent> = {}): Agent =>
   ({
@@ -155,6 +164,27 @@ describe('AgentsService', () => {
       agentsWrite.count.mockResolvedValue(1);
 
       await expect(svc.create('org-1', { name: 'X' }, 'user-1')).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('SVC-BUG-004: maps a concurrent-create DB unique-violation (23505) to the same ConflictException', async () => {
+      // The count() pre-check race-loses: it observes 0, but a concurrent
+      // request's INSERT commits first, so this save() hits the partial
+      // unique index UQ_agents_org_active_pending (migration 1780510000000).
+      agentsWrite.count.mockResolvedValue(0);
+      agentsWrite.save.mockRejectedValue(uniqueViolation('UQ_agents_org_active_pending'));
+
+      await expect(svc.create('org-1', { name: 'X' }, 'user-1')).rejects.toBeInstanceOf(ConflictException);
+      await expect(svc.create('org-1', { name: 'X' }, 'user-1')).rejects.toMatchObject({
+        message: expect.stringContaining('Revoke or delete it first'),
+      });
+    });
+
+    it('SVC-BUG-004: a non-unique-violation save() error propagates unchanged (not swallowed as a 409)', async () => {
+      agentsWrite.count.mockResolvedValue(0);
+      const dbDown = new Error('connection terminated unexpectedly');
+      agentsWrite.save.mockRejectedValue(dbDown);
+
+      await expect(svc.create('org-1', { name: 'X' }, 'user-1')).rejects.toBe(dbDown);
     });
 
     it('emits agent.created event with correct payload', async () => {
