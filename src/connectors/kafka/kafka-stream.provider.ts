@@ -1,5 +1,5 @@
 import { Injectable, OnModuleInit } from '@nestjs/common';
-import { kafkaStreamFunction } from '@kineticflux/runner/dist/connectors/kafka/index.js';
+import { kafkaStreamFunction } from '@kineticflux/runner/poll/kafka';
 import { TriggerStreamRuntime } from '../../triggers/services/triggerStreamRuntime.service.js';
 
 /**

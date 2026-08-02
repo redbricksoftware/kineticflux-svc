@@ -142,23 +142,12 @@ jestEsm.unstable_mockModule(new URL('../../shared/network/fetchPinned.ts', impor
   },
 }));
 
-// ── ESM mock: @kineticflux/runner ─────────────────────────────────────────────
-// AssistService now value-imports the run services (RunsEnqueueService et al.) for
-// Nest DI + emitDecoratorMetadata. RunsEnqueueService statically imports
-// ALL_MANIFESTS from @kineticflux/runner, whose barrel eagerly pulls in EVERY
-// connector — including the Snowflake connector, which does a module-scope
-// `import snowflake from 'snowflake-sdk'`. snowflake-sdk fires import-time
-// telemetry (detectPlatforms → async @aws-sdk/credential-provider-node) that
-// resolves AFTER the jest ESM environment is torn down, corrupting the module
-// registry and surfacing as the spurious "does not provide an export named
-// 'assertPublicUrlSync'" failure on the SUT import below. The dispatcher spec
-// stubs every run service with `null` and never touches ALL_MANIFESTS, so an
-// empty manifest array is a safe, behaviour-preserving stub. (Same pattern as
-// flows/services/flow.service.spec.ts.)
-jestEsm.unstable_mockModule('@kineticflux/runner', () => ({
-  ALL_MANIFESTS: [],
-  augmentAllManifestsWithErrorPort: (m: ReadonlyArray<unknown>) => m,
-}));
+// This spec used to stub `@kineticflux/runner` with an empty manifest array,
+// because RunsEnqueueService's ALL_MANIFESTS import pulled the whole connector
+// barrel — including snowflake-sdk, whose import-time telemetry resolved after
+// the jest ESM teardown and corrupted the module registry (it surfaced as a
+// spurious "does not provide an export named 'assertPublicUrlSync'"). That
+// import is now `@kineticflux/runner/manifests`, pure data, so the stub is gone.
 
 // Import the real registry BEFORE registering the mock so jest hasn't yet
 // installed the interceptor and we get the genuine module.  We capture

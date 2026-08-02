@@ -11,7 +11,7 @@ import type { RunEvent } from '@kineticflux/shared-dto';
 // read from env, so using it here would cause the SSE endpoint to read from
 // the production stream even when tests isolate to ':e2e-test'.
 import { RUN_EVENTS_STREAM_KEY } from '../runEvents.constants.js';
-import { redactSecrets } from '@kineticflux/runner/dist/engine/content-blocks/redactor.js';
+import { redactSecrets } from '@kineticflux/runner/engine';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { xread as xreadHelper, xrevrange as xrevrangeHelper } from './redisStreamHelpers.js';
 import { maskKfTierUsageIdentity } from './kfTierUsageMasking.js';

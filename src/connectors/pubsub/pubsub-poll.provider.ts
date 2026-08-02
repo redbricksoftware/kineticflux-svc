@@ -1,5 +1,5 @@
 import { Injectable, OnModuleInit } from '@nestjs/common';
-import { pubsubPollFunction } from '@kineticflux/runner/dist/connectors/pubsub/index.js';
+import { pubsubPollFunction } from '@kineticflux/runner/poll/pubsub';
 import { TriggerPollScheduler } from '../../triggers/services/triggerPollScheduler.service.js';
 
 /**

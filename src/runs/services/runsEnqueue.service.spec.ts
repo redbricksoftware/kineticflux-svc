@@ -126,7 +126,7 @@ function buildFlow(overrides: Partial<Flow> = {}): Flow {
 // Helpers for previewReuse tests
 // ---------------------------------------------------------------------------
 
-import { ALL_MANIFESTS as RUNNER_MANIFESTS } from '@kineticflux/runner';
+import { ALL_MANIFESTS as RUNNER_MANIFESTS } from '@kineticflux/runner/manifests';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
 
 const TEST_MANIFEST_BY_ID = new Map<string, ComponentManifestDTO>(RUNNER_MANIFESTS.map((m) => [m.componentId, m] as const));

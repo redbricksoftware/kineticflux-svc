@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { COMPONENT_NODE_TYPE, InputTypeENUM, ModelSourceENUM, TierKeyENUM } from '@kineticflux/shared-dto';
 import type { ComponentManifestDTO, FlowGraph, FlowNode } from '@kineticflux/shared-dto';
 import type { ModelCapabilityDTO, TierRoutingViewDTO } from '@kineticflux/shared-dto/tiers/index';
-import { ALL_MANIFESTS } from '@kineticflux/runner';
+import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { TokenSvcClientService } from '../../token-svc/services/token-svc-client.service.js';
 import { candidateCapabilityKey, fetchCapabilitiesByCandidate } from './candidate-capabilities.util.js';
 

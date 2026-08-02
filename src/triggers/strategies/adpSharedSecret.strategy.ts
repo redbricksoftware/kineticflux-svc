@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import { parseWebhookTimestamp } from '@kineticflux/shared-dto/network';
-import { constantTimeStringEqual, verifyHmacSignature } from '@kineticflux/runner';
+import { constantTimeStringEqual, verifyHmacSignature } from '@kineticflux/runner/crypto';
 import { SignatureStrategy, VerifyArgs, VerifyResult } from './signatureStrategy.js';
 
 /**

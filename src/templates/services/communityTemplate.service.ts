@@ -1,7 +1,7 @@
 import { ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, Optional, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
-import { ALL_MANIFESTS } from '@kineticflux/runner';
+import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import {
   Category,
   CommunityTemplateDetailDTO,

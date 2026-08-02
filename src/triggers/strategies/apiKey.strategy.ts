@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
-import { constantTimeStringEqual } from '@kineticflux/runner';
+import { constantTimeStringEqual } from '@kineticflux/runner/crypto';
 import { SignatureStrategy, VerifyArgs, VerifyResult } from './signatureStrategy.js';
 
 /**

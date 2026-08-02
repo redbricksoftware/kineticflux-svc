@@ -2,7 +2,7 @@ import { BadRequestException, Inject, Injectable, ServiceUnavailableException } 
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Redis } from 'ioredis';
 import { Connector, ConnectorAuthTypeENUM, ConnectorInstance } from '@kineticflux/shared-dto';
-import { ALL_COMPONENTS } from '@kineticflux/runner';
+import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
@@ -52,7 +52,7 @@ const BASELINE_SCOPES: ReadonlyArray<string> = ['openid', 'email'];
  *      refresh_token) so grantedScopes is captured before persistence. Called
  *      by ConnectorInstanceService.materialiseGoogleOAuth2 during create.
  *
- * Scope superset is computed from the runner's ALL_COMPONENTS — every
+ * Scope superset is computed from the runner's ALL_MANIFESTS — every
  * component whose `static vendor === 'google'` contributes its
  * `static requiredScopes` to the union. This means adding a new Google
  * component (e.g., GoogleSheetsRead) auto-expands the consent screen on the
@@ -263,9 +263,11 @@ export class GoogleOauthService extends AuthCodeOauthBaseService {
    */
   computeScopeSuperset(): string[] {
     const all = new Set<string>(BASELINE_SCOPES);
-    for (const C of ALL_COMPONENTS) {
-      if (C.vendor !== 'google') continue;
-      for (const s of C.requiredScopes ?? []) all.add(s);
+    // Reads the manifest's `requiredScopes` rather than the component class's
+    // static, so svc never loads the google connector barrels (F4).
+    for (const m of ALL_MANIFESTS) {
+      if (m.vendor !== 'google') continue;
+      for (const s of m.requiredScopes ?? []) all.add(s);
     }
     return [...all].sort();
   }

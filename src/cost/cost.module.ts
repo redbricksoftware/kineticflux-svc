@@ -3,7 +3,7 @@ import { Module, OnModuleInit } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { Flow, FlowRun, FlowRunVertexResult } from '@kineticflux/shared-dto';
-import { ALL_MANIFESTS } from '@kineticflux/runner';
+import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import type { ComponentManifestDTO } from '@kineticflux/shared-dto';
 import { CostEstimatorService } from './cost-estimator.service.js';
 import { CostEstimatorController } from './cost-estimator.controller.js';

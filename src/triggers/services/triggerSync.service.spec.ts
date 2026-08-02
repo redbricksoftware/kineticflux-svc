@@ -1,5 +1,5 @@
 import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, SignatureStrategyENUM, Trigger, TriggerKindENUM, type FlowGraph, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
-import { ALL_MANIFESTS } from '@kineticflux/runner';
+import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { EntityManager, Repository } from 'typeorm';
 import { TriggerCrudService } from './triggerCrud.service.js';
 import { TriggerSyncService } from './triggerSync.service.js';

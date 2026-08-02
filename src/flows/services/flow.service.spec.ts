@@ -12,14 +12,13 @@ import type { StaticNeedValidationService } from '../../tiers/services/static-ne
 // Inject a fake manifest with a SECRET input so the unit test can exercise the
 // rebuildBindings event-emission path without depending on runner's real manifests.
 // Under ESM, jest.unstable_mockModule must precede the dynamic import of the SUT.
-jestEsm.unstable_mockModule('@kineticflux/runner', () => ({
+jestEsm.unstable_mockModule('@kineticflux/runner/manifests', () => ({
   ALL_MANIFESTS: [
     {
       componentId: 'test-component.with-secret',
       inputs: [{ name: 'apiKey', type: 'SECRET' }],
     },
   ],
-  augmentAllManifestsWithErrorPort: (m: ReadonlyArray<unknown>) => m,
 }));
 
 const { FlowService } = await import('./flow.service.js');

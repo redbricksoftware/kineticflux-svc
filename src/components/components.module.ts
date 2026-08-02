@@ -1,5 +1,7 @@
 import { Module } from '@nestjs/common';
-import { ALL_MANIFESTS, CORE_COMPONENTS, augmentAllManifestsWithErrorPort } from '@kineticflux/runner';
+import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
+import { augmentAllManifestsWithErrorPort } from '@kineticflux/runner/engine';
+import { LOAD_OPTIONS_BY_COMPONENT_ID } from '@kineticflux/runner/load-options';
 import { AuthModule } from '../auth/auth.module.js';
 import { ConnectorsModule } from '../connectors/connectors.module.js';
 import { ConnectorInstanceInternalService } from '../connectors/internal/connectorInstanceInternal.service.js';
@@ -21,17 +23,18 @@ const ManifestsProvider = {
   useValue: augmentAllManifestsWithErrorPort(ALL_MANIFESTS),
 };
 
+// Serves LoadOptionsService's `klass.loadOptions(...)` dispatch from runner's
+// driver-free `/load-options` map instead of from the component classes. The
+// classes would have cost 2287 ms / 389 MB at boot — every LLM SDK plus mssql,
+// mysql2, exceljs and quickjs — to reach three model pickers whose bodies are
+// curated arrays (F4). Runner keys the map by componentId and pins it against
+// the served manifests, so coverage cannot silently drift.
 const ClassRegistryProvider = {
   provide: COMPONENT_CLASS_REGISTRY_TOKEN,
-  useFactory: () => {
-    const map = new Map();
-    for (const klass of CORE_COMPONENTS) {
-      // componentId = vendor + '.' + componentName (matches manifestOf())
-      const id = klass.vendor && klass.componentName ? `${klass.vendor}.${klass.componentName}` : null;
-      if (id) map.set(id, klass);
-    }
-    return map;
-  },
+  useFactory: () =>
+    new Map(
+      [...LOAD_OPTIONS_BY_COMPONENT_ID].map(([componentId, loadOptions]) => [componentId, { loadOptions }]),
+    ),
 };
 
 const LoadOptionsServiceProvider = {

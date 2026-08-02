@@ -22,7 +22,7 @@ import {
   type ValidationError,
 } from '@kineticflux/shared-dto';
 import { normalizeFlowIoType } from '@kineticflux/shared-dto/utils/flowIoToZod';
-import { ALL_MANIFESTS } from '@kineticflux/runner';
+import { ALL_MANIFESTS } from '@kineticflux/runner/manifests';
 import { DataSource, EntityManager, Repository, In } from 'typeorm';
 import { getFlowSizeLimits } from '../dto/sizeLimits.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
