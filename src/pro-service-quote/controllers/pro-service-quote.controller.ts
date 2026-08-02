@@ -1,4 +1,4 @@
-import { BadRequestException, Body, ConflictException, Controller, Get, HttpCode, HttpStatus, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { CreateProServiceQuoteDTO, PermissionENUM, PreviewProServiceQuoteDTO, ProServiceQuoteRead, QuoteStatusENUM, UpdateProServiceQuoteDTO } from '@kineticflux/shared-dto';
 import { CurrentUser, type RequestUser } from '../../auth/decorators/user.decorator.js';
@@ -103,9 +103,12 @@ export class ProServiceQuoteController {
       }
     }
 
-    const existing = await this.svc.getOwn({ organizationId: orgId, quoteId: id }).catch(() => {
-      throw new NotFoundException('quote_not_found');
-    });
+    // SVC-BUG-033: removed a bare catch that swallowed EVERY getOwn failure
+    // (DB connection loss, timeout — not just a missing/wrong-org quote) into
+    // a 404. getOwn already throws NotFoundException for a genuinely-missing
+    // quote; let it propagate naturally so infrastructure errors surface as
+    // 5xx and stay visible in error tracking. Mirrors get() (svc-29-F6).
+    const existing = await this.svc.getOwn({ organizationId: orgId, quoteId: id });
 
     const actorIsRequester = existing.requesterUserId === user.sub;
 
