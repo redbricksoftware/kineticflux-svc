@@ -1,189 +1,337 @@
 import { BadRequestException, Injectable, MethodNotAllowedException, NotFoundException } from '@nestjs/common';
 import { CredentialTestResponseDTO, CredentialTestStatusENUM } from '@kineticflux/shared-dto';
 import type { CredentialSchemaDTO } from '@kineticflux/shared-dto';
-import { adpCredentialSchema, adpTestCredentials } from '@kineticflux/runner/dist/connectors/adp/index.js';
-import { s3CredentialSchema, s3TestCredentials } from '@kineticflux/runner/dist/connectors/s3/index.js';
-import { sftpCredentialSchema, sftpTestCredentials } from '@kineticflux/runner/dist/connectors/sftp/index.js';
-import { stripeCredentialSchema, stripeTestCredentials } from '@kineticflux/runner/dist/connectors/stripe/index.js';
-import { hubspotCredentialSchema, hubspotTestCredentials } from '@kineticflux/runner/dist/connectors/hubspot/index.js';
-import { pipedriveCredentialSchema, pipedriveTestCredentials } from '@kineticflux/runner/dist/connectors/pipedrive/index.js';
-import { calendlyCredentialSchema, calendlyTestCredentials } from '@kineticflux/runner/dist/connectors/calendly/index.js';
-import { azureBlobCredentialSchema, azureBlobTestCredentials } from '@kineticflux/runner/dist/connectors/azure-blob/index.js';
-import { salesforceCredentialSchema, salesforceTestCredentials } from '@kineticflux/runner/dist/connectors/salesforce/index.js';
-import { anthropicCredentialSchema, anthropicTestCredentials } from '@kineticflux/runner/dist/connectors/anthropic/index.js';
-import { openaiCredentialSchema, openaiTestCredentials } from '@kineticflux/runner/dist/connectors/openai/index.js';
-import { ollamaCredentialSchema, ollamaTestCredentials } from '@kineticflux/runner/dist/connectors/ollama/index.js';
-import { cohereCredentialSchema, cohereTestCredentials } from '@kineticflux/runner/dist/connectors/cohere/index.js';
-import { deepgramCredentialSchema, deepgramTestCredentials } from '@kineticflux/runner/dist/connectors/deepgram/index.js';
-import { elevenlabsCredentialSchema, elevenlabsTestCredentials } from '@kineticflux/runner/dist/connectors/elevenlabs/index.js';
-import { twilioCredentialSchema, twilioTestCredentials } from '@kineticflux/runner/dist/connectors/twilio/index.js';
-import { awsSnsCredentialSchema, awsSnsTestCredentials } from '@kineticflux/runner/dist/connectors/aws-sns/index.js';
-import { discordCredentialSchema } from '@kineticflux/runner/dist/connectors/discord/index.js';
-import { sendgridCredentialSchema, sendgridTestCredentials } from '@kineticflux/runner/dist/connectors/sendgrid/index.js';
-import { smtpCredentialSchema, smtpTestCredentials } from '@kineticflux/runner/dist/connectors/smtp/index.js';
-import { postgresCredentialSchema, postgresTestCredentials } from '@kineticflux/runner/dist/connectors/postgres/index.js';
-import { mysqlCredentialSchema, mysqlTestCredentials } from '@kineticflux/runner/dist/connectors/mysql/index.js';
-import { mssqlCredentialSchema, mssqlTestCredentials } from '@kineticflux/runner/dist/connectors/mssql/index.js';
-import { googleCredentialSchema, googleTestCredentials } from '@kineticflux/runner/dist/connectors/google/index.js';
-import { slackCredentialSchema, slackTestCredentials } from '@kineticflux/runner/dist/connectors/slack/index.js';
-import { genericHttpCredentialSchema } from '@kineticflux/runner/dist/connectors/generic_http/index.js';
-import { zendeskCredentialSchema, zendeskTestCredentials } from '@kineticflux/runner/dist/connectors/zendesk/index.js';
-import { gcsCredentialSchema, gcsTestCredentials } from '@kineticflux/runner/dist/connectors/gcs/index.js';
-import { bigqueryCredentialSchema, bigqueryTestCredentials } from '@kineticflux/runner/dist/connectors/bigquery/index.js';
-import { githubCredentialSchema, githubTestCredentials } from '@kineticflux/runner/dist/connectors/github/index.js';
-import { m365CredentialSchema, m365TestCredentials } from '@kineticflux/runner/dist/connectors/m365/index.js';
-import { snowflakeCredentialSchema, snowflakeTestCredentials } from '@kineticflux/runner/dist/connectors/snowflake/index.js';
-import { databricksCredentialSchema, databricksTestCredentials } from '@kineticflux/runner/dist/connectors/databricks/index.js';
-import { sqsCredentialSchema, sqsTestCredentials } from '@kineticflux/runner/dist/connectors/sqs/index.js';
-import { kafkaCredentialSchema, kafkaTestCredentials } from '@kineticflux/runner/dist/connectors/kafka/index.js';
-import { pubsubCredentialSchema, pubsubTestCredentials } from '@kineticflux/runner/dist/connectors/pubsub/index.js';
-import { airtableCredentialSchema, airtableTestCredentials } from '@kineticflux/runner/dist/connectors/airtable/index.js';
-import { notionCredentialSchema, notionTestCredentials } from '@kineticflux/runner/dist/connectors/notion/index.js';
-import { mcpCredentialSchema, mcpTestCredentials } from '@kineticflux/runner/dist/connectors/mcp/index.js';
-import { intercomCredentialSchema, intercomTestCredentials } from '@kineticflux/runner/dist/connectors/intercom/index.js';
-import { shopifyCredentialSchema, shopifyTestCredentials } from '@kineticflux/runner/dist/connectors/shopify/index.js';
-import { jiraCredentialSchema, jiraTestCredentials } from '@kineticflux/runner/dist/connectors/jira/index.js';
-import { linearCredentialSchema, linearTestCredentials } from '@kineticflux/runner/dist/connectors/linear/index.js';
-import { redisStreamsCredentialSchema, redisStreamsTestCredentials } from '@kineticflux/runner/dist/connectors/redis-streams/index.js';
-import { rabbitmqCredentialSchema, rabbitmqTestCredentials } from '@kineticflux/runner/dist/connectors/rabbitmq/index.js';
-import { mistralCredentialSchema, mistralTestCredentials } from '@kineticflux/runner/dist/connectors/mistral/index.js';
-import { geminiCredentialSchema, geminiTestCredentials } from '@kineticflux/runner/dist/connectors/gemini/index.js';
-import { azureOpenaiCredentialSchema, azureOpenaiTestCredentials } from '@kineticflux/runner/dist/connectors/azure-openai/index.js';
-import { awsBedrockCredentialSchema, awsBedrockTestCredentials } from '@kineticflux/runner/dist/connectors/aws-bedrock/index.js';
-import { vertexAiCredentialSchema, vertexAiTestCredentials } from '@kineticflux/runner/dist/connectors/vertex-ai/index.js';
-import { pineconeCredentialSchema, pineconeTestCredentials } from '@kineticflux/runner/dist/connectors/pinecone/index.js';
-import { mailchimpCredentialSchema, mailchimpTestCredentials } from '@kineticflux/runner/dist/connectors/mailchimp/index.js';
-import { klaviyoCredentialSchema, klaviyoTestCredentials } from '@kineticflux/runner/dist/connectors/klaviyo/index.js';
-import { mailgunCredentialSchema, mailgunTestCredentials } from '@kineticflux/runner/dist/connectors/mailgun/index.js';
-import { freshdeskCredentialSchema, freshdeskTestCredentials } from '@kineticflux/runner/dist/connectors/freshdesk/index.js';
-import { bamboohrCredentialSchema, bamboohrTestCredentials } from '@kineticflux/runner/dist/connectors/bamboohr/index.js';
-import { activecampaignCredentialSchema, activecampaignTestCredentials } from '@kineticflux/runner/dist/connectors/activecampaign/index.js';
-import { datadogCredentialSchema, datadogTestCredentials } from '@kineticflux/runner/dist/connectors/datadog/index.js';
-import { oktaCredentialSchema, oktaTestCredentials } from '@kineticflux/runner/dist/connectors/okta/index.js';
-import { mongodbCredentialSchema, mongodbTestCredentials } from '@kineticflux/runner/dist/connectors/mongodb/index.js';
-import { dropboxCredentialSchema, dropboxTestCredentials } from '@kineticflux/runner/dist/connectors/dropbox/index.js';
-import { asanaCredentialSchema, asanaTestCredentials } from '@kineticflux/runner/dist/connectors/asana/index.js';
-import { confluenceCredentialSchema, confluenceTestCredentials } from '@kineticflux/runner/dist/connectors/confluence/index.js';
-import { awsLambdaCredentialSchema, awsLambdaTestCredentials } from '@kineticflux/runner/dist/connectors/aws-lambda/index.js';
-import { surveymonkeyCredentialSchema, surveymonkeyTestCredentials } from '@kineticflux/runner/dist/connectors/surveymonkey/index.js';
-import { boxCredentialSchema, boxTestCredentials } from '@kineticflux/runner/dist/connectors/box/index.js';
-import { servicenowCredentialSchema, servicenowTestCredentials } from '@kineticflux/runner/dist/connectors/servicenow/index.js';
-import { trelloCredentialSchema, trelloTestCredentials } from '@kineticflux/runner/dist/connectors/trello/index.js';
-import { docusignCredentialSchema, docusignTestCredentials } from '@kineticflux/runner/dist/connectors/docusign/index.js';
-import { smartsheetCredentialSchema, smartsheetTestCredentials } from '@kineticflux/runner/dist/connectors/smartsheet/index.js';
-import { iterableCredentialSchema, iterableTestCredentials } from '@kineticflux/runner/dist/connectors/iterable/index.js';
-import { salesloftCredentialSchema, salesloftTestCredentials } from '@kineticflux/runner/dist/connectors/salesloft/index.js';
-import { zuoraCredentialSchema, zuoraTestCredentials } from '@kineticflux/runner/dist/connectors/zuora/index.js';
-import { zohoDeskCredentialSchema, zohoDeskTestCredentials } from '@kineticflux/runner/dist/connectors/zoho-desk/index.js';
-import { chargebeeCredentialSchema, chargebeeTestCredentials } from '@kineticflux/runner/dist/connectors/chargebee/index.js';
-import { facebookCredentialSchema, facebookTestCredentials } from '@kineticflux/runner/dist/connectors/facebook/index.js';
-import { instagramCredentialSchema, instagramTestCredentials } from '@kineticflux/runner/dist/connectors/instagram/index.js';
-import { harvestCredentialSchema, harvestTestCredentials } from '@kineticflux/runner/dist/connectors/harvest/index.js';
-import { pagerdutyCredentialSchema, pagerdutyTestCredentials } from '@kineticflux/runner/dist/connectors/pagerduty/index.js';
-import { clickupCredentialSchema, clickupTestCredentials } from '@kineticflux/runner/dist/connectors/clickup/index.js';
-import { eventbriteCredentialSchema, eventbriteTestCredentials } from '@kineticflux/runner/dist/connectors/eventbrite/index.js';
-import { wrikeCredentialSchema, wrikeTestCredentials } from '@kineticflux/runner/dist/connectors/wrike/index.js';
-import { typeformCredentialSchema, typeformTestCredentials } from '@kineticflux/runner/dist/connectors/typeform/index.js';
-import { mixpanelCredentialSchema, mixpanelTestCredentials } from '@kineticflux/runner/dist/connectors/mixpanel/index.js';
-import { clearbitCredentialSchema, clearbitTestCredentials } from '@kineticflux/runner/dist/connectors/clearbit/index.js';
-import { driftCredentialSchema, driftTestCredentials } from '@kineticflux/runner/dist/connectors/drift/index.js';
-import { bigcommerceCredentialSchema, bigcommerceTestCredentials } from '@kineticflux/runner/dist/connectors/bigcommerce/index.js';
-import { amplitudeCredentialSchema, amplitudeTestCredentials } from '@kineticflux/runner/dist/connectors/amplitude/index.js';
-import { segmentCredentialSchema, segmentTestCredentials } from '@kineticflux/runner/dist/connectors/segment/index.js';
-import { freshserviceCredentialSchema, freshserviceTestCredentials } from '@kineticflux/runner/dist/connectors/freshservice/index.js';
-import { auth0CredentialSchema, auth0TestCredentials } from '@kineticflux/runner/dist/connectors/auth0/index.js';
-import { newrelicCredentialSchema, newrelicTestCredentials } from '@kineticflux/runner/dist/connectors/newrelic/index.js';
-import { greenhouseCredentialSchema, greenhouseTestCredentials } from '@kineticflux/runner/dist/connectors/greenhouse/index.js';
-import { bitbucketCredentialSchema, bitbucketTestCredentials } from '@kineticflux/runner/dist/connectors/bitbucket/index.js';
-import { gitlabCredentialSchema, gitlabTestCredentials } from '@kineticflux/runner/dist/connectors/gitlab/index.js';
-import { zohoCrmCredentialSchema, zohoCrmTestCredentials } from '@kineticflux/runner/dist/connectors/zoho-crm/index.js';
-import { woocommerceCredentialSchema, woocommerceTestCredentials } from '@kineticflux/runner/dist/connectors/woocommerce/index.js';
-import { outreachCredentialSchema, outreachTestCredentials } from '@kineticflux/runner/dist/connectors/outreach/index.js';
-import { pandadocCredentialSchema, pandadocTestCredentials } from '@kineticflux/runner/dist/connectors/pandadoc/index.js';
-import { recurlyCredentialSchema, recurlyTestCredentials } from '@kineticflux/runner/dist/connectors/recurly/index.js';
-import { campaignMonitorCredentialSchema, campaignMonitorTestCredentials } from '@kineticflux/runner/dist/connectors/campaign-monitor/index.js';
-import { helpscoutCredentialSchema, helpscoutTestCredentials } from '@kineticflux/runner/dist/connectors/helpscout/index.js';
-import { togglCredentialSchema, togglTestCredentials } from '@kineticflux/runner/dist/connectors/toggl/index.js';
-import { pendoCredentialSchema, pendoTestCredentials } from '@kineticflux/runner/dist/connectors/pendo/index.js';
-import { algoliaCredentialSchema, algoliaTestCredentials } from '@kineticflux/runner/dist/connectors/algolia/index.js';
-import { launchdarklyCredentialSchema, launchdarklyTestCredentials } from '@kineticflux/runner/dist/connectors/launchdarkly/index.js';
-import { hunterCredentialSchema, hunterTestCredentials } from '@kineticflux/runner/dist/connectors/hunter/index.js';
-import { copperCredentialSchema, copperTestCredentials } from '@kineticflux/runner/dist/connectors/copper/index.js';
-import { constantcontactCredentialSchema, constantcontactTestCredentials } from '@kineticflux/runner/dist/connectors/constantcontact/index.js';
-import { formstackCredentialSchema, formstackTestCredentials } from '@kineticflux/runner/dist/connectors/formstack/index.js';
-import { jumpcloudCredentialSchema, jumpcloudTestCredentials } from '@kineticflux/runner/dist/connectors/jumpcloud/index.js';
-import { leverCredentialSchema, leverTestCredentials } from '@kineticflux/runner/dist/connectors/lever/index.js';
-import { workableCredentialSchema, workableTestCredentials } from '@kineticflux/runner/dist/connectors/workable/index.js';
-import { smartrecruitersCredentialSchema, smartrecruitersTestCredentials } from '@kineticflux/runner/dist/connectors/smartrecruiters/index.js';
-import { chartmogulCredentialSchema, chartmogulTestCredentials } from '@kineticflux/runner/dist/connectors/chartmogul/index.js';
-import { codaCredentialSchema, codaTestCredentials } from '@kineticflux/runner/dist/connectors/coda/index.js';
-import { telegramCredentialSchema, telegramTestCredentials } from '@kineticflux/runner/dist/connectors/telegram/index.js';
-import { aircallCredentialSchema, aircallTestCredentials } from '@kineticflux/runner/dist/connectors/aircall/index.js';
-import { serpapiCredentialSchema, serpapiTestCredentials } from '@kineticflux/runner/dist/connectors/serpapi/index.js';
-import { quickbaseCredentialSchema, quickbaseTestCredentials } from '@kineticflux/runner/dist/connectors/quickbase/index.js';
-import { unbounceCredentialSchema, unbounceTestCredentials } from '@kineticflux/runner/dist/connectors/unbounce/index.js';
-import { orderfulCredentialSchema, orderfulTestCredentials } from '@kineticflux/runner/dist/connectors/orderful/index.js';
-import { jobviteCredentialSchema, jobviteTestCredentials } from '@kineticflux/runner/dist/connectors/jobvite/index.js';
-import { qualtricsCredentialSchema, qualtricsTestCredentials } from '@kineticflux/runner/dist/connectors/qualtrics/index.js';
-import { wufooCredentialSchema, wufooTestCredentials } from '@kineticflux/runner/dist/connectors/wufoo/index.js';
-import { zerobounceCredentialSchema, zerobounceTestCredentials } from '@kineticflux/runner/dist/connectors/zerobounce/index.js';
-import { shipstationCredentialSchema, shipstationTestCredentials } from '@kineticflux/runner/dist/connectors/shipstation/index.js';
-import { maxioCredentialSchema, maxioTestCredentials } from '@kineticflux/runner/dist/connectors/maxio/index.js';
-import { docparserCredentialSchema, docparserTestCredentials } from '@kineticflux/runner/dist/connectors/docparser/index.js';
-import { canvasCredentialSchema, canvasTestCredentials } from '@kineticflux/runner/dist/connectors/canvas/index.js';
-import { magentoCredentialSchema, magentoTestCredentials } from '@kineticflux/runner/dist/connectors/magento/index.js';
-import { ironcladCredentialSchema, ironcladTestCredentials } from '@kineticflux/runner/dist/connectors/ironclad/index.js';
-import { treasuredataCredentialSchema, treasuredataTestCredentials } from '@kineticflux/runner/dist/connectors/treasuredata/index.js';
-import { zohoBooksCredentialSchema, zohoBooksTestCredentials } from '@kineticflux/runner/dist/connectors/zoho-books/index.js';
-import { connectwiseCredentialSchema, connectwiseTestCredentials } from '@kineticflux/runner/dist/connectors/connectwise/index.js';
-import { elasticsearchCredentialSchema, elasticsearchTestCredentials } from '@kineticflux/runner/dist/connectors/elasticsearch/index.js';
-import { splunkCredentialSchema, splunkTestCredentials } from '@kineticflux/runner/dist/connectors/splunk/index.js';
-import { shopwareCredentialSchema, shopwareTestCredentials } from '@kineticflux/runner/dist/connectors/shopware/index.js';
-import { mondayCredentialSchema, mondayTestCredentials } from '@kineticflux/runner/dist/connectors/monday/index.js';
-import { youtubeCredentialSchema, youtubeTestCredentials } from '@kineticflux/runner/dist/connectors/youtube/index.js';
-import { webflowCredentialSchema, webflowTestCredentials } from '@kineticflux/runner/dist/connectors/webflow/index.js';
-import { contentfulCredentialSchema, contentfulTestCredentials } from '@kineticflux/runner/dist/connectors/contentful/index.js';
-import { todoistCredentialSchema, todoistTestCredentials } from '@kineticflux/runner/dist/connectors/todoist/index.js';
-import { sentryCredentialSchema, sentryTestCredentials } from '@kineticflux/runner/dist/connectors/sentry/index.js';
-import { frontCredentialSchema, frontTestCredentials } from '@kineticflux/runner/dist/connectors/front/index.js';
-import { digitaloceanCredentialSchema, digitaloceanTestCredentials } from '@kineticflux/runner/dist/connectors/digitalocean/index.js';
-import { cloudflareCredentialSchema, cloudflareTestCredentials } from '@kineticflux/runner/dist/connectors/cloudflare/index.js';
-import { postmarkCredentialSchema, postmarkTestCredentials } from '@kineticflux/runner/dist/connectors/postmark/index.js';
-import { vercelCredentialSchema, vercelTestCredentials } from '@kineticflux/runner/dist/connectors/vercel/index.js';
-import { circleciCredentialSchema, circleciTestCredentials } from '@kineticflux/runner/dist/connectors/circleci/index.js';
-import { renderCredentialSchema, renderTestCredentials } from '@kineticflux/runner/dist/connectors/render/index.js';
-import { bitlyCredentialSchema, bitlyTestCredentials } from '@kineticflux/runner/dist/connectors/bitly/index.js';
-import { tableauCredentialSchema, tableauTestCredentials } from '@kineticflux/runner/dist/connectors/tableau/index.js';
-import { braintreeCredentialSchema, braintreeTestCredentials } from '@kineticflux/runner/dist/connectors/braintree/index.js';
-import { orttoCredentialSchema, orttoTestCredentials } from '@kineticflux/runner/dist/connectors/ortto/index.js';
-import { qualarooCredentialSchema, qualarooTestCredentials } from '@kineticflux/runner/dist/connectors/qualaroo/index.js';
-import { yotpoCredentialSchema, yotpoTestCredentials } from '@kineticflux/runner/dist/connectors/yotpo/index.js';
-import { awsDynamodbCredentialSchema, awsDynamodbTestCredentials } from '@kineticflux/runner/dist/connectors/aws-dynamodb/index.js';
-import { awsKinesisCredentialSchema, awsKinesisTestCredentials } from '@kineticflux/runner/dist/connectors/aws-kinesis/index.js';
-import { awsComprehendCredentialSchema, awsComprehendTestCredentials } from '@kineticflux/runner/dist/connectors/aws-comprehend/index.js';
-import { powerBiCredentialSchema, powerBiTestCredentials } from '@kineticflux/runner/dist/connectors/power-bi/index.js';
-import { dynamics365CredentialSchema, dynamics365TestCredentials } from '@kineticflux/runner/dist/connectors/dynamics365/index.js';
-import { xeroCredentialSchema, xeroTestCredentials } from '@kineticflux/runner/dist/connectors/xero/index.js';
-import { quickbooksCredentialSchema, quickbooksTestCredentials } from '@kineticflux/runner/dist/connectors/quickbooks/index.js';
-import { linkedinCredentialSchema, linkedinTestCredentials } from '@kineticflux/runner/dist/connectors/linkedin/index.js';
-import { zoomCredentialSchema, zoomTestCredentials } from '@kineticflux/runner/dist/connectors/zoom/index.js';
-import { marketoCredentialSchema, marketoTestCredentials } from '@kineticflux/runner/dist/connectors/marketo/index.js';
-import { paypalCredentialSchema, paypalTestCredentials } from '@kineticflux/runner/dist/connectors/paypal/index.js';
-import { ringcentralCredentialSchema, ringcentralTestCredentials } from '@kineticflux/runner/dist/connectors/ringcentral/index.js';
-import { pinterestCredentialSchema, pinterestTestCredentials } from '@kineticflux/runner/dist/connectors/pinterest/index.js';
-import { sfmcCredentialSchema, sfmcTestCredentials } from '@kineticflux/runner/dist/connectors/sfmc/index.js';
-import { paylocityCredentialSchema, paylocityTestCredentials } from '@kineticflux/runner/dist/connectors/paylocity/index.js';
-import { awsRedshiftCredentialSchema, awsRedshiftTestCredentials } from '@kineticflux/runner/dist/connectors/aws-redshift/index.js';
-import { cventCredentialSchema, cventTestCredentials } from '@kineticflux/runner/dist/connectors/cvent/index.js';
-import { coupaCredentialSchema, coupaTestCredentials } from '@kineticflux/runner/dist/connectors/coupa/index.js';
-import { azureCosmosCredentialSchema, azureCosmosTestCredentials } from '@kineticflux/runner/dist/connectors/azure-cosmos-db/index.js';
-import { domoCredentialSchema, domoTestCredentials } from '@kineticflux/runner/dist/connectors/domo/index.js';
-import { sugarcrmCredentialSchema, sugarcrmTestCredentials } from '@kineticflux/runner/dist/connectors/sugarcrm/index.js';
-import { zoominfoCredentialSchema, zoominfoTestCredentials } from '@kineticflux/runner/dist/connectors/zoominfo/index.js';
-import { anaplanCredentialSchema, anaplanTestCredentials } from '@kineticflux/runner/dist/connectors/anaplan/index.js';
-import { ldapCredentialSchema, ldapTestCredentials } from '@kineticflux/runner/dist/connectors/ldap/index.js';
-import { adrollCredentialSchema, adrollTestCredentials } from '@kineticflux/runner/dist/connectors/adroll/index.js';
-import { oneloginCredentialSchema, oneloginTestCredentials } from '@kineticflux/runner/dist/connectors/onelogin/index.js';
+import {
+  activecampaignCredentialSchema,
+  activecampaignTestCredentials,
+  adpCredentialSchema,
+  adpTestCredentials,
+  adrollCredentialSchema,
+  adrollTestCredentials,
+  aircallCredentialSchema,
+  aircallTestCredentials,
+  airtableCredentialSchema,
+  airtableTestCredentials,
+  algoliaCredentialSchema,
+  algoliaTestCredentials,
+  amplitudeCredentialSchema,
+  amplitudeTestCredentials,
+  anaplanCredentialSchema,
+  anaplanTestCredentials,
+  anthropicCredentialSchema,
+  anthropicTestCredentials,
+  asanaCredentialSchema,
+  asanaTestCredentials,
+  auth0CredentialSchema,
+  auth0TestCredentials,
+  awsBedrockCredentialSchema,
+  awsComprehendCredentialSchema,
+  awsDynamodbCredentialSchema,
+  awsKinesisCredentialSchema,
+  awsLambdaCredentialSchema,
+  awsRedshiftCredentialSchema,
+  awsSnsCredentialSchema,
+  azureBlobCredentialSchema,
+  azureCosmosCredentialSchema,
+  azureOpenaiCredentialSchema,
+  azureOpenaiTestCredentials,
+  bamboohrCredentialSchema,
+  bamboohrTestCredentials,
+  bigcommerceCredentialSchema,
+  bigcommerceTestCredentials,
+  bigqueryCredentialSchema,
+  bitbucketCredentialSchema,
+  bitbucketTestCredentials,
+  bitlyCredentialSchema,
+  bitlyTestCredentials,
+  boxCredentialSchema,
+  boxTestCredentials,
+  braintreeCredentialSchema,
+  braintreeTestCredentials,
+  calendlyCredentialSchema,
+  calendlyTestCredentials,
+  campaignMonitorCredentialSchema,
+  campaignMonitorTestCredentials,
+  canvasCredentialSchema,
+  canvasTestCredentials,
+  chargebeeCredentialSchema,
+  chargebeeTestCredentials,
+  chartmogulCredentialSchema,
+  chartmogulTestCredentials,
+  circleciCredentialSchema,
+  circleciTestCredentials,
+  clearbitCredentialSchema,
+  clearbitTestCredentials,
+  clickupCredentialSchema,
+  clickupTestCredentials,
+  cloudflareCredentialSchema,
+  cloudflareTestCredentials,
+  codaCredentialSchema,
+  codaTestCredentials,
+  cohereCredentialSchema,
+  cohereTestCredentials,
+  confluenceCredentialSchema,
+  confluenceTestCredentials,
+  connectwiseCredentialSchema,
+  connectwiseTestCredentials,
+  constantcontactCredentialSchema,
+  constantcontactTestCredentials,
+  contentfulCredentialSchema,
+  contentfulTestCredentials,
+  copperCredentialSchema,
+  copperTestCredentials,
+  coupaCredentialSchema,
+  coupaTestCredentials,
+  cventCredentialSchema,
+  cventTestCredentials,
+  databricksCredentialSchema,
+  databricksTestCredentials,
+  datadogCredentialSchema,
+  datadogTestCredentials,
+  deepgramCredentialSchema,
+  deepgramTestCredentials,
+  digitaloceanCredentialSchema,
+  digitaloceanTestCredentials,
+  discordCredentialSchema,
+  docparserCredentialSchema,
+  docparserTestCredentials,
+  docusignCredentialSchema,
+  docusignTestCredentials,
+  domoCredentialSchema,
+  domoTestCredentials,
+  driftCredentialSchema,
+  driftTestCredentials,
+  dropboxCredentialSchema,
+  dropboxTestCredentials,
+  dynamics365CredentialSchema,
+  dynamics365TestCredentials,
+  elasticsearchCredentialSchema,
+  elasticsearchTestCredentials,
+  elevenlabsCredentialSchema,
+  elevenlabsTestCredentials,
+  eventbriteCredentialSchema,
+  eventbriteTestCredentials,
+  facebookCredentialSchema,
+  facebookTestCredentials,
+  formstackCredentialSchema,
+  formstackTestCredentials,
+  freshdeskCredentialSchema,
+  freshdeskTestCredentials,
+  freshserviceCredentialSchema,
+  freshserviceTestCredentials,
+  frontCredentialSchema,
+  frontTestCredentials,
+  gcsCredentialSchema,
+  geminiCredentialSchema,
+  geminiTestCredentials,
+  genericHttpCredentialSchema,
+  githubCredentialSchema,
+  gitlabCredentialSchema,
+  gitlabTestCredentials,
+  googleCredentialSchema,
+  googleTestCredentials,
+  greenhouseCredentialSchema,
+  greenhouseTestCredentials,
+  harvestCredentialSchema,
+  harvestTestCredentials,
+  helpscoutCredentialSchema,
+  helpscoutTestCredentials,
+  hubspotCredentialSchema,
+  hunterCredentialSchema,
+  hunterTestCredentials,
+  instagramCredentialSchema,
+  instagramTestCredentials,
+  intercomCredentialSchema,
+  ironcladCredentialSchema,
+  ironcladTestCredentials,
+  iterableCredentialSchema,
+  iterableTestCredentials,
+  jiraCredentialSchema,
+  jobviteCredentialSchema,
+  jobviteTestCredentials,
+  jumpcloudCredentialSchema,
+  jumpcloudTestCredentials,
+  kafkaCredentialSchema,
+  klaviyoCredentialSchema,
+  klaviyoTestCredentials,
+  launchdarklyCredentialSchema,
+  launchdarklyTestCredentials,
+  ldapCredentialSchema,
+  leverCredentialSchema,
+  leverTestCredentials,
+  linearCredentialSchema,
+  linkedinCredentialSchema,
+  linkedinTestCredentials,
+  m365CredentialSchema,
+  m365TestCredentials,
+  magentoCredentialSchema,
+  magentoTestCredentials,
+  mailchimpCredentialSchema,
+  mailchimpTestCredentials,
+  mailgunCredentialSchema,
+  mailgunTestCredentials,
+  marketoCredentialSchema,
+  marketoTestCredentials,
+  maxioCredentialSchema,
+  maxioTestCredentials,
+  mcpCredentialSchema,
+  mistralCredentialSchema,
+  mistralTestCredentials,
+  mixpanelCredentialSchema,
+  mixpanelTestCredentials,
+  mondayCredentialSchema,
+  mondayTestCredentials,
+  mongodbCredentialSchema,
+  mongodbTestCredentials,
+  mssqlCredentialSchema,
+  mysqlCredentialSchema,
+  newrelicCredentialSchema,
+  newrelicTestCredentials,
+  notionCredentialSchema,
+  oktaCredentialSchema,
+  oktaTestCredentials,
+  ollamaCredentialSchema,
+  ollamaTestCredentials,
+  oneloginCredentialSchema,
+  oneloginTestCredentials,
+  openaiCredentialSchema,
+  openaiTestCredentials,
+  orderfulCredentialSchema,
+  orderfulTestCredentials,
+  orttoCredentialSchema,
+  orttoTestCredentials,
+  outreachCredentialSchema,
+  outreachTestCredentials,
+  pagerdutyCredentialSchema,
+  pagerdutyTestCredentials,
+  pandadocCredentialSchema,
+  pandadocTestCredentials,
+  paylocityCredentialSchema,
+  paylocityTestCredentials,
+  paypalCredentialSchema,
+  paypalTestCredentials,
+  pendoCredentialSchema,
+  pendoTestCredentials,
+  pineconeCredentialSchema,
+  pineconeTestCredentials,
+  pinterestCredentialSchema,
+  pinterestTestCredentials,
+  pipedriveCredentialSchema,
+  pipedriveTestCredentials,
+  postgresCredentialSchema,
+  postmarkCredentialSchema,
+  postmarkTestCredentials,
+  powerBiCredentialSchema,
+  powerBiTestCredentials,
+  pubsubCredentialSchema,
+  qualarooCredentialSchema,
+  qualarooTestCredentials,
+  qualtricsCredentialSchema,
+  qualtricsTestCredentials,
+  quickbaseCredentialSchema,
+  quickbaseTestCredentials,
+  quickbooksCredentialSchema,
+  quickbooksTestCredentials,
+  rabbitmqCredentialSchema,
+  recurlyCredentialSchema,
+  recurlyTestCredentials,
+  redisStreamsCredentialSchema,
+  renderCredentialSchema,
+  renderTestCredentials,
+  ringcentralCredentialSchema,
+  ringcentralTestCredentials,
+  s3CredentialSchema,
+  salesforceCredentialSchema,
+  salesloftCredentialSchema,
+  salesloftTestCredentials,
+  segmentCredentialSchema,
+  segmentTestCredentials,
+  sendgridCredentialSchema,
+  sendgridTestCredentials,
+  sentryCredentialSchema,
+  sentryTestCredentials,
+  serpapiCredentialSchema,
+  serpapiTestCredentials,
+  servicenowCredentialSchema,
+  servicenowTestCredentials,
+  sfmcCredentialSchema,
+  sfmcTestCredentials,
+  sftpCredentialSchema,
+  shipstationCredentialSchema,
+  shipstationTestCredentials,
+  shopifyCredentialSchema,
+  shopifyTestCredentials,
+  shopwareCredentialSchema,
+  shopwareTestCredentials,
+  slackCredentialSchema,
+  smartrecruitersCredentialSchema,
+  smartrecruitersTestCredentials,
+  smartsheetCredentialSchema,
+  smartsheetTestCredentials,
+  smtpCredentialSchema,
+  smtpTestCredentials,
+  snowflakeCredentialSchema,
+  splunkCredentialSchema,
+  splunkTestCredentials,
+  sqsCredentialSchema,
+  stripeCredentialSchema,
+  sugarcrmCredentialSchema,
+  sugarcrmTestCredentials,
+  surveymonkeyCredentialSchema,
+  surveymonkeyTestCredentials,
+  tableauCredentialSchema,
+  tableauTestCredentials,
+  telegramCredentialSchema,
+  telegramTestCredentials,
+  todoistCredentialSchema,
+  todoistTestCredentials,
+  togglCredentialSchema,
+  togglTestCredentials,
+  treasuredataCredentialSchema,
+  treasuredataTestCredentials,
+  trelloCredentialSchema,
+  trelloTestCredentials,
+  twilioCredentialSchema,
+  twilioTestCredentials,
+  typeformCredentialSchema,
+  typeformTestCredentials,
+  unbounceCredentialSchema,
+  unbounceTestCredentials,
+  vercelCredentialSchema,
+  vercelTestCredentials,
+  vertexAiCredentialSchema,
+  webflowCredentialSchema,
+  webflowTestCredentials,
+  woocommerceCredentialSchema,
+  woocommerceTestCredentials,
+  workableCredentialSchema,
+  workableTestCredentials,
+  wrikeCredentialSchema,
+  wrikeTestCredentials,
+  wufooCredentialSchema,
+  wufooTestCredentials,
+  xeroCredentialSchema,
+  xeroTestCredentials,
+  yotpoCredentialSchema,
+  yotpoTestCredentials,
+  youtubeCredentialSchema,
+  youtubeTestCredentials,
+  zendeskCredentialSchema,
+  zerobounceCredentialSchema,
+  zerobounceTestCredentials,
+  zohoBooksCredentialSchema,
+  zohoBooksTestCredentials,
+  zohoCrmCredentialSchema,
+  zohoCrmTestCredentials,
+  zohoDeskCredentialSchema,
+  zohoDeskTestCredentials,
+  zoomCredentialSchema,
+  zoomTestCredentials,
+  zoominfoCredentialSchema,
+  zoominfoTestCredentials,
+  zuoraCredentialSchema,
+  zuoraTestCredentials,
+} from '@kineticflux/runner/credentials';
 import { assertPublicUrlAsync } from '@kineticflux/shared-dto/network';
 
 /**
@@ -230,6 +378,29 @@ function adapt<F extends object>(fn: (fields: F) => Promise<TestAdapterResult>):
   return (fields: Record<string, unknown>) => fn(fields as F);
 }
 
+/**
+ * `adapt` for the 35 SDK-backed probes, which live behind
+ * `@kineticflux/runner/credentials/probes/<vendor>` instead of the driver-free
+ * `/credentials` entry (F4).
+ *
+ * A credential test is user-initiated and one vendor at a time, so the vendor
+ * SDK is paid for only when someone actually tests that vendor — where it used
+ * to be ~572 MB of jsforce/googleapis/snowflake-sdk/@aws-sdk evaluated in svc's
+ * boot path, in the internet-facing tier, next to the JWT secrets and the DB
+ * writer. Node's module cache makes repeat tests free.
+ *
+ * The returned adapter is a drop-in for `adapt(...)`, INCLUDING inside the
+ * `<vendor>TestWithSsrfGate` wrappers: those await their `assertUrlField` /
+ * `assertHostField` gate and only then call this, so the gate still runs before
+ * the SDK is even loaded.
+ */
+function lazyProbe<M, F extends object>(
+  load: () => Promise<M>,
+  pick: (module: M) => (fields: F) => Promise<TestAdapterResult>,
+): TestAdapter {
+  return async (fields: Record<string, unknown>) => pick(await load())(fields as F);
+}
+
 export interface ConnectorRegistration {
   schema: CredentialSchemaDTO;
   /** Absent for vendors with `schema.testable === false` (verified by the
@@ -255,14 +426,14 @@ export interface ConnectorRegistration {
 export class ConnectorRegistryService {
   private readonly registry: ReadonlyMap<string, ConnectorRegistration> = new Map([
     ['adp', { schema: adpCredentialSchema, testAdapter: adapt(adpTestCredentials) }],
-    ['s3', { schema: s3CredentialSchema, testAdapter: adapt(s3TestCredentials) }],
+    ['s3', { schema: s3CredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/s3'), (m) => m.s3TestCredentials) }],
     ['sftp', { schema: sftpCredentialSchema, testAdapter: sftpTestWithSsrfGate }],
-    ['stripe', { schema: stripeCredentialSchema, testAdapter: adapt(stripeTestCredentials) }],
-    ['hubspot', { schema: hubspotCredentialSchema, testAdapter: adapt(hubspotTestCredentials) }],
+    ['stripe', { schema: stripeCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/stripe'), (m) => m.stripeTestCredentials) }],
+    ['hubspot', { schema: hubspotCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/hubspot'), (m) => m.hubspotTestCredentials) }],
     ['pipedrive', { schema: pipedriveCredentialSchema, testAdapter: adapt(pipedriveTestCredentials) }],
     ['calendly', { schema: calendlyCredentialSchema, testAdapter: adapt(calendlyTestCredentials) }],
-    ['azure-blob', { schema: azureBlobCredentialSchema, testAdapter: adapt(azureBlobTestCredentials) }],
-    ['salesforce', { schema: salesforceCredentialSchema, testAdapter: adapt(salesforceTestCredentials) }],
+    ['azure-blob', { schema: azureBlobCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/azure-blob'), (m) => m.azureBlobTestCredentials) }],
+    ['salesforce', { schema: salesforceCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/salesforce'), (m) => m.salesforceTestCredentials) }],
     ['anthropic', { schema: anthropicCredentialSchema, testAdapter: adapt(anthropicTestCredentials) }],
     ['openai', { schema: openaiCredentialSchema, testAdapter: adapt(openaiTestCredentials) }],
     ['ollama', { schema: ollamaCredentialSchema, testAdapter: ollamaTestWithSsrfGate }],
@@ -270,40 +441,40 @@ export class ConnectorRegistryService {
     ['deepgram', { schema: deepgramCredentialSchema, testAdapter: adapt(deepgramTestCredentials) }],
     ['elevenlabs', { schema: elevenlabsCredentialSchema, testAdapter: adapt(elevenlabsTestCredentials) }],
     ['twilio', { schema: twilioCredentialSchema, testAdapter: adapt(twilioTestCredentials) }],
-    ['aws-sns', { schema: awsSnsCredentialSchema, testAdapter: adapt(awsSnsTestCredentials) }],
+    ['aws-sns', { schema: awsSnsCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/aws-sns'), (m) => m.awsSnsTestCredentials) }],
     ['discord', { schema: discordCredentialSchema }],
     ['sendgrid', { schema: sendgridCredentialSchema, testAdapter: adapt(sendgridTestCredentials) }],
     ['smtp', { schema: smtpCredentialSchema, testAdapter: adapt(smtpTestCredentials) }],
-    ['postgres', { schema: postgresCredentialSchema, testAdapter: adapt(postgresTestCredentials) }],
-    ['mysql', { schema: mysqlCredentialSchema, testAdapter: adapt(mysqlTestCredentials) }],
-    ['mssql', { schema: mssqlCredentialSchema, testAdapter: adapt(mssqlTestCredentials) }],
+    ['postgres', { schema: postgresCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/postgres'), (m) => m.postgresTestCredentials) }],
+    ['mysql', { schema: mysqlCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/mysql'), (m) => m.mysqlTestCredentials) }],
+    ['mssql', { schema: mssqlCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/mssql'), (m) => m.mssqlTestCredentials) }],
     ['google', { schema: googleCredentialSchema, testAdapter: adapt(googleTestCredentials) }],
-    ['slack', { schema: slackCredentialSchema, testAdapter: adapt(slackTestCredentials) }],
+    ['slack', { schema: slackCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/slack'), (m) => m.slackTestCredentials) }],
     ['generic_http', { schema: genericHttpCredentialSchema }],
-    ['zendesk', { schema: zendeskCredentialSchema, testAdapter: adapt(zendeskTestCredentials) }],
-    ['gcs', { schema: gcsCredentialSchema, testAdapter: adapt(gcsTestCredentials) }],
-    ['bigquery', { schema: bigqueryCredentialSchema, testAdapter: adapt(bigqueryTestCredentials) }],
-    ['github', { schema: githubCredentialSchema, testAdapter: githubTestCredentials }],
+    ['zendesk', { schema: zendeskCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/zendesk'), (m) => m.zendeskTestCredentials) }],
+    ['gcs', { schema: gcsCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/gcs'), (m) => m.gcsTestCredentials) }],
+    ['bigquery', { schema: bigqueryCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/bigquery'), (m) => m.bigqueryTestCredentials) }],
+    ['github', { schema: githubCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/github'), (m) => m.githubTestCredentials) }],
     ['m365', { schema: m365CredentialSchema, testAdapter: adapt(m365TestCredentials) }],
-    ['snowflake', { schema: snowflakeCredentialSchema, testAdapter: adapt(snowflakeTestCredentials) }],
+    ['snowflake', { schema: snowflakeCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/snowflake'), (m) => m.snowflakeTestCredentials) }],
     ['databricks', { schema: databricksCredentialSchema, testAdapter: databricksTestWithSsrfGate }],
-    ['sqs', { schema: sqsCredentialSchema, testAdapter: adapt(sqsTestCredentials) }],
-    ['kafka', { schema: kafkaCredentialSchema, testAdapter: adapt(kafkaTestCredentials) }],
-    ['pubsub', { schema: pubsubCredentialSchema, testAdapter: adapt(pubsubTestCredentials) }],
+    ['sqs', { schema: sqsCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/sqs'), (m) => m.sqsTestCredentials) }],
+    ['kafka', { schema: kafkaCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/kafka'), (m) => m.kafkaTestCredentials) }],
+    ['pubsub', { schema: pubsubCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/pubsub'), (m) => m.pubsubTestCredentials) }],
     ['airtable', { schema: airtableCredentialSchema, testAdapter: adapt(airtableTestCredentials) }],
-    ['notion', { schema: notionCredentialSchema, testAdapter: adapt(notionTestCredentials) }],
-    ['mcp', { schema: mcpCredentialSchema, testAdapter: mcpTestCredentials }],
-    ['intercom', { schema: intercomCredentialSchema, testAdapter: adapt(intercomTestCredentials) }],
+    ['notion', { schema: notionCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/notion'), (m) => m.notionTestCredentials) }],
+    ['mcp', { schema: mcpCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/mcp'), (m) => m.mcpTestCredentials) }],
+    ['intercom', { schema: intercomCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/intercom'), (m) => m.intercomTestCredentials) }],
     ['shopify', { schema: shopifyCredentialSchema, testAdapter: adapt(shopifyTestCredentials) }],
-    ['jira', { schema: jiraCredentialSchema, testAdapter: adapt(jiraTestCredentials) }],
-    ['linear', { schema: linearCredentialSchema, testAdapter: adapt(linearTestCredentials) }],
+    ['jira', { schema: jiraCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/jira'), (m) => m.jiraTestCredentials) }],
+    ['linear', { schema: linearCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/linear'), (m) => m.linearTestCredentials) }],
     ['redis-streams', { schema: redisStreamsCredentialSchema, testAdapter: redisStreamsTestWithSsrfGate }],
     ['rabbitmq', { schema: rabbitmqCredentialSchema, testAdapter: rabbitmqTestWithSsrfGate }],
     ['mistral', { schema: mistralCredentialSchema, testAdapter: adapt(mistralTestCredentials) }],
     ['gemini', { schema: geminiCredentialSchema, testAdapter: adapt(geminiTestCredentials) }],
     ['azure-openai', { schema: azureOpenaiCredentialSchema, testAdapter: adapt(azureOpenaiTestCredentials) }],
-    ['aws-bedrock', { schema: awsBedrockCredentialSchema, testAdapter: adapt(awsBedrockTestCredentials) }],
-    ['vertex-ai', { schema: vertexAiCredentialSchema, testAdapter: adapt(vertexAiTestCredentials) }],
+    ['aws-bedrock', { schema: awsBedrockCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/aws-bedrock'), (m) => m.awsBedrockTestCredentials) }],
+    ['vertex-ai', { schema: vertexAiCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/vertex-ai'), (m) => m.vertexAiTestCredentials) }],
     ['pinecone', { schema: pineconeCredentialSchema, testAdapter: adapt(pineconeTestCredentials) }],
     ['mailchimp', { schema: mailchimpCredentialSchema, testAdapter: adapt(mailchimpTestCredentials) }],
     ['klaviyo', { schema: klaviyoCredentialSchema, testAdapter: adapt(klaviyoTestCredentials) }],
@@ -317,7 +488,7 @@ export class ConnectorRegistryService {
     ['dropbox', { schema: dropboxCredentialSchema, testAdapter: adapt(dropboxTestCredentials) }],
     ['asana', { schema: asanaCredentialSchema, testAdapter: adapt(asanaTestCredentials) }],
     ['confluence', { schema: confluenceCredentialSchema, testAdapter: adapt(confluenceTestCredentials) }],
-    ['aws-lambda', { schema: awsLambdaCredentialSchema, testAdapter: adapt(awsLambdaTestCredentials) }],
+    ['aws-lambda', { schema: awsLambdaCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/aws-lambda'), (m) => m.awsLambdaTestCredentials) }],
     ['surveymonkey', { schema: surveymonkeyCredentialSchema, testAdapter: adapt(surveymonkeyTestCredentials) }],
     ['box', { schema: boxCredentialSchema, testAdapter: adapt(boxTestCredentials) }],
     ['servicenow', { schema: servicenowCredentialSchema, testAdapter: adapt(servicenowTestCredentials) }],
@@ -411,9 +582,9 @@ export class ConnectorRegistryService {
     ['ortto', { schema: orttoCredentialSchema, testAdapter: adapt(orttoTestCredentials) }],
     ['qualaroo', { schema: qualarooCredentialSchema, testAdapter: adapt(qualarooTestCredentials) }],
     ['yotpo', { schema: yotpoCredentialSchema, testAdapter: adapt(yotpoTestCredentials) }],
-    ['aws-dynamodb', { schema: awsDynamodbCredentialSchema, testAdapter: adapt(awsDynamodbTestCredentials) }],
-    ['aws-kinesis', { schema: awsKinesisCredentialSchema, testAdapter: adapt(awsKinesisTestCredentials) }],
-    ['aws-comprehend', { schema: awsComprehendCredentialSchema, testAdapter: adapt(awsComprehendTestCredentials) }],
+    ['aws-dynamodb', { schema: awsDynamodbCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/aws-dynamodb'), (m) => m.awsDynamodbTestCredentials) }],
+    ['aws-kinesis', { schema: awsKinesisCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/aws-kinesis'), (m) => m.awsKinesisTestCredentials) }],
+    ['aws-comprehend', { schema: awsComprehendCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/aws-comprehend'), (m) => m.awsComprehendTestCredentials) }],
     ['power-bi', { schema: powerBiCredentialSchema, testAdapter: adapt(powerBiTestCredentials) }],
     ['dynamics365', { schema: dynamics365CredentialSchema, testAdapter: adapt(dynamics365TestCredentials) }],
     ['xero', { schema: xeroCredentialSchema, testAdapter: adapt(xeroTestCredentials) }],
@@ -426,15 +597,15 @@ export class ConnectorRegistryService {
     ['pinterest', { schema: pinterestCredentialSchema, testAdapter: adapt(pinterestTestCredentials) }],
     ['sfmc', { schema: sfmcCredentialSchema, testAdapter: adapt(sfmcTestCredentials) }],
     ['paylocity', { schema: paylocityCredentialSchema, testAdapter: adapt(paylocityTestCredentials) }],
-    ['aws-redshift', { schema: awsRedshiftCredentialSchema, testAdapter: adapt(awsRedshiftTestCredentials) }],
+    ['aws-redshift', { schema: awsRedshiftCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/aws-redshift'), (m) => m.awsRedshiftTestCredentials) }],
     ['cvent', { schema: cventCredentialSchema, testAdapter: adapt(cventTestCredentials) }],
     ['coupa', { schema: coupaCredentialSchema, testAdapter: adapt(coupaTestCredentials) }],
-    ['azure-cosmos-db', { schema: azureCosmosCredentialSchema, testAdapter: adapt(azureCosmosTestCredentials) }],
+    ['azure-cosmos-db', { schema: azureCosmosCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/azure-cosmos-db'), (m) => m.azureCosmosTestCredentials) }],
     ['domo', { schema: domoCredentialSchema, testAdapter: adapt(domoTestCredentials) }],
     ['sugarcrm', { schema: sugarcrmCredentialSchema, testAdapter: sugarcrmTestWithSsrfGate }],
     ['zoominfo', { schema: zoominfoCredentialSchema, testAdapter: adapt(zoominfoTestCredentials) }],
     ['anaplan', { schema: anaplanCredentialSchema, testAdapter: adapt(anaplanTestCredentials) }],
-    ['ldap', { schema: ldapCredentialSchema, testAdapter: ldapTestCredentials }],
+    ['ldap', { schema: ldapCredentialSchema, testAdapter: lazyProbe(() => import('@kineticflux/runner/credentials/probes/ldap'), (m) => m.ldapTestCredentials) }],
     ['adroll', { schema: adrollCredentialSchema, testAdapter: adapt(adrollTestCredentials) }],
     ['onelogin', { schema: oneloginCredentialSchema, testAdapter: adapt(oneloginTestCredentials) }],
   ]);
@@ -692,7 +863,7 @@ async function redisStreamsTestWithSsrfGate(fields: Record<string, unknown>): Pr
     const block = await assertHostField(host, 'host');
     if (block) return block;
   }
-  return adapt(redisStreamsTestCredentials)(fields);
+  return lazyProbe(() => import('@kineticflux/runner/credentials/probes/redis-streams'), (m) => m.redisStreamsTestCredentials)(fields);
 }
 
 /**
@@ -705,7 +876,7 @@ async function rabbitmqTestWithSsrfGate(fields: Record<string, unknown>): Promis
     const block = await assertHostField(host, 'host');
     if (block) return block;
   }
-  return adapt(rabbitmqTestCredentials)(fields);
+  return lazyProbe(() => import('@kineticflux/runner/credentials/probes/rabbitmq'), (m) => m.rabbitmqTestCredentials)(fields);
 }
 
 // ─── G7: SSRF gates for self-hosted / URL-bearing connectors ─────────────────
@@ -719,7 +890,7 @@ async function sftpTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ 
     const block = await assertHostField(host, 'host');
     if (block) return block;
   }
-  return adapt(sftpTestCredentials)(fields);
+  return lazyProbe(() => import('@kineticflux/runner/credentials/probes/sftp'), (m) => m.sftpTestCredentials)(fields);
 }
 
 async function databricksTestWithSsrfGate(fields: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string }> {

@@ -31,111 +31,55 @@ jestEsm.unstable_mockModule('@kineticflux/shared-dto/network', () => ({
   INTERNAL_HMAC_MAX_FUTURE_SEC: 60,
 }));
 
+// Credential probes are mocked at the F4 entries the registry now imports:
+// the driver-free `/credentials` entry for the light ones, and the per-vendor
+// `/credentials/probes/<vendor>` subpath for the SDK-backed ones (which the
+// registry `await import()`s on demand). requireActual keeps the real
+// credential SCHEMAS — only the probe functions are replaced.
 const adpTestCredentials = jest.fn();
-jestEsm.unstable_mockModule('@kineticflux/runner/dist/connectors/adp/index.js', () => {
-  const actual = jestEsm.requireActual<typeof import('@kineticflux/runner/dist/connectors/adp/index.js')>('@kineticflux/runner/dist/connectors/adp/index.js');
-  return { ...actual, adpTestCredentials };
-});
-
 const s3TestCredentials = jest.fn();
-jestEsm.unstable_mockModule('@kineticflux/runner/dist/connectors/s3/index.js', () => {
-  const actual = jestEsm.requireActual<typeof import('@kineticflux/runner/dist/connectors/s3/index.js')>('@kineticflux/runner/dist/connectors/s3/index.js');
-  return { ...actual, s3TestCredentials };
-});
-
 const sftpTestCredentials = jest.fn();
-jestEsm.unstable_mockModule('@kineticflux/runner/dist/connectors/sftp/index.js', () => {
-  const actual = jestEsm.requireActual<typeof import('@kineticflux/runner/dist/connectors/sftp/index.js')>('@kineticflux/runner/dist/connectors/sftp/index.js');
-  return { ...actual, sftpTestCredentials };
-});
-
 const stripeTestCredentials = jest.fn();
-jestEsm.unstable_mockModule('@kineticflux/runner/dist/connectors/stripe/index.js', () => {
-  const actual = jestEsm.requireActual<typeof import('@kineticflux/runner/dist/connectors/stripe/index.js')>('@kineticflux/runner/dist/connectors/stripe/index.js');
-  return { ...actual, stripeTestCredentials };
-});
-
 const hubspotTestCredentials = jest.fn();
-jestEsm.unstable_mockModule('@kineticflux/runner/dist/connectors/hubspot/index.js', () => {
-  const actual = jestEsm.requireActual<typeof import('@kineticflux/runner/dist/connectors/hubspot/index.js')>('@kineticflux/runner/dist/connectors/hubspot/index.js');
-  return { ...actual, hubspotTestCredentials };
-});
-
 const pipedriveTestCredentials = jest.fn();
-jestEsm.unstable_mockModule('@kineticflux/runner/dist/connectors/pipedrive/index.js', () => {
-  const actual = jestEsm.requireActual<typeof import('@kineticflux/runner/dist/connectors/pipedrive/index.js')>('@kineticflux/runner/dist/connectors/pipedrive/index.js');
-  return { ...actual, pipedriveTestCredentials };
-});
-
 const calendlyTestCredentials = jest.fn();
-jestEsm.unstable_mockModule('@kineticflux/runner/dist/connectors/calendly/index.js', () => {
-  const actual = jestEsm.requireActual<typeof import('@kineticflux/runner/dist/connectors/calendly/index.js')>('@kineticflux/runner/dist/connectors/calendly/index.js');
-  return { ...actual, calendlyTestCredentials };
-});
-
 const azureBlobTestCredentials = jest.fn();
-jestEsm.unstable_mockModule('@kineticflux/runner/dist/connectors/azure-blob/index.js', () => {
-  const actual = jestEsm.requireActual<typeof import('@kineticflux/runner/dist/connectors/azure-blob/index.js')>('@kineticflux/runner/dist/connectors/azure-blob/index.js');
-  return { ...actual, azureBlobTestCredentials };
-});
-
 const salesforceTestCredentials = jest.fn();
-jestEsm.unstable_mockModule('@kineticflux/runner/dist/connectors/salesforce/index.js', () => {
-  const actual = jestEsm.requireActual<typeof import('@kineticflux/runner/dist/connectors/salesforce/index.js')>('@kineticflux/runner/dist/connectors/salesforce/index.js');
-  return { ...actual, salesforceTestCredentials };
-});
-
 const anthropicTestCredentials = jest.fn();
-jestEsm.unstable_mockModule('@kineticflux/runner/dist/connectors/anthropic/index.js', () => {
-  const actual = jestEsm.requireActual<typeof import('@kineticflux/runner/dist/connectors/anthropic/index.js')>('@kineticflux/runner/dist/connectors/anthropic/index.js');
-  return { ...actual, anthropicTestCredentials };
-});
-
 const openaiTestCredentials = jest.fn();
-jestEsm.unstable_mockModule('@kineticflux/runner/dist/connectors/openai/index.js', () => {
-  const actual = jestEsm.requireActual<typeof import('@kineticflux/runner/dist/connectors/openai/index.js')>('@kineticflux/runner/dist/connectors/openai/index.js');
-  return { ...actual, openaiTestCredentials };
-});
-
 const ollamaTestCredentials = jest.fn();
-jestEsm.unstable_mockModule('@kineticflux/runner/dist/connectors/ollama/index.js', () => {
-  const actual = jestEsm.requireActual<typeof import('@kineticflux/runner/dist/connectors/ollama/index.js')>('@kineticflux/runner/dist/connectors/ollama/index.js');
-  return { ...actual, ollamaTestCredentials };
-});
-
 const slackTestCredentials = jest.fn();
-jestEsm.unstable_mockModule('@kineticflux/runner/dist/connectors/slack/index.js', () => {
-  const actual = jestEsm.requireActual<typeof import('@kineticflux/runner/dist/connectors/slack/index.js')>('@kineticflux/runner/dist/connectors/slack/index.js');
-  return { ...actual, slackTestCredentials };
-});
-
 const googleTestCredentials = jest.fn();
-jestEsm.unstable_mockModule('@kineticflux/runner/dist/connectors/google/index.js', () => {
-  const actual = jestEsm.requireActual<typeof import('@kineticflux/runner/dist/connectors/google/index.js')>('@kineticflux/runner/dist/connectors/google/index.js');
-  return { ...actual, googleTestCredentials };
-});
-// generic_http has no test adapter (testable: false) — no mock needed.
-
-// G7: mocks for URL/host-bearing connectors that gained SSRF gates (sec G7).
-// Use jestEsm.requireActual (same pattern as existing mocks above) to preserve
-// the real credential schemas while replacing only the testCredentials fns.
 const elasticsearchTestCredentials = jest.fn();
-jestEsm.unstable_mockModule('@kineticflux/runner/dist/connectors/elasticsearch/index.js', () => {
-  const actual = jestEsm.requireActual<typeof import('@kineticflux/runner/dist/connectors/elasticsearch/index.js')>('@kineticflux/runner/dist/connectors/elasticsearch/index.js');
-  return { ...actual, elasticsearchTestCredentials };
-});
-
 const woocommerceTestCredentials = jest.fn();
-jestEsm.unstable_mockModule('@kineticflux/runner/dist/connectors/woocommerce/index.js', () => {
-  const actual = jestEsm.requireActual<typeof import('@kineticflux/runner/dist/connectors/woocommerce/index.js')>('@kineticflux/runner/dist/connectors/woocommerce/index.js');
-  return { ...actual, woocommerceTestCredentials };
+const databricksTestCredentials = jest.fn();
+
+jestEsm.unstable_mockModule('@kineticflux/runner/credentials', () => {
+  const actual = jestEsm.requireActual<typeof import('@kineticflux/runner/credentials')>('@kineticflux/runner/credentials');
+  return {
+    ...actual,
+    adpTestCredentials,
+    pipedriveTestCredentials,
+    calendlyTestCredentials,
+    anthropicTestCredentials,
+    openaiTestCredentials,
+    ollamaTestCredentials,
+    googleTestCredentials,
+    elasticsearchTestCredentials,
+    woocommerceTestCredentials,
+    databricksTestCredentials,
+  };
 });
 
-const databricksTestCredentials = jest.fn();
-jestEsm.unstable_mockModule('@kineticflux/runner/dist/connectors/databricks/index.js', () => {
-  const actual = jestEsm.requireActual<typeof import('@kineticflux/runner/dist/connectors/databricks/index.js')>('@kineticflux/runner/dist/connectors/databricks/index.js');
-  return { ...actual, databricksTestCredentials };
-});
+jestEsm.unstable_mockModule('@kineticflux/runner/credentials/probes/s3', () => ({ s3TestCredentials }));
+jestEsm.unstable_mockModule('@kineticflux/runner/credentials/probes/sftp', () => ({ sftpTestCredentials }));
+jestEsm.unstable_mockModule('@kineticflux/runner/credentials/probes/stripe', () => ({ stripeTestCredentials }));
+jestEsm.unstable_mockModule('@kineticflux/runner/credentials/probes/hubspot', () => ({ hubspotTestCredentials }));
+jestEsm.unstable_mockModule('@kineticflux/runner/credentials/probes/azure-blob', () => ({ azureBlobTestCredentials }));
+jestEsm.unstable_mockModule('@kineticflux/runner/credentials/probes/salesforce', () => ({ salesforceTestCredentials }));
+jestEsm.unstable_mockModule('@kineticflux/runner/credentials/probes/slack', () => ({ slackTestCredentials }));
+
+// generic_http has no test adapter (testable: false) — no mock needed.
 
 // SUT must be imported AFTER all jestEsm.unstable_mockModule calls.
 const { ConnectorRegistryService } = await import('./connectorRegistry.service.js');

@@ -42,14 +42,11 @@ const METHOD_METADATA = 'method';
  * this glob relies on is verified as part of this spec (see the second test).
  */
 
-// snowflake-sdk (reached transitively via @kineticflux/runner's snowflake
-// connector when the controller graph is imported) fires an async telemetry
-// platform-detection probe at import time that outlives the jest environment
-// and logs a post-teardown ReferenceError. This sweep only reads decorator
-// metadata — no Snowflake runtime is exercised — so stub the SDK out entirely.
-// Its connector modules never touch the SDK at module scope, so an empty
-// default export is sufficient.
-jestEsm.unstable_mockModule('snowflake-sdk', () => ({ default: {} }));
+// This sweep used to stub snowflake-sdk, which the controller graph reached
+// transitively through @kineticflux/runner's snowflake connector; its import-time
+// telemetry probe outlived the jest environment and logged a post-teardown
+// ReferenceError. No controller pulls a connector barrel any more (F4), so the
+// SDK is never loaded here and the stub is gone.
 
 interface ControllerClass {
   name: string;
