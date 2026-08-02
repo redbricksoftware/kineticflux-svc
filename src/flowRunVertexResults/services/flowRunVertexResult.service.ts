@@ -17,6 +17,28 @@ import {
 } from '@kineticflux/shared-dto';
 import { ProviderSourceENUM } from '@kineticflux/shared-dto/enums/providerSource.enum';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
+
+/**
+ * SVC-PERF-015: `findByRunId` lists every row for a run, and rows key on
+ * (flowRunId, vertexId, iterationIndex) — a loop over N items produces N
+ * rows for one vertexId, so a run with a large loop can return tens of
+ * thousands of rows in one response (memory + serialization cost on svc,
+ * heavy browser payload).
+ *
+ * A hard cap bounds the pathological worst case. This is deliberately a CAP
+ * rather than full keyset pagination: the endpoint's wire contract (a bare
+ * `FlowRunVertexResultDTO[]`) is consumed by the web run-inspector (an
+ * out-of-scope package for this fix) and asserted directly by
+ * `test/flowRunVertexResults/flowRunVertexResults.controller.e2e-spec.ts` —
+ * switching to a `{items, nextCursor}` envelope would be a breaking wire
+ * change requiring coordinated web + e2e updates. 5000 rows is generous
+ * relative to the documented "hundreds of vertices in practice" case, so
+ * this does not affect any real run while bounding the unbounded-memory risk
+ * the finding describes. True cursor pagination remains a valid follow-up if
+ * loop sizes routinely approach this bound.
+ */
+export const VERTEX_RESULTS_LIST_CAP = requirePosIntEnv('VERTEX_RESULTS_LIST_CAP', process.env.VERTEX_RESULTS_LIST_CAP, 5000);
 
 /**
  * Resolve the upsert-key discriminator for one vertex event / payload write.
@@ -1022,6 +1044,9 @@ export class FlowRunVertexResultService {
       .andWhere('r.organizationId = :organizationId', { organizationId: orgId })
       .andWhere("(r.eventSeq > 0 OR r.componentId != '')")
       .orderBy('r.eventSeq', 'ASC')
+      // SVC-PERF-015: bound the worst case (a large loop can produce one row
+      // per iteration) instead of returning an unbounded row set.
+      .limit(VERTEX_RESULTS_LIST_CAP)
       .getMany();
     return rows.map(toDTO);
   }

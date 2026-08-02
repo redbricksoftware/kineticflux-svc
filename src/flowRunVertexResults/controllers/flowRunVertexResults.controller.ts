@@ -15,7 +15,9 @@ import { FlowRunVertexResultService } from '../services/flowRunVertexResult.serv
  * Lists durable per-vertex execution metadata for a single FlowRun. Read by
  * the run snapshot viewer to populate canvas border colors + the inspector
  * panel. Order is `eventSeq ASC` (insertion order). Not paginated in v1
- * (single run has at most ~hundreds of vertices in practice).
+ * (single run has at most ~hundreds of vertices in practice) — SVC-PERF-015:
+ * capped server-side at VERTEX_RESULTS_LIST_CAP (default 5000) rows so a
+ * pathological loop can't return an unbounded response.
  *
  * Permission: FLOW_READ — matches the existing run inspector controller's
  * read endpoints (the spec said "RUN_VIEW or FLOW_READ if that's existing

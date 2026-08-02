@@ -3,7 +3,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { FlowRun, FlowRunVertexResult, RunEvent, VertexResultStatusENUM } from '@kineticflux/shared-dto';
-import { FlowRunSnapshotCache, FlowRunVertexResultService, mapEventToUpsert, resolveLoopIterationPath, toDTO, vertexRowLockKey } from './flowRunVertexResult.service.js';
+import { FlowRunSnapshotCache, FlowRunVertexResultService, VERTEX_RESULTS_LIST_CAP, mapEventToUpsert, resolveLoopIterationPath, toDTO, vertexRowLockKey } from './flowRunVertexResult.service.js';
 import type { UsageResultInput } from './flowRunVertexResult.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 
@@ -763,7 +763,8 @@ describe('FlowRunVertexResultService', () => {
       // svc-18-F7: findByRunId now uses createQueryBuilder to filter out stub rows
       // (eventSeq='0', componentId='') so they never appear in the snapshot viewer.
       const getMany = jest.fn().mockResolvedValue([sample]);
-      const orderBy = jest.fn().mockReturnValue({ getMany });
+      const limit = jest.fn().mockReturnValue({ getMany });
+      const orderBy = jest.fn().mockReturnValue({ limit });
       const andWhere2 = jest.fn().mockReturnValue({ orderBy });
       const andWhere1 = jest.fn().mockReturnValue({ andWhere: andWhere2 });
       const where = jest.fn().mockReturnValue({ andWhere: andWhere1 });
@@ -779,6 +780,9 @@ describe('FlowRunVertexResultService', () => {
       // The stub-exclusion predicate must be present.
       expect(andWhere2).toHaveBeenCalledWith(expect.stringContaining('eventSeq'));
       expect(orderBy).toHaveBeenCalledWith('r.eventSeq', 'ASC');
+      // SVC-PERF-015: the list is capped so a pathological loop can't return
+      // an unbounded row set.
+      expect(limit).toHaveBeenCalledWith(VERTEX_RESULTS_LIST_CAP);
       expect(dtos).toHaveLength(1);
       expect(dtos[0].flowRunVertexResultId).toBe('rv-1');
       expect(dtos[0].outputSummary).toEqual({ keys: ['ok'], size: 4 });
