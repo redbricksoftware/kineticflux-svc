@@ -97,7 +97,6 @@ export class OAuthAuthorizationService {
     @InjectRepository(OAuthPendingAuthorization) private readonly pending: Repository<OAuthPendingAuthorization>,
     @InjectRepository(OAuthPendingAuthorization, 'read') private readonly pendingRead: Repository<OAuthPendingAuthorization>,
     @InjectRepository(OAuthAuthorizationCode) private readonly codes: Repository<OAuthAuthorizationCode>,
-    @InjectRepository(OAuthAuthorizationCode, 'read') private readonly codesRead: Repository<OAuthAuthorizationCode>,
     @InjectRepository(OAuthConsentGrant) private readonly grants: Repository<OAuthConsentGrant>,
     @InjectRepository(OAuthConsentGrant, 'read') private readonly grantsRead: Repository<OAuthConsentGrant>,
     private readonly serverLookup: McpServerLookupService,
@@ -258,9 +257,19 @@ export class OAuthAuthorizationService {
    * the presenting client. Used to run the `code_verifier` check BEFORE the
    * single-use `consumeCode`, so a failed PKCE verification does not burn the
    * code. Miss / wrong client / expired → `InvalidGrantError`.
+   *
+   * SVC-BUG-118: reads via the WRITER repo (not a replica) so a code minted
+   * moments ago by `approve()` (also on the writer) is visible without
+   * waiting for replication lag — same rationale as
+   * `OAuthTokenService.peekRefreshRow`. The code's 60s TTL is short enough
+   * that replica lag exceeding it, however rare, would surface as an
+   * `InvalidGrantError` for a perfectly valid exchange; this is the FIRST
+   * read the token endpoint performs on a freshly-issued code, right after
+   * the browser's redirect round-trip, so it is also the read most exposed
+   * to that lag window.
    */
   async challengeForCode(rawCode: string, clientId: string): Promise<string> {
-    const row = await this.codesRead.findOne({ where: { codeSha256: sha256Hex(rawCode), clientId } });
+    const row = await this.codes.findOne({ where: { codeSha256: sha256Hex(rawCode), clientId } });
     if (!row || row.expiresAt.getTime() <= Date.now()) {
       throw new InvalidGrantError('invalid authorization code');
     }

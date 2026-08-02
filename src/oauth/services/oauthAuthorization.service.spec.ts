@@ -595,6 +595,52 @@ describe('OAuthAuthorizationService', () => {
     it('throws InvalidGrantError for an unknown code', async () => {
       await expect(service.challengeForCode('nope', CLIENT_ID)).rejects.toBeInstanceOf(InvalidGrantError);
     });
+
+    // SVC-BUG-118 regression: challengeForCode must read the code via the
+    // WRITER repo, not the 'read' replica. The shared `codeRepo` fixture used
+    // by every other test in this file is bound to BOTH tokens (so it cannot
+    // distinguish which one a call used) — this test wires genuinely separate
+    // writer / 'read' repos, with the 'read' one backed by an empty store
+    // that never observes the writer's INSERT (simulating replication lag),
+    // to prove challengeForCode still finds the code.
+    it('finds a just-minted code even when the read-replica repo has not observed it yet (replication lag)', async () => {
+      const writeStore = new Map<string, OAuthAuthorizationCode>();
+      const writeCodeRepo = makeCodeRepo(writeStore);
+      const laggingReadCodeRepo = makeCodeRepo(new Map()); // never populated
+
+      const localPendingStore = new Map<string, OAuthPendingAuthorization>();
+      const localGrantStore = new Map<string, OAuthConsentGrant>();
+      const localModule = await Test.createTestingModule({
+        providers: [
+          OAuthAuthorizationService,
+          { provide: getRepositoryToken(OAuthPendingAuthorization), useValue: makePendingRepo(localPendingStore) },
+          { provide: getRepositoryToken(OAuthPendingAuthorization, 'read'), useValue: makePendingRepo(localPendingStore) },
+          { provide: getRepositoryToken(OAuthAuthorizationCode), useValue: writeCodeRepo },
+          { provide: getRepositoryToken(OAuthAuthorizationCode, 'read'), useValue: laggingReadCodeRepo },
+          { provide: getRepositoryToken(OAuthConsentGrant), useValue: makeGrantRepo(localGrantStore) },
+          { provide: getRepositoryToken(OAuthConsentGrant, 'read'), useValue: makeGrantRepo(localGrantStore) },
+          { provide: McpServerLookupService, useValue: { resolveResource } },
+          { provide: 'MembershipService', useValue: { isMember } },
+          { provide: OauthAuditService, useValue: audit },
+        ],
+      }).compile();
+      const localService = localModule.get(OAuthAuthorizationService);
+
+      const raw = await localService.createPendingAuthorization(makeClient(), {
+        codeChallenge: CHALLENGE,
+        redirectUri: REDIRECT,
+        scopes: SCOPES,
+        resource: RESOURCE,
+      });
+      const { redirectTo } = await localService.approve(raw, makeUser());
+      const code = codeFromRedirect(redirectTo);
+
+      // Sanity: the lagging read repo genuinely does not have the row (the
+      // bug this regression test guards against would 500/InvalidGrantError here).
+      await expect(laggingReadCodeRepo.findOne({ where: { codeSha256: sha256Hex(code), clientId: CLIENT_ID } } as never)).resolves.toBeNull();
+
+      await expect(localService.challengeForCode(code, CLIENT_ID)).resolves.toBe(CHALLENGE);
+    });
   });
 
   describe('consumeCode', () => {
