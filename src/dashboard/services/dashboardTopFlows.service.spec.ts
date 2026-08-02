@@ -1,6 +1,7 @@
 import { FlowRun, TimeRangeENUM } from '@kineticflux/shared-dto';
 import { Repository } from 'typeorm';
 import { DashboardTopFlowsService } from './dashboardTopFlows.service.js';
+import { resolveDashboardWindow } from './dashboardWindow.util.js';
 
 const ORG = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const NOW = new Date('2026-05-09T12:00:00.000Z');
@@ -20,6 +21,29 @@ describe('DashboardTopFlowsService', () => {
     const [, params] = repo.query.mock.calls[0];
     expect(params[0]).toBe(ORG);
     expect(params[3]).toBe(5);
+  });
+
+  // SVC-TEST-073: repo.query is a jest.fn(), so the "scopes by org" test above
+  // only proves param[0]===ORG got PASSED — it never proves the SQL text still
+  // BINDS $1 to an organizationId predicate. A regression that deletes
+  // `WHERE r."organizationId" = $1` while leaving the params array unchanged
+  // would pass every other test in this file green. Assert the SQL string
+  // itself, plus the exact window params bound to $2/$3 (via the same
+  // resolveDashboardWindow the service calls internally — a real dependency,
+  // not a mock).
+  it('binds organizationId to $1 and the resolved window to $2/$3 in the SQL text (regression guard against a dropped WHERE clause)', async () => {
+    const { svc, repo } = build([]);
+    await svc.get(ORG, TimeRangeENUM.LAST_24H, 5, NOW);
+    const [sql, params] = repo.query.mock.calls[0];
+
+    expect(sql).toContain('WHERE r."organizationId" = $1');
+    expect(sql).toContain('AND r."enqueuedAt" >= $2');
+    expect(sql).toContain('AND r."enqueuedAt" < $3');
+
+    const expectedWindow = resolveDashboardWindow(TimeRangeENUM.LAST_24H, NOW);
+    expect(params[0]).toBe(ORG);
+    expect(params[1]).toEqual(expectedWindow.windowStart);
+    expect(params[2]).toEqual(expectedWindow.windowEnd);
   });
 
   it('maps rows to TopFlowsRowDTO with rounded successPct', async () => {
