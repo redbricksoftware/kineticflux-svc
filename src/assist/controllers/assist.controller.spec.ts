@@ -6,6 +6,33 @@ import { AssistController } from './assist.controller.js';
 import { AssistService } from '../services/assist.service.js';
 import { AssistUndoService } from '../services/assist-undo.service.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
+import { PermissionENUM } from '@kineticflux/shared-dto';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { assertControllerGuardMetadata } from '../../../test-support/assertControllerGuardMetadata.js';
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Authz wiring (SVC-TEST-122) — neither spec in this file previously asserted
+// the class-level @UseGuards or any @RequirePermissions, so removing/
+// reordering the guards (unauthenticating every route) or swapping FLOW_EDIT
+// for a weaker permission on this flow-MUTATING surface was invisible.
+// ──────────────────────────────────────────────────────────────────────────────
+describe('AssistController — authz wiring (SVC-TEST-122)', () => {
+  it('carries the auth guard pair and requires FLOW_EDIT on every handler', () => {
+    assertControllerGuardMetadata({
+      controllerClass: AssistController,
+      expectedGuards: [AccessTokenGuard, PermissionsRESTGuard],
+      handlerPermissions: {
+        greet: [PermissionENUM.FLOW_EDIT],
+        conversation: [PermissionENUM.FLOW_EDIT],
+        reset: [PermissionENUM.FLOW_EDIT],
+        getUndo: [PermissionENUM.FLOW_EDIT],
+        undo: [PermissionENUM.FLOW_EDIT],
+        messages: [PermissionENUM.FLOW_EDIT],
+      },
+    });
+  });
+});
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Throttle metadata — sec H1 (unbounded LLM spend gate)

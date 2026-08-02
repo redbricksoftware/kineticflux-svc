@@ -6,6 +6,28 @@ import type { Request, Response } from 'express';
 import { OrgAssistController } from './org-assist.controller.js';
 import { AssistService } from '../services/assist.service.js';
 import type { RequestUser } from '../../auth/decorators/user.decorator.js';
+import { PermissionENUM } from '@kineticflux/shared-dto';
+import { AccessTokenGuard } from '../../auth/guards/accessToken.guard.js';
+import { PermissionsRESTGuard } from '../../auth/guards/permissionsREST.guard.js';
+import { assertControllerGuardMetadata } from '../../../test-support/assertControllerGuardMetadata.js';
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Authz wiring (SVC-TEST-122) — see AssistController's equivalent block.
+// ──────────────────────────────────────────────────────────────────────────────
+describe('OrgAssistController — authz wiring (SVC-TEST-122)', () => {
+  it('carries the auth guard pair and requires FLOW_READ on every handler', () => {
+    assertControllerGuardMetadata({
+      controllerClass: OrgAssistController,
+      expectedGuards: [AccessTokenGuard, PermissionsRESTGuard],
+      handlerPermissions: {
+        listConversations: [PermissionENUM.FLOW_READ],
+        conversationById: [PermissionENUM.FLOW_READ],
+        deleteConversation: [PermissionENUM.FLOW_READ],
+        messages: [PermissionENUM.FLOW_READ],
+      },
+    });
+  });
+});
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Throttle metadata — sec H1 (unbounded LLM spend gate)
