@@ -233,7 +233,12 @@ export class AdminUserService {
     if (dto.isAccountActive === false) {
       await this.userRepo.increment({ userId }, 'tokenVersion', 1);
     }
-    const refreshed = await this.userReadRepo.findOne({ where: { userId } });
+    // SVC-BUG-006: reload from the WRITER repo, not the read replica — under
+    // replica lag a read-your-write here would return pre-update state, so
+    // both the returned DTO and the emitted event's isAccountActive could
+    // report stale data right after an admin deactivates an account. Mirrors
+    // the read-your-write fix already applied to setRolePermissions (svc-08-F5).
+    const refreshed = await this.userRepo.findOne({ where: { userId } });
     if (!refreshed) throw new NotFoundException(`User not found: ${userId}`);
     this.events.emit('user.updated', { userId, isAccountActive: refreshed.isAccountActive, ...auditActorFields(actor) });
     return toUserSummary(refreshed);

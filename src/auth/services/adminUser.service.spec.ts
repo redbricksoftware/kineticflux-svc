@@ -179,8 +179,16 @@ describe('AdminUserService', () => {
   ];
 
   function build(users: User[] = [], memberships: RoleMembership[] = [], userQbResults: Array<QbResult<User>> = [], membershipQbResults: Array<QbResult<RoleMembership>> = [], txnInsertError?: Error) {
-    const userRepo = repoStub<User>([]);
-    const userReadRepo = repoStub<User>(users, userQbResults);
+    // SVC-BUG-006 regression coverage: userRepo (writer) and userReadRepo
+    // (replica) each get their OWN cloned copy of `users` — a mutation
+    // applied via one stub does not silently appear on the other, mirroring
+    // real replica-lag semantics. (Previously userRepo was seeded empty,
+    // which made read-your-write staleness invisible to these tests.)
+    const userRepo = repoStub<User>(users.map((u) => ({ ...u })));
+    const userReadRepo = repoStub<User>(
+      users.map((u) => ({ ...u })),
+      userQbResults,
+    );
     const roleReadRepo = repoStub<Role>(adminRoles);
     const membershipRepo = repoStub<RoleMembership>([]);
     const membershipReadRepo = repoStub<RoleMembership>(memberships, membershipQbResults);
@@ -452,6 +460,21 @@ describe('AdminUserService', () => {
     await sut.update('u1', { isAccountActive: true });
 
     expect(userRepo.increment).not.toHaveBeenCalled();
+  });
+
+  it('SVC-BUG-006: update returns/emits the just-written state, not a stale read-replica snapshot', async () => {
+    const u: User = { userId: 'u1', emailOrUserName: 'a@b', name: 'A', isAccountActive: true, tokenVersion: 0 } as User;
+    const { sut, userReadRepo, events } = build([u]);
+
+    const out = await sut.update('u1', { isAccountActive: false });
+
+    // The read-replica stub's row was never touched by this update — exactly
+    // what a lagging replica would still be serving. If the service regresses
+    // to reloading from userReadRepo, this still shows isAccountActive: true.
+    expect(userReadRepo.rows[0]!.isAccountActive).toBe(true);
+    // The DTO and the emitted event must both reflect the fresh writer state.
+    expect(out.isAccountActive).toBe(false);
+    expect(events.emit).toHaveBeenCalledWith('user.updated', expect.objectContaining({ userId: 'u1', isAccountActive: false }));
   });
 
   it('grantPlatformRole rejects org-scoped role with BadRequest', async () => {
