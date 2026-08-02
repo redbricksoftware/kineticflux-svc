@@ -229,14 +229,23 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
       touchedStatus = true;
     }
 
-    const saved = await this.writeRepo.save(quote);
-
-    if (touchedStatus && saved.status === QuoteStatusENUM.CLOSED) {
-      if (saved.flowId) {
+    // SVC-BUG-034: the quote save and the flow's proServiceQuoteActive clear
+    // must commit together — a crash between two separate writes would leave
+    // the quote CLOSED while the flag stays true, and nothing ever resets the
+    // flag once a quote is CLOSED, so the flow would be permanently unable to
+    // request another quote. Wrapped in one dataSource.transaction, symmetric
+    // with submit() (:104).
+    const saved = await this.dataSource.transaction(async (em) => {
+      const savedQuote = await em.save(ProServiceQuote, quote);
+      if (touchedStatus && savedQuote.status === QuoteStatusENUM.CLOSED && savedQuote.flowId) {
         // svc-30-F1: include organizationId in every tenant-scoped UPDATE so the
         // dev/CI MissingOrgFilterGuard is satisfied and defense-in-depth is held.
-        await this.flowWriteRepo.update({ flowId: saved.flowId, organizationId: saved.organizationId }, { proServiceQuoteActive: false });
+        await em.update(Flow, { flowId: savedQuote.flowId, organizationId: savedQuote.organizationId }, { proServiceQuoteActive: false });
       }
+      return savedQuote;
+    });
+
+    if (touchedStatus && saved.status === QuoteStatusENUM.CLOSED) {
       this.events.emit('pro_service_quote.closed', {
         organizationId: saved.organizationId,
         actorUserId: args.actorUserId,
@@ -323,7 +332,21 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
       }
     }
 
-    const saved = await this.writeRepo.save(quote);
+    // SVC-BUG-034: same rationale as patchOrg — save the quote and (when
+    // closing) clear the flow's proServiceQuoteActive flag in ONE
+    // transaction so a crash between the two writes can never strand the
+    // flow with a CLOSED quote and a still-true flag.
+    const saved = await this.dataSource.transaction(async (em) => {
+      const savedQuote = await em.save(ProServiceQuote, quote);
+      if (statusTo === QuoteStatusENUM.CLOSED && savedQuote.flowId) {
+        // Flow PK is flowId — use { flowId: ... } not { id: ... }
+        // svc-30-F1: include organizationId so patchAdmin also satisfies the
+        // tenant-scoped UPDATE convention (quote is loaded by admin but
+        // organizationId is still available and correct for the target org).
+        await em.update(Flow, { flowId: savedQuote.flowId, organizationId: savedQuote.organizationId }, { proServiceQuoteActive: false });
+      }
+      return savedQuote;
+    });
 
     if (statusTo === QuoteStatusENUM.IN_PROGRESS) {
       this.events.emit('pro_service_quote.in_progress', {
@@ -334,13 +357,6 @@ export class ProServiceQuoteService implements OnApplicationBootstrap {
       });
     }
     if (statusTo === QuoteStatusENUM.CLOSED) {
-      if (saved.flowId) {
-        // Flow PK is flowId — use { flowId: ... } not { id: ... }
-        // svc-30-F1: include organizationId so patchAdmin also satisfies the
-        // tenant-scoped UPDATE convention (quote is loaded by admin but
-        // organizationId is still available and correct for the target org).
-        await this.flowWriteRepo.update({ flowId: saved.flowId, organizationId: saved.organizationId }, { proServiceQuoteActive: false });
-      }
       this.events.emit('pro_service_quote.closed', {
         organizationId: saved.organizationId,
         actorUserId: args.actorUserId,

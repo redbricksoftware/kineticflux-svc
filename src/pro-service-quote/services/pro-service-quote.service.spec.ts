@@ -229,11 +229,14 @@ describe('ProServiceQuoteService.submit — webhook failure observability (ASMIS
   });
 });
 
-// ─── svc-30-F1: org-scoped flow flag updates ─────────────────────────────────
+// ─── svc-30-F1 / SVC-BUG-034: org-scoped, transactional flow flag updates ────
 // Both patchOrg (org-surface close) and patchAdmin (admin close) must include
-// organizationId in the flowWriteRepo.update criteria so every tenant-scoped
-// UPDATE carries the convention-mandated org predicate.
-describe('ProServiceQuoteService — flow flag update includes organizationId (svc-30-F1)', () => {
+// organizationId in the flow-flag UPDATE criteria so every tenant-scoped
+// UPDATE carries the convention-mandated org predicate (svc-30-F1) — AND
+// (SVC-BUG-034) the quote save and the flag clear must commit in the SAME
+// transaction, so the update now runs through the transactional EntityManager
+// (em.update), not the standalone flowWriteRepo.
+describe('ProServiceQuoteService — flow flag update includes organizationId and is transactional (svc-30-F1 / SVC-BUG-034)', () => {
   const ORG_ID = 'org-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
   const FLOW_ID = 'flow-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
   const QUOTE_ID = 'q-cccccccc-cccc-cccc-cccc-cccccccccccc';
@@ -251,11 +254,17 @@ describe('ProServiceQuoteService — flow flag update includes organizationId (s
     } as unknown as ProServiceQuote;
   }
 
-  async function buildSvc(writeRepo: ReturnType<typeof repoMock>, flowWriteRepo: ReturnType<typeof repoMock>) {
+  type TxEm = { create: jest.Mock; save: jest.Mock; update: jest.Mock; createQueryBuilder: jest.Mock };
+
+  async function buildSvc(writeRepo: ReturnType<typeof repoMock>, flowWriteRepo: ReturnType<typeof repoMock>): Promise<{ svc: ProServiceQuoteService; txEm: TxEm }> {
     process.env.PRO_SERVICE_WEBHOOK_KEY = 'a'.repeat(64);
-    const txEm = {
+    const txEm: TxEm = {
       create: jest.fn((_: unknown, row: Record<string, unknown>) => row),
+      // Echoes back whatever entity was passed in — patchOrg/patchAdmin mutate
+      // `quote` in place before calling save(), so the echoed row already
+      // carries the right post-mutation fields (status, closedAt, etc.).
       save: jest.fn((_cls: unknown, row: Record<string, unknown>) => Promise.resolve({ ...row, id: QUOTE_ID })),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
       createQueryBuilder: jest.fn().mockReturnValue({ update: jest.fn().mockReturnThis(), set: jest.fn().mockReturnThis(), where: jest.fn().mockReturnThis(), execute: jest.fn().mockResolvedValue({}) }),
     };
     const moduleRef = await Test.createTestingModule({
@@ -284,21 +293,20 @@ describe('ProServiceQuoteService — flow flag update includes organizationId (s
         { provide: KFEventEmitterV2, useValue: { emit: jest.fn() } },
       ],
     }).compile();
-    return moduleRef.get(ProServiceQuoteService);
+    return { svc: moduleRef.get(ProServiceQuoteService), txEm };
   }
 
   afterEach(() => {
     delete process.env.PRO_SERVICE_WEBHOOK_KEY;
   });
 
-  it('patchOrg close: flowWriteRepo.update includes organizationId in criteria (svc-30-F1)', async () => {
-    const writeRepo = repoMock() as ReturnType<typeof repoMock> & { save: jest.Mock };
+  it('patchOrg close: quote save + flow-flag clear run inside ONE transaction, with organizationId in the criteria', async () => {
+    const writeRepo = repoMock();
     const flowWriteRepo = repoMock();
     const quote = buildOpenQuote();
     writeRepo.findOne.mockResolvedValue(quote);
-    (writeRepo.save as jest.Mock).mockResolvedValue({ ...quote, status: QuoteStatusENUM.CLOSED, closedAt: new Date(), closedByUserId: ACTOR_ID });
 
-    const svc2 = await buildSvc(writeRepo, flowWriteRepo);
+    const { svc: svc2, txEm } = await buildSvc(writeRepo, flowWriteRepo);
     // patchOrg signature: { quoteId, organizationId, actorUserId, actorIsRequester, isAdmin, body }
     await (svc2 as unknown as { patchOrg: (args: Record<string, unknown>) => Promise<unknown> }).patchOrg({
       quoteId: QUOTE_ID,
@@ -309,24 +317,30 @@ describe('ProServiceQuoteService — flow flag update includes organizationId (s
       body: { status: QuoteStatusENUM.CLOSED },
     });
 
+    // SVC-BUG-034: the flag clear must go through the SAME transactional EntityManager
+    // as the quote save, not a standalone repo call outside the transaction.
+    expect(txEm.save).toHaveBeenCalled();
     // The update criteria MUST include organizationId so the tenant-scoped UPDATE
     // convention is honoured (svc-30-F1 regression guard).
-    expect(flowWriteRepo.update).toHaveBeenCalledWith(expect.objectContaining({ flowId: FLOW_ID, organizationId: ORG_ID }), expect.objectContaining({ proServiceQuoteActive: false }));
+    expect(txEm.update).toHaveBeenCalledWith(Flow, expect.objectContaining({ flowId: FLOW_ID, organizationId: ORG_ID }), expect.objectContaining({ proServiceQuoteActive: false }));
+    // The old non-transactional call must be gone entirely.
+    expect(flowWriteRepo.update).not.toHaveBeenCalled();
   });
 
-  it('patchAdmin close: flowWriteRepo.update includes organizationId in criteria (svc-30-F1)', async () => {
-    const writeRepo = repoMock() as ReturnType<typeof repoMock> & { createQueryBuilder: jest.Mock; save: jest.Mock };
+  it('patchAdmin close: quote save + flow-flag clear run inside ONE transaction, with organizationId in the criteria', async () => {
+    const writeRepo = repoMock() as ReturnType<typeof repoMock> & { createQueryBuilder: jest.Mock };
     const flowWriteRepo = repoMock();
     const quote = buildOpenQuote();
     // patchAdmin uses createQueryBuilder, so mock that for the quote lookup
     const qb = { comment: jest.fn().mockReturnThis(), where: jest.fn().mockReturnThis(), getOne: jest.fn().mockResolvedValue(quote) };
     (writeRepo as unknown as { createQueryBuilder: jest.Mock }).createQueryBuilder = jest.fn().mockReturnValue(qb);
-    (writeRepo.save as jest.Mock).mockResolvedValue({ ...quote, status: QuoteStatusENUM.CLOSED, closedAt: new Date(), closedByUserId: ACTOR_ID });
 
-    const svc2 = await buildSvc(writeRepo, flowWriteRepo);
+    const { svc: svc2, txEm } = await buildSvc(writeRepo, flowWriteRepo);
     await (svc2 as unknown as { patchAdmin: (args: Record<string, unknown>) => Promise<unknown> }).patchAdmin({ quoteId: QUOTE_ID, actorUserId: ACTOR_ID, body: { status: QuoteStatusENUM.CLOSED } });
 
-    expect(flowWriteRepo.update).toHaveBeenCalledWith(expect.objectContaining({ flowId: FLOW_ID, organizationId: ORG_ID }), expect.objectContaining({ proServiceQuoteActive: false }));
+    expect(txEm.save).toHaveBeenCalled();
+    expect(txEm.update).toHaveBeenCalledWith(Flow, expect.objectContaining({ flowId: FLOW_ID, organizationId: ORG_ID }), expect.objectContaining({ proServiceQuoteActive: false }));
+    expect(flowWriteRepo.update).not.toHaveBeenCalled();
   });
 });
 
@@ -344,7 +358,7 @@ describe('ProServiceQuoteService — patchOrg / getOwn / list / patchAdmin (svc-
 
   async function buildSvcWithQuote(
     quote: ProServiceQuote | null,
-  ): Promise<{ svc: ProServiceQuoteService; writeRepo: ReturnType<typeof repoMock>; readRepo: ReturnType<typeof repoMock>; flowWriteRepo: ReturnType<typeof repoMock>; events: { emit: jest.Mock } }> {
+  ): Promise<{ svc: ProServiceQuoteService; writeRepo: ReturnType<typeof repoMock>; readRepo: ReturnType<typeof repoMock>; flowWriteRepo: ReturnType<typeof repoMock>; events: { emit: jest.Mock }; txEm: { save: jest.Mock; update: jest.Mock } }> {
     process.env.PRO_SERVICE_WEBHOOK_KEY = 'a'.repeat(64);
     const writeRepo = repoMock();
     const readRepo = repoMock();
@@ -354,12 +368,17 @@ describe('ProServiceQuoteService — patchOrg / getOwn / list / patchAdmin (svc-
     const qb = { comment: jest.fn().mockReturnThis(), where: jest.fn().mockReturnThis(), getOne: jest.fn().mockResolvedValue(quote) };
     (writeRepo as unknown as Record<string, unknown>).createQueryBuilder = jest.fn().mockReturnValue(qb);
     writeRepo.findOne.mockResolvedValue(quote);
-    writeRepo.save.mockResolvedValue({ ...quote, status: QuoteStatusENUM.CLOSED, closedAt: new Date(), closedByUserId: ACTOR } as unknown as ProServiceQuote);
     readRepo.findOne.mockResolvedValue(quote);
     readRepo.find.mockResolvedValue(quote ? [quote] : []);
+    // SVC-BUG-034: patchOrg/patchAdmin now save + (on close) clear the flow flag
+    // through the SAME transactional EntityManager — txEm.save echoes back the
+    // already-mutated `quote` object (status/closedAt/etc are set on it before
+    // save() is called), so it needs no separate CLOSED-shape mock like the old
+    // writeRepo.save.mockResolvedValue(...) did.
     const txEm = {
       create: jest.fn((_: unknown, row: Record<string, unknown>) => row),
       save: jest.fn((_cls: unknown, row: Record<string, unknown>) => Promise.resolve({ ...row, id: QUOTE })),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
       createQueryBuilder: jest.fn().mockReturnValue({ update: jest.fn().mockReturnThis(), set: jest.fn().mockReturnThis(), where: jest.fn().mockReturnThis(), execute: jest.fn().mockResolvedValue({}) }),
     };
     const moduleRef = await Test.createTestingModule({
@@ -388,7 +407,7 @@ describe('ProServiceQuoteService — patchOrg / getOwn / list / patchAdmin (svc-
         { provide: KFEventEmitterV2, useValue: events },
       ],
     }).compile();
-    return { svc: moduleRef.get(ProServiceQuoteService), writeRepo, readRepo, flowWriteRepo, events };
+    return { svc: moduleRef.get(ProServiceQuoteService), writeRepo, readRepo, flowWriteRepo, events, txEm };
   }
 
   afterEach(() => {
@@ -451,10 +470,21 @@ describe('ProServiceQuoteService — patchOrg / getOwn / list / patchAdmin (svc-
   // ── patchAdmin transition ─────────────────────────────────────────────────
 
   it('patchAdmin: OPEN→IN_PROGRESS transition emits pro_service_quote.in_progress', async () => {
-    const { svc, writeRepo, events } = await buildSvcWithQuote(openQuote());
-    writeRepo.save.mockResolvedValue({ ...openQuote(), status: QuoteStatusENUM.IN_PROGRESS, inProgressAt: new Date(), assignedAdminUserId: ACTOR } as unknown as ProServiceQuote);
+    // No flow-flag clear on an IN_PROGRESS transition (only CLOSED touches
+    // it), so txEm.save's echo-back of the mutated `quote` (status set to
+    // IN_PROGRESS by the service) is all that's needed here.
+    const { svc, events, txEm } = await buildSvcWithQuote(openQuote());
     await (svc as unknown as { patchAdmin: (a: Record<string, unknown>) => Promise<unknown> }).patchAdmin({ quoteId: QUOTE, actorUserId: ACTOR, body: { status: QuoteStatusENUM.IN_PROGRESS } });
     expect(events.emit).toHaveBeenCalledWith('pro_service_quote.in_progress', expect.objectContaining({ organizationId: ORG, actorUserId: ACTOR }));
+    expect(txEm.update).not.toHaveBeenCalled();
+  });
+
+  it('patchOrg / patchAdmin close: quote save + flow-flag clear commit inside ONE transaction (SVC-BUG-034)', async () => {
+    const { svc, txEm } = await buildSvcWithQuote(openQuote());
+    await (svc as unknown as { patchOrg: (a: Record<string, unknown>) => Promise<unknown> }).patchOrg({ quoteId: QUOTE, organizationId: ORG, actorUserId: ACTOR, actorIsRequester: true, isAdmin: false, body: { status: QuoteStatusENUM.CLOSED } });
+
+    expect(txEm.save).toHaveBeenCalled();
+    expect(txEm.update).toHaveBeenCalledWith(Flow, expect.objectContaining({ flowId: FLOW, organizationId: ORG }), expect.objectContaining({ proServiceQuoteActive: false }));
   });
 });
 
