@@ -500,16 +500,12 @@ describe('SlackEventsTriggerController', () => {
     });
 
     it('enqueues exactly once for duplicate event_id delivery', async () => {
-      // New SELECT-first dedup ordering (svc-15-F1):
-      // First ingress:
-      //   call 1: SELECT returns [] (fresh event, not yet in dedup table) → enqueue
-      //   call 2: INSERT after enqueue succeeds
-      // Second ingress (Slack retry with same event_id):
-      //   call 3: SELECT returns [row] (already processed) → skip, no enqueue
+      // Atomic-claim dedup (SVC-BUG-301): ONE statement per delivery —
+      //   first ingress:  INSERT … ON CONFLICT DO NOTHING RETURNING → [row] (won) → enqueue
+      //   second ingress: same INSERT → [] (conflict) → skip, no enqueue
       ds.query
-        .mockResolvedValueOnce([]) // first ingress: SELECT → fresh
-        .mockResolvedValueOnce([]) // first ingress: INSERT after enqueue
-        .mockResolvedValueOnce([{ 1: 1 }]); // second ingress: SELECT → already processed
+        .mockResolvedValueOnce([{ eventId: 'Ev_CHAT_001' }]) // first ingress: claim won
+        .mockResolvedValueOnce([]); // second ingress: claim lost (already held)
 
       const ts = freshTimestamp();
       const body = makeChatPayload();
@@ -530,13 +526,19 @@ describe('SlackEventsTriggerController', () => {
       await controller.ingress(TRIGGER_ID, req2, sig2, ts2);
 
       expect(runs.enqueue).toHaveBeenCalledTimes(1); // only the first ingress enqueued
-      expect(ds.query).toHaveBeenCalledTimes(3); // SELECT + INSERT + SELECT
+      // One claim statement per delivery — the SELECT that used to precede it is
+      // what created the TOCTOU window and is gone.
+      expect(ds.query).toHaveBeenCalledTimes(2);
+      for (const [sql] of ds.query.mock.calls as Array<[string]>) {
+        expect(sql).toMatch(/^INSERT INTO slack_processed_events/);
+        expect(sql).toMatch(/ON CONFLICT \("triggerId", "eventId"\) DO NOTHING RETURNING/);
+      }
     });
 
     it('enqueues with correct sessionId, principalId, and ChatInbound seed for a valid app_mention', async () => {
-      // New SELECT-first dedup (svc-15-F1): SELECT returns [] → fresh event → enqueue → INSERT.
-      // Use mockResolvedValue (not Once) so both the SELECT and the INSERT call return [].
-      ds.query.mockResolvedValue([]);
+      // Atomic-claim dedup (SVC-BUG-301): the claim INSERT returns a row, so this
+      // delivery won and proceeds to enqueue.
+      ds.query.mockResolvedValue([{ eventId: 'Ev_CHAT_001' }]);
 
       const ts = freshTimestamp();
       const body = makeChatPayload();
@@ -570,6 +572,204 @@ describe('SlackEventsTriggerController', () => {
       // sessionId + principalId echoed into the data payload.
       expect(data['sessionId']).toBe('slack:T_TEAM1:C_CHAN1:1717000000.123456');
       expect(data['principalId']).toBe('slack:T_TEAM1:U_HUMAN');
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // SVC-BUG-301 — concurrent redelivery of the same event_id
+  // -------------------------------------------------------------------------
+
+  describe('SVC-BUG-301 — dedup is an atomic claim, not check-then-act', () => {
+    /**
+     * Stateful stand-in for `slack_processed_events` that enforces the real
+     * PRIMARY KEY ("triggerId","eventId") semantics, so both a check-then-act
+     * and an atomic-claim implementation can be driven through it:
+     *   SELECT → the row, if claimed
+     *   INSERT … ON CONFLICT DO NOTHING RETURNING → [] when already claimed
+     *   DELETE → releases the claim
+     */
+    function makeProcessedEventsTable(): jest.Mock {
+      const claimed = new Set<string>();
+      return jest.fn(async (sql: string, params: unknown[]): Promise<unknown[]> => {
+        const key = `${String(params[0])}|${String(params[1])}`;
+        const statement = sql.trim().slice(0, 6).toUpperCase();
+        if (statement.startsWith('SELECT')) return claimed.has(key) ? [{ '1': 1 }] : [];
+        if (statement.startsWith('INSERT')) {
+          if (claimed.has(key)) return []; // ON CONFLICT DO NOTHING → nothing returned
+          claimed.add(key);
+          return [{ eventId: params[1] }];
+        }
+        if (statement.startsWith('DELETE')) {
+          claimed.delete(key);
+          return [];
+        }
+        return [];
+      });
+    }
+
+    /** An enqueue that parks until the test releases it — the race window. */
+    function makeParkedEnqueue(): { resolve: () => void; started: Promise<void> } {
+      let release!: () => void;
+      let markStarted!: () => void;
+      const parked = new Promise<void>((r) => (release = r));
+      const started = new Promise<void>((r) => (markStarted = r));
+      runs.enqueue.mockImplementation(async () => {
+        markStarted();
+        await parked;
+        return { flowRunId: 'run-1', status: 'QUEUED', enqueuedAt: new Date() };
+      });
+      return { resolve: () => release(), started };
+    }
+
+    function chatTriggerRow(): Trigger {
+      return makeTriggerRow({ config: { sessionKeyStrategy: 'THREAD', eventTypes: ['app_mention', 'message'] } });
+    }
+
+    function chatBody(): string {
+      return JSON.stringify({
+        type: 'event_callback',
+        team_id: 'T_TEAM1',
+        event_id: 'Ev_RACE_001',
+        authorizations: [{ user_id: 'U_BOT' }],
+        event: { type: 'app_mention', user: 'U_HUMAN', channel: 'C_CHAN1', ts: '1717000000.123456', text: 'Hello bot!', channel_type: 'channel' },
+      });
+    }
+
+    /** Signs + submits `body`; each delivery gets its own fresh timestamp. */
+    function deliver(body: string): Promise<unknown> {
+      const ts = freshTimestamp();
+      return controller.ingress(TRIGGER_ID, makeRawBodyRequest(body), makeSlackSignature(ts, body), ts);
+    }
+
+    beforeEach(() => {
+      ds.query = makeProcessedEventsTable();
+      secrets.resolve.mockResolvedValue(SIGNING_SECRET);
+    });
+
+    it('chat branch: a Slack retry arriving WHILE the first delivery is still inside enqueue() does not double-enqueue', async () => {
+      // Slack retries after 3s and on any non-2xx, re-sending the same event_id.
+      // The old ordering (SELECT → enqueue → INSERT) let both deliveries observe
+      // an empty table and both enqueue: two FlowRuns, two bot replies, double
+      // LLM spend, and two harmlessly-colliding INSERTs afterwards.
+      triggersRead.findOne.mockResolvedValue(chatTriggerRow());
+      const parked = makeParkedEnqueue();
+      const body = chatBody();
+
+      const first = deliver(body);
+      await parked.started; // the first delivery is now suspended INSIDE enqueue()
+
+      // The retry runs entirely within that window.
+      const second = await deliver(body);
+      expect(second).toBeUndefined();
+
+      // Negative control on the race itself: if the first delivery had already
+      // finished, this would not be testing concurrency at all.
+      let firstSettled = false;
+      void first.then(() => (firstSettled = true));
+      await Promise.resolve();
+      expect(firstSettled).toBe(false);
+
+      parked.resolve();
+      await first;
+
+      expect(runs.enqueue).toHaveBeenCalledTimes(1);
+    });
+
+    it('event branch: the same concurrent redelivery does not double-enqueue', async () => {
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+      const parked = makeParkedEnqueue();
+      const body = JSON.stringify({
+        type: 'event_callback',
+        team_id: 'T001',
+        event_id: 'Ev_RACE_002',
+        event: { type: 'message', user: 'U001', channel: 'C001', ts: '1234567890.000001', text: 'hello' },
+      });
+
+      const first = deliver(body);
+      await parked.started;
+      await deliver(body);
+      parked.resolve();
+      await first;
+
+      expect(runs.enqueue).toHaveBeenCalledTimes(1);
+    });
+
+    it('claims BEFORE enqueueing — the claim must already be held while enqueue is in flight', () => {
+      // This is what makes the fix a fix rather than a narrower window: at the
+      // moment enqueue() is entered, the (triggerId,eventId) row must exist.
+      triggersRead.findOne.mockResolvedValue(chatTriggerRow());
+      const parked = makeParkedEnqueue();
+      const body = chatBody();
+
+      const first = deliver(body);
+      return parked.started.then(async () => {
+        const statements = (ds.query.mock.calls as Array<[string, unknown[]]>).map(([sql]) => sql.trim().slice(0, 6).toUpperCase());
+        expect(statements).toContain('INSERT');
+        parked.resolve();
+        await first;
+      });
+    });
+
+    it('releases the claim when enqueue FAILS so Slack’s retry is re-attempted (svc-15-F1 preserved)', async () => {
+      // The dual hazard (SVC-BUG-302): claiming before enqueue must not strand
+      // the message when the enqueue throws (budget gate, flow disabled, Redis
+      // blip). The claim is compensated, so the retry enqueues normally.
+      triggersRead.findOne.mockResolvedValue(chatTriggerRow());
+      const body = chatBody();
+
+      runs.enqueue.mockRejectedValueOnce(new Error('budget gate closed'));
+      await expect(deliver(body)).rejects.toThrow('budget gate closed');
+
+      runs.enqueue.mockResolvedValueOnce({ flowRunId: 'run-2', status: 'QUEUED', enqueuedAt: new Date() });
+      await deliver(body);
+
+      expect(runs.enqueue).toHaveBeenCalledTimes(2);
+    });
+
+    it('event branch: releases the claim when enqueue FAILS', async () => {
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+      const body = JSON.stringify({
+        type: 'event_callback',
+        team_id: 'T001',
+        event_id: 'Ev_RACE_003',
+        event: { type: 'message', user: 'U001', channel: 'C001', ts: '1234567890.000001', text: 'hello' },
+      });
+
+      runs.enqueue.mockRejectedValueOnce(new Error('transient'));
+      await expect(deliver(body)).rejects.toThrow('transient');
+
+      runs.enqueue.mockResolvedValueOnce({ flowRunId: 'run-3', status: 'QUEUED', enqueuedAt: new Date() });
+      await deliver(body);
+
+      expect(runs.enqueue).toHaveBeenCalledTimes(2);
+    });
+
+    it('a sequential redelivery after a SUCCESSFUL enqueue is still suppressed', async () => {
+      triggersRead.findOne.mockResolvedValue(chatTriggerRow());
+      runs.enqueue.mockResolvedValue({ flowRunId: 'run-4', status: 'QUEUED', enqueuedAt: new Date() });
+      const body = chatBody();
+
+      await deliver(body);
+      await deliver(body);
+
+      expect(runs.enqueue).toHaveBeenCalledTimes(1);
+    });
+
+    it('a different event_id on the same trigger is NOT suppressed', async () => {
+      triggersRead.findOne.mockResolvedValue(makeTriggerRow());
+      runs.enqueue.mockResolvedValue({ flowRunId: 'run-5', status: 'QUEUED', enqueuedAt: new Date() });
+      const withId = (id: string): string =>
+        JSON.stringify({
+          type: 'event_callback',
+          team_id: 'T001',
+          event_id: id,
+          event: { type: 'message', user: 'U001', channel: 'C001', ts: '1234567890.000001', text: 'hello' },
+        });
+
+      await deliver(withId('Ev_A'));
+      await deliver(withId('Ev_B'));
+
+      expect(runs.enqueue).toHaveBeenCalledTimes(2);
     });
   });
 });

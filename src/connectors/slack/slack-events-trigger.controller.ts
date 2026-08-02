@@ -296,56 +296,42 @@ export class SlackEventsTriggerController {
 
       // Duplicate-delivery guard: Slack retries on timeout. Dedupe on event_id
       // so we never post a second reply for the same delivery attempt.
-      //
-      // ORDERING (svc-15-F1): the dedup INSERT must happen AFTER a successful
-      // enqueue, not before. Inserting first and then failing inside enqueue()
-      // (budget-gate, flow disabled, transient infra blip) commits the dedup row
-      // while the run is never created — Slack retries see ON CONFLICT and return
-      // undefined, permanently losing the chat message with no recovery.
-      // Performing the INSERT only after enqueue() succeeds means a failed enqueue
-      // leaves the eventId un-committed so Slack's retry re-attempts correctly.
+      // See {@link claimSlackEvent} for the ordering rationale.
       const eventId = typeof p['event_id'] === 'string' ? p['event_id'] : undefined;
-      if (eventId) {
-        // First pass: check whether this (trigger, event) was already successfully
-        // processed.  The PK is now (triggerId, eventId) so each trigger dedupes
-        // its own deliveries independently — two triggers in the same workspace
-        // receiving the same Slack event_id no longer block each other (svc-15-F2).
-        // DataSource.query() returns Promise<any>; cast explicitly to avoid
-        // no-unsafe-assignment / no-unsafe-member-access from ESLint.
-        const existing = (await this.ds.query('SELECT 1 FROM slack_processed_events WHERE "triggerId" = $1 AND "eventId" = $2', [triggerId, eventId])) as unknown as Array<unknown>;
-        if (existing.length > 0) return undefined; // already processed — duplicate delivery
+      if (eventId && !(await this.claimSlackEvent(triggerId, eventId))) {
+        return undefined; // another delivery of this event holds the claim
       }
 
       const chat = deriveSlackChatSession(p);
-      await this.runs.enqueue({
-        organizationId: trigger.organizationId,
-        flowId: trigger.flowId,
-        triggeredBy: RunTriggerENUM.WEBHOOK,
-        triggerId: trigger.triggerId,
-        triggerVertexId: trigger.vertexId,
-        sessionId: chat.sessionId,
-        principalId: chat.principalId,
-        inputs: {
-          [trigger.vertexId]: {
-            data: JSON.stringify({
-              text: chat.text,
-              sender: { id: chat.senderId, name: chat.senderId },
-              sessionId: chat.sessionId,
-              principalId: chat.principalId,
-              principalType: chat.principalType,
-              channelKind: chat.channelKind,
-              channelRef: chat.channelRef,
-              raw: payload,
-            }),
+      try {
+        await this.runs.enqueue({
+          organizationId: trigger.organizationId,
+          flowId: trigger.flowId,
+          triggeredBy: RunTriggerENUM.WEBHOOK,
+          triggerId: trigger.triggerId,
+          triggerVertexId: trigger.vertexId,
+          sessionId: chat.sessionId,
+          principalId: chat.principalId,
+          inputs: {
+            [trigger.vertexId]: {
+              data: JSON.stringify({
+                text: chat.text,
+                sender: { id: chat.senderId, name: chat.senderId },
+                sessionId: chat.sessionId,
+                principalId: chat.principalId,
+                principalType: chat.principalType,
+                channelKind: chat.channelKind,
+                channelRef: chat.channelRef,
+                raw: payload,
+              }),
+            },
           },
-        },
-      });
-
-      // Commit dedup AFTER enqueue succeeds so a failed enqueue (budget gate,
-      // flow disabled, transient DB/Redis error) leaves the eventId available
-      // for Slack's retry rather than silently swallowing the message.
-      if (eventId) {
-        await this.ds.query('INSERT INTO slack_processed_events ("triggerId", "eventId") VALUES ($1, $2) ON CONFLICT ("triggerId", "eventId") DO NOTHING', [triggerId, eventId]);
+        });
+      } catch (err) {
+        // Compensate: a claim we hold for a run that was never created would
+        // strand the message (SVC-BUG-302's failure mode).
+        if (eventId) await this.releaseSlackEvent(triggerId, eventId);
+        throw err;
       }
 
       return undefined;
@@ -368,31 +354,29 @@ export class SlackEventsTriggerController {
     // GitHub and the generic path both dedup; the Slack event-trigger branch was
     // the outlier.  Slack retries up to 3× on slow (>3s) or non-2xx responses,
     // re-sending the same event_id — without dedup a successful-but-slow enqueue
-    // fires a second run.  Apply the same (triggerId, eventId) dedup as the chat
-    // branch (svc-15-F2 composite key).
+    // fires a second run.  Same atomic claim as the chat branch.
     const eventBranchEventId = typeof p['event_id'] === 'string' ? p['event_id'] : undefined;
-    if (eventBranchEventId) {
-      const dupCheck = (await this.ds.query('SELECT 1 FROM slack_processed_events WHERE "triggerId" = $1 AND "eventId" = $2', [triggerId, eventBranchEventId])) as unknown as Array<unknown>;
-      if (dupCheck.length > 0) return undefined; // already processed — duplicate delivery
+    if (eventBranchEventId && !(await this.claimSlackEvent(triggerId, eventBranchEventId))) {
+      return undefined; // another delivery of this event holds the claim
     }
 
     // Normalise the payload into the typed trigger output shape.
     const normalized = normalizeSlackPayload(payload);
 
-    await this.runs.enqueue({
-      organizationId: trigger.organizationId,
-      flowId: trigger.flowId,
-      triggeredBy: RunTriggerENUM.WEBHOOK,
-      triggerId: trigger.triggerId,
-      triggerVertexId: trigger.vertexId,
-      inputs: {
-        [trigger.vertexId]: { data: JSON.stringify(normalized) },
-      },
-    });
-
-    // Commit dedup AFTER enqueue succeeds (same ordering discipline as chat branch).
-    if (eventBranchEventId) {
-      await this.ds.query('INSERT INTO slack_processed_events ("triggerId", "eventId") VALUES ($1, $2) ON CONFLICT ("triggerId", "eventId") DO NOTHING', [triggerId, eventBranchEventId]);
+    try {
+      await this.runs.enqueue({
+        organizationId: trigger.organizationId,
+        flowId: trigger.flowId,
+        triggeredBy: RunTriggerENUM.WEBHOOK,
+        triggerId: trigger.triggerId,
+        triggerVertexId: trigger.vertexId,
+        inputs: {
+          [trigger.vertexId]: { data: JSON.stringify(normalized) },
+        },
+      });
+    } catch (err) {
+      if (eventBranchEventId) await this.releaseSlackEvent(triggerId, eventBranchEventId);
+      throw err;
     }
 
     // Return undefined — NestJS sends 200 with empty body by default.
@@ -401,5 +385,62 @@ export class SlackEventsTriggerController {
     // considers any 2xx as successful delivery). See the class-level
     // response-contract note for why this controller uses 200, not 204.
     return undefined;
+  }
+
+  /**
+   * Atomically claim one (triggerId, eventId) delivery. Returns true when THIS
+   * request won the claim and must therefore process the event; false when
+   * another delivery of the same Slack event already holds it.
+   *
+   * SVC-BUG-301 — the claim is the INSERT, and it happens BEFORE `enqueue()`.
+   *
+   * The previous shape was check-then-act: `SELECT` → `enqueue()` → `INSERT …
+   * ON CONFLICT DO NOTHING`. Slack redelivers the same `event_id` after 3s (and
+   * on any non-2xx), so whenever the first handler was still inside `enqueue()`
+   * when the retry's `SELECT` ran — realistic under load, budget-gate latency
+   * or Redis contention — both observed an empty table, both enqueued, and the
+   * two INSERTs collided harmlessly afterwards. Result: two FlowRuns for one
+   * Slack event, i.e. a duplicate bot reply posted to the channel and double
+   * LLM/credit spend on the chat branch.
+   *
+   * `INSERT … ON CONFLICT DO NOTHING RETURNING` is the arbiter: the composite
+   * PRIMARY KEY ("triggerId","eventId") serializes concurrent deliveries at the
+   * row level and `RETURNING` yields a row ONLY to the delivery that actually
+   * inserted. There is no window between deciding and claiming because they are
+   * the same statement.
+   *
+   * The ordering this replaces was deliberate (svc-15-F1: insert-first risked
+   * losing the message when `enqueue()` threw) — that property is preserved by
+   * {@link releaseSlackEvent}, which compensates the claim on the failure path
+   * instead of never taking it. The residual exposure is a process death
+   * between the claim and the enqueue failure; the retention prune (default 2h)
+   * clears such a stranded claim, and Slack's own retries are exhausted well
+   * before that either way.
+   *
+   * The PK is (triggerId, eventId) so each trigger dedupes its own deliveries
+   * independently — two triggers in the same workspace receiving the same Slack
+   * event_id do not block each other (svc-15-F2).
+   */
+  private async claimSlackEvent(triggerId: string, eventId: string): Promise<boolean> {
+    // DataSource.query() returns Promise<any>; cast explicitly to avoid
+    // no-unsafe-assignment / no-unsafe-member-access from ESLint.
+    const claimed = (await this.ds.query('INSERT INTO slack_processed_events ("triggerId", "eventId") VALUES ($1, $2) ON CONFLICT ("triggerId", "eventId") DO NOTHING RETURNING "eventId"', [triggerId, eventId])) as unknown as Array<unknown>;
+    return claimed.length > 0;
+  }
+
+  /**
+   * Compensating release for a claim whose enqueue failed, so Slack's retry of
+   * the same `event_id` is processed rather than silently swallowed.
+   *
+   * Best-effort: a failed DELETE is logged, not thrown — the caller is already
+   * unwinding with the enqueue's own error, which is the more useful one to
+   * surface, and a leaked claim self-heals when the retention prune runs.
+   */
+  private async releaseSlackEvent(triggerId: string, eventId: string): Promise<void> {
+    try {
+      await this.ds.query('DELETE FROM slack_processed_events WHERE "triggerId" = $1 AND "eventId" = $2', [triggerId, eventId]);
+    } catch (err) {
+      this.logger.error(`Failed to release Slack dedup claim trigger=${triggerId} event=${eventId} — the retry will be suppressed until the prune window elapses: ${(err as Error).message}`);
+    }
   }
 }
