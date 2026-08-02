@@ -16,6 +16,17 @@
  * *absent* value still falls back to the caller-supplied default (that is a
  * deliberate default, not a typo).
  *
+ * WS-A follow-up (2026-08): the default `min=1` means passing `"0"` THROWS
+ * rather than being accepted as an "0 = disabled" sentinel. Verified (repo-wide
+ * grep of every `requirePosIntEnv(...)` call site, 2026-08-02): no caller in
+ * svc relies on 0-as-disable semantics — every usage is a strictly-positive
+ * duration/count/threshold, and the handful of call sites that need a lower
+ * floor than 1 (buffer sizes, batch pages) pass an explicit smaller `min`
+ * already, never rely on 0 meaning "off". If a future "0 disables this
+ * feature" knob is ever wanted, it must NOT reuse this helper's default
+ * `min=1` — pass `min: 0` explicitly and have the CALLER branch on `=== 0`,
+ * so the "malformed value" and "intentionally disabled" cases stay distinct.
+ *
  * @param name    env var name, used only for the error message
  * @param raw     the raw string value (e.g. `process.env.X` / `config.get('X')`)
  * @param fallback value to use when `raw` is `undefined` (unset)

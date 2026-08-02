@@ -321,3 +321,43 @@ describe('PartitionArchivalService', () => {
     });
   });
 });
+
+/**
+ * WS-A follow-up: DETACH_LOCK_TIMEOUT was a hardcoded '5s' string; it now goes
+ * through `requirePosIntEnv('PARTITION_DETACH_LOCK_TIMEOUT_SECONDS', ...)`,
+ * same fail-closed-on-malformed-value contract as PARTITION_RETENTION_MONTHS
+ * (SVC-BUG-208). The knob is read at module scope (it's a plain exported
+ * string both this file and partitionMaintenance.service.ts's DETACH SQL
+ * interpolate directly — not a per-instance class field), so these cases must
+ * re-evaluate the module — hence `resetModules()` + a fresh dynamic import
+ * per case, mirroring diagnosisSweep.service.spec.ts's established pattern
+ * for module-scope requirePosIntEnv knobs.
+ */
+describe('partitionArchival.service — DETACH_LOCK_TIMEOUT (PARTITION_DETACH_LOCK_TIMEOUT_SECONDS)', () => {
+  const prev = process.env.PARTITION_DETACH_LOCK_TIMEOUT_SECONDS;
+  afterEach(() => {
+    if (prev === undefined) delete process.env.PARTITION_DETACH_LOCK_TIMEOUT_SECONDS;
+    else process.env.PARTITION_DETACH_LOCK_TIMEOUT_SECONDS = prev;
+    jest.resetModules();
+  });
+
+  it.each(['5 seconds', '', 'abc', '0', '-1', '2.5'])('refuses to load on a malformed value (%p) instead of silently running DETACH with no lock bound', async (bad) => {
+    process.env.PARTITION_DETACH_LOCK_TIMEOUT_SECONDS = bad;
+    jest.resetModules();
+    await expect(import('./partitionArchival.service.js')).rejects.toThrow(/PARTITION_DETACH_LOCK_TIMEOUT_SECONDS/);
+  });
+
+  it('defaults to 5s when unset', async () => {
+    delete process.env.PARTITION_DETACH_LOCK_TIMEOUT_SECONDS;
+    jest.resetModules();
+    const mod = await import('./partitionArchival.service.js');
+    expect(mod.DETACH_LOCK_TIMEOUT).toBe('5s');
+  });
+
+  it('honors a valid operator override', async () => {
+    process.env.PARTITION_DETACH_LOCK_TIMEOUT_SECONDS = '30';
+    jest.resetModules();
+    const mod = await import('./partitionArchival.service.js');
+    expect(mod.DETACH_LOCK_TIMEOUT).toBe('30s');
+  });
+});

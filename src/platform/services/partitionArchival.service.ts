@@ -26,7 +26,16 @@ const LOCK_TTL_MS = 60 * 60_000; // 60 minutes
 // run — far better than stalling production run traffic. Kept conservative.
 // Exported so PartitionMaintenanceService's self-heal DETACH reuses the exact
 // same bound (single source of truth) rather than inventing a second value.
-export const DETACH_LOCK_TIMEOUT = '5s';
+//
+// WS-A follow-up: was a hardcoded '5s' string. `requirePosIntEnv` throws
+// FAIL-CLOSED at construction on a malformed operator-set value (never on
+// runtime data state — see its own doc comment), consistent with every other
+// destructive-DDL-guarding knob in this file (retentionMonths above). Unit is
+// whole seconds — Postgres's `SET LOCAL lock_timeout` GUC accepts a bare
+// integer as milliseconds, so the exported string is built as `${n}s` to keep
+// operator input in the more intuitive unit.
+const DETACH_LOCK_TIMEOUT_SECONDS = requirePosIntEnv('PARTITION_DETACH_LOCK_TIMEOUT_SECONDS', process.env.PARTITION_DETACH_LOCK_TIMEOUT_SECONDS, 5);
+export const DETACH_LOCK_TIMEOUT = `${DETACH_LOCK_TIMEOUT_SECONDS}s`;
 
 @Injectable()
 export class PartitionArchivalService {
