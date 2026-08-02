@@ -8,6 +8,23 @@ import { AssistMessage } from './assist-message.entity.js';
   unique: true,
   where: '"flowId" IS NOT NULL AND archived = false',
 })
+/**
+ * SVC-PERF-045: the history pane's list query
+ * (`AssistService.listOrgConversations`) filters on
+ * organizationId + ownerUserId + kind='ORG' + archived=false + deletedAt IS NULL
+ * and keyset-paginates on (updatedAt DESC, id DESC). The only other index here is
+ * the partial unique above, whose `"flowId" IS NOT NULL` predicate EXCLUDES every
+ * ORG row by definition (ORG conversations carry a null flowId) — so the list
+ * seq-scanned a multi-tenant table on every page.
+ *
+ * Partial on the same three constants the query pins, so the index stays small (it
+ * indexes only live, unarchived ORG rows) and Postgres can satisfy the ORDER BY
+ * with a backward scan instead of a sort. Column order matches the predicate's
+ * equality columns first, then the keyset tuple.
+ */
+@Index('assist_conversations_org_owner_recent', ['organizationId', 'ownerUserId', 'updatedAt', 'id'], {
+  where: `kind = 'ORG' AND archived = false AND "deletedAt" IS NULL`,
+})
 export class AssistConversation {
   @PrimaryUuidV7Column() id!: string;
 
