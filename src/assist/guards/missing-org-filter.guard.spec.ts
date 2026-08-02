@@ -53,6 +53,32 @@ describe('installMissingOrgFilterGuard', () => {
     await expect(qr.query('SELECT * FROM "role_memberships" WHERE "userId" = $1', ['u1'])).rejects.toBeInstanceOf(MissingOrgFilterError);
   });
 
+  // SVC-TEST-123: the guard classifies select|update|delete identically (guard.ts
+  // `isMutativeOrSelect`), but every prior throw-case here was a SELECT. If the
+  // classification regressed to select-only, unscoped tenant UPDATE/DELETEs would
+  // pass dev/CI unguarded — these two cases pin the UPDATE and DELETE arms directly.
+  it('throws on UPDATE against a tenant-scoped table without organizationId predicate (SVC-TEST-123)', async () => {
+    const { ds } = makeFakeDataSource();
+    installMissingOrgFilterGuard(ds);
+    const qr = ds.createQueryRunner();
+    await expect(qr.query('UPDATE "flows" SET "name" = $1 WHERE "flowId" = $2', ['renamed', 'f1'])).rejects.toBeInstanceOf(MissingOrgFilterError);
+  });
+
+  it('throws on DELETE against a tenant-scoped table without organizationId predicate or an @cross-org marker (SVC-TEST-123)', async () => {
+    const { ds } = makeFakeDataSource();
+    installMissingOrgFilterGuard(ds);
+    const qr = ds.createQueryRunner();
+    await expect(qr.query('DELETE FROM "secret_refs" WHERE "secretRefId" = $1', ['s1'])).rejects.toBeInstanceOf(MissingOrgFilterError);
+  });
+
+  it('passes UPDATE/DELETE against a tenant-scoped table when the organizationId predicate IS present (SVC-TEST-123)', async () => {
+    const { ds } = makeFakeDataSource();
+    installMissingOrgFilterGuard(ds);
+    const qr = ds.createQueryRunner();
+    await expect(qr.query('UPDATE "flows" SET "name" = $1 WHERE "flowId" = $2 AND "organizationId" = $3', ['renamed', 'f1', 'org-A'])).resolves.toEqual([]);
+    await expect(qr.query('DELETE FROM "secret_refs" WHERE "secretRefId" = $1 AND "organizationId" = $2', ['s1', 'org-A'])).resolves.toEqual([]);
+  });
+
   it('passes when SELECT contains organizationId predicate', async () => {
     const { ds } = makeFakeDataSource();
     installMissingOrgFilterGuard(ds);
