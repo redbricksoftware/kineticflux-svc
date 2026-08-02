@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -15,6 +16,8 @@ import { redactSecrets } from '@kineticflux/runner/engine';
 import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 import { xread as xreadHelper, xrevrange as xrevrangeHelper } from './redisStreamHelpers.js';
 import { maskKfTierUsageIdentity } from './kfTierUsageMasking.js';
+import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
+import { runEventsSseSlotsKey, SSE_SLOT_HEARTBEAT_MS } from '../../shared/sse/sseSlots.constants.js';
 // Re-export so streamToPubSubBridge can share the already-loaded runner module
 // rather than importing runner a second time (avoids duplicate module load cost).
 export { redactSecrets };
@@ -30,8 +33,14 @@ export const STREAM_REDIS_CLIENT = 'STREAM_REDIS_CLIENT';
 // flow execution (flows are expected to complete within this window for now).
 const IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 
-// SECURITY (audit L5): per-org concurrent SSE connection cap. In-process only
-// (each svc pod enforces independently). Default 50; override via SSE_PER_ORG_LIMIT.
+// SECURITY (audit L5): per-org concurrent SSE connection cap. Default 50;
+// override via SSE_PER_ORG_LIMIT.
+//
+// ADR 2026-08-02 B3: enforced CLUSTER-WIDE via SseSlotAccountingService's Redis
+// ZSET, with the in-process `orgConnections` map retained as a second bound so a
+// Redis outage degrades to the previous per-pod behaviour instead of removing
+// the cap. Before B3 only the local map existed, making the effective cluster
+// cap N × this value.
 const PER_ORG_CONCURRENT_LIMIT = Number(process.env.SSE_PER_ORG_LIMIT ?? 50);
 
 // roulette 5-5 follow-up: bound writeSse's backpressure wait. Without a bound,
@@ -49,14 +58,17 @@ const DRAIN_TIMEOUT_MS = 30 * 1000;
 @Injectable()
 export class RunEventsService {
   private readonly logger = new Logger(RunEventsService.name);
-  // Tracks the number of live SSE connections per org on this pod.
-  // In-process map; a second pod would have its own counter.
+  // Live SSE connections per org ON THIS POD. Retained after B3 as the
+  // fail-open floor: when Redis is unreachable the cluster-wide ZSET admission
+  // returns `admitted: true, count: -1` and this map is the only bound left,
+  // which is exactly the pre-B3 behaviour.
   private readonly orgConnections = new Map<string, number>();
 
   constructor(
     @InjectRepository(FlowRun, 'read')
     private readonly runs: Repository<FlowRun>,
     @Inject(STREAM_REDIS_CLIENT) private readonly redis: Redis,
+    private readonly slots: SseSlotAccountingService,
   ) {}
 
   async assertOwnership(orgId: string, flowRunId: string): Promise<void> {
@@ -80,6 +92,11 @@ export class RunEventsService {
   async pipeStream(orgId: string, flowRunId: string, lastEventId: string | undefined, res: Response): Promise<void> {
     // SECURITY (audit L5): enforce per-org concurrent connection cap before
     // writing any SSE headers. If capped, return JSON 429 and exit early.
+    //
+    // Local bound first — it is free and needs no round trip, so an org already
+    // over the cap on this pod alone is rejected without touching Redis. The
+    // cluster-wide check runs second; neither increments any state until BOTH
+    // pass, so a Redis-rejected connection cannot leak a local slot.
     const current = this.orgConnections.get(orgId) ?? 0;
     if (current >= PER_ORG_CONCURRENT_LIMIT) {
       res.statusCode = 429;
@@ -87,6 +104,21 @@ export class RunEventsService {
       res.end(JSON.stringify({ error: 'too_many_streams', limit: PER_ORG_CONCURRENT_LIMIT }));
       return;
     }
+
+    // ADR B3: cluster-wide slot. `connId` is per-connection (not per-run) — one
+    // org may legitimately hold several streams on the same run, and the ZSET
+    // member must be unique per socket or two viewers would share one slot and
+    // the first to disconnect would release the second's.
+    const slotKey = runEventsSseSlotsKey(orgId);
+    const connId = randomUUID();
+    const admission = await this.slots.admit(slotKey, connId, PER_ORG_CONCURRENT_LIMIT);
+    if (!admission.admitted) {
+      res.statusCode = 429;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ error: 'too_many_streams', limit: PER_ORG_CONCURRENT_LIMIT }));
+      return;
+    }
+
     this.orgConnections.set(orgId, current + 1);
     KFMetrics.sseConnections.add(1, { org_id: orgId });
 
@@ -137,6 +169,9 @@ export class RunEventsService {
         cursor = tail.length > 0 ? tail[0][0] : '0';
       }
       let lastEventAt = Date.now();
+      // `admit()` just scored this slot, so the first refresh is due one cadence
+      // from now.
+      let lastSlotTouchAt = Date.now();
 
       // roulette 5-2: detect client disconnect (dropped TCP without run-finished)
       // so the loop stops holding a per-org cap slot for the full idle window.
@@ -151,6 +186,17 @@ export class RunEventsService {
       });
 
       while (!res.writableEnded && !clientClosed && Date.now() - lastEventAt < IDLE_TIMEOUT_MS) {
+        // ADR B3: keep the cluster-wide slot alive. Rides this loop's existing
+        // tick — bounded above by the 30s XREAD BLOCK below — rather than
+        // adding a timer, and is elapsed-gated so a busy run that iterates
+        // hundreds of times a second doesn't issue a ZADD per batch. Fired and
+        // forgotten: a refresh must never delay or fail the read loop, and a
+        // missed one only ages the slot out sooner.
+        if (Date.now() - lastSlotTouchAt >= SSE_SLOT_HEARTBEAT_MS) {
+          lastSlotTouchAt = Date.now();
+          void this.slots.touch(slotKey, connId);
+        }
+
         let result: Awaited<ReturnType<typeof xreadHelper>>;
         try {
           const readPromise = xreadHelper(this.redis, streamKey, cursor, 50, 30000);
@@ -235,10 +281,15 @@ export class RunEventsService {
       // stream.
       if (!res.writableEnded && !res.destroyed) res.end();
     } finally {
-      // Decrement the per-org connection counter regardless of how the stream ends.
+      // Release BOTH bounds regardless of how the stream ends (clean disconnect,
+      // run-finished, idle timeout, wedged-socket teardown, or a throw from the
+      // read loop). `release()` swallows its own errors, so this can never mask
+      // the original failure; a release that does fail leaves the ZSET member to
+      // age out via the staleness prune rather than leaking the slot forever.
       const next = (this.orgConnections.get(orgId) ?? 1) - 1;
       if (next <= 0) this.orgConnections.delete(orgId);
       else this.orgConnections.set(orgId, next);
+      await this.slots.release(slotKey, connId);
       KFMetrics.sseConnections.add(-1, { org_id: orgId });
     }
   }

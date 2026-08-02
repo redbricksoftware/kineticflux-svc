@@ -4,6 +4,9 @@ import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun, RunStatusENUM } from '@kineticflux/shared-dto';
 import { AgentDispatcherService } from './agentDispatcher.service.js';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
+import { FakeRedisZSetStore } from '../../../test-support/fakeRedisZSet.js';
+import { agentSseSlotsKey } from '../../shared/sse/sseSlots.constants.js';
 import type { Response } from 'express';
 
 // ---------------------------------------------------------------------------
@@ -67,6 +70,9 @@ describe('AgentDispatcherService', () => {
   let flowRunsWrite: jest.Mocked<{ update: jest.Mock; createQueryBuilder: jest.Mock }>;
   let flowRunsRead: jest.Mocked<{ find: jest.Mock; findOne: jest.Mock; createQueryBuilder: jest.Mock }>;
   let events: { emit: jest.Mock };
+  // ADR B3: backs the cluster-wide per-org SSE cap. Hoisted so tests can plant
+  // another pod's slots, inspect what this pod claimed, and simulate an outage.
+  let slotStore: FakeRedisZSetStore;
 
   // QueryBuilder chain mock — used as default; individual tests that need
   // distinct QB instances per sweep use makeQbMock() instead.
@@ -102,6 +108,7 @@ describe('AgentDispatcherService', () => {
     };
 
     events = { emit: jest.fn() };
+    slotStore = new FakeRedisZSetStore();
 
     // Provide a DataSource that does NOT establish a real pg connection
     const fakeDriverPool = {
@@ -124,6 +131,7 @@ describe('AgentDispatcherService', () => {
           },
         },
         { provide: KFEventEmitterV2, useValue: events },
+        { provide: SseSlotAccountingService, useValue: new SseSlotAccountingService(slotStore.client()) },
       ],
     }).compile();
 
@@ -144,9 +152,9 @@ describe('AgentDispatcherService', () => {
   // ---------------------------------------------------------------------------
 
   describe('registerConnection + hasConnection', () => {
-    it('returns true after a connection is registered', () => {
+    it('returns true after a connection is registered', async () => {
       const res = makeRes();
-      const result = svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
+      const result = await svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
       expect(result).toBe(true);
       expect(svc.hasConnection('agent-1')).toBe(true);
     });
@@ -156,7 +164,7 @@ describe('AgentDispatcherService', () => {
     });
 
     // svc-01-F3: per-org cap tests
-    it('rejects a new connection when the org cap is exceeded', () => {
+    it('rejects a new connection when the org cap is exceeded', async () => {
       // Override SSE_PER_ORG_LIMIT to 2 for this test
       const origEnv = process.env.SSE_PER_ORG_LIMIT;
       process.env.SSE_PER_ORG_LIMIT = '2';
@@ -164,10 +172,10 @@ describe('AgentDispatcherService', () => {
         const r1 = makeRes();
         const r2 = makeRes();
         const r3 = makeRes();
-        svc.registerConnection('agent-a', 'org-x', 5, r1 as unknown as Response);
-        svc.registerConnection('agent-b', 'org-x', 5, r2 as unknown as Response);
+        await svc.registerConnection('agent-a', 'org-x', 5, r1 as unknown as Response);
+        await svc.registerConnection('agent-b', 'org-x', 5, r2 as unknown as Response);
         // Third connection for the same org is over the cap
-        const result = svc.registerConnection('agent-c', 'org-x', 5, r3 as unknown as Response);
+        const result = await svc.registerConnection('agent-c', 'org-x', 5, r3 as unknown as Response);
         expect(result).toBe(false);
         expect(r3.end).toHaveBeenCalled();
         expect(svc.hasConnection('agent-c')).toBe(false);
@@ -177,15 +185,15 @@ describe('AgentDispatcherService', () => {
       }
     });
 
-    it('allows a reconnect for the same agentId without counting against the cap', () => {
+    it('allows a reconnect for the same agentId without counting against the cap', async () => {
       const origEnv = process.env.SSE_PER_ORG_LIMIT;
       process.env.SSE_PER_ORG_LIMIT = '1';
       try {
         const r1 = makeRes();
-        svc.registerConnection('agent-1', 'org-1', 5, r1 as unknown as Response);
+        await svc.registerConnection('agent-1', 'org-1', 5, r1 as unknown as Response);
         // Reconnect with the same agentId — should NOT be rejected
         const r2 = makeRes();
-        const result = svc.registerConnection('agent-1', 'org-1', 5, r2 as unknown as Response);
+        const result = await svc.registerConnection('agent-1', 'org-1', 5, r2 as unknown as Response);
         expect(result).toBe(true);
         expect(svc.hasConnection('agent-1')).toBe(true);
       } finally {
@@ -196,13 +204,116 @@ describe('AgentDispatcherService', () => {
   });
 
   // ---------------------------------------------------------------------------
+  // ADR 2026-08-02 B3 — cluster-wide per-org cap
+  // ---------------------------------------------------------------------------
+
+  describe('per-org SSE cap accounting (ADR B3)', () => {
+    const withLimit = async (limit: string, fn: () => Promise<void>): Promise<void> => {
+      const origEnv = process.env.SSE_PER_ORG_LIMIT;
+      process.env.SSE_PER_ORG_LIMIT = limit;
+      try {
+        await fn();
+      } finally {
+        if (origEnv === undefined) delete process.env.SSE_PER_ORG_LIMIT;
+        else process.env.SSE_PER_ORG_LIMIT = origEnv;
+      }
+    };
+
+    it('rejects a connection when ANOTHER pod already holds the org cap', async () => {
+      await withLimit('2', async () => {
+        // Slots claimed by a different pod against the same shared Redis. This
+        // pod's own `agentOrg` map is empty, so the local check passes — pre-B3
+        // that made the effective cluster cap N × 2.
+        const key = agentSseSlotsKey('org-x');
+        slotStore.put(key, 'other-pod-agent-1', Date.now());
+        slotStore.put(key, 'other-pod-agent-2', Date.now());
+
+        const res = makeRes();
+        const result = await svc.registerConnection('agent-new', 'org-x', 5, res as unknown as Response);
+
+        expect(result).toBe(false);
+        expect(res.end).toHaveBeenCalled();
+        expect(svc.hasConnection('agent-new')).toBe(false);
+      });
+    });
+
+    it('claims a slot keyed by agentId, so a reconnect does not consume a second one', async () => {
+      await withLimit('1', async () => {
+        const key = agentSseSlotsKey('org-1');
+        await svc.registerConnection('agent-1', 'org-1', 5, makeRes() as unknown as Response);
+        await svc.registerConnection('agent-1', 'org-1', 5, makeRes() as unknown as Response);
+
+        expect(slotStore.members(key)).toEqual(['agent-1']);
+      });
+    });
+
+    it('releases the slot on disconnect so the org gets its capacity back', async () => {
+      await withLimit('1', async () => {
+        const key = agentSseSlotsKey('org-1');
+        await svc.registerConnection('agent-1', 'org-1', 5, makeRes() as unknown as Response);
+        expect(slotStore.count(key)).toBe(1);
+
+        svc.unregisterConnection('agent-1');
+        await Promise.resolve(); // release is fire-and-forget
+
+        expect(slotStore.count(key)).toBe(0);
+        const result = await svc.registerConnection('agent-2', 'org-1', 5, makeRes() as unknown as Response);
+        expect(result).toBe(true);
+      });
+    });
+
+    it('a stale close for an already-replaced entry does not release the live reconnection’s slot', async () => {
+      // Negative control for the compare-and-delete guard: without it, a
+      // late-firing 'close' from the OLD socket would strip the reconnected
+      // agent's slot while it is still streaming.
+      const key = agentSseSlotsKey('org-1');
+      const oldRes = makeRes();
+      const newRes = makeRes();
+      await svc.registerConnection('agent-1', 'org-1', 5, oldRes as unknown as Response);
+      await svc.registerConnection('agent-1', 'org-1', 5, newRes as unknown as Response);
+
+      svc.unregisterConnection('agent-1', oldRes as unknown as Response); // stale close
+      await Promise.resolve();
+
+      expect(slotStore.members(key)).toEqual(['agent-1']);
+      expect(svc.hasConnection('agent-1')).toBe(true);
+    });
+
+    it('touchConnection refreshes a live agent’s slot and no-ops for an unknown agent', async () => {
+      const key = agentSseSlotsKey('org-1');
+      await svc.registerConnection('agent-1', 'org-1', 5, makeRes() as unknown as Response);
+      slotStore.put(key, 'agent-1', 1); // simulate a long-stale score
+
+      svc.touchConnection('agent-1');
+      await Promise.resolve();
+      expect(slotStore.score(key, 'agent-1')).toBeGreaterThan(1);
+
+      expect(() => svc.touchConnection('agent-ghost')).not.toThrow();
+      expect(slotStore.members(key)).toEqual(['agent-1']);
+    });
+
+    it('falls back to the per-pod cap when Redis is down instead of refusing every agent', async () => {
+      await withLimit('2', async () => {
+        slotStore.failing = true;
+
+        // Admitted despite Redis being unreachable — an agent fleet must not go
+        // dark because the cap's bookkeeping store blipped.
+        expect(await svc.registerConnection('agent-a', 'org-y', 5, makeRes() as unknown as Response)).toBe(true);
+        expect(await svc.registerConnection('agent-b', 'org-y', 5, makeRes() as unknown as Response)).toBe(true);
+        // ...but the local bound still applies, so the degrade is to per-pod.
+        expect(await svc.registerConnection('agent-c', 'org-y', 5, makeRes() as unknown as Response)).toBe(false);
+      });
+    });
+  });
+
+  // ---------------------------------------------------------------------------
   // unregisterConnection
   // ---------------------------------------------------------------------------
 
   describe('unregisterConnection', () => {
-    it('drops agent from map', () => {
+    it('drops agent from map', async () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
+      await svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
       svc.unregisterConnection('agent-1');
       expect(svc.hasConnection('agent-1')).toBe(false);
     });
@@ -217,9 +328,9 @@ describe('AgentDispatcherService', () => {
   // ---------------------------------------------------------------------------
 
   describe('dispatchToAgent', () => {
-    it('writes run-assigned SSE event and returns true when connected', () => {
+    it('writes run-assigned SSE event and returns true when connected', async () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
+      await svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
 
       const result = svc.dispatchToAgent('agent-1', 'run-1');
 
@@ -235,9 +346,9 @@ describe('AgentDispatcherService', () => {
       expect(result).toBe(false);
     });
 
-    it('respects slot limit — returns false when all slots are full', () => {
+    it('respects slot limit — returns false when all slots are full', async () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 'org-1', 2, res as unknown as Response); // max 2
+      await svc.registerConnection('agent-1', 'org-1', 2, res as unknown as Response); // max 2
 
       // Fill both slots
       svc.dispatchToAgent('agent-1', 'run-1');
@@ -250,9 +361,9 @@ describe('AgentDispatcherService', () => {
       expect(res.write.mock.calls).toHaveLength(2);
     });
 
-    it('increments inFlight on each successful dispatch', () => {
+    it('increments inFlight on each successful dispatch', async () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
+      await svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
 
       svc.dispatchToAgent('agent-1', 'run-1');
       svc.dispatchToAgent('agent-1', 'run-2');
@@ -267,9 +378,9 @@ describe('AgentDispatcherService', () => {
   // ---------------------------------------------------------------------------
 
   describe('releaseSlot', () => {
-    it('decrements inFlight and allows a new dispatch after release', () => {
+    it('decrements inFlight and allows a new dispatch after release', async () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 'org-1', 1, res as unknown as Response); // max 1
+      await svc.registerConnection('agent-1', 'org-1', 1, res as unknown as Response); // max 1
 
       // Fill the single slot
       expect(svc.dispatchToAgent('agent-1', 'run-1')).toBe(true);
@@ -287,9 +398,9 @@ describe('AgentDispatcherService', () => {
       expect(() => svc.releaseSlot('agent-ghost')).not.toThrow();
     });
 
-    it('does not go below zero', () => {
+    it('does not go below zero', async () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
+      await svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
 
       // inFlight is 0, release should not go negative
       svc.releaseSlot('agent-1');
@@ -303,9 +414,9 @@ describe('AgentDispatcherService', () => {
   // ---------------------------------------------------------------------------
 
   describe('revokeAgentConnection', () => {
-    it('writes revoked SSE event and ends the response', () => {
+    it('writes revoked SSE event and ends the response', async () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
+      await svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
 
       svc.revokeAgentConnection('agent-1', 'agent revoked');
 
@@ -315,9 +426,9 @@ describe('AgentDispatcherService', () => {
       expect(res.end).toHaveBeenCalledTimes(1);
     });
 
-    it('removes agent from connection map', () => {
+    it('removes agent from connection map', async () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
+      await svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
 
       svc.revokeAgentConnection('agent-1', 'test revoke');
 
@@ -334,9 +445,9 @@ describe('AgentDispatcherService', () => {
   // ---------------------------------------------------------------------------
 
   describe('onAgentRevoked', () => {
-    it('calls revokeAgentConnection for the given agentId', () => {
+    it('calls revokeAgentConnection for the given agentId', async () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
+      await svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
 
       svc.onAgentRevoked({ agentId: 'agent-1' });
 
@@ -392,7 +503,7 @@ describe('AgentDispatcherService', () => {
   describe('sweepPendingRuns', () => {
     it('dispatches queued runs to connected agents', async () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
+      await svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
 
       const pendingRun = makeFlowRun({ flowRunId: 'run-pending', retryAvailableAt: null });
       flowRunsRead.find.mockResolvedValue([pendingRun]);
@@ -447,12 +558,12 @@ describe('AgentDispatcherService', () => {
   // ---------------------------------------------------------------------------
 
   describe('writeSseEvent error resilience', () => {
-    it('does not propagate when res.write throws (socket already closed)', () => {
+    it('does not propagate when res.write throws (socket already closed)', async () => {
       const res = makeRes();
       res.write.mockImplementation(() => {
         throw new Error('socket closed');
       });
-      svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
+      await svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
       // dispatchToAgent calls writeSseEvent — should not throw
       expect(() => svc.dispatchToAgent('agent-1', 'run-1')).not.toThrow();
     });
@@ -465,7 +576,7 @@ describe('AgentDispatcherService', () => {
   describe('onRunTerminal / onRunRetrying — slot release', () => {
     it('frees a slot on a terminal event so a previously-full agent can dispatch again', async () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 'org-1', 1, res as unknown as Response); // max 1
+      await svc.registerConnection('agent-1', 'org-1', 1, res as unknown as Response); // max 1
 
       // Fill the single slot.
       expect(svc.dispatchToAgent('agent-1', 'run-a')).toBe(true);
@@ -482,7 +593,7 @@ describe('AgentDispatcherService', () => {
 
     it('resolves the agent org-scoped via findOne', async () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 'org-1', 1, res as unknown as Response);
+      await svc.registerConnection('agent-1', 'org-1', 1, res as unknown as Response);
       svc.dispatchToAgent('agent-1', 'run-a');
 
       flowRunsRead.findOne.mockResolvedValueOnce({ executionTargetAgentId: 'agent-1' });
@@ -493,7 +604,7 @@ describe('AgentDispatcherService', () => {
 
     it('does nothing for a non-agent run (executionTargetAgentId null)', async () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 'org-1', 1, res as unknown as Response);
+      await svc.registerConnection('agent-1', 'org-1', 1, res as unknown as Response);
       svc.dispatchToAgent('agent-1', 'run-a'); // fill the slot
 
       flowRunsRead.findOne.mockResolvedValueOnce({ executionTargetAgentId: null });
@@ -510,7 +621,7 @@ describe('AgentDispatcherService', () => {
 
     it('releases the slot on run.retrying so retries do not leak capacity', async () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 'org-1', 1, res as unknown as Response);
+      await svc.registerConnection('agent-1', 'org-1', 1, res as unknown as Response);
       svc.dispatchToAgent('agent-1', 'run-a'); // fill
       expect(svc.dispatchToAgent('agent-1', 'run-b')).toBe(false);
 
@@ -531,16 +642,16 @@ describe('AgentDispatcherService', () => {
   // ---------------------------------------------------------------------------
 
   describe('reconnect: stale close handler must not evict the new connection (H45)', () => {
-    it('connection B survives when connection A close handler fires after reconnect', () => {
+    it('connection B survives when connection A close handler fires after reconnect', async () => {
       const resA = makeRes();
       const resB = makeRes();
 
       // Connection A registers first.
-      svc.registerConnection('agent-x', 'org-x', 3, resA as unknown as Response);
+      await svc.registerConnection('agent-x', 'org-x', 3, resA as unknown as Response);
       expect(svc.hasConnection('agent-x')).toBe(true);
 
       // Connection B reconnects — overwrites A in the map.
-      svc.registerConnection('agent-x', 'org-x', 3, resB as unknown as Response);
+      await svc.registerConnection('agent-x', 'org-x', 3, resB as unknown as Response);
       expect(svc.hasConnection('agent-x')).toBe(true);
 
       // A's close handler fires LATE (simulates the race: TCP close arrives
@@ -556,28 +667,28 @@ describe('AgentDispatcherService', () => {
       expect(resB.write).toHaveBeenCalledTimes(1);
     });
 
-    it('connection A is cleanly ended when B overwrites it (no leaked response)', () => {
+    it('connection A is cleanly ended when B overwrites it (no leaked response)', async () => {
       const resA = makeRes();
       const resB = makeRes();
 
-      svc.registerConnection('agent-x', 'org-x', 3, resA as unknown as Response);
+      await svc.registerConnection('agent-x', 'org-x', 3, resA as unknown as Response);
       // Registering B must end A's response to avoid a leaked open socket.
-      svc.registerConnection('agent-x', 'org-x', 3, resB as unknown as Response);
+      await svc.registerConnection('agent-x', 'org-x', 3, resB as unknown as Response);
 
       expect(resA.end).toHaveBeenCalledTimes(1);
     });
 
-    it('unregisterConnection with the current connection reference removes the entry', () => {
+    it('unregisterConnection with the current connection reference removes the entry', async () => {
       const res = makeRes();
-      svc.registerConnection('agent-y', 'org-y', 2, res as unknown as Response);
+      await svc.registerConnection('agent-y', 'org-y', 2, res as unknown as Response);
       // Normal disconnect path: close handler fires with the correct reference.
       svc.unregisterConnection('agent-y', res as unknown as Response);
       expect(svc.hasConnection('agent-y')).toBe(false);
     });
 
-    it('unregisterConnection without a reference removes the entry (backwards compat / revoke path)', () => {
+    it('unregisterConnection without a reference removes the entry (backwards compat / revoke path)', async () => {
       const res = makeRes();
-      svc.registerConnection('agent-z', 'org-z', 2, res as unknown as Response);
+      await svc.registerConnection('agent-z', 'org-z', 2, res as unknown as Response);
       // revokeAgentConnection calls unregisterConnection without a res reference.
       svc.unregisterConnection('agent-z');
       expect(svc.hasConnection('agent-z')).toBe(false);
@@ -609,6 +720,7 @@ describe('AgentDispatcherService', () => {
             useValue: { driver: { master: failPool } },
           },
           { provide: KFEventEmitterV2, useValue: events },
+          { provide: SseSlotAccountingService, useValue: new SseSlotAccountingService(slotStore.client()) },
         ],
       }).compile();
 
@@ -626,9 +738,9 @@ describe('AgentDispatcherService', () => {
       jest.useRealTimers();
     });
 
-    it('stops reconnecting after module destroy', () => {
+    it('stops reconnecting after module destroy', async () => {
       const res = makeRes();
-      svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
+      await svc.registerConnection('agent-1', 'org-1', 5, res as unknown as Response);
       // Destroy clears the timer; no reconnect should be scheduled after.
       svc.onModuleDestroy();
       // No observable assertion beyond not throwing — the timer is cleared.
@@ -646,7 +758,7 @@ describe('AgentDispatcherService', () => {
       // (it short-circuits when connectedIds.length === 0, which would make
       // find never be called and the test would see 0 calls instead of 1).
       const res = makeRes();
-      svc.registerConnection('agent-guard', 'org-guard', 5, res as unknown as Response);
+      await svc.registerConnection('agent-guard', 'org-guard', 5, res as unknown as Response);
 
       // Simulate a slow sweep by delaying one of the inner async calls.
       let resolveSweep!: () => void;

@@ -69,13 +69,17 @@ export class AgentStreamController {
 
     // Register with dispatcher — pass organizationId for per-org cap (svc-01-F3).
     // registerConnection returns false and ends res when the org cap is hit.
-    const registered = this.dispatcher.registerConnection(agentCtx.agentId, agentCtx.organizationId, agentCtx.runsMaxConcurrent, res);
+    const registered = await this.dispatcher.registerConnection(agentCtx.agentId, agentCtx.organizationId, agentCtx.runsMaxConcurrent, res);
     if (!registered) return; // res already ended by dispatcher
 
     // 30s keepalive ping
     const pingTimer = setInterval(() => {
       try {
         res.write(': ping\n\n');
+        // ADR B3: piggyback the cluster-wide slot refresh on the keepalive so a
+        // live agent stream never ages out of the accounting ZSET. Same tick,
+        // no extra timer; touchConnection is fire-and-forget internally.
+        this.dispatcher.touchConnection(agentCtx.agentId);
       } catch {
         clearInterval(pingTimer);
       }

@@ -2,6 +2,20 @@ import { PlatformEventLogStream } from './platformEventLogStream.js';
 import { PlatformEventLogDTO } from '@kineticflux/shared-dto';
 import { FakeFanoutHub, fakeBus } from '../../../test-support/fakeFanoutBus.js';
 import { PLATFORM_EVENT_LOG_FANOUT_CHANNEL } from '../../shared/eventing/fanout.constants.js';
+import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
+import { platformEventLogSseSlotsKey } from '../../shared/sse/sseSlots.constants.js';
+import { FakeRedisZSetStore } from '../../../test-support/fakeRedisZSet.js';
+import type { RedisFanoutBus } from '../../shared/eventing/redisFanoutBus.service.js';
+
+/**
+ * ADR B3: the per-user cap is now backed by a Redis ZSET, so the stream needs a
+ * SseSlotAccountingService too. The default store is a fresh in-memory one per
+ * stream — i.e. "one pod, its own Redis" — so every pre-existing test keeps its
+ * original semantics; the cross-pod tests pass a SHARED store explicitly.
+ */
+function makeStream(bus: RedisFanoutBus, store = new FakeRedisZSetStore()): PlatformEventLogStream {
+  return new PlatformEventLogStream(bus, new SseSlotAccountingService(store.client()));
+}
 
 function makeRow(partial: Partial<PlatformEventLogDTO> = {}): PlatformEventLogDTO {
   return {
@@ -20,10 +34,10 @@ function makeRow(partial: Partial<PlatformEventLogDTO> = {}): PlatformEventLogDT
 }
 
 describe('PlatformEventLogStream', () => {
-  it('delivers pushed rows to a subscriber whose predicate returns true', () => {
-    const stream = new PlatformEventLogStream(fakeBus());
+  it('delivers pushed rows to a subscriber whose predicate returns true', async () => {
+    const stream = makeStream(fakeBus());
     const received: PlatformEventLogDTO[] = [];
-    const conn = stream.subscribe('c1', () => true, 10);
+    const conn = await stream.subscribe('c1', () => true, 10);
     conn.onLog((row) => received.push(row));
 
     stream.deliverLocal(makeRow({ eventName: 'a.x' }));
@@ -32,10 +46,10 @@ describe('PlatformEventLogStream', () => {
     expect(received).toHaveLength(2);
   });
 
-  it('predicate filter drops non-matching rows', () => {
-    const stream = new PlatformEventLogStream(fakeBus());
+  it('predicate filter drops non-matching rows', async () => {
+    const stream = makeStream(fakeBus());
     const received: PlatformEventLogDTO[] = [];
-    const conn = stream.subscribe('c1', (r) => r.eventName.startsWith('a.'), 10);
+    const conn = await stream.subscribe('c1', (r) => r.eventName.startsWith('a.'), 10);
     conn.onLog((row) => received.push(row));
 
     stream.deliverLocal(makeRow({ eventName: 'a.x' }));
@@ -46,11 +60,11 @@ describe('PlatformEventLogStream', () => {
   });
 
   it('emits gap event when buffer overflows', async () => {
-    const stream = new PlatformEventLogStream(fakeBus());
+    const stream = makeStream(fakeBus());
     const logs: PlatformEventLogDTO[] = [];
     const gaps: number[] = [];
 
-    const conn = stream.subscribe('c1', () => true, 3); // buffer size 3
+    const conn = await stream.subscribe('c1', () => true, 3); // buffer size 3
     conn.onGap((g) => gaps.push(g.droppedCount));
     conn.onLog((row) => logs.push(row));
 
@@ -72,11 +86,11 @@ describe('PlatformEventLogStream', () => {
   // and reported as a gap event after the setImmediate boundary.
   it('delivers exactly capacity rows synchronously before dropping begins', async () => {
     const capacity = 3;
-    const stream = new PlatformEventLogStream(fakeBus());
+    const stream = makeStream(fakeBus());
     const logs: PlatformEventLogDTO[] = [];
     const gaps: number[] = [];
 
-    const conn = stream.subscribe('c1', () => true, capacity);
+    const conn = await stream.subscribe('c1', () => true, capacity);
     conn.onGap((g) => gaps.push(g.droppedCount));
     conn.onLog((row) => logs.push(row));
 
@@ -105,11 +119,11 @@ describe('PlatformEventLogStream', () => {
   // reopens, so rows pushed in the next tick are delivered normally again.
   it('reopens the delivery window after setImmediate boundary', async () => {
     const capacity = 2;
-    const stream = new PlatformEventLogStream(fakeBus());
+    const stream = makeStream(fakeBus());
     const logs: PlatformEventLogDTO[] = [];
     const gaps: number[] = [];
 
-    const conn = stream.subscribe('c1', () => true, capacity);
+    const conn = await stream.subscribe('c1', () => true, capacity);
     conn.onGap((g) => gaps.push(g.droppedCount));
     conn.onLog((row) => logs.push(row));
 
@@ -131,17 +145,94 @@ describe('PlatformEventLogStream', () => {
     expect(gaps).toHaveLength(0);
   });
 
-  it('enforces per-user connection cap', () => {
-    const stream = new PlatformEventLogStream(fakeBus());
-    stream.subscribe('u1:c1', () => true, 10, 'u1');
-    stream.subscribe('u1:c2', () => true, 10, 'u1');
-    stream.subscribe('u1:c3', () => true, 10, 'u1');
-    expect(() => stream.subscribe('u1:c4', () => true, 10, 'u1')).toThrow('PLATFORM_EVENT_LOG_SSE_MAX_PER_USER');
+  it('enforces per-user connection cap', async () => {
+    const stream = makeStream(fakeBus());
+    await stream.subscribe('u1:c1', () => true, 10, 'u1');
+    await stream.subscribe('u1:c2', () => true, 10, 'u1');
+    await stream.subscribe('u1:c3', () => true, 10, 'u1');
+    await expect(stream.subscribe('u1:c4', () => true, 10, 'u1')).rejects.toThrow('PLATFORM_EVENT_LOG_SSE_MAX_PER_USER');
   });
 
-  it('unsubscribe removes the connection', () => {
-    const stream = new PlatformEventLogStream(fakeBus());
-    const conn = stream.subscribe('c1', () => true, 10);
+  it('enforces the per-user cap ACROSS pods (ADR B3)', async () => {
+    // One store, two streams = two pods sharing one Redis. Pre-B3 each pod had
+    // its own Map, so this user held 3 tails PER POD (N × 3).
+    const store = new FakeRedisZSetStore();
+    const podA = makeStream(fakeBus(), store);
+    const podB = makeStream(fakeBus(), store);
+
+    await podA.subscribe('u1:a1', () => true, 10, 'u1');
+    await podA.subscribe('u1:a2', () => true, 10, 'u1');
+    await podB.subscribe('u1:b1', () => true, 10, 'u1');
+
+    // podB holds only ONE connection locally, so its local check passes — only
+    // the shared ZSET knows the user is already at 3.
+    await expect(podB.subscribe('u1:b2', () => true, 10, 'u1')).rejects.toThrow('PLATFORM_EVENT_LOG_SSE_MAX_PER_USER');
+  });
+
+  it('unsubscribe frees the slot on the OTHER pod too', async () => {
+    const store = new FakeRedisZSetStore();
+    const podA = makeStream(fakeBus(), store);
+    const podB = makeStream(fakeBus(), store);
+
+    const a1 = await podA.subscribe('u1:a1', () => true, 10, 'u1');
+    await podA.subscribe('u1:a2', () => true, 10, 'u1');
+    await podB.subscribe('u1:b1', () => true, 10, 'u1');
+    await expect(podB.subscribe('u1:b2', () => true, 10, 'u1')).rejects.toThrow();
+
+    a1.unsubscribe();
+    // unsubscribe releases fire-and-forget; let the microtask settle.
+    await Promise.resolve();
+
+    await expect(podB.subscribe('u1:b2', () => true, 10, 'u1')).resolves.toBeDefined();
+    expect(store.count(platformEventLogSseSlotsKey('u1'))).toBe(3);
+  });
+
+  it('falls back to the per-pod cap when Redis is down instead of rejecting every tail', async () => {
+    const store = new FakeRedisZSetStore();
+    store.failing = true;
+    const stream = makeStream(fakeBus(), store);
+
+    // Still admitted — a Redis outage must not lock ops out of the log tail
+    // during exactly the incident they need it for.
+    await expect(stream.subscribe('u1:c1', () => true, 10, 'u1')).resolves.toBeDefined();
+    await stream.subscribe('u1:c2', () => true, 10, 'u1');
+    await stream.subscribe('u1:c3', () => true, 10, 'u1');
+    // ...but the local cap still applies, so the degrade is to per-pod, not to
+    // "no cap at all".
+    await expect(stream.subscribe('u1:c4', () => true, 10, 'u1')).rejects.toThrow('PLATFORM_EVENT_LOG_SSE_MAX_PER_USER');
+  });
+
+  it('does not account anonymous connections — the cap is per identity', async () => {
+    const store = new FakeRedisZSetStore();
+    const stream = makeStream(fakeBus(), store);
+
+    await stream.subscribe('anon-1', () => true, 10);
+    await stream.subscribe('anon-2', () => true, 10);
+
+    expect(store.count(platformEventLogSseSlotsKey('null'))).toBe(0);
+    expect(stream.activeConnectionCount()).toBe(2);
+  });
+
+  it('touch refreshes a live tail’s slot and no-ops for an unknown connection', async () => {
+    const store = new FakeRedisZSetStore();
+    const stream = makeStream(fakeBus(), store);
+    const key = platformEventLogSseSlotsKey('u1');
+
+    await stream.subscribe('u1:c1', () => true, 10, 'u1');
+    store.put(key, 'u1:c1', 1); // simulate a long-stale score
+
+    stream.touch('u1:c1');
+    await Promise.resolve();
+    expect(store.score(key, 'u1:c1')).toBeGreaterThan(1);
+
+    // Negative control: an id this pod never registered must not create a slot.
+    expect(() => stream.touch('u1:ghost')).not.toThrow();
+    expect(store.members(key)).toEqual(['u1:c1']);
+  });
+
+  it('unsubscribe removes the connection', async () => {
+    const stream = makeStream(fakeBus());
+    const conn = await stream.subscribe('c1', () => true, 10);
     expect(stream.activeConnectionCount()).toBe(1);
     conn.unsubscribe();
     expect(stream.activeConnectionCount()).toBe(0);
@@ -155,12 +246,12 @@ describe('PlatformEventLogStream', () => {
  * saying so.
  */
 describe('PlatformEventLogStream — cross-replica fan-in', () => {
-  it('delivers a row published by another pod to this pod tails', () => {
+  it('delivers a row published by another pod to this pod tails', async () => {
     const hub = new FakeFanoutHub();
     const producerPod = hub.bus();
-    const stream = new PlatformEventLogStream(hub.bus());
+    const stream = makeStream(hub.bus());
     const received: PlatformEventLogDTO[] = [];
-    const conn = stream.subscribe('c1', () => true, 10);
+    const conn = await stream.subscribe('c1', () => true, 10);
     conn.onLog((row) => received.push(row));
 
     const row = makeRow({ eventName: 'org.updated' });
@@ -169,12 +260,12 @@ describe('PlatformEventLogStream — cross-replica fan-in', () => {
     expect(received).toEqual([row]);
   });
 
-  it('still applies each connection predicate locally to bus-delivered rows', () => {
+  it('still applies each connection predicate locally to bus-delivered rows', async () => {
     const hub = new FakeFanoutHub();
     const producerPod = hub.bus();
-    const stream = new PlatformEventLogStream(hub.bus());
+    const stream = makeStream(hub.bus());
     const received: PlatformEventLogDTO[] = [];
-    const conn = stream.subscribe('c1', (r) => r.eventName.startsWith('a.'), 10);
+    const conn = await stream.subscribe('c1', (r) => r.eventName.startsWith('a.'), 10);
     conn.onLog((row) => received.push(row));
 
     void producerPod.publish(PLATFORM_EVENT_LOG_FANOUT_CHANNEL, makeRow({ eventName: 'a.x' }));
@@ -184,13 +275,13 @@ describe('PlatformEventLogStream — cross-replica fan-in', () => {
     expect(received[0].eventName).toBe('a.x');
   });
 
-  it('subscribes to the channel only while at least one tail is connected', () => {
+  it('subscribes to the channel only while at least one tail is connected', async () => {
     const hub = new FakeFanoutHub();
-    const stream = new PlatformEventLogStream(hub.bus());
+    const stream = makeStream(hub.bus());
     expect(hub.activeChannels()).toEqual([]);
 
-    const first = stream.subscribe('c1', () => true, 10);
-    const second = stream.subscribe('c2', () => true, 10);
+    const first = await stream.subscribe('c1', () => true, 10);
+    const second = await stream.subscribe('c2', () => true, 10);
     expect(hub.activeChannels()).toEqual([PLATFORM_EVENT_LOG_FANOUT_CHANNEL]);
 
     first.unsubscribe();
@@ -201,14 +292,14 @@ describe('PlatformEventLogStream — cross-replica fan-in', () => {
     expect(hub.activeChannels()).toEqual([]);
   });
 
-  it('re-subscribes when a tail reconnects after the pod went idle', () => {
+  it('re-subscribes when a tail reconnects after the pod went idle', async () => {
     const hub = new FakeFanoutHub();
     const producerPod = hub.bus();
-    const stream = new PlatformEventLogStream(hub.bus());
-    stream.subscribe('c1', () => true, 10).unsubscribe();
+    const stream = makeStream(hub.bus());
+    (await stream.subscribe('c1', () => true, 10)).unsubscribe();
 
     const received: PlatformEventLogDTO[] = [];
-    const conn = stream.subscribe('c2', () => true, 10);
+    const conn = await stream.subscribe('c2', () => true, 10);
     conn.onLog((row) => received.push(row));
 
     void producerPod.publish(PLATFORM_EVENT_LOG_FANOUT_CHANNEL, makeRow({ eventName: 'after.reconnect' }));

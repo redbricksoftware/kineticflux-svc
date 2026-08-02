@@ -65,7 +65,7 @@ export class PlatformEventLogController {
 
   @Get('stream')
   @ApiOperation({ summary: 'SSE tail of platform event log' })
-  streamEvents(@Query() q: PlatformEventLogQueryDTO, @Req() req: PlatformRequest, @Res() res: Response): void {
+  async streamEvents(@Query() q: PlatformEventLogQueryDTO, @Req() req: PlatformRequest, @Res() res: Response): Promise<void> {
     const userId = req.user.sub;
     const connId = `${userId}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
 
@@ -73,9 +73,9 @@ export class PlatformEventLogController {
     // be returned as a real HTTP response. Flushing headers first would commit
     // the 200 status and make the subsequent res.status(429) a no-op.
     const predicate = buildPredicate(q);
-    let conn: ReturnType<PlatformEventLogStream['subscribe']>;
+    let conn: Awaited<ReturnType<PlatformEventLogStream['subscribe']>>;
     try {
-      conn = this.eventLogStream.subscribe(connId, predicate, undefined, userId);
+      conn = await this.eventLogStream.subscribe(connId, predicate, undefined, userId);
     } catch (err) {
       if (err instanceof PlatformEventLogSseLimitError) {
         res.status(429).end();
@@ -96,8 +96,13 @@ export class PlatformEventLogController {
       res.write(`event: gap\ndata: ${JSON.stringify(g)}\n\n`);
     });
 
-    // Heartbeat every 25s to keep proxies happy.
-    const heartbeat = setInterval(() => res.write(': keepalive\n\n'), 25_000);
+    // Heartbeat every 25s to keep proxies happy. ADR B3: the same tick refreshes
+    // this connection's cluster-wide slot, so a live tail never ages out of the
+    // accounting ZSET while a crashed pod's entries do.
+    const heartbeat = setInterval(() => {
+      res.write(': keepalive\n\n');
+      this.eventLogStream.touch(connId);
+    }, 25_000);
 
     req.on('close', () => {
       clearInterval(heartbeat);

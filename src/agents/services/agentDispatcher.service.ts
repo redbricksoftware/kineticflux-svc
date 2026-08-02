@@ -10,6 +10,8 @@ import { PLATFORM_INCIDENT_RUN_ERROR } from '../../runs/platformIncidentError.ut
 import type { Response } from 'express';
 import type { Pool, PoolClient, Notification } from 'pg';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
+import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
+import { agentSseSlotsKey } from '../../shared/sse/sseSlots.constants.js';
 
 // Number(env)-fail-open sweep: `parseInt(env ?? default, 10)` fails OPEN — a
 // typo yields NaN, silently disabling the LISTEN-reconnect sweep cadence.
@@ -22,6 +24,8 @@ function getOfflineTimeoutS(): number {
 }
 
 // svc-01-F3: per-org SSE connection cap (default matches .env.example value).
+// ADR 2026-08-02 B3: enforced cluster-wide via SseSlotAccountingService; the
+// local `agentOrg` count below is retained as the fail-open floor.
 function getSsePerOrgLimit(): number {
   const n = parseInt(process.env.SSE_PER_ORG_LIMIT ?? '50', 10);
   return Number.isFinite(n) && n > 0 ? n : 50;
@@ -63,6 +67,10 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
     @InjectRepository(FlowRun, 'read') private readonly flowRunsRead: Repository<FlowRun>,
     @InjectDataSource() private readonly ds: DataSource,
     private readonly events: KFEventEmitterV2,
+    // NOT `slots` — that name is already taken by the per-agent dispatch
+    // concurrency map above, which is an unrelated bound (runs in flight per
+    // agent, not SSE connections per org).
+    private readonly sseSlots: SseSlotAccountingService,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -95,9 +103,16 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
    * The H45 overwrite logic still applies within the limit: a re-connecting agent
    * (same agentId, different Response) replaces its own prior entry.
    *
+   * ADR 2026-08-02 B3: the cap is now cluster-wide. The ZSET member is the
+   * **agentId**, not a per-connection id — which is what reproduces the local
+   * rule that a reconnecting agent replaces its own entry rather than adding
+   * one: `ZADD` of an existing member updates its score and leaves `ZCARD`
+   * unchanged, so a reconnect within the cap is always admitted. The local
+   * count above it is retained as the fail-open floor for a Redis outage.
+   *
    * Returns `true` if the connection was registered, `false` if rejected by the cap.
    */
-  registerConnection(agentId: string, organizationId: string, runsMaxConcurrent: number, res: Response): boolean {
+  async registerConnection(agentId: string, organizationId: string, runsMaxConcurrent: number, res: Response): Promise<boolean> {
     const limit = getSsePerOrgLimit();
 
     // Count active connections for this org (excluding a prior entry for the same agentId
@@ -106,6 +121,17 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
 
     if (orgConnectionCount >= limit) {
       this.logger.warn(`SSE connection cap reached for org ${organizationId} (limit=${limit}); rejecting new connection for agent ${agentId}`);
+      try {
+        res.end();
+      } catch {
+        // socket may already be gone
+      }
+      return false;
+    }
+
+    const admission = await this.sseSlots.admit(agentSseSlotsKey(organizationId), agentId, limit);
+    if (!admission.admitted) {
+      this.logger.warn(`SSE connection cap reached cluster-wide for org ${organizationId} (limit=${limit}); rejecting new connection for agent ${agentId}`);
       try {
         res.end();
       } catch {
@@ -160,10 +186,31 @@ export class AgentDispatcherService implements OnModuleInit, OnModuleDestroy {
         return;
       }
     }
+    const organizationId = this.agentOrg.get(agentId);
     this.connections.delete(agentId);
     this.agentOrg.delete(agentId);
     this.slots.delete(agentId);
+    // ADR B3: drop the cluster-wide slot. Fired and forgotten because every
+    // caller is either an express `close` handler (which must return void) or a
+    // forced eviction that has already torn the socket down; `release()`
+    // swallows its own errors, and a failed one ages out via the staleness
+    // prune. Guarded on `organizationId` so a compare-and-delete that skipped
+    // (stale close for an already-replaced entry returns before this line) can
+    // never release the live reconnection's slot.
+    if (organizationId) void this.sseSlots.release(agentSseSlotsKey(organizationId), agentId);
     this.logger.log(`Agent ${agentId} disconnected`);
+  }
+
+  /**
+   * ADR B3: refresh this agent's cluster-wide slot. Called from the SSE
+   * controller's existing 30 s keepalive tick — no timer of its own — so a live
+   * agent stream never ages out of the ZSET while a crashed pod's entries do.
+   * No-ops for an agent this pod is not holding a connection for.
+   */
+  touchConnection(agentId: string): void {
+    const organizationId = this.agentOrg.get(agentId);
+    if (!organizationId) return;
+    void this.sseSlots.touch(agentSseSlotsKey(organizationId), agentId);
   }
 
   hasConnection(agentId: string): boolean {

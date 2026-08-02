@@ -5,6 +5,9 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { FlowRun } from '@kineticflux/shared-dto';
 import type { Response } from 'express';
 import { RunEventsService, SHARED_RUN_EVENTS_STREAM_KEY } from './runEvents.service.js';
+import { SseSlotAccountingService } from '../../shared/sse/sseSlotAccounting.service.js';
+import { FakeRedisZSetStore } from '../../../test-support/fakeRedisZSet.js';
+import { runEventsSseSlotsKey } from '../../shared/sse/sseSlots.constants.js';
 
 const REDIS_TOKEN = 'STREAM_REDIS_CLIENT';
 
@@ -75,12 +78,16 @@ describe('RunEventsService', () => {
   let repo: ReturnType<typeof makeRepo>;
   let redis: ReturnType<typeof makeRedis>;
 
+  let slotStore: FakeRedisZSetStore;
+
   beforeEach(async () => {
     repo = makeRepo();
     redis = makeRedis();
 
+    slotStore = new FakeRedisZSetStore();
+
     const module: TestingModule = await Test.createTestingModule({
-      providers: [RunEventsService, { provide: getRepositoryToken(FlowRun, 'read'), useValue: repo }, { provide: REDIS_TOKEN, useValue: redis }],
+      providers: [RunEventsService, { provide: getRepositoryToken(FlowRun, 'read'), useValue: repo }, { provide: REDIS_TOKEN, useValue: redis }, { provide: SseSlotAccountingService, useValue: new SseSlotAccountingService(slotStore.client()) }],
     }).compile();
 
     svc = module.get(RunEventsService);
@@ -568,9 +575,68 @@ describe('RunEventsService', () => {
       redis.xread.mockImplementation(() => new Promise(() => {}));
       const res = makeRes();
       const p = svc.pipeStream(orgId, flowRunId, undefined, res as unknown as Response);
-      await Promise.resolve(); // let pipeStream reach the await
+      // Flush pending microtasks until pipeStream has registered its 'close'
+      // listener. A single tick was enough before B3; the slot admission and the
+      // tail-cursor XREVRANGE now sit between entry and that registration, and a
+      // 'close' emitted too early is simply not observed — the never-resolving
+      // xread above would then hang the test rather than fail it.
+      for (let i = 0; i < 20; i += 1) await Promise.resolve();
       (res.emit as (ev: string) => void)('close'); // browser drops the connection
       await p;
+      const connections = (svc as unknown as { orgConnections: Map<string, number> }).orgConnections;
+      expect(connections.get(orgId)).toBeUndefined();
+      // ADR B3: the cluster-wide slot must be released on the same disconnect
+      // path, not just the local counter — a leaked ZSET member would survive
+      // for the full staleness window and eat the org's cap.
+      expect(slotStore.count(runEventsSseSlotsKey(orgId))).toBe(0);
+    });
+
+    it('holds a cluster-wide slot for the lifetime of the stream', async () => {
+      // Negative control for the release assertion above: if pipeStream never
+      // claimed a slot at all, that assertion would pass vacuously.
+      const orgId = 'org-holds-slot';
+      redis.xread.mockImplementation(() => new Promise(() => {}));
+      const res = makeRes();
+      const p = svc.pipeStream(orgId, 'run-holds-slot', undefined, res as unknown as Response);
+      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+
+      expect(slotStore.count(runEventsSseSlotsKey(orgId))).toBe(1);
+
+      (res.emit as (ev: string) => void)('close');
+      await p;
+    });
+
+    it('rejects with 429 when another pod already holds the org cap', async () => {
+      // The whole point of B3: this connection is the FIRST on this pod, so the
+      // local counter would admit it. Only the shared ZSET knows the org is full.
+      const orgId = 'org-other-pod';
+      const key = runEventsSseSlotsKey(orgId);
+      const limit = Number(process.env.SSE_PER_ORG_LIMIT ?? 50);
+      for (let i = 0; i < limit; i += 1) slotStore.put(key, `other-pod-conn-${i}`, Date.now());
+
+      const res = makeRes();
+      await svc.pipeStream(orgId, 'run-other-pod', undefined, res as unknown as Response);
+
+      expect(res.statusCode).toBe(429);
+      expect(res.end).toHaveBeenCalledWith(JSON.stringify({ error: 'too_many_streams', limit }));
+      // Rejected before any SSE headers were committed — the 429 must be a real
+      // JSON response, not a half-open text/event-stream.
+      expect(res.flushHeaders).not.toHaveBeenCalled();
+    });
+
+    it('falls back to the per-pod cap when Redis is down instead of blocking connects', async () => {
+      slotStore.failing = true;
+      const orgId = 'org-redis-down';
+      const finished = JSON.stringify({ type: 'run-finished', runId: 'run-redis-down', ts: '', status: 'SUCCEEDED' });
+      redis.xread.mockResolvedValue([[SHARED_RUN_EVENTS_STREAM_KEY, [['3-0', ['event', finished]]]]]);
+
+      const res = makeRes();
+      await svc.pipeStream(orgId, 'run-redis-down', undefined, res as unknown as Response);
+
+      expect(res.statusCode).not.toBe(429);
+      expect(res.flushHeaders).toHaveBeenCalled();
+      // And the local counter still released, so a Redis outage cannot wedge the
+      // per-pod bound either.
       const connections = (svc as unknown as { orgConnections: Map<string, number> }).orgConnections;
       expect(connections.get(orgId)).toBeUndefined();
     });

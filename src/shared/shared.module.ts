@@ -5,6 +5,7 @@ import { RedisLeaderLockService } from './redisLeaderLock.js';
 import { ThrottlerRedisStorage } from './throttlerRedisStorage.js';
 import { FANOUT_PUBLISH_REDIS_CLIENT, FANOUT_SUBSCRIBE_REDIS_CLIENT, fanoutRedisUrl } from './eventing/fanout.constants.js';
 import { RedisFanoutBus } from './eventing/redisFanoutBus.service.js';
+import { SseSlotAccountingService } from './sse/sseSlotAccounting.service.js';
 
 /**
  * Cross-cutting infra shared app-wide:
@@ -18,6 +19,10 @@ import { RedisFanoutBus } from './eventing/redisFanoutBus.service.js';
  *    primitive EVERY new live-push surface is expected to use instead of
  *    calling a process-local `Subject`/`Map` directly (ADR 2026-08-02 §3/§7).
  *    A local sink alone silently drops ~(N−1)/N of frames at N replicas.
+ *  - `SseSlotAccountingService` — the cluster-global counterpart for the same
+ *    surfaces' CONNECTION CAPS (ADR §2.3 / B3). A per-pod counter makes the
+ *    effective cap N × the configured value; every new capped SSE surface is
+ *    expected to use this instead of a local `Map<scope, number>`.
  *
  * `@Global` so any feature module can inject these without re-importing.
  */
@@ -79,8 +84,12 @@ class SharedRedisShutdown implements OnApplicationShutdown {
     RedisFanoutBus,
     RedisLeaderLockService,
     ThrottlerRedisStorage,
+    // Rides SHARED_REDIS_CLIENT rather than opening a connection of its own:
+    // its commands are short ZSET writes on the same command-mode client that
+    // already backs the throttler and the leader lock.
+    SseSlotAccountingService,
     SharedRedisShutdown,
   ],
-  exports: [SHARED_REDIS_CLIENT, RedisFanoutBus, RedisLeaderLockService, ThrottlerRedisStorage],
+  exports: [SHARED_REDIS_CLIENT, RedisFanoutBus, RedisLeaderLockService, ThrottlerRedisStorage, SseSlotAccountingService],
 })
 export class SharedModule {}
