@@ -140,32 +140,9 @@ describe('Token-svc proxy (e2e)', () => {
     });
   });
 
-  // ─── T12: admin budget + webhooks ────────────────────────────────────
-  describe('admin budget + webhooks', () => {
+  // ─── T12: admin webhooks ─────────────────────────────────────────────
+  describe('admin webhooks', () => {
     const orgId = '11111111-2222-3333-4444-555555555555';
-
-    it('PUT budget-config returns the upstream row', async () => {
-      const upstream = {
-        orgId,
-        yearlyWarningCents: '8000000',
-        yearlyCutoffCents: '10000000',
-        monthlyWarningCents: null,
-        monthlyCutoffCents: null,
-        weeklyWarningCents: null,
-        weeklyCutoffCents: null,
-        dailyWarningCents: null,
-        dailyCutoffCents: null,
-        currency: 'USD',
-      };
-      tokenSvcAdminNock()
-        .put(`/v1/admin/organizations/${orgId}/budget-config`, {
-          yearlyWarningCents: '8000000',
-          yearlyCutoffCents: '10000000',
-        })
-        .reply(200, upstream);
-      const res = await request(httpServer(app)).put(`/admin/token-svc/orgs/${orgId}/budget-config`).set('Authorization', `Bearer ${platformAdmin.accessToken}`).send({ yearlyWarningCents: '8000000', yearlyCutoffCents: '10000000' }).expect(200);
-      expect(jsonBody<{ currency: string }>(res).currency).toBe('USD');
-    });
 
     it('PUT webhooks returns the upstream row', async () => {
       const upstream = {

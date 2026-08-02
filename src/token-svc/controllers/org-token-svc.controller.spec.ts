@@ -3,7 +3,7 @@
  *
  * Strategy: mock TokenSvcClientService, OrgKeyResolverService, and
  * TokenSvcProvisioningService; bypass guards; call controller methods directly.
- * Permission-gating for PUT budget-config is verified via Reflect.getMetadata
+ * Permission-gating is verified via Reflect.getMetadata
  * (the same pattern used in eval-svc-proxy.controller.spec.ts), since
  * PermissionsRESTGuard is overridden to allow-all in the test module.
  */
@@ -99,7 +99,6 @@ describe('OrgTokenSvcController', () => {
     controller = module.get(OrgTokenSvcController);
   });
 
-  // ─── GET budget-config ──────────────────────────────────────────────────────
 
   describe('assertOrgKnown', () => {
     it('throws ForbiddenException when org is not known and provision fails', async () => {

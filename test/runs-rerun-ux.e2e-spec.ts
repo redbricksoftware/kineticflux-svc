@@ -374,7 +374,7 @@ describe('Rerun-UX (e2e)', () => {
   // ---------------------------------------------------------------------------
   // 6. Billing invariant (spec D6): rerun and a fresh enqueue return the same 4xx
   // ---------------------------------------------------------------------------
-  it('6: rerun and a fresh enqueue on the same cost-incurring flow return the identical 4xx when BudgetGate rejects', async () => {
+  it('6: rerun and a fresh enqueue on the same flow return the identical 4xx when BudgetGate rejects', async () => {
     const orgId = billingFixture.org.organizationId;
     const original = await seedRun(orgId, billingFixture.flow.flowId, {
       status: RunStatusENUM.SUCCEEDED,
@@ -382,31 +382,29 @@ describe('Rerun-UX (e2e)', () => {
       flowSnapshot: BILLING_FLOW_GRAPH,
     });
 
+    // FLUX-UX-1 C3: the cents gate this used to drive is gone, so the rejection
+    // now comes from the credit verdict — which is also why the flow no longer
+    // has to be cost-incurring for the gate to bind (flow-compute is billable).
     const rejectVerdict = {
-      canProceed: false,
       configured: true,
-      warningTriggered: false,
-      blockedBy: 'MONTH',
-      currency: 'USD',
-      estimatedCostCents: '0',
-      remaining: { day: null, week: null, month: '-1', year: '99999899' },
-    };
-    const budgetConfig = {
-      organizationId: orgId,
-      yearlyCutoffCents: '100000000',
-      yearlyWarningCents: '90000000',
-      monthlyCutoffCents: '100',
-      currency: 'USD',
+      canProceed: false,
+      blockedBy: 'CREDITS',
+      boundWindow: 'PERIOD',
+      billingMode: 'PREPAID',
+      allotmentCredits: '1000',
+      grantedCredits: '1000',
+      spentCredits: '1000',
+      remainingCredits: '0',
+      overageCapCredits: null,
+      effectiveLimitCredits: '1000',
     };
 
     // Fresh enqueue.
-    tokenSvcAdminNock().post(`/v1/admin/organizations/${orgId}/budget/check`, {}).reply(200, rejectVerdict);
-    tokenSvcAdminNock().get(`/v1/admin/organizations/${orgId}/budget-config`).reply(200, budgetConfig);
+    tokenSvcAdminNock().post(`/v1/admin/organizations/${orgId}/credit/check`, {}).reply(200, rejectVerdict);
     const freshRes = await request(httpServer(app)).post(`/organizations/${orgId}/flows/${billingFixture.flow.flowId}/runs`).set('Authorization', `Bearer ${billingOwner.accessToken}`).send({});
 
     // Rerun — same gate, same rejection.
-    tokenSvcAdminNock().post(`/v1/admin/organizations/${orgId}/budget/check`, {}).reply(200, rejectVerdict);
-    tokenSvcAdminNock().get(`/v1/admin/organizations/${orgId}/budget-config`).reply(200, budgetConfig);
+    tokenSvcAdminNock().post(`/v1/admin/organizations/${orgId}/credit/check`, {}).reply(200, rejectVerdict);
     const rerunRes = await request(httpServer(app)).post(`/organizations/${orgId}/runs/${original.flowRunId}/rerun`).set('Authorization', `Bearer ${billingOwner.accessToken}`).send({});
 
     expect(freshRes.status).toBe(422);
