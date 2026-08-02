@@ -25,7 +25,11 @@ describe('WebhookOutboundDispatcherService', () => {
       providers: [
         WebhookOutboundDispatcherService,
         { provide: getRepositoryToken(Flow, 'read'), useValue: mockFlowRepo },
-        { provide: getRepositoryToken(FlowRun, 'read'), useValue: mockFlowRunRepo },
+        // SVC-BUG-059: the FlowRun row is fetched from the WRITER (no 'read'
+        // qualifier). Registering it under the replica token instead would fail
+        // DI here — which is the point: the token IS the assertion that this
+        // service no longer reads the terminal row off a lagging replica.
+        { provide: getRepositoryToken(FlowRun), useValue: mockFlowRunRepo },
         { provide: getRepositoryToken(WebhookDelivery), useValue: mockDeliveryRepo },
         { provide: getQueueToken('webhooks-delivery'), useValue: mockQueue },
         { provide: KFEventEmitterV2, useValue: mockEvents },
@@ -176,6 +180,62 @@ describe('WebhookOutboundDispatcherService', () => {
         webhookUrl: 'https://example.com/hook', // sanitized: no user:pass, no ?token=
       }),
     );
+  });
+
+  describe('SVC-BUG-059 — the event name is authoritative for status, the row is enrichment only', () => {
+    beforeEach(() => {
+      mockFlowRepo.findOne.mockResolvedValue({ webhookUrl: 'https://example.com/hook', webhookSecretRefId: null });
+    });
+
+    it('delivers SUCCEEDED for run.completed even when the fetched row still says RUNNING (stale-row regression)', async () => {
+      // The exact SVC-BUG-059 shape: a row that has not yet been updated to its
+      // terminal status (replica lag, or a row read mid-write) must NOT override
+      // the status the event name already stated.
+      mockFlowRunRepo.findOne.mockResolvedValue({ status: 'RUNNING', startedAt: new Date('2026-01-01T00:00:00Z'), finishedAt: null, attempt: 1, totalCostMicros: '0', triggeredBy: 'API' });
+
+      await service.dispatchIfConfigured('run.completed', { flowId: 'f1', organizationId: 'org1', flowRunId: 'r1' });
+
+      const [, jobData] = mockQueue.add.mock.calls[0];
+      expect(jobData.body).toMatchObject({ status: 'SUCCEEDED' });
+    });
+
+    it('delivers FAILED for run.failed even when the fetched row still says QUEUED', async () => {
+      mockFlowRunRepo.findOne.mockResolvedValue({ status: 'QUEUED', startedAt: null, finishedAt: null, attempt: 2, totalCostMicros: '0', triggeredBy: 'API' });
+
+      await service.dispatchIfConfigured('run.failed', { flowId: 'f1', organizationId: 'org1', flowRunId: 'r1' });
+
+      const [, jobData] = mockQueue.add.mock.calls[0];
+      expect(jobData.body).toMatchObject({ status: 'FAILED' });
+    });
+
+    it('still uses the row for the enrichment fields (attempt / cost / triggeredBy) it is the only source of', async () => {
+      mockFlowRunRepo.findOne.mockResolvedValue({ status: 'RUNNING', startedAt: new Date('2026-01-01T00:00:00Z'), finishedAt: new Date('2026-01-01T00:00:07Z'), attempt: 3, totalCostMicros: '900', triggeredBy: 'SCHEDULE' });
+
+      await service.dispatchIfConfigured('run.timed_out', { flowId: 'f1', organizationId: 'org1', flowRunId: 'r1' });
+
+      const [, jobData] = mockQueue.add.mock.calls[0];
+      expect(jobData.body).toMatchObject({ status: 'TIMED_OUT', attempt: 3, totalCostMicros: '900', triggeredBy: 'SCHEDULE', durationMs: 7000 });
+    });
+
+    it('falls back to the row status ONLY for an unrecognised event name', async () => {
+      // Forward-compat: a future `run.something_new` this switch predates is the
+      // one case where the row is the better guess.
+      mockFlowRunRepo.findOne.mockResolvedValue({ status: 'SOME_NEW_TERMINAL', startedAt: null, finishedAt: null, attempt: 1, totalCostMicros: '0', triggeredBy: 'API' });
+
+      await service.dispatchIfConfigured('run.something_new', { flowId: 'f1', organizationId: 'org1', flowRunId: 'r1' });
+
+      const [, jobData] = mockQueue.add.mock.calls[0];
+      expect(jobData.body).toMatchObject({ status: 'SOME_NEW_TERMINAL' });
+    });
+
+    it('reports UNKNOWN when neither the event name nor the row can supply a status', async () => {
+      mockFlowRunRepo.findOne.mockResolvedValue(null);
+
+      await service.dispatchIfConfigured('run.something_new', { flowId: 'f1', organizationId: 'org1', flowRunId: 'r1' });
+
+      const [, jobData] = mockQueue.add.mock.calls[0];
+      expect(jobData.body).toMatchObject({ status: 'UNKNOWN' });
+    });
   });
 
   it('falls back to event name status when FlowRun not found', async () => {

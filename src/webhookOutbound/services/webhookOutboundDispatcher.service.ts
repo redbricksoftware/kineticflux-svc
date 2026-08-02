@@ -51,9 +51,18 @@ export class WebhookOutboundDispatcherService {
   private readonly log = new Logger(WebhookOutboundDispatcherService.name);
 
   constructor(
+    // Read replica is correct here: `flows.webhookUrl` is user-authored config,
+    // not something this request just wrote, so replica lag is harmless.
     @InjectRepository(Flow, 'read')
     private readonly flowRepo: Repository<Flow>,
-    @InjectRepository(FlowRun, 'read')
+    // SVC-BUG-059: WRITER, deliberately against the repo-wide read-replica
+    // default. This service runs off a run-TERMINAL event, i.e. immediately
+    // after the worker wrote the terminal FlowRun row — a read-your-write. On
+    // the replica the row is routinely still the pre-terminal snapshot
+    // (status=RUNNING, finishedAt=NULL, stale totalCostMicros), so every
+    // enrichment field below would be silently wrong for exactly the deliveries
+    // that matter. The writer is the only lag-free source for this row.
+    @InjectRepository(FlowRun)
     private readonly flowRunRepo: Repository<FlowRun>,
     @InjectRepository(WebhookDelivery)
     private readonly deliveryRepo: Repository<WebhookDelivery>,
@@ -117,7 +126,21 @@ export class WebhookOutboundDispatcherService {
       },
     });
 
-    const status = run?.status ?? eventNameToStatus(eventName);
+    // SVC-BUG-059: the EVENT NAME is authoritative for the delivered status; the
+    // FlowRun row is best-effort enrichment only.
+    //
+    // `run.completed` / `run.failed` / `run.timed_out` / `run.cancelled` each
+    // encode the terminal status directly and travel with the event, so they
+    // cannot be stale. The row can be — the writer fetch above closes the common
+    // lag window, but a row that is missing (pruned/partitioned away) or that
+    // lost a race with a later write must never be allowed to overwrite a status
+    // the event already stated. Trusting `run.status` first is what made a
+    // `run.completed` deliver `"status":"RUNNING"` to the customer's endpoint.
+    //
+    // The row is consulted only when the event name is one we don't recognise
+    // (UNKNOWN_STATUS) — i.e. a future event name this switch predates.
+    const eventStatus = eventNameToStatus(eventName);
+    const status = eventStatus === UNKNOWN_STATUS ? (run?.status ?? UNKNOWN_STATUS) : eventStatus;
     const startedAt = run?.startedAt ?? null;
     const finishedAt = run?.finishedAt ?? null;
     const durationMs = startedAt && finishedAt ? finishedAt.getTime() - startedAt.getTime() : null;
@@ -180,6 +203,9 @@ export class WebhookOutboundDispatcherService {
   }
 }
 
+/** Sentinel for an event name this switch does not recognise (SVC-BUG-059). */
+const UNKNOWN_STATUS = 'UNKNOWN';
+
 function eventNameToStatus(eventName: string): string {
   switch (eventName) {
     case 'run.completed':
@@ -191,6 +217,6 @@ function eventNameToStatus(eventName: string): string {
     case 'run.cancelled':
       return 'CANCELLED';
     default:
-      return 'UNKNOWN';
+      return UNKNOWN_STATUS;
   }
 }
