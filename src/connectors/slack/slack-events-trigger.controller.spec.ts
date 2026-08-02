@@ -590,20 +590,20 @@ describe('SlackEventsTriggerController', () => {
      */
     function makeProcessedEventsTable(): jest.Mock {
       const claimed = new Set<string>();
-      return jest.fn(async (sql: string, params: unknown[]): Promise<unknown[]> => {
+      return jest.fn((sql: string, params: unknown[]): Promise<unknown[]> => {
         const key = `${String(params[0])}|${String(params[1])}`;
         const statement = sql.trim().slice(0, 6).toUpperCase();
-        if (statement.startsWith('SELECT')) return claimed.has(key) ? [{ '1': 1 }] : [];
+        if (statement.startsWith('SELECT')) return Promise.resolve(claimed.has(key) ? [{ '1': 1 }] : []);
         if (statement.startsWith('INSERT')) {
-          if (claimed.has(key)) return []; // ON CONFLICT DO NOTHING → nothing returned
+          if (claimed.has(key)) return Promise.resolve([]); // ON CONFLICT DO NOTHING → nothing returned
           claimed.add(key);
-          return [{ eventId: params[1] }];
+          return Promise.resolve([{ eventId: params[1] }]);
         }
         if (statement.startsWith('DELETE')) {
           claimed.delete(key);
-          return [];
+          return Promise.resolve([]);
         }
-        return [];
+        return Promise.resolve([]);
       });
     }
 

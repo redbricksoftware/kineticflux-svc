@@ -24,13 +24,13 @@ function makeBus(): {
     subscribe<T>(channel: string, handler: FanoutHandler<T>): FanoutSubscription {
       subscribes += 1;
       const set = handlers.get(channel) ?? new Set<FanoutHandler<never>>();
-      set.add(handler as FanoutHandler<never>);
+      set.add(handler);
       handlers.set(channel, set);
       return {
         ready: Promise.resolve(),
         unsubscribe: () => {
           unsubscribes += 1;
-          set.delete(handler as FanoutHandler<never>);
+          set.delete(handler);
         },
       };
     },

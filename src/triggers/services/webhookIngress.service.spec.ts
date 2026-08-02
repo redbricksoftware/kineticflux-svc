@@ -1,13 +1,71 @@
-import { UnauthorizedException } from '@nestjs/common';
-import { Flow, FlowVersion, SecretRef, Trigger, WebhookDelivery, WebhookDeliveryResultENUM, SignatureStrategyENUM } from '@kineticflux/shared-dto';
+import { ConflictException, UnauthorizedException } from '@nestjs/common';
+import { Flow, FlowVersion, SecretRef, Trigger, WebhookDeliveryResultENUM, SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import type { Repository } from 'typeorm';
 import { WebhookIngressService, WebhookIngressArgs } from './webhookIngress.service.js';
 import type { VaultClient } from '../../secretRefs/services/vault.client.js';
 import type { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import type { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import type { TriggerSignatureService } from './triggerSignature.service.js';
-import type { WebhookDeliveryService } from './webhookDelivery.service.js';
+import type { AcceptedClaimRow, ClaimAcceptedArgs, WebhookDeliveryClaim, WebhookDeliveryService } from './webhookDelivery.service.js';
 import type { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
+
+/**
+ * Stateful stand-in for the `webhook_deliveries` ACCEPTED claim, enforcing the
+ * real partial-unique-index semantics of
+ * `UNIQUE ("triggerId","bodyHash") WHERE result = 'ACCEPTED'`:
+ *
+ *   claimAccepted     — INSERT … ON CONFLICT … DO UPDATE … WHERE stale RETURNING:
+ *                       wins on a free key, or on a key whose claim is older
+ *                       than the dedup window; otherwise returns the live row.
+ *   attachRunToClaim  — the winner stamping its run id on the reservation.
+ *   releaseClaim      — result flips out of ACCEPTED, so the key frees up.
+ *   findAcceptedClaim — writer read of the live claim.
+ *
+ * Sharing one fake across two concurrent `ingress()` calls is what makes the
+ * race tests below real: both go through the same arbiter, exactly as two
+ * requests hitting one Postgres row do.
+ */
+function makeClaimTable(): {
+  delivery: { record: jest.Mock; claimAccepted: jest.Mock; findAcceptedClaim: jest.Mock; attachRunToClaim: jest.Mock; releaseClaim: jest.Mock };
+  rows: Map<string, AcceptedClaimRow>;
+} {
+  const rows = new Map<string, AcceptedClaimRow>();
+  const byId = new Map<string, string>();
+  let seq = 0;
+  const keyOf = (triggerId: string, bodyHash: string): string => `${triggerId}|${bodyHash}`;
+
+  const delivery = {
+    record: jest.fn().mockResolvedValue(undefined),
+    claimAccepted: jest.fn((args: ClaimAcceptedArgs): Promise<WebhookDeliveryClaim> => {
+      const key = keyOf(args.triggerId, args.bodyHash);
+      const live = rows.get(key);
+      const stale = live !== undefined && Date.now() - live.receivedAt.getTime() >= args.dedupWindowMs;
+      if (live && !stale) return Promise.resolve({ won: false, prior: { ...live } });
+      const webhookDeliveryId = live && stale ? live.webhookDeliveryId : `wd-${(seq += 1)}`;
+      rows.set(key, { webhookDeliveryId, flowRunId: null, receivedAt: new Date() });
+      byId.set(webhookDeliveryId, key);
+      return Promise.resolve({ won: true, webhookDeliveryId });
+    }),
+    findAcceptedClaim: jest.fn((_organizationId: string, triggerId: string, bodyHash: string): Promise<AcceptedClaimRow | null> => {
+      const live = rows.get(keyOf(triggerId, bodyHash));
+      return Promise.resolve(live ? { ...live } : null);
+    }),
+    attachRunToClaim: jest.fn((webhookDeliveryId: string, flowRunId: string): Promise<void> => {
+      const key = byId.get(webhookDeliveryId);
+      const live = key ? rows.get(key) : undefined;
+      if (live) live.flowRunId = flowRunId;
+      return Promise.resolve();
+    }),
+    releaseClaim: jest.fn((webhookDeliveryId: string): Promise<void> => {
+      const key = byId.get(webhookDeliveryId);
+      // result flips out of ACCEPTED → the row leaves the partial index.
+      if (key) rows.delete(key);
+      return Promise.resolve();
+    }),
+  };
+
+  return { delivery, rows };
+}
 
 const baseArgs: WebhookIngressArgs = {
   flowId: 'flow-1',
@@ -32,7 +90,6 @@ function makeSvc(
     signatures: unknown;
     delivery: unknown;
     events: unknown;
-    webhookDeliveriesRead: unknown;
   }> = {},
 ) {
   const triggersRead = overrides.triggersRead ?? { findOne: jest.fn() };
@@ -50,10 +107,12 @@ function makeSvc(
   const secretRefService = overrides.secretRefService ?? { resolve: jest.fn() };
   const enqueue = overrides.enqueue ?? { enqueue: jest.fn().mockResolvedValue({ flowRunId: 'run-1' }) };
   const signatures = overrides.signatures ?? { verify: jest.fn().mockReturnValue({ ok: true }) };
-  const delivery = overrides.delivery ?? { record: jest.fn().mockResolvedValue(undefined) };
+  // Default: a fresh claim table, so every delivery wins its claim unless the
+  // test drives a second delivery of the same body through the same instance.
+  // Overrides are merged ON TOP of a claim table so a spec that only wants to
+  // assert on `record` still gets a working arbiter.
+  const delivery = { ...makeClaimTable().delivery, ...((overrides.delivery as Record<string, unknown> | undefined) ?? {}) };
   const events = overrides.events ?? { sendMessage: jest.fn().mockResolvedValue(undefined) };
-  // Default: no prior delivery found (dedup returns null)
-  const webhookDeliveriesRead = overrides.webhookDeliveriesRead ?? { findOne: jest.fn().mockResolvedValue(null) };
 
   return {
     svc: new WebhookIngressService(
@@ -68,13 +127,12 @@ function makeSvc(
       signatures as unknown as TriggerSignatureService,
       delivery as unknown as WebhookDeliveryService,
       events as unknown as KFEventEmitterV2,
-      webhookDeliveriesRead as unknown as Repository<WebhookDelivery>,
     ),
     triggersRead: triggersRead as { findOne: jest.Mock },
     flowsRead: flowsRead as { findOne: jest.Mock },
     flowVersionsRead: flowVersionsRead as { findOne: jest.Mock },
-    delivery: delivery as { record: jest.Mock },
-    webhookDeliveriesRead: webhookDeliveriesRead as { findOne: jest.Mock },
+    delivery: delivery as { record: jest.Mock; claimAccepted?: jest.Mock; attachRunToClaim?: jest.Mock; releaseClaim?: jest.Mock },
+    events: events as { sendMessage: jest.Mock },
   };
 }
 
@@ -386,7 +444,7 @@ describe('WebhookIngressService — non-NONE strategy requires a secret (H7)', (
   });
 });
 
-describe('WebhookIngressService — body-hash idempotency window (HIGH-3)', () => {
+describe('WebhookIngressService — body-hash dedup claim (HIGH-3 / SVC-BUG-251)', () => {
   // Use NONE strategy so tests aren't blocked by the signature-secret gate.
   // HMAC/API_KEY paths are covered by the existing strategy suites above.
   const TRIGGER_ROW = {
@@ -399,93 +457,252 @@ describe('WebhookIngressService — body-hash idempotency window (HIGH-3)', () =
     signingSecretRefId: null,
   };
 
-  const PRIOR_DELIVERY: Partial<WebhookDelivery> = {
-    webhookDeliveryId: 'wd-prior-1',
-    flowRunId: 'run-prior-1',
-    result: WebhookDeliveryResultENUM.ACCEPTED,
-    receivedAt: new Date(Date.now() - 60_000), // 1 minute ago — within window
-    status: 202,
-  };
+  /** An enqueue that parks until released — opens the concurrency window. */
+  function parkedEnqueue(flowRunId: string): { enqueue: jest.Mock; started: Promise<void>; release: () => void } {
+    let markStarted!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>((r) => (markStarted = r));
+    const parked = new Promise<void>((r) => (release = r));
+    const enqueue = jest.fn(async () => {
+      markStarted();
+      await parked;
+      return { flowRunId, enqueuedAt: new Date(), status: 'QUEUED' };
+    });
+    return { enqueue, started, release: () => release() };
+  }
 
-  it('same bodyHash within window — does NOT call enqueue a second time', async () => {
+  it('sequential redelivery of the same body — does NOT enqueue a second run, returns the prior run id', async () => {
     const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { delivery } = makeClaimTable();
     const { svc } = makeSvc({
       triggersRead: { findOne: jest.fn().mockResolvedValue(TRIGGER_ROW) },
       enqueue: { enqueue: enqueueMock },
-      // Prior delivery with the same bodyHash found within window
-      webhookDeliveriesRead: { findOne: jest.fn().mockResolvedValue(PRIOR_DELIVERY) },
+      delivery,
     });
 
-    const result = await svc.ingress(baseArgs);
+    const first = await svc.ingress(baseArgs);
+    const second = await svc.ingress(baseArgs);
 
-    // Enqueue must NOT be called — we short-circuit on the prior delivery
-    expect(enqueueMock).not.toHaveBeenCalled();
-    // The prior flowRunId should be returned
-    expect(result.flowRunId).toBe('run-prior-1');
+    expect(enqueueMock).toHaveBeenCalledTimes(1);
+    expect(first.flowRunId).toBe('run-1');
+    expect(second.flowRunId).toBe('run-1');
+    expect(second.status).toBe('QUEUED');
   });
 
-  it('same bodyHash within window — returns the prior run id and QUEUED status', async () => {
-    const enqueueMock = jest.fn();
+  it('CONCURRENT redelivery — a retry arriving while the first delivery is still inside enqueue() does not double-run', async () => {
+    // THE SVC-BUG-251 SHAPE. The old code read the dedup row from the READ
+    // REPLICA and wrote the ACCEPTED row only AFTER enqueue, with nothing in
+    // between: both deliveries saw null, both enqueued, and the unique index
+    // then rejected only the second row's INSERT — a 23505 that record()
+    // swallowed. Two runs, one delivery row.
+    const { enqueue, started, release } = parkedEnqueue('run-1');
+    const { delivery } = makeClaimTable();
     const { svc } = makeSvc({
       triggersRead: { findOne: jest.fn().mockResolvedValue(TRIGGER_ROW) },
-      enqueue: { enqueue: enqueueMock },
-      webhookDeliveriesRead: { findOne: jest.fn().mockResolvedValue(PRIOR_DELIVERY) },
+      enqueue: { enqueue },
+      delivery,
     });
 
-    const result = await svc.ingress(baseArgs);
+    const first = svc.ingress(baseArgs);
+    await started; // the first delivery is suspended INSIDE enqueue()
 
-    expect(result.flowRunId).toBe('run-prior-1');
-    expect(enqueueMock).not.toHaveBeenCalled();
+    // Negative control on the race: the first delivery must still be in flight
+    // (no run id stamped yet) or this is not testing concurrency at all.
+    let firstSettled = false;
+    void first.then(() => (firstSettled = true));
+    await Promise.resolve();
+    expect(firstSettled).toBe(false);
+
+    const second = svc.ingress(baseArgs);
+    // Let the loser observe the in-flight claim, then let the winner finish.
+    await new Promise((r) => setTimeout(r, 5));
+    release();
+
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(firstResult.flowRunId).toBe('run-1');
+    // The loser waits out the winner and reports the SAME run rather than a new one.
+    expect(secondResult.flowRunId).toBe('run-1');
+  });
+
+  it('CONCURRENT redelivery — three simultaneous deliveries of one body produce exactly one run', async () => {
+    const { enqueue, started, release } = parkedEnqueue('run-1');
+    const { delivery } = makeClaimTable();
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(TRIGGER_ROW) },
+      enqueue: { enqueue },
+      delivery,
+    });
+
+    const first = svc.ingress(baseArgs);
+    await started;
+    const rest = [svc.ingress(baseArgs), svc.ingress(baseArgs)];
+    await new Promise((r) => setTimeout(r, 5));
+    release();
+
+    const results = await Promise.all([first, ...rest]);
+
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(new Set(results.map((r) => r.flowRunId))).toEqual(new Set(['run-1']));
+  });
+
+  it('claims BEFORE enqueueing — the claim is already held when enqueue is entered', async () => {
+    const { enqueue, started, release } = parkedEnqueue('run-1');
+    const { delivery } = makeClaimTable();
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(TRIGGER_ROW) },
+      enqueue: { enqueue },
+      delivery,
+    });
+
+    const inFlight = svc.ingress(baseArgs);
+    await started;
+
+    expect(delivery.claimAccepted).toHaveBeenCalledTimes(1);
+    expect(delivery.attachRunToClaim).not.toHaveBeenCalled();
+
+    release();
+    await inFlight;
+    expect(delivery.attachRunToClaim).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers 409 duplicate_in_progress when the winner never stamps a run id', async () => {
+    // The winner is wedged (or died) inside enqueue(): there is no run id to
+    // return, and inventing one — or enqueueing a second run — is exactly what
+    // this fix forbids. The sender retries and gets the 202 next time.
+    const { enqueue, started, release } = parkedEnqueue('run-1');
+    const { delivery } = makeClaimTable();
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(TRIGGER_ROW) },
+      enqueue: { enqueue },
+      delivery,
+    });
+
+    const first = svc.ingress(baseArgs);
+    await started;
+
+    const err = await svc.ingress(baseArgs).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ConflictException);
+    expect((err as ConflictException).getStatus()).toBe(409);
+    expect(enqueue).toHaveBeenCalledTimes(1);
+
+    release();
+    await first;
   });
 
   it('different bodyHash — enqueue IS called (not a duplicate)', async () => {
     const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-new', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { delivery } = makeClaimTable();
     const { svc } = makeSvc({
       triggersRead: { findOne: jest.fn().mockResolvedValue(TRIGGER_ROW) },
       enqueue: { enqueue: enqueueMock },
-      // No prior delivery for this hash
-      webhookDeliveriesRead: { findOne: jest.fn().mockResolvedValue(null) },
-    });
-
-    const result = await svc.ingress(baseArgs);
-
-    expect(enqueueMock).toHaveBeenCalledTimes(1);
-    expect(result.flowRunId).toBe('run-new');
-  });
-
-  it('same bodyHash but outside the window — enqueue IS called (not suppressed)', async () => {
-    const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-new', enqueuedAt: new Date(), status: 'QUEUED' });
-    const { svc } = makeSvc({
-      triggersRead: { findOne: jest.fn().mockResolvedValue(TRIGGER_ROW) },
-      enqueue: { enqueue: enqueueMock },
-      // No recent delivery found — simulates query returning null when date
-      // filter excludes the old delivery
-      webhookDeliveriesRead: { findOne: jest.fn().mockResolvedValue(null) },
-    });
-
-    const result = await svc.ingress(baseArgs);
-
-    expect(enqueueMock).toHaveBeenCalledTimes(1);
-    expect(result.flowRunId).toBe('run-new');
-  });
-
-  it('dedup query is scoped to triggerId so cross-trigger hash collisions do not suppress', async () => {
-    const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-new', enqueuedAt: new Date(), status: 'QUEUED' });
-    const dedupRead = { findOne: jest.fn().mockResolvedValue(null) };
-    const { svc } = makeSvc({
-      triggersRead: { findOne: jest.fn().mockResolvedValue(TRIGGER_ROW) },
-      enqueue: { enqueue: enqueueMock },
-      webhookDeliveriesRead: dedupRead,
+      delivery,
     });
 
     await svc.ingress(baseArgs);
+    const result = await svc.ingress({ ...baseArgs, rawBody: Buffer.from(JSON.stringify({ hello: 'different' })) });
 
-    // The where clause must include triggerId so a hash match on a different
-    // trigger can't suppress this trigger's run. expect.objectContaining is
-    // typed `any`, so capture the call arg and narrow it instead of nesting
-    // matchers (avoids no-unsafe-assignment).
-    const [findOneArg] = dedupRead.findOne.mock.calls[0] as [{ where?: { triggerId?: unknown } }];
-    expect(findOneArg.where?.triggerId).toBe(TRIGGER_ROW.triggerId);
+    expect(enqueueMock).toHaveBeenCalledTimes(2);
+    expect(result.flowRunId).toBe('run-new');
+  });
+
+  it('same bodyHash but OUTSIDE the dedup window — the stale claim is reclaimed and a new run is enqueued', async () => {
+    // The unique index is not windowed, so before the claim the second delivery
+    // enqueued a run and then lost its delivery row to a swallowed 23505. The
+    // conditional DO UPDATE makes the stale claim reclaimable instead.
+    const enqueueMock = jest.fn().mockResolvedValueOnce({ flowRunId: 'run-1', enqueuedAt: new Date(), status: 'QUEUED' }).mockResolvedValueOnce({ flowRunId: 'run-2', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { delivery, rows } = makeClaimTable();
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(TRIGGER_ROW) },
+      enqueue: { enqueue: enqueueMock },
+      delivery,
+    });
+
+    await svc.ingress(baseArgs);
+    // Age the claim past the window (default 5 minutes).
+    for (const row of rows.values()) row.receivedAt = new Date(Date.now() - 10 * 60_000);
+
+    const result = await svc.ingress(baseArgs);
+
+    expect(enqueueMock).toHaveBeenCalledTimes(2);
+    expect(result.flowRunId).toBe('run-2');
+  });
+
+  it('releases the claim when enqueue FAILS so the sender’s retry is re-enqueued', async () => {
+    // Claiming before enqueue must not turn a transient enqueue failure into a
+    // message dropped for the whole dedup window (the SVC-BUG-302 hazard).
+    const enqueueMock = jest.fn().mockRejectedValueOnce(new Error('queue unavailable')).mockResolvedValueOnce({ flowRunId: 'run-2', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { delivery } = makeClaimTable();
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(TRIGGER_ROW) },
+      enqueue: { enqueue: enqueueMock },
+      delivery,
+    });
+
+    await expect(svc.ingress(baseArgs)).rejects.toThrow('queue unavailable');
+    expect(delivery.releaseClaim).toHaveBeenCalledTimes(1);
+
+    const result = await svc.ingress(baseArgs);
+    expect(result.flowRunId).toBe('run-2');
+    expect(enqueueMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('records the failed enqueue on the claimed row (ERROR) rather than appending a second row', async () => {
+    const { delivery } = makeClaimTable();
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(TRIGGER_ROW) },
+      enqueue: { enqueue: jest.fn().mockRejectedValue(new Error('boom')) },
+      delivery,
+    });
+
+    await svc.ingress(baseArgs).catch(() => {});
+
+    const [, releaseArgs] = delivery.releaseClaim.mock.calls[0] as [string, { result: WebhookDeliveryResultENUM; errorMessage?: string | null }];
+    expect(releaseArgs.result).toBe(WebhookDeliveryResultENUM.ERROR);
+    expect(releaseArgs.errorMessage).toContain('boom');
+    // No extra ACCEPTED row: the claim IS the row.
+    expect(delivery.record).not.toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.ACCEPTED }));
+  });
+
+  it('the claim is scoped to triggerId so a cross-trigger hash collision does not suppress a run', async () => {
+    const enqueueMock = jest.fn().mockResolvedValue({ flowRunId: 'run-new', enqueuedAt: new Date(), status: 'QUEUED' });
+    const { delivery } = makeClaimTable();
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(TRIGGER_ROW) },
+      enqueue: { enqueue: enqueueMock },
+      delivery,
+    });
+    // Same body, but the second delivery resolves to a DIFFERENT trigger.
+    const other = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue({ ...TRIGGER_ROW, triggerId: 'trigger-2' }) },
+      enqueue: { enqueue: enqueueMock },
+      delivery,
+    });
+
+    await svc.ingress(baseArgs);
+    await other.svc.ingress({ ...baseArgs, triggerId: 'trigger-2' });
+
+    expect(enqueueMock).toHaveBeenCalledTimes(2);
+    const [claimA, claimB] = delivery.claimAccepted.mock.calls as Array<[ClaimAcceptedArgs]>;
+    expect(claimA[0].triggerId).toBe('trigger-1');
+    expect(claimB[0].triggerId).toBe('trigger-2');
+    expect(claimA[0].bodyHash).toBe(claimB[0].bodyHash);
+  });
+
+  it('never enqueues without holding the claim — a failing claim 500s instead', async () => {
+    const enqueueMock = jest.fn();
+    const { delivery } = makeClaimTable();
+    delivery.claimAccepted.mockRejectedValueOnce(new Error('db down'));
+    const { svc } = makeSvc({
+      triggersRead: { findOne: jest.fn().mockResolvedValue(TRIGGER_ROW) },
+      enqueue: { enqueue: enqueueMock },
+      delivery,
+    });
+
+    await expect(svc.ingress(baseArgs)).rejects.toThrow();
+    expect(enqueueMock).not.toHaveBeenCalled();
+    expect(delivery.record).toHaveBeenCalledWith(expect.objectContaining({ result: WebhookDeliveryResultENUM.ERROR, status: 500 }));
   });
 });
 

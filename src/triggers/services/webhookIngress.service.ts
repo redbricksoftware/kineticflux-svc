@@ -1,16 +1,19 @@
-import { BadRequestException, HttpException, Injectable, InternalServerErrorException, Logger, PayloadTooLargeException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, Injectable, InternalServerErrorException, Logger, PayloadTooLargeException, UnauthorizedException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, FlowVersion, RunStatusENUM, RunTriggerENUM, SecretRef, SignatureStrategyENUM, Trigger, WebhookDelivery, WebhookDeliveryResultENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
+import { DEFAULT_WEBHOOK_TRIGGER_CONFIG, Flow, FlowVersion, RunStatusENUM, RunTriggerENUM, SecretRef, SignatureStrategyENUM, Trigger, WebhookDeliveryResultENUM, type WebhookTriggerConfig } from '@kineticflux/shared-dto';
 import { createHash } from 'node:crypto';
-import { MoreThan, Repository } from 'typeorm';
+import { Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { redactSignatureHeader } from '../../shared/webhook.util.js';
 import { VaultClient } from '../../secretRefs/services/vault.client.js';
 import { SecretRefService } from '../../secretRefs/services/secretRef.service.js';
 import { RunsEnqueueService } from '../../runs/services/runsEnqueue.service.js';
 import { TriggerSignatureService } from './triggerSignature.service.js';
-import { WebhookDeliveryService } from './webhookDelivery.service.js';
+import { WebhookDeliveryService, type AcceptedClaimRow, type WebhookDeliveryClaim } from './webhookDelivery.service.js';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
+
+/** Small awaitable delay for the in-flight-duplicate poll (SVC-BUG-251). */
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 export interface WebhookIngressArgs {
   flowId: string;
@@ -48,6 +51,19 @@ export interface WebhookIngressResult {
 const DEDUP_WINDOW_MS = requirePosIntEnv('WEBHOOK_DEDUP_WINDOW_MS', process.env.WEBHOOK_DEDUP_WINDOW_MS, 5 * 60 * 1000);
 
 /**
+ * How long a losing claimant waits for the winner to stamp its run id before
+ * giving up with 409 (SVC-BUG-251).
+ *
+ * The window this covers is "another delivery of this exact body holds the
+ * claim and is still inside `enqueue()`" — normally single-digit milliseconds,
+ * so the poll almost always resolves into the ordinary dedup 202 carrying the
+ * winner's run id. Bounded low on purpose: past this point the honest answer is
+ * "duplicate in progress", and a sender that retries gets the 202 next time.
+ */
+const DUPLICATE_INFLIGHT_POLL_ATTEMPTS = 5;
+const DUPLICATE_INFLIGHT_POLL_INTERVAL_MS = 40;
+
+/**
  * Orchestrates the inbound webhook path:
  *
  *   1. Resolve trigger row; verify signature BEFORE checking enabled/flow state.
@@ -57,8 +73,12 @@ const DEDUP_WINDOW_MS = requirePosIntEnv('WEBHOOK_DEDUP_WINDOW_MS', process.env.
  *   5. Check enabled flag and flow-deleted state (AFTER signature verify so
  *      callers cannot distinguish those states from a bad signature — uniform 401).
  *   6. Parse JSON body.
- *   7. Enqueue a FlowRun via RunsEnqueueService with seedInputs.
- *   8. Update lastTriggeredAt; write WebhookDelivery ACCEPTED row.
+ *   7. Claim the ACCEPTED WebhookDelivery row for this (triggerId, bodyHash) —
+ *      the pre-enqueue dedup reservation (SVC-BUG-251). Losing the claim means
+ *      another delivery of this exact body is already handled.
+ *   8. Enqueue a FlowRun via RunsEnqueueService with seedInputs.
+ *   9. Update lastTriggeredAt; stamp the run id onto the claimed delivery row
+ *      (or release the claim if the enqueue failed).
  *
  * Every reject path writes its own WebhookDelivery row (NOT_FOUND,
  * SIGNATURE_INVALID, REPLAY_WINDOW_EXPIRED, PAYLOAD_TOO_LARGE,
@@ -84,7 +104,10 @@ export class WebhookIngressService {
     private readonly signatures: TriggerSignatureService,
     private readonly delivery: WebhookDeliveryService,
     private readonly events: KFEventEmitterV2,
-    @InjectRepository(WebhookDelivery, 'read') private readonly webhookDeliveriesRead: Repository<WebhookDelivery>,
+    // SVC-BUG-251: the `WebhookDelivery` READ-REPLICA repository that used to be
+    // injected here is gone. Dedup state is read-your-write by definition, so
+    // every read of it now goes through WebhookDeliveryService, which is bound
+    // to the writer.
   ) {}
 
   async ingress(args: WebhookIngressArgs): Promise<WebhookIngressResult> {
@@ -434,56 +457,6 @@ export class WebhookIngressService {
       throw new BadRequestException({ error: 'invalid_body' });
     }
 
-    // Body-hash idempotency window (HIGH-3): check for a recent ACCEPTED
-    // delivery with the same (triggerId, bodyHash) before enqueueing.  Webhook
-    // senders routinely retry on timeout — without dedup, a retry after a 202
-    // response (where the enqueue succeeded but the response was lost) would
-    // duplicate the flow run.  The dedup is scoped to triggerId so hash
-    // collisions across different triggers can never suppress legitimate runs.
-    //
-    // svc-36-F1: A DB-level unique index on (triggerId, bodyHash) WHERE result=ACCEPTED
-    // (migration 1780235885000) backs this check.  Sequential retries now hit the
-    // unique constraint at INSERT time; the pre-check covers the common sequential
-    // case and avoids an unnecessary enqueue + 23505 conflict when a prior delivery
-    // is visible on the read replica.  True concurrent simultaneous deliveries (two
-    // requests arriving within the same millisecond) are still races — the unique
-    // index guarantees only ONE will commit the ACCEPTED row; the second will get a
-    // 23505 from the DB but since WebhookDeliveryService.record() swallows errors
-    // the second run is already enqueued.  Full fix requires pre-enqueue advisory
-    // lock; deferred as a follow-up (the sequential-retry case is the dominant
-    // production scenario and is now correctly race-safe).
-    const dedupThreshold = new Date(Date.now() - DEDUP_WINDOW_MS);
-    const priorDelivery = await this.webhookDeliveriesRead.findOne({
-      where: {
-        triggerId: trigger.triggerId,
-        bodyHash,
-        result: WebhookDeliveryResultENUM.ACCEPTED,
-        receivedAt: MoreThan(dedupThreshold),
-      },
-      select: { webhookDeliveryId: true, flowRunId: true, receivedAt: true },
-      order: { receivedAt: 'DESC' },
-    });
-    if (priorDelivery?.flowRunId) {
-      this.logger.debug(`Webhook dedup: suppressed duplicate delivery for trigger=${trigger.triggerId} bodyHash=${bodyHash.slice(0, 12)}… — returning prior run ${priorDelivery.flowRunId}`, {
-        triggerId: trigger.triggerId,
-        org_id: trigger.organizationId,
-        priorFlowRunId: priorDelivery.flowRunId,
-      });
-      const links = {
-        self: `/webhooks/${trigger.flowId}/${trigger.triggerId}/runs/${priorDelivery.flowRunId}`,
-        status: `/webhooks/${trigger.flowId}/${trigger.triggerId}/runs/${priorDelivery.flowRunId}`,
-      };
-      return {
-        flowRunId: priorDelivery.flowRunId,
-        organizationId: trigger.organizationId,
-        flowId: trigger.flowId,
-        triggerId: trigger.triggerId,
-        status: RunStatusENUM.QUEUED,
-        enqueuedAt: priorDelivery.receivedAt.toISOString(),
-        links,
-      };
-    }
-
     // runner-43-F1: Strip auth-bearing headers from the seed before persisting
     // or enqueuing. In API_KEY auth mode the trigger secret IS the x-api-key
     // header value, so forwarding args.headers verbatim embeds the secret in
@@ -510,6 +483,57 @@ export class WebhookIngressService {
       }
     }
 
+    // Body-hash idempotency (HIGH-3 / svc-36-F1 / SVC-BUG-251): claim the
+    // ACCEPTED delivery row for this (triggerId, bodyHash) BEFORE enqueueing.
+    // Webhook senders routinely retry on a lost 202, and two retries in flight
+    // together — or one arriving inside read-replica lag — used to both pass a
+    // replica pre-check and both enqueue. The claim is an atomic
+    // INSERT … ON CONFLICT … RETURNING against the partial unique index, so
+    // exactly one delivery is ever authorised to enqueue. See
+    // WebhookDeliveryService.claimAccepted for the full rationale.
+    //
+    // Scoped to triggerId so a body-hash collision across different triggers can
+    // never suppress a legitimate run.
+    let claim: WebhookDeliveryClaim;
+    try {
+      claim = await this.delivery.claimAccepted({
+        organizationId: trigger.organizationId,
+        triggerId: trigger.triggerId,
+        flowId: trigger.flowId,
+        bodyHash,
+        sourceIp: args.sourceIp,
+        userAgent: args.userAgent,
+        sigHeader: this.redactSig(sigHeaderRaw),
+        dedupWindowMs: DEDUP_WINDOW_MS,
+      });
+    } catch (err) {
+      // The claim is the gate on execution, so unlike the audit-log writes it
+      // must NOT be swallowed: enqueueing without a claim is exactly the
+      // double-execution this fix removes. Fail the delivery; the sender retries.
+      this.logger.error(`Webhook dedup claim failed for trigger=${trigger.triggerId}: ${(err as Error).message}`, {
+        triggerId: trigger.triggerId,
+        org_id: trigger.organizationId,
+      });
+      await this.recordReject({
+        organizationId: trigger.organizationId,
+        triggerId: trigger.triggerId,
+        flowId: trigger.flowId,
+        result: WebhookDeliveryResultENUM.ERROR,
+        status: 500,
+        startedAt,
+        sigHeaderRaw,
+        bodyHash,
+        sourceIp: args.sourceIp,
+        userAgent: args.userAgent,
+        errorMessage: `Dedup claim failed: ${(err as Error).message}`,
+      });
+      throw new InternalServerErrorException({ error: 'internal_error' });
+    }
+
+    if (!claim.won) {
+      return await this.duplicateDeliveryResult(trigger, bodyHash, claim.prior);
+    }
+
     // Enqueue.
     let runId!: string;
     let enqueuedRun!: { status: RunStatusENUM; enqueuedAt: Date; flowRunId: string };
@@ -532,37 +556,33 @@ export class WebhookIngressService {
       enqueuedRun = run;
     } catch (err) {
       const status = err instanceof HttpException ? err.getStatus() : 500;
-      await this.recordReject({
-        organizationId: trigger.organizationId,
-        triggerId: trigger.triggerId,
-        flowId: trigger.flowId,
+      // Release the claim (result ACCEPTED → ERROR drops the row out of the
+      // partial unique index) so the sender's retry can claim again. Without
+      // this, claiming before enqueue would convert a transient enqueue failure
+      // into a message dropped for the whole dedup window — the SVC-BUG-302
+      // failure mode. The reserved row is UPDATEd rather than a second row
+      // appended, so the delivery log still shows exactly one row per attempt.
+      await this.releaseClaimQuietly(claim.webhookDeliveryId, {
         result: WebhookDeliveryResultENUM.ERROR,
         status,
-        startedAt,
-        sigHeaderRaw,
-        bodyHash,
-        sourceIp: args.sourceIp,
-        userAgent: args.userAgent,
+        latencyMs: Date.now() - startedAt,
         errorMessage: `Enqueue failed: ${(err as Error).message}`,
+      });
+      await this.events.sendMessage('webhook.rejected', {
+        triggerId: trigger.triggerId,
+        flowId: trigger.flowId,
+        organizationId: trigger.organizationId,
+        result: WebhookDeliveryResultENUM.ERROR,
       });
       throw err;
     }
 
     await this.triggers.update({ triggerId: trigger.triggerId }, { lastTriggeredAt: new Date() });
 
-    await this.delivery.record({
-      organizationId: trigger.organizationId,
-      triggerId: trigger.triggerId,
-      flowId: trigger.flowId,
-      flowRunId: runId,
-      result: WebhookDeliveryResultENUM.ACCEPTED,
-      status: 202,
-      latencyMs: Date.now() - startedAt,
-      sourceIp: args.sourceIp,
-      userAgent: args.userAgent,
-      bodyHash,
-      sigHeader: this.redactSig(sigHeaderRaw),
-    });
+    // Complete the reservation: the row already exists (it IS the claim), so
+    // this stamps the run id + latency onto it rather than inserting a second
+    // ACCEPTED row — which the partial unique index would reject anyway.
+    await this.delivery.attachRunToClaim(claim.webhookDeliveryId, runId, Date.now() - startedAt);
 
     await this.events.sendMessage('webhook.accepted', {
       triggerId: trigger.triggerId,
@@ -584,6 +604,73 @@ export class WebhookIngressService {
       enqueuedAt: enqueuedRun.enqueuedAt.toISOString(),
       links,
     };
+  }
+
+  /**
+   * Response for a delivery that LOST the dedup claim (SVC-BUG-251).
+   *
+   * Two shapes, both of which must avoid enqueueing:
+   *
+   *  - the winner already stamped its run id → this is the ordinary duplicate
+   *    (a sender retrying a lost 202): answer 202 with the winner's run id,
+   *    exactly as the old replica pre-check did on its happy path.
+   *  - the winner is still inside `enqueue()` (`flowRunId` NULL) → the true
+   *    concurrent case. There is no run id to hand back yet, so poll the claim
+   *    briefly; the winner normally lands within milliseconds, which turns this
+   *    into the case above. If it does not, answer 409 rather than invent a run
+   *    or enqueue a second one — the sender's retry then gets the 202.
+   *
+   * `prior` being null means the claim was released or reclaimed between the
+   * conflict and the read (a losing enqueue rolling back). Treated as
+   * in-progress: 409, and the retry proceeds normally.
+   */
+  private async duplicateDeliveryResult(trigger: Trigger, bodyHash: string, prior: AcceptedClaimRow | null): Promise<WebhookIngressResult> {
+    let claimRow = prior;
+    for (let attempt = 0; attempt < DUPLICATE_INFLIGHT_POLL_ATTEMPTS && !claimRow?.flowRunId; attempt += 1) {
+      await sleep(DUPLICATE_INFLIGHT_POLL_INTERVAL_MS);
+      claimRow = await this.delivery.findAcceptedClaim(trigger.organizationId, trigger.triggerId, bodyHash);
+    }
+
+    if (!claimRow?.flowRunId) {
+      this.logger.warn(`Webhook dedup: concurrent duplicate still in flight for trigger=${trigger.triggerId} bodyHash=${bodyHash.slice(0, 12)}… — answering 409`, {
+        triggerId: trigger.triggerId,
+        org_id: trigger.organizationId,
+      });
+      throw new ConflictException({ error: 'duplicate_in_progress' });
+    }
+
+    this.logger.debug(`Webhook dedup: suppressed duplicate delivery for trigger=${trigger.triggerId} bodyHash=${bodyHash.slice(0, 12)}… — returning prior run ${claimRow.flowRunId}`, {
+      triggerId: trigger.triggerId,
+      org_id: trigger.organizationId,
+      priorFlowRunId: claimRow.flowRunId,
+    });
+
+    const links = {
+      self: `/webhooks/${trigger.flowId}/${trigger.triggerId}/runs/${claimRow.flowRunId}`,
+      status: `/webhooks/${trigger.flowId}/${trigger.triggerId}/runs/${claimRow.flowRunId}`,
+    };
+    return {
+      flowRunId: claimRow.flowRunId,
+      organizationId: trigger.organizationId,
+      flowId: trigger.flowId,
+      triggerId: trigger.triggerId,
+      status: RunStatusENUM.QUEUED,
+      enqueuedAt: claimRow.receivedAt.toISOString(),
+      links,
+    };
+  }
+
+  /**
+   * Release a claim on the failure path. Logged, never thrown: the caller is
+   * already unwinding with the enqueue's own error, which is the one worth
+   * surfacing. A leaked claim self-heals when the dedup window elapses.
+   */
+  private async releaseClaimQuietly(webhookDeliveryId: string, args: { result: WebhookDeliveryResultENUM; status: number; latencyMs: number; errorMessage?: string | null }): Promise<void> {
+    try {
+      await this.delivery.releaseClaim(webhookDeliveryId, args);
+    } catch (err) {
+      this.logger.error(`Failed to release webhook dedup claim ${webhookDeliveryId} — retries of this body are suppressed until the dedup window elapses: ${(err as Error).message}`);
+    }
   }
 
   private async recordReject(args: {
