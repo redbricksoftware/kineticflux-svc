@@ -93,6 +93,29 @@ The queue-health board (`/platform/queue-health`) shares `HEALTH_REDIS_URL` with
 
 Runner workers must include the `queue` field in their heartbeat payload (shipped 2026-05-23). Older workers without the field render `queue: —` until they redeploy.
 
+### Queue metrics — Prometheus / KEDA scrape target
+
+`GET /admin/queue-metrics` (JSON) and `GET /admin/queue-metrics/prometheus`
+(Prometheus exposition format) expose per-queue job counts
+(waiting/active/delayed/failed) for dashboarding and KEDA autoscaling. The two
+routes have deliberately **different auth** (SSE-scaling ADR §5, M1):
+
+- `GET /admin/queue-metrics` requires a user JWT with `PLATFORM_ADMIN` — same as
+  every other `/admin/*` board.
+- `GET /admin/queue-metrics/prometheus` is guarded instead by `MetricsScrapeGuard`
+  — a constant-time compare of `Authorization: Bearer <METRICS_SCRAPE_TOKEN>`.
+  A 15-minute admin JWT cannot be handed to a Prometheus scrape config, so this
+  route intentionally does NOT go through the PLATFORM_ADMIN pipeline.
+
+`METRICS_SCRAPE_TOKEN` **must be a secret distinct from `SVC_INTERNAL_TOKEN` and
+`JWT_ACCESS_SECRET`** — never derive or default it from either (same
+cross-domain-key-reuse lesson as `AGENT_TOKEN_LOOKUP_SECRET` / ASMISC-17). It is
+**required independently in deployed envs** (production/staging) — the route
+fail-closed rejects all requests when unset there. In dev
+(`NODE_ENV` unset/`development`/`test`) it falls back to a fixed local default,
+so local scraping works without extra env. Generate a real value with
+`openssl rand -hex 32`.
+
 ### Platform Admin — Webhook deliverability
 
 The webhook-deliverability board (`/platform/webhook-deliverability`) reads from the existing `webhook_deliveries` table and the `read` replica. No new env vars, no new Redis keys, no new domain events. Snapshot is built per-request; the client polls every 30 seconds.
@@ -128,6 +151,14 @@ OTEL_ENABLED=true npm run start:dev
 Select the `kf-svc` service to see all HTTP requests, TypeORM queries, BullMQ jobs, and Redis calls with exact durations. Sort traces by duration to find bottlenecks.
 
 The `OTEL_EXPORTER_OTLP_ENDPOINT` env var overrides the default `http://localhost:4317` if Jaeger is running elsewhere.
+
+The `kf.queue.depth` observable gauge (per-queue `waiting + delayed`, `queue`
+attribute) is fed by `QueueMetricsExporterService` from the same
+`QueueMetricsService` the Prometheus text route above uses (SSE-scaling ADR §5,
+M3) — with `OTEL_ENABLED=true` and a collector reachable at
+`OTEL_EXPORTER_OTLP_ENDPOINT`, it exports alongside traces. With OTEL disabled
+(the default) the registration is inert — no SDK is collecting, so the callback
+is simply never invoked.
 
 ## Compile and run
 

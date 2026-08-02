@@ -2,6 +2,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { QueueMetricsExporterService } from './queueMetricsExporter.service.js';
 import { QueueMetricsService, QueueMetric } from './queueMetrics.service.js';
+import { KFMetrics } from '../../shared/metrics/kfMetrics.js';
 
 const mockMetrics: QueueMetric[] = [
   { queue: 'runs-default', waiting: 5, active: 2, delayed: 1, failed: 0 },
@@ -106,6 +107,81 @@ describe('QueueMetricsExporterService', () => {
 
     it('does not throw on destroy when init was never called', () => {
       // interval is null by default — destroy should be a no-op
+      expect(() => service.onModuleDestroy()).not.toThrow();
+    });
+  });
+
+  // M3 (SSE-scaling ADR §5): KFMetrics.queueDepth was declared as an
+  // observable gauge but nothing ever called addCallback on it — dead code
+  // that silently emitted no data points. These pin the fix: init registers a
+  // callback, the callback feeds real QueueMetricsService data into it, and
+  // destroy unregisters it again.
+  describe('OTEL queueDepth gauge callback (M3)', () => {
+    it('registers a callback with KFMetrics.queueDepth on init', () => {
+      const addCallbackSpy = jest.spyOn(KFMetrics.queueDepth, 'addCallback');
+      try {
+        service.onModuleInit();
+        expect(addCallbackSpy).toHaveBeenCalledTimes(1);
+        expect(addCallbackSpy).toHaveBeenCalledWith(expect.any(Function));
+      } finally {
+        addCallbackSpy.mockRestore();
+      }
+    });
+
+    it('removes the same callback on destroy', () => {
+      const addCallbackSpy = jest.spyOn(KFMetrics.queueDepth, 'addCallback');
+      const removeCallbackSpy = jest.spyOn(KFMetrics.queueDepth, 'removeCallback');
+      try {
+        service.onModuleInit();
+        const registered = addCallbackSpy.mock.calls[0]?.[0];
+        service.onModuleDestroy();
+        expect(removeCallbackSpy).toHaveBeenCalledWith(registered);
+      } finally {
+        addCallbackSpy.mockRestore();
+        removeCallbackSpy.mockRestore();
+      }
+    });
+
+    it('does not throw removing a callback on destroy when init was never called', () => {
+      expect(() => service.onModuleDestroy()).not.toThrow();
+    });
+
+    it('feeds waiting+delayed per queue into the observable result via QueueMetricsService', async () => {
+      const addCallbackSpy = jest.spyOn(KFMetrics.queueDepth, 'addCallback');
+      try {
+        service.onModuleInit();
+        const callback = addCallbackSpy.mock.calls[0][0] as (result: { observe: jest.Mock }) => Promise<void>;
+        const observe = jest.fn();
+
+        await callback({ observe });
+
+        expect(getMetrics).toHaveBeenCalled();
+        // mockMetrics: runs-default waiting=5 delayed=1 → 6; runs-high waiting=0 delayed=0 → 0
+        expect(observe).toHaveBeenCalledWith(6, { queue: 'runs-default' });
+        expect(observe).toHaveBeenCalledWith(0, { queue: 'runs-high' });
+      } finally {
+        addCallbackSpy.mockRestore();
+      }
+    });
+
+    it('does not throw when QueueMetricsService.getMetrics rejects (matches the Prometheus refresh() posture)', async () => {
+      const addCallbackSpy = jest.spyOn(KFMetrics.queueDepth, 'addCallback');
+      try {
+        service.onModuleInit();
+        const callback = addCallbackSpy.mock.calls[0][0] as (result: { observe: jest.Mock }) => Promise<void>;
+        getMetrics.mockRejectedValueOnce(new Error('BullMQ down'));
+
+        await expect(callback({ observe: jest.fn() })).resolves.toBeUndefined();
+      } finally {
+        addCallbackSpy.mockRestore();
+      }
+    });
+
+    it('does not crash when OTEL is disabled (no SDK registered — no-op instrument)', () => {
+      // No mocking at all here: this exercises the REAL @opentelemetry/api
+      // no-op path (OTEL_ENABLED is not set to 'true' in the test env), which
+      // is the exact "no crash when OTEL disabled" requirement from the ADR.
+      expect(() => service.onModuleInit()).not.toThrow();
       expect(() => service.onModuleDestroy()).not.toThrow();
     });
   });
