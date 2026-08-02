@@ -109,7 +109,7 @@ describe('AppRoleTokenProvider', () => {
     mockLogin('hvs.bounded', 3600);
     const p = new AppRoleTokenProvider({ baseUrl, roleId, secretIdFile });
     await p.getToken();
-    const init = fetchSpy.mock.calls[0][1] as RequestInit;
+    const init = (fetchSpy.mock.calls[0] as unknown[])[1] as RequestInit;
     expect(init.signal).toBeInstanceOf(AbortSignal);
     await p.stop();
   });

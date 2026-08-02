@@ -7,10 +7,14 @@ import { MailModule } from '../mail/mail.module.js';
 import { KFEventEmitterV2 } from '../shared/events/kfEventEmitterV2.service.js';
 import { NotificationController } from './controllers/notification.controller.js';
 import { InternalBillingEventController } from './controllers/internal-billing-event.controller.js';
+import { BillingEventDelivery } from './entities/billingEventDelivery.entity.js';
 import { NotificationService } from './services/notification.service.js';
 import { NotificationSseService } from './services/notificationSse.service.js';
 
-const FEATURE_ENTITIES = [Notification];
+// BillingEventDelivery is the SVC-BUG-111 idempotency claim table. Registered
+// here AND in ENTITIES (src/entities.ts) — missing either causes a runtime
+// injection/metadata failure.
+const FEATURE_ENTITIES = [Notification, BillingEventDelivery];
 // RoleMembership/User are read-only here: emitBillingEvent's default-recipient
 // resolution (ORG_BUDGET_MANAGE holders) and prefs/email lookup never write to
 // either. Each consuming module registers these itself (TypeOrmModule.forFeature

@@ -71,6 +71,7 @@ import { AddFlowRunVertexResultRecordCount1780450000000 } from './1780450000000-
 import { CreateMcpServerToolNames1780460000000 } from './1780460000000-CreateMcpServerToolNames.js';
 import { AddComputeChargedAtToFlowRuns1780470000000 } from './1780470000000-AddComputeChargedAtToFlowRuns.js';
 import { AddAssistConversationOrgOwnerRecentIndex1780480000000 } from './1780480000000-AddAssistConversationOrgOwnerRecentIndex.js';
+import { CreateBillingEventDeliveries1780490000000 } from './1780490000000-CreateBillingEventDeliveries.js';
 
 /**
  * Explicit, ordered migration list. Native ESM cannot resolve the
@@ -152,4 +153,5 @@ export const MIGRATIONS = [
   CreateMcpServerToolNames1780460000000,
   AddComputeChargedAtToFlowRuns1780470000000,
   AddAssistConversationOrgOwnerRecentIndex1780480000000,
+  CreateBillingEventDeliveries1780490000000,
 ];

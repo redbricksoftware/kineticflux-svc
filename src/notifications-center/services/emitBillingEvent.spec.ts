@@ -5,7 +5,7 @@ import type { BillingEventDTO } from '@kineticflux/shared-dto/notification/billi
 import type { RoleMembership, User } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { FakeFanoutHub } from '../../../test-support/fakeFanoutBus.js';
-import { NotificationService } from './notification.service.js';
+import { deriveBillingEventKey, NotificationService } from './notification.service.js';
 
 const ORG_A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const USER_1 = '11111111-1111-1111-1111-111111111111';
@@ -72,6 +72,30 @@ function build() {
   const events: EventsMock = { sendMessage: jest.fn().mockResolvedValue(undefined), emit: jest.fn().mockReturnValue(true) };
   const hub = new FakeFanoutHub();
 
+  // SVC-BUG-111: the fan-out now runs inside `notificationsRepo.manager.transaction`
+  // and claims each (event, recipient) pair through `billing_event_deliveries`.
+  // The fake manager reproduces the ON CONFLICT arbiter's OBSERVABLE contract:
+  // a key returns a row the first time (claim won -> deliver) and nothing after
+  // (duplicate -> suppress). `create`/`save` forward to the same writeRepo mocks
+  // every existing assertion already reads.
+  const claimedKeys = new Set<string>();
+  const claimCalls: Array<{ organizationId: string; eventKey: string; recipientKey: string }> = [];
+  const mgrQuery = jest.fn().mockImplementation((_sql: string, params: unknown[]) => {
+    const [organizationId, eventKey, recipientKey] = params as [string, string, string];
+    claimCalls.push({ organizationId, eventKey, recipientKey });
+    const composite = `${organizationId}|${eventKey}|${recipientKey}`;
+    if (claimedKeys.has(composite)) return Promise.resolve([]);
+    claimedKeys.add(composite);
+    return Promise.resolve([{ id: `claim-${claimedKeys.size}` }]);
+  });
+  const txManager = {
+    query: mgrQuery,
+    create: jest.fn().mockImplementation((_target: unknown, e: Partial<Notification>): unknown => writeRepo.create(e) as unknown),
+    save: jest.fn().mockImplementation((e: Partial<Notification>): Promise<unknown> => writeRepo.save(e) as Promise<unknown>),
+  };
+  const transaction = jest.fn().mockImplementation((cb: (mgr: unknown) => Promise<unknown>) => cb(txManager));
+  (writeRepo as unknown as { manager: unknown }).manager = { transaction };
+
   const svc = new NotificationService(
     writeRepo as unknown as Repository<Notification>,
     readRepo as unknown as Repository<Notification>,
@@ -82,7 +106,7 @@ function build() {
     mailer,
   );
 
-  return { svc, writeRepo, roleMembershipReadRepo, roleMembershipQb, userReadRepo, mailer, events, hub };
+  return { svc, writeRepo, roleMembershipReadRepo, roleMembershipQb, userReadRepo, mailer, events, hub, claimCalls, transaction };
 }
 
 describe('NotificationService.emitBillingEvent', () => {
@@ -233,5 +257,122 @@ describe('NotificationService.emitBillingEvent', () => {
     await svc.emitBillingEvent(makeDto({ recipientUserIds: [USER_1], emailRecipients: ['dup@example.com'] }));
 
     expect(mailer.send).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// SVC-BUG-111 — idempotent, transactional billing-event fan-out
+// ---------------------------------------------------------------------------
+describe('emitBillingEvent idempotency (SVC-BUG-111)', () => {
+  it('a producer retry of the SAME event creates no second row and sends no second email', async () => {
+    const { svc, writeRepo, userReadRepo, mailer, roleMembershipQb } = build();
+    roleMembershipQb.getRawMany.mockResolvedValue(memberRows(USER_1));
+    userReadRepo.find.mockResolvedValue([makeUser({ userId: USER_1, notificationPreferences: { emailEnabled: true, disabledTypes: [] } })]);
+
+    const dto = makeDto({ recipientUserIds: [USER_1] });
+    const first = await svc.emitBillingEvent(dto);
+    // token-svc re-signs each retry with a fresh HMAC nonce, so the replay guard
+    // never fires — the body itself is byte-identical, which is what we dedupe on.
+    const retry = await svc.emitBillingEvent(makeDto({ recipientUserIds: [USER_1] }));
+
+    expect(first.created).toBe(1);
+    expect(retry.created).toBe(0);
+    expect(writeRepo.save).toHaveBeenCalledTimes(1);
+    expect(mailer.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('suppresses a duplicate explicit-address email too (no user row to dedupe through)', async () => {
+    const { svc, mailer } = build();
+
+    await svc.emitBillingEvent(makeDto({ recipientUserIds: [], emailRecipients: ['ops@example.com'] }));
+    await svc.emitBillingEvent(makeDto({ recipientUserIds: [], emailRecipients: ['ops@example.com'] }));
+
+    expect(mailer.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('a recipient ADDED between attempts still gets a first delivery (recipient set is not part of the event key)', async () => {
+    const { svc, writeRepo, roleMembershipQb } = build();
+    roleMembershipQb.getRawMany.mockResolvedValueOnce(memberRows(USER_1));
+    await svc.emitBillingEvent(makeDto({ recipientUserIds: [USER_1] }));
+
+    roleMembershipQb.getRawMany.mockResolvedValueOnce(memberRows(USER_1, USER_2));
+    const second = await svc.emitBillingEvent(makeDto({ recipientUserIds: [USER_1, USER_2] }));
+
+    // USER_1 suppressed, USER_2 delivered.
+    expect(second.created).toBe(1);
+    expect(writeRepo.save).toHaveBeenCalledTimes(2);
+    expect(((writeRepo.save.mock.calls[1] as unknown[])[0] as { userId: string }).userId).toBe(USER_2);
+  });
+
+  it('a DIFFERENT event to the same recipient is not suppressed', async () => {
+    const { svc, writeRepo, roleMembershipQb } = build();
+    roleMembershipQb.getRawMany.mockResolvedValue(memberRows(USER_1));
+
+    await svc.emitBillingEvent(makeDto({ recipientUserIds: [USER_1] }));
+    const other = await svc.emitBillingEvent(makeDto({ recipientUserIds: [USER_1], body: 'Your organization has used 95% of its monthly Flux credit allotment.' }));
+
+    expect(other.created).toBe(1);
+    expect(writeRepo.save).toHaveBeenCalledTimes(2);
+  });
+
+  it('claims every recipient under ONE event key, inside ONE transaction, namespacing raw addresses', async () => {
+    const { svc, claimCalls, transaction, roleMembershipQb } = build();
+    roleMembershipQb.getRawMany.mockResolvedValueOnce(memberRows(USER_1, USER_2));
+
+    const dto = makeDto({ recipientUserIds: [USER_1, USER_2], emailRecipients: ['ops@example.com'] });
+    await svc.emitBillingEvent(dto);
+
+    // The fan-out is atomic — previously rows were created one-by-one with no
+    // transaction, so a mid-fan-out failure notified a prefix of the recipients.
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(claimCalls).toHaveLength(3);
+    expect(new Set(claimCalls.map((c) => c.eventKey)).size).toBe(1);
+    expect(claimCalls.map((c) => c.recipientKey)).toEqual([USER_1, USER_2, 'email:ops@example.com']);
+    // A raw address can never collide with a userId claim.
+    expect(claimCalls[2].recipientKey.startsWith('email:')).toBe(true);
+    expect(claimCalls.every((c) => c.organizationId === ORG_A)).toBe(true);
+  });
+
+  it('emits + publishes exactly once per CREATED row, never for a suppressed duplicate', async () => {
+    const { svc, events, hub, roleMembershipQb } = build();
+    roleMembershipQb.getRawMany.mockResolvedValue(memberRows(USER_1));
+
+    await svc.emitBillingEvent(makeDto({ recipientUserIds: [USER_1] }));
+    await svc.emitBillingEvent(makeDto({ recipientUserIds: [USER_1] }));
+
+    expect(events.sendMessage).toHaveBeenCalledTimes(1);
+    expect(events.sendMessage).toHaveBeenCalledWith('notification.created', expect.objectContaining({ userId: USER_1, organizationId: ORG_A }));
+    expect(hub.published).toHaveLength(1);
+  });
+});
+
+describe('deriveBillingEventKey (SVC-BUG-111)', () => {
+  it('is stable across a byte-identical retry', () => {
+    expect(deriveBillingEventKey(makeDto())).toBe(deriveBillingEventKey(makeDto()));
+  });
+
+  it('is insensitive to `data` key ORDER but sensitive to `data` VALUES', () => {
+    const a = deriveBillingEventKey(makeDto({ data: { thresholdPercent: 80, remainingCredits: 12 } }));
+    const b = deriveBillingEventKey(makeDto({ data: { remainingCredits: 12, thresholdPercent: 80 } }));
+    const c = deriveBillingEventKey(makeDto({ data: { remainingCredits: 11, thresholdPercent: 80 } }));
+    expect(a).toBe(b);
+    expect(a).not.toBe(c);
+  });
+
+  it('ignores the recipient set (recipient identity lives in the claim, not the event key)', () => {
+    expect(deriveBillingEventKey(makeDto({ recipientUserIds: [USER_1] }))).toBe(deriveBillingEventKey(makeDto({ recipientUserIds: [USER_1, USER_2], emailRecipients: ['ops@example.com'] })));
+  });
+
+  it('separates orgs and types', () => {
+    expect(deriveBillingEventKey(makeDto())).not.toBe(deriveBillingEventKey(makeDto({ organizationId: '99999999-9999-9999-9999-999999999999' })));
+    expect(deriveBillingEventKey(makeDto())).not.toBe(deriveBillingEventKey(makeDto({ type: NotificationTypeENUM.CREDIT_CUTOFF })));
+  });
+
+  it('PREFERS a producer-supplied event id over the content hash (the cross-repo half lands here)', () => {
+    const withId = makeDto({ data: { eventId: 'credit-alert-7f3a' } });
+    expect(deriveBillingEventKey(withId)).toBe('id:credit-alert-7f3a');
+    // Same producer id, different body -> still ONE event (the id is authoritative).
+    expect(deriveBillingEventKey(makeDto({ data: { eventId: 'credit-alert-7f3a' }, body: 'reworded' }))).toBe('id:credit-alert-7f3a');
+    expect(deriveBillingEventKey(makeDto()).startsWith('sha256:')).toBe(true);
   });
 });

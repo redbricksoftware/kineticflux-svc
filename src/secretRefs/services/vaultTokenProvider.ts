@@ -104,7 +104,7 @@ export class AppRoleTokenProvider implements VaultTokenProvider {
     } catch (err) {
       const errorName = err !== null && typeof err === 'object' && 'name' in err ? err.name : undefined;
       if (errorName === 'TimeoutError') {
-        throw new Error(`Vault AppRole login timed out after ${timeoutMs}ms`);
+        throw new Error(`Vault AppRole login timed out after ${timeoutMs}ms`, { cause: err });
       }
       throw err;
     }

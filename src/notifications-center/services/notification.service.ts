@@ -5,7 +5,8 @@ import type { NotificationDTO, NotificationListDTO } from '@kineticflux/shared-d
 import type { NotificationTypeENUM } from '@kineticflux/shared-dto/enums/notificationType.enum';
 import type { BillingEventDTO } from '@kineticflux/shared-dto/notification/billingEvent.dto';
 import { PermissionENUM, RoleMembership, User } from '@kineticflux/shared-dto';
-import { In, IsNull, Repository } from 'typeorm';
+import { createHash } from 'node:crypto';
+import { EntityManager, In, IsNull, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { MailService } from '../../mail/mail.service.js';
 import { RedisFanoutBus } from '../../shared/eventing/redisFanoutBus.service.js';
@@ -54,8 +55,70 @@ function decodeCursor(cursor: string): NotificationCursorPayload {
 }
 
 export interface EmitBillingEventResult {
-  /** Number of in-app Notification rows created (one per resolved recipient). */
+  /**
+   * Number of in-app Notification rows created. One per resolved recipient on a
+   * first delivery; 0 when the whole event was a duplicate the claim table
+   * suppressed (SVC-BUG-111) — which is the signal a retrying producer wants.
+   */
   created: number;
+}
+
+/**
+ * SVC-BUG-111: how long a claimed (event, recipient) pair suppresses a repeat.
+ *
+ * Must comfortably exceed token-svc's retry horizon (BullMQ `attempts: 6` plus
+ * the Task-16 reconcile sweep that re-enqueues NULL-`delivered_at` rows), which
+ * is what produces the duplicates. It is also the blast radius of the content-hash
+ * fallback key: two genuinely different events whose org/type/title/body/data are
+ * byte-identical within the window collapse into one delivery. For billing
+ * threshold alerts that is the desired behavior anyway ("don't tell me the same
+ * thing twice today"), and it disappears entirely once the producer stamps a real
+ * event id (see `deriveBillingEventKey`).
+ */
+const BILLING_EVENT_DEDUPE_WINDOW_HOURS = 24;
+
+/**
+ * Deterministic JSON with keys sorted at every level, so two structurally equal
+ * payloads hash identically regardless of property order. `JSON.stringify` alone
+ * preserves insertion order and would give a retry a different hash if the
+ * producer ever rebuilt the object with its keys in another order.
+ */
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(',')}}`;
+}
+
+/**
+ * The identity of one logical billing event, used as the dedupe key.
+ *
+ * PREFERRED: a producer-supplied id. `BillingEventDTO` does not declare one yet
+ * (that half of SVC-BUG-111 is cross-repo — shared-dto DTO field + token-svc
+ * stamping it), so it is read out of the free-form `data` bag, which survives the
+ * global ValidationPipe's whitelist as-is. When token-svc starts stamping
+ * `data.eventId` (or a declared `eventId` on the DTO), dedupe becomes exact and
+ * the content hash below stops being used — no schema change required here.
+ *
+ * FALLBACK: a hash of everything that makes the event what it is. A token-svc
+ * retry re-sends a byte-identical body (only the HMAC nonce in the header is
+ * re-minted, which is precisely why the nonce replay guard never caught these),
+ * so the hash is stable across the retries this exists to collapse. `data` is
+ * canonicalized so key order cannot change the hash.
+ *
+ * Excluded from the hash: `recipientUserIds`/`emailRecipients`. Recipient
+ * identity lives in the claim's `recipientKey`, so a retry that resolves a
+ * slightly different recipient set still dedupes per-recipient — and a recipient
+ * added between attempts correctly gets a first delivery.
+ */
+export function deriveBillingEventKey(dto: BillingEventDTO): string {
+  const producerId = (dto as { eventId?: unknown }).eventId ?? dto.data?.['eventId'] ?? dto.data?.['billingEventId'];
+  if (typeof producerId === 'string' && producerId.length > 0) return `id:${producerId}`;
+
+  const hash = createHash('sha256')
+    .update(canonicalJson({ organizationId: dto.organizationId, type: dto.type, title: dto.title, body: dto.body, data: dto.data ?? {} }))
+    .digest('hex');
+  return `sha256:${hash}`;
 }
 
 interface ResolvedNotificationPreferences {
@@ -253,20 +316,97 @@ export class NotificationService {
   async emitBillingEvent(dto: BillingEventDTO): Promise<EmitBillingEventResult> {
     const recipientUserIds = dto.recipientUserIds && dto.recipientUserIds.length > 0 ? await this.filterToOrgMembers(dto.organizationId, dto.recipientUserIds) : await this.resolveDefaultBillingEventRecipients(dto.organizationId);
 
-    for (const userId of recipientUserIds) {
-      await this.create({
-        organizationId: dto.organizationId,
-        userId,
-        type: dto.type,
-        title: dto.title,
-        body: dto.body,
-        data: dto.data,
+    const eventKey = deriveBillingEventKey(dto);
+
+    // SVC-BUG-111: ONE transaction for the whole fan-out. Previously rows were
+    // created one-by-one with no transaction, so a failure partway (e.g. the
+    // varchar(255) title overflow of SVC-BUG-113) left some recipients notified
+    // and the rest not, and the producer's retry then re-notified the first group.
+    // Claims and rows commit or roll back together, so a retry after a mid-fan-out
+    // failure starts from a clean slate.
+    const { rows, claimedEmailAddresses } = await this.notificationsRepo.manager.transaction(async (mgr) => {
+      const created: Notification[] = [];
+      for (const userId of recipientUserIds) {
+        // One claim per user covers BOTH their in-app row and their email — they
+        // are one logical delivery, so they must be suppressed or sent together.
+        if (!(await this.claimBillingEventDelivery(mgr, dto.organizationId, eventKey, userId))) continue;
+        created.push(
+          await mgr.save(
+            mgr.create(Notification, {
+              organizationId: dto.organizationId,
+              userId,
+              type: dto.type,
+              title: dto.title,
+              body: dto.body,
+              data: dto.data ?? {},
+              readAt: null,
+            }),
+          ),
+        );
+      }
+
+      // Explicit addresses have no user and therefore no in-app row, but they are
+      // still a delivery target that a retry would double-send. Namespaced so an
+      // address can never collide with a userId claim.
+      const addresses: string[] = [];
+      for (const address of new Set(dto.emailRecipients ?? [])) {
+        if (await this.claimBillingEventDelivery(mgr, dto.organizationId, eventKey, `email:${address}`)) addresses.push(address);
+      }
+
+      return { rows: created, claimedEmailAddresses: addresses };
+    });
+
+    // Side effects AFTER commit — never inside the transaction. An emit/publish
+    // for a row that later rolled back would announce a notification that does
+    // not exist, and `RedisFanoutBus.publish` failing must not fail the write.
+    // These mirror `create()`'s two side effects exactly; they are inlined rather
+    // than delegated because `create()` writes its own row outside any
+    // transaction, which is the atomicity half of this bug. Keep the two in sync.
+    for (const row of rows) {
+      await this.events.sendMessage('notification.created', {
+        notificationId: row.notificationId,
+        organizationId: row.organizationId,
+        userId: row.userId,
+        type: row.type,
       });
+      await this.bus.publish(notificationFanoutChannel(row.userId), { type: 'notification.created', notification: toNotificationDTO(row) });
     }
 
-    await this.sendBillingEventEmails(dto, recipientUserIds);
+    // Only recipients whose claim we won get an email; a suppressed duplicate
+    // delivery emails nobody, which is the visible half of this bug.
+    await this.sendBillingEventEmails(
+      dto,
+      rows.map((r) => r.userId),
+      claimedEmailAddresses,
+    );
 
-    return { created: recipientUserIds.length };
+    return { created: rows.length };
+  }
+
+  /**
+   * Claim one (event, recipient) delivery. Returns true when THIS call won the
+   * claim and must therefore deliver; false when the pair was already delivered
+   * inside the dedupe window (a producer retry).
+   *
+   * The `ON CONFLICT … DO UPDATE … WHERE` is what makes this an arbiter rather
+   * than a check-then-act: the unique constraint serializes concurrent deliveries
+   * at the row level, and `RETURNING` yields a row ONLY when the insert happened
+   * or the conflicting claim was stale enough to refresh. A `DO NOTHING` conflict
+   * (a live claim) returns zero rows — that is the suppression signal. Written as
+   * raw SQL because TypeORM's `upsert()` cannot express a conditional DO UPDATE.
+   */
+  private async claimBillingEventDelivery(mgr: EntityManager, organizationId: string, eventKey: string, recipientKey: string): Promise<boolean> {
+    const claimed: unknown[] = await mgr.query(
+      `INSERT INTO "billing_event_deliveries" ("organizationId", "eventKey", "recipientKey", "claimedAt", "deliveryCount")
+       VALUES ($1, $2, $3, NOW(), 1)
+       ON CONFLICT ("organizationId", "eventKey", "recipientKey") DO UPDATE
+         SET "claimedAt" = NOW(),
+             "deliveryCount" = "billing_event_deliveries"."deliveryCount" + 1
+         WHERE "billing_event_deliveries"."claimedAt" < NOW() - make_interval(hours => $4)
+       RETURNING "id"`,
+      [organizationId, eventKey, recipientKey, BILLING_EVENT_DEDUPE_WINDOW_HOURS],
+    );
+    return claimed.length > 0;
   }
 
   /**
@@ -319,7 +459,15 @@ export class NotificationService {
     return validUserIds;
   }
 
-  private async sendBillingEventEmails(dto: BillingEventDTO, recipientUserIds: string[]): Promise<void> {
+  /**
+   * `recipientUserIds` and `explicitAddresses` are the CLAIMED subsets
+   * (SVC-BUG-111) — recipients this delivery actually won — not everything the
+   * DTO asked for. A send failure is still swallowed, so the claim is a
+   * best-effort at-most-once record: a retry after an SES outage is suppressed
+   * for the rest of the dedupe window. That is the deliberate trade — in-app is
+   * the always-on primary channel and it did land.
+   */
+  private async sendBillingEventEmails(dto: BillingEventDTO, recipientUserIds: string[], explicitAddresses: string[]): Promise<void> {
     const addresses = new Set<string>();
 
     if (recipientUserIds.length > 0) {
@@ -332,7 +480,7 @@ export class NotificationService {
       }
     }
 
-    for (const explicit of dto.emailRecipients ?? []) {
+    for (const explicit of explicitAddresses) {
       addresses.add(explicit);
     }
 

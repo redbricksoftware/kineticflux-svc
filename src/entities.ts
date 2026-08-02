@@ -81,10 +81,12 @@ import { AssistMessage } from './assist/entities/assist-message.entity.js';
 import { AssistUndoSnapshot } from './assist/entities/assist-undo-snapshot.entity.js';
 import { AssistUserConfig } from './assist-config/entities/assist-user-config.entity.js';
 import { TokenWebhookConfig } from './token-svc/entities/token-webhook-config.entity.js';
+import { BillingEventDelivery } from './notifications-center/entities/billingEventDelivery.entity.js';
 
 export const ENTITIES = [
   Agent,
   Alert,
+  BillingEventDelivery,
   AssistConversation,
   AssistMessage,
   AssistUndoSnapshot,
