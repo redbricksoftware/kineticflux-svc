@@ -4235,4 +4235,58 @@ describe('SSRF coverage invariant — every URL/host-field vendor must be dispat
       );
     }
   });
+
+  // A credential BLOB whose contents select a URL for an SDK to dial is the same
+  // SSRF class as a URL field, but URL_HOST_FIELD_RE cannot see it — the host is
+  // inside the blob, not in the field key — and the loop above additionally skips
+  // `file`-typed fields, which is exactly what serviceAccountJson is. So the four
+  // Google vendors were invisible to the invariant above, and adding them to
+  // SSRF_DISPATCHED_VENDORS would have been a silent no-op. This second invariant
+  // is keyed on the blob field name instead, so a NEW connector shipping a
+  // serviceAccountJson without a shape-guard dispatch fails loudly at test time.
+  //
+  // The dispatch target is enforceGoogleServiceAccountShape (INVALID_GOOGLE_SERVICE_ACCOUNT),
+  // called from enforceSchemaRegisteredUrlSsrfGuard BEFORE its isDeployedEnv gate.
+  const SERVICE_ACCOUNT_BLOB_FIELD_RE = /^serviceAccountJson$/i;
+  const GOOGLE_BLOB_DISPATCHED_VENDORS = new Set(['bigquery', 'gcs', 'pubsub', 'vertex-ai']);
+
+  it('every vendor with a service-account blob field is dispatched to the shape guard', () => {
+    const registry = new ConnectorRegistryService();
+
+    const gaps: string[] = [];
+
+    for (const [vendor, registration] of registry.entries()) {
+      const { schema } = registration;
+      for (const field of schema.fields) {
+        if (!SERVICE_ACCOUNT_BLOB_FIELD_RE.test(field.key)) continue;
+        if (GOOGLE_BLOB_DISPATCHED_VENDORS.has(vendor)) continue;
+        gaps.push(`${vendor}.${field.key} (type: ${field.type})`);
+      }
+    }
+
+    if (gaps.length > 0) {
+      throw new Error(
+        `Service-account blob SSRF coverage gap: the following vendors carry a credential blob whose` +
+          ` contents select an egress URL, but are not dispatched to enforceGoogleServiceAccountShape:\n` +
+          `${gaps.map((g) => `  ${g}`).join('\n')}\n\n` +
+          `Fix: add the vendor to GOOGLE_SERVICE_ACCOUNT_VENDORS in credentialSsrfGuard.service.ts ` +
+          `and to GOOGLE_BLOB_DISPATCHED_VENDORS here.`,
+      );
+    }
+  });
+
+  // Negative control on the invariant's own premise: if these four ever stopped
+  // registering a serviceAccountJson field, the loop above would pass vacuously.
+  it('actually sees a serviceAccountJson field on each of the four Google vendors', () => {
+    const registry = new ConnectorRegistryService();
+    const seen = new Set<string>();
+
+    for (const [vendor, registration] of registry.entries()) {
+      for (const field of registration.schema.fields) {
+        if (SERVICE_ACCOUNT_BLOB_FIELD_RE.test(field.key)) seen.add(vendor);
+      }
+    }
+
+    expect([...seen].sort()).toEqual([...GOOGLE_BLOB_DISPATCHED_VENDORS].sort());
+  });
 });
