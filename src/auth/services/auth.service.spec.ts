@@ -11,15 +11,32 @@ import type { UserService } from './user.service.js';
 // indexed lookup key for refresh sessions.
 const hashJti = (jti: string) => createHash('sha256').update(jti).digest('hex');
 
-const TEST_PWHASH = '$2b$10$abcdefghijklmnopqrstuuRzWZcCk6gPN8qD4x.KFLZqJxcRdTmHa'; // bcrypt('right-password', 10)
+const TEST_PWHASH = '$2b$10$abcdefghijklmnopqrstuuRzWZcCk6gPN8qD4x.KFLZqJxcRdTmHa'; // bcrypt('right-password', 10) — below PASSWORD_HASH_TARGET_ROUNDS (12)
+// SVC-TEST-002: a second fixture already AT the target cost, so the "no
+// rehash needed" branch has a real hash to exercise (not a real bcrypt
+// output — compare() below is mocked, so only the embedded `$2b$12$` cost
+// field, which the real bcrypt.getRounds parses, needs to be genuine).
+const AT_TARGET_PWHASH = '$2b$12$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx';
 
 const fakeBcrypt = {
-  compare: jest.fn((plain: string, hash: string) => Promise.resolve(plain === 'right-password' && hash === TEST_PWHASH)),
+  compare: jest.fn((plain: string, hash: string) => Promise.resolve(plain === 'right-password' && (hash === TEST_PWHASH || hash === AT_TARGET_PWHASH))),
   hash: jest.fn((plain: string) => Promise.resolve(`hashed:${plain}`)),
+  // SVC-TEST-002: the mock previously exposed only compare/hash, NOT
+  // getRounds — so bcrypt.getRounds(user.hashedPassword) in login() threw a
+  // TypeError in-test, silently caught by the best-effort try/catch, and the
+  // cost-upgrade branch (bcrypt.hash + userRepo.update) was NEVER reached by
+  // any test despite TEST_PWHASH being below target. Mirror real bcrypt's
+  // getRounds: parse the cost field embedded in the standard hash format
+  // `$2b$<cost>$...`.
+  getRounds: jest.fn((hash: string) => {
+    const cost = hash.split('$')[2];
+    return Number.parseInt(cost, 10);
+  }),
 };
 jestEsm.unstable_mockModule('bcrypt', () => ({
   compare: fakeBcrypt.compare,
   hash: fakeBcrypt.hash,
+  getRounds: fakeBcrypt.getRounds,
 }));
 
 const { AuthService } = await import('./auth.service.js');
@@ -193,6 +210,43 @@ describe('AuthService.login', () => {
     const { sut, userSvc } = build();
     userSvc.user = null;
     await expect(sut.login({ emailOrUserName: 'no@b', password: 'x' })).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+
+  // SVC-TEST-002: the security-relevant cost-upgrade-on-login path (svc-M2).
+  describe('bcrypt cost-upgrade on login (svc-M2 / SVC-TEST-002)', () => {
+    it('upgrades a below-target bcrypt cost hash on successful login', async () => {
+      const { sut, userSvc, userRepo } = build();
+      userSvc.user = u; // TEST_PWHASH is cost 10; target is 12.
+
+      await sut.login({ emailOrUserName: 'a@b', password: 'right-password' });
+
+      expect(fakeBcrypt.getRounds).toHaveBeenCalledWith(TEST_PWHASH);
+      expect(fakeBcrypt.hash).toHaveBeenCalledWith('right-password', 12);
+      expect(userRepo.update).toHaveBeenCalledWith({ userId: 'u1' }, { hashedPassword: 'hashed:right-password' });
+    });
+
+    it('does NOT rehash when the stored cost already meets the target', async () => {
+      const { sut, userSvc, userRepo } = build();
+      userSvc.user = { ...u, hashedPassword: AT_TARGET_PWHASH };
+
+      await sut.login({ emailOrUserName: 'a@b', password: 'right-password' });
+
+      expect(fakeBcrypt.getRounds).toHaveBeenCalledWith(AT_TARGET_PWHASH);
+      expect(userRepo.update).not.toHaveBeenCalled();
+    });
+
+    it('does not block login when the rehash bookkeeping throws (best-effort, non-fatal)', async () => {
+      const { sut, userSvc, userRepo } = build();
+      userSvc.user = u;
+      fakeBcrypt.getRounds.mockImplementationOnce(() => {
+        throw new Error('boom');
+      });
+
+      const out = await sut.login({ emailOrUserName: 'a@b', password: 'right-password' });
+
+      expect(out.response.accessToken).toMatch(/^signed:/);
+      expect(userRepo.update).not.toHaveBeenCalled();
+    });
   });
 
   it('runs a dummy bcrypt.compare for unknown emails (M6 timing-leak fix)', async () => {
