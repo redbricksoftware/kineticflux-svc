@@ -4,8 +4,9 @@ import { Notification } from '@kineticflux/shared-dto/notification/notification.
 import { NotificationTypeENUM } from '@kineticflux/shared-dto/enums/notificationType.enum';
 import type { RoleMembership, User } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { NotificationSseService } from './notificationSse.service.js';
 import { NotificationService } from './notification.service.js';
+import { notificationFanoutChannel } from '../../shared/eventing/fanout.constants.js';
+import { FakeFanoutHub } from '../../../test-support/fakeFanoutBus.js';
 
 const ORG_A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const ORG_B = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -47,7 +48,6 @@ type ReadRepoMock = {
   count: jest.Mock;
 };
 type EventsMock = { sendMessage: jest.Mock; emit: jest.Mock };
-type SseMock = { emit: jest.Mock; subscribe: jest.Mock; unsubscribe: jest.Mock };
 type RoleMembershipReadRepoMock = { createQueryBuilder: jest.Mock };
 type UserReadRepoMock = { find: jest.Mock };
 type MailerMock = { send: jest.Mock; sendTemplate: jest.Mock };
@@ -80,11 +80,7 @@ function build() {
     sendMessage: jest.fn().mockResolvedValue(undefined),
     emit: jest.fn().mockReturnValue(true),
   };
-  const sse: SseMock = {
-    emit: jest.fn(),
-    subscribe: jest.fn(),
-    unsubscribe: jest.fn(),
-  };
+  const hub = new FakeFanoutHub();
   const roleMembershipQb = { innerJoin: jest.fn(), where: jest.fn(), andWhere: jest.fn(), select: jest.fn(), getRawMany: jest.fn().mockResolvedValue([]) };
   roleMembershipQb.innerJoin.mockReturnValue(roleMembershipQb);
   roleMembershipQb.where.mockReturnValue(roleMembershipQb);
@@ -100,15 +96,15 @@ function build() {
     roleMembershipReadRepo as unknown as Repository<RoleMembership>,
     userReadRepo as unknown as Repository<User>,
     events as unknown as KFEventEmitterV2,
-    sse as unknown as NotificationSseService,
+    hub.bus(),
     mailer,
   );
-  return { svc, writeRepo, readRepo, qb, events, sse, roleMembershipReadRepo, roleMembershipQb, userReadRepo, mailer };
+  return { svc, writeRepo, readRepo, qb, events, hub, roleMembershipReadRepo, roleMembershipQb, userReadRepo, mailer };
 }
 
 describe('NotificationService.create', () => {
-  it('persists a new notification, emits notification.created, and pushes an SSE update', async () => {
-    const { svc, writeRepo, events, sse } = build();
+  it('persists a new notification, emits notification.created, and fans the bell frame out cluster-wide', async () => {
+    const { svc, writeRepo, events, hub } = build();
 
     const row = await svc.create({
       organizationId: ORG_A,
@@ -125,7 +121,21 @@ describe('NotificationService.create', () => {
     expect(row.readAt).toBeNull();
 
     expect(events.sendMessage).toHaveBeenCalledWith('notification.created', expect.objectContaining({ organizationId: ORG_A, userId: USER_A }));
-    expect(sse.emit).toHaveBeenCalledWith(USER_A, expect.objectContaining({ type: 'notification.created' }));
+
+    // ADR 2026-08-02 (P1): published on the recipient's OWN channel, so the pod
+    // holding their EventSource gets it even though this pod handled the write.
+    expect(hub.published).toHaveLength(1);
+    expect(hub.published[0].channel).toBe(notificationFanoutChannel(USER_A));
+    expect(hub.published[0].payload).toMatchObject({ type: 'notification.created', notification: { userId: USER_A, organizationId: ORG_A } });
+  });
+
+  it('publishes on the recipient channel only — never a shared or per-org one', async () => {
+    const { svc, hub } = build();
+    const OTHER_USER = '22222222-2222-2222-2222-222222222222';
+
+    await svc.create({ organizationId: ORG_A, userId: OTHER_USER, type: NotificationTypeENUM.CREDIT_CUTOFF, title: 't', body: 'b' });
+
+    expect(hub.published.map((p) => p.channel)).toEqual([notificationFanoutChannel(OTHER_USER)]);
   });
 
   it('defaults data to {} when omitted', async () => {

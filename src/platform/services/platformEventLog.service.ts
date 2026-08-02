@@ -3,7 +3,8 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { Organization, PlatformEventLog, PlatformEventLogDTO, PlatformEventLogListDTO, User } from '@kineticflux/shared-dto';
 import { redactEvent, applySizeCap } from './platformEventLogRedaction.js';
-import { PlatformEventLogStream } from './platformEventLogStream.js';
+import { RedisFanoutBus } from '../../shared/eventing/redisFanoutBus.service.js';
+import { PLATFORM_EVENT_LOG_FANOUT_CHANNEL } from '../../shared/eventing/fanout.constants.js';
 import { decodeCursor, encodeCursor, ListInput, validateListInput } from './platformEventLogQuery.js';
 import { getImpersonationContext } from '../helpers/impersonationContext.als.js';
 
@@ -31,7 +32,7 @@ export class PlatformEventLogService {
   constructor(
     @InjectRepository(PlatformEventLog) private readonly writer: Repository<PlatformEventLog>,
     @InjectRepository(PlatformEventLog, 'read') private readonly reader: Repository<PlatformEventLog>,
-    private readonly stream: PlatformEventLogStream,
+    private readonly bus: RedisFanoutBus,
   ) {}
 
   async record(input: RecordInput): Promise<void> {
@@ -52,11 +53,17 @@ export class PlatformEventLogService {
       });
       const saved = await this.writer.save(row);
 
-      // Push to SSE stream after persist (best-effort).
+      // Fan out to every pod's tails after persist (best-effort). Published
+      // rather than pushed locally because the mutation that produced this row
+      // landed on an arbitrary pod while the ops user tailing the log is parked
+      // on another — a local push reaches ~1/N of tails and reports no gap.
+      // (ADR 2026-08-02, P5.) `publish` never throws; the try/catch stays as a
+      // belt-and-braces guard around `toDTO` on the same best-effort terms as
+      // before, since the row is already committed.
       try {
-        this.stream.push(this.toDTO(saved));
+        await this.bus.publish(PLATFORM_EVENT_LOG_FANOUT_CHANNEL, this.toDTO(saved));
       } catch (err) {
-        this.logger.warn('platform_event_log stream push failed', err);
+        this.logger.warn('platform_event_log stream publish failed', err);
       }
     } catch (err) {
       this.logger.error('platform_event_log persist failed', err);

@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { PlatformEventLogDTO } from '@kineticflux/shared-dto';
 import { requirePosIntEnv } from '../../shared/config/requirePosIntEnv.js';
+import { RedisFanoutBus, type FanoutSubscription } from '../../shared/eventing/redisFanoutBus.service.js';
+import { PLATFORM_EVENT_LOG_FANOUT_CHANNEL } from '../../shared/eventing/fanout.constants.js';
 
 type Predicate = (row: PlatformEventLogDTO) => boolean;
 
@@ -45,9 +47,35 @@ export class PlatformEventLogSseLimitError extends Error {
   }
 }
 
+/**
+ * Local tail fan-out for the platform event-log SSE surface (ADR 2026-08-02, P5).
+ *
+ * Each pod holds its own connection `Map` and applies each connection's
+ * predicate locally; the rows it applies them to arrive on
+ * `kf:platform-event-log` via `RedisFanoutBus` rather than from a direct
+ * in-process call by whichever pod happened to handle the mutation. Before
+ * that, an ops user tailing the log saw only the ~1/N of events processed by
+ * their own pod — silently, because the `gap` signal counts only LOCAL
+ * backpressure drops, so a partial view was indistinguishable from a quiet
+ * system. That is the worst version of this bug: a forensics surface that
+ * under-reports during exactly the incident someone would trust it in.
+ *
+ * One shared channel rather than per-filter channels, because the filters are
+ * arbitrary client-supplied predicates; keeping the predicate evaluation local
+ * is what leaves `buildPredicate`, the `gap` semantics and the SSE wire format
+ * untouched.
+ *
+ * The Redis subscription is refcounted on connection count: opened when the
+ * first tail connects to this pod, closed when the last leaves. Nothing
+ * subscribes on an idle pod, so a pod with no ops user attached does not parse
+ * the (relatively chatty) mutation feed at all.
+ */
 @Injectable()
 export class PlatformEventLogStream {
   private readonly connections = new Map<string, ConnectionState>();
+  private busSub: FanoutSubscription | null = null;
+
+  constructor(private readonly bus: RedisFanoutBus) {}
 
   subscribe(connectionId: string, predicate: Predicate, capacity = requirePosIntEnv('PLATFORM_EVENT_LOG_SSE_BUFFER_SIZE', process.env['PLATFORM_EVENT_LOG_SSE_BUFFER_SIZE'], 200), userId: string | null = null) {
     if (userId) {
@@ -70,6 +98,7 @@ export class PlatformEventLogStream {
       ready: false,
     };
     this.connections.set(connectionId, state);
+    this.ensureBusSubscription();
 
     return {
       onLog: (cb: (row: PlatformEventLogDTO) => void) => {
@@ -81,11 +110,31 @@ export class PlatformEventLogStream {
       },
       unsubscribe: () => {
         this.connections.delete(connectionId);
+        this.releaseBusSubscriptionIfIdle();
       },
     };
   }
 
-  push(row: PlatformEventLogDTO): void {
+  private ensureBusSubscription(): void {
+    if (this.busSub) return;
+    this.busSub = this.bus.subscribe<PlatformEventLogDTO>(PLATFORM_EVENT_LOG_FANOUT_CHANNEL, (row) => {
+      this.deliverLocal(row);
+    });
+  }
+
+  private releaseBusSubscriptionIfIdle(): void {
+    if (this.connections.size > 0 || !this.busSub) return;
+    this.busSub.unsubscribe();
+    this.busSub = null;
+  }
+
+  /**
+   * Apply every local connection's predicate and backpressure accounting to one
+   * row. Fed by the bus subscription in {@link ensureBusSubscription} — NOT by
+   * producers, which publish on `PLATFORM_EVENT_LOG_FANOUT_CHANNEL` so that
+   * every pod's tails see the row, not just the pod that handled the mutation.
+   */
+  deliverLocal(row: PlatformEventLogDTO): void {
     for (const state of this.connections.values()) {
       if (!state.predicate(row)) continue;
       if (!state.ready) continue;

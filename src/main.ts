@@ -65,6 +65,9 @@ assertRedisNotPublic(process.env.REDIS_URL ?? 'redis://localhost:6379');
 if (process.env.HEALTH_REDIS_URL && process.env.HEALTH_REDIS_URL !== process.env.REDIS_URL) {
   assertRedisNotPublic(process.env.HEALTH_REDIS_URL);
 }
+if (process.env.FANOUT_REDIS_URL && process.env.FANOUT_REDIS_URL !== process.env.REDIS_URL) {
+  assertRedisNotPublic(process.env.FANOUT_REDIS_URL);
+}
 assertVaultProductionConfig();
 assertAuthProductionConfig();
 assertMailProductionConfig();

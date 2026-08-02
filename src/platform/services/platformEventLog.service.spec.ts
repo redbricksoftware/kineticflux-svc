@@ -2,8 +2,10 @@ import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { PlatformEventLog } from '@kineticflux/shared-dto';
 import { PlatformEventLogService } from './platformEventLog.service.js';
-import { PlatformEventLogStream } from './platformEventLogStream.js';
 import { withImpersonationContext } from '../helpers/impersonationContext.als.js';
+import { RedisFanoutBus } from '../../shared/eventing/redisFanoutBus.service.js';
+import { PLATFORM_EVENT_LOG_FANOUT_CHANNEL } from '../../shared/eventing/fanout.constants.js';
+import { FakeFanoutHub } from '../../../test-support/fakeFanoutBus.js';
 
 interface WriterMock {
   create: jest.Mock<PlatformEventLog, [Partial<PlatformEventLog>]>;
@@ -13,15 +15,11 @@ interface ReaderMock {
   createQueryBuilder: jest.Mock;
   manager: { find: jest.Mock };
 }
-interface StreamMock {
-  push: jest.Mock;
-}
-
 describe('PlatformEventLogService', () => {
   let service: PlatformEventLogService;
   let writerRepo: WriterMock;
   let readerRepo: ReaderMock;
-  let stream: StreamMock;
+  let hub: FakeFanoutHub;
 
   beforeEach(async () => {
     writerRepo = {
@@ -32,10 +30,10 @@ describe('PlatformEventLogService', () => {
       createQueryBuilder: jest.fn(),
       manager: { find: jest.fn().mockResolvedValue([]) },
     };
-    stream = { push: jest.fn() };
+    hub = new FakeFanoutHub();
 
     const mod = await Test.createTestingModule({
-      providers: [PlatformEventLogService, { provide: getRepositoryToken(PlatformEventLog), useValue: writerRepo }, { provide: getRepositoryToken(PlatformEventLog, 'read'), useValue: readerRepo }, { provide: PlatformEventLogStream, useValue: stream }],
+      providers: [PlatformEventLogService, { provide: getRepositoryToken(PlatformEventLog), useValue: writerRepo }, { provide: getRepositoryToken(PlatformEventLog, 'read'), useValue: readerRepo }, { provide: RedisFanoutBus, useValue: hub.bus() }],
     }).compile();
 
     service = mod.get<PlatformEventLogService>(PlatformEventLogService);
@@ -65,7 +63,7 @@ describe('PlatformEventLogService', () => {
   });
 
   describe('record', () => {
-    it('persists the row and pushes to the stream', async () => {
+    it('persists the row and fans it out on the platform event-log channel', async () => {
       await service.record({
         eventName: 'flow.created',
         organizationId: '00000000-0000-0000-0000-000000000001',
@@ -78,7 +76,20 @@ describe('PlatformEventLogService', () => {
       const saved = writerRepo.save.mock.calls[0][0];
       expect(saved.eventName).toBe('flow.created');
       expect(saved.redactionStatus).toBe('redacted');
-      expect(stream.push).toHaveBeenCalled();
+
+      // ADR 2026-08-02 (P5): published cluster-wide, NOT pushed into a
+      // process-local stream — a tail on another pod must see this row.
+      expect(hub.published).toHaveLength(1);
+      expect(hub.published[0].channel).toBe(PLATFORM_EVENT_LOG_FANOUT_CHANNEL);
+      expect(hub.published[0].payload).toMatchObject({ eventName: 'flow.created', occurredAt: '2026-05-18T10:00:00.000Z' });
+    });
+
+    it('does not fan out a row that failed to persist', async () => {
+      writerRepo.save.mockRejectedValueOnce(new Error('boom'));
+
+      await service.record({ eventName: 'flow.created', organizationId: null, actorUserId: null, payload: {}, occurredAt: new Date() });
+
+      expect(hub.published).toHaveLength(0);
     });
 
     it('swallows persistence errors (must not throw)', async () => {

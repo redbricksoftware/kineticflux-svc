@@ -4,7 +4,7 @@ import { NotificationTypeENUM } from '@kineticflux/shared-dto/enums/notification
 import type { BillingEventDTO } from '@kineticflux/shared-dto/notification/billingEvent.dto';
 import type { RoleMembership, User } from '@kineticflux/shared-dto';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
-import { NotificationSseService } from './notificationSse.service.js';
+import { FakeFanoutHub } from '../../../test-support/fakeFanoutBus.js';
 import { NotificationService } from './notification.service.js';
 
 const ORG_A = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
@@ -28,7 +28,6 @@ type RoleMembershipReadRepoMock = { createQueryBuilder: jest.Mock };
 type UserReadRepoMock = { find: jest.Mock };
 type MailerMock = { send: jest.Mock; sendTemplate: jest.Mock };
 type EventsMock = { sendMessage: jest.Mock; emit: jest.Mock };
-type SseMock = { emit: jest.Mock; subscribe: jest.Mock; unsubscribe: jest.Mock };
 
 function makeUser(overrides: Partial<User> = {}): User {
   return {
@@ -71,7 +70,7 @@ function build() {
   const userReadRepo: UserReadRepoMock = { find: jest.fn().mockResolvedValue([]) };
   const mailer: MailerMock = { send: jest.fn().mockResolvedValue(undefined), sendTemplate: jest.fn().mockResolvedValue(undefined) };
   const events: EventsMock = { sendMessage: jest.fn().mockResolvedValue(undefined), emit: jest.fn().mockReturnValue(true) };
-  const sse: SseMock = { emit: jest.fn(), subscribe: jest.fn(), unsubscribe: jest.fn() };
+  const hub = new FakeFanoutHub();
 
   const svc = new NotificationService(
     writeRepo as unknown as Repository<Notification>,
@@ -79,11 +78,11 @@ function build() {
     roleMembershipReadRepo as unknown as Repository<RoleMembership>,
     userReadRepo as unknown as Repository<User>,
     events as unknown as KFEventEmitterV2,
-    sse as unknown as NotificationSseService,
+    hub.bus(),
     mailer,
   );
 
-  return { svc, writeRepo, roleMembershipReadRepo, roleMembershipQb, userReadRepo, mailer, events };
+  return { svc, writeRepo, roleMembershipReadRepo, roleMembershipQb, userReadRepo, mailer, events, hub };
 }
 
 describe('NotificationService.emitBillingEvent', () => {

@@ -4,8 +4,13 @@
  *
  * Flow under test:
  *   bus.emit → EventEmitter2 (wildcard) → PlatformEventLogListener.onAnyEvent
- *   → PlatformEventLogService.record → PlatformEventLogStream.push
+ *   → PlatformEventLogService.record → RedisFanoutBus.publish
+ *   → (Redis pub/sub, back to this same pod) → PlatformEventLogStream.deliverLocal
  *   → SSE onLog callback → HTTP response chunk
+ *
+ * Since the ADR 2026-08-02 (P5) conversion this covers a real Redis round trip:
+ * the producer no longer pushes into the local stream directly, so a broken
+ * pub/sub path shows up here as a missing chunk.
  *
  * Notes:
  *  - PlatformAdminGuard does a DB lookup for a platform-level RoleMembership
@@ -129,8 +134,8 @@ describe('Platform event-log SSE (e2e)', () => {
     bus.emit('flow.created', { flow: { organizationId: 'sse-e2e-org' } });
 
     // Poll until the SSE stream contains the expected content or 3s passes.
-    // The listener is { async: true } so the DB write + stream.push happen
-    // off the current tick; polling avoids a fixed sleep.
+    // The listener is { async: true } so the DB write + the publish/subscribe
+    // round trip happen off the current tick; polling avoids a fixed sleep.
     const CHUNK_MAX_POLLS = 60;
     for (let i = 0; i < CHUNK_MAX_POLLS; i++) {
       const blob = chunks.join('');

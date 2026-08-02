@@ -8,7 +8,8 @@ import { PermissionENUM, RoleMembership, User } from '@kineticflux/shared-dto';
 import { In, IsNull, Repository } from 'typeorm';
 import { KFEventEmitterV2 } from '../../shared/events/kfEventEmitterV2.service.js';
 import { MailService } from '../../mail/mail.service.js';
-import { NotificationSseService } from './notificationSse.service.js';
+import { RedisFanoutBus } from '../../shared/eventing/redisFanoutBus.service.js';
+import { notificationFanoutChannel } from '../../shared/eventing/fanout.constants.js';
 
 export interface CreateNotificationInput {
   organizationId: string;
@@ -126,7 +127,7 @@ export class NotificationService {
     @InjectRepository(RoleMembership, 'read') private readonly roleMembershipReadRepo: Repository<RoleMembership>,
     @InjectRepository(User, 'read') private readonly userReadRepo: Repository<User>,
     private readonly events: KFEventEmitterV2,
-    private readonly sse: NotificationSseService,
+    private readonly bus: RedisFanoutBus,
     private readonly mailer: MailService,
   ) {}
 
@@ -150,8 +151,16 @@ export class NotificationService {
       type: row.type,
     });
 
-    // Live bell update — no-op if the recipient has no open SSE stream.
-    this.sse.emit(row.userId, { type: 'notification.created', notification: toNotificationDTO(row) });
+    // Live bell update, published cluster-wide: this pod is almost never the
+    // one holding the recipient's `EventSource` (the only producer today is the
+    // token-svc billing bridge, which lands on an arbitrary pod). Whichever pod
+    // holds that stream is subscribed to `kf:notify:<userId>` and fans the frame
+    // into its local Subject; a pod with no stream for this user simply isn't
+    // subscribed. Best-effort by contract — `publish` never throws, so a Redis
+    // blip cannot fail a create whose row is already committed, and the web
+    // client's `refetchInterval` on the unread count is the correctness
+    // backstop. (ADR 2026-08-02, P1.)
+    await this.bus.publish(notificationFanoutChannel(row.userId), { type: 'notification.created', notification: toNotificationDTO(row) });
 
     return row;
   }
