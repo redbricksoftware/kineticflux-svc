@@ -93,9 +93,12 @@ describe('ComponentAssistService', () => {
     }),
   } as unknown as AssistConfigService;
 
-  // XC-dos-limits-F1: default budget gate mock that passes (assertCanProceed resolves).
+  // XC-dos-limits-F1: default budget gate mock that passes (both gates resolve).
+  // `assertCreditsAvailable` is consulted for EVERY source, `assertCanProceed`
+  // only for non-user sources — see the gate-coverage block below.
   const passingBudget = {
     assertCanProceed: jest.fn().mockResolvedValue(undefined),
+    assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
   } as unknown as BudgetGate;
 
   // Every popover request meters its token spend on token-svc. Shared instance,
@@ -457,7 +460,7 @@ describe('ComponentAssistService', () => {
         source: 'org',
       }),
     } as unknown as AssistConfigService;
-    const budgetMock = { assertCanProceed: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
+    const budgetMock = { assertCanProceed: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
     const stream = new AssistStreamService();
     const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, orgFundedConfig, budgetMock, recorder);
     const anth = {
@@ -489,7 +492,7 @@ describe('ComponentAssistService', () => {
         source: 'platform',
       }),
     } as unknown as AssistConfigService;
-    const budgetMock2 = { assertCanProceed: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
+    const budgetMock2 = { assertCanProceed: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
     const stream = new AssistStreamService();
     const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, platformFundedConfig, budgetMock2, recorder);
     const anth = {
@@ -521,7 +524,7 @@ describe('ComponentAssistService', () => {
         source: 'user',
       }),
     } as unknown as AssistConfigService;
-    const budgetMock3 = { assertCanProceed: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
+    const budgetMock3 = { assertCanProceed: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
     const stream = new AssistStreamService();
     const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, userFundedConfig, budgetMock3, recorder);
     const anth = {
@@ -538,7 +541,9 @@ describe('ComponentAssistService', () => {
     };
     svc.setProviderForTest(new AnthropicProvider(anth as never));
     await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
-    // User-funded: budget gate must NOT be consulted (T4 policy).
+    // User-funded: the CENTS gate must NOT be consulted (unchanged policy — a
+    // user's own key never spends against the org's USD cap). The CREDIT gate
+    // still is; that arm is asserted in the credit block below.
     // eslint-disable-next-line @typescript-eslint/unbound-method
     const assertCanProceedUser = budgetMock3.assertCanProceed as jest.Mock;
     expect(assertCanProceedUser).not.toHaveBeenCalled();
@@ -558,6 +563,7 @@ describe('ComponentAssistService', () => {
           message: 'Budget cap reached',
         }),
       ),
+      assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
     } as unknown as BudgetGate;
     const stream = new AssistStreamService();
     const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, blockedBudget, recorder);
@@ -566,6 +572,90 @@ describe('ComponentAssistService', () => {
     await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink())).rejects.toBeInstanceOf(BudgetExceededException);
     // LLM stream must never be invoked when the org is over budget.
     expect(anth.messages.stream).not.toHaveBeenCalled();
+  });
+
+  // ── BYO credit-check posture (bryced ruling 2026-08-02) ───────────────────
+  //
+  // The popover burns real provider tokens whoever's key pays for them, so the
+  // CREDIT gate is consulted for every source — a credit-less org must not be
+  // able to drive assistant activity simply by supplying its own key. It is a
+  // read-only check, never a hold: holds exist to be settled against a charge,
+  // and this path takes none. Reference posture:
+  // DiagnosisEligibilityService.reserveCreditsFor.
+
+  /** Config resolving to `source`, and a budget gate whose credit arm behaves as given. */
+  function creditGateSetup(source: 'user' | 'org' | 'platform', creditArm: jest.Mock) {
+    const config = {
+      resolveForOrg: jest.fn().mockResolvedValue({ status: 'OK', provider: 'ANTHROPIC', modelId: 'claude-opus-4-7', apiKey: 'sk-test', source }),
+    } as unknown as AssistConfigService;
+    const budget = { assertCanProceed: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: creditArm } as unknown as BudgetGate;
+    const anth = {
+      messages: {
+        stream: jest.fn().mockReturnValue(
+          asyncIter([{ type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-1', name: 'propose_config_update', input: { patch: { url: 'x' }, rationale: 'r' } } }]),
+        ),
+      },
+    };
+    const svc = new ComponentAssistService(new AssistStreamService(), flows, componentsEnabled, ai, config, budget, recorder);
+    svc.setProviderForTest(new AnthropicProvider(anth as never));
+    return { svc, anth };
+  }
+
+  it.each(['user', 'org', 'platform'] as const)('checks credits for source:%s — every funding arm is credit-gated', async (source) => {
+    const assertCreditsAvailable = jest.fn().mockResolvedValue(undefined);
+    const { svc } = creditGateSetup(source, assertCreditsAvailable);
+    await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
+    expect(assertCreditsAvailable).toHaveBeenCalledWith('org-1');
+  });
+
+  it.each(['user', 'org'] as const)('source:%s (BYO) with exhausted credits is REFUSED before any provider call', async (source) => {
+    const { BudgetExceededException } = await import('../../budget/exceptions/budgetExceeded.exception.js');
+    const { TokenBudgetBlockerENUM } = await import('@kineticflux/shared-dto/enums/tokenBudgetBlocker.enum');
+    const assertCreditsAvailable = jest.fn().mockRejectedValue(
+      new BudgetExceededException({
+        code: 'BUDGET_EXCEEDED',
+        blockedBy: TokenBudgetBlockerENUM.CREDITS,
+        remaining: { day: null, week: null, month: null, year: '0' },
+        cap: { day: null, week: null, month: null, year: '0' },
+        currency: 'CREDITS',
+        message: 'Out of credits',
+      }),
+    );
+    const { svc, anth } = creditGateSetup(source, assertCreditsAvailable);
+
+    await expect(svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink())).rejects.toBeInstanceOf(BudgetExceededException);
+    expect(anth.messages.stream).not.toHaveBeenCalled();
+    expect(recordAssistUsage).not.toHaveBeenCalled();
+  });
+
+  // The check must stay READ-ONLY on every arm: a popover request settles no
+  // hold, so taking one would strand it until its TTL and double-count the
+  // spend. Asserting "credits were checked" alone would not catch a reserve
+  // creeping in here.
+  it.each(['user', 'org', 'platform'] as const)('source:%s takes NO reservation — the credit gate is read-only here', async (source) => {
+    const assertCreditsAvailable = jest.fn().mockResolvedValue(undefined);
+    const config = {
+      resolveForOrg: jest.fn().mockResolvedValue({ status: 'OK', provider: 'ANTHROPIC', modelId: 'claude-opus-4-7', apiKey: 'sk-test', source }),
+    } as unknown as AssistConfigService;
+    const reserve = jest.fn();
+    const reserveCreditsForPlatformCost = jest.fn();
+    const budget = { assertCanProceed: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable, reserve, reserveCreditsForPlatformCost } as unknown as BudgetGate;
+    const svc = new ComponentAssistService(new AssistStreamService(), flows, componentsEnabled, ai, config, budget, recorder);
+    svc.setProviderForTest(
+      new AnthropicProvider({
+        messages: {
+          stream: jest.fn().mockReturnValue(
+            asyncIter([{ type: 'content_block_start', content_block: { type: 'tool_use', id: 'tu-1', name: 'propose_config_update', input: { patch: { url: 'x' }, rationale: 'r' } } }]),
+          ),
+        },
+      } as never),
+    );
+
+    await svc.stream$('org-1', 'flow-1', 'v-1', 'set the url', fakeSink());
+
+    expect(assertCreditsAvailable).toHaveBeenCalledTimes(1);
+    expect(reserve).not.toHaveBeenCalled();
+    expect(reserveCreditsForPlatformCost).not.toHaveBeenCalled();
   });
 
   // ── usage metering (site D) ───────────────────────────────────────────────
@@ -726,6 +816,7 @@ describe('ComponentAssistService', () => {
           message: 'Budget cap reached',
         }),
       ),
+      assertCreditsAvailable: jest.fn().mockResolvedValue(undefined),
     } as unknown as BudgetGate;
     const stream = new AssistStreamService();
     const svc = new ComponentAssistService(stream, flows, componentsEnabled, ai, okConfig, blocked, recorder);

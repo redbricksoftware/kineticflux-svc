@@ -849,16 +849,20 @@ export class AssistService {
     let totalInputTokens = 0;
     let totalOutputTokens = 0;
 
-    // Only a PLATFORM-funded turn spends money the org has to be gated on. On
-    // the two BYO sources ('org' and 'user') the org's own API key paid the
-    // provider directly, token-svc waives credits for the recorded event, and
-    // there is no platform spend to reserve against — so holding budget or
-    // credits for one would refuse work the org is already paying for
-    // out-of-band. Same rule the auto-diagnosis path applies
-    // (`diagnosisEligibility.reserveCreditsFor`).
+    // Which funding arm this turn takes. The policy, standardized across every
+    // Assist-adjacent LLM path (bryced ruling 2026-08-02):
     //
-    // This replaces a `source === 'user'` test that treated org-BYO as
-    // platform-funded and took a cents hold for it.
+    //   platform-funded → HOLDS (cents + credits), reserved before the turn.
+    //   BYO ('org'/'user') → read-only credit CHECK, never a hold.
+    //
+    // A BYO turn is paid straight to the provider by the org's own API key and
+    // token-svc waives credits for the recorded event, so there is no charge to
+    // reserve against and a hold would only refuse work the org is already
+    // paying for out-of-band. It is still credit-GATED, because a credit-less
+    // org must not be able to drive assistant activity just by supplying a key.
+    //
+    // `DiagnosisEligibilityService.reserveCreditsFor` is the reference
+    // implementation of this posture — keep the two in step.
     const platformFunded = resolved.source === 'platform';
     const holds: TurnSpendHolds = { budgetReservationId: null, creditReservationId: null, creditHold: null };
 
@@ -890,8 +894,8 @@ export class AssistService {
       // same per-turn estimate — `reserveCreditsForPlatformCost` converts it at
       // the peg using token-svc's own formula — and both are settled by being
       // named on the usage POST when the turn completes.
-      if (platformFunded) {
-        try {
+      try {
+        if (platformFunded) {
           const estimatedCostCents = this.estimateTurnCostCents(resolved.modelId);
           const reservation = await this.budgetGate.reserve(orgId, estimatedCostCents);
           holds.budgetReservationId = reservation.reservationId;
@@ -917,31 +921,41 @@ export class AssistService {
             // along with the hold. A genuine over-allotment still throws.
             await this.budgetGate.assertCreditsAvailable(orgId);
           }
-        } catch (e) {
-          if (e instanceof BudgetExceededException) {
-            // Graceful in-stream budget block (preserves the prior SSE UX): emit the
-            // error, persist an error block + finalize so the placeholder assistant
-            // message isn't left empty/orphaned. (F7)
-            const errBody = e.getResponse() as { blockedBy?: string; message?: string };
-            // F2 review: the raw blockedBy enum reads poorly for BILLING
-            // ("BILLING cap reached — assistant paused."). Prefer the richer
-            // human message BudgetGate already built (e.g. "Subscription
-            // inactive — billing period ended"), falling back to the old
-            // enum-based template only if the exception body carries no message.
-            const budgetMsg = errBody.message ? `${errBody.message} — assistant paused.` : `${errBody.blockedBy ?? 'Budget'} cap reached — assistant paused.`;
-            this.stream.emitError(sink, assistantMsg.id, 'BUDGET_EXCEEDED', budgetMsg);
-            blocks.push({ kind: 'error', code: 'BUDGET_EXCEEDED', message: budgetMsg });
-            // Token counters are all still at their zero seed here (the turn
-            // never reached the provider, and compaction has not run), so there
-            // is nothing to meter — the enclosing finally releases whichever hold
-            // was already taken. Note the credits half can refuse AFTER the cents
-            // half succeeded; that is precisely why this return runs through the
-            // finally.
-            await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
-            return;
-          }
-          throw e;
+        } else {
+          // BYO: read-only credit check, no holds. `credit/check` evaluates the
+          // same billing + allotment conditions the reserve does and refuses
+          // with the same CREDITS/BILLING blockers, so a credit-less or
+          // billing-blocked org is refused here exactly as it would be on the
+          // platform arm — it just leaves nothing held, because there is nothing
+          // to settle. Deliberately fails OPEN on a token-svc outage (see
+          // BudgetGate.assertCreditsAvailable): a degraded meter must not take
+          // the assistant down for orgs paying their own provider bill.
+          await this.budgetGate.assertCreditsAvailable(orgId);
         }
+      } catch (e) {
+        if (e instanceof BudgetExceededException) {
+          // Graceful in-stream budget block (preserves the prior SSE UX): emit the
+          // error, persist an error block + finalize so the placeholder assistant
+          // message isn't left empty/orphaned. (F7)
+          const errBody = e.getResponse() as { blockedBy?: string; message?: string };
+          // F2 review: the raw blockedBy enum reads poorly for BILLING
+          // ("BILLING cap reached — assistant paused."). Prefer the richer
+          // human message BudgetGate already built (e.g. "Subscription
+          // inactive — billing period ended"), falling back to the old
+          // enum-based template only if the exception body carries no message.
+          const budgetMsg = errBody.message ? `${errBody.message} — assistant paused.` : `${errBody.blockedBy ?? 'Budget'} cap reached — assistant paused.`;
+          this.stream.emitError(sink, assistantMsg.id, 'BUDGET_EXCEEDED', budgetMsg);
+          blocks.push({ kind: 'error', code: 'BUDGET_EXCEEDED', message: budgetMsg });
+          // Token counters are all still at their zero seed here (the turn
+          // never reached the provider, and compaction has not run), so there
+          // is nothing to meter — the enclosing finally releases whichever hold
+          // was already taken. Note the credits half can refuse AFTER the cents
+          // half succeeded; that is precisely why this return runs through the
+          // finally. On the BYO arm nothing was held, so the release is a no-op.
+          await this.finalizeAssistantMessage(assistantMsg.id, orgId, blocks, totalInputTokens, totalOutputTokens, totalCacheCreationTokens, totalCacheReadTokens, resolved.modelId, resolved.source, sink);
+          return;
+        }
+        throw e;
       }
 
       // T3: auto-compaction — roll older turns into a rolling summary when the

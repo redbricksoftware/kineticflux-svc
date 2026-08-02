@@ -182,11 +182,26 @@ export class ComponentAssistService {
     // status, matching the panel surface).
     const resolved = await this.resolveOrThrow(orgId);
 
-    // SECURITY (XC-dos-limits-F1): apply the same per-org budget gate as the
-    // panel Assist path. User-funded (BYO-key) turns bypass the cap because the
-    // org is paying the provider directly — same policy as assist.service.ts T4.
-    // Platform/org-funded turns must not bypass the org budget cap via the
-    // popover (defeating the cost-control guarantee for non-AI flows).
+    // SECURITY (XC-dos-limits-F1): apply the same per-org gating as the panel
+    // Assist path, so the popover cannot be used to bypass a cap the panel
+    // enforces.
+    //
+    // CREDITS — checked for EVERY source (bryced ruling 2026-08-02). A popover
+    // request burns real provider tokens whoever's key pays for them, and a
+    // credit-less org must not be able to drive assistant activity simply by
+    // supplying its own key. Read-only, never a hold: holds are for
+    // platform-funded spend that gets settled against a charge, and this path
+    // takes none. Fails OPEN on a token-svc outage by design (see
+    // BudgetGate.assertCreditsAvailable). Reference posture:
+    // `DiagnosisEligibilityService.reserveCreditsFor`.
+    await this.budgetGate.assertCreditsAvailable(orgId);
+
+    // CENTS — unchanged: skipped only for a user-supplied key, whose spend never
+    // reaches the org's USD cap. NOTE this arm is deliberately NARROWER than the
+    // panel's BYO test (`source === 'platform'`): org-level BYO is cents-gated
+    // here but not there. The comment this replaces claimed the two were the
+    // same policy; they are not, and the cents dimension is being retired, so
+    // the divergence is left alone rather than papered over.
     if (resolved.source !== 'user') {
       await this.budgetGate.assertCanProceed(orgId);
     }

@@ -888,7 +888,7 @@ describe('AssistService — sendUserMessage', () => {
       return Promise.resolve({ affected: idx >= 0 ? 1 : 0 });
     };
 
-    const failOpenBudgetGate = { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
+    const failOpenBudgetGate = { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
     assistUndoMock = fakeAssistUndoService();
     assistCompactionMock = fakeAssistCompaction();
     svc = new AssistService(
@@ -1092,7 +1092,7 @@ describe('AssistService — sendUserMessage', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
       fakeUserService(AUTHORIZED_ASSIST_PERMS), // authorized assist user (see AUTHORIZED_ASSIST_PERMS) — request_user_input requires FLOW_EDIT
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
@@ -1167,7 +1167,7 @@ describe('AssistService — sendUserMessage', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
       fakeUserService(AUTHORIZED_ASSIST_PERMS),
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
@@ -1255,7 +1255,7 @@ describe('AssistService — sendUserMessage', () => {
         {} as unknown as ConnectorInstanceServiceP,
         defaultOkUserResolver,
         {} as unknown as ConnectorRegistryServiceP,
-        { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+        { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
         fakeUserService(AUTHORIZED_ASSIST_PERMS),
         null as unknown as RunsEnqueueService,
         null as unknown as RunsQueryService,
@@ -1414,7 +1414,7 @@ describe('AssistService — sendUserMessage', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
       fakeUserService(AUTHORIZED_ASSIST_PERMS),
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
@@ -1482,7 +1482,7 @@ describe('AssistService — sendUserMessage', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
       fakeUserService(AUTHORIZED_ASSIST_PERMS),
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
@@ -1998,7 +1998,7 @@ describe('AssistService — sendUserMessage', () => {
     // with two override points. Creates its own fail-open BudgetGate (the
     // beforeEach one is a const local, not in scope here).
     function makeSvc(over: { perms?: UserPermissionEntryDTO[]; runInspector?: RunInspectorService } = {}): AssistServiceType {
-      const budgetGate = { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
+      const budgetGate = { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
       const s = new AssistService(
         repos.conv as unknown as Repository<AssistConversation>,
         repos.conv as unknown as Repository<AssistConversation>,
@@ -2332,7 +2332,7 @@ describe('AssistService — outputSchema dispatch validation', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
       fakeUserService(AUTHORIZED_ASSIST_PERMS), // SVC-SEC-154: fakes above now declare requiredPermissions; actor must hold them
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
@@ -2459,7 +2459,7 @@ describe('AssistService — tool-result redaction (P0.1 Phase 2)', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
       fakeUserService(AUTHORIZED_ASSIST_PERMS), // SVC-SEC-154: fakes above now declare requiredPermissions; actor must hold them
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
@@ -2612,7 +2612,7 @@ describe('AssistService — get_credential_schema redaction exemption (Round-4 T
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
       fakeUserService(AUTHORIZED_ASSIST_PERMS), // SVC-SEC-154: fakes above now declare requiredPermissions; actor must hold them
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
@@ -2695,7 +2695,7 @@ describe('AssistService — get_credential_schema redaction exemption (Round-4 T
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
       fakeUserService(AUTHORIZED_ASSIST_PERMS), // SVC-SEC-154: fakes above now declare requiredPermissions; actor must hold them
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
@@ -2806,7 +2806,7 @@ describe('AssistService — config resolver gates', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
       fakeUserService(),
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
@@ -3181,21 +3181,27 @@ describe('AssistService — sendUserMessage budget gate', () => {
     expect(release).toHaveBeenCalledWith('org-1', 'r-throw');
   });
 
-  // T4 — a BYO turn takes NO holds at all. `source` says which key paid the
-  // provider, and the two BYO values ('user' and 'org') are identical in that
-  // respect: the org's own key was charged directly, so there is no platform
-  // spend to gate and token-svc waives credits for it. Holding budget or credits
-  // against a turn that will never be charged only refuses work the org is
-  // already paying for out-of-band.
+  // T4 — a BYO turn takes NO holds, but IS credit-CHECKED. `source` says which
+  // key paid the provider, and the two BYO values ('user' and 'org') are
+  // identical in that respect: the org's own key was charged directly and
+  // token-svc waives credits for the event, so there is no charge to reserve
+  // against and a hold would only refuse work the org is already paying for
+  // out-of-band.
+  //
+  // The read-only check still runs (bryced ruling 2026-08-02), because a
+  // credit-less or billing-blocked org must not be able to drive assistant
+  // activity just by supplying a key. Holds vs check is the whole distinction —
+  // hence both halves are asserted here.
   it.each([
     ['user', 'sk-usr-test'],
     ['org', 'sk-org-test'],
-  ] as const)('(T4) source:%s (BYO) takes ZERO holds — no cents reserve, no credit reserve', async (source, apiKey) => {
+  ] as const)('(T4) source:%s (BYO) takes ZERO holds but IS credit-checked read-only', async (source, apiKey) => {
     const reserve = jest.fn().mockResolvedValue({ reservationId: 'r-should-not-happen', warningTriggered: false });
     const release = jest.fn().mockResolvedValue(undefined);
     const reserveCreditsForPlatformCost = jest.fn().mockResolvedValue({ reservationId: 'cr-should-not-happen', refusedBy: null });
     const releaseCredits = jest.fn().mockResolvedValue(undefined);
-    const budgetGate = { reserve, release, reserveCreditsForPlatformCost, releaseCredits };
+    const assertCreditsAvailable = jest.fn().mockResolvedValue(undefined);
+    const budgetGate = { reserve, release, reserveCreditsForPlatformCost, releaseCredits, assertCreditsAvailable };
     const svc = buildSvc(budgetGate, { resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey, baseUrl: null, source }) });
     anthropicMock.messages.stream.mockReturnValueOnce(trivialStream());
     const sink = fakeSink();
@@ -3203,11 +3209,45 @@ describe('AssistService — sendUserMessage budget gate', () => {
     await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'byo funded hi' }, sink);
 
     expect(sink.events.at(-1)?.type).toBe('done');
+    expect(assertCreditsAvailable).toHaveBeenCalledWith('org-1');
     expect(reserve).not.toHaveBeenCalled();
     expect(reserveCreditsForPlatformCost).not.toHaveBeenCalled();
     // The finally still releases — with nulls, so both are no-ops.
     expect(release).toHaveBeenCalledWith('org-1', null);
     expect(releaseCredits).toHaveBeenCalledWith('org-1', null);
+  });
+
+  // The point of checking credits on a BYO turn: a credit-less org is actually
+  // REFUSED. Asserting only that the check was called would pass even if its
+  // refusal were swallowed, so this pins the user-visible outcome — the same
+  // in-stream BUDGET_EXCEEDED block a platform turn gets, and no provider call.
+  it.each([
+    ['user', 'sk-usr-test'],
+    ['org', 'sk-org-test'],
+  ] as const)('(T4-credits) source:%s (BYO) with exhausted credits is REFUSED — block emitted, provider never called', async (source, apiKey) => {
+    const assertCreditsAvailable = jest.fn().mockRejectedValue(
+      new BudgetExceededException({
+        code: 'BUDGET_EXCEEDED',
+        blockedBy: TokenBudgetBlockerENUM.CREDITS,
+        remaining: { day: null, week: null, month: null, year: '0' },
+        cap: { day: null, week: null, month: null, year: '0' },
+        currency: 'CREDITS',
+        message: 'Out of credits',
+      }),
+    );
+    const reserve = jest.fn();
+    const budgetGate = { reserve, assertCreditsAvailable };
+    const svc = buildSvc(budgetGate, { resolver: fakeUserResolver({ status: 'OK', provider: AssistProviderENUM.ANTHROPIC, modelId: 'claude-opus-4-7', apiKey, baseUrl: null, source }) });
+    const sink = fakeSink();
+
+    await svc.sendUserMessage('org-1', 'flow-1', 'user-1', { text: 'byo no credits' }, sink);
+
+    expect(sink.events.find((e) => e.type === 'error' && (e as { code?: string }).code === 'BUDGET_EXCEEDED')).toBeDefined();
+    expect(anthropicMock.messages.stream).not.toHaveBeenCalled();
+    // Refused, not held: the cents dimension is untouched on this arm.
+    expect(reserve).not.toHaveBeenCalled();
+    const assistantMsg = repos.messages.find((m) => (m.role as AssistMessageRoleENUM) === AssistMessageRoleENUM.ASSISTANT);
+    expect(assistantMsg?.blocks).toEqual([{ kind: 'error', code: 'BUDGET_EXCEEDED', message: 'Out of credits — assistant paused.' }]);
   });
 
   // Negative control for the pair above: the SAME construction with a
@@ -3761,7 +3801,7 @@ describe('AssistService — per-turn permission cache (Task 5)', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
       userSvc,
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
@@ -3865,7 +3905,7 @@ describe('AssistService — per-tool RBAC gate (Task 6)', () => {
         {} as unknown as ConnectorInstanceServiceP,
         defaultOkUserResolver,
         {} as unknown as ConnectorRegistryServiceP,
-        { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+        { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
         fakeUserService(perms),
         null as unknown as RunsEnqueueService,
         null as unknown as RunsQueryService,
@@ -4095,7 +4135,7 @@ describe('AssistService — consequence confirmation gate (U4)', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
       fakeUserService([{ organizationId: 'org-1', permissions: [PermissionENUM.FLOW_EXECUTE] }]),
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
@@ -4447,7 +4487,7 @@ describe('AssistService — autonomy backstop gate (B1)', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
       fakeUserService([{ organizationId: 'org-b1', permissions: [PermissionENUM.FLOW_EXECUTE] }]),
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
@@ -4610,7 +4650,7 @@ describe('AssistService — B1 auto-apply bypass (Task 5)', () => {
       {} as unknown as ConnectorInstanceServiceP,
       defaultOkUserResolver,
       {} as unknown as ConnectorRegistryServiceP,
-      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
+      { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate,
       fakeUserService([{ organizationId: 'org-bypass', permissions: [PermissionENUM.FLOW_EDIT, PermissionENUM.FLOW_READ, PermissionENUM.FLOW_EXECUTE] }]),
       null as unknown as RunsEnqueueService,
       null as unknown as RunsQueryService,
@@ -4905,7 +4945,7 @@ describe('AssistService — org surface (O4)', () => {
       if (idx >= 0) repos.messages.splice(idx, 1);
       return Promise.resolve({ affected: idx >= 0 ? 1 : 0 });
     };
-    const failOpenBudgetGate = { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
+    const failOpenBudgetGate = { reserve: jest.fn().mockResolvedValue({ reservationId: null, warningTriggered: false }), release: jest.fn().mockResolvedValue(undefined), assertCreditsAvailable: jest.fn().mockResolvedValue(undefined) } as unknown as BudgetGate;
     const svc = new AssistService(
       repos.conv as unknown as Repository<AssistConversation>,
       repos.conv as unknown as Repository<AssistConversation>,
