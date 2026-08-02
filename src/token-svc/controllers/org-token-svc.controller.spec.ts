@@ -263,6 +263,67 @@ describe('OrgTokenSvcController', () => {
       await expect(controller.getTopFlows(ORG, 'bad', '2026-06-01', undefined)).rejects.toBeInstanceOf(BadRequestException);
       expect(clientMock.adminGet).not.toHaveBeenCalled();
     });
+
+    it('hands token-svc’s credit fields to enrichment untouched', async () => {
+      const upstreamItem = { key: 'run1', totalCostCents: '0', eventCount: '0', llmCreditsMicro: '0', flowComputeCreditsMicro: '5000000', totalCreditsMicro: '5000000', flowComputeEventCount: '1' };
+      clientMock.adminGet.mockResolvedValueOnce({ items: [upstreamItem], from: '2026-05-01', to: '2026-06-01', limit: 20, sources: ['LLM', 'FLOW_COMPUTE'] });
+      enrichmentMock.enrich.mockResolvedValueOnce({ items: [], from: '2026-05-01', to: '2026-06-01', limit: 5 });
+      await controller.getTopFlows(ORG, '2026-05-01', '2026-06-01', undefined);
+      expect(enrichmentMock.enrich).toHaveBeenCalledWith(ORG, expect.objectContaining({ items: [upstreamItem], sources: ['LLM', 'FLOW_COMPUTE'] }), 5);
+    });
+  });
+
+  /**
+   * FLUX-UX-2: these two routes are pure passthroughs — svc must not reshape,
+   * whitelist or drop token-svc's credit/source fields on their way to the
+   * browser. Nest's global ClassSerializerInterceptor leaves plain objects
+   * alone, so the risk is a hand-written mapper appearing here later; these
+   * assert the full body survives byte-for-byte.
+   */
+  describe('credit-denominated aggregation passthrough (FLUX-UX-2)', () => {
+    const creditedDay = {
+      date: '2026-05-20',
+      totalCostCents: '0',
+      eventCount: '0',
+      totalCreditsMicro: '2000000',
+      llmCreditsMicro: '0',
+      flowComputeCreditsMicro: '2000000',
+      flowComputeEventCount: '1',
+    };
+
+    it('usage/rollups returns token-svc’s credit split and sources unchanged', async () => {
+      const upstream = { items: [creditedDay], from: '2026-05-01', to: '2026-06-01', sources: ['LLM', 'FLOW_COMPUTE'] };
+      clientMock.adminGet.mockResolvedValueOnce(upstream);
+      const r = await controller.getRollups(ORG, '2026-05-01', '2026-06-01');
+      expect(r).toEqual(upstream);
+    });
+
+    it('usage/breakdown returns token-svc’s per-item credit split and sources unchanged', async () => {
+      const upstream = {
+        items: [{ key: 'run1', label: null, totalCostCents: '0', eventCount: '0', totalCreditsMicro: '3000000', llmCreditsMicro: '0', flowComputeCreditsMicro: '3000000', flowComputeEventCount: '1' }],
+        from: '2026-05-01',
+        to: '2026-06-01',
+        by: UsageBreakdownDimensionENUM.FLOW_RUN_ID,
+        sources: ['LLM', 'FLOW_COMPUTE'],
+      };
+      clientMock.adminGet.mockResolvedValueOnce(upstream);
+      const r = await controller.getBreakdown(ORG, '2026-05-01', '2026-06-01', UsageBreakdownDimensionENUM.FLOW_RUN_ID);
+      expect(r).toEqual(upstream);
+    });
+
+    it('usage/breakdown preserves an LLM-only sources declaration on VENDOR — a caller must be able to tell it apart from a zero', async () => {
+      const upstream = {
+        items: [{ key: 'anthropic', label: null, totalCostCents: '300', eventCount: '2', totalCreditsMicro: '5000000', llmCreditsMicro: '5000000', flowComputeCreditsMicro: '0', flowComputeEventCount: '0' }],
+        from: '2026-05-01',
+        to: '2026-06-01',
+        by: UsageBreakdownDimensionENUM.VENDOR,
+        sources: ['LLM'],
+      };
+      clientMock.adminGet.mockResolvedValueOnce(upstream);
+      const r = await controller.getBreakdown(ORG, '2026-05-01', '2026-06-01', UsageBreakdownDimensionENUM.VENDOR);
+      expect(r.sources).toEqual(['LLM']);
+      expect(r.items[0].flowComputeCreditsMicro).toBe('0');
+    });
   });
 
   // ─── GET usage (SEV-L: ISO-date validation) ─────────────────────────────────
