@@ -85,6 +85,34 @@ describe('PlatformFlowRestoreController', () => {
     expect(result.standardFields?.deletedDate).toBeNull();
   });
 
+  // SVC-TEST-021: buildQb stubs where/andWhere as pass-throughs, so every prior
+  // assertion in this file checks only the WRITE side (restore/update called
+  // with {flowId, organizationId}). The controller code IS correctly
+  // org-scoped on the read side (withDeleted().where('f.flowId = :flowId',
+  // ...).andWhere('f.organizationId = :orgId', ...)) — this was purely a
+  // missing test assertion, so a regression dropping the org predicate on
+  // either read-side lookup (the pre-restore 404/409 check, or the
+  // post-restore refetch) would go unnoticed here. Mirrors
+  // platformDeletedFlows.controller.spec.ts's `where`/`andWhere` pin.
+  it('scopes BOTH read-side lookups (pre-restore check + post-restore refetch) by flowId AND organizationId', async () => {
+    const deletedFlow = buildFlow({ deletedDate: DELETED_AT });
+    const restoredFlow = buildFlow({ deletedDate: null, deletedByUserId: null });
+
+    const preRestoreQb = buildQb(deletedFlow);
+    const postRestoreQb = buildQb(restoredFlow);
+    flowReadRepo.createQueryBuilder.mockReturnValueOnce(preRestoreQb).mockReturnValueOnce(postRestoreQb);
+
+    flowWriteRepo.restore.mockResolvedValue({ affected: 1 });
+    flowWriteRepo.update.mockResolvedValue({ affected: 1 });
+
+    await ctrl.restore(ORG, FLOW_ID, fakeReq);
+
+    for (const qb of [preRestoreQb, postRestoreQb]) {
+      expect(qb.where).toHaveBeenCalledWith('f.flowId = :flowId', { flowId: FLOW_ID });
+      expect(qb.andWhere).toHaveBeenCalledWith('f.organizationId = :orgId', { orgId: ORG });
+    }
+  });
+
   it('throws 404 when the flow does not exist', async () => {
     flowReadQb = buildQb(null);
     flowReadRepo.createQueryBuilder.mockReturnValue(flowReadQb);
