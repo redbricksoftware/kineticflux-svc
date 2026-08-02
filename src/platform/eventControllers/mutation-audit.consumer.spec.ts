@@ -125,21 +125,31 @@ describe('MutationAuditConsumer', () => {
   });
 
   describe('flow_secret_binding.created', () => {
-    it('captures secretRefId + nodeId + fieldPath in metadata', async () => {
+    it('captures secretRefId + nodeId + fieldPath + flowVersionId in metadata', async () => {
       const { consumer, auditWrite } = build();
-      await consumer.onFlowSecretBindingCreated({ organizationId: ORG_A, flowId: FLOW_ID, secretRefId: SECRET_ID, nodeId: 'n1', fieldPath: 'a.b' });
+      await consumer.onFlowSecretBindingCreated({ organizationId: ORG_A, flowId: FLOW_ID, secretRefId: SECRET_ID, nodeId: 'n1', fieldPath: 'a.b', flowVersionId: 'v-1' });
       const row = saved(auditWrite);
       expect(row.action).toBe('flow_secret_binding.created');
-      expect(row.metadata).toMatchObject({ secretRefId: SECRET_ID, nodeId: 'n1', fieldPath: 'a.b' });
+      // DTO-ARCH-002: bindings are version-scoped, so the audit row must record
+      // WHICH version's binding set changed — a draft-only change and a
+      // published-version change are materially different events.
+      expect(row.metadata).toMatchObject({ secretRefId: SECRET_ID, nodeId: 'n1', fieldPath: 'a.b', flowVersionId: 'v-1' });
+    });
+
+    it('records flowVersionId as null when the payload omits it', async () => {
+      const { consumer, auditWrite } = build();
+      await consumer.onFlowSecretBindingCreated({ organizationId: ORG_A, flowId: FLOW_ID, secretRefId: SECRET_ID, nodeId: 'n1', fieldPath: 'a.b' });
+      expect(saved(auditWrite).metadata).toMatchObject({ flowVersionId: null });
     });
   });
 
   describe('flow_secret_binding.deleted', () => {
-    it('maps correctly', async () => {
+    it('maps correctly and carries the version the binding left', async () => {
       const { consumer, auditWrite } = build();
-      await consumer.onFlowSecretBindingDeleted({ organizationId: ORG_A, flowId: FLOW_ID, secretRefId: SECRET_ID, nodeId: 'n1', fieldPath: 'a.b' });
+      await consumer.onFlowSecretBindingDeleted({ organizationId: ORG_A, flowId: FLOW_ID, secretRefId: SECRET_ID, nodeId: 'n1', fieldPath: 'a.b', flowVersionId: 'v-2' });
       const row = saved(auditWrite);
       expect(row.action).toBe('flow_secret_binding.deleted');
+      expect(row.metadata).toMatchObject({ secretRefId: SECRET_ID, nodeId: 'n1', fieldPath: 'a.b', flowVersionId: 'v-2' });
     });
   });
 

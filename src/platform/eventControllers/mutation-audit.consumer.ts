@@ -307,7 +307,10 @@ export class MutationAuditConsumer {
       targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'flow',
       targetResourceId: asStringOrNull(p['flowId']),
-      metadata: { secretRefId: p['secretRefId'] ?? null, nodeId: p['nodeId'] ?? null, fieldPath: p['fieldPath'] ?? null },
+      // flowVersionId (DTO-ARCH-002): bindings are version-scoped, so the audit
+      // row must say WHICH version's binding set changed — a draft-only change
+      // and a published-version change are materially different events.
+      metadata: { secretRefId: p['secretRefId'] ?? null, nodeId: p['nodeId'] ?? null, fieldPath: p['fieldPath'] ?? null, flowVersionId: p['flowVersionId'] ?? null },
     });
   }
 
@@ -321,7 +324,10 @@ export class MutationAuditConsumer {
       targetOrgId: asStringOrNull(p['organizationId']),
       targetResourceType: 'flow',
       targetResourceId: asStringOrNull(p['flowId']),
-      metadata: { secretRefId: p['secretRefId'] ?? null, nodeId: p['nodeId'] ?? null, fieldPath: p['fieldPath'] ?? null },
+      // flowVersionId (DTO-ARCH-002): bindings are version-scoped, so the audit
+      // row must say WHICH version's binding set changed — a draft-only change
+      // and a published-version change are materially different events.
+      metadata: { secretRefId: p['secretRefId'] ?? null, nodeId: p['nodeId'] ?? null, fieldPath: p['fieldPath'] ?? null, flowVersionId: p['flowVersionId'] ?? null },
     });
   }
 

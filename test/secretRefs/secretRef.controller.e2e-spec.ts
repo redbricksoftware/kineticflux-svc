@@ -4,7 +4,7 @@ import { Test } from '@nestjs/testing';
 import { prodValidationPipe } from '../helpers/validationPipe.js';
 import { DataSource } from 'typeorm';
 import request from 'supertest';
-import { Flow, FlowSecretBinding, PermissionENUM, SecretAccessActionENUM, SecretAccessLog, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
+import { Flow, FlowSecretBinding, FlowVersion, PermissionENUM, SecretAccessActionENUM, SecretAccessLog, SecretKindENUM, SecretRef } from '@kineticflux/shared-dto';
 import { AppModule } from '../../src/app.module.js';
 import { VaultClient, type AccessContext } from '../../src/secretRefs/services/vault.client.js';
 import { SecretAccessLogService } from '../../src/secretRefs/services/secretAccessLog.service.js';
@@ -268,9 +268,19 @@ describe('SecretRef CRUD (e2e)', () => {
       name: 'has-binding',
       data: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
     });
+    // DTO-ARCH-002: bindings are version-scoped, so the row needs a real
+    // FlowVersion to point at (FK + NOT NULL).
+    const flowVersion = await ds.getRepository(FlowVersion).save({
+      organizationId: org.org.organizationId,
+      flowId: flow.flowId,
+      versionNumber: 1,
+      data: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+      createdByUserId: userEdit.user.userId,
+    });
     await ds.getRepository(FlowSecretBinding).save({
       organizationId: org.org.organizationId,
       flowId: flow.flowId,
+      flowVersionId: flowVersion.flowVersionId,
       nodeId: 'n1',
       secretRefId: refUsed.secretRefId,
       fieldPath: 'data.apiKey',

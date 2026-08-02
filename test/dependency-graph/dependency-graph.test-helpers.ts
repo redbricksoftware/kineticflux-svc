@@ -228,13 +228,15 @@ export async function seedFlowWithSecretRefVertex(ds: DataSource): Promise<Secre
   // Update both pointers so the flow is published on v2.
   await flowRepo.update({ flowId: flow.flowId }, { publishedVersionId: v2.flowVersionId, draftVersionId: v2.flowVersionId });
 
-  // 3. Insert the FlowSecretBinding row directly.  The FlowSecretRefExtractor
-  //    reads bindings by (flowId, organizationId) — no manifest lookup needed.
+  // 3. Insert the FlowSecretBinding row directly. DTO-ARCH-002: bindings are
+  //    version-scoped, so the row must name the version whose graph it came from
+  //    — here v2, which is BOTH the published and the draft version.
   const bindingRepo = ds.getRepository(FlowSecretBinding);
   await bindingRepo.save(
     bindingRepo.create({
       organizationId: org.organizationId,
       flowId: flow.flowId,
+      flowVersionId: v2.flowVersionId,
       nodeId: vertexId,
       secretRefId: secretRef.secretRefId,
       fieldPath: 'data.apiToken',
@@ -315,9 +317,10 @@ export async function seedNeverPublishedFlowWithSecretDraft(ds: DataSource): Pro
   // secret-bearing version.
   await flowRepo.update({ flowId: flow.flowId }, { publishedVersionId: null, draftVersionId: draft.flowVersionId });
 
-  // Draft-derived binding row, as FlowService.rebuildBindings would create it.
+  // Draft-derived binding row, as FlowService.rebuildBindings would create it —
+  // stamped with the DRAFT version it was derived from (DTO-ARCH-002).
   const bindingRepo = ds.getRepository(FlowSecretBinding);
-  await bindingRepo.save(bindingRepo.create({ organizationId: org.organizationId, flowId: flow.flowId, nodeId: vertexId, secretRefId: secretRef.secretRefId, fieldPath: 'data.apiToken' }));
+  await bindingRepo.save(bindingRepo.create({ organizationId: org.organizationId, flowId: flow.flowId, flowVersionId: draft.flowVersionId, nodeId: vertexId, secretRefId: secretRef.secretRefId, fieldPath: 'data.apiToken' }));
 
   return { seeded, secretRef, vertexId };
 }
@@ -370,8 +373,15 @@ export async function seedPublishedFlowWithSecretInTwoFields(ds: DataSource): Pr
  * Simulates a draft edit that REMOVES secret S from the flow while it stays
  * PUBLISHED with S (the SVC-BUG-289 trigger): mints a new draft version whose
  * graph no longer references S, repoints draftVersionId at it (publishedVersionId
- * unchanged), and deletes the draft-derived FlowSecretBinding row — exactly what
- * FlowService.update → rebuildBindings does on a draft-only save.
+ * unchanged), and deletes EVERY FlowSecretBinding row for S.
+ *
+ * DTO-ARCH-002 note — this is now deliberately HARSHER than what the service
+ * does: since bindings became version-scoped, rebuildBindings RETAINS the
+ * published version's row on a draft-only save, so the binding-count gate alone
+ * would already block the delete. Wiping the rows anyway keeps this fixture
+ * testing what it was written to test: that the 409 comes from the PUBLISHED-graph
+ * dependency edge INDEPENDENTLY of the binding table (and that a legacy row set
+ * left behind by the pre-fix service still can't cause the data loss).
  */
 export async function divergeDraftRemovingSecret(ds: DataSource, fixture: SecretRefFixture): Promise<void> {
   const { seeded } = fixture;
@@ -405,6 +415,7 @@ export async function divergeDraftRemovingSecret(ds: DataSource, fixture: Secret
   );
   // Repoint ONLY the draft; the published version still references S.
   await flowRepo.update({ flowId: flow.flowId }, { draftVersionId: draft.flowVersionId });
-  // rebuildBindings(draft) drops S's binding row.
+  // Harsher-than-production wipe (see the doc-block): drop EVERY version's row
+  // for S so the extractor gate is exercised on its own.
   await ds.getRepository(FlowSecretBinding).delete({ organizationId: org.organizationId, flowId: flow.flowId, secretRefId: fixture.secretRef.secretRefId });
 }

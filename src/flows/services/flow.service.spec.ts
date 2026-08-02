@@ -1555,6 +1555,60 @@ describe('FlowService.collectReadiness', () => {
 
 const SECRET_REF_ID = '11111111-1111-1111-1111-111111111111';
 const NODE_ID = 'node-secret-1';
+/** The version id the mocked FlowVersionService.createNewVersion returns. */
+const NEW_VERSION_ID = 'new-version-id';
+
+let bindingSeq = 0;
+/** A persisted FlowSecretBinding row (DTO-ARCH-002 — rows are version-scoped). */
+function buildBinding(overrides: Partial<FlowSecretBinding> = {}): FlowSecretBinding {
+  return {
+    flowSecretBindingId: `binding-${++bindingSeq}`,
+    organizationId: ORG,
+    flowId: FLOW_ID,
+    flowVersionId: DRAFT_VERSION_ID,
+    nodeId: NODE_ID,
+    secretRefId: SECRET_REF_ID,
+    fieldPath: `data.${FAKE_SECRET_INPUT_NAME}`,
+    ...overrides,
+  } as FlowSecretBinding;
+}
+
+/** A one-node graph wiring FAKE_SECRET_INPUT_NAME to `secretRefId`. */
+function secretGraph(nodeId = NODE_ID, secretRefId = SECRET_REF_ID): FlowGraph {
+  return {
+    nodes: [
+      {
+        id: nodeId,
+        type: 'component',
+        position: { x: 0, y: 0 },
+        data: { componentId: FAKE_COMPONENT_ID, [FAKE_SECRET_INPUT_NAME]: secretRefId },
+      },
+    ] as FlowGraph['nodes'],
+    edges: [],
+    viewport: { x: 0, y: 0, zoom: 1 },
+  };
+}
+
+/** The FlowSecretBinding ids passed to every em.delete(FlowSecretBinding, …) call. */
+function deletedBindingIds(em: MockEntityManager): string[] {
+  const ids: string[] = [];
+  for (const call of em.delete.mock.calls) {
+    if (call[0] !== FlowSecretBinding) continue;
+    const where = call[1] as { flowSecretBindingId?: { _value?: string[] } };
+    ids.push(...(where.flowSecretBindingId?._value ?? []));
+  }
+  return ids;
+}
+
+/** The rows passed to every em.insert(FlowSecretBinding, …) call. */
+function insertedBindingRows(em: MockEntityManager): Array<{ flowVersionId: string; nodeId: string; secretRefId: string; fieldPath: string }> {
+  const rows: Array<{ flowVersionId: string; nodeId: string; secretRefId: string; fieldPath: string }> = [];
+  for (const call of em.insert.mock.calls) {
+    if (call[0] !== FlowSecretBinding) continue;
+    rows.push(...(call[1] as Array<{ flowVersionId: string; nodeId: string; secretRefId: string; fieldPath: string }>));
+  }
+  return rows;
+}
 
 describe('FlowService.rebuildBindings event emission', () => {
   it('emits flow_secret_binding.created for each newly added binding', async () => {
@@ -1594,6 +1648,9 @@ describe('FlowService.rebuildBindings event emission', () => {
       expect.objectContaining({
         organizationId: ORG,
         flowId: FLOW_ID,
+        // DTO-ARCH-002: the row (and the event) names the version it belongs to —
+        // here the NEW draft version update() just minted.
+        flowVersionId: NEW_VERSION_ID,
         nodeId: NODE_ID,
         secretRefId: SECRET_REF_ID,
         fieldPath: `data.${FAKE_SECRET_INPUT_NAME}`,
@@ -1605,12 +1662,9 @@ describe('FlowService.rebuildBindings event emission', () => {
     const flow = buildFlow();
     const { sut, em, events } = build(flow);
 
-    // Pre-existing binding that will NOT appear in the new (empty) graph.
-    const existingBinding = {
-      nodeId: NODE_ID,
-      secretRefId: SECRET_REF_ID,
-      fieldPath: `data.${FAKE_SECRET_INPUT_NAME}`,
-    } as FlowSecretBinding;
+    // Pre-existing binding that will NOT appear in the new (empty) graph. It is
+    // the OLD draft version's row, so the new draft supersedes it outright.
+    const existingBinding = buildBinding({ flowVersionId: DRAFT_VERSION_ID });
     em.find.mockResolvedValue([existingBinding]);
 
     // Empty graph — no SECRET nodes, so the existing binding becomes deleted.
@@ -1628,74 +1682,49 @@ describe('FlowService.rebuildBindings event emission', () => {
     );
   });
 
-  it('emits no binding events when the binding set is unchanged', async () => {
+  it('emits no binding events when the binding CONTENT is unchanged, even though the rows move to the new draft version', async () => {
     const flow = buildFlow();
     const { sut, em, events } = build(flow);
 
-    // Pre-existing binding identical to what the graph will produce.
-    const existingBinding = {
-      nodeId: NODE_ID,
-      secretRefId: SECRET_REF_ID,
-      fieldPath: `data.${FAKE_SECRET_INPUT_NAME}`,
-    } as FlowSecretBinding;
+    // Pre-existing binding identical (in content) to what the graph produces,
+    // carried by the version this save supersedes.
+    const existingBinding = buildBinding({ flowVersionId: DRAFT_VERSION_ID });
     em.find.mockImplementation((cls: unknown) => {
       if (cls === SecretRef) return Promise.resolve([{ secretRefId: SECRET_REF_ID }]);
       return Promise.resolve([existingBinding]);
     });
 
-    const graph: FlowGraph = {
-      nodes: [
-        {
-          id: NODE_ID,
-          type: 'component',
-          position: { x: 0, y: 0 },
-          data: {
-            componentId: FAKE_COMPONENT_ID,
-            [FAKE_SECRET_INPUT_NAME]: SECRET_REF_ID,
-          },
-        },
-      ] as FlowGraph['nodes'],
-      edges: [],
-      viewport: { x: 0, y: 0, zoom: 1 },
-    };
+    await sut.update(ORG, FLOW_ID, { data: secretGraph() }, ACTOR);
 
-    await sut.update(ORG, FLOW_ID, { data: graph }, ACTOR);
-
+    // Events are FLOW-level (version-blind): the same secret is still bound at the
+    // same node/field, so a save that only mints a new version must stay silent —
+    // otherwise every save would emit a full delete+create storm to the audit trail.
     expect(events.emit).not.toHaveBeenCalledWith('flow_secret_binding.created', expect.anything());
     expect(events.emit).not.toHaveBeenCalledWith('flow_secret_binding.deleted', expect.anything());
+
+    // The ROWS still move: the superseded version's row is GC'd and the new draft
+    // version gets its own. That is the version-scoping, and it is not optional.
+    expect(deletedBindingIds(em)).toEqual([existingBinding.flowSecretBindingId]);
+    expect(insertedBindingRows(em)).toEqual([expect.objectContaining({ flowVersionId: NEW_VERSION_ID, secretRefId: SECRET_REF_ID })]);
   });
 
-  it('short-circuits the FlowSecretBinding delete+insert when the binding set is unchanged', async () => {
-    const flow = buildFlow();
+  it('short-circuits the FlowSecretBinding delete+insert when the SAME version is rebuilt with an unchanged set (revert)', async () => {
+    // update() always mints a new version, so the no-op short-circuit is only
+    // reachable when a version is rebuilt in place — revert() to the version that
+    // is already both pointers, with rows that already match its graph.
+    const flow = buildFlow({ publishedVersionId: DRAFT_VERSION_ID, draftVersionId: DRAFT_VERSION_ID });
     const { sut, em } = build(flow);
-
-    const existingBinding = {
-      nodeId: NODE_ID,
-      secretRefId: SECRET_REF_ID,
-      fieldPath: `data.${FAKE_SECRET_INPUT_NAME}`,
-    } as FlowSecretBinding;
+    const graph = secretGraph();
+    em.findOne.mockImplementation((cls: unknown) => {
+      if (cls === FlowVersion) return Promise.resolve(buildVersion({ flowVersionId: DRAFT_VERSION_ID, data: graph }));
+      return Promise.resolve(flow);
+    });
     em.find.mockImplementation((cls: unknown) => {
       if (cls === SecretRef) return Promise.resolve([{ secretRefId: SECRET_REF_ID }]);
-      return Promise.resolve([existingBinding]);
+      return Promise.resolve([buildBinding({ flowVersionId: DRAFT_VERSION_ID })]);
     });
 
-    const graph: FlowGraph = {
-      nodes: [
-        {
-          id: NODE_ID,
-          type: 'component',
-          position: { x: 0, y: 0 },
-          data: {
-            componentId: FAKE_COMPONENT_ID,
-            [FAKE_SECRET_INPUT_NAME]: SECRET_REF_ID,
-          },
-        },
-      ] as FlowGraph['nodes'],
-      edges: [],
-      viewport: { x: 0, y: 0, zoom: 1 },
-    };
-
-    await sut.update(ORG, FLOW_ID, { data: graph }, ACTOR);
+    await sut.revert(ORG, FLOW_ID, DRAFT_VERSION_ID, ACTOR);
 
     // No FlowSecretBinding write churn when nothing changed.
     const bindingDeletes = em.delete.mock.calls.filter((c) => c[0] === FlowSecretBinding);
@@ -1767,6 +1796,105 @@ describe('FlowService.rebuildBindings event emission', () => {
     expect(where.organizationId).toBe(ORG);
     expect(where.isActive).toBe(true);
     expect(where.secretRefId).toEqual(In([SECRET_REF_ID]));
+  });
+});
+
+// ─── Version-scoped bindings (DTO-ARCH-002 / SVC-BUG-289 schema root) ────────
+
+describe('FlowService — version-scoped FlowSecretBindings', () => {
+  const PUBLISHED_NODE_ID = 'node-published-1';
+  const OTHER_SECRET_REF_ID = '22222222-2222-2222-2222-222222222222';
+
+  it('a draft edit that drops the secret does NOT delete the PUBLISHED version binding (the delete-protection row)', async () => {
+    const flow = buildFlow({ publishedVersionId: PUB_VERSION_ID, draftVersionId: DRAFT_VERSION_ID });
+    const { sut, em, events } = build(flow);
+
+    const publishedRow = buildBinding({ flowVersionId: PUB_VERSION_ID });
+    const draftRow = buildBinding({ flowVersionId: DRAFT_VERSION_ID });
+    em.find.mockImplementation((cls: unknown) => {
+      if (cls === SecretRef) return Promise.resolve([{ secretRefId: SECRET_REF_ID }]);
+      return Promise.resolve([publishedRow, draftRow]);
+    });
+
+    // The FLOW_EDIT user removes the secret-bearing node from the DRAFT and saves
+    // WITHOUT publishing — the exact sequence behind SVC-BUG-289.
+    await sut.update(ORG, FLOW_ID, { data: EMPTY_GRAPH }, ACTOR);
+
+    const deleted = deletedBindingIds(em);
+    expect(deleted).toContain(draftRow.flowSecretBindingId);
+    expect(deleted).not.toContain(publishedRow.flowSecretBindingId);
+
+    // bindingCount stays > 0 for this secret, so SecretRefService.softDelete keeps
+    // refusing to hard-delete it (and the RESTRICT FK still bites). No flow-level
+    // "unbound" event either — the published version still binds it.
+    expect(events.emit).not.toHaveBeenCalledWith('flow_secret_binding.deleted', expect.anything());
+  });
+
+  it('garbage-collects rows for a version that is neither published nor draft, and reports the content that left', async () => {
+    const flow = buildFlow({ publishedVersionId: PUB_VERSION_ID, draftVersionId: DRAFT_VERSION_ID });
+    const { sut, em, events } = build(flow);
+
+    const publishedRow = buildBinding({ flowVersionId: PUB_VERSION_ID });
+    // A superseded version's leftovers, binding a DIFFERENT secret so its content
+    // genuinely leaves the flow when the row goes.
+    const orphanRow = buildBinding({ flowVersionId: 'superseded-version-id', nodeId: 'node-gone', secretRefId: OTHER_SECRET_REF_ID });
+    em.find.mockImplementation((cls: unknown) => {
+      if (cls === SecretRef) return Promise.resolve([{ secretRefId: SECRET_REF_ID }]);
+      return Promise.resolve([publishedRow, orphanRow]);
+    });
+
+    await sut.update(ORG, FLOW_ID, { data: EMPTY_GRAPH }, ACTOR);
+
+    expect(deletedBindingIds(em)).toContain(orphanRow.flowSecretBindingId);
+    expect(deletedBindingIds(em)).not.toContain(publishedRow.flowSecretBindingId);
+    expect(events.emit).toHaveBeenCalledWith('flow_secret_binding.deleted', expect.objectContaining({ flowVersionId: 'superseded-version-id', nodeId: 'node-gone', secretRefId: OTHER_SECRET_REF_ID }));
+  });
+
+  it('backfills the published version bindings from its stored graph when it has none (1780520000000 self-heal)', async () => {
+    const flow = buildFlow({ publishedVersionId: PUB_VERSION_ID, draftVersionId: DRAFT_VERSION_ID });
+    const { sut, em, events } = build(flow);
+
+    // Only the draft version has rows — the state the migration leaves behind for
+    // a flow whose published and draft versions had diverged.
+    em.find.mockImplementation((cls: unknown) => {
+      if (cls === SecretRef) return Promise.resolve([{ secretRefId: SECRET_REF_ID }]);
+      return Promise.resolve([buildBinding({ flowVersionId: DRAFT_VERSION_ID })]);
+    });
+    em.findOne.mockImplementation((cls: unknown, opts?: FindOneArg) => {
+      if (cls === FlowVersion && opts?.where?.['flowVersionId'] === PUB_VERSION_ID) {
+        return Promise.resolve(buildVersion({ flowVersionId: PUB_VERSION_ID, data: secretGraph(PUBLISHED_NODE_ID) }));
+      }
+      if (cls === FlowVersion) return Promise.resolve(buildVersion());
+      return Promise.resolve(flow);
+    });
+
+    await sut.update(ORG, FLOW_ID, { data: EMPTY_GRAPH }, ACTOR);
+
+    expect(insertedBindingRows(em)).toEqual([expect.objectContaining({ flowVersionId: PUB_VERSION_ID, nodeId: PUBLISHED_NODE_ID, secretRefId: SECRET_REF_ID })]);
+    // The re-materialized row is a real insert, so the audit trail hears about it.
+    expect(events.emit).toHaveBeenCalledWith('flow_secret_binding.created', expect.objectContaining({ flowVersionId: PUB_VERSION_ID, nodeId: PUBLISHED_NODE_ID }));
+  });
+
+  it('publish() prunes the bindings of the version it supersedes (they no longer protect anything live)', async () => {
+    const newDraftVersionId = 'new-draft-version-id';
+    const flow = buildFlow({ publishedVersionId: PUB_VERSION_ID, draftVersionId: newDraftVersionId });
+    const { sut, em, events } = build(flow);
+    em.findOne.mockImplementation((cls: unknown) => {
+      if (cls === FlowVersion) return Promise.resolve(buildVersion({ flowVersionId: newDraftVersionId, versionNumber: 2 }));
+      return Promise.resolve(flow);
+    });
+
+    // The outgoing published version binds a secret the incoming one does not.
+    const outgoingRow = buildBinding({ flowVersionId: PUB_VERSION_ID, nodeId: 'node-outgoing', secretRefId: OTHER_SECRET_REF_ID });
+    const incomingRow = buildBinding({ flowVersionId: newDraftVersionId });
+    em.find.mockResolvedValue([outgoingRow, incomingRow]);
+
+    await sut.publish(ORG, FLOW_ID, ACTOR);
+
+    expect(deletedBindingIds(em)).toEqual([outgoingRow.flowSecretBindingId]);
+    expect(events.emit).toHaveBeenCalledWith('flow_secret_binding.deleted', expect.objectContaining({ flowVersionId: PUB_VERSION_ID, nodeId: 'node-outgoing', secretRefId: OTHER_SECRET_REF_ID }));
+    // The newly-published version keeps its own rows — publish() rebuilds nothing.
+    expect(insertedBindingRows(em)).toHaveLength(0);
   });
 });
 

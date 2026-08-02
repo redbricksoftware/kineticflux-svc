@@ -307,7 +307,9 @@ export class FlowService {
     created.publishedVersionId = publishedVersionId;
     created.draftVersionId = v1.flowVersionId;
 
-    await this.rebuildBindings(em, fields.organizationId, created.flowId, graphData);
+    // v1 is BOTH pointers (create) or the draft alone (duplicate) — either way
+    // it is the only live version, so there is nothing else to retain.
+    await this.rebuildBindings(em, fields.organizationId, created.flowId, graphData, v1.flowVersionId);
 
     return created;
   }
@@ -504,7 +506,11 @@ export class FlowService {
         flow.draftVersionId = newVersion.flowVersionId;
         await em.save(Flow, flow);
 
-        await this.rebuildBindings(em, organizationId, flow.flowId, patch.data);
+        // SVC-BUG-289 (schema root): rebuild ONLY the new draft version's bindings
+        // and RETAIN the published version's. A draft edit that removes a secret
+        // input must not tear down the binding the still-runnable published
+        // version depends on — that row is the secret's delete-protection.
+        await this.rebuildBindings(em, organizationId, flow.flowId, patch.data, newVersion.flowVersionId, [flow.publishedVersionId]);
         triggerSecrets = await this.triggerSync.rebuildForFlow(em, organizationId, flow.flowId, patch.data, resolvedCreatedBy);
 
         // Three-segment event vocabulary (<feature>.<subject>.<action>) —
@@ -584,6 +590,13 @@ export class FlowService {
       const now = new Date();
       await em.update(FlowVersion, { flowVersionId: flow.draftVersionId }, { publishedAt: now });
 
+      // The version just superseded is now neither published nor draft, so its
+      // binding rows must go — otherwise they would keep protecting (RESTRICT-ing
+      // the delete of) secrets that NEITHER live version references any more.
+      // No rebuild is needed: the newly-published version already owns the rows
+      // the save that created it wrote (DTO-ARCH-002 — bindings are version-scoped).
+      await this.pruneBindingsToVersions(em, organizationId, flowId, [flow.draftVersionId]);
+
       // SECURITY (audit 2026-05-21 svc-Vuln-2): org-scope FlowVersion lookup.
       const version = await em.findOne(FlowVersion, {
         where: { flowVersionId: flow.draftVersionId, organizationId },
@@ -635,8 +648,10 @@ export class FlowService {
 
       // Rebuild secret bindings from the now-active (reverted) graph so the
       // dependency-graph sync layer and FlowSecretBinding rows reflect the graph
-      // that is actually live, not the pre-revert draft.
-      await this.rebuildBindings(em, organizationId, flowId, version.data);
+      // that is actually live, not the pre-revert draft. revert() repoints BOTH
+      // pointers at this version, so it is the only version to retain — every
+      // other version's rows (incl. the pre-revert draft's) are GC'd.
+      await this.rebuildBindings(em, organizationId, flowId, version.data, flowVersionId);
 
       // SVC-BUG-003: Trigger rows are keyed by (org, flow, vertexId) and are
       // NOT version-scoped, so they reflect whatever graph was last synced —
@@ -837,22 +852,14 @@ export class FlowService {
     }
   }
 
-  private async rebuildBindings(em: EntityManager, organizationId: string, flowId: string, graph: FlowGraph) {
-    // Capture existing bindings BEFORE the delete so we can compute the diff
-    // and emit per-row created/deleted events for the dependency-graph sync layer.
-    const existing = await em.find(FlowSecretBinding, { where: { organizationId, flowId } });
-
-    // Compute the desired binding set from the graph FIRST (no DB writes yet) so we
-    // can short-circuit when nothing changed.
+  /**
+   * Derive the FlowSecretBinding rows a single FlowVersion's graph implies.
+   * Pure: no DB access, no validation — callers own both.
+   */
+  private deriveBindingRows(graph: FlowGraph, organizationId: string, flowId: string, flowVersionId: string): BindingRow[] {
     const manifestById = new Map<string, ComponentManifestDTO>(ALL_MANIFESTS.map((m) => [m.componentId, m]));
-    const rows: {
-      organizationId: string;
-      flowId: string;
-      nodeId: string;
-      secretRefId: string;
-      fieldPath: string;
-    }[] = [];
-    for (const node of graph.nodes) {
+    const rows: BindingRow[] = [];
+    for (const node of graph.nodes ?? []) {
       if (node.type !== COMPONENT_NODE_TYPE) continue;
       const componentId = (node.data as ComponentNodeData)?.componentId;
       if (typeof componentId !== 'string') continue;
@@ -866,6 +873,7 @@ export class FlowService {
           rows.push({
             organizationId,
             flowId,
+            flowVersionId,
             nodeId: node.id,
             secretRefId: v,
             fieldPath: `data.${input.name}`,
@@ -873,6 +881,45 @@ export class FlowService {
         }
       }
     }
+    return rows;
+  }
+
+  /**
+   * DTO-ARCH-002 / SVC-BUG-289 (schema root) — rebuild the bindings for ONE
+   * FlowVersion while LEAVING the other retained version's rows intact.
+   *
+   * Before version-scoping, this method deleted every row of the flow and
+   * re-inserted from whichever graph it was handed. On the `update()` path that
+   * graph is the DRAFT, so a draft-only edit that dropped a secret input also
+   * dropped the binding the still-PUBLISHED version relied on — and since the
+   * binding row IS the delete-protection (secretRefId FK is ON DELETE RESTRICT
+   * and SecretRefService.softDelete hard-deletes only when bindingCount === 0),
+   * that silently un-protected a secret a running published flow still used.
+   *
+   * @param flowVersionId  the version whose rows are being (re)computed from `graph`
+   * @param retainVersionIds  other versions whose rows MUST survive — in practice
+   *   the flow's publishedVersionId. Rows for any version outside
+   *   {flowVersionId} ∪ retainVersionIds are garbage-collected (superseded
+   *   drafts, the previously-published version after a publish, and rows the
+   *   1780520000000 migration stamped with a version the flow has since moved off).
+   *
+   * Events keep their pre-existing FLOW-level (version-blind) semantics: a
+   * `.created`/`.deleted` fires only when the (nodeId, secretRefId, fieldPath)
+   * triple enters or leaves the flow's whole live binding set. Without that, every
+   * save would emit a full delete+create storm, because `update()` mints a NEW
+   * draft version each time and the identical content would look like N deletions
+   * plus N creations to the audit trail and the dependency-graph sync layer.
+   */
+  private async rebuildBindings(em: EntityManager, organizationId: string, flowId: string, graph: FlowGraph, flowVersionId: string, retainVersionIds: (string | null | undefined)[] = []) {
+    const keep = new Set<string>([flowVersionId, ...retainVersionIds.filter((v): v is string => typeof v === 'string' && v.length > 0)]);
+
+    // Capture existing bindings for ALL versions of this flow BEFORE any write:
+    // they feed the flow-level event diff, the stale-version GC, and the
+    // zero-extra-query probe for the published-version backfill below.
+    const existing = await em.find(FlowSecretBinding, { where: { organizationId, flowId } });
+
+    // Desired set for the target version (no DB writes yet, so we can short-circuit).
+    const rows = this.deriveBindingRows(graph, organizationId, flowId, flowVersionId);
 
     // svc-flows-runs-3: validate every graph-supplied secretRefId belongs to an
     // ACTIVE SecretRef in THIS org before persisting the binding. A FLOW_EDIT user
@@ -884,11 +931,7 @@ export class FlowService {
     // create. Mirrors the active-only scoping of the resolve path.
     if (rows.length > 0) {
       const secretRefIds = [...new Set(rows.map((r) => r.secretRefId))];
-      const validRefs = await em.find(SecretRef, {
-        where: { secretRefId: In(secretRefIds), organizationId, isActive: true },
-        select: { secretRefId: true },
-      });
-      const validIds = new Set(validRefs.map((r) => r.secretRefId));
+      const validIds = await this.filterActiveSecretRefIds(em, organizationId, secretRefIds);
       const invalid = secretRefIds.filter((id) => !validIds.has(id));
       if (invalid.length > 0) {
         throw new UnprocessableEntityException({
@@ -898,51 +941,167 @@ export class FlowService {
       }
     }
 
-    // Diff by (nodeId, secretRefId, fieldPath) triple.
-    const bindingKey = (r: { nodeId: string; secretRefId: string; fieldPath: string }) => `${r.nodeId}::${r.secretRefId}::${r.fieldPath}`;
-    const existingKeys = new Set(existing.map(bindingKey));
-    const newKeys = new Set(rows.map(bindingKey));
+    // Self-heal (see the 1780520000000 migration): a retained version with ZERO
+    // rows is either a flow that predates version-scoped bindings (the migration
+    // could only stamp ONE version per row — SQL cannot re-derive the others
+    // without runner's component manifests) or a flow whose published graph
+    // genuinely has no secrets. Re-derive from its stored graph so the published
+    // version's delete-protection exists again. Costs one findOne per save only
+    // while a retained version has no rows.
+    const versionsWithRows = new Set(existing.map((e) => e.flowVersionId));
+    const backfillVersionIds = [...keep].filter((v) => v !== flowVersionId && !versionsWithRows.has(v));
+    const backfillRows: BindingRow[] = [];
+    for (const versionId of backfillVersionIds) {
+      backfillRows.push(...(await this.deriveBackfillRows(em, organizationId, flowId, versionId)));
+    }
 
-    // No-op short-circuit: when the desired set is identical to what's persisted,
-    // skip the delete+insert churn (and the event emission). This is the common
-    // case for scalar-only patches and re-saves that don't touch any secret input.
-    if (existingKeys.size === newKeys.size && [...newKeys].every((k) => existingKeys.has(k))) {
+    const staleRows = existing.filter((e) => !keep.has(e.flowVersionId));
+    const existingForVersion = existing.filter((e) => e.flowVersionId === flowVersionId);
+
+    const bindingKey = (r: { nodeId: string; secretRefId: string; fieldPath: string }) => `${r.nodeId}::${r.secretRefId}::${r.fieldPath}`;
+    const targetUnchanged = existingForVersion.length === rows.length && rows.every((r) => existingForVersion.some((e) => bindingKey(e) === bindingKey(r)));
+
+    // No-op short-circuit: the target version's rows are already exactly right,
+    // nothing to GC and nothing to backfill. (On the `update()` path this rarely
+    // fires — a new draft version has no rows yet — but it keeps re-saves of the
+    // SAME version, e.g. revert(), free of churn.)
+    if (targetUnchanged && staleRows.length === 0 && backfillRows.length === 0) {
       return;
     }
 
-    await em.delete(FlowSecretBinding, { organizationId, flowId });
-    if (rows.length > 0) {
-      await em.insert(FlowSecretBinding, rows);
+    // Flow-level content sets, for events (see the doc-block).
+    const beforeContent = new Set(existing.map(bindingKey));
+    const survivingRows = existing.filter((e) => keep.has(e.flowVersionId) && e.flowVersionId !== flowVersionId);
+    const afterContent = new Set([...survivingRows, ...rows, ...backfillRows].map(bindingKey));
+
+    const idsToDelete = [...existingForVersion, ...staleRows].map((e) => e.flowSecretBindingId);
+    if (idsToDelete.length > 0) {
+      // org-scoped so the MissingOrgFilter guard sees its tenant predicate.
+      await em.delete(FlowSecretBinding, { organizationId, flowSecretBindingId: In(idsToDelete) });
+    }
+    const inserts = [...rows, ...backfillRows];
+    if (inserts.length > 0) {
+      await em.insert(FlowSecretBinding, inserts);
     }
 
-    // Emit per-row created/deleted events for the dependency-graph sync layer.
-    // Uses emit() (permissive 2-or-3-segment form) because the event name
-    // contains underscores in the first segment, which sendMessage() rejects.
+    // Emit per-row created/deleted events for the dependency-graph sync layer and
+    // the mutation-audit trail. Uses emit() (permissive 2-or-3-segment form)
+    // because the event name contains underscores in the first segment, which
+    // sendMessage() rejects.
+    this.emitBindingDiff(organizationId, flowId, beforeContent, afterContent, [...rows, ...backfillRows], existing, bindingKey);
+  }
 
-    for (const row of rows) {
-      if (!existingKeys.has(bindingKey(row))) {
-        this.events.emit('flow_secret_binding.created', {
-          organizationId,
-          flowId,
-          nodeId: row.nodeId,
-          secretRefId: row.secretRefId,
-          fieldPath: row.fieldPath,
-        });
-      }
+  /**
+   * Drop binding rows for every version outside `keepVersionIds`. Used by
+   * `publish()`, which moves publishedVersionId without touching any graph: the
+   * version it supersedes is no longer published NOR draft, so its rows must not
+   * keep protecting secrets that neither live version references any more.
+   */
+  private async pruneBindingsToVersions(em: EntityManager, organizationId: string, flowId: string, keepVersionIds: (string | null | undefined)[]): Promise<void> {
+    const keep = new Set<string>(keepVersionIds.filter((v): v is string => typeof v === 'string' && v.length > 0));
+    const existing = await em.find(FlowSecretBinding, { where: { organizationId, flowId } });
+    const staleRows = existing.filter((e) => !keep.has(e.flowVersionId));
+    if (staleRows.length === 0) return;
+
+    const bindingKey = (r: { nodeId: string; secretRefId: string; fieldPath: string }) => `${r.nodeId}::${r.secretRefId}::${r.fieldPath}`;
+    const beforeContent = new Set(existing.map(bindingKey));
+    const survivingRows = existing.filter((e) => keep.has(e.flowVersionId));
+    const afterContent = new Set(survivingRows.map(bindingKey));
+
+    await em.delete(FlowSecretBinding, { organizationId, flowSecretBindingId: In(staleRows.map((e) => e.flowSecretBindingId)) });
+    // Pruning only ever removes rows — no created candidates.
+    this.emitBindingDiff(organizationId, flowId, beforeContent, afterContent, [], existing, bindingKey);
+  }
+
+  /** Which of `secretRefIds` are ACTIVE SecretRefs in this org. */
+  private async filterActiveSecretRefIds(em: EntityManager, organizationId: string, secretRefIds: string[]): Promise<Set<string>> {
+    if (secretRefIds.length === 0) return new Set();
+    const validRefs = await em.find(SecretRef, {
+      where: { secretRefId: In(secretRefIds), organizationId, isActive: true },
+      select: { secretRefId: true },
+    });
+    return new Set(validRefs.map((r) => r.secretRefId));
+  }
+
+  /**
+   * Derive the rows for a retained version that currently has none, from its
+   * STORED graph. Unlike the caller-supplied graph these rows are NOT run through
+   * the 422 validation: a published graph referencing a since-deactivated secret
+   * is already-broken state that its own publish gate owns, and failing every
+   * subsequent save on it would be a worse outcome than binding what still
+   * resolves. Unknown/inactive refs are dropped (and logged) instead.
+   */
+  private async deriveBackfillRows(em: EntityManager, organizationId: string, flowId: string, flowVersionId: string): Promise<BindingRow[]> {
+    // SECURITY (audit 2026-05-21 svc-Vuln-2): org-scope every FlowVersion lookup.
+    const version = await em.findOne(FlowVersion, { where: { flowVersionId, organizationId, flowId } });
+    const graph = version?.data;
+    if (!graph?.nodes) return [];
+
+    const rows = this.deriveBindingRows(graph, organizationId, flowId, flowVersionId);
+    if (rows.length === 0) return [];
+
+    const validIds = await this.filterActiveSecretRefIds(em, organizationId, [...new Set(rows.map((r) => r.secretRefId))]);
+    const kept = rows.filter((r) => validIds.has(r.secretRefId));
+    if (kept.length !== rows.length) {
+      this.logger.warn(`Backfilling bindings for flow ${flowId} version ${flowVersionId}: skipped ${rows.length - kept.length} reference(s) to a missing/inactive secret`);
+    }
+    return kept;
+  }
+
+  /**
+   * Emit the flow-level (version-blind) binding diff. `createdCandidates` /
+   * `deletedCandidates` supply the row that carries each content key, so the
+   * event payload can name the version the change landed on.
+   */
+  private emitBindingDiff(
+    organizationId: string,
+    flowId: string,
+    beforeContent: Set<string>,
+    afterContent: Set<string>,
+    createdCandidates: Array<{ flowVersionId: string; nodeId: string; secretRefId: string; fieldPath: string }>,
+    deletedCandidates: Array<{ flowVersionId: string; nodeId: string; secretRefId: string; fieldPath: string }>,
+    bindingKey: (r: { nodeId: string; secretRefId: string; fieldPath: string }) => string,
+  ): void {
+    const emitted = new Set<string>();
+    for (const row of createdCandidates) {
+      const key = bindingKey(row);
+      if (beforeContent.has(key) || emitted.has(key)) continue;
+      emitted.add(key);
+      this.events.emit('flow_secret_binding.created', {
+        organizationId,
+        flowId,
+        flowVersionId: row.flowVersionId,
+        nodeId: row.nodeId,
+        secretRefId: row.secretRefId,
+        fieldPath: row.fieldPath,
+      });
     }
 
-    for (const row of existing) {
-      if (!newKeys.has(bindingKey(row))) {
-        this.events.emit('flow_secret_binding.deleted', {
-          organizationId,
-          flowId,
-          nodeId: row.nodeId,
-          secretRefId: row.secretRefId,
-          fieldPath: row.fieldPath,
-        });
-      }
+    emitted.clear();
+    for (const row of deletedCandidates) {
+      const key = bindingKey(row);
+      if (afterContent.has(key) || emitted.has(key)) continue;
+      emitted.add(key);
+      this.events.emit('flow_secret_binding.deleted', {
+        organizationId,
+        flowId,
+        flowVersionId: row.flowVersionId,
+        nodeId: row.nodeId,
+        secretRefId: row.secretRefId,
+        fieldPath: row.fieldPath,
+      });
     }
   }
+}
+
+/** A row as inserted into `flow_secret_bindings` (see FlowSecretBinding). */
+interface BindingRow {
+  organizationId: string;
+  flowId: string;
+  flowVersionId: string;
+  nodeId: string;
+  secretRefId: string;
+  fieldPath: string;
 }
 
 /** Extract unique componentId strings from a FlowGraph's nodes. */
