@@ -1,5 +1,5 @@
 import { Controller, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common';
-import { ApiAcceptedResponse, ApiBadRequestResponse, ApiBody, ApiForbiddenResponse, ApiGoneResponse, ApiHeader, ApiOperation, ApiParam, ApiPayloadTooLargeResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { ApiAcceptedResponse, ApiBadRequestResponse, ApiBody, ApiConflictResponse, ApiForbiddenResponse, ApiGoneResponse, ApiHeader, ApiOperation, ApiParam, ApiPayloadTooLargeResponse, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { RunStatusENUM } from '@kineticflux/shared-dto';
 import { WebhookRateLimitGuard } from '../guards/webhook-rate-limit.guard.js';
@@ -52,7 +52,7 @@ export class WebhooksController {
       '',
       'The handler reads the raw body bytes (populated by the `express.json verify` callback in `main.ts`), computes the digest, and compares in constant time. Header keys are normalized to lowercase before lookup.',
       '',
-      'Always returns 202 on success — execution is async; the resulting FlowRun is enqueued via BullMQ. Reject paths: 400 (malformed body / missing required headers), 401 (signature mismatch / replay window expired), 404 (no matching trigger row), 410 (trigger disabled), 413 (body exceeds the per-trigger size cap).',
+      'Always returns 202 on success — execution is async; the resulting FlowRun is enqueued via BullMQ. Reject paths: 400 (malformed body / missing required headers), 401 (signature mismatch / replay window expired), 404 (no matching trigger row), 409 (a concurrent delivery of the same body is mid-enqueue — retry), 410 (trigger disabled), 413 (body exceeds the per-trigger size cap).',
       '',
       'Every hit is recorded in `webhook_deliveries` (accept or reject); only `bodyHash` is captured by default — the raw body is not persisted unless the trigger config sets `captureBody: true` (Phase 3 feature flag).',
     ].join('\n'),
@@ -102,6 +102,10 @@ export class WebhooksController {
   @ApiUnauthorizedResponse({ description: 'Signature did not verify, timestamp outside the configured replay window, or no matching Trigger for the URL params (uniform response by design — the delivery log distinguishes the cases for operators).' })
   @ApiForbiddenResponse({ description: 'Reserved for vendor-specific authorization failures.' })
   @ApiGoneResponse({ description: 'Trigger row exists but is disabled (`enabled = false`).' })
+  @ApiConflictResponse({
+    description:
+      'SVC-BUG-251: another delivery of this exact body (same `bodyHash`) holds the dedup claim for this trigger and is still being enqueued, so there is no run id to return yet. Retry — the retry receives the ordinary 202 carrying that run id. Never returned for a completed duplicate, which is answered 202 with the original run.',
+  })
   @ApiPayloadTooLargeResponse({ description: 'Body exceeded the per-trigger `maxBodyBytes` cap.' })
   async handle(
     @Param('flowId', ParseUUIDPipe) flowId: string,
