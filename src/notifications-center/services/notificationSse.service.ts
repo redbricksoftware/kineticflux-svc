@@ -71,8 +71,31 @@ export class NotificationSseService {
     return new Observable<MessageEvent>((subscriber) => {
       const entry = this.acquire(userId);
 
+      // SVC-BUG-110: the heartbeat's takeUntil notifier MUST be a dedicated
+      // per-connection destroy signal, never the user's own data Subject.
+      //
+      // It used to be `takeUntil(entry.subject)` — the very Subject every
+      // notification for this user is pushed onto. `takeUntil` completes on the
+      // notifier's first `next`, so the user's FIRST notification permanently
+      // killed the 30s keepalive on every open EventSource that user had. The
+      // users who lost their keepalive were exactly the active ones, whose idle
+      // connections then got reaped by the proxy/ALB idle timeout, producing
+      // reconnect churn and a gap in which frames were missed.
+      //
+      // It also never did what it looked like it did: a notifier that COMPLETES
+      // without emitting (which is what `release()` does to the subject) leaves
+      // `takeUntil` running forever, so it was not serving as teardown either.
+      // `destroy$` below is both correct and honest — it fires exactly once, in
+      // this connection's teardown.
+      const destroy$ = new Subject<void>();
+      const stop = (): void => {
+        if (destroy$.closed) return;
+        destroy$.next();
+        destroy$.complete();
+      };
+
       const heartbeat$: Observable<MessageEvent> = interval(30000).pipe(
-        takeUntil(entry.subject),
+        takeUntil(destroy$),
         map(() => ({ data: '' })),
       );
       const events$: Observable<MessageEvent> = entry.subject.pipe(map((e) => ({ type: e.type, data: JSON.stringify(e) })));
@@ -81,16 +104,19 @@ export class NotificationSseService {
       const eventsSub = events$.subscribe({
         next: (event) => subscriber.next(event),
         complete: () => {
+          stop();
           heartbeatSub.unsubscribe();
           subscriber.complete();
         },
         error: (err: unknown) => {
+          stop();
           heartbeatSub.unsubscribe();
           subscriber.error(err);
         },
       });
 
       return () => {
+        stop();
         heartbeatSub.unsubscribe();
         eventsSub.unsubscribe();
         this.release(userId);
