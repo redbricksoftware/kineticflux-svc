@@ -103,6 +103,34 @@ describe('AppRoleTokenProvider', () => {
     await p.stop();
   });
 
+  // SVC-PERF-002: the login fetch must carry an AbortSignal so a hung Vault
+  // socket can't pin the cold-cache request path until the OS TCP timeout.
+  it('bounds the login fetch with an AbortSignal (default budget)', async () => {
+    mockLogin('hvs.bounded', 3600);
+    const p = new AppRoleTokenProvider({ baseUrl, roleId, secretIdFile });
+    await p.getToken();
+    const init = fetchSpy.mock.calls[0][1] as RequestInit;
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+    await p.stop();
+  });
+
+  it('honors an explicit fetchTimeoutMs and reports a timeout with an actionable message', async () => {
+    // Reproduce what AbortSignal.timeout rejects with: a DOMException-shaped
+    // object whose `name` is 'TimeoutError' (duck-typed, cross-realm safe).
+    const timeoutErr = Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+    fetchSpy.mockRejectedValueOnce(timeoutErr);
+    const p = new AppRoleTokenProvider({ baseUrl, roleId, secretIdFile, fetchTimeoutMs: 1234 });
+    await expect(p.getToken()).rejects.toThrow(/AppRole login timed out after 1234ms/);
+    await p.stop();
+  });
+
+  it('propagates non-timeout fetch failures unchanged', async () => {
+    fetchSpy.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+    const p = new AppRoleTokenProvider({ baseUrl, roleId, secretIdFile });
+    await expect(p.getToken()).rejects.toThrow(/ECONNREFUSED/);
+    await p.stop();
+  });
+
   it('schedules a background refresh at 50% of lease duration', async () => {
     jest.useFakeTimers();
     try {

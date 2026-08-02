@@ -17,12 +17,27 @@ export function anthropicUsage(u: { input_tokens?: number; output_tokens?: numbe
   };
 }
 
+/**
+ * SVC-BUG-037: OpenAI's `input_tokens_details.cached_tokens` is a SUBSET already
+ * counted inside `input_tokens` — unlike Anthropic, whose `input_tokens` EXCLUDES
+ * both cache-read and cache-creation. The neutral `LlmUsage` counters are defined
+ * as DISJOINT (CostCalculator sums `inputCost + cacheReadCost` additively and
+ * documents `inputTokens` as "excludes cache hits"), so mapping both fields
+ * verbatim billed every cached token twice — over-accounting spend and tripping
+ * budget caps early for OpenAI-backed orgs.
+ *
+ * Subtracting keeps the mapper's output disjoint like Anthropic's. `Math.max(0, …)`
+ * guards a malformed vendor payload where cached > input (never observed, but a
+ * negative token count would corrupt the cost math far more loudly than a zero).
+ */
 export function openaiResponsesUsage(u: { input_tokens?: number; output_tokens?: number; input_tokens_details?: { cached_tokens?: number }; output_tokens_details?: { reasoning_tokens?: number } } | undefined): LlmUsage {
+  const rawInput = u?.input_tokens ?? 0;
+  const cacheRead = u?.input_tokens_details?.cached_tokens ?? 0;
   return {
     ...emptyUsage(),
-    inputTokens: u?.input_tokens ?? 0,
+    inputTokens: Math.max(0, rawInput - cacheRead),
     outputTokens: u?.output_tokens ?? 0,
-    cacheReadTokens: u?.input_tokens_details?.cached_tokens ?? 0,
+    cacheReadTokens: cacheRead,
     reasoningTokens: u?.output_tokens_details?.reasoning_tokens ?? 0,
   };
 }

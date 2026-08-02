@@ -36,7 +36,9 @@ describe('OpenAiProvider.streamTurn', () => {
     const tc = events.find((e): e is Extract<LlmStreamEvent, { type: 'tool-call' }> => e.type === 'tool-call');
     expect(tc).toEqual({ type: 'tool-call', id: 'call_1', name: 'add_node', input: { x: 1 } });
     const u = events.find((e): e is Extract<LlmStreamEvent, { type: 'usage' }> => e.type === 'usage');
-    expect(u?.usage).toEqual({ inputTokens: 4, outputTokens: 2, cacheReadTokens: 1, cacheCreationTokens: 0, reasoningTokens: 3 });
+    // SVC-BUG-037: input_tokens=4 INCLUDES the 1 cached token, so the disjoint
+    // neutral counters carry 3 fresh input + 1 cache-read (not 4 + 1).
+    expect(u?.usage).toEqual({ inputTokens: 3, outputTokens: 2, cacheReadTokens: 1, cacheCreationTokens: 0, reasoningTokens: 3 });
   });
 
   it('throws on a response.failed event so the caller can handle it', async () => {

@@ -25,13 +25,19 @@ const VAULT_FETCH_TIMEOUT_MS = 'VAULT_FETCH_TIMEOUT_MS';
     },
     {
       provide: VAULT_TOKEN_PROVIDER,
-      useFactory: (): VaultTokenProvider => {
+      // SVC-PERF-002 (second half): the AppRole LOGIN fetch gets the same
+      // validated timeout budget as the data-plane VaultClient calls below —
+      // `getToken()` runs `exchange()` inline on a cold cache, so an unbounded
+      // login hang blocks the secret hot path exactly like an unbounded read did.
+      inject: [VAULT_FETCH_TIMEOUT_MS],
+      useFactory: (fetchTimeoutMs: number): VaultTokenProvider => {
         const method = (process.env.VAULT_AUTH_METHOD ?? 'token').toLowerCase();
         if (method === 'approle') {
           return new AppRoleTokenProvider({
             baseUrl: process.env.VAULT_ADDR ?? 'http://127.0.0.1:8200',
             roleId: process.env.VAULT_APPROLE_ROLE_ID ?? '',
             secretIdFile: process.env.VAULT_APPROLE_SECRET_ID_FILE ?? '',
+            fetchTimeoutMs,
           });
         }
         const token = process.env.VAULT_TOKEN ?? '';

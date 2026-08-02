@@ -21,11 +21,21 @@ export class StaticTokenProvider implements VaultTokenProvider {
 }
 
 import { readFile } from 'node:fs/promises';
+// Runtime value import; `vault.client.ts`'s reciprocal import of
+// `VaultTokenProvider` is type-only and therefore erased, so there is no ESM cycle.
+import { DEFAULT_VAULT_FETCH_TIMEOUT_MS } from './vault.client.js';
 
 export interface AppRoleTokenProviderConfig {
   baseUrl: string;
   roleId: string;
   secretIdFile: string;
+  /**
+   * SVC-PERF-002: per-request bound on the AppRole login fetch. Defaults to the
+   * same {@link DEFAULT_VAULT_FETCH_TIMEOUT_MS} every other Vault call uses;
+   * `secretRefs.module.ts` threads the validated `VAULT_FETCH_TIMEOUT_MS` value
+   * through so login and data-plane calls share one operator-set budget.
+   */
+  fetchTimeoutMs?: number;
 }
 
 export class AppRoleTokenProvider implements VaultTokenProvider {
@@ -64,13 +74,40 @@ export class AppRoleTokenProvider implements VaultTokenProvider {
     return Promise.resolve();
   }
 
+  /**
+   * SVC-PERF-002: the AppRole login is a raw `fetch`, and `getToken()` runs it
+   * SYNCHRONOUSLY in the request path whenever the token cache is cold (boot,
+   * after `forceRefresh`, after a failed renew). `VaultClient.vaultFetch` bounds
+   * every other Vault call with `AbortSignal.timeout`; without the same bound
+   * here, a hung/half-open Vault socket during login blocks the awaiting request
+   * until the OS TCP timeout (minutes) — the svc-wide-outage class that was
+   * fixed one layer up, reintroduced underneath it. The background renewer
+   * reuses this method, so an unbounded hang there would also pin the timer's
+   * promise forever.
+   *
+   * The TimeoutError is re-thrown as a plain Error with an actionable message
+   * (rather than the opaque platform `DOMException: The operation was aborted
+   * due to timeout`). Name-checked duck-typing, not `instanceof DOMException`,
+   * for the same cross-realm reason `vaultFetch` documents.
+   */
   private async exchange(): Promise<string> {
     const secretId = (await readFile(this.config.secretIdFile, 'utf-8')).trim();
-    const res = await fetch(`${this.config.baseUrl}/v1/auth/approle/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ role_id: this.config.roleId, secret_id: secretId }),
-    });
+    const timeoutMs = this.config.fetchTimeoutMs ?? DEFAULT_VAULT_FETCH_TIMEOUT_MS;
+    let res: Response;
+    try {
+      res = await fetch(`${this.config.baseUrl}/v1/auth/approle/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role_id: this.config.roleId, secret_id: secretId }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (err) {
+      const errorName = err !== null && typeof err === 'object' && 'name' in err ? err.name : undefined;
+      if (errorName === 'TimeoutError') {
+        throw new Error(`Vault AppRole login timed out after ${timeoutMs}ms`);
+      }
+      throw err;
+    }
     if (!res.ok) {
       // svc-33-F5: truncate the response body before embedding it in the thrown
       // Error so that an unexpected Vault proxy response cannot flood error logs
