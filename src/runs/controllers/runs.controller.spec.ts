@@ -72,6 +72,69 @@ describe('RunsController', () => {
     expect((Reflect.getMetadata(GUARDS_METADATA, proto.rerunFailed) as unknown[] | undefined) ?? []).not.toContain(OrgRunRateLimitGuard);
   });
 
+  // SVC-TEST-020: rerunBulk/rerunFailed are the two highest-blast-radius
+  // endpoints (100- and 500-run fan-out) — the bulkRerun mocks existed but no
+  // test ever invoked either method.
+  it('POST /rerun-bulk delegates to RunsBulkRerunService.rerunBulk with actorUserId from token', async () => {
+    bulkRerun.rerunBulk.mockResolvedValueOnce({ accepted: ['fr-1', 'fr-2'], rejected: [] });
+    const out = await controller.rerunBulk('org-1', { flowRunIds: ['fr-1', 'fr-2'] }, { sub: 'user-1' } as unknown as RequestUser);
+    expect(bulkRerun.rerunBulk).toHaveBeenCalledWith('org-1', ['fr-1', 'fr-2'], 'user-1');
+    expect(out).toEqual({ accepted: ['fr-1', 'fr-2'], rejected: [] });
+  });
+
+  describe('POST /flows/:flowId/rerun-failed — default-window date math', () => {
+    it('defaults the window to [24h-ago, now] when since/until are omitted', async () => {
+      const before = Date.now();
+      bulkRerun.rerunFailed.mockResolvedValueOnce({ accepted: [], rejected: [] });
+
+      await controller.rerunFailed('org-1', 'flow-1', {}, { sub: 'user-1' } as unknown as RequestUser);
+
+      const after = Date.now();
+      expect(bulkRerun.rerunFailed).toHaveBeenCalledTimes(1);
+      const [orgArg, flowArg, sinceArg, untilArg, actorArg] = bulkRerun.rerunFailed.mock.calls[0] as [string, string, Date, Date, string];
+      expect(orgArg).toBe('org-1');
+      expect(flowArg).toBe('flow-1');
+      expect(actorArg).toBe('user-1');
+      expect(sinceArg).toBeInstanceOf(Date);
+      expect(untilArg).toBeInstanceOf(Date);
+      // `until` computed as `new Date()` at request time.
+      expect(untilArg.getTime()).toBeGreaterThanOrEqual(before);
+      expect(untilArg.getTime()).toBeLessThanOrEqual(after);
+      // `since` is exactly 24h before `until` (the documented default window).
+      const diffMs = untilArg.getTime() - sinceArg.getTime();
+      expect(diffMs).toBeGreaterThan(24 * 60 * 60 * 1000 - 1000);
+      expect(diffMs).toBeLessThan(24 * 60 * 60 * 1000 + 1000);
+    });
+
+    it('uses the caller-supplied since/until window when both are provided', async () => {
+      bulkRerun.rerunFailed.mockResolvedValueOnce({ accepted: [], rejected: [] });
+
+      await controller.rerunFailed('org-1', 'flow-1', { since: '2026-01-01T00:00:00.000Z', until: '2026-01-02T00:00:00.000Z' }, { sub: 'user-1' } as unknown as RequestUser);
+
+      expect(bulkRerun.rerunFailed).toHaveBeenCalledWith('org-1', 'flow-1', new Date('2026-01-01T00:00:00.000Z'), new Date('2026-01-02T00:00:00.000Z'), 'user-1');
+    });
+
+    it('mixes an explicit since with a defaulted until', async () => {
+      bulkRerun.rerunFailed.mockResolvedValueOnce({ accepted: [], rejected: [] });
+      const before = Date.now();
+
+      await controller.rerunFailed('org-1', 'flow-1', { since: '2026-01-01T00:00:00.000Z' }, { sub: 'user-1' } as unknown as RequestUser);
+
+      const after = Date.now();
+      const [, , sinceArg, untilArg] = bulkRerun.rerunFailed.mock.calls[0] as [string, string, Date, Date, string];
+      expect(sinceArg).toEqual(new Date('2026-01-01T00:00:00.000Z'));
+      expect(untilArg.getTime()).toBeGreaterThanOrEqual(before);
+      expect(untilArg.getTime()).toBeLessThanOrEqual(after);
+    });
+
+    it('returns the service result verbatim', async () => {
+      const result = { accepted: ['fr-9'], rejected: [{ flowRunId: 'fr-8', reason: 'not terminal' }] };
+      bulkRerun.rerunFailed.mockResolvedValueOnce(result);
+      const out = await controller.rerunFailed('org-1', 'flow-1', {}, { sub: 'user-1' } as unknown as RequestUser);
+      expect(out).toEqual(result);
+    });
+  });
+
   it('POST /:flowRunId/cancel delegates to RunsCancelService', async () => {
     cancel.cancel.mockResolvedValueOnce({ flowRunId: 'fr-1', status: RunStatusENUM.CANCELLED });
     const out = await controller.cancelRun('org-1', 'fr-1');
