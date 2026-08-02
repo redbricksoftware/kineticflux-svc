@@ -122,4 +122,95 @@ describe('CredentialSsrfGuardService', () => {
       expect(kafkaBody.code).toBeUndefined();
     });
   });
+
+  describe('Google service-account credential-type confusion (F3)', () => {
+    const VENDORS = ['bigquery', 'gcs', 'pubsub', 'vertex-ai'] as const;
+
+    const realisticKey = JSON.stringify({
+      type: 'service_account',
+      project_id: 'test-project',
+      client_email: 'svc@test-project.iam.gserviceaccount.com',
+      private_key: '-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----\n',
+      token_uri: 'https://oauth2.googleapis.com/token',
+    });
+
+    it.each(VENDORS)('accepts a real service_account key file (%s)', async (vendor) => {
+      await expect(service.enforceSchemaRegisteredUrlSsrfGuard(vendor, { serviceAccountJson: realisticKey })).resolves.toBeUndefined();
+    });
+
+    // The four GoogleAuth.fromJSON branches that read an attacker-controlled URL
+    // out of the blob. Each must be rejected by the ALLOWLIST, not by enumerating
+    // them — a fifth branch added by Google must fail closed too.
+    const REJECTED_TYPES: Array<[string, Record<string, unknown>]> = [
+      ['external_account', { credential_source: { url: 'http://169.254.169.254/' } }],
+      ['impersonated_service_account', { service_account_impersonation_url: 'http://169.254.169.254/' }],
+      ['external_account_authorized_user', { token_url: 'http://169.254.169.254/' }],
+      ['gdch_service_account', { token_uri: 'http://169.254.169.254/' }],
+      ['some_future_google_type', {}],
+    ];
+
+    it.each(REJECTED_TYPES)('rejects type=%s', async (type, extra) => {
+      const err = await service.enforceSchemaRegisteredUrlSsrfGuard('bigquery', { serviceAccountJson: JSON.stringify({ type, ...extra }) }).catch((e: unknown) => e);
+
+      expect(responseBody(err)).toMatchObject({ code: 'INVALID_GOOGLE_SERVICE_ACCOUNT' });
+    });
+
+    it('rejects a blob with no type field at all', async () => {
+      const err = await service.enforceSchemaRegisteredUrlSsrfGuard('gcs', { serviceAccountJson: JSON.stringify({ project_id: 'p' }) }).catch((e: unknown) => e);
+
+      expect(responseBody(err)).toMatchObject({ code: 'INVALID_GOOGLE_SERVICE_ACCOUNT' });
+    });
+
+    it('rejects a non-object blob', async () => {
+      const err = await service.enforceSchemaRegisteredUrlSsrfGuard('pubsub', { serviceAccountJson: '["not","an","object"]' }).catch((e: unknown) => e);
+
+      expect(responseBody(err)).toMatchObject({ code: 'INVALID_GOOGLE_SERVICE_ACCOUNT' });
+    });
+
+    it('rejects invalid JSON without leaking the blob', async () => {
+      const err = await service.enforceSchemaRegisteredUrlSsrfGuard('vertex-ai', { serviceAccountJson: '{"type":' }).catch((e: unknown) => e);
+
+      const body = responseBody(err);
+      expect(body).toMatchObject({ code: 'INVALID_GOOGLE_SERVICE_ACCOUNT' });
+      expect(JSON.stringify(body)).not.toContain('"type":');
+    });
+
+    it('never echoes the attacker-supplied type verbatim', async () => {
+      const err = await service.enforceSchemaRegisteredUrlSsrfGuard('bigquery', { serviceAccountJson: JSON.stringify({ type: '<script>alert(1)</script>\nX' }) }).catch((e: unknown) => e);
+
+      const serialized = JSON.stringify(responseBody(err));
+      expect(serialized).not.toContain('<script>');
+      expect(serialized).not.toContain('\\n');
+    });
+
+    // THE decisive test: unlike every host check in this switch, the type check is
+    // NOT environment-gated. A non-service_account blob is never legitimate.
+    it('still rejects in a NON-deployed env, unlike the host checks', async () => {
+      isDeployedEnvMock.mockReturnValue(false);
+
+      const err = await service.enforceSchemaRegisteredUrlSsrfGuard('bigquery', { serviceAccountJson: JSON.stringify({ type: 'external_account' }) }).catch((e: unknown) => e);
+
+      expect(responseBody(err)).toMatchObject({ code: 'INVALID_GOOGLE_SERVICE_ACCOUNT' });
+    });
+
+    // The credential-test controller (controllers/credentialTest.controller.ts)
+    // reaches the dispatcher through this delegate, so the Test-connection surface
+    // the F3 CRITICAL was exploitable through is covered by the same check.
+    it('rejects through enforceCredentialFieldsSsrfGuard (credential-test surface)', async () => {
+      const err = await service.enforceCredentialFieldsSsrfGuard('gcs', { serviceAccountJson: JSON.stringify({ type: 'impersonated_service_account' }) }).catch((e: unknown) => e);
+
+      expect(responseBody(err)).toMatchObject({ code: 'INVALID_GOOGLE_SERVICE_ACCOUNT' });
+    });
+
+    it('leaves a missing serviceAccountJson to the schema validator', async () => {
+      await expect(service.enforceSchemaRegisteredUrlSsrfGuard('bigquery', {})).resolves.toBeUndefined();
+    });
+
+    // Negative control: a non-Google vendor carrying the same key name is NOT
+    // parsed by this check — the vendor set gates it, so an unrelated connector
+    // cannot start failing on a field that happens to share the name.
+    it('ignores serviceAccountJson on a vendor outside the Google set', async () => {
+      await expect(service.enforceSchemaRegisteredUrlSsrfGuard('slack', { serviceAccountJson: '{"type":"external_account"}' })).resolves.toBeUndefined();
+    });
+  });
 });

@@ -16,6 +16,33 @@ export const CONNECTOR_HOST_NOT_ALLOWED = 'CONNECTOR_HOST_NOT_ALLOWED';
 const HOST_NOT_ALLOWED_MESSAGE = 'host not allowed (resolves to private/loopback/metadata address)';
 
 /**
+ * Machine-readable discriminator for a Google service-account blob whose `type`
+ * is not `service_account`. Distinct from CONNECTOR_HOST_NOT_ALLOWED because the
+ * fault is the credential SHAPE, not a blocked target — the UI can tell the user
+ * to download the right key file rather than to fix their network.
+ */
+export const INVALID_GOOGLE_SERVICE_ACCOUNT = 'INVALID_GOOGLE_SERVICE_ACCOUNT';
+
+/** The only `type` a GCP-issued service-account key file ever carries. */
+const GOOGLE_SERVICE_ACCOUNT_TYPE = 'service_account';
+
+/** Vendors whose credential schema carries a raw `serviceAccountJson` blob. */
+const GOOGLE_SERVICE_ACCOUNT_VENDORS = new Set(['bigquery', 'gcs', 'pubsub', 'vertex-ai']);
+
+/**
+ * Describe an untrusted `type` for an error message without echoing it: capped
+ * at 40 chars and stripped to [A-Za-z0-9_-] so a crafted value cannot inject
+ * markup or newlines into logs and error bodies. Byte-compatible with runner's
+ * `describeType` (src/shared/googleServiceAccount.ts).
+ */
+function describeType(value: unknown): string {
+  if (value === undefined || value === null) return 'no "type" field';
+  if (typeof value !== 'string') return `a ${typeof value}`;
+  const safe = value.slice(0, 40).replace(/[^A-Za-z0-9_-]/g, '');
+  return safe.length > 0 ? `"${safe}"` : 'an unrecognized value';
+}
+
+/**
  * Extract the bare host from a `host:port` authority token (or a bracketed IPv6
  * literal like `[::1]:27017`). Returns null for an empty token. The bracketed
  * form is preserved for IPv6 so `https://${host}` stays a valid URL downstream.
@@ -204,11 +231,95 @@ export class CredentialSsrfGuardService {
   }
 
   /**
+   * Defence-in-depth mirror of runner's `assertGoogleServiceAccountJson`
+   * (runner/src/shared/googleServiceAccount.ts, F3 CRITICAL).
+   *
+   * `GoogleAuth.fromJSON()` dispatches on `type`, and FOUR of its branches read
+   * an attacker-controlled URL straight out of the blob (`external_account` →
+   * credential_source.url / token_url; `impersonated_service_account` →
+   * service_account_impersonation_url, whose SUFFIX only is regex-checked;
+   * `external_account_authorized_user` → token_url; `gdch_service_account` →
+   * token_uri) and then send a credential-bearing request to it. None of those
+   * SDK paths route through `connectorFetch`, so no per-hop IP pin applies. This
+   * is an ALLOWLIST, not a denylist of those four, so a fifth branch added by a
+   * future SDK version fails closed as well.
+   *
+   * Deliberately NOT gated on `isDeployedEnv()`, unlike every host check in this
+   * service. The dev carve-out exists because a localhost TARGET is legitimate
+   * in local dev; a non-service_account credential TYPE is not legitimate in any
+   * environment — it is either an attack or a user error, and the right answer is
+   * the same everywhere. Do not "harmonise" this with the gated checks.
+   *
+   * Reads exactly ONE key (`serviceAccountJson`), preserving the one-key-per-case
+   * invariant the both-orderings dispatch in `guardEgress` depends on (see the
+   * comment above the switch below). Do NOT also read `projectId`.
+   */
+  enforceGoogleServiceAccountShape(vendor: string, credsJson: Record<string, unknown>): void {
+    if (!GOOGLE_SERVICE_ACCOUNT_VENDORS.has(vendor)) return;
+
+    const raw = credsJson['serviceAccountJson'];
+    // Absent/blank is the schema validator's business, not ours.
+    if (typeof raw !== 'string' || raw.length === 0) return;
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new BadRequestException({
+        code: INVALID_GOOGLE_SERVICE_ACCOUNT,
+        message: 'serviceAccountJson is not valid JSON.',
+        errors: [
+          {
+            property: 'serviceAccountJson',
+            constraints: { json: 'serviceAccountJson must be a JSON object' },
+          },
+        ],
+      });
+    }
+
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      throw new BadRequestException({
+        code: INVALID_GOOGLE_SERVICE_ACCOUNT,
+        message: 'Invalid service account JSON: expected a JSON object with "type": "service_account".',
+        errors: [
+          {
+            property: 'serviceAccountJson',
+            constraints: { shape: 'serviceAccountJson must be a JSON object' },
+          },
+        ],
+      });
+    }
+
+    const type = (parsed as Record<string, unknown>)['type'];
+    if (type !== GOOGLE_SERVICE_ACCOUNT_TYPE) {
+      throw new BadRequestException({
+        code: INVALID_GOOGLE_SERVICE_ACCOUNT,
+        message:
+          `Invalid service account JSON: "type" must be "service_account" (got ${describeType(type)}). ` +
+          'Download the key from GCP Console -> IAM & Admin -> Service Accounts -> Keys -> Add Key -> JSON. ' +
+          'Workload-identity-federation, impersonated-service-account, authorized-user and GDCH credential files are not supported.',
+        errors: [
+          {
+            property: 'serviceAccountJson',
+            constraints: { type: 'serviceAccountJson.type must be "service_account"' },
+          },
+        ],
+      });
+    }
+  }
+
+  /**
    * Dispatch SSRF guards for the G7 union of schema-registered connectors that
    * carry user-supplied base URLs or hostnames. Called from `validateCredsShape`
    * after `validateCredsViaSchema` confirms field shape. Sec G7.
    */
   async enforceSchemaRegisteredUrlSsrfGuard(vendor: string, credsJson: Record<string, unknown>): Promise<void> {
+    // Runs in EVERY environment — see enforceGoogleServiceAccountShape's docblock.
+    // A credential TYPE is not an egress target, so the dev/LAN carve-out below
+    // does not apply to it. Deliberate divergence from the onelogin/workable
+    // subdomain FORMAT throws in the switch, which sit after the gate.
+    this.enforceGoogleServiceAccountShape(vendor, credsJson);
+
     // CONNSAVE-SSRF D3: SSRF enforcement is an egress-time control for DEPLOYED
     // envs. In dev/test (explicit NODE_ENV allowlist — isDeployedEnv, SVC-SEC-009)
     // localhost/LAN connector targets are legitimate local integrations.
