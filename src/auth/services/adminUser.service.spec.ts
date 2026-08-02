@@ -471,7 +471,7 @@ describe('AdminUserService', () => {
     // The read-replica stub's row was never touched by this update — exactly
     // what a lagging replica would still be serving. If the service regresses
     // to reloading from userReadRepo, this still shows isAccountActive: true.
-    expect(userReadRepo.rows[0]!.isAccountActive).toBe(true);
+    expect(userReadRepo.rows[0].isAccountActive).toBe(true);
     // The DTO and the emitted event must both reflect the fresh writer state.
     expect(out.isAccountActive).toBe(false);
     expect(events.emit).toHaveBeenCalledWith('user.updated', expect.objectContaining({ userId: 'u1', isAccountActive: false }));
