@@ -34,9 +34,27 @@ describe('DashboardTopFlowsService', () => {
     ]);
   });
 
-  it('handles null success_pct (zero-run edge)', async () => {
+  it('handles null success_pct (no terminal runs in the window)', async () => {
     const { svc } = build([{ flowId: 'f1', flow_name: 'F1', total_runs: '0', success_pct: null }]);
     const out = await svc.get(ORG, TimeRangeENUM.LAST_24H, 10, NOW);
     expect(out[0].successPct).toBe(0);
+  });
+
+  // SVC-BUG-101: the success_pct denominator must count only terminal OUTCOME
+  // statuses, never every run in the window. Asserted against the emitted SQL
+  // because the arithmetic itself lives in Postgres.
+  it('divides success_pct by terminal-outcome runs only, not by COUNT(*)', async () => {
+    const { svc, repo } = build([]);
+    await svc.get(ORG, TimeRangeENUM.LAST_24H, 10, NOW);
+    const [sql] = repo.query.mock.calls[0];
+    expect(sql).toContain(`NULLIF(COUNT(*) FILTER (WHERE r."status" IN ('SUCCEEDED','FAILED','TIMED_OUT')), 0)`);
+    // The pre-fix denominator (every run, in-flight included) must be gone.
+    expect(sql).not.toContain('NULLIF(COUNT(*), 0)');
+    // QUEUED/RUNNING/CANCELLED are deliberately absent from the denominator.
+    for (const excluded of ['QUEUED', 'RUNNING', 'CANCELLED']) {
+      expect(sql).not.toContain(excluded);
+    }
+    // ...while total_runs stays the raw volume the widget orders by.
+    expect(sql).toContain('COUNT(*)                                                AS total_runs');
   });
 });

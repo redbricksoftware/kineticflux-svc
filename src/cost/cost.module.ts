@@ -28,8 +28,16 @@ export const PRICING_CACHE_MAX_ENTRIES = 500;
     {
       provide: TOKEN_SVC_CLIENT_CONFIG,
       inject: [ConfigService],
-      // W13 (PATTERN-CONFIG): read env through ConfigService so the values
-      // participate in NestJS config validation and fail-fast on missing vars.
+      // W13 (PATTERN-CONFIG): read env through ConfigService rather than raw
+      // `process.env`, so these become a single injectable config surface.
+      //
+      // SVC-PERF-027 correction: the previous wording here claimed the values
+      // "participate in NestJS config validation and fail-fast on missing vars".
+      // They do NOT — `ConfigModule.forRoot()` (app.module.ts) declares no
+      // `validationSchema`, so `config.get` is a plain env read. Each value that
+      // needs validation must therefore validate ITSELF at factory time, which
+      // is what `requirePosIntEnv` does for the TTL below. Both remaining
+      // defaults here are deliberate, non-destructive fallbacks.
       useFactory: (config: ConfigService): TokenSvcClientConfig => ({
         baseUrl: config.get<string>('TOKEN_SVC_BASE_URL') ?? 'http://localhost:3001',
         orgKey: config.get<string>('TOKEN_SVC_ORG_KEY') ?? '',
