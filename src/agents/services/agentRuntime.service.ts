@@ -153,6 +153,78 @@ export class AgentRuntimeService {
   }
 
   // ---------------------------------------------------------------------------
+  // resolvePinnedGraphData — SVC-BUG-003
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Resolve the graph JSON a run should execute against.
+   *
+   * FlowRun pins the exact graph a run was created against via two
+   * mechanisms — `flowVersionId` (FK) and the immutable `flowSnapshot`
+   * ("Snapshot of the flow graph at enqueue time so the run is immutable to
+   * subsequent edits", shared-dto flowRun.entity.ts). The worker's
+   * FlowRunRepository.load() path already reads flowSnapshot; this mirrors
+   * that for the agent runtime path, which previously re-resolved
+   * `flow.publishedVersionId ?? flow.draftVersionId` — the flow's CURRENT
+   * live version — discarding both pins. That let a publish/edit between
+   * enqueue and the agent's fetch swap the executed graph out from under an
+   * in-flight run, and desynced the resolve-credentials run-reference gate
+   * (extractConnectorInstanceIdsForRun) from the graph the run actually
+   * contains.
+   *
+   * Priority order:
+   *  1. `flowRun.flowSnapshot` — always present (NOT NULL column since
+   *     InitialSchema); the authoritative pinned graph.
+   *  2. `flowRun.flowVersionId` — FK-pinned FlowVersion row; defensive
+   *     fallback only, in case a row's snapshot is ever empty.
+   *  3. The flow's live `publishedVersionId ?? draftVersionId` — legacy
+   *     fallback for pre-versioning runs, where flowVersionId is documented
+   *     as null ("null for pre-versioning runs").
+   *
+   * `flow` may be passed when the caller already has it (getSnapshot) to
+   * avoid a redundant read; otherwise it is loaded lazily, only if the
+   * legacy branch is reached.
+   */
+  private async resolvePinnedGraphData(
+    flowRun: Pick<FlowRun, 'flowId' | 'organizationId' | 'flowVersionId' | 'flowSnapshot'>,
+    flow?: Pick<Flow, 'publishedVersionId' | 'draftVersionId'> | null,
+  ): Promise<unknown> {
+    if (flowRun.flowSnapshot && typeof flowRun.flowSnapshot === 'object' && Object.keys(flowRun.flowSnapshot as object).length > 0) {
+      return flowRun.flowSnapshot;
+    }
+
+    if (flowRun.flowVersionId) {
+      const version = await this.ds.manager.findOne(FlowVersion, {
+        where: { flowVersionId: flowRun.flowVersionId },
+        select: { flowVersionId: true, data: true },
+        comment: '@cross-org: flow version data by FK ID — run row already org-scoped',
+      });
+      return version?.data ?? null;
+    }
+
+    // Legacy pre-versioning run: flowVersionId is null and the (normally
+    // always-present) flowSnapshot was empty. Fall back to the flow's live
+    // version.
+    const resolvedFlow =
+      flow ??
+      (await this.flowsRead.findOne({
+        where: { flowId: flowRun.flowId, organizationId: flowRun.organizationId },
+        select: { publishedVersionId: true, draftVersionId: true },
+      }));
+    const versionId = resolvedFlow?.publishedVersionId ?? resolvedFlow?.draftVersionId;
+    if (!versionId) {
+      return null;
+    }
+
+    const version = await this.ds.manager.findOne(FlowVersion, {
+      where: { flowVersionId: versionId },
+      select: { flowVersionId: true, data: true },
+      comment: '@cross-org: flow version data by FK ID — parent Flow already org-scoped',
+    });
+    return version?.data ?? null;
+  }
+
+  // ---------------------------------------------------------------------------
   // getSnapshot
   // ---------------------------------------------------------------------------
 
@@ -162,6 +234,23 @@ export class AgentRuntimeService {
         flowRunId,
         executionTargetAgentId: agentCtx.agentId,
         organizationId: agentCtx.organizationId,
+      },
+      // SVC-BUG-003: flowVersionId is a normal column but flowSnapshot is
+      // `select:false` (H5 perf) — explicitly select both so the run's
+      // PINNED graph can be resolved below instead of the flow's live
+      // published/draft version (a publish/edit mid-run must not swap the
+      // graph out from under an in-flight agent run).
+      select: {
+        flowRunId: true,
+        flowId: true,
+        organizationId: true,
+        inputs: true,
+        timeoutSeconds: true,
+        attempt: true,
+        maxRetries: true,
+        actorUserId: true,
+        flowVersionId: true,
+        flowSnapshot: true,
       },
     });
     if (!flowRun) {
@@ -175,23 +264,9 @@ export class AgentRuntimeService {
       throw new NotFoundException(`Flow ${flowRun.flowId} not found`);
     }
 
-    // Load the published (or draft) version's graph data.
-    // Using DataSource.manager to bypass the per-org TypeORM guard on FlowVersion
-    // (FlowVersion is accessed by FK, not by user-supplied org filter, but we
-    // already verified the parent Flow is org-scoped above).
-    const versionId = flow.publishedVersionId ?? flow.draftVersionId;
-    let graphData: unknown = null;
-    if (versionId) {
-      const version = await this.ds.manager.findOne(FlowVersion, {
-        where: { flowVersionId: versionId },
-        select: {
-          flowVersionId: true,
-          data: true,
-        },
-        comment: '@cross-org: flow version data by FK ID — parent Flow already org-scoped',
-      });
-      graphData = version?.data ?? null;
-    }
+    // SVC-BUG-003: resolve the graph the run was actually created against —
+    // see resolvePinnedGraphData for the priority order.
+    const graphData = await this.resolvePinnedGraphData(flowRun, flow);
 
     // TODO(task-4.5): Wire in OrgVaultService.resolveSecretsForRun() once E2E tests exist.
     // For MVP, return an empty map — agents receive secret values via a separate
@@ -506,20 +581,23 @@ export class AgentRuntimeService {
     // Single read: ownership check + flowId fetch in one query. Eliminates the
     // second FlowRun read that would otherwise happen inside
     // extractConnectorInstanceIdsForRun (MED-1 fix).
+    // SVC-BUG-003: also select flowVersionId + flowSnapshot (select:false) so
+    // the run-reference gate below scans the run's PINNED graph rather than
+    // the flow's live published/draft version.
     const flowRun = await this.flowRunsRead.findOne({
       where: {
         flowRunId,
         executionTargetAgentId: agent.agentId,
         organizationId: agent.organizationId,
       },
-      select: { flowRunId: true, flowId: true, organizationId: true },
+      select: { flowRunId: true, flowId: true, organizationId: true, flowVersionId: true, flowSnapshot: true },
     });
     if (!flowRun) {
       throw new NotFoundException(`FlowRun ${flowRunId} not found`);
     }
 
-    // Run-reference gate: connectorInstanceId must appear in the flow graph.
-    await this.assertConnectorInstanceReferencedByRun(flowRun.flowId, agent.organizationId, connectorInstanceId);
+    // Run-reference gate: connectorInstanceId must appear in the run's pinned graph.
+    await this.assertConnectorInstanceReferencedByRun(flowRun, connectorInstanceId);
 
     // WARN-level so the credential-access trail survives aggregator INFO filters.
     // Values are never logged — keys only.
@@ -534,17 +612,26 @@ export class AgentRuntimeService {
   }
 
   /**
-   * Verify that `connectorInstanceId` appears in the flow graph referenced by
-   * the run, and throw 403 if it does not.
+   * Verify that `connectorInstanceId` appears in the run's PINNED graph, and
+   * throw 403 if it does not.
    *
-   * Accepts the already-fetched `flowId` and `organizationId` so the caller
-   * doesn't pay an extra FlowRun read (the run row is loaded once in
-   * `resolveCredentials` and the fields are threaded here).
+   * Accepts the already-fetched `flowRun` fields (flowId/organizationId/
+   * flowVersionId/flowSnapshot) so the caller doesn't pay an extra FlowRun
+   * read (the run row is loaded once in `resolveCredentials` and threaded
+   * here).
    *
-   * This is the key run-reference scoping control described in the Wave 4.1b spec.
+   * This is the key run-reference scoping control described in the Wave 4.1b
+   * spec. SVC-BUG-003: scans the run's pinned graph (flowSnapshot /
+   * flowVersionId), not the flow's live published/draft version — otherwise a
+   * connector ref present in the run's actual graph but removed from the
+   * current draft would false-403 mid-run, and a connector added to the live
+   * version but absent from the run's actual graph would false-pass.
    */
-  private async assertConnectorInstanceReferencedByRun(flowId: string, organizationId: string, connectorInstanceId: string): Promise<void> {
-    const referenced = await this.extractConnectorInstanceIdsForFlow(flowId, organizationId);
+  private async assertConnectorInstanceReferencedByRun(
+    flowRun: Pick<FlowRun, 'flowId' | 'organizationId' | 'flowVersionId' | 'flowSnapshot'>,
+    connectorInstanceId: string,
+  ): Promise<void> {
+    const referenced = await this.extractConnectorInstanceIdsForRun(flowRun);
     if (!referenced.has(connectorInstanceId)) {
       // Use 403 (not 404) to avoid confirming that the connector instance exists
       // at all; an attacker probing for valid IDs gets nothing useful.
@@ -553,9 +640,9 @@ export class AgentRuntimeService {
   }
 
   /**
-   * Scan all vertices in the flow's published (or draft) graph and return the set
-   * of UUID-shaped string values found in each vertex's config (= `node.data`
-   * minus `componentId`).
+   * Scan all vertices in the run's PINNED graph (see resolvePinnedGraphData)
+   * and return the set of UUID-shaped string values found in each vertex's
+   * config (= `node.data` minus `componentId`).
    *
    * We scan conservatively: any UUID-shaped string value nested one level under
    * a node's `data` is treated as a potential connectorInstanceId. The type
@@ -577,29 +664,12 @@ export class AgentRuntimeService {
    * If a stricter approach is needed later (e.g., manifest-type-based scanning),
    * that can be added without a breaking API change.
    */
-  private async extractConnectorInstanceIdsForFlow(flowId: string, organizationId: string): Promise<Set<string>> {
-    const flow = await this.flowsRead.findOne({
-      where: { flowId, organizationId },
-      select: { publishedVersionId: true, draftVersionId: true },
-    });
-    if (!flow) {
-      throw new NotFoundException(`Flow ${flowId} not found`);
-    }
-
-    const versionId = flow.publishedVersionId ?? flow.draftVersionId;
-    if (!versionId) {
-      // No graph at all → empty set → any resolve-credentials call will 403
-      return new Set();
-    }
-
-    const version = await this.ds.manager.findOne(FlowVersion, {
-      where: { flowVersionId: versionId },
-      select: { data: true },
-      comment: '@cross-org: flow version data by FK ID — parent Flow already org-scoped above',
-    });
-
-    const graphData = version?.data as { nodes?: Array<{ data?: Record<string, unknown> }> } | null;
+  private async extractConnectorInstanceIdsForRun(
+    flowRun: Pick<FlowRun, 'flowId' | 'organizationId' | 'flowVersionId' | 'flowSnapshot'>,
+  ): Promise<Set<string>> {
+    const graphData = (await this.resolvePinnedGraphData(flowRun)) as { nodes?: Array<{ data?: Record<string, unknown> }> } | null;
     if (!graphData?.nodes) {
+      // No graph at all → empty set → any resolve-credentials call will 403
       return new Set();
     }
 

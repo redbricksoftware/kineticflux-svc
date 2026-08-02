@@ -213,6 +213,30 @@ describe('AgentRuntimeService', () => {
       expect(dsManager.findOne).not.toHaveBeenCalled();
     });
 
+    it('SVC-BUG-003: resolves the graph from the run-pinned flowSnapshot, never the flow live version', async () => {
+      const pinnedSnapshot = { nodes: [{ id: 'pinned-node' }], edges: [] };
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: pinnedSnapshot, flowVersionId: 'ignored-version' }));
+      // A different flow live version — if this were consulted the wrong
+      // graph would leak into the agent's dispatch.
+      flowsRead.findOne.mockResolvedValue(makeFlow({ publishedVersionId: 'live-version-not-pinned' }));
+
+      const result = await svc.getSnapshot('run-1', agentCtx);
+
+      expect(result.flow.data).toEqual(pinnedSnapshot);
+      expect(dsManager.findOne).not.toHaveBeenCalled();
+    });
+
+    it('SVC-BUG-003: falls back to the FK-pinned flowVersionId when flowSnapshot is empty', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: {} as never, flowVersionId: 'pinned-version' }));
+      flowsRead.findOne.mockResolvedValue(makeFlow({ publishedVersionId: 'live-version-not-pinned' }));
+      dsManager.findOne.mockResolvedValue({ flowVersionId: 'pinned-version', data: { nodes: [{ id: 'pinned' }] } });
+
+      const result = await svc.getSnapshot('run-1', agentCtx);
+
+      expect(result.flow.data).toEqual({ nodes: [{ id: 'pinned' }] });
+      expect(dsManager.findOne).toHaveBeenCalledWith(FlowVersion, expect.objectContaining({ where: { flowVersionId: 'pinned-version' } }));
+    });
+
     it('populates limits.schemaValidateTimeoutMs from the platform setting', async () => {
       flowRunsRead.findOne.mockResolvedValue(makeFlowRun());
       flowsRead.findOne.mockResolvedValue(makeFlow());
@@ -788,6 +812,28 @@ describe('AgentRuntimeService', () => {
       });
       const result = await svc.resolveCredentials('run-1', agentCtx, CONNECTOR_ID);
       expect(result.authType).toBe('S3_ACCESS_KEY');
+    });
+
+    it('SVC-BUG-003: run-reference gate scans the run-pinned flowSnapshot, not the flow live version', async () => {
+      const otherId = '22222222-2222-2222-2222-222222222222';
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: makeGraphWithConnectorIds(CONNECTOR_ID) }));
+      // The flow's live graph references a DIFFERENT connector — under the
+      // old live-version resolution this would 403 the pinned reference.
+      dsManager.findOne.mockResolvedValue({ data: makeGraphWithConnectorIds(otherId) });
+
+      const result = await svc.resolveCredentials('run-1', agentCtx, CONNECTOR_ID);
+      expect(result.authType).toBe('S3_ACCESS_KEY');
+      expect(dsManager.findOne).not.toHaveBeenCalled();
+    });
+
+    it('SVC-BUG-003: run-reference gate rejects a connectorInstanceId only present in the flow live version, not the pinned snapshot', async () => {
+      flowRunsRead.findOne.mockResolvedValue(makeFlowRun({ flowSnapshot: makeGraphWithConnectorIds() }));
+      // The flow's live graph references CONNECTOR_ID, but the run's pinned
+      // snapshot does not — the live version must never be consulted here.
+      dsManager.findOne.mockResolvedValue({ data: makeGraphWithConnectorIds(CONNECTOR_ID) });
+
+      await expect(svc.resolveCredentials('run-1', agentCtx, CONNECTOR_ID)).rejects.toBeInstanceOf(ForbiddenException);
+      expect(dsManager.findOne).not.toHaveBeenCalled();
     });
   });
 
