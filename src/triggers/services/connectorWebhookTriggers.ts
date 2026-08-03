@@ -210,6 +210,17 @@ export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, Connecto
       timestampHeader: null,
     },
   ],
+  [
+    'typeform.typeform_webhook_trigger',
+    {
+      // Typeform `Typeform-Signature`: `sha256=<base64 hmacSha256(rawBody)>`,
+      // no timestamp header (typeform.com/developers/webhooks/secure-your-
+      // webhooks, verified 2026-08-02).
+      signatureStrategy: SignatureStrategyENUM.HMAC_SHA256_BASE64,
+      signatureHeader: 'Typeform-Signature',
+      timestampHeader: null,
+    },
+  ],
 ]);
 
 /**

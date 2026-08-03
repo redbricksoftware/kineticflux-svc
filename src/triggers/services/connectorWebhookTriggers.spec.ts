@@ -211,13 +211,13 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
       // to what a default-scheme trigger produces.
       expect(Object.keys(cfg)).not.toContain('replayWindowSeconds');
     it('carries exactly the vendors whose native scheme diverges from the default (ADP + T-B: jira)', () => {
+    it('carries exactly the vendors whose native scheme diverges from the default (ADP + T-B: jira, typeform)', () => {
       // NOTE: this is a known contention point — sibling trigger batches
       // (T-A, T-C) add their own entries to the same map in parallel worktrees,
-      // and T-B's own remaining vendors (typeform, linear) land in follow-up
-      // commits. A failure here after a rebase most likely means another
-      // batch/commit landed first; update the expected list rather than
-      // reverting their entries.
-      expect([...CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.keys()]).toEqual(['adp.adp_trigger', 'jira.jira_webhook_trigger']);
+      // and T-B's own remaining vendor (linear) lands in a follow-up commit.
+      // A failure here after a rebase most likely means another batch/commit
+      // landed first; update the expected list rather than reverting entries.
+      expect([...CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.keys()]).toEqual(['adp.adp_trigger', 'jira.jira_webhook_trigger', 'typeform.typeform_webhook_trigger']);
     });
 
     it('the default scheme matches the generic requireSignature=true toggle', () => {
