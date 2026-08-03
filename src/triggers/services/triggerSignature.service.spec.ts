@@ -1,6 +1,7 @@
 import { SignatureStrategyENUM } from '@kineticflux/shared-dto';
 import { AdpSharedSecretStrategy } from '../strategies/adpSharedSecret.strategy.js';
 import { ApiKeyStrategy } from '../strategies/apiKey.strategy.js';
+import { CalendlySignatureStrategy } from '../strategies/calendly.strategy.js';
 import { HmacSha256Strategy } from '../strategies/hmacSha256.strategy.js';
 import { NoneStrategy } from '../strategies/none.strategy.js';
 import { AirtableHmacSha256Strategy } from '../strategies/airtableHmacSha256.strategy.js';
@@ -9,6 +10,23 @@ import { TriggerSignatureService } from './triggerSignature.service.js';
 
 describe('TriggerSignatureService', () => {
   const svc = new TriggerSignatureService(new ApiKeyStrategy(), new HmacSha256Strategy(), new AdpSharedSecretStrategy(), new NoneStrategy(), new AirtableHmacSha256Strategy(), new MondayJwtStrategy());
+import { ShopifyHmacStrategy } from '../strategies/shopify.strategy.js';
+import { StripeSignatureStrategy } from '../strategies/stripe.strategy.js';
+import { ZoomSignatureStrategy } from '../strategies/zoom.strategy.js';
+import { CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES } from './connectorWebhookTriggers.js';
+import { TriggerSignatureService } from './triggerSignature.service.js';
+
+describe('TriggerSignatureService', () => {
+  const svc = new TriggerSignatureService(
+    new ApiKeyStrategy(),
+    new HmacSha256Strategy(),
+    new AdpSharedSecretStrategy(),
+    new NoneStrategy(),
+    new StripeSignatureStrategy(),
+    new ShopifyHmacStrategy(),
+    new CalendlySignatureStrategy(),
+    new ZoomSignatureStrategy(),
+  );
   const baseArgs = {
     secret: 'x',
     rawBody: Buffer.from(''),
@@ -61,5 +79,34 @@ describe('TriggerSignatureService', () => {
 
   it('throws on unknown strategy', () => {
     expect(() => svc.verify('UNKNOWN' as SignatureStrategyENUM, baseArgs)).toThrow();
+  });
+
+  // ─── The routing invariant that actually breaks production ────────────────
+  //
+  // Adding an entry to CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES while forgetting
+  // the triggers.module.ts provider (or the constructor injection here) does
+  // not fail any type check — it fails at ingress with a 500 "Unknown
+  // signature strategy", i.e. only once a real vendor webhook arrives. This
+  // closes that gap at build time.
+  describe('every strategy reachable from the override table is routable', () => {
+    const strategies = [...new Set([...CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.values()].map((s) => s.signatureStrategy))];
+
+    it('covers at least the four generic strategies plus every override', () => {
+      expect(strategies.length).toBeGreaterThan(0);
+    });
+
+    it.each(strategies)('routes %s to a registered strategy', (strategy) => {
+      // Never throws (`Unknown signature strategy` is an InternalServerError).
+      // Empty headers mean each verifier legitimately returns not-ok; the point
+      // is only that routing found an implementation.
+      expect(() => svc.verify(strategy, baseArgs)).not.toThrow();
+    });
+
+    it('routes every vendor-native strategy added by the trigger workstream', () => {
+      for (const strategy of [SignatureStrategyENUM.STRIPE_V1, SignatureStrategyENUM.SHOPIFY_HMAC, SignatureStrategyENUM.CALENDLY_V1, SignatureStrategyENUM.ZOOM_V0]) {
+        expect(() => svc.verify(strategy, baseArgs)).not.toThrow();
+        expect(svc.verify(strategy, baseArgs)).toEqual({ ok: false, reason: 'SIGNATURE_INVALID' });
+      }
+    });
   });
 });

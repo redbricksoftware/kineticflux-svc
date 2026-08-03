@@ -152,6 +152,55 @@ describe('connectorWebhookTriggers — manifest-driven index', () => {
         signatureHeader: 'X-Notion-Signature',
         timestampHeader: null,
       });
+    // Kept alphabetical, one line per vendor, mirroring the map itself — a
+    // parallel trigger batch adding an override adds exactly one line here.
+    //
+    // NOTE: this is deliberately a pure table assertion with NO manifest
+    // lookup. An override entry lands in svc BEFORE svc's runner pin carries
+    // the matching trigger manifest, so asserting "every override id is in
+    // CONNECTOR_WEBHOOK_TRIGGER_INDEX" would red-build the whole repo for the
+    // window between the two merges. The override is simply inert until the
+    // pin bumps.
+    const EXPECTED_OVERRIDE_IDS = ['adp.adp_trigger', 'calendly.calendly_events_trigger', 'shopify.shopify_events_trigger', 'stripe.stripe_events_trigger', 'zoom.zoom_events_trigger'];
+
+    it('carries exactly the vendors whose native scheme the default cannot express', () => {
+      expect([...CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.keys()].sort()).toEqual([...EXPECTED_OVERRIDE_IDS].sort());
+    });
+
+    it('never restates the platform default — an override exists only to differ from it', () => {
+      for (const [id, spec] of CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES) {
+        expect({ id, strategy: spec.signatureStrategy }).not.toEqual({ id, strategy: DEFAULT_CONNECTOR_WEBHOOK_SIGNATURE.signatureStrategy });
+      }
+    });
+
+    it('only sets replayWindowSeconds when it differs from the platform 300s default', () => {
+      for (const [id, spec] of CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES) {
+        if (spec.replayWindowSeconds === undefined) continue;
+        expect({ id, window: spec.replayWindowSeconds }).not.toEqual({ id, window: 300 });
+        expect(spec.replayWindowSeconds).toBeGreaterThan(0);
+      }
+    });
+
+    it('writes a vendor-specific replayWindowSeconds into the provisioning config (Calendly: 180s)', () => {
+      const calendly = CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.get('calendly.calendly_events_trigger');
+      expect(calendly?.replayWindowSeconds).toBe(180);
+
+      const cfg = buildConnectorWebhookExtraConfig({ componentId: 'calendly.calendly_events_trigger', vendor: 'calendly', signature: calendly! }, {});
+      expect(cfg['replayWindowSeconds']).toBe(180);
+      expect(cfg['signatureStrategy']).toBe(SignatureStrategyENUM.CALENDLY_V1);
+      // Timestamp is inside the signature header for Calendly, so no separate
+      // (and therefore unauthenticated) timestamp header is configured.
+      expect(cfg['timestampHeader']).toBeNull();
+    });
+
+    it('omits replayWindowSeconds entirely for vendors on the platform default', () => {
+      const stripe = CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES.get('stripe.stripe_events_trigger');
+      expect(stripe?.replayWindowSeconds).toBeUndefined();
+
+      const cfg = buildConnectorWebhookExtraConfig({ componentId: 'stripe.stripe_events_trigger', vendor: 'stripe', signature: stripe! }, {});
+      // Absent, not `undefined` — the persisted config must stay byte-identical
+      // to what a default-scheme trigger produces.
+      expect(Object.keys(cfg)).not.toContain('replayWindowSeconds');
     });
 
     it('the default scheme matches the generic requireSignature=true toggle', () => {

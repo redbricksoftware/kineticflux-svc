@@ -28,10 +28,14 @@ import { WebhookDeliveryService } from './services/webhookDelivery.service.js';
 import { WebhookIngressService } from './services/webhookIngress.service.js';
 import { AdpSharedSecretStrategy } from './strategies/adpSharedSecret.strategy.js';
 import { ApiKeyStrategy } from './strategies/apiKey.strategy.js';
+import { CalendlySignatureStrategy } from './strategies/calendly.strategy.js';
 import { HmacSha256Strategy } from './strategies/hmacSha256.strategy.js';
 import { NoneStrategy } from './strategies/none.strategy.js';
 import { AirtableHmacSha256Strategy } from './strategies/airtableHmacSha256.strategy.js';
 import { MondayJwtStrategy } from './strategies/mondayJwt.strategy.js';
+import { ShopifyHmacStrategy } from './strategies/shopify.strategy.js';
+import { StripeSignatureStrategy } from './strategies/stripe.strategy.js';
+import { ZoomSignatureStrategy } from './strategies/zoom.strategy.js';
 import { FlowDeletedTriggerConsumer } from './eventControllers/flow-deleted.consumer.js';
 import { TriggerPollProcessor } from './processors/triggerPoll.processor.js';
 import { SchedulePollerService } from './services/schedulePoller.service.js';
@@ -60,6 +64,14 @@ const ENTITIES = [Trigger, TriggerPollCursor, WebhookDelivery, Flow, FlowVersion
     NoneStrategy,
     AirtableHmacSha256Strategy,
     MondayJwtStrategy,
+    // Vendor-native webhook signature schemes (connector-depth trigger workstream).
+    // Every SignatureStrategyENUM member reachable from
+    // CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES needs a provider here, or ingress
+    // 500s on "Unknown signature strategy".
+    StripeSignatureStrategy,
+    ShopifyHmacStrategy,
+    CalendlySignatureStrategy,
+    ZoomSignatureStrategy,
     TriggerSignatureService,
     WebhookDeliveryService,
     WebhookIngressService,

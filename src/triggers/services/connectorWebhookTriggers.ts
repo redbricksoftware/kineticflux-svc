@@ -42,6 +42,17 @@ export interface ConnectorWebhookSignatureSpec {
   signatureStrategy: SignatureStrategyENUM;
   signatureHeader: string;
   timestampHeader: string | null;
+  /**
+   * Per-vendor replay window, in seconds. OPTIONAL — omit to inherit the
+   * platform default (`DEFAULT_WEBHOOK_TRIGGER_CONFIG.replayWindowSeconds`,
+   * 300s), which is what every vendor documenting a 5-minute tolerance wants.
+   *
+   * Set it only when the vendor documents something tighter (Calendly: 180s).
+   * Putting it here rather than in the strategy class keeps the window
+   * persisted per-trigger and operator-visible, instead of a constant an
+   * operator would have to read the source to discover.
+   */
+  replayWindowSeconds?: number;
 }
 
 /**
@@ -89,6 +100,36 @@ export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, Connecto
       // timestamp header exists in Airtable's scheme.
       signatureStrategy: SignatureStrategyENUM.AIRTABLE_HMAC_SHA256,
       signatureHeader: 'X-Airtable-Content-MAC',
+  // ── Trigger batch T-A ────────────────────────────────────────────────────
+  // Entries are kept alphabetical by componentId so parallel trigger batches
+  // adding to this same map merge cleanly.
+  [
+    'calendly.calendly_events_trigger',
+    {
+      // `Calendly-Webhook-Signature: t=<unix-seconds>,v1=<hex hmac>` over
+      // `${t}.${rawBody}` — Stripe-shaped grammar, so CalendlySignatureStrategy
+      // and StripeSignatureStrategy share the TsV1HmacStrategy base class while
+      // keeping distinct, vendor-truthful enum members.
+      signatureStrategy: SignatureStrategyENUM.CALENDLY_V1,
+      signatureHeader: 'Calendly-Webhook-Signature',
+      // The timestamp lives INSIDE the signature header (`t=`), where it is
+      // signed. A separate timestampHeader would be unauthenticated input.
+      timestampHeader: null,
+      // Calendly documents ~3 minutes, tighter than the 300s platform default.
+      replayWindowSeconds: 180,
+    },
+  ],
+  [
+    'shopify.shopify_events_trigger',
+    {
+      // `X-Shopify-Hmac-Sha256: <base64 hmacSha256(rawBody)>` — BASE64, which
+      // is why the existing HMAC_SHA256 strategy (hex, `sha256=` prefixed)
+      // cannot serve it.
+      signatureStrategy: SignatureStrategyENUM.SHOPIFY_HMAC,
+      signatureHeader: 'X-Shopify-Hmac-Sha256',
+      // Shopify signs no timestamp, so replay protection is structurally
+      // unavailable on this vendor; the ingress-level (triggerId, bodyHash)
+      // dedup and the trigger's `webhookId` output are the mitigation.
       timestampHeader: null,
     },
   ],
@@ -125,6 +166,28 @@ export const CONNECTOR_WEBHOOK_SIGNATURE_OVERRIDES: ReadonlyMap<string, Connecto
       signatureStrategy: SignatureStrategyENUM.HMAC_SHA256,
       signatureHeader: 'X-Notion-Signature',
       timestampHeader: null,
+    'stripe.stripe_events_trigger',
+    {
+      // `Stripe-Signature: t=<unix-seconds>,v1=<hex hmac>[,v1=…]` over
+      // `${t}.${rawBody}`. Multiple v1 values appear during the 24h
+      // secret-rotation overlap and are all checked.
+      signatureStrategy: SignatureStrategyENUM.STRIPE_V1,
+      signatureHeader: 'Stripe-Signature',
+      // Timestamp is inside the signature header (`t=`), and signed.
+      timestampHeader: null,
+      // 300s (Stripe's own library default) == the platform default, so it is
+      // intentionally NOT restated here.
+    },
+  ],
+  [
+    'zoom.zoom_events_trigger',
+    {
+      // `x-zm-signature: v0=<hex hmacSha256('v0:' + ts + ':' + rawBody)>`.
+      signatureStrategy: SignatureStrategyENUM.ZOOM_V0,
+      signatureHeader: 'x-zm-signature',
+      // Unlike Stripe/Calendly the timestamp is a separate header — but it is
+      // inside the signed message, so it is authenticated and safe to gate on.
+      timestampHeader: 'x-zm-request-timestamp',
     },
   ],
 ]);
@@ -205,6 +268,9 @@ export function buildConnectorWebhookExtraConfig(spec: ConnectorWebhookTriggerSp
     signatureHeader: spec.signature.signatureHeader,
     timestampHeader: spec.signature.timestampHeader,
     vendor: spec.vendor,
+    // Only written when the vendor overrides it, so triggers on the platform
+    // default keep a config byte-identical to what they produced before.
+    ...(spec.signature.replayWindowSeconds !== undefined ? { replayWindowSeconds: spec.signature.replayWindowSeconds } : {}),
     // Empty array means "all events" — the same default the hand-written Slack
     // and ADP arms applied.
     [EVENT_TYPES_KEY]: Array.isArray(nodeData[EVENT_TYPES_KEY]) ? nodeData[EVENT_TYPES_KEY] : [],
